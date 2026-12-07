@@ -335,9 +335,219 @@ function synthesizeSamples(type: SfxPresetType, sampleRate: number, duration: nu
   return out;
 }
 
+export interface AudioDspOptions {
+  noiseReduction?: boolean;
+  enhanceVoice?: boolean;
+  loudnessNormalize?: boolean;
+  normalizeLoudness?: boolean;
+  vocalIsolation?: 'none' | 'off' | 'keep_vocal' | 'remove_vocal';
+  voiceEffect?: 'none' | 'chipmunk' | 'robot' | 'deep' | 'echo' | 'megaphone';
+  voiceChanger?: 'none' | 'chipmunk' | 'robot' | 'deep' | 'echo' | 'megaphone';
+}
+
+/**
+ * Shared Web Audio DSP chain usable on both real-time AudioContext and OfflineAudioContext.
+ * Connects inputNode -> requested DSP filters/effects -> outputNode.
+ */
+export function connectAudioDspChain(
+  ctx: BaseAudioContext,
+  inputNode: AudioNode,
+  outputNode: AudioNode,
+  opts: AudioDspOptions
+): { cleanup?: () => void } {
+  let tail: AudioNode = inputNode;
+  const createdOscs: OscillatorNode[] = [];
+
+  if (opts.noiseReduction) {
+    const hp = ctx.createBiquadFilter();
+    hp.type = 'highpass';
+    hp.frequency.value = 95;
+    const lp = ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.value = 8200;
+    tail.connect(hp);
+    hp.connect(lp);
+    tail = lp;
+  }
+
+  if (opts.enhanceVoice) {
+    const hp = ctx.createBiquadFilter();
+    hp.type = 'highpass';
+    hp.frequency.value = 115;
+    const presence = ctx.createBiquadFilter();
+    presence.type = 'peaking';
+    presence.frequency.value = 2800;
+    presence.Q.value = 1.1;
+    presence.gain.value = 5.5;
+    tail.connect(hp);
+    hp.connect(presence);
+    tail = presence;
+  }
+
+  if (opts.vocalIsolation === 'keep_vocal') {
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.value = 1350;
+    bp.Q.value = 0.65;
+    tail.connect(bp);
+    tail = bp;
+  } else if (opts.vocalIsolation === 'remove_vocal') {
+    const notch = ctx.createBiquadFilter();
+    notch.type = 'notch';
+    notch.frequency.value = 1200;
+    notch.Q.value = 0.8;
+    tail.connect(notch);
+    tail = notch;
+  }
+
+  const vFx = (opts.voiceEffect || opts.voiceChanger || 'none') as string;
+  if (vFx === 'chipmunk') {
+    const bright = ctx.createBiquadFilter();
+    bright.type = 'highshelf';
+    bright.frequency.value = 1400;
+    bright.gain.value = 8;
+    tail.connect(bright);
+    tail = bright;
+  } else if (vFx === 'deep') {
+    const bass = ctx.createBiquadFilter();
+    bass.type = 'lowshelf';
+    bass.frequency.value = 190;
+    bass.gain.value = 8.5;
+    const lp = ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.value = 2200;
+    tail.connect(bass);
+    bass.connect(lp);
+    tail = lp;
+  } else if (vFx === 'robot') {
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.value = 720;
+    bp.Q.value = 2.5;
+    const modGain = ctx.createGain();
+    modGain.gain.value = 0.65;
+    const lfo = ctx.createOscillator();
+    lfo.type = 'sawtooth';
+    lfo.frequency.value = 46;
+    const lfoDepth = ctx.createGain();
+    lfoDepth.gain.value = 0.35;
+    lfo.connect(lfoDepth);
+    lfoDepth.connect(modGain.gain);
+    lfo.start();
+    createdOscs.push(lfo);
+    tail.connect(bp);
+    bp.connect(modGain);
+    tail = modGain;
+  } else if (vFx === 'megaphone') {
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.value = 1650;
+    bp.Q.value = 1.8;
+    const shaper = ctx.createWaveShaper();
+    const curve = new Float32Array(256);
+    for (let i = 0; i < 256; i++) {
+      const x = (i * 2) / 256 - 1;
+      curve[i] = Math.tanh(x * 3.5);
+    }
+    shaper.curve = curve;
+    tail.connect(bp);
+    bp.connect(shaper);
+    tail = shaper;
+  } else if (vFx === 'echo') {
+    const delay = ctx.createDelay(1.0);
+    delay.delayTime.value = 0.24;
+    const feedback = ctx.createGain();
+    feedback.gain.value = 0.38;
+    const wetMix = ctx.createGain();
+    wetMix.gain.value = 1.0;
+    tail.connect(wetMix);
+    tail.connect(delay);
+    delay.connect(feedback);
+    feedback.connect(delay);
+    delay.connect(wetMix);
+    tail = wetMix;
+  }
+
+  if (opts.loudnessNormalize || opts.normalizeLoudness) {
+    const comp = ctx.createDynamicsCompressor();
+    comp.threshold.value = -16;
+    comp.knee.value = 12;
+    comp.ratio.value = 4;
+    comp.attack.value = 0.005;
+    comp.release.value = 0.16;
+    tail.connect(comp);
+    tail = comp;
+  }
+
+  tail.connect(outputNode);
+  return {
+    cleanup: () => {
+      createdOscs.forEach((osc) => {
+        try {
+          osc.stop();
+          osc.disconnect();
+        } catch {
+          // Ignore
+        }
+      });
+    },
+  };
+}
+
+/**
+ * Encode a stereo/mono AudioBuffer into a downloadable 16-bit PCM WAV Blob.
+ */
+export function encodeAudioBufferToWavBlob(audioBuffer: AudioBuffer): Blob {
+  const numChannels = Math.min(2, Math.max(1, audioBuffer.numberOfChannels));
+  const sampleRate = audioBuffer.sampleRate;
+  const length = audioBuffer.length;
+  const blockAlign = numChannels * 2;
+  const byteRate = sampleRate * blockAlign;
+  const dataSize = length * blockAlign;
+  const buffer = new ArrayBuffer(44 + dataSize);
+  const view = new DataView(buffer);
+
+  const writeStr = (off: number, s: string) => {
+    for (let i = 0; i < s.length; i++) view.setUint8(off + i, s.charCodeAt(i));
+  };
+
+  writeStr(0, 'RIFF');
+  view.setUint32(4, 36 + dataSize, true);
+  writeStr(8, 'WAVE');
+  writeStr(12, 'fmt ');
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, numChannels, true);
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, byteRate, true);
+  view.setUint16(32, blockAlign, true);
+  view.setUint16(34, 16, true);
+  writeStr(36, 'data');
+  view.setUint32(40, dataSize, true);
+
+  const ch0 = audioBuffer.getChannelData(0);
+  const ch1 = numChannels > 1 ? audioBuffer.getChannelData(1) : ch0;
+  let offset = 44;
+  for (let i = 0; i < length; i++) {
+    const s0 = Math.max(-1, Math.min(1, ch0[i]));
+    view.setInt16(offset, s0 < 0 ? s0 * 0x8000 : s0 * 0x7fff, true);
+    offset += 2;
+    if (numChannels > 1) {
+      const s1 = Math.max(-1, Math.min(1, ch1[i]));
+      view.setInt16(offset, s1 < 0 ? s1 * 0x8000 : s1 * 0x7fff, true);
+      offset += 2;
+    }
+  }
+  return new Blob([buffer], { type: 'audio/wav' });
+}
+
 class WebAudioEngine {
   private ctx: AudioContext | null = null;
   private dest: MediaStreamAudioDestinationNode | null = null;
+  private analyser: AnalyserNode | null = null;
+  private meterBytes: Uint8Array<ArrayBuffer> | null = null;
+  private latestExternalPeakPct: number = 0;
+  private latestExternalPeakTs: number = 0;
 
   private ensureContext(): AudioContext {
     if (!this.ctx) {
@@ -349,7 +559,48 @@ class WebAudioEngine {
     if (this.ctx.state === 'suspended') {
       this.ctx.resume();
     }
+    if (!this.analyser) {
+      this.analyser = this.ctx.createAnalyser();
+      this.analyser.fftSize = 128;
+      this.meterBytes = new Uint8Array(new ArrayBuffer(this.analyser.frequencyBinCount));
+    }
     return this.ctx;
+  }
+
+  public reportExternalAudioLevel(levelPct: number): void {
+    this.latestExternalPeakPct = Math.max(0, Math.min(100, levelPct));
+    this.latestExternalPeakTs = Date.now();
+  }
+
+  public getRealtimeMeterLevels(): { leftPct: number; rightPct: number } {
+    if (this.analyser && this.meterBytes) {
+      try {
+        this.analyser.getByteTimeDomainData(this.meterBytes);
+        let sumSqL = 0;
+        let sumSqR = 0;
+        const half = Math.max(1, Math.floor(this.meterBytes.length / 2));
+        for (let i = 0; i < this.meterBytes.length; i++) {
+          const norm = (this.meterBytes[i] - 128) / 128;
+          if (i < half) sumSqL += norm * norm;
+          else sumSqR += norm * norm;
+        }
+        const rmsL = Math.sqrt(sumSqL / half);
+        const rmsR = Math.sqrt(sumSqR / Math.max(1, this.meterBytes.length - half));
+        const pctL = Math.min(100, Math.round(rmsL * 320));
+        const pctR = Math.min(100, Math.round(rmsR * 320));
+        if (pctL > 1 || pctR > 1) {
+          return { leftPct: pctL, rightPct: pctR };
+        }
+      } catch {
+        // Fallback to external clip level
+      }
+    }
+    if (Date.now() - this.latestExternalPeakTs < 450 && this.latestExternalPeakPct > 0) {
+      const l = Math.round(this.latestExternalPeakPct);
+      const r = Math.max(0, Math.min(100, Math.round(this.latestExternalPeakPct * 0.94)));
+      return { leftPct: l, rightPct: r };
+    }
+    return { leftPct: 0, rightPct: 0 };
   }
 
   public getAudioStream(): MediaStream | null {
@@ -413,6 +664,9 @@ class WebAudioEngine {
 
       src.connect(gain);
       gain.connect(ctx.destination);
+      if (this.analyser) {
+        gain.connect(this.analyser);
+      }
       if (this.dest) {
         gain.connect(this.dest);
       }

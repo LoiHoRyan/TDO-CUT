@@ -100,16 +100,29 @@ export type VisualEffectType =
   | 'kaleidoscope'
   | 'speed_lines'
   | 'confetti_party'
-  | 'spotlight_stage';
+  | 'spotlight_stage'
+  | 'zoom_pulse'
+  | 'ken_burns'
+  | 'mirror_flip'
+  | 'blur_dream'
+  | 'pixelate_8bit'
+  | (string & {});
 
 export type FilterPresetType =
   | 'none'
   | 'teal_orange'
+  | 'cinematic'
   | 'cyberpunk'
   | 'noir'
   | 'noir_bw'
+  | 'bw'
   | 'vintage'
   | 'vivid'
+  | 'vibrant'
+  | 'warm'
+  | 'cool'
+  | 'polaroid_90s'
+  | 'tokyo_night'
   | 'food_warm'
   | 'kodak_2383'
   | 'matrix_green'
@@ -121,7 +134,8 @@ export type FilterPresetType =
   | 'tropical_vibe'
   | 'leica_mono'
   | 'ilford_hp5'
-  | 'silver_selenium';
+  | 'silver_selenium'
+  | (string & {});
 
 export type MaskShapeType =
   | 'none'
@@ -157,7 +171,8 @@ export type TransitionPresetType =
   | 'clock_sweep'
   | 'push_up'
   | 'film_burn'
-  | 'rgb_split';
+  | 'rgb_split'
+  | (string & {});
 
 export type TransitionType = TransitionPresetType;
 
@@ -243,6 +258,8 @@ export interface TimelineClip {
   id: string;
   name: string;
   filePath: string;
+  mediaKind?: 'video' | 'image' | 'audio';
+  motionTracking?: boolean;
   trackIndex: TrackIndex;
   startTime: number;      // seconds on timeline
   duration: number;       // seconds on timeline

@@ -1,0 +1,155 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  parseCubeLutToAdjustment,
+  findActiveAdjustmentLayerClip,
+  buildClipCanvasFilterString,
+  computeAnimationTransform,
+  computeVisualEffectCameraTransform,
+  computeTransitionFrameState,
+} from './canvasEffects.ts';
+import type { GlobalAdjustmentLayer, TimelineClip } from './timelineEngine.ts';
+import { TRANSITION_CATALOG, VISUAL_EFFECT_CATALOG } from './visualCatalog.ts';
+
+function makeClip(overrides: Partial<TimelineClip> = {}): TimelineClip {
+  return {
+    id: 'clip-1',
+    name: 'TestClip.mp4',
+    filePath: 'C:/Media/TestClip.mp4',
+    trackIndex: 0,
+    startTime: 0,
+    duration: 5,
+    sourceIn: 0,
+    speed: 1,
+    volume: 100,
+    flipH: false,
+    cropRatio: 1,
+    scale: 100,
+    colorHex: '#00CAE0',
+    ...overrides,
+  };
+}
+
+test('parseCubeLutToAdjustment extracts warm/cool shifts and bounds parameters', () => {
+  const warmLut = `
+TITLE "Kodak Warm Cinema"
+LUT_3D_SIZE 2
+0.00 0.00 0.00
+0.95 0.15 0.05
+0.15 0.85 0.05
+0.98 0.90 0.25
+0.05 0.15 0.70
+0.98 0.20 0.75
+0.20 0.90 0.75
+1.00 0.96 0.82
+`;
+  const parsed = parseCubeLutToAdjustment(warmLut);
+  assert.equal(parsed.title, 'Kodak Warm Cinema');
+  assert.ok(parsed.warmth > 0, `expected positive warmth for warm LUT, got ${parsed.warmth}`);
+  assert.ok(parsed.brightness >= -45 && parsed.brightness <= 45);
+  assert.ok(parsed.contrast >= -35 && parsed.contrast <= 45);
+
+  const emptyParsed = parseCubeLutToAdjustment('TITLE "Empty"\n');
+  assert.equal(emptyParsed.title, 'Empty');
+  assert.equal(emptyParsed.contrast, 8);
+});
+
+test('findActiveAdjustmentLayerClip locates Track 3+ adjustment clip within time bounds and respects trackHidden', () => {
+  const clips: TimelineClip[] = [
+    makeClip({ id: 'v0', trackIndex: 0, startTime: 0, duration: 10 }),
+    makeClip({
+      id: 'adj1',
+      name: 'Adjustment: Warm Glow',
+      trackIndex: 3,
+      startTime: 2,
+      duration: 4,
+      brightness: 15,
+    }),
+  ];
+
+  assert.equal(findActiveAdjustmentLayerClip(clips, 1.5), null);
+  assert.equal(findActiveAdjustmentLayerClip(clips, 3.0)?.id, 'adj1');
+  assert.equal(findActiveAdjustmentLayerClip(clips, 3.0, { 3: true }), null);
+  assert.equal(findActiveAdjustmentLayerClip(clips, 6.5), null);
+});
+
+test('buildClipCanvasFilterString combines clip, global adjustment, track3 layer, and presets cleanly', () => {
+  const clip = makeClip({
+    brightness: 10,
+    contrast: 15,
+    highlight: 20,
+    shadow: -10,
+    filterPreset: 'bw',
+    visualEffect: 'blur_dream',
+  });
+  const globalAdj: GlobalAdjustmentLayer = {
+    enabled: true,
+    brightness: 5,
+    contrast: 0,
+    saturation: -10,
+    sharpen: 0,
+    warmth: 20,
+    vignette: 0,
+    lutName: 'Warm.cube',
+  };
+  const track3Adj = makeClip({
+    trackIndex: 3,
+    name: 'Adjustment: Custom',
+    brightness: 5,
+    tint: 20,
+  });
+
+  const css = buildClipCanvasFilterString(clip, globalAdj, track3Adj);
+  assert.match(css, /brightness\(/);
+  assert.match(css, /contrast\(/);
+  assert.match(css, /sepia\(20%\)/);
+  assert.match(css, /hue-rotate\(/);
+  assert.match(css, /grayscale\(/);
+  assert.match(css, /blur\(/);
+});
+
+test('computeAnimationTransform applies simultaneous In, Out, and Combo animations accurately', () => {
+  const clip = makeClip({
+    duration: 4,
+    animIn: 'spin_in',
+    animationOut: 'slide_out',
+    animationCombo: 'pendulum',
+  });
+
+  const startTf = computeAnimationTransform(clip, 0.35, 0.35, 1920, 1080);
+  assert.ok(startTf.rotDeg !== 0);
+  assert.ok(startTf.scaleMult < 1);
+  assert.equal(startTf.offsetX, 0);
+
+  const endTf = computeAnimationTransform(clip, 3.6, 3.6, 1920, 1080);
+  assert.ok(endTf.offsetX < 0, 'slide_out shifts frame left near end of clip');
+  assert.ok(endTf.alphaMult < 1, 'slide_out fades alpha near end of clip');
+});
+
+test('computeTransitionFrameState and computeVisualEffectCameraTransform stay finite across all catalogs', () => {
+  for (const tr of TRANSITION_CATALOG) {
+    for (const p of [0, 0.25, 0.5, 0.75, 1]) {
+      const st = computeTransitionFrameState(tr.id, p, 1920, 1080, 1.5, true);
+      for (const val of [
+        st.outAlpha,
+        st.outOffsetX,
+        st.outOffsetY,
+        st.outScale,
+        st.outRotDeg,
+        st.inAlpha,
+        st.inOffsetX,
+        st.inOffsetY,
+        st.inScale,
+        st.inRotDeg,
+      ]) {
+        assert.ok(Number.isFinite(val), `Transition ${tr.id} at p=${p} produced non-finite value`);
+      }
+    }
+  }
+
+  for (const fx of VISUAL_EFFECT_CATALOG) {
+    const cam = computeVisualEffectCameraTransform(fx.id, 1.25, 0.8, 4, 1920, 1080);
+    assert.ok(Number.isFinite(cam.offsetX) && Number.isFinite(cam.offsetY) && Number.isFinite(cam.scaleMult));
+    assert.ok(cam.scaleMult > 0, `Effect ${fx.id} produced non-positive scaleMult`);
+  }
+});

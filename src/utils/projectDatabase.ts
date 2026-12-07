@@ -40,6 +40,71 @@ const FALLBACK_KEY = 'tdo_cut_projects_backup_v1';
 
 let dbInstance: IDBDatabase | null = null;
 let postgresApiUnavailable = false;
+let localServerBackendState: 'unknown' | 'available' | 'unavailable' = 'unknown';
+
+export function isStaticBrowserDeployment(): boolean {
+  if (localServerBackendState === 'available') return false;
+  if (localServerBackendState === 'unavailable') return true;
+  if (typeof window !== 'undefined') {
+    const h = window.location.hostname;
+    if (h !== 'localhost' && h !== '127.0.0.1' && !h.endsWith('.local')) {
+      return postgresApiUnavailable;
+    }
+  }
+  return false;
+}
+
+export function markLocalServerBackendState(state: 'available' | 'unavailable'): void {
+  localServerBackendState = state;
+}
+
+export async function getLocalCacheStats(): Promise<{ projectCount: number; mediaBlobCount: number; estimatedMb: number }> {
+  if (typeof window === 'undefined' || !window.indexedDB) {
+    return { projectCount: 0, mediaBlobCount: 0, estimatedMb: 0 };
+  }
+  try {
+    const db = await getDB();
+    const projectCount = await new Promise<number>((resolve) => {
+      const tx = db.transaction(STORE_NAME, 'readonly');
+      const req = tx.objectStore(STORE_NAME).count();
+      req.onsuccess = () => resolve(req.result || 0);
+      req.onerror = () => resolve(0);
+    });
+    const mediaStats = await new Promise<{ count: number; bytes: number }>((resolve) => {
+      const tx = db.transaction(MEDIA_STORE_NAME, 'readonly');
+      const req = tx.objectStore(MEDIA_STORE_NAME).getAll();
+      req.onsuccess = () => {
+        const rows = (req.result || []) as Array<{ blob?: Blob }>;
+        const bytes = rows.reduce((sum, r) => sum + (r.blob?.size || 0), 0);
+        resolve({ count: rows.length, bytes });
+      };
+      req.onerror = () => resolve({ count: 0, bytes: 0 });
+    });
+    return {
+      projectCount,
+      mediaBlobCount: mediaStats.count,
+      estimatedMb: Number((mediaStats.bytes / (1024 * 1024)).toFixed(2)),
+    };
+  } catch {
+    return { projectCount: 0, mediaBlobCount: 0, estimatedMb: 0 };
+  }
+}
+
+export async function clearMediaBlobCache(): Promise<void> {
+  if (typeof window === 'undefined' || !window.indexedDB) return;
+  try {
+    const db = await getDB();
+    await new Promise<void>((resolve) => {
+      const tx = db.transaction(MEDIA_STORE_NAME, 'readwrite');
+      tx.objectStore(MEDIA_STORE_NAME).clear();
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    });
+    savedMediaUrlKeys.clear();
+  } catch {
+    // Ignore clear error
+  }
+}
 
 async function fetchApiWithTimeout(
   url: string,
@@ -51,7 +116,8 @@ async function fetchApiWithTimeout(
   const timer = window.setTimeout(() => ctrl.abort(), timeoutMs);
   try {
     const res = await fetch(url, { ...options, signal: ctrl.signal });
-    if (res.status === 404 || res.status === 405 || res.status === 501) {
+    const ct = res.headers.get('content-type') || '';
+    if (res.status === 404 || res.status === 405 || res.status === 501 || !ct.includes('application/json')) {
       postgresApiUnavailable = true;
       return null;
     }
@@ -416,13 +482,13 @@ export async function setProjectTrashStatus(id: string, isDeletedInTrash: boolea
   await saveToIndexedDb(project);
 
   try {
-    await fetch(`/api/projects/${encodeURIComponent(id)}/trash`, {
+    await fetchApiWithTimeout(`/api/projects/${encodeURIComponent(id)}/trash`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ isDeletedInTrash }),
     });
   } catch {
-    await saveProject(project);
+    // IndexedDB already updated
   }
 }
 
@@ -436,7 +502,7 @@ export async function duplicateProject(
   const newId = `project_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
 
   try {
-    const res = await fetch(`/api/projects/${encodeURIComponent(id)}/duplicate`, {
+    const res = await fetchApiWithTimeout(`/api/projects/${encodeURIComponent(id)}/duplicate`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ newId, copyLabel }),

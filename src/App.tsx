@@ -146,6 +146,8 @@ import {
   AspectRatioOption,
   PreviewQualityOption,
 } from './components/VideoPreviewCanvas';
+import { parseCubeLutToAdjustment } from './utils/canvasEffects';
+import { warmUpBackgroundSegmenter } from './utils/backgroundCutout';
 import { MultiTrackTimeline } from './components/MultiTrackTimeline';
 import { MobileWorkstation } from './components/MobileWorkstation';
 import {
@@ -924,6 +926,7 @@ export default function App() {
   const srtInputRef = useRef<HTMLInputElement | null>(null);
   const overlayInputRef = useRef<HTMLInputElement | null>(null);
   const tdoCutProjectInputRef = useRef<HTMLInputElement | null>(null);
+  const lutInputRef = useRef<HTMLInputElement | null>(null);
 
   // Studio Theme Mode ('dark' | 'light') & Bilingual Language ('vi' | 'en')
   const [themeMode, setThemeMode] = useState<StudioThemeMode>(() => {
@@ -960,14 +963,20 @@ export default function App() {
   }, [themeMode]);
 
   useEffect(() => {
-    fetch('/api/app-info')
-      .then((res) => res.json())
+    const ctrl = new AbortController();
+    fetch('/api/app-info', { signal: ctrl.signal })
+      .then((res) => {
+        const ct = res.headers.get('content-type') || '';
+        if (!res.ok || !ct.includes('application/json')) return null;
+        return res.json();
+      })
       .then((data) => {
         if (data?.projectsDir) {
           setProjectInstallDir(data.projectsDir);
         }
       })
       .catch(() => {});
+    return () => ctrl.abort();
   }, []);
 
   useEffect(() => {
@@ -1306,6 +1315,11 @@ export default function App() {
   const [cropModalClipId, setCropModalClipId] = useState<string | null>(null);
   const [isRecordingMedia, setIsRecordingMedia] = useState<boolean>(false);
   const activeRecorderRef = useRef<MediaRecorder | null>(null);
+  const [isRecordingVoiceover, setIsRecordingVoiceover] = useState<boolean>(false);
+  const voiceoverRecorderRef = useRef<MediaRecorder | null>(null);
+  const [mobileExportRes, setMobileExportRes] = useState<
+    '480p' | '720p' | '1080p' | '2K' | '4K'
+  >('1080p');
 
   // AI Captions & Prompt State
   const [bilingualSubtitles, setBilingualSubtitles] = useState<boolean>(false);
@@ -2316,12 +2330,86 @@ export default function App() {
 
       if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
 
-      if ((e.ctrlKey || e.metaKey) && e.code === 'KeyE') {
+      if ((e.ctrlKey || e.metaKey) && e.code === 'KeyN') {
+        e.preventDefault();
+        const newId = `project_${Date.now()}`;
+        const nextIdx = subProjects.length + 1;
+        const newName = language === 'en' ? `Project ${nextIdx}` : `Dự án ${nextIdx}`;
+        const newProj: StoredProject = {
+          id: newId,
+          name: newName,
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+          aspectRatio: '16:9',
+          durationSec: 0,
+          clips: [],
+          version: 1,
+        };
+        saveProject(newProj).catch(() => {});
+        setActiveProjectId(newId);
+        setProjectName(newName);
+        setAspectRatio('16:9');
+        setClips([]);
+        setMediaCards([]);
+        setMarkers([]);
+        setHistoryPast([]);
+        setHistoryFuture([]);
+        setSelectedClipId(null);
+        setSelectedClipIds([]);
+        setSelectedResourceIds([]);
+        setPlayheadSec(0);
+        setSubProjects((prev) => [newProj, ...prev]);
+        setActiveView('workstation');
+        showToast(
+          language === 'en'
+            ? `Created new project "${newName}"!`
+            : `Đã tạo dự án mới "${newName}"!`
+        );
+      } else if ((e.ctrlKey || e.metaKey) && e.code === 'KeyF') {
+        e.preventDefault();
+        if (document.fullscreenElement) {
+          document.exitFullscreen().catch(() => {});
+        } else {
+          document.documentElement.requestFullscreen?.().catch(() => {});
+        }
+      } else if ((e.ctrlKey || e.metaKey) && e.code === 'KeyE') {
         e.preventDefault();
         setIsExportModalOpen(true);
       } else if ((e.ctrlKey || e.metaKey) && e.code === 'KeyI') {
         e.preventDefault();
         mediaInputRef.current?.click();
+      } else if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.code === 'KeyC') {
+        e.preventDefault();
+        const targetClip = currentClip || clips[0];
+        if (targetClip) {
+          setClipboardAttrs(copyClipAttributes(targetClip));
+          showToast(
+            language === 'en'
+              ? `Copied attributes from "${targetClip.name}" (Ctrl+Shift+C)`
+              : `Đã sao chép thuộc tính của "${targetClip.name}" (Ctrl+Shift+C)`
+          );
+        }
+      } else if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.code === 'KeyV') {
+        e.preventDefault();
+        if (clipboardAttrs && (selectedClipId || selectedClipIds.length > 0)) {
+          const targetSet = new Set(
+            selectedClipIds.length > 0 ? selectedClipIds : selectedClipId ? [selectedClipId] : []
+          );
+          commitClips((prev) =>
+            prev.map((c) => (targetSet.has(c.id) ? pasteClipAttributes(c, clipboardAttrs) : c))
+          );
+          showToast(
+            language === 'en'
+              ? 'Pasted clip attributes (Ctrl+Shift+V)'
+              : 'Đã dán thuộc tính clip (Ctrl+Shift+V)'
+          );
+        }
+      } else if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.code === 'KeyS') {
+        e.preventDefault();
+        if (selectedClipId) {
+          commitClips((prev) => extractAudioFromVideoClip(prev, selectedClipId));
+          showToast('Đã trích xuất âm thanh rời xuống Track Âm thanh (Ctrl+Shift+S)!');
+        }
       } else if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.code === 'KeyC') {
         e.preventDefault();
         handleCopySelectedClips();
@@ -2408,6 +2496,9 @@ export default function App() {
         setSelectedClipIds([]);
         setSelectedResourceIds([]);
         setInspectorMode('project_details');
+      } else if (e.altKey && e.code === 'KeyK') {
+        e.preventDefault();
+        handleToggleKeyframe('Biến đổi (Transform)');
       } else if (e.altKey && e.code === 'KeyG') {
         e.preventDefault();
         const targetIds = new Set(
@@ -2430,10 +2521,37 @@ export default function App() {
       } else if (e.code === 'Space') {
         e.preventDefault();
         setIsPlaying((p) => !p);
+      } else if (e.code === 'KeyB' && (e.ctrlKey || e.metaKey) && e.shiftKey) {
+        e.preventDefault();
+        commitClips((prev) => splitClipAtPlayhead(prev, playheadSec, null));
+        showToast('Đã tách tất cả các rãnh tại Playhead (Ctrl+Shift+B)!');
       } else if (e.code === 'KeyB' && (e.ctrlKey || e.metaKey)) {
         e.preventDefault();
         commitClips((prev) => splitClipAtPlayhead(prev, playheadSec, selectedClipId));
         /* toast removed */
+      } else if (e.shiftKey && e.code === 'KeyB') {
+        e.preventDefault();
+        commitClips((prev) => freezeFrameAtPlayhead(prev, playheadSec));
+        showToast('Đã đóng băng khung hình (Freeze Frame) tại Playhead!');
+      } else if (e.code === 'ArrowLeft') {
+        e.preventDefault();
+        const step = e.shiftKey ? 5 : 1;
+        setPlayheadSec((s) => Math.max(0, Number((s - step / 30).toFixed(3))));
+      } else if (e.code === 'ArrowRight') {
+        e.preventDefault();
+        const step = e.shiftKey ? 5 : 1;
+        setPlayheadSec((s) => Number((s + step / 30).toFixed(3)));
+      } else if (!e.ctrlKey && !e.metaKey && !e.altKey && e.code === 'KeyJ') {
+        e.preventDefault();
+        setIsPlaying(false);
+        setPlayheadSec((s) => Math.max(0, Number((s - 1).toFixed(2))));
+      } else if (!e.ctrlKey && !e.metaKey && !e.altKey && e.code === 'KeyK') {
+        e.preventDefault();
+        setIsPlaying((p) => !p);
+      } else if (!e.ctrlKey && !e.metaKey && !e.altKey && e.code === 'KeyL') {
+        e.preventDefault();
+        setIsPlaying(false);
+        setPlayheadSec((s) => Number((s + 1).toFixed(2)));
       } else if (e.code === 'KeyQ') {
         e.preventDefault();
         commitClips((prev) => trimClipStartToPlayhead(prev, playheadSec, selectedClipId, snapEnabled));
@@ -3882,8 +4000,86 @@ export default function App() {
     /* toast removed */
   };
 
-  // AI Scene Cut handler ("Bắt đầu cắt clip")
-  const handleRunAiSceneSplit = (cfg: {
+  // Live Microphone Voiceover Recorder (Track 1 Audio)
+  const handleToggleVoiceoverRecording = async () => {
+    if (isRecordingVoiceover && voiceoverRecorderRef.current) {
+      voiceoverRecorderRef.current.stop();
+      setIsRecordingVoiceover(false);
+      return;
+    }
+
+    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
+      showToast('Trình duyệt không hỗ trợ thu âm trực tiếp từ Micro!');
+      return;
+    }
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const chunks: BlobPart[] = [];
+      const recorder = new MediaRecorder(stream);
+      voiceoverRecorderRef.current = recorder;
+      const startTs = Date.now();
+      const insertAtSec = Number(playheadSec.toFixed(2));
+
+      recorder.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) chunks.push(ev.data);
+      };
+      recorder.onstop = () => {
+        stream.getTracks().forEach((t) => t.stop());
+        const blob = new Blob(chunks, { type: recorder.mimeType || 'audio/webm' });
+        const url = URL.createObjectURL(blob);
+        const dur = Number(Math.max(1.0, (Date.now() - startTs) / 1000).toFixed(2));
+        const name = `Voiceover_${new Date().toLocaleTimeString('vi-VN').replace(/:/g, '')}.webm`;
+
+        setMediaCards((prev) => [
+          {
+            id: `vo-card-${Date.now()}`,
+            name,
+            duration: dur,
+            timeLabel: formatTimecode(dur),
+            type: 'audio',
+            added: true,
+            gradient: 'linear-gradient(135deg, #0284C7 0%, #0EA5E9 100%)',
+            mediaUrl: url,
+          },
+          ...prev,
+        ]);
+
+        commitClips((prev) => [
+          ...prev,
+          {
+            id: `vo-${Date.now()}`,
+            name,
+            filePath: `C:/Audio/${name}`,
+            trackIndex: 1,
+            mediaKind: 'audio',
+            startTime: insertAtSec,
+            duration: dur,
+            sourceDuration: dur,
+            sourceIn: 0,
+            speed: 1.0,
+            volume: 100,
+            flipH: false,
+            cropRatio: 1.0,
+            scale: 100,
+            colorHex: '#0EA5E9',
+            mediaUrl: url,
+          },
+        ]);
+        showToast(`Đã lưu bản thu âm "${name}" (${dur.toFixed(1)}s) vào rãnh Âm thanh!`);
+      };
+
+      recorder.start(200);
+      setIsRecordingVoiceover(true);
+      showToast('Đang thu âm lồng tiếng từ Micro... Bấm nút Micro lần nữa để dừng.');
+    } catch {
+      setIsRecordingVoiceover(false);
+      showToast('Không thể truy cập Microphone — vui lòng cấp quyền Micro trong trình duyệt.');
+    }
+  };
+
+  // AI Scene Cut handler ("Bắt đầu cắt clip" - Pixel histogram delta detection + interval fallback)
+  const handleRunAiSceneSplit = async (cfg: {
     mode: 'auto_scene' | 'fixed_interval';
     sensitivity: number;
     intervalSec: number;
@@ -3897,50 +4093,149 @@ export default function App() {
         : clips.find((c) => c.trackIndex === 0);
 
     const sourceName = baseClip ? baseClip.name.replace(/\.[^.]+$/, '') : 'Movie_Master';
-    const count = cfg.mode === 'auto_scene' ? Math.max(4, Math.round(cfg.sensitivity / 6)) : 6;
     const palette = ['#0D9488', '#0284C7', '#7C3AED', '#D97706', '#059669', '#E11D48'];
+    const totalDur = Math.max(3, baseClip?.sourceDuration || baseClip?.duration || 16);
+
+    const detectedBoundaries: Array<{ startIn: number; dur: number }> = [];
+
+    if (
+      cfg.mode === 'auto_scene' &&
+      baseClip?.mediaUrl &&
+      baseClip.mediaKind !== 'image' &&
+      !(/\.(png|jpe?g|webp|gif|bmp|svg)$/i.test(baseClip.name))
+    ) {
+      try {
+        const video = document.createElement('video');
+        video.muted = true;
+        video.playsInline = true;
+        video.crossOrigin = 'anonymous';
+        video.src = baseClip.mediaUrl;
+        await new Promise<void>((resolve, reject) => {
+          const timer = window.setTimeout(() => reject(new Error('timeout')), 4500);
+          video.onloadedmetadata = () => {
+            window.clearTimeout(timer);
+            resolve();
+          };
+          video.onerror = () => {
+            window.clearTimeout(timer);
+            reject(new Error('load_error'));
+          };
+        });
+
+        const probeDur = Math.min(video.duration || totalDur, 120);
+        const canvas = document.createElement('canvas');
+        canvas.width = 48;
+        canvas.height = 27;
+        const ctx = canvas.getContext('2d', { willReadFrequently: true });
+        if (ctx && probeDur > 1.2) {
+          const sampleStep = Math.max(0.4, Math.min(1.2, probeDur / 32));
+          const cutThreshold = Math.max(14, 54 - cfg.sensitivity * 0.38);
+          let prevData: Uint8ClampedArray | null = null;
+          const cutPoints: number[] = [0];
+
+          for (let t = 0.2; t < probeDur - 0.5; t += sampleStep) {
+            video.currentTime = t;
+            await new Promise<void>((res) => {
+              const tid = window.setTimeout(res, 220);
+              video.onseeked = () => {
+                window.clearTimeout(tid);
+                res();
+              };
+            });
+            ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+            const curr = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+            if (prevData) {
+              let diffSum = 0;
+              const pxCount = canvas.width * canvas.height;
+              for (let k = 0; k < curr.length; k += 4) {
+                diffSum +=
+                  (Math.abs(curr[k] - prevData[k]) +
+                    Math.abs(curr[k + 1] - prevData[k + 1]) +
+                    Math.abs(curr[k + 2] - prevData[k + 2])) /
+                  3;
+              }
+              const meanDiff = diffSum / pxCount;
+              const lastCut = cutPoints[cutPoints.length - 1];
+              if (meanDiff >= cutThreshold && t - lastCut >= 1.2) {
+                cutPoints.push(Number(t.toFixed(2)));
+              }
+            }
+            prevData = new Uint8ClampedArray(curr);
+          }
+
+          if (cutPoints.length > 1) {
+            cutPoints.push(Number(probeDur.toFixed(2)));
+            for (let i = 0; i < cutPoints.length - 1; i++) {
+              const d = Number((cutPoints[i + 1] - cutPoints[i]).toFixed(2));
+              if (d >= 0.6) {
+                detectedBoundaries.push({ startIn: cutPoints[i], dur: d });
+              }
+            }
+          }
+        }
+        video.src = '';
+      } catch {
+        // Fallback below if video seeking fails
+      }
+    }
+
+    if (detectedBoundaries.length === 0) {
+      const targetCount =
+        cfg.mode === 'auto_scene' ? Math.max(3, Math.round(cfg.sensitivity / 12)) : 6;
+      let srcCursor = 0;
+      for (let i = 1; i <= targetCount; i++) {
+        const sliceDur =
+          cfg.mode === 'auto_scene'
+            ? Number(Math.max(1.5, totalDur / targetCount).toFixed(2))
+            : cfg.randomRange
+            ? Number(
+                (cfg.minSec + Math.random() * Math.max(0.2, cfg.maxSec - cfg.minSec)).toFixed(1)
+              )
+            : cfg.intervalSec;
+        detectedBoundaries.push({
+          startIn: Number((srcCursor % totalDur).toFixed(2)),
+          dur: sliceDur,
+        });
+        srcCursor += sliceDur;
+      }
+    }
 
     let cursor = clips
       .filter((c) => c.trackIndex === 0)
       .reduce((acc, c) => Math.max(acc, c.startTime + c.duration), 0);
 
-    const newClips: TimelineClip[] = [];
-    for (let i = 1; i <= count; i++) {
-      const sliceDur =
-        cfg.mode === 'auto_scene'
-          ? Number((2.2 + ((i * 1.3) % 2.8)).toFixed(1))
-          : cfg.randomRange
-          ? Number(
-              (cfg.minSec + Math.random() * Math.max(0.2, cfg.maxSec - cfg.minSec)).toFixed(1)
-            )
-          : cfg.intervalSec;
-
-      newClips.push({
-        id: `scene-${Date.now()}-${i}`,
-        name: `${sourceName}_Scene_${String(i).padStart(2, '0')}.mp4`,
-        filePath: `C:/Scenes/${sourceName}_Scene_${String(i).padStart(2, '0')}.mp4`,
+    const newClips: TimelineClip[] = detectedBoundaries.map((seg, idx) => {
+      const clipObj: TimelineClip = {
+        id: `scene-${Date.now()}-${idx + 1}`,
+        name: `${sourceName}_Scene_${String(idx + 1).padStart(2, '0')}.mp4`,
+        filePath: baseClip?.filePath || `C:/Scenes/${sourceName}_Scene_${String(idx + 1).padStart(2, '0')}.mp4`,
         trackIndex: 0,
         startTime: Number(cursor.toFixed(2)),
-        duration: sliceDur,
-        sourceIn: Number(((i - 1) * sliceDur).toFixed(2)),
+        duration: seg.dur,
+        sourceIn: seg.startIn,
+        sourceDuration: baseClip?.sourceDuration || totalDur,
         speed: 1.0,
         volume: 100,
         flipH: false,
         cropRatio: 1.0,
         scale: 100,
-        colorHex: palette[i % palette.length],
+        colorHex: palette[idx % palette.length],
         mediaUrl: baseClip?.mediaUrl,
         thumbnailUrl: baseClip?.thumbnailUrl,
-      });
-      cursor += sliceDur;
-    }
+        mediaWidth: baseClip?.mediaWidth,
+        mediaHeight: baseClip?.mediaHeight,
+        nativeAspectRatio: baseClip?.nativeAspectRatio,
+      };
+      cursor += seg.dur;
+      return clipObj;
+    });
 
     commitClips((prev) => {
       const next = [...prev, ...newClips];
       setRangeEndIndex(next.filter((c) => c.trackIndex === 0).length);
       return next;
     });
-    /* toast removed */
+    showToast(`Đã tách ${newClips.length} phân cảnh tự động lên Timeline!`);
   };
 
   // CapCut Draft JSON & FFmpeg Command previews
@@ -4841,6 +5136,36 @@ export default function App() {
         onChange={handleImportTdoCutProjectFile}
         className="hidden"
       />
+      <input
+        ref={lutInputRef}
+        type="file"
+        accept=".cube,.txt"
+        onChange={async (e) => {
+          const file = e.target.files?.[0];
+          if (!file) return;
+          try {
+            const text = await file.text();
+            const parsed = parseCubeLutToAdjustment(text);
+            pushUndoSnapshot(undefined, 'global:cube-upload');
+            setGlobalAdjustments({
+              enabled: true,
+              brightness: parsed.brightness,
+              contrast: parsed.contrast,
+              saturation: parsed.saturation,
+              sharpen: 12,
+              warmth: parsed.warmth,
+              vignette: 0,
+              lutName: file.name,
+            });
+            showToast(`Đã nạp file 3D LUT "${file.name}" vào Lớp Điều Chỉnh!`);
+          } catch {
+            showToast(`Không thể đọc tệp .cube "${file.name}".`);
+          } finally {
+            e.target.value = '';
+          }
+        }}
+        className="hidden"
+      />
 
       {/* TOP TDO CUT APPLICATION TITLE BAR (Desktop Workstation only, hidden on Home page) */}
       {activeView !== 'home' && !isMobile && (
@@ -4887,7 +5212,6 @@ export default function App() {
                 />
                 <div
                   ref={topMenuPopoverRef}
-                  onMouseLeave={() => setIsTopMenuOpen(false)}
                   className={`absolute left-0 top-9 w-64 rounded-lg shadow-2xl py-1.5 z-50 text-xs backdrop-blur-md border ${
                     themeMode === 'light'
                       ? 'bg-[#FFFFFF] border-[#CBD5E1] text-[#0F172A]'
@@ -4900,7 +5224,6 @@ export default function App() {
                 <button
                   type="button"
                   onClick={async () => {
-                    handleClearAllSampleData();
                     const newId = `project_${Date.now()}`;
                     const nextIdx = subProjects.length + 1;
                     const newName = language === 'en' ? `Project ${nextIdx}` : `Dự án ${nextIdx}`;
@@ -4920,14 +5243,21 @@ export default function App() {
                     setAspectRatio('16:9');
                     setClips([]);
                     setMediaCards([]);
+                    setMarkers([]);
                     setHistoryPast([]);
                     setHistoryFuture([]);
                     setSelectedClipId(null);
                     setSelectedClipIds([]);
+                    setSelectedResourceIds([]);
                     setPlayheadSec(0);
                     setSubProjects((prev) => [newProj, ...prev]);
                     setActiveView('workstation');
                     setIsTopMenuOpen(false);
+                    showToast(
+                      language === 'en'
+                        ? `Created new project "${newName}"!`
+                        : `Đã khởi tạo dự án mới "${newName}"!`
+                    );
                   }}
                   className="w-full px-3 py-1.5 text-left hover:bg-[#00CAE0]/15 hover:text-[#00CAE0] flex items-center justify-between cursor-pointer"
                 >
@@ -5097,6 +5427,21 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => {
+                    setActiveView((v) => (v === 'pyqt_source' ? 'workstation' : 'pyqt_source'));
+                    setIsTopMenuOpen(false);
+                  }}
+                  className="w-full px-3 py-1.5 text-left hover:bg-[#00CAE0]/15 hover:text-[#00CAE0] flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Code2 className="w-3.5 h-3.5 text-[#00CAE0]" />
+                  <span>
+                    {language === 'en'
+                      ? 'Desktop Native Engine (C++ / C# / Python)'
+                      : 'Mã nguồn Engine Desktop (C++ / C# / Python)'}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
                     setActiveView('home');
                     setIsTopMenuOpen(false);
                   }}
@@ -5236,6 +5581,26 @@ export default function App() {
             }`}
           >
             <Layout className="w-3.5 h-3.5" />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveView((v) => (v === 'pyqt_source' ? 'workstation' : 'pyqt_source'))}
+            title={
+              language === 'en'
+                ? 'Native Engine Architecture (C++ / C# / Python)'
+                : 'Xem Mã nguồn Kiến trúc C++ / C# / Python'
+            }
+            aria-label="Mã nguồn C++ C# Python"
+            className={`p-1.5 rounded border transition-all cursor-pointer ${
+              activeView === 'pyqt_source'
+                ? 'bg-[#00CAE0]/20 text-[#00CAE0] border-[#00CAE0]/50'
+                : themeMode === 'light'
+                ? 'bg-[#F1F5F9] hover:bg-[#E2E8F0] text-[#475569] hover:text-[#0F172A] border-[#CBD5E1]'
+                : 'bg-[#1A1B22] hover:bg-[#242630] text-[#D1D5DB] hover:text-white border-[#2D303C] hover:border-[#383C48]'
+            }`}
+          >
+            <Code2 className="w-3.5 h-3.5" />
           </button>
 
           <button
@@ -5515,8 +5880,9 @@ export default function App() {
             const tplName = tpl.name || (language === 'en' ? tpl.titleEn : tpl.titleVi);
             setProjectName(tplName);
             setAspectRatio(tpl.aspectRatio);
-            commitClips((prev) =>
-              prev.map((c) =>
+            commitClips((prev) => {
+              const hasMainClips = prev.some((c) => c.trackIndex === 0);
+              const styledPrev = prev.map((c) =>
                 c.trackIndex === 0
                   ? {
                       ...c,
@@ -5526,14 +5892,109 @@ export default function App() {
                       transitionDuration: 0.6,
                     }
                   : c
-              )
-            );
+              );
+              if (hasMainClips) {
+                return styledPrev;
+              }
+              const starterTitle: TimelineClip = {
+                id: `tpl-txt-${Date.now()}`,
+                name: `Mẫu: ${tplName}`,
+                subtitleText: tplName.toUpperCase(),
+                filePath: '',
+                trackIndex: 2,
+                startTime: 0,
+                duration: 4.5,
+                sourceIn: 0,
+                speed: 1.0,
+                volume: 0,
+                flipH: false,
+                cropRatio: 1.0,
+                scale: 100,
+                colorHex: '#00CAE0',
+                textColor: '#FFFFFF',
+                fontSize: resolveDefaultTextFontSizeByAspectRatio(tpl.aspectRatio),
+                textStrokeWidth: 3,
+                textStrokeColor: '#000000',
+                animIn: 'zoom_in',
+                visualEffect: tpl.effect,
+                filterPreset: tpl.filter,
+              };
+              const starterAdj: TimelineClip = {
+                id: `tpl-adj-${Date.now()}`,
+                name: `Adjustment: ${tpl.filter}`,
+                filePath: '',
+                trackIndex: 3,
+                startTime: 0,
+                duration: 6.0,
+                sourceIn: 0,
+                speed: 1.0,
+                volume: 0,
+                flipH: false,
+                cropRatio: 1.0,
+                scale: 100,
+                colorHex: '#0EA5E9',
+                filterPreset: tpl.filter,
+                visualEffect: tpl.effect,
+              };
+              return [starterAdj, starterTitle, ...styledPrev];
+            });
             setActiveView('workstation');
             showToast(
               language === 'en'
                 ? `Applied template "${tplName}" (${tpl.aspectRatio}) to Timeline!`
                 : `Đã nạp mẫu "${tplName}" (${tpl.aspectRatio}) vào bàn dựng Timeline!`
             );
+          }}
+          onApplyPosterDesign={(poster) => {
+            setProjectName(poster.headline || 'Poster AI');
+            setAspectRatio(poster.ratio);
+            const posterClip: TimelineClip = {
+              id: `poster-txt-${Date.now()}`,
+              name: `Poster: ${poster.headline}`,
+              subtitleText: poster.headline,
+              filePath: '',
+              trackIndex: 2,
+              startTime: 0,
+              duration: 5.0,
+              sourceIn: 0,
+              speed: 1.0,
+              volume: 0,
+              flipH: false,
+              cropRatio: 1.0,
+              scale: 100,
+              colorHex: '#EC4899',
+              textColor: '#FFFFFF',
+              textBold: true,
+              fontSize: resolveDefaultTextFontSizeByAspectRatio(poster.ratio) + 4,
+              textStrokeWidth: 4,
+              textStrokeColor: '#000000',
+              textShadow: true,
+              animIn: 'bounce_combo',
+            };
+            commitClips((prev) => [...prev, posterClip]);
+            setSelectedClipId(posterClip.id);
+            setSelectedClipIds([posterClip.id]);
+            setInspectorMode('clip');
+            setActiveView('workstation');
+            showToast(`Đã tạo thiết kế Poster "${poster.headline}" (${poster.ratio}) trên Timeline!`);
+          }}
+          onBackupProjectsJson={() => {
+            const backupPayload = {
+              exportedAt: new Date().toISOString(),
+              app: 'TDO-CUT',
+              version: 1,
+              projects: subProjects,
+            };
+            const blob = new Blob([JSON.stringify(backupPayload, null, 2)], {
+              type: 'application/json;charset=utf-8',
+            });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = `TDO_CUT_Workspace_Backup_${new Date().toISOString().slice(0, 10)}.json`;
+            a.click();
+            URL.revokeObjectURL(url);
+            showToast(`Đã xuất sao lưu ${subProjects.length} dự án thành tệp JSON!`);
           }}
           onOpenSettings={() => setIsSettingsModalOpen(true)}
           onBackToEditor={() => setActiveView('workstation')}
@@ -5675,7 +6136,26 @@ export default function App() {
             }
             setActiveView('home');
           }}
-          onOpenExport={() => setIsExportModalOpen(true)}
+          onOpenExport={(res) => {
+            if (res) {
+              setMobileExportRes(res === '2k' ? '2K' : res === '4k' ? '4K' : res);
+            }
+            setIsExportModalOpen(true);
+          }}
+          onToggleClipOverlay={(clipId) => {
+            commitClips((prev) =>
+              prev.map((c) =>
+                c.id === clipId
+                  ? { ...c, trackIndex: c.trackIndex === 0 ? 3 : 0 }
+                  : c
+              )
+            );
+            showToast(
+              language === 'en'
+                ? 'Moved clip between Main Track and Overlay!'
+                : 'Đã chuyển clip giữa Rãnh chính và Lớp phủ!'
+            );
+          }}
           onAddMedia={(targetType) => {
             if (targetType === 'video') videoInputRef.current?.click();
             else if (targetType === 'image') imageInputRef.current?.click();
@@ -8299,9 +8779,9 @@ export default function App() {
                             ? 'Bộ lọc Màu Điện Ảnh Hollywood (LUTs)'
                             : subCategoryFilter === 'life'
                             ? 'Bộ lọc Đời Thường, Ẩm Thực & Du Lịch'
-                            : subCategoryFilter === 'bw'
-                            ? 'Bộ lọc Đen Trắng Nghệ Thuật (Noir B&W)'
-                            : 'Kho Bộ Lọc Màu Điện Ảnh (16 mẫu)'}
+                            : subCategoryFilter === 'retro'
+                            ? 'Bộ lọc Cổ điển & Đen Trắng (Retro / Noir)'
+                            : 'Kho Bộ Lọc Màu Điện Ảnh'}
                         </span>
                         <button
                           type="button"
@@ -8433,7 +8913,17 @@ export default function App() {
                       </div>
 
                       {subCategoryFilter === 'lut' ? (
-                        <div data-no-marquee="true" className="grid grid-cols-2 gap-2 pt-1">
+                        <div className="space-y-2 pt-1">
+                          <button
+                            type="button"
+                            data-no-marquee="true"
+                            onClick={() => lutInputRef.current?.click()}
+                            className="w-full py-1.5 px-2.5 rounded border border-dashed border-[#00CAE0]/60 bg-[#00CAE0]/10 hover:bg-[#00CAE0]/20 text-[#00CAE0] font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
+                          >
+                            <Upload className="w-3.5 h-3.5" />
+                            <span>+ Nhập file LUT 3D từ máy (.cube)</span>
+                          </button>
+                          <div data-no-marquee="true" className="grid grid-cols-2 gap-2">
                           {[
                             { name: 'ARRI_LogC_to_Rec709.cube', b: 2, c: 14, s: 8, w: -4, v: 10 },
                             { name: 'Sony_SLog3_CineTone.cube', b: 4, c: 12, s: 10, w: 6, v: 8 },
@@ -8476,6 +8966,7 @@ export default function App() {
                               </div>
                             </button>
                           ))}
+                          </div>
                         </div>
                       ) : subCategoryFilter === 'hsl' ? (
                         <div data-no-marquee="true" className="grid grid-cols-2 gap-2 pt-1">
@@ -8910,20 +9401,14 @@ export default function App() {
                       <div className="flex items-center justify-between gap-2">
                         <button
                           type="button"
-                          onClick={() => {
-                            setProxyEnabled((p) => !p);
-                            setProjectColorSpace((cs) =>
-                              cs === 'Rec.709 SDR' ? 'Rec.2020 HDR' : 'Rec.709 SDR'
-                            );
-                            /* toast removed */
-                          }}
+                          onClick={() => setIsSettingsModalOpen(true)}
                           className={`flex-1 py-1.5 px-3 rounded font-medium cursor-pointer border ${
                             themeMode === 'light'
                               ? 'bg-[#F1F5F9] hover:bg-[#E2E8F0] text-[#0F172A] border-[#CBD5E1]'
                               : 'bg-[#26262F] hover:bg-[#32323E] text-white border-[#3A3A48]'
                           }`}
                         >
-                          Sửa đổi (Modify)
+                          Sửa đổi (Cài đặt & Proxy)
                         </button>
                       </div>
 
@@ -10166,6 +10651,32 @@ export default function App() {
                                   }}
                                 />
                               </div>
+
+                              <label className="flex items-center justify-between py-1 cursor-pointer">
+                                <span className="text-[#A1A1AA]">
+                                  Nền mờ khung dọc (Canvas 9:16 Blur):
+                                </span>
+                                <input
+                                  type="checkbox"
+                                  checked={blurredPadding916}
+                                  onChange={(e) => setBlurredPadding916(e.target.checked)}
+                                  className="accent-[#00CAE0]"
+                                />
+                              </label>
+
+                              <label className="flex items-center justify-between py-1 cursor-pointer">
+                                <span className="text-[#A1A1AA]">
+                                  Theo dõi chuyển động (Motion Track):
+                                </span>
+                                <input
+                                  type="checkbox"
+                                  checked={Boolean(currentClip.motionTracking)}
+                                  onChange={(e) =>
+                                    updateSelectedClipProp('motionTracking', e.target.checked)
+                                  }
+                                  className="accent-[#00CAE0]"
+                                />
+                              </label>
                             </div>
                           </div>
                         )}
@@ -10846,35 +11357,79 @@ export default function App() {
                           </div>
                         )}
 
-                        {(adjustSubTab === 'curves' || adjustSubTab === 'wheel') && (
+                        {adjustSubTab === 'curves' && (
                           <div className="p-2.5 bg-[#121216] border border-[#2B2B34] rounded space-y-2 text-[11px]">
                             <div className="text-[#00CAE0] font-semibold">
-                              {adjustSubTab === 'curves'
-                                ? 'Đường cong RGB (Luma / R / G / B Curves)'
-                                : 'Bánh xe màu Điện ảnh (Shadows / Midtones / Highlights)'}
+                              Đường cong Sáng tối (Luma / Highlights / Shadows)
                             </div>
-                            <div className="flex items-center justify-between gap-1.5">
-                              <span className="text-[#A1A1AA] w-20 shrink-0 truncate">Gamma:</span>
-                              <input
-                                type="range"
-                                min={-100}
-                                max={100}
-                                value={currentClip.contrast ?? 0}
-                                onChange={(e) =>
-                                  updateSelectedClipProp('contrast', Number(e.target.value))
-                                }
-                                className="flex-1 min-w-0 accent-[#00CAE0]"
-                              />
-                              <NumericBoxWithSteppers
-                                value={currentClip.contrast ?? 0}
-                                min={-100}
-                                max={100}
-                                step={1}
-                                widthClass="w-16"
-                                ariaLabel="Cường độ Gamma"
-                                onChange={(val) => updateSelectedClipProp('contrast', val)}
-                              />
+                            {(
+                              [
+                                { key: 'highlight', label: 'Vùng sáng:' },
+                                { key: 'brightness', label: 'Trung tính:' },
+                                { key: 'shadow', label: 'Vùng tối:' },
+                              ] as const
+                            ).map((row) => (
+                              <div key={row.key} className="flex items-center justify-between gap-1.5">
+                                <span className="text-[#A1A1AA] w-20 shrink-0 truncate">{row.label}</span>
+                                <input
+                                  type="range"
+                                  min={-100}
+                                  max={100}
+                                  value={(currentClip[row.key] as number) ?? 0}
+                                  onChange={(e) =>
+                                    updateSelectedClipProp(row.key, Number(e.target.value))
+                                  }
+                                  className="flex-1 min-w-0 accent-[#00CAE0]"
+                                />
+                                <NumericBoxWithSteppers
+                                  value={(currentClip[row.key] as number) ?? 0}
+                                  min={-100}
+                                  max={100}
+                                  step={1}
+                                  widthClass="w-16"
+                                  ariaLabel={row.label}
+                                  onChange={(val) => updateSelectedClipProp(row.key, val)}
+                                />
+                              </div>
+                            ))}
+                          </div>
+                        )}
+
+                        {adjustSubTab === 'wheel' && (
+                          <div className="p-2.5 bg-[#121216] border border-[#2B2B34] rounded space-y-2 text-[11px]">
+                            <div className="text-[#00CAE0] font-semibold">
+                              Bánh xe cân bằng màu (Temp / Tint / Contrast)
                             </div>
+                            {(
+                              [
+                                { key: 'warmth', label: 'Nhiệt màu:' },
+                                { key: 'tint', label: 'Sắc thái:' },
+                                { key: 'contrast', label: 'Gamma:' },
+                              ] as const
+                            ).map((row) => (
+                              <div key={row.key} className="flex items-center justify-between gap-1.5">
+                                <span className="text-[#A1A1AA] w-20 shrink-0 truncate">{row.label}</span>
+                                <input
+                                  type="range"
+                                  min={-100}
+                                  max={100}
+                                  value={(currentClip[row.key] as number) ?? 0}
+                                  onChange={(e) =>
+                                    updateSelectedClipProp(row.key, Number(e.target.value))
+                                  }
+                                  className="flex-1 min-w-0 accent-[#00CAE0]"
+                                />
+                                <NumericBoxWithSteppers
+                                  value={(currentClip[row.key] as number) ?? 0}
+                                  min={-100}
+                                  max={100}
+                                  step={1}
+                                  widthClass="w-16"
+                                  ariaLabel={row.label}
+                                  onChange={(val) => updateSelectedClipProp(row.key, val)}
+                                />
+                              </div>
+                            ))}
                           </div>
                         )}
                       </div>
@@ -11072,8 +11627,8 @@ export default function App() {
                 commitClips((prev) => splitClipAtPlayhead(prev, timeSec, clipId));
                 /* toast removed */
               }}
-              onDeleteSelected={() => {
-                handleDeleteMediaCardsAndClips();
+              onDeleteSelected={(overrideClipId) => {
+                handleDeleteMediaCardsAndClips(overrideClipId ? [overrideClipId] : undefined);
               }}
               onShuffleRange={() => {
                 commitClips((prev) =>
@@ -11320,14 +11875,25 @@ export default function App() {
                   setPreviewQuality('full');
                   /* toast removed */
                 } else if (action === 'prerender') {
-                  showToast('Đã kết xuất trước (Pre-render) toàn bộ Timeline mượt 60 FPS!');
+                  if (currentClip?.autoCutout) warmUpBackgroundSegmenter();
+                  setPreviewQuality('full');
+                  showToast('Đã tối ưu bộ nhớ đệm & nâng chất lượng Preview mượt!');
+                } else if (action === 'canvas') {
+                  if (targetId) {
+                    setSelectedClipId(targetId);
+                    setSelectedClipIds([targetId]);
+                  }
+                  setInspectorMode('clip');
+                  setInspectorTab('video');
+                  setVideoSubTab('basic');
                 } else if (action === 'transcript') {
                   setTopLeftCategory('captions');
                   handleGenerateAutoCaptions();
                 } else if (action === 'ai_edit') {
                   setIsMatrixModalOpen(true);
                 } else if (action === 'multicam') {
-                  /* toast removed */
+                  setBlurredPadding916((b) => !b);
+                  showToast('Đã chuyển chế độ khung hình Nền mờ / Đa lớp Canvas!');
                 } else if (action === 'save_preset') {
                   handleSaveSubProject(`Preset_${currentClip?.name || 'Custom'}`);
                 } else if (action === 'open_location') {
@@ -11368,9 +11934,8 @@ export default function App() {
                   },
                 ]);
               }}
-              onStartVoiceover={() =>
-                handleAddSynthesizedSfx('beep', 'Voiceover_Marker', 2.0)
-              }
+              isRecordingVoiceover={isRecordingVoiceover}
+              onStartVoiceover={handleToggleVoiceoverRecording}
               onAddMarker={() => {
                 const newMarker: TimelineMarker = {
                   id: `mk-${Date.now()}`,
@@ -11961,6 +12526,11 @@ export default function App() {
         projectName={projectName}
         aspectRatio={aspectRatio}
         clips={clips}
+        trackHidden={trackHidden}
+        trackMuted={trackMuted}
+        globalAdjustments={globalAdjustments}
+        blurredPadding916={blurredPadding916}
+        initialResolution={mobileExportRes}
         antiDetect={antiDetect}
         onUpdateAntiDetect={(patch) => {
           pushUndoSnapshot(undefined, 'antidetect:modal');

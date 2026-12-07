@@ -1,10 +1,10 @@
 /**
-import { warmUpBackgroundSegmenter } from '../utils/backgroundCutout';
  * @license
  * SPDX-License-Identifier: Apache-2.0
  */
 
 import React, { useState, useMemo, useRef, useEffect, useCallback } from 'react';
+import { warmUpBackgroundSegmenter } from '../utils/backgroundCutout';
 import {
   X,
   Upload,
@@ -127,7 +127,7 @@ export interface MobileWorkstationProps {
   onSetPreviewQuality: (q: PreviewQualityOption) => void;
   onToggleTheme: () => void;
   onExitToHome: () => void;
-  onOpenExport: () => void;
+  onOpenExport: (res?: '720p' | '1080p' | '2k' | '4k') => void;
   onAddMedia: (targetType?: 'video' | 'image' | 'audio' | 'all') => void;
   onDropResource: (
     payload: TimelineDragPayload,
@@ -171,7 +171,6 @@ export interface MobileWorkstationProps {
 }
 
 export type MobileDrawerType =
-  | 'edit'
   | 'audio'
   | 'text'
   | 'text_edit'
@@ -184,41 +183,7 @@ export type MobileDrawerType =
   | 'adjust'
   | 'speed'
   | 'volume'
-  | 'animation'
   | null;
-
-// Transition Catalog Definitions with Category & Color Swatches
-const MOBILE_TRANSITION_ITEMS: Array<{
-  id: TransitionPresetType;
-  label: string;
-  category: 'hottrend' | 'overlay' | 'camera' | 'fade' | 'basic';
-  dur: number;
-  icon: string;
-  swatch: string;
-}> = [
-  { id: 'none', label: 'Không chuyển tiếp', category: 'basic', dur: 0.5, icon: '⊘', swatch: 'linear-gradient(135deg, #181920 0%, #252834 100%)' },
-  // Hottrend
-  { id: 'zoom_in', label: 'Bóng bóng mờ (Zoom In)', category: 'hottrend', dur: 0.6, icon: '🔍', swatch: 'linear-gradient(135deg, #1E1B4B 0%, #4338CA 50%, #6366F1 100%)' },
-  { id: 'white_flash', label: 'Chớp sáng (White Flash)', category: 'hottrend', dur: 0.4, icon: '⚡', swatch: 'linear-gradient(135deg, #FEF08A 0%, #F59E0B 50%, #EF4444 100%)' },
-  { id: 'glitch', label: 'Nhiễu hạt (Glitch FX)', category: 'hottrend', dur: 0.5, icon: '👾', swatch: 'linear-gradient(135deg, #052E16 0%, #16A34A 50%, #4ADE80 100%)' },
-  { id: 'spin', label: 'Xoay tròn 360°', category: 'hottrend', dur: 0.7, icon: '🔄', swatch: 'linear-gradient(135deg, #311042 0%, #7E22CE 50%, #C084FC 100%)' },
-  { id: 'whip_pan', label: 'Lia máy (Whip Pan)', category: 'hottrend', dur: 0.4, icon: '💨', swatch: 'linear-gradient(135deg, #0C4A6E 0%, #0284C7 50%, #38BDF8 100%)' },
-  // Lớp phủ (Overlay)
-  { id: 'cross_dissolve', label: 'Hòa tan chéo (Cross)', category: 'overlay', dur: 0.8, icon: '🌫️', swatch: 'linear-gradient(135deg, #0F172A 0%, #334155 50%, #64748B 100%)' },
-  { id: 'black_fade', label: 'Mờ đen (Dip to Black)', category: 'overlay', dur: 0.7, icon: '⬛', swatch: 'linear-gradient(135deg, #000000 0%, #18181B 100%)' },
-  { id: 'overlay', label: 'Chồng lớp (Overlay Blend)', category: 'overlay', dur: 0.6, icon: '🔲', swatch: 'linear-gradient(135deg, #1E293B 0%, #0EA5E9 100%)' },
-  { id: 'wipe_split', label: 'Quét tách đôi', category: 'overlay', dur: 0.5, icon: '↔️', swatch: 'linear-gradient(135deg, #701A75 0%, #D946EF 100%)' },
-  { id: 'clock_sweep', label: 'Kim đồng hồ quay', category: 'overlay', dur: 0.8, icon: '⏱️', swatch: 'linear-gradient(135deg, #831843 0%, #F43F5E 100%)' },
-  // Chuyển động camera
-  { id: 'pull_out', label: 'Thu xa (Pull Out)', category: 'camera', dur: 0.6, icon: '🔎', swatch: 'linear-gradient(135deg, #1F2937 0%, #374151 50%, #60A5FA 100%)' },
-  { id: 'roll_shutter', label: 'Cuộn trập (Roll)', category: 'camera', dur: 0.6, icon: '🌀', swatch: 'linear-gradient(135deg, #134E4A 0%, #0D9488 50%, #2DD4BF 100%)' },
-  { id: 'push_up', label: 'Đẩy lên trên', category: 'camera', dur: 0.5, icon: '⬆️', swatch: 'linear-gradient(135deg, #431407 0%, #EA580C 100%)' },
-  { id: 'slide_left', label: 'Trượt sang trái', category: 'camera', dur: 0.5, icon: '⬅️', swatch: 'linear-gradient(135deg, #3B0764 0%, #9333EA 100%)' },
-  // Mờ dần & Cháy sáng
-  { id: 'blur', label: 'Mờ ảo quang sai', category: 'fade', dur: 0.6, icon: '🔮', swatch: 'linear-gradient(135deg, #172554 0%, #2563EB 100%)' },
-  { id: 'film_burn', label: 'Cháy sáng phim nhựa', category: 'fade', dur: 0.5, icon: '🎞️', swatch: 'linear-gradient(135deg, #7C2D12 0%, #F97316 50%, #FDE047 100%)' },
-  { id: 'rgb_split', label: 'Tách sắc 3D RGB', category: 'fade', dur: 0.5, icon: '🕶️', swatch: 'linear-gradient(135deg, #1E1B4B 0%, #EC4899 50%, #06B6D4 100%)' },
-];
 
 export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
   clips,
@@ -337,6 +302,8 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
   // Touch Timeline Drag Ref
   const timelineScrollRef = useRef<HTMLDivElement>(null);
   const isDraggingTimeline = useRef(false);
+  const isMomentumScrollingRef = useRef(false);
+  const scrollIdleTimerRef = useRef<number | null>(null);
   const isProgrammaticScrollRef = useRef(false);
   const lastProgrammaticScrollTimeRef = useRef(0);
   const dragStartX = useRef(0);
@@ -350,9 +317,9 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
     [clips]
   );
 
-  // Audio clips (Track 1)
+  // Audio clips (Track 1 + Track 7 TTS)
   const audioClips = useMemo(
-    () => clips.filter((c) => c.trackIndex === 1).sort((a, b) => a.startTime - b.startTime),
+    () => clips.filter((c) => c.trackIndex === 1 || c.trackIndex === 7).sort((a, b) => a.startTime - b.startTime),
     [clips]
   );
 
@@ -402,9 +369,16 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
     return lanes;
   }, [textClips]);
 
-  // Sticker clips (Track 3)
+  // Sticker clips (pure sticker items, excluding Track 3 PIP media overlays & Adjustment layers)
   const stickerClips = useMemo(
-    () => clips.filter((c) => c.trackIndex === 3 || Boolean(c.stickerEmoji)).sort((a, b) => a.startTime - b.startTime),
+    () =>
+      clips
+        .filter(
+          (c) =>
+            Boolean(c.stickerEmoji) ||
+            (c.trackIndex === 3 && !c.mediaUrl && !c.thumbnailUrl && !c.name?.startsWith('Adjustment'))
+        )
+        .sort((a, b) => a.startTime - b.startTime),
     [clips]
   );
 
@@ -537,9 +511,18 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
       isProgrammaticScrollRef.current = false;
       return;
     }
-    // 3. Only sync from scroll to playhead when user is actively touching or dragging the timeline
-    if (!isDraggingTimeline.current && !hasDragged.current) {
+    // 3. Only sync from scroll to playhead when user is actively touching or dragging/momentum scrolling
+    if (!isDraggingTimeline.current && !hasDragged.current && !isMomentumScrollingRef.current) {
       return;
+    }
+    if (scrollIdleTimerRef.current !== null) {
+      window.clearTimeout(scrollIdleTimerRef.current);
+      scrollIdleTimerRef.current = window.setTimeout(() => {
+        isDraggingTimeline.current = false;
+        hasDragged.current = false;
+        isMomentumScrollingRef.current = false;
+        scrollIdleTimerRef.current = null;
+      }, 220);
     }
     const el = timelineScrollRef.current;
     if (!el) return;
@@ -553,6 +536,11 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
 
   // Handle Touch Scrubbing & 2-finger Pinch-to-zoom on Timeline
   const handleTouchStart = (e: React.TouchEvent) => {
+    if (scrollIdleTimerRef.current !== null) {
+      window.clearTimeout(scrollIdleTimerRef.current);
+      scrollIdleTimerRef.current = null;
+    }
+    isMomentumScrollingRef.current = false;
     if (e.touches.length === 2) {
       isDraggingTimeline.current = false;
       isPinchingTimeline.current = true;
@@ -603,11 +591,19 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
       if (wasPinchingTimeline.current) {
         wasPinchingTimeline.current = false;
       }
-      // Allow brief trailing momentum scroll to settle before disarming drag flag
-      window.setTimeout(() => {
+      if (hasDragged.current) {
+        isMomentumScrollingRef.current = true;
+      }
+      // Allow inertial scroll momentum to finish before disarming drag state
+      if (scrollIdleTimerRef.current !== null) {
+        window.clearTimeout(scrollIdleTimerRef.current);
+      }
+      scrollIdleTimerRef.current = window.setTimeout(() => {
         isDraggingTimeline.current = false;
         hasDragged.current = false;
-      }, 150);
+        isMomentumScrollingRef.current = false;
+        scrollIdleTimerRef.current = null;
+      }, 240);
     }
   };
 
@@ -1761,7 +1757,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
   useEffect(() => {
     const el = timelineScrollRef.current;
     if (!el) return;
-    if (isDraggingTimeline.current || isPinchingTimeline.current) return;
+    if (isDraggingTimeline.current || isPinchingTimeline.current || isMomentumScrollingRef.current) return;
     const targetScroll = Math.round(playheadSec * pxPerSec);
     if (Math.abs(el.scrollLeft - targetScroll) >= 1) {
       isProgrammaticScrollRef.current = true;
@@ -1784,16 +1780,17 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
       const target = currentClip || videoClips[1] || videoClips[0];
       if (target) {
         setTargetTransitionClipId(target.id);
-        onUpdateClipProp('transitionType', type);
-        onUpdateClipProp('transitionDuration', transitionDuration);
+        onSelectClip(target.id);
+        onUpdateClipProp('transitionType', type, target.id);
+        onUpdateClipProp('transitionDuration', transitionDuration, target.id);
       }
       return;
     }
     const target = clips.find((c) => c.id === targetTransitionClipId);
     if (target) {
       onSelectClip(target.id);
-      onUpdateClipProp('transitionType', type);
-      onUpdateClipProp('transitionDuration', transitionDuration);
+      onUpdateClipProp('transitionType', type, target.id);
+      onUpdateClipProp('transitionDuration', transitionDuration, target.id);
     }
   };
 
@@ -1995,7 +1992,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
           {/* Export Button */}
           <button
             type="button"
-            onClick={onOpenExport}
+            onClick={() => onOpenExport(exportRes)}
             className="flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#00CAE0] hover:bg-[#00D8EE] active:bg-[#00B8CE] text-[#071013] font-bold text-xs shadow-sm cursor-pointer active:scale-95 transition-all"
           >
             <Upload className="w-3.5 h-3.5 stroke-[2.5]" />
@@ -2007,7 +2004,14 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
       {/* 2. REAL-TIME PLAYER CANVAS AREA (Edge-to-edge, full screen mobile canvas) */}
       <div
         className="flex-1 relative flex items-center justify-center min-h-0 overflow-hidden bg-black w-full"
-        onClick={videoClips.length > 0 ? handlePlayToggle : undefined}
+        onClick={(e) => {
+          if (videoClips.length === 0) return;
+          const targetEl = e.target as HTMLElement | null;
+          if (targetEl?.closest('button, input, textarea, select, [data-canvas-interactive="true"]')) {
+            return;
+          }
+          handlePlayToggle();
+        }}
       >
         <div className="w-full h-full flex items-center justify-center p-0">
           {videoClips.length === 0 ? (
@@ -2335,12 +2339,24 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                                 }
                               : {}),
                           }}
-                          onTouchStart={(e) => startReorderTimer(clip, e.touches[0].clientX, e.touches[0].clientY)}
-                          onTouchMove={(e) => checkCancelReorder(e.touches[0].clientX, e.touches[0].clientY)}
+                          onTouchStart={(e) => {
+                            if (e.touches.length === 1) {
+                              startReorderTimer(clip, e.touches[0].clientX, e.touches[0].clientY);
+                            } else {
+                              cancelReorderTimer();
+                            }
+                          }}
+                          onTouchMove={(e) => {
+                            if (e.touches.length === 1) {
+                              checkCancelReorderTimer(e.touches[0].clientX, e.touches[0].clientY);
+                            } else {
+                              cancelReorderTimer();
+                            }
+                          }}
                           onTouchEnd={cancelReorderTimer}
                           onTouchCancel={cancelReorderTimer}
                           onMouseDown={(e) => startReorderTimer(clip, e.clientX, e.clientY)}
-                          onMouseMove={(e) => checkCancelReorder(e.clientX, e.clientY)}
+                          onMouseMove={(e) => checkCancelReorderTimer(e.clientX, e.clientY)}
                           onMouseUp={cancelReorderTimer}
                           onClick={(e) => {
                             e.stopPropagation();
@@ -3359,8 +3375,9 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                 onChange={(e) => {
                   const val = Number(e.target.value);
                   setTransitionDuration(val);
-                  if (targetTransitionClipId) {
-                    onUpdateClipProp('transitionDuration', val);
+                  const targetId = targetTransitionClipId || currentClip?.id || videoClips[1]?.id || videoClips[0]?.id;
+                  if (targetId) {
+                    onUpdateClipProp('transitionDuration', val, targetId);
                   }
                 }}
                 className="flex-1 accent-[#00CAE0] h-1.5 cursor-pointer"
@@ -3578,6 +3595,24 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
               </button>
             </div>
 
+            {/* Search Bar */}
+            <div className="px-3 pt-2 shrink-0">
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 text-[#94A3B8] absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={audioSearch}
+                  onChange={(e) => setAudioSearch(e.target.value)}
+                  placeholder={isEn ? 'Search sounds, SFX, BGM...' : 'Tìm nhạc nền, SFX, TikTok...'}
+                  className={`w-full pl-8 pr-3 py-1.5 rounded-lg text-xs border outline-none ${
+                    isLight
+                      ? 'bg-[#F1F5F9] border-[#CBD5E1] text-[#0F172A]'
+                      : 'bg-[#101219] border-[#2C2E3C] text-white'
+                  }`}
+                />
+              </div>
+            </div>
+
             {/* Category Tabs */}
             <div className="flex items-center gap-2 overflow-x-auto no-scrollbar px-3 py-2 border-b border-inherit shrink-0">
               {(
@@ -3617,9 +3652,15 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
 
             {/* Audio Items List (Image 1 right) */}
             <div className="flex-1 overflow-y-auto p-3 space-y-2">
-              {SFX_LIBRARY.filter(
-                (s) => audioCategory === 'all' || s.subCat === audioCategory
-              ).map((sfx) => {
+              {SFX_LIBRARY.filter((s) => {
+                const catMatch = audioCategory === 'all' || s.subCat === audioCategory;
+                const q = audioSearch.trim().toLowerCase();
+                if (!q) return catMatch;
+                return (
+                  catMatch &&
+                  (s.label.toLowerCase().includes(q) || s.category.toLowerCase().includes(q))
+                );
+              }).map((sfx) => {
                 const isPlayingThis = activePlayingAudioId === sfx.id;
                 return (
                   <div
@@ -3862,8 +3903,11 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                   <div className="grid grid-cols-3 gap-2">
                     <button
                       type="button"
+                      disabled={isGeneratingTts}
                       onClick={onRunBatchTts}
-                      className="col-span-2 py-2 px-3 rounded-lg bg-[#00CAE0] text-[#090D12] font-bold text-xs cursor-pointer"
+                      className={`col-span-2 py-2 px-3 rounded-lg bg-[#00CAE0] text-[#090D12] font-bold text-xs ${
+                        isGeneratingTts ? 'opacity-60 cursor-wait' : 'cursor-pointer'
+                      }`}
                     >
                       {isGeneratingTts ? 'Đang tạo file âm thanh...' : 'Tạo giọng nói lên Timeline'}
                     </button>
@@ -4655,7 +4699,10 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                   key={f.uid}
                   type="button"
                   onClick={() => {
-                    onUpdateClipProp('filterPreset', f.id);
+                    const targetId = selectedClipId || currentClip?.id || videoClips[0]?.id;
+                    if (targetId) {
+                      onUpdateClipProp('filterPreset', f.id, targetId);
+                    }
                     setActiveDrawer(null);
                   }}
                   className="flex flex-col items-center gap-1.5 cursor-pointer active:scale-95 transition-transform"

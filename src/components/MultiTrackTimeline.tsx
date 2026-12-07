@@ -71,6 +71,7 @@ import {
   getFlagGraphicDataUrl,
   extractFlagIsoCode,
 } from '../utils/timelineEngine';
+import { webAudioEngine } from '../utils/webAudioSynthesizer';
 
 interface MultiTrackTimelineProps {
   clips: TimelineClip[];
@@ -103,7 +104,7 @@ interface MultiTrackTimelineProps {
   onToolModeChange?: (mode: 'select' | 'razor') => void;
   onSplitAtPlayhead: () => void;
   onSplitAtExactTime?: (clipId: string, timeSec: number) => void;
-  onDeleteSelected: () => void;
+  onDeleteSelected: (overrideClipId?: string) => void;
   onShuffleRange: () => void;
   onBatchTrim: (targetSec: number | [number, number]) => void;
   onRangeStartChange: (val: number) => void;
@@ -142,6 +143,7 @@ interface MultiTrackTimelineProps {
   onCaptureCover: () => void;
   onAddQuickClip: () => void;
   onStartVoiceover?: () => void;
+  isRecordingVoiceover?: boolean;
   onAddMarker?: () => void;
   onCycleMarkerColor?: (markerId: string) => void;
   onAutoBeats?: (mode?: 'beat1' | 'beat2' | 'clear') => void;
@@ -171,6 +173,7 @@ interface MultiTrackTimelineProps {
   onQuickAiAction?: (
     action:
       | 'crop'
+      | 'canvas'
       | 'filler_words'
       | 'noise_reduction'
       | 'auto_cutout'
@@ -271,6 +274,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
   onCaptureCover,
   onAddQuickClip,
   onStartVoiceover,
+  isRecordingVoiceover = false,
   onAddMarker,
   onCycleMarkerColor,
   onAutoBeats,
@@ -312,6 +316,29 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
   language = 'vi',
   themeMode = 'dark',
 }) => {
+  const [audioMeter, setAudioMeter] = useState<{ leftPct: number; rightPct: number }>({
+    leftPct: 14,
+    rightPct: 12,
+  });
+
+  useEffect(() => {
+    if (!isPlaying) {
+      setAudioMeter({ leftPct: 14, rightPct: 12 });
+      return;
+    }
+    let rafId = 0;
+    const tick = () => {
+      const levels = webAudioEngine.getRealtimeMeterLevels();
+      setAudioMeter({
+        leftPct: Math.max(16, levels.leftPct),
+        rightPct: Math.max(14, levels.rightPct),
+      });
+      rafId = requestAnimationFrame(tick);
+    };
+    rafId = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(rafId);
+  }, [isPlaying]);
+
   const onClearMarkInOut = rawClearMarkInOut || onClearInOutRange;
   const isLight = themeMode === 'light';
   const tbBtnClass = isLight
@@ -1244,8 +1271,8 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
       trackIndex !== undefined ? trackIndex : getTrackIdAtClientY(e.clientY) ?? 0;
     const clickedSec = clientXToSeconds(e.clientX);
     setEmptyContextMenu({
-      x: Math.min(window.innerWidth - 230, e.clientX),
-      y: Math.min(window.innerHeight - 240, e.clientY),
+      x: Math.max(12, Math.min(window.innerWidth - 230, e.clientX)),
+      y: Math.max(12, Math.min(window.innerHeight - 240, e.clientY)),
       trackIndex: resolvedTrack,
       timeSec: clickedSec,
     });
@@ -1304,11 +1331,11 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
               title={
                 toolMode === 'select'
                   ? language === 'en'
-                    ? 'Selection Tool (V / A)'
-                    : 'Công cụ Chọn (Phím V / A)'
+                    ? 'Selection Tool (A)'
+                    : 'Công cụ Chọn (Phím A)'
                   : language === 'en'
-                  ? 'Razor Blade Cut Mode (C / B)'
-                  : 'Dao cắt Clip (Phím C / B)'
+                  ? 'Razor Blade Cut Mode (B)'
+                  : 'Dao cắt Clip (Phím B)'
               }
               className={`flex items-center gap-0.5 p-1 rounded transition-colors cursor-pointer ${
                 toolMode === 'razor'
@@ -1347,7 +1374,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
                   }`}
                 >
                   <MousePointer className="w-3.5 h-3.5" />
-                  <span>{language === 'en' ? 'Select (V)' : 'Chọn (V)'}</span>
+                  <span>{language === 'en' ? 'Select (A)' : 'Chọn (A)'}</span>
                 </button>
                 <button
                   type="button"
@@ -1364,7 +1391,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
                   }`}
                 >
                   <Scissors className="w-3.5 h-3.5" />
-                  <span>{language === 'en' ? 'Razor (C)' : 'Dao cắt (C)'}</span>
+                  <span>{language === 'en' ? 'Razor (B)' : 'Dao cắt (B)'}</span>
                 </button>
               </div>
             )}
@@ -1440,7 +1467,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
           {/* 7. Trash / Delete Selected */}
           <button
             type="button"
-            onClick={onDeleteSelected}
+            onClick={() => onDeleteSelected()}
             title={language === 'en' ? 'Delete Selected Clip (Del / Backspace)' : 'Xóa clip đang chọn (Phím Delete)'}
             className={`p-1.5 rounded transition-colors cursor-pointer shrink-0 ${
               selectedClipId || selectedClipIds.length > 0
@@ -1537,7 +1564,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
 
           <button
             type="button"
-            onClick={() => onQuickAiAction?.('crop')}
+            onClick={() => onQuickAiAction?.('canvas')}
             title={language === 'en' ? 'Canvas & Aspect Format' : 'Định dạng khung hình Canvas'}
             className={`p-1.5 hover:text-[#00C7B7] rounded transition-colors cursor-pointer shrink-0 ${tbSubBtnClass}`}
           >
@@ -1848,8 +1875,20 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
             <button
               type="button"
               onClick={onStartVoiceover}
-              title={language === 'en' ? 'Record Voiceover' : 'Thu âm lồng tiếng trực tiếp'}
-              className="p-1.5 text-[#9CA3AF] hover:text-white rounded hover:bg-[#252830] cursor-pointer transition-colors"
+              title={
+                isRecordingVoiceover
+                  ? language === 'en'
+                    ? 'Stop Voiceover Recording'
+                    : 'Dừng thu âm lồng tiếng'
+                  : language === 'en'
+                  ? 'Record Voiceover'
+                  : 'Thu âm lồng tiếng trực tiếp'
+              }
+              className={`p-1.5 rounded cursor-pointer transition-colors ${
+                isRecordingVoiceover
+                  ? 'bg-red-500/20 text-red-400 animate-pulse ring-1 ring-red-500/50'
+                  : 'text-[#9CA3AF] hover:text-white hover:bg-[#252830]'
+              }`}
             >
               <Mic className="w-3.5 h-3.5" />
             </button>
@@ -1913,12 +1952,20 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
             }`}
           >
             <div
-              style={{ height: isPlaying ? `${40 + ((Math.round(playheadSec * 29)) % 55)}%` : '20%' }}
-              className="w-1 bg-[#00CAE0] rounded-xs transition-all"
+              style={{
+                height: `${isPlaying ? Math.max(12, audioMeter.leftPct) : 10}%`,
+              }}
+              className={`w-1 rounded-xs transition-all duration-75 ${
+                audioMeter.leftPct > 90 ? 'bg-red-400' : 'bg-[#00CAE0]'
+              }`}
             />
             <div
-              style={{ height: isPlaying ? `${30 + ((Math.round(playheadSec * 37)) % 60)}%` : '15%' }}
-              className="w-1 bg-[#00CAE0] rounded-xs transition-all"
+              style={{
+                height: `${isPlaying ? Math.max(10, audioMeter.rightPct) : 8}%`,
+              }}
+              className={`w-1 rounded-xs transition-all duration-75 ${
+                audioMeter.rightPct > 90 ? 'bg-red-400' : 'bg-[#00CAE0]'
+              }`}
             />
           </div>
 
@@ -2004,6 +2051,27 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
           {/* Timecode Ruler + Markers (Phím M) */}
           <div
             onMouseDown={handlePointerDownRuler}
+            onTouchStart={(e) => {
+              if (e.touches.length !== 1) return;
+              const startTouch = e.touches[0];
+              setContextMenu(null);
+              setEmptyContextMenu(null);
+              onPlayheadChange(clientXToSeconds(startTouch.clientX));
+              const onTouchMove = (ev: TouchEvent) => {
+                if (ev.touches.length === 1) {
+                  ev.preventDefault();
+                  onPlayheadChange(clientXToSeconds(ev.touches[0].clientX));
+                }
+              };
+              const onTouchEnd = () => {
+                window.removeEventListener('touchmove', onTouchMove);
+                window.removeEventListener('touchend', onTouchEnd);
+                window.removeEventListener('touchcancel', onTouchEnd);
+              };
+              window.addEventListener('touchmove', onTouchMove, { passive: false });
+              window.addEventListener('touchend', onTouchEnd);
+              window.addEventListener('touchcancel', onTouchEnd);
+            }}
             data-track-ruler="true"
             className={`sticky top-0 z-20 flex items-center h-6 border-b cursor-ew-resize ${
               isLight
@@ -3314,7 +3382,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
           <button
             type="button"
             onClick={() => {
-              onDeleteSelected();
+              onDeleteSelected(contextMenu.clip.id);
               setContextMenu(null);
             }}
             className="w-full px-3 py-1.5 text-left hover:bg-[#2E1D22] text-[#F87171] flex items-center justify-between cursor-pointer"
@@ -3330,6 +3398,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
           <button
             type="button"
             onClick={() => {
+              onSelectClip(contextMenu.clip.id);
               onQuickFlipSelected();
               setContextMenu(null);
             }}
@@ -3346,6 +3415,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
           <button
             type="button"
             onClick={() => {
+              onSelectClip(contextMenu.clip.id);
               onQuickRotateSelected();
               setContextMenu(null);
             }}
@@ -3568,7 +3638,12 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
           <button
             type="button"
             onClick={() => {
-              onSplitAtPlayhead();
+              if (onSplitAtExactTime) {
+                onSplitAtExactTime(contextMenu.clip.id, playheadSec);
+              } else {
+                onSelectClip(contextMenu.clip.id);
+                onSplitAtPlayhead();
+              }
               setContextMenu(null);
             }}
             className="w-full px-3 py-1.5 text-left hover:bg-[#2B2F3E] flex items-center justify-between cursor-pointer"

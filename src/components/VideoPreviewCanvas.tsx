@@ -29,6 +29,19 @@ import {
   computeWavingFlagSlices,
   computeStickerMotionTransform,
 } from '../utils/timelineEngine';
+import {
+  findActiveAdjustmentLayerClip,
+  buildClipCanvasFilterString,
+  applyMaskClipToContext,
+  renderColorAndVignetteOverlays,
+  computeAnimationTransform,
+  computeVisualEffectCameraTransform,
+  computeTransitionFrameState,
+  applyTransitionClipPath,
+  renderTransitionOverlayAccent,
+  renderVisualEffectOverlay,
+} from '../utils/canvasEffects';
+import { webAudioEngine } from '../utils/webAudioSynthesizer';
 
 const flagCanvasImageCache: Record<string, HTMLImageElement> = {};
 function getOrCreateFlagCanvasImage(
@@ -156,35 +169,6 @@ interface VideoPreviewCanvasProps {
   canvasRefExternal?: React.RefObject<HTMLCanvasElement | null>;
   exportDimensionsOverride?: { width: number; height: number } | null;
 }
-
-const FILTER_PRESET_CSS: Record<string, string> = {
-  none: '',
-  teal_orange: 'contrast(118%) saturate(135%) hue-rotate(-8deg)',
-  cyberpunk: 'contrast(125%) saturate(165%) hue-rotate(22deg)',
-  kodak_2383: 'contrast(128%) saturate(122%) sepia(14%) brightness(98%)',
-  matrix_green: 'contrast(124%) saturate(130%) hue-rotate(55deg) brightness(96%)',
-  anamorphic_blue: 'contrast(120%) saturate(118%) hue-rotate(-24deg) brightness(102%)',
-  imax_hdr: 'contrast(132%) saturate(148%) brightness(104%)',
-  noir: 'grayscale(100%) contrast(135%) brightness(95%)',
-  noir_bw: 'grayscale(100%) contrast(135%) brightness(95%)',
-  leica_mono: 'grayscale(100%) contrast(160%) brightness(92%)',
-  ilford_hp5: 'grayscale(100%) contrast(112%) brightness(104%) sepia(8%)',
-  silver_selenium: 'grayscale(90%) contrast(128%) hue-rotate(185deg) brightness(98%)',
-  vintage: 'sepia(45%) contrast(92%) brightness(104%) saturate(85%)',
-  vivid: 'contrast(115%) saturate(155%) brightness(105%)',
-  food_warm: 'saturate(145%) contrast(108%) sepia(18%)',
-  fuji_velvia: 'contrast(122%) saturate(168%) hue-rotate(6deg)',
-  golden_hour: 'sepia(32%) saturate(150%) contrast(110%) brightness(105%)',
-  cafe_latte: 'sepia(28%) saturate(78%) contrast(96%) brightness(106%)',
-  tropical_vibe: 'saturate(158%) contrast(112%) hue-rotate(-14deg) brightness(104%)',
-  cinematic: 'contrast(122%) saturate(110%) brightness(95%)',
-  bw: 'grayscale(100%) contrast(135%)',
-  warm: 'sepia(28%) saturate(130%) brightness(104%)',
-  cool: 'saturate(110%) hue-rotate(14deg) brightness(102%)',
-  vibrant: 'contrast(115%) saturate(155%) brightness(105%)',
-  polaroid_90s: 'sepia(32%) contrast(95%) brightness(108%) saturate(90%)',
-  tokyo_night: 'contrast(128%) saturate(150%) hue-rotate(220deg) brightness(90%)',
-};
 
 export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
   isMobile = false,
@@ -608,7 +592,10 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
     if (!vid || !activeVideoClip?.mediaUrl) return;
 
     const clipElapsed = Math.max(0, playheadSec - activeVideoClip.startTime);
-    const rawOffset = activeVideoClip.reversed
+    const isFrozen = Boolean(activeVideoClip.isFrozenFrame);
+    const rawOffset = isFrozen
+      ? Math.max(0, activeVideoClip.sourceIn || 0)
+      : activeVideoClip.reversed
       ? Math.max(
           0,
           activeVideoClip.sourceIn +
@@ -616,7 +603,9 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
         )
       : activeVideoClip.sourceIn + clipElapsed * activeVideoClip.speed;
 
-    const rate = Math.max(0.2, Math.min(4.0, activeVideoClip.speed || 1));
+    const voiceFx = activeVideoClip.voiceEffect || activeVideoClip.voiceChanger || 'none';
+    const voicePitchMult = voiceFx === 'chipmunk' ? 1.32 : voiceFx === 'deep' ? 0.82 : 1.0;
+    const rate = Math.max(0.2, Math.min(4.0, (activeVideoClip.speed || 1) * voicePitchMult));
     if (Math.abs(vid.playbackRate - rate) > 0.01) {
       vid.playbackRate = rate;
     }
@@ -641,8 +630,13 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
     if (activeVideoClip.vocalIsolation === 'remove_vocal') {
       vol *= 0.35;
     }
-    vid.muted = Boolean(videoTrackMuted || activeVideoClip.muted || vol <= 0.001);
+    if (isFrozen) vol = 0;
+    vid.muted = Boolean(videoTrackMuted || activeVideoClip.muted || vol <= 0.001 || isFrozen);
     vid.volume = Math.max(0, Math.min(1, vol));
+    if (isPlaying && !vid.muted) {
+      const envPulse = 0.65 + 0.35 * Math.abs(Math.sin(playheadSec * 9.5));
+      webAudioEngine.reportExternalAudioLevel(Math.round(vol * 78 * envPulse));
+    }
 
     const targetOffset =
       Number.isFinite(vid.duration) && vid.duration > 0
@@ -650,9 +644,8 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
         : Math.max(0, rawOffset);
 
     const isExportPlaying = vid.dataset.exportPlaying === 'true';
-    if (isPlaying || isExportPlaying) {
-      // During active playback, never force seek if deviation is within smooth drift tolerance (< 0.5s).
-      // Hard seeking on mobile hardware video decoders causes keyframe jumps and severe seek loops ("giật sang giây cũ").
+    if ((isPlaying || isExportPlaying) && !isFrozen) {
+      // During active playback, never force seek if deviation is within smooth drift tolerance (< 2.0s).
       if (Math.abs(vid.currentTime - targetOffset) > 2.0) {
         try {
           vid.currentTime = Math.max(0.001, targetOffset);
@@ -661,7 +654,7 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
         }
       }
     } else {
-      // When paused or scrubbing timeline, perform precise seek
+      // When paused, scrubbing, or frozen frame, perform precise seek
       if (Math.abs(vid.currentTime - targetOffset) > 0.04) {
         try {
           vid.currentTime = Math.max(0.001, targetOffset);
@@ -671,7 +664,7 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
       }
     }
 
-    if ((isPlaying || isExportPlaying) && vid.paused && !activeVideoClip.reversed) {
+    if ((isPlaying || isExportPlaying) && vid.paused && !activeVideoClip.reversed && !isFrozen) {
       const p = vid.play();
       if (p !== undefined) {
         p.catch((err: any) => {
@@ -681,7 +674,7 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
           }
         });
       }
-    } else if ((!isPlaying && !isExportPlaying || activeVideoClip.reversed) && !vid.paused) {
+    } else if ((!isPlaying && !isExportPlaying || activeVideoClip.reversed || isFrozen) && !vid.paused) {
       vid.pause();
     }
   }, [playheadSec, isPlaying, activeVideoClip, videoTrackMuted]);
@@ -707,14 +700,31 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
       return;
     }
     const elapsed = Math.max(0, playheadSec - activeAudioClip.startTime);
+    const audioVoiceFx = activeAudioClip.voiceEffect || activeAudioClip.voiceChanger || 'none';
+    const audioPitchMult = audioVoiceFx === 'chipmunk' ? 1.32 : audioVoiceFx === 'deep' ? 0.82 : 1.0;
+    const rate = Math.max(0.25, Math.min(4.0, (activeAudioClip.speed || 1) * audioPitchMult));
+    if (Math.abs(aud.playbackRate - rate) > 0.01) {
+      aud.playbackRate = rate;
+    }
     const targetTime = activeAudioClip.sourceIn + elapsed * (activeAudioClip.speed || 1);
     aud.muted = Boolean(audioTrackMuted || activeAudioClip.muted);
     let vol = (activeAudioClip.volume ?? 100) / 100;
+    if (activeAudioClip.fadeIn && activeAudioClip.fadeIn > 0 && elapsed < activeAudioClip.fadeIn) {
+      vol *= elapsed / activeAudioClip.fadeIn;
+    }
+    const rem = activeAudioClip.duration - elapsed;
+    if (activeAudioClip.fadeOut && activeAudioClip.fadeOut > 0 && rem < activeAudioClip.fadeOut) {
+      vol *= Math.max(0, rem / activeAudioClip.fadeOut);
+    }
     // Audio Ducking: lower music by -15dB when subtitle/speech is active
     if (activeAudioClip.audioDucking && activeSubtitleClip) {
       vol *= 0.25;
     }
     aud.volume = Math.max(0, Math.min(1, vol));
+    if (isPlaying && !aud.muted && vol > 0.01) {
+      const envPulse = 0.65 + 0.35 * Math.abs(Math.cos(playheadSec * 11.2));
+      webAudioEngine.reportExternalAudioLevel(Math.round(vol * 82 * envPulse));
+    }
     if (Math.abs(aud.currentTime - targetTime) > 0.22) {
       try {
         aud.currentTime = targetTime;
@@ -989,66 +999,27 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
       if (activeVideoClip && !videoTrackHidden && !activeVideoClip.disabled) {
       const clipElapsed = Math.max(0, playheadSec - activeVideoClip.startTime);
       const interpolated = interpolateClipAtPlayhead(activeVideoClip, playheadSec);
+      const track3AdjustClip = findActiveAdjustmentLayerClip(
+        allClips || activeClipsAtPlayhead,
+        playheadSec,
+        { 3: overlayTrackHidden }
+      );
 
-      const gBri = globalAdjustments?.enabled ? globalAdjustments.brightness : 0;
-      const gCon = globalAdjustments?.enabled ? globalAdjustments.contrast : 0;
-      const gSat = globalAdjustments?.enabled ? globalAdjustments.saturation : 0;
-      const gWarmth = globalAdjustments?.enabled ? globalAdjustments.warmth : 0;
-      const gSharpen = globalAdjustments?.enabled ? globalAdjustments.sharpen : 0;
-
+      const gSharpen =
+        (globalAdjustments?.enabled ? globalAdjustments.sharpen : 0) +
+        (track3AdjustClip?.sharpen || 0);
       const totalSharpen =
         (activeVideoClip.sharpen || 0) +
         gSharpen +
-        (activeVideoClip.aiUpscale ? 30 : 0) +
-        0;
+        (activeVideoClip.aiUpscale ? 30 : 0);
 
-      const sharpenContrastBoost = Math.min(22, totalSharpen * 0.18);
-      const sharpenSatBoost = Math.min(12, totalSharpen * 0.08);
-
-      const bri =
-        100 +
-        (activeVideoClip.brightness || 0) +
-        (activeVideoClip.retouchBrighten || 0) * 0.25 +
-        (activeVideoClip.hslBri || 0) * 0.4 +
-        gBri;
-      const con = 100 + (activeVideoClip.contrast || 0) + gCon + sharpenContrastBoost;
-      const sat =
-        100 +
-        (activeVideoClip.saturation || 0) +
-        (activeVideoClip.hslSat || 0) * 0.5 +
-        gSat +
-        sharpenSatBoost;
-      const warmth = (activeVideoClip.warmth || 0) + gWarmth;
-      const hslHue = activeVideoClip.hslHue || 0;
-      const motionBlurVal = activeVideoClip.motionBlur ?? activeVideoClip.motionBlurAmount ?? 0;
-      const presetCss = FILTER_PRESET_CSS[effectiveFilterPreset] || '';
-      const blurFilter = activeVideoClip.blurBg
-        ? 'blur(3px)'
-        : effectiveVisualEffect === 'mosaic_blur'
-        ? 'blur(6px)'
-        : motionBlurVal > 0
-        ? `blur(${(motionBlurVal * 0.04).toFixed(1)}px)`
-        : '';
-
-      const sepiaWarmth =
-        warmth > 0
-          ? `sepia(${Math.min(60, warmth)}%)`
-          : warmth < 0
-          ? `hue-rotate(${warmth * 0.8}deg)`
-          : '';
-      const hueFilter = hslHue !== 0 ? `hue-rotate(${hslHue}deg)` : '';
-
-      const combinedFilter = [
-        Math.abs(bri - 100) >= 0.5 ? `brightness(${Math.max(10, bri).toFixed(1)}%)` : '',
-        Math.abs(con - 100) >= 0.5 ? `contrast(${Math.max(10, con).toFixed(1)}%)` : '',
-        Math.abs(sat - 100) >= 0.5 ? `saturate(${Math.max(0, sat).toFixed(1)}%)` : '',
-        sepiaWarmth,
-        hueFilter,
-        presetCss,
-        blurFilter,
-      ]
-        .filter(Boolean)
-        .join(' ');
+      const combinedFilter = buildClipCanvasFilterString(
+        activeVideoClip,
+        globalAdjustments,
+        track3AdjustClip,
+        effectiveFilterPreset,
+        effectiveVisualEffect
+      );
 
       const vid = videoElRef.current;
       const nextVid = nextVideoElRef.current;
@@ -1192,96 +1163,50 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
         // Ensure at clipElapsed === 0 we show the peak transition effect (p = 0.18..1.0) so static preview at cut start clearly shows the transition
         const p = Math.max(0.18, Math.min(1, (clipElapsed + 0.06) / Math.max(0.15, transDur)));
         dualClipTransProgress = p;
+        const tState = computeTransitionFrameState(
+          tType,
+          p,
+          w,
+          h,
+          playheadSec,
+          Boolean(outgoingSource)
+        );
 
         // Draw Outgoing Clip underneath / alongside Incoming Clip for authentic CapCut Dual-Clip Transitions
         if (outgoingSource) {
           ctx.save();
-          let outAlpha = 1;
-          let outOffsetX = 0;
-          let outOffsetY = 0;
-          let outScale = 1;
-          if (tType === 'overlay' || tType === 'cross_dissolve') {
-            outAlpha = 1;
-          } else if (tType === 'slide' || tType === 'slide_left' || tType === 'whip_pan') {
-            outOffsetX = -p * w;
-          } else if (tType === 'push_up') {
-            outOffsetY = -p * h;
-          } else if (tType === 'camera' || tType === 'zoom_in') {
-            outScale = 1 + p * 0.35;
-            outAlpha = 1 - p * 0.35;
-          } else if (tType === 'pull_out') {
-            outScale = Math.max(0.5, 1 - p * 0.35);
-            outAlpha = 1 - p * 0.35;
-          } else if (tType === 'black_fade') {
-            outAlpha = p < 0.5 ? Math.max(0, 1 - p * 2) : 0;
+          ctx.globalAlpha = tState.outAlpha;
+          ctx.translate(w / 2 + tState.outOffsetX, h / 2 + tState.outOffsetY);
+          if (tState.outRotDeg !== 0) {
+            ctx.rotate((tState.outRotDeg * Math.PI) / 180);
           }
-          ctx.globalAlpha = outAlpha;
-          ctx.translate(w / 2 + outOffsetX, h / 2 + outOffsetY);
-          ctx.scale(outScale, outScale);
+          ctx.scale(tState.outScale, tState.outScale);
           ctx.drawImage(outgoingSource, -w / 2, -h / 2, w, h);
           ctx.restore();
         }
 
-        if (tType === 'overlay' || tType === 'cross_dissolve') {
-          transAlpha = p;
-        } else if (tType === 'black_fade') {
-          transAlpha = p < 0.5 ? 0 : Math.min(1, (p - 0.5) * 2);
-        } else if (tType === 'white_flash' || tType === 'light_flash') {
-          transAlpha = p;
-        } else if (tType === 'slide' || tType === 'slide_left') {
-          transOffsetX = (1 - p) * w * (outgoingSource ? 1.0 : 0.55);
-        } else if (tType === 'push_up') {
-          transOffsetY = (1 - p) * h * (outgoingSource ? 1.0 : 0.55);
-        } else if (tType === 'whip_pan') {
-          transOffsetX = (1 - p) * w * 0.85;
-          transScale = 1.08;
-        } else if (tType === 'camera' || tType === 'zoom_in') {
-          transScale = 1.48 - p * 0.48;
-          if (outgoingSource) transAlpha = p;
-        } else if (tType === 'pull_out') {
-          transScale = 0.58 + p * 0.42;
-          if (outgoingSource) transAlpha = p;
-        } else if (tType === 'spin') {
-          animRotationDeg += (1 - p) * 145;
-          transScale = 0.55 + p * 0.45;
-          if (outgoingSource) transAlpha = p;
-        } else if (tType === 'roll_shutter') {
-          animRotationDeg += (1 - p) * -75;
-          transOffsetY = (1 - p) * h * 0.22;
-        } else if (
-          tType === 'glitch' ||
-          
-          tType === 'glitch_transition' ||
-          tType === 'rgb_split'
-        ) {
-          transOffsetX = Math.sin((playheadSec + 0.15) * 95) * (w * 0.05) * (1 - p);
-          if (outgoingSource) transAlpha = Math.min(1, 0.35 + p * 0.65);
+        transAlpha = tState.inAlpha;
+        transOffsetX = tState.inOffsetX;
+        transOffsetY = tState.inOffsetY;
+        transScale = tState.inScale;
+        animRotationDeg += tState.inRotDeg;
+        if (tState.clipMode !== 'none') {
+          applyTransitionClipPath(ctx, tState.clipMode, p, w, h);
         }
       }
 
-      const activeAnim =
-        activeVideoClip.animIn ||
-        activeVideoClip.animationIn ||
-        activeVideoClip.animationOut ||
-        activeVideoClip.animationCombo ||
-        'none';
-      const clipRemaining = Math.max(0, activeVideoClip.duration - clipElapsed);
-
-      if (activeAnim === 'fade_in' && clipElapsed < 0.7) {
-        transAlpha *= clipElapsed / 0.7;
-      } else if (activeAnim === 'zoom_in' && clipElapsed < 0.7) {
-        transScale *= 0.62 + (clipElapsed / 0.7) * 0.38;
-      } else if (activeAnim === 'slide_up' && clipElapsed < 0.7) {
-        transOffsetY += (1 - clipElapsed / 0.7) * (h * 0.35);
-      } else if (activeAnim === 'fade_out' && clipRemaining < 0.8) {
-        transAlpha *= Math.max(0, clipRemaining / 0.8);
-      } else if (activeAnim === 'pendulum') {
-        animRotationDeg += Math.sin(playheadSec * 6.5) * 9;
-      } else if (activeAnim === 'bounce_combo') {
-        const bounce = Math.abs(Math.sin(playheadSec * 8.5));
-        transScale *= 1 + bounce * 0.14;
-        transOffsetY -= bounce * (h * 0.06);
-      }
+      const animTf = computeAnimationTransform(
+        activeVideoClip,
+        playheadSec,
+        clipElapsed,
+        w,
+        h
+      );
+      transAlpha *= animTf.alphaMult;
+      transOffsetX += animTf.offsetX;
+      transOffsetY += animTf.offsetY;
+      transScale *= animTf.scaleMult;
+      animRotationDeg += animTf.rotDeg;
 
       ctx.globalAlpha =
         Math.max(0, Math.min(1, (interpolated.opacity ?? 100) / 100)) * transAlpha;
@@ -1290,56 +1215,27 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
         rawBlend === 'normal' ? 'source-over' : rawBlend
       ) as GlobalCompositeOperation;
 
-      let fxOffsetX = transOffsetX;
-      let fxOffsetY = transOffsetY;
-      let fxScaleMult = transScale;
-      if (
-        effectiveVisualEffect === 'shake' ||
-        activeVideoClip.animationCombo === 'handheld_shake'
-      ) {
-        fxOffsetX += Math.sin((playheadSec + 0.2) * 42) * (w * 0.022);
-        fxOffsetY += Math.cos((playheadSec + 0.2) * 37) * (h * 0.022);
-      } else if (effectiveVisualEffect === 'bass_impact') {
-        const pulse = Math.abs(Math.sin((playheadSec + 0.25) * 14));
-        fxScaleMult *= 1 + pulse * 0.16;
-      } else if (effectiveVisualEffect === 'ken_burns') {
-        const progress = Math.min(
-          1,
-          (clipElapsed + 0.4) / Math.max(0.5, activeVideoClip.duration)
-        );
-        fxScaleMult *= 1 + progress * 0.24;
-      } else if (effectiveVisualEffect === 'dolly_zoom') {
-        fxScaleMult *= 1.18 - Math.sin((playheadSec + 0.3) * 3.5) * 0.12;
-      }
+      const fxCam = computeVisualEffectCameraTransform(
+        effectiveVisualEffect,
+        playheadSec,
+        clipElapsed,
+        activeVideoClip.duration,
+        w,
+        h
+      );
+      const fxOffsetX = transOffsetX + fxCam.offsetX;
+      const fxOffsetY = transOffsetY + fxCam.offsetY;
+      const fxScaleMult = transScale * fxCam.scaleMult;
 
-      // Apply Wipe Split transition clipping if transitionType === 'wipe_split'
-      if (isDualClipTransActive && tType === 'wipe_split') {
-        const wipeW = Math.max(8, w * dualClipTransProgress);
-        ctx.beginPath();
-        ctx.rect((w - wipeW) / 2, 0, wipeW, h);
-        ctx.clip();
-      }
-
-      // Apply Mask clipping (including Filmstrip, Star, Heart, Circle, Rectangle, Split + Invert)
-      const maskType = activeVideoClip.maskType || 'none';
-      if (maskType !== 'none' && maskType !== 'mirror') {
-        ctx.beginPath();
-        if (activeVideoClip.maskInvert) {
-          ctx.rect(0, 0, w, h);
-        }
-        if (maskType === 'circle') {
-          ctx.arc(w / 2, h / 2, Math.min(w, h) * 0.38, 0, Math.PI * 2);
-        } else if (maskType === 'rectangle') {
-          ctx.roundRect(w * 0.14, h * 0.14, w * 0.72, h * 0.72, 14 * dpiScale);
-        } else if (maskType === 'split') {
-          ctx.rect(0, 0, w * 0.5, h);
-        } else if (maskType === 'filmstrip') {
-          ctx.rect(0, h * 0.18, w, h * 0.64);
-        } else if (maskType === 'star' || maskType === 'heart') {
-          ctx.arc(w / 2, h / 2, Math.min(w, h) * 0.35, 0, Math.PI * 2);
-        }
-        ctx.clip(activeVideoClip.maskInvert ? 'evenodd' : 'nonzero');
-      }
+      // Apply Mask clipping (including Circle, Rectangle, Split, Filmstrip, Star, Heart + Invert)
+      applyMaskClipToContext(
+        ctx,
+        activeVideoClip.maskType,
+        w,
+        h,
+        dpiScale,
+        Boolean(activeVideoClip.maskInvert)
+      );
 
       const vDrag =
         liveDragTransform && liveDragTransform.clipId === activeVideoClip.id
@@ -1372,7 +1268,8 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
           100) *
         fxScaleMult;
       const flipX =
-        (activeVideoClip.flipH ? -1 : 1) * (maskType === 'mirror' ? -1 : 1);
+        (activeVideoClip.flipH ? -1 : 1) *
+        ((activeVideoClip.maskType || 'none') === 'mirror' ? -1 : 1);
       const flipY = activeVideoClip.flipV ? -1 : 1;
       ctx.scale(scaleXFactor * flipX, scaleYFactor * flipY);
 
@@ -1399,26 +1296,33 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
         ctx.clip();
       }
 
-      if (fallbackThumbImg) {
-        ctx.drawImage(fallbackThumbImg, -drawW / 2, -drawH / 2, drawW, drawH);
+      const cutSourceToCheck = drawableMediaSource || fallbackThumbImg;
+      let activeCutoutCanvas: HTMLCanvasElement | null = null;
+      if (
+        activeVideoClip.autoCutout &&
+        cutSourceToCheck &&
+        !(cutSourceToCheck instanceof HTMLCanvasElement)
+      ) {
+        const cutW = Math.min(640, Math.max(2, Math.round(drawW)));
+        const cutH = Math.max(2, Math.round((cutW / Math.max(1, drawW)) * drawH));
+        activeCutoutCanvas = getCutoutFrameSync(
+          activeVideoClip.id,
+          Math.round(playheadSec * 20),
+          cutSourceToCheck as HTMLVideoElement | HTMLImageElement | ImageBitmap,
+          cutW,
+          cutH
+        );
       }
-      if (drawableMediaSource && drawableMediaSource !== fallbackThumbImg) {
-        let finalDrawSource: CanvasImageSource = drawableMediaSource;
-        if (activeVideoClip.autoCutout && !(drawableMediaSource instanceof HTMLCanvasElement)) {
-          const cutW = Math.min(640, Math.max(2, Math.round(drawW)));
-          const cutH = Math.max(2, Math.round((cutW / Math.max(1, drawW)) * drawH));
-          const cutCanvas = getCutoutFrameSync(
-            activeVideoClip.id,
-            Math.round(playheadSec * 20),
-            drawableMediaSource as HTMLVideoElement | HTMLImageElement | ImageBitmap,
-            cutW,
-            cutH
-          );
-          if (cutCanvas) {
-            finalDrawSource = cutCanvas;
-          }
+
+      if (activeCutoutCanvas) {
+        ctx.drawImage(activeCutoutCanvas, -drawW / 2, -drawH / 2, drawW, drawH);
+      } else {
+        if (fallbackThumbImg && drawableMediaSource !== fallbackThumbImg) {
+          ctx.drawImage(fallbackThumbImg, -drawW / 2, -drawH / 2, drawW, drawH);
         }
-        ctx.drawImage(finalDrawSource, -drawW / 2, -drawH / 2, drawW, drawH);
+        if (drawableMediaSource) {
+          ctx.drawImage(drawableMediaSource, -drawW / 2, -drawH / 2, drawW, drawH);
+        }
       }
       if (drawableMediaSource || fallbackThumbImg) {
 
@@ -1502,38 +1406,7 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
 
       ctx.restore();
 
-      // 3D Relight Studio Lighting Overlay (Synced with relightEnabled & relightMode)
-      const effectiveRelight =
-        activeVideoClip.relightMode && activeVideoClip.relightMode !== 'none'
-          ? activeVideoClip.relightMode
-          : activeVideoClip.relightEnabled
-          ? 'warm'
-          : 'none';
-      if (effectiveRelight !== 'none') {
-        const relightGrad = ctx.createRadialGradient(
-          w * 0.3,
-          h * 0.35,
-          10 * dpiScale,
-          w * 0.5,
-          h * 0.5,
-          w * 0.65
-        );
-        if (effectiveRelight === 'warm') {
-          relightGrad.addColorStop(0, 'rgba(251, 146, 60, 0.34)');
-          relightGrad.addColorStop(1, 'rgba(0,0,0,0)');
-        } else if (effectiveRelight === 'cool') {
-          relightGrad.addColorStop(0, 'rgba(56, 189, 248, 0.34)');
-          relightGrad.addColorStop(1, 'rgba(0,0,0,0)');
-        } else {
-          relightGrad.addColorStop(0, 'rgba(236, 72, 153, 0.34)');
-          relightGrad.addColorStop(0.5, 'rgba(0, 229, 204, 0.24)');
-          relightGrad.addColorStop(1, 'rgba(0,0,0,0)');
-        }
-        ctx.fillStyle = relightGrad;
-        ctx.fillRect(0, 0, w, h);
-      }
-
-      // Transition Overlays (all 16 transition types) + Visual Effects (all 20 effect types)
+      // Transition Overlays + All 38+ Visual Effects + Color Tint/Relight/Vignette
       const transDurOverlay = activeVideoClip.transitionDuration || 0.6;
       const activeTransType = activeVideoClip.transitionType || 'none';
       const inTransitionWindow =
@@ -1543,530 +1416,28 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
         : 1;
 
       if (inTransitionWindow) {
-        const rem = 1 - transProgress;
-        if (activeTransType === 'black_fade') {
-          ctx.fillStyle = `rgba(0, 0, 0, ${(rem * 0.92).toFixed(2)})`;
-          ctx.fillRect(0, 0, w, h);
-        } else if (activeTransType === 'white_flash' || activeTransType === 'light_flash') {
-          ctx.fillStyle = `rgba(255, 255, 255, ${(rem * 0.88).toFixed(2)})`;
-          ctx.fillRect(0, 0, w, h);
-        } else if (activeTransType === 'film_burn') {
-          const burnGrad = ctx.createLinearGradient(0, 0, w, h);
-          burnGrad.addColorStop(0, `rgba(239, 68, 68, ${(rem * 0.82).toFixed(2)})`);
-          burnGrad.addColorStop(0.5, `rgba(249, 115, 22, ${(rem * 0.72).toFixed(2)})`);
-          burnGrad.addColorStop(1, `rgba(250, 204, 21, ${(rem * 0.45).toFixed(2)})`);
-          ctx.fillStyle = burnGrad;
-          ctx.fillRect(0, 0, w, h);
-        } else if (activeTransType === 'wipe_split') {
-          const wipeW = w * 0.5 * rem;
-          ctx.fillStyle = 'rgba(7, 16, 22, 0.88)';
-          ctx.fillRect(0, 0, wipeW, h);
-          ctx.fillRect(w - wipeW, 0, wipeW, h);
-          ctx.strokeStyle = '#00CAE0';
-          ctx.lineWidth = Math.max(2, 3 * dpiScale);
-          ctx.beginPath();
-          ctx.moveTo(wipeW, 0);
-          ctx.lineTo(wipeW, h);
-          ctx.moveTo(w - wipeW, 0);
-          ctx.lineTo(w - wipeW, h);
-          ctx.stroke();
-        } else if (activeTransType === 'clock_sweep') {
-          ctx.save();
-          ctx.fillStyle = `rgba(9, 14, 24, ${(rem * 0.78).toFixed(2)})`;
-          ctx.beginPath();
-          ctx.moveTo(w / 2, h / 2);
-          ctx.arc(
-            w / 2,
-            h / 2,
-            Math.hypot(w, h),
-            -Math.PI / 2 + transProgress * Math.PI * 2,
-            Math.PI * 1.5
-          );
-          ctx.closePath();
-          ctx.fill();
-          ctx.restore();
-        } else if (activeTransType === 'whip_pan') {
-          ctx.fillStyle = `rgba(0, 229, 204, ${(rem * 0.35).toFixed(2)})`;
-          for (let i = 0; i < 6; i++) {
-            ctx.fillRect(0, (h / 6) * i + 8 * dpiScale, w * rem, 6 * dpiScale);
-          }
-        } else if (
-          activeTransType === 'glitch' ||
-          activeTransType === 'glitch_transition' ||
-          activeTransType === 'rgb_split'
-        ) {
-          ctx.fillStyle = `rgba(255, 0, 85, ${(rem * 0.32).toFixed(2)})`;
-          ctx.fillRect(0, h * 0.2, w, h * 0.18);
-          ctx.fillStyle = `rgba(0, 229, 204, ${(rem * 0.32).toFixed(2)})`;
-          ctx.fillRect(0, h * 0.58, w, h * 0.18);
-        }
+        renderTransitionOverlayAccent(ctx, activeTransType, transProgress, w, h, dpiScale);
       }
 
-      // Render Visual Effects Overlays (all 20 distinct VisualEffectType modes)
-      if (effectiveVisualEffect === 'flash') {
-        const flashAlpha = 0.22 + Math.abs(Math.sin((playheadSec + 0.15) * 20)) * 0.45;
-        ctx.fillStyle = `rgba(255, 255, 255, ${flashAlpha.toFixed(2)})`;
-        ctx.fillRect(0, 0, w, h);
-      } else if (effectiveVisualEffect === 'strobe_party') {
-        const strobeIdx = Math.floor((playheadSec + 0.2) * 12) % 3;
-        ctx.fillStyle =
-          strobeIdx === 0
-            ? 'rgba(0, 229, 204, 0.26)'
-            : strobeIdx === 1
-            ? 'rgba(236, 72, 153, 0.26)'
-            : 'rgba(250, 204, 21, 0.24)';
-        ctx.fillRect(0, 0, w, h);
-      } else if (effectiveVisualEffect === 'vhs' || effectiveVisualEffect === 'glitch') {
-        ctx.fillStyle = 'rgba(0, 229, 204, 0.14)';
-        const stepY = Math.max(4, Math.round(5 * dpiScale));
-        for (let y = 0; y < h; y += stepY) {
-          ctx.fillRect(0, y, w, Math.max(1, 1.5 * dpiScale));
-        }
-        ctx.fillStyle = 'rgba(236, 72, 153, 0.16)';
-        ctx.fillRect(
-          0,
-          h * 0.3 + (((playheadSec + 0.3) * 120 * dpiScale) % (h * 0.45)),
-          w,
-          12 * dpiScale
-        );
-        if (effectiveVisualEffect === 'vhs') {
-          ctx.fillStyle = '#FACC15';
-          ctx.font = `700 ${Math.max(12, Math.round(20 * dpiScale))}px "JetBrains Mono", monospace`;
-          ctx.textAlign = 'left';
-          ctx.fillText('PLAY ▶ VHS 1998', 28 * dpiScale, 42 * dpiScale);
-        }
-      } else if (effectiveVisualEffect === 'super8_grain') {
-        ctx.fillStyle = 'rgba(217, 119, 6, 0.16)';
-        ctx.fillRect(0, 0, w, h);
-        ctx.fillStyle = 'rgba(0, 0, 0, 0.72)';
-        const holeH = Math.max(12, Math.round(22 * dpiScale));
-        const holeW = Math.max(8, Math.round(14 * dpiScale));
-        for (let y = 16 * dpiScale; y < h; y += holeH * 2.2) {
-          ctx.fillRect(10 * dpiScale, y, holeW, holeH);
-          ctx.fillRect(w - 10 * dpiScale - holeW, y, holeW, holeH);
-        }
-      } else if (effectiveVisualEffect === 'old_tv') {
-        ctx.strokeStyle = '#27272A';
-        ctx.lineWidth = Math.max(8, Math.round(18 * dpiScale));
-        ctx.strokeRect(0, 0, w, h);
-        ctx.fillStyle = 'rgba(16, 185, 129, 0.12)';
-        for (let y = 0; y < h; y += Math.max(3, Math.round(4 * dpiScale))) {
-          ctx.fillRect(0, y, w, 1.2 * dpiScale);
-        }
-      } else if (effectiveVisualEffect === 'dv_cam') {
-        const m = 26 * dpiScale;
-        const len = 32 * dpiScale;
-        ctx.strokeStyle = '#FFFFFF';
-        ctx.lineWidth = Math.max(2, 2.5 * dpiScale);
-        ctx.beginPath();
-        ctx.moveTo(m, m + len);
-        ctx.lineTo(m, m);
-        ctx.lineTo(m + len, m);
-        ctx.moveTo(w - m - len, m);
-        ctx.lineTo(w - m, m);
-        ctx.lineTo(w - m, m + len);
-        ctx.moveTo(m, h - m - len);
-        ctx.lineTo(m, h - m);
-        ctx.lineTo(m + len, h - m);
-        ctx.moveTo(w - m - len, h - m);
-        ctx.lineTo(w - m, h - m);
-        ctx.lineTo(w - m, h - m - len);
-        ctx.stroke();
-        ctx.fillStyle = '#EF4444';
-        ctx.font = `700 ${Math.max(12, Math.round(18 * dpiScale))}px "JetBrains Mono", monospace`;
-        ctx.textAlign = 'left';
-        ctx.fillText('● REC [DV CAM]', m + 12 * dpiScale, m + 22 * dpiScale);
-      } else if (effectiveVisualEffect === 'fade_black') {
-        const fadeProgress = Math.min(1, clipElapsed / 1.2);
-        const alpha = Math.max(0.32, 1 - fadeProgress);
-        ctx.fillStyle = `rgba(0, 0, 0, ${alpha.toFixed(2)})`;
-        ctx.fillRect(0, 0, w, h);
-      } else if (effectiveVisualEffect === 'dreamy_glow') {
-        const aura = ctx.createRadialGradient(w / 2, h / 2, w * 0.05, w / 2, h / 2, w * 0.55);
-        aura.addColorStop(0, 'rgba(244, 114, 182, 0.38)');
-        aura.addColorStop(0.5, 'rgba(168, 85, 247, 0.22)');
-        aura.addColorStop(1, 'rgba(0, 0, 0, 0)');
-        ctx.fillStyle = aura;
-        ctx.fillRect(0, 0, w, h);
-      } else if (effectiveVisualEffect === 'golden_rays') {
-        const sun = ctx.createRadialGradient(w * 0.15, h * 0.12, 10, w * 0.25, h * 0.25, w * 0.85);
-        sun.addColorStop(0, 'rgba(253, 224, 71, 0.52)');
-        sun.addColorStop(0.45, 'rgba(249, 115, 22, 0.25)');
-        sun.addColorStop(1, 'rgba(0, 0, 0, 0)');
-        ctx.fillStyle = sun;
-        ctx.fillRect(0, 0, w, h);
-      } else if (effectiveVisualEffect === 'cyber_holo') {
-        ctx.strokeStyle = 'rgba(0, 229, 204, 0.35)';
-        ctx.lineWidth = Math.max(1, 1.5 * dpiScale);
-        const gridStep = Math.max(24, Math.round(48 * dpiScale));
-        for (let x = 0; x < w; x += gridStep) {
-          ctx.beginPath();
-          ctx.moveTo(x, 0);
-          ctx.lineTo(x, h);
-          ctx.stroke();
-        }
-        const scanY = ((playheadSec * 180 + 80) % h);
-        ctx.fillStyle = 'rgba(0, 229, 204, 0.28)';
-        ctx.fillRect(0, scanY, w, 8 * dpiScale);
-      } else if (effectiveVisualEffect === 'clone_trail') {
-        // Real Multi-Clone Ghost Trail of the actual video frame!
-        ctx.save();
-        const trailOffsets = [
-          { dx: -w * 0.085, dy: -h * 0.015, scale: 1.03, alpha: 0.34, tint: 'rgba(0, 229, 204, 0.22)' },
-          { dx: w * 0.085, dy: h * 0.015, scale: 1.03, alpha: 0.34, tint: 'rgba(236, 72, 153, 0.22)' },
-          { dx: -w * 0.15, dy: 0, scale: 1.06, alpha: 0.20, tint: 'rgba(168, 85, 247, 0.18)' },
-          { dx: w * 0.15, dy: 0, scale: 1.06, alpha: 0.20, tint: 'rgba(250, 204, 21, 0.18)' },
-        ];
-        const phase = Math.sin(playheadSec * 5.5) * 0.4 + 0.85;
-        ctx.globalCompositeOperation = 'screen';
-        for (const tr of trailOffsets) {
-          ctx.save();
-          ctx.globalAlpha = tr.alpha;
-          const ox = tr.dx * phase;
-          const oy = tr.dy * phase;
-          const tw = w * tr.scale;
-          const th = h * tr.scale;
-          ctx.drawImage(canvas, (w - tw) / 2 + ox, (h - th) / 2 + oy, tw, th);
-          ctx.fillStyle = tr.tint;
-          ctx.fillRect(0, 0, w, h);
-          ctx.restore();
-        }
-        ctx.restore();
-      } else if (effectiveVisualEffect === 'soul_out') {
-        // Real Astral Soul Out projection expanding from the video frame
-        ctx.save();
-        const soulPhase = (playheadSec * 1.35) % 1;
-        const scale1 = 1.06 + soulPhase * 0.38;
-        const scale2 = 1.02 + ((soulPhase + 0.5) % 1) * 0.32;
-        ctx.globalCompositeOperation = 'screen';
-        ctx.globalAlpha = Math.max(0.12, (1 - soulPhase) * 0.52);
-        ctx.drawImage(canvas, (w - w * scale1) / 2, (h - h * scale1) / 2, w * scale1, h * scale1);
-        ctx.globalAlpha = Math.max(0.1, (1 - ((soulPhase + 0.5) % 1)) * 0.36);
-        ctx.drawImage(canvas, (w - w * scale2) / 2, (h - h * scale2) / 2, w * scale2, h * scale2);
-        ctx.restore();
-      } else if (effectiveVisualEffect === 'laser_eyes') {
-        ctx.save();
-        ctx.globalCompositeOperation = 'screen';
-        const eyeLX = w * 0.43;
-        const eyeRX = w * 0.57;
-        const eyeY = h * 0.36 + Math.sin(playheadSec * 8) * (h * 0.015);
-        for (const ex of [eyeLX, eyeRX]) {
-          const glow = ctx.createRadialGradient(ex, eyeY, 2, ex, eyeY, w * 0.16);
-          glow.addColorStop(0, '#FFFFFF');
-          glow.addColorStop(0.2, '#EF4444');
-          glow.addColorStop(0.55, 'rgba(239, 68, 68, 0.45)');
-          glow.addColorStop(1, 'rgba(239, 68, 68, 0)');
-          ctx.fillStyle = glow;
-          ctx.fillRect(0, 0, w, h);
-          // Laser beam rays
-          ctx.strokeStyle = '#FCA5A5';
-          ctx.lineWidth = Math.max(3, 6 * dpiScale);
-          ctx.shadowColor = '#EF4444';
-          ctx.shadowBlur = 18 * dpiScale;
-          ctx.beginPath();
-          ctx.moveTo(ex, eyeY);
-          ctx.lineTo(ex < w / 2 ? 0 : w, eyeY + h * 0.42);
-          ctx.stroke();
-          // Horizontal flare
-          ctx.lineWidth = Math.max(2, 3.5 * dpiScale);
-          ctx.beginPath();
-          ctx.moveTo(ex - w * 0.14, eyeY);
-          ctx.lineTo(ex + w * 0.14, eyeY);
-          ctx.stroke();
-        }
-        ctx.restore();
-      } else if (
-        effectiveVisualEffect === 'laser_body' ||
-        effectiveVisualEffect === 'neon_aura' ||
-        effectiveVisualEffect === 'neon_outline' ||
-        effectiveVisualEffect === 'bass_impact' ||
-        effectiveVisualEffect === 'dolly_zoom'
-      ) {
-        ctx.save();
-        const primaryCol =
-          effectiveVisualEffect === 'neon_outline'
-            ? '#A855F7'
-            : effectiveVisualEffect === 'neon_aura'
-            ? '#EC4899'
-            : '#00CAE0';
-        ctx.strokeStyle = primaryCol;
-        ctx.shadowColor = primaryCol;
-        ctx.shadowBlur = 16 * dpiScale;
-        ctx.lineWidth = Math.max(2.5, 4.5 * dpiScale);
-        const pad = Math.min(w, h) * 0.06;
-        ctx.strokeRect(pad, pad, w - pad * 2, h - pad * 2);
-        // Dynamic neon energy rings
-        for (let rIdx = 0; rIdx < 3; rIdx++) {
-          const rad =
-            Math.min(w, h) * (0.18 + ((playheadSec * 0.45 + rIdx * 0.33) % 1) * 0.28);
-          ctx.globalAlpha = 0.65 - rIdx * 0.15;
-          ctx.beginPath();
-          ctx.arc(w / 2, h / 2, rad, 0, Math.PI * 2);
-          ctx.stroke();
-        }
-        ctx.restore();
-      } else if (effectiveVisualEffect === 'matrix_rain') {
-        ctx.save();
-        ctx.fillStyle = 'rgba(0, 20, 8, 0.28)';
-        ctx.fillRect(0, 0, w, h);
-        ctx.fillStyle = '#10B981';
-        ctx.shadowColor = '#10B981';
-        ctx.shadowBlur = 8 * dpiScale;
-        const colW = Math.max(14, Math.round(22 * dpiScale));
-        ctx.font = `700 ${Math.max(11, Math.round(15 * dpiScale))}px monospace`;
-        const chars = '01TDOCUT98765XYZ#$%*+';
-        const cols = Math.floor(w / colW);
-        for (let c = 0; c < cols; c++) {
-          const headY = ((playheadSec * (140 + (c % 5) * 45) + c * 97) % (h + 120)) - 60;
-          for (let k = 0; k < 7; k++) {
-            const cy = headY - k * colW;
-            if (cy > 0 && cy < h) {
-              ctx.globalAlpha = k === 0 ? 0.95 : Math.max(0.15, 0.8 - k * 0.11);
-              ctx.fillStyle = k === 0 ? '#A7F3D0' : '#10B981';
-              const ch = chars[(c * 7 + k + Math.floor(playheadSec * 12)) % chars.length];
-              ctx.fillText(ch, c * colW + 4, cy);
-            }
-          }
-        }
-        ctx.restore();
-      } else if (effectiveVisualEffect === 'fire_sparks') {
-        ctx.save();
-        const fireGrad = ctx.createLinearGradient(0, h, 0, h * 0.35);
-        fireGrad.addColorStop(0, 'rgba(239, 68, 68, 0.55)');
-        fireGrad.addColorStop(0.45, 'rgba(249, 115, 22, 0.28)');
-        fireGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
-        ctx.fillStyle = fireGrad;
-        ctx.fillRect(0, 0, w, h);
-        for (let i = 0; i < 36; i++) {
-          const px = ((i * 73 + Math.sin(playheadSec * 3 + i) * 35) % w + w) % w;
-          const py = h - (((playheadSec * (120 + (i % 4) * 40) + i * 47) % h));
-          const r = Math.max(2, ((i % 4) + 1.5) * dpiScale);
-          ctx.fillStyle = i % 2 === 0 ? '#FDE047' : '#F97316';
-          ctx.beginPath();
-          ctx.arc(px, py, r, 0, Math.PI * 2);
-          ctx.fill();
-        }
-        ctx.restore();
-      } else if (effectiveVisualEffect === 'snowfall' || effectiveVisualEffect === 'sakura_petals') {
-        ctx.save();
-        const isSakura = effectiveVisualEffect === 'sakura_petals';
-        for (let i = 0; i < 42; i++) {
-          const px = ((i * 67 + Math.sin(playheadSec * 2 + i) * 40 + playheadSec * 25) % w + w) % w;
-          const py = ((playheadSec * (85 + (i % 5) * 22) + i * 53) % h);
-          const r = Math.max(2.5, ((i % 4) + 2) * dpiScale);
-          ctx.fillStyle = isSakura
-            ? i % 2 === 0
-              ? 'rgba(244, 114, 182, 0.88)'
-              : 'rgba(251, 207, 232, 0.92)'
-            : 'rgba(255, 255, 255, 0.88)';
-          ctx.beginPath();
-          if (isSakura) {
-            ctx.ellipse(px, py, r * 1.4, r * 0.8, (playheadSec * 2 + i) % Math.PI, 0, Math.PI * 2);
-          } else {
-            ctx.arc(px, py, r, 0, Math.PI * 2);
-          }
-          ctx.fill();
-        }
-        ctx.restore();
-      } else if (effectiveVisualEffect === 'lightning_storm') {
-        ctx.save();
-        const flashAmt = Math.pow(Math.max(0, Math.sin(playheadSec * 14)), 6);
-        if (flashAmt > 0.1) {
-          ctx.fillStyle = `rgba(186, 230, 253, ${(flashAmt * 0.42).toFixed(2)})`;
-          ctx.fillRect(0, 0, w, h);
-        }
-        ctx.strokeStyle = '#E0F2FE';
-        ctx.shadowColor = '#38BDF8';
-        ctx.shadowBlur = 18 * dpiScale;
-        ctx.lineWidth = Math.max(2.5, 4 * dpiScale);
-        for (let b = 0; b < 2; b++) {
-          let bx = w * (0.3 + b * 0.4) + Math.sin(playheadSec * 19 + b) * (w * 0.08);
-          let by = 0;
-          ctx.beginPath();
-          ctx.moveTo(bx, by);
-          for (let seg = 1; seg <= 8; seg++) {
-            bx += Math.sin(playheadSec * 37 + seg * 13 + b * 7) * (w * 0.045);
-            by = (h / 8) * seg;
-            ctx.lineTo(bx, by);
-          }
-          ctx.stroke();
-        }
-        ctx.restore();
-      } else if (effectiveVisualEffect === 'cinema_bars') {
-        const barH = Math.round(h * 0.13);
-        ctx.fillStyle = '#000000';
-        ctx.fillRect(0, 0, w, barH);
-        ctx.fillRect(0, h - barH, w, barH);
-      } else if (effectiveVisualEffect === 'halftone_comic') {
-        ctx.save();
-        ctx.fillStyle = 'rgba(250, 204, 21, 0.22)';
-        const step = Math.max(10, Math.round(16 * dpiScale));
-        for (let y = step / 2; y < h; y += step) {
-          for (let x = step / 2; x < w; x += step) {
-            if ((x + y) % (step * 2) === 0) {
-              ctx.beginPath();
-              ctx.arc(x, y, 2.2 * dpiScale, 0, Math.PI * 2);
-              ctx.fill();
-            }
-          }
-        }
-        ctx.strokeStyle = '#000000';
-        ctx.lineWidth = Math.max(6, 10 * dpiScale);
-        ctx.strokeRect(0, 0, w, h);
-        ctx.restore();
-      } else if (effectiveVisualEffect === 'thermal_vision') {
-        ctx.save();
-        ctx.globalCompositeOperation = 'overlay';
-        const thGrad = ctx.createRadialGradient(w / 2, h / 2, w * 0.05, w / 2, h / 2, w * 0.65);
-        thGrad.addColorStop(0, 'rgba(254, 240, 138, 0.75)');
-        thGrad.addColorStop(0.35, 'rgba(239, 68, 68, 0.65)');
-        thGrad.addColorStop(0.7, 'rgba(147, 51, 234, 0.65)');
-        thGrad.addColorStop(1, 'rgba(30, 58, 138, 0.75)');
-        ctx.fillStyle = thGrad;
-        ctx.fillRect(0, 0, w, h);
-        ctx.restore();
-      } else if (effectiveVisualEffect === 'night_vision') {
-        ctx.save();
-        ctx.fillStyle = 'rgba(16, 185, 129, 0.28)';
-        ctx.fillRect(0, 0, w, h);
-        const nvVig = ctx.createRadialGradient(w / 2, h / 2, w * 0.25, w / 2, h / 2, w * 0.58);
-        nvVig.addColorStop(0, 'rgba(0,0,0,0)');
-        nvVig.addColorStop(1, 'rgba(0,0,0,0.78)');
-        ctx.fillStyle = nvVig;
-        ctx.fillRect(0, 0, w, h);
-        ctx.strokeStyle = 'rgba(52, 211, 153, 0.5)';
-        ctx.lineWidth = Math.max(1, 1.5 * dpiScale);
-        ctx.strokeRect(w * 0.12, h * 0.12, w * 0.76, h * 0.76);
-        ctx.restore();
-      } else if (effectiveVisualEffect === 'underwater') {
-        ctx.save();
-        ctx.fillStyle = 'rgba(2, 132, 199, 0.26)';
-        ctx.fillRect(0, 0, w, h);
-        ctx.strokeStyle = 'rgba(186, 230, 253, 0.35)';
-        ctx.lineWidth = Math.max(1.5, 2.5 * dpiScale);
-        for (let wy = h * 0.15; wy < h; wy += h * 0.2) {
-          ctx.beginPath();
-          for (let wx = 0; wx <= w; wx += 24) {
-            const yWave = wy + Math.sin(wx * 0.03 + playheadSec * 4) * 10 * dpiScale;
-            if (wx === 0) ctx.moveTo(wx, yWave);
-            else ctx.lineTo(wx, yWave);
-          }
-          ctx.stroke();
-        }
-        ctx.restore();
-      } else if (effectiveVisualEffect === 'split_screen_2') {
-        ctx.save();
-        ctx.drawImage(canvas, 0, 0, w, h, 0, 0, w / 2, h);
-        ctx.drawImage(canvas, 0, 0, w, h, w / 2, 0, w / 2, h);
-        ctx.strokeStyle = '#FFFFFF';
-        ctx.lineWidth = Math.max(2, 3 * dpiScale);
-        ctx.beginPath();
-        ctx.moveTo(w / 2, 0);
-        ctx.lineTo(w / 2, h);
-        ctx.stroke();
-        ctx.restore();
-      } else if (effectiveVisualEffect === 'split_screen_4') {
-        ctx.save();
-        const hw = w / 2;
-        const hh = h / 2;
-        ctx.drawImage(canvas, 0, 0, w, h, 0, 0, hw, hh);
-        ctx.drawImage(canvas, 0, 0, w, h, hw, 0, hw, hh);
-        ctx.drawImage(canvas, 0, 0, w, h, 0, hh, hw, hh);
-        ctx.drawImage(canvas, 0, 0, w, h, hw, hh, hw, hh);
-        ctx.strokeStyle = '#FFFFFF';
-        ctx.lineWidth = Math.max(2, 3 * dpiScale);
-        ctx.beginPath();
-        ctx.moveTo(hw, 0);
-        ctx.lineTo(hw, h);
-        ctx.moveTo(0, hh);
-        ctx.lineTo(w, hh);
-        ctx.stroke();
-        ctx.restore();
-      } else if (effectiveVisualEffect === 'kaleidoscope') {
-        ctx.save();
-        const hw = w / 2;
-        const hh = h / 2;
-        ctx.drawImage(canvas, 0, 0, w, h, 0, 0, hw, hh);
-        ctx.save();
-        ctx.translate(w, 0);
-        ctx.scale(-1, 1);
-        ctx.drawImage(canvas, 0, 0, w, h, 0, 0, hw, hh);
-        ctx.restore();
-        ctx.save();
-        ctx.translate(0, h);
-        ctx.scale(1, -1);
-        ctx.drawImage(canvas, 0, 0, w, h, 0, 0, hw, hh);
-        ctx.restore();
-        ctx.save();
-        ctx.translate(w, h);
-        ctx.scale(-1, -1);
-        ctx.drawImage(canvas, 0, 0, w, h, 0, 0, hw, hh);
-        ctx.restore();
-        ctx.restore();
-      } else if (effectiveVisualEffect === 'speed_lines') {
-        ctx.save();
-        ctx.strokeStyle = 'rgba(255, 255, 255, 0.55)';
-        ctx.lineWidth = Math.max(1.5, 2.5 * dpiScale);
-        const cx = w / 2;
-        const cy = h / 2;
-        const maxR = Math.hypot(cx, cy);
-        const innerR = Math.min(w, h) * 0.28;
-        for (let a = 0; a < 36; a++) {
-          const angle = (a * Math.PI * 2) / 36 + ((playheadSec * 3) % 0.2);
-          const rStart = innerR + ((a * 17 + Math.floor(playheadSec * 24)) % 5) * 14 * dpiScale;
-          ctx.beginPath();
-          ctx.moveTo(cx + Math.cos(angle) * rStart, cy + Math.sin(angle) * rStart);
-          ctx.lineTo(cx + Math.cos(angle) * maxR, cy + Math.sin(angle) * maxR);
-          ctx.stroke();
-        }
-        ctx.restore();
-      } else if (effectiveVisualEffect === 'confetti_party') {
-        ctx.save();
-        const colors = ['#EF4444', '#FACC15', '#10B981', '#38BDF8', '#A855F7', '#EC4899'];
-        for (let i = 0; i < 45; i++) {
-          const px = ((i * 59 + Math.sin(playheadSec * 3 + i) * 35) % w + w) % w;
-          const py = ((playheadSec * (110 + (i % 5) * 28) + i * 41) % h);
-          ctx.save();
-          ctx.translate(px, py);
-          ctx.rotate(playheadSec * 4 + i);
-          ctx.fillStyle = colors[i % colors.length];
-          ctx.fillRect(-5 * dpiScale, -2.5 * dpiScale, 10 * dpiScale, 5 * dpiScale);
-          ctx.restore();
-        }
-        ctx.restore();
-      } else if (effectiveVisualEffect === 'spotlight_stage') {
-        ctx.save();
-        const spotX = w * (0.5 + Math.sin(playheadSec * 2.2) * 0.22);
-        const spotY = h * 0.48;
-        const spot = ctx.createRadialGradient(spotX, spotY, w * 0.06, spotX, spotY, w * 0.45);
-        spot.addColorStop(0, 'rgba(255, 255, 255, 0.18)');
-        spot.addColorStop(0.55, 'rgba(0, 0, 0, 0.35)');
-        spot.addColorStop(1, 'rgba(0, 0, 0, 0.82)');
-        ctx.fillStyle = spot;
-        ctx.fillRect(0, 0, w, h);
-        ctx.restore();
-      }
+      renderVisualEffectOverlay(
+        ctx,
+        canvas,
+        effectiveVisualEffect,
+        playheadSec,
+        clipElapsed,
+        w,
+        h,
+        dpiScale
+      );
 
-      // Vignette overlay (supports dark vignette > 0 and white halo vignette < 0)
-      const totalVignette =
-        (activeVideoClip.vignette || 0) +
-        (globalAdjustments?.enabled ? globalAdjustments.vignette : 0);
-      if (Math.abs(totalVignette) > 0.001) {
-        const rad = ctx.createRadialGradient(
-          w / 2,
-          h / 2,
-          w * 0.25,
-          w / 2,
-          h / 2,
-          w * 0.65
-        );
-        const color = totalVignette > 0 ? '0,0,0' : '255,255,255';
-        const alpha = Math.min(0.92, Math.abs(totalVignette) / 100);
-        rad.addColorStop(0, `rgba(${color},0)`);
-        rad.addColorStop(1, `rgba(${color},${alpha})`);
-        ctx.fillStyle = rad;
-        ctx.fillRect(0, 0, w, h);
-      }
+      renderColorAndVignetteOverlays(
+        ctx,
+        activeVideoClip,
+        globalAdjustments,
+        track3AdjustClip,
+        w,
+        h
+      );
 
       // Motion Tracking Yellow Target Box (Page 27)
       if (activeVideoClip.motionTrackingActive) {

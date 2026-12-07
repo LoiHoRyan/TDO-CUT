@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   Plus,
   Video,
@@ -31,6 +31,7 @@ import {
   Moon,
   UploadCloud,
   Image as ImageIcon,
+  Download,
 } from 'lucide-react';
 import {
   SubProjectItem,
@@ -40,6 +41,10 @@ import {
   getProjectInstallDir,
   setProjectInstallDir,
 } from '../utils/timelineEngine';
+import {
+  getLocalCacheStats,
+  clearMediaBlobCache,
+} from '../utils/projectDatabase';
 
 export type HomeQuickToolId =
   | 'long_to_shorts'
@@ -77,6 +82,9 @@ const STUDIO_TEMPLATES: HomeTemplatePreset[] = [
     clipsCount: 6,
     gradient: 'linear-gradient(135deg, #FF0055 0%, #7000FF 100%)',
     badgeText: 'HOT 9:16',
+    effect: 'neon_glow',
+    filter: 'vivid',
+    transition: 'zoom_in',
   },
   {
     id: 'tpl-yt-outro',
@@ -89,6 +97,9 @@ const STUDIO_TEMPLATES: HomeTemplatePreset[] = [
     clipsCount: 8,
     gradient: 'linear-gradient(135deg, #EF4444 0%, #F59E0B 100%)',
     badgeText: 'SUBSCRIBE',
+    effect: 'rgb_split',
+    filter: 'cyberpunk',
+    transition: 'whip_pan',
   },
   {
     id: 'tpl-vlog-cinema',
@@ -101,6 +112,9 @@ const STUDIO_TEMPLATES: HomeTemplatePreset[] = [
     clipsCount: 10,
     gradient: 'linear-gradient(135deg, #00CAE0 0%, #0284C7 100%)',
     badgeText: '4K LUT',
+    effect: 'cinema_bars',
+    filter: 'teal_orange',
+    transition: 'cross_dissolve',
   },
   {
     id: 'tpl-podcast-shorts',
@@ -113,6 +127,9 @@ const STUDIO_TEMPLATES: HomeTemplatePreset[] = [
     clipsCount: 9,
     gradient: 'linear-gradient(135deg, #8B5CF6 0%, #EC4899 100%)',
     badgeText: 'VOICE',
+    effect: 'split_screen_2',
+    filter: 'kodak_2383',
+    transition: 'slide_left',
   },
   {
     id: 'tpl-flash-sale',
@@ -125,6 +142,9 @@ const STUDIO_TEMPLATES: HomeTemplatePreset[] = [
     clipsCount: 5,
     gradient: 'linear-gradient(135deg, #F97316 0%, #DC2626 100%)',
     badgeText: 'SALE -50%',
+    effect: 'bass_impact',
+    filter: 'imax_hdr',
+    transition: 'white_flash',
   },
   {
     id: 'tpl-beat-sync',
@@ -137,6 +157,9 @@ const STUDIO_TEMPLATES: HomeTemplatePreset[] = [
     clipsCount: 12,
     gradient: 'linear-gradient(135deg, #00CAE0 0%, #0D9488 100%)',
     badgeText: 'AUTO BEAT',
+    effect: 'clone_trail',
+    filter: 'tokyo_night',
+    transition: 'glitch_transition',
   },
 ];
 
@@ -157,6 +180,12 @@ interface HomeLauncherViewProps {
   onBackToEditor: () => void;
   onOpenQuickTool?: (toolId: HomeQuickToolId) => void;
   onUseTemplatePreset?: (template: HomeTemplatePreset) => void;
+  onApplyPosterDesign?: (poster: {
+    headline: string;
+    ratio: '16:9' | '9:16' | '1:1';
+    gradient: string;
+  }) => void;
+  onBackupProjectsJson?: () => void;
   language?: AppLanguage;
   onChangeLanguage?: (lang: AppLanguage) => void;
   themeMode?: StudioThemeMode;
@@ -180,7 +209,10 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
   onBackToEditor,
   onOpenQuickTool,
   onUseTemplatePreset,
+  onApplyPosterDesign,
+  onBackupProjectsJson,
   language = 'vi',
+  onChangeLanguage: _onChangeLanguage,
   themeMode = 'dark',
   onToggleTheme,
 }) => {
@@ -191,10 +223,34 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
   const [openMenuId, setOpenMenuId] = useState<string | null>(null);
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameVal, setRenameVal] = useState('');
-  const [cloudSyncedIds, setCloudSyncedIds] = useState<string[]>(() =>
-    projects.slice(0, 1).map((p) => p.id)
-  );
-  const [autoCloudBackup, setAutoCloudBackup] = useState(true);
+  const [cloudSyncedIds, setCloudSyncedIds] = useState<string[]>(() => {
+    try {
+      const saved = localStorage.getItem('tdo_cut_cloud_spaces_v1');
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed?.syncedIds)) return parsed.syncedIds;
+      }
+    } catch {}
+    return projects.slice(0, 1).map((p) => p.id);
+  });
+  const [autoCloudBackup, setAutoCloudBackup] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem('tdo_cut_cloud_spaces_v1');
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (typeof parsed?.autoCloudBackup === 'boolean') return parsed.autoCloudBackup;
+      }
+    } catch {}
+    return true;
+  });
+  useEffect(() => {
+    try {
+      localStorage.setItem(
+        'tdo_cut_cloud_spaces_v1',
+        JSON.stringify({ syncedIds: cloudSyncedIds, autoCloudBackup })
+      );
+    } catch {}
+  }, [cloudSyncedIds, autoCloudBackup]);
   const [posterHeadline, setPosterHeadline] = useState(
     isEn ? 'WATCH TILL THE END 🔥' : 'XEM ĐẾN CUỐI NHÉ 🔥'
   );
@@ -490,23 +546,23 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
         {/* TAB 3: CLOUD SPACES */}
         {navTab === 'spaces' && (
           <div className="space-y-4">
-            <div className="p-4 bg-[#161820] border border-[#272A36] rounded-xl flex items-center justify-between">
+            <div className="p-4 bg-[#161820] border border-[#272A36] rounded-xl flex flex-wrap items-center justify-between gap-3">
               <div className="space-y-1">
                 <div className="text-sm font-bold text-white flex items-center gap-2">
                   <Cloud className="w-4 h-4 text-[#00CAE0]" />
                   <span>
                     {isEn
-                      ? `TDO CUT Cloud Workspace (${cloudUsedMb} MB / 1024 MB Used)`
-                      : `Không Gian Đám Mây TDO CUT (Đã dùng ${cloudUsedMb} MB / 1024 MB)`}
+                      ? `TDO CUT Cloud & Local Vault (${cloudSyncedIds.length}/${activeProjectsList.length} Synced · ${cloudUsedMb} MB)`
+                      : `Không Gian Lưu Trữ TDO CUT (${cloudSyncedIds.length}/${activeProjectsList.length} đã sao lưu · ${cloudUsedMb} MB)`}
                   </span>
                 </div>
                 <p className="text-xs text-[#9CA3AF]">
                   {isEn
-                    ? 'Sync multi-track projects, LUTs, and custom stickers across all workstations.'
-                    : 'Đồng bộ dự án đa tầng, bộ lọc màu LUT và nhãn dán giữa các thiết bị.'}
+                    ? 'Projects auto-persist in browser IndexedDB & exportable JSON packages.'
+                    : 'Dự án được lưu tự động vào bộ nhớ trình duyệt (IndexedDB) và hỗ trợ xuất gói sao lưu JSON.'}
                 </p>
               </div>
-              <div className="flex items-center gap-3">
+              <div className="flex flex-wrap items-center gap-2.5">
                 <label className="flex items-center gap-2 text-xs text-white cursor-pointer">
                   <input
                     type="checkbox"
@@ -514,15 +570,18 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                     onChange={(e) => setAutoCloudBackup(e.target.checked)}
                     className="accent-[#00CAE0]"
                   />
-                  <span>{isEn ? 'Auto Cloud Backup' : 'Tự động sao lưu đám mây'}</span>
+                  <span>{isEn ? 'Auto Local Backup' : 'Tự động sao lưu'}</span>
                 </label>
                 <button
                   type="button"
-                  onClick={() => setCloudSyncedIds(projects.map((p) => p.id))}
+                  onClick={() => {
+                    setCloudSyncedIds(projects.map((p) => p.id));
+                    onBackupProjectsJson?.();
+                  }}
                   className="flex items-center gap-1.5 px-3 py-1.5 bg-[#00CAE0] text-[#090D12] font-bold text-xs rounded-md cursor-pointer"
                 >
                   <UploadCloud className="w-3.5 h-3.5" />
-                  <span>{isEn ? 'Sync All Projects Now' : 'Đồng bộ tất cả dự án'}</span>
+                  <span>{isEn ? 'Sync & Download Backup' : 'Đồng bộ & Tải sao lưu (.json)'}</span>
                 </button>
               </div>
             </div>
@@ -531,8 +590,8 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
 
         {/* TAB 4: AI DESIGN & POSTER STUDIO */}
         {navTab === 'ai_design' && (
-          <div className="grid grid-cols-12 gap-5 bg-[#161820] border border-[#272A36] rounded-xl p-5">
-            <div className="col-span-5 space-y-3">
+          <div className="grid grid-cols-1 md:grid-cols-12 gap-5 bg-[#161820] border border-[#272A36] rounded-xl p-5">
+            <div className="md:col-span-5 space-y-3">
               <h2 className="text-sm font-bold text-white flex items-center gap-2">
                 <ImageIcon className="w-4 h-4 text-[#00CAE0]" />
                 <span>
@@ -604,16 +663,71 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                   ))}
                 </div>
               </div>
-              <button
-                type="button"
-                onClick={onBackToEditor}
-                className="w-full py-2 bg-[#00CAE0] hover:bg-[#00D8EE] text-[#090D12] font-bold text-xs rounded-md flex items-center justify-center gap-1.5 cursor-pointer"
-              >
-                <ImageIcon className="w-4 h-4" />
-                <span>
-                  {isEn ? 'Apply Cover & Open in Editor' : 'Áp dụng mẫu này vào Bàn dựng'}
-                </span>
-              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (onApplyPosterDesign) {
+                      onApplyPosterDesign({
+                        headline: posterHeadline,
+                        ratio: posterRatio,
+                        gradient: posterGradient,
+                      });
+                    } else {
+                      onBackToEditor();
+                    }
+                  }}
+                  className="flex-1 py-2 bg-[#00CAE0] hover:bg-[#00D8EE] text-[#090D12] font-bold text-xs rounded-md flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <ImageIcon className="w-4 h-4" />
+                  <span>
+                    {isEn ? 'Apply Cover & Open in Editor' : 'Áp dụng vào Bàn dựng'}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const cw = posterRatio === '9:16' ? 1080 : posterRatio === '1:1' ? 1080 : 1920;
+                    const ch = posterRatio === '9:16' ? 1920 : posterRatio === '1:1' ? 1080 : 1080;
+                    const cvs = document.createElement('canvas');
+                    cvs.width = cw;
+                    cvs.height = ch;
+                    const ctx = cvs.getContext('2d');
+                    if (!ctx) return;
+                    const colors = posterGradient.match(/#[0-9A-Fa-f]{6}/g) || ['#00CAE0', '#1E1B4B', '#7000FF'];
+                    const grad = ctx.createLinearGradient(0, 0, cw, ch);
+                    grad.addColorStop(0, colors[0] || '#00CAE0');
+                    grad.addColorStop(0.55, colors[1] || '#1E1B4B');
+                    grad.addColorStop(1, colors[2] || colors[0] || '#7000FF');
+                    ctx.fillStyle = grad;
+                    ctx.fillRect(0, 0, cw, ch);
+                    const fSize = Math.round(Math.min(cw, ch) * 0.072);
+                    ctx.font = `900 ${fSize}px "Plus Jakarta Sans", sans-serif`;
+                    ctx.textAlign = 'center';
+                    ctx.textBaseline = 'middle';
+                    const textW = Math.min(cw * 0.88, ctx.measureText(posterHeadline).width + fSize * 1.2);
+                    ctx.fillStyle = 'rgba(0,0,0,0.55)';
+                    ctx.beginPath();
+                    ctx.roundRect((cw - textW) / 2, ch / 2 - fSize * 0.9, textW, fSize * 1.8, 18);
+                    ctx.fill();
+                    ctx.fillStyle = '#FFFFFF';
+                    ctx.fillText(posterHeadline, cw / 2, ch / 2, cw * 0.84);
+                    cvs.toBlob((b) => {
+                      if (!b) return;
+                      const u = URL.createObjectURL(b);
+                      const a = document.createElement('a');
+                      a.href = u;
+                      a.download = `TDO_CUT_Poster_${posterRatio.replace(':', 'x')}.png`;
+                      a.click();
+                      setTimeout(() => URL.revokeObjectURL(u), 2000);
+                    }, 'image/png');
+                  }}
+                  className="px-3 py-2 bg-[#232532] hover:bg-[#2E3142] text-white border border-[#343848] font-bold text-xs rounded-md flex items-center gap-1 cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5 text-[#00CAE0]" />
+                  <span>PNG</span>
+                </button>
+              </div>
             </div>
 
             <div className="md:col-span-7 flex items-center justify-center bg-[#0C0D12] border border-[#252834] rounded-xl p-4 md:p-6">
@@ -1302,6 +1416,11 @@ export const ShortcutsWindowModal: React.FC<ShortcutsWindowModalProps> = ({
         desc: isEn ? 'Insert a 3-second freeze frame at playhead' : 'Đóng băng khung hình hiện tại thành ảnh 3 giây',
       },
       {
+        name: isEn ? 'Toggle Keyframe' : 'Bật/Tắt Keyframe',
+        keys: 'Alt + K',
+        desc: isEn ? 'Add or remove transform keyframe at playhead' : 'Thêm hoặc xóa Keyframe tại vị trí vạch trắng',
+      },
+      {
         name: isEn ? 'Group / Ungroup' : 'Group / Ungroup',
         keys: 'Ctrl + G',
         desc: isEn ? 'Link or unlink multiple selected clips' : 'Nhóm hoặc bỏ nhóm các clip đang chọn',
@@ -1417,11 +1536,52 @@ export const SystemSettingsModal: React.FC<SystemSettingsModalProps> = ({
   onToggleTheme,
 }) => {
   const [tab, setTab] = useState<'project' | 'performance' | 'cache' | 'env'>('project');
-  const [hwEncode, setHwEncode] = useState(true);
-  const [hwDecode, setHwDecode] = useState(true);
-  const [cacheSizeMb, setCacheSizeMb] = useState(0);
-  const [envTestDone, setEnvTestDone] = useState(false);
+  const [hwEncode, setHwEncode] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem('tdo_cut_perf_settings_v1');
+      if (saved) return JSON.parse(saved).hwEncode !== false;
+    } catch {}
+    return true;
+  });
+  const [hwDecode, setHwDecode] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem('tdo_cut_perf_settings_v1');
+      if (saved) return JSON.parse(saved).hwDecode !== false;
+    } catch {}
+    return true;
+  });
+  useEffect(() => {
+    try {
+      localStorage.setItem('tdo_cut_perf_settings_v1', JSON.stringify({ hwEncode, hwDecode }));
+    } catch {}
+  }, [hwEncode, hwDecode]);
+
+  const [cacheStats, setCacheStats] = useState<{ projectCount: number; mediaBlobCount: number; estimatedMb: number }>({
+    projectCount: 0,
+    mediaBlobCount: 0,
+    estimatedMb: 0,
+  });
+  const [envChecks, setEnvChecks] = useState<{
+    ran: boolean;
+    videoEncoder: boolean;
+    audioEncoder: boolean;
+    webgl2: boolean;
+    offlineAudio: boolean;
+    mediaRecorder: boolean;
+  }>({
+    ran: false,
+    videoEncoder: false,
+    audioEncoder: false,
+    webgl2: false,
+    offlineAudio: false,
+    mediaRecorder: false,
+  });
   const [draftSavePath, setDraftSavePath] = useState(() => getProjectInstallDir());
+
+  useEffect(() => {
+    if (!isOpen) return;
+    getLocalCacheStats().then(setCacheStats).catch(() => {});
+  }, [isOpen, tab]);
 
   if (!isOpen) return null;
 
@@ -1675,7 +1835,7 @@ export const SystemSettingsModal: React.FC<SystemSettingsModalProps> = ({
 
               <div>
                 <label className="block text-[#A1A1AA] mb-1">
-                  {language === 'en' ? 'Draft Save Path:' : 'Đường dẫn lưu nháp (Save to):'}
+                  {language === 'en' ? 'Desktop Export Directory (Local Mode):' : 'Thư mục dự án (Local Mode):'}
                 </label>
                 <div className="flex items-center gap-2">
                   <input
@@ -1690,22 +1850,20 @@ export const SystemSettingsModal: React.FC<SystemSettingsModalProps> = ({
                   <button
                     type="button"
                     onClick={() => {
-                      const newPath = prompt(
-                        language === 'en'
-                          ? 'Enter installation / projects folder path:'
-                          : 'Nhập đường dẫn thư mục cài đặt / dự án:',
-                        draftSavePath
-                      );
-                      if (newPath && newPath.trim()) {
-                        setDraftSavePath(newPath.trim());
-                        setProjectInstallDir(newPath.trim());
-                      }
+                      const fallback = 'd:/DỰ ÁN TDO-CUT';
+                      setDraftSavePath(fallback);
+                      setProjectInstallDir(fallback);
                     }}
                     className="px-2.5 py-1.5 bg-[#252832] hover:bg-[#303442] text-[#00CAE0] rounded text-[11px] font-semibold cursor-pointer shrink-0"
                   >
-                    {language === 'en' ? 'Change' : 'Thay đổi'}
+                    {language === 'en' ? 'Reset' : 'Mặc định'}
                   </button>
                 </div>
+                <p className="text-[10px] text-[#71717A] mt-1">
+                  {language === 'en'
+                    ? 'On Vercel web mode, projects save in browser IndexedDB and videos download directly.'
+                    : 'Khi chạy web trên Vercel, dự án tự lưu trong IndexedDB trình duyệt và video tải xuống trực tiếp.'}
+                </p>
               </div>
               <div className="flex items-center justify-between">
                 <span>
@@ -1731,28 +1889,32 @@ export const SystemSettingsModal: React.FC<SystemSettingsModalProps> = ({
               <div className="flex items-center justify-between">
                 <div>
                   <div className="font-semibold text-white">
-                    {language === 'en' ? 'Render Cache Size' : 'Dung lượng bộ nhớ đệm (Cache size)'}
+                    {language === 'en' ? 'Browser Media Cache (IndexedDB)' : 'Bộ nhớ đệm Media trình duyệt (IndexedDB)'}
                   </div>
                   <div className="text-[10px] text-[#9CA3AF]">
                     {language === 'en'
-                      ? 'Clear temporary preview files to free up disk space immediately'
-                      : 'Xóa các tệp render tạm thời để giải phóng ổ cứng ngay lập tức'}
+                      ? `${cacheStats.projectCount} saved projects · ${cacheStats.mediaBlobCount} cached media files`
+                      : `${cacheStats.projectCount} dự án đã lưu · ${cacheStats.mediaBlobCount} tệp media trong cache`}
                   </div>
                 </div>
-                <span className="font-mono text-sm text-[#00CAE0]">{cacheSizeMb} MB</span>
+                <span className="font-mono text-sm text-[#00CAE0]">{cacheStats.estimatedMb.toFixed(2)} MB</span>
               </div>
               <button
                 type="button"
-                onClick={() => setCacheSizeMb(0)}
+                onClick={async () => {
+                  await clearMediaBlobCache();
+                  const next = await getLocalCacheStats();
+                  setCacheStats(next);
+                }}
                 className="px-3 py-1.5 bg-[#2E1D22] hover:bg-[#3F232B] text-[#F87171] border border-[#F87171]/40 font-semibold rounded cursor-pointer"
               >
-                {cacheSizeMb === 0
+                {cacheStats.estimatedMb === 0
                   ? language === 'en'
-                    ? 'Cache Cleared (0 MB)'
-                    : 'Đã dọn sạch Cache (0 MB)'
+                    ? 'Media Cache Empty (0 MB)'
+                    : 'Bộ nhớ đệm trống (0 MB)'
                   : language === 'en'
-                  ? 'Clear Cache'
-                  : 'Clear Cache (Xóa sạch bộ nhớ đệm)'}
+                  ? 'Clear Media Blob Cache'
+                  : 'Xóa bộ nhớ đệm Media'}
               </button>
             </div>
           )}
@@ -1761,37 +1923,49 @@ export const SystemSettingsModal: React.FC<SystemSettingsModalProps> = ({
             <div className="p-3 bg-[#141418] border border-[#2B2B34] rounded space-y-3">
               <div className="text-[#D4D4D8]">
                 {language === 'en'
-                  ? 'Benchmark cloud sync latency, WebGL2 60 FPS canvas, and MediaRecorder hardware codecs:'
-                  : 'Kiểm tra tốc độ kết nối đám mây, WebGL Canvas 60 FPS và trình giải mã MediaRecorder:'}
+                  ? 'Probe real browser WebCodecs, WebGL2 GPU, OfflineAudioContext & MediaRecorder capabilities:'
+                  : 'Kiểm tra thực tế khả năng WebCodecs, WebGL2 GPU, OfflineAudioContext và MediaRecorder của trình duyệt:'}
               </div>
-              {envTestDone && (
-                <div className="p-2.5 bg-[#00CAE0]/10 border border-[#00CAE0]/40 rounded space-y-1 text-[11px] text-[#00CAE0]">
-                  <div className="flex items-center gap-1.5 font-semibold">
+              {envChecks.ran && (
+                <div className="p-2.5 bg-[#00CAE0]/10 border border-[#00CAE0]/40 rounded space-y-1.5 text-[11px]">
+                  <div className="flex items-center gap-1.5 font-semibold text-[#00CAE0]">
                     <CheckCircle2 className="w-4 h-4" />
                     <span>
-                      {language === 'en'
-                        ? 'Environment Passed 100% (60 FPS Lock-Free)'
-                        : 'Môi trường đạt chuẩn 100% (60 FPS Lock-Free)'}
+                      {envChecks.videoEncoder && envChecks.webgl2
+                        ? language === 'en'
+                          ? 'WebCodecs Hardware Pipeline Ready'
+                          : 'Hệ thống WebCodecs + GPU Sẵn sàng'
+                        : language === 'en'
+                        ? 'Compatibility Fallback Mode Active'
+                        : 'Đang chạy chế độ tương thích (Fallback)'}
                     </span>
                   </div>
-                  <div>
-                    {language === 'en'
-                      ? '• GPU WebGL2 / Canvas2D Hardware Accelerated: Ready'
-                      : '• GPU WebGL2 / Canvas2D Hardware Accelerated: Sẵn sàng'}
-                  </div>
-                  <div>
-                    {language === 'en'
-                      ? '• Web Audio Synthesizer & MediaRecorder VP9/MP4: Optimal'
-                      : '• Web Audio Synthesizer & MediaRecorder VP9/MP4: Hoạt động tốt'}
+                  <div className="grid grid-cols-2 gap-1 text-[10.5px] text-[#E4E4E7]">
+                    <span>WebCodecs VideoEncoder: <strong className={envChecks.videoEncoder ? 'text-[#34D399]' : 'text-[#F59E0B]'}>{envChecks.videoEncoder ? 'OK' : 'No (Fallback)'}</strong></span>
+                    <span>WebCodecs AudioEncoder: <strong className={envChecks.audioEncoder ? 'text-[#34D399]' : 'text-[#F59E0B]'}>{envChecks.audioEncoder ? 'OK' : 'No'}</strong></span>
+                    <span>GPU WebGL2 Canvas: <strong className={envChecks.webgl2 ? 'text-[#34D399]' : 'text-[#F59E0B]'}>{envChecks.webgl2 ? 'OK' : '2D Only'}</strong></span>
+                    <span>OfflineAudioContext: <strong className={envChecks.offlineAudio ? 'text-[#34D399]' : 'text-[#F59E0B]'}>{envChecks.offlineAudio ? 'OK' : 'No'}</strong></span>
+                    <span>MediaRecorder API: <strong className={envChecks.mediaRecorder ? 'text-[#34D399]' : 'text-[#F59E0B]'}>{envChecks.mediaRecorder ? 'OK' : 'No'}</strong></span>
                   </div>
                 </div>
               )}
               <button
                 type="button"
-                onClick={() => setEnvTestDone(true)}
+                onClick={() => {
+                  const testCvs = document.createElement('canvas');
+                  const hasWebgl2 = Boolean(testCvs.getContext('webgl2'));
+                  setEnvChecks({
+                    ran: true,
+                    videoEncoder: typeof VideoEncoder !== 'undefined',
+                    audioEncoder: typeof AudioEncoder !== 'undefined',
+                    webgl2: hasWebgl2,
+                    offlineAudio: typeof OfflineAudioContext !== 'undefined',
+                    mediaRecorder: typeof MediaRecorder !== 'undefined',
+                  });
+                }}
                 className="px-3.5 py-1.5 bg-[#00CAE0] text-[#090D12] font-semibold rounded cursor-pointer"
               >
-                {language === 'en' ? 'Start Environment Test' : 'Start Environment Test (Kiểm tra ngay)'}
+                {language === 'en' ? 'Run Real Browser Check' : 'Kiểm tra thiết bị ngay'}
               </button>
             </div>
           )}

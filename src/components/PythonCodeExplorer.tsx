@@ -98,18 +98,39 @@ export const PythonCodeExplorer: React.FC<PythonCodeExplorerProps> = ({
   };
 
   const handleDownloadAllBundle = () => {
-    const bundleFiles: Array<{ name: string; body: string }> = [
-      { name: 'requirements.txt', body: REQUIREMENTS_TXT },
-      ...PYTHON_MODULES.map((m) => ({
-        name: m.id === 'ui_main_window' ? 'main_pyqt6.py' : m.filename,
-        body: m.code,
-      })),
-    ];
-    bundleFiles.forEach((f, idx) => {
-      setTimeout(() => {
-        triggerDownload(f.name, f.body);
-      }, idx * 180);
-    });
+    const filesMap: Record<string, string> = {
+      'requirements.txt': REQUIREMENTS_TXT,
+      'tdo_project.json': JSON.stringify(capcutDraftJson, null, 2),
+    };
+    for (const m of PYTHON_MODULES) {
+      const targetName = m.id === 'ui_main_window' ? 'main_pyqt6.py' : m.filename;
+      filesMap[targetName] = m.code;
+    }
+    const unpackerScript = [
+      '#!/usr/bin/env python3',
+      '"""TDO CUT Hybrid Native Workspace Unpacker (C++ / C# / Python / Project JSON)."""',
+      'import base64',
+      'import json',
+      'from pathlib import Path',
+      '',
+      `PAYLOAD_B64 = ${JSON.stringify(
+        btoa(unescape(encodeURIComponent(JSON.stringify(filesMap))))
+      )}`,
+      '',
+      'def main():',
+      '    out_dir = Path("./tdo_cut_native")',
+      '    out_dir.mkdir(parents=True, exist_ok=True)',
+      '    files = json.loads(base64.b64decode(PAYLOAD_B64).decode("utf-8"))',
+      '    for fname, body in files.items():',
+      '        target = out_dir / fname',
+      '        target.write_text(body, encoding="utf-8")',
+      '        print(f"Wrote {target}")',
+      '',
+      'if __name__ == "__main__":',
+      '    main()',
+    ].join('\n');
+
+    triggerDownload('unpack_tdo_cut_native.py', unpackerScript);
     setDownloadedAll(true);
     setTimeout(() => setDownloadedAll(false), 2500);
   };

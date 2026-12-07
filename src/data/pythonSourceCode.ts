@@ -918,15 +918,15 @@ class FFmpegRenderEngine:
   },
   {
     id: 'cpp_core_engine',
-    filename: 'capcut_core_engine.cpp',
+    filename: 'tdocut_core_engine.cpp',
     role: 'C++ Core Engine (GPU Render, Decoding/Encoding & AI Inference)',
     linesCount: '185 lines',
     description:
-      'Ngôn ngữ cốt lõi quyết định sức mạnh đồ họa của CapCut PC: Tương tác trực tiếp với CPU SIMD (AVX2) và Card đồ họa GPU (NVIDIA NVENC/CUDA, AMD AMF, Intel QSV, OpenGL/Direct3D11) để giải mã/mã hóa video, áp dụng Effects/Filters và cắt xén (Spatial Crop) mượt 60 FPS theo thời gian thực.',
+      'Ngôn ngữ cốt lõi quyết định sức mạnh đồ họa của TDO CUT PC: Tương tác trực tiếp với CPU SIMD (AVX2) và Card đồ họa GPU (NVIDIA NVENC/CUDA, AMD AMF, Intel QSV, OpenGL/Direct3D11) để giải mã/mã hóa video, áp dụng Effects/Filters và cắt xén (Spatial Crop) mượt 60 FPS theo thời gian thực.',
     code: `// ============================================================================
-// capcut_core_engine.cpp
+// tdocut_core_engine.cpp
 // TẦNG 1: C++ CORE ENGINE (Xử lý hiệu năng, Giải mã/Mã hóa GPU & Đồ họa 60 FPS)
-// Biên dịch: clang++ -O3 -std=c++20 capcut_core_engine.cpp -lavcodec -lavformat -lavutil -lGL -lonnxruntime
+// Biên dịch: clang++ -O3 -std=c++20 tdocut_core_engine.cpp -lavcodec -lavformat -lavutil -lGL -lonnxruntime
 // ============================================================================
 
 #include <iostream>
@@ -988,7 +988,7 @@ public:
           canvasHeight_(height),
           targetFps_(fps) {}
 
-    // Khởi tạo контекst phần cứng GPU (Zero-Copy VRAM Framebuffer)
+    // Khởi tạo ngữ cảnh phần cứng GPU (Zero-Copy VRAM Framebuffer)
     bool initializeHardwareDevice() {
         std::cout << "[C++ Core Engine] Probing GPU Hardware Acceleration..." << std::endl;
         std::cout << "[C++ Core Engine] Bound Direct3D11 / OpenGL / CUDA Zero-Copy Texture Pool ("

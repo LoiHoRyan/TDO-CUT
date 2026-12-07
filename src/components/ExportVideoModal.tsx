@@ -17,11 +17,13 @@ import {
   Code,
   Music,
   Ban,
+  AlertTriangle,
 } from 'lucide-react';
 import {
   AntiDetectConfig,
   GpuEncoderOption,
   TimelineClip,
+  GlobalAdjustmentLayer,
   buildFfmpegMatrixCommand,
   exportSubtitlesToSrt,
   exportTimelineToXml,
@@ -42,7 +44,23 @@ import {
   interpolateClipAtPlayhead,
   AppLanguage,
 } from '../utils/timelineEngine';
-import { webAudioEngine } from '../utils/webAudioSynthesizer';
+import {
+  webAudioEngine,
+  connectAudioDspChain,
+  encodeAudioBufferToWavBlob,
+} from '../utils/webAudioSynthesizer';
+import {
+  findActiveAdjustmentLayerClip,
+  buildClipCanvasFilterString,
+  applyMaskClipToContext,
+  renderColorAndVignetteOverlays,
+  computeAnimationTransform,
+  computeVisualEffectCameraTransform,
+  computeTransitionFrameState,
+  applyTransitionClipPath,
+  renderTransitionOverlayAccent,
+  renderVisualEffectOverlay,
+} from '../utils/canvasEffects';
 import { AspectRatioOption } from './VideoPreviewCanvas';
 import { Muxer, ArrayBufferTarget } from 'mp4-muxer';
 import { createFile, DataStream } from 'mp4box';
@@ -698,7 +716,8 @@ async function mixProjectAudioOffline(
   audioClips: TimelineClip[],
   totalDurationSec: number,
   abortSignal: React.MutableRefObject<boolean>,
-  sampleRate: number = 48000
+  sampleRate: number = 48000,
+  speechActiveClips: TimelineClip[] = []
 ): Promise<AudioBuffer | null> {
   const AudioCtxClass =
     typeof window !== 'undefined'
@@ -722,7 +741,7 @@ async function mixProjectAudioOffline(
 
   for (const clip of audioClips) {
     if (abortSignal.current) return null;
-    if (clip.muted || (clip.volume ?? 100) <= 0 || !clip.mediaUrl) continue;
+    if (clip.muted || clip.isFrozenFrame || (clip.volume ?? 100) <= 0 || !clip.mediaUrl) continue;
 
     let buf: AudioBuffer | null = null;
     if (audioBufferCache.has(clip.mediaUrl)) {
@@ -753,8 +772,19 @@ async function mixProjectAudioOffline(
     if (!buf || buf.duration <= 0) continue;
 
     try {
-      const spd = Math.max(0.25, Math.min(4.0, clip.speed || 1.0));
-      const vol = Math.max(0, Math.min(2, (clip.volume ?? 100) / 100));
+      const vFx = clip.voiceEffect || clip.voiceChanger || 'none';
+      const pitchMult = vFx === 'chipmunk' ? 1.32 : vFx === 'deep' ? 0.82 : 1.0;
+      const spd = Math.max(0.25, Math.min(4.0, (clip.speed || 1.0) * pitchMult));
+      let vol = Math.max(0, Math.min(2, (clip.volume ?? 100) / 100));
+      if (clip.audioDucking && speechActiveClips.length > 0) {
+        const overlapsSpeech = speechActiveClips.some(
+          (sp) => sp.id !== clip.id && sp.startTime < clip.startTime + clip.duration && sp.startTime + sp.duration > clip.startTime
+        );
+        if (overlapsSpeech) vol *= 0.28;
+      }
+      if (clip.vocalIsolation === 'remove_vocal') {
+        vol *= 0.45;
+      }
       const sourceIn = Math.max(0, clip.sourceIn || 0);
       const clipStart = Math.max(0, clip.startTime);
       const sourcePlayDur = Math.min(
@@ -791,7 +821,14 @@ async function mixProjectAudioOffline(
         gainNode.gain.linearRampToValueAtTime(0, clipStart + actualPlayDur);
       }
 
-      sourceNode.connect(gainNode);
+      connectAudioDspChain(offlineCtx, sourceNode, gainNode, {
+        noiseReduction: clip.noiseReduction,
+        enhanceVoice: clip.enhanceVoice,
+        loudnessNormalize: clip.loudnessNormalize || clip.normalizeLoudness,
+        vocalIsolation: clip.vocalIsolation,
+        voiceEffect: clip.voiceEffect,
+        voiceChanger: clip.voiceChanger,
+      });
       gainNode.connect(offlineCtx.destination);
 
       sourceNode.start(clipStart, sourceIn, sourcePlayDur);
@@ -1224,12 +1261,16 @@ async function renderOverlayClipToSpriteData(
   const fontSize = Math.max(16, Math.round(((itemClip.fontSize ?? 28) / 540) * h));
   const maxSafeTextW = Math.max(160, Math.round(w * 0.82));
 
+  const fontWeightStr = itemClip.textBold === false ? '500' : '800';
+  const fontStyleStr = itemClip.textItalic ? 'italic ' : '';
+  const fontFamilyStr = `"${itemClip.fontFamily || 'Plus Jakarta Sans'}", sans-serif`;
+
   // Multi-line auto-wrap helper for text overlays
   const rawParas = text.split('\n');
   const measureCanvas = document.createElement('canvas');
   const mCtx = measureCanvas.getContext('2d');
   if (mCtx) {
-    mCtx.font = `800 ${fontSize}px "${itemClip.fontFamily || 'Plus Jakarta Sans'}", sans-serif`;
+    mCtx.font = `${fontStyleStr}${fontWeightStr} ${fontSize}px ${fontFamilyStr}`;
   }
 
   const lines: string[] = [];
@@ -1264,7 +1305,7 @@ async function renderOverlayClipToSpriteData(
   if (maxLineW > maxSafeTextW && maxLineW > 0) {
     effectiveFontSize = Math.max(13, Math.round(fontSize * (maxSafeTextW / maxLineW)));
     if (mCtx) {
-      mCtx.font = `800 ${effectiveFontSize}px "${itemClip.fontFamily || 'Plus Jakarta Sans'}", sans-serif`;
+      mCtx.font = `${fontStyleStr}${fontWeightStr} ${effectiveFontSize}px ${fontFamilyStr}`;
     }
     maxLineW = 0;
     activeLines.forEach((l) => {
@@ -1273,10 +1314,12 @@ async function renderOverlayClipToSpriteData(
     });
   }
 
+  const curveDeg = itemClip.textCurveDeg || 0;
   const lineHeight = Math.round(effectiveFontSize * 1.25);
   const totalTextH = activeLines.length * lineHeight;
-  const padX = effectiveFontSize * 0.8;
-  const padY = effectiveFontSize * 0.5;
+  const curveExtraPad = Math.abs(curveDeg) > 2 ? effectiveFontSize * 1.4 : 0;
+  const padX = effectiveFontSize * 0.8 + curveExtraPad;
+  const padY = effectiveFontSize * 0.5 + curveExtraPad;
   const rawBoxW = (maxLineW + padX * 2) * absScaleX + 28 * dpiScale;
   const rawBoxH = (totalTextH + padY * 2) * absScaleY + 28 * dpiScale;
   const frameWidth = Math.min(w, Math.max(64, Math.ceil(rawBoxW / 2) * 2));
@@ -1298,7 +1341,7 @@ async function renderOverlayClipToSpriteData(
   }
   ctx.scale(scaleXFactor, scaleYFactor);
 
-  ctx.font = `800 ${effectiveFontSize}px "${itemClip.fontFamily || 'Plus Jakarta Sans'}", sans-serif`;
+  ctx.font = `${fontStyleStr}${fontWeightStr} ${effectiveFontSize}px ${fontFamilyStr}`;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
 
@@ -1318,15 +1361,51 @@ async function renderOverlayClipToSpriteData(
     );
     ctx.fill();
   }
-  ctx.lineWidth = Math.max(3, Math.round(effectiveFontSize * 0.16));
+
+  const rawStrokeW = itemClip.textStrokeWidth;
+  const strokeWidthPx =
+    rawStrokeW !== undefined
+      ? Math.max(0, rawStrokeW * (effectiveFontSize / 28))
+      : Math.max(2, Math.round(effectiveFontSize * 0.14));
+  ctx.lineWidth = strokeWidthPx;
+  ctx.lineJoin = 'round';
   ctx.strokeStyle = itemClip.textStrokeColor || '#000000';
   ctx.fillStyle = itemClip.textColor || '#FFFFFF';
+
+  if (itemClip.textShadow) {
+    ctx.shadowColor = 'rgba(0, 0, 0, 0.72)';
+    ctx.shadowBlur = Math.max(4, effectiveFontSize * 0.22);
+    ctx.shadowOffsetX = Math.max(1, effectiveFontSize * 0.06);
+    ctx.shadowOffsetY = Math.max(2, effectiveFontSize * 0.08);
+  }
 
   const startY = -totalTextH / 2 + lineHeight * 0.5;
   activeLines.forEach((l, idx) => {
     const lineY = startY + idx * lineHeight;
-    ctx.strokeText(l, 0, lineY);
-    ctx.fillText(l, 0, lineY);
+    if (Math.abs(curveDeg) > 4 && l.length > 1) {
+      const totalAngleRad = (curveDeg * Math.PI) / 180;
+      const lineWidthPx = ctx.measureText(l).width;
+      const radius = Math.max(effectiveFontSize * 1.8, lineWidthPx / Math.abs(totalAngleRad));
+      const sign = curveDeg > 0 ? 1 : -1;
+      const cyCenter = lineY + sign * radius;
+      let curAngle = -totalAngleRad / 2;
+      const charWidths = Array.from(l).map((ch) => ctx.measureText(ch).width);
+      const totalCharW = Math.max(1, charWidths.reduce((a, b) => a + b, 0));
+      Array.from(l).forEach((ch, ci) => {
+        const chAngle = (charWidths[ci] / totalCharW) * totalAngleRad;
+        const midAngle = curAngle + chAngle / 2;
+        ctx.save();
+        ctx.translate(Math.sin(midAngle) * radius, cyCenter - sign * Math.cos(midAngle) * radius);
+        ctx.rotate(sign * midAngle);
+        if (strokeWidthPx > 0.2) ctx.strokeText(ch, 0, 0);
+        ctx.fillText(ch, 0, 0);
+        ctx.restore();
+        curAngle += chAngle;
+      });
+    } else {
+      if (strokeWidthPx > 0.2) ctx.strokeText(l, 0, lineY);
+      ctx.fillText(l, 0, lineY);
+    }
   });
   ctx.restore();
 
@@ -1360,6 +1439,11 @@ interface ExportVideoModalProps {
   onShuffleBeforeVariantExport?: () => void;
   language?: AppLanguage;
   isMobile?: boolean;
+  trackHidden?: Record<number, boolean>;
+  trackMuted?: Record<number, boolean>;
+  globalAdjustments?: GlobalAdjustmentLayer;
+  blurredPadding916?: boolean;
+  initialResolution?: '480p' | '720p' | '1080p' | '2K' | '4K';
 }
 
 export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
@@ -1379,6 +1463,11 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
   onShuffleBeforeVariantExport,
   language = 'vi',
   isMobile: propIsMobile,
+  trackHidden = {},
+  trackMuted = {},
+  globalAdjustments,
+  blurredPadding916 = false,
+  initialResolution,
 }) => {
   const isEn = language === 'en';
   const [isWindowMobile, setIsWindowMobile] = useState<boolean>(() => {
@@ -1459,6 +1548,8 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
   const [coverTemplateColor, setCoverTemplateColor] = useState('#00CAE0');
   const [localCapturedCoverUrl, setLocalCapturedCoverUrl] = useState<string | null>(null);
   const [mediaSizeMap, setMediaSizeMap] = useState<Record<string, number>>({});
+  const probedUrlsRef = useRef<Set<string>>(new Set());
+  const serverFfmpegCheckRef = useRef<'unknown' | 'available' | 'unavailable'>('unknown');
 
   // Sync default cover text when switching language if still at default value
   useEffect(() => {
@@ -1478,7 +1569,7 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
       new Set(
         clips
           .map((c) => c.mediaUrl)
-          .filter((u): u is string => Boolean(u && !mediaSizeMap[u]))
+          .filter((u): u is string => Boolean(u && !mediaSizeMap[u] && !probedUrlsRef.current.has(u)))
       )
     );
     if (urlsToProbe.length === 0) return;
@@ -1486,6 +1577,7 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
     (async () => {
       const discovered: Record<string, number> = {};
       for (const u of urlsToProbe) {
+        probedUrlsRef.current.add(u);
         try {
           const r = await fetch(u);
           const b = await r.blob();
@@ -1529,7 +1621,12 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
 
   // Right Column Sections (TDO CUT Studio Export Spec)
   const [exportVideoChecked, setExportVideoChecked] = useState(true);
-  const [resolution, setResolution] = useState<'480p' | '720p' | '1080p' | '2K' | '4K'>('1080p');
+  const [resolution, setResolution] = useState<'480p' | '720p' | '1080p' | '2K' | '4K'>(initialResolution || '1080p');
+  useEffect(() => {
+    if (isOpen && initialResolution) {
+      setResolution(initialResolution);
+    }
+  }, [isOpen, initialResolution]);
   const [bitrateMode, setBitrateMode] = useState<'recommended' | 'higher' | 'lower'>('recommended');
   const [codec, setCodec] = useState<'h264' | 'hevc' | 'av1' | 'prores4444'>('h264');
   const [format, setFormat] = useState<'mp4' | 'mov' | 'webm' | 'gif'>('mp4');
@@ -1817,8 +1914,19 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
   ).replace(/\s+/g, '_');
 
   const handleExportSrtDirect = () => {
-    const srtContent = exportSubtitlesToSrt(clips);
-    const blob = new Blob([srtContent], { type: 'text/plain;charset=utf-8' });
+    let content = '';
+    if (captionFormat === 'txt') {
+      const subs = clips
+        .filter((c) => c.trackIndex === 2 && !c.stickerEmoji && !c.disabled)
+        .sort((a, b) => a.startTime - b.startTime);
+      content =
+        subs.length > 0
+          ? subs.map((c) => c.subtitleText || c.name).join('\n')
+          : 'TDO-CUT — Phụ đề tự động';
+    } else {
+      content = exportSubtitlesToSrt(clips);
+    }
+    const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
@@ -1836,6 +1944,70 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
     a.download = `${safeFileBaseTitle}_Premiere_DaVinci.xml`;
     a.click();
     URL.revokeObjectURL(url);
+  };
+
+  const handleDownloadCoverPng = async () => {
+    const cW = targetExportW || 1280;
+    const cH = targetExportH || 720;
+    const covCanvas = document.createElement('canvas');
+    covCanvas.width = cW;
+    covCanvas.height = cH;
+    const cCtx = covCanvas.getContext('2d');
+    if (!cCtx) return;
+
+    const grad = cCtx.createLinearGradient(0, 0, cW, cH);
+    grad.addColorStop(0, '#0D9488');
+    grad.addColorStop(0.55, '#1E1B4B');
+    grad.addColorStop(1, '#090D16');
+    cCtx.fillStyle = grad;
+    cCtx.fillRect(0, 0, cW, cH);
+
+    if (effectiveCoverUrl) {
+      await new Promise<void>((resolve) => {
+        const im = new Image();
+        im.crossOrigin = 'anonymous';
+        im.onload = () => {
+          const ir = im.naturalWidth / Math.max(1, im.naturalHeight);
+          const cr = cW / cH;
+          const dw = ir > cr ? cH * ir : cW;
+          const dh = ir > cr ? cH : cW / ir;
+          cCtx.drawImage(im, (cW - dw) / 2, (cH - dh) / 2, dw, dh);
+          resolve();
+        };
+        im.onerror = () => resolve();
+        im.src = effectiveCoverUrl;
+      });
+    }
+
+    const txt = (coverTextOverlay || '').trim();
+    if (txt && txt !== 'Nhập văn bản' && txt !== 'Enter text') {
+      const fPx = Math.max(36, Math.round(cH * 0.075));
+      cCtx.font = `900 ${fPx}px "Plus Jakarta Sans", sans-serif`;
+      cCtx.textAlign = 'center';
+      cCtx.textBaseline = 'middle';
+      const tw = Math.min(cW * 0.88, cCtx.measureText(txt).width + fPx * 1.1);
+      const th = fPx * 1.65;
+      const boxY = cH * 0.78 - th / 2;
+      cCtx.fillStyle = 'rgba(0, 0, 0, 0.72)';
+      cCtx.beginPath();
+      cCtx.roundRect((cW - tw) / 2, boxY, tw, th, 16);
+      cCtx.fill();
+      cCtx.lineWidth = Math.max(3, Math.round(fPx * 0.1));
+      cCtx.strokeStyle = '#000000';
+      cCtx.fillStyle = coverTemplateColor || '#00CAE0';
+      cCtx.strokeText(txt, cW / 2, cH * 0.78, cW * 0.84);
+      cCtx.fillText(txt, cW / 2, cH * 0.78, cW * 0.84);
+    }
+
+    covCanvas.toBlob((blob) => {
+      if (!blob) return;
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${safeFileBaseTitle}_Cover.png`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 2000);
+    }, 'image/png');
   };
 
   const waitForPlayerVideoFrameAtTime = async (targetTimelineSec: number): Promise<void> => {
@@ -1877,12 +2049,51 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
       handleExportSrtDirect();
     }
 
+    const v1ClipsForAudio = trackMuted[0] ? [] : activeV1Clips;
+    const extraAudioForMix = clips.filter(
+      (c) =>
+        !c.disabled &&
+        Boolean(c.mediaUrl) &&
+        !trackMuted[c.trackIndex] &&
+        (c.trackIndex === 1 ||
+          (c.trackIndex >= 4 && !c.subtitleText && !c.stickerEmoji))
+    );
+    const speechClipsForDucking = clips.filter(
+      (c) => !c.disabled && (c.trackIndex === 2 || c.trackIndex === 7 || c.name?.startsWith('TTS:'))
+    );
+
     if (exportAudioChecked) {
-      const wavUrl = webAudioEngine.generateSfxWavBlobUrl('whoosh');
-      const a = document.createElement('a');
-      a.href = wavUrl;
-      a.download = `${safeFileBaseTitle}_AudioMix.${audioFormat}`;
-      a.click();
+      try {
+        const audioMixClips = [...v1ClipsForAudio, ...extraAudioForMix];
+        const mixedBuf = await mixProjectAudioOffline(
+          audioMixClips,
+          Math.max(0.5, totalDuration),
+          abortExportRef,
+          48000,
+          speechClipsForDucking
+        );
+        if (mixedBuf) {
+          const wavBlob = encodeAudioBufferToWavBlob(mixedBuf);
+          const wavUrl = URL.createObjectURL(wavBlob);
+          activeObjectUrlsRef.current.add(wavUrl);
+          const a = document.createElement('a');
+          a.href = wavUrl;
+          a.download = `${safeFileBaseTitle}_AudioMix.wav`;
+          a.click();
+        }
+      } catch (audioErr) {
+        console.warn('[AudioOnly Export] failed:', audioErr);
+      }
+    }
+
+    if (!exportVideoChecked && !isMobile) {
+      setProgress(100);
+      setCancelNotice(
+        isEn
+          ? 'Exported Audio / Captions directly (Video Export unchecked).'
+          : 'Đã xuất tệp Âm thanh / Phụ đề thành công (tùy chọn Xuất Video đang tắt).'
+      );
+      return;
     }
 
     setIsRendering(true);
@@ -1968,18 +2179,23 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
     // with continuous audio across all clips (even if Clip 2 has no audio) and never runs twice!
     const v1WithMedia = activeV1Clips.filter((c) => Boolean(c.mediaUrl));
     let serverFfmpegAvailable = false;
-    if (v1WithMedia.length > 0 && format !== 'gif') {
+    if (v1WithMedia.length > 0 && format !== 'gif' && serverFfmpegCheckRef.current !== 'unavailable') {
       try {
         const healthCtrl = new AbortController();
-        const healthTimer = window.setTimeout(() => healthCtrl.abort(), 1200);
+        const healthTimer = window.setTimeout(() => healthCtrl.abort(), 900);
         const healthResp = await fetch('/api/health', { signal: healthCtrl.signal });
         window.clearTimeout(healthTimer);
-        if (healthResp.ok) {
+        const ct = healthResp.headers.get('content-type') || '';
+        if (healthResp.ok && ct.includes('application/json')) {
           const healthData = (await healthResp.json()) as { ok?: boolean };
           serverFfmpegAvailable = Boolean(healthData?.ok);
+          serverFfmpegCheckRef.current = serverFfmpegAvailable ? 'available' : 'unavailable';
+        } else {
+          serverFfmpegCheckRef.current = 'unavailable';
         }
       } catch {
         serverFfmpegAvailable = false;
+        serverFfmpegCheckRef.current = 'unavailable';
       }
     }
 
@@ -2401,11 +2617,27 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
     try {
       setProgress(10);
 
-      for (const vClip of activeV1Clips) {
+      const activePipClips = trackHidden[3]
+        ? []
+        : clips.filter(
+            (c) =>
+              !c.disabled &&
+              c.trackIndex === 3 &&
+              Boolean(c.mediaUrl) &&
+              !c.subtitleText &&
+              !c.stickerEmoji &&
+              !c.name.startsWith('Adjustment:') &&
+              !/\.(mp3|wav|m4a|aac|ogg|opus)$/i.test(c.filePath || c.name || '')
+          );
+
+      const clipsToPreloadVideo = [...activeV1Clips, ...activePipClips];
+      for (const vClip of clipsToPreloadVideo) {
         if (abortExportRef.current) break;
         if (!vClip.mediaUrl || preloadedVideos.has(vClip.id)) continue;
 
-        const isImage = Boolean(vClip.mediaUrl.startsWith('data:image'));
+        const isImage =
+          Boolean(vClip.mediaUrl.startsWith('data:image')) ||
+          /\.(png|jpe?g|webp|gif|bmp|svg)$/i.test(vClip.name || '');
 
         if (isImage) {
           const img = new Image();
@@ -2481,7 +2713,10 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
           try {
             const srcNode = exportAudioCtx.createMediaElementSource(vid);
             gainNode = exportAudioCtx.createGain();
-            gainNode.gain.value = vClip.muted ? 0 : Math.max(0, Math.min(2, (vClip.volume ?? 100) / 100));
+            gainNode.gain.value =
+              vClip.muted || trackMuted[vClip.trackIndex]
+                ? 0
+                : Math.max(0, Math.min(2, (vClip.volume ?? 100) / 100));
             srcNode.connect(gainNode);
             gainNode.connect(exportAudioDest);
           } catch {
@@ -2588,13 +2823,39 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
 
       const drawCompositeExportFrame = (timelineSec: number, frameIdx: number) => {
         if (!expCtx) return;
-        const w = renderExportW;
-        const h = renderExportH;
+        const w = exportCanvas.width;
+        const h = exportCanvas.height;
+        const dpiScale = Math.max(0.5, Math.max(w, h) / 1920);
         expCtx.save();
         expCtx.imageSmoothingEnabled = true;
         expCtx.imageSmoothingQuality = 'high';
         expCtx.fillStyle = '#000000';
         expCtx.fillRect(0, 0, w, h);
+
+        // Find active Track 3 Effect, Filter, and Adjustment layers at timelineSec
+        const overlayEffectClip = !trackHidden[3]
+          ? clips.find(
+              (c) =>
+                !c.disabled &&
+                c.trackIndex >= 3 &&
+                timelineSec >= c.startTime &&
+                timelineSec <= c.startTime + c.duration &&
+                c.visualEffect &&
+                c.visualEffect !== 'none'
+            )
+          : undefined;
+        const overlayFilterClip = !trackHidden[3]
+          ? clips.find(
+              (c) =>
+                !c.disabled &&
+                c.trackIndex >= 3 &&
+                timelineSec >= c.startTime &&
+                timelineSec <= c.startTime + c.duration &&
+                c.filterPreset &&
+                c.filterPreset !== 'none'
+            )
+          : undefined;
+        const track3AdjustClip = findActiveAdjustmentLayerClip(clips, timelineSec, trackHidden);
 
         // Find active video clip and preceding clip at timelineSec
         const activeIdx = activeV1Clips.findIndex(
@@ -2609,13 +2870,20 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
             : null;
         const prevClip = activeIdx > 0 ? activeV1Clips[activeIdx - 1] : undefined;
 
-        if (activeClip) {
+        if (activeClip && !trackHidden[activeClip.trackIndex]) {
           const entry = preloadedVideos.get(activeClip.id);
           const vid = entry?.el;
           const img = entry?.img;
           const prevEntry = prevClip ? preloadedVideos.get(prevClip.id) : undefined;
           const prevVid = prevEntry?.el;
           const prevImg = prevEntry?.img;
+
+          const effectiveVisualEffect =
+            overlayEffectClip?.visualEffect ||
+            (activeClip.visualEffect && activeClip.visualEffect !== 'none' ? activeClip.visualEffect : 'none');
+          const effectiveFilterPreset =
+            overlayFilterClip?.filterPreset ||
+            (activeClip.filterPreset && activeClip.filterPreset !== 'none' ? activeClip.filterPreset : 'none');
 
           const clipElapsed = Math.max(0, timelineSec - activeClip.startTime);
           const transDur = activeClip.transitionDuration || 0.6;
@@ -2640,58 +2908,29 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
               ? prevImg
               : null;
 
-          if (isTransActive && prevDrawable && prevClip) {
+          const tState = isTransActive
+            ? computeTransitionFrameState(tType, transProgress, w, h, timelineSec, Boolean(prevDrawable))
+            : null;
+
+          if (isTransActive && prevDrawable && prevClip && tState) {
             expCtx.save();
-            let outAlpha = 1;
-            let outOffsetX = 0;
-            let outOffsetY = 0;
-            let outScale = 1;
-            if (tType === 'slide' || tType === 'slide_left') {
-              outOffsetX = -transProgress * w;
-            } else if (tType === 'push_up') {
-              outOffsetY = -transProgress * h;
-            } else if (tType === 'zoom_in') {
-              outScale = 1 + transProgress * 0.35;
-              outAlpha = 1 - transProgress * 0.35;
-            } else if (tType === 'black_fade') {
-              outAlpha = transProgress < 0.5 ? Math.max(0, 1 - transProgress * 2) : 0;
-            }
-
-            const pBri = 100 + (prevClip.brightness || 0);
-            const pCon = 100 + (prevClip.contrast || 0);
-            const pSat = 100 + (prevClip.saturation || 0);
-            const pFilterParts: string[] = [];
-            if (Math.abs(pBri - 100) >= 0.5) pFilterParts.push(`brightness(${Math.max(10, pBri).toFixed(1)}%)`);
-            if (Math.abs(pCon - 100) >= 0.5) pFilterParts.push(`contrast(${Math.max(10, pCon).toFixed(1)}%)`);
-            if (Math.abs(pSat - 100) >= 0.5) pFilterParts.push(`saturate(${Math.max(0, pSat).toFixed(1)}%)`);
-            if (prevClip.filterPreset === 'noir' || prevClip.filterPreset === 'noir_bw') {
-              pFilterParts.push('grayscale(100%) contrast(125%)');
-            } else if (prevClip.filterPreset === 'cyberpunk') {
-              pFilterParts.push('contrast(120%) saturate(155%) hue-rotate(18deg)');
-            } else if (prevClip.filterPreset === 'vintage') {
-              pFilterParts.push('sepia(42%) contrast(95%)');
-            } else if (prevClip.filterPreset === 'teal_orange') {
-              pFilterParts.push('contrast(116%) saturate(132%) hue-rotate(-8deg)');
-            } else if (prevClip.filterPreset === 'vivid') {
-              pFilterParts.push('contrast(114%) saturate(150%)');
-            }
-            expCtx.filter = pFilterParts.length > 0 ? pFilterParts.join(' ') : 'none';
-
+            const pFilterStr = buildClipCanvasFilterString(prevClip, globalAdjustments, track3AdjustClip);
+            expCtx.filter = pFilterStr || 'none';
             expCtx.globalAlpha =
-              Math.max(0, Math.min(1, (prevClip.opacity ?? 100) / 100)) * outAlpha;
+              Math.max(0, Math.min(1, (prevClip.opacity ?? 100) / 100)) * tState.outAlpha;
 
-            const pPosXOffset = ((prevClip.posX || 0) / 1920) * w + outOffsetX;
-            const pPosYOffset = ((prevClip.posY || 0) / 1080) * h + outOffsetY;
+            const pPosXOffset = ((prevClip.posX || 0) / 1920) * w + tState.outOffsetX;
+            const pPosYOffset = ((prevClip.posY || 0) / 1080) * h + tState.outOffsetY;
             expCtx.translate(w / 2 + pPosXOffset, h / 2 + pPosYOffset);
 
             const pExtraRot = prevEntry?.mp4Decoder?.rotationDeg || 0;
             const pTotalRotDeg =
-              (prevClip.rotation || 0) + (prevClip.cropRotateDeg || 0) + pExtraRot;
+              (prevClip.rotation || 0) + (prevClip.cropRotateDeg || 0) + pExtraRot + tState.outRotDeg;
             if (pTotalRotDeg !== 0) {
               expCtx.rotate((pTotalRotDeg * Math.PI) / 180);
             }
 
-            const pRawScale = (prevClip.scale ?? 100) * outScale;
+            const pRawScale = (prevClip.scale ?? 100) * tState.outScale;
             const pScaleXFactor =
               ((prevClip.uniformScale === false ? prevClip.scaleX ?? pRawScale : pRawScale) / 100) *
               (prevClip.flipH ? -1 : 1);
@@ -2771,54 +3010,69 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
             const drawRawH = extraRot === 90 || extraRot === 270 ? fitW : fitH;
 
             const interp = interpolateClipAtPlayhead(activeClip, timelineSec);
+            const combinedFilter = buildClipCanvasFilterString(
+              activeClip,
+              globalAdjustments,
+              track3AdjustClip,
+              effectiveFilterPreset,
+              effectiveVisualEffect
+            );
 
-            const bri = 100 + (activeClip.brightness || 0);
-            const con = 100 + (activeClip.contrast || 0);
-            const sat = 100 + (activeClip.saturation || 0);
-            const filterParts: string[] = [];
-            if (Math.abs(bri - 100) >= 0.5) filterParts.push(`brightness(${Math.max(10, bri).toFixed(1)}%)`);
-            if (Math.abs(con - 100) >= 0.5) filterParts.push(`contrast(${Math.max(10, con).toFixed(1)}%)`);
-            if (Math.abs(sat - 100) >= 0.5) filterParts.push(`saturate(${Math.max(0, sat).toFixed(1)}%)`);
-            if (activeClip.filterPreset === 'noir' || activeClip.filterPreset === 'noir_bw') {
-              filterParts.push('grayscale(100%) contrast(125%)');
-            } else if (activeClip.filterPreset === 'cyberpunk') {
-              filterParts.push('contrast(120%) saturate(155%) hue-rotate(18deg)');
-            } else if (activeClip.filterPreset === 'vintage') {
-              filterParts.push('sepia(42%) contrast(95%)');
-            } else if (activeClip.filterPreset === 'teal_orange') {
-              filterParts.push('contrast(116%) saturate(132%) hue-rotate(-8deg)');
-            } else if (activeClip.filterPreset === 'vivid') {
-              filterParts.push('contrast(114%) saturate(150%)');
+            // Blurred 9:16 padding or clip blurBg backdrop
+            if (blurredPadding916 || activeClip.blurBg) {
+              expCtx.save();
+              expCtx.filter = `${combinedFilter} blur(${Math.round(14 * dpiScale)}px) brightness(65%)`.trim();
+              expCtx.drawImage(drawable, -w * 0.08, -h * 0.08, w * 1.16, h * 1.16);
+              expCtx.restore();
             }
-            expCtx.filter = filterParts.length > 0 ? filterParts.join(' ') : 'none';
 
-            let transAlpha = 1;
-            let transOffsetX = 0;
-            let transOffsetY = 0;
-            let transScale = 1;
-            if (isTransActive) {
-              if (tType === 'overlay' || tType === 'cross_dissolve') {
-                transAlpha = transProgress;
-              } else if (tType === 'black_fade') {
-                transAlpha = transProgress < 0.5 ? 0 : Math.min(1, (transProgress - 0.5) * 2);
-              } else if (tType === 'slide' || tType === 'slide_left') {
-                transOffsetX = (1 - transProgress) * w;
-              } else if (tType === 'push_up') {
-                transOffsetY = (1 - transProgress) * h;
-              } else if (tType === 'zoom_in') {
-                transScale = 1.45 - transProgress * 0.45;
-                transAlpha = transProgress;
-              } else if (tType === 'wipe_split') {
-                const wipeW = Math.max(8, w * transProgress);
-                expCtx.beginPath();
-                expCtx.rect((w - wipeW) / 2, 0, wipeW, h);
-                expCtx.clip();
-              }
+            expCtx.save();
+            expCtx.filter = combinedFilter || 'none';
+
+            let transAlpha = tState ? tState.inAlpha : 1;
+            let transOffsetX = tState ? tState.inOffsetX : 0;
+            let transOffsetY = tState ? tState.inOffsetY : 0;
+            let transScale = tState ? tState.inScale : 1;
+            let animRotDeg = tState ? tState.inRotDeg : 0;
+            if (tState && tState.clipMode !== 'none') {
+              applyTransitionClipPath(expCtx, tState.clipMode, transProgress, w, h);
             }
+
+            const animTf = computeAnimationTransform(activeClip, timelineSec, clipElapsed, w, h);
+            transAlpha *= animTf.alphaMult;
+            transOffsetX += animTf.offsetX;
+            transOffsetY += animTf.offsetY;
+            transScale *= animTf.scaleMult;
+            animRotDeg += animTf.rotDeg;
+
+            const fxCam = computeVisualEffectCameraTransform(
+              effectiveVisualEffect,
+              timelineSec,
+              clipElapsed,
+              activeClip.duration,
+              w,
+              h
+            );
+            transOffsetX += fxCam.offsetX;
+            transOffsetY += fxCam.offsetY;
+            transScale *= fxCam.scaleMult;
 
             expCtx.globalAlpha =
               Math.max(0, Math.min(1, (interp.opacity ?? activeClip.opacity ?? 100) / 100)) *
               transAlpha;
+            const rawBlend = activeClip.blendMode || 'normal';
+            expCtx.globalCompositeOperation = (
+              rawBlend === 'normal' ? 'source-over' : rawBlend
+            ) as GlobalCompositeOperation;
+
+            applyMaskClipToContext(
+              expCtx,
+              activeClip.maskType,
+              w,
+              h,
+              dpiScale,
+              Boolean(activeClip.maskInvert)
+            );
 
             const posXOffset = (((interp.posX ?? activeClip.posX) || 0) / 1920) * w + transOffsetX;
             const posYOffset = (((interp.posY ?? activeClip.posY) || 0) / 1080) * h + transOffsetY;
@@ -2827,7 +3081,8 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
             const totalRotDeg =
               ((interp.rotation ?? activeClip.rotation) || 0) +
               (activeClip.cropRotateDeg || 0) +
-              extraRot;
+              extraRot +
+              animRotDeg;
             if (totalRotDeg !== 0) {
               expCtx.rotate((totalRotDeg * Math.PI) / 180);
             }
@@ -2857,56 +3112,111 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
 
             const drawSrc = (activeClip.autoCutout && entry?.activeCutoutCanvas) ? entry.activeCutoutCanvas : drawable;
             expCtx.drawImage(drawSrc, -drawRawW / 2, -drawRawH / 2, drawRawW, drawRawH);
+            expCtx.restore();
 
-            if (isTransActive && (tType === 'white_flash' || tType === 'light_flash')) {
-              const flashAlpha = Math.max(0, 1 - Math.abs(transProgress - 0.35) * 2.5);
-              expCtx.fillStyle = `rgba(255,255,255,${flashAlpha.toFixed(2)})`;
-              expCtx.fillRect(-w, -h, w * 2, h * 2);
+            if (isTransActive) {
+              renderTransitionOverlayAccent(expCtx, tType, transProgress, w, h, dpiScale);
             }
+            renderVisualEffectOverlay(
+              expCtx,
+              exportCanvas,
+              effectiveVisualEffect,
+              timelineSec,
+              clipElapsed,
+              w,
+              h,
+              dpiScale
+            );
+            renderColorAndVignetteOverlays(
+              expCtx,
+              activeClip,
+              globalAdjustments,
+              track3AdjustClip,
+              w,
+              h
+            );
           } else if (canvasRef.current && canvasRef.current.width > 0 && canvasRef.current.height > 0) {
             expCtx.drawImage(canvasRef.current, 0, 0, w, h);
           }
-        } else if (canvasRef.current && canvasRef.current.width > 0 && canvasRef.current.height > 0) {
-          expCtx.drawImage(canvasRef.current, 0, 0, w, h);
+        }
+
+        // Composite active Track 3 PIP media overlays
+        if (!trackHidden[3]) {
+          const curPip = activePipClips.find(
+            (c) => timelineSec >= c.startTime && timelineSec <= c.startTime + c.duration
+          );
+          if (curPip) {
+            const pEntry = preloadedVideos.get(curPip.id);
+            const pSrc: CanvasImageSource | null =
+              pEntry?.activeFrame ||
+              pEntry?.activeBitmap ||
+              (pEntry?.el && pEntry.el.readyState >= 2 && pEntry.el.videoWidth > 0 ? pEntry.el : null) ||
+              (pEntry?.img && pEntry.img.naturalWidth > 0 ? pEntry.img : null);
+            if (pSrc) {
+              expCtx.save();
+              const ovInterp = interpolateClipAtPlayhead(curPip, timelineSec);
+              const ovScale = (ovInterp.scale ?? curPip.scale ?? 48) / 100;
+              const scaledFactor = ovScale <= 1 ? ovScale * 0.55 : 0.55 + (ovScale - 1) * 1.1125;
+              const ovW = w * Math.min(5.0, Math.max(0.08, scaledFactor));
+              const ovH = h * Math.min(5.0, Math.max(0.08, scaledFactor));
+              const ovPosX = ovInterp.posX ?? curPip.posX ?? 380;
+              const ovPosY = ovInterp.posY ?? curPip.posY ?? -220;
+              expCtx.globalAlpha = Math.max(0, Math.min(1, (ovInterp.opacity ?? curPip.opacity ?? 100) / 100));
+              expCtx.translate(w / 2 + (ovPosX / 1920) * w, h / 2 + (ovPosY / 1080) * h);
+              if (ovInterp.rotation || curPip.rotation) {
+                expCtx.rotate((((ovInterp.rotation ?? curPip.rotation) || 0) * Math.PI) / 180);
+              }
+              expCtx.drawImage(pSrc, -ovW / 2, -ovH / 2, ovW, ovH);
+              expCtx.restore();
+            }
+          }
         }
 
         expCtx.restore();
 
-        // Draw active text, subtitle, world flag, and sticker overlays at full targetExportW x targetExportH
-        const activeOvs = renderedOverlays
-          .filter((ov) => timelineSec >= ov.clip.startTime && timelineSec <= ov.clip.startTime + ov.clip.duration)
-          .sort((a, b) => a.y - b.y);
-        const usedYBoxes: Array<{ top: number; bottom: number }> = [];
-        for (const ov of activeOvs) {
-          const isSub = Boolean(ov.clip.subtitleText);
-          let drawY = ov.y;
-          if (isSub) {
-            for (const b of usedYBoxes) {
-              if (drawY < b.bottom + 8 && drawY + ov.frameHeight > b.top - 8) {
-                if (b.bottom + 8 + ov.frameHeight <= h - 8) {
-                  drawY = b.bottom + 8;
-                } else {
-                  drawY = Math.max(8, b.top - 8 - ov.frameHeight);
+        // Draw active text, subtitle, world flag, and sticker overlays at full targetExportW x targetExportH (skip if Track 2 hidden)
+        if (!trackHidden[2]) {
+          const activeOvs = renderedOverlays
+            .filter((ov) => timelineSec >= ov.clip.startTime && timelineSec <= ov.clip.startTime + ov.clip.duration)
+            .sort((a, b) => a.y - b.y);
+          const usedYBoxes: Array<{ top: number; bottom: number }> = [];
+          for (const ov of activeOvs) {
+            const isSub = Boolean(ov.clip.subtitleText);
+            const ovInterp = interpolateClipAtPlayhead(ov.clip, timelineSec);
+            const dx = (((ovInterp.posX ?? ov.clip.posX) || 0) - (ov.clip.posX || 0)) * (w / 1920);
+            const dy = (((ovInterp.posY ?? ov.clip.posY) || 0) - (ov.clip.posY || 0)) * (h / 1080);
+            let drawY = ov.y + dy;
+            if (isSub && Math.abs(dy) < 1) {
+              for (const b of usedYBoxes) {
+                if (drawY < b.bottom + 8 && drawY + ov.frameHeight > b.top - 8) {
+                  if (b.bottom + 8 + ov.frameHeight <= h - 8) {
+                    drawY = b.bottom + 8;
+                  } else {
+                    drawY = Math.max(8, b.top - 8 - ov.frameHeight);
+                  }
                 }
               }
+              usedYBoxes.push({ top: drawY, bottom: drawY + ov.frameHeight });
             }
-            usedYBoxes.push({ top: drawY, bottom: drawY + ov.frameHeight });
+            const fIdx =
+              ov.frameCount > 1
+                ? Math.floor((timelineSec - ov.clip.startTime) * 16) % ov.frameCount
+                : 0;
+            expCtx.save();
+            expCtx.globalAlpha = Math.max(0, Math.min(1, (ovInterp.opacity ?? ov.clip.opacity ?? 100) / 100));
+            expCtx.drawImage(
+              ov.img,
+              fIdx * ov.frameWidth,
+              0,
+              ov.frameWidth,
+              ov.frameHeight,
+              ov.x + dx,
+              drawY,
+              ov.frameWidth,
+              ov.frameHeight
+            );
+            expCtx.restore();
           }
-          const fIdx =
-            ov.frameCount > 1
-              ? Math.floor((timelineSec - ov.clip.startTime) * 16) % ov.frameCount
-              : 0;
-          expCtx.drawImage(
-            ov.img,
-            fIdx * ov.frameWidth,
-            0,
-            ov.frameWidth,
-            ov.frameHeight,
-            ov.x,
-            drawY,
-            ov.frameWidth,
-            ov.frameHeight
-          );
         }
 
         // Active dynamic micro-pattern at bottom edge so hardware encoders maintain studio bitrate and never drop frames
@@ -3023,14 +3333,21 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
           // =========================================================================
           setProgress(20);
 
-          const allAudioClips = [...activeV1Clips, ...activeAudioClips];
+          const allAudioClips = [
+            ...(trackMuted[0] ? [] : activeV1Clips),
+            ...activeAudioClips.filter((c) => !trackMuted[c.trackIndex]),
+          ];
+          const speechClipsForMix = clips.filter(
+            (c) => !c.disabled && (c.trackIndex === 2 || c.trackIndex === 7 || c.name?.startsWith('TTS:'))
+          );
           const audioSampleRate = supportedAudioConfig?.sampleRate || 48000;
           const renderedAudioBuffer = hasTimelineAudio
             ? await mixProjectAudioOffline(
                 allAudioClips,
                 fullTimelineSec,
                 abortExportRef,
-                audioSampleRate
+                audioSampleRate,
+                speechClipsForMix
               )
             : null;
 
@@ -3139,7 +3456,11 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
               if (entry) {
                 const clipOffset = Math.max(0, t - activeClip.startTime);
                 const spd = Math.max(0.25, Math.min(4.0, activeClip.speed || 1.0));
-                const targetMediaTime = Math.max(0, (activeClip.sourceIn || 0) + clipOffset * spd);
+                const targetMediaTime = activeClip.isFrozenFrame
+                  ? Math.max(0, activeClip.sourceIn || 0)
+                  : activeClip.reversed
+                  ? Math.max(0, (activeClip.sourceIn || 0) + Math.max(0, activeClip.duration - clipOffset) * spd)
+                  : Math.max(0, (activeClip.sourceIn || 0) + clipOffset * spd);
                 const clampedMediaTime =
                   entry.el.duration && !isNaN(entry.el.duration) && entry.el.duration > 0
                     ? Math.min(entry.el.duration, targetMediaTime)
@@ -3159,6 +3480,34 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
                 }
                 if (!gotFrame && entry.el) {
                   entry.activeBitmap = await seekVideoToTime(entry.el, clampedMediaTime);
+                }
+              }
+            }
+
+            // Seek active Track 3 PIP overlay if present
+            const activePip = !trackHidden[3]
+              ? activePipClips.find((c) => t >= c.startTime && t <= c.startTime + c.duration)
+              : undefined;
+            if (activePip) {
+              const pipEntry = preloadedVideos.get(activePip.id);
+              if (pipEntry && !pipEntry.img) {
+                const pipOffset = Math.max(0, t - activePip.startTime);
+                const pSpd = Math.max(0.25, Math.min(4.0, activePip.speed || 1.0));
+                const pTime = activePip.isFrozenFrame
+                  ? Math.max(0, activePip.sourceIn || 0)
+                  : Math.max(0, (activePip.sourceIn || 0) + pipOffset * pSpd);
+                let gotPip = false;
+                if (pipEntry.mp4Decoder) {
+                  try {
+                    const pvf = await pipEntry.mp4Decoder.getFrameAtTime(pTime);
+                    if (pvf) {
+                      pipEntry.activeFrame = pvf;
+                      gotPip = true;
+                    }
+                  } catch {}
+                }
+                if (!gotPip && pipEntry.el) {
+                  pipEntry.activeBitmap = await seekVideoToTime(pipEntry.el, pTime);
                 }
               }
             }
@@ -3240,6 +3589,19 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
                 if (prevEntry.activeFrame) {
                   try { prevEntry.activeFrame.close(); } catch {}
                   prevEntry.activeFrame = null;
+                }
+              }
+            }
+            if (activePip) {
+              const pipEntry = preloadedVideos.get(activePip.id);
+              if (pipEntry) {
+                if (pipEntry.activeBitmap) {
+                  try { pipEntry.activeBitmap.close(); } catch {}
+                  pipEntry.activeBitmap = null;
+                }
+                if (pipEntry.activeFrame) {
+                  try { pipEntry.activeFrame.close(); } catch {}
+                  pipEntry.activeFrame = null;
                 }
               }
             }
@@ -4043,8 +4405,8 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
               <span className="text-[11px] font-semibold text-[#D4D4D8]">
                 {isEn ? 'Format' : 'Định dạng tệp'}
               </span>
-              <div className="grid grid-cols-2 gap-1.5">
-                {(['mp4', 'mov'] as const).map((fmt) => {
+              <div className="grid grid-cols-3 gap-1.5">
+                {(['mp4', 'mov', 'webm'] as const).map((fmt) => {
                   const active = format === fmt;
                   return (
                     <button
@@ -4062,6 +4424,28 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
                   );
                 })}
               </div>
+            </div>
+
+            {/* Extra Audio & Subtitle Export Toggles on Mobile */}
+            <div className="grid grid-cols-2 gap-2">
+              <label className="flex items-center gap-2 px-2.5 py-2 rounded-lg bg-[#202028] border border-[#2C2C36] text-[11px] font-semibold text-[#D4D4D8] cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={exportAudioChecked}
+                  onChange={(e) => setExportAudioChecked(e.target.checked)}
+                  className="accent-[#00CAE0]"
+                />
+                <span>{isEn ? 'Export Audio (.wav)' : 'Kèm âm thanh (.wav)'}</span>
+              </label>
+              <label className="flex items-center gap-2 px-2.5 py-2 rounded-lg bg-[#202028] border border-[#2C2C36] text-[11px] font-semibold text-[#D4D4D8] cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={exportCaptionChecked}
+                  onChange={(e) => setExportCaptionChecked(e.target.checked)}
+                  className="accent-[#00CAE0]"
+                />
+                <span>{isEn ? 'Subtitles (.srt)' : 'Kèm phụ đề (.srt)'}</span>
+              </label>
             </div>
 
             {/* Live Progress Bar when Rendering */}
@@ -4260,6 +4644,15 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
                     onChange={(e) => setCoverTemplateColor(e.target.value)}
                     className="w-8 h-7 bg-[#1E1E26] border border-[#32323C] rounded cursor-pointer"
                   />
+                  <button
+                    type="button"
+                    onClick={handleDownloadCoverPng}
+                    title={isEn ? 'Download Cover PNG' : 'Tải ảnh bìa PNG'}
+                    className="px-2 py-1.5 bg-[#25252E] hover:bg-[#32323E] text-[#00CAE0] border border-[#383846] rounded text-[10px] font-semibold flex items-center gap-1 cursor-pointer shrink-0"
+                  >
+                    <Download className="w-3 h-3" />
+                    <span>PNG</span>
+                  </button>
                 </div>
               </div>
             </div>

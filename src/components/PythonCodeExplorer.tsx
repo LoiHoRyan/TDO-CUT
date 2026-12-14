@@ -12,25 +12,14 @@ import {
   Sparkles,
 } from 'lucide-react';
 import { ARCHITECTURE_DIAGRAM, PYTHON_MODULES } from '../data/pythonSourceCode';
+import requirementsTxtSrc from '../../python_src/requirements.txt?raw';
 
 interface PythonCodeExplorerProps {
   capcutDraftJson: Record<string, unknown>;
   ffmpegCommandPreview: string;
 }
 
-const REQUIREMENTS_TXT = `# requirements.txt — TDO CUT Hybrid Stack (C++ Core Engine + TS/C# UI + Python AI Pipeline)
-# 1. C++ Core Engine: libavcodec / libavformat / CUDA NVENC / Direct3D11 / Metal / ONNX Runtime C++
-# 2. Hybrid Desktop UI: TypeScript + React + C#/.NET (Windows) / Objective-C & Swift (macOS)
-# 3. Python AI Deep Learning & Automation Dependencies:
-PyQt6>=6.7.0
-PyQt6-Qt6>=6.7.0
-yt-dlp>=2025.1.15
-scenedetect[opencv]>=0.6.4
-faster-whisper>=1.1.0
-onnxruntime-gpu>=1.19.0
-numpy>=1.26.4
-opencv-python>=4.10.0.84
-`;
+const REQUIREMENTS_TXT = requirementsTxtSrc;
 
 export const PythonCodeExplorer: React.FC<PythonCodeExplorerProps> = ({
   capcutDraftJson,

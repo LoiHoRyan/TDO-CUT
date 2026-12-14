@@ -10,6 +10,9 @@ import {
   applyColorGradingToRgbaBuffer,
   resolveNormalizedRetouchParams,
   hasClipPixelColorGrading,
+  CINEMATIC_LUT_LOOKS,
+  generateCinematicCubeLut,
+  computeSplitCompareClipRect,
 } from './canvasEffects.ts';
 import type { GlobalAdjustmentLayer, TimelineClip } from './timelineEngine.ts';
 import { TRANSITION_CATALOG, VISUAL_EFFECT_CATALOG } from './visualCatalog.ts';
@@ -232,4 +235,30 @@ test('computeAnimationTransform combines In + Out + Combo animation slots withou
   assert.ok(endState.alphaMult < 0.9, 'Out animation fades alpha at end');
   assert.ok(Math.abs(midState.alphaMult - 1.0) < 0.05, 'Mid clip keeps full alpha');
   assert.ok(Math.abs(midState.rotDeg) > 0.1, 'Combo pendulum oscillates rotation mid-clip');
+});
+
+test('generateCinematicCubeLut builds valid 3D LUT cube parsed cleanly by parseCubeLutToAdjustment', () => {
+  assert.equal(CINEMATIC_LUT_LOOKS.length, 6);
+  const cubeText = generateCinematicCubeLut('teal_orange', 5);
+  assert.ok(cubeText.includes('TITLE "TDO CUT - Teal & Orange"'));
+  assert.ok(cubeText.includes('LUT_3D_SIZE 5'));
+  const parsed = parseCubeLutToAdjustment(cubeText);
+  assert.equal(parsed.title, 'TDO CUT - Teal & Orange');
+  assert.ok(parsed.warmth > 0, 'Teal & Orange cube shifts warmth net positive');
+
+  const cubeWarnCool = generateCinematicCubeLut('cyber_neon', 4);
+  const parsedCool = parseCubeLutToAdjustment(cubeWarnCool);
+  assert.ok(parsedCool.warmth < 0 && parsedCool.tint > 0, 'Cyber Neon cube shifts cool & magenta tint');
+});
+
+test('computeSplitCompareClipRect clamps divider between 5% and 95%', () => {
+  const half = computeSplitCompareClipRect(1920, 50);
+  assert.deepEqual(half, { dividerX: 960, leftWidth: 960, rightX: 960, rightWidth: 960 });
+
+  const clampedLow = computeSplitCompareClipRect(1000, 0);
+  assert.equal(clampedLow.dividerX, 50);
+
+  const clampedHigh = computeSplitCompareClipRect(1000, 120);
+  assert.equal(clampedHigh.dividerX, 950);
+  assert.equal(clampedHigh.rightWidth, 50);
 });

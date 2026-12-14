@@ -90,6 +90,93 @@ export async function getLocalCacheStats(): Promise<{ projectCount: number; medi
   }
 }
 
+export function collectReferencedMediaKeysFromProjects(projects: StoredProject[]): Set<string> {
+  const keys = new Set<string>();
+  for (const proj of projects) {
+    for (const clip of proj.clips || []) {
+      if (typeof clip.mediaStorageKey === 'string' && clip.mediaStorageKey.trim()) {
+        keys.add(clip.mediaStorageKey.trim());
+      }
+    }
+  }
+  return keys;
+}
+
+export async function getBrowserStorageEstimate(): Promise<{
+  usageMb: number;
+  quotaMb: number;
+  usagePercent: number;
+}> {
+  if (typeof navigator === 'undefined' || !navigator.storage?.estimate) {
+    return { usageMb: 0, quotaMb: 0, usagePercent: 0 };
+  }
+  try {
+    const est = await navigator.storage.estimate();
+    const usage = typeof est.usage === 'number' ? est.usage : 0;
+    const quota = typeof est.quota === 'number' && est.quota > 0 ? est.quota : 0;
+    const usageMb = Number((usage / (1024 * 1024)).toFixed(2));
+    const quotaMb = Number((quota / (1024 * 1024)).toFixed(2));
+    const usagePercent = quota > 0 ? Math.min(100, Number(((usage / quota) * 100).toFixed(1))) : 0;
+    return { usageMb, quotaMb, usagePercent };
+  } catch {
+    return { usageMb: 0, quotaMb: 0, usagePercent: 0 };
+  }
+}
+
+export async function pruneOrphanedMediaBlobs(activeProjects?: StoredProject[]): Promise<{
+  removedCount: number;
+  freedMb: number;
+}> {
+  if (typeof window === 'undefined' || !window.indexedDB) {
+    return { removedCount: 0, freedMb: 0 };
+  }
+  try {
+    const projects = activeProjects || (await getAllProjects());
+    const referenced = collectReferencedMediaKeysFromProjects(projects);
+    const db = await getDB();
+    const rows = await new Promise<Array<{ key: string; blob?: Blob }>>((resolve) => {
+      const tx = db.transaction(MEDIA_STORE_NAME, 'readonly');
+      const req = tx.objectStore(MEDIA_STORE_NAME).getAll();
+      req.onsuccess = () => resolve((req.result || []) as Array<{ key: string; blob?: Blob }>);
+      req.onerror = () => resolve([]);
+    });
+
+    const orphaned = rows.filter((row) => row.key && !referenced.has(row.key));
+    if (orphaned.length === 0) {
+      return { removedCount: 0, freedMb: 0 };
+    }
+
+    let freedBytes = 0;
+    await new Promise<void>((resolve) => {
+      const tx = db.transaction(MEDIA_STORE_NAME, 'readwrite');
+      const store = tx.objectStore(MEDIA_STORE_NAME);
+      for (const item of orphaned) {
+        freedBytes += item.blob?.size || 0;
+        store.delete(item.key);
+        const cachedUrl = restoredBlobUrlCache.get(item.key);
+        if (cachedUrl && cachedUrl.startsWith('blob:')) {
+          try {
+            URL.revokeObjectURL(cachedUrl);
+          } catch {
+            // Ignore revoke error
+          }
+        }
+        restoredBlobUrlCache.delete(item.key);
+        savedMediaUrlKeys.delete(item.key);
+      }
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    });
+
+    return {
+      removedCount: orphaned.length,
+      freedMb: Number((freedBytes / (1024 * 1024)).toFixed(2)),
+    };
+  } catch {
+    return { removedCount: 0, freedMb: 0 };
+  }
+}
+
 export async function clearMediaBlobCache(): Promise<void> {
   if (typeof window === 'undefined' || !window.indexedDB) return;
   try {

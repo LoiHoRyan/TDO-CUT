@@ -1,6 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { sanitizeProjectForLocalStorageFallback, StoredProject } from './projectDatabase.ts';
+import {
+  sanitizeProjectForLocalStorageFallback,
+  collectReferencedMediaKeysFromProjects,
+  StoredProject,
+} from './projectDatabase.ts';
 import {
   registerObjectUrl,
   revokeDetachedBlobUrls,
@@ -70,4 +74,36 @@ test('revokeDetachedBlobUrls only revokes blob URLs not present in retainedUrls'
   } finally {
     URL.revokeObjectURL = origRevoke;
   }
+});
+
+test('collectReferencedMediaKeysFromProjects collects unique non-empty storage keys safely', () => {
+  const mkProj = (id: string, keys: Array<string | undefined>): StoredProject => ({
+    id,
+    name: id,
+    createdAt: '2026-12-01T00:00:00.000Z',
+    updatedAt: '2026-12-01T00:00:00.000Z',
+    aspectRatio: '16:9',
+    durationSec: 5,
+    version: 1,
+    clips: keys.map((k, idx) => ({
+      id: `${id}_c${idx}`,
+      name: `c${idx}`,
+      filePath: '',
+      mediaStorageKey: k,
+      trackIndex: 0,
+      startTime: idx * 2,
+      duration: 2,
+      sourceIn: 0,
+      speed: 1,
+      volume: 100,
+      flipH: false,
+      cropRatio: 1,
+      colorHex: '#00CAE0',
+    })),
+  });
+  const set = collectReferencedMediaKeysFromProjects([
+    mkProj('p1', [' media_a ', undefined, 'media_b']),
+    mkProj('p2', ['media_b', '   ', 'media_c']),
+  ]);
+  assert.deepEqual(Array.from(set).sort(), ['media_a', 'media_b', 'media_c']);
 });

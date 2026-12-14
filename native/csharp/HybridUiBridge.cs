@@ -60,6 +60,21 @@ public static class NativeCppCoreInterop
     public static extern double CoreEngine_ComputeRmsDbfs(float[] pcm, int sampleCount);
 
     [DllImport(EngineLib, CallingConvention = CallingConvention.Cdecl)]
+    public static extern double CoreEngine_ComputeLaplacianSharpness(
+        byte[] rgba,
+        int width,
+        int height);
+
+    [DllImport(EngineLib, CallingConvention = CallingConvention.Cdecl)]
+    public static extern int CoreEngine_ApplyCubeLutRgba(
+        byte[] rgba,
+        int width,
+        int height,
+        float[] lutRgb,
+        int lutSize,
+        double intensity);
+
+    [DllImport(EngineLib, CallingConvention = CallingConvention.Cdecl)]
     public static extern nint CoreEngine_CloneBuffer(byte[] src, int byteLen);
 
     [DllImport(EngineLib, CallingConvention = CallingConvention.Cdecl)]
@@ -236,5 +251,49 @@ public static class FfmpegBatchLauncher
             ?? throw new InvalidOperationException("Failed to start ffmpeg process.");
         await proc.WaitForExitAsync(ct);
         return proc.ExitCode;
+    }
+}
+
+public static class ManagedEdlExporter
+{
+    private static string FormatTimecode(double seconds, int fps)
+    {
+        var safeFps = Math.Max(1, fps);
+        var frames = Math.Max(0, (long)Math.Round(seconds * safeFps));
+        var ff = frames % safeFps;
+        var totalSecs = frames / safeFps;
+        var ss = totalSecs % 60;
+        var totalMins = totalSecs / 60;
+        var mm = totalMins % 60;
+        var hh = totalMins / 60;
+        return $"{hh:00}:{mm:00}:{ss:00}:{ff:00}";
+    }
+
+    public static string BuildCmx3600Edl(TdoProjectDocument doc, int fps = 30)
+    {
+        var sb = new System.Text.StringBuilder();
+        var cleanTitle = string.IsNullOrWhiteSpace(doc.Name) ? "TDO CUT" : doc.Name.Trim().ToUpperInvariant();
+        sb.AppendLine($"TITLE: {cleanTitle}");
+        sb.AppendLine("FCM: NON-DROP FRAME");
+        sb.AppendLine();
+
+        var ordered = doc.Clips
+            .Where(c => c.TrackIndex == 0)
+            .OrderBy(c => c.StartTime)
+            .ToList();
+
+        for (var i = 0; i < ordered.Count; i++)
+        {
+            var c = ordered[i];
+            var rawReel = new string(c.Name.Where(ch => char.IsLetterOrDigit(ch) || ch == '_').Take(8).ToArray());
+            var reel = (string.IsNullOrEmpty(rawReel) ? "AX" : rawReel).PadRight(8, ' ');
+            var srcIn = FormatTimecode(c.SourceIn, fps);
+            var srcOut = FormatTimecode(c.SourceIn + c.Duration * (c.Speed > 0 ? c.Speed : 1.0), fps);
+            var recIn = FormatTimecode(c.StartTime, fps);
+            var recOut = FormatTimecode(c.StartTime + c.Duration, fps);
+            sb.AppendLine($"{i + 1:000}  {reel} B     C        {srcIn} {srcOut} {recIn} {recOut}");
+            sb.AppendLine($"* FROM CLIP NAME: {c.Name}");
+        }
+        return sb.ToString();
     }
 }

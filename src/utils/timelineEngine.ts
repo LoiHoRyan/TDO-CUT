@@ -838,15 +838,40 @@ export function freezeFrameAtPlayhead(
   );
   if (!activeV1) return clips;
 
+  const speed = activeV1.speed > 0 ? activeV1.speed : 1.0;
+  const offsetTimeline = Math.max(0, playheadSec - activeV1.startTime);
+  const freezeSourceTime = Number((activeV1.sourceIn + offsetTimeline * speed).toFixed(3));
+  const nowId = Date.now();
+
   const frozenClip: TimelineClip = {
     ...activeV1,
-    id: `${activeV1.id}-freeze-${Date.now()}`,
-    name: `[Đóng băng 3s] ${activeV1.name}`,
-    startTime: Number(playheadSec.toFixed(2)),
+    id: `${activeV1.id}-freeze-${nowId}`,
+    name: `[Đóng băng ${freezeDurationSec}s] ${activeV1.name}`,
+    startTime: Number(playheadSec.toFixed(3)),
     duration: freezeDurationSec,
+    sourceIn: freezeSourceTime,
+    volume: 0,
     isFrozenFrame: true,
     colorHex: '#0284C7',
   };
+
+  if (offsetTimeline > 0.08 && activeV1.duration - offsetTimeline > 0.08) {
+    const leftHalf: TimelineClip = {
+      ...activeV1,
+      duration: Number(offsetTimeline.toFixed(3)),
+    };
+    const rightHalf: TimelineClip = {
+      ...activeV1,
+      id: `${activeV1.id}-post-${nowId}`,
+      startTime: Number((playheadSec + freezeDurationSec).toFixed(3)),
+      duration: Number((activeV1.duration - offsetTimeline).toFixed(3)),
+      sourceIn: freezeSourceTime,
+    };
+    const replaced = clips.flatMap((c) =>
+      c.id === activeV1.id ? [leftHalf, frozenClip, rightHalf] : [c]
+    );
+    return packTrackClipsContiguously(replaced, 0);
+  }
 
   return packTrackClipsContiguously([...clips, frozenClip], 0);
 }

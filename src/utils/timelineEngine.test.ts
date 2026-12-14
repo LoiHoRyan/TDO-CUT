@@ -2016,6 +2016,32 @@ test('Mobile Workstation: Reorder index calculation, edge auto-scroll, and first
   assert.equal(lockedRatio, '9:16', 'Effective aspect ratio remains 9:16 even when video 2 is 16:9');
 });
 
+test('freezeFrameAtPlayhead splits mid-clip at exact playhead source time and packs Track 0 cleanly', async () => {
+  const { freezeFrameAtPlayhead } = await import('./timelineEngine');
+  const vClip = createDefaultClip({
+    id: 'main-v',
+    name: 'ClipA.mp4',
+    trackIndex: 0,
+    startTime: 0,
+    duration: 8,
+    sourceIn: 2,
+    speed: 1.5,
+  });
+
+  const out = freezeFrameAtPlayhead([vClip], 4.0, 3.0).filter((c) => c.trackIndex === 0);
+  assert.equal(out.length, 3, 'Should produce left half, freeze frame, and right half');
+  assert.equal(out[0].startTime, 0);
+  assert.equal(out[0].duration, 4);
+  assert.equal(out[1].isFrozenFrame, true);
+  assert.equal(out[1].startTime, 4);
+  assert.equal(out[1].duration, 3);
+  assert.equal(out[1].sourceIn, 8); // sourceIn(2) + offset(4) * speed(1.5) = 8
+  assert.equal(out[1].volume, 0);
+  assert.equal(out[2].startTime, 7);
+  assert.equal(out[2].duration, 4);
+  assert.equal(out[2].sourceIn, 8);
+});
+
 
 
 

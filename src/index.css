@@ -121,6 +121,49 @@ html.light .bg-\[\#14151A\]:not([data-keep-dark="true"]):not([data-keep-dark="tr
   background-color: #F1F5F9 !important;
 }
 
+/* Deepest dark surfaces & floating popovers in Light Mode */
+html.light .bg-\[\#090B10\]:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
+[data-theme="light"] .bg-\[\#090B10\]:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
+html.light .bg-\[\#0A1318\]:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
+[data-theme="light"] .bg-\[\#0A1318\]:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
+html.light .bg-\[\#0B1220\]:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
+[data-theme="light"] .bg-\[\#0B1220\]:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
+html.light .bg-\[\#0E0F13\]:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
+[data-theme="light"] .bg-\[\#0E0F13\]:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
+html.light .bg-\[\#0E131D\]:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
+[data-theme="light"] .bg-\[\#0E131D\]:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
+html.light .bg-\[\#101219\]:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
+[data-theme="light"] .bg-\[\#101219\]:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
+html.light .bg-\[\#121921\]:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
+[data-theme="light"] .bg-\[\#121921\]:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
+html.light .bg-\[\#14151B\]:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
+[data-theme="light"] .bg-\[\#14151B\]:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
+html.light .bg-\[\#14151C\]:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
+[data-theme="light"] .bg-\[\#14151C\]:not([data-keep-dark="true"]):not([data-keep-dark="true"] *) {
+  background-color: #F1F5F9 !important;
+}
+
+/* Semi-transparent popovers & HUD panels -> Translucent White in Light Mode */
+html.light .bg-\[\#0A1318\]\/90:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
+[data-theme="light"] .bg-\[\#0A1318\]\/90:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
+html.light .bg-\[\#0F172A\]\/85:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
+[data-theme="light"] .bg-\[\#0F172A\]\/85:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
+html.light .bg-\[\#0F292E\]\/95:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
+[data-theme="light"] .bg-\[\#0F292E\]\/95:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
+html.light .bg-\[\#14151B\]\/95:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
+[data-theme="light"] .bg-\[\#14151B\]\/95:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
+html.light .bg-\[\#18181C\]\/95:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
+[data-theme="light"] .bg-\[\#18181C\]\/95:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
+html.light .bg-\[\#181B24\]\/95:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
+[data-theme="light"] .bg-\[\#181B24\]\/95:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
+html.light .bg-\[\#1C1D24\]\/95:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
+[data-theme="light"] .bg-\[\#1C1D24\]\/95:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
+html.light .bg-\[\#2B2C35\]\/90:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
+[data-theme="light"] .bg-\[\#2B2C35\]\/90:not([data-keep-dark="true"]):not([data-keep-dark="true"] *) {
+  background-color: rgba(255, 255, 255, 0.96) !important;
+  color: #0F172A !important;
+}
+
 /* Primary panels, headers, sidebars, inspector cards -> Pure White (#FFFFFF) */
 html.light .bg-\[\#131418\]:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
 [data-theme="light"] .bg-\[\#131418\]:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
@@ -132,6 +175,8 @@ html.light .bg-\[\#16161A\]:not([data-keep-dark="true"]):not([data-keep-dark="tr
 [data-theme="light"] .bg-\[\#16161A\]:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
 html.light .bg-\[\#16161B\]:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
 [data-theme="light"] .bg-\[\#16161B\]:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
+html.light .bg-\[\#161720\]:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
+[data-theme="light"] .bg-\[\#161720\]:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
 html.light .bg-\[\#161820\]:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
 [data-theme="light"] .bg-\[\#161820\]:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
 html.light .bg-\[\#17171C\]:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
@@ -142,16 +187,28 @@ html.light .bg-\[\#18181E\]:not([data-keep-dark="true"]):not([data-keep-dark="tr
 [data-theme="light"] .bg-\[\#18181E\]:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
 html.light .bg-\[\#181920\]:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
 [data-theme="light"] .bg-\[\#181920\]:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
+html.light .bg-\[\#181922\]:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
+[data-theme="light"] .bg-\[\#181922\]:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
 html.light .bg-\[\#181A22\]:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
 [data-theme="light"] .bg-\[\#181A22\]:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
 html.light .bg-\[\#181B24\]:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
 [data-theme="light"] .bg-\[\#181B24\]:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
+html.light .bg-\[\#191A23\]:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
+[data-theme="light"] .bg-\[\#191A23\]:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
 html.light .bg-\[\#1A1A20\]:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
 [data-theme="light"] .bg-\[\#1A1A20\]:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
 html.light .bg-\[\#1A1A22\]:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
 [data-theme="light"] .bg-\[\#1A1A22\]:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
+html.light .bg-\[\#1A1B22\]:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
+[data-theme="light"] .bg-\[\#1A1B22\]:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
+html.light .bg-\[\#1A1C24\]:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
+[data-theme="light"] .bg-\[\#1A1C24\]:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
 html.light .bg-\[\#1B1B22\]:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
 [data-theme="light"] .bg-\[\#1B1B22\]:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
+html.light .bg-\[\#1B1D26\]:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
+[data-theme="light"] .bg-\[\#1B1D26\]:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
+html.light .bg-\[\#1B222C\]:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
+[data-theme="light"] .bg-\[\#1B222C\]:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
 html.light .bg-\[\#1C1C22\]:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
 [data-theme="light"] .bg-\[\#1C1C22\]:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
 html.light .bg-\[\#1C1C24\]:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
@@ -162,8 +219,14 @@ html.light .bg-\[\#1C1D24\]:not([data-keep-dark="true"]):not([data-keep-dark="tr
 [data-theme="light"] .bg-\[\#1C1D24\]:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
 html.light .bg-\[\#1C1E26\]:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
 [data-theme="light"] .bg-\[\#1C1E26\]:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
+html.light .bg-\[\#1C1E2A\]:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
+[data-theme="light"] .bg-\[\#1C1E2A\]:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
 html.light .bg-\[\#1D1D24\]:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
-[data-theme="light"] .bg-\[\#1D1D24\]:not([data-keep-dark="true"]):not([data-keep-dark="true"] *) {
+[data-theme="light"] .bg-\[\#1D1D24\]:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
+html.light .bg-\[\#1D242E\]:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
+[data-theme="light"] .bg-\[\#1D242E\]:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
+html.light .bg-\[\#1E202B\]:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
+[data-theme="light"] .bg-\[\#1E202B\]:not([data-keep-dark="true"]):not([data-keep-dark="true"] *) {
   background-color: #FFFFFF !important;
 }
 
@@ -329,11 +392,67 @@ html.light .bg-\[\#3A3A46\]:not([data-keep-dark="true"]):not([data-keep-dark="tr
 html.light .bg-\[\#3A3A48\]:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
 [data-theme="light"] .bg-\[\#3A3A48\]:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
 html.light .bg-\[\#3B3B48\]:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
-[data-theme="light"] .bg-\[\#3B3B48\]:not([data-keep-dark="true"]):not([data-keep-dark="true"] *) {
+[data-theme="light"] .bg-\[\#3B3B48\]:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
+html.light .bg-\[\#1F2028\]:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
+[data-theme="light"] .bg-\[\#1F2028\]:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
+html.light .bg-\[\#1F212C\]:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
+[data-theme="light"] .bg-\[\#1F212C\]:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
+html.light .bg-\[\#22232B\]:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
+[data-theme="light"] .bg-\[\#22232B\]:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
+html.light .bg-\[\#22242C\]:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
+[data-theme="light"] .bg-\[\#22242C\]:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
+html.light .bg-\[\#22242F\]:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
+[data-theme="light"] .bg-\[\#22242F\]:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
+html.light .bg-\[\#222430\]:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
+[data-theme="light"] .bg-\[\#222430\]:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
+html.light .bg-\[\#222B38\]:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
+[data-theme="light"] .bg-\[\#222B38\]:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
+html.light .bg-\[\#232530\]:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
+[data-theme="light"] .bg-\[\#232530\]:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
+html.light .bg-\[\#232532\]:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
+[data-theme="light"] .bg-\[\#232532\]:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
+html.light .bg-\[\#242630\]:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
+[data-theme="light"] .bg-\[\#242630\]:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
+html.light .bg-\[\#25262C\]:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
+[data-theme="light"] .bg-\[\#25262C\]:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
+html.light .bg-\[\#26272E\]:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
+[data-theme="light"] .bg-\[\#26272E\]:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
+html.light .bg-\[\#262832\]:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
+[data-theme="light"] .bg-\[\#262832\]:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
+html.light .bg-\[\#282834\]:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
+[data-theme="light"] .bg-\[\#282834\]:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
+html.light .bg-\[\#2A2B34\]:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
+[data-theme="light"] .bg-\[\#2A2B34\]:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
+html.light .bg-\[\#2A2D36\]:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
+[data-theme="light"] .bg-\[\#2A2D36\]:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
+html.light .bg-\[\#2B2F3D\]:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
+[data-theme="light"] .bg-\[\#2B2F3D\]:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
+html.light .bg-\[\#2D3A4B\]:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
+[data-theme="light"] .bg-\[\#2D3A4B\]:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
+html.light .bg-\[\#2E3142\]:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
+[data-theme="light"] .bg-\[\#2E3142\]:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
+html.light .bg-\[\#2F3038\]:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
+[data-theme="light"] .bg-\[\#2F3038\]:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
+html.light .bg-\[\#303442\]:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
+[data-theme="light"] .bg-\[\#303442\]:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
+html.light .bg-\[\#32323A\]:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
+[data-theme="light"] .bg-\[\#32323A\]:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
+html.light .bg-\[\#32323D\]:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
+[data-theme="light"] .bg-\[\#32323D\]:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
+html.light .bg-\[\#383846\]:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
+[data-theme="light"] .bg-\[\#383846\]:not([data-keep-dark="true"]):not([data-keep-dark="true"] *) {
   background-color: #F1F5F9 !important;
 }
 
 /* Teal-tinted active boxes in Light mode (excluding timeline clips which keep their rich track colors) */
+html.light .bg-\[\#062328\]:not([data-clip-item="true"]):not([data-clip-item="true"] *),
+[data-theme="light"] .bg-\[\#062328\]:not([data-clip-item="true"]):not([data-clip-item="true"] *),
+html.light .bg-\[\#072B30\]:not([data-clip-item="true"]):not([data-clip-item="true"] *),
+[data-theme="light"] .bg-\[\#072B30\]:not([data-clip-item="true"]):not([data-clip-item="true"] *),
+html.light .bg-\[\#0F292E\]:not([data-clip-item="true"]):not([data-clip-item="true"] *),
+[data-theme="light"] .bg-\[\#0F292E\]:not([data-clip-item="true"]):not([data-clip-item="true"] *),
+html.light .bg-\[\#1A2624\]:not([data-clip-item="true"]):not([data-clip-item="true"] *),
+[data-theme="light"] .bg-\[\#1A2624\]:not([data-clip-item="true"]):not([data-clip-item="true"] *),
 [data-theme="light"] .bg-\[\#0B1E22\]:not([data-clip-item="true"]):not([data-clip-item="true"] *),
 [data-theme="light"] .bg-\[\#0B4F55\]:not([data-clip-item="true"]):not([data-clip-item="true"] *),
 [data-theme="light"] .bg-\[\#182B2E\]:not([data-clip-item="true"]):not([data-clip-item="true"] *),
@@ -388,14 +507,27 @@ html.light .bg-\[\#3B3B48\]:not([data-keep-dark="true"]):not([data-keep-dark="tr
   border-color: #CBD5E1 !important;
 }
 
-/* Text Hierarchy in Light Mode (excluding dark overlay badges and timeline clips) */
-[data-theme="light"] .text-white:not([data-clip-item="true"]):not([data-clip-item="true"] *):not([class*="bg-black/"]):not([class*="bg-black/"] *):not([class*="bg-[#00CAE0"]):not([class*="bg-[#EF4444"]):not([class*="bg-[#F43F5E"]):not([class*="bg-[#DC2626"]),
-[data-theme="light"] .text-\[\#E4E4E7\]:not([data-clip-item="true"]):not([data-clip-item="true"] *):not([class*="bg-black/"]):not([class*="bg-black/"] *),
-[data-theme="light"] .text-\[\#F4F4F5\]:not([data-clip-item="true"]):not([data-clip-item="true"] *),
-[data-theme="light"] .text-\[\#FAFAFA\]:not([data-clip-item="true"]):not([data-clip-item="true"] *),
-[data-theme="light"] .text-\[\#D4D4D8\]:not([data-clip-item="true"]):not([data-clip-item="true"] *),
-[data-theme="light"] .hover\:text-white:not([data-clip-item="true"]):not([data-clip-item="true"] *):hover {
+/* Text Hierarchy in Light Mode (excluding dark overlay badges, gradient cards, keep-dark regions, and timeline clips) */
+html.light .text-white:not([data-clip-item="true"]):not([data-clip-item="true"] *):not([data-keep-dark="true"]):not([data-keep-dark="true"] *):not([data-keep-white-text="true"]):not([data-keep-white-text="true"] *):not([class*="bg-black/"]):not([class*="bg-black/"] *):not([class*="bg-[#00CAE0"]):not([class*="bg-[#EF4444"]):not([class*="bg-[#F43F5E"]):not([class*="bg-[#DC2626"]),
+[data-theme="light"] .text-white:not([data-clip-item="true"]):not([data-clip-item="true"] *):not([data-keep-dark="true"]):not([data-keep-dark="true"] *):not([data-keep-white-text="true"]):not([data-keep-white-text="true"] *):not([class*="bg-black/"]):not([class*="bg-black/"] *):not([class*="bg-[#00CAE0"]):not([class*="bg-[#EF4444"]):not([class*="bg-[#F43F5E"]):not([class*="bg-[#DC2626"]),
+html.light .text-\[\#E4E4E7\]:not([data-clip-item="true"]):not([data-clip-item="true"] *):not([data-keep-dark="true"]):not([data-keep-dark="true"] *):not([data-keep-white-text="true"]):not([data-keep-white-text="true"] *):not([class*="bg-black/"]):not([class*="bg-black/"] *),
+[data-theme="light"] .text-\[\#E4E4E7\]:not([data-clip-item="true"]):not([data-clip-item="true"] *):not([data-keep-dark="true"]):not([data-keep-dark="true"] *):not([data-keep-white-text="true"]):not([data-keep-white-text="true"] *):not([class*="bg-black/"]):not([class*="bg-black/"] *),
+html.light .text-\[\#F4F4F5\]:not([data-clip-item="true"]):not([data-clip-item="true"] *):not([data-keep-white-text="true"]):not([data-keep-white-text="true"] *),
+[data-theme="light"] .text-\[\#F4F4F5\]:not([data-clip-item="true"]):not([data-clip-item="true"] *):not([data-keep-white-text="true"]):not([data-keep-white-text="true"] *),
+html.light .text-\[\#FAFAFA\]:not([data-clip-item="true"]):not([data-clip-item="true"] *):not([data-keep-white-text="true"]):not([data-keep-white-text="true"] *),
+[data-theme="light"] .text-\[\#FAFAFA\]:not([data-clip-item="true"]):not([data-clip-item="true"] *):not([data-keep-white-text="true"]):not([data-keep-white-text="true"] *),
+html.light .text-\[\#D4D4D8\]:not([data-clip-item="true"]):not([data-clip-item="true"] *):not([data-keep-white-text="true"]):not([data-keep-white-text="true"] *),
+[data-theme="light"] .text-\[\#D4D4D8\]:not([data-clip-item="true"]):not([data-clip-item="true"] *):not([data-keep-white-text="true"]):not([data-keep-white-text="true"] *),
+html.light .hover\:text-white:not([data-clip-item="true"]):not([data-clip-item="true"] *):not([data-keep-white-text="true"]):not([data-keep-white-text="true"] *):hover,
+[data-theme="light"] .hover\:text-white:not([data-clip-item="true"]):not([data-clip-item="true"] *):not([data-keep-white-text="true"]):not([data-keep-white-text="true"] *):hover {
   color: #0F172A !important;
+}
+
+html.light [data-keep-white-text="true"],
+[data-theme="light"] [data-keep-white-text="true"],
+html.light [data-keep-white-text="true"] .text-white,
+[data-theme="light"] [data-keep-white-text="true"] .text-white {
+  color: #FFFFFF !important;
 }
 
 [data-theme="light"] .text-\[\#A1A1AA\]:not([data-clip-item="true"]):not([data-clip-item="true"] *),

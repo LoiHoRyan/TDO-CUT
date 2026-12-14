@@ -6558,6 +6558,7 @@ export default function App() {
               isPlaying={isPlaying}
               aspectRatio={aspectRatio}
               previewQuality={previewQuality}
+              proxyEnabled={proxyEnabled}
               selectedClipId={selectedClipId}
               selectedClip={currentClip}
               activeVideoClip={activeVideoClip}
@@ -9420,6 +9421,7 @@ export default function App() {
                 isPlaying={isPlaying}
                 aspectRatio={aspectRatio}
                 previewQuality={previewQuality}
+                proxyEnabled={proxyEnabled}
                 selectedClipId={selectedClipId}
                 selectedClip={currentClip}
                 activeVideoClip={activeVideoClip}
@@ -9698,9 +9700,24 @@ export default function App() {
                         {getProjectFullDirPath(projectName || 'Dự án 1')}
                       </span>
                     </div>
-                    <div className="grid grid-cols-3 gap-2">
+                    <div className="grid grid-cols-3 items-center gap-2">
                       <span className={themeMode === 'light' ? 'text-[#64748B]' : 'text-[#71717A]'}>Không gian màu:</span>
-                      <span className={`col-span-2 font-mono ${themeMode === 'light' ? 'text-[#0F172A]' : 'text-white'}`}>{projectColorSpace}</span>
+                      <select
+                        aria-label="Không gian màu dự án"
+                        value={projectColorSpace}
+                        onChange={(e) => {
+                          pushUndoSnapshot(undefined, 'project:colorspace');
+                          setProjectColorSpace(e.target.value as 'Rec.709 SDR' | 'Rec.2020 HDR');
+                        }}
+                        className={`col-span-2 font-mono text-[11px] rounded px-1.5 py-0.5 border cursor-pointer ${
+                          themeMode === 'light'
+                            ? 'bg-white border-[#CBD5E1] text-[#0F172A]'
+                            : 'bg-[#181A22] border-[#2E3140] text-white'
+                        }`}
+                      >
+                        <option value="Rec.709 SDR">Rec.709 SDR</option>
+                        <option value="Rec.2020 HDR">Rec.2020 HDR</option>
+                      </select>
                     </div>
                     <div className="grid grid-cols-3 gap-2">
                       <span className={themeMode === 'light' ? 'text-[#64748B]' : 'text-[#71717A]'}>Proxy (Chống giật):</span>
@@ -13003,6 +13020,8 @@ export default function App() {
         globalAdjustments={globalAdjustments}
         blurredPadding916={blurredPadding916}
         initialResolution={mobileExportRes}
+        projectColorSpace={projectColorSpace}
+        onChangeProjectColorSpace={setProjectColorSpace}
         antiDetect={antiDetect}
         onUpdateAntiDetect={(patch) => {
           pushUndoSnapshot(undefined, 'antidetect:modal');

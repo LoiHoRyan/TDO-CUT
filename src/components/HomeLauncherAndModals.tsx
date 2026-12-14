@@ -1401,6 +1401,11 @@ export const ShortcutsWindowModal: React.FC<ShortcutsWindowModalProps> = ({
         desc: isEn ? 'Place a marker at the current playhead' : 'Cắm cờ đánh dấu nhịp nhạc tại vị trí vạch trắng',
       },
       {
+        name: isEn ? 'Previous / Next Marker' : 'Nhảy về / tới Dấu mốc',
+        keys: '[ / ]',
+        desc: isEn ? 'Jump playhead to the previous or next marker' : 'Di chuyển nhanh Playhead giữa các dấu mốc đã cắm',
+      },
+      {
         name: isEn ? 'Main Track Magnet' : 'Main track magnet',
         keys: 'P',
         desc: isEn ? 'Toggle magnetic snapping on main video track' : 'Bật/Tắt nam châm tự hút khít ở tầng chính',
@@ -1456,8 +1461,13 @@ export const ShortcutsWindowModal: React.FC<ShortcutsWindowModalProps> = ({
       },
       {
         name: 'Undo / Redo',
-        keys: 'Ctrl + Z / Y',
+        keys: 'Ctrl + Z · Y / Shift+Z',
         desc: isEn ? 'Undo or redo the last timeline action' : 'Hoàn tác / Làm lại bước vừa thực hiện',
+      },
+      {
+        name: isEn ? 'Zone Select All' : 'Chọn tất cả theo vùng',
+        keys: 'Ctrl + A',
+        desc: isEn ? 'Select all items in active Media Pool or Timeline' : 'Chọn toàn bộ mục trong Kho hoặc trên Timeline đang mở',
       },
       {
         name: isEn ? 'Export Video' : 'Export video',

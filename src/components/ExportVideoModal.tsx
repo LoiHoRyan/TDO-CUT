@@ -1512,6 +1512,8 @@ interface ExportVideoModalProps {
   globalAdjustments?: GlobalAdjustmentLayer;
   blurredPadding916?: boolean;
   initialResolution?: '480p' | '720p' | '1080p' | '2K' | '4K';
+  projectColorSpace?: 'Rec.709 SDR' | 'Rec.2020 HDR';
+  onChangeProjectColorSpace?: (cs: 'Rec.709 SDR' | 'Rec.2020 HDR') => void;
 }
 
 export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
@@ -1536,6 +1538,8 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
   globalAdjustments,
   blurredPadding916 = false,
   initialResolution,
+  projectColorSpace,
+  onChangeProjectColorSpace,
 }) => {
   const isEn = language === 'en';
   const [isWindowMobile, setIsWindowMobile] = useState<boolean>(() => {
@@ -1715,7 +1719,13 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
   const [codec, setCodec] = useState<'h264' | 'hevc' | 'av1' | 'prores4444'>('h264');
   const [format, setFormat] = useState<'mp4' | 'mov' | 'webm' | 'gif'>('mp4');
   const [fps, setFps] = useState<'24fps' | '25fps' | '30fps' | '50fps' | '60fps'>('30fps');
-  const [colorSpace, setColorSpace] = useState<'Rec.709 SDR' | 'HLG HDR' | 'PQ HDR10'>('Rec.709 SDR');
+  const [colorSpace, setColorSpace] = useState<'Rec.709 SDR' | 'HLG HDR' | 'PQ HDR10'>(() =>
+    projectColorSpace === 'Rec.2020 HDR' ? 'PQ HDR10' : 'Rec.709 SDR'
+  );
+  useEffect(() => {
+    if (!isOpen || !projectColorSpace) return;
+    setColorSpace(projectColorSpace === 'Rec.2020 HDR' ? 'PQ HDR10' : 'Rec.709 SDR');
+  }, [isOpen, projectColorSpace]);
 
   const [exportAudioChecked, setExportAudioChecked] = useState(false);
   const [audioFormat, setAudioFormat] = useState<'mp3' | 'wav' | 'aac' | 'flac'>('mp3');
@@ -3445,6 +3455,18 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
         : Math.max(4_000_000, Math.min(95_000_000, exportSpec.videoBitsPerSecond || 24_000_000));
 
       const wantsMp4Container = format === 'mp4' || format === 'mov';
+      let preferSoftwareFromSettings = false;
+      try {
+        const rawPerf = localStorage.getItem('tdo_cut_perf_settings_v1');
+        if (rawPerf) {
+          const parsedPerf = JSON.parse(rawPerf);
+          if (parsedPerf?.hwEncode === false) {
+            preferSoftwareFromSettings = true;
+          }
+        }
+      } catch {
+        // Ignore storage read failure
+      }
       let activeEncodeW = renderExportW;
       let activeEncodeH = renderExportH;
       let activeEncodeFps = targetFps;
@@ -3455,7 +3477,7 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
               activeEncodeH,
               activeEncodeFps,
               effectiveTargetBps,
-              false,
+              preferSoftwareFromSettings,
               codec
             )
           : null;
@@ -3466,7 +3488,7 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
           activeEncodeH,
           activeEncodeFps,
           effectiveTargetBps,
-          false,
+          preferSoftwareFromSettings,
           codec
         );
       }
@@ -3486,7 +3508,7 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
           activeEncodeH,
           activeEncodeFps,
           Math.min(effectiveTargetBps, 16_000_000),
-          false,
+          preferSoftwareFromSettings,
           codec
         );
       }
@@ -5145,11 +5167,11 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
                       <select
                         aria-label={isEn ? 'Color Space' : 'Không gian màu'}
                         value={colorSpace}
-                        onChange={(e) =>
-                          setColorSpace(
-                            e.target.value as 'Rec.709 SDR' | 'HLG HDR' | 'PQ HDR10'
-                          )
-                        }
+                        onChange={(e) => {
+                          const nextCs = e.target.value as 'Rec.709 SDR' | 'HLG HDR' | 'PQ HDR10';
+                          setColorSpace(nextCs);
+                          onChangeProjectColorSpace?.(nextCs === 'Rec.709 SDR' ? 'Rec.709 SDR' : 'Rec.2020 HDR');
+                        }}
                         className="px-2 py-1 bg-[#141418] border border-[#32323C] rounded text-white"
                       >
                         <option value="Rec.709 SDR">Rec.709 SDR</option>

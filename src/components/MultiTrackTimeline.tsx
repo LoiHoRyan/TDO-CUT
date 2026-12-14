@@ -2025,7 +2025,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
           <button
             type="button"
             onClick={onToggleAudioLink}
-            title={audioLinked ? (language === 'en' ? 'Linked Selection (Ctrl+G)' : 'Đang liên kết Video & Audio') : (language === 'en' ? 'Unlinked Selection' : 'Đã tháo liên kết')}
+            title={audioLinked ? (language === 'en' ? 'Linked Selection (Ctrl+G)' : 'Đang liên kết Video & Audio (Ctrl+G)') : (language === 'en' ? 'Unlinked Selection (Ctrl+G)' : 'Đã tháo liên kết (Ctrl+G)')}
             className={`p-1.5 rounded border transition-all cursor-pointer ${
               audioLinked
                 ? 'text-[#00CAE0] bg-[#00CAE0]/15 border-[#00CAE0]/40'

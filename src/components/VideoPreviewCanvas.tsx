@@ -109,6 +109,7 @@ interface VideoPreviewCanvasProps {
   isPlaying: boolean;
   aspectRatio: AspectRatioOption;
   previewQuality?: PreviewQualityOption;
+  proxyEnabled?: boolean;
   selectedClipId?: string | null;
   selectedClip?: TimelineClip | null;
   activeVideoClip?: TimelineClip;
@@ -184,6 +185,7 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
   isPlaying,
   aspectRatio,
   previewQuality = 'full',
+  proxyEnabled = false,
   selectedClipId,
   selectedClip,
   activeVideoClip,
@@ -920,7 +922,8 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
         height: exportDimensionsOverride.height,
       };
     }
-    const scaleMult = previewQuality === 'full' ? 1.0 : previewQuality === 'half' ? 0.65 : 0.45;
+    const rawScaleMult = previewQuality === 'full' ? 1.0 : previewQuality === 'half' ? 0.65 : 0.45;
+    const scaleMult = proxyEnabled ? Math.min(rawScaleMult, 0.5) : rawScaleMult;
     const ratioAnchorClip = primaryTrack0Clip || activeVideoClip;
     if (
       aspectRatio === 'original' &&
@@ -2293,6 +2296,7 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
     activeClipsAtPlayhead,
     aspectRatio,
     previewQuality,
+    proxyEnabled,
     videoTrackHidden,
     textTrackHidden,
     overlayTrackHidden,

@@ -92,6 +92,8 @@ import {
   copyClipAttributes,
   pasteClipAttributes,
   addOrToggleKeyframeAtTime,
+  upsertKeyframePropertyAtTime,
+  KeyframeableClipProperty,
   generateAutoBeatsForAudioClip,
   exportTimelineToXml,
   moveSelectedClipsByDelta,
@@ -2830,27 +2832,45 @@ export default function App() {
   ) => {
     if (!currentClip) return;
     const commitKey = `clip:${currentClip.id}:${String(prop)}`;
+    const keyframeableProps = new Set<KeyframeableClipProperty>([
+      'scale',
+      'posX',
+      'posY',
+      'rotation',
+      'opacity',
+      'volume',
+    ]);
     commitClips((prev) =>
       prev.map((c) => {
         if (c.id !== currentClip.id) return c;
+        let nextClip: TimelineClip;
         if (prop === 'speed') {
-          const newSpeed = Math.max(0.1, Math.min(100.0, Number(val)));
-          const rawLen = c.duration * c.speed;
-          return {
+          const newSpeed = Math.max(0.25, Math.min(4.0, Number(val)));
+          const rawLen = c.duration * (c.speed || 1);
+          nextClip = {
             ...c,
             speed: newSpeed,
             duration: Number(Math.max(0.3, rawLen / newSpeed).toFixed(2)),
           };
-        }
-        if (prop === 'scale') {
+        } else if (prop === 'scale') {
           const newScale = Number(val);
-          return {
+          nextClip = {
             ...c,
             scale: newScale,
             cropRatio: Number((newScale / 100).toFixed(2)),
           };
+        } else {
+          nextClip = { ...c, [prop]: val };
         }
-        return { ...c, [prop]: val };
+        if (keyframeableProps.has(prop as KeyframeableClipProperty) && nextClip.keyframes?.length) {
+          nextClip = upsertKeyframePropertyAtTime(
+            nextClip,
+            prop as KeyframeableClipProperty,
+            Number(val),
+            playheadSec
+          );
+        }
+        return nextClip;
       }),
       commitKey
     );
@@ -10624,7 +10644,11 @@ export default function App() {
                                 <span className="font-semibold text-white">Hòa trộn</span>
                                 <select
                                   aria-label="Chế độ hòa trộn"
-                                  value={currentClip.blendMode || 'source-over'}
+                                  value={
+                                    !currentClip.blendMode || currentClip.blendMode === 'normal'
+                                      ? 'source-over'
+                                      : currentClip.blendMode
+                                  }
                                   onChange={(e) =>
                                     updateSelectedClipProp(
                                       'blendMode',
@@ -10633,7 +10657,7 @@ export default function App() {
                                   }
                                   className="bg-[#222228] border border-[#30303A] rounded px-2 py-0.5 text-[11px] text-white"
                                 >
-                                  <option value="source-over">Bình thường (Không hòa trộn - 0%)</option>
+                                  <option value="source-over">Bình thường (Normal)</option>
                                   <option value="screen">Làm sáng (Screen)</option>
                                   <option value="multiply">Nhân màu (Multiply)</option>
                                   <option value="overlay">Hòa phủ (Overlay)</option>
@@ -10645,66 +10669,7 @@ export default function App() {
                                 </select>
                               </div>
 
-                              {/* Mức độ hòa trộn: Hiển thị 0% khi ở chế độ Bình thường (không hòa trộn) theo yêu cầu */}
-                              <div className="flex items-center justify-between gap-1.5">
-                                <span className="text-[#A1A1AA] w-20 shrink-0 text-[11px]">
-                                  {currentClip.blendMode && currentClip.blendMode !== 'source-over'
-                                    ? 'Mức hòa trộn'
-                                    : 'Độ hòa trộn'}
-                                </span>
-                                <input
-                                  type="range"
-                                  aria-label="Độ hòa trộn"
-                                  min={0}
-                                  max={100}
-                                  value={
-                                    currentClip.blendMode && currentClip.blendMode !== 'source-over'
-                                      ? currentClip.opacity ?? 100
-                                      : 0
-                                  }
-                                  onChange={(e) => {
-                                    const val = Number(e.target.value);
-                                    if (val > 0 && (!currentClip.blendMode || currentClip.blendMode === 'source-over')) {
-                                      updateSelectedClipProp('blendMode', 'screen');
-                                    } else if (val === 0 && currentClip.blendMode && currentClip.blendMode !== 'source-over') {
-                                      updateSelectedClipProp('blendMode', 'source-over');
-                                    }
-                                    updateSelectedClipProp('opacity', val);
-                                  }}
-                                  className="flex-1 min-w-0 accent-[#00CAE0] h-1"
-                                />
-                                <NumericBoxWithSteppers
-                                  value={
-                                    currentClip.blendMode && currentClip.blendMode !== 'source-over'
-                                      ? currentClip.opacity ?? 100
-                                      : 0
-                                  }
-                                  min={0}
-                                  max={100}
-                                  step={1}
-                                  unit="%"
-                                  widthClass="w-16"
-                                  ariaLabel="Số Độ hòa trộn"
-                                  onChange={(val) => {
-                                    if (val > 0 && (!currentClip.blendMode || currentClip.blendMode === 'source-over')) {
-                                      updateSelectedClipProp('blendMode', 'screen');
-                                    } else if (val === 0) {
-                                      updateSelectedClipProp('blendMode', 'source-over');
-                                    }
-                                    updateSelectedClipProp('opacity', val);
-                                  }}
-                                />
-                                <button
-                                  type="button"
-                                  title="Keyframe Độ hòa trộn"
-                                  onClick={() => handleToggleKeyframe('Hòa trộn')}
-                                  className="text-[#71717A] hover:text-[#00CAE0] cursor-pointer shrink-0"
-                                >
-                                  <Diamond className="w-3 h-3" />
-                                </button>
-                              </div>
-
-                              {/* Độ hiển thị (Opacity) tiêu chuẩn */}
+                              {/* Độ hiển thị (Opacity) độc lập hoàn toàn với Blend Mode */}
                               <div className="flex items-center justify-between gap-1.5">
                                 <span className="text-[#A1A1AA] w-20 shrink-0 text-[11px]">Độ hiển thị</span>
                                 <input

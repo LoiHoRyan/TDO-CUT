@@ -972,12 +972,13 @@ export function addOrToggleKeyframeAtTime(
 
   let nextKeyframes: ClipKeyframe[];
   if (nearIdx >= 0) {
-    // Update or remove if identical
+    // Remove keyframe at current playhead position
     nextKeyframes = existing.filter((_, i) => i !== nearIdx);
   } else {
     const newKf: ClipKeyframe = {
       id: `kf_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
       timeOffset: offset,
+      offsetSec: offset,
       scale: clip.scale ?? 100,
       posX: clip.posX ?? 0,
       posY: clip.posY ?? 0,
@@ -989,6 +990,51 @@ export function addOrToggleKeyframeAtTime(
     nextKeyframes = [...existing, newKf].sort((a, b) => a.timeOffset - b.timeOffset);
   }
   return { ...clip, keyframes: nextKeyframes };
+}
+
+export type KeyframeableClipProperty =
+  | 'scale'
+  | 'posX'
+  | 'posY'
+  | 'rotation'
+  | 'opacity'
+  | 'volume';
+
+export function upsertKeyframePropertyAtTime(
+  clip: TimelineClip,
+  prop: KeyframeableClipProperty,
+  val: number,
+  playheadSec: number
+): TimelineClip {
+  const existing = clip.keyframes;
+  if (!existing || existing.length === 0) return clip;
+  const offset = Number(Math.max(0, Math.min(clip.duration, playheadSec - clip.startTime)).toFixed(2));
+  const nearIdx = existing.findIndex((k) => Math.abs((k.timeOffset ?? k.offsetSec ?? 0) - offset) < 0.15);
+
+  if (nearIdx >= 0) {
+    const nextKeyframes = existing.map((k, i) =>
+      i === nearIdx ? { ...k, timeOffset: k.timeOffset ?? offset, [prop]: val } : k
+    );
+    return { ...clip, keyframes: nextKeyframes };
+  }
+
+  const base = interpolateClipAtPlayhead(clip, playheadSec);
+  const newKf: ClipKeyframe = {
+    id: `kf_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+    timeOffset: offset,
+    offsetSec: offset,
+    scale: prop === 'scale' ? val : base.scale,
+    posX: prop === 'posX' ? val : base.posX,
+    posY: prop === 'posY' ? val : base.posY,
+    rotation: prop === 'rotation' ? val : base.rotation,
+    opacity: prop === 'opacity' ? val : base.opacity,
+    volume: prop === 'volume' ? val : base.volume,
+    easing: 'ease_out',
+  };
+  return {
+    ...clip,
+    keyframes: [...existing, newKf].sort((a, b) => a.timeOffset - b.timeOffset),
+  };
 }
 
 export function interpolateClipAtPlayhead(

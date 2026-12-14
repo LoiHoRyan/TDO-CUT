@@ -43,6 +43,7 @@ import {
   computeStickerMotionTransform,
   collectSequentialExportVideoClips,
   interpolateClipAtPlayhead,
+  computeObjectFitContainRect,
   AppLanguage,
 } from '../utils/timelineEngine';
 import {
@@ -2690,18 +2691,19 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
     try {
       setProgress(10);
 
-      const activePipClips = trackHidden[3]
-        ? []
-        : clips.filter(
-            (c) =>
-              !c.disabled &&
-              c.trackIndex === 3 &&
-              Boolean(c.mediaUrl) &&
-              !c.subtitleText &&
-              !c.stickerEmoji &&
-              !c.name.startsWith('Adjustment:') &&
-              !/\.(mp3|wav|m4a|aac|ogg|opus)$/i.test(c.filePath || c.name || '')
-          );
+      const activePipClips = clips
+        .filter(
+          (c) =>
+            !c.disabled &&
+            !trackHidden[c.trackIndex] &&
+            c.trackIndex >= 3 &&
+            Boolean(c.mediaUrl) &&
+            !c.subtitleText &&
+            !c.stickerEmoji &&
+            !c.name.startsWith('Adjustment:') &&
+            !/\.(mp3|wav|m4a|aac|ogg|opus)$/i.test(c.filePath || c.name || '')
+        )
+        .sort((a, b) => a.trackIndex - b.trackIndex);
 
       const clipsToPreloadVideo = [...activeV1Clips, ...activePipClips];
       for (const vClip of clipsToPreloadVideo) {
@@ -3237,36 +3239,74 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
           }
         }
 
-        // Composite active Track 3 PIP media overlays
-        if (!trackHidden[3]) {
-          const curPip = activePipClips.find(
-            (c) => timelineSec >= c.startTime && timelineSec <= c.startTime + c.duration
-          );
-          if (curPip) {
-            const pEntry = preloadedVideos.get(curPip.id);
-            const pSrc: CanvasImageSource | null =
-              pEntry?.activeFrame ||
-              pEntry?.activeBitmap ||
-              (pEntry?.el && pEntry.el.readyState >= 2 && pEntry.el.videoWidth > 0 ? pEntry.el : null) ||
-              (pEntry?.img && pEntry.img.naturalWidth > 0 ? pEntry.img : null);
-            if (pSrc) {
-              expCtx.save();
-              const ovInterp = interpolateClipAtPlayhead(curPip, timelineSec);
-              const ovScale = (ovInterp.scale ?? curPip.scale ?? 48) / 100;
-              const scaledFactor = ovScale <= 1 ? ovScale * 0.55 : 0.55 + (ovScale - 1) * 1.1125;
-              const ovW = w * Math.min(5.0, Math.max(0.08, scaledFactor));
-              const ovH = h * Math.min(5.0, Math.max(0.08, scaledFactor));
-              const ovPosX = ovInterp.posX ?? curPip.posX ?? 380;
-              const ovPosY = ovInterp.posY ?? curPip.posY ?? -220;
-              expCtx.globalAlpha = Math.max(0, Math.min(1, (ovInterp.opacity ?? curPip.opacity ?? 100) / 100));
-              expCtx.translate(w / 2 + (ovPosX / 1920) * w, h / 2 + (ovPosY / 1080) * h);
-              if (ovInterp.rotation || curPip.rotation) {
-                expCtx.rotate((((ovInterp.rotation ?? curPip.rotation) || 0) * Math.PI) / 180);
-              }
-              expCtx.drawImage(pSrc, -ovW / 2, -ovH / 2, ovW, ovH);
-              expCtx.restore();
-            }
+        // Composite all active Track 3+ PIP media overlays (ascending track order)
+        for (const curPip of activePipClips) {
+          if (timelineSec < curPip.startTime || timelineSec > curPip.startTime + curPip.duration) {
+            continue;
           }
+          const pEntry = preloadedVideos.get(curPip.id);
+          const pSrc: CanvasImageSource | null =
+            pEntry?.activeFrame ||
+            pEntry?.activeBitmap ||
+            (pEntry?.el && pEntry.el.readyState >= 2 && pEntry.el.videoWidth > 0 ? pEntry.el : null) ||
+            (pEntry?.img && pEntry.img.naturalWidth > 0 ? pEntry.img : null);
+          if (!pSrc) continue;
+
+          expCtx.save();
+          const pDims = getDrawableDimensions(pSrc, 0);
+          const ovInterp = interpolateClipAtPlayhead(curPip, timelineSec);
+          const ovScale = (ovInterp.scale ?? curPip.scale ?? 48) / 100;
+          const scaledFactor = Math.min(5.0, Math.max(0.08, ovScale <= 1 ? ovScale * 0.55 : 0.55 + (ovScale - 1) * 1.1125));
+          const pipContained = computeObjectFitContainRect(w * scaledFactor, h * scaledFactor, pDims.w, pDims.h);
+          const ovW = pipContained.width;
+          const ovH = pipContained.height;
+          const ovElapsed = Math.max(0, timelineSec - curPip.startTime);
+          const ovAnim = computeAnimationTransform(curPip, timelineSec, ovElapsed, ovW, ovH);
+          const ovPosX = ovInterp.posX ?? curPip.posX ?? 380;
+          const ovPosY = ovInterp.posY ?? curPip.posY ?? -220;
+
+          expCtx.globalAlpha = Math.max(
+            0,
+            Math.min(1, ((ovInterp.opacity ?? curPip.opacity ?? 100) / 100) * ovAnim.alphaMult)
+          );
+          expCtx.translate(w / 2 + (ovPosX / 1920) * w + ovAnim.offsetX, h / 2 + (ovPosY / 1080) * h + ovAnim.offsetY);
+          const ovRot = ((ovInterp.rotation ?? curPip.rotation) || 0) + ovAnim.rotDeg;
+          if (ovRot !== 0) {
+            expCtx.rotate((ovRot * Math.PI) / 180);
+          }
+          if (ovAnim.scaleMult !== 1) {
+            expCtx.scale(ovAnim.scaleMult, ovAnim.scaleMult);
+          }
+
+          const oL = curPip.cropLeft || 0;
+          const oT = curPip.cropTop || 0;
+          const oR = curPip.cropRight || 0;
+          const oB = curPip.cropBottom || 0;
+          expCtx.beginPath();
+          expCtx.roundRect(
+            -ovW / 2 + (oL / 100) * ovW,
+            -ovH / 2 + (oT / 100) * ovH,
+            Math.max(12, ovW * (1 - (oL + oR) / 100)),
+            Math.max(12, ovH * (1 - (oT + oB) / 100)),
+            6 * dpiScale
+          );
+          expCtx.clip();
+
+          const ovFilter = buildClipCanvasFilterString(curPip, globalAdjustments);
+          if (ovFilter) expCtx.filter = ovFilter;
+          expCtx.scale(curPip.flipH ? -1 : 1, curPip.flipV ? -1 : 1);
+
+          const finalPipSrc = curPip.removeBg
+            ? applyChromaKeyToOffscreenCanvas(
+                pSrc,
+                ovW,
+                ovH,
+                curPip.chromaColor || 'green',
+                curPip.chromaTolerance ?? 25
+              ) || pSrc
+            : pSrc;
+          expCtx.drawImage(finalPipSrc, -ovW / 2, -ovH / 2, ovW, ovH);
+          expCtx.restore();
         }
 
         expCtx.restore();
@@ -3620,11 +3660,11 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
               }
             }
 
-            // Seek active Track 3 PIP overlay if present
-            const activePip = !trackHidden[3]
-              ? activePipClips.find((c) => t >= c.startTime && t <= c.startTime + c.duration)
-              : undefined;
-            if (activePip) {
+            // Seek all active Track 3+ PIP overlays at timestamp t
+            const activePipsNow = activePipClips.filter(
+              (c) => t >= c.startTime && t <= c.startTime + c.duration
+            );
+            for (const activePip of activePipsNow) {
               const pipEntry = preloadedVideos.get(activePip.id);
               if (pipEntry && !pipEntry.img) {
                 const pipOffset = Math.max(0, t - activePip.startTime);
@@ -3728,7 +3768,7 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
                 }
               }
             }
-            if (activePip) {
+            for (const activePip of activePipsNow) {
               const pipEntry = preloadedVideos.get(activePip.id);
               if (pipEntry) {
                 if (pipEntry.activeBitmap) {

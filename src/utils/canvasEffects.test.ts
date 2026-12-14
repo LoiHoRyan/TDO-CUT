@@ -9,6 +9,7 @@ import {
   computeTransitionFrameState,
   applyColorGradingToRgbaBuffer,
   resolveNormalizedRetouchParams,
+  hasClipPixelColorGrading,
 } from './canvasEffects.ts';
 import type { GlobalAdjustmentLayer, TimelineClip } from './timelineEngine.ts';
 import { TRANSITION_CATALOG, VISUAL_EFFECT_CATALOG } from './visualCatalog.ts';
@@ -194,4 +195,41 @@ test('resolveNormalizedRetouchParams unifies retouch alias fields safely', () =>
     faceSlim: 30,
     bodySlim: 25,
   });
+});
+
+test('hasClipPixelColorGrading short-circuits cleanly and Lift/Gamma/Gain wheels shift shadows/highlights distinctly', () => {
+  const neutralClip = makeClip();
+  assert.equal(hasClipPixelColorGrading(neutralClip), false);
+
+  const warmShadowsClip = makeClip({
+    colorWheels: { lift: [0.85, 0.0], gain: [-0.75, 0.0] },
+  });
+  assert.equal(hasClipPixelColorGrading(warmShadowsClip), true);
+
+  // Dark gray pixel (25,25,25) + Bright gray pixel (220,220,220)
+  const buf = new Uint8ClampedArray([
+    25, 25, 25, 255,
+    220, 220, 220, 255,
+  ]);
+  applyColorGradingToRgbaBuffer(buf, warmShadowsClip);
+  assert.ok(buf[0] > buf[2], 'Positive red Lift vector shifts shadow red higher than shadow blue');
+  assert.ok(buf[6] > buf[4], 'Negative gain vector shifts highlights cooler');
+});
+
+test('computeAnimationTransform combines In + Out + Combo animation slots without interference', () => {
+  const animatedClip = makeClip({
+    duration: 4.0,
+    animIn: 'fade_in',
+    animationIn: 'fade_in',
+    animationOut: 'fade_out',
+    animationCombo: 'pendulum',
+  });
+  const startState = computeAnimationTransform(animatedClip, 0.1, 0.1, 1920, 1080);
+  const midState = computeAnimationTransform(animatedClip, 2.0, 2.0, 1920, 1080);
+  const endState = computeAnimationTransform(animatedClip, 3.9, 3.9, 1920, 1080);
+
+  assert.ok(startState.alphaMult < 0.9, 'In animation fades alpha at start');
+  assert.ok(endState.alphaMult < 0.9, 'Out animation fades alpha at end');
+  assert.ok(Math.abs(midState.alphaMult - 1.0) < 0.05, 'Mid clip keeps full alpha');
+  assert.ok(Math.abs(midState.rotDeg) > 0.1, 'Combo pendulum oscillates rotation mid-clip');
 });

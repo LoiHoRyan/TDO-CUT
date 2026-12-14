@@ -1,0 +1,73 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { sanitizeProjectForLocalStorageFallback, StoredProject } from './projectDatabase.ts';
+import {
+  registerObjectUrl,
+  revokeDetachedBlobUrls,
+  getTrackedObjectUrlCount,
+} from './objectUrlRegistry.ts';
+
+test('sanitizeProjectForLocalStorageFallback strips oversized data URIs while preserving compact metadata', () => {
+  const bigDataUri = `data:image/png;base64,${'A'.repeat(4096)}`;
+  const proj: StoredProject = {
+    id: 'p1',
+    name: 'Test Project',
+    createdAt: '2026-12-01T00:00:00.000Z',
+    updatedAt: '2026-12-01T00:00:00.000Z',
+    aspectRatio: '16:9',
+    durationSec: 5,
+    thumbnailUrl: bigDataUri,
+    version: 1,
+    clips: [
+      {
+        id: 'c1',
+        name: 'Clip 1',
+        filePath: 'C:/Media/c1.mp4',
+        mediaStorageKey: 'media_c1',
+        trackIndex: 0,
+        startTime: 0,
+        duration: 5,
+        sourceIn: 0,
+        speed: 1,
+        volume: 100,
+        flipH: false,
+        cropRatio: 1,
+        colorHex: '#00CAE0',
+        thumbnailUrl: bigDataUri,
+        thumbnailDataUrl: bigDataUri,
+      },
+    ],
+  };
+
+  const compact = sanitizeProjectForLocalStorageFallback(proj);
+  assert.equal(compact.thumbnailUrl, undefined);
+  assert.equal(compact.clips[0].thumbnailUrl, undefined);
+  assert.equal(compact.clips[0].thumbnailDataUrl, undefined);
+  assert.equal(compact.clips[0].mediaStorageKey, 'media_c1');
+  // Original project object remains untouched in memory
+  assert.equal(proj.thumbnailUrl, bigDataUri);
+});
+
+test('revokeDetachedBlobUrls only revokes blob URLs not present in retainedUrls', () => {
+  const revoked: string[] = [];
+  const origRevoke = URL.revokeObjectURL;
+  URL.revokeObjectURL = (url: string) => {
+    revoked.push(url);
+  };
+
+  try {
+    registerObjectUrl('blob:https://tdo-cut.app/keep-1');
+    registerObjectUrl('blob:https://tdo-cut.app/drop-1');
+    assert.ok(getTrackedObjectUrlCount() >= 2);
+
+    const count = revokeDetachedBlobUrls(
+      ['blob:https://tdo-cut.app/keep-1', 'blob:https://tdo-cut.app/drop-1', 'https://cdn.example.com/a.mp4'],
+      ['blob:https://tdo-cut.app/keep-1']
+    );
+
+    assert.equal(count, 1);
+    assert.deepEqual(revoked, ['blob:https://tdo-cut.app/drop-1']);
+  } finally {
+    URL.revokeObjectURL = origRevoke;
+  }
+});

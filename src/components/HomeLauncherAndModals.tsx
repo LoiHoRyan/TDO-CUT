@@ -32,6 +32,7 @@ import {
   UploadCloud,
   Image as ImageIcon,
   Download,
+  Star,
 } from 'lucide-react';
 import {
   SubProjectItem,
@@ -219,6 +220,27 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
   const isEn = language === 'en';
   const [navTab, setNavTab] = useState<'home' | 'templates' | 'spaces' | 'ai_design' | 'trash'>('home');
   const [searchText, setSearchText] = useState('');
+  const [favoritesOnly, setFavoritesOnly] = useState(false);
+  const [favoriteProjectIds, setFavoriteProjectIds] = useState<string[]>(() => {
+    try {
+      const saved = localStorage.getItem('tdo_cut_fav_projects_v1');
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) return parsed;
+      }
+    } catch {}
+    return [];
+  });
+  useEffect(() => {
+    try {
+      localStorage.setItem('tdo_cut_fav_projects_v1', JSON.stringify(favoriteProjectIds));
+    } catch {}
+  }, [favoriteProjectIds]);
+  const toggleFavoriteProject = (projId: string) => {
+    setFavoriteProjectIds((prev) =>
+      prev.includes(projId) ? prev.filter((id) => id !== projId) : [...prev, projId]
+    );
+  };
   const [viewMode, setViewMode] = useState<'grid' | 'list'>('grid');
   const [openMenuId, setOpenMenuId] = useState<string | null>(null);
   const [renamingId, setRenamingId] = useState<string | null>(null);
@@ -263,11 +285,13 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
     const inTrash = Boolean(p.isDeletedInTrash);
     if (navTab === 'trash' && !inTrash) return false;
     if (navTab !== 'trash' && inTrash) return false;
+    if (navTab !== 'trash' && favoritesOnly && !favoriteProjectIds.includes(p.id)) return false;
     if (!searchText.trim()) return true;
     return p.name.toLowerCase().includes(searchText.trim().toLowerCase());
   });
 
   const activeProjectsList = projects.filter((p) => !p.isDeletedInTrash);
+  const activeCloudSyncedCount = activeProjectsList.filter((p) => cloudSyncedIds.includes(p.id)).length;
   const totalProjectClips = activeProjectsList.reduce((acc, p) => acc + p.clips.length, 0);
   const cloudUsedMb =
     activeProjectsList.length === 0
@@ -507,6 +531,7 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                   className="group bg-[#161820] border border-[#272A36] hover:border-[#00CAE0] rounded-xl overflow-hidden cursor-pointer transition-all flex flex-col justify-between"
                 >
                   <div
+                    data-keep-white-text="true"
                     style={{ background: tpl.gradient }}
                     className="h-32 p-3.5 flex flex-col justify-between relative"
                   >
@@ -552,8 +577,8 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                   <Cloud className="w-4 h-4 text-[#00CAE0]" />
                   <span>
                     {isEn
-                      ? `TDO CUT Cloud & Local Vault (${cloudSyncedIds.length}/${activeProjectsList.length} Synced · ${cloudUsedMb} MB)`
-                      : `Không Gian Lưu Trữ TDO CUT (${cloudSyncedIds.length}/${activeProjectsList.length} đã sao lưu · ${cloudUsedMb} MB)`}
+                      ? `TDO CUT Cloud & Local Vault (${activeCloudSyncedCount}/${activeProjectsList.length} Synced · ${cloudUsedMb} MB)`
+                      : `Không Gian Lưu Trữ TDO CUT (${activeCloudSyncedCount}/${activeProjectsList.length} đã sao lưu · ${cloudUsedMb} MB)`}
                   </span>
                 </div>
                 <p className="text-xs text-[#9CA3AF]">
@@ -575,7 +600,7 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                 <button
                   type="button"
                   onClick={() => {
-                    setCloudSyncedIds(projects.map((p) => p.id));
+                    setCloudSyncedIds(activeProjectsList.map((p) => p.id));
                     onBackupProjectsJson?.();
                   }}
                   className="flex items-center gap-1.5 px-3 py-1.5 bg-[#00CAE0] text-[#090D12] font-bold text-xs rounded-md cursor-pointer"
@@ -654,6 +679,7 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                     <button
                       key={preset.label}
                       type="button"
+                      data-keep-white-text="true"
                       onClick={() => setPosterGradient(preset.bg)}
                       className="p-2 rounded border border-[#2E3240] text-[10px] font-semibold text-white cursor-pointer"
                       style={{ background: preset.bg }}
@@ -732,6 +758,7 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
 
             <div className="md:col-span-7 flex items-center justify-center bg-[#0C0D12] border border-[#252834] rounded-xl p-4 md:p-6">
               <div
+                data-keep-white-text="true"
                 style={{ background: posterGradient }}
                 className={`rounded-xl border-2 border-white/20 shadow-2xl flex flex-col items-center justify-center p-6 text-center ${
                   posterRatio === '9:16'
@@ -930,7 +957,8 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
           </>
         )}
 
-        {/* Projects List Section */}
+        {/* Projects List Section (Home & Trash tabs only) */}
+        {(navTab === 'home' || navTab === 'trash') && (
         <div className="space-y-3 flex-1">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
             <div className="flex items-center justify-between gap-2">
@@ -974,6 +1002,22 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                   }`}
                 />
               </div>
+              {navTab === 'home' && (
+                <button
+                  type="button"
+                  onClick={() => setFavoritesOnly((prev) => !prev)}
+                  title={isEn ? 'Favorites Only' : 'Chỉ hiện dự án yêu thích'}
+                  className={`p-1.5 rounded-lg border cursor-pointer transition-colors ${
+                    favoritesOnly
+                      ? 'bg-[#F59E0B]/20 text-[#F59E0B] border-[#F59E0B]/50'
+                      : themeMode === 'light'
+                      ? 'bg-white text-[#64748B] border-[#CBD5E1]'
+                      : 'bg-[#181A22] text-[#71717A] border-[#2B2E3C]'
+                  }`}
+                >
+                  <Star className={`w-3.5 h-3.5 ${favoritesOnly ? 'fill-current' : ''}`} />
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => setViewMode('grid')}
@@ -1062,7 +1106,7 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                           : 'bg-gradient-to-br from-[#0F172A] via-[#1E293B] to-[#0D9488] text-white/90'
                       }`}
                     >
-                      <div className="flex items-center justify-between">
+                      <div className="flex items-center justify-between gap-1">
                         <span className={`px-1.5 py-0.5 text-[10px] font-mono rounded ${
                           themeMode === 'light'
                             ? 'bg-white/95 text-[#0F766E] border border-slate-200 shadow-xs font-semibold'
@@ -1070,15 +1114,36 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                         }`}>
                           {proj.aspectRatio}
                         </span>
-                        {isCloud && (
-                          <span className={`px-1.5 py-0.5 text-[9px] rounded flex items-center gap-1 ${
-                            themeMode === 'light'
-                              ? 'bg-[#00CAE0]/25 text-[#0F766E] font-medium'
-                              : 'bg-[#00CAE0]/20 text-[#00CAE0]'
-                          }`}>
-                            <Cloud className="w-2.5 h-2.5" /> {isEn ? 'Synced' : 'Đã đồng bộ'}
-                          </span>
-                        )}
+                        <div className="flex items-center gap-1">
+                          {isCloud && (
+                            <span className={`px-1.5 py-0.5 text-[9px] rounded flex items-center gap-1 ${
+                              themeMode === 'light'
+                                ? 'bg-[#00CAE0]/25 text-[#0F766E] font-medium'
+                                : 'bg-[#00CAE0]/20 text-[#00CAE0]'
+                            }`}>
+                              <Cloud className="w-2.5 h-2.5" /> {isEn ? 'Synced' : 'Đã đồng bộ'}
+                            </span>
+                          )}
+                          {!proj.isDeletedInTrash && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                toggleFavoriteProject(proj.id);
+                              }}
+                              title={isEn ? 'Toggle Favorite' : 'Đánh dấu yêu thích'}
+                              className={`p-1 rounded-full transition-colors cursor-pointer ${
+                                favoriteProjectIds.includes(proj.id)
+                                  ? 'bg-[#F59E0B]/25 text-[#F59E0B]'
+                                  : themeMode === 'light'
+                                  ? 'bg-white/80 text-[#64748B] hover:text-[#F59E0B]'
+                                  : 'bg-black/40 text-white/70 hover:text-[#F59E0B]'
+                              }`}
+                            >
+                              <Star className={`w-3 h-3 ${favoriteProjectIds.includes(proj.id) ? 'fill-current' : ''}`} />
+                            </button>
+                          )}
+                        </div>
                       </div>
                       <div className={`flex items-center justify-between text-[11px] font-mono ${
                         themeMode === 'light' ? 'text-[#334155] font-semibold' : 'text-white/90'
@@ -1232,6 +1297,7 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
             </div>
           )}
         </div>
+        )}
       </div>
 
       {/* Mobile Fixed Bottom Navigation Bar (Permanently fixed at bottom of screen, never scrolls away) */}

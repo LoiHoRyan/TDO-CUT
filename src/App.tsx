@@ -5955,6 +5955,37 @@ export default function App() {
             const tplName = tpl.name || (language === 'en' ? tpl.titleEn : tpl.titleVi);
             setProjectName(tplName);
             setAspectRatio(tpl.aspectRatio);
+            const makeGradientCardUrl = (gradient: string, ratio: string, label?: string) => {
+              const cw = ratio === '9:16' ? 360 : ratio === '1:1' ? 480 : 640;
+              const ch = ratio === '9:16' ? 640 : ratio === '1:1' ? 480 : 360;
+              const cvs = document.createElement('canvas');
+              cvs.width = cw;
+              cvs.height = ch;
+              const ctx = cvs.getContext('2d');
+              if (ctx) {
+                const cols = gradient.match(/#[0-9A-Fa-f]{6}/g) || ['#00CAE0', '#1E1B4B'];
+                const grad = ctx.createLinearGradient(0, 0, cw, ch);
+                grad.addColorStop(0, cols[0]);
+                grad.addColorStop(0.55, cols[Math.min(1, cols.length - 1)]);
+                grad.addColorStop(1, cols[cols.length - 1]);
+                ctx.fillStyle = grad;
+                ctx.fillRect(0, 0, cw, ch);
+                if (label) {
+                  ctx.fillStyle = 'rgba(0,0,0,0.28)';
+                  ctx.fillRect(0, ch - 46, cw, 46);
+                  ctx.fillStyle = 'rgba(255,255,255,0.92)';
+                  ctx.font = 'bold 16px sans-serif';
+                  ctx.textAlign = 'center';
+                  ctx.textBaseline = 'middle';
+                  ctx.fillText(label, cw / 2, ch - 23, cw - 24);
+                }
+              }
+              return cvs.toDataURL('image/png');
+            };
+            const totalTplDur = Math.max(3, tpl.durationSec || 12);
+            const slotsCount = Math.max(1, Math.min(12, tpl.clipsCount || 4));
+            const perClipDur = Number((totalTplDur / slotsCount).toFixed(2));
+            const baseTs = Date.now();
             commitClips((prev) => {
               const hasMainClips = prev.some((c) => c.trackIndex === 0);
               const styledPrev = prev.map((c) =>
@@ -5968,17 +5999,14 @@ export default function App() {
                     }
                   : c
               );
-              if (hasMainClips) {
-                return styledPrev;
-              }
               const starterTitle: TimelineClip = {
-                id: `tpl-txt-${Date.now()}`,
+                id: `tpl-txt-${baseTs}`,
                 name: `Mẫu: ${tplName}`,
                 subtitleText: tplName.toUpperCase(),
                 filePath: '',
                 trackIndex: 2,
                 startTime: 0,
-                duration: 4.5,
+                duration: Math.min(totalTplDur, Math.max(3.0, Number((totalTplDur * 0.45).toFixed(2)))),
                 sourceIn: 0,
                 speed: 1.0,
                 volume: 0,
@@ -5995,12 +6023,12 @@ export default function App() {
                 filterPreset: tpl.filter,
               };
               const starterAdj: TimelineClip = {
-                id: `tpl-adj-${Date.now()}`,
+                id: `tpl-adj-${baseTs}`,
                 name: `Adjustment: ${tpl.filter}`,
                 filePath: '',
                 trackIndex: 3,
                 startTime: 0,
-                duration: 6.0,
+                duration: totalTplDur,
                 sourceIn: 0,
                 speed: 1.0,
                 volume: 0,
@@ -6011,20 +6039,84 @@ export default function App() {
                 filterPreset: tpl.filter,
                 visualEffect: tpl.effect,
               };
-              return [starterAdj, starterTitle, ...styledPrev];
+              if (hasMainClips) {
+                return [starterAdj, starterTitle, ...styledPrev];
+              }
+              const templateScenes: TimelineClip[] = Array.from({ length: slotsCount }).map((_, idx) => {
+                const startT = Number((idx * perClipDur).toFixed(2));
+                const cardUrl = makeGradientCardUrl(tpl.gradient, tpl.aspectRatio, `${tpl.badgeText} · Scene ${idx + 1}`);
+                return {
+                  id: `tpl-scene-${baseTs}-${idx}`,
+                  name: `${tpl.badgeText} Scene ${idx + 1}`,
+                  filePath: cardUrl,
+                  mediaUrl: cardUrl,
+                  thumbnailUrl: cardUrl,
+                  trackIndex: 0,
+                  startTime: startT,
+                  duration: perClipDur,
+                  sourceIn: 0,
+                  sourceDuration: perClipDur,
+                  speed: 1.0,
+                  volume: 0,
+                  flipH: false,
+                  cropRatio: 1.0,
+                  scale: 100,
+                  colorHex: '#00CAE0',
+                  visualEffect: tpl.effect,
+                  filterPreset: tpl.filter,
+                  transitionType: idx > 0 ? tpl.transition : 'none',
+                  transitionDuration: 0.6,
+                };
+              });
+              return [...templateScenes, starterAdj, starterTitle];
             });
             setActiveView('workstation');
             showToast(
               language === 'en'
-                ? `Applied template "${tplName}" (${tpl.aspectRatio}) to Timeline!`
-                : `Đã nạp mẫu "${tplName}" (${tpl.aspectRatio}) vào bàn dựng Timeline!`
+                ? `Applied template "${tplName}" (${slotsCount} scenes · ${totalTplDur}s · ${tpl.aspectRatio})!`
+                : `Đã nạp mẫu "${tplName}" (${slotsCount} cảnh · ${totalTplDur}s · ${tpl.aspectRatio}) vào Timeline!`
             );
           }}
           onApplyPosterDesign={(poster) => {
             setProjectName(poster.headline || 'Poster AI');
             setAspectRatio(poster.ratio);
+            const cw = poster.ratio === '9:16' ? 360 : poster.ratio === '1:1' ? 480 : 640;
+            const ch = poster.ratio === '9:16' ? 640 : poster.ratio === '1:1' ? 480 : 360;
+            const cvs = document.createElement('canvas');
+            cvs.width = cw;
+            cvs.height = ch;
+            const ctx = cvs.getContext('2d');
+            if (ctx) {
+              const cols = poster.gradient.match(/#[0-9A-Fa-f]{6}/g) || ['#00CAE0', '#1E1B4B', '#7000FF'];
+              const grad = ctx.createLinearGradient(0, 0, cw, ch);
+              grad.addColorStop(0, cols[0]);
+              grad.addColorStop(0.55, cols[1] || cols[0]);
+              grad.addColorStop(1, cols[2] || cols[cols.length - 1]);
+              ctx.fillStyle = grad;
+              ctx.fillRect(0, 0, cw, ch);
+            }
+            const backdropUrl = cvs.toDataURL('image/png');
+            const nowTs = Date.now();
+            const backdropClip: TimelineClip = {
+              id: `poster-bg-${nowTs}`,
+              name: `Poster BG (${poster.ratio})`,
+              filePath: backdropUrl,
+              mediaUrl: backdropUrl,
+              thumbnailUrl: backdropUrl,
+              trackIndex: 0,
+              startTime: 0,
+              duration: 5.0,
+              sourceIn: 0,
+              sourceDuration: 5.0,
+              speed: 1.0,
+              volume: 0,
+              flipH: false,
+              cropRatio: 1.0,
+              scale: 100,
+              colorHex: '#00CAE0',
+            };
             const posterClip: TimelineClip = {
-              id: `poster-txt-${Date.now()}`,
+              id: `poster-txt-${nowTs}`,
               name: `Poster: ${poster.headline}`,
               subtitleText: poster.headline,
               filePath: '',
@@ -6046,12 +6138,16 @@ export default function App() {
               textShadow: true,
               animIn: 'bounce_combo',
             };
-            commitClips((prev) => [...prev, posterClip]);
+            commitClips((prev) => {
+              const hasMain = prev.some((c) => c.trackIndex === 0);
+              const nextBackdrop = hasMain ? { ...backdropClip, trackIndex: 3, name: `Poster Layer (${poster.ratio})` } : backdropClip;
+              return [...prev, nextBackdrop, posterClip];
+            });
             setSelectedClipId(posterClip.id);
             setSelectedClipIds([posterClip.id]);
             setInspectorMode('clip');
             setActiveView('workstation');
-            showToast(`Đã tạo thiết kế Poster "${poster.headline}" (${poster.ratio}) trên Timeline!`);
+            showToast(`Đã tạo thiết kế Poster "${poster.headline}" (${poster.ratio}) kèm nền gradient lên Timeline!`);
           }}
           onBackupProjectsJson={() => {
             const backupPayload = {

@@ -1889,7 +1889,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
 
   return (
     <div
-      className={`fixed inset-0 z-40 flex flex-col overflow-hidden select-none touch-none ${
+      className={`fixed inset-0 z-40 flex flex-col overflow-hidden overscroll-y-contain select-none touch-none ${
         isLight ? 'bg-[#F8FAFC] text-[#0F172A]' : 'bg-[#0E0F13] text-[#EDEDF0]'
       }`}
     >
@@ -1971,8 +1971,20 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
           <X className="w-5 h-5 stroke-[2.2]" />
         </button>
 
-        {/* Right side group: [Theme Sun/Moon] [1080P ▾] [Xuất / Export] */}
-        <div className="flex items-center gap-2">
+        {/* Right side group: [Theme Sun/Moon] [Ratio Pill] [1080P ▾] [Xuất / Export] */}
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => setActiveDrawer('ratio')}
+            title="Chọn nhanh Tỉ lệ khung hình (9:16, 16:9, 1:1)"
+            className={`px-2 py-1 rounded-full text-[11px] font-mono font-semibold border cursor-pointer active:scale-95 transition-all ${
+              isLight
+                ? 'bg-[#F1F5F9] border-[#CBD5E1] text-[#0F172A]'
+                : 'bg-[#22242F] border-[#313543] text-[#00CAE0]'
+            }`}
+          >
+            {aspectRatio === 'original' ? 'Gốc' : aspectRatio}
+          </button>
           {/* Theme Toggle Sun / Moon */}
           <button
             type="button"
@@ -2848,7 +2860,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
       {/* 5. MOBILE BOTTOM NAVIGATION DOCK (CapCut Mobile style) */}
       <nav
         aria-label="Thanh công cụ chỉnh sửa điện thoại"
-        className={`shrink-0 border-t flex items-center justify-start overflow-x-auto no-scrollbar px-1.5 py-1.5 z-30 select-none ${
+        className={`shrink-0 border-t flex items-center justify-start overflow-x-auto no-scrollbar px-1.5 pt-1.5 pb-[max(0.375rem,env(safe-area-inset-bottom))] z-30 select-none ${
           isLight ? 'bg-white border-[#E2E8F0]' : 'bg-[#14151C] border-[#22242E]'
         }`}
       >

@@ -94,6 +94,69 @@ export function parseCubeLutToAdjustment(cubeText: string): {
   return { title, brightness, contrast, saturation, warmth, tint };
 }
 
+export interface CinematicLutPreset {
+  id: 'teal_orange' | 'kodak_2383' | 'fuji_eterna' | 'bleach_bypass' | 'cyber_neon' | 'warm_film';
+  label: string;
+  brightness: number;
+  contrast: number;
+  saturation: number;
+  warmth: number;
+  tint: number;
+  swatchHex: string;
+}
+
+export const CINEMATIC_LUT_LOOKS: CinematicLutPreset[] = [
+  { id: 'teal_orange', label: 'Teal & Orange', brightness: 2, contrast: 18, saturation: 16, warmth: 12, tint: -8, swatchHex: '#0EA5E9' },
+  { id: 'kodak_2383', label: 'Kodak 2383 Print', brightness: 0, contrast: 22, saturation: 12, warmth: 10, tint: 4, swatchHex: '#F59E0B' },
+  { id: 'fuji_eterna', label: 'Fuji Eterna', brightness: 4, contrast: 6, saturation: -8, warmth: -4, tint: -6, swatchHex: '#10B981' },
+  { id: 'bleach_bypass', label: 'Bleach Bypass', brightness: -4, contrast: 32, saturation: -32, warmth: -6, tint: 2, swatchHex: '#94A3B8' },
+  { id: 'cyber_neon', label: 'Cyber Neon', brightness: 0, contrast: 20, saturation: 28, warmth: -18, tint: 22, swatchHex: '#EC4899' },
+  { id: 'warm_film', label: 'Warm Sunset 35mm', brightness: 5, contrast: 10, saturation: 14, warmth: 24, tint: -4, swatchHex: '#FB7185' },
+];
+
+/**
+ * Generates an industry-standard Adobe/DaVinci `.cube` 3D LUT text file from a studio look preset.
+ */
+export function generateCinematicCubeLut(
+  lookId: CinematicLutPreset['id'],
+  size: number = 9
+): string {
+  const preset = CINEMATIC_LUT_LOOKS.find((l) => l.id === lookId) || CINEMATIC_LUT_LOOKS[0];
+  const n = Math.max(2, Math.min(33, Math.round(size)));
+  const briShift = preset.brightness / 200;
+  const conScale = 1 + preset.contrast / 120;
+  const satScale = 1 + preset.saturation / 100;
+  const warmShift = preset.warmth / 260;
+  const tintShift = preset.tint / 260;
+
+  const lines: string[] = [
+    `TITLE "TDO CUT - ${preset.label}"`,
+    `LUT_3D_SIZE ${n}`,
+    `DOMAIN_MIN 0.0 0.0 0.0`,
+    `DOMAIN_MAX 1.0 1.0 1.0`,
+  ];
+
+  const clamp01 = (v: number) => Math.max(0, Math.min(1, v));
+  for (let bIdx = 0; bIdx < n; bIdx++) {
+    const b0 = bIdx / (n - 1);
+    for (let gIdx = 0; gIdx < n; gIdx++) {
+      const g0 = gIdx / (n - 1);
+      for (let rIdx = 0; rIdx < n; rIdx++) {
+        const r0 = rIdx / (n - 1);
+        let r = (r0 - 0.5) * conScale + 0.5 + briShift + warmShift + tintShift * 0.5;
+        let g = (g0 - 0.5) * conScale + 0.5 + briShift - tintShift;
+        let b = (b0 - 0.5) * conScale + 0.5 + briShift - warmShift + tintShift * 0.5;
+        const luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        r = luma + (r - luma) * satScale;
+        g = luma + (g - luma) * satScale;
+        b = luma + (b - luma) * satScale;
+        lines.push(`${clamp01(r).toFixed(6)} ${clamp01(g).toFixed(6)} ${clamp01(b).toFixed(6)}`);
+      }
+    }
+  }
+  return `${lines.join('\n')}\n`;
+}
+
 /**
  * Find an active Track 3 Adjustment Layer clip ("Adjustment: ...") at the current timeline time.
  */

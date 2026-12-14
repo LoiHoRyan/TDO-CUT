@@ -11206,17 +11206,46 @@ export default function App() {
                           />
                         </div>
 
-                        <label className="flex items-center justify-between p-1.5 bg-[#222228] rounded cursor-pointer">
-                          <span>Chuẩn hóa âm lượng (-14 LUFS)</span>
-                          <input
-                            type="checkbox"
-                            checked={Boolean(currentClip.loudnessNormalize)}
-                            onChange={(e) =>
-                              updateSelectedClipProp('loudnessNormalize', e.target.checked)
-                            }
-                            className="accent-[#00CAE0]"
-                          />
-                        </label>
+                        <div className="p-1.5 bg-[#222228] rounded space-y-1.5">
+                          <label className="flex items-center justify-between cursor-pointer">
+                            <span>Chuẩn hóa âm lượng ({currentClip.loudnessTargetLufs ?? -14} LUFS)</span>
+                            <input
+                              type="checkbox"
+                              checked={Boolean(currentClip.loudnessNormalize || currentClip.normalizeLoudness)}
+                              onChange={(e) => {
+                                updateSelectedClipProp('loudnessNormalize', e.target.checked);
+                                if (e.target.checked && !currentClip.loudnessTargetLufs) {
+                                  updateSelectedClipProp('loudnessTargetLufs', -14);
+                                }
+                              }}
+                              className="accent-[#00CAE0]"
+                            />
+                          </label>
+                          {(currentClip.loudnessNormalize || currentClip.normalizeLoudness) && (
+                            <div className="grid grid-cols-3 gap-1 pt-0.5">
+                              {(
+                                [
+                                  { lufs: -14, label: '-14 YT' },
+                                  { lufs: -16, label: '-16 TikTok' },
+                                  { lufs: -23, label: '-23 TV' },
+                                ] as const
+                              ).map((opt) => (
+                                <button
+                                  key={opt.lufs}
+                                  type="button"
+                                  onClick={() => updateSelectedClipProp('loudnessTargetLufs', opt.lufs)}
+                                  className={`py-1 rounded text-[10px] font-mono border cursor-pointer ${
+                                    (currentClip.loudnessTargetLufs ?? -14) === opt.lufs
+                                      ? 'bg-[#00CAE0]/20 border-[#00CAE0] text-[#00CAE0] font-bold'
+                                      : 'bg-[#181920] border-[#30303C] text-[#A1A1AA]'
+                                  }`}
+                                >
+                                  {opt.label}
+                                </button>
+                              ))}
+                            </div>
+                          )}
+                        </div>
 
                         <label className="flex items-center justify-between p-1.5 bg-[#222228] rounded cursor-pointer">
                           <span>Giảm tiếng ồn (Reduce Noise)</span>

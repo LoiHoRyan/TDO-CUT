@@ -309,8 +309,9 @@ export interface TimelineClip {
   fadeIn?: number;        // seconds (0 to 5)
   fadeOut?: number;       // seconds (0 to 5)
   noiseReduction?: boolean;
-  normalizeLoudness?: boolean; // -14 LUFS
+  normalizeLoudness?: boolean; // -14 / -16 / -23 LUFS
   loudnessNormalize?: boolean;
+  loudnessTargetLufs?: -14 | -16 | -23;
   enhanceVoice?: boolean;
   audioDucking?: boolean;
   vocalIsolation?: 'none' | 'off' | 'keep_vocal' | 'remove_vocal';
@@ -1266,6 +1267,16 @@ export function sampleSourceTimeWithSpeedCurve(
     targetMediaTime: Math.max(0, targetMediaTime),
     instantaneousRate,
   };
+}
+
+export function computeLoudnessTargetGain(
+  enabled?: boolean,
+  targetLufs: -14 | -16 | -23 = -14
+): number {
+  if (!enabled) return 1.0;
+  // Relative to -16 LUFS nominal normalization baseline (+1.15x headroom-safe makeup)
+  const rawGain = Math.pow(10, (targetLufs - -16) / 20) * 1.15;
+  return Number(Math.max(0.45, Math.min(1.6, rawGain)).toFixed(3));
 }
 
 export function generateAutoBeatsForAudioClip(

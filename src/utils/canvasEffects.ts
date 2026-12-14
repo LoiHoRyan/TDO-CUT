@@ -1249,9 +1249,7 @@ function buildLumaCurveLut(points?: Array<[number, number]>): Uint8Array {
         if (x >= x0 && x <= x1) {
           const span = Math.max(1e-5, x1 - x0);
           const t = (x - x0) / span;
-          // Cosine-blended smooth segment interpolation
-          const smoothT = 0.5 - 0.5 * Math.cos(t * Math.PI);
-          y = y0 + (y1 - y0) * (0.65 * t + 0.35 * smoothT);
+          y = y0 + (y1 - y0) * t;
           break;
         }
       }

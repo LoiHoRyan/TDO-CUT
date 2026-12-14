@@ -66,6 +66,7 @@ import {
   resolveDefaultTextFontSizeByAspectRatio,
   computeSpeedCurveClipDuration,
   sampleSourceTimeWithSpeedCurve,
+  computeLoudnessTargetGain,
   TimelineClip,
 } from './timelineEngine';
 
@@ -2084,6 +2085,14 @@ test('sampleSourceTimeWithSpeedCurve integrates speed ramps monotonically and pr
     Math.abs(tEnd.targetMediaTime - 11.0) < 0.15,
     `Curve should consume same 10s source range (1s -> 11s), got ${tEnd.targetMediaTime}`
   );
+});
+
+test('computeLoudnessTargetGain scales monotonically across LUFS targets and bypasses when disabled', () => {
+  assert.equal(computeLoudnessTargetGain(false, -14), 1.0);
+  const g14 = computeLoudnessTargetGain(true, -14);
+  const g16 = computeLoudnessTargetGain(true, -16);
+  const g23 = computeLoudnessTargetGain(true, -23);
+  assert.ok(g14 > g16 && g16 > g23, `Expected -14 (${g14}) > -16 (${g16}) > -23 (${g23})`);
 });
 
 

@@ -29,6 +29,7 @@ import {
   computeWavingFlagSlices,
   computeStickerMotionTransform,
   sampleSourceTimeWithSpeedCurve,
+  computeLoudnessTargetGain,
 } from '../utils/timelineEngine';
 import {
   findActiveAdjustmentLayerClip,
@@ -641,7 +642,7 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
       vol *= 0.45;
     }
     if (activeVideoClip.loudnessNormalize || activeVideoClip.normalizeLoudness) {
-      vol = Math.min(2, vol * 1.15);
+      vol = Math.min(2, vol * computeLoudnessTargetGain(true, activeVideoClip.loudnessTargetLufs));
     }
     if (isFrozen) vol = 0;
     vid.muted = Boolean(videoTrackMuted || activeVideoClip.muted || vol <= 0.001 || isFrozen);
@@ -818,7 +819,7 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
         clipVol *= 0.45;
       }
       if (clip.loudnessNormalize || clip.normalizeLoudness) {
-        clipVol = Math.min(2, clipVol * 1.15);
+        clipVol = Math.min(2, clipVol * computeLoudnessTargetGain(true, clip.loudnessTargetLufs));
       }
 
       el.muted = Boolean(audioTrackMuted || clip.muted || clipVol <= 0.001);

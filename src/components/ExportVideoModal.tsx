@@ -888,6 +888,7 @@ async function mixProjectAudioOffline(
         noiseReduction: clip.noiseReduction,
         enhanceVoice: clip.enhanceVoice,
         loudnessNormalize: clip.loudnessNormalize || clip.normalizeLoudness,
+        loudnessTargetLufs: clip.loudnessTargetLufs,
         vocalIsolation: clip.vocalIsolation,
         voiceEffect: clip.voiceEffect,
         voiceChanger: clip.voiceChanger,

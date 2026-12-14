@@ -340,6 +340,7 @@ export interface AudioDspOptions {
   enhanceVoice?: boolean;
   loudnessNormalize?: boolean;
   normalizeLoudness?: boolean;
+  loudnessTargetLufs?: -14 | -16 | -23;
   vocalIsolation?: 'none' | 'off' | 'keep_vocal' | 'remove_vocal';
   voiceEffect?: 'none' | 'chipmunk' | 'robot' | 'deep' | 'echo' | 'megaphone';
   voiceChanger?: 'none' | 'chipmunk' | 'robot' | 'deep' | 'echo' | 'megaphone';
@@ -469,14 +470,19 @@ export function connectAudioDspChain(
   }
 
   if (opts.loudnessNormalize || opts.normalizeLoudness) {
+    const targetLufs = opts.loudnessTargetLufs ?? -14;
     const comp = ctx.createDynamicsCompressor();
-    comp.threshold.value = -16;
+    comp.threshold.value = targetLufs;
     comp.knee.value = 12;
     comp.ratio.value = 4;
     comp.attack.value = 0.005;
     comp.release.value = 0.16;
+    const makeup = ctx.createGain();
+    const rawGain = Math.pow(10, (targetLufs - -16) / 20) * 1.15;
+    makeup.gain.value = Math.max(0.45, Math.min(1.6, rawGain));
     tail.connect(comp);
-    tail = comp;
+    comp.connect(makeup);
+    tail = makeup;
   }
 
   tail.connect(outputNode);

@@ -7,6 +7,8 @@ import {
   computeAnimationTransform,
   computeVisualEffectCameraTransform,
   computeTransitionFrameState,
+  applyColorGradingToRgbaBuffer,
+  resolveNormalizedRetouchParams,
 } from './canvasEffects.ts';
 import type { GlobalAdjustmentLayer, TimelineClip } from './timelineEngine.ts';
 import { TRANSITION_CATALOG, VISUAL_EFFECT_CATALOG } from './visualCatalog.ts';
@@ -152,4 +154,44 @@ test('computeTransitionFrameState and computeVisualEffectCameraTransform stay fi
     assert.ok(Number.isFinite(cam.offsetX) && Number.isFinite(cam.offsetY) && Number.isFinite(cam.scaleMult));
     assert.ok(cam.scaleMult > 0, `Effect ${fx.id} produced non-positive scaleMult`);
   }
+});
+
+test('applyColorGradingToRgbaBuffer selectively grades targeted hue channel and honors Luma curve', () => {
+  // Pixel 0: pure Red (220, 20, 20), Pixel 1: pure Blue (20, 20, 220)
+  const buf = new Uint8ClampedArray([
+    220, 20, 20, 255,
+    20, 20, 220, 255,
+  ]);
+  const clip = makeClip({
+    hslChannels: { red: { hue: 0, sat: 0, bri: -60 } },
+    lumaCurvePoints: [
+      [0, 0],
+      [0.25, 0.25],
+      [0.5, 0.5],
+      [0.75, 0.75],
+      [1, 1],
+    ],
+  });
+  applyColorGradingToRgbaBuffer(buf, clip);
+  assert.ok(buf[0] < 210, 'Red pixel brightness decreased under red channel bri=-60');
+  assert.equal(buf[6], 220, 'Blue channel stays untouched by red selective grading');
+});
+
+test('resolveNormalizedRetouchParams unifies retouch alias fields safely', () => {
+  const res = resolveNormalizedRetouchParams(
+    makeClip({
+      smoothSkin: 140,
+      retouchBrighten: 55,
+      retouchWhiteTeeth: 40,
+      retouchVLine: 30,
+      bodySlim: 25,
+    })
+  );
+  assert.deepEqual(res, {
+    smoothSkin: 100,
+    brighten: 55,
+    whiteTeeth: 40,
+    faceSlim: 30,
+    bodySlim: 25,
+  });
 });

@@ -1,0 +1,18 @@
+# TDO CUT Native Modules (C++20 + C# .NET)
+
+These native sources mirror TDO CUT Web Studio's color LUT, chroma key, scene histogram, and batch FFmpeg command pipeline for local Windows/macOS/Linux desktop tooling. They are intentionally excluded from Vite/Vercel builds so cloud deployments remain zero-dependency.
+
+## 1. Build C++20 Core Engine (`tdocut_core_engine`)
+
+```bash
+cmake -S native/cpp -B native/cpp/build
+cmake --build native/cpp/build --config Release
+```
+
+## 2. Build & Run C# .NET P/Invoke Host (`TdoCutHost`)
+
+```bash
+dotnet build native/csharp/TdoCutHost.csproj
+dotnet run --project native/csharp/TdoCutHost.csproj -- --probe-native
+dotnet run --project native/csharp/TdoCutHost.csproj -- --validate path/to/project.json
+```

@@ -616,6 +616,14 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
 
     const interpolated = interpolateClipAtPlayhead(activeVideoClip, playheadSec);
     let vol = (interpolated.volume ?? 100) / 100;
+    const hasSpeechOverlap = activeClipsAtPlayhead.some(
+      (sp) =>
+        sp.id !== activeVideoClip.id &&
+        (Boolean(sp.subtitleText) || sp.trackIndex === 7 || sp.name?.startsWith('TTS:'))
+    );
+    if (activeVideoClip.audioDucking && hasSpeechOverlap) {
+      vol *= 0.28;
+    }
     if (
       activeVideoClip.fadeIn &&
       activeVideoClip.fadeIn > 0 &&
@@ -632,14 +640,23 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
       vol *= Math.max(0, remaining / activeVideoClip.fadeOut);
     }
     if (activeVideoClip.vocalIsolation === 'remove_vocal') {
-      vol *= 0.35;
+      vol *= 0.45;
+    }
+    if (activeVideoClip.loudnessNormalize || activeVideoClip.normalizeLoudness) {
+      vol = Math.min(2, vol * 1.15);
     }
     if (isFrozen) vol = 0;
     vid.muted = Boolean(videoTrackMuted || activeVideoClip.muted || vol <= 0.001 || isFrozen);
     vid.volume = Math.max(0, Math.min(1, vol));
+    try {
+      (vid as HTMLMediaElement & { preservesPitch?: boolean }).preservesPitch =
+        activeVideoClip.keepPitch !== false && voiceFx === 'none';
+    } catch {
+      // Ignore preservesPitch unsupported
+    }
     if (isPlaying && !vid.muted) {
       const envPulse = 0.65 + 0.35 * Math.abs(Math.sin(playheadSec * 9.5));
-      webAudioEngine.reportExternalAudioLevel(Math.round(vol * 78 * envPulse));
+      webAudioEngine.reportExternalAudioLevel(Math.round(Math.min(100, vol * 78 * envPulse)));
     }
 
     const targetOffset =
@@ -769,6 +786,10 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
       }
     });
 
+    const speechClips = activeClipsAtPlayhead.filter(
+      (sp) => Boolean(sp.subtitleText) || sp.trackIndex === 7 || sp.name?.startsWith('TTS:')
+    );
+
     secondaryClips.forEach((clip) => {
       let el = pool.get(clip.id);
       if (!el && clip.mediaUrl) {
@@ -778,16 +799,49 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
       }
       if (!el) return;
       const elapsed = Math.max(0, playheadSec - clip.startTime);
-      const targetTime = (clip.sourceIn || 0) + elapsed * (clip.speed || 1);
-      el.muted = Boolean(audioTrackMuted || clip.muted);
-      el.volume = Math.max(0, Math.min(1, (clip.volume ?? 100) / 100));
-      el.playbackRate = Math.max(0.25, Math.min(4.0, clip.speed || 1));
+      const speed = clip.speed || 1;
+      const targetTime = (clip.sourceIn || 0) + elapsed * speed;
+      const vFx = clip.voiceEffect || clip.voiceChanger || 'none';
+      const voicePitchMult = vFx === 'chipmunk' ? 1.32 : vFx === 'deep' ? 0.82 : 1.0;
+
+      const interp = interpolateClipAtPlayhead(clip, playheadSec);
+      let clipVol = (interp.volume ?? clip.volume ?? 100) / 100;
+      if (clip.audioDucking && speechClips.some((sp) => sp.id !== clip.id)) {
+        clipVol *= 0.28;
+      }
+      if (clip.fadeIn && clip.fadeIn > 0 && elapsed < clip.fadeIn) {
+        clipVol *= elapsed / clip.fadeIn;
+      }
+      const rem = clip.duration - elapsed;
+      if (clip.fadeOut && clip.fadeOut > 0 && rem < clip.fadeOut) {
+        clipVol *= Math.max(0, rem / clip.fadeOut);
+      }
+      if (clip.vocalIsolation === 'remove_vocal') {
+        clipVol *= 0.45;
+      }
+      if (clip.loudnessNormalize || clip.normalizeLoudness) {
+        clipVol = Math.min(2, clipVol * 1.15);
+      }
+
+      el.muted = Boolean(audioTrackMuted || clip.muted || clipVol <= 0.001);
+      el.volume = Math.max(0, Math.min(1, clipVol));
+      el.playbackRate = Math.max(0.25, Math.min(4.0, speed * voicePitchMult));
+      try {
+        (el as HTMLMediaElement & { preservesPitch?: boolean }).preservesPitch =
+          clip.keepPitch !== false && vFx === 'none';
+      } catch {
+        // Ignore preservesPitch unsupported
+      }
       if (Math.abs(el.currentTime - targetTime) > 0.25) {
         try {
           el.currentTime = targetTime;
         } catch {
           // Ignore
         }
+      }
+      if (isPlaying && !el.muted) {
+        const envPulse = 0.6 + 0.4 * Math.abs(Math.sin(playheadSec * 8.2));
+        webAudioEngine.reportExternalAudioLevel(Math.round(Math.min(100, clipVol * 72 * envPulse)));
       }
       if (isPlaying && el.paused) {
         el.play().catch(() => {});

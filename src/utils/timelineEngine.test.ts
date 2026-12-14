@@ -69,6 +69,10 @@ import {
   getSpeedCurveAverageMultiplier,
   upsertKeyframePropertyAtTime,
   computeLoudnessTargetGain,
+  computeAutoDuckingGainAtTime,
+  computeCrossfadeGainsAtSeam,
+  repairOverlappingTrackClips,
+  validateTimelineIntegrity,
   TimelineClip,
 } from './timelineEngine';
 
@@ -2139,6 +2143,55 @@ test('getSpeedCurveAverageMultiplier & reversed speed curve remain finite and mo
   const a = sampleSourceTimeWithSpeedCurve(revClip, 0.5);
   const b = sampleSourceTimeWithSpeedCurve(revClip, 5.5);
   assert.ok(a.targetMediaTime > b.targetMediaTime, 'Reversed clip scans source time backward');
+});
+
+test('computeAutoDuckingGainAtTime ramps down smoothly during dialogue and recovers afterward', () => {
+  const bgm = createDefaultClip({
+    id: 'bgm-1',
+    name: 'BGM.mp3',
+    trackIndex: 1,
+    startTime: 0,
+    duration: 20,
+    audioDucking: true,
+    duckingDepthPercent: 75,
+  });
+  const tts = createDefaultClip({
+    id: 'tts-1',
+    name: 'TTS: Xin chao',
+    trackIndex: 7,
+    startTime: 5.0,
+    duration: 4.0,
+    subtitleText: 'Xin chào mọi người',
+  });
+
+  assert.equal(computeAutoDuckingGainAtTime(bgm, 1.0, [bgm, tts]), 1);
+  const midAttack = computeAutoDuckingGainAtTime(bgm, 4.9, [bgm, tts], 0.2, 0.3);
+  assert.ok(midAttack > 0.25 && midAttack < 1, `Expected gradual attack ramp, got ${midAttack}`);
+  assert.equal(computeAutoDuckingGainAtTime(bgm, 6.5, [bgm, tts]), 0.25);
+  assert.equal(computeAutoDuckingGainAtTime(bgm, 12.0, [bgm, tts]), 1);
+});
+
+test('computeCrossfadeGainsAtSeam preserves constant power mid-transition', () => {
+  const mid = computeCrossfadeGainsAtSeam(0.5, true);
+  const powerSum = mid.outgoingGain * mid.outgoingGain + mid.incomingGain * mid.incomingGain;
+  assert.ok(Math.abs(powerSum - 1.0) < 0.001, `Expected constant power sum 1.0, got ${powerSum}`);
+  const lin = computeCrossfadeGainsAtSeam(0.25, false);
+  assert.equal(lin.outgoingGain, 0.75);
+  assert.equal(lin.incomingGain, 0.25);
+});
+
+test('repairOverlappingTrackClips fixes negative starts, invalid durations, and Track 0 gaps', () => {
+  const dirty = [
+    createDefaultClip({ id: 't0-a', trackIndex: 0, startTime: -2, duration: 0.01, speed: 500 }),
+    createDefaultClip({ id: 't0-b', trackIndex: 0, startTime: 8.5, duration: 3.0 }),
+  ];
+  assert.equal(validateTimelineIntegrity(dirty).valid, false);
+  const { clips: clean, report } = repairOverlappingTrackClips(dirty);
+  assert.ok(report.repairedCount >= 2);
+  assert.equal(clean[0].startTime, 0);
+  assert.equal(clean[0].duration, 0.1);
+  assert.equal(clean[1].startTime, 0.1);
+  assert.equal(validateTimelineIntegrity(clean).valid, true);
 });
 
 

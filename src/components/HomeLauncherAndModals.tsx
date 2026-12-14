@@ -42,6 +42,8 @@ import {
 } from '../utils/timelineEngine';
 import {
   getLocalCacheStats,
+  getBrowserStorageEstimate,
+  pruneOrphanedMediaBlobs,
   clearMediaBlobCache,
 } from '../utils/projectDatabase';
 
@@ -275,6 +277,31 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
     isEn ? 'WATCH TILL THE END 🔥' : 'XEM ĐẾN CUỐI NHÉ 🔥'
   );
   const [posterRatio, setPosterRatio] = useState<'16:9' | '9:16' | '1:1'>('16:9');
+  const [storageStats, setStorageStats] = useState<{
+    usageMb: number;
+    quotaMb: number;
+    usagePercent: number;
+    mediaBlobCount: number;
+    estimatedMb: number;
+  }>({ usageMb: 0, quotaMb: 0, usagePercent: 0, mediaBlobCount: 0, estimatedMb: 0 });
+  const [pruneNotice, setPruneNotice] = useState<string | null>(null);
+
+  const refreshStorageTelemetry = async () => {
+    const [est, idb] = await Promise.all([getBrowserStorageEstimate(), getLocalCacheStats()]);
+    setStorageStats({
+      usageMb: est.usageMb,
+      quotaMb: est.quotaMb,
+      usagePercent: est.usagePercent,
+      mediaBlobCount: idb.mediaBlobCount,
+      estimatedMb: idb.estimatedMb,
+    });
+  };
+
+  useEffect(() => {
+    if (navTab === 'spaces') {
+      void refreshStorageTelemetry();
+    }
+  }, [navTab, projects.length]);
   const [posterGradient, setPosterGradient] = useState(
     'linear-gradient(135deg, #00CAE0 0%, #1E1B4B 60%, #7000FF 100%)'
   );
@@ -607,6 +634,50 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                   <span>{isEn ? 'Sync & Download Backup' : 'Đồng bộ & Tải sao lưu (.json)'}</span>
                 </button>
               </div>
+            </div>
+
+            {/* Live IndexedDB & Browser Storage Quota Health Monitor */}
+            <div className="p-4 bg-[#161820] border border-[#272A36] rounded-xl space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="text-xs font-bold text-white flex items-center gap-2">
+                  <HardDrive className="w-4 h-4 text-[#00CAE0]" />
+                  <span>
+                    {isEn
+                      ? `Browser Storage Quota (${storageStats.usageMb} MB / ${storageStats.quotaMb || '?'} MB · ${storageStats.mediaBlobCount} cached media blobs ~ ${storageStats.estimatedMb} MB)`
+                      : `Dung lượng lưu trữ trình duyệt (${storageStats.usageMb} MB / ${storageStats.quotaMb || '?'} MB · ${storageStats.mediaBlobCount} tệp media đệm ~ ${storageStats.estimatedMb} MB)`}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const res = await pruneOrphanedMediaBlobs();
+                    await refreshStorageTelemetry();
+                    setPruneNotice(
+                      res.removedCount > 0
+                        ? isEn
+                          ? `Removed ${res.removedCount} orphaned blobs (${res.freedMb} MB freed)`
+                          : `Đã dọn ${res.removedCount} tệp đệm thừa (Giải phóng ${res.freedMb} MB)`
+                        : isEn
+                        ? 'Storage is already clean — 0 orphaned blobs found'
+                        : 'Bộ nhớ đã tối ưu — Không có tệp đệm thừa'
+                    );
+                  }}
+                  className="px-2.5 py-1 rounded bg-[#232634] hover:bg-[#2F3346] border border-[#343848] text-[11px] font-semibold text-[#00CAE0] cursor-pointer"
+                >
+                  {isEn ? 'Prune Orphaned Cache' : 'Dọn tệp đệm thừa'}
+                </button>
+              </div>
+              <div className="w-full h-2 rounded-full bg-[#0C0D12] overflow-hidden border border-[#252834]">
+                <div
+                  style={{ width: `${Math.max(2, storageStats.usagePercent)}%` }}
+                  className={`h-full transition-all duration-300 ${
+                    storageStats.usagePercent > 80 ? 'bg-rose-500' : 'bg-[#00CAE0]'
+                  }`}
+                />
+              </div>
+              {pruneNotice && (
+                <div className="text-[11px] text-emerald-400 font-medium">{pruneNotice}</div>
+              )}
             </div>
           </div>
         )}

@@ -18,7 +18,7 @@ interface PythonCodeExplorerProps {
   ffmpegCommandPreview: string;
 }
 
-const REQUIREMENTS_TXT = `# requirements.txt — TrendOpsis Cut Hybrid Stack (C++ Core Engine + TS/C# UI + Python AI Pipeline)
+const REQUIREMENTS_TXT = `# requirements.txt — TDO CUT Hybrid Stack (C++ Core Engine + TS/C# UI + Python AI Pipeline)
 # 1. C++ Core Engine: libavcodec / libavformat / CUDA NVENC / Direct3D11 / Metal / ONNX Runtime C++
 # 2. Hybrid Desktop UI: TypeScript + React + C#/.NET (Windows) / Objective-C & Swift (macOS)
 # 3. Python AI Deep Learning & Automation Dependencies:

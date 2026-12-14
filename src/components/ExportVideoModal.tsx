@@ -1554,7 +1554,7 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
   // Sync default cover text when switching language if still at default value
   useEffect(() => {
     setCoverTextOverlay((prev) => {
-      if (prev === 'Nhập văn bản' || prev === 'Enter text' || prev === 'TRENDOPSIS VIRAL') {
+      if (prev === 'Nhập văn bản' || prev === 'Enter text' || prev === 'TDO CUT VIRAL') {
         return isEn ? 'Enter text' : 'Nhập văn bản';
       }
       return prev;

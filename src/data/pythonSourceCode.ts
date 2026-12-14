@@ -944,7 +944,7 @@ extern "C" {
 #include <libavutil/hwcontext.h>
 }
 
-namespace TrendOpsisCore {
+namespace TdoCutCore {
 
 struct SpatialCropRect {
     float leftPct   = 0.0f; // 0..85%
@@ -1028,7 +1028,7 @@ public:
     }
 };
 
-} // namespace TrendOpsisCore
+} // namespace TdoCutCore
 `,
   },
   {
@@ -1049,7 +1049,7 @@ using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Threading.Tasks;
 
-namespace TrendOpsisCut.WindowsHost
+namespace TdoCut.WindowsHost
 {
     [StructLayout(LayoutKind.Sequential)]
     public struct NativeCropParams
@@ -1063,7 +1063,7 @@ namespace TrendOpsisCut.WindowsHost
 
     public static class NativeCppCoreInterop
     {
-        private const string CoreDllName = "libtrendopsis_core_engine.dll";
+        private const string CoreDllName = "libtdocut_core_engine.dll";
 
         [DllImport(CoreDllName, CallingConvention = CallingConvention.Cdecl)]
         public static extern bool CoreEngine_InitGpuContext(int width, int height, double fps);

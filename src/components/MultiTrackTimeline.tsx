@@ -2640,6 +2640,16 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
                             >
                               {clip.disabled ? '🚫 ' : ''}
                               {clip.groupId ? '🔗 ' : ''}
+                              {isAudio && clip.audioDucking && (
+                                <span className="px-1 py-0 bg-emerald-400/90 text-[#071013] rounded-xs text-[7.5px] font-bold shrink-0">
+                                  Duck
+                                </span>
+                              )}
+                              {isAudio && ((clip.fadeIn || 0) > 0 || (clip.fadeOut || 0) > 0) && (
+                                <span className="px-1 py-0 bg-sky-300/90 text-[#071013] rounded-xs text-[7.5px] font-bold shrink-0">
+                                  Fade
+                                </span>
+                              )}
                               {clip.stickerEmoji ? (
                                 (() => {
                                   const isFlagClip =
@@ -2828,6 +2838,30 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
                                   className="px-1 py-0.2 bg-[#F59E0B] text-black font-bold text-[8px] rounded-xs leading-tight shadow"
                                 >
                                   🎨 {clip.filterPreset}
+                                </span>
+                              )}
+                              {clip.lutLookId && (
+                                <span
+                                  title={`LUT Look: ${clip.lutLookId}`}
+                                  className="px-1 py-0.2 bg-amber-300 text-black font-bold text-[8px] rounded-xs leading-tight shadow"
+                                >
+                                  🎞 {clip.lutLookId}
+                                </span>
+                              )}
+                              {clip.audioDucking && (
+                                <span
+                                  title="Auto Audio Ducking (Tự giảm nhạc khi có lời thoại)"
+                                  className="px-1 py-0.2 bg-emerald-400 text-black font-bold text-[8px] rounded-xs leading-tight shadow"
+                                >
+                                  📉 Duck
+                                </span>
+                              )}
+                              {clip.filmGrain && clip.filmGrain > 0 && (
+                                <span
+                                  title={`Film Grain ${clip.filmGrain}%`}
+                                  className="px-1 py-0.2 bg-zinc-200 text-black font-bold text-[8px] rounded-xs leading-tight shadow"
+                                >
+                                  ░ Grain
                                 </span>
                               )}
                               {clip.stickerEmoji && (

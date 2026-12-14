@@ -2314,6 +2314,7 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
           const pixels = sCtx.getImageData(0, 0, sc.width, sc.height).data;
           const bins = new Float32Array(24);
           let lumSum = 0;
+          let lumPeak = 0;
           const totalPx = sc.width * sc.height;
           for (let i = 0; i < pixels.length; i += 4) {
             const r = pixels[i];
@@ -2322,7 +2323,9 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
             bins[Math.min(7, (r >> 5))] += 1;
             bins[8 + Math.min(7, (g >> 5))] += 1;
             bins[16 + Math.min(7, (b >> 5))] += 1;
-            lumSum += 0.2126 * r + 0.7152 * g + 0.0722 * b;
+            const pxLum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+            lumSum += pxLum;
+            if (pxLum > lumPeak) lumPeak = pxLum;
           }
           const maxBin = Math.max(1, ...bins);
           for (let bIdx = 0; bIdx < 24; bIdx++) {
@@ -2333,8 +2336,9 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
             }
           }
           if (scopeIreLabelRef.current) {
-            const avgIre = Math.round(((lumSum / Math.max(1, totalPx)) / 255) * 100);
-            scopeIreLabelRef.current.textContent = `IRE ${avgIre}`;
+            const avgIre = Math.max(0, Math.min(100, Math.round(((lumSum / Math.max(1, totalPx)) / 255) * 100)));
+            const peakIre = Math.max(0, Math.min(100, Math.round((lumPeak / 255) * 100)));
+            scopeIreLabelRef.current.textContent = `IRE ${avgIre} · Pk ${peakIre}`;
           }
         }
       } catch {

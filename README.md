@@ -4,16 +4,17 @@ A multi-layered web and desktop video editing studio featuring a 4-zone Desktop 
 
 ## Key Features
 
-- **Multi-Track Timeline**: Supports multi-layer editing (Video, Audio, Text, Stickers, Effects, Adjustments) with drag-and-drop, magnetic snapping, edge auto-scroll, and ripple trimming.
-- **Browser WebCodecs + Offline Audio Engine**: Renders frame-by-frame MP4 (`VideoEncoder` + `AudioEncoder` AAC/Opus + `mp4-muxer`) and offline mixed 48kHz stereo audio directly in the browser on Vercel without requiring server-side FFmpeg.
-- **AI Studio Toolkit**: Browser-side Whisper speech-to-subtitle (`@huggingface/transformers`), serverless `/api/tts` neural voiceover synthesis, MediaPipe background removal, and frame histogram scene-cut detection.
-- **Local Full-Stack & Native Companion**: Optional local Express + PostgreSQL + FFmpeg server (`server.ts`) and standalone native desktop source references (`python_src/` & `native/`).
+- **Multi-Track Timeline**: Supports multi-layer editing (Video, Audio, Text, Stickers, Effects, Adjustments) with track lock/solo, razor blade laser guide (`B`), Zoom-to-Fit (`Shift+Z`), magnetic snapping, edge auto-scroll, and ripple trimming.
+- **Studio Preview & Color Grading**: Platform-aware 9:16 TikTok/Reels & 16:9 Broadcast Safe-Zone HUD, Rule-of-Thirds 3×3 grid, interactive Before/After split color comparison, 8-channel Selective HSL, Luma Curves, 3-way Lift/Gamma/Gain Color Wheels, `.cube` 3D LUT looks, Film Grain, and Highlight Halation.
+- **Browser WebCodecs + Offline Audio Engine**: Renders frame-by-frame MP4 (`VideoEncoder` + `AudioEncoder` AAC/Opus + `mp4-muxer`) with 48kHz stereo offline mixdown, time-accurate Auto-Ducking envelopes, `-14/-16/-23` LUFS normalization, equal-power crossfades, and sidecar `.srt`/`.vtt`/`.edl`/`.xml` exports directly in the browser on Vercel.
+- **AI Studio Toolkit & PWA Support**: Browser-side Whisper captions (`@huggingface/transformers`), serverless `/api/tts` neural voiceover + `/api/health` diagnostics, MediaPipe background cutout, PWA `manifest.webmanifest`, and browser storage quota pruning.
+- **Local Full-Stack & Native Companion**: Optional local Express + PostgreSQL + FFmpeg server (`server.ts`) and standalone desktop modules (`native/` C++20 & .NET C#, `python_src/` PyQt6 & FFmpeg).
 
 ## Deployment Modes
 
-### Vercel (Static SPA + Serverless TTS)
-- Deploys `dist/` built via `npm run build` with `api/tts.ts` as the serverless TTS function.
-- Project state and imported media blobs persist locally via IndexedDB.
+### Vercel (Static SPA + Serverless API)
+- Deploys `dist/` built via `npm run build` with split vendor chunks (`vendor-react`, `vendor-media`, `vendor-ai`, `vendor-ui`), PWA `manifest.webmanifest`, plus `api/tts.ts` and `api/health.ts` serverless endpoints.
+- Project state and imported media blobs persist locally via IndexedDB with orphan cache pruning in Launcher Spaces.
 
 ### Local Development
 ```bash

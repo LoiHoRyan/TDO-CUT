@@ -17,8 +17,9 @@ Requires `ffmpeg` and `ffprobe` on system `PATH`.
 python ui_main_window.py
 ```
 
-## Headless FFmpeg Render Engine Check
+## Headless FFmpeg Render Engine & Tests
 
 ```bash
-python -c "from ffmpeg_engine import FFmpegRenderEngine; print('FFmpeg ready:', FFmpegRenderEngine().is_ffmpeg_available())"
+python -m unittest python_src/test_ffmpeg_engine.py -v
+python -c "from python_src.ffmpeg_engine import FFmpegRenderEngine; print('FFmpeg ready:', FFmpegRenderEngine().is_ffmpeg_available())"
 ```

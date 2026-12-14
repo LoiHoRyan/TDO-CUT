@@ -13,6 +13,8 @@ cmake --build native/cpp/build --config Release
 
 ```bash
 dotnet build native/csharp/TdoCutHost.csproj
+dotnet run --project native/csharp/TdoCutHost.csproj -- --self-test
 dotnet run --project native/csharp/TdoCutHost.csproj -- --probe-native
 dotnet run --project native/csharp/TdoCutHost.csproj -- --validate path/to/project.json
+dotnet run --project native/csharp/TdoCutHost.csproj -- --export-edl path/to/project.json 30
 ```

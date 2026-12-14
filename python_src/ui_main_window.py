@@ -10,9 +10,13 @@ Giao diện chính "TDO CUT" chuẩn bố cục 4 vùng của CapCut PC (Dark Mo
 from __future__ import annotations
 import os
 import json
+import shutil
+import subprocess
 import uuid
 from pathlib import Path
 from typing import Optional, List
+
+from ffmpeg_engine import FFmpegRenderEngine
 
 from PyQt6.QtCore import Qt, QUrl, QTimer, QThread, pyqtSignal
 from PyQt6.QtGui import QAction, QFont, QIcon
@@ -68,18 +72,75 @@ class AsyncTaskWorker(QThread):
         self.payload = payload
 
     def run(self) -> None:
-        import time
+        if "Matrix Render" in self.task_type:
+            clips = self.payload.get("clips") or []
+            out_dir = Path(self.payload.get("out_dir") or "./TDO_Renders").resolve()
+            variants = max(1, int(self.payload.get("variants") or 1))
+            ratio = str(self.payload.get("aspect_ratio") or "16:9")
+            gpu_codec = str(self.payload.get("gpu_codec") or "libx264")
+            eng = FFmpegRenderEngine()
+            if not eng.is_ffmpeg_available():
+                self.progressUpdated.emit(100, "[Matrix Render] Không tìm thấy FFmpeg trong PATH — bỏ qua render.")
+                self.taskCompleted.emit(self.task_type, self.payload)
+                return
+            rendered: List[str] = []
+            for v_idx in range(1, variants + 1):
+                out_mp4 = out_dir / f"TDO_CUT_Variant_{v_idx:02d}.mp4"
+                eng.render_timeline_to_mp4(
+                    clips=clips,
+                    output_mp4=out_mp4,
+                    aspect_ratio=ratio,
+                    gpu_encoder=gpu_codec,
+                    progress_callback=lambda p, msg, vi=v_idx: self.progressUpdated.emit(
+                        int(((vi - 1) + p / 100.0) / variants * 100),
+                        f"[Biến thể {vi}/{variants}] {msg}",
+                    ),
+                )
+                rendered.append(str(out_mp4))
+            self.payload["rendered_files"] = rendered
+            self.taskCompleted.emit(self.task_type, self.payload)
+            return
 
-        steps = [
-            (20, f"[{self.task_type}] Khởi tạo tiến trình bất đồng bộ trên QThread..."),
-            (50, f"[{self.task_type}] Đang xử lý luồng đa phương tiện bằng FFmpeg/GPU..."),
-            (85, f"[{self.task_type}] Đang đồng bộ hóa dữ liệu vào Multi-track Timeline..."),
-            (100, f"[{self.task_type}] Hoàn tất tác vụ thành công!"),
-        ]
-        for pct, msg in steps:
-            self.msleep(220)
-            self.progressUpdated.emit(pct, msg)
+        if self.task_type == "PySceneDetect":
+            src = str(self.payload.get("source_path") or "")
+            if src and os.path.exists(src) and shutil.which("scenedetect"):
+                self.progressUpdated.emit(35, f"[PySceneDetect] Đang phân tích chuyển cảnh: {os.path.basename(src)}")
+                res = subprocess.run(
+                    ["scenedetect", "-i", src, "detect-content", "list-scenes", "-n"],
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                    check=False,
+                )
+                self.payload["stdout"] = res.stdout
+            else:
+                self.progressUpdated.emit(70, "[PySceneDetect] Sẵn sàng dùng danh sách cảnh gợi ý.")
+            self.progressUpdated.emit(100, "[PySceneDetect] Hoàn tất phân tích cảnh.")
+            self.taskCompleted.emit(self.task_type, self.payload)
+            return
 
+        if self.task_type == "Faster-Whisper":
+            src = str(self.payload.get("source_path") or "")
+            if src and os.path.exists(src):
+                try:
+                    from faster_whisper import WhisperModel  # type: ignore
+                    self.progressUpdated.emit(40, "[Faster-Whisper] Đang giải mã lời thoại...")
+                    model = WhisperModel("base", device="cpu", compute_type="int8")
+                    segs, _ = model.transcribe(src)
+                    self.payload["segments"] = [
+                        {"start": s.start, "end": s.end, "text": s.text.strip()} for s in segs
+                    ]
+                except Exception:
+                    self.progressUpdated.emit(75, "[Faster-Whisper] Chưa cài faster-whisper — tạo mẫu phụ đề.")
+            self.progressUpdated.emit(100, "[Faster-Whisper] Hoàn tất nhận diện phụ đề.")
+            self.taskCompleted.emit(self.task_type, self.payload)
+            return
+
+        if "yt-dlp" in self.task_type.lower() and self.payload.get("url") and shutil.which("yt-dlp"):
+            self.progressUpdated.emit(40, f"[yt-dlp] Đang tải: {self.payload['url']}")
+            subprocess.run(["yt-dlp", "-f", "mp4", str(self.payload["url"])], check=False)
+
+        self.progressUpdated.emit(100, f"[{self.task_type}] Hoàn tất tác vụ thành công!")
         self.taskCompleted.emit(self.task_type, self.payload)
 
 
@@ -134,11 +195,17 @@ def export_to_capcut_draft(
                     "id": seg_id,
                     "material_id": mat_id,
                     "target_timerange": {"start": start_us, "duration": dur_us},
-                    "source_timerange": {"start": src_in_us, "duration": dur_us},
+                    "source_timerange": {
+                        "start": src_in_us,
+                        "duration": int(round(dur_us * max(0.25, float(clip.speed or 1.0)))),
+                    },
                     "speed": clip.speed,
                     "volume": round(clip.volume / 100.0, 2),
                     "clip": {
-                        "flip": {"horizontal": clip.flip_h, "vertical": False},
+                        "flip": {
+                            "horizontal": clip.flip_h,
+                            "vertical": bool(getattr(clip, "flip_v", False)),
+                        },
                         "scale": {"x": clip.crop_ratio, "y": clip.crop_ratio},
                     },
                 }
@@ -158,7 +225,10 @@ def export_to_capcut_draft(
                     "id": seg_id,
                     "material_id": mat_id,
                     "target_timerange": {"start": start_us, "duration": dur_us},
-                    "source_timerange": {"start": src_in_us, "duration": dur_us},
+                    "source_timerange": {
+                        "start": src_in_us,
+                        "duration": int(round(dur_us * max(0.25, float(clip.speed or 1.0)))),
+                    },
                     "volume": round(clip.volume / 100.0, 2),
                 }
             )
@@ -325,6 +395,7 @@ class TDOCutMainWindow(QMainWindow):
         self.media_player = QMediaPlayer(self)
         self.audio_output = QAudioOutput(self)
         self.media_player.setAudioOutput(self.audio_output)
+        self._loaded_media_path: Optional[str] = None
 
         # Bộ đếm thời gian giả lập Playhead khi chưa nạp file video vật lý
         self.sim_timer = QTimer(self)
@@ -653,17 +724,42 @@ class TDOCutMainWindow(QMainWindow):
             name = os.path.basename(path)
             self.list_media_pool.addItem(f"{name} (05.0s) | {path}")
 
+    def _probe_media_duration(self, path: str, fallback: float) -> float:
+        if not path or not os.path.exists(path) or not shutil.which("ffprobe"):
+            return fallback
+        try:
+            out = subprocess.check_output(
+                [
+                    "ffprobe",
+                    "-v",
+                    "error",
+                    "-show_entries",
+                    "format=duration",
+                    "-of",
+                    "json",
+                    path,
+                ],
+                text=True,
+                timeout=5,
+            )
+            dur = float(json.loads(out)["format"]["duration"])
+            return round(max(0.4, dur), 2)
+        except Exception:
+            return fallback
+
     def _on_push_selected_media_to_timeline(self) -> None:
         current = self.list_media_pool.currentItem()
         if not current:
             return
         raw = current.text()
         name = raw.split(" (")[0]
+        real_path = raw.split(" | ", 1)[1].strip() if " | " in raw else f"C:/Media/{name}"
         is_audio = name.lower().endswith((".wav", ".mp3"))
+        dur = self._probe_media_duration(real_path, 15.0 if is_audio else 4.2)
         self.timeline_widget.append_media_to_track(
             name=name,
-            file_path=f"C:/Media/{name}",
-            duration=15.0 if is_audio else 4.2,
+            file_path=real_path,
+            duration=dur,
             track_index=1 if is_audio else 0,
         )
 
@@ -709,6 +805,17 @@ class TDOCutMainWindow(QMainWindow):
         v_text = active_v.name if active_v else "Black Frame"
         sub_text = f" · 💬 \"{active_sub.subtitle_text}\"" if active_sub else ""
         self.lbl_preview_overlay.setText(f"▶ [{v_text}]{sub_text}")
+        if active_v and os.path.exists(active_v.file_path):
+            if self._loaded_media_path != active_v.file_path:
+                self._loaded_media_path = active_v.file_path
+                self.media_player.setSource(QUrl.fromLocalFile(active_v.file_path))
+                if self.sim_timer.isActive():
+                    self.media_player.play()
+            spd = max(0.25, min(4.0, float(active_v.speed or 1.0)))
+            self.media_player.setPlaybackRate(spd)
+            target_ms = int((active_v.source_in + max(0.0, seconds - active_v.start_time) * spd) * 1000)
+            if abs(self.media_player.position() - target_ms) > (350 if self.sim_timer.isActive() else 80):
+                self.media_player.setPosition(max(0, target_ms))
 
     def _on_aspect_ratio_changed(self, idx: int) -> None:
         if idx == 1:
@@ -794,10 +901,27 @@ class TDOCutMainWindow(QMainWindow):
     def _on_run_matrix_render(self) -> None:
         n_variants = self.spin_matrix_count.value()
         gpu = self.cmb_gpu_encoder.currentText()
+        gpu_codec = (
+            "h264_nvenc"
+            if "NVENC" in gpu
+            else "h264_qsv"
+            if "QSV" in gpu
+            else "h264_amf"
+            if "AMF" in gpu
+            else "libx264"
+        )
+        ratio = "9:16" if self.cmb_aspect_ratio.currentIndex() == 1 else "16:9"
         self.timeline_widget.shuffle_selected_or_range_clips()
         self._start_async_worker(
             f"Matrix Render ({n_variants} bản · {gpu})",
-            {"variants": n_variants, "gpu": gpu},
+            {
+                "variants": n_variants,
+                "gpu": gpu,
+                "gpu_codec": gpu_codec,
+                "aspect_ratio": ratio,
+                "clips": self.timeline_widget.get_all_clips(),
+                "out_dir": str(Path("./TDO_Renders").resolve()),
+            },
         )
 
     def _on_export_capcut_draft(self) -> None:

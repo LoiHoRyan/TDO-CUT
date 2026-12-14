@@ -162,6 +162,11 @@ class TimelineClipItem(QGraphicsRectItem):
         )
         self.setAcceptHoverEvents(True)
         self._is_hovered = False
+        self._trim_edge: Optional[str] = None
+        self._trim_start_scene_x: float = 0.0
+        self._trim_orig_start: float = 0.0
+        self._trim_orig_dur: float = 0.0
+        self._trim_orig_source_in: float = 0.0
         self.sync_geometry_from_data()
 
     def track_y(self) -> float:
@@ -191,7 +196,63 @@ class TimelineClipItem(QGraphicsRectItem):
 
         return super().itemChange(change, value)
 
+    def hoverMoveEvent(self, event):
+        lx = event.pos().x()
+        w = self.rect().width()
+        if w > 18 and (lx <= 7.0 or lx >= w - 7.0):
+            self.setCursor(Qt.CursorShape.SizeHorCursor)
+        else:
+            self.setCursor(Qt.CursorShape.ArrowCursor)
+        super().hoverMoveEvent(event)
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            lx = event.pos().x()
+            w = self.rect().width()
+            if w > 18 and lx <= 7.0:
+                self._trim_edge = "left"
+            elif w > 18 and lx >= w - 7.0:
+                self._trim_edge = "right"
+            else:
+                self._trim_edge = None
+
+            if self._trim_edge:
+                self._trim_start_scene_x = event.scenePos().x()
+                self._trim_orig_start = self.clip_data.start_time
+                self._trim_orig_dur = self.clip_data.duration
+                self._trim_orig_source_in = self.clip_data.source_in
+                self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsMovable, False)
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event):
+        if self._trim_edge:
+            dx_sec = (event.scenePos().x() - self._trim_start_scene_x) / max(1.0, self.pps)
+            spd = max(0.25, float(self.clip_data.speed or 1.0))
+            if self._trim_edge == "left":
+                max_delta = self._trim_orig_dur - 0.3
+                min_delta = max(-self._trim_orig_start, -self._trim_orig_source_in / spd)
+                clamped = max(min_delta, min(max_delta, dx_sec))
+                self.clip_data.start_time = round(self._trim_orig_start + clamped, 3)
+                self.clip_data.duration = round(max(0.3, self._trim_orig_dur - clamped), 3)
+                self.clip_data.source_in = round(max(0.0, self._trim_orig_source_in + clamped * spd), 3)
+            else:
+                self.clip_data.duration = round(max(0.3, self._trim_orig_dur + dx_sec), 3)
+            self.sync_geometry_from_data()
+            event.accept()
+            return
+        super().mouseMoveEvent(event)
+
     def mouseReleaseEvent(self, event):
+        if self._trim_edge:
+            was_left = self._trim_edge == "left"
+            self._trim_edge = None
+            self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsMovable, True)
+            if self.clip_data.track_index == 0:
+                parent_views = self.scene_ref.views()
+                if was_left and parent_views:
+                    parent_widget = parent_views[0].parent()
+                    if hasattr(parent_widget, "_ripple_pack_track"):
+                        parent_widget._ripple_pack_track(0)
         super().mouseReleaseEvent(event)
         self.scene_ref.clipsModified.emit()
 
@@ -828,20 +889,19 @@ class MultiTrackTimelineWidget(QWidget):
             if [it.clip_data.clip_id for it in shuffled_items] != original_ids:
                 break
 
-        # Gán lại thứ tự vào danh sách tổng của Track V1 và cộng dồn thời gian khít nhau
-        target_set = set(target_items)
-        reordered_v1: List[TimelineClipItem] = []
-        shuffled_iter = iter(shuffled_items)
-        for it in v1_items:
-            if it in target_set:
-                reordered_v1.append(next(shuffled_iter))
-            else:
-                reordered_v1.append(it)
+        # Giữ nguyên vị trí các clip đứng trước nhóm đảo, chỉ xếp khít từ anchor_start trở đi
+        leading_items = [it for it in v1_items if it.clip_data.start_time < anchor_start and it not in target_set]
+        trailing_items = [it for it in v1_items if it not in target_set and it not in leading_items]
 
-        cursor = 0.0 if v1_items[0] in target_set else v1_items[0].clip_data.start_time
-        for it in reordered_v1:
+        cursor = anchor_start
+        for it in shuffled_items:
             it.clip_data.start_time = round(cursor, 3)
             cursor += it.clip_data.duration
+            it.sync_geometry_from_data()
+        for it in trailing_items:
+            if it.clip_data.start_time < cursor:
+                it.clip_data.start_time = round(cursor, 3)
+            cursor = max(cursor, it.clip_data.start_time + it.clip_data.duration)
             it.sync_geometry_from_data()
 
         self.scene.update()

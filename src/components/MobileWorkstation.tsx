@@ -32,6 +32,10 @@ import {
   Trash2,
   Crop,
   FlipHorizontal2,
+  FlipVertical2,
+  RotateCw,
+  ZoomIn,
+  ZoomOut,
   Wand2,
   Search,
   Plus,
@@ -130,6 +134,7 @@ export interface MobileWorkstationProps {
   onExitToHome: () => void;
   onOpenExport: (res?: '720p' | '1080p' | '2k' | '4k') => void;
   onAddMedia: (targetType?: 'video' | 'image' | 'audio' | 'all') => void;
+  onAddOverlayMedia?: () => void;
   onDropResource: (
     payload: TimelineDragPayload,
     trackIdx: number,
@@ -233,6 +238,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
   onReorderClips,
   onDuplicateClip,
   onToggleClipOverlay,
+  onAddOverlayMedia,
   onGenerateAutoCaptions,
   isGeneratingCaptions = false,
   captionProgressPct = 0,
@@ -2756,30 +2762,58 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
 
             {/* ROW 4: TRACK 3 (STICKER TRACK - if any exist) */}
             {stickerClips.length > 0 && (
-              <div className="h-6 relative flex items-center">
+              <div className="h-7 relative flex items-center">
                 {stickerClips.map((clip) => {
                   const clipLeft = halfWidth + clip.startTime * pxPerSec;
-                  const clipWidth = Math.max(28, clip.duration * pxPerSec);
+                  const clipWidth = Math.max(36, clip.duration * pxPerSec);
                   const isSelected = selectedClipId === clip.id;
+                  const isLongPressed = activeLongPressClipId === clip.id;
                   return (
                     <div
                       key={clip.id}
                       style={{
                         left: `${clipLeft}px`,
                         width: `${clipWidth}px`,
+                        transform: isLongPressed ? 'scale(1.03)' : undefined,
                       }}
+                      onTouchStart={(e) => handleTextDragTouchStart(clip, e)}
+                      onTouchMove={handleTextDragTouchMove}
+                      onTouchEnd={handleTextDragTouchEnd}
+                      onMouseDown={(e) => handleTextDragMouseDown(clip, e)}
                       onClick={(e) => {
                         e.stopPropagation();
                         onSelectClip(clip.id);
                       }}
-                      className={`absolute h-5 rounded-full border px-2 flex items-center gap-1 text-[8.5px] font-bold truncate cursor-pointer transition-all ${
-                        isSelected
-                          ? 'bg-[#A855F7] text-white border-white ring-2 ring-[#A855F7]/50'
-                          : 'bg-[#7E22CE]/25 text-[#C084FC] border-[#A855F7]'
+                      className={`absolute h-7 rounded-[3px] border flex items-center gap-1 text-[9px] font-bold cursor-grab active:cursor-grabbing select-none touch-pan-x ${
+                        isLongPressed
+                          ? 'bg-[#A855F7] text-white border-[#00CAE0] ring-2 ring-[#00CAE0]/80 shadow-[0_0_16px_rgba(168,85,247,0.75)] z-30'
+                          : isSelected
+                          ? 'bg-[#A855F7] text-white border-white ring-2 ring-[#A855F7]/60 z-20'
+                          : 'bg-[#7E22CE]/30 text-[#C084FC] border-[#A855F7] hover:bg-[#7E22CE]/45'
                       }`}
                     >
-                      <Smile className="w-2.5 h-2.5 shrink-0" />
-                      <span className="truncate">{clip.stickerEmoji || clip.name}</span>
+                      {isSelected && (
+                        <div
+                          onTouchStart={(e) => handleTextTrimTouchStart(clip, true, e)}
+                          onMouseDown={(e) => handleTextTrimMouseDown(clip, true, e)}
+                          className="w-3.5 h-full shrink-0 bg-white text-black rounded-l-[2px] flex items-center justify-center cursor-ew-resize"
+                        >
+                          <div className="w-[1.5px] h-3 bg-black/80 rounded-full" />
+                        </div>
+                      )}
+                      <div className="flex-1 min-w-0 px-1.5 flex items-center gap-1 truncate">
+                        <Smile className="w-3 h-3 shrink-0" />
+                        <span className="truncate">{clip.stickerEmoji || clip.name}</span>
+                      </div>
+                      {isSelected && (
+                        <div
+                          onTouchStart={(e) => handleTextTrimTouchStart(clip, false, e)}
+                          onMouseDown={(e) => handleTextTrimMouseDown(clip, false, e)}
+                          className="w-3.5 h-full shrink-0 bg-white text-black rounded-r-[2px] flex items-center justify-center cursor-ew-resize"
+                        >
+                          <div className="w-[1.5px] h-3 bg-black/80 rounded-full" />
+                        </div>
+                      )}
                     </div>
                   );
                 })}
@@ -2800,6 +2834,14 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
           (() => {
             const isTextSelected = Boolean(currentClip.trackIndex === 2 || currentClip.subtitleText);
             const isAudioSelected = Boolean(currentClip.trackIndex === 1);
+            const isStickerSelected = Boolean(
+              currentClip.stickerEmoji ||
+                currentClip.stickerType ||
+                (currentClip.trackIndex === 3 &&
+                  !currentClip.mediaUrl &&
+                  !currentClip.thumbnailUrl &&
+                  !currentClip.name?.startsWith('Adjustment'))
+            );
 
             if (isTextSelected) {
               return (
@@ -3021,6 +3063,139 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
               );
             }
 
+            if (isStickerSelected) {
+              const curScale = currentClip.scale ?? 1;
+              const curRot = currentClip.rotation ?? 0;
+              return (
+                /* SUB-ACTION DOCK FOR STICKERS */
+                <div className="flex items-center gap-1 min-w-full">
+                  <button
+                    type="button"
+                    onClick={() => onSelectClip(null)}
+                    className={`flex flex-col items-center justify-center px-2.5 py-1 min-w-[50px] active:scale-90 transition-transform cursor-pointer ${
+                      isLight ? 'text-[#0F172A]' : 'text-white'
+                    }`}
+                  >
+                    <div className="w-7 h-7 rounded-full bg-white/10 flex items-center justify-center mb-0.5">
+                      <ChevronLeft className="w-4 h-4 text-[#00CAE0]" />
+                    </div>
+                    <span className="text-[9.5px] font-semibold text-[#00CAE0] whitespace-nowrap">Quay lại</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setActiveDrawer('stickers')}
+                    className="flex flex-col items-center justify-center px-2.5 py-1 min-w-[52px] cursor-pointer active:scale-95 transition-transform"
+                  >
+                    <div className="w-7 h-7 rounded-lg bg-[#A855F7]/20 border border-[#A855F7]/50 flex items-center justify-center mb-0.5 text-[#C084FC]">
+                      <Smile className="w-4 h-4" />
+                    </div>
+                    <span className="text-[9.5px] font-medium whitespace-nowrap">Thêm nhãn</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onUpdateClipProp('scale', Number(Math.max(0.25, curScale - 0.15).toFixed(2)), currentClip.id)
+                    }
+                    className="flex flex-col items-center justify-center px-2.5 py-1 min-w-[48px] cursor-pointer active:scale-95 transition-transform"
+                  >
+                    <div className="w-7 h-7 rounded-lg bg-white/5 border border-white/10 flex items-center justify-center mb-0.5 text-[#00CAE0]">
+                      <ZoomOut className="w-4 h-4" />
+                    </div>
+                    <span className="text-[9.5px] font-medium whitespace-nowrap">Thu nhỏ</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onUpdateClipProp('scale', Number(Math.min(4.0, curScale + 0.15).toFixed(2)), currentClip.id)
+                    }
+                    className="flex flex-col items-center justify-center px-2.5 py-1 min-w-[48px] cursor-pointer active:scale-95 transition-transform"
+                  >
+                    <div className="w-7 h-7 rounded-lg bg-white/5 border border-white/10 flex items-center justify-center mb-0.5 text-[#00CAE0]">
+                      <ZoomIn className="w-4 h-4" />
+                    </div>
+                    <span className="text-[9.5px] font-medium whitespace-nowrap">Phóng to</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => onUpdateClipProp('rotation', (curRot + 45) % 360, currentClip.id)}
+                    className="flex flex-col items-center justify-center px-2.5 py-1 min-w-[48px] cursor-pointer active:scale-95 transition-transform"
+                  >
+                    <div className="w-7 h-7 rounded-lg bg-white/5 border border-white/10 flex items-center justify-center mb-0.5 text-[#00CAE0]">
+                      <RotateCw className="w-4 h-4" />
+                    </div>
+                    <span className="text-[9.5px] font-medium whitespace-nowrap">Xoay 45°</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => onUpdateClipProp('flipH', !currentClip.flipH, currentClip.id)}
+                    className={`flex flex-col items-center justify-center px-2.5 py-1 min-w-[48px] cursor-pointer active:scale-95 transition-transform ${
+                      currentClip.flipH ? 'text-[#00CAE0]' : ''
+                    }`}
+                  >
+                    <div className={`w-7 h-7 rounded-lg border flex items-center justify-center mb-0.5 ${
+                      currentClip.flipH ? 'bg-[#00CAE0]/20 border-[#00CAE0]' : 'bg-white/5 border-white/10'
+                    }`}>
+                      <FlipHorizontal2 className="w-4 h-4" />
+                    </div>
+                    <span className="text-[9.5px] font-medium whitespace-nowrap">Lật ngang</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => onUpdateClipProp('flipV', !currentClip.flipV, currentClip.id)}
+                    className={`flex flex-col items-center justify-center px-2.5 py-1 min-w-[48px] cursor-pointer active:scale-95 transition-transform ${
+                      currentClip.flipV ? 'text-[#00CAE0]' : ''
+                    }`}
+                  >
+                    <div className={`w-7 h-7 rounded-lg border flex items-center justify-center mb-0.5 ${
+                      currentClip.flipV ? 'bg-[#00CAE0]/20 border-[#00CAE0]' : 'bg-white/5 border-white/10'
+                    }`}>
+                      <FlipVertical2 className="w-4 h-4" />
+                    </div>
+                    <span className="text-[9.5px] font-medium whitespace-nowrap">Lật dọc</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={onSplitClip}
+                    className="flex flex-col items-center justify-center px-2.5 py-1 min-w-[48px] cursor-pointer active:scale-95 transition-transform"
+                  >
+                    <div className="w-7 h-7 rounded-lg bg-white/5 border border-white/10 flex items-center justify-center mb-0.5 text-[#00CAE0]">
+                      <Split className="w-4 h-4" />
+                    </div>
+                    <span className="text-[9.5px] font-medium whitespace-nowrap">Tách</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => onDuplicateClip?.(currentClip.id)}
+                    className="flex flex-col items-center justify-center px-2.5 py-1 min-w-[50px] cursor-pointer active:scale-95 transition-transform"
+                  >
+                    <div className="w-7 h-7 rounded-lg bg-white/5 border border-white/10 flex items-center justify-center mb-0.5 text-teal-400">
+                      <Copy className="w-4 h-4" />
+                    </div>
+                    <span className="text-[9.5px] font-medium whitespace-nowrap">Nhân bản</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={onDeleteSelected}
+                    className="flex flex-col items-center justify-center px-2.5 py-1 min-w-[48px] text-rose-500 cursor-pointer active:scale-95 transition-transform"
+                  >
+                    <div className="w-7 h-7 rounded-lg bg-rose-500/10 border border-rose-500/30 flex items-center justify-center mb-0.5">
+                      <Trash2 className="w-4 h-4 text-rose-500" />
+                    </div>
+                    <span className="text-[9.5px] font-medium whitespace-nowrap">Xóa</span>
+                  </button>
+                </div>
+              );
+            }
+
             return (
               /* SUB-ACTION DOCK FOR VIDEO CLIPS */
               <div className="flex items-center gap-1 min-w-full">
@@ -3222,7 +3397,11 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                       return;
                     }
                     if (tool.id === 'overlay') {
-                      setShowAddMediaModal(true);
+                      if (onAddOverlayMedia) {
+                        onAddOverlayMedia();
+                      } else {
+                        setShowAddMediaModal(true);
+                      }
                       return;
                     }
                     setActiveDrawer((prev) => (prev === tool.id ? null : tool.id));

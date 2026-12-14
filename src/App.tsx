@@ -6198,6 +6198,7 @@ export default function App() {
             else if (targetType === 'audio') audioInputRef.current?.click();
             else mediaInputRef.current?.click();
           }}
+          onAddOverlayMedia={handleAddOverlayClip}
           onTrimStartToPlayhead={() =>
             commitClips((prev) =>
               trimClipStartToPlayhead(prev, playheadSec, selectedClipId, snapEnabled)

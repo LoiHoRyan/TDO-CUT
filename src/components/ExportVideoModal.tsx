@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { getCutoutFrameAsync } from '../utils/backgroundCutout';
+import { isStaticBrowserDeployment } from '../utils/projectDatabase';
 import {
   X,
   Download,
@@ -1565,17 +1566,33 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
   useEffect(() => {
     if (!isOpen) return;
     let cancelled = false;
+    const preKnown: Record<string, number> = {};
+    for (const c of clips) {
+      if (c.mediaUrl && c.fileSizeBytes && c.fileSizeBytes > 0 && !mediaSizeMap[c.mediaUrl]) {
+        preKnown[c.mediaUrl] = c.fileSizeBytes;
+        probedUrlsRef.current.add(c.mediaUrl);
+      }
+    }
+
     const urlsToProbe = Array.from(
       new Set(
         clips
           .map((c) => c.mediaUrl)
-          .filter((u): u is string => Boolean(u && !mediaSizeMap[u] && !probedUrlsRef.current.has(u)))
+          .filter(
+            (u): u is string =>
+              Boolean(u && !mediaSizeMap[u] && !preKnown[u] && !probedUrlsRef.current.has(u))
+          )
       )
     );
-    if (urlsToProbe.length === 0) return;
+    if (urlsToProbe.length === 0) {
+      if (Object.keys(preKnown).length > 0) {
+        setMediaSizeMap((prev) => ({ ...prev, ...preKnown }));
+      }
+      return;
+    }
 
     (async () => {
-      const discovered: Record<string, number> = {};
+      const discovered: Record<string, number> = { ...preKnown };
       for (const u of urlsToProbe) {
         probedUrlsRef.current.add(u);
         try {
@@ -2179,6 +2196,9 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
     // with continuous audio across all clips (even if Clip 2 has no audio) and never runs twice!
     const v1WithMedia = activeV1Clips.filter((c) => Boolean(c.mediaUrl));
     let serverFfmpegAvailable = false;
+    if (isStaticBrowserDeployment()) {
+      serverFfmpegCheckRef.current = 'unavailable';
+    }
     if (v1WithMedia.length > 0 && format !== 'gif' && serverFfmpegCheckRef.current !== 'unavailable') {
       try {
         const healthCtrl = new AbortController();

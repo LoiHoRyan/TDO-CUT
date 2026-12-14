@@ -66,6 +66,8 @@ import {
   resolveDefaultTextFontSizeByAspectRatio,
   computeSpeedCurveClipDuration,
   sampleSourceTimeWithSpeedCurve,
+  getSpeedCurveAverageMultiplier,
+  upsertKeyframePropertyAtTime,
   computeLoudnessTargetGain,
   TimelineClip,
 } from './timelineEngine';
@@ -2093,6 +2095,50 @@ test('computeLoudnessTargetGain scales monotonically across LUFS targets and byp
   const g16 = computeLoudnessTargetGain(true, -16);
   const g23 = computeLoudnessTargetGain(true, -23);
   assert.ok(g14 > g16 && g16 > g23, `Expected -14 (${g14}) > -16 (${g16}) > -23 (${g23})`);
+});
+
+test('upsertKeyframePropertyAtTime inserts sorted keyframes mid-clip and updates nearby keyframe without duplicates', () => {
+  const baseClip = createDefaultClip({
+    id: 'kf-upsert-1',
+    name: 'Keyframe.mp4',
+    trackIndex: 0,
+    startTime: 2.0,
+    duration: 6.0,
+    scale: 100,
+  });
+  const withFirst = addOrToggleKeyframeAtTime(baseClip, 2.0, 'linear');
+  const updatedNear = upsertKeyframePropertyAtTime(withFirst, 'scale', 135, 2.05);
+  assert.equal(updatedNear.keyframes?.length, 1);
+  assert.equal(updatedNear.keyframes?.[0].scale, 135);
+
+  const withMid = upsertKeyframePropertyAtTime(updatedNear, 'posX', 240, 5.0);
+  assert.equal(withMid.keyframes?.length, 2);
+  assert.equal(withMid.keyframes?.[1].posX, 240);
+  assert.equal(withMid.keyframes?.[1].timeOffset, 3.0);
+});
+
+test('getSpeedCurveAverageMultiplier & reversed speed curve remain finite and monotonic in reverse', () => {
+  const presets = ['none', 'montage', 'hero', 'bullet', 'jump_cut', 'flash_in', 'flash_out'] as const;
+  for (const preset of presets) {
+    const avg = getSpeedCurveAverageMultiplier(preset);
+    assert.ok(Number.isFinite(avg) && avg > 0.3 && avg < 4.0, `Preset ${preset} avg=${avg}`);
+  }
+  const revClip = createDefaultClip({
+    id: 'rev-1',
+    name: 'Reverse.mp4',
+    trackIndex: 0,
+    startTime: 0,
+    duration: 6,
+    sourceIn: 0,
+    sourceDuration: 12,
+    speed: 1.0,
+    reversed: true,
+    speedCurve: 'flash_in',
+    speedCurvePreset: 'flash_in',
+  });
+  const a = sampleSourceTimeWithSpeedCurve(revClip, 0.5);
+  const b = sampleSourceTimeWithSpeedCurve(revClip, 5.5);
+  assert.ok(a.targetMediaTime > b.targetMediaTime, 'Reversed clip scans source time backward');
 });
 
 

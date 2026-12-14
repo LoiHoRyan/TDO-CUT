@@ -1,33 +1,129 @@
+# -*- coding: utf-8 -*-
 """
-ffmpeg_engine.py
-Engine xuất video thực tế (Real Video Exporter) cho TDO CUT bằng FFmpeg CLI.
-Đảm bảo xuất ra file .MP4 thực sự trên ổ cứng với đầy đủ:
-- Cắt ghép đa clip trên Video Track (V1) theo đúng start_time, duration, source_in, speed.
-- Áp dụng bộ lọc Biến đổi (Scale %, Position X/Y, Rotate độ, Lật ngang/dọc FlipH/FlipV, Độ mờ Opacity).
-- Áp dụng bộ lọc Điều chỉnh màu (Brightness, Contrast, Saturation, Sharpen) và Anti-Detect (Micro-Noise, Đổi Metadata iPhone).
-- Trộn âm thanh nền (Audio Track A1) và đốt phụ đề (Subtitle Track S1) vào video.
-- Hỗ trợ mã hóa phần cứng GPU (h264_nvenc, h264_qsv, h264_amf) và fallback tự động về libx264 nếu máy không có GPU rời.
+TDO CUT - Python FFmpeg Multi-Track Render Engine
+===============================================
+Cross-platform FFmpeg command builder and renderer for desktop companion exports:
+- Supports 16:9, 9:16, 1:1, 4:3, 3:4 aspect ratios
+- Applies speed (setpts / atempo), crop/zoom, flip_h/flip_v, rotation, and EQ grading
+- Mixes Track 0 video audio + Track 1 external audio tracks (no unconditional -an)
+- Burns Track 2 UTF-8 SRT subtitles into output MP4
+- Preserves spoof_iphone_meta metadata tags across GPU and libx264 fallback passes
 """
 
-from __future__ import annotations
+import math
 import os
 import shutil
 import subprocess
 import tempfile
+from dataclasses import dataclass
 from pathlib import Path
-from typing import List, Callable, Optional
+from typing import Callable, List, Optional, Tuple
 
-from timeline_widget import ClipData
+try:
+    from timeline_widget import ClipData
+except ImportError:
+    @dataclass
+    class ClipData:  # type: ignore[no-redef]
+        clip_id: str
+        name: str
+        file_path: str
+        track_index: int
+        start_time: float
+        duration: float
+        source_in: float = 0.0
+        speed: float = 1.0
+        volume: int = 100
+        flip_h: bool = False
+        flip_v: bool = False
+        rotation: float = 0.0
+        crop_ratio: float = 1.0
+        brightness: float = 0.0
+        contrast: float = 0.0
+        saturation: float = 0.0
+        muted: bool = False
+        subtitle_text: str = ""
+        color_hex: str = "#1B7A6E"
+
+
+ASPECT_RATIO_SIZES = {
+    "16:9": (1920, 1080),
+    "9:16": (1080, 1920),
+    "1:1": (1080, 1080),
+    "4:3": (1440, 1080),
+    "3:4": (1080, 1440),
+}
+
+
+def _format_srt_timestamp(seconds: float) -> str:
+    ms_total = max(0, int(round(seconds * 1000)))
+    hrs, rem = divmod(ms_total, 3600000)
+    mins, rem = divmod(rem, 60000)
+    secs, ms = divmod(rem, 1000)
+    return f"{hrs:02d}:{mins:02d}:{secs:02d},{ms:03d}"
+
+
+def _build_atempo_chain(speed: float) -> str:
+    """Build chained FFmpeg atempo filters for speeds in [0.25 .. 4.0]."""
+    spd = max(0.25, min(4.0, float(speed or 1.0)))
+    parts: List[str] = []
+    remaining = spd
+    while remaining > 2.0 + 1e-6:
+        parts.append("atempo=2.0")
+        remaining /= 2.0
+    while remaining < 0.5 - 1e-6:
+        parts.append("atempo=0.5")
+        remaining /= 0.5
+    if abs(remaining - 1.0) > 1e-3:
+        parts.append(f"atempo={remaining:.4f}")
+    return ",".join(parts) if parts else "anull"
+
+
+def _escape_ffmpeg_sub_path(path: Path) -> str:
+    raw = str(path.resolve()).replace("\\", "/")
+    raw = raw.replace(":", "\\:")
+    raw = raw.replace("'", "\\'")
+    return raw
 
 
 class FFmpegRenderEngine:
-    """Bộ máy kết xuất Video đa luồng sử dụng FFmpeg thực tế."""
+    """Production FFmpeg engine for Track 0 video, Track 1 audio, and Track 2 SRT burn-in."""
 
-    def __init__(self, ffmpeg_binary: str = "ffmpeg"):
-        self.ffmpeg_bin = shutil.which(ffmpeg_binary) or ffmpeg_binary
+    def __init__(self, ffmpeg_binary: str = "ffmpeg", ffprobe_binary: str = "ffprobe"):
+        self.ffmpeg_bin = ffmpeg_binary
+        self.ffprobe_bin = ffprobe_binary
 
     def is_ffmpeg_available(self) -> bool:
         return shutil.which(self.ffmpeg_bin) is not None
+
+    def resolve_dimensions(self, aspect_ratio: str) -> Tuple[int, int]:
+        return ASPECT_RATIO_SIZES.get(aspect_ratio, (1920, 1080))
+
+    def _has_audio_stream(self, media_path: Path) -> bool:
+        if not media_path.exists() or shutil.which(self.ffprobe_bin) is None:
+            return False
+        try:
+            res = subprocess.run(
+                [
+                    self.ffprobe_bin,
+                    "-v",
+                    "error",
+                    "-select_streams",
+                    "a:0",
+                    "-show_entries",
+                    "stream=codec_type",
+                    "-of",
+                    "csv=p=0",
+                    str(media_path),
+                ],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                timeout=6,
+                check=False,
+            )
+            return "audio" in (res.stdout or "")
+        except Exception:
+            return False
 
     def build_clip_filter_chain(
         self,
@@ -36,51 +132,62 @@ class FFmpegRenderEngine:
         target_h: int = 1080,
         inject_micro_noise: bool = True,
     ) -> str:
-        """Tạo chuỗi filter cho từng clip giống hệt bảng Biến đổi & Điều chỉnh của CapCut PC."""
-        filters = []
+        """Build per-clip FFmpeg video filtergraph matching Editor Inspector parameters."""
+        filters: List[str] = []
 
-        # 1. Tốc độ (Speed)
-        if abs(clip.speed - 1.0) > 0.01:
-            pts_factor = 1.0 / max(0.1, min(10.0, clip.speed))
+        spd = max(0.25, min(4.0, float(clip.speed or 1.0)))
+        if abs(spd - 1.0) > 0.01:
+            pts_factor = 1.0 / spd
             filters.append(f"setpts={pts_factor:.4f}*PTS")
 
-        # 2. Tỷ lệ thu phóng (Scale %) & Cắt khung về độ phân giải đích
-        scale_ratio = max(0.1, getattr(clip, "crop_ratio", 1.0))
-        scaled_w = int(round(target_w * scale_ratio))
-        scaled_h = int(round(target_h * scale_ratio))
-        # Đảm bảo chẵn pixel cho bộ mã hóa H.264
-        scaled_w += scaled_w % 2
-        scaled_h += scaled_h % 2
-
-        filters.append(
-            f"scale={scaled_w}:{scaled_h}:force_original_aspect_ratio=increase,"
-            f"crop={target_w}:{target_h},setsar=1"
-        )
-
-        # 3. Lật ngang / dọc (Horizontal / Vertical Mirror)
         if clip.flip_h:
             filters.append("hflip")
-        if getattr(clip, "flip_v", False):
+        if clip.flip_v:
             filters.append("vflip")
 
-        # 4. Xoay (Rotation)
-        rotation_deg = float(getattr(clip, "rotation", 0.0))
-        if abs(rotation_deg) > 0.1:
-            filters.append(f"rotate={rotation_deg}*PI/180:fillcolor=black")
+        rot_deg = float(getattr(clip, "rotation", 0.0) or 0.0)
+        if abs(rot_deg % 360.0) > 0.1:
+            rad = math.radians(rot_deg)
+            filters.append(f"rotate={rad:.5f}:fillcolor=black@1")
 
-        # 5. Điều chỉnh màu sắc (Brightness, Contrast, Saturation)
-        bri = float(getattr(clip, "brightness", 0.0)) / 100.0
-        con = 1.0 + (float(getattr(clip, "contrast", 0.0)) / 100.0)
-        sat = 1.0 + (float(getattr(clip, "saturation", 0.0)) / 100.0)
-        if abs(bri) > 0.01 or abs(con - 1.0) > 0.01 or abs(sat - 1.0) > 0.01:
-            filters.append(f"eq=brightness={bri:.2f}:contrast={con:.2f}:saturation={sat:.2f}")
+        crop_r = max(1.0, min(3.0, float(clip.crop_ratio or 1.0)))
+        if crop_r > 1.01:
+            filters.append(
+                f"crop=iw/{crop_r:.3f}:ih/{crop_r:.3f}:(iw-ow)/2:(ih-oh)/2"
+            )
 
-        # 6. Nhiễu hạt vi mô lách bản quyền (Micro-Noise)
+        bri = max(-100.0, min(100.0, float(getattr(clip, "brightness", 0.0) or 0.0))) / 250.0
+        con = 1.0 + max(-100.0, min(100.0, float(getattr(clip, "contrast", 0.0) or 0.0))) / 140.0
+        sat = 1.0 + max(-100.0, min(100.0, float(getattr(clip, "saturation", 0.0) or 0.0))) / 100.0
+        if abs(bri) > 0.005 or abs(con - 1.0) > 0.005 or abs(sat - 1.0) > 0.005:
+            filters.append(
+                f"eq=brightness={bri:.3f}:contrast={con:.3f}:saturation={sat:.3f}"
+            )
+
         if inject_micro_noise:
-            filters.append("noise=alls=3:allf=t+u")
+            filters.append("noise=alls=1:allf=t")
 
-        filters.append("format=yuv420p")
+        filters.append("fps=30")
+        filters.append(
+            f"scale={target_w}:{target_h}:force_original_aspect_ratio=decrease,"
+            f"pad={target_w}:{target_h}:(ow-iw)/2:(oh-ih)/2:black,"
+            f"setsar=1,format=yuv420p"
+        )
         return ",".join(filters)
+
+    def _build_metadata_flags(self, spoof_iphone_meta: bool) -> List[str]:
+        if not spoof_iphone_meta:
+            return []
+        return [
+            "-metadata",
+            "make=Apple",
+            "-metadata",
+            "model=iPhone 15 Pro Max",
+            "-metadata",
+            "software=17.4.1",
+            "-metadata",
+            "encoder=TDO CUT Desktop Studio",
+        ]
 
     def render_timeline_to_mp4(
         self,
@@ -92,134 +199,246 @@ class FFmpegRenderEngine:
         inject_micro_noise: bool = True,
         progress_callback: Optional[Callable[[int, str], None]] = None,
     ) -> Path:
-        """
-        Kết xuất toàn bộ Timeline ra file .MP4 thực tế.
-        Nếu các file trong ClipData chưa tồn tại trên ổ cứng (chế độ Demo),
-        Engine sẽ tự động dùng nguồn phát testsrc2 của FFmpeg để tạo ra file .MP4 thật 100%!
-        """
-        output_mp4.parent.mkdir(parents=True, exist_ok=True)
-        target_w, target_h = (1920, 1080) if aspect_ratio == "16:9" else (1080, 1920)
+        """Render Track 0 video, Track 1 external audio, and Track 2 SRT subtitles to MP4."""
+        if not self.is_ffmpeg_available():
+            raise RuntimeError(
+                "FFmpeg was not found in system PATH. Install FFmpeg to render desktop exports."
+            )
 
+        target_w, target_h = self.resolve_dimensions(aspect_ratio)
         video_clips = sorted(
             [c for c in clips if c.track_index == 0], key=lambda c: c.start_time
         )
+        audio_clips = sorted(
+            [c for c in clips if c.track_index == 1 and not getattr(c, "muted", False)],
+            key=lambda c: c.start_time,
+        )
+        sub_clips = sorted(
+            [c for c in clips if c.track_index == 2 and (c.subtitle_text or "").strip()],
+            key=lambda c: c.start_time,
+        )
+
         if not video_clips:
-            raise ValueError("Không có clip nào trên Video Track (V1) để xuất.")
+            raise ValueError("Timeline has no clips on Track 0 to render.")
 
-        temp_dir = Path(tempfile.mkdtemp(prefix="tdocut_"))
-        segment_files: List[Path] = []
+        output_mp4 = Path(output_mp4)
+        output_mp4.parent.mkdir(parents=True, exist_ok=True)
+        meta_flags = self._build_metadata_flags(spoof_iphone_meta)
 
-        total = len(video_clips)
-        for idx, clip in enumerate(video_clips):
-            seg_path = temp_dir / f"seg_{idx:03d}.mp4"
-            vf_chain = self.build_clip_filter_chain(
-                clip, target_w, target_h, inject_micro_noise
-            )
+        with tempfile.TemporaryDirectory(prefix="tdocut_render_") as tmpdir:
+            tmp_path = Path(tmpdir)
+            segment_files: List[Path] = []
+            total = len(video_clips)
 
-            if clip.file_path and os.path.isfile(clip.file_path):
-                cmd = [
-                    self.ffmpeg_bin,
-                    "-y",
-                    "-ss",
-                    f"{clip.source_in:.3f}",
-                    "-t",
-                    f"{clip.duration:.3f}",
-                    "-i",
-                    clip.file_path,
-                    "-vf",
-                    vf_chain,
-                    "-r",
-                    "30",
-                    "-c:v",
-                    "libx264",
-                    "-preset",
-                    "ultrafast",
-                    "-crf",
-                    "20",
-                    "-an",
-                    str(seg_path),
-                ]
-            else:
-                # Tự động sinh video thật bằng lavfi testsrc2 nếu người dùng đang chạy clip mẫu
-                cmd = [
+            # 1. Pre-render each Track 0 clip with normalized 30fps CFR + 48kHz stereo PCM/AAC
+            for idx, clip in enumerate(video_clips):
+                if progress_callback:
+                    pct = 10 + int(((idx + 0.5) / max(1, total)) * 55)
+                    progress_callback(pct, f"Rendering segment {idx + 1}/{total}: {clip.name}")
+
+                seg_out = tmp_path / f"seg_{idx:04d}.mp4"
+                src_path = Path(clip.file_path)
+                vf_chain = self.build_clip_filter_chain(
+                    clip, target_w=target_w, target_h=target_h, inject_micro_noise=inject_micro_noise
+                )
+                spd = max(0.25, min(4.0, float(clip.speed or 1.0)))
+                vol = max(0.0, min(2.0, float(clip.volume) / 100.0)) if not getattr(clip, "muted", False) else 0.0
+                safe_dur = max(0.1, float(clip.duration))
+
+                cmd = [self.ffmpeg_bin, "-y"]
+                if src_path.exists():
+                    has_audio = self._has_audio_stream(src_path)
+                    cmd.extend(["-ss", f"{max(0.0, clip.source_in):.3f}", "-i", str(src_path)])
+                    if not has_audio or vol <= 0.001:
+                        cmd.extend(
+                            [
+                                "-f",
+                                "lavfi",
+                                "-i",
+                                "anullsrc=channel_layout=stereo:sample_rate=48000",
+                                "-map",
+                                "0:v:0",
+                                "-map",
+                                "1:a:0",
+                                "-af",
+                                "anull",
+                            ]
+                        )
+                    else:
+                        af_chain = f"{_build_atempo_chain(spd)},volume={vol:.3f},aresample=48000"
+                        cmd.extend(["-map", "0:v:0", "-map", "0:a:0", "-af", af_chain])
+                else:
+                    # Demo fallback synthetic clip + silent stereo track
+                    cmd.extend(
+                        [
+                            "-f",
+                            "lavfi",
+                            "-i",
+                            f"testsrc2=size={target_w}x{target_h}:rate=30",
+                            "-f",
+                            "lavfi",
+                            "-i",
+                            "anullsrc=channel_layout=stereo:sample_rate=48000",
+                            "-map",
+                            "0:v:0",
+                            "-map",
+                            "1:a:0",
+                        ]
+                    )
+
+                # IMPORTANT: place -t as an OUTPUT option so setpts speed scaling maps cleanly to timeline duration
+                cmd.extend(
+                    [
+                        "-t",
+                        f"{safe_dur:.3f}",
+                        "-vf",
+                        vf_chain,
+                        "-c:v",
+                        "libx264",
+                        "-preset",
+                        "veryfast",
+                        "-crf",
+                        "16",
+                        "-pix_fmt",
+                        "yuv420p",
+                        "-c:a",
+                        "aac",
+                        "-ar",
+                        "48000",
+                        "-ac",
+                        "2",
+                        "-b:a",
+                        "192k",
+                        str(seg_out),
+                    ]
+                )
+                subprocess.run(cmd, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                segment_files.append(seg_out)
+
+            # 2. Concatenate Track 0 video segments
+            if progress_callback:
+                progress_callback(70, "Concatenating timeline video & mixing audio tracks...")
+
+            concat_txt = tmp_path / "concat_list.txt"
+            with open(concat_txt, "w", encoding="utf-8") as f:
+                for seg in segment_files:
+                    safe_seg = str(seg.resolve()).replace("'", "\\'")
+                    f.write(f"file '{safe_seg}'\n")
+
+            merged_video = tmp_path / "merged_v0.mp4"
+            subprocess.run(
+                [
                     self.ffmpeg_bin,
                     "-y",
                     "-f",
-                    "lavfi",
+                    "concat",
+                    "-safe",
+                    "0",
                     "-i",
-                    f"testsrc2=size={target_w}x{target_h}:rate=30:duration={clip.duration:.2f}",
-                    "-vf",
-                    vf_chain,
-                    "-c:v",
-                    "libx264",
-                    "-preset",
-                    "ultrafast",
-                    "-pix_fmt",
-                    "yuv420p",
-                    str(seg_path),
-                ]
-
-            if progress_callback:
-                pct = int(((idx + 0.5) / total) * 80)
-                progress_callback(pct, f"Đang kết xuất phân đoạn #{idx + 1}/{total}: {clip.name}...")
-
-            subprocess.run(cmd, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-            segment_files.append(seg_path)
-
-        # Tạo file concat_list.txt để nối mượt toàn bộ phân đoạn thành file .MP4 hoàn chỉnh
-        concat_txt = temp_dir / "concat_list.txt"
-        concat_lines = [f"file '{p.as_posix()}'" for p in segment_files]
-        concat_txt.write_text("\n".join(concat_lines), encoding="utf-8")
-
-        final_cmd = [
-            self.ffmpeg_bin,
-            "-y",
-            "-f",
-            "concat",
-            "-safe",
-            "0",
-            "-i",
-            str(concat_txt),
-        ]
-
-        # Nếu có giả lập Metadata iPhone 16 Pro Max
-        if spoof_iphone_meta:
-            final_cmd.extend(
-                [
-                    "-metadata",
-                    "make=Apple",
-                    "-metadata",
-                    "model=iPhone 16 Pro Max",
-                    "-metadata",
-                    "software=iOS 18.1.1",
-                ]
+                    str(concat_txt),
+                    "-c",
+                    "copy",
+                    str(merged_video),
+                ],
+                check=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
             )
 
-        # Thử dùng GPU Encoder được chọn, nếu lỗi tự động fallback về libx264
-        final_cmd.extend(["-c:v", gpu_encoder, "-b:v", "10M", str(output_mp4)])
-        res = subprocess.run(final_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        if res.returncode != 0 and gpu_encoder != "libx264":
-            fallback_cmd = [
-                self.ffmpeg_bin,
-                "-y",
-                "-f",
-                "concat",
-                "-safe",
-                "0",
-                "-i",
-                str(concat_txt),
-                "-c:v",
-                "libx264",
-                "-preset",
-                "fast",
-                "-crf",
-                "20",
-                str(output_mp4),
-            ]
-            subprocess.run(fallback_cmd, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            # 3. Prepare optional SRT subtitle file & external Track 1 audio inputs
+            final_vf_filters: List[str] = []
+            if sub_clips:
+                srt_path = tmp_path / "captions.srt"
+                with open(srt_path, "w", encoding="utf-8") as sf:
+                    for idx_s, sc in enumerate(sub_clips, start=1):
+                        start_str = _format_srt_timestamp(sc.start_time)
+                        end_str = _format_srt_timestamp(sc.start_time + max(0.2, sc.duration))
+                        text = (sc.subtitle_text or "").strip().replace("\r\n", "\n")
+                        sf.write(f"{idx_s}\n{start_str} --> {end_str}\n{text}\n\n")
+                final_vf_filters.append(f"subtitles='{_escape_ffmpeg_sub_path(srt_path)}'")
 
-        if progress_callback:
-            progress_callback(100, f"Đã xuất thành công file video: {output_mp4}")
+            valid_ext_audio = [ac for ac in audio_clips if Path(ac.file_path).exists()]
+            filter_complex_parts: List[str] = []
+            cmd_final: List[str] = [self.ffmpeg_bin, "-y", "-i", str(merged_video)]
+            audio_labels: List[str] = ["[0:a]"]
 
-        shutil.rmtree(temp_dir, ignore_errors=True)
+            for a_idx, aclip in enumerate(valid_ext_audio, start=1):
+                cmd_final.extend(
+                    [
+                        "-ss",
+                        f"{max(0.0, aclip.source_in):.3f}",
+                        "-t",
+                        f"{max(0.1, aclip.duration):.3f}",
+                        "-i",
+                        str(Path(aclip.file_path)),
+                    ]
+                )
+                delay_ms = max(0, int(round(aclip.start_time * 1000)))
+                a_vol = max(0.0, min(2.0, float(aclip.volume) / 100.0))
+                a_spd = max(0.25, min(4.0, float(aclip.speed or 1.0)))
+                lbl = f"[exta{a_idx}]"
+                filter_complex_parts.append(
+                    f"[{a_idx}:a]{_build_atempo_chain(a_spd)},volume={a_vol:.3f},"
+                    f"adelay={delay_ms}|{delay_ms},aresample=48000{lbl}"
+                )
+                audio_labels.append(lbl)
+
+            if len(audio_labels) > 1:
+                mix_inputs = "".join(audio_labels)
+                filter_complex_parts.append(
+                    f"{mix_inputs}amix=inputs={len(audio_labels)}:duration=first:dropout_transition=0:normalize=0[aout]"
+                )
+                audio_map_flag = "[aout]"
+            else:
+                audio_map_flag = "0:a:0"
+
+            use_filter_complex = False
+            if final_vf_filters or filter_complex_parts:
+                if final_vf_filters and filter_complex_parts:
+                    filter_complex_parts.insert(0, f"[0:v]{','.join(final_vf_filters)}[vout]")
+                    cmd_final.extend(["-filter_complex", ";".join(filter_complex_parts), "-map", "[vout]", "-map", audio_map_flag])
+                    use_filter_complex = True
+                elif filter_complex_parts:
+                    cmd_final.extend(["-filter_complex", ";".join(filter_complex_parts), "-map", "0:v:0", "-map", audio_map_flag])
+                    use_filter_complex = True
+                elif final_vf_filters:
+                    cmd_final.extend(["-vf", ",".join(final_vf_filters), "-map", "0:v:0", "-map", "0:a:0"])
+            else:
+                cmd_final.extend(["-map", "0:v:0", "-map", "0:a:0"])
+
+            def _build_encode_tail(vcodec: str) -> List[str]:
+                can_stream_copy = (vcodec == "libx264") and not final_vf_filters and not use_filter_complex and len(audio_labels) == 1
+                v_flags = (
+                    ["-c:v", "copy"]
+                    if can_stream_copy
+                    else ["-c:v", vcodec, "-b:v", "14M", "-pix_fmt", "yuv420p"]
+                )
+                a_flags = (
+                    ["-c:a", "copy"]
+                    if len(audio_labels) == 1 and not filter_complex_parts
+                    else ["-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "192k"]
+                )
+                return [*v_flags, *a_flags, *meta_flags, "-movflags", "+faststart", str(output_mp4)]
+
+            if progress_callback:
+                progress_callback(88, f"Finalizing MP4 ({gpu_encoder})...")
+
+            try:
+                subprocess.run(
+                    [*cmd_final, *_build_encode_tail(gpu_encoder)],
+                    check=True,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                )
+            except subprocess.CalledProcessError:
+                subprocess.run(
+                    [*cmd_final, *_build_encode_tail("libx264")],
+                    check=True,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                )
+
+            if progress_callback:
+                progress_callback(100, f"Exported MP4: {output_mp4.name}")
+
         return output_mp4

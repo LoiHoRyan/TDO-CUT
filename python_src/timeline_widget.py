@@ -66,7 +66,13 @@ class ClipData:
     speed: float = 1.0        # Tốc độ phát (0.25x -> 4.0x)
     volume: int = 100         # Âm lượng (0 -> 200%)
     flip_h: bool = False      # Lật ngang chống bản quyền
+    flip_v: bool = False      # Lật dọc
+    rotation: float = 0.0     # Xoay khung hình (độ)
     crop_ratio: float = 1.0   # Hệ số zoom/crop (1.0 -> 1.5)
+    brightness: float = 0.0   # Độ sáng (-100 .. 100)
+    contrast: float = 0.0     # Tương phản (-100 .. 100)
+    saturation: float = 0.0   # Bão hòa (-100 .. 100)
+    muted: bool = False
     subtitle_text: str = ""   # Nội dung phụ đề nếu ở Track 2
     color_hex: str = "#1B7A6E"
 
@@ -86,7 +92,13 @@ class ClipData:
             "speed": self.speed,
             "volume": self.volume,
             "flip_h": self.flip_h,
+            "flip_v": self.flip_v,
+            "rotation": self.rotation,
             "crop_ratio": self.crop_ratio,
+            "brightness": self.brightness,
+            "contrast": self.contrast,
+            "saturation": self.saturation,
+            "muted": self.muted,
             "subtitle_text": self.subtitle_text,
             "color_hex": self.color_hex,
         }

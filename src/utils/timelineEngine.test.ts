@@ -2213,6 +2213,33 @@ test('exportTimelineToEdl and exportSubtitlesToVtt emit standard CMX 3600 EDL an
   assert.ok(vtt.includes('Xin chào'));
 });
 
+test('computeCrossfadeGainsAtSeam endpoints & computeAutoDuckingGainAtTime depth clamping stay bounded', () => {
+  const start = computeCrossfadeGainsAtSeam(0, true);
+  assert.ok(Math.abs(start.outgoingGain - 1) < 1e-5 && Math.abs(start.incomingGain) < 1e-5);
+  const end = computeCrossfadeGainsAtSeam(1, true);
+  assert.ok(Math.abs(end.outgoingGain) < 1e-5 && Math.abs(end.incomingGain - 1) < 1e-5);
+
+  const extremeDuck = createDefaultClip({
+    id: 'bgm-extreme',
+    name: 'BGM Extreme',
+    trackIndex: 1,
+    startTime: 0,
+    duration: 10,
+    audioDucking: true,
+    duckingDepthPercent: 999,
+  });
+  const tts = createDefaultClip({
+    id: 'tts-guide',
+    name: 'TTS: Guide',
+    trackIndex: 7,
+    startTime: 2,
+    duration: 3,
+    subtitleText: 'Guide speech',
+  });
+  const gainAtSpeech = computeAutoDuckingGainAtTime(extremeDuck, 3.5, [extremeDuck, tts]);
+  assert.ok(Math.abs(gainAtSpeech - 0.1) < 1e-6, `Clamped max depth 90% => 0.10 gain, got ${gainAtSpeech}`);
+});
+
 
 
 

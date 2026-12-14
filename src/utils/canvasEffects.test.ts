@@ -262,3 +262,14 @@ test('computeSplitCompareClipRect clamps divider between 5% and 95%', () => {
   assert.equal(clampedHigh.dividerX, 950);
   assert.equal(clampedHigh.rightWidth, 50);
 });
+
+test('all CINEMATIC_LUT_LOOKS generate finite non-empty .cube RGB lattice entries', () => {
+  for (const look of CINEMATIC_LUT_LOOKS) {
+    const cube = generateCinematicCubeLut(look.id, 3);
+    const dataLines = cube
+      .trim()
+      .split('\n')
+      .filter((l) => /^\d\.\d+/.test(l));
+    assert.equal(dataLines.length, 27, `${look.id} size=3 cube must have exactly 3^3=27 RGB triplets`);
+  }
+});

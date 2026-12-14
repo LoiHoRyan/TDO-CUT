@@ -11476,181 +11476,324 @@ export default function App() {
                             </div>
                           ))}
 
-                        {adjustSubTab === 'hsl' && (
-                          <div className="space-y-2.5">
-                            <div className="flex items-center justify-between px-1">
-                              {(
-                                [
-                                  { id: 'red', hex: '#EF4444' },
-                                  { id: 'orange', hex: '#F97316' },
-                                  { id: 'yellow', hex: '#EAB308' },
-                                  { id: 'green', hex: '#22C55E' },
-                                  { id: 'cyan', hex: '#06B6D4' },
-                                  { id: 'blue', hex: '#3B82F6' },
-                                  { id: 'purple', hex: '#A855F7' },
-                                  { id: 'magenta', hex: '#EC4899' },
-                                ] as Array<{ id: HslChannelColor; hex: string }>
-                              ).map((col) => (
+                        {adjustSubTab === 'hsl' && (() => {
+                          const channelVal = currentClip.hslChannels?.[activeHslColor] || {
+                            hue: 0,
+                            sat: 0,
+                            bri: 0,
+                          };
+                          const updateHslChannel = (field: 'hue' | 'sat' | 'bri', v: number) => {
+                            const nextChannels = {
+                              ...(currentClip.hslChannels || {}),
+                              [activeHslColor]: {
+                                ...channelVal,
+                                [field]: v,
+                              },
+                            };
+                            updateSelectedClipProp('hslChannels', nextChannels);
+                          };
+                          return (
+                            <div className="space-y-2.5">
+                              <div className="flex items-center justify-between px-1">
+                                {(
+                                  [
+                                    { id: 'red', hex: '#EF4444' },
+                                    { id: 'orange', hex: '#F97316' },
+                                    { id: 'yellow', hex: '#EAB308' },
+                                    { id: 'green', hex: '#22C55E' },
+                                    { id: 'cyan', hex: '#06B6D4' },
+                                    { id: 'blue', hex: '#3B82F6' },
+                                    { id: 'purple', hex: '#A855F7' },
+                                    { id: 'magenta', hex: '#EC4899' },
+                                  ] as Array<{ id: HslChannelColor; hex: string }>
+                                ).map((col) => {
+                                  const chCfg = currentClip.hslChannels?.[col.id];
+                                  const hasEdits = Boolean(
+                                    chCfg && (chCfg.hue !== 0 || chCfg.sat !== 0 || chCfg.bri !== 0)
+                                  );
+                                  return (
+                                    <button
+                                      key={col.id}
+                                      type="button"
+                                      onClick={() => setActiveHslColor(col.id)}
+                                      style={{ backgroundColor: col.hex }}
+                                      className={`relative w-5 h-5 rounded-full cursor-pointer ${
+                                        activeHslColor === col.id
+                                          ? 'ring-2 ring-white scale-110'
+                                          : 'opacity-75 hover:opacity-100'
+                                      }`}
+                                    >
+                                      {hasEdits && (
+                                        <span className="absolute -bottom-1.5 left-1/2 -translate-x-1/2 w-1.5 h-1.5 rounded-full bg-[#00CAE0]" />
+                                      )}
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                              <div className="flex items-center justify-between text-[10px]">
+                                <span className="text-[#00CAE0] font-mono">
+                                  Kênh HSL: {activeHslColor.toUpperCase()}
+                                </span>
                                 <button
-                                  key={col.id}
                                   type="button"
-                                  onClick={() => setActiveHslColor(col.id)}
-                                  style={{ backgroundColor: col.hex }}
-                                  className={`w-5 h-5 rounded-full cursor-pointer ${
-                                    activeHslColor === col.id
-                                      ? 'ring-2 ring-white scale-110'
-                                      : 'opacity-70'
-                                  }`}
-                                />
-                              ))}
-                            </div>
-                            <div className="text-[10px] text-[#00CAE0] font-mono">
-                              Đang chỉnh kênh màu: {activeHslColor.toUpperCase()}
-                            </div>
-                            <div className="flex items-center justify-between gap-1.5">
-                              <span className="text-[#A1A1AA] w-20 shrink-0 truncate">Tông (Hue)</span>
-                              <input
-                                type="range"
-                                min={-100}
-                                max={100}
-                                value={currentClip.hslHue ?? 0}
-                                onChange={(e) =>
-                                  updateSelectedClipProp('hslHue', Number(e.target.value))
-                                }
-                                className="flex-1 min-w-0 accent-[#00CAE0] h-1"
-                              />
-                              <NumericBoxWithSteppers
-                                value={currentClip.hslHue ?? 0}
-                                min={-100}
-                                max={100}
-                                step={1}
-                                widthClass="w-16"
-                                ariaLabel="Tông màu Hue"
-                                onChange={(val) => updateSelectedClipProp('hslHue', val)}
-                              />
-                            </div>
-                            <div className="flex items-center justify-between gap-1.5">
-                              <span className="text-[#A1A1AA] w-20 shrink-0 truncate">Độ bão hòa</span>
-                              <input
-                                type="range"
-                                min={-100}
-                                max={100}
-                                value={currentClip.hslSat ?? 0}
-                                onChange={(e) =>
-                                  updateSelectedClipProp('hslSat', Number(e.target.value))
-                                }
-                                className="flex-1 min-w-0 accent-[#00CAE0] h-1"
-                              />
-                              <NumericBoxWithSteppers
-                                value={currentClip.hslSat ?? 0}
-                                min={-100}
-                                max={100}
-                                step={1}
-                                widthClass="w-16"
-                                ariaLabel="Độ bão hòa HSL"
-                                onChange={(val) => updateSelectedClipProp('hslSat', val)}
-                              />
-                            </div>
-                            <div className="flex items-center justify-between gap-1.5">
-                              <span className="text-[#A1A1AA] w-20 shrink-0 truncate">Độ sáng</span>
-                              <input
-                                type="range"
-                                min={-100}
-                                max={100}
-                                value={currentClip.hslBri ?? 0}
-                                onChange={(e) =>
-                                  updateSelectedClipProp('hslBri', Number(e.target.value))
-                                }
-                                className="flex-1 min-w-0 accent-[#00CAE0] h-1"
-                              />
-                              <NumericBoxWithSteppers
-                                value={currentClip.hslBri ?? 0}
-                                min={-100}
-                                max={100}
-                                step={1}
-                                widthClass="w-16"
-                                ariaLabel="Độ sáng HSL"
-                                onChange={(val) => updateSelectedClipProp('hslBri', val)}
-                              />
-                            </div>
-                          </div>
-                        )}
-
-                        {adjustSubTab === 'curves' && (
-                          <div className="p-2.5 bg-[#121216] border border-[#2B2B34] rounded space-y-2 text-[11px]">
-                            <div className="text-[#00CAE0] font-semibold">
-                              Đường cong Sáng tối (Luma / Highlights / Shadows)
-                            </div>
-                            {(
-                              [
-                                { key: 'highlight', label: 'Vùng sáng:' },
-                                { key: 'brightness', label: 'Trung tính:' },
-                                { key: 'shadow', label: 'Vùng tối:' },
-                              ] as const
-                            ).map((row) => (
-                              <div key={row.key} className="flex items-center justify-between gap-1.5">
-                                <span className="text-[#A1A1AA] w-20 shrink-0 truncate">{row.label}</span>
+                                  onClick={() => {
+                                    const nextChannels = { ...(currentClip.hslChannels || {}) };
+                                    delete nextChannels[activeHslColor];
+                                    updateSelectedClipProp('hslChannels', nextChannels);
+                                  }}
+                                  className="text-[#94A3B8] hover:text-[#00CAE0] cursor-pointer"
+                                >
+                                  Đặt lại kênh
+                                </button>
+                              </div>
+                              <div className="flex items-center justify-between gap-1.5">
+                                <span className="text-[#A1A1AA] w-20 shrink-0 truncate">Tông (Hue)</span>
                                 <input
                                   type="range"
                                   min={-100}
                                   max={100}
-                                  value={(currentClip[row.key] as number) ?? 0}
-                                  onChange={(e) =>
-                                    updateSelectedClipProp(row.key, Number(e.target.value))
-                                  }
-                                  className="flex-1 min-w-0 accent-[#00CAE0]"
+                                  value={channelVal.hue}
+                                  onChange={(e) => updateHslChannel('hue', Number(e.target.value))}
+                                  className="flex-1 min-w-0 accent-[#00CAE0] h-1"
                                 />
                                 <NumericBoxWithSteppers
-                                  value={(currentClip[row.key] as number) ?? 0}
+                                  value={channelVal.hue}
                                   min={-100}
                                   max={100}
                                   step={1}
                                   widthClass="w-16"
-                                  ariaLabel={row.label}
-                                  onChange={(val) => updateSelectedClipProp(row.key, val)}
+                                  ariaLabel="Tông màu Hue kênh"
+                                  onChange={(val) => updateHslChannel('hue', val)}
                                 />
                               </div>
-                            ))}
-                          </div>
-                        )}
-
-                        {adjustSubTab === 'wheel' && (
-                          <div className="p-2.5 bg-[#121216] border border-[#2B2B34] rounded space-y-2 text-[11px]">
-                            <div className="text-[#00CAE0] font-semibold">
-                              Bánh xe cân bằng màu (Temp / Tint / Contrast)
-                            </div>
-                            {(
-                              [
-                                { key: 'warmth', label: 'Nhiệt màu:' },
-                                { key: 'tint', label: 'Sắc thái:' },
-                                { key: 'contrast', label: 'Gamma:' },
-                              ] as const
-                            ).map((row) => (
-                              <div key={row.key} className="flex items-center justify-between gap-1.5">
-                                <span className="text-[#A1A1AA] w-20 shrink-0 truncate">{row.label}</span>
+                              <div className="flex items-center justify-between gap-1.5">
+                                <span className="text-[#A1A1AA] w-20 shrink-0 truncate">Độ bão hòa</span>
                                 <input
                                   type="range"
                                   min={-100}
                                   max={100}
-                                  value={(currentClip[row.key] as number) ?? 0}
-                                  onChange={(e) =>
-                                    updateSelectedClipProp(row.key, Number(e.target.value))
-                                  }
-                                  className="flex-1 min-w-0 accent-[#00CAE0]"
+                                  value={channelVal.sat}
+                                  onChange={(e) => updateHslChannel('sat', Number(e.target.value))}
+                                  className="flex-1 min-w-0 accent-[#00CAE0] h-1"
                                 />
                                 <NumericBoxWithSteppers
-                                  value={(currentClip[row.key] as number) ?? 0}
+                                  value={channelVal.sat}
                                   min={-100}
                                   max={100}
                                   step={1}
                                   widthClass="w-16"
-                                  ariaLabel={row.label}
-                                  onChange={(val) => updateSelectedClipProp(row.key, val)}
+                                  ariaLabel="Độ bão hòa HSL kênh"
+                                  onChange={(val) => updateHslChannel('sat', val)}
                                 />
                               </div>
-                            ))}
-                          </div>
-                        )}
+                              <div className="flex items-center justify-between gap-1.5">
+                                <span className="text-[#A1A1AA] w-20 shrink-0 truncate">Độ sáng</span>
+                                <input
+                                  type="range"
+                                  min={-100}
+                                  max={100}
+                                  value={channelVal.bri}
+                                  onChange={(e) => updateHslChannel('bri', Number(e.target.value))}
+                                  className="flex-1 min-w-0 accent-[#00CAE0] h-1"
+                                />
+                                <NumericBoxWithSteppers
+                                  value={channelVal.bri}
+                                  min={-100}
+                                  max={100}
+                                  step={1}
+                                  widthClass="w-16"
+                                  ariaLabel="Độ sáng HSL kênh"
+                                  onChange={(val) => updateHslChannel('bri', val)}
+                                />
+                              </div>
+                            </div>
+                          );
+                        })()}
+
+                        {adjustSubTab === 'curves' && (() => {
+                          const pts: Array<[number, number]> =
+                            currentClip.lumaCurvePoints && currentClip.lumaCurvePoints.length === 5
+                              ? currentClip.lumaCurvePoints
+                              : [
+                                  [0, 0],
+                                  [0.25, 0.25],
+                                  [0.5, 0.5],
+                                  [0.75, 0.75],
+                                  [1, 1],
+                                ];
+                          const setPtY = (idx: number, yNorm: number) => {
+                            const clamped = Number(Math.max(0, Math.min(1, yNorm)).toFixed(2));
+                            const nextPts = pts.map((p, i) =>
+                              i === idx ? ([p[0], clamped] as [number, number]) : p
+                            );
+                            updateSelectedClipProp('lumaCurvePoints', nextPts);
+                          };
+                          const svgPath = pts
+                            .map(([x, y], i) => `${i === 0 ? 'M' : 'L'} ${Math.round(x * 120)} ${Math.round((1 - y) * 120)}`)
+                            .join(' ');
+                          return (
+                            <div className="p-2.5 bg-[#121216] border border-[#2B2B34] rounded space-y-2.5 text-[11px]">
+                              <div className="flex items-center justify-between">
+                                <span className="text-[#00CAE0] font-semibold">
+                                  Đường cong Sáng tối (Luma Curve)
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => updateSelectedClipProp('lumaCurvePoints', undefined)}
+                                  className="text-[10px] text-[#94A3B8] hover:text-[#00CAE0] cursor-pointer"
+                                >
+                                  Đặt lại
+                                </button>
+                              </div>
+                              <div className="flex items-center justify-center bg-[#0B0C10] border border-[#252732] rounded p-2">
+                                <svg width={120} height={120} viewBox="0 0 120 120" className="overflow-visible select-none">
+                                  {[30, 60, 90].map((g) => (
+                                    <g key={g}>
+                                      <line x1={g} y1={0} x2={g} y2={120} stroke="#232530" strokeWidth={1} />
+                                      <line x1={0} y1={g} x2={120} y2={g} stroke="#232530" strokeWidth={1} />
+                                    </g>
+                                  ))}
+                                  <line x1={0} y1={120} x2={120} y2={0} stroke="#383B4A" strokeDasharray="3 3" strokeWidth={1} />
+                                  <path d={svgPath} fill="none" stroke="#00CAE0" strokeWidth={2} />
+                                  {pts.slice(1, 4).map(([x, y], i) => {
+                                    const ptIdx = i + 1;
+                                    return (
+                                      <circle
+                                        key={ptIdx}
+                                        cx={Math.round(x * 120)}
+                                        cy={Math.round((1 - y) * 120)}
+                                        r={5}
+                                        fill="#FFFFFF"
+                                        stroke="#00CAE0"
+                                        strokeWidth={2}
+                                        className="cursor-ns-resize"
+                                        onPointerDown={(ev) => {
+                                          ev.preventDefault();
+                                          const svgEl = ev.currentTarget.ownerSVGElement;
+                                          if (!svgEl) return;
+                                          const onMove = (me: PointerEvent) => {
+                                            const rect = svgEl.getBoundingClientRect();
+                                            const relY = 1 - (me.clientY - rect.top) / Math.max(1, rect.height);
+                                            setPtY(ptIdx, relY);
+                                          };
+                                          const onUp = () => {
+                                            window.removeEventListener('pointermove', onMove);
+                                            window.removeEventListener('pointerup', onUp);
+                                          };
+                                          window.addEventListener('pointermove', onMove);
+                                          window.addEventListener('pointerup', onUp);
+                                        }}
+                                      />
+                                    );
+                                  })}
+                                </svg>
+                              </div>
+                              {[
+                                { idx: 1, label: 'Vùng tối (25%):' },
+                                { idx: 2, label: 'Trung tính (50%):' },
+                                { idx: 3, label: 'Vùng sáng (75%):' },
+                              ].map((row) => {
+                                const valPct = Math.round(pts[row.idx][1] * 100);
+                                return (
+                                  <div key={row.idx} className="flex items-center justify-between gap-1.5">
+                                    <span className="text-[#A1A1AA] w-24 shrink-0 truncate">{row.label}</span>
+                                    <input
+                                      type="range"
+                                      min={0}
+                                      max={100}
+                                      value={valPct}
+                                      onChange={(e) => setPtY(row.idx, Number(e.target.value) / 100)}
+                                      className="flex-1 min-w-0 accent-[#00CAE0] h-1"
+                                    />
+                                    <span className="w-9 text-right font-mono text-[#00CAE0]">{valPct}%</span>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          );
+                        })()}
+
+                        {adjustSubTab === 'wheel' && (() => {
+                          const wheels = currentClip.colorWheels || {};
+                          const updateWheel = (zone: 'lift' | 'gamma' | 'gain', vec: [number, number]) => {
+                            updateSelectedClipProp('colorWheels', {
+                              ...wheels,
+                              [zone]: vec,
+                            });
+                          };
+                          return (
+                            <div className="p-2.5 bg-[#121216] border border-[#2B2B34] rounded space-y-2.5 text-[11px]">
+                              <div className="flex items-center justify-between">
+                                <span className="text-[#00CAE0] font-semibold">
+                                  Bánh xe cân bằng màu (Lift / Gamma / Gain)
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => updateSelectedClipProp('colorWheels', undefined)}
+                                  className="text-[10px] text-[#94A3B8] hover:text-[#00CAE0] cursor-pointer"
+                                >
+                                  Đặt lại
+                                </button>
+                              </div>
+                              <div className="grid grid-cols-3 gap-2">
+                                {(
+                                  [
+                                    { key: 'lift', label: 'Lift (Tối)' },
+                                    { key: 'gamma', label: 'Gamma (Giữa)' },
+                                    { key: 'gain', label: 'Gain (Sáng)' },
+                                  ] as const
+                                ).map((wDef) => {
+                                  const [vx, vy] = wheels[wDef.key] || [0, 0];
+                                  return (
+                                    <div key={wDef.key} className="flex flex-col items-center gap-1">
+                                      <div
+                                        onPointerDown={(ev) => {
+                                          const wheelEl = ev.currentTarget;
+                                          const applyPointer = (cx: number, cy: number) => {
+                                            const r = wheelEl.getBoundingClientRect();
+                                            const nx = ((cx - r.left) / r.width) * 2 - 1;
+                                            const ny = 1 - ((cy - r.top) / r.height) * 2;
+                                            const mag = Math.hypot(nx, ny);
+                                            const sx = mag > 1 ? nx / mag : nx;
+                                            const sy = mag > 1 ? ny / mag : ny;
+                                            updateWheel(wDef.key, [
+                                              Number(sx.toFixed(2)),
+                                              Number(sy.toFixed(2)),
+                                            ]);
+                                          };
+                                          applyPointer(ev.clientX, ev.clientY);
+                                          const onMove = (me: PointerEvent) => applyPointer(me.clientX, me.clientY);
+                                          const onUp = () => {
+                                            window.removeEventListener('pointermove', onMove);
+                                            window.removeEventListener('pointerup', onUp);
+                                          };
+                                          window.addEventListener('pointermove', onMove);
+                                          window.addEventListener('pointerup', onUp);
+                                        }}
+                                        onDoubleClick={() => updateWheel(wDef.key, [0, 0])}
+                                        title="Kéo để chỉnh màu · Nhấp đúp để đặt lại 0"
+                                        style={{
+                                          background:
+                                            'radial-gradient(circle, rgba(255,255,255,0.18) 0%, rgba(255,255,255,0) 65%), conic-gradient(from 90deg, #ef4444, #eab308, #22c55e, #06b6d4, #3b82f6, #ec4899, #ef4444)',
+                                        }}
+                                        className="relative w-16 h-16 rounded-full border border-white/25 cursor-crosshair shadow-inner select-none"
+                                      >
+                                        <span
+                                          style={{
+                                            left: `${50 + vx * 42}%`,
+                                            top: `${50 - vy * 42}%`,
+                                          }}
+                                          className="absolute -translate-x-1/2 -translate-y-1/2 w-2.5 h-2.5 rounded-full bg-white border border-black shadow"
+                                        />
+                                      </div>
+                                      <span className="text-[9.5px] font-medium text-[#D4D4D8]">{wDef.label}</span>
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            </div>
+                          );
+                        })()}
                       </div>
                     )}
                   </div>

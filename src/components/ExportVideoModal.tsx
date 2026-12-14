@@ -65,6 +65,7 @@ import {
   renderTransitionOverlayAccent,
   renderVisualEffectOverlay,
   applyChromaKeyToOffscreenCanvas,
+  applySelectiveColorGradingToOffscreenCanvas,
 } from '../utils/canvasEffects';
 import { AspectRatioOption } from './VideoPreviewCanvas';
 import { Muxer, ArrayBufferTarget } from 'mp4-muxer';
@@ -3221,7 +3222,14 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
                   activeClip.chromaTolerance ?? 25
                 )
               : null;
-            expCtx.drawImage(chromaKeyed || rawSrc, -drawRawW / 2, -drawRawH / 2, drawRawW, drawRawH);
+            const gradedSrc = applySelectiveColorGradingToOffscreenCanvas(
+              chromaKeyed || rawSrc,
+              drawRawW,
+              drawRawH,
+              activeClip,
+              track3AdjustClip
+            );
+            expCtx.drawImage(gradedSrc || chromaKeyed || rawSrc, -drawRawW / 2, -drawRawH / 2, drawRawW, drawRawH);
             expCtx.restore();
 
             if (isTransActive) {

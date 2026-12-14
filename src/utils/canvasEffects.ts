@@ -3,6 +3,7 @@ import type {
   GlobalAdjustmentLayer,
   MaskShapeType,
   TimelineClip,
+  HslChannelColor,
   TransitionPresetType,
   VisualEffectType,
 } from './timelineEngine';
@@ -1174,6 +1175,262 @@ export function applyChromaKeyToOffscreenCanvas(
     }
     cCtx.putImageData(imgData, 0, 0);
     return chromaKeyScratchCanvas;
+  } catch {
+    return null;
+  }
+}
+
+const HSL_CHANNEL_CENTERS_DEG: Record<HslChannelColor, number> = {
+  red: 0,
+  orange: 28,
+  yellow: 56,
+  green: 120,
+  cyan: 180,
+  blue: 228,
+  purple: 275,
+  magenta: 320,
+};
+
+function circularHueDistDeg(h1: number, h2: number): number {
+  const diff = Math.abs(((h1 - h2 + 540) % 360) - 180);
+  return diff;
+}
+
+export function hasClipPixelColorGrading(
+  clip: TimelineClip,
+  track3AdjustClip?: TimelineClip | null
+): boolean {
+  const checkClip = (c: TimelineClip | null | undefined): boolean => {
+    if (!c) return false;
+    if (c.hslChannels) {
+      for (const ch of Object.values(c.hslChannels)) {
+        if (ch && (Math.abs(ch.hue) > 0.1 || Math.abs(ch.sat) > 0.1 || Math.abs(ch.bri) > 0.1)) {
+          return true;
+        }
+      }
+    }
+    if (c.colorWheels) {
+      const { lift, gamma, gain } = c.colorWheels;
+      if (lift && (Math.abs(lift[0]) > 0.01 || Math.abs(lift[1]) > 0.01)) return true;
+      if (gamma && (Math.abs(gamma[0]) > 0.01 || Math.abs(gamma[1]) > 0.01)) return true;
+      if (gain && (Math.abs(gain[0]) > 0.01 || Math.abs(gain[1]) > 0.01)) return true;
+    }
+    if (c.lumaCurvePoints && c.lumaCurvePoints.length >= 2) {
+      for (const [x, y] of c.lumaCurvePoints) {
+        if (Math.abs(x - y) > 0.015) return true;
+      }
+    }
+    return false;
+  };
+  return checkClip(clip) || checkClip(track3AdjustClip);
+}
+
+function buildLumaCurveLut(points?: Array<[number, number]>): Uint8Array {
+  const lut = new Uint8Array(256);
+  const pts =
+    points && points.length >= 2
+      ? [...points].sort((a, b) => a[0] - b[0])
+      : [
+          [0, 0],
+          [0.5, 0.5],
+          [1, 1],
+        ];
+  for (let i = 0; i < 256; i++) {
+    const x = i / 255;
+    let y = x;
+    if (x <= pts[0][0]) {
+      y = pts[0][1];
+    } else if (x >= pts[pts.length - 1][0]) {
+      y = pts[pts.length - 1][1];
+    } else {
+      for (let p = 0; p < pts.length - 1; p++) {
+        const [x0, y0] = pts[p];
+        const [x1, y1] = pts[p + 1];
+        if (x >= x0 && x <= x1) {
+          const span = Math.max(1e-5, x1 - x0);
+          const t = (x - x0) / span;
+          // Cosine-blended smooth segment interpolation
+          const smoothT = 0.5 - 0.5 * Math.cos(t * Math.PI);
+          y = y0 + (y1 - y0) * (0.65 * t + 0.35 * smoothT);
+          break;
+        }
+      }
+    }
+    lut[i] = Math.max(0, Math.min(255, Math.round(y * 255)));
+  }
+  return lut;
+}
+
+function wheelVectorToRgbShift(vec?: [number, number]): [number, number, number] {
+  if (!vec) return [0, 0, 0];
+  const [vx, vy] = vec;
+  // Color wheel circle mapping: Right (+x)=Red/Warm, Top-left=Green, Bottom-left=Blue/Cool
+  const dr = vx * 0.9 - vy * 0.25;
+  const dg = -vx * 0.45 + vy * 0.78;
+  const db = -vx * 0.45 - vy * 0.68;
+  return [dr * 64, dg * 64, db * 64];
+}
+
+export function applyColorGradingToRgbaBuffer(
+  data: Uint8ClampedArray,
+  clip: TimelineClip,
+  track3AdjustClip?: TimelineClip | null
+): void {
+  // 1. Merge curve + 3-way color wheels into 3x 256-entry RGB LUTs (O(1) per pixel)
+  const curvePts =
+    track3AdjustClip?.lumaCurvePoints && track3AdjustClip.lumaCurvePoints.length >= 2
+      ? track3AdjustClip.lumaCurvePoints
+      : clip.lumaCurvePoints;
+  const curveLut = buildLumaCurveLut(curvePts);
+
+  const wSrc = clip.colorWheels || {};
+  const wAdj = track3AdjustClip?.colorWheels || {};
+  const liftV: [number, number] = [
+    (wSrc.lift?.[0] || 0) + (wAdj.lift?.[0] || 0),
+    (wSrc.lift?.[1] || 0) + (wAdj.lift?.[1] || 0),
+  ];
+  const gammaV: [number, number] = [
+    (wSrc.gamma?.[0] || 0) + (wAdj.gamma?.[0] || 0),
+    (wSrc.gamma?.[1] || 0) + (wAdj.gamma?.[1] || 0),
+  ];
+  const gainV: [number, number] = [
+    (wSrc.gain?.[0] || 0) + (wAdj.gain?.[0] || 0),
+    (wSrc.gain?.[1] || 0) + (wAdj.gain?.[1] || 0),
+  ];
+
+  const [lr, lg, lb] = wheelVectorToRgbShift(liftV);
+  const [mr, mg, mb] = wheelVectorToRgbShift(gammaV);
+  const [gr, gg, gb] = wheelVectorToRgbShift(gainV);
+
+  const lutR = new Uint8Array(256);
+  const lutG = new Uint8Array(256);
+  const lutB = new Uint8Array(256);
+  for (let i = 0; i < 256; i++) {
+    const t = curveLut[i] / 255;
+    const wLift = (1 - t) * (1 - t);
+    const wGamma = 4 * t * (1 - t) * 0.55;
+    const wGain = t * t;
+    const base = t * 255;
+    lutR[i] = Math.max(0, Math.min(255, Math.round(base + lr * wLift + mr * wGamma + gr * wGain)));
+    lutG[i] = Math.max(0, Math.min(255, Math.round(base + lg * wLift + mg * wGamma + gg * wGain)));
+    lutB[i] = Math.max(0, Math.min(255, Math.round(base + lb * wLift + mb * wGamma + gb * wGain)));
+  }
+
+  // 2. Collect non-zero Selective HSL channel adjustments
+  const mergedHsl: Array<{ centerDeg: number; hueDelta: number; satMult: number; briDelta: number }> = [];
+  const allColors = Object.keys(HSL_CHANNEL_CENTERS_DEG) as HslChannelColor[];
+  for (const col of allColors) {
+    const a = clip.hslChannels?.[col];
+    const b = track3AdjustClip?.hslChannels?.[col];
+    const hue = (a?.hue || 0) + (b?.hue || 0);
+    const sat = (a?.sat || 0) + (b?.sat || 0);
+    const bri = (a?.bri || 0) + (b?.bri || 0);
+    if (Math.abs(hue) > 0.1 || Math.abs(sat) > 0.1 || Math.abs(bri) > 0.1) {
+      mergedHsl.push({
+        centerDeg: HSL_CHANNEL_CENTERS_DEG[col],
+        hueDelta: hue * 0.45,
+        satMult: 1 + sat / 100,
+        briDelta: bri * 0.55,
+      });
+    }
+  }
+  const hasHsl = mergedHsl.length > 0;
+
+  for (let i = 0; i < data.length; i += 4) {
+    if (data[i + 3] === 0) continue;
+    let r = lutR[data[i]];
+    let g = lutG[data[i + 1]];
+    let b = lutB[data[i + 2]];
+
+    if (hasHsl) {
+      const rf = r / 255;
+      const gf = g / 255;
+      const bf = b / 255;
+      const maxC = Math.max(rf, gf, bf);
+      const minC = Math.min(rf, gf, bf);
+      const delta = maxC - minC;
+      if (delta > 0.04) {
+        let hDeg = 0;
+        if (maxC === rf) hDeg = 60 * (((gf - bf) / delta) % 6);
+        else if (maxC === gf) hDeg = 60 * ((bf - rf) / delta + 2);
+        else hDeg = 60 * ((rf - gf) / delta + 4);
+        if (hDeg < 0) hDeg += 360;
+
+        let totalWeight = 0;
+        let dHue = 0;
+        let satSum = 0;
+        let dBri = 0;
+        for (let k = 0; k < mergedHsl.length; k++) {
+          const ch = mergedHsl[k];
+          const dist = circularHueDistDeg(hDeg, ch.centerDeg);
+          if (dist < 38) {
+            const w = 1 - dist / 38;
+            totalWeight += w;
+            dHue += w * ch.hueDelta;
+            satSum += w * ch.satMult;
+            dBri += w * ch.briDelta;
+          }
+        }
+        if (totalWeight > 0.01) {
+          const avgWeight = Math.min(1, totalWeight);
+          const avgSatMult = satSum / totalWeight;
+          const luma = 0.299 * r + 0.587 * g + 0.114 * b;
+          const effSat = 1 + (avgSatMult - 1) * avgWeight;
+          r = luma + (r - luma) * effSat + dBri * avgWeight;
+          g = luma + (g - luma) * effSat + dBri * avgWeight;
+          b = luma + (b - luma) * effSat + dBri * avgWeight;
+          if (Math.abs(dHue) > 0.5) {
+            const rad = ((dHue * avgWeight) * Math.PI) / 180;
+            const cosA = Math.cos(rad);
+            const sinA = Math.sin(rad);
+            const rr = r * (0.213 + 0.787 * cosA - 0.213 * sinA) + g * (0.715 - 0.715 * cosA - 0.715 * sinA) + b * (0.072 - 0.072 * cosA + 0.928 * sinA);
+            const gg = r * (0.213 - 0.213 * cosA + 0.143 * sinA) + g * (0.715 + 0.285 * cosA + 0.140 * sinA) + b * (0.072 - 0.072 * cosA - 0.283 * sinA);
+            const bb = r * (0.213 - 0.213 * cosA - 0.787 * sinA) + g * (0.715 - 0.715 * cosA + 0.715 * sinA) + b * (0.072 + 0.928 * cosA + 0.072 * sinA);
+            r = rr;
+            g = gg;
+            b = bb;
+          }
+        }
+      }
+    }
+
+    data[i] = Math.max(0, Math.min(255, r));
+    data[i + 1] = Math.max(0, Math.min(255, g));
+    data[i + 2] = Math.max(0, Math.min(255, b));
+  }
+}
+
+let gradingScratchCanvas: HTMLCanvasElement | null = null;
+
+export function applySelectiveColorGradingToOffscreenCanvas(
+  source: CanvasImageSource,
+  width: number,
+  height: number,
+  clip: TimelineClip,
+  track3AdjustClip?: TimelineClip | null
+): HTMLCanvasElement | null {
+  if (!hasClipPixelColorGrading(clip, track3AdjustClip)) return null;
+  if (typeof document === 'undefined' || width < 4 || height < 4) return null;
+  const maxDim = 960;
+  const scale = Math.min(1, maxDim / Math.max(width, height));
+  const cw = Math.max(8, Math.round(width * scale));
+  const ch = Math.max(8, Math.round(height * scale));
+  if (!gradingScratchCanvas) {
+    gradingScratchCanvas = document.createElement('canvas');
+  }
+  if (gradingScratchCanvas.width !== cw || gradingScratchCanvas.height !== ch) {
+    gradingScratchCanvas.width = cw;
+    gradingScratchCanvas.height = ch;
+  }
+  const ctx = gradingScratchCanvas.getContext('2d', { willReadFrequently: true });
+  if (!ctx) return null;
+  try {
+    ctx.clearRect(0, 0, cw, ch);
+    ctx.drawImage(source, 0, 0, cw, ch);
+    const imgData = ctx.getImageData(0, 0, cw, ch);
+    applyColorGradingToRgbaBuffer(imgData.data, clip, track3AdjustClip);
+    ctx.putImageData(imgData, 0, 0);
+    return gradingScratchCanvas;
   } catch {
     return null;
   }

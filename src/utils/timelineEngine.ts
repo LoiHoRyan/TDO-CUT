@@ -333,6 +333,13 @@ export interface TimelineClip {
   hslHue?: number;
   hslSat?: number;
   hslBri?: number;
+  hslChannels?: Partial<Record<HslChannelColor, { hue: number; sat: number; bri: number }>>;
+  colorWheels?: {
+    lift?: [number, number];
+    gamma?: [number, number];
+    gain?: [number, number];
+  };
+  lumaCurvePoints?: Array<[number, number]>;
   filterPreset?: FilterPresetType;
   visualEffect?: VisualEffectType;
   // Transitions & Animations

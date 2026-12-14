@@ -3660,17 +3660,40 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
             );
           })()}
 
-          {/* Safe Area & Rule-of-Thirds Grid Overlay */}
+          {/* Platform-aware Safe Area Overlay (TikTok/Reels 9:16 + Broadcast 16:9 Action/Title Safe) */}
           {showSafeArea && (
-            <div className="absolute inset-0 pointer-events-none">
-              <div className="w-full h-full grid grid-cols-3 grid-rows-3">
-                {Array.from({ length: 9 }).map((_, idx) => (
-                  <div key={idx} className="border border-white/15" />
-                ))}
-              </div>
-              <div className="absolute inset-x-6 bottom-8 h-12 border border-dashed border-[#00CAE0]/60 rounded flex items-center justify-center text-[9px] text-[#00CAE0] bg-black/30">
-                Vùng an toàn Phụ đề TikTok / Reels / Shorts
-              </div>
+            <div className="absolute inset-0 pointer-events-none select-none z-10">
+              {canvasH > canvasW ? (
+                <>
+                  {/* Top Header / Following Bar Margin */}
+                  <div className="absolute inset-x-3 top-2 h-[10%] border border-dashed border-amber-400/60 bg-amber-500/10 rounded flex items-center justify-center text-[8px] font-semibold text-amber-300">
+                    {language === 'en' ? 'Top UI Zone (Avoid)' : 'Vùng Header TikTok / Reels'}
+                  </div>
+                  {/* Right-Side Action Icons Strip (Like / Comment / Share) */}
+                  <div className="absolute right-2 top-[38%] bottom-[22%] w-[16%] border border-dashed border-rose-400/70 bg-rose-500/10 rounded flex flex-col items-center justify-around py-2 text-[8px] text-rose-300">
+                    <span>♥</span>
+                    <span>💬</span>
+                    <span>↗</span>
+                  </div>
+                  {/* Bottom Caption & Sound Bar Zone */}
+                  <div className="absolute inset-x-3 bottom-2 h-[20%] border border-dashed border-[#00CAE0]/70 bg-[#00CAE0]/10 rounded flex items-center justify-center text-[9px] font-medium text-[#00CAE0]">
+                    {language === 'en'
+                      ? 'Caption / Subtitles Safe Boundary (9:16)'
+                      : 'Vùng Caption / Phụ đề an toàn (TikTok · Reels · Shorts)'}
+                  </div>
+                </>
+              ) : (
+                <>
+                  {/* Action Safe 93% */}
+                  <div className="absolute inset-[3.5%] border border-dashed border-amber-400/55 rounded" />
+                  {/* Title Safe 90% */}
+                  <div className="absolute inset-[7.5%] border border-dashed border-[#00CAE0]/70 rounded flex items-end justify-center pb-1">
+                    <span className="px-1.5 py-0.5 rounded bg-black/60 text-[8px] font-semibold text-[#00CAE0]">
+                      {language === 'en' ? 'Broadcast Title Safe (90%)' : 'Khung an toàn Tiêu đề (90%) & Hành động (93%)'}
+                    </span>
+                  </div>
+                </>
+              )}
             </div>
           )}
           </div>

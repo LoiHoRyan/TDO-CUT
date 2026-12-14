@@ -2184,8 +2184,8 @@ test('computeCrossfadeGainsAtSeam preserves constant power mid-transition', () =
 
 test('repairOverlappingTrackClips fixes negative starts, invalid durations, and Track 0 gaps', () => {
   const dirty = [
-    createDefaultClip({ id: 't0-a', trackIndex: 0, startTime: -2, duration: 0.01, speed: 500 }),
-    createDefaultClip({ id: 't0-b', trackIndex: 0, startTime: 8.5, duration: 3.0 }),
+    createDefaultClip({ id: 't0-a', name: 'Clip A', trackIndex: 0, startTime: -2, duration: 0.01, speed: 500 }),
+    createDefaultClip({ id: 't0-b', name: 'Clip B', trackIndex: 0, startTime: 8.5, duration: 3.0 }),
   ];
   assert.equal(validateTimelineIntegrity(dirty).valid, false);
   const { clips: clean, report } = repairOverlappingTrackClips(dirty);

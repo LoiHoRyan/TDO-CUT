@@ -405,14 +405,23 @@ export async function transcribeAudioWithWhisper(
         ),
       ]);
     } catch {
-      // If WebGPU stalled on a chunk, switch pipeline to WASM and retry once
-      cachedPipelinePromise = createWhisperPipeline(targetModelId, true, onProgress);
-      transcriber = await cachedPipelinePromise;
-      result = await transcriber(slice, {
-        return_timestamps: true,
-        task: 'transcribe',
-        ...(whisperLang ? { language: whisperLang } : {}),
+      // If WebGPU stalled on a chunk, switch pipeline to WASM and retry once with timeout guard
+      cachedPipelinePromise = createWhisperPipeline(targetModelId, true, onProgress).catch((err) => {
+        cachedPipelinePromise = null;
+        cachedModelId = null;
+        throw err;
       });
+      transcriber = await cachedPipelinePromise;
+      result = await Promise.race([
+        transcriber(slice, {
+          return_timestamps: true,
+          task: 'transcribe',
+          ...(whisperLang ? { language: whisperLang } : {}),
+        }),
+        new Promise((_, reject) =>
+          setTimeout(() => reject(new Error('WASM chunk timeout')), 35000)
+        ),
+      ]);
     }
 
     const rawChunks: Array<{ text?: string; timestamp?: [number | null, number | null] }> =
@@ -461,7 +470,7 @@ export async function translateSubtitleLine(
     const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=${encodeURIComponent(
       tl
     )}&dt=t&q=${encodeURIComponent(text)}`;
-    const resp = await fetch(url);
+    const resp = await fetch(url, { signal: AbortSignal.timeout(4500) });
     if (!resp.ok) return text;
     const data = await resp.json();
     if (Array.isArray(data?.[0])) {
@@ -601,9 +610,14 @@ export async function synthesizeCaptionToAudioClip(
 
   let audioBlob: Blob | null = null;
 
-  // 1. Try serverless /api/tts endpoint (returns real MP3 across 100+ languages)
+  // 1. Try serverless /api/tts endpoint via POST JSON (avoids URL length limits)
   try {
-    const resp = await fetch(`/api/tts?text=${encodeURIComponent(clean)}&lang=${encodeURIComponent(tl)}&gender=${encodeURIComponent(preset.gender)}`);
+    const resp = await fetch('/api/tts', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text: clean, lang: tl, gender: preset.gender }),
+      signal: AbortSignal.timeout(9000),
+    });
     if (resp.ok && (resp.headers.get('content-type') || '').includes('audio')) {
       const b = await resp.blob();
       if (b.size > 200) audioBlob = b;
@@ -621,14 +635,16 @@ export async function synthesizeCaptionToAudioClip(
   }
 
   const waveformPeaks: number[] = [];
-  const AudioCtx =
-    window.AudioContext ||
-    (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-  if (AudioCtx) {
-    const actx = new AudioCtx();
+  const OfflineCtx =
+    window.OfflineAudioContext ||
+    (window as unknown as { webkitOfflineAudioContext?: typeof OfflineAudioContext })
+      .webkitOfflineAudioContext;
+  if (OfflineCtx) {
     try {
       const ab = await audioBlob.arrayBuffer();
-      const decoded = await actx.decodeAudioData(ab);
+      // Lightweight OfflineAudioContext avoids exhausting Chrome's hardware AudioContext pool
+      const decodeCtx = new OfflineCtx(1, 1, 22050);
+      const decoded = await decodeCtx.decodeAudioData(ab);
       duration = Math.max(0.4, decoded.duration / preset.rate);
       const ch = decoded.getChannelData(0);
       const buckets = 60;
@@ -649,8 +665,6 @@ export async function synthesizeCaptionToAudioClip(
       raw.forEach((p) => waveformPeaks.push(Number(Math.max(0.1, Math.min(0.95, p / maxP)).toFixed(2))));
     } catch {
       // Keep estimated duration
-    } finally {
-      actx.close().catch(() => {});
     }
   }
 

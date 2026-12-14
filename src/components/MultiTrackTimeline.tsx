@@ -54,6 +54,7 @@ import {
   computeClipWaveformBars,
   getFlagGraphicDataUrl,
   extractFlagIsoCode,
+  formatTimecode,
 } from '../utils/timelineEngine';
 import { webAudioEngine } from '../utils/webAudioSynthesizer';
 
@@ -360,6 +361,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
 
   const [draggingPlayhead, setDraggingPlayhead] = useState(false);
   const [soloTrackIdx, setSoloTrackIdx] = useState<number | null>(null);
+  const [razorHoverSec, setRazorHoverSec] = useState<number | null>(null);
   const [timelineScrollLeft, setTimelineScrollLeft] = useState(0);
   const [timelineViewportWidth, setTimelineViewportWidth] = useState(1440);
   useEffect(() => {
@@ -2119,6 +2121,16 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
         data-timeline-scroll="true"
         onScroll={(e) => setTimelineScrollLeft(e.currentTarget.scrollLeft)}
         onMouseDown={handleMouseDownEmptyTrackArea}
+        onMouseMove={(e) => {
+          if (toolMode === 'razor') {
+            setRazorHoverSec(clientXToSeconds(e.clientX));
+          } else if (razorHoverSec !== null) {
+            setRazorHoverSec(null);
+          }
+        }}
+        onMouseLeave={() => {
+          if (razorHoverSec !== null) setRazorHoverSec(null);
+        }}
         onContextMenu={(e) => openEmptyTrackContextMenu(e)}
         className={`relative flex-1 overflow-x-auto overflow-y-auto ${
           isLight ? 'bg-[#F8FAFC]' : 'bg-[#131316]'
@@ -3188,6 +3200,20 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
               }}
               className="absolute top-0 bottom-0 z-40 w-[1.5px] bg-[#00CAE0] shadow-sm pointer-events-none"
             />
+          )}
+
+          {/* Razor Mode Live Hover Cut Laser Line */}
+          {toolMode === 'razor' && razorHoverSec !== null && (
+            <div
+              style={{
+                left: `${TRACK_HEADER_WIDTH + razorHoverSec * pixelsPerSecond}px`,
+              }}
+              className="absolute top-0 bottom-0 z-40 w-[1.5px] bg-rose-500 shadow-[0_0_6px_rgba(244,63,94,0.8)] pointer-events-none"
+            >
+              <span className="absolute top-1 left-1 px-1 py-0.5 rounded bg-rose-600 text-[8.5px] font-mono font-bold text-white whitespace-nowrap shadow">
+                ✂ {formatTimecode(razorHoverSec, 30)}
+              </span>
+            </div>
           )}
 
           {/* Vertical Playhead Line (Shaft is pointer-events-none so free cursor movement or clicking clips never grabs the shaft; top cap is draggable) */}

@@ -100,6 +100,16 @@ export async function clearMediaBlobCache(): Promise<void> {
       tx.oncomplete = () => resolve();
       tx.onerror = () => resolve();
     });
+    for (const url of restoredBlobUrlCache.values()) {
+      if (url.startsWith('blob:')) {
+        try {
+          URL.revokeObjectURL(url);
+        } catch {
+          // Ignore revoke errors
+        }
+      }
+    }
+    restoredBlobUrlCache.clear();
     savedMediaUrlKeys.clear();
   } catch {
     // Ignore clear error
@@ -478,9 +488,54 @@ export async function saveProject(project: StoredProject): Promise<void> {
 /**
  * Permanently delete a project from PostgreSQL & local cache
  */
+async function cleanupOrphanedMediaBlobs(): Promise<void> {
+  if (typeof window === 'undefined' || !window.indexedDB) return;
+  try {
+    const projects = await getIndexedDbProjects();
+    const activeKeys = new Set<string>();
+    for (const p of projects) {
+      for (const c of p.clips) {
+        if (c.mediaStorageKey) activeKeys.add(c.mediaStorageKey);
+      }
+    }
+    const db = await getDB();
+    const storedKeys = await new Promise<string[]>((resolve) => {
+      const tx = db.transaction(MEDIA_STORE_NAME, 'readonly');
+      const req = tx.objectStore(MEDIA_STORE_NAME).getAllKeys();
+      req.onsuccess = () => resolve((req.result || []).map(String));
+      req.onerror = () => resolve([]);
+    });
+    const orphanKeys = storedKeys.filter((k) => !activeKeys.has(k));
+    if (orphanKeys.length === 0) return;
+
+    await new Promise<void>((resolve) => {
+      const tx = db.transaction(MEDIA_STORE_NAME, 'readwrite');
+      const store = tx.objectStore(MEDIA_STORE_NAME);
+      for (const k of orphanKeys) {
+        store.delete(k);
+        const cachedUrl = restoredBlobUrlCache.get(k);
+        if (cachedUrl && cachedUrl.startsWith('blob:')) {
+          try {
+            URL.revokeObjectURL(cachedUrl);
+          } catch {
+            // Ignore revoke errors
+          }
+        }
+        restoredBlobUrlCache.delete(k);
+        savedMediaUrlKeys.delete(k);
+      }
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    });
+  } catch {
+    // Ignore orphan GC error
+  }
+}
+
 export async function deleteProjectPermanently(id: string): Promise<void> {
-  // 1. Delete from local cache
+  // 1. Delete from local cache & sweep orphaned media blobs
   await deleteFromIndexedDb(id);
+  await cleanupOrphanedMediaBlobs();
 
   // 2. Delete from PostgreSQL
   try {

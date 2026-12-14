@@ -128,6 +128,7 @@ import {
   getProjectFullDirPath,
   setProjectInstallDir,
   resolveDefaultProjectTitle,
+  repairOverlappingTrackClips,
 } from './utils/timelineEngine';
 import {
   extractTimelineAudio16kHzMono,
@@ -1208,7 +1209,8 @@ export default function App() {
           setProjectName(resolvedName);
           setAspectRatio((activeProj.aspectRatio as AspectRatioOption) || '16:9');
           restoreProjectMediaBlobs(activeProj.clips.map((c) => ({ ...c }))).then((restored) => {
-            setClips(restored);
+            const integrity = repairOverlappingTrackClips(restored);
+            setClips(integrity.clips);
           });
         } else {
           setActiveProjectId('');
@@ -4074,7 +4076,8 @@ export default function App() {
       const text = await file.text();
       const parsed = parseTdoCutProject(text);
       if (parsed && parsed.clips.length > 0) {
-        commitClips(parsed.clips);
+        const repaired = repairOverlappingTrackClips(parsed.clips);
+        commitClips(repaired.clips);
         setProjectName(parsed.projectName);
         if (parsed.aspectRatio) {
           setAspectRatio(parsed.aspectRatio as AspectRatioOption);
@@ -5915,7 +5918,8 @@ export default function App() {
             } catch {
               // Keep raw clip list if blob restore fails
             }
-            setClips(restored);
+            const integrity = repairOverlappingTrackClips(restored);
+            setClips(integrity.clips);
             setMediaCards([]);
             setHistoryPast([]);
             setHistoryFuture([]);

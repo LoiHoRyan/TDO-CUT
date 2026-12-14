@@ -218,6 +218,7 @@ class Mp4DemuxVideoDecoder {
   private decodedFrames: VideoFrame[] = [];
   private nextFeedDtsIdx: number = 0;
   private hasFlushedEnd: boolean = false;
+  private lastRequestedSec: number = -1;
   private ready: boolean = false;
   public readonly width: number;
   public readonly height: number;
@@ -403,6 +404,7 @@ class Mp4DemuxVideoDecoder {
     this.decodedFrames = [];
     this.nextFeedDtsIdx = 0;
     this.hasFlushedEnd = false;
+    this.lastRequestedSec = -1;
     this.decoder = new VideoDecoder({
       output: (frame) => {
         this.decodedFrames.push(frame);
@@ -421,8 +423,10 @@ class Mp4DemuxVideoDecoder {
     if (!this.ready || !this.decoder || this.samples.length === 0) return null;
 
     const targetUs = Math.round(targetSec * 1_000_000);
+    const isReverseSeek = this.lastRequestedSec >= 0 && targetSec < this.lastRequestedSec - 0.015;
+    this.lastRequestedSec = targetSec;
 
-    // Find the sample whose CTS presentation time is closest to targetSec
+    // Find the sample whose CTS presentation time is closest to targetSec (allow 1s slack for B-frame reorder)
     let targetSampleIdx = 0;
     let minDiff = Infinity;
     for (let i = 0; i < this.samples.length; i++) {
@@ -431,10 +435,10 @@ class Mp4DemuxVideoDecoder {
         minDiff = diff;
         targetSampleIdx = i;
       }
-      if (this.samples[i].timeSec > targetSec + 0.5) break;
+      if (this.samples[i].timeSec > targetSec + 1.0 && i > targetSampleIdx + 12) break;
     }
 
-    // Check if we need to reset decoder (seeking backward before buffered frames)
+    // Check if we need to reset decoder (seeking backward outside buffered GOP frames)
     const earliestDecodedUs =
       this.decodedFrames.length > 0 ? this.decodedFrames[0].timestamp : Infinity;
 
@@ -461,25 +465,27 @@ class Mp4DemuxVideoDecoder {
       }
     }
 
-    try {
-      // Feed DTS chunks sequentially until targetUs is reached in decodedFrames
-      while (this.nextFeedDtsIdx < this.samples.length) {
-        const latestDecodedUs =
-          this.decodedFrames.length > 0
-            ? this.decodedFrames[this.decodedFrames.length - 1].timestamp
-            : -1;
+    // Feed with reorder slack window so trailing B-frames in DTS order whose CTS precedes targetUs are decoded
+    const reorderWindowUs = isReverseSeek ? 0 : 120_000;
 
-        if (latestDecodedUs >= targetUs) {
+    try {
+      while (this.nextFeedDtsIdx < this.samples.length) {
+        const nextSample = this.samples[this.nextFeedDtsIdx];
+
+        // If next sample is a keyframe past targetSampleIdx, current GOP is completely fed
+        if (this.nextFeedDtsIdx > targetSampleIdx && nextSample.is_sync) {
           break;
         }
 
-        // If next sample is a keyframe and we have already fed past targetSampleIdx,
-        // we reached the end of the current GOP. Stop feeding into next GOP.
-        if (
-          this.nextFeedDtsIdx > targetSampleIdx &&
-          this.samples[this.nextFeedDtsIdx].is_sync
-        ) {
-          break;
+        if (!isReverseSeek) {
+          const latestDecodedUs =
+            this.decodedFrames.length > 0
+              ? this.decodedFrames[this.decodedFrames.length - 1].timestamp
+              : -1;
+          const fedCtsUs = Math.round(nextSample.timeSec * 1_000_000);
+          if (latestDecodedUs >= targetUs + reorderWindowUs && fedCtsUs > targetUs + reorderWindowUs) {
+            break;
+          }
         }
 
         const s = this.samples[this.nextFeedDtsIdx++];
@@ -490,23 +496,28 @@ class Mp4DemuxVideoDecoder {
           data: s.data,
         });
         this.decoder.decode(chunk);
+      }
 
-        if (
-          this.decodedFrames.length > 0 &&
-          this.decodedFrames[this.decodedFrames.length - 1].timestamp >= targetUs
-        ) {
-          break;
+      // If reverse-seeking across a newly loaded GOP, flush once so the entire GOP stays cached for subsequent backward frames
+      if (isReverseSeek && this.decoder.decodeQueueSize > 0) {
+        try {
+          await Promise.race([
+            this.decoder.flush().catch(() => {}),
+            new Promise<void>((r) => setTimeout(r, 400)),
+          ]);
+        } catch {
+          // Ignore flush timeout
         }
       }
 
-      // If decoder queue is processing, wait a micro-interval for output without calling flush()
+      // If decoder queue is processing, wait briefly for output without calling flush()
       if (
         this.decodedFrames.length === 0 ||
         this.decodedFrames[this.decodedFrames.length - 1].timestamp < targetUs
       ) {
         let waitCount = 0;
         while (
-          waitCount++ < 20 &&
+          waitCount++ < 25 &&
           this.decoder.decodeQueueSize > 0 &&
           (this.decodedFrames.length === 0 ||
             this.decodedFrames[this.decodedFrames.length - 1].timestamp < targetUs)
@@ -516,7 +527,7 @@ class Mp4DemuxVideoDecoder {
       }
 
       // If we reached the end of the clip/samples and still haven't reached targetUs,
-      // flush remaining frames at the end of the clip ONCE with a safety timeout so Android never hangs
+      // flush remaining frames ONCE with a safety timeout so mobile never hangs
       if (
         !this.hasFlushedEnd &&
         this.nextFeedDtsIdx >= this.samples.length &&
@@ -558,12 +569,14 @@ class Mp4DemuxVideoDecoder {
         return null;
       }
 
-      // Prune old frames strictly older than targetUs to save mobile RAM.
-      // Keep bestFrame and all subsequent frames.
+      // Prune stale frames outside active playback direction while keeping GOP frames needed next
       const retained: VideoFrame[] = [];
       for (let i = 0; i < this.decodedFrames.length; i++) {
         const f = this.decodedFrames[i];
-        if (i < bestIdx && f.timestamp < targetUs - 35_000) {
+        const shouldPrune = isReverseSeek
+          ? i > bestIdx && f.timestamp > targetUs + 60_000
+          : i < bestIdx && f.timestamp < targetUs - 35_000;
+        if (shouldPrune) {
           try {
             f.close();
           } catch {
@@ -592,6 +605,7 @@ class Mp4DemuxVideoDecoder {
     this.decodedFrames = [];
     this.nextFeedDtsIdx = 0;
     this.hasFlushedEnd = false;
+    this.lastRequestedSec = -1;
     if (this.decoder && this.config) {
       try {
         if (this.decoder.state !== 'closed') {

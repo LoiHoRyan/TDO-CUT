@@ -1,0 +1,24 @@
+{
+  "name": "TDO CUT — Phần mềm dựng phim chuyên nghiệp",
+  "short_name": "TDO CUT",
+  "description": "Trình biên tập video đa tầng WebCodecs 4K, Keyframe, HSL Grading & Whisper AI Captions",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0D0E12",
+  "theme_color": "#00E5CC",
+  "orientation": "any",
+  "icons": [
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    },
+    {
+      "src": "/assets/logo.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

@@ -1129,7 +1129,13 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
         ctx.save();
         ctx.filter = `${combinedFilter} blur(${Math.round(14 * dpiScale)}px) brightness(65%)`.trim();
         if (drawableMediaSource) {
-          ctx.drawImage(drawableMediaSource, -w * 0.08, -h * 0.08, w * 1.16, h * 1.16);
+          const coverScale = Math.max(
+            (w * 1.12) / Math.max(1, drawableMediaWidth),
+            (h * 1.12) / Math.max(1, drawableMediaHeight)
+          );
+          const bgW = drawableMediaWidth * coverScale;
+          const bgH = drawableMediaHeight * coverScale;
+          ctx.drawImage(drawableMediaSource, (w - bgW) / 2, (h - bgH) / 2, bgW, bgH);
         } else {
           const bgGrad = ctx.createLinearGradient(0, 0, w, h);
           bgGrad.addColorStop(0, '#090D16');
@@ -1452,8 +1458,8 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
         h
       );
 
-      // Motion Tracking Yellow Target Box (Page 27)
-      if (activeVideoClip.motionTrackingActive) {
+      // Motion Tracking Yellow Target Box
+      if (activeVideoClip.motionTracking || activeVideoClip.motionTrackingActive) {
         const tx = w / 2 + (activeVideoClip.trackingTargetX || 0) * dpiScale;
         const ty = h / 2 + (activeVideoClip.trackingTargetY || 0) * dpiScale;
         const boxHalf = 48 * dpiScale;
@@ -1520,48 +1526,6 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
 
     if (isRealPipOverlay && activeOverlayClip) {
       ctx.save();
-      const ovDrag =
-        liveDragTransform && liveDragTransform.clipId === activeOverlayClip.id
-          ? liveDragTransform
-          : null;
-      const ovScale = ((ovDrag ? ovDrag.scale : activeOverlayClip.scale) ?? 48) / 100;
-      const scaledFactor = ovScale <= 1 ? ovScale * 0.55 : 0.55 + (ovScale - 1) * 1.1125;
-      const ovW = w * Math.min(5.0, Math.max(0.08, scaledFactor));
-      const ovH = h * Math.min(5.0, Math.max(0.08, scaledFactor));
-      const ovPosX = ovDrag ? ovDrag.posX : activeOverlayClip.posX ?? 380;
-      const ovPosY = ovDrag ? ovDrag.posY : activeOverlayClip.posY ?? -220;
-      const ovCenterX = w / 2 + (ovPosX / 1920) * w;
-      const ovCenterY = h / 2 + (ovPosY / 1080) * h;
-
-      overlayBoundsRef.current = {
-        clipId: activeOverlayClip.id,
-        x: (ovCenterX - ovW / 2) / w,
-        y: (ovCenterY - ovH / 2) / h,
-        w: ovW / w,
-        h: ovH / h,
-      };
-
-      ctx.globalAlpha = Math.max(0, Math.min(1, (activeOverlayClip.opacity ?? 100) / 100));
-      ctx.translate(ovCenterX, ovCenterY);
-      if (activeOverlayClip.rotation) {
-        ctx.rotate((activeOverlayClip.rotation * Math.PI) / 180);
-      }
-
-      // Spatial crop on PIP overlay if set
-      const oL = activeOverlayClip.cropLeft || 0;
-      const oT = activeOverlayClip.cropTop || 0;
-      const oR = activeOverlayClip.cropRight || 0;
-      const oB = activeOverlayClip.cropBottom || 0;
-      ctx.beginPath();
-      ctx.roundRect(
-        -ovW / 2 + (oL / 100) * ovW,
-        -ovH / 2 + (oT / 100) * ovH,
-        Math.max(12, ovW * (1 - (oL + oR) / 100)),
-        Math.max(12, ovH * (1 - (oT + oB) / 100)),
-        6 * dpiScale
-      );
-      ctx.clip();
-
       const pipVid = pipVideoElRef.current;
       const hasPipVideoFrame = Boolean(
         pipVid &&
@@ -1581,6 +1545,76 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
           )
         : null;
 
+      const pipSrcW = hasPipVideoFrame && pipVid
+        ? pipVid.videoWidth || w
+        : pipImg
+        ? pipImg.naturalWidth || w
+        : activeOverlayClip.mediaWidth || w;
+      const pipSrcH = hasPipVideoFrame && pipVid
+        ? pipVid.videoHeight || h
+        : pipImg
+        ? pipImg.naturalHeight || h
+        : activeOverlayClip.mediaHeight || h;
+
+      const ovDrag =
+        liveDragTransform && liveDragTransform.clipId === activeOverlayClip.id
+          ? liveDragTransform
+          : null;
+      const ovScale = ((ovDrag ? ovDrag.scale : activeOverlayClip.scale) ?? 48) / 100;
+      const scaledFactor = Math.min(5.0, Math.max(0.08, ovScale <= 1 ? ovScale * 0.55 : 0.55 + (ovScale - 1) * 1.1125));
+      const ovMaxW = w * scaledFactor;
+      const ovMaxH = h * scaledFactor;
+      const pipContained = computeObjectFitContainRect(ovMaxW, ovMaxH, Math.max(1, pipSrcW), Math.max(1, pipSrcH));
+      const ovW = pipContained.width;
+      const ovH = pipContained.height;
+
+      const ovElapsed = Math.max(0, playheadSec - activeOverlayClip.startTime);
+      const ovAnim = computeAnimationTransform(activeOverlayClip, playheadSec, ovElapsed, ovW, ovH);
+      const ovPosX = ovDrag ? ovDrag.posX : activeOverlayClip.posX ?? 380;
+      const ovPosY = ovDrag ? ovDrag.posY : activeOverlayClip.posY ?? -220;
+      const ovCenterX = w / 2 + (ovPosX / 1920) * w + ovAnim.offsetX;
+      const ovCenterY = h / 2 + (ovPosY / 1080) * h + ovAnim.offsetY;
+
+      overlayBoundsRef.current = {
+        clipId: activeOverlayClip.id,
+        x: (ovCenterX - ovW / 2) / w,
+        y: (ovCenterY - ovH / 2) / h,
+        w: ovW / w,
+        h: ovH / h,
+      };
+
+      ctx.globalAlpha = Math.max(
+        0,
+        Math.min(1, ((activeOverlayClip.opacity ?? 100) / 100) * ovAnim.alphaMult)
+      );
+      ctx.translate(ovCenterX, ovCenterY);
+      const ovRotDeg = (activeOverlayClip.rotation || 0) + ovAnim.rotDeg;
+      if (ovRotDeg !== 0) {
+        ctx.rotate((ovRotDeg * Math.PI) / 180);
+      }
+      if (ovAnim.scaleMult !== 1) {
+        ctx.scale(ovAnim.scaleMult, ovAnim.scaleMult);
+      }
+
+      // Spatial crop + Mask clip on PIP overlay
+      const oL = activeOverlayClip.cropLeft || 0;
+      const oT = activeOverlayClip.cropTop || 0;
+      const oR = activeOverlayClip.cropRight || 0;
+      const oB = activeOverlayClip.cropBottom || 0;
+      ctx.beginPath();
+      ctx.roundRect(
+        -ovW / 2 + (oL / 100) * ovW,
+        -ovH / 2 + (oT / 100) * ovH,
+        Math.max(12, ovW * (1 - (oL + oR) / 100)),
+        Math.max(12, ovH * (1 - (oT + oB) / 100)),
+        6 * dpiScale
+      );
+      ctx.clip();
+
+      const ovFilter = buildClipCanvasFilterString(activeOverlayClip, globalAdjustments);
+      if (ovFilter) ctx.filter = ovFilter;
+      ctx.scale(activeOverlayClip.flipH ? -1 : 1, activeOverlayClip.flipV ? -1 : 1);
+
       if (hasPipVideoFrame && pipVid) {
         ctx.drawImage(pipVid, -ovW / 2, -ovH / 2, ovW, ovH);
       } else if (pipImg) {
@@ -1599,12 +1633,12 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
         ctx.fillText(`▣ PIP: ${activeOverlayClip.name}`, 0, 4 * dpiScale);
       }
 
-      ctx.strokeStyle =
-        showCanvasBoundingBox && selectedClipId === activeOverlayClip.id && !isHighResExport
-          ? '#00CAE0'
-          : 'rgba(255,255,255,0.85)';
-      ctx.lineWidth = (showCanvasBoundingBox && selectedClipId === activeOverlayClip.id && !isHighResExport ? 3 : 1.8) * dpiScale;
-      ctx.strokeRect(-ovW / 2, -ovH / 2, ovW, ovH);
+      if (showCanvasBoundingBox && selectedClipId === activeOverlayClip.id && !isHighResExport) {
+        ctx.filter = 'none';
+        ctx.strokeStyle = '#00CAE0';
+        ctx.lineWidth = 3 * dpiScale;
+        ctx.strokeRect(-ovW / 2, -ovH / 2, ovW, ovH);
+      }
       ctx.restore();
     }
 

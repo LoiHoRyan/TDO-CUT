@@ -73,6 +73,8 @@ import {
   computeCrossfadeGainsAtSeam,
   repairOverlappingTrackClips,
   validateTimelineIntegrity,
+  exportTimelineToEdl,
+  exportSubtitlesToVtt,
   TimelineClip,
 } from './timelineEngine';
 
@@ -2192,6 +2194,23 @@ test('repairOverlappingTrackClips fixes negative starts, invalid durations, and 
   assert.equal(clean[0].duration, 0.1);
   assert.equal(clean[1].startTime, 0.1);
   assert.equal(validateTimelineIntegrity(clean).valid, true);
+});
+
+test('exportTimelineToEdl and exportSubtitlesToVtt emit standard CMX 3600 EDL and WebVTT formats', () => {
+  const clips = [
+    createDefaultClip({ id: 'v1', name: 'IntroCam.mp4', trackIndex: 0, startTime: 0, duration: 3, sourceIn: 1 }),
+    createDefaultClip({ id: 's1', name: 'Sub 1', trackIndex: 7, startTime: 0.5, duration: 2.0, subtitleText: 'Xin chào' }),
+  ];
+  const edl = exportTimelineToEdl(clips, 'Vlog Tet', 30);
+  assert.ok(edl.includes('TITLE: VLOG TET'));
+  assert.ok(edl.includes('FCM: NON-DROP FRAME'));
+  assert.ok(edl.includes('* FROM CLIP NAME: IntroCam.mp4'));
+  assert.ok(edl.includes('00:00:01:00 00:00:04:00 00:00:00:00 00:00:03:00'));
+
+  const vtt = exportSubtitlesToVtt(clips);
+  assert.ok(vtt.startsWith('WEBVTT'));
+  assert.ok(vtt.includes('00:00:00.500 --> 00:00:02.500'));
+  assert.ok(vtt.includes('Xin chào'));
 });
 
 

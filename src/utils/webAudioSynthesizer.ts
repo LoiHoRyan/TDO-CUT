@@ -78,7 +78,6 @@ function synthesizeSamples(type: SfxPresetType, sampleRate: number, duration: nu
 
   // Pre-track phase accumulators for smooth FM / pitch sweeps
   let phase1 = 0;
-  let phase2 = 0;
   let lpState = 0;
   let bpState = 0;
 

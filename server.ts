@@ -844,12 +844,6 @@ async function startServer() {
         );
         const minRateKbps = Math.round(targetKbps * 0.75);
         const bufSizeKbps = Math.round(targetKbps * 2.0);
-        const effectiveCrf =
-          meta.bitrateMode === 'higher'
-            ? 15
-            : meta.bitrateMode === 'lower'
-            ? 20
-            : Math.max(15, Math.min(18, Number(meta.crf || 17)));
         const maxDim = Math.max(safeW, safeH);
 
         // Check whether any input video actually requires 10-bit HLG/PQ HDR -> SDR conversion

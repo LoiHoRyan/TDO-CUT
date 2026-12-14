@@ -807,9 +807,7 @@ async function mixProjectAudioOffline(
     if (!buf || buf.duration <= 0) continue;
 
     try {
-      const vFx = clip.voiceEffect || clip.voiceChanger || 'none';
-      const pitchMult = vFx === 'chipmunk' ? 1.32 : vFx === 'deep' ? 0.82 : 1.0;
-      const spd = Math.max(0.25, Math.min(4.0, (clip.speed || 1.0) * pitchMult));
+      const spd = Math.max(0.25, Math.min(4.0, clip.speed || 1.0));
       let vol = Math.max(0, Math.min(2, (clip.volume ?? 100) / 100));
       if (clip.audioDucking && speechActiveClips.length > 0) {
         const overlapsSpeech = speechActiveClips.some(
@@ -830,8 +828,23 @@ async function mixProjectAudioOffline(
       if (sourcePlayDur <= 0 || clipStart >= totalDurationSec) continue;
 
       const sourceNode = offlineCtx.createBufferSource();
-      sourceNode.buffer = buf;
-      sourceNode.playbackRate.value = spd;
+      if (clip.reversed) {
+        const startFrame = Math.max(0, Math.floor(sourceIn * buf.sampleRate));
+        const sliceFrames = Math.max(1, Math.min(buf.length - startFrame, Math.floor(sourcePlayDur * buf.sampleRate)));
+        const revBuf = offlineCtx.createBuffer(buf.numberOfChannels, sliceFrames, buf.sampleRate);
+        for (let ch = 0; ch < buf.numberOfChannels; ch++) {
+          const srcCh = buf.getChannelData(ch);
+          const dstCh = revBuf.getChannelData(ch);
+          for (let i = 0; i < sliceFrames; i++) {
+            dstCh[i] = srcCh[startFrame + sliceFrames - 1 - i];
+          }
+        }
+        sourceNode.buffer = revBuf;
+        sourceNode.playbackRate.value = spd;
+      } else {
+        sourceNode.buffer = buf;
+        sourceNode.playbackRate.value = spd;
+      }
 
       const gainNode = offlineCtx.createGain();
 
@@ -866,7 +879,7 @@ async function mixProjectAudioOffline(
       });
       gainNode.connect(offlineCtx.destination);
 
-      sourceNode.start(clipStart, sourceIn, sourcePlayDur);
+      sourceNode.start(clipStart, clip.reversed ? 0 : sourceIn, sourcePlayDur);
     } catch (e) {
       console.warn('[mixProjectAudioOffline] Failed to schedule clip:', clip.id, e);
     }
@@ -3470,6 +3483,26 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
             candidateEncoderConfigs.push(swFallbackCfg);
           }
 
+          const rewindPreloadedVideos = () => {
+            preloadedVideos.forEach((entry) => {
+              try {
+                if (entry.activeBitmap) {
+                  entry.activeBitmap.close();
+                  entry.activeBitmap = null;
+                }
+                if (entry.activeFrame) {
+                  try { entry.activeFrame.close(); } catch {}
+                  entry.activeFrame = null;
+                }
+                if (entry.mp4Decoder) {
+                  entry.mp4Decoder.reset();
+                }
+                entry.el.pause();
+                entry.el.currentTime = 0;
+              } catch {}
+            });
+          };
+
           for (const encCfg of candidateEncoderConfigs) {
             if (abortExportRef.current || webCodecsVariantDone) break;
 
@@ -3788,6 +3821,7 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
               if (videoEncoder.state !== 'closed') videoEncoder.close();
             } catch {}
             activeVideoEncoderRef.current = null;
+            rewindPreloadedVideos();
             continue;
           }
 
@@ -3810,6 +3844,7 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
 
           if (abortExportRef.current) break;
           if (videoEncoderError) {
+            rewindPreloadedVideos();
             continue;
           }
 
@@ -3817,6 +3852,7 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
 
           const mp4Blob = new Blob([muxerTarget.buffer], { type: 'video/mp4' });
           if (mp4Blob.size < 1024) {
+            rewindPreloadedVideos();
             continue;
           }
           const url = URL.createObjectURL(mp4Blob);
@@ -3840,23 +3876,7 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
           webCodecsVariantDone = true;
 
           // Rewind preloaded videos for next variant
-          preloadedVideos.forEach((entry) => {
-            try {
-              if (entry.activeBitmap) {
-                entry.activeBitmap.close();
-                entry.activeBitmap = null;
-              }
-              if (entry.activeFrame) {
-                try { entry.activeFrame.close(); } catch {}
-                entry.activeFrame = null;
-              }
-              if (entry.mp4Decoder) {
-                entry.mp4Decoder.reset();
-              }
-              entry.el.pause();
-              entry.el.currentTime = 0;
-            } catch {}
-          });
+          rewindPreloadedVideos();
 
           if (!isMobile) {
             const a = document.createElement('a');

@@ -1693,3 +1693,45 @@ export function drawFilmGrainOverlay(
     }
   }
 }
+
+export interface SplitCompareRect {
+  dividerX: number;
+  leftWidth: number;
+  rightX: number;
+  rightWidth: number;
+}
+
+export function computeSplitCompareClipRect(
+  canvasWidth: number,
+  splitPercent: number
+): SplitCompareRect {
+  const safeW = Math.max(1, canvasWidth);
+  const ratio = Math.max(0.05, Math.min(0.95, (Number.isFinite(splitPercent) ? splitPercent : 50) / 100));
+  const dividerX = Math.round(safeW * ratio);
+  return {
+    dividerX,
+    leftWidth: dividerX,
+    rightX: dividerX,
+    rightWidth: Math.max(0, safeW - dividerX),
+  };
+}
+
+/**
+ * Clips canvas region for Left (original ungraded) or Right (graded) split-view wipe comparison.
+ */
+export function applySplitBeforeAfterClip(
+  ctx: CanvasRenderingContext2D,
+  canvasWidth: number,
+  canvasHeight: number,
+  splitPercent: number,
+  side: 'before' | 'after'
+): void {
+  const rect = computeSplitCompareClipRect(canvasWidth, splitPercent);
+  ctx.beginPath();
+  if (side === 'before') {
+    ctx.rect(0, 0, rect.leftWidth, canvasHeight);
+  } else {
+    ctx.rect(rect.rightX, 0, rect.rightWidth, canvasHeight);
+  }
+  ctx.clip();
+}

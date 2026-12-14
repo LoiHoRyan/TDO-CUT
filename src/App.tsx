@@ -147,6 +147,7 @@ import {
   PreviewQualityOption,
 } from './components/VideoPreviewCanvas';
 import { parseCubeLutToAdjustment } from './utils/canvasEffects';
+import { revokeDetachedBlobUrls } from './utils/objectUrlRegistry';
 import { warmUpBackgroundSegmenter } from './utils/backgroundCutout';
 import { MultiTrackTimeline } from './components/MultiTrackTimeline';
 import { MobileWorkstation } from './components/MobileWorkstation';
@@ -2264,6 +2265,16 @@ export default function App() {
 
     if (deletedCardCount === 0 && deletedClipCount === 0) return;
 
+    const candidateUrls = [
+      ...mediaCards.map((m) => m.mediaUrl),
+      ...clips.map((c) => c.mediaUrl),
+    ];
+    const retainedUrls = [
+      ...remainingMediaCards.map((m) => m.mediaUrl),
+      ...remainingClips.map((c) => c.mediaUrl),
+    ];
+    revokeDetachedBlobUrls(candidateUrls, retainedUrls);
+
     setMediaCards(remainingMediaCards);
     commitClips(remainingClips);
 
@@ -3823,8 +3834,21 @@ export default function App() {
     const canvas = previewCanvasRef.current;
     if (!canvas) return;
     try {
-      const dataUrl = canvas.toDataURL('image/png');
-      setCoverDataUrl(dataUrl);
+      const fullPngUrl = canvas.toDataURL('image/png');
+      let thumbJpegUrl = fullPngUrl;
+      const maxEdge = 720;
+      if (canvas.width > 0 && canvas.height > 0) {
+        const scale = Math.min(1, maxEdge / Math.max(canvas.width, canvas.height));
+        const thumbCanvas = document.createElement('canvas');
+        thumbCanvas.width = Math.max(2, Math.round(canvas.width * scale));
+        thumbCanvas.height = Math.max(2, Math.round(canvas.height * scale));
+        const tCtx = thumbCanvas.getContext('2d');
+        if (tCtx) {
+          tCtx.drawImage(canvas, 0, 0, thumbCanvas.width, thumbCanvas.height);
+          thumbJpegUrl = thumbCanvas.toDataURL('image/jpeg', 0.84);
+        }
+      }
+      setCoverDataUrl(thumbJpegUrl);
       const snapName = `Snapshot_${playheadSec.toFixed(1)}s.png`;
       setMediaCards((prev) => [
         {
@@ -3835,13 +3859,13 @@ export default function App() {
           type: 'video',
           added: false,
           gradient: 'linear-gradient(135deg, #00CAE0 0%, #0284C7 100%)',
-          mediaUrl: dataUrl,
-          thumbnailUrl: dataUrl,
+          mediaUrl: fullPngUrl,
+          thumbnailUrl: thumbJpegUrl,
         },
         ...prev,
       ]);
       const a = document.createElement('a');
-      a.href = dataUrl;
+      a.href = fullPngUrl;
       a.download = `${projectName.replace(/\s+/g, '_')}_${snapName}`;
       a.click();
       showToast('Đã chụp ảnh tĩnh .PNG, lưu vào Kho Phương tiện và tải xuống!');

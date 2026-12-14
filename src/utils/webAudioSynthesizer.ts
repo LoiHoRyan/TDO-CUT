@@ -643,8 +643,24 @@ class WebAudioEngine {
     }
   }
 
+  private sfxBlobUrlCache = new Map<string, string>();
+  private activeSfxSource: AudioBufferSourceNode | null = null;
+
+  public stopSfxPreview(): void {
+    if (this.activeSfxSource) {
+      try {
+        this.activeSfxSource.stop();
+        this.activeSfxSource.disconnect();
+      } catch {
+        // Ignore already stopped source
+      }
+      this.activeSfxSource = null;
+    }
+  }
+
   public playSfx(type: SfxPresetType, volumeRatioOrPercent: number = 1): void {
     try {
+      this.stopSfxPreview();
       const ctx = this.ensureContext();
       const item = SFX_LIBRARY.find((s) => s.id === type);
       const previewDur = item ? Math.min(3.0, Math.max(0.45, item.durationSec)) : 1.0;
@@ -656,6 +672,12 @@ class WebAudioEngine {
 
       const src = ctx.createBufferSource();
       src.buffer = audioBuf;
+      this.activeSfxSource = src;
+      src.onended = () => {
+        if (this.activeSfxSource === src) {
+          this.activeSfxSource = null;
+        }
+      };
 
       const gain = ctx.createGain();
       const normalized =
@@ -677,6 +699,8 @@ class WebAudioEngine {
   }
 
   public generateSfxWavBlobUrl(type: SfxPresetType): string {
+    const cached = this.sfxBlobUrlCache.get(type);
+    if (cached) return cached;
     const sampleRate = 22050;
     const item = SFX_LIBRARY.find((s) => s.id === type);
     const duration = item ? Math.min(8.5, Math.max(0.45, item.durationSec)) : 1.0;
@@ -710,7 +734,9 @@ class WebAudioEngine {
     }
 
     const blob = new Blob([buffer], { type: 'audio/wav' });
-    return URL.createObjectURL(blob);
+    const url = URL.createObjectURL(blob);
+    this.sfxBlobUrlCache.set(type, url);
+    return url;
   }
 }
 

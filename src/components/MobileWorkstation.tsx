@@ -182,6 +182,16 @@ export type MobileDrawerType =
   | 'volume'
   | null;
 
+function triggerHapticFeedback(durationMs: number = 12): void {
+  try {
+    if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+      navigator.vibrate(durationMs);
+    }
+  } catch {
+    // Ignore haptic error on unsupported devices
+  }
+}
+
 export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
   clips,
   timelineTracks,
@@ -897,13 +907,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
 
     if (longPressTimerRef.current) clearTimeout(longPressTimerRef.current);
     longPressTimerRef.current = setTimeout(() => {
-      try {
-        if (typeof navigator !== 'undefined' && navigator.vibrate) {
-          navigator.vibrate(30);
-        }
-      } catch {
-        // Ignore
-      }
+      triggerHapticFeedback(30);
       isReorderingRef.current = true;
       setIsReordering(true);
       reorderDraggingClipIdRef.current = clip.id;
@@ -1010,13 +1014,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
         setReorderClips(next);
         reorderSlotStartXRef.current =
           rect.left + halfWidth - scrollEl.scrollLeft + targetIdx * cardStep + reorderGrabOffsetXRef.current;
-        try {
-          if (typeof navigator !== 'undefined' && navigator.vibrate) {
-            navigator.vibrate(25);
-          }
-        } catch {
-          // Ignore
-        }
+        triggerHapticFeedback(25);
       }
       setReorderFingerOffsetX(fx - reorderSlotStartXRef.current);
     });
@@ -1152,9 +1150,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
       isUnlocked = true;
       setActiveLongPressClipId(clip.id);
       isDraggingTimeline.current = false;
-      try {
-        navigator.vibrate?.(40);
-      } catch {}
+      triggerHapticFeedback(40);
     }, 500);
 
     const onTouchMove = (ev: TouchEvent) => {
@@ -1183,12 +1179,12 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
       for (const sp of snapPoints) {
         if (Math.abs(newStart - sp) <= snapThreshold) {
           newStart = sp;
-          try { navigator.vibrate?.(12); } catch {}
+          triggerHapticFeedback(12);
           break;
         }
         if (Math.abs(newStart + clip.duration - sp) <= snapThreshold) {
           newStart = Math.max(0, sp - clip.duration);
-          try { navigator.vibrate?.(12); } catch {}
+          triggerHapticFeedback(12);
           break;
         }
       }
@@ -1330,7 +1326,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
               newStart = sp;
               newDur = Math.max(0.3, origDuration - snapAdj);
               newSourceIn = Math.max(0, sourceIn + snapAdj * speed);
-              try { navigator.vibrate?.(12); } catch {}
+              triggerHapticFeedback(12);
             }
             break;
           }
@@ -1358,7 +1354,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
             const snappedDur = sp - clip.startTime;
             if (snappedDur >= 0.3 && snappedDur <= maxAllowedDur) {
               clampedDur = snappedDur;
-              try { navigator.vibrate?.(12); } catch {}
+              triggerHapticFeedback(12);
             }
             break;
           }
@@ -1497,9 +1493,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
       isUnlocked = true;
       setActiveLongPressClipId(clip.id);
       isDraggingTimeline.current = false;
-      try {
-        navigator.vibrate?.(40);
-      } catch {}
+      triggerHapticFeedback(40);
     }, 500);
 
     const onTouchMove = (ev: TouchEvent) => {
@@ -1527,12 +1521,12 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
       for (const sp of snapPoints) {
         if (Math.abs(newStart - sp) <= snapThreshold) {
           newStart = sp;
-          try { navigator.vibrate?.(12); } catch {}
+          triggerHapticFeedback(12);
           break;
         }
         if (Math.abs(newStart + clip.duration - sp) <= snapThreshold) {
           newStart = Math.max(0, sp - clip.duration);
-          try { navigator.vibrate?.(12); } catch {}
+          triggerHapticFeedback(12);
           break;
         }
       }
@@ -1664,7 +1658,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
             if (snapAdj >= minDelta && snapAdj <= maxDelta) {
               newStart = sp;
               newDur = Math.max(0.3, origDuration - snapAdj);
-              try { navigator.vibrate?.(12); } catch {}
+              triggerHapticFeedback(12);
             }
             break;
           }
@@ -1690,7 +1684,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
             const snappedDur = sp - clip.startTime;
             if (snappedDur >= 0.3) {
               clampedDur = snappedDur;
-              try { navigator.vibrate?.(12); } catch {}
+              triggerHapticFeedback(12);
             }
             break;
           }

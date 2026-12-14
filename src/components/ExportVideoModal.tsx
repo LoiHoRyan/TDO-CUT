@@ -61,6 +61,7 @@ import {
   applyTransitionClipPath,
   renderTransitionOverlayAccent,
   renderVisualEffectOverlay,
+  applyChromaKeyToOffscreenCanvas,
 } from '../utils/canvasEffects';
 import { AspectRatioOption } from './VideoPreviewCanvas';
 import { Muxer, ArrayBufferTarget } from 'mp4-muxer';
@@ -3130,8 +3131,17 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
               expCtx.clip();
             }
 
-            const drawSrc = (activeClip.autoCutout && entry?.activeCutoutCanvas) ? entry.activeCutoutCanvas : drawable;
-            expCtx.drawImage(drawSrc, -drawRawW / 2, -drawRawH / 2, drawRawW, drawRawH);
+            const rawSrc = (activeClip.autoCutout && entry?.activeCutoutCanvas) ? entry.activeCutoutCanvas : drawable;
+            const chromaKeyed = activeClip.removeBg
+              ? applyChromaKeyToOffscreenCanvas(
+                  rawSrc,
+                  drawRawW,
+                  drawRawH,
+                  activeClip.chromaColor || 'green',
+                  activeClip.chromaTolerance ?? 25
+                )
+              : null;
+            expCtx.drawImage(chromaKeyed || rawSrc, -drawRawW / 2, -drawRawH / 2, drawRawW, drawRawH);
             expCtx.restore();
 
             if (isTransActive) {

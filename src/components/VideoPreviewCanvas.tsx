@@ -40,6 +40,7 @@ import {
   applyTransitionClipPath,
   renderTransitionOverlayAccent,
   renderVisualEffectOverlay,
+  applyChromaKeyToOffscreenCanvas,
 } from '../utils/canvasEffects';
 import { webAudioEngine } from '../utils/webAudioSynthesizer';
 
@@ -1333,7 +1334,21 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
         );
       }
 
-      if (activeCutoutCanvas) {
+      const activeClipRawSource = activeCutoutCanvas || drawableMediaSource || fallbackThumbImg;
+      const chromaKeyedCanvas =
+        activeVideoClip.removeBg && activeClipRawSource
+          ? applyChromaKeyToOffscreenCanvas(
+              activeClipRawSource,
+              drawW,
+              drawH,
+              activeVideoClip.chromaColor || 'green',
+              activeVideoClip.chromaTolerance ?? 25
+            )
+          : null;
+
+      if (chromaKeyedCanvas) {
+        ctx.drawImage(chromaKeyedCanvas, -drawW / 2, -drawH / 2, drawW, drawH);
+      } else if (activeCutoutCanvas) {
         ctx.drawImage(activeCutoutCanvas, -drawW / 2, -drawH / 2, drawW, drawH);
       } else {
         if (fallbackThumbImg && drawableMediaSource !== fallbackThumbImg) {
@@ -1344,9 +1359,8 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
         }
       }
       if (drawableMediaSource || fallbackThumbImg) {
-
         // High-frequency crispness pass when Sharpen / AI Upscale / High-Res Export is active
-        const crispSource = drawableMediaSource || fallbackThumbImg;
+        const crispSource = chromaKeyedCanvas || drawableMediaSource || fallbackThumbImg;
         if (totalSharpen > 10 && crispSource) {
           ctx.save();
           ctx.globalCompositeOperation = 'overlay';
@@ -1354,27 +1368,6 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
           ctx.filter = 'contrast(145%) saturate(108%)';
           ctx.drawImage(crispSource, -drawW / 2, -drawH / 2, drawW, drawH);
           ctx.restore();
-        }
-
-        if (activeVideoClip.removeBg) {
-          try {
-            const imgData = ctx.getImageData(0, 0, w, h);
-            const data = imgData.data;
-            const isBlue = activeVideoClip.chromaColor === 'blue';
-            for (let i = 0; i < data.length; i += 4) {
-              const r = data[i];
-              const g = data[i + 1];
-              const b = data[i + 2];
-              if (!isBlue && g > 105 && g > r * 1.25 && g > b * 1.25) {
-                data[i + 3] = 20;
-              } else if (isBlue && b > 105 && b > r * 1.25 && b > g * 1.25) {
-                data[i + 3] = 20;
-              }
-            }
-            ctx.putImageData(imgData, 0, 0);
-          } catch {
-            // Ignore cross-origin pixel access
-          }
         }
       } else {
         // Clean Cinematic Studio Frame when a clip is still initializing or has no media URL (NEVER draw bar charts!)

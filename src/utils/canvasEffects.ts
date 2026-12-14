@@ -1114,3 +1114,67 @@ export function renderVisualEffectOverlay(
     ctx.restore();
   }
 }
+
+let chromaKeyScratchCanvas: HTMLCanvasElement | null = null;
+
+/**
+ * Key out green or blue screen on an isolated offscreen clip canvas so transparent background
+ * never punches through underlying blurred backdrop or already-composited layers.
+ */
+export function applyChromaKeyToOffscreenCanvas(
+  source: CanvasImageSource,
+  targetW: number,
+  targetH: number,
+  chromaColor: string = 'green',
+  tolerance: number = 25
+): HTMLCanvasElement | null {
+  if (typeof document === 'undefined' || targetW <= 0 || targetH <= 0) return null;
+  const maxWorkW = 960;
+  const scale = targetW > maxWorkW ? maxWorkW / targetW : 1;
+  const cw = Math.max(2, Math.round(targetW * scale));
+  const ch = Math.max(2, Math.round(targetH * scale));
+
+  if (!chromaKeyScratchCanvas) {
+    chromaKeyScratchCanvas = document.createElement('canvas');
+  }
+  if (chromaKeyScratchCanvas.width !== cw || chromaKeyScratchCanvas.height !== ch) {
+    chromaKeyScratchCanvas.width = cw;
+    chromaKeyScratchCanvas.height = ch;
+  }
+
+  const cCtx = chromaKeyScratchCanvas.getContext('2d', { willReadFrequently: true });
+  if (!cCtx) return null;
+
+  try {
+    cCtx.clearRect(0, 0, cw, ch);
+    cCtx.drawImage(source, 0, 0, cw, ch);
+    const imgData = cCtx.getImageData(0, 0, cw, ch);
+    const data = imgData.data;
+    const isBlue = chromaColor === 'blue';
+    const minPrimary = Math.max(55, 115 - tolerance * 0.9);
+    const ratioThreshold = Math.max(1.08, 1.38 - tolerance * 0.004);
+
+    for (let i = 0; i < data.length; i += 4) {
+      const r = data[i];
+      const g = data[i + 1];
+      const b = data[i + 2];
+      const primary = isBlue ? b : g;
+      const otherMax = isBlue ? Math.max(r, g) : Math.max(r, b);
+
+      if (primary > minPrimary && primary > otherMax * ratioThreshold) {
+        const dominance = primary - otherMax * ratioThreshold;
+        const alpha = dominance > 28 ? 0 : Math.max(0, Math.round((1 - dominance / 28) * 180));
+        data[i + 3] = Math.min(data[i + 3], alpha);
+        if (isBlue) {
+          data[i + 2] = Math.min(b, otherMax);
+        } else {
+          data[i + 1] = Math.min(g, otherMax);
+        }
+      }
+    }
+    cCtx.putImageData(imgData, 0, 0);
+    return chromaKeyScratchCanvas;
+  } catch {
+    return null;
+  }
+}

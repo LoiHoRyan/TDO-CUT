@@ -1,30 +1,26 @@
 # TDO CUT — Multimedia Video Editing Software
 
-A multi-layered video editing application featuring a 4-zone layout (Home Launcher, 9 Resource Tabs, Keyframes, Speed ​​Curves, HSL, and a Multi-Track Timeline), built on a hybrid architecture combining C++, PyQt6, and FFmpeg CLI.
+A multi-layered web and desktop video editing studio featuring a 4-zone Desktop layout, CapCut-style Mobile Workstation, 9 Resource Tabs, Keyframes, Speed Curves, HSL grading, and a Multi-Track Timeline.
 
 ## Key Features
 
-- **Multi-Track Timeline**: Supports multi-layer editing (Video, Audio, Text, Stickers, Effects) with intuitive drag-and-drop, auto-snapping, and ripple editing.
-- **Advanced Editing Toolkit**: Includes keyframe animation, speed curves, HSL color grading, image flipping, cropping, and background removal.
-- **Video Export & Project Synchronization**: Supports direct video rendering via an FFmpeg backend (`server.ts`) and exports project directory structures compatible with CapCut PC (`draft_content.json` & `draft_meta_info.json`).
-- **PyQt6 & C++ Core**: Features a desktop-based architecture (source code available in `python_src/`).
+- **Multi-Track Timeline**: Supports multi-layer editing (Video, Audio, Text, Stickers, Effects, Adjustments) with drag-and-drop, magnetic snapping, edge auto-scroll, and ripple trimming.
+- **Browser WebCodecs + Offline Audio Engine**: Renders frame-by-frame MP4 (`VideoEncoder` + `AudioEncoder` AAC/Opus + `mp4-muxer`) and offline mixed 48kHz stereo audio directly in the browser on Vercel without requiring server-side FFmpeg.
+- **AI Studio Toolkit**: Browser-side Whisper speech-to-subtitle (`@huggingface/transformers`), serverless `/api/tts` neural voiceover synthesis, MediaPipe background removal, and frame histogram scene-cut detection.
+- **Local Full-Stack & Native Companion**: Optional local Express + PostgreSQL + FFmpeg server (`server.ts`) and standalone native desktop source references (`python_src/` & `native/`).
 
-## Installation and Project Setup
+## Deployment Modes
 
-**System Requirements:** Node.js (v18+) and FFmpeg (required for server-side video rendering).
+### Vercel (Static SPA + Serverless TTS)
+- Deploys `dist/` built via `npm run build` with `api/tts.ts` as the serverless TTS function.
+- Project state and imported media blobs persist locally via IndexedDB.
 
-1. Install dependencies:
-   ```bash
-   npm install
-   ```
+### Local Development
+```bash
+npm install --legacy-peer-deps
+npm run lint
+npm test
+npm run dev
+```
 
-2. Run the development environment:
-   ```bash
-   npm run dev
-   ```
-
-3. Build for production:
-   ```bash
-   npm run build
-   ```
-   <img width="1254" height="1254" alt="logo" src="https://github.com/user-attachments/assets/5aed6702-6218-402e-8bd9-b22f4cc6c730" />
+<img width="1254" height="1254" alt="logo" src="https://github.com/user-attachments/assets/5aed6702-6218-402e-8bd9-b22f4cc6c730" />

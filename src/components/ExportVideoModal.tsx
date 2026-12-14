@@ -40,6 +40,7 @@ import {
   interpolateClipAtPlayhead,
   computeObjectFitContainRect,
   sampleSourceTimeWithSpeedCurve,
+  computeAutoDuckingGainAtTime,
   AppLanguage,
 } from '../utils/timelineEngine';
 import {
@@ -62,6 +63,7 @@ import {
   applyChromaKeyToOffscreenCanvas,
   applySelectiveColorGradingToOffscreenCanvas,
   applyBeautyRetouchToOffscreenCanvas,
+  drawFilmGrainOverlay,
 } from '../utils/canvasEffects';
 import { AspectRatioOption } from './VideoPreviewCanvas';
 import { Muxer, ArrayBufferTarget } from 'mp4-muxer';
@@ -819,12 +821,6 @@ async function mixProjectAudioOffline(
     try {
       const spd = Math.max(0.25, Math.min(4.0, clip.speed || 1.0));
       let vol = Math.max(0, Math.min(2, (clip.volume ?? 100) / 100));
-      if (clip.audioDucking && speechActiveClips.length > 0) {
-        const overlapsSpeech = speechActiveClips.some(
-          (sp) => sp.id !== clip.id && sp.startTime < clip.startTime + clip.duration && sp.startTime + sp.duration > clip.startTime
-        );
-        if (overlapsSpeech) vol *= 0.28;
-      }
       if (clip.vocalIsolation === 'remove_vocal') {
         vol *= 0.45;
       }
@@ -858,7 +854,7 @@ async function mixProjectAudioOffline(
 
       const gainNode = offlineCtx.createGain();
 
-      // Proportional fade in / fade out based on actual timeline playback duration
+      // Proportional fade in / fade out + time-accurate audio ducking automation
       const actualPlayDur = Math.min(clip.duration, sourcePlayDur / spd);
       let effectiveFadeIn = Math.max(0, clip.fadeIn || 0);
       let effectiveFadeOut = Math.max(0, clip.fadeOut || 0);
@@ -867,16 +863,38 @@ async function mixProjectAudioOffline(
         effectiveFadeIn *= factor;
         effectiveFadeOut *= factor;
       }
-      if (effectiveFadeIn > 0) {
-        gainNode.gain.setValueAtTime(0, clipStart);
-        gainNode.gain.linearRampToValueAtTime(vol, clipStart + effectiveFadeIn);
+      if (clip.audioDucking && speechActiveClips.length > 0 && actualPlayDur > 0) {
+        const stepSec = 0.1;
+        const sampleCount = Math.max(2, Math.ceil(actualPlayDur / stepSec));
+        for (let sIdx = 0; sIdx <= sampleCount; sIdx++) {
+          const relT = Math.min(actualPlayDur, sIdx * stepSec);
+          const absT = clipStart + relT;
+          let fadeMult = 1;
+          if (effectiveFadeIn > 0 && relT < effectiveFadeIn) {
+            fadeMult = relT / effectiveFadeIn;
+          } else if (effectiveFadeOut > 0 && actualPlayDur - relT < effectiveFadeOut) {
+            fadeMult = Math.max(0, (actualPlayDur - relT) / effectiveFadeOut);
+          }
+          const duckGain = computeAutoDuckingGainAtTime(clip, absT, speechActiveClips);
+          const gVal = Math.max(0, vol * fadeMult * duckGain);
+          if (sIdx === 0) {
+            gainNode.gain.setValueAtTime(gVal, absT);
+          } else {
+            gainNode.gain.linearRampToValueAtTime(gVal, absT);
+          }
+        }
       } else {
-        gainNode.gain.setValueAtTime(vol, clipStart);
-      }
-      if (effectiveFadeOut > 0) {
-        const fadeOutStart = Math.max(clipStart + effectiveFadeIn, clipStart + actualPlayDur - effectiveFadeOut);
-        gainNode.gain.setValueAtTime(vol, fadeOutStart);
-        gainNode.gain.linearRampToValueAtTime(0, clipStart + actualPlayDur);
+        if (effectiveFadeIn > 0) {
+          gainNode.gain.setValueAtTime(0, clipStart);
+          gainNode.gain.linearRampToValueAtTime(vol, clipStart + effectiveFadeIn);
+        } else {
+          gainNode.gain.setValueAtTime(vol, clipStart);
+        }
+        if (effectiveFadeOut > 0) {
+          const fadeOutStart = Math.max(clipStart + effectiveFadeIn, clipStart + actualPlayDur - effectiveFadeOut);
+          gainNode.gain.setValueAtTime(vol, fadeOutStart);
+          gainNode.gain.linearRampToValueAtTime(0, clipStart + actualPlayDur);
+        }
       }
 
       connectAudioDspChain(offlineCtx, sourceNode, gainNode, {
@@ -3286,6 +3304,14 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
               track3AdjustClip,
               w,
               h
+            );
+            drawFilmGrainOverlay(
+              expCtx,
+              w,
+              h,
+              activeClip.filmGrain || 0,
+              activeClip.halation || 0,
+              timelineSec
             );
           } else if (canvasRef.current && canvasRef.current.width > 0 && canvasRef.current.height > 0) {
             expCtx.drawImage(canvasRef.current, 0, 0, w, h);

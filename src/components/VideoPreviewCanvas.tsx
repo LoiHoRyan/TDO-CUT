@@ -1747,25 +1747,26 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
             : rawScalePct) /
             100) *
           (itemClip.flipV ? -1 : 1);
+        const itemElapsed = Math.max(0, playheadSec - itemClip.startTime);
+        const itemAnim = computeAnimationTransform(itemClip, playheadSec, itemElapsed, w, h);
         const rotDeg =
-          itemDrag && itemDrag.rotation !== undefined
+          (itemDrag && itemDrag.rotation !== undefined
             ? itemDrag.rotation
-            : interpolatedItem.rotation ?? itemClip.rotation ?? 0;
+            : interpolatedItem.rotation ?? itemClip.rotation ?? 0) + itemAnim.rotDeg;
         const itemAlpha = Math.max(
           0,
-          Math.min(1, (interpolatedItem.opacity ?? itemClip.opacity ?? 100) / 100)
+          Math.min(1, ((interpolatedItem.opacity ?? itemClip.opacity ?? 100) / 100) * itemAnim.alphaMult)
         );
 
         ctx.globalAlpha = itemAlpha;
-        if (itemClip.blendMode && itemClip.blendMode !== 'normal') {
-          ctx.globalCompositeOperation = itemClip.blendMode as GlobalCompositeOperation;
-        }
+        const ovBlend = itemClip.blendMode || 'normal';
+        ctx.globalCompositeOperation = (ovBlend === 'normal' ? 'source-over' : ovBlend) as GlobalCompositeOperation;
 
-        ctx.translate(tx, ty);
+        ctx.translate(tx + itemAnim.offsetX, ty + itemAnim.offsetY);
         if (rotDeg) {
           ctx.rotate((rotDeg * Math.PI) / 180);
         }
-        ctx.scale(scaleXFactor, scaleYFactor);
+        ctx.scale(scaleXFactor * itemAnim.scaleMult, scaleYFactor * itemAnim.scaleMult);
 
         if (isStickerOnly && itemClip.stickerEmoji) {
           const emojiSize = Math.max(
@@ -2041,7 +2042,7 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
           }
 
           if (itemClip.textShadow !== false) {
-            ctx.shadowColor = 'rgba(0,0,0,0.9)';
+            ctx.shadowColor = itemClip.textShadowColor || 'rgba(0,0,0,0.9)';
             ctx.shadowBlur = Math.max(4, Math.round(7 * dpiScale));
             ctx.shadowOffsetY = Math.max(1.5, Math.round(2.5 * dpiScale));
           }
@@ -2082,6 +2083,13 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
               const lineY = startY + idx * lineHeight;
               if (hasStroke) ctx.strokeText(l, 0, lineY);
               ctx.fillText(l, 0, lineY);
+              if (itemClip.textUnderline) {
+                const lw = ctx.measureText(l).width;
+                const ulY = lineY + Math.max(2, activeFontSize * 0.12);
+                ctx.save();
+                ctx.fillRect(-lw / 2, ulY, lw, Math.max(1.5, activeFontSize * 0.08));
+                ctx.restore();
+              }
             });
           }
 
@@ -2095,6 +2103,17 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
               boxW,
               boxH
             );
+            // Top rotation handle stem + knob matching hit-test bounds
+            const rotStemTop = -boxH / 2 - 20 * dpiScale;
+            ctx.beginPath();
+            ctx.moveTo(0, -boxH / 2);
+            ctx.lineTo(0, rotStemTop);
+            ctx.stroke();
+            ctx.fillStyle = '#00CAE0';
+            ctx.beginPath();
+            ctx.arc(0, rotStemTop, 4.5 * dpiScale, 0, Math.PI * 2);
+            ctx.fill();
+
             const corners = [
               [-boxW / 2, -boxH / 2],
               [boxW / 2, -boxH / 2],

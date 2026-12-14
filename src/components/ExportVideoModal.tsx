@@ -1375,7 +1375,7 @@ async function renderOverlayClipToSpriteData(
   ctx.fillStyle = itemClip.textColor || '#FFFFFF';
 
   if (itemClip.textShadow) {
-    ctx.shadowColor = 'rgba(0, 0, 0, 0.72)';
+    ctx.shadowColor = itemClip.textShadowColor || 'rgba(0, 0, 0, 0.72)';
     ctx.shadowBlur = Math.max(4, effectiveFontSize * 0.22);
     ctx.shadowOffsetX = Math.max(1, effectiveFontSize * 0.06);
     ctx.shadowOffsetY = Math.max(2, effectiveFontSize * 0.08);
@@ -1407,6 +1407,11 @@ async function renderOverlayClipToSpriteData(
     } else {
       if (strokeWidthPx > 0.2) ctx.strokeText(l, 0, lineY);
       ctx.fillText(l, 0, lineY);
+      if (itemClip.textUnderline) {
+        const lw = ctx.measureText(l).width;
+        const ulY = lineY + Math.max(2, effectiveFontSize * 0.45);
+        ctx.fillRect(-lw / 2, ulY, lw, Math.max(1.5, effectiveFontSize * 0.08));
+      }
     }
   });
   ctx.restore();
@@ -3228,20 +3233,39 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
               }
               usedYBoxes.push({ top: drawY, bottom: drawY + ov.frameHeight });
             }
+            const ovAnim = computeAnimationTransform(
+              ov.clip,
+              timelineSec,
+              Math.max(0, timelineSec - ov.clip.startTime),
+              w,
+              h
+            );
             const fIdx =
               ov.frameCount > 1
                 ? Math.floor((timelineSec - ov.clip.startTime) * 16) % ov.frameCount
                 : 0;
             expCtx.save();
-            expCtx.globalAlpha = Math.max(0, Math.min(1, (ovInterp.opacity ?? ov.clip.opacity ?? 100) / 100));
+            expCtx.globalAlpha = Math.max(
+              0,
+              Math.min(1, ((ovInterp.opacity ?? ov.clip.opacity ?? 100) / 100) * ovAnim.alphaMult)
+            );
+            const ovCenterX = ov.x + dx + ov.frameWidth / 2 + ovAnim.offsetX;
+            const ovCenterY = drawY + ov.frameHeight / 2 + ovAnim.offsetY;
+            expCtx.translate(ovCenterX, ovCenterY);
+            if (ovAnim.rotDeg !== 0) {
+              expCtx.rotate((ovAnim.rotDeg * Math.PI) / 180);
+            }
+            if (ovAnim.scaleMult !== 1) {
+              expCtx.scale(ovAnim.scaleMult, ovAnim.scaleMult);
+            }
             expCtx.drawImage(
               ov.img,
               fIdx * ov.frameWidth,
               0,
               ov.frameWidth,
               ov.frameHeight,
-              ov.x + dx,
-              drawY,
+              -ov.frameWidth / 2,
+              -ov.frameHeight / 2,
               ov.frameWidth,
               ov.frameHeight
             );

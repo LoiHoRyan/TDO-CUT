@@ -385,6 +385,7 @@ export interface TimelineClip {
   textStrokeWidth?: number;
   textBgColor?: string;
   textShadow?: boolean;
+  textShadowColor?: string;
   textCurveDeg?: number;  // -360 to 360
   colorHex: string;
   thumbnailSeed?: number;

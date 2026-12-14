@@ -68,6 +68,7 @@ import {
   getFlagGraphicDataUrl,
   extractFlagIsoCode,
   resolveDefaultTextFontSizeByAspectRatio,
+  computeClipWaveformBars,
 } from '../utils/timelineEngine';
 import {
   SFX_LIBRARY,
@@ -2572,7 +2573,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                           e.stopPropagation();
                           onSelectClip(clip.id);
                         }}
-                        className={`absolute h-7 rounded-[3px] border flex items-center px-1.5 gap-1.5 text-[9px] font-semibold truncate cursor-grab active:cursor-grabbing shadow-xs ${
+                        className={`overflow-hidden absolute h-7 rounded-[3px] border flex items-center px-1.5 gap-1.5 text-[9px] font-semibold truncate cursor-grab active:cursor-grabbing shadow-xs ${
                           activeLongPressClipId === clip.id
                             ? 'scale-[1.03] ring-2 ring-[#00CAE0] shadow-xl shadow-cyan-500/40 z-30 bg-[#0284C7] text-white transition-none'
                             : isSelected
@@ -2580,6 +2581,26 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                             : 'bg-[#0284C7]/30 border-[#0284C7] text-[#38BDF8] transition-transform duration-150'
                         }`}
                       >
+                        {/* Scaled Audio Amplitude Waveform Background */}
+                        <div className="absolute inset-x-1 bottom-0.5 h-3 flex items-end gap-[1px] pointer-events-none opacity-65 overflow-hidden">
+                          {(() => {
+                            const barCount = Math.min(80, Math.max(8, Math.floor(clipWidth / 3)));
+                            return computeClipWaveformBars(clip, barCount, Boolean(clip.muted), 0, barCount).map(
+                              (amp, bIdx) => (
+                                <span
+                                  key={bIdx}
+                                  style={{ height: `${Math.max(10, Math.round(amp * 100))}%` }}
+                                  className={`w-[1.5px] shrink-0 rounded-t-[0.5px] ${
+                                    clip.muted || (clip.volume ?? 100) === 0
+                                      ? 'bg-slate-400/45'
+                                      : 'bg-sky-300'
+                                  }`}
+                                />
+                              )
+                            );
+                          })()}
+                        </div>
+
                         {/* Left Trim Handle for Audio */}
                         {isSelected && (
                           <div

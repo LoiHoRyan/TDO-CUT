@@ -44,6 +44,9 @@ interface VideoSegmentMeta {
   posY?: number;
   rotation?: number;
   opacity?: number;
+  warmth?: number;
+  vignette?: number;
+  filterPreset?: string;
   cropLeft?: number;
   cropTop?: number;
   cropRight?: number;
@@ -1001,6 +1004,17 @@ async function startServer() {
             if (bri !== 0 || con !== 1 || sat !== 1) {
               vChain.push(`eq=brightness=${bri}:contrast=${con}:saturation=${sat}`);
             }
+            const warm = Math.max(-100, Math.min(100, Number(seg.warmth || 0)));
+            if (Math.abs(warm) > 1) {
+              const rs = Number((warm / 280).toFixed(3));
+              const bs = Number((-warm / 280).toFixed(3));
+              vChain.push(`colorbalance=rs=${rs}:rm=${rs}:bs=${bs}:bm=${bs}`);
+            }
+            const vig = Number(seg.vignette || 0);
+            if (vig > 2) {
+              const angleRad = Math.min(1.35, 0.25 + (vig / 100) * 1.1).toFixed(3);
+              vChain.push(`vignette=angle=${angleRad}`);
+            }
             if (seg.transitionType && seg.transitionType !== 'none') {
               const tDur = Math.max(0.15, Math.min(outDur * 0.5, Number(seg.transitionDuration || 0.5)));
               vChain.push(`fade=t=in:st=0:d=${tDur.toFixed(2)}`);
@@ -1159,6 +1173,84 @@ async function startServer() {
               '48000',
               '-ac',
               '2'
+            );
+          } else if (meta.codec === 'hevc') {
+            ffArgs.push(
+              '-c:v',
+              'libx265',
+              '-preset',
+              'medium',
+              '-tag:v',
+              'hvc1',
+              '-b:v',
+              `${Math.round(targetKbps * 0.78)}k`,
+              '-maxrate',
+              `${Math.round(targetKbps * 1.05)}k`,
+              '-bufsize',
+              `${bufSizeKbps}k`,
+              '-g',
+              String(safeFps),
+              '-start_at_zero',
+              '-avoid_negative_ts',
+              'make_zero',
+              '-pix_fmt',
+              'yuv420p',
+              '-c:a',
+              'aac',
+              '-b:a',
+              '320k',
+              '-ar',
+              '48000',
+              '-ac',
+              '2',
+              '-movflags',
+              '+faststart'
+            );
+          } else if (meta.codec === 'av1') {
+            ffArgs.push(
+              '-c:v',
+              'libsvtav1',
+              '-preset',
+              '6',
+              '-b:v',
+              `${Math.round(targetKbps * 0.68)}k`,
+              '-g',
+              String(safeFps * 2),
+              '-start_at_zero',
+              '-avoid_negative_ts',
+              'make_zero',
+              '-pix_fmt',
+              'yuv420p',
+              '-c:a',
+              'aac',
+              '-b:a',
+              '256k',
+              '-ar',
+              '48000',
+              '-ac',
+              '2',
+              '-movflags',
+              '+faststart'
+            );
+          } else if (meta.codec === 'prores4444') {
+            ffArgs.push(
+              '-c:v',
+              'prores_ks',
+              '-profile:v',
+              '4',
+              '-pix_fmt',
+              'yuva444p10le',
+              '-start_at_zero',
+              '-avoid_negative_ts',
+              'make_zero',
+              '-c:a',
+              'pcm_s16le',
+              '-ar',
+              '48000',
+              '-ac',
+              '2',
+              '-movflags',
+              '+faststart'
             );
           } else {
             // Studio Master High-Profile H.264 + CABAC + In-Loop Deblocking + 8x8DCT + AQ-Mode 2 + AAC-LC 48kHz Stereo 320k

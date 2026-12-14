@@ -976,7 +976,19 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
       activeVideoClip?.flipH ? 1 : 0
     }:${activeVideoClip?.flipV ? 1 : 0}:${activeVideoClip?.brightness || 0}:${
       activeVideoClip?.contrast || 0
-    }:${activeVideoClip?.saturation || 0}:${effectiveFilterPreset}:${effectiveVisualEffect}:${
+    }:${activeVideoClip?.saturation || 0}:${activeVideoClip?.opacity ?? 100}:${
+      activeVideoClip?.blendMode || 'normal'
+    }:${activeVideoClip?.maskType || 'none'}:${activeVideoClip?.maskInvert ? 1 : 0}:${
+      activeVideoClip?.blurBg ? 1 : 0
+    }:${activeVideoClip?.removeBg ? 1 : 0}:${activeVideoClip?.autoCutout ? 1 : 0}:${
+      activeVideoClip?.warmth || 0
+    }:${activeVideoClip?.tint || 0}:${activeVideoClip?.hslHue || 0}:${
+      activeVideoClip?.hslSat || 0
+    }:${activeVideoClip?.hslBri || 0}:${activeVideoClip?.vignette || 0}:${
+      activeVideoClip?.reversed ? 1 : 0
+    }:${blurredPadding916 ? 1 : 0}:${videoFrameReadyTick}:${
+      globalAdjustments?.enabled ? `${globalAdjustments.brightness}_${globalAdjustments.contrast}_${globalAdjustments.saturation}_${globalAdjustments.warmth}_${globalAdjustments.vignette}` : '0'
+    }:${effectiveFilterPreset}:${effectiveVisualEffect}:${
       activeVideoClip?.transitionType || 'none'
     }:${videoTrackHidden ? 1 : 0}`;
 
@@ -1071,6 +1083,7 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
       const cachedVideoFrame =
         !activeVidSource &&
         activeVideoClip.mediaUrl &&
+        lastValidVideoUrlRef.current === activeVideoClip.mediaUrl &&
         lastValidVideoFrameCanvasRef.current &&
         lastValidVideoFrameCanvasRef.current.width > 0
           ? lastValidVideoFrameCanvasRef.current

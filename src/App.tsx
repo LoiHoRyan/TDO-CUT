@@ -143,7 +143,7 @@ import {
   AspectRatioOption,
   PreviewQualityOption,
 } from './components/VideoPreviewCanvas';
-import { parseCubeLutToAdjustment } from './utils/canvasEffects';
+import { parseCubeLutToAdjustment, CINEMATIC_LUT_LOOKS } from './utils/canvasEffects';
 import { revokeDetachedBlobUrls } from './utils/objectUrlRegistry';
 import { warmUpBackgroundSegmenter } from './utils/backgroundCutout';
 import { MultiTrackTimeline } from './components/MultiTrackTimeline';
@@ -11297,6 +11297,34 @@ export default function App() {
                           />
                         </label>
 
+                        {currentClip.audioDucking && (
+                          <div className="flex items-center justify-between gap-2 px-1.5 py-1 bg-[#1B1C22] rounded border border-[#2C2D38]">
+                            <span className="text-[10px] text-[#A1A1AA]">Độ nén nhạc ({currentClip.duckingDepthPercent ?? 72}%)</span>
+                            <input
+                              type="range"
+                              min={20}
+                              max={90}
+                              value={currentClip.duckingDepthPercent ?? 72}
+                              onChange={(e) =>
+                                updateSelectedClipProp('duckingDepthPercent', Number(e.target.value))
+                              }
+                              className="w-24 accent-[#00CAE0] h-1"
+                            />
+                          </div>
+                        )}
+
+                        <label className="flex items-center justify-between p-1.5 bg-[#222228] rounded cursor-pointer">
+                          <span>Chuyển âm Equal-Power (Mượt chuyển cảnh)</span>
+                          <input
+                            type="checkbox"
+                            checked={currentClip.equalPowerCrossfade !== false}
+                            onChange={(e) =>
+                              updateSelectedClipProp('equalPowerCrossfade', e.target.checked)
+                            }
+                            className="accent-[#00CAE0]"
+                          />
+                        </label>
+
                         <div className="flex items-center justify-between pt-1">
                           <span className="text-[#A1A1AA]">Tách giọng AI:</span>
                           <select
@@ -11591,46 +11619,124 @@ export default function App() {
                           ))}
                         </div>
 
-                        {adjustSubTab === 'basic' &&
-                          (
-                            [
-                              { key: 'brightness', label: 'Độ sáng', min: -100, max: 100 },
-                              { key: 'contrast', label: 'Tương phản', min: -100, max: 100 },
-                              { key: 'saturation', label: 'Bão hòa', min: -100, max: 100 },
-                              { key: 'warmth', label: 'Nhiệt độ màu', min: -100, max: 100 },
-                              { key: 'tint', label: 'Sắc thái', min: -100, max: 100 },
-                              { key: 'highlight', label: 'Vùng sáng', min: -100, max: 100 },
-                              { key: 'shadow', label: 'Vùng tối', min: -100, max: 100 },
-                              { key: 'sharpen', label: 'Độ sắc nét', min: -100, max: 100 },
-                              { key: 'vignette', label: 'Viền tối', min: -100, max: 100 },
-                            ] as const
-                          ).map((adj) => (
-                            <div
-                              key={adj.key}
-                              className="flex items-center justify-between gap-1.5"
-                            >
-                              <span className="text-[#A1A1AA] w-20 shrink-0 truncate">{adj.label}</span>
-                              <input
-                                type="range"
-                                min={adj.min}
-                                max={adj.max}
-                                value={(currentClip[adj.key] as number) ?? 0}
-                                onChange={(e) =>
-                                  updateSelectedClipProp(adj.key, Number(e.target.value))
-                                }
-                                className="flex-1 min-w-0 accent-[#00CAE0] h-1"
-                              />
-                              <NumericBoxWithSteppers
-                                value={(currentClip[adj.key] as number) ?? 0}
-                                min={adj.min}
-                                max={adj.max}
-                                step={1}
-                                widthClass="w-16"
-                                ariaLabel={adj.label}
-                                onChange={(val) => updateSelectedClipProp(adj.key, val)}
-                              />
+                        {adjustSubTab === 'basic' && (
+                          <div className="space-y-2">
+                            <div className="p-2 rounded bg-[#181920] border border-[#27272F] space-y-1.5">
+                              <div className="flex items-center justify-between text-[10px] text-[#A1A1AA]">
+                                <span>Mẫu màu điện ảnh (.CUBE LUT Looks)</span>
+                                {currentClip.lutLookId && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      commitClips(
+                                        (prev) =>
+                                          prev.map((c) =>
+                                            c.id === currentClip.id
+                                              ? {
+                                                  ...c,
+                                                  lutLookId: undefined,
+                                                  brightness: 0,
+                                                  contrast: 0,
+                                                  saturation: 0,
+                                                  warmth: 0,
+                                                  tint: 0,
+                                                }
+                                              : c
+                                          ),
+                                        `clip:${currentClip.id}:lut-reset`
+                                      )
+                                    }
+                                    className="text-[#00CAE0] hover:underline cursor-pointer"
+                                  >
+                                    Gỡ LUT
+                                  </button>
+                                )}
+                              </div>
+                              <div className="grid grid-cols-3 gap-1">
+                                {CINEMATIC_LUT_LOOKS.map((look) => {
+                                  const active = currentClip.lutLookId === look.id;
+                                  return (
+                                    <button
+                                      key={look.id}
+                                      type="button"
+                                      onClick={() => {
+                                        commitClips(
+                                          (prev) =>
+                                            prev.map((c) =>
+                                              c.id === currentClip.id
+                                                ? {
+                                                    ...c,
+                                                    lutLookId: look.id,
+                                                    brightness: look.brightness,
+                                                    contrast: look.contrast,
+                                                    saturation: look.saturation,
+                                                    warmth: look.warmth,
+                                                    tint: look.tint,
+                                                  }
+                                                : c
+                                            ),
+                                          `clip:${currentClip.id}:lut-apply`
+                                        );
+                                      }}
+                                      className={`px-1.5 py-1 rounded text-[9px] font-medium border truncate flex items-center gap-1 cursor-pointer ${
+                                        active
+                                          ? 'bg-[#00CAE0]/20 border-[#00CAE0] text-white'
+                                          : 'bg-[#22222A] border-[#30303B] text-[#D4D4D8] hover:border-[#4A4A5A]'
+                                      }`}
+                                    >
+                                      <span
+                                        style={{ backgroundColor: look.swatchHex }}
+                                        className="w-2 h-2 rounded-full shrink-0"
+                                      />
+                                      <span className="truncate">{look.label}</span>
+                                    </button>
+                                  );
+                                })}
+                              </div>
                             </div>
-                          ))}
+                            {(
+                              [
+                                { key: 'brightness', label: 'Độ sáng', min: -100, max: 100 },
+                                { key: 'contrast', label: 'Tương phản', min: -100, max: 100 },
+                                { key: 'saturation', label: 'Bão hòa', min: -100, max: 100 },
+                                { key: 'warmth', label: 'Nhiệt độ màu', min: -100, max: 100 },
+                                { key: 'tint', label: 'Sắc thái', min: -100, max: 100 },
+                                { key: 'highlight', label: 'Vùng sáng', min: -100, max: 100 },
+                                { key: 'shadow', label: 'Vùng tối', min: -100, max: 100 },
+                                { key: 'sharpen', label: 'Độ sắc nét', min: -100, max: 100 },
+                                { key: 'vignette', label: 'Viền tối', min: -100, max: 100 },
+                                { key: 'filmGrain', label: 'Hạt phim (Grain)', min: 0, max: 100 },
+                                { key: 'halation', label: 'Ánh sáng Halation', min: 0, max: 100 },
+                              ] as const
+                            ).map((adj) => (
+                              <div
+                                key={adj.key}
+                                className="flex items-center justify-between gap-1.5"
+                              >
+                                <span className="text-[#A1A1AA] w-24 shrink-0 truncate">{adj.label}</span>
+                                <input
+                                  type="range"
+                                  min={adj.min}
+                                  max={adj.max}
+                                  value={(currentClip[adj.key] as number) ?? 0}
+                                  onChange={(e) =>
+                                    updateSelectedClipProp(adj.key, Number(e.target.value))
+                                  }
+                                  className="flex-1 min-w-0 accent-[#00CAE0] h-1"
+                                />
+                                <NumericBoxWithSteppers
+                                  value={(currentClip[adj.key] as number) ?? 0}
+                                  min={adj.min}
+                                  max={adj.max}
+                                  step={1}
+                                  widthClass="w-16"
+                                  ariaLabel={adj.label}
+                                  onChange={(val) => updateSelectedClipProp(adj.key, val)}
+                                />
+                              </div>
+                            ))}
+                          </div>
+                        )}
 
                         {adjustSubTab === 'hsl' && (() => {
                           const channelVal = currentClip.hslChannels?.[activeHslColor] || {

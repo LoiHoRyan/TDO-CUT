@@ -5922,4 +5922,85 @@ export function computeAutoDuckingGainAtTime(
   return minGain;
 }
 
+export interface TimelineIntegrityReport {
+  valid: boolean;
+  repairedCount: number;
+  issues: string[];
+}
+
+/**
+ * Validates and repairs corrupted clip fields (negative startTime, NaN/zero duration,
+ * out-of-range speed/volume, or accidental overlaps on magnetic Track 0).
+ */
+export function repairOverlappingTrackClips(clips: TimelineClip[]): {
+  clips: TimelineClip[];
+  report: TimelineIntegrityReport;
+} {
+  const issues: string[] = [];
+  let repairedCount = 0;
+
+  const sanitized: TimelineClip[] = clips.map((clip) => {
+    let dirty = false;
+    const next = { ...clip };
+    if (!Number.isFinite(next.startTime) || next.startTime < 0) {
+      issues.push(`${clip.id}: negative/NaN startTime (${clip.startTime}) clamped to 0`);
+      next.startTime = 0;
+      dirty = true;
+    }
+    if (!Number.isFinite(next.duration) || next.duration < 0.05) {
+      issues.push(`${clip.id}: invalid duration (${clip.duration}) reset to 0.1s`);
+      next.duration = 0.1;
+      dirty = true;
+    }
+    if (!Number.isFinite(next.sourceIn) || next.sourceIn < 0) {
+      issues.push(`${clip.id}: negative sourceIn (${clip.sourceIn}) clamped to 0`);
+      next.sourceIn = 0;
+      dirty = true;
+    }
+    if (!Number.isFinite(next.speed) || next.speed < 0.05 || next.speed > 100) {
+      issues.push(`${clip.id}: out-of-bounds speed (${clip.speed}) normalized to 1.0`);
+      next.speed = 1;
+      dirty = true;
+    }
+    if (!Number.isFinite(next.volume) || next.volume < 0 || next.volume > 200) {
+      next.volume = Math.max(0, Math.min(200, Number.isFinite(next.volume) ? next.volume : 100));
+      dirty = true;
+    }
+    if (dirty) repairedCount++;
+    return next;
+  });
+
+  // Pack magnetic Track 0 sequentially if overlaps or gaps > 0.01s exist
+  const track0 = sanitized
+    .filter((c) => c.trackIndex === 0)
+    .sort((a, b) => a.startTime - b.startTime);
+  const track0PackedMap = new Map<string, number>();
+  let cursor = 0;
+  for (const clip of track0) {
+    if (Math.abs(clip.startTime - cursor) > 0.01) {
+      issues.push(`${clip.id}: Track 0 packed from ${clip.startTime.toFixed(2)}s to ${cursor.toFixed(2)}s`);
+      repairedCount++;
+    }
+    track0PackedMap.set(clip.id, Number(cursor.toFixed(4)));
+    cursor += clip.duration;
+  }
+
+  const finalClips = sanitized.map((c) =>
+    track0PackedMap.has(c.id) ? { ...c, startTime: track0PackedMap.get(c.id)! } : c
+  );
+
+  return {
+    clips: finalClips,
+    report: {
+      valid: issues.length === 0,
+      repairedCount,
+      issues,
+    },
+  };
+}
+
+export function validateTimelineIntegrity(clips: TimelineClip[]): TimelineIntegrityReport {
+  return repairOverlappingTrackClips(clips).report;
+}
+
 

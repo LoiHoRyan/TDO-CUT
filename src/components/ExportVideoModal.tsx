@@ -313,8 +313,21 @@ class Mp4DemuxVideoDecoder {
             }
           };
 
-          mp4boxfile.setExtractionOptions(videoTrack.id, null, { nbSamples: 100000 });
+          mp4boxfile.setExtractionOptions(videoTrack.id, null, { nbSamples: 450000 });
           mp4boxfile.start();
+          return { videoTrack, extractedSamples, description, rotationDeg };
+        };
+
+        let onReadyState: {
+          videoTrack: any;
+          extractedSamples: any[];
+          description: ArrayBuffer | undefined;
+          rotationDeg: number;
+        } | null = null;
+
+        const prevOnReady = mp4boxfile.onReady;
+        mp4boxfile.onReady = (info: any) => {
+          onReadyState = (prevOnReady as any)(info) || null;
         };
 
         const buf = arrayBuffer as any;
@@ -322,15 +335,21 @@ class Mp4DemuxVideoDecoder {
         try {
           mp4boxfile.appendBuffer(buf);
           mp4boxfile.flush();
-          // After flush completes, if we have extracted samples, resolve immediately without setTimeout(40)
-          queueMicrotask(() => {
-            const info = (mp4boxfile as any).getInfo ? (mp4boxfile as any).getInfo() : null;
-            const videoTrack = info?.videoTracks?.[0];
-            const rotationDeg = parseTrackRotation(videoTrack?.matrix);
-            if ((mp4boxfile as any).samples?.length > 0) {
-              done({ videoTrack, samples: (mp4boxfile as any).samples, description: undefined, rotationDeg });
-            }
-          });
+          // Resolve immediately after synchronous flush if all available samples arrived (e.g. fMP4 or mismatched nb_samples)
+          if (onReadyState && (onReadyState as any).extractedSamples.length > 0) {
+            const st = onReadyState as {
+              videoTrack: any;
+              extractedSamples: any[];
+              description: ArrayBuffer | undefined;
+              rotationDeg: number;
+            };
+            done({
+              videoTrack: st.videoTrack,
+              samples: st.extractedSamples,
+              description: st.description,
+              rotationDeg: st.rotationDeg,
+            });
+          }
         } catch {
           done(null);
         }
@@ -2963,7 +2982,7 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
             const pPosYOffset = ((prevClip.posY || 0) / 1080) * h + tState.outOffsetY;
             expCtx.translate(w / 2 + pPosXOffset, h / 2 + pPosYOffset);
 
-            const pExtraRot = prevEntry?.mp4Decoder?.rotationDeg || 0;
+            const pExtraRot = prevVf && prevEntry?.mp4Decoder?.rotationDeg ? prevEntry.mp4Decoder.rotationDeg : 0;
             const pTotalRotDeg =
               (prevClip.rotation || 0) + (prevClip.cropRotateDeg || 0) + pExtraRot + tState.outRotDeg;
             if (pTotalRotDeg !== 0) {
@@ -3030,7 +3049,8 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
               : null;
 
           if (drawable) {
-            const extraRot = entry?.mp4Decoder?.rotationDeg || 0;
+            // Only un-rotated raw WebCodecs VideoFrames require manual tkhd matrix rotation; browser <video>/ImageBitmap are already rotated
+            const extraRot = vf && entry?.mp4Decoder?.rotationDeg ? entry.mp4Decoder.rotationDeg : 0;
             const rawDims = getDrawableDimensions(drawable, 0);
             const dispRatio =
               extraRot === 90 || extraRot === 270 ? rawDims.h / rawDims.w : rawDims.w / rawDims.h;
@@ -3058,11 +3078,25 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
               effectiveVisualEffect
             );
 
-            // Blurred 9:16 padding or clip blurBg backdrop
+            // Blurred 9:16 padding or clip blurBg backdrop (aspect-ratio-preserving cover fit + rotation)
             if (blurredPadding916 || activeClip.blurBg) {
               expCtx.save();
               expCtx.filter = `${combinedFilter} blur(${Math.round(14 * dpiScale)}px) brightness(65%)`.trim();
-              expCtx.drawImage(drawable, -w * 0.08, -h * 0.08, w * 1.16, h * 1.16);
+              const coverScale = Math.max(
+                (w * 1.12) / Math.max(1, fitW),
+                (h * 1.12) / Math.max(1, fitH)
+              );
+              expCtx.translate(w / 2, h / 2);
+              if (extraRot !== 0) {
+                expCtx.rotate((extraRot * Math.PI) / 180);
+              }
+              expCtx.drawImage(
+                drawable,
+                -(drawRawW * coverScale) / 2,
+                -(drawRawH * coverScale) / 2,
+                drawRawW * coverScale,
+                drawRawH * coverScale
+              );
               expCtx.restore();
             }
 

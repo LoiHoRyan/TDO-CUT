@@ -2372,6 +2372,26 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
     stickerAnimSec,
   ]);
 
+  const handleCaptureStillFrame = () => {
+    if (onExportStillFrame) {
+      onExportStillFrame();
+      return;
+    }
+    const cvs = canvasRef.current;
+    if (!cvs) return;
+    try {
+      const dataUrl = cvs.toDataURL('image/png');
+      const a = document.createElement('a');
+      a.href = dataUrl;
+      a.download = `tdocut-frame-${formatTimecode(playheadSec, fps).replace(/:/g, '-')}.png`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+    } catch {
+      // Ignore cross-origin tainted canvas error
+    }
+  };
+
   const handleFullscreen = () => {
     const el = previewContainerRef.current;
     if (!el) return;
@@ -3167,7 +3187,7 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
               <button
                 type="button"
                 onClick={() => {
-                  onExportStillFrame?.();
+                  handleCaptureStillFrame();
                   setShowPlayerMenu(false);
                 }}
                 className="w-full px-3 py-1.5 text-left hover:bg-[#2B2E3B] flex items-center gap-2 cursor-pointer"
@@ -3353,7 +3373,7 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
             <button
               type="button"
               onClick={() => {
-                onExportStillFrame?.();
+                handleCaptureStillFrame();
                 setCanvasContextMenu(null);
               }}
               className="w-full px-3 py-1.5 text-left hover:bg-[#00CAE0]/15 hover:text-[#00CAE0] flex items-center justify-between cursor-pointer"

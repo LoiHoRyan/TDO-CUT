@@ -23,6 +23,26 @@ export default defineConfig(() => {
       target: 'es2022',
       sourcemap: false,
       chunkSizeWarningLimit: 1600,
+      cssCodeSplit: true,
+      rollupOptions: {
+        output: {
+          manualChunks(id) {
+            if (!id.includes('node_modules')) return;
+            if (id.includes('@huggingface/transformers') || id.includes('onnxruntime')) {
+              return 'vendor-ai';
+            }
+            if (id.includes('mp4box') || id.includes('mp4-muxer')) {
+              return 'vendor-media';
+            }
+            if (id.includes('lucide-react') || id.includes('motion')) {
+              return 'vendor-ui';
+            }
+            if (id.includes('react-dom') || id.includes(`${path.sep}react${path.sep}`) || id.includes('/react/')) {
+              return 'vendor-react';
+            }
+          },
+        },
+      },
     },
   };
 });

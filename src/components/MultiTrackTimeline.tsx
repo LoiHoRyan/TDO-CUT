@@ -359,6 +359,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
   } | null>(null);
 
   const [draggingPlayhead, setDraggingPlayhead] = useState(false);
+  const [soloTrackIdx, setSoloTrackIdx] = useState<number | null>(null);
   const [timelineScrollLeft, setTimelineScrollLeft] = useState(0);
   const [timelineViewportWidth, setTimelineViewportWidth] = useState(1440);
   useEffect(() => {
@@ -1083,7 +1084,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
       onSelectMultipleClips?.([clip.id]);
     }
 
-    if (isLocked) return;
+    if (isLocked || clip.locked) return;
     const targetEl = e.currentTarget as HTMLElement;
     const clipRect = targetEl.getBoundingClientRect();
     const grabOffsetSec = Math.max(
@@ -1118,7 +1119,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
     isLocked: boolean
   ) => {
     e.stopPropagation();
-    if (isLocked || toolMode === 'razor') return;
+    if (isLocked || clip.locked || toolMode === 'razor') return;
     if (
       dragSessionRef.current?.isDoubleClickPickup &&
       dragSessionRef.current.anchorClipId === clip.id
@@ -2341,18 +2342,32 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
                       {(track.kind === 'video' ||
                         track.kind === 'overlay' ||
                         track.kind === 'audio') && (
-                        <button
-                          type="button"
-                          onClick={() => onToggleTrackMuted(tIdx)}
-                          title={isMuted ? `Bật tiếng ${track.label}` : `Tắt tiếng ${track.label}`}
-                          className="hover:text-white cursor-pointer p-0.5"
-                        >
-                          {isMuted ? (
-                            <VolumeX className="w-2.5 h-2.5 text-[#F87171]" />
-                          ) : (
-                            <Volume2 className="w-2.5 h-2.5" />
-                          )}
-                        </button>
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => onToggleTrackMuted(tIdx)}
+                            title={isMuted ? `Bật tiếng ${track.label}` : `Tắt tiếng ${track.label}`}
+                            className="hover:text-white cursor-pointer p-0.5"
+                          >
+                            {isMuted ? (
+                              <VolumeX className="w-2.5 h-2.5 text-[#F87171]" />
+                            ) : (
+                              <Volume2 className="w-2.5 h-2.5" />
+                            )}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setSoloTrackIdx((prev) => (prev === tIdx ? null : tIdx))}
+                            title={`Solo ${track.label} (Tập trung tầng này)`}
+                            className={`px-1 rounded text-[8.5px] font-bold cursor-pointer ${
+                              soloTrackIdx === tIdx
+                                ? 'bg-amber-400 text-[#090B10]'
+                                : 'text-[#71717A] hover:text-white'
+                            }`}
+                          >
+                            S
+                          </button>
+                        </>
                       )}
 
                       {/* Move Track Layer Up / Down buttons + Delete Custom Layer */}
@@ -2722,7 +2737,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
                             {renderKeyframeDiamonds(clip)}
 
                               {/* Left & Right trim handles (White crisp bars when selected) */}
-                            {!isLocked && (
+                            {!isLocked && !clip.locked && (
                               <>
                                 <div
                                   onMouseDown={(e) => {
@@ -2962,7 +2977,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
                           </div>
 
                           {/* Left & Right trim handles (White crisp bars when selected) */}
-                          {!isLocked && (
+                          {!isLocked && !clip.locked && (
                             <>
                               <div
                                 onMouseDown={(e) => {

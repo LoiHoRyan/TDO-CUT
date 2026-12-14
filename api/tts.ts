@@ -51,27 +51,62 @@ function splitTextIntoChunks(text: string, maxLen = 180): string[] {
   return chunks;
 }
 
+export const config = {
+  maxDuration: 25,
+};
+
+const MAX_TTS_TEXT_LENGTH = 1000;
+const MAX_POST_BODY_BYTES = 16 * 1024;
+const EDGE_TTS_TIMEOUT_MS = 4500;
+const UPSTREAM_FETCH_TIMEOUT_MS = 3500;
+
 async function synthesizeWithEdgeTts(text: string, voiceName: string): Promise<Buffer | null> {
+  let timer: ReturnType<typeof setTimeout> | null = null;
   try {
     const { MsEdgeTTS, OUTPUT_FORMAT } = await import('msedge-tts');
     const tts = new MsEdgeTTS();
-    await tts.setMetadata(voiceName, OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3);
-    const { audioStream } = tts.toStream(text);
-    const bufs: Buffer[] = [];
-    await new Promise<void>((resolve, reject) => {
-      audioStream.on('data', (chunk: Buffer) => bufs.push(Buffer.from(chunk)));
-      audioStream.on('end', () => resolve());
-      audioStream.on('error', (e: Error) => reject(e));
+    const synthesisPromise = (async (): Promise<Buffer | null> => {
+      await tts.setMetadata(voiceName, OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3);
+      const { audioStream } = tts.toStream(text);
+      const bufs: Buffer[] = [];
+      await new Promise<void>((resolve, reject) => {
+        audioStream.on('data', (chunk: Buffer) => bufs.push(Buffer.from(chunk)));
+        audioStream.on('end', () => resolve());
+        audioStream.on('error', (e: Error) => reject(e));
+      });
+      const out = Buffer.concat(bufs);
+      return out.length > 200 ? out : null;
+    })();
+
+    const timeoutPromise = new Promise<null>((resolve) => {
+      timer = setTimeout(() => {
+        try {
+          (tts as { close?: () => void }).close?.();
+        } catch {
+          // Ignore close errors
+        }
+        resolve(null);
+      }, EDGE_TTS_TIMEOUT_MS);
     });
-    const out = Buffer.concat(bufs);
-    return out.length > 200 ? out : null;
+
+    return await Promise.race([synthesisPromise, timeoutPromise]);
   } catch {
     return null;
+  } finally {
+    if (timer) clearTimeout(timer);
   }
 }
 
 export default async function handler(req: IncomingMessage, res: ServerResponse) {
-  res.setHeader('Access-Control-Allow-Origin', '*');
+  const reqOrigin = typeof req.headers.origin === 'string' ? req.headers.origin : '';
+  const allowedOrigin = process.env.ALLOWED_ORIGIN?.trim();
+  const corsOrigin = allowedOrigin
+    ? reqOrigin === allowedOrigin
+      ? allowedOrigin
+      : allowedOrigin
+    : reqOrigin || '*';
+  res.setHeader('Vary', 'Origin');
+  res.setHeader('Access-Control-Allow-Origin', corsOrigin);
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
   if (req.method === 'OPTIONS') {
@@ -88,8 +123,16 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
 
     if (req.method === 'POST' && !text) {
       const bodyChunks: Buffer[] = [];
+      let totalBytes = 0;
       for await (const chunk of req) {
-        bodyChunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+        const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+        totalBytes += buf.length;
+        if (totalBytes > MAX_POST_BODY_BYTES) {
+          res.statusCode = 413;
+          res.end('Request body too large');
+          return;
+        }
+        bodyChunks.push(buf);
       }
       try {
         const parsed = JSON.parse(Buffer.concat(bodyChunks).toString('utf8'));
@@ -107,11 +150,15 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       return;
     }
 
+    if (text.length > MAX_TTS_TEXT_LENGTH) {
+      text = text.slice(0, MAX_TTS_TEXT_LENGTH).trim();
+    }
+
     const rawLower = langRaw === 'auto' ? 'vi' : langRaw.toLowerCase();
     const baseLang = rawLower.split('-')[0];
     const voicePair = EDGE_NEURAL_VOICES[rawLower] || EDGE_NEURAL_VOICES[baseLang];
 
-    // 1. Try Microsoft Edge Neural TTS first (distinct Male/Female AI voices, unlimited length, free)
+    // 1. Try Microsoft Edge Neural TTS first (distinct Male/Female AI voices)
     if (voicePair) {
       const voiceName = gender === 'male' ? voicePair.male : voicePair.female;
       const edgeBuf = await synthesizeWithEdgeTts(text, voiceName);
@@ -124,7 +171,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       }
     }
 
-    // 2. Fallback to chunked Google Translate TTS across all remaining 243 languages
+    // 2. Fallback to bounded-parallel Google Translate TTS across remaining 243 languages
     const LANG_MAP: Record<string, string> = {
       zh: 'zh-CN',
       'zh-tw': 'zh-TW',
@@ -134,14 +181,15 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     };
     const tl = LANG_MAP[rawLower] || LANG_MAP[baseLang] || baseLang;
     const textChunks = splitTextIntoChunks(text, 180);
-    const audioBuffers: Buffer[] = [];
+    const audioBuffers: Buffer[] = new Array(textChunks.length);
 
-    for (const part of textChunks) {
+    const fetchChunk = async (part: string, idx: number): Promise<void> => {
       const ttsUrl = `https://translate.googleapis.com/translate_tts?ie=UTF-8&client=tw-ob&tl=${encodeURIComponent(
         tl
       )}&q=${encodeURIComponent(part)}`;
 
       const upstream = await fetch(ttsUrl, {
+        signal: AbortSignal.timeout(UPSTREAM_FETCH_TIMEOUT_MS),
         headers: {
           'User-Agent':
             'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
@@ -150,13 +198,16 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       });
 
       if (!upstream.ok) {
-        res.statusCode = upstream.status;
-        res.end('Upstream TTS error');
-        return;
+        throw new Error(`Upstream TTS error ${upstream.status}`);
       }
 
       const arrayBuf = await upstream.arrayBuffer();
-      audioBuffers.push(Buffer.from(arrayBuf));
+      audioBuffers[idx] = Buffer.from(arrayBuf);
+    };
+
+    for (let i = 0; i < textChunks.length; i += 2) {
+      const batch = textChunks.slice(i, i + 2).map((part, offset) => fetchChunk(part, i + offset));
+      await Promise.all(batch);
     }
 
     res.setHeader('Content-Type', 'audio/mpeg');

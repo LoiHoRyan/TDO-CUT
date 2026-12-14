@@ -374,6 +374,20 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
 
   const [draggingPlayhead, setDraggingPlayhead] = useState(false);
   const [timelineScrollLeft, setTimelineScrollLeft] = useState(0);
+  const [timelineViewportWidth, setTimelineViewportWidth] = useState(1440);
+  useEffect(() => {
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    const syncWidth = () => {
+      if (el.clientWidth > 0) {
+        setTimelineViewportWidth(el.clientWidth);
+      }
+    };
+    syncWidth();
+    const ro = new ResizeObserver(syncWidth);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
   const [draggingClipId, setDraggingClipId] = useState<string | null>(null);
   const [isFloatingDragActive, setIsFloatingDragActive] = useState(false);
   const [dragCursorPos, setDragCursorPos] = useState<{
@@ -450,24 +464,25 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
 
   const isClipSelected = (id: string) => effectiveSelectedIds.includes(id);
 
-  // Always keep Main Video Track (index === 0) visible as the base timeline origin track;
-  // when dragging a clip above/below Track 0, dynamically expose Overlay/PIP (3) or Audio (1) track!
+  // Always keep Main Video Track (index === 0) and user-added custom tracks (index >= 4) visible;
+  // when dragging a clip above/below Track 0, dynamically expose Overlay/PIP (3), Text (2), or Audio (1) tracks!
   const visibleTracks = useMemo(
     () =>
       tracks.filter(
         (tr) =>
           tr.index === 0 ||
+          tr.index >= 4 ||
           clips.some((c) => c.trackIndex === tr.index) ||
           (isFloatingDragActive &&
             dragHoverTrackId === tr.index &&
-            (tr.index === 3 || tr.index === 1))
+            (tr.index === 3 || tr.index === 2 || tr.index === 1))
       ),
     [tracks, clips, isFloatingDragActive, dragHoverTrackId]
   );
 
   const timelineTotalSec = useMemo(
-    () => computeExtendedTimelineDuration(clips, pixelsPerSecond, 1440),
-    [clips, pixelsPerSecond]
+    () => computeExtendedTimelineDuration(clips, pixelsPerSecond, timelineViewportWidth),
+    [clips, pixelsPerSecond, timelineViewportWidth]
   );
   const timelineWidthPx = TRACK_HEADER_WIDTH + timelineTotalSec * pixelsPerSecond;
 
@@ -656,6 +671,8 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
     const anchorOrig = session.initialClips.find((c) => c.id === session.anchorClipId);
     const isCompatTrack = (() => {
       if (!anchorOrig) return true;
+      const hoveredTrackDef = tracks.find((t) => t.index === rawHoveredTrackId);
+      const hoveredKind = hoveredTrackDef?.kind || hoveredTrackDef?.type;
       const isAud =
         anchorOrig.trackIndex === 1 ||
         anchorOrig.trackIndex === 7 ||
@@ -663,16 +680,19 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
         anchorOrig.name?.startsWith('TTS:') ||
         anchorOrig.filePath?.toLowerCase().endsWith('.wav') ||
         anchorOrig.filePath?.toLowerCase().endsWith('.mp3');
-      if (isAud) return rawHoveredTrackId === 1 || rawHoveredTrackId === 7;
+      if (isAud) return hoveredKind === 'audio' || rawHoveredTrackId === 1 || rawHoveredTrackId === 7;
       const isTxt =
         anchorOrig.trackIndex === 2 ||
         anchorOrig.trackIndex === 6 ||
         Boolean(anchorOrig.subtitleText) ||
         Boolean(anchorOrig.stickerEmoji);
-      if (isTxt) return rawHoveredTrackId === 2 || rawHoveredTrackId === 6;
-      if (anchorOrig.trackIndex === 4) return rawHoveredTrackId === 4;
-      if (anchorOrig.trackIndex === 5) return rawHoveredTrackId === 5;
-      return rawHoveredTrackId === 0 || rawHoveredTrackId === 3;
+      if (isTxt) return hoveredKind === 'text' || rawHoveredTrackId === 2 || rawHoveredTrackId === 6;
+      return (
+        rawHoveredTrackId === 0 ||
+        hoveredKind === 'video' ||
+        hoveredKind === 'overlay' ||
+        rawHoveredTrackId >= 3
+      );
     })();
     const hoveredTrackId = isCompatTrack ? rawHoveredTrackId : session.anchorInitialTrack;
     setDragHoverTrackId(hoveredTrackId);
@@ -909,12 +929,18 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
     setMarqueeBox(null);
   };
 
+  const processClipDragRef = useRef(processClipDragAtClientCoords);
+  processClipDragRef.current = processClipDragAtClientCoords;
+  const handlePointerUpRef = useRef(handlePointerUpTimeline);
+  handlePointerUpRef.current = handlePointerUpTimeline;
+  const hasActiveMarquee = Boolean(marqueeBox);
+
   // Global window tracking while dragging a clip or scrubbing the playhead/marquee/resize
   // so releasing the mouse anywhere outside the timeline always clears draggingPlayhead
   useEffect(() => {
     const isClipDrag = Boolean(draggingClipId || isFloatingDragActive);
     const isOtherPointerCapture = Boolean(
-      draggingPlayhead || resizingState || marqueeBox
+      draggingPlayhead || resizingState || hasActiveMarquee
     );
     if (!isClipDrag && !isOtherPointerCapture) return;
 
@@ -925,21 +951,21 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
           Boolean(dragSessionRef.current?.isDoubleClickPickup)
         )
       ) {
-        handlePointerUpTimeline();
+        handlePointerUpRef.current();
         return;
       }
       if (isClipDrag) {
-        processClipDragAtClientCoords(ev.clientX, ev.clientY);
+        processClipDragRef.current(ev.clientX, ev.clientY);
       }
     };
     const onWinMouseUp = () => {
       // In double-click pickup mode, initial double-click mouseup should not end the pickup session;
       // the next mousedown commits it.
       if (dragSessionRef.current?.isDoubleClickPickup) return;
-      handlePointerUpTimeline();
+      handlePointerUpRef.current();
     };
     const onWinBlur = () => {
-      handlePointerUpTimeline();
+      handlePointerUpRef.current();
     };
     const onWinKeyDown = (ev: KeyboardEvent) => {
       if (ev.key === 'Escape') {
@@ -947,9 +973,9 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
           onPreviewClipsDuringDrag(dragSessionRef.current.initialClips);
         }
         pendingTimelineDragClipsRef.current = null;
-        handlePointerUpTimeline();
+        handlePointerUpRef.current();
       } else if (ev.key === 'Enter' && dragSessionRef.current?.isDoubleClickPickup) {
-        handlePointerUpTimeline();
+        handlePointerUpRef.current();
       }
     };
     window.addEventListener('mousemove', onWinMouseMove);
@@ -962,7 +988,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
       window.removeEventListener('blur', onWinBlur);
       window.removeEventListener('keydown', onWinKeyDown);
     };
-  });
+  }, [draggingClipId, isFloatingDragActive, draggingPlayhead, resizingState, hasActiveMarquee]);
 
   const startClipDragOrSelect = (
     e: React.MouseEvent,
@@ -1243,10 +1269,10 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
         timelineTotalSec,
         pixelsPerSecond,
         timelineScrollLeft,
-        1440,
+        timelineViewportWidth,
         30
       ),
-    [timelineTotalSec, pixelsPerSecond, timelineScrollLeft]
+    [timelineTotalSec, pixelsPerSecond, timelineScrollLeft, timelineViewportWidth]
   );
 
   const openClipContextMenu = (e: React.MouseEvent, clip: TimelineClip) => {
@@ -1585,15 +1611,6 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
               <path d="M3 19c0-3 3-5 7-5s7 2 7 5" />
               <path d="M19 6l.8 1.6 1.7.8-1.7.8-.8 1.6-.8-1.6-1.7-.8 1.7-.8.8-1.6z" fill="#00CAE0" stroke="none" />
             </svg>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => onQuickAiAction?.('auto_cutout')}
-            title={language === 'en' ? 'Auto Cutout' : 'Tách nền nhân vật'}
-            className={`p-1.5 hover:text-[#00C7B7] rounded transition-colors cursor-pointer shrink-0 ${tbSubBtnClass}`}
-          >
-            <UserCheck className="w-4 h-4" />
           </button>
 
           <button
@@ -2913,24 +2930,6 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
                           const isDragOverSeam = dragOverSeamKey === seamKey;
                           const seamLeftPx = clip.startTime * pixelsPerSecond;
                           const hasTr = Boolean(clip.transitionType && clip.transitionType !== 'none');
-                          const trOrder: Array<{ id: TimelineDragPayload['transitionType']; label: string }> = [
-                            { id: 'cross_dissolve', label: 'Hòa tan (Dissolve)' },
-                            { id: 'zoom_in', label: 'Kéo gần (Zoom In)' },
-                            { id: 'spin', label: 'Xoay vòng 360°' },
-                            { id: 'whip_pan', label: 'Lia máy (Whip Pan)' },
-                            { id: 'roll_shutter', label: 'Cuộn ống kính' },
-                            { id: 'pull_out', label: 'Thu xa (Pull Out)' },
-                            { id: 'slide_left', label: 'Trượt ngang' },
-                            { id: 'wipe_split', label: 'Tách đôi (Split)' },
-                            { id: 'clock_sweep', label: 'Quét kim đồng hồ' },
-                            { id: 'push_up', label: 'Đẩy lên (Push Up)' },
-                            { id: 'black_fade', label: 'Chuyển đen (Fade Black)' },
-                            { id: 'white_flash', label: 'Chớp trắng (Flash)' },
-                            { id: 'glitch_transition', label: 'Nhiễu sóng (Glitch)' },
-                            { id: 'film_burn', label: 'Cháy sáng phim' },
-                            { id: 'rgb_split', label: 'Tách kênh RGB' },
-                            { id: 'none', label: 'Không chuyển tiếp' },
-                          ];
                           return (
                             <button
                               key={seamKey}
@@ -2994,20 +2993,6 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
                                       name: chosenTransition.label,
                                       duration: chosenTransition.dur || clip.transitionDuration || 0.6,
                                       transitionType: chosenTransition.id,
-                                    },
-                                    0,
-                                    clip.startTime + 0.05,
-                                    clip.id
-                                  );
-                                } else {
-                                  const curIdx = trOrder.findIndex((t) => t.id === (clip.transitionType || 'none'));
-                                  const nextItem = trOrder[(curIdx + 1) % trOrder.length];
-                                  onDropResourceOnTimeline?.(
-                                    {
-                                      kind: 'transition',
-                                      name: nextItem.label,
-                                      duration: clip.transitionDuration || 0.6,
-                                      transitionType: nextItem.id,
                                     },
                                     0,
                                     clip.startTime + 0.05,
@@ -3322,15 +3307,12 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
           <button
             type="button"
             onClick={() => {
-              if (onCopySelectedClips) {
-                onCopySelectedClips(contextMenu.clip.id);
-              }
-              onDuplicateClip?.(contextMenu.clip.id);
+              onCopySelectedClips?.(contextMenu.clip.id);
               setContextMenu(null);
             }}
             className="w-full px-3 py-1.5 text-left hover:bg-[#2B2F3E] flex items-center justify-between cursor-pointer"
           >
-            <span>{language === 'en' ? 'Copy & Duplicate' : 'Bản sao'}</span>
+            <span>{language === 'en' ? 'Copy Clip' : 'Sao chép'}</span>
             <span className="text-[10px] font-mono bg-[#2A2D3A] px-1.5 py-0.5 rounded text-[#A1A1AA]">
               Ctrl + C
             </span>
@@ -3406,10 +3388,9 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
           >
             <span>
               {language === 'en'
-                ? 'Edit (Flip / Rotate / Mirror)'
-                : 'Chỉnh sửa (Lật / Xoay / Đảo ngược)'}
+                ? 'Flip Horizontal'
+                : 'Lật ngang khung hình'}
             </span>
-            <span className="text-[10px] text-[#8E929F]">▸</span>
           </button>
 
           <button

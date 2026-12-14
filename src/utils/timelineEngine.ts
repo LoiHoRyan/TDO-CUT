@@ -1120,6 +1120,147 @@ export function interpolateClipAtPlayhead(
   return base;
 }
 
+const SPEED_CURVE_POINTS: Record<string, Array<[number, number]>> = {
+  none: [
+    [0, 1.0],
+    [1, 1.0],
+  ],
+  custom: [
+    [0, 1.0],
+    [1, 1.0],
+  ],
+  montage: [
+    [0, 0.55],
+    [0.25, 0.65],
+    [0.45, 2.8],
+    [0.65, 2.8],
+    [0.85, 0.65],
+    [1, 0.55],
+  ],
+  hero: [
+    [0, 2.2],
+    [0.35, 2.2],
+    [0.45, 0.35],
+    [0.68, 0.35],
+    [0.78, 2.2],
+    [1, 2.2],
+  ],
+  bullet: [
+    [0, 3.2],
+    [0.25, 2.8],
+    [0.4, 0.35],
+    [0.62, 0.35],
+    [0.76, 3.0],
+    [1, 3.2],
+  ],
+  jump_cut: [
+    [0, 0.7],
+    [0.35, 0.7],
+    [0.45, 3.2],
+    [0.55, 3.2],
+    [0.65, 0.7],
+    [1, 0.7],
+  ],
+  flash_in: [
+    [0, 3.0],
+    [0.25, 2.4],
+    [0.6, 0.8],
+    [1, 0.75],
+  ],
+  flash_out: [
+    [0, 0.75],
+    [0.4, 0.85],
+    [0.75, 2.4],
+    [1, 3.0],
+  ],
+};
+
+function sampleAndIntegratePiecewiseCurve(
+  points: Array<[number, number]>,
+  uTarget: number
+): { rate: number; integral: number } {
+  const u = Math.max(0, Math.min(1, uTarget));
+  if (points.length < 2) return { rate: 1, integral: u };
+  let integral = 0;
+  let rate = points[0][1];
+  for (let i = 0; i < points.length - 1; i++) {
+    const [u0, r0] = points[i];
+    const [u1, r1] = points[i + 1];
+    if (u <= u0) break;
+    const span = Math.max(1e-6, u1 - u0);
+    if (u >= u1) {
+      integral += 0.5 * (r0 + r1) * span;
+      rate = r1;
+    } else {
+      const frac = (u - u0) / span;
+      const ru = r0 + (r1 - r0) * frac;
+      integral += 0.5 * (r0 + ru) * (u - u0);
+      rate = ru;
+      break;
+    }
+  }
+  return { rate, integral };
+}
+
+export function getSpeedCurveAverageMultiplier(preset?: SpeedCurvePresetType): number {
+  const pts = SPEED_CURVE_POINTS[preset || 'none'] || SPEED_CURVE_POINTS.none;
+  return sampleAndIntegratePiecewiseCurve(pts, 1.0).integral;
+}
+
+export function computeSpeedCurveClipDuration(
+  clip: Pick<TimelineClip, 'duration' | 'speed' | 'sourceIn' | 'sourceDuration' | 'speedCurve' | 'speedCurvePreset'>,
+  nextPreset: SpeedCurvePresetType
+): number {
+  const curPreset = clip.speedCurvePreset || clip.speedCurve || 'none';
+  const curAvg = Math.max(0.2, getSpeedCurveAverageMultiplier(curPreset));
+  const nextAvg = Math.max(0.2, getSpeedCurveAverageMultiplier(nextPreset));
+  const rawNewDur = clip.duration * (curAvg / nextAvg);
+  let clamped = Math.max(0.4, rawNewDur);
+  if (clip.sourceDuration && clip.sourceDuration > 0) {
+    const baseSpeed = Math.max(0.25, Math.min(4.0, clip.speed || 1.0));
+    const availableSrc = Math.max(0.4, clip.sourceDuration - (clip.sourceIn || 0));
+    clamped = Math.min(availableSrc / (baseSpeed * nextAvg), clamped);
+  }
+  return Number(Math.max(0.4, clamped).toFixed(2));
+}
+
+export function sampleSourceTimeWithSpeedCurve(
+  clip: Pick<
+    TimelineClip,
+    | 'duration'
+    | 'sourceIn'
+    | 'sourceDuration'
+    | 'speed'
+    | 'reversed'
+    | 'isFrozenFrame'
+    | 'speedCurve'
+    | 'speedCurvePreset'
+  >,
+  timelineOffsetSec: number
+): { targetMediaTime: number; instantaneousRate: number } {
+  const sourceIn = Math.max(0, clip.sourceIn || 0);
+  if (clip.isFrozenFrame) {
+    return { targetMediaTime: sourceIn, instantaneousRate: 0 };
+  }
+  const dur = Math.max(0.01, clip.duration || 0.01);
+  const clampedOffset = Math.max(0, Math.min(dur, timelineOffsetSec));
+  const logicalOffset = clip.reversed ? Math.max(0, dur - clampedOffset) : clampedOffset;
+  const u = Math.max(0, Math.min(1, logicalOffset / dur));
+  const baseSpeed = Math.max(0.25, Math.min(4.0, clip.speed || 1.0));
+  const preset = clip.speedCurvePreset || clip.speedCurve || 'none';
+  const pts = SPEED_CURVE_POINTS[preset] || SPEED_CURVE_POINTS.none;
+  const { rate, integral } = sampleAndIntegratePiecewiseCurve(pts, u);
+  let targetMediaTime = sourceIn + dur * baseSpeed * integral;
+  if (clip.sourceDuration && clip.sourceDuration > 0) {
+    targetMediaTime = Math.min(clip.sourceDuration, targetMediaTime);
+  }
+  const instantaneousRate = Math.max(0.25, Math.min(4.0, baseSpeed * rate));
+  return {
+    targetMediaTime: Math.max(0, targetMediaTime),
+    instantaneousRate,
+  };
+}
+
 export function generateAutoBeatsForAudioClip(
   clip: TimelineClip,
   mode: 'beat1' | 'beat2' | 'clear'

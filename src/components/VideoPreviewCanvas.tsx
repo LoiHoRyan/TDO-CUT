@@ -28,6 +28,7 @@ import {
   resolveEffectiveClipAspectRatio,
   computeWavingFlagSlices,
   computeStickerMotionTransform,
+  sampleSourceTimeWithSpeedCurve,
 } from '../utils/timelineEngine';
 import {
   findActiveAdjustmentLayerClip,
@@ -548,8 +549,8 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
       return;
     }
     const pipElapsed = Math.max(0, playheadSec - activeOverlayClip.startTime);
-    const pipSpd = Math.max(0.25, Math.min(4.0, activeOverlayClip.speed || 1));
-    const pipTargetTime = (activeOverlayClip.sourceIn || 0) + pipElapsed * pipSpd;
+    const { targetMediaTime: pipTargetTime, instantaneousRate: pipSpd } =
+      sampleSourceTimeWithSpeedCurve(activeOverlayClip, pipElapsed);
     if (Math.abs(pipVid.playbackRate - pipSpd) > 0.01) {
       pipVid.playbackRate = pipSpd;
     }
@@ -597,19 +598,12 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
 
     const clipElapsed = Math.max(0, playheadSec - activeVideoClip.startTime);
     const isFrozen = Boolean(activeVideoClip.isFrozenFrame);
-    const rawOffset = isFrozen
-      ? Math.max(0, activeVideoClip.sourceIn || 0)
-      : activeVideoClip.reversed
-      ? Math.max(
-          0,
-          activeVideoClip.sourceIn +
-            (activeVideoClip.duration - clipElapsed) * activeVideoClip.speed
-        )
-      : activeVideoClip.sourceIn + clipElapsed * activeVideoClip.speed;
+    const { targetMediaTime: rawOffset, instantaneousRate: curvedBaseSpeed } =
+      sampleSourceTimeWithSpeedCurve(activeVideoClip, clipElapsed);
 
     const voiceFx = activeVideoClip.voiceEffect || activeVideoClip.voiceChanger || 'none';
     const voicePitchMult = voiceFx === 'chipmunk' ? 1.32 : voiceFx === 'deep' ? 0.82 : 1.0;
-    const rate = Math.max(0.2, Math.min(4.0, (activeVideoClip.speed || 1) * voicePitchMult));
+    const rate = Math.max(0.25, Math.min(4.0, (curvedBaseSpeed || 1) * voicePitchMult));
     if (Math.abs(vid.playbackRate - rate) > 0.01) {
       vid.playbackRate = rate;
     }

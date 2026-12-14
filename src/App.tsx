@@ -93,6 +93,7 @@ import {
   pasteClipAttributes,
   addOrToggleKeyframeAtTime,
   upsertKeyframePropertyAtTime,
+  computeSpeedCurveClipDuration,
   KeyframeableClipProperty,
   generateAutoBeatsForAudioClip,
   exportTimelineToXml,
@@ -2840,8 +2841,9 @@ export default function App() {
       'opacity',
       'volume',
     ]);
-    commitClips((prev) =>
-      prev.map((c) => {
+    let touchedTrack0Duration = false;
+    commitClips((prev) => {
+      const mapped = prev.map((c) => {
         if (c.id !== currentClip.id) return c;
         let nextClip: TimelineClip;
         if (prop === 'speed') {
@@ -2850,8 +2852,19 @@ export default function App() {
           nextClip = {
             ...c,
             speed: newSpeed,
-            duration: Number(Math.max(0.3, rawLen / newSpeed).toFixed(2)),
+            duration: Number(Math.max(0.4, rawLen / newSpeed).toFixed(2)),
           };
+          if (c.trackIndex === 0) touchedTrack0Duration = true;
+        } else if (prop === 'speedCurve' || prop === 'speedCurvePreset') {
+          const nextPreset = (val as SpeedCurvePreset) || 'none';
+          const nextDur = computeSpeedCurveClipDuration(c, nextPreset);
+          nextClip = {
+            ...c,
+            speedCurve: nextPreset,
+            speedCurvePreset: nextPreset,
+            duration: nextDur,
+          };
+          if (c.trackIndex === 0) touchedTrack0Duration = true;
         } else if (prop === 'scale') {
           const newScale = Number(val);
           nextClip = {
@@ -2871,9 +2884,9 @@ export default function App() {
           );
         }
         return nextClip;
-      }),
-      commitKey
-    );
+      });
+      return touchedTrack0Duration ? packTrackClipsContiguously(mapped, 0) : mapped;
+    }, commitKey);
   };
 
   // Toggle Keyframe Diamond (◇) on Current Clip at Playhead

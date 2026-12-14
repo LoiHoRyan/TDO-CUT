@@ -64,6 +64,8 @@ import {
   resolveEffectiveClipAspectRatio,
   packTrackClipsContiguously,
   resolveDefaultTextFontSizeByAspectRatio,
+  computeSpeedCurveClipDuration,
+  sampleSourceTimeWithSpeedCurve,
   TimelineClip,
 } from './timelineEngine';
 
@@ -2040,6 +2042,48 @@ test('freezeFrameAtPlayhead splits mid-clip at exact playhead source time and pa
   assert.equal(out[2].startTime, 7);
   assert.equal(out[2].duration, 4);
   assert.equal(out[2].sourceIn, 8);
+});
+
+test('sampleSourceTimeWithSpeedCurve integrates speed ramps monotonically and preserves source end duration', () => {
+  const baseClip = createDefaultClip({
+    id: 'curve-1',
+    name: 'Curve.mp4',
+    trackIndex: 0,
+    startTime: 0,
+    duration: 10,
+    sourceIn: 1,
+    sourceDuration: 20,
+    speed: 1.0,
+    speedCurve: 'none',
+    speedCurvePreset: 'none',
+  });
+
+  const heroDur = computeSpeedCurveClipDuration(baseClip, 'hero');
+  assert.ok(heroDur < 10 && heroDur > 4, `Hero curve should compress average duration safely, got ${heroDur}`);
+
+  const heroClip: TimelineClip = {
+    ...baseClip,
+    duration: heroDur,
+    speedCurve: 'hero',
+    speedCurvePreset: 'hero',
+  };
+
+  const tStart = sampleSourceTimeWithSpeedCurve(heroClip, 0);
+  const tEdge = sampleSourceTimeWithSpeedCurve(heroClip, heroDur * 0.2);
+  const tMidSlow = sampleSourceTimeWithSpeedCurve(heroClip, heroDur * 0.55);
+  const tEnd = sampleSourceTimeWithSpeedCurve(heroClip, heroDur);
+
+  assert.equal(tStart.targetMediaTime, 1);
+  assert.ok(tEdge.instantaneousRate > 1.8, 'Hero curve edges run fast (>1.8x)');
+  assert.ok(tMidSlow.instantaneousRate < 0.5, 'Hero curve center runs slow (<0.5x)');
+  assert.ok(
+    tEdge.targetMediaTime < tMidSlow.targetMediaTime && tMidSlow.targetMediaTime < tEnd.targetMediaTime,
+    'Source time increases monotonically along curve'
+  );
+  assert.ok(
+    Math.abs(tEnd.targetMediaTime - 11.0) < 0.15,
+    `Curve should consume same 10s source range (1s -> 11s), got ${tEnd.targetMediaTime}`
+  );
 });
 
 

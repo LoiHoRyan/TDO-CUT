@@ -44,6 +44,7 @@ import {
   collectSequentialExportVideoClips,
   interpolateClipAtPlayhead,
   computeObjectFitContainRect,
+  sampleSourceTimeWithSpeedCurve,
   AppLanguage,
 } from '../utils/timelineEngine';
 import {
@@ -3655,12 +3656,7 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
               const entry = preloadedVideos.get(activeClip.id);
               if (entry) {
                 const clipOffset = Math.max(0, t - activeClip.startTime);
-                const spd = Math.max(0.25, Math.min(4.0, activeClip.speed || 1.0));
-                const targetMediaTime = activeClip.isFrozenFrame
-                  ? Math.max(0, activeClip.sourceIn || 0)
-                  : activeClip.reversed
-                  ? Math.max(0, (activeClip.sourceIn || 0) + Math.max(0, activeClip.duration - clipOffset) * spd)
-                  : Math.max(0, (activeClip.sourceIn || 0) + clipOffset * spd);
+                const { targetMediaTime } = sampleSourceTimeWithSpeedCurve(activeClip, clipOffset);
                 const clampedMediaTime =
                   entry.el.duration && !isNaN(entry.el.duration) && entry.el.duration > 0
                     ? Math.min(entry.el.duration, targetMediaTime)
@@ -3692,10 +3688,7 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
               const pipEntry = preloadedVideos.get(activePip.id);
               if (pipEntry && !pipEntry.img) {
                 const pipOffset = Math.max(0, t - activePip.startTime);
-                const pSpd = Math.max(0.25, Math.min(4.0, activePip.speed || 1.0));
-                const pTime = activePip.isFrozenFrame
-                  ? Math.max(0, activePip.sourceIn || 0)
-                  : Math.max(0, (activePip.sourceIn || 0) + pipOffset * pSpd);
+                const { targetMediaTime: pTime } = sampleSourceTimeWithSpeedCurve(activePip, pipOffset);
                 let gotPip = false;
                 if (pipEntry.mp4Decoder) {
                   try {
@@ -3721,8 +3714,10 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
               if (tType !== 'none' && clipOffset < transDur) {
                 const prevEntry = preloadedVideos.get(prevClip.id);
                 if (prevEntry) {
-                  const prevSpd = Math.max(0.25, Math.min(4.0, prevClip.speed || 1.0));
-                  const prevEndTime = (prevClip.sourceIn || 0) + prevClip.duration * prevSpd;
+                  const { targetMediaTime: prevEndTime } = sampleSourceTimeWithSpeedCurve(
+                    prevClip,
+                    prevClip.duration
+                  );
                   const clampedPrevEndTime =
                     prevEntry.el.duration && !isNaN(prevEntry.el.duration) && prevEntry.el.duration > 0
                       ? Math.min(prevEntry.el.duration, prevEndTime)
@@ -4255,8 +4250,10 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
 
               if (isClipActive) {
                 const clipOffset = Math.max(0, elapsedSec - vClip.startTime);
-                const spd = Math.max(0.25, Math.min(4.0, vClip.speed || 1.0));
-                const targetMediaTime = (vClip.sourceIn || 0) + clipOffset * spd;
+                const { targetMediaTime, instantaneousRate: spd } = sampleSourceTimeWithSpeedCurve(
+                  vClip,
+                  clipOffset
+                );
                 if (gainNode && exportAudioCtx) {
                   const targetGain = vClip.muted
                     ? 0

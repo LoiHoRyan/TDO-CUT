@@ -1138,6 +1138,8 @@ export default function App() {
   const [toolMode, setToolMode] = useState<'select' | 'razor'>('select');
   const [autoSnapEdge, setAutoSnapEdge] = useState<boolean>(true);
   const [subCategoryFilter, setSubCategoryFilter] = useState<string>('all');
+  const pendingSubCategoryFilterRef = useRef<string | null>(null);
+  const pendingReplaceClipIdRef = useRef<string | null>(null);
   const [stickerSearchQuery, setStickerSearchQuery] = useState<string>('');
 
   // Mobile-first responsive detection (< 768px) & bottom drawer tab
@@ -3216,6 +3218,41 @@ export default function App() {
     }
 
     setMediaCards((prev) => [...newMediaItems, ...prev]);
+    const replaceClipId = pendingReplaceClipIdRef.current;
+    pendingReplaceClipIdRef.current = null;
+    if (replaceClipId && newTimelineClips[0]) {
+      const replacement = newTimelineClips[0];
+      commitClips((prev) => {
+        const replaced = prev.map((c) => {
+          if (c.id !== replaceClipId) return c;
+          const nextSourceDur = replacement.sourceDuration ?? replacement.duration;
+          const nextDur = Number(
+            Math.max(0.4, Math.min(nextSourceDur, c.duration || replacement.duration)).toFixed(2)
+          );
+          return {
+            ...c,
+            name: replacement.name,
+            filePath: replacement.filePath,
+            mediaUrl: replacement.mediaUrl,
+            thumbnailUrl: replacement.thumbnailUrl,
+            mediaWidth: replacement.mediaWidth,
+            mediaHeight: replacement.mediaHeight,
+            nativeAspectRatio: replacement.nativeAspectRatio,
+            fileSizeBytes: replacement.fileSizeBytes,
+            waveformPeaks: replacement.waveformPeaks,
+            sourceDuration: nextSourceDur,
+            sourceIn: 0,
+            duration: nextDur,
+          };
+        });
+        return snapEnabled ? packTrackClipsContiguously(replaced, 0) : replaced;
+      });
+      setSelectedClipId(replaceClipId);
+      setSelectedClipIds([replaceClipId]);
+      showToast(`Đã thay thế nội dung clip bằng "${replacement.name}"!`);
+      e.target.value = '';
+      return;
+    }
     if (isMobile) {
       commitClips((prev) => {
         const newVideos = newTimelineClips.filter((c) => c.trackIndex === 0);
@@ -4594,7 +4631,12 @@ export default function App() {
   // Reset resource selection when switching Zone 1 tab or folder
   useEffect(() => {
     setSelectedResourceIds([]);
-    setSubCategoryFilter('all');
+    if (pendingSubCategoryFilterRef.current) {
+      setSubCategoryFilter(pendingSubCategoryFilterRef.current);
+      pendingSubCategoryFilterRef.current = null;
+    } else {
+      setSubCategoryFilter('all');
+    }
     setResourceMarqueeBox(null);
     setResourceTimelineDragGhost(null);
   }, [topLeftCategory, sidebarFolder]);
@@ -5999,6 +6041,7 @@ export default function App() {
                   : 'Đã mở Công cụ Cắt Phim Dài thành Shorts 9:16!'
               );
             } else if (tool === 'script_to_video') {
+              pendingSubCategoryFilterRef.current = 'bilingual';
               setTopLeftCategory('captions');
               setSubCategoryFilter('bilingual');
               setBilingualSubtitles(true);
@@ -12196,9 +12239,9 @@ export default function App() {
                 setIsExportModalOpen(true);
               }}
               onReplaceClipMedia={(clipId) => {
+                pendingReplaceClipIdRef.current = clipId;
                 setSelectedClipId(clipId);
                 mediaInputRef.current?.click();
-                /* toast removed */
               }}
               onQuickAiAction={(action, clipId) => {
                 const targetId = clipId || selectedClipId || clips[0]?.id;
@@ -12298,21 +12341,47 @@ export default function App() {
               onCaptureCover={handleCaptureCover}
               onAddOverlayClip={handleAddOverlayClip}
               onAddQuickClip={() => {
-                const endV = clips
-                  .filter((c) => c.trackIndex === 0)
-                  .reduce((acc, c) => Math.max(acc, c.startTime + c.duration), 0);
+                const track0Clips = clipsRef.current.filter((c) => c.trackIndex === 0);
+                const endV = track0Clips.reduce(
+                  (acc, c) => Math.max(acc, c.startTime + c.duration),
+                  0
+                );
+                const sceneIdx = track0Clips.length + 1;
+                const cw = aspectRatio === '9:16' ? 360 : aspectRatio === '1:1' ? 480 : 640;
+                const ch = aspectRatio === '9:16' ? 640 : aspectRatio === '1:1' ? 480 : 360;
+                const cvs = document.createElement('canvas');
+                cvs.width = cw;
+                cvs.height = ch;
+                const ctx = cvs.getContext('2d');
+                if (ctx) {
+                  const grad = ctx.createLinearGradient(0, 0, cw, ch);
+                  grad.addColorStop(0, '#0F172A');
+                  grad.addColorStop(0.55, '#1E293B');
+                  grad.addColorStop(1, '#0284C7');
+                  ctx.fillStyle = grad;
+                  ctx.fillRect(0, 0, cw, ch);
+                  ctx.fillStyle = 'rgba(255,255,255,0.9)';
+                  ctx.font = 'bold 28px sans-serif';
+                  ctx.textAlign = 'center';
+                  ctx.textBaseline = 'middle';
+                  ctx.fillText(`SCENE ${sceneIdx}`, cw / 2, ch / 2);
+                }
+                const slateUrl = cvs.toDataURL('image/png');
                 commitClips((prev) => [
                   ...prev,
                   {
                     id: `v-quick-${Date.now()}`,
-                    name: `Scene_${prev.filter((c) => c.trackIndex === 0).length + 1}.mp4`,
-                    filePath: 'C:/Media/QuickScene.mp4',
+                    name: `Scene_${sceneIdx}.png`,
+                    filePath: slateUrl,
+                    mediaUrl: slateUrl,
+                    thumbnailUrl: slateUrl,
                     trackIndex: 0,
                     startTime: Number(endV.toFixed(2)),
                     duration: 4.0,
+                    sourceDuration: 4.0,
                     sourceIn: 0,
                     speed: 1.0,
-                    volume: 100,
+                    volume: 0,
                     flipH: false,
                     cropRatio: 1.0,
                     scale: 100,
@@ -12352,13 +12421,22 @@ export default function App() {
               onAutoBeats={(mode = 'beat1') => {
                 if (mode === 'clear') {
                   commitClips((prev) =>
-                    prev.map((c) => (c.trackIndex === 1 ? { ...c, beatMarkers: [] } : c))
+                    prev.map((c) =>
+                      c.trackIndex === 1 || c.mediaKind === 'audio' ? { ...c, beatMarkers: [] } : c
+                    )
                   );
                   setMarkers((prev) => prev.filter((m) => !m.id.startsWith('beat-')));
                   /* toast removed */
                   return;
                 }
-                const aud = clips.find((c) => c.trackIndex === 1);
+                const isAudClip = (c: TimelineClip) =>
+                  c.trackIndex === 1 ||
+                  c.mediaKind === 'audio' ||
+                  timelineTracks.some((t) => t.index === c.trackIndex && t.kind === 'audio');
+                const aud =
+                  clips.find((c) => c.id === selectedClipId && isAudClip(c)) ||
+                  clips.find((c) => c.trackIndex === 1) ||
+                  clips.find(isAudClip);
                 if (!aud) return;
                 const updatedClip = generateAutoBeatsForAudioClip(aud, mode);
                 const relativeBeatSecs = updatedClip.beatMarkers || [];

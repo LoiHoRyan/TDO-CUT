@@ -969,7 +969,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
     }
     pendingTimelineDragClipsRef.current = null;
     setDragPreviewClips(null);
-    if (hadActualDrag) {
+    if (hadActualDrag || resizingState) {
       onDragSessionEnd?.();
     }
     dragSessionRef.current = null;

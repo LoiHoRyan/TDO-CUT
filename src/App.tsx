@@ -1127,6 +1127,8 @@ export default function App() {
 
   // Timeline, Markers, Clipboard & Full Workspace History States
   const [clips, setClips] = useState<TimelineClip[]>(INITIAL_CLIPS);
+  const clipsRef = useRef<TimelineClip[]>(clips);
+  clipsRef.current = clips;
   const [markers, setMarkers] = useState<TimelineMarker[]>([]);
   const [clipboardAttrs, setClipboardAttrs] = useState<ClipboardClipAttributes | null>(null);
   const [clipboardClips, setClipboardClips] = useState<TimelineClip[]>([]);
@@ -1165,6 +1167,10 @@ export default function App() {
     antiDetect: AntiDetectConfig;
     blurredPadding916: boolean;
     projectColorSpace: 'Rec.709 SDR' | 'Rec.2020 HDR';
+    markers: TimelineMarker[];
+    mediaCards: MediaCardItem[];
+    selectedClipId: string | null;
+    selectedClipIds: string[];
   }
 
   const [historyPast, setHistoryPast] = useState<WorkspaceSnapshot[]>([]);
@@ -1417,8 +1423,9 @@ export default function App() {
       return;
     }
     lastUndoCommitRef.current = { key: commitKey ?? null, ts: now };
+    const sourceClips = overrideClips ?? clipsRef.current;
     const snap: WorkspaceSnapshot = {
-      clips: (overrideClips ?? clips).map((c) => ({ ...c })),
+      clips: sourceClips.map((c) => ({ ...c })),
       tracks: timelineTracks.map((t) => ({ ...t })),
       trackLocks: { ...trackLocks },
       trackHidden: { ...trackHidden },
@@ -1428,12 +1435,16 @@ export default function App() {
       antiDetect: { ...antiDetect },
       blurredPadding916,
       projectColorSpace,
+      markers: markers.map((m) => ({ ...m })),
+      mediaCards: mediaCards.map((m) => ({ ...m })),
+      selectedClipId,
+      selectedClipIds: [...selectedClipIds],
     };
     setHistoryPast((h) => [...h.slice(-39), snap]);
     setHistoryFuture([]);
   };
 
-  // Helper to commit clip changes with Undo/Redo history (coalesces rapid slider/stepper/drag ticks so 1 Ctrl+Z restores initial state)
+  // Helper to commit clip changes with Undo/Redo history (pure updater outside React state callbacks)
   const commitClips = (
     updater: TimelineClip[] | ((prev: TimelineClip[]) => TimelineClip[]),
     commitKey?: string
@@ -1451,26 +1462,31 @@ export default function App() {
     );
     lastUndoCommitRef.current = { key: commitKey ?? null, ts: now };
 
-    setClips((prev) => {
-      const next = typeof updater === 'function' ? updater(prev) : updater;
-      if (!shouldCoalesce) {
-        const snap: WorkspaceSnapshot = {
-          clips: prev.map((c) => ({ ...c })),
-          tracks: timelineTracks.map((t) => ({ ...t })),
-          trackLocks: { ...trackLocks },
-          trackHidden: { ...trackHidden },
-          trackMuted: { ...trackMuted },
-          aspectRatio,
-          globalAdjustments: { ...globalAdjustments },
-          antiDetect: { ...antiDetect },
-          blurredPadding916,
-          projectColorSpace,
-        };
-        setHistoryPast((h) => [...h.slice(-39), snap]);
-        setHistoryFuture([]);
-      }
-      return next;
-    });
+    const prevClips = clipsRef.current;
+    if (!shouldCoalesce) {
+      const snap: WorkspaceSnapshot = {
+        clips: prevClips.map((c) => ({ ...c })),
+        tracks: timelineTracks.map((t) => ({ ...t })),
+        trackLocks: { ...trackLocks },
+        trackHidden: { ...trackHidden },
+        trackMuted: { ...trackMuted },
+        aspectRatio,
+        globalAdjustments: { ...globalAdjustments },
+        antiDetect: { ...antiDetect },
+        blurredPadding916,
+        projectColorSpace,
+        markers: markers.map((m) => ({ ...m })),
+        mediaCards: mediaCards.map((m) => ({ ...m })),
+        selectedClipId,
+        selectedClipIds: [...selectedClipIds],
+      };
+      setHistoryPast((h) => [...h.slice(-39), snap]);
+      setHistoryFuture([]);
+    }
+
+    const next = typeof updater === 'function' ? updater(prevClips) : updater;
+    clipsRef.current = next;
+    setClips(next);
   };
 
   // Add a new Layer/Track to Timeline (Recorded in Undo History so Ctrl+Z undoes it)
@@ -2017,7 +2033,7 @@ export default function App() {
     lastUndoCommitRef.current = { key: null, ts: 0 };
     const previous = historyPast[historyPast.length - 1];
     const currentSnap: WorkspaceSnapshot = {
-      clips: clips.map((c) => ({ ...c })),
+      clips: clipsRef.current.map((c) => ({ ...c })),
       tracks: timelineTracks.map((t) => ({ ...t })),
       trackLocks: { ...trackLocks },
       trackHidden: { ...trackHidden },
@@ -2027,9 +2043,14 @@ export default function App() {
       antiDetect: { ...antiDetect },
       blurredPadding916,
       projectColorSpace,
+      markers: markers.map((m) => ({ ...m })),
+      mediaCards: mediaCards.map((m) => ({ ...m })),
+      selectedClipId,
+      selectedClipIds: [...selectedClipIds],
     };
     setHistoryPast((h) => h.slice(0, -1));
     setHistoryFuture((f) => [currentSnap, ...f]);
+    clipsRef.current = previous.clips;
     setClips(previous.clips);
     setTimelineTracks(previous.tracks);
     setTrackLocks(previous.trackLocks);
@@ -2040,6 +2061,10 @@ export default function App() {
     setAntiDetect(previous.antiDetect);
     setBlurredPadding916(previous.blurredPadding916);
     setProjectColorSpace(previous.projectColorSpace);
+    setMarkers(previous.markers);
+    setMediaCards(previous.mediaCards);
+    setSelectedClipId(previous.selectedClipId);
+    setSelectedClipIds(previous.selectedClipIds);
     /* toast removed */
   };
 
@@ -2051,7 +2076,7 @@ export default function App() {
     lastUndoCommitRef.current = { key: null, ts: 0 };
     const next = historyFuture[0];
     const currentSnap: WorkspaceSnapshot = {
-      clips: clips.map((c) => ({ ...c })),
+      clips: clipsRef.current.map((c) => ({ ...c })),
       tracks: timelineTracks.map((t) => ({ ...t })),
       trackLocks: { ...trackLocks },
       trackHidden: { ...trackHidden },
@@ -2061,9 +2086,14 @@ export default function App() {
       antiDetect: { ...antiDetect },
       blurredPadding916,
       projectColorSpace,
+      markers: markers.map((m) => ({ ...m })),
+      mediaCards: mediaCards.map((m) => ({ ...m })),
+      selectedClipId,
+      selectedClipIds: [...selectedClipIds],
     };
     setHistoryFuture((f) => f.slice(1));
     setHistoryPast((h) => [...h, currentSnap]);
+    clipsRef.current = next.clips;
     setClips(next.clips);
     setTimelineTracks(next.tracks);
     setTrackLocks(next.trackLocks);
@@ -2074,6 +2104,10 @@ export default function App() {
     setAntiDetect(next.antiDetect);
     setBlurredPadding916(next.blurredPadding916);
     setProjectColorSpace(next.projectColorSpace);
+    setMarkers(next.markers);
+    setMediaCards(next.mediaCards);
+    setSelectedClipId(next.selectedClipId);
+    setSelectedClipIds(next.selectedClipIds);
     /* toast removed */
   };
 
@@ -3861,8 +3895,8 @@ export default function App() {
     edge: 'left' | 'right',
     deltaSec: number
   ) => {
-    commitClips((prev) => {
-      const updated = prev.map((c) => {
+    commitClips((prev) =>
+      prev.map((c) => {
         if (c.id !== clipId) return c;
         const speed = c.speed && c.speed > 0 ? c.speed : 1.0;
         const effectiveSourceDur =
@@ -3889,9 +3923,9 @@ export default function App() {
           const newDur = Math.max(0.4, Math.min(maxTimelineDur, desiredDur));
           return { ...c, duration: newDur };
         }
-      });
-      return snapEnabled ? packTrackClipsContiguously(updated, 0) : updated;
-    });
+      }),
+      `clip:${clipId}:resize:${edge}`
+    );
   };
 
   // Capture Cover Frame ("Ảnh bìa") & Add Snapshot to Media Pool
@@ -11823,7 +11857,9 @@ export default function App() {
               }}
               onDragSessionEnd={() => {
                 if (snapEnabled) {
-                  setClips((prev) => packTrackClipsContiguously(prev, 0));
+                  const packed = packTrackClipsContiguously(clipsRef.current, 0);
+                  clipsRef.current = packed;
+                  setClips(packed);
                 }
               }}
               onSplitAtPlayhead={() => {

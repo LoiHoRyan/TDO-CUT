@@ -270,6 +270,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
   const isEn = language === 'en';
   const isLight = themeMode === 'light';
   const [mobileToastMsg, setMobileToastMsg] = useState<string | null>(null);
+  const [showMobileSafeZone, setShowMobileSafeZone] = useState(false);
   const mobileToastTimerRef = useRef<number | null>(null);
   const triggerMobileToast = useCallback((msg: string) => {
     setMobileToastMsg(msg);
@@ -2130,6 +2131,33 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
           ) : (
             <div className="relative w-full h-full flex items-center justify-center">
               {!isFullCanvasMode && renderPlayer({ openTextEditor: openTextEditDrawer })}
+              {showMobileSafeZone && (
+                <div className="absolute inset-0 pointer-events-none z-20 select-none">
+                  <div className="absolute right-2 top-[34%] bottom-[22%] w-10 border border-dashed border-rose-400/75 bg-rose-500/10 rounded flex flex-col items-center justify-around py-2 text-[9px] text-rose-300">
+                    <span>♥</span>
+                    <span>💬</span>
+                    <span>↗</span>
+                  </div>
+                  <div className="absolute inset-x-4 bottom-2 h-[18%] border border-dashed border-[#00CAE0]/75 bg-[#00CAE0]/10 rounded flex items-center justify-center text-[9px] font-medium text-[#00CAE0]">
+                    {isEn ? 'TikTok / Reels Safe Caption Area' : 'Vùng phụ đề an toàn (TikTok · Reels)'}
+                  </div>
+                </div>
+              )}
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setShowMobileSafeZone((s) => !s);
+                }}
+                title="Kiểm tra khung an toàn TikTok / Reels"
+                className={`absolute top-2 right-2 z-25 px-2 py-1 rounded-full text-[9.5px] font-semibold border backdrop-blur-sm cursor-pointer active:scale-95 ${
+                  showMobileSafeZone
+                    ? 'bg-[#00CAE0]/90 border-[#00CAE0] text-[#071013]'
+                    : 'bg-black/55 border-white/20 text-white/80'
+                }`}
+              >
+                {showMobileSafeZone ? 'Khung an toàn ✓' : 'Khung an toàn'}
+              </button>
             </div>
           )}
         </div>

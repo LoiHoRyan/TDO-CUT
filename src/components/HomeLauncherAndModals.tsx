@@ -1452,6 +1452,7 @@ export const ShortcutsWindowModal: React.FC<ShortcutsWindowModalProps> = ({
 }) => {
   const isEn = language === 'en';
   const [tab, setTab] = useState<'timeline' | 'player' | 'basic' | 'other'>('timeline');
+  const [shortcutQuery, setShortcutQuery] = useState('');
   if (!isOpen) return null;
 
   const SHORTCUTS_DATA: Record<
@@ -1595,8 +1596,30 @@ export const ShortcutsWindowModal: React.FC<ShortcutsWindowModalProps> = ({
         keys: 'Ctrl + G',
         desc: isEn ? 'Link or unlink multiple selected clips' : 'Nhóm hoặc bỏ nhóm các clip đang chọn',
       },
+      {
+        name: isEn ? 'Zoom to Fit Timeline' : 'Thu phóng vừa khung Timeline',
+        keys: 'Shift + Z',
+        desc: isEn ? 'Fit the entire sequence inside viewport width' : 'Tự co giãn vừa toàn bộ độ dài Timeline',
+      },
+      {
+        name: isEn ? 'Jump Start / End' : 'Nhảy Đầu / Cuối dự án',
+        keys: 'Home / End',
+        desc: isEn ? 'Move playhead directly to 00:00 or sequence tail' : 'Đưa vạch Playhead về đầu (00:00) hoặc cuối chuỗi clip',
+      },
     ],
   };
+
+  const normalizedQuery = shortcutQuery.trim().toLowerCase();
+  const displayedShortcuts = normalizedQuery
+    ? Object.values(SHORTCUTS_DATA)
+        .flat()
+        .filter(
+          (row) =>
+            row.name.toLowerCase().includes(normalizedQuery) ||
+            row.keys.toLowerCase().includes(normalizedQuery) ||
+            row.desc.toLowerCase().includes(normalizedQuery)
+        )
+    : SHORTCUTS_DATA[tab];
 
   return (
     <div
@@ -1622,45 +1645,63 @@ export const ShortcutsWindowModal: React.FC<ShortcutsWindowModalProps> = ({
           </button>
         </div>
 
-        <div className="flex items-center gap-2 px-4 pt-3 border-b border-[#2B2B34]">
-          {(
-            [
-              { id: 'timeline', label: 'Timeline' },
-              { id: 'player', label: 'Player' },
-              { id: 'basic', label: isEn ? 'Basic' : 'Basic (Cơ bản)' },
-              { id: 'other', label: isEn ? 'Advanced' : 'Other (Nâng cao)' },
-            ] as const
-          ).map((t) => (
-            <button
-              key={t.id}
-              type="button"
-              onClick={() => setTab(t.id)}
-              className={`px-3 py-1.5 font-semibold border-b-2 transition-colors cursor-pointer ${
-                tab === t.id
-                  ? 'border-[#00CAE0] text-[#00CAE0]'
-                  : 'border-transparent text-[#9CA3AF] hover:text-white'
-              }`}
-            >
-              {t.label}
-            </button>
-          ))}
+        <div className="flex items-center justify-between gap-2 px-4 pt-3 border-b border-[#2B2B34]">
+          <div className="flex items-center gap-2">
+            {(
+              [
+                { id: 'timeline', label: 'Timeline' },
+                { id: 'player', label: 'Player' },
+                { id: 'basic', label: isEn ? 'Basic' : 'Basic (Cơ bản)' },
+                { id: 'other', label: isEn ? 'Advanced' : 'Other (Nâng cao)' },
+              ] as const
+            ).map((t) => (
+              <button
+                key={t.id}
+                type="button"
+                onClick={() => setTab(t.id)}
+                className={`px-3 py-1.5 font-semibold border-b-2 transition-colors cursor-pointer ${
+                  !normalizedQuery && tab === t.id
+                    ? 'border-[#00CAE0] text-[#00CAE0]'
+                    : 'border-transparent text-[#9CA3AF] hover:text-white'
+                }`}
+              >
+                {t.label}
+              </button>
+            ))}
+          </div>
+          <div className="relative mb-1.5">
+            <Search className="w-3 h-3 text-[#71717A] absolute left-2 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={shortcutQuery}
+              onChange={(e) => setShortcutQuery(e.target.value)}
+              placeholder={isEn ? 'Search hotkey...' : 'Tìm phím tắt...'}
+              className="w-36 pl-6 pr-2 py-1 text-[11px] bg-[#141418] border border-[#2B2B34] rounded text-white focus:outline-none focus:border-[#00CAE0]"
+            />
+          </div>
         </div>
 
         <div className="p-4 max-h-[360px] overflow-y-auto space-y-2">
-          {SHORTCUTS_DATA[tab].map((row, idx) => (
-            <div
-              key={idx}
-              className="flex items-center justify-between p-2 bg-[#141418] border border-[#272730] rounded"
-            >
-              <div>
-                <div className="font-semibold text-white">{row.name}</div>
-                <div className="text-[11px] text-[#9CA3AF]">{row.desc}</div>
-              </div>
-              <kbd className="px-2.5 py-1 bg-[#25252E] border border-[#3A3A48] rounded font-mono text-[11px] text-[#00CAE0] shrink-0">
-                {row.keys}
-              </kbd>
+          {displayedShortcuts.length === 0 ? (
+            <div className="text-center py-6 text-[#9CA3AF]">
+              {isEn ? 'No matching shortcuts found.' : 'Không tìm thấy phím tắt phù hợp.'}
             </div>
-          ))}
+          ) : (
+            displayedShortcuts.map((row, idx) => (
+              <div
+                key={idx}
+                className="flex items-center justify-between p-2 bg-[#141418] border border-[#272730] rounded"
+              >
+                <div>
+                  <div className="font-semibold text-white">{row.name}</div>
+                  <div className="text-[11px] text-[#9CA3AF]">{row.desc}</div>
+                </div>
+                <kbd className="px-2.5 py-1 bg-[#25252E] border border-[#3A3A48] rounded font-mono text-[11px] text-[#00CAE0] shrink-0">
+                  {row.keys}
+                </kbd>
+              </div>
+            ))
+          )}
         </div>
 
         <div className="flex items-center justify-end px-4 py-2.5 bg-[#25252C] border-t border-[#32323C]">

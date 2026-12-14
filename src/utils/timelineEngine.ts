@@ -314,6 +314,8 @@ export interface TimelineClip {
   loudnessTargetLufs?: -14 | -16 | -23;
   enhanceVoice?: boolean;
   audioDucking?: boolean;
+  duckingDepthPercent?: number; // 10 to 90 (default 72% ducking => 0.28 gain)
+  equalPowerCrossfade?: boolean;
   vocalIsolation?: 'none' | 'off' | 'keep_vocal' | 'remove_vocal';
   voiceChanger?: 'none' | 'chipmunk' | 'robot' | 'deep' | 'echo' | 'megaphone';
   voiceEffect?: 'none' | 'chipmunk' | 'robot' | 'deep' | 'echo' | 'megaphone';
@@ -342,7 +344,11 @@ export interface TimelineClip {
   };
   lumaCurvePoints?: Array<[number, number]>;
   filterPreset?: FilterPresetType;
+  lutLookId?: string;
+  filmGrain?: number;     // 0 to 100
+  halation?: number;      // 0 to 100
   visualEffect?: VisualEffectType;
+  locked?: boolean;
   // Transitions & Animations
   transitionType?: TransitionPresetType;
   transitionDuration?: number; // 0.1s to 3.0s
@@ -5871,4 +5877,49 @@ export function resolveTransitionTargetClip(
 
   return bestSeam;
 }
+
+/**
+ * Computes smooth time-accurate audio ducking gain (0.1..1.0) for background music or video audio
+ * with smooth attack/release ramps around any overlapping dialogue/TTS/subtitle clips.
+ */
+export function computeAutoDuckingGainAtTime(
+  targetClip: TimelineClip,
+  timeSec: number,
+  speechOrGuideClips: TimelineClip[],
+  attackSec: number = 0.25,
+  releaseSec: number = 0.35
+): number {
+  if (!targetClip.audioDucking) return 1;
+  const depthPct = Math.max(10, Math.min(90, targetClip.duckingDepthPercent ?? 72));
+  const targetDuckedGain = Math.max(0.08, 1 - depthPct / 100);
+
+  let minGain = 1;
+  for (const sp of speechOrGuideClips) {
+    if (sp.id === targetClip.id) continue;
+    const isGuide =
+      Boolean(sp.subtitleText?.trim()) ||
+      sp.trackIndex === 7 ||
+      sp.name?.startsWith('TTS:') ||
+      sp.enhanceVoice;
+    if (!isGuide || sp.muted) continue;
+
+    const spStart = sp.startTime;
+    const spEnd = sp.startTime + sp.duration;
+    if (timeSec < spStart - attackSec || timeSec > spEnd + releaseSec) continue;
+
+    let factor = 1;
+    if (timeSec < spStart) {
+      const progress = attackSec > 0 ? (spStart - timeSec) / attackSec : 0;
+      factor = targetDuckedGain + (1 - targetDuckedGain) * Math.max(0, Math.min(1, progress));
+    } else if (timeSec > spEnd) {
+      const progress = releaseSec > 0 ? (timeSec - spEnd) / releaseSec : 1;
+      factor = targetDuckedGain + (1 - targetDuckedGain) * Math.max(0, Math.min(1, progress));
+    } else {
+      factor = targetDuckedGain;
+    }
+    if (factor < minGain) minGain = factor;
+  }
+  return minGain;
+}
+
 

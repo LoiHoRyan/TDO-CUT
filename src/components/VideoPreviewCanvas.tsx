@@ -28,6 +28,7 @@ import {
   resolveEffectiveClipAspectRatio,
   sampleSourceTimeWithSpeedCurve,
   computeLoudnessTargetGain,
+  computeAutoDuckingGainAtTime,
 } from '../utils/timelineEngine';
 import {
   findActiveAdjustmentLayerClip,
@@ -613,14 +614,7 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
 
     const interpolated = interpolateClipAtPlayhead(activeVideoClip, playheadSec);
     let vol = (interpolated.volume ?? 100) / 100;
-    const hasSpeechOverlap = activeClipsAtPlayhead.some(
-      (sp) =>
-        sp.id !== activeVideoClip.id &&
-        (Boolean(sp.subtitleText) || sp.trackIndex === 7 || sp.name?.startsWith('TTS:'))
-    );
-    if (activeVideoClip.audioDucking && hasSpeechOverlap) {
-      vol *= 0.28;
-    }
+    vol *= computeAutoDuckingGainAtTime(activeVideoClip, playheadSec, activeClipsAtPlayhead);
     if (
       activeVideoClip.fadeIn &&
       activeVideoClip.fadeIn > 0 &&
@@ -734,10 +728,9 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
     if (activeAudioClip.fadeOut && activeAudioClip.fadeOut > 0 && rem < activeAudioClip.fadeOut) {
       vol *= Math.max(0, rem / activeAudioClip.fadeOut);
     }
-    // Audio Ducking: lower music by -15dB when subtitle/speech is active
-    if (activeAudioClip.audioDucking && activeSubtitleClip) {
-      vol *= 0.25;
-    }
+    // Smooth Audio Ducking around dialogue/TTS/subtitle clips
+    const duckGuides = activeSubtitleClip ? [...activeClipsAtPlayhead, activeSubtitleClip] : activeClipsAtPlayhead;
+    vol *= computeAutoDuckingGainAtTime(activeAudioClip, playheadSec, duckGuides);
     aud.volume = Math.max(0, Math.min(1, vol));
     if (isPlaying && !aud.muted && vol > 0.01) {
       const envPulse = 0.65 + 0.35 * Math.abs(Math.cos(playheadSec * 11.2));
@@ -803,9 +796,7 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
 
       const interp = interpolateClipAtPlayhead(clip, playheadSec);
       let clipVol = (interp.volume ?? clip.volume ?? 100) / 100;
-      if (clip.audioDucking && speechClips.some((sp) => sp.id !== clip.id)) {
-        clipVol *= 0.28;
-      }
+      clipVol *= computeAutoDuckingGainAtTime(clip, playheadSec, speechClips);
       if (clip.fadeIn && clip.fadeIn > 0 && elapsed < clip.fadeIn) {
         clipVol *= elapsed / clip.fadeIn;
       }

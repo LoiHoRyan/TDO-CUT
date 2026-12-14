@@ -50,6 +50,7 @@ import {
   connectAudioDspChain,
   encodeAudioBufferToWavBlob,
 } from '../utils/webAudioSynthesizer';
+import { encodeRgbaFramesToGifBlob, GifFrameInput } from '../utils/gifEncoder';
 import {
   findActiveAdjustmentLayerClip,
   buildClipCanvasFilterString,
@@ -3885,6 +3886,94 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
             a.click();
           }
           } // end candidateEncoderConfigs loop
+        }
+
+        if (!abortExportRef.current && !webCodecsVariantDone && format === 'gif') {
+          const gifFps = Math.min(12, Math.max(6, Math.round(targetFps / 2)));
+          const maxGifFrames = Math.min(240, Math.max(1, Math.round(fullTimelineSec * gifFps)));
+          const maxGifEdge = 480;
+          const gifScale = Math.min(1, maxGifEdge / Math.max(renderExportW, renderExportH));
+          const gifW = Math.max(2, Math.round((renderExportW * gifScale) / 2) * 2);
+          const gifH = Math.max(2, Math.round((renderExportH * gifScale) / 2) * 2);
+          const gifCanvas = document.createElement('canvas');
+          gifCanvas.width = gifW;
+          gifCanvas.height = gifH;
+          const gifCtx = gifCanvas.getContext('2d', { willReadFrequently: true });
+
+          if (gifCtx) {
+            const gifFrames: GifFrameInput[] = [];
+            const delayCs = Math.max(4, Math.round(100 / gifFps));
+            for (let gIdx = 0; gIdx < maxGifFrames; gIdx++) {
+              if (abortExportRef.current) break;
+              const tSec = Math.min(fullTimelineSec - 0.01, gIdx / gifFps);
+              const gifClip = activeV1Clips.find(
+                (c) => tSec >= c.startTime && tSec < c.startTime + c.duration
+              ) || activeV1Clips[activeV1Clips.length - 1];
+              const gifEntry = gifClip ? preloadedVideos.get(gifClip.id) : undefined;
+              if (gifClip && gifEntry) {
+                const clipOffset = Math.max(0, tSec - gifClip.startTime);
+                const spd = Math.max(0.25, Math.min(4.0, gifClip.speed || 1.0));
+                const rawMediaTime = gifClip.isFrozenFrame
+                  ? Math.max(0, gifClip.sourceIn || 0)
+                  : gifClip.reversed
+                  ? Math.max(0, (gifClip.sourceIn || 0) + Math.max(0, gifClip.duration - clipOffset) * spd)
+                  : Math.max(0, (gifClip.sourceIn || 0) + clipOffset * spd);
+                const clampedTime =
+                  gifEntry.el.duration && !isNaN(gifEntry.el.duration) && gifEntry.el.duration > 0
+                    ? Math.min(gifEntry.el.duration, rawMediaTime)
+                    : rawMediaTime;
+
+                let gotGifFrame = false;
+                if (gifEntry.mp4Decoder) {
+                  try {
+                    const vf = await gifEntry.mp4Decoder.getFrameAtTime(clampedTime);
+                    if (vf) {
+                      gifEntry.activeFrame = vf;
+                      gotGifFrame = true;
+                    }
+                  } catch {}
+                }
+                if (!gotGifFrame && gifEntry.el && gifEntry.el.readyState >= 1) {
+                  gifEntry.activeBitmap = await seekVideoToTime(gifEntry.el, clampedTime);
+                }
+              }
+
+              drawCompositeExportFrame(tSec, gIdx);
+              gifCtx.drawImage(exportCanvas, 0, 0, gifW, gifH);
+              if (gifEntry?.activeBitmap) {
+                try { gifEntry.activeBitmap.close(); } catch {}
+                gifEntry.activeBitmap = null;
+              }
+              if (gifEntry?.activeFrame) {
+                try { gifEntry.activeFrame.close(); } catch {}
+                gifEntry.activeFrame = null;
+              }
+              const imgData = gifCtx.getImageData(0, 0, gifW, gifH);
+              gifFrames.push({ rgba: imgData.data, delayCs });
+              setProgress(Math.min(92, Math.round(20 + (gIdx / maxGifFrames) * 72)));
+            }
+
+            if (!abortExportRef.current && gifFrames.length > 0) {
+              const gifBlob = encodeRgbaFramesToGifBlob(gifFrames, gifW, gifH, delayCs);
+              const gifUrl = URL.createObjectURL(gifBlob);
+              activeObjectUrlsRef.current.add(gifUrl);
+              const suffix = totalVariants > 1 ? `_Var${String(vIdx).padStart(2, '0')}` : '';
+              const outName = `${safeFileBaseTitle}${suffix}_${gifFps}fps.gif`;
+              const actualMb = Math.max(0.05, gifBlob.size / (1024 * 1024)).toFixed(2);
+              generatedList.push({
+                name: outName,
+                url: gifUrl,
+                qualitySummary: `${gifW}×${gifH} GIF89a · ${gifFps} FPS · ${gifFrames.length} frames · ${actualMb} MB`,
+              });
+              webCodecsVariantDone = true;
+              if (!isMobile) {
+                const a = document.createElement('a');
+                a.href = gifUrl;
+                a.download = outName;
+                a.click();
+              }
+            }
+          }
         }
 
         if (!abortExportRef.current && !webCodecsVariantDone) {

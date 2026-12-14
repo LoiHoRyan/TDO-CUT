@@ -285,6 +285,7 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
 
   // CapCut PC Player Overlays & Zoom
   const [showSafeArea, setShowSafeArea] = useState(false);
+  const [showGridOverlay, setShowGridOverlay] = useState(false);
   const [showScopes, setShowScopes] = useState(false);
   const scopeSampleCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const scopeBarElsRef = useRef<Array<HTMLDivElement | null>>([]);
@@ -3153,9 +3154,23 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
               >
                 <span className="flex items-center gap-2">
                   <Grid className="w-3.5 h-3.5 text-[#00CAE0]" />
-                  <span>Show safe area (Khung TikTok &amp; Lưới)</span>
+                  <span>{language === 'en' ? 'Show Safe Zone HUD' : 'Khung an toàn (TikTok · Broadcast)'}</span>
                 </span>
                 {showSafeArea && <span className="text-[#00CAE0] font-bold">✓</span>}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowGridOverlay((g) => !g);
+                  setShowPlayerMenu(false);
+                }}
+                className="w-full px-3 py-1.5 text-left hover:bg-[#2B2E3B] flex items-center justify-between cursor-pointer"
+              >
+                <span className="flex items-center gap-2">
+                  <Grid className="w-3.5 h-3.5 text-amber-400" />
+                  <span>{language === 'en' ? 'Rule of Thirds Grid (3×3)' : 'Lưới bố cục 1/3 & Tâm (+)'}</span>
+                </span>
+                {showGridOverlay && <span className="text-[#00CAE0] font-bold">✓</span>}
               </button>
             </div>
           )}
@@ -3659,6 +3674,21 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
               </div>
             );
           })()}
+
+          {/* Rule of Thirds (3x3) + Center Crosshair Composition Grid */}
+          {showGridOverlay && (
+            <div className="absolute inset-0 pointer-events-none select-none z-10">
+              <div className="w-full h-full grid grid-cols-3 grid-rows-3">
+                {Array.from({ length: 9 }).map((_, idx) => (
+                  <div key={idx} className="border border-white/20" />
+                ))}
+              </div>
+              <div className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-5 h-5 flex items-center justify-center">
+                <div className="w-full h-[1px] bg-amber-300/75" />
+                <div className="absolute h-full w-[1px] bg-amber-300/75" />
+              </div>
+            </div>
+          )}
 
           {/* Platform-aware Safe Area Overlay (TikTok/Reels 9:16 + Broadcast 16:9 Action/Title Safe) */}
           {showSafeArea && (

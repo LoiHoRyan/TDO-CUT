@@ -29,6 +29,7 @@ import {
   sampleSourceTimeWithSpeedCurve,
   computeLoudnessTargetGain,
   computeAutoDuckingGainAtTime,
+  computeCrossfadeGainsAtSeam,
 } from '../utils/timelineEngine';
 import {
   findActiveAdjustmentLayerClip,
@@ -621,6 +622,15 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
       clipElapsed < activeVideoClip.fadeIn
     ) {
       vol *= clipElapsed / activeVideoClip.fadeIn;
+    } else if (
+      activeVideoClip.transitionType &&
+      activeVideoClip.transitionType !== 'none' &&
+      activeVideoClip.equalPowerCrossfade !== false
+    ) {
+      const trDur = Math.max(0.1, activeVideoClip.transitionDuration || 0.8);
+      if (clipElapsed < trDur) {
+        vol *= computeCrossfadeGainsAtSeam(clipElapsed / trDur, true).incomingGain;
+      }
     }
     const remaining = activeVideoClip.duration - clipElapsed;
     if (
@@ -629,6 +639,16 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
       remaining < activeVideoClip.fadeOut
     ) {
       vol *= Math.max(0, remaining / activeVideoClip.fadeOut);
+    } else if (
+      nextVideoClip &&
+      nextVideoClip.transitionType &&
+      nextVideoClip.transitionType !== 'none' &&
+      nextVideoClip.equalPowerCrossfade !== false
+    ) {
+      const trDur = Math.max(0.1, nextVideoClip.transitionDuration || 0.8);
+      if (remaining < trDur) {
+        vol *= computeCrossfadeGainsAtSeam(1 - remaining / trDur, true).outgoingGain;
+      }
     }
     if (activeVideoClip.vocalIsolation === 'remove_vocal') {
       vol *= 0.45;

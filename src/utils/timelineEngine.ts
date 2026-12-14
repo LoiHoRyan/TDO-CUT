@@ -6082,4 +6082,23 @@ export function exportSubtitlesToVtt(clips: TimelineClip[]): string {
   return lines.join('\n');
 }
 
+/**
+ * Computes outgoing & incoming audio gains across a cut transition seam.
+ * Uses constant-power sin/cos curves when equalPower is enabled to avoid center volume dips.
+ */
+export function computeCrossfadeGainsAtSeam(
+  progress01: number,
+  equalPower: boolean = true
+): { outgoingGain: number; incomingGain: number } {
+  const t = Math.max(0, Math.min(1, Number.isFinite(progress01) ? progress01 : 1));
+  if (!equalPower) {
+    return { outgoingGain: 1 - t, incomingGain: t };
+  }
+  const angle = t * (Math.PI / 2);
+  return {
+    outgoingGain: Number(Math.cos(angle).toFixed(6)),
+    incomingGain: Number(Math.sin(angle).toFixed(6)),
+  };
+}
+
 

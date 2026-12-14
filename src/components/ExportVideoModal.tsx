@@ -23,7 +23,9 @@ import {
   GlobalAdjustmentLayer,
   buildFfmpegMatrixCommand,
   exportSubtitlesToSrt,
+  exportSubtitlesToVtt,
   exportTimelineToXml,
+  exportTimelineToEdl,
   computeHighQualityExportSpec,
   computeRealisticExportEstimate,
   resolveDefaultProjectTitle,
@@ -1725,7 +1727,7 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
   const [audioFormat, setAudioFormat] = useState<'mp3' | 'wav' | 'aac' | 'flac'>('mp3');
 
   const [exportCaptionChecked, setExportCaptionChecked] = useState(false);
-  const [captionFormat, setCaptionFormat] = useState<'srt' | 'txt'>('srt');
+  const [captionFormat, setCaptionFormat] = useState<'srt' | 'vtt' | 'txt'>('srt');
 
   const [copyrightCheck, setCopyrightCheck] = useState(true);
   const [copyrightPassed, setCopyrightPassed] = useState(true);
@@ -1737,6 +1739,7 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
 
   const [isRendering, setIsRendering] = useState(false);
   const [progress, setProgress] = useState(0);
+  const exportStartedAtRef = useRef<number>(0);
   const [cancelNotice, setCancelNotice] = useState<string | null>(null);
   const [exportedFiles, setExportedFiles] = useState<
     Array<{ name: string; url: string; qualitySummary?: string }>
@@ -2011,6 +2014,8 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
         subs.length > 0
           ? subs.map((c) => c.subtitleText || c.name).join('\n')
           : 'TDO-CUT — Phụ đề tự động';
+    } else if (captionFormat === 'vtt') {
+      content = exportSubtitlesToVtt(clips);
     } else {
       content = exportSubtitlesToSrt(clips);
     }
@@ -2019,6 +2024,17 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
     const a = document.createElement('a');
     a.href = url;
     a.download = `${safeFileBaseTitle}.${captionFormat}`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleExportEdlDirect = () => {
+    const edlContent = exportTimelineToEdl(clips, safeFileBaseTitle, exportSpec.fps);
+    const blob = new Blob([edlContent], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${safeFileBaseTitle}.edl`;
     a.click();
     URL.revokeObjectURL(url);
   };
@@ -2133,6 +2149,7 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
     abortExportRef.current = false;
     setCancelNotice(null);
 
+    exportStartedAtRef.current = Date.now();
     if (exportCaptionChecked) {
       handleExportSrtDirect();
     }
@@ -5007,10 +5024,12 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
               </div>
               <div className="flex items-center justify-between">
                 <span className="text-[#9CA3AF]">
-                  {isEn ? 'Hardware Acceleration:' : 'Tăng tốc phần cứng:'}
+                  {isEn ? 'Render Engine:' : 'Công nghệ kết xuất:'}
                 </span>
                 <span className="font-mono text-[10px] text-[#34D399]">
-                  {antiDetect.gpuEncoder.toUpperCase()} Ready
+                  {typeof VideoEncoder !== 'undefined' && typeof AudioEncoder !== 'undefined'
+                    ? `WebCodecs MP4 · ${antiDetect.gpuEncoder.toUpperCase()}`
+                    : 'MediaRecorder Fallback'}
                 </span>
               </div>
             </div>
@@ -5294,22 +5313,34 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
                     <FileText className="w-3.5 h-3.5 text-[#F59E0B]" />
                     <span>{isEn ? 'Export Captions' : 'Xuất Phụ đề (Captions)'}</span>
                   </label>
-                  <button
-                    type="button"
-                    onClick={handleExportSrtDirect}
-                    className="px-2 py-0.5 text-[10px] font-semibold bg-[#25252E] hover:bg-[#323240] text-[#00CAE0] rounded cursor-pointer"
-                  >
-                    {isEn ? 'Download .SRT' : 'Tải .SRT ngay'}
-                  </button>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={handleExportEdlDirect}
+                      className="px-2 py-0.5 text-[10px] font-semibold bg-[#25252E] hover:bg-[#323240] text-emerald-400 rounded cursor-pointer"
+                    >
+                      .EDL
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleExportSrtDirect}
+                      className="px-2 py-0.5 text-[10px] font-semibold bg-[#25252E] hover:bg-[#323240] text-[#00CAE0] rounded cursor-pointer"
+                    >
+                      {isEn ? `Download .${captionFormat.toUpperCase()}` : `Tải .${captionFormat.toUpperCase()} ngay`}
+                    </button>
+                  </div>
                 </div>
                 {exportCaptionChecked && (
                   <select
                     value={captionFormat}
-                    onChange={(e) => setCaptionFormat(e.target.value as 'srt' | 'txt')}
+                    onChange={(e) => setCaptionFormat(e.target.value as 'srt' | 'vtt' | 'txt')}
                     className="w-full px-2 py-1 bg-[#1E1E26] border border-[#32323C] rounded text-white text-[11px]"
                   >
                     <option value="srt">
-                      {isEn ? 'SRT (With Timecode)' : 'SRT (Có mốc thời gian Timecode)'}
+                      {isEn ? 'SRT (SubRip Timecode)' : 'SRT (Có mốc thời gian Timecode)'}
+                    </option>
+                    <option value="vtt">
+                      {isEn ? 'WebVTT (.vtt Web Captions)' : 'WebVTT (.vtt Chuẩn trình duyệt Web)'}
                     </option>
                     <option value="txt">
                       {isEn ? 'TXT (Plain Text Only)' : 'TXT (Chỉ nội dung văn bản)'}
@@ -5349,6 +5380,15 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
                       : `Đã kết xuất ${exportedFiles.length} file video thành công!`}
                   </span>
                   <div className="flex items-center gap-2 shrink-0">
+                    {isRendering && progress >= 5 && progress < 100 && exportStartedAtRef.current > 0 && (() => {
+                      const elapsedSec = Math.max(0.5, (Date.now() - exportStartedAtRef.current) / 1000);
+                      const etaSec = Math.max(1, Math.round((elapsedSec / progress) * (100 - progress)));
+                      return (
+                        <span className="font-mono text-[10px] text-[#9CA3AF]">
+                          ~{etaSec}s
+                        </span>
+                      );
+                    })()}
                     <span className="font-mono tabular-nums text-white font-bold">
                       {progress}%
                     </span>

@@ -1613,3 +1613,83 @@ export function applyBeautyRetouchToOffscreenCanvas(
     return null;
   }
 }
+
+let grainTileCanvas: HTMLCanvasElement | null = null;
+let grainTileSeed = -1;
+
+function getGrainTileCanvas(seedBucket: number): HTMLCanvasElement | null {
+  if (typeof document === 'undefined') return null;
+  if (!grainTileCanvas) {
+    grainTileCanvas = document.createElement('canvas');
+    grainTileCanvas.width = 96;
+    grainTileCanvas.height = 96;
+  }
+  if (grainTileSeed === seedBucket) return grainTileCanvas;
+  const gCtx = grainTileCanvas.getContext('2d');
+  if (!gCtx) return null;
+  const img = gCtx.createImageData(96, 96);
+  const d = img.data;
+  let state = (seedBucket * 2654435761 + 1013904223) >>> 0;
+  for (let i = 0; i < d.length; i += 4) {
+    state = (Math.imul(1664525, state) + 1013904223) >>> 0;
+    const v = state >>> 24;
+    d[i] = v;
+    d[i + 1] = v;
+    d[i + 2] = v;
+    d[i + 3] = 28;
+  }
+  gCtx.putImageData(img, 0, 0);
+  grainTileSeed = seedBucket;
+  return grainTileCanvas;
+}
+
+/**
+ * Draws lightweight analog cinema grain & warm highlight halation onto a render context.
+ */
+export function drawFilmGrainOverlay(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  grainAmount: number,
+  halationAmount: number,
+  timeSec: number
+): void {
+  const gVal = Math.max(0, Math.min(100, grainAmount || 0));
+  const hVal = Math.max(0, Math.min(100, halationAmount || 0));
+  if (gVal <= 0 && hVal <= 0) return;
+
+  if (hVal > 0) {
+    ctx.save();
+    const grad = ctx.createRadialGradient(
+      width * 0.5,
+      height * 0.45,
+      Math.min(width, height) * 0.1,
+      width * 0.5,
+      height * 0.5,
+      Math.max(width, height) * 0.72
+    );
+    const alpha = Math.min(0.28, (hVal / 100) * 0.24);
+    grad.addColorStop(0, `rgba(255, 165, 110, ${alpha.toFixed(3)})`);
+    grad.addColorStop(1, 'rgba(255, 85, 45, 0)');
+    ctx.globalCompositeOperation = 'screen';
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, width, height);
+    ctx.restore();
+  }
+
+  if (gVal > 0) {
+    const seedBucket = Math.floor(Math.max(0, timeSec) * 24) % 12;
+    const tile = getGrainTileCanvas(seedBucket);
+    if (tile) {
+      ctx.save();
+      ctx.globalCompositeOperation = 'overlay';
+      ctx.globalAlpha = Math.min(0.65, (gVal / 100) * 0.55);
+      const pattern = ctx.createPattern(tile, 'repeat');
+      if (pattern) {
+        ctx.fillStyle = pattern;
+        ctx.fillRect(0, 0, width, height);
+      }
+      ctx.restore();
+    }
+  }
+}

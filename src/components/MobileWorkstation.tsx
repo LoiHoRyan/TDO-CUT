@@ -303,6 +303,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
   }, [projectName]);
   const [audioSearch, setAudioSearch] = useState('');
   const [activePlayingAudioId, setActivePlayingAudioId] = useState<string | null>(null);
+  const sfxPreviewTimerRef = useRef<number | null>(null);
 
   // 500ms Long-press Active State for Audio & Text Timeline Clips
   const [activeLongPressClipId, setActiveLongPressClipId] = useState<string | null>(null);
@@ -434,18 +435,33 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
     });
   }, [totalTimelineDuration, halfWidth, pxPerSec]);
 
-  // Target clip for adjustments (selected clip or clip under playhead or first video clip)
+  // Target clip for adjustments (visual selected clip, active adjustment layer, video clip under playhead, or first video clip)
   const activeAdjustmentClip = useMemo(() => {
+    const isVisualClip = (c: TimelineClip) =>
+      c.trackIndex !== 1 &&
+      c.trackIndex !== 2 &&
+      !c.subtitleText &&
+      !c.stickerEmoji &&
+      !c.stickerType &&
+      !(c.trackIndex === 3 && !c.mediaUrl && !c.thumbnailUrl && !c.name?.startsWith('Adjustment'));
+
     if (selectedClipId) {
       const found = clips.find((c) => c.id === selectedClipId);
-      if (found) return found;
+      if (found && isVisualClip(found)) return found;
     }
+    const adjLayer = clips.find(
+      (c) =>
+        Boolean(c.name?.startsWith('Adjustment')) &&
+        playheadSec >= c.startTime &&
+        playheadSec <= c.startTime + c.duration
+    );
+    if (adjLayer) return adjLayer;
     return (
       videoClips.find(
         (c) => playheadSec >= c.startTime && playheadSec <= c.startTime + c.duration
       ) ||
       videoClips[0] ||
-      currentClip
+      (currentClip && isVisualClip(currentClip) ? currentClip : undefined)
     );
   }, [clips, selectedClipId, videoClips, playheadSec, currentClip]);
 
@@ -3529,7 +3545,15 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
         <div className="fixed inset-0 z-50 flex flex-col justify-end">
           <div
             className="absolute inset-0 bg-black/60 backdrop-blur-xs animate-in fade-in"
-            onClick={() => setActiveDrawer(null)}
+            onClick={() => {
+              if (sfxPreviewTimerRef.current !== null) {
+                window.clearTimeout(sfxPreviewTimerRef.current);
+                sfxPreviewTimerRef.current = null;
+              }
+              webAudioEngine.stopSfxPreview();
+              setActivePlayingAudioId(null);
+              setActiveDrawer(null);
+            }}
           />
           <div
             className={`relative z-10 w-full h-[62vh] max-h-[85vh] rounded-t-3xl border-t shadow-2xl flex flex-col overflow-hidden animate-in slide-in-from-bottom duration-200 ${
@@ -3656,7 +3680,15 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
         <div className="fixed inset-0 z-50 flex flex-col justify-end">
           <div
             className="absolute inset-0 bg-black/60 backdrop-blur-xs animate-in fade-in"
-            onClick={() => setActiveDrawer(null)}
+            onClick={() => {
+              if (sfxPreviewTimerRef.current !== null) {
+                window.clearTimeout(sfxPreviewTimerRef.current);
+                sfxPreviewTimerRef.current = null;
+              }
+              webAudioEngine.stopSfxPreview();
+              setActivePlayingAudioId(null);
+              setActiveDrawer(null);
+            }}
           />
           <div
             className={`relative z-10 w-full h-[65vh] max-h-[85vh] rounded-t-3xl border-t shadow-2xl flex flex-col overflow-hidden animate-in slide-in-from-bottom duration-200 ${
@@ -3791,7 +3823,15 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
         <div className="fixed inset-0 z-50 flex flex-col justify-end">
           <div
             className="absolute inset-0 bg-black/60 backdrop-blur-xs animate-in fade-in"
-            onClick={() => setActiveDrawer(null)}
+            onClick={() => {
+              if (sfxPreviewTimerRef.current !== null) {
+                window.clearTimeout(sfxPreviewTimerRef.current);
+                sfxPreviewTimerRef.current = null;
+              }
+              webAudioEngine.stopSfxPreview();
+              setActivePlayingAudioId(null);
+              setActiveDrawer(null);
+            }}
           />
           <div
             className={`relative z-10 w-full h-[65vh] max-h-[85vh] rounded-t-3xl border-t shadow-2xl flex flex-col overflow-hidden animate-in slide-in-from-bottom duration-200 ${
@@ -3806,7 +3846,15 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
               </div>
               <button
                 type="button"
-                onClick={() => setActiveDrawer(null)}
+                onClick={() => {
+                  if (sfxPreviewTimerRef.current !== null) {
+                    window.clearTimeout(sfxPreviewTimerRef.current);
+                    sfxPreviewTimerRef.current = null;
+                  }
+                  webAudioEngine.stopSfxPreview();
+                  setActivePlayingAudioId(null);
+                  setActiveDrawer(null);
+                }}
                 className="p-1 rounded-full text-inherit hover:bg-black/10 cursor-pointer"
               >
                 <X className="w-4 h-4" />
@@ -3821,7 +3869,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                   onAddMedia('audio');
                   setActiveDrawer(null);
                 }}
-                className="w-full flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl bg-[#00CAE0] text-[#090D12] text-white font-bold text-xs shadow-md active:scale-98 transition-transform cursor-pointer"
+                className="w-full flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl bg-[#00CAE0] text-[#090D12] font-bold text-xs shadow-md active:scale-98 transition-transform cursor-pointer"
               >
                 <FolderOpen className="w-4 h-4" />
                 <span>{isEn ? '📁 Pick Audio from Device / Google Drive' : '📁 Chọn tệp âm thanh từ thiết bị / Google Drive'}</span>
@@ -3909,12 +3957,21 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                       <button
                         type="button"
                         onClick={() => {
+                          if (sfxPreviewTimerRef.current !== null) {
+                            window.clearTimeout(sfxPreviewTimerRef.current);
+                            sfxPreviewTimerRef.current = null;
+                          }
                           if (isPlayingThis) {
+                            webAudioEngine.stopSfxPreview();
                             setActivePlayingAudioId(null);
                           } else {
+                            webAudioEngine.stopSfxPreview();
                             setActivePlayingAudioId(sfx.id);
                             webAudioEngine.playSfx(sfx.id, 0.7);
-                            setTimeout(() => setActivePlayingAudioId(null), sfx.durationSec * 1000);
+                            sfxPreviewTimerRef.current = window.setTimeout(() => {
+                              setActivePlayingAudioId(null);
+                              sfxPreviewTimerRef.current = null;
+                            }, Math.max(300, Math.round(sfx.durationSec * 1000)));
                           }
                         }}
                         className="w-8 h-8 rounded-full bg-[#00CAE0] text-black flex items-center justify-center shrink-0 active:scale-90 transition-transform cursor-pointer"
@@ -3966,7 +4023,15 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
         <div className="fixed inset-0 z-50 flex flex-col justify-end">
           <div
             className="absolute inset-0 bg-black/60 backdrop-blur-xs animate-in fade-in"
-            onClick={() => setActiveDrawer(null)}
+            onClick={() => {
+              if (sfxPreviewTimerRef.current !== null) {
+                window.clearTimeout(sfxPreviewTimerRef.current);
+                sfxPreviewTimerRef.current = null;
+              }
+              webAudioEngine.stopSfxPreview();
+              setActivePlayingAudioId(null);
+              setActiveDrawer(null);
+            }}
           />
           <div
             className={`relative z-10 w-full h-[55vh] max-h-[85vh] rounded-t-3xl border-t shadow-2xl flex flex-col overflow-hidden animate-in slide-in-from-bottom duration-200 ${
@@ -3981,7 +4046,15 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
               </div>
               <button
                 type="button"
-                onClick={() => setActiveDrawer(null)}
+                onClick={() => {
+                  if (sfxPreviewTimerRef.current !== null) {
+                    window.clearTimeout(sfxPreviewTimerRef.current);
+                    sfxPreviewTimerRef.current = null;
+                  }
+                  webAudioEngine.stopSfxPreview();
+                  setActivePlayingAudioId(null);
+                  setActiveDrawer(null);
+                }}
                 className="p-1 rounded-full text-inherit hover:bg-black/10 cursor-pointer"
               >
                 <X className="w-4 h-4" />
@@ -4640,7 +4713,15 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
         <div className="fixed inset-0 z-50 flex flex-col justify-end">
           <div
             className="absolute inset-0 bg-black/60 backdrop-blur-xs animate-in fade-in"
-            onClick={() => setActiveDrawer(null)}
+            onClick={() => {
+              if (sfxPreviewTimerRef.current !== null) {
+                window.clearTimeout(sfxPreviewTimerRef.current);
+                sfxPreviewTimerRef.current = null;
+              }
+              webAudioEngine.stopSfxPreview();
+              setActivePlayingAudioId(null);
+              setActiveDrawer(null);
+            }}
           />
           <div
             className={`relative z-10 w-full p-4 rounded-t-3xl border-t shadow-2xl flex flex-col overflow-hidden animate-in slide-in-from-bottom duration-200 ${
@@ -4698,7 +4779,15 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
         <div className="fixed inset-0 z-50 flex flex-col justify-end">
           <div
             className="absolute inset-0 bg-black/60 backdrop-blur-xs animate-in fade-in"
-            onClick={() => setActiveDrawer(null)}
+            onClick={() => {
+              if (sfxPreviewTimerRef.current !== null) {
+                window.clearTimeout(sfxPreviewTimerRef.current);
+                sfxPreviewTimerRef.current = null;
+              }
+              webAudioEngine.stopSfxPreview();
+              setActivePlayingAudioId(null);
+              setActiveDrawer(null);
+            }}
           />
           <div
             className={`relative z-10 w-full p-4 rounded-t-3xl border-t shadow-2xl flex flex-col overflow-hidden animate-in slide-in-from-bottom duration-200 ${
@@ -4713,38 +4802,68 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
             </div>
             <div className="py-4 space-y-4">
               <div className="flex items-center justify-between">
-                <span className="text-xs text-[#94A3B8]">Tốc độ hiện tại:</span>
+                <span className="text-xs text-[#94A3B8]">Tốc độ hiện tại (0.25x – 4.0x):</span>
                 <span className="font-mono text-sm font-bold text-[#00CAE0]">
-                  {(currentClip.speed || 1.0).toFixed(1)}x
+                  {(currentClip.speed || 1.0).toFixed(2)}x
                 </span>
               </div>
-              <input
-                type="range"
-                min={0.1}
-                max={10.0}
-                step={0.1}
-                value={currentClip.speed || 1.0}
-                onChange={(e) => onUpdateClipProp('speed', Number(e.target.value))}
-                className="w-full accent-[#00CAE0] h-2 cursor-pointer"
-              />
-              <div className="grid grid-cols-6 gap-1.5 pt-1">
-                {[0.2, 0.5, 1.0, 1.5, 2.0, 5.0].map((s) => (
-                  <button
-                    key={s}
-                    type="button"
-                    onClick={() => onUpdateClipProp('speed', s)}
-                    className={`py-1.5 rounded-lg text-xs font-mono font-semibold border cursor-pointer ${
-                      currentClip.speed === s
-                        ? 'bg-[#00CAE0] text-black border-[#00CAE0]'
-                        : isLight
-                        ? 'bg-gray-100 text-[#0F172A]'
-                        : 'bg-white/10 text-white'
-                    }`}
-                  >
-                    {s}x
-                  </button>
-                ))}
-              </div>
+              {(() => {
+                const applyMobileSpeed = (rawSpeed: number) => {
+                  const clampedSpeed = Number(Math.max(0.25, Math.min(4.0, rawSpeed)).toFixed(2));
+                  const oldSpeed = currentClip.speed && currentClip.speed > 0 ? currentClip.speed : 1.0;
+                  let nextDur = Number(
+                    Math.max(0.4, currentClip.duration * (oldSpeed / clampedSpeed)).toFixed(2)
+                  );
+                  if (currentClip.sourceDuration && currentClip.sourceDuration > 0) {
+                    const maxDur = Math.max(
+                      0.4,
+                      (currentClip.sourceDuration - (currentClip.sourceIn || 0)) / clampedSpeed
+                    );
+                    nextDur = Number(Math.min(maxDur, nextDur).toFixed(2));
+                  }
+                  if (onBatchUpdateClipProps) {
+                    onBatchUpdateClipProps(
+                      { speed: clampedSpeed, duration: nextDur },
+                      currentClip.id,
+                      `clip:${currentClip.id}:speed`
+                    );
+                  } else {
+                    onUpdateClipProp('speed', clampedSpeed, currentClip.id);
+                    onUpdateClipProp('duration', nextDur, currentClip.id);
+                  }
+                };
+                return (
+                  <>
+                    <input
+                      type="range"
+                      min={0.25}
+                      max={4.0}
+                      step={0.05}
+                      value={Math.max(0.25, Math.min(4.0, currentClip.speed || 1.0))}
+                      onChange={(e) => applyMobileSpeed(Number(e.target.value))}
+                      className="w-full accent-[#00CAE0] h-2 cursor-pointer"
+                    />
+                    <div className="grid grid-cols-6 gap-1.5 pt-1">
+                      {[0.25, 0.5, 1.0, 1.5, 2.0, 4.0].map((s) => (
+                        <button
+                          key={s}
+                          type="button"
+                          onClick={() => applyMobileSpeed(s)}
+                          className={`py-1.5 rounded-lg text-xs font-mono font-semibold border cursor-pointer ${
+                            Math.abs((currentClip.speed || 1.0) - s) < 0.03
+                              ? 'bg-[#00CAE0] text-black border-[#00CAE0]'
+                              : isLight
+                              ? 'bg-gray-100 text-[#0F172A]'
+                              : 'bg-white/10 text-white'
+                          }`}
+                        >
+                          {s}x
+                        </button>
+                      ))}
+                    </div>
+                  </>
+                );
+              })()}
             </div>
           </div>
         </div>
@@ -4755,7 +4874,15 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
         <div className="fixed inset-0 z-50 flex flex-col justify-end">
           <div
             className="absolute inset-0 bg-black/60 backdrop-blur-xs animate-in fade-in"
-            onClick={() => setActiveDrawer(null)}
+            onClick={() => {
+              if (sfxPreviewTimerRef.current !== null) {
+                window.clearTimeout(sfxPreviewTimerRef.current);
+                sfxPreviewTimerRef.current = null;
+              }
+              webAudioEngine.stopSfxPreview();
+              setActivePlayingAudioId(null);
+              setActiveDrawer(null);
+            }}
           />
           <div
             className={`relative z-10 w-full p-4 rounded-t-3xl border-t shadow-2xl flex flex-col overflow-hidden animate-in slide-in-from-bottom duration-200 ${
@@ -4843,6 +4970,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
             <div className="flex items-center gap-1.5 px-4 py-2 overflow-x-auto border-b border-inherit shrink-0">
               {[
                 { id: 'all', label: 'Tất cả' },
+                { id: 'camera', label: 'Máy quay & Screen' },
                 { id: 'body', label: 'Cơ thể & Sci-Fi' },
                 { id: 'retro', label: 'Cổ điển & VHS' },
                 { id: 'glow', label: 'Ánh sáng & Thời tiết' },
@@ -4865,7 +4993,10 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
             </div>
             <div className="p-4 overflow-y-auto grid grid-cols-4 gap-2.5">
               {VISUAL_EFFECT_CATALOG.filter(
-                (fx) => effectCategory === 'all' || fx.id === 'none' || fx.cat === effectCategory
+                (fx) =>
+                  effectCategory === 'all' ||
+                  fx.id === 'none' ||
+                  (effectCategory === 'camera' ? fx.cat === 'all' : fx.cat === effectCategory)
               ).map((fx) => {
                 const targetClip = currentClip || videoClips[0];
                 const isSelectedFx = (targetClip?.visualEffect || 'none') === fx.id;
@@ -4913,7 +5044,15 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
         <div className="fixed inset-0 z-50 flex flex-col justify-end">
           <div
             className="absolute inset-0 bg-black/60 backdrop-blur-xs animate-in fade-in"
-            onClick={() => setActiveDrawer(null)}
+            onClick={() => {
+              if (sfxPreviewTimerRef.current !== null) {
+                window.clearTimeout(sfxPreviewTimerRef.current);
+                sfxPreviewTimerRef.current = null;
+              }
+              webAudioEngine.stopSfxPreview();
+              setActivePlayingAudioId(null);
+              setActiveDrawer(null);
+            }}
           />
           <div
             className={`relative z-10 w-full p-4 rounded-t-3xl border-t shadow-2xl flex flex-col overflow-hidden animate-in slide-in-from-bottom duration-200 ${
@@ -4921,33 +5060,70 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
             }`}
           >
             <div className="flex items-center justify-between pb-3 border-b border-inherit">
-              <span className="font-bold text-sm">Kho Bộ lọc màu (LUT)</span>
-              <button type="button" onClick={() => setActiveDrawer(null)}>
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <div className="grid grid-cols-4 gap-2.5 pt-4 max-h-[55vh] overflow-y-auto">
-              {FILTER_CATALOG.map((f) => (
+              <div className="flex items-center gap-2">
+                <span className="font-bold text-sm">Kho Bộ lọc màu (LUT)</span>
+                {activeAdjustmentClip?.filterPreset && activeAdjustmentClip.filterPreset !== 'none' && (
+                  <span className="px-2 py-0.5 rounded-full bg-[#00CAE0]/15 text-[#00CAE0] text-[10px] font-bold">
+                    {FILTER_CATALOG.find((x) => x.id === activeAdjustmentClip.filterPreset)?.label || activeAdjustmentClip.filterPreset}
+                  </span>
+                )}
+              </div>
+              <div className="flex items-center gap-2">
                 <button
-                  key={f.uid}
                   type="button"
                   onClick={() => {
-                    const targetId = selectedClipId || currentClip?.id || videoClips[0]?.id;
-                    if (targetId) {
-                      onUpdateClipProp('filterPreset', f.id, targetId);
-                    }
-                    setActiveDrawer(null);
+                    const targetId = activeAdjustmentClip?.id || videoClips[0]?.id;
+                    if (targetId) onUpdateClipProp('filterPreset', 'none', targetId);
                   }}
-                  className="flex flex-col items-center gap-1.5 cursor-pointer active:scale-95 transition-transform"
+                  className="text-xs text-[#94A3B8] hover:text-[#00CAE0] font-medium cursor-pointer"
                 >
-                  <div className="w-full aspect-square rounded-xl overflow-hidden shadow-sm border border-white/10">
-                    <NyPreviewThumb spec={getFilterPreview(f.id)} />
-                  </div>
-                  <span className="text-[10px] font-medium truncate w-full text-center">
-                    {f.label}
-                  </span>
+                  Gốc
                 </button>
-              ))}
+                <button
+                  type="button"
+                  onClick={() => setActiveDrawer(null)}
+                  className="px-3 py-1 rounded-full bg-[#00CAE0] text-black font-bold text-xs cursor-pointer"
+                >
+                  {isEn ? 'Done' : 'Xong'}
+                </button>
+              </div>
+            </div>
+            <div className="grid grid-cols-4 gap-2.5 pt-4 max-h-[55vh] overflow-y-auto">
+              {FILTER_CATALOG.map((f) => {
+                const targetFilterClip = activeAdjustmentClip || videoClips[0];
+                const isSelectedFilter = (targetFilterClip?.filterPreset || 'none') === f.id;
+                return (
+                  <button
+                    key={f.uid}
+                    type="button"
+                    onClick={() => {
+                      const targetId = targetFilterClip?.id;
+                      if (targetId) {
+                        if (!selectedClipId) onSelectClip(targetId);
+                        onUpdateClipProp('filterPreset', f.id, targetId);
+                      }
+                    }}
+                    className="flex flex-col items-center gap-1.5 cursor-pointer active:scale-95 transition-transform"
+                  >
+                    <div
+                      className={`w-full aspect-square rounded-xl overflow-hidden shadow-sm border-2 transition-all ${
+                        isSelectedFilter
+                          ? 'border-[#00CAE0] ring-2 ring-[#00CAE0]/40 scale-[1.03]'
+                          : 'border-white/10'
+                      }`}
+                    >
+                      <NyPreviewThumb spec={getFilterPreview(f.id)} />
+                    </div>
+                    <span
+                      className={`text-[10px] truncate w-full text-center ${
+                        isSelectedFilter ? 'text-[#00CAE0] font-bold' : 'font-medium'
+                      }`}
+                    >
+                      {f.label}
+                    </span>
+                  </button>
+                );
+              })}
             </div>
           </div>
         </div>
@@ -4958,7 +5134,15 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
         <div className="fixed inset-0 z-50 flex flex-col justify-end">
           <div
             className="absolute inset-0 bg-black/60 backdrop-blur-xs animate-in fade-in"
-            onClick={() => setActiveDrawer(null)}
+            onClick={() => {
+              if (sfxPreviewTimerRef.current !== null) {
+                window.clearTimeout(sfxPreviewTimerRef.current);
+                sfxPreviewTimerRef.current = null;
+              }
+              webAudioEngine.stopSfxPreview();
+              setActivePlayingAudioId(null);
+              setActiveDrawer(null);
+            }}
           />
           <div
             className={`relative z-10 w-full p-4 rounded-t-3xl border-t shadow-2xl flex flex-col overflow-hidden animate-in slide-in-from-bottom duration-200 ${
@@ -4974,20 +5158,27 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                     const target = activeAdjustmentClip;
                     if (target) {
                       if (!selectedClipId) onSelectClip(target.id);
-                      [
-                        'brightness',
-                        'contrast',
-                        'saturation',
-                        'warmth',
-                        'tint',
-                        'highlight',
-                        'shadow',
-                        'sharpen',
-                        'vignette',
-                        'hslHue',
-                        'hslSat',
-                        'hslBri',
-                      ].forEach((k) => onUpdateClipProp(k, 0, target.id));
+                      const resetPatch: Partial<TimelineClip> = {
+                        brightness: 0,
+                        contrast: 0,
+                        saturation: 0,
+                        warmth: 0,
+                        tint: 0,
+                        highlight: 0,
+                        shadow: 0,
+                        sharpen: 0,
+                        vignette: 0,
+                        hslHue: 0,
+                        hslSat: 0,
+                        hslBri: 0,
+                      };
+                      if (onBatchUpdateClipProps) {
+                        onBatchUpdateClipProps(resetPatch, target.id, `clip:${target.id}:adjust-reset`);
+                      } else {
+                        (Object.keys(resetPatch) as Array<keyof TimelineClip>).forEach((k) =>
+                          onUpdateClipProp(k, 0, target.id)
+                        );
+                      }
                     }
                   }}
                   className="text-xs text-[#00CAE0] hover:underline font-medium cursor-pointer"

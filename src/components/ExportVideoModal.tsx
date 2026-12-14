@@ -671,7 +671,8 @@ async function selectSupportedVideoEncoderConfig(
   height: number,
   fps: number,
   bitrate: number,
-  preferSoftware: boolean = false
+  preferSoftware: boolean = false,
+  preferredCodec: 'h264' | 'hevc' | 'av1' | 'prores4444' = 'h264'
 ): Promise<VideoEncoderConfig | null> {
   if (typeof VideoEncoder === 'undefined') return null;
 
@@ -711,6 +712,14 @@ async function selectSupportedVideoEncoderConfig(
     ];
   }
 
+  const extraCodecPrefixes: string[] =
+    preferredCodec === 'hevc'
+      ? ['hvc1.1.6.L120.90', 'hev1.1.6.L120.90', 'hvc1.1.6.L93.90']
+      : preferredCodec === 'av1'
+      ? ['av01.0.08M.08', 'av01.0.04M.08']
+      : [];
+  const fullCodecCandidates = [...extraCodecPrefixes, ...candidateCodecs];
+
   // Variable bitrate is far more reliable than constant across Android/iOS hardware encoders
   const bitrateModes: VideoEncoderBitrateMode[] = ['variable', 'constant'];
   const hwOrder: Array<HardwareAcceleration | undefined> = preferSoftware
@@ -719,7 +728,8 @@ async function selectSupportedVideoEncoderConfig(
 
   for (const hw of hwOrder) {
     for (const bMode of bitrateModes) {
-      for (const codec of candidateCodecs) {
+      for (const codec of fullCodecCandidates) {
+        const isAvc = codec.startsWith('avc1');
         const config: VideoEncoderConfig = {
           codec,
           width: safeW,
@@ -728,7 +738,7 @@ async function selectSupportedVideoEncoderConfig(
           framerate: fps,
           bitrateMode: bMode,
           ...(hw ? { hardwareAcceleration: hw } : {}),
-          avc: { format: 'avc' },
+          ...(isAvc ? { avc: { format: 'avc' } } : {}),
         };
         try {
           const res = await VideoEncoder.isConfigSupported(config);
@@ -3422,7 +3432,9 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
               activeEncodeW,
               activeEncodeH,
               activeEncodeFps,
-              effectiveTargetBps
+              effectiveTargetBps,
+              false,
+              codec
             )
           : null;
       if (isWebCodecsSupported && wantsMp4Container && !chosenVideoConfig && activeEncodeFps > 30) {
@@ -3431,7 +3443,9 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
           activeEncodeW,
           activeEncodeH,
           activeEncodeFps,
-          effectiveTargetBps
+          effectiveTargetBps,
+          false,
+          codec
         );
       }
       if (
@@ -3449,7 +3463,9 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
           activeEncodeW,
           activeEncodeH,
           activeEncodeFps,
-          Math.min(effectiveTargetBps, 16_000_000)
+          Math.min(effectiveTargetBps, 16_000_000),
+          false,
+          codec
         );
       }
 
@@ -3516,7 +3532,8 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
             activeEncodeH,
             activeEncodeFps,
             effectiveTargetBps,
-            true
+            true,
+            codec
           );
           if (swFallbackCfg && swFallbackCfg.codec !== chosenVideoConfig.codec) {
             candidateEncoderConfigs.push(swFallbackCfg);
@@ -3547,11 +3564,18 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
           for (const encCfg of candidateEncoderConfigs) {
             if (abortExportRef.current || webCodecsVariantDone) break;
 
+            const muxerVideoCodec: 'avc' | 'hevc' | 'av1' =
+              encCfg.codec.startsWith('hvc1') || encCfg.codec.startsWith('hev1')
+                ? 'hevc'
+                : encCfg.codec.startsWith('av01')
+                ? 'av1'
+                : 'avc';
+
             const muxerTarget = new ArrayBufferTarget();
             const muxer = new Muxer({
               target: muxerTarget,
               video: {
-                codec: 'avc',
+                codec: muxerVideoCodec,
                 width: activeEncodeW,
                 height: activeEncodeH,
                 frameRate: activeEncodeFps,
@@ -4019,7 +4043,14 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
         if (!abortExportRef.current && !webCodecsVariantDone) {
           // =========================================================================
           // Fallback: MediaRecorder for legacy browsers lacking VideoEncoder
+          // Unmute <video> elements captured via MediaElementAudioSourceNode (destination isn't connected to speakers)
           // =========================================================================
+          preloadedVideos.forEach((entry) => {
+            if (entry.el) {
+              entry.el.muted = false;
+              entry.el.volume = 1;
+            }
+          });
           const firstClip = activeV1Clips[0];
           if (firstClip) {
             const firstEntry = preloadedVideos.get(firstClip.id);

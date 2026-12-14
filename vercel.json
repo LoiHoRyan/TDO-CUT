@@ -6,6 +6,10 @@
     "api/tts.ts": {
       "maxDuration": 25,
       "memory": 512
+    },
+    "api/health.ts": {
+      "maxDuration": 10,
+      "memory": 256
     }
   },
   "headers": [

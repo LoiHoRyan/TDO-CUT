@@ -442,3 +442,37 @@ class FFmpegRenderEngine:
                 progress_callback(100, f"Exported MP4: {output_mp4.name}")
 
         return output_mp4
+
+    @staticmethod
+    def export_timeline_to_edl(
+        clips: List[ClipData],
+        title: str = "TDO CUT SEQUENCE",
+        fps: int = 30,
+    ) -> str:
+        """Export Track 0 clips to CMX 3600 Edit Decision List (.edl) text."""
+        safe_fps = max(1, int(fps))
+
+        def _fmt_tc(sec: float) -> str:
+            total_frames = max(0, int(round(max(0.0, sec) * safe_fps)))
+            ff = total_frames % safe_fps
+            total_secs = total_frames // safe_fps
+            ss = total_secs % 60
+            total_mins = total_secs // 60
+            mm = total_mins % 60
+            hh = total_mins // 60
+            return f"{hh:02d}:{mm:02d}:{ss:02d}:{ff:02d}"
+
+        clean_title = (title or "TDO CUT SEQUENCE").replace("\n", " ").strip().upper()
+        lines = [f"TITLE: {clean_title}", "FCM: NON-DROP FRAME", ""]
+        track0 = sorted([c for c in clips if c.track_index == 0], key=lambda c: c.start_time)
+        for idx, clip in enumerate(track0, start=1):
+            reel = "".join(ch for ch in clip.name if ch.isalnum() or ch == "_")[:8] or "AX"
+            src_in = _fmt_tc(clip.source_in)
+            src_out = _fmt_tc(clip.source_in + clip.duration * (clip.speed or 1.0))
+            rec_in = _fmt_tc(clip.start_time)
+            rec_out = _fmt_tc(clip.start_time + clip.duration)
+            lines.append(
+                f"{idx:03d}  {reel:<8} B     C        {src_in} {src_out} {rec_in} {rec_out}"
+            )
+            lines.append(f"* FROM CLIP NAME: {clip.name}")
+        return "\n".join(lines) + "\n"

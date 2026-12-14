@@ -153,7 +153,8 @@ interface MultiTrackTimelineProps {
   onDuplicateClip?: (clipId: string) => void;
   onCreateCompoundClip?: (clipId?: string) => void;
   onVocalIsolation?: (clipId: string, mode: 'keep_vocal' | 'remove_vocal') => void;
-  onSetKeyframeEasing?: (clipId: string, easing: KeyframeEasingType) => void;
+  onSetKeyframeEasing?: (clipId: string, easing: KeyframeEasingType, kfId?: string) => void;
+  onDeleteKeyframe?: (clipId: string, kfId: string) => void;
   onOpenAiSceneSplit?: () => void;
   onOpenSceneSplitModal?: () => void;
   onDeleteTrackLayer?: (trackIndex: number) => void;
@@ -285,6 +286,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
   onCreateCompoundClip,
   onVocalIsolation,
   onSetKeyframeEasing,
+  onDeleteKeyframe,
   onOpenAiSceneSplit,
   onOpenSceneSplitModal,
   onDeleteTrackLayer,
@@ -454,6 +456,61 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
     trackIndex: number;
     timeSec: number;
   } | null>(null);
+
+  const [activeKeyframeMenu, setActiveKeyframeMenu] = useState<{
+    clipId: string;
+    kfId: string;
+    easing: KeyframeEasingType;
+    x: number;
+    y: number;
+  } | null>(null);
+
+  const handleJumpMarker = (direction: 'prev' | 'next') => {
+    if (!markers || markers.length === 0) return;
+    const sorted = [...markers].sort((a, b) => a.timeSec - b.timeSec);
+    if (direction === 'prev') {
+      const prev = [...sorted].reverse().find((m) => m.timeSec < playheadSec - 0.05);
+      onPlayheadChange((prev ?? sorted[sorted.length - 1]).timeSec);
+    } else {
+      const next = sorted.find((m) => m.timeSec > playheadSec + 0.05);
+      onPlayheadChange((next ?? sorted[0]).timeSec);
+    }
+  };
+
+  const renderKeyframeDiamonds = (clip: TimelineClip) => {
+    if (!clip.keyframes || clip.keyframes.length === 0) return null;
+    return clip.keyframes.map((kf) => {
+      const offsetSec = kf.timeOffset ?? kf.offsetSec ?? 0;
+      const isMenuOpen = activeKeyframeMenu?.clipId === clip.id && activeKeyframeMenu?.kfId === kf.id;
+      return (
+        <button
+          key={kf.id}
+          type="button"
+          onMouseDown={(e) => e.stopPropagation()}
+          onClick={(e) => {
+            e.stopPropagation();
+            onSelectClip(clip.id);
+            setContextMenu(null);
+            setEmptyContextMenu(null);
+            setActiveKeyframeMenu({
+              clipId: clip.id,
+              kfId: kf.id,
+              easing: kf.easing || 'linear',
+              x: Math.max(12, Math.min(window.innerWidth - 210, e.clientX - 80)),
+              y: Math.max(12, Math.min(window.innerHeight - 230, e.clientY - 190)),
+            });
+          }}
+          style={{ left: `${Math.max(4, Math.min(clip.duration * pixelsPerSecond - 4, offsetSec * pixelsPerSecond))}px` }}
+          title={`Keyframe @ ${offsetSec.toFixed(2)}s (${kf.easing || 'linear'}) — Bấm để chỉnh Easing / Xóa`}
+          className={`absolute bottom-0.5 -translate-x-1/2 w-2.5 h-2.5 rotate-45 z-25 cursor-pointer transition-transform hover:scale-125 border ${
+            isMenuOpen
+              ? 'bg-amber-400 border-white ring-2 ring-[#00CAE0]'
+              : 'bg-[#00CAE0] border-black'
+          }`}
+        />
+      );
+    });
+  };
 
   const effectiveSelectedIds =
     selectedClipIds.length > 0
@@ -1313,6 +1370,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
       onClick={() => {
         setContextMenu(null);
         setEmptyContextMenu(null);
+        setActiveKeyframeMenu(null);
       }}
       onMouseMove={handlePointerMoveTimeline}
       onMouseUp={() => {
@@ -1506,17 +1564,37 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
             <Trash2 className="w-4 h-4" />
           </button>
 
-          {/* 8. Marker */}
-          <button
-            type="button"
-            onClick={onAddMarker}
-            title={language === 'en' ? 'Add Marker (M)' : 'Cắm cờ đánh dấu nhịp (Phím M)'}
-            className={`p-1.5 hover:text-amber-500 rounded transition-colors cursor-pointer shrink-0 ${tbSubBtnClass}`}
-          >
-            <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-              <path d="M12 21L5 15V4a1 1 0 0 1 1-1h12a1 1 0 0 1 1 1v11L12 21z" />
-            </svg>
-          </button>
+          {/* 8. Marker + Prev/Next Marker ([ / ]) */}
+          <div className="flex items-center gap-0.5 shrink-0">
+            <button
+              type="button"
+              disabled={markers.length === 0}
+              onClick={() => handleJumpMarker('prev')}
+              title={language === 'en' ? 'Previous Marker ([)' : 'Nhảy về Dấu mốc trước (Phím [)'}
+              className={`px-1 py-1 rounded text-[10px] font-mono font-bold transition-colors disabled:opacity-35 cursor-pointer ${tbSubBtnClass}`}
+            >
+              [
+            </button>
+            <button
+              type="button"
+              onClick={onAddMarker}
+              title={language === 'en' ? 'Add Marker (M)' : 'Cắm cờ đánh dấu nhịp (Phím M)'}
+              className={`p-1.5 hover:text-amber-500 rounded transition-colors cursor-pointer shrink-0 ${tbSubBtnClass}`}
+            >
+              <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M12 21L5 15V4a1 1 0 0 1 1-1h12a1 1 0 0 1 1 1v11L12 21z" />
+              </svg>
+            </button>
+            <button
+              type="button"
+              disabled={markers.length === 0}
+              onClick={() => handleJumpMarker('next')}
+              title={language === 'en' ? 'Next Marker (])' : 'Nhảy tới Dấu mốc kế tiếp (Phím ])'}
+              className={`px-1 py-1 rounded text-[10px] font-mono font-bold transition-colors disabled:opacity-35 cursor-pointer ${tbSubBtnClass}`}
+            >
+              ]
+            </button>
+          </div>
 
           {/* 9. Crop & Zoom */}
           <button
@@ -2629,6 +2707,9 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
                                 />
                               ))}
 
+                            {/* Keyframe diamonds ◇ on Track 1–7 clips */}
+                            {renderKeyframeDiamonds(clip)}
+
                               {/* Left & Right trim handles (White crisp bars when selected) */}
                             {!isLocked && (
                               <>
@@ -2787,14 +2868,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
                             </div>
 
                             {/* Keyframe diamonds ◇ */}
-                            {clip.keyframes &&
-                              clip.keyframes.map((kf) => (
-                                <span
-                                  key={kf.id}
-                                  style={{ left: `${kf.timeOffset * pixelsPerSecond}px` }}
-                                  className="absolute bottom-0.5 -translate-x-1/2 w-2 h-2 rotate-45 bg-[#00CAE0] border border-black"
-                                />
-                              ))}
+                            {renderKeyframeDiamonds(clip)}
                           </div>
 
                           {/* Bottom Audio Amplitude Waveform Bar Strip (Fixed 3px pitch — never stretches apart on zoom!) */}
@@ -3281,6 +3355,58 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
             </span>
             <span className="text-[10px] text-[#8E929F]">▸</span>
           </button>
+        </div>
+      )}
+
+      {/* Keyframe Easing Popover */}
+      {activeKeyframeMenu && (
+        <div
+          style={{ left: `${activeKeyframeMenu.x}px`, top: `${activeKeyframeMenu.y}px` }}
+          onClick={(e) => e.stopPropagation()}
+          className="fixed z-50 w-48 bg-[#1E1F26] border border-[#363948] rounded-lg shadow-2xl py-1.5 text-xs text-[#E4E4E7]"
+        >
+          <div className="px-3 py-1 text-[10px] font-bold uppercase tracking-wider text-[#00CAE0] border-b border-[#2D303E]">
+            {language === 'en' ? 'Keyframe Easing' : 'Đồ thị Keyframe (Easing)'}
+          </div>
+          {(
+            [
+              { id: 'linear', label: language === 'en' ? 'Linear (Constant)' : 'Đều (Linear)' },
+              { id: 'ease_in', label: language === 'en' ? 'Ease In (Accelerate)' : 'Tăng tốc (Ease In)' },
+              { id: 'ease_out', label: language === 'en' ? 'Ease Out (Decelerate)' : 'Chậm dần (Ease Out)' },
+              { id: 's_curve', label: language === 'en' ? 'S-Curve (Smooth)' : 'Mượt (S-Curve)' },
+              { id: 'bounce', label: language === 'en' ? 'Bounce (Elastic)' : 'Nảy đàn hồi (Bounce)' },
+            ] as const
+          ).map((opt) => (
+            <button
+              key={opt.id}
+              type="button"
+              onClick={() => {
+                onSetKeyframeEasing?.(activeKeyframeMenu.clipId, opt.id, activeKeyframeMenu.kfId);
+                setActiveKeyframeMenu(null);
+              }}
+              className={`w-full px-3 py-1.5 text-left hover:bg-[#2B2F3E] flex items-center justify-between cursor-pointer ${
+                activeKeyframeMenu.easing === opt.id ? 'text-[#00CAE0] font-bold bg-[#00CAE0]/10' : ''
+              }`}
+            >
+              <span>{opt.label}</span>
+              {activeKeyframeMenu.easing === opt.id && <span>✓</span>}
+            </button>
+          ))}
+          {onDeleteKeyframe && (
+            <>
+              <div className="my-1 border-t border-[#2D303E]" />
+              <button
+                type="button"
+                onClick={() => {
+                  onDeleteKeyframe(activeKeyframeMenu.clipId, activeKeyframeMenu.kfId);
+                  setActiveKeyframeMenu(null);
+                }}
+                className="w-full px-3 py-1.5 text-left hover:bg-[#2E1D22] text-[#F87171] font-medium cursor-pointer"
+              >
+                {language === 'en' ? 'Delete Keyframe' : 'Xóa Keyframe này'}
+              </button>
+            </>
+          )}
         </div>
       )}
 

@@ -2581,6 +2581,20 @@ export default function App() {
         };
         setMarkers((prev) => [...prev, newMarker]);
         /* toast removed */
+      } else if (!e.ctrlKey && !e.metaKey && !e.altKey && e.code === 'BracketLeft') {
+        if (markers.length > 0) {
+          e.preventDefault();
+          const sorted = [...markers].sort((a, b) => a.timeSec - b.timeSec);
+          const prev = [...sorted].reverse().find((m) => m.timeSec < playheadSec - 0.05);
+          setPlayheadSec((prev ?? sorted[sorted.length - 1]).timeSec);
+        }
+      } else if (!e.ctrlKey && !e.metaKey && !e.altKey && e.code === 'BracketRight') {
+        if (markers.length > 0) {
+          e.preventDefault();
+          const sorted = [...markers].sort((a, b) => a.timeSec - b.timeSec);
+          const next = sorted.find((m) => m.timeSec > playheadSec + 0.05);
+          setPlayheadSec((next ?? sorted[0]).timeSec);
+        }
       } else if (!e.ctrlKey && !e.metaKey && !e.altKey && e.code === 'KeyI') {
         e.preventDefault();
         const pt = Number(playheadSec.toFixed(2));
@@ -12255,12 +12269,12 @@ export default function App() {
                     : 'AI đã tách chỉ giữ lại Nhạc nền (Remove Vocal)!'
                 );
               }}
-              onSetKeyframeEasing={(clipId, easing) => {
+              onSetKeyframeEasing={(clipId, easing, kfId) => {
                 commitClips((prev) =>
                   prev.map((c) => {
                     if (c.id !== clipId) return c;
                     const existing = c.keyframes?.length
-                      ? c.keyframes.map((k) => ({ ...k, easing }))
+                      ? c.keyframes.map((k) => (!kfId || k.id === kfId ? { ...k, easing } : k))
                       : [
                           {
                             id: `kf-${Date.now()}`,
@@ -12279,6 +12293,14 @@ export default function App() {
                   })
                 );
                 /* toast removed */
+              }}
+              onDeleteKeyframe={(clipId, kfId) => {
+                commitClips((prev) =>
+                  prev.map((c) => {
+                    if (c.id !== clipId || !c.keyframes) return c;
+                    return { ...c, keyframes: c.keyframes.filter((k) => k.id !== kfId) };
+                  })
+                );
               }}
               onOpenSceneSplitModal={() => setIsSceneCutModalOpen(true)}
               markInSec={markInSec}

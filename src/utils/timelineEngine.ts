@@ -6003,4 +6003,83 @@ export function validateTimelineIntegrity(clips: TimelineClip[]): TimelineIntegr
   return repairOverlappingTrackClips(clips).report;
 }
 
+function formatEdlTimecode(sec: number, fps: number = 30): string {
+  const safeFps = Math.max(1, Math.round(fps));
+  const totalFrames = Math.max(0, Math.round(sec * safeFps));
+  const ff = totalFrames % safeFps;
+  const totalSecs = Math.floor(totalFrames / safeFps);
+  const ss = totalSecs % 60;
+  const totalMins = Math.floor(totalSecs / 60);
+  const mm = totalMins % 60;
+  const hh = Math.floor(totalMins / 60);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${pad(hh)}:${pad(mm)}:${pad(ss)}:${pad(ff)}`;
+}
+
+/**
+ * Exports Track 0 video & audio events as a CMX 3600 Edit Decision List (.edl).
+ */
+export function exportTimelineToEdl(
+  clips: TimelineClip[],
+  title: string = 'TDO CUT SEQUENCE',
+  fps: number = 30
+): string {
+  const cleanTitle = title.replace(/[\r\n]/g, ' ').trim() || 'TDO CUT SEQUENCE';
+  const lines: string[] = [
+    `TITLE: ${cleanTitle.toUpperCase()}`,
+    `FCM: NON-DROP FRAME`,
+    '',
+  ];
+
+  const mainClips = [...clips]
+    .filter((c) => c.trackIndex === 0 || (c.trackIndex === 2 && !c.subtitleText))
+    .sort((a, b) => a.startTime - b.startTime);
+
+  mainClips.forEach((clip, idx) => {
+    const editNum = String(idx + 1).padStart(3, '0');
+    const trackLabel = clip.trackIndex === 2 ? 'A   ' : clip.muted ? 'V   ' : 'B   ';
+    const reelName =
+      (clip.name || 'AX')
+        .replace(/[^A-Za-z0-9_]/g, '')
+        .slice(0, 8)
+        .padEnd(8, ' ') || 'AX      ';
+    const srcIn = formatEdlTimecode(clip.sourceIn || 0, fps);
+    const srcOut = formatEdlTimecode((clip.sourceIn || 0) + clip.duration * (clip.speed || 1), fps);
+    const recIn = formatEdlTimecode(clip.startTime, fps);
+    const recOut = formatEdlTimecode(clip.startTime + clip.duration, fps);
+    lines.push(`${editNum}  ${reelName} ${trackLabel}  C        ${srcIn} ${srcOut} ${recIn} ${recOut}`);
+    lines.push(`* FROM CLIP NAME: ${clip.name || clip.id}`);
+  });
+
+  return `${lines.join('\n')}\n`;
+}
+
+function formatVttTimestamp(sec: number): string {
+  const safeMs = Math.max(0, Math.round(sec * 1000));
+  const ms = safeMs % 1000;
+  const totalSecs = Math.floor(safeMs / 1000);
+  const ss = totalSecs % 60;
+  const totalMins = Math.floor(totalSecs / 60);
+  const mm = totalMins % 60;
+  const hh = Math.floor(totalMins / 60);
+  return `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}:${String(ss).padStart(2, '0')}.${String(ms).padStart(3, '0')}`;
+}
+
+/**
+ * Exports all timeline subtitle clips as standard WebVTT (.vtt).
+ */
+export function exportSubtitlesToVtt(clips: TimelineClip[]): string {
+  const subClips = [...clips]
+    .filter((c) => Boolean(c.subtitleText?.trim()))
+    .sort((a, b) => a.startTime - b.startTime);
+  const lines: string[] = ['WEBVTT', ''];
+  subClips.forEach((c, idx) => {
+    lines.push(`${idx + 1}`);
+    lines.push(`${formatVttTimestamp(c.startTime)} --> ${formatVttTimestamp(c.startTime + c.duration)}`);
+    lines.push((c.subtitleText || '').trim());
+    lines.push('');
+  });
+  return lines.join('\n');
+}
+
 

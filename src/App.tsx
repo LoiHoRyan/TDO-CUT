@@ -6113,6 +6113,18 @@ export default function App() {
             commitKey
             );
           }}
+          onBatchUpdateClipProps={(updates, targetClipId, commitKey) => {
+            const targetId = targetClipId || selectedClipId || (currentClip && currentClip.id) || (clips[0] && clips[0].id);
+            if (!targetId) return;
+            commitClips((prev) => {
+              const updated = prev.map((c) => (c.id === targetId ? { ...c, ...updates } : c));
+              const target = updated.find((c) => c.id === targetId);
+              if (target && target.trackIndex === 0 && 'duration' in updates) {
+                return packTrackClipsContiguously(updated, 0);
+              }
+              return updated;
+            }, commitKey || `clip:${targetId}:batch`);
+          }}
           onFlipHorizontal={() => {
             if (currentClip) {
               updateSelectedClipProp('flipH', !currentClip.flipH);

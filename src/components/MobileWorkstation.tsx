@@ -122,6 +122,7 @@ export interface MobileWorkstationProps {
   onDeleteSelected: () => void;
   onSelectClip: (id: string | null) => void;
   onUpdateClipProp: (key: string, value: any, targetClipId?: string) => void;
+  onBatchUpdateClipProps?: (updates: Partial<TimelineClip>, targetClipId?: string, commitKey?: string) => void;
   onFlipHorizontal: () => void;
   onSetAspectRatio: (ratio: AspectRatioOption) => void;
   onSetPreviewQuality: (q: PreviewQualityOption) => void;
@@ -215,6 +216,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
   onDeleteSelected,
   onSelectClip,
   onUpdateClipProp,
+  onBatchUpdateClipProps,
   onFlipHorizontal,
   onSetAspectRatio,
   onSetPreviewQuality,
@@ -302,6 +304,8 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
   // Touch Timeline Drag Ref
   const timelineScrollRef = useRef<HTMLDivElement>(null);
   const isDraggingTimeline = useRef(false);
+  const clipsRef = useRef(clips);
+  clipsRef.current = clips;
   const isMomentumScrollingRef = useRef(false);
   const scrollIdleTimerRef = useRef<number | null>(null);
   const isProgrammaticScrollRef = useRef(false);
@@ -480,7 +484,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
     }
   }, [transitionClip]);
 
-  // Play toggle with direct hardware video unlock to satisfy browser user gesture policy
+  // Play toggle with direct hardware video/audio unlock to satisfy browser user gesture policy
   const handlePlayToggle = () => {
     const vids = document.querySelectorAll<HTMLVideoElement>('video[data-player-video="true"]');
     vids.forEach((v) => {
@@ -494,6 +498,17 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
         }
       } else {
         v.pause();
+      }
+    });
+    const audios = document.querySelectorAll<HTMLAudioElement>('audio[data-player-audio="true"]');
+    audios.forEach((a) => {
+      if (!isPlaying) {
+        const p = a.play();
+        if (p !== undefined) {
+          p.catch(() => {});
+        }
+      } else {
+        a.pause();
       }
     });
     onTogglePlay();
@@ -517,13 +532,13 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
     }
     if (scrollIdleTimerRef.current !== null) {
       window.clearTimeout(scrollIdleTimerRef.current);
-      scrollIdleTimerRef.current = window.setTimeout(() => {
-        isDraggingTimeline.current = false;
-        hasDragged.current = false;
-        isMomentumScrollingRef.current = false;
-        scrollIdleTimerRef.current = null;
-      }, 220);
     }
+    scrollIdleTimerRef.current = window.setTimeout(() => {
+      isDraggingTimeline.current = false;
+      hasDragged.current = false;
+      isMomentumScrollingRef.current = false;
+      scrollIdleTimerRef.current = null;
+    }, 220);
     const el = timelineScrollRef.current;
     if (!el) return;
     const currentScroll = el.scrollLeft;
@@ -753,18 +768,20 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
       setActiveLeftTrim(null);
       if (hasMoved) {
         if (clip.trackIndex === 0) {
-          const latestClips = clips.map((c) =>
+          const latestClips = clipsRef.current.map((c) =>
             c.id === clip.id
               ? { ...c, startTime: lastNewStart, duration: lastNewDur, sourceIn: lastNewSourceIn }
               : c
           );
           const updatedClips = packTrackClipsContiguously(latestClips, 0);
           onReorderClips?.(updatedClips);
-          onPlayheadChange(0);
+          const packedClip = updatedClips.find((c) => c.id === clip.id);
+          const targetPlayhead = packedClip && packedClip.startTime > 0.08 ? Number(packedClip.startTime.toFixed(2)) : 0;
+          onPlayheadChange(targetPlayhead);
           if (timelineScrollRef.current) {
             isProgrammaticScrollRef.current = true;
             lastProgrammaticScrollTimeRef.current = Date.now();
-            timelineScrollRef.current.scrollLeft = 0;
+            timelineScrollRef.current.scrollLeft = Math.round(targetPlayhead * pxPerSec);
           }
         }
       }
@@ -820,18 +837,20 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
       setActiveLeftTrim(null);
       if (hasMoved) {
         if (clip.trackIndex === 0) {
-          const latestClips = clips.map((c) =>
+          const latestClips = clipsRef.current.map((c) =>
             c.id === clip.id
               ? { ...c, startTime: lastNewStart, duration: lastNewDur, sourceIn: lastNewSourceIn }
               : c
           );
           const updatedClips = packTrackClipsContiguously(latestClips, 0);
           onReorderClips?.(updatedClips);
-          onPlayheadChange(0);
+          const packedClip = updatedClips.find((c) => c.id === clip.id);
+          const targetPlayhead = packedClip && packedClip.startTime > 0.08 ? Number(packedClip.startTime.toFixed(2)) : 0;
+          onPlayheadChange(targetPlayhead);
           if (timelineScrollRef.current) {
             isProgrammaticScrollRef.current = true;
             lastProgrammaticScrollTimeRef.current = Date.now();
-            timelineScrollRef.current.scrollLeft = 0;
+            timelineScrollRef.current.scrollLeft = Math.round(targetPlayhead * pxPerSec);
           }
         }
       }
@@ -1304,9 +1323,18 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
           }
         }
 
-        onUpdateClipProp('startTime', Number(newStart.toFixed(2)), clip.id);
-        onUpdateClipProp('duration', Number(newDur.toFixed(2)), clip.id);
-        onUpdateClipProp('sourceIn', Number(newSourceIn.toFixed(2)), clip.id);
+        const patch = {
+          startTime: Number(newStart.toFixed(2)),
+          duration: Number(newDur.toFixed(2)),
+          sourceIn: Number(newSourceIn.toFixed(2)),
+        };
+        if (onBatchUpdateClipProps) {
+          onBatchUpdateClipProps(patch, clip.id, `clip:${clip.id}:audio-left-trim`);
+        } else {
+          onUpdateClipProp('startTime', patch.startTime, clip.id);
+          onUpdateClipProp('duration', patch.duration, clip.id);
+          onUpdateClipProp('sourceIn', patch.sourceIn, clip.id);
+        }
       } else {
         const desiredDur = origDuration + deltaSec;
         let clampedDur = Math.max(0.3, Math.min(maxAllowedDur, desiredDur));
@@ -1384,9 +1412,18 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
           }
         }
 
-        onUpdateClipProp('startTime', Number(newStart.toFixed(2)), clip.id);
-        onUpdateClipProp('duration', Number(newDur.toFixed(2)), clip.id);
-        onUpdateClipProp('sourceIn', Number(newSourceIn.toFixed(2)), clip.id);
+        const patch = {
+          startTime: Number(newStart.toFixed(2)),
+          duration: Number(newDur.toFixed(2)),
+          sourceIn: Number(newSourceIn.toFixed(2)),
+        };
+        if (onBatchUpdateClipProps) {
+          onBatchUpdateClipProps(patch, clip.id, `clip:${clip.id}:audio-left-trim`);
+        } else {
+          onUpdateClipProp('startTime', patch.startTime, clip.id);
+          onUpdateClipProp('duration', patch.duration, clip.id);
+          onUpdateClipProp('sourceIn', patch.sourceIn, clip.id);
+        }
       } else {
         const desiredDur = origDuration + deltaSec;
         let clampedDur = Math.max(0.3, Math.min(maxAllowedDur, desiredDur));
@@ -1620,8 +1657,16 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
           }
         }
 
-        onUpdateClipProp('startTime', Number(newStart.toFixed(2)), clip.id);
-        onUpdateClipProp('duration', Number(newDur.toFixed(2)), clip.id);
+        const patch = {
+          startTime: Number(newStart.toFixed(2)),
+          duration: Number(newDur.toFixed(2)),
+        };
+        if (onBatchUpdateClipProps) {
+          onBatchUpdateClipProps(patch, clip.id, `clip:${clip.id}:text-left-trim`);
+        } else {
+          onUpdateClipProp('startTime', patch.startTime, clip.id);
+          onUpdateClipProp('duration', patch.duration, clip.id);
+        }
       } else {
         const desiredDur = origDuration + deltaSec;
         let clampedDur = Number(Math.max(0.3, desiredDur).toFixed(2));
@@ -1687,8 +1732,16 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
           }
         }
 
-        onUpdateClipProp('startTime', Number(newStart.toFixed(2)), clip.id);
-        onUpdateClipProp('duration', Number(newDur.toFixed(2)), clip.id);
+        const patch = {
+          startTime: Number(newStart.toFixed(2)),
+          duration: Number(newDur.toFixed(2)),
+        };
+        if (onBatchUpdateClipProps) {
+          onBatchUpdateClipProps(patch, clip.id, `clip:${clip.id}:text-left-trim`);
+        } else {
+          onUpdateClipProp('startTime', patch.startTime, clip.id);
+          onUpdateClipProp('duration', patch.duration, clip.id);
+        }
       } else {
         const desiredDur = origDuration + deltaSec;
         let clampedDur = Number(Math.max(0.3, desiredDur).toFixed(2));
@@ -1745,6 +1798,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
 
     const handleWindowMouseUp = () => {
       isDraggingTimeline.current = false;
+      hasDragged.current = false;
       window.removeEventListener('mousemove', handleWindowMouseMove);
       window.removeEventListener('mouseup', handleWindowMouseUp);
     };

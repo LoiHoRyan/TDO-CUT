@@ -29,14 +29,22 @@ const EDGE_NEURAL_VOICES: Record<string, { female: string; male: string }> = {
   my: { female: 'my-MM-NilarNeural', male: 'my-MM-ThihaNeural' },
 };
 
+function sanitizeTtsText(raw: string): string {
+  // Remove ASCII control characters while preserving printable Unicode text
+  return raw
+    .replace(/[\u0000-\u001F\u007F]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 function splitTextIntoChunks(text: string, maxLen = 180): string[] {
-  const clean = text.replace(/\s+/g, ' ').trim();
+  const clean = sanitizeTtsText(text);
   if (clean.length <= maxLen) return clean ? [clean] : [];
   const chunks: string[] = [];
   let remaining = clean;
   while (remaining.length > maxLen) {
     let splitIdx = -1;
-    for (const sep of ['. ', '! ', '? ', '; ', ', ', ' ']) {
+    for (const sep of ['. ', '! ', '? ', '。', '！', '？', '; ', ', ', '，', '、', ' ']) {
       const idx = remaining.lastIndexOf(sep, maxLen);
       if (idx > 20) {
         splitIdx = idx + sep.length;
@@ -44,7 +52,8 @@ function splitTextIntoChunks(text: string, maxLen = 180): string[] {
       }
     }
     if (splitIdx <= 0) splitIdx = maxLen;
-    chunks.push(remaining.slice(0, splitIdx).trim());
+    const part = remaining.slice(0, splitIdx).trim();
+    if (part) chunks.push(part);
     remaining = remaining.slice(splitIdx).trim();
   }
   if (remaining) chunks.push(remaining);
@@ -144,6 +153,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       }
     }
 
+    text = sanitizeTtsText(text);
     if (!text) {
       res.statusCode = 400;
       res.end('Missing text');
@@ -181,6 +191,11 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     };
     const tl = LANG_MAP[rawLower] || LANG_MAP[baseLang] || baseLang;
     const textChunks = splitTextIntoChunks(text, 180);
+    if (textChunks.length === 0) {
+      res.statusCode = 400;
+      res.end('Missing speakable text');
+      return;
+    }
     const audioBuffers: Buffer[] = new Array(textChunks.length);
 
     const fetchChunk = async (part: string, idx: number): Promise<void> => {
@@ -210,10 +225,17 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       await Promise.all(batch);
     }
 
+    const validBuffers = audioBuffers.filter((b): b is Buffer => Buffer.isBuffer(b) && b.length > 0);
+    if (validBuffers.length === 0) {
+      res.statusCode = 502;
+      res.end('Upstream TTS returned empty audio');
+      return;
+    }
+
     res.setHeader('Content-Type', 'audio/mpeg');
     res.setHeader('Cache-Control', 'public, max-age=86400');
     res.statusCode = 200;
-    res.end(Buffer.concat(audioBuffers));
+    res.end(Buffer.concat(validBuffers));
   } catch (err) {
     res.statusCode = 500;
     res.end(err instanceof Error ? err.message : 'TTS server error');

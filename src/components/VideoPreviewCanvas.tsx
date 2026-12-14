@@ -45,6 +45,8 @@ import {
   applyChromaKeyToOffscreenCanvas,
   applySelectiveColorGradingToOffscreenCanvas,
   applyBeautyRetouchToOffscreenCanvas,
+  drawFilmGrainOverlay,
+  applySplitBeforeAfterClip,
 } from '../utils/canvasEffects';
 import { webAudioEngine } from '../utils/webAudioSynthesizer';
 
@@ -286,6 +288,8 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
   // CapCut PC Player Overlays & Zoom
   const [showSafeArea, setShowSafeArea] = useState(false);
   const [showGridOverlay, setShowGridOverlay] = useState(false);
+  const [showBeforeAfterSplit, setShowBeforeAfterSplit] = useState(false);
+  const [splitComparePercent, setSplitComparePercent] = useState(50);
   const [showScopes, setShowScopes] = useState(false);
   const scopeSampleCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const scopeBarElsRef = useRef<Array<HTMLDivElement | null>>([]);
@@ -1066,7 +1070,9 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
       globalAdjustments?.enabled ? `${globalAdjustments.brightness}_${globalAdjustments.contrast}_${globalAdjustments.saturation}_${globalAdjustments.warmth}_${globalAdjustments.vignette}` : '0'
     }:${effectiveFilterPreset}:${effectiveVisualEffect}:${
       activeVideoClip?.transitionType || 'none'
-    }:${videoTrackHidden ? 1 : 0}`;
+    }:${videoTrackHidden ? 1 : 0}:${activeVideoClip?.filmGrain || 0}:${activeVideoClip?.halation || 0}:${
+      showBeforeAfterSplit ? Math.round(splitComparePercent) : -1
+    }`;
 
     ctx.save();
     ctx.imageSmoothingEnabled = true;
@@ -1543,6 +1549,32 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
         w,
         h
       );
+
+      drawFilmGrainOverlay(
+        ctx,
+        w,
+        h,
+        activeVideoClip.filmGrain || 0,
+        activeVideoClip.halation || 0,
+        playheadSec
+      );
+
+      // Interactive Before/After Color Grading wipe (Left = original ungraded, Right = graded)
+      if (showBeforeAfterSplit && !isHighResExport && drawableMediaSource) {
+        ctx.save();
+        applySplitBeforeAfterClip(ctx, w, h, splitComparePercent, 'before');
+        ctx.fillStyle = '#07080B';
+        ctx.fillRect(0, 0, w, h);
+        ctx.filter = 'none';
+        ctx.globalAlpha = 1;
+        ctx.translate(w / 2 + posXOffset, h / 2 + posYOffset);
+        if (totalRotDeg !== 0) {
+          ctx.rotate((totalRotDeg * Math.PI) / 180);
+        }
+        ctx.scale(scaleXFactor * flipX, scaleYFactor * flipY);
+        ctx.drawImage(drawableMediaSource, -drawW / 2, -drawH / 2, drawW, drawH);
+        ctx.restore();
+      }
 
       // Motion Tracking Yellow Target Box
       if (activeVideoClip.motionTracking || activeVideoClip.motionTrackingActive) {
@@ -2316,6 +2348,8 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
     showCenterCrosshair,
     showCanvasBoundingBox,
     showScopes,
+    showBeforeAfterSplit,
+    splitComparePercent,
     liveDragTransform,
     canvasW,
     canvasH,
@@ -3172,6 +3206,20 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
                 </span>
                 {showGridOverlay && <span className="text-[#00CAE0] font-bold">✓</span>}
               </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowBeforeAfterSplit((b) => !b);
+                  setShowPlayerMenu(false);
+                }}
+                className="w-full px-3 py-1.5 text-left hover:bg-[#2B2E3B] flex items-center justify-between cursor-pointer"
+              >
+                <span className="flex items-center gap-2">
+                  <RectangleHorizontal className="w-3.5 h-3.5 text-emerald-400" />
+                  <span>{language === 'en' ? 'Split Compare (Before / After)' : 'So sánh Trước / Sau chỉnh màu'}</span>
+                </span>
+                {showBeforeAfterSplit && <span className="text-[#00CAE0] font-bold">✓</span>}
+              </button>
             </div>
           )}
         </div>
@@ -3674,6 +3722,41 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
               </div>
             );
           })()}
+
+          {/* Interactive Split-Screen Before / After Wipe Divider */}
+          {showBeforeAfterSplit && (
+            <div
+              onMouseDown={(e) => {
+                e.stopPropagation();
+                e.preventDefault();
+                const frameEl = canvasFrameRef.current;
+                if (!frameEl) return;
+                const handleMove = (ev: MouseEvent) => {
+                  const rect = frameEl.getBoundingClientRect();
+                  const pct = ((ev.clientX - rect.left) / Math.max(1, rect.width)) * 100;
+                  setSplitComparePercent(Math.max(5, Math.min(95, pct)));
+                };
+                const handleUp = () => {
+                  window.removeEventListener('mousemove', handleMove);
+                  window.removeEventListener('mouseup', handleUp);
+                };
+                window.addEventListener('mousemove', handleMove);
+                window.addEventListener('mouseup', handleUp);
+              }}
+              style={{ left: `${splitComparePercent}%` }}
+              className="absolute inset-y-0 w-0.5 bg-[#00E5CC] shadow-[0_0_8px_rgba(0,229,204,0.85)] z-30 cursor-ew-resize group"
+            >
+              <div className="absolute top-2 -left-12 px-1.5 py-0.5 rounded bg-black/75 text-[9px] font-semibold text-[#D4D4D8] pointer-events-none">
+                {language === 'en' ? 'Before' : 'Gốc'}
+              </div>
+              <div className="absolute top-2 left-2 px-1.5 py-0.5 rounded bg-[#00E5CC]/90 text-[9px] font-bold text-[#090B10] pointer-events-none">
+                {language === 'en' ? 'After' : 'Đã chỉnh'}
+              </div>
+              <div className="absolute top-1/2 -translate-x-1/2 -translate-y-1/2 w-5 h-5 rounded-full bg-[#00E5CC] text-[#090B10] flex items-center justify-center text-[10px] font-bold shadow-md">
+                ↔
+              </div>
+            </div>
+          )}
 
           {/* Rule of Thirds (3x3) + Center Crosshair Composition Grid */}
           {showGridOverlay && (

@@ -2702,6 +2702,23 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
                               ))}
 
                             {/* Keyframe diamonds ◇ on Track 1–7 clips */}
+                            {/* Speed / Mute / Grading status pills on slim clips */}
+                            <div className="ml-auto flex items-center gap-0.5 relative z-10 shrink-0">
+                              {Math.abs((clip.speed || 1) - 1) > 0.02 && (
+                                <span className="px-1 py-0 bg-cyan-400/90 text-[#071013] rounded-xs text-[7.5px] font-bold font-mono">
+                                  {(clip.speed || 1).toFixed(1)}x
+                                </span>
+                              )}
+                              {clip.muted && (
+                                <span
+                                  title="Clip đã tắt tiếng"
+                                  className="px-1 py-0 bg-rose-500/85 text-white rounded-xs text-[7.5px] font-bold"
+                                >
+                                  🔇
+                                </span>
+                              )}
+                            </div>
+
                             {renderKeyframeDiamonds(clip)}
 
                               {/* Left & Right trim handles (White crisp bars when selected) */}
@@ -2862,6 +2879,22 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
                                   className="px-1 py-0.2 bg-zinc-200 text-black font-bold text-[8px] rounded-xs leading-tight shadow"
                                 >
                                   ░ Grain
+                                </span>
+                              )}
+                              {Math.abs((clip.speed || 1) - 1) > 0.02 && (
+                                <span
+                                  title={`Tốc độ ${clip.speed}x`}
+                                  className="px-1 py-0.2 bg-sky-400 text-[#071013] font-extrabold font-mono text-[8px] rounded-xs leading-tight shadow"
+                                >
+                                  {(clip.speed || 1).toFixed(1)}x
+                                </span>
+                              )}
+                              {clip.muted && (
+                                <span
+                                  title="Video đã tắt âm thanh gốc"
+                                  className="px-1 py-0.2 bg-rose-500 text-white font-bold text-[8px] rounded-xs leading-tight shadow"
+                                >
+                                  🔇
                                 </span>
                               )}
                               {clip.stickerEmoji && (

@@ -2,18 +2,21 @@
 // Runs 100% free in the browser (PC & Mobile) with zero API keys.
 
 let segmenterPromise: Promise<any> | null = null;
-let segmenterFailed = false;
+let segmenterFailedUntilMs = 0;
 
 const maskCanvasCache = new Map<string, HTMLCanvasElement>();
+const inFlightMaskKeys = new Set<string>();
 let tempSegCanvas: HTMLCanvasElement | null = null;
 let tempMaskCanvas: HTMLCanvasElement | null = null;
+let exportInputCanvas: HTMLCanvasElement | null = null;
 
 async function getSegmenter(): Promise<any> {
-  if (segmenterFailed) return null;
+  if (Date.now() < segmenterFailedUntilMs) return null;
   if (!segmenterPromise) {
     segmenterPromise = (async () => {
+      let vision: any;
       try {
-        const vision = await import(/* @vite-ignore */ 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs');
+        vision = await import(/* @vite-ignore */ 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs');
         const { FilesetResolver, ImageSegmenter } = vision;
         const fileset = await FilesetResolver.forVisionTasks(
           'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm'
@@ -30,7 +33,9 @@ async function getSegmenter(): Promise<any> {
         });
       } catch {
         try {
-          const vision = await import(/* @vite-ignore */ 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs');
+          if (!vision) {
+            vision = await import(/* @vite-ignore */ 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs');
+          }
           const { FilesetResolver, ImageSegmenter } = vision;
           const fileset = await FilesetResolver.forVisionTasks(
             'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm'
@@ -46,7 +51,8 @@ async function getSegmenter(): Promise<any> {
             outputConfidenceMasks: true,
           });
         } catch {
-          segmenterFailed = true;
+          segmenterFailedUntilMs = Date.now() + 15_000;
+          segmenterPromise = null;
           return null;
         }
       }
@@ -121,33 +127,40 @@ export function getCutoutFrameSync(
   const cached = maskCanvasCache.get(cacheKey);
   if (cached) return cached;
 
-  // Trigger segmenter warmup and run if already loaded
-  void getSegmenter().then((segmenter) => {
-    if (!segmenter) return;
-    try {
-      const res = segmenter.segment(source);
-      const mask = res?.confidenceMasks?.[0];
-      if (!mask) return;
-      const floatData = mask.getAsFloat32Array();
-      const masked = applyMaskToOffscreen(source, srcW, srcH, floatData, mask.width, mask.height);
-      mask.close?.();
-      res.close?.();
-      if (masked) {
-        const snap = document.createElement('canvas');
-        snap.width = srcW;
-        snap.height = srcH;
-        snap.getContext('2d')?.drawImage(masked, 0, 0);
-        // Keep cache bounded to 12 entries to save mobile RAM
-        if (maskCanvasCache.size > 12) {
-          const firstKey = maskCanvasCache.keys().next().value;
-          if (firstKey) maskCanvasCache.delete(firstKey);
+  // Deduplicate concurrent async segmentation calls for the same clip & timeBucket
+  if (!inFlightMaskKeys.has(cacheKey)) {
+    inFlightMaskKeys.add(cacheKey);
+    void getSegmenter()
+      .then((segmenter) => {
+        if (!segmenter) return;
+        try {
+          const res = segmenter.segment(source);
+          const mask = res?.confidenceMasks?.[0];
+          if (!mask) return;
+          const floatData = mask.getAsFloat32Array();
+          const masked = applyMaskToOffscreen(source, srcW, srcH, floatData, mask.width, mask.height);
+          mask.close?.();
+          res.close?.();
+          if (masked) {
+            const snap = document.createElement('canvas');
+            snap.width = srcW;
+            snap.height = srcH;
+            snap.getContext('2d')?.drawImage(masked, 0, 0);
+            // Keep cache bounded to 12 entries to save mobile RAM
+            if (maskCanvasCache.size > 12) {
+              const firstKey = maskCanvasCache.keys().next().value;
+              if (firstKey) maskCanvasCache.delete(firstKey);
+            }
+            maskCanvasCache.set(cacheKey, snap);
+          }
+        } catch {
+          // Ignore transient frame errors
         }
-        maskCanvasCache.set(cacheKey, snap);
-      }
-    } catch {
-      // Ignore transient frame errors
-    }
-  });
+      })
+      .finally(() => {
+        inFlightMaskKeys.delete(cacheKey);
+      });
+  }
 
   // Return most recent cached frame for this clip if available so preview never flickers
   for (const [k, v] of Array.from(maskCanvasCache.entries()).reverse()) {
@@ -168,13 +181,12 @@ export async function getCutoutFrameAsync(
   const segmenter = await getSegmenter();
   if (!segmenter) return null;
   try {
-    // Draw VideoFrame/ImageBitmap onto a temp canvas if needed for MediaPipe segment()
-    const inputCanvas = document.createElement('canvas');
-    inputCanvas.width = Math.min(640, srcW);
-    inputCanvas.height = Math.max(2, Math.round((Math.min(640, srcW) / srcW) * srcH));
-    inputCanvas.getContext('2d')?.drawImage(source, 0, 0, inputCanvas.width, inputCanvas.height);
+    if (!exportInputCanvas) exportInputCanvas = document.createElement('canvas');
+    exportInputCanvas.width = Math.min(640, srcW);
+    exportInputCanvas.height = Math.max(2, Math.round((Math.min(640, srcW) / srcW) * srcH));
+    exportInputCanvas.getContext('2d')?.drawImage(source, 0, 0, exportInputCanvas.width, exportInputCanvas.height);
 
-    const res = segmenter.segment(inputCanvas);
+    const res = segmenter.segment(exportInputCanvas);
     const mask = res?.confidenceMasks?.[0];
     if (!mask) return null;
     const floatData = mask.getAsFloat32Array();

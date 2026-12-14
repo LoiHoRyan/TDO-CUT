@@ -5,3 +5,8 @@ coverage/
 .DS_Store
 *.log
 .env*
+native/csharp/bin/
+native/csharp/obj/
+native/cpp/build/
+__pycache__/
+*.pyc

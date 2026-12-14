@@ -2270,22 +2270,33 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
       });
     }
 
-    // Center Cyan Alignment Crosshair Guides when dragging near center (Page 21)
-    if (showCenterCrosshair.x && !isHighResExport) {
-      ctx.strokeStyle = '#00CAE0';
-      ctx.lineWidth = 1.5 * dpiScale;
-      ctx.beginPath();
-      ctx.moveTo(w / 2, 0);
-      ctx.lineTo(w / 2, h);
-      ctx.stroke();
-    }
-    if (showCenterCrosshair.y && !isHighResExport) {
-      ctx.strokeStyle = '#00CAE0';
-      ctx.lineWidth = 1.5 * dpiScale;
-      ctx.beginPath();
-      ctx.moveTo(0, h / 2);
-      ctx.lineTo(w, h / 2);
-      ctx.stroke();
+    // Center Alignment Laser Crosshair Guides when dragging overlays near center (0, 0)
+    if ((showCenterCrosshair.x || showCenterCrosshair.y) && !isHighResExport) {
+      ctx.save();
+      ctx.setLineDash([6 * dpiScale, 4 * dpiScale]);
+      ctx.lineWidth = Math.max(1.2, 1.6 * dpiScale);
+      if (showCenterCrosshair.x) {
+        ctx.strokeStyle = '#00E5CC';
+        ctx.beginPath();
+        ctx.moveTo(w / 2, 0);
+        ctx.lineTo(w / 2, h);
+        ctx.stroke();
+      }
+      if (showCenterCrosshair.y) {
+        ctx.strokeStyle = '#00E5CC';
+        ctx.beginPath();
+        ctx.moveTo(0, h / 2);
+        ctx.lineTo(w, h / 2);
+        ctx.stroke();
+      }
+      if (showCenterCrosshair.x && showCenterCrosshair.y) {
+        ctx.setLineDash([]);
+        ctx.beginPath();
+        ctx.arc(w / 2, h / 2, 5 * dpiScale, 0, Math.PI * 2);
+        ctx.fillStyle = '#00E5CC';
+        ctx.fill();
+      }
+      ctx.restore();
     }
 
     // Real pixel-sampled RGB Parade & Luminance IRE when Scopes HUD is active

@@ -4351,7 +4351,20 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                 {/* 1. Tab Text Content */}
                 {textEditTab === 'text' && (
                   <div className="space-y-3">
-                    <label className="text-xs font-bold text-[#94A3B8] block">Nội dung văn bản</label>
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="text-xs font-bold text-[#94A3B8] block">Nội dung văn bản</label>
+                      {onSpeakSubtitleTts && (
+                        <button
+                          type="button"
+                          onClick={() => onSpeakSubtitleTts(currentSubtitle || targetTextClip.name)}
+                          disabled={!currentSubtitle.trim()}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[#00CAE0]/20 border border-[#00CAE0]/50 text-[#00CAE0] disabled:opacity-40 text-[10.5px] font-bold cursor-pointer active:scale-95 transition-transform"
+                        >
+                          <Volume2 className="w-3 h-3" />
+                          <span>Đọc thử TTS</span>
+                        </button>
+                      )}
+                    </div>
                     <textarea
                       rows={3}
                       value={currentSubtitle}

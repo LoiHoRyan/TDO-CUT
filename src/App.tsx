@@ -3684,6 +3684,21 @@ export default function App() {
     }
   };
 
+  const batchTtsAbortRef = useRef<AbortController | null>(null);
+
+  const handleStopBatchTts = () => {
+    if (batchTtsAbortRef.current) {
+      batchTtsAbortRef.current.abort();
+      batchTtsAbortRef.current = null;
+    }
+    try {
+      window.speechSynthesis?.cancel();
+    } catch {
+      // Ignore Web Speech API cancellation errors
+    }
+    setIsGeneratingTts(false);
+  };
+
   // Batch Text-to-Audio (Dubbing): generates real MP3/WAV Audio Clips onto Audio Track anchored at each caption's startTime
   const handleRunBatchTts = async () => {
     if (isGeneratingTts) return;
@@ -3701,6 +3716,8 @@ export default function App() {
       return;
     }
 
+    const abortController = new AbortController();
+    batchTtsAbortRef.current = abortController;
     setIsGeneratingTts(true);
     try {
       const createdAudioClips: TimelineClip[] = [];
@@ -3708,13 +3725,16 @@ export default function App() {
       let needsSecondAudioTrack = false;
 
       for (let i = 0; i < selectedSubClips.length; i++) {
+        if (abortController.signal.aborted) break;
         const sub = selectedSubClips[i];
         const text = sub.subtitleText!.trim();
         const { mediaUrl, duration, waveformPeaks, speed } = await synthesizeCaptionToAudioClip(
           text,
           ttsLang,
-          ttsPresetId
+          ttsPresetId,
+          abortController.signal
         );
+        if (abortController.signal.aborted) break;
 
         let assignedTrack = 1;
         if (sub.startTime < track1End - 0.05) {
@@ -3742,6 +3762,17 @@ export default function App() {
         });
       }
 
+      if (abortController.signal.aborted) {
+        if (createdAudioClips.length > 0) {
+          commitClips((prev) => [
+            ...prev.filter((c) => !c.id.startsWith('tts-aud-')),
+            ...createdAudioClips,
+          ]);
+        }
+        showToast(`Đã dừng tạo giọng nói (${createdAudioClips.length} đoạn đã giữ lại).`);
+        return;
+      }
+
       if (needsSecondAudioTrack) {
         setTimelineTracks((prev) => {
           if (prev.some((t) => t.index === 7)) return prev;
@@ -3766,8 +3797,15 @@ export default function App() {
       ]);
       showToast(`Đã tạo ${createdAudioClips.length} thanh âm thanh giọng đọc lên Timeline!`);
     } catch (err) {
-      showToast(`Lỗi tạo giọng đọc: ${err instanceof Error ? err.message : String(err)}`);
+      if (abortController.signal.aborted || (err instanceof DOMException && err.name === 'AbortError')) {
+        showToast('Đã dừng quá trình tạo giọng nói AI.');
+      } else {
+        showToast(`Lỗi tạo giọng đọc: ${err instanceof Error ? err.message : String(err)}`);
+      }
     } finally {
+      if (batchTtsAbortRef.current === abortController) {
+        batchTtsAbortRef.current = null;
+      }
       setIsGeneratingTts(false);
     }
   };
@@ -3775,12 +3813,25 @@ export default function App() {
     // Text-to-Speech (TTS) via Web Speech API + Audio Sfx Marker
   const handleSpeakSubtitleTts = (textToSpeak: string) => {
     if (!textToSpeak.trim()) return;
+    const bcp47Map: Record<string, string> = {
+      vi: 'vi-VN',
+      en: 'en-US',
+      ja: 'ja-JP',
+      ko: 'ko-KR',
+      zh: 'zh-CN',
+      fr: 'fr-FR',
+      es: 'es-ES',
+      de: 'de-DE',
+    };
+    const baseLang = (ttsLang || 'vi').split('-')[0].toLowerCase();
     try {
       if ('speechSynthesis' in window) {
         window.speechSynthesis.cancel();
         const utter = new SpeechSynthesisUtterance(textToSpeak);
-        utter.lang = 'vi-VN';
-        utter.rate = 1.05;
+        utter.lang = bcp47Map[baseLang] || ttsLang || 'vi-VN';
+        const preset = TTS_VOICE_PRESETS.find((p) => p.id === ttsPresetId);
+        utter.rate = preset ? preset.rate : 1.05;
+        utter.pitch = preset ? preset.pitch : 1.0;
         window.speechSynthesis.speak(utter);
       }
     } catch {
@@ -6265,7 +6316,7 @@ export default function App() {
           onChangeTtsPresetId={setTtsPresetId}
           ttsPresets={TTS_VOICE_PRESETS}
           onRunBatchTts={handleRunBatchTts}
-          onStopTts={() => window.speechSynthesis?.cancel()}
+          onStopTts={handleStopBatchTts}
           onSpeakSubtitleTts={handleSpeakSubtitleTts}
           renderPlayer={(helpers) => (
             <VideoPreviewCanvas
@@ -7866,7 +7917,7 @@ export default function App() {
                           </button>
                           <button
                             type="button"
-                            onClick={() => window.speechSynthesis?.cancel()}
+                            onClick={handleStopBatchTts}
                             className="py-1.5 bg-[#141418] hover:bg-[#2A2B34] text-white border border-[#32323C] font-semibold rounded cursor-pointer"
                           >
                             Dừng
@@ -8687,14 +8738,23 @@ export default function App() {
                               ))}
                             </select>
                           </div>
-                          <button
-                            type="button"
-                            disabled={isGeneratingTts}
-                            onClick={handleRunBatchTts}
-                            className="w-full py-1.5 bg-[#00CAE0] disabled:opacity-50 hover:bg-[#00D8EE] text-[#090D12] font-bold rounded cursor-pointer"
-                          >
-                            {isGeneratingTts ? 'Đang tạo âm thanh...' : 'Tạo giọng nói lên Timeline'}
-                          </button>
+                          <div className="grid grid-cols-3 gap-1.5">
+                            <button
+                              type="button"
+                              disabled={isGeneratingTts}
+                              onClick={handleRunBatchTts}
+                              className="col-span-2 py-1.5 bg-[#00CAE0] disabled:opacity-50 hover:bg-[#00D8EE] text-[#090D12] font-bold rounded cursor-pointer"
+                            >
+                              {isGeneratingTts ? 'Đang tạo âm thanh...' : 'Tạo giọng nói lên Timeline'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={handleStopBatchTts}
+                              className="py-1.5 bg-[#141418] hover:bg-[#2A2B34] text-white border border-[#32323C] font-semibold rounded cursor-pointer"
+                            >
+                              Dừng
+                            </button>
+                          </div>
                         </div>
                       </div>
 

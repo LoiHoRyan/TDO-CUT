@@ -602,28 +602,45 @@ function buildFallbackSpeechWavBlob(text: string, preset: TtsVoicePreset): { blo
 export async function synthesizeCaptionToAudioClip(
   text: string,
   langCode: string,
-  presetId: string
+  presetId: string,
+  signal?: AbortSignal
 ): Promise<{ mediaUrl: string; duration: number; waveformPeaks: number[]; speed: number }> {
+  if (signal?.aborted) {
+    throw new DOMException('TTS generation cancelled', 'AbortError');
+  }
   const preset = TTS_VOICE_PRESETS.find((p) => p.id === presetId) || TTS_VOICE_PRESETS[0];
   const clean = text.trim();
   const tl = langCode === 'auto' ? 'vi' : langCode.split('-')[0].toLowerCase();
 
   let audioBlob: Blob | null = null;
 
-  // 1. Try serverless /api/tts endpoint via POST JSON (avoids URL length limits)
+  // 1. Try serverless /api/tts endpoint via POST JSON (supports user cancellation + 9s timeout)
+  const reqCtrl = new AbortController();
+  const timeoutTimer = setTimeout(() => reqCtrl.abort(), 9000);
+  const onParentAbort = () => reqCtrl.abort();
+  signal?.addEventListener('abort', onParentAbort, { once: true });
   try {
     const resp = await fetch('/api/tts', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ text: clean, lang: tl, gender: preset.gender }),
-      signal: AbortSignal.timeout(9000),
+      signal: reqCtrl.signal,
     });
     if (resp.ok && (resp.headers.get('content-type') || '').includes('audio')) {
       const b = await resp.blob();
       if (b.size > 200) audioBlob = b;
     }
-  } catch {
+  } catch (err) {
+    if (signal?.aborted || (err instanceof DOMException && err.name === 'AbortError' && signal?.aborted)) {
+      throw err;
+    }
     // Offline or local dev without /api/tts
+  } finally {
+    clearTimeout(timeoutTimer);
+    signal?.removeEventListener('abort', onParentAbort);
+  }
+  if (signal?.aborted) {
+    throw new DOMException('TTS generation cancelled', 'AbortError');
   }
 
   // 2. Fallback to synthesized WAV Blob if /api/tts unavailable

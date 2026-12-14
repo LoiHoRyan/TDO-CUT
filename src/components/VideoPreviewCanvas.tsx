@@ -2417,8 +2417,8 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
 
       const dx = cx - st.initialCenterX;
       const dy = cy - st.initialCenterY;
-      const scaleRatioX = canvasW / Math.max(120, fittedBoxW);
-      const scaleRatioY = canvasH / Math.max(90, fittedBoxH);
+      const scaleRatioX = 1920 / Math.max(120, fittedBoxW);
+      const scaleRatioY = 1080 / Math.max(90, fittedBoxH);
       const nextX = Math.round(st.initialPosX + dx * scaleRatioX);
       const nextY = Math.round(st.initialPosY + dy * scaleRatioY);
 
@@ -2431,8 +2431,8 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
       if (Math.hypot(dx, dy) > 8) {
         if (e.cancelable) e.preventDefault();
         st.hasMoved = true;
-        const scaleRatioX = canvasW / Math.max(120, fittedBoxW);
-        const scaleRatioY = canvasH / Math.max(90, fittedBoxH);
+        const scaleRatioX = 1920 / Math.max(120, fittedBoxW);
+        const scaleRatioY = 1080 / Math.max(90, fittedBoxH);
         const nextX = Math.round(st.initialPosX + dx * scaleRatioX);
         const nextY = Math.round(st.initialPosY + dy * scaleRatioY);
         scheduleDragTransformUpdate(st.targetClipId, nextX, nextY, st.initialScale, st.targetClipRotation);
@@ -2464,6 +2464,7 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
     }
     canvasTouchStateRef.current.isPinch = false;
     canvasTouchStateRef.current.hasMoved = false;
+    canvasTouchStateRef.current.targetClipId = undefined;
   };
 
   // Direct Canvas Mouse Dragging: Hit-test Text/Subtitle, Sticker, Overlay PIP, or Main Video to select, move, resize, or rotate
@@ -2850,7 +2851,7 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
     return () => {
       stageEl.removeEventListener('wheel', handleNativeWheel);
     };
-  }, [selectedClipId, selectedClip, activeVideoClip]);
+  }, [selectedClipId, selectedClip, activeVideoClip, activeSubtitleClip, activeOverlayClip, activeClipsAtPlayhead]);
 
   // Mouse wheel directly on Canvas zooms/resizes the active clip smoothly with magnetic 100% auto-snap
   const handleCanvasWheel = (e: React.WheelEvent<HTMLDivElement>) => {

@@ -1588,6 +1588,7 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
 
   useEffect(() => {
     return () => {
+      cleanupActiveExportResources();
       revokeAllObjectUrls();
     };
   }, []);
@@ -1781,8 +1782,9 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
   const activeAudioEncoderRef = useRef<AudioEncoder | null>(null);
   const stopAudioKeepAliveRef = useRef<(() => void) | null>(null);
 
-  const handleCancelExport = () => {
+  const cleanupActiveExportResources = () => {
     abortExportRef.current = true;
+    exportStartedAtRef.current = 0;
     if (activeJobIdRef.current) {
       const cancelJobId = activeJobIdRef.current;
       activeJobIdRef.current = null;
@@ -1843,6 +1845,10 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
       stopAudioKeepAliveRef.current = null;
     }
     onLockExportDimensions?.(null);
+  };
+
+  const handleCancelExport = () => {
+    cleanupActiveExportResources();
     setIsRendering(false);
     setProgress(0);
     setCancelNotice(
@@ -1855,6 +1861,8 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
   const handleModalClose = () => {
     if (isRendering) {
       handleCancelExport();
+    } else {
+      cleanupActiveExportResources();
     }
     revokeAllObjectUrls();
     onClose();

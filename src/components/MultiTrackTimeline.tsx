@@ -364,6 +364,46 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
   const [razorHoverSec, setRazorHoverSec] = useState<number | null>(null);
   const [timelineScrollLeft, setTimelineScrollLeft] = useState(0);
   const [timelineViewportWidth, setTimelineViewportWidth] = useState(1440);
+  const handleZoomToFit = () => {
+    const container = scrollContainerRef.current;
+    const availW = container ? container.clientWidth - TRACK_HEADER_WIDTH : 800;
+    const totalDur = Math.max(5, incomingClips.reduce((acc, c) => Math.max(acc, c.startTime + c.duration), 0));
+    const fitPps = clampTimelineZoom(
+      Math.max(MIN_TIMELINE_ZOOM_PPS, Math.min(MAX_TIMELINE_ZOOM_PPS, availW / (totalDur + 2)))
+    );
+    onZoomChange(fitPps);
+    if (container) container.scrollLeft = 0;
+  };
+
+  const shortcutHandlersRef = useRef({ handleZoomToFit, clips: incomingClips, onPlayheadChange });
+  shortcutHandlersRef.current = { handleZoomToFit, clips: incomingClips, onPlayheadChange };
+
+  // Timeline keyboard shortcuts: Shift+Z (Fit), Home (00:00), End (Project Tail)
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) {
+        return;
+      }
+      if (e.shiftKey && e.key.toLowerCase() === 'z' && !e.ctrlKey && !e.metaKey) {
+        e.preventDefault();
+        shortcutHandlersRef.current.handleZoomToFit();
+      } else if (e.key === 'Home') {
+        e.preventDefault();
+        shortcutHandlersRef.current.onPlayheadChange(0);
+      } else if (e.key === 'End') {
+        e.preventDefault();
+        const totalDur = shortcutHandlersRef.current.clips.reduce(
+          (acc, c) => Math.max(acc, c.startTime + c.duration),
+          0
+        );
+        shortcutHandlersRef.current.onPlayheadChange(totalDur);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
   useEffect(() => {
     const el = scrollContainerRef.current;
     if (!el) return;
@@ -2095,13 +2135,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
             </button>
             <button
               type="button"
-              onClick={() => {
-                const container = scrollContainerRef.current;
-                const availW = container ? container.clientWidth - TRACK_HEADER_WIDTH : 800;
-                const totalDur = Math.max(5, clips.reduce((acc, c) => Math.max(acc, c.startTime + c.duration), 0));
-                const fitPps = clampTimelineZoom(Math.max(MIN_TIMELINE_ZOOM_PPS, Math.min(MAX_TIMELINE_ZOOM_PPS, availW / (totalDur + 2))));
-                onZoomChange(fitPps);
-              }}
+              onClick={handleZoomToFit}
               title={language === 'en' ? 'Zoom to Fit Timeline (Shift+Z)' : 'Thu phóng vừa khung nhìn (Shift+Z)'}
               className={`px-1.5 py-0.5 text-[9.5px] font-mono font-semibold rounded cursor-pointer transition-colors ${
                 isLight
@@ -2299,6 +2333,8 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
                       : isLight
                       ? 'bg-[#F8FAFC] border-b border-[#E2E8F0]'
                       : 'bg-[#141418]'
+                  } ${
+                    soloTrackIdx !== null && soloTrackIdx !== tIdx ? 'opacity-40' : ''
                   }`}
                 >
                   {/* Sticky Left Track Header (Matches CapCut PC left track icons + Up/Down order + Delete Layer) */}

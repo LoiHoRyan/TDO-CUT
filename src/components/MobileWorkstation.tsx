@@ -4380,6 +4380,61 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                         isLight ? 'bg-gray-50 border-gray-300 text-black' : 'bg-[#1C1E2A] border-[#2E3140] text-white'
                       }`}
                     />
+                    <div className="text-xs font-bold text-[#94A3B8] pt-1">Mẫu kiểu chữ nhanh (1 chạm)</div>
+                    <div className="flex flex-wrap gap-1.5 pb-1">
+                      {[
+                        {
+                          label: 'Vlog Trắng',
+                          previewColor: '#FFFFFF',
+                          previewBg: '#090B10',
+                          patch: { textColor: '#FFFFFF', textStrokeColor: '#000000', textStrokeWidth: 3, textBgColor: 'transparent', textShadow: true, textBold: true },
+                        },
+                        {
+                          label: 'Vàng Viền Đen',
+                          previewColor: '#FACC15',
+                          previewBg: '#18181B',
+                          patch: { textColor: '#FACC15', textStrokeColor: '#000000', textStrokeWidth: 4, textBgColor: 'transparent', textShadow: true, textBold: true },
+                        },
+                        {
+                          label: 'Neon Cyan',
+                          previewColor: '#00E5CC',
+                          previewBg: '#062328',
+                          patch: { textColor: '#00E5CC', textStrokeColor: '#042F2E', textStrokeWidth: 2, textBgColor: 'transparent', textShadow: true, textShadowColor: '#00E5CC', textBold: true },
+                        },
+                        {
+                          label: 'Hộp Nền Đen',
+                          previewColor: '#FFFFFF',
+                          previewBg: '#000000',
+                          patch: { textColor: '#FFFFFF', textStrokeColor: 'transparent', textStrokeWidth: 0, textBgColor: 'rgba(0,0,0,0.82)', textShadow: false, textBold: true },
+                        },
+                        {
+                          label: 'Nhấn Đỏ Reels',
+                          previewColor: '#FFFFFF',
+                          previewBg: '#E11D48',
+                          patch: { textColor: '#FFFFFF', textStrokeColor: '#881337', textStrokeWidth: 2, textBgColor: '#E11D48', textShadow: false, textBold: true },
+                        },
+                      ].map((styleItem) => (
+                        <button
+                          key={styleItem.label}
+                          type="button"
+                          onClick={() => {
+                            if (onBatchUpdateClipProps) {
+                              onBatchUpdateClipProps(styleItem.patch, targetTextClip.id, `text-preset:${targetTextClip.id}`);
+                            } else {
+                              (Object.entries(styleItem.patch) as Array<[keyof TimelineClip, TimelineClip[keyof TimelineClip]]>).forEach(
+                                ([k, v]) => onUpdateClipProp(k, v, targetTextClip.id)
+                              );
+                            }
+                            triggerHapticFeedback(15);
+                          }}
+                          style={{ color: styleItem.previewColor, backgroundColor: styleItem.previewBg }}
+                          className="px-2.5 py-1 rounded-lg text-[11px] font-bold border border-white/15 active:scale-95 cursor-pointer shadow-xs"
+                        >
+                          {styleItem.label}
+                        </button>
+                      ))}
+                    </div>
+
                     <div className="text-xs font-bold text-[#94A3B8] pt-1">Gợi ý nhanh</div>
                     <div className="flex flex-wrap gap-1.5">
                       {['Tiêu đề video', 'Đăng ký kênh nhé', 'Like & Share', 'Cảm ơn các bạn!', 'Xem đến cuối nhé 🔥'].map((phrase) => (

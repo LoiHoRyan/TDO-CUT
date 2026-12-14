@@ -26,8 +26,6 @@ import {
   findGraphicBadgeByIconOrText,
   detectAspectRatioFromDimensions,
   resolveEffectiveClipAspectRatio,
-  computeWavingFlagSlices,
-  computeStickerMotionTransform,
   sampleSourceTimeWithSpeedCurve,
   computeLoudnessTargetGain,
 } from '../utils/timelineEngine';

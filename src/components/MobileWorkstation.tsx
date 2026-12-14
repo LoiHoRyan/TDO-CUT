@@ -45,13 +45,8 @@ import {
   Gauge,
   Layers,
   FolderOpen,
-  Volume1,
-  Subtitles,
   Split,
-  Eye,
-  EyeOff,
   Copy,
-  Palette,
   Bold,
   Italic,
 } from 'lucide-react';
@@ -61,8 +56,6 @@ import {
   TimelineDragPayload,
   TransitionPresetType,
   TransitionType,
-  FilterPresetType,
-  VisualEffectType,
   StudioThemeMode,
   AppLanguage,
   formatTimecode,
@@ -74,12 +67,10 @@ import {
   StickerCatalogItem,
   getFlagGraphicDataUrl,
   extractFlagIsoCode,
-  findGraphicBadgeByIconOrText,
   resolveDefaultTextFontSizeByAspectRatio,
 } from '../utils/timelineEngine';
 import {
   SFX_LIBRARY,
-  SfxLibraryItem,
   webAudioEngine,
 } from '../utils/webAudioSynthesizer';
 import {

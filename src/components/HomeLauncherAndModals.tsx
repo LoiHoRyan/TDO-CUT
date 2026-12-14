@@ -2,7 +2,6 @@ import React, { useState, useEffect } from 'react';
 import {
   Plus,
   Video,
-  Wand2,
   FileText,
   Mic,
   Scissors,
@@ -15,7 +14,6 @@ import {
   Trash2,
   Settings,
   Cloud,
-  Sparkles,
   MoreHorizontal,
   Copy,
   Edit3,

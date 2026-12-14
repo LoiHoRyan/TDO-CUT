@@ -39,6 +39,7 @@ import {
   getFlagGraphicDataUrl,
   getProjectInstallDir,
   setProjectInstallDir,
+  serializeTdoCutProject,
 } from '../utils/timelineEngine';
 import {
   getLocalCacheStats,
@@ -1341,6 +1342,30 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                               >
                                 <Cloud className="w-3.5 h-3.5 text-[#38BDF8]" />
                                 <span>{isEn ? 'Upload to Cloud Space' : 'Tải lên đám mây (Space)'}</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const json = serializeTdoCutProject(
+                                    proj.name,
+                                    proj.aspectRatio || '16:9',
+                                    proj.clips || []
+                                  );
+                                  const blob = new Blob([json], { type: 'application/json' });
+                                  const url = URL.createObjectURL(blob);
+                                  const a = document.createElement('a');
+                                  a.href = url;
+                                  a.download = `${proj.name.replace(/[\\/:*?"<>|]/g, '_')}.tdocut.json`;
+                                  a.click();
+                                  setTimeout(() => URL.revokeObjectURL(url), 1500);
+                                  setOpenMenuId(null);
+                                }}
+                                className={`w-full px-3 py-1.5 text-left flex items-center gap-2 cursor-pointer ${
+                                  themeMode === 'light' ? 'hover:bg-[#F1F5F9] text-[#0F172A]' : 'hover:bg-[#2B2F3E] text-white'
+                                }`}
+                              >
+                                <Download className="w-3.5 h-3.5 text-emerald-400" />
+                                <span>{isEn ? 'Export .tdocut.json' : 'Xuất gói .tdocut.json'}</span>
                               </button>
                               <button
                                 type="button"

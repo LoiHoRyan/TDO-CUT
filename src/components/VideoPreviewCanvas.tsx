@@ -3277,6 +3277,17 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
         }}
         onMouseMove={handleStageMouseMove}
         onMouseUp={handleCanvasMouseUp}
+        onWheel={(e) => {
+          if (!e.ctrlKey && !e.altKey) return;
+          e.preventDefault();
+          const steps = ['50', 'fit', '100', '200', '300', '400', '500'] as const;
+          const idx = steps.indexOf(playerZoom);
+          const nextIdx =
+            e.deltaY < 0
+              ? Math.min(steps.length - 1, Math.max(0, idx) + 1)
+              : Math.max(0, Math.max(0, idx) - 1);
+          setPlayerZoom(steps[nextIdx]);
+        }}
         data-keep-dark="true"
         className={`relative flex-1 w-full h-full overflow-hidden min-h-0 min-w-0 group ${
           isMobile || hideTopBar ? 'bg-black' : 'bg-[#0D0E12]'
@@ -3409,6 +3420,16 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
           </div>
         )}
         {/* Video Scopes Overlay (Real sampled RGB histogram & average IRE) */}
+        {playerZoom !== 'fit' && !isMobile && (
+          <button
+            type="button"
+            onClick={() => setPlayerZoom('fit')}
+            title="Nhấn để trả về vừa khung (Fit)"
+            className="absolute top-3 right-3 z-30 px-2 py-1 rounded bg-black/80 hover:bg-[#00CAE0]/20 border border-[#00CAE0]/50 text-[10px] font-mono text-[#00CAE0] cursor-pointer shadow-md"
+          >
+            Zoom {playerZoom}% · Fit ↺
+          </button>
+        )}
         {showScopes && (
           <div className="absolute top-3 left-3 z-20 w-44 p-2 bg-black/85 border border-[#323646] rounded text-[10px] space-y-1 pointer-events-none">
             <div className="flex items-center justify-between text-[#00CAE0] font-semibold">

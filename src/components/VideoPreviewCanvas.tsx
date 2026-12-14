@@ -43,6 +43,7 @@ import {
   renderVisualEffectOverlay,
   applyChromaKeyToOffscreenCanvas,
   applySelectiveColorGradingToOffscreenCanvas,
+  applyBeautyRetouchToOffscreenCanvas,
 } from '../utils/canvasEffects';
 import { webAudioEngine } from '../utils/webAudioSynthesizer';
 
@@ -1041,7 +1042,12 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
       activeVideoClip?.hslChannels ? JSON.stringify(activeVideoClip.hslChannels) : ''
     }:${activeVideoClip?.colorWheels ? JSON.stringify(activeVideoClip.colorWheels) : ''}:${
       activeVideoClip?.lumaCurvePoints ? JSON.stringify(activeVideoClip.lumaCurvePoints) : ''
-    }:${activeVideoClip?.reversed ? 1 : 0
+    }:${activeVideoClip?.smoothSkin || 0}:${
+      activeVideoClip?.faceBrighten ?? activeVideoClip?.retouchBrighten ?? 0
+    }:${activeVideoClip?.whiteTeeth ?? activeVideoClip?.retouchWhiteTeeth ?? 0}:${
+      activeVideoClip?.faceSlim ?? activeVideoClip?.retouchVLine ?? 0
+    }:${activeVideoClip?.bodySlim ?? activeVideoClip?.retouchSlimBody ?? 0}:${
+      activeVideoClip?.reversed ? 1 : 0
     }:${blurredPadding916 ? 1 : 0}:${videoFrameReadyTick}:${
       globalAdjustments?.enabled ? `${globalAdjustments.brightness}_${globalAdjustments.contrast}_${globalAdjustments.saturation}_${globalAdjustments.warmth}_${globalAdjustments.vignette}` : '0'
     }:${effectiveFilterPreset}:${effectiveVisualEffect}:${
@@ -1410,8 +1416,14 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
             track3AdjustClip
           )
         : null;
+      const retouchInputSource = gradedCanvas || baseGradeSource;
+      const retouchedCanvas = retouchInputSource
+        ? applyBeautyRetouchToOffscreenCanvas(retouchInputSource, drawW, drawH, activeVideoClip)
+        : null;
 
-      if (gradedCanvas) {
+      if (retouchedCanvas) {
+        ctx.drawImage(retouchedCanvas, -drawW / 2, -drawH / 2, drawW, drawH);
+      } else if (gradedCanvas) {
         ctx.drawImage(gradedCanvas, -drawW / 2, -drawH / 2, drawW, drawH);
       } else if (chromaKeyedCanvas) {
         ctx.drawImage(chromaKeyedCanvas, -drawW / 2, -drawH / 2, drawW, drawH);
@@ -1427,7 +1439,7 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
       }
       if (drawableMediaSource || fallbackThumbImg) {
         // High-frequency crispness pass when Sharpen / AI Upscale / High-Res Export is active
-        const crispSource = gradedCanvas || chromaKeyedCanvas || drawableMediaSource || fallbackThumbImg;
+        const crispSource = retouchedCanvas || gradedCanvas || chromaKeyedCanvas || drawableMediaSource || fallbackThumbImg;
         if (totalSharpen > 10 && crispSource) {
           ctx.save();
           ctx.globalCompositeOperation = 'overlay';

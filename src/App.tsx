@@ -2872,6 +2872,14 @@ export default function App() {
             scale: newScale,
             cropRatio: Number((newScale / 100).toFixed(2)),
           };
+        } else if (prop === 'faceBrighten' || prop === 'retouchBrighten') {
+          nextClip = { ...c, faceBrighten: Number(val), retouchBrighten: Number(val) };
+        } else if (prop === 'whiteTeeth' || prop === 'retouchWhiteTeeth') {
+          nextClip = { ...c, whiteTeeth: Number(val), retouchWhiteTeeth: Number(val) };
+        } else if (prop === 'faceSlim' || prop === 'retouchVLine') {
+          nextClip = { ...c, faceSlim: Number(val), retouchVLine: Number(val) };
+        } else if (prop === 'bodySlim' || prop === 'retouchSlimBody') {
+          nextClip = { ...c, bodySlim: Number(val), retouchSlimBody: Number(val) };
         } else {
           nextClip = { ...c, [prop]: val };
         }
@@ -11007,40 +11015,46 @@ export default function App() {
                           <div className="space-y-2.5">
                             {(
                               [
-                                { key: 'smoothSkin', label: 'Làm mịn da (Smooth)' },
-                                { key: 'faceBrighten', label: 'Sáng mặt (Brighten)' },
-                                { key: 'whiteTeeth', label: 'Trắng răng (White Teeth)' },
-                                { key: 'faceSlim', label: 'Gọt cằm V-Line' },
-                                { key: 'bodySlim', label: 'Thon dáng & Kéo chân' },
+                                { key: 'smoothSkin', altKey: undefined, label: 'Làm mịn da (Smooth)' },
+                                { key: 'faceBrighten', altKey: 'retouchBrighten', label: 'Sáng mặt (Brighten)' },
+                                { key: 'whiteTeeth', altKey: 'retouchWhiteTeeth', label: 'Trắng răng (White Teeth)' },
+                                { key: 'faceSlim', altKey: 'retouchVLine', label: 'Gọt cằm V-Line' },
+                                { key: 'bodySlim', altKey: 'retouchSlimBody', label: 'Thon dáng & Kéo chân' },
                               ] as const
-                            ).map((rt) => (
-                              <div
-                                key={rt.key}
-                                className="flex items-center justify-between gap-1.5"
-                              >
-                                <span className="text-[#A1A1AA] w-24 shrink-0 truncate">{rt.label}</span>
-                                <input
-                                  type="range"
-                                  min={0}
-                                  max={100}
-                                  value={(currentClip[rt.key] as number) ?? 0}
-                                  onChange={(e) =>
-                                    updateSelectedClipProp(rt.key, Number(e.target.value))
-                                  }
-                                  className="flex-1 min-w-0 accent-[#00CAE0] h-1"
-                                />
-                                <NumericBoxWithSteppers
-                                  value={(currentClip[rt.key] as number) ?? 0}
-                                  min={0}
-                                  max={100}
-                                  step={1}
-                                  unit="%"
-                                  widthClass="w-16"
-                                  ariaLabel={rt.label}
-                                  onChange={(val) => updateSelectedClipProp(rt.key, val)}
-                                />
-                              </div>
-                            ))}
+                            ).map((rt) => {
+                              const curVal =
+                                (currentClip[rt.key] as number | undefined) ??
+                                (rt.altKey ? (currentClip[rt.altKey] as number | undefined) : undefined) ??
+                                0;
+                              return (
+                                <div
+                                  key={rt.key}
+                                  className="flex items-center justify-between gap-1.5"
+                                >
+                                  <span className="text-[#A1A1AA] w-24 shrink-0 truncate">{rt.label}</span>
+                                  <input
+                                    type="range"
+                                    min={0}
+                                    max={100}
+                                    value={curVal}
+                                    onChange={(e) =>
+                                      updateSelectedClipProp(rt.key, Number(e.target.value))
+                                    }
+                                    className="flex-1 min-w-0 accent-[#00CAE0] h-1"
+                                  />
+                                  <NumericBoxWithSteppers
+                                    value={curVal}
+                                    min={0}
+                                    max={100}
+                                    step={1}
+                                    unit="%"
+                                    widthClass="w-16"
+                                    ariaLabel={rt.label}
+                                    onChange={(val) => updateSelectedClipProp(rt.key, val)}
+                                  />
+                                </div>
+                              );
+                            })}
                           </div>
                         )}
                       </>
@@ -12218,7 +12232,15 @@ export default function App() {
                   commitClips((prev) =>
                     prev.map((c) =>
                       c.id === targetId
-                        ? { ...c, smoothSkin: 65, retouchBrighten: 45, retouchWhiteTeeth: 50, protectSkinTone: true }
+                        ? {
+                            ...c,
+                            smoothSkin: 65,
+                            faceBrighten: 45,
+                            retouchBrighten: 45,
+                            whiteTeeth: 50,
+                            retouchWhiteTeeth: 50,
+                            protectSkinTone: true,
+                          }
                         : c
                     )
                   );

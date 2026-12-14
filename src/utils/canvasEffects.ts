@@ -1435,3 +1435,120 @@ export function applySelectiveColorGradingToOffscreenCanvas(
     return null;
   }
 }
+
+export function resolveNormalizedRetouchParams(clip: TimelineClip | null | undefined): {
+  smoothSkin: number;
+  brighten: number;
+  whiteTeeth: number;
+  faceSlim: number;
+  bodySlim: number;
+} {
+  if (!clip) {
+    return { smoothSkin: 0, brighten: 0, whiteTeeth: 0, faceSlim: 0, bodySlim: 0 };
+  }
+  return {
+    smoothSkin: Math.max(0, Math.min(100, clip.smoothSkin || 0)),
+    brighten: Math.max(0, Math.min(100, clip.faceBrighten ?? clip.retouchBrighten ?? 0)),
+    whiteTeeth: Math.max(0, Math.min(100, clip.whiteTeeth ?? clip.retouchWhiteTeeth ?? 0)),
+    faceSlim: Math.max(0, Math.min(100, clip.faceSlim ?? clip.retouchVLine ?? 0)),
+    bodySlim: Math.max(0, Math.min(100, clip.bodySlim ?? clip.retouchSlimBody ?? 0)),
+  };
+}
+
+let beautyMainCanvas: HTMLCanvasElement | null = null;
+let beautyBlurCanvas: HTMLCanvasElement | null = null;
+
+export function applyBeautyRetouchToOffscreenCanvas(
+  source: CanvasImageSource,
+  width: number,
+  height: number,
+  clip: TimelineClip
+): HTMLCanvasElement | null {
+  const { smoothSkin, brighten, whiteTeeth, faceSlim, bodySlim } = resolveNormalizedRetouchParams(clip);
+  if (smoothSkin <= 0 && brighten <= 0 && whiteTeeth <= 0 && faceSlim <= 0 && bodySlim <= 0) {
+    return null;
+  }
+  if (typeof document === 'undefined' || width < 4 || height < 4) return null;
+
+  const maxDim = 960;
+  const scale = Math.min(1, maxDim / Math.max(width, height));
+  const cw = Math.max(8, Math.round(width * scale));
+  const ch = Math.max(8, Math.round(height * scale));
+
+  if (!beautyMainCanvas) beautyMainCanvas = document.createElement('canvas');
+  if (!beautyBlurCanvas) beautyBlurCanvas = document.createElement('canvas');
+  if (beautyMainCanvas.width !== cw || beautyMainCanvas.height !== ch) {
+    beautyMainCanvas.width = cw;
+    beautyMainCanvas.height = ch;
+  }
+  if (beautyBlurCanvas.width !== cw || beautyBlurCanvas.height !== ch) {
+    beautyBlurCanvas.width = cw;
+    beautyBlurCanvas.height = ch;
+  }
+
+  const mCtx = beautyMainCanvas.getContext('2d', { willReadFrequently: true });
+  const bCtx = beautyBlurCanvas.getContext('2d');
+  if (!mCtx || !bCtx) return null;
+
+  try {
+    mCtx.clearRect(0, 0, cw, ch);
+    mCtx.save();
+    const scaleX = 1 - (faceSlim / 100) * 0.045 - (bodySlim / 100) * 0.055;
+    const scaleY = 1 + (bodySlim / 100) * 0.04;
+    if (Math.abs(scaleX - 1) > 0.002 || Math.abs(scaleY - 1) > 0.002) {
+      mCtx.translate(cw / 2, ch / 2);
+      mCtx.scale(scaleX, scaleY);
+      mCtx.drawImage(source, -cw / 2, -ch / 2, cw, ch);
+    } else {
+      mCtx.drawImage(source, 0, 0, cw, ch);
+    }
+    mCtx.restore();
+
+    if (smoothSkin > 0) {
+      const blurPx = (1.5 + (smoothSkin / 100) * 5.0).toFixed(1);
+      bCtx.clearRect(0, 0, cw, ch);
+      bCtx.save();
+      bCtx.filter = `blur(${blurPx}px) brightness(${100 + Math.round(brighten * 0.08)}%)`;
+      bCtx.drawImage(beautyMainCanvas, 0, 0, cw, ch);
+      bCtx.restore();
+
+      mCtx.save();
+      mCtx.globalAlpha = Math.min(0.58, (smoothSkin / 100) * 0.52);
+      mCtx.drawImage(beautyBlurCanvas, 0, 0, cw, ch);
+      mCtx.globalCompositeOperation = 'soft-light';
+      mCtx.globalAlpha = Math.min(0.24, (smoothSkin / 100) * 0.2);
+      mCtx.drawImage(beautyBlurCanvas, 0, 0, cw, ch);
+      mCtx.restore();
+    }
+
+    if (whiteTeeth > 0 || brighten > 0) {
+      const imgData = mCtx.getImageData(0, 0, cw, ch);
+      const px = imgData.data;
+      const whiteStrength = whiteTeeth / 100;
+      const brightGain = 1 + (brighten / 100) * 0.14;
+      for (let i = 0; i < px.length; i += 4) {
+        if (px[i + 3] === 0) continue;
+        let r = px[i] * brightGain;
+        let g = px[i + 1] * brightGain;
+        let b = px[i + 2] * brightGain;
+        if (whiteStrength > 0.02) {
+          const luma = 0.299 * r + 0.587 * g + 0.114 * b;
+          if (luma > 165) {
+            const hiMask = Math.min(1, (luma - 165) / 80) * whiteStrength;
+            r += (250 - r) * hiMask * 0.25;
+            g += (250 - g) * hiMask * 0.25;
+            b += (255 - b) * hiMask * 0.34;
+          }
+        }
+        px[i] = Math.max(0, Math.min(255, r));
+        px[i + 1] = Math.max(0, Math.min(255, g));
+        px[i + 2] = Math.max(0, Math.min(255, b));
+      }
+      mCtx.putImageData(imgData, 0, 0);
+    }
+
+    return beautyMainCanvas;
+  } catch {
+    return null;
+  }
+}

@@ -209,10 +209,29 @@ function readLocalStorageFallback(): StoredProject[] {
   }
 }
 
+export function sanitizeProjectForLocalStorageFallback(project: StoredProject): StoredProject {
+  return {
+    ...project,
+    thumbnailUrl:
+      project.thumbnailUrl && project.thumbnailUrl.length > 2048 ? undefined : project.thumbnailUrl,
+    clips: project.clips.map((c) => {
+      const next: TimelineClip = { ...c };
+      if (next.thumbnailUrl && next.thumbnailUrl.startsWith('data:') && next.thumbnailUrl.length > 2048) {
+        next.thumbnailUrl = undefined;
+      }
+      if (next.thumbnailDataUrl && next.thumbnailDataUrl.startsWith('data:') && next.thumbnailDataUrl.length > 2048) {
+        next.thumbnailDataUrl = undefined;
+      }
+      return next;
+    }),
+  };
+}
+
 function writeLocalStorageFallback(projects: StoredProject[]): void {
   try {
     if (typeof localStorage === 'undefined') return;
-    localStorage.setItem(FALLBACK_KEY, JSON.stringify(projects));
+    const compact = projects.slice(0, 20).map(sanitizeProjectForLocalStorageFallback);
+    localStorage.setItem(FALLBACK_KEY, JSON.stringify(compact));
   } catch {
     // Storage quota warning
   }
@@ -364,26 +383,29 @@ export async function persistProjectMediaBlobs(clips: TimelineClip[]): Promise<T
     const db = await getDB();
     const updated: TimelineClip[] = [];
     for (const c of clips) {
-      const anyClip = c as TimelineClip & { mediaStorageKey?: string };
-      if (anyClip.mediaUrl && anyClip.mediaUrl.startsWith('blob:')) {
-        const key = anyClip.mediaStorageKey || `media_${anyClip.id}`;
-        if (savedMediaUrlKeys.get(key) !== anyClip.mediaUrl) {
+      if (c.mediaUrl && c.mediaUrl.startsWith('blob:')) {
+        const key = c.mediaStorageKey || `media_${c.id}`;
+        let storedSuccessfully = savedMediaUrlKeys.get(key) === c.mediaUrl;
+        if (!storedSuccessfully) {
           try {
-            const resp = await fetch(anyClip.mediaUrl);
+            const resp = await fetch(c.mediaUrl);
             const blob = await resp.blob();
-            await new Promise<void>((resolve) => {
+            storedSuccessfully = await new Promise<boolean>((resolve) => {
               const tx = db.transaction(MEDIA_STORE_NAME, 'readwrite');
               tx.objectStore(MEDIA_STORE_NAME).put({ key, blob });
-              tx.oncomplete = () => resolve();
-              tx.onerror = () => resolve();
+              tx.oncomplete = () => resolve(true);
+              tx.onerror = () => resolve(false);
+              tx.onabort = () => resolve(false);
             });
-            savedMediaUrlKeys.set(key, anyClip.mediaUrl);
-            restoredBlobUrlCache.set(key, anyClip.mediaUrl);
+            if (storedSuccessfully) {
+              savedMediaUrlKeys.set(key, c.mediaUrl);
+              restoredBlobUrlCache.set(key, c.mediaUrl);
+            }
           } catch {
-            // Ignore blob fetch error
+            storedSuccessfully = false;
           }
         }
-        updated.push({ ...c, mediaStorageKey: key } as TimelineClip);
+        updated.push(storedSuccessfully ? { ...c, mediaStorageKey: key } : c);
       } else {
         updated.push(c);
       }

@@ -259,6 +259,7 @@ export interface TimelineClip {
   name: string;
   filePath: string;
   mediaKind?: 'video' | 'image' | 'audio';
+  mediaStorageKey?: string;
   motionTracking?: boolean;
   trackIndex: TrackIndex;
   startTime: number;      // seconds on timeline

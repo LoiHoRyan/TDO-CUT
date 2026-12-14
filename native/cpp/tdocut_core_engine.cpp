@@ -1,0 +1,240 @@
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <cstdlib>
+#include <cstring>
+#include <sstream>
+#include <string>
+
+#if defined(_WIN32)
+#define TDOCUT_API __declspec(dllexport)
+#else
+#define TDOCUT_API __attribute__((visibility("default")))
+#endif
+
+namespace {
+
+struct EngineState {
+  int width = 1920;
+  int height = 1080;
+  double fps = 30.0;
+  double playhead_sec = 0.0;
+  bool initialized = false;
+};
+
+EngineState g_state;
+
+}  // namespace
+
+extern "C" {
+
+struct TdoCropPayload {
+  double left;
+  double top;
+  double width;
+  double height;
+};
+
+struct TdoCubeLutSummary {
+  int32_t valid;
+  int32_t lut_size;
+  int32_t entry_count;
+  double warmth_shift;
+  double brightness_shift;
+  double contrast_shift;
+};
+
+TDOCUT_API int32_t CoreEngine_InitGpuContext(int32_t width, int32_t height, double fps) {
+  if (width <= 0 || height <= 0 || fps <= 0.0) {
+    return 0;
+  }
+  g_state.width = width;
+  g_state.height = height;
+  g_state.fps = fps;
+  g_state.playhead_sec = 0.0;
+  g_state.initialized = true;
+  return 1;
+}
+
+TDOCUT_API void CoreEngine_SeekPlayhead(double time_seconds) {
+  g_state.playhead_sec = time_seconds < 0.0 ? 0.0 : time_seconds;
+}
+
+TDOCUT_API int32_t CoreEngine_UpdateClipCrop(const char* clip_id, TdoCropPayload crop) {
+  if (!clip_id || clip.width <= 0.0 || crop.height <= 0.0) {
+    return 0;
+  }
+  return 1;
+}
+
+// Compute RGB 64-bin histogram normalized L1 difference [0.0 .. 1.0] between two RGBA frames
+// for threshold-based AI scene cut detection.
+TDOCUT_API double CoreEngine_DetectSceneCutHistogram(
+    const uint8_t* frame_a,
+    const uint8_t* frame_b,
+    int32_t width,
+    int32_t height) {
+  if (!frame_a || !frame_b || width <= 0 || height <= 0) {
+    return 0.0;
+  }
+
+  constexpr int kBins = 64;
+  uint32_t hist_a[kBins] = {0};
+  uint32_t hist_b[kBins] = {0};
+
+  const int64_t total_pixels = static_cast<int64_t>(width) * static_cast<int64_t>(height);
+  const int64_t stride_px = total_pixels > 160000 ? 4 : 1;
+  int64_t sampled = 0;
+
+  for (int64_t p = 0; p < total_pixels; p += stride_px) {
+    const int64_t off = p * 4;
+    const int bin_a = ((frame_a[off] >> 6) << 4) | ((frame_a[off + 1] >> 6) << 2) | (frame_a[off + 2] >> 6);
+    const int bin_b = ((frame_b[off] >> 6) << 4) | ((frame_b[off + 1] >> 6) << 2) | (frame_b[off + 2] >> 6);
+    hist_a[bin_a]++;
+    hist_b[bin_b]++;
+    sampled++;
+  }
+
+  if (sampled == 0) return 0.0;
+  double l1 = 0.0;
+  for (int i = 0; i < kBins; ++i) {
+    const double pa = static_cast<double>(hist_a[i]) / static_cast<double>(sampled);
+    const double pb = static_cast<double>(hist_b[i]) / static_cast<double>(sampled);
+    l1 += std::abs(pa - pb);
+  }
+  return std::min(1.0, l1 * 0.5);
+}
+
+// In-place RGBA chroma key matte with green/blue spill suppression and soft feathering.
+// target_color: 0 = green screen, 1 = blue screen. tolerance: 0 .. 100.
+TDOCUT_API int32_t CoreEngine_ApplyChromaKeyRgba(
+    uint8_t* rgba,
+    int32_t width,
+    int32_t height,
+    int32_t target_color,
+    int32_t tolerance) {
+  if (!rgba || width <= 0 || height <= 0) {
+    return 0;
+  }
+
+  const int32_t tol = std::clamp(tolerance, 0, 100);
+  const int32_t min_primary = std::max(55, static_cast<int32_t>(std::lround(115.0 - tol * 0.9)));
+  const double ratio_threshold = std::max(1.08, 1.38 - tol * 0.004);
+  const int64_t total_pixels = static_cast<int64_t>(width) * static_cast<int64_t>(height);
+
+  for (int64_t p = 0; p < total_pixels; ++p) {
+    const int64_t i = p * 4;
+    const uint8_t r = rgba[i];
+    const uint8_t g = rgba[i + 1];
+    const uint8_t b = rgba[i + 2];
+
+    const uint8_t primary = target_color == 1 ? b : g;
+    const uint8_t other_max = target_color == 1 ? std::max(r, g) : std::max(r, b);
+
+    if (primary > min_primary && static_cast<double>(primary) > static_cast<double>(other_max) * ratio_threshold) {
+      const double dominance = static_cast<double>(primary) - static_cast<double>(other_max) * ratio_threshold;
+      const uint8_t alpha = dominance > 28.0
+          ? 0
+          : static_cast<uint8_t>(std::clamp(std::lround((1.0 - dominance / 28.0) * 180.0), 0L, 255L));
+      rgba[i + 3] = std::min(rgba[i + 3], alpha);
+      if (target_color == 1) {
+        rgba[i + 2] = std::min(b, other_max);
+      } else {
+        rgba[i + 1] = std::min(g, other_max);
+      }
+    }
+  }
+  return 1;
+}
+
+// Parse .cube 3D LUT text into summary tonal shifts for preview/export matching.
+TDOCUT_API TdoCubeLutSummary CoreEngine_ParseCubeLut(const char* cube_text) {
+  TdoCubeLutSummary out{0, 0, 0, 0.0, 0.0, 0.0};
+  if (!cube_text) return out;
+
+  std::istringstream iss(cube_text);
+  std::string line;
+  double sum_r = 0.0;
+  double sum_b = 0.0;
+  double sum_luma = 0.0;
+  double low_luma = 0.0;
+  double high_luma = 0.0;
+  int32_t low_count = 0;
+  int32_t high_count = 0;
+
+  while (std::getline(iss, line)) {
+    const auto first = line.find_first_not_of(" \t\r\n");
+    if (first == std::string::npos || line[first] == '#') continue;
+    std::string trimmed = line.substr(first);
+    if (trimmed.rfind("LUT_3D_SIZE", 0) == 0) {
+      std::istringstream szs(trimmed.substr(11));
+      szs >> out.lut_size;
+      continue;
+    }
+    if (trimmed.rfind("TITLE", 0) == 0 || trimmed.rfind("DOMAIN_", 0) == 0 || trimmed.rfind("LUT_1D_SIZE", 0) == 0) {
+      continue;
+    }
+    std::istringstream ls(trimmed);
+    double r = 0.0;
+    double g = 0.0;
+    double b = 0.0;
+    if (ls >> r >> g >> b) {
+      const double luma = 0.299 * r + 0.587 * g + 0.114 * b;
+      sum_r += r;
+      sum_b += b;
+      sum_luma += luma;
+      out.entry_count++;
+      if (luma < 0.35) {
+        low_luma += luma;
+        low_count++;
+      } else if (luma > 0.65) {
+        high_luma += luma;
+        high_count++;
+      }
+    }
+  }
+
+  if (out.entry_count <= 0) return out;
+  const double n = static_cast<double>(out.entry_count);
+  const double avg_r = sum_r / n;
+  const double avg_b = sum_b / n;
+  const double avg_l = sum_luma / n;
+  out.warmth_shift = std::clamp((avg_r - avg_b) * 120.0, -60.0, 60.0);
+  out.brightness_shift = std::clamp((avg_l - 0.5) * 110.0, -50.0, 50.0);
+  const double avg_low = low_count > 0 ? (low_luma / low_count) : 0.2;
+  const double avg_high = high_count > 0 ? (high_luma / high_count) : 0.8;
+  out.contrast_shift = std::clamp(((avg_high - avg_low) - 0.6) * 85.0, -45.0, 45.0);
+  out.valid = 1;
+  return out;
+}
+
+// Compute normalized RMS amplitude in dBFS [-96.0 .. 0.0] over an interleaved float PCM buffer.
+TDOCUT_API double CoreEngine_ComputeRmsDbfs(const float* pcm, int32_t sample_count) {
+  if (!pcm || sample_count <= 0) return -96.0;
+  double sum_sq = 0.0;
+  for (int32_t i = 0; i < sample_count; ++i) {
+    const double s = static_cast<double>(pcm[i]);
+    sum_sq += s * s;
+  }
+  const double rms = std::sqrt(sum_sq / static_cast<double>(sample_count));
+  if (rms <= 1e-5) return -96.0;
+  return std::clamp(20.0 * std::log10(rms), -96.0, 0.0);
+}
+
+// Allocate & copy RGBA buffer helper for native C# P/Invoke zero-leak roundtrips.
+TDOCUT_API uint8_t* CoreEngine_CloneBuffer(const uint8_t* src, int32_t byte_len) {
+  if (!src || byte_len <= 0) return nullptr;
+  auto* dst = static_cast<uint8_t*>(std::malloc(static_cast<size_t>(byte_len)));
+  if (dst) {
+    std::memcpy(dst, src, static_cast<size_t>(byte_len));
+  }
+  return dst;
+}
+
+TDOCUT_API void CoreEngine_FreeBuffer(void* ptr) {
+  if (ptr) {
+    std::free(ptr);
+  }
+}
+
+}  // extern "C"

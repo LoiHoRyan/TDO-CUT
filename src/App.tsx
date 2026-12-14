@@ -10040,38 +10040,67 @@ export default function App() {
                         </div>
 
                         <div className="pt-2 border-t border-[#2B2B30] space-y-1.5">
-                          <span className="text-[#A1A1AA] block">Hiệu ứng Chuyển động Chữ (Animation):</span>
+                          <div className="flex items-center justify-between">
+                            <span className="text-[#A1A1AA] block">Hiệu ứng Chuyển động Chữ (In / Out / Combo):</span>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                commitClips((prev) =>
+                                  prev.map((c) =>
+                                    c.id === currentClip.id
+                                      ? { ...c, animIn: 'none', animationIn: 'none', animationOut: 'none', animationCombo: 'none' }
+                                      : c
+                                  )
+                                )
+                              }
+                              className="text-[10px] text-[#94A3B8] hover:text-[#00CAE0] cursor-pointer"
+                            >
+                              Tắt tất cả
+                            </button>
+                          </div>
                           <div className="grid grid-cols-2 gap-1.5">
                             {(
                               [
-                                { id: 'none', label: 'Tắt' },
-                                { id: 'fade_in', label: 'Hiện dần' },
-                                { id: 'zoom_in', label: 'Phóng vào' },
-                                { id: 'slide_up', label: 'Trượt lên' },
-                                { id: 'bounce_combo', label: 'Nảy đàn hồi' },
-                              ] as Array<{ id: AnimationPreset; label: string }>
-                            ).map((anim) => (
-                              <button
-                                key={anim.id}
-                                type="button"
-                                onClick={() => {
-                                  commitClips((prev) =>
-                                    prev.map((c) =>
-                                      c.id === currentClip.id
-                                        ? { ...c, animIn: anim.id, animationIn: anim.id }
-                                        : c
-                                    )
-                                  );
-                                }}
-                                className={`p-1.5 rounded border text-center cursor-pointer ${
-                                  (currentClip.animIn || currentClip.animationIn || 'none') === anim.id
-                                    ? 'bg-[#00CAE0]/15 border-[#00CAE0] text-[#00CAE0] font-semibold'
-                                    : 'bg-[#222228] border-[#30303A] text-[#D4D4D8]'
-                                }`}
-                              >
-                                {anim.label}
-                              </button>
-                            ))}
+                                { id: 'fade_in', slot: 'in', label: 'Vào: Hiện dần' },
+                                { id: 'zoom_in', slot: 'in', label: 'Vào: Phóng vào' },
+                                { id: 'slide_up', slot: 'in', label: 'Vào: Trượt lên' },
+                                { id: 'fade_out', slot: 'out', label: 'Ra: Mờ dần' },
+                                { id: 'pendulum', slot: 'combo', label: 'Combo: Con lắc' },
+                                { id: 'bounce_combo', slot: 'combo', label: 'Combo: Nảy đàn hồi' },
+                              ] as Array<{ id: AnimationPreset; slot: 'in' | 'out' | 'combo'; label: string }>
+                            ).map((anim) => {
+                              const activeVal =
+                                anim.slot === 'out'
+                                  ? currentClip.animationOut || 'none'
+                                  : anim.slot === 'combo'
+                                  ? currentClip.animationCombo || 'none'
+                                  : currentClip.animIn || currentClip.animationIn || 'none';
+                              const isSelectedAnim = activeVal === anim.id;
+                              return (
+                                <button
+                                  key={anim.id}
+                                  type="button"
+                                  onClick={() => {
+                                    const nextVal = isSelectedAnim ? 'none' : anim.id;
+                                    commitClips((prev) =>
+                                      prev.map((c) => {
+                                        if (c.id !== currentClip.id) return c;
+                                        if (anim.slot === 'out') return { ...c, animationOut: nextVal };
+                                        if (anim.slot === 'combo') return { ...c, animationCombo: nextVal };
+                                        return { ...c, animIn: nextVal, animationIn: nextVal };
+                                      })
+                                    );
+                                  }}
+                                  className={`p-1.5 rounded border text-center cursor-pointer ${
+                                    isSelectedAnim
+                                      ? 'bg-[#00CAE0]/15 border-[#00CAE0] text-[#00CAE0] font-semibold'
+                                      : 'bg-[#222228] border-[#30303A] text-[#D4D4D8]'
+                                  }`}
+                                >
+                                  {anim.label}
+                                </button>
+                              );
+                            })}
                           </div>
                         </div>
                       </div>
@@ -11469,44 +11498,71 @@ export default function App() {
                     {/* INSPECTOR TAB 4: ANIMATION (Vào / Ra / Kết hợp) */}
                     {inspectorTab === 'animation' && currentClip && (
                       <div className="space-y-2.5">
-                        <div className="font-semibold text-white">
-                          Hiệu ứng Động Clip (In / Out / Combo)
+                        <div className="flex items-center justify-between">
+                          <span className="font-semibold text-white">
+                            Hiệu ứng Động Clip (In / Out / Combo)
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              commitClips((prev) =>
+                                prev.map((c) =>
+                                  c.id === currentClip.id
+                                    ? { ...c, animIn: 'none', animationIn: 'none', animationOut: 'none', animationCombo: 'none' }
+                                    : c
+                                )
+                              )
+                            }
+                            className="text-[10px] text-[#94A3B8] hover:text-[#00CAE0] cursor-pointer"
+                          >
+                            Tắt tất cả
+                          </button>
                         </div>
                         <div className="grid grid-cols-2 gap-1.5">
                           {(
                             [
-                              { id: 'none', label: 'Không hiệu ứng' },
-                              { id: 'fade_in', label: 'Hiện dần (Fade In)' },
-                              { id: 'zoom_in', label: 'Phóng vào (Zoom In)' },
-                              { id: 'slide_up', label: 'Trượt lên (Slide Up)' },
-                              { id: 'fade_out', label: 'Mờ dần (Fade Out)' },
-                              { id: 'pendulum', label: 'Con lắc (Combo)' },
-                              { id: 'bounce_combo', label: 'Nảy đàn hồi (Combo)' },
-                            ] as Array<{ id: AnimationPreset; label: string }>
-                          ).map((anim) => (
-                            <button
-                              key={anim.id}
-                              type="button"
-                              onClick={() => {
-                                commitClips((prev) =>
-                                  prev.map((c) =>
-                                    c.id === currentClip.id
-                                      ? { ...c, animIn: anim.id, animationIn: anim.id }
-                                      : c
-                                  )
-                                );
-                                /* toast removed */
-                              }}
-                              className={`p-2 rounded border text-left cursor-pointer ${
-                                (currentClip.animIn || currentClip.animationIn || 'none') ===
-                                anim.id
-                                  ? 'bg-[#00CAE0]/15 border-[#00CAE0] text-[#00CAE0] font-semibold'
-                                  : 'bg-[#222228] border-[#30303A] text-[#D4D4D8]'
-                              }`}
-                            >
-                              {anim.label}
-                            </button>
-                          ))}
+                              { id: 'fade_in', slot: 'in', label: 'Vào: Hiện dần (Fade In)' },
+                              { id: 'zoom_in', slot: 'in', label: 'Vào: Phóng vào (Zoom In)' },
+                              { id: 'slide_up', slot: 'in', label: 'Vào: Trượt lên (Slide Up)' },
+                              { id: 'fade_out', slot: 'out', label: 'Ra: Mờ dần (Fade Out)' },
+                              { id: 'slide_out', slot: 'out', label: 'Ra: Trượt ra (Slide Out)' },
+                              { id: 'pendulum', slot: 'combo', label: 'Combo: Con lắc' },
+                              { id: 'bounce_combo', slot: 'combo', label: 'Combo: Nảy đàn hồi' },
+                              { id: 'handheld_shake', slot: 'combo', label: 'Combo: Rung cầm tay' },
+                            ] as Array<{ id: AnimationPreset; slot: 'in' | 'out' | 'combo'; label: string }>
+                          ).map((anim) => {
+                            const activeVal =
+                              anim.slot === 'out'
+                                ? currentClip.animationOut || 'none'
+                                : anim.slot === 'combo'
+                                ? currentClip.animationCombo || 'none'
+                                : currentClip.animIn || currentClip.animationIn || 'none';
+                            const isSelectedAnim = activeVal === anim.id;
+                            return (
+                              <button
+                                key={anim.id}
+                                type="button"
+                                onClick={() => {
+                                  const nextVal = isSelectedAnim ? 'none' : anim.id;
+                                  commitClips((prev) =>
+                                    prev.map((c) => {
+                                      if (c.id !== currentClip.id) return c;
+                                      if (anim.slot === 'out') return { ...c, animationOut: nextVal };
+                                      if (anim.slot === 'combo') return { ...c, animationCombo: nextVal };
+                                      return { ...c, animIn: nextVal, animationIn: nextVal };
+                                    })
+                                  );
+                                }}
+                                className={`p-2 rounded border text-left cursor-pointer ${
+                                  isSelectedAnim
+                                    ? 'bg-[#00CAE0]/15 border-[#00CAE0] text-[#00CAE0] font-semibold'
+                                    : 'bg-[#222228] border-[#30303A] text-[#D4D4D8]'
+                                }`}
+                              >
+                                {anim.label}
+                              </button>
+                            );
+                          })}
                         </div>
                       </div>
                     )}

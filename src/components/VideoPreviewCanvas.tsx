@@ -280,6 +280,9 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
   // CapCut PC Player Overlays & Zoom
   const [showSafeArea, setShowSafeArea] = useState(false);
   const [showScopes, setShowScopes] = useState(false);
+  const scopeSampleCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const scopeBarElsRef = useRef<Array<HTMLDivElement | null>>([]);
+  const scopeIreLabelRef = useRef<HTMLSpanElement | null>(null);
   const [playerZoom, setPlayerZoom] = useState<'fit' | '50' | '100' | '200' | '300' | '400' | '500'>('fit');
   const [showCanvasBoundingBox, setShowCanvasBoundingBox] = useState(false);
   const [draggingCanvasObj, setDraggingCanvasObj] = useState<{
@@ -2143,6 +2146,49 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
       ctx.lineTo(w, h / 2);
       ctx.stroke();
     }
+
+    // Real pixel-sampled RGB Parade & Luminance IRE when Scopes HUD is active
+    if (showScopes && !isHighResExport) {
+      try {
+        if (!scopeSampleCanvasRef.current) {
+          scopeSampleCanvasRef.current = document.createElement('canvas');
+          scopeSampleCanvasRef.current.width = 48;
+          scopeSampleCanvasRef.current.height = 27;
+        }
+        const sc = scopeSampleCanvasRef.current;
+        const sCtx = sc.getContext('2d', { willReadFrequently: true });
+        if (sCtx) {
+          sCtx.drawImage(canvas, 0, 0, sc.width, sc.height);
+          const pixels = sCtx.getImageData(0, 0, sc.width, sc.height).data;
+          const bins = new Float32Array(24);
+          let lumSum = 0;
+          const totalPx = sc.width * sc.height;
+          for (let i = 0; i < pixels.length; i += 4) {
+            const r = pixels[i];
+            const g = pixels[i + 1];
+            const b = pixels[i + 2];
+            bins[Math.min(7, (r >> 5))] += 1;
+            bins[8 + Math.min(7, (g >> 5))] += 1;
+            bins[16 + Math.min(7, (b >> 5))] += 1;
+            lumSum += 0.2126 * r + 0.7152 * g + 0.0722 * b;
+          }
+          const maxBin = Math.max(1, ...bins);
+          for (let bIdx = 0; bIdx < 24; bIdx++) {
+            const barEl = scopeBarElsRef.current[bIdx];
+            if (barEl) {
+              const pct = Math.max(6, Math.min(100, Math.round((bins[bIdx] / maxBin) * 100)));
+              barEl.style.height = `${pct}%`;
+            }
+          }
+          if (scopeIreLabelRef.current) {
+            const avgIre = Math.round(((lumSum / Math.max(1, totalPx)) / 255) * 100);
+            scopeIreLabelRef.current.textContent = `IRE ${avgIre}`;
+          }
+        }
+      } catch {
+        // Ignore cross-origin canvas read errors
+      }
+    }
   }, [
     playheadSec,
     selectedClipId,
@@ -2159,6 +2205,7 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
     blurredPadding916,
     showCenterCrosshair,
     showCanvasBoundingBox,
+    showScopes,
     liveDragTransform,
     canvasW,
     canvasH,
@@ -3154,23 +3201,25 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
             </button>
           </div>
         )}
-        {/* Video Scopes Overlay */}
+        {/* Video Scopes Overlay (Real sampled RGB histogram & average IRE) */}
         {showScopes && (
           <div className="absolute top-3 left-3 z-20 w-44 p-2 bg-black/85 border border-[#323646] rounded text-[10px] space-y-1 pointer-events-none">
             <div className="flex items-center justify-between text-[#00CAE0] font-semibold">
               <span>RGB Parade &amp; Luma</span>
-              <span>IRE 0-100</span>
+              <span ref={scopeIreLabelRef}>IRE 0</span>
             </div>
             <div className="flex items-end gap-0.5 h-12">
               {Array.from({ length: 24 }).map((_, i) => {
-                const hPct = 20 + ((Math.round(playheadSec * 15) + i * 19) % 75);
                 const color =
                   i < 8 ? 'bg-red-500/80' : i < 16 ? 'bg-emerald-400/80' : 'bg-sky-400/80';
                 return (
                   <div
                     key={i}
-                    style={{ height: `${hPct}%` }}
-                    className={`flex-1 ${color} rounded-t-xs`}
+                    ref={(el) => {
+                      scopeBarElsRef.current[i] = el;
+                    }}
+                    style={{ height: '12%' }}
+                    className={`flex-1 ${color} rounded-t-xs transition-[height] duration-75`}
                   />
                 );
               })}

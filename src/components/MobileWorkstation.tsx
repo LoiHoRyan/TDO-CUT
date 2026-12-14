@@ -269,6 +269,21 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
 }) => {
   const isEn = language === 'en';
   const isLight = themeMode === 'light';
+  const [mobileToastMsg, setMobileToastMsg] = useState<string | null>(null);
+  const mobileToastTimerRef = useRef<number | null>(null);
+  const triggerMobileToast = useCallback((msg: string) => {
+    setMobileToastMsg(msg);
+    if (mobileToastTimerRef.current) window.clearTimeout(mobileToastTimerRef.current);
+    mobileToastTimerRef.current = window.setTimeout(() => {
+      setMobileToastMsg(null);
+      mobileToastTimerRef.current = null;
+    }, 1800);
+  }, []);
+  useEffect(() => {
+    return () => {
+      if (mobileToastTimerRef.current) window.clearTimeout(mobileToastTimerRef.current);
+    };
+  }, []);
 
   // Active bottom drawer state
   const [activeDrawer, setActiveDrawer] = useState<MobileDrawerType>(null);
@@ -2183,7 +2198,11 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
         <div className="flex items-center gap-1.5">
           <button
             type="button"
-            onClick={onUndo}
+            onClick={() => {
+              onUndo();
+              triggerHapticFeedback(10);
+              triggerMobileToast(isEn ? 'Undone' : 'Đã hoàn tác');
+            }}
             disabled={historyPastLength === 0}
             aria-label="Hoàn tác"
             className={`p-1.5 rounded-md cursor-pointer transition-colors disabled:opacity-30 disabled:pointer-events-none ${
@@ -2194,7 +2213,11 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
           </button>
           <button
             type="button"
-            onClick={onRedo}
+            onClick={() => {
+              onRedo();
+              triggerHapticFeedback(10);
+              triggerMobileToast(isEn ? 'Redone' : 'Đã làm lại');
+            }}
             disabled={historyFutureLength === 0}
             aria-label="Làm lại"
             className={`p-1.5 rounded-md cursor-pointer transition-colors disabled:opacity-30 disabled:pointer-events-none ${
@@ -2858,6 +2881,11 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
       </div>
 
       {/* 5. MOBILE BOTTOM NAVIGATION DOCK (CapCut Mobile style) */}
+      {mobileToastMsg && (
+        <div className="pointer-events-none fixed bottom-16 left-1/2 -translate-x-1/2 z-50 px-3 py-1 rounded-full bg-[#090B10]/90 border border-[#00CAE0]/50 text-[#00CAE0] text-[11px] font-semibold shadow-lg">
+          {mobileToastMsg}
+        </div>
+      )}
       <nav
         aria-label="Thanh công cụ chỉnh sửa điện thoại"
         className={`shrink-0 border-t flex items-center justify-start overflow-x-auto no-scrollbar px-1.5 pt-1.5 pb-[max(0.375rem,env(safe-area-inset-bottom))] z-30 select-none ${
@@ -3389,6 +3417,24 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                   </div>
                   <span className="text-[9.5px] font-medium whitespace-nowrap">Bộ lọc</span>
                 </button>
+
+                {/* Duplicate Video Clip */}
+                {onDuplicateClip && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onDuplicateClip(currentClip.id);
+                      triggerHapticFeedback(15);
+                      triggerMobileToast(isEn ? 'Clip duplicated' : 'Đã nhân bản clip');
+                    }}
+                    className="flex flex-col items-center justify-center px-2.5 py-1 min-w-[50px] cursor-pointer active:scale-95 transition-transform"
+                  >
+                    <div className="w-7 h-7 rounded-lg bg-white/5 border border-white/10 flex items-center justify-center mb-0.5 text-teal-400">
+                      <Copy className="w-4 h-4" />
+                    </div>
+                    <span className="text-[9.5px] font-medium whitespace-nowrap">{isEn ? 'Copy' : 'Nhân bản'}</span>
+                  </button>
+                )}
               </div>
             );
           })()

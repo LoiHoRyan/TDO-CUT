@@ -231,6 +231,98 @@ TDOCUT_API uint8_t* CoreEngine_CloneBuffer(const uint8_t* src, int32_t byte_len)
   return dst;
 }
 
+// Compute normalized Laplacian edge-focus sharpness score on an RGBA frame.
+TDOCUT_API double CoreEngine_ComputeLaplacianSharpness(
+    const uint8_t* rgba,
+    int32_t width,
+    int32_t height) {
+  if (!rgba || width < 3 || height < 3) return 0.0;
+  const int32_t stride = width * 4;
+  auto lumaAt = [rgba, stride](int32_t x, int32_t y) -> double {
+    const size_t idx = static_cast<size_t>(y * stride + x * 4);
+    return 0.299 * rgba[idx] + 0.587 * rgba[idx + 1] + 0.114 * rgba[idx + 2];
+  };
+
+  double sum = 0.0;
+  double sum_sq = 0.0;
+  int64_t count = 0;
+  for (int32_t y = 1; y < height - 1; ++y) {
+    for (int32_t x = 1; x < width - 1; ++x) {
+      const double center = 4.0 * lumaAt(x, y);
+      const double lap =
+          lumaAt(x - 1, y) + lumaAt(x + 1, y) + lumaAt(x, y - 1) + lumaAt(x, y + 1) - center;
+      sum += lap;
+      sum_sq += lap * lap;
+      count++;
+    }
+  }
+  if (count <= 0) return 0.0;
+  const double mean = sum / static_cast<double>(count);
+  return std::max(0.0, (sum_sq / static_cast<double>(count)) - (mean * mean));
+}
+
+// Apply trilinear 3D LUT interpolation over lut_rgb [lut_size^3 * 3] directly on an RGBA buffer.
+TDOCUT_API int32_t CoreEngine_ApplyCubeLutRgba(
+    uint8_t* rgba,
+    int32_t width,
+    int32_t height,
+    const float* lut_rgb,
+    int32_t lut_size,
+    double intensity) {
+  if (!rgba || !lut_rgb || width <= 0 || height <= 0 || lut_size < 2) return 0;
+  const double mix = std::clamp(intensity, 0.0, 1.0);
+  if (mix <= 0.001) return 1;
+
+  const int32_t n = lut_size;
+  const int32_t n_max = n - 1;
+  auto sampleLut = [lut_rgb, n](int32_t r, int32_t g, int32_t b, int32_t ch) -> double {
+    const size_t idx = static_cast<size_t>(((b * n + g) * n + r) * 3 + ch);
+    return static_cast<double>(lut_rgb[idx]);
+  };
+
+  const size_t total = static_cast<size_t>(width) * static_cast<size_t>(height) * 4;
+  for (size_t i = 0; i < total; i += 4) {
+    if (rgba[i + 3] == 0) continue;
+    const double rf = (rgba[i] / 255.0) * n_max;
+    const double gf = (rgba[i + 1] / 255.0) * n_max;
+    const double bf = (rgba[i + 2] / 255.0) * n_max;
+
+    const int32_t r0 = std::clamp(static_cast<int32_t>(rf), 0, n_max);
+    const int32_t g0 = std::clamp(static_cast<int32_t>(gf), 0, n_max);
+    const int32_t b0 = std::clamp(static_cast<int32_t>(bf), 0, n_max);
+    const int32_t r1 = std::min(r0 + 1, n_max);
+    const int32_t g1 = std::min(g0 + 1, n_max);
+    const int32_t b1 = std::min(b0 + 1, n_max);
+
+    const double dr = rf - r0;
+    const double dg = gf - g0;
+    const double db = bf - b0;
+
+    for (int32_t ch = 0; ch < 3; ++ch) {
+      const double c000 = sampleLut(r0, g0, b0, ch);
+      const double c100 = sampleLut(r1, g0, b0, ch);
+      const double c010 = sampleLut(r0, g1, b0, ch);
+      const double c110 = sampleLut(r1, g1, b0, ch);
+      const double c001 = sampleLut(r0, g0, b1, ch);
+      const double c101 = sampleLut(r1, g0, b1, ch);
+      const double c011 = sampleLut(r0, g1, b1, ch);
+      const double c111 = sampleLut(r1, g1, b1, ch);
+
+      const double c00 = c000 * (1.0 - dr) + c100 * dr;
+      const double c10 = c010 * (1.0 - dr) + c110 * dr;
+      const double c01 = c001 * (1.0 - dr) + c101 * dr;
+      const double c11 = c011 * (1.0 - dr) + c111 * dr;
+
+      const double c0 = c00 * (1.0 - dg) + c10 * dg;
+      const double c1 = c01 * (1.0 - dg) + c11 * dg;
+      const double lut_val = std::clamp(c0 * (1.0 - db) + c1 * db, 0.0, 1.0) * 255.0;
+      const double blended = static_cast<double>(rgba[i + ch]) * (1.0 - mix) + lut_val * mix;
+      rgba[i + ch] = static_cast<uint8_t>(std::clamp(std::lround(blended), 0L, 255L));
+    }
+  }
+  return 1;
+}
+
 TDOCUT_API void CoreEngine_FreeBuffer(void* ptr) {
   if (ptr) {
     std::free(ptr);

@@ -306,6 +306,8 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
   const [posterGradient, setPosterGradient] = useState(
     'linear-gradient(135deg, #00CAE0 0%, #1E1B4B 60%, #7000FF 100%)'
   );
+  const [confirmEmptyTrash, setConfirmEmptyTrash] = useState(false);
+  const trashCount = projects.filter((p) => Boolean(p.isDeletedInTrash)).length;
 
   const visibleProjects = projects.filter((p) => {
     const inTrash = Boolean(p.isDeletedInTrash);
@@ -414,7 +416,12 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                   }`}
                 >
                   <Icon className="w-4 h-4 shrink-0" />
-                  <span className="truncate">{item.label}</span>
+                  <span className="truncate flex-1 text-left">{item.label}</span>
+                  {item.id === 'trash' && trashCount > 0 && (
+                    <span className="px-1.5 py-0.2 rounded-full bg-rose-500/20 text-rose-400 font-mono text-[10px] font-bold">
+                      {trashCount}
+                    </span>
+                  )}
                 </button>
               );
             })}
@@ -1045,15 +1052,37 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
               </h2>
 
               {navTab === 'trash' && visibleProjects.length > 0 && onEmptyTrash && (
-                <button
-                  type="button"
-                  onClick={onEmptyTrash}
-                  className="flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold bg-[#EF4444]/15 hover:bg-[#EF4444] text-[#EF4444] hover:text-white border border-[#EF4444]/40 rounded-lg cursor-pointer transition-colors shadow-xs shrink-0 whitespace-nowrap"
-                  title={isEn ? 'Empty Trash (Delete all)' : 'Dọn sạch thùng rác (Xóa tất cả)'}
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                  <span>{isEn ? 'Empty Trash' : 'Dọn sạch thùng rác'}</span>
-                </button>
+                confirmEmptyTrash ? (
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onEmptyTrash();
+                        setConfirmEmptyTrash(false);
+                      }}
+                      className="px-2.5 py-1 text-xs font-bold bg-[#EF4444] hover:bg-[#DC2626] text-white rounded-lg cursor-pointer shadow-xs"
+                    >
+                      {isEn ? `Confirm Delete (${visibleProjects.length})` : `Xác nhận xóa (${visibleProjects.length})`}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmEmptyTrash(false)}
+                      className="px-2 py-1 text-xs font-medium bg-[#272A36] text-[#D4D4D8] rounded-lg cursor-pointer"
+                    >
+                      {isEn ? 'Cancel' : 'Hủy'}
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmEmptyTrash(true)}
+                    className="flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold bg-[#EF4444]/15 hover:bg-[#EF4444] text-[#EF4444] hover:text-white border border-[#EF4444]/40 rounded-lg cursor-pointer transition-colors shadow-xs shrink-0 whitespace-nowrap"
+                    title={isEn ? 'Empty Trash (Delete all)' : 'Dọn sạch thùng rác (Xóa tất cả)'}
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>{isEn ? 'Empty Trash' : 'Dọn sạch thùng rác'}</span>
+                  </button>
+                )
               )}
             </div>
 

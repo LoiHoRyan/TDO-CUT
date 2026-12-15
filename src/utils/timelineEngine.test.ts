@@ -81,8 +81,10 @@ import {
   compactSequenceRemoveGaps,
   resolveOverlappingSubtitles,
   buildKeyframePresetSequence,
+  computeClipSoloEffectiveMutedTracks,
   TimelineClip,
 } from './timelineEngine';
+import { parseSrtOrVttToTextClips } from './whisperAutoCaptions';
 
 test('resolveDefaultProjectTitle replaces 0421-sao chép / empty / Chưa có dự án / 1 with Dự án 1', () => {
   assert.equal(resolveDefaultProjectTitle('', 'vi'), 'Dự án 1');
@@ -2297,6 +2299,24 @@ test('resolveOverlappingSubtitles eliminates overlaps & buildKeyframePresetSeque
   assert.equal(kfs[0].scale, 100);
   assert.equal(kfs[1].scale, 118);
   assert.equal(kfs[1].timeOffset, 4.0);
+});
+
+test('computeClipSoloEffectiveMutedTracks & parseSrtOrVttToTextClips work accurately', () => {
+  const soloed = computeClipSoloEffectiveMutedTracks({ 0: false, 1: true }, 1, [0, 1, 2]);
+  assert.equal(soloed[0], true);
+  assert.equal(soloed[1], true, 'Preserves soloed track own mute flag');
+  assert.equal(soloed[2], true);
+
+  const bypass = computeClipSoloEffectiveMutedTracks({ 0: false, 1: true }, null, [0, 1, 2]);
+  assert.deepEqual(bypass, { 0: false, 1: true });
+
+  const vtt = `WEBVTT\n\n00:00:01.000 --> 00:00:03.500\n<i>Xin chào</i>\n\n00:04.000 --> 00:06.250\nTiếp theo\n`;
+  const clips = parseSrtOrVttToTextClips(vtt);
+  assert.equal(clips.length, 2);
+  assert.equal(clips[0].subtitleText, 'Xin chào');
+  assert.equal(clips[0].startTime, 1);
+  assert.equal(clips[1].startTime, 4);
+  assert.equal(clips[1].duration, 2.25);
 });
 
 

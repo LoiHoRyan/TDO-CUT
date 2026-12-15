@@ -19,6 +19,8 @@ python ui_main_window.py
 
 ## Headless FFmpeg Render Engine & Tests
 
+Includes 3-band `equalizer=` DSP mapping, stabilize crop zoom, CMX 3600 EDL export (`export_timeline_to_edl`), and YouTube Chapters export (`export_youtube_chapters`).
+
 ```bash
 python -m unittest python_src/test_ffmpeg_engine.py -v
 python -c "from python_src.ffmpeg_engine import FFmpegRenderEngine; print('FFmpeg ready:', FFmpegRenderEngine().is_ffmpeg_available())"

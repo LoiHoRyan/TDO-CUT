@@ -211,7 +211,9 @@ export function buildClipCanvasFilterString(
     gBri;
 
   const hlConDelta = ((clip.highlight || 0) - (clip.shadow || 0)) * 0.15;
-  const con = 100 + (clip.contrast || 0) + gCon + sharpenContrastBoost + hlConDelta;
+  const flickerConOffset = clip.removeFlicker ? -4 : 0;
+  const flickerBriOffset = clip.removeFlicker ? 2 : 0;
+  const con = 100 + (clip.contrast || 0) + gCon + sharpenContrastBoost + hlConDelta + flickerConOffset;
   const sat = 100 + (clip.saturation || 0) + (clip.hslSat || 0) * 0.5 + gSat + sharpenSatBoost;
   const warmth = (clip.warmth || 0) + gWarmth;
   const tint = (clip.tint || 0) + (track3AdjustClip?.tint || 0);
@@ -242,8 +244,9 @@ export function buildClipCanvasFilterString(
       : '';
   const hueFilter = Math.abs(hslHue) >= 0.5 ? `hue-rotate(${hslHue.toFixed(1)}deg)` : '';
 
+  const effectiveBri = bri + flickerBriOffset;
   return [
-    Math.abs(bri - 100) >= 0.5 ? `brightness(${Math.max(10, bri).toFixed(1)}%)` : '',
+    Math.abs(effectiveBri - 100) >= 0.5 ? `brightness(${Math.max(10, effectiveBri).toFixed(1)}%)` : '',
     Math.abs(con - 100) >= 0.5 ? `contrast(${Math.max(10, con).toFixed(1)}%)` : '',
     Math.abs(sat - 100) >= 0.5 ? `saturate(${Math.max(0, sat).toFixed(1)}%)` : '',
     sepiaWarmth,
@@ -1734,4 +1737,22 @@ export function applySplitBeforeAfterClip(
     ctx.rect(rect.rightX, 0, rect.rightWidth, canvasHeight);
   }
   ctx.clip();
+}
+
+/**
+ * Computes overscan zoom compensation factor for digital video stabilization presets.
+ */
+export function computeStabilizeCropScale(
+  stabilizeLevel?: TimelineClip['stabilizeLevel']
+): number {
+  switch (stabilizeLevel) {
+    case 'minimum_cut':
+      return 1.03;
+    case 'recommended':
+      return 1.06;
+    case 'most_stable':
+      return 1.12;
+    default:
+      return 1.0;
+  }
 }

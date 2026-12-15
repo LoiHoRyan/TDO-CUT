@@ -21,6 +21,7 @@ test('vercel.json configures all API serverless functions and non-api SPA fallba
     'api/projects/[id]/duplicate.ts',
     'api/settings.ts',
     'api/ai-proxy.ts',
+    'api/transcribe.ts',
   ];
 
   for (const fnPath of expectedFns) {

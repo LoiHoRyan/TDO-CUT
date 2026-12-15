@@ -25,6 +25,7 @@ import {
 } from './src/server/db';
 import ttsHandler from './api/tts';
 import aiProxyHandler from './api/ai-proxy';
+import transcribeHandler from './api/transcribe';
 
 interface MediaFileMeta {
   index: number;
@@ -575,6 +576,10 @@ async function startServer() {
 
   app.all('/api/ai-proxy', async (req: express.Request, res: express.Response) => {
     await aiProxyHandler(req as any, res);
+  });
+
+  app.all('/api/transcribe', async (req: express.Request, res: express.Response) => {
+    await transcribeHandler(req as any, res);
   });
 
   app.get('/api/projects/:id/snapshots', async (req: express.Request, res: express.Response) => {

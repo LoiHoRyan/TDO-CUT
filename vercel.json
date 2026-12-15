@@ -38,6 +38,10 @@
     "api/ai-proxy.ts": {
       "maxDuration": 30,
       "memory": 256
+    },
+    "api/transcribe.ts": {
+      "maxDuration": 30,
+      "memory": 512
     }
   },
   "headers": [

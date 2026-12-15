@@ -1,0 +1,185 @@
+import { applyApiCors, readJsonBody, sendJson, type VercelRequest } from './_lib/http';
+import type { ServerResponse } from 'http';
+
+export const config = {
+  maxDuration: 30,
+};
+
+interface TranscribeRequestBody {
+  provider?: string;
+  apiKey?: string;
+  model?: string;
+  audioBase64?: string;
+  mimeType?: string;
+  language?: string;
+  translateToLang?: string;
+}
+
+function normalizeIso6391(code?: string): string | undefined {
+  if (!code || code === 'auto') return undefined;
+  const primary = code.toLowerCase().split('-')[0].trim();
+  return primary && primary.length === 2 ? primary : undefined;
+}
+
+export default async function handler(req: VercelRequest, res: ServerResponse): Promise<void> {
+  if (applyApiCors(req, res, 'POST, OPTIONS')) return;
+  if (req.method !== 'POST') {
+    sendJson(res, 405, { ok: false, error: 'Method Not Allowed' });
+    return;
+  }
+
+  try {
+    const body = await readJsonBody<TranscribeRequestBody>(req, 8 * 1024 * 1024);
+    const provider = String(body?.provider || 'groq').toLowerCase();
+    const apiKey = String(body?.apiKey || '').trim();
+    const audioBase64 = String(body?.audioBase64 || '').trim();
+    const mimeType = String(body?.mimeType || 'audio/wav');
+    const langIso = normalizeIso6391(body?.language);
+    const translateToLang = body?.translateToLang ? String(body.translateToLang).trim() : '';
+
+    if (!apiKey || !audioBase64) {
+      sendJson(res, 400, { ok: false, error: 'Missing apiKey or audioBase64' });
+      return;
+    }
+
+    const audioBytes = Buffer.from(audioBase64, 'base64');
+    if (audioBytes.length < 44) {
+      sendJson(res, 400, { ok: false, error: 'Empty or invalid audio buffer' });
+      return;
+    }
+
+    if (provider === 'gemini') {
+      const modelId = String(body?.model || 'gemini-2.0-flash').trim();
+      const targetLangHint = translateToLang
+        ? `Also include "translatedText" translated accurately into natural ${translateToLang} matching full conversational context.`
+        : '';
+      const promptText = [
+        'Transcribe EVERY spoken word verbatim in the attached audio clip with accurate timestamps.',
+        langIso ? `The primary spoken language ISO code is "${langIso}". Do not omit fast speech or sentences.` : '',
+        targetLangHint,
+        'Return ONLY a raw JSON array (no markdown fences) where every element has: {"startTime": number, "duration": number, "text": string' +
+          (translateToLang ? ', "translatedText": string' : '') +
+          '}.',
+      ]
+        .filter(Boolean)
+        .join('\n');
+
+      const upstream = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
+          modelId
+        )}:generateContent?key=${encodeURIComponent(apiKey)}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            contents: [
+              {
+                role: 'user',
+                parts: [
+                  { text: promptText },
+                  { inlineData: { mimeType, data: audioBase64 } },
+                ],
+              },
+            ],
+            generationConfig: {
+              temperature: 0.1,
+              responseMimeType: 'application/json',
+            },
+          }),
+          signal: AbortSignal.timeout(28000),
+        }
+      );
+
+      const json: any = await upstream.json();
+      if (!upstream.ok) {
+        sendJson(res, upstream.status, {
+          ok: false,
+          error: json?.error?.message || `Gemini HTTP ${upstream.status}`,
+        });
+        return;
+      }
+
+      const rawText: string = json?.candidates?.[0]?.content?.parts?.[0]?.text || '[]';
+      const cleanedJson = rawText.replace(/```json|```/gi, '').trim();
+      let parsedSegments: any[] = [];
+      try {
+        const parsed = JSON.parse(cleanedJson);
+        parsedSegments = Array.isArray(parsed) ? parsed : [];
+      } catch {
+        parsedSegments = [];
+      }
+
+      const segments = parsedSegments
+        .filter((s) => typeof s?.text === 'string' && s.text.trim().length > 0)
+        .map((s) => ({
+          startTime: Math.max(0, Number(s.startTime) || 0),
+          duration: Math.max(0.4, Number(s.duration) || 2.0),
+          text: String(s.text).trim(),
+          ...(typeof s.translatedText === 'string' && s.translatedText.trim()
+            ? { translatedText: s.translatedText.trim() }
+            : {}),
+        }));
+
+      sendJson(res, 200, { ok: true, provider: 'gemini', model: modelId, segments });
+      return;
+    }
+
+    // Groq (whisper-large-v3-turbo) or OpenAI (whisper-1)
+    const isGroq = provider === 'groq';
+    const endpoint = isGroq
+      ? 'https://api.groq.com/openai/v1/audio/transcriptions'
+      : 'https://api.openai.com/v1/audio/transcriptions';
+    const chosenModel = String(
+      body?.model || (isGroq ? 'whisper-large-v3-turbo' : 'whisper-1')
+    ).trim();
+
+    const form = new FormData();
+    form.append('file', new Blob([audioBytes], { type: mimeType }), 'audio.wav');
+    form.append('model', chosenModel);
+    form.append('response_format', 'verbose_json');
+    form.append('temperature', '0');
+    if (langIso) {
+      form.append('language', langIso);
+    }
+
+    const upstream = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+      },
+      body: form,
+      signal: AbortSignal.timeout(28000),
+    });
+
+    const json: any = await upstream.json();
+    if (!upstream.ok) {
+      sendJson(res, upstream.status, {
+        ok: false,
+        error: json?.error?.message || `Transcribe HTTP ${upstream.status}`,
+      });
+      return;
+    }
+
+    const rawSegs: any[] = Array.isArray(json?.segments) ? json.segments : [];
+    const segments =
+      rawSegs.length > 0
+        ? rawSegs
+            .filter((s) => typeof s?.text === 'string' && s.text.trim().length > 0)
+            .map((s) => {
+              const start = Math.max(0, Number(s.start) || 0);
+              const end = Math.max(start + 0.4, Number(s.end) || start + 2.0);
+              return {
+                startTime: Number(start.toFixed(2)),
+                duration: Number((end - start).toFixed(2)),
+                text: String(s.text).trim(),
+              };
+            })
+        : typeof json?.text === 'string' && json.text.trim()
+        ? [{ startTime: 0, duration: 3.0, text: json.text.trim() }]
+        : [];
+
+    sendJson(res, 200, { ok: true, provider, model: chosenModel, segments });
+  } catch (err: any) {
+    sendJson(res, 500, { ok: false, error: err?.message || 'Transcription proxy failure' });
+  }
+}

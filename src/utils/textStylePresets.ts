@@ -4,6 +4,124 @@
  */
 
 import type { TimelineClip } from './timelineEngine';
+import {
+  cleanupSubtitlePunctuation,
+  wrapSubtitleLinesByMaxChars,
+} from './whisperAutoCaptions';
+
+export const MOBILE_STICKER_SCALE_MIN_PCT = 25;
+export const MOBILE_STICKER_SCALE_MAX_PCT = 400;
+export const MOBILE_STICKER_SCALE_STEP_PCT = 15;
+
+/**
+ * Normalizes a clip's scale to percentage (100 = 100%).
+ * Backward-compatibly converts legacy multiplier values (0 < scale <= 4) into percentage.
+ */
+export function normalizeStickerScalePercent(rawScale?: number | null): number {
+  if (rawScale === undefined || rawScale === null || !Number.isFinite(rawScale) || rawScale <= 0) {
+    return 100;
+  }
+  const pct = rawScale <= 4 ? rawScale * 100 : rawScale;
+  return Math.round(
+    Math.max(MOBILE_STICKER_SCALE_MIN_PCT, Math.min(MOBILE_STICKER_SCALE_MAX_PCT, pct))
+  );
+}
+
+/**
+ * Computes the next mobile sticker scale percentage after applying a delta step (e.g. ±15%),
+ * normalized and clamped to [25, 400].
+ */
+export function computeNextMobileStickerScalePercent(
+  currentScale: number | undefined | null,
+  deltaPct: number
+): number {
+  const basePct = normalizeStickerScalePercent(currentScale);
+  const safeDelta = Number.isFinite(deltaPct) ? deltaPct : 0;
+  return Math.round(
+    Math.max(
+      MOBILE_STICKER_SCALE_MIN_PCT,
+      Math.min(MOBILE_STICKER_SCALE_MAX_PCT, basePct + safeDelta)
+    )
+  );
+}
+
+export type BatchSubtitleCleanupMode = 'punctuation' | 'wrap';
+
+/**
+ * Resolves the target maximum characters per subtitle line for a given canvas aspect ratio.
+ */
+export function resolveSubtitleWrapMaxChars(aspectRatio: string): number {
+  if (aspectRatio === '9:16' || aspectRatio === '3:4' || aspectRatio === '5.8"') {
+    return 22;
+  }
+  if (aspectRatio === '1:1' || aspectRatio === '4:3') {
+    return 28;
+  }
+  return 34;
+}
+
+export interface BatchSubtitleEditResult {
+  nextClips: TimelineClip[];
+  updates: Array<{ id: string; patch: Partial<TimelineClip> }>;
+  updatedCount: number;
+  maxChars: number;
+}
+
+/**
+ * Computes batched subtitle punctuation cleanup or line-wrap edits across all subtitle clips
+ * without mutating input clips, enabling single-snapshot undo commits.
+ */
+export function computeBatchSubtitleEdits(
+  clips: TimelineClip[],
+  mode: BatchSubtitleCleanupMode,
+  aspectRatio: string = '16:9'
+): BatchSubtitleEditResult {
+  const maxChars = resolveSubtitleWrapMaxChars(aspectRatio);
+  const updates: Array<{ id: string; patch: Partial<TimelineClip> }> = [];
+  const nextClips = clips.map((clip) => {
+    if (!clip.subtitleText || !clip.subtitleText.trim()) return clip;
+    const nextText =
+      mode === 'punctuation'
+        ? cleanupSubtitlePunctuation(clip.subtitleText)
+        : wrapSubtitleLinesByMaxChars(clip.subtitleText, maxChars);
+    if (nextText === clip.subtitleText) return clip;
+    updates.push({ id: clip.id, patch: { subtitleText: nextText } });
+    return { ...clip, subtitleText: nextText };
+  });
+  return {
+    nextClips,
+    updates,
+    updatedCount: updates.length,
+    maxChars,
+  };
+}
+
+/**
+ * Computes WCAG 2.1 contrast ratio between two #RRGGBB hex colors.
+ */
+export function computeHexContrastRatio(fgHex: string, bgHex: string): number {
+  const parseHex = (hex: string): [number, number, number] | null => {
+    const m = hex.trim().match(/^#([0-9a-fA-F]{6})$/);
+    if (!m) return null;
+    const n = parseInt(m[1], 16);
+    return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+  };
+  const relLum = (rgb: [number, number, number]): number => {
+    const ch = rgb.map((v) => {
+      const s = v / 255;
+      return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+    });
+    return 0.2126 * ch[0] + 0.7152 * ch[1] + 0.0722 * ch[2];
+  };
+  const fg = parseHex(fgHex);
+  const bg = parseHex(bgHex);
+  if (!fg || !bg) return 1;
+  const l1 = relLum(fg);
+  const l2 = relLum(bg);
+  const lighter = Math.max(l1, l2);
+  const darker = Math.min(l1, l2);
+  return Number(((lighter + 0.05) / (darker + 0.05)).toFixed(2));
+}
 
 export interface StudioFontOption {
   id: string;

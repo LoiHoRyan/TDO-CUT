@@ -51,6 +51,7 @@ import {
   Bold,
   Italic,
   Flag,
+  Bot,
 } from 'lucide-react';
 import {
   TimelineClip,
@@ -82,9 +83,10 @@ import {
   webAudioEngine,
 } from '../utils/webAudioSynthesizer';
 import {
-  cleanupSubtitlePunctuation,
-  wrapSubtitleLinesByMaxChars,
-} from '../utils/whisperAutoCaptions';
+  computeNextMobileStickerScalePercent,
+  computeBatchSubtitleEdits,
+  MOBILE_STICKER_SCALE_STEP_PCT,
+} from '../utils/textStylePresets';
 import {
   AspectRatioOption,
   PreviewQualityOption,
@@ -130,6 +132,9 @@ export interface MobileWorkstationProps {
   onSelectClip: (id: string | null) => void;
   onUpdateClipProp: (key: string, value: any, targetClipId?: string) => void;
   onBatchUpdateClipProps?: (updates: Partial<TimelineClip>, targetClipId?: string, commitKey?: string) => void;
+  onBatchUpdateClips?: (updates: Array<{ id: string; patch: Partial<TimelineClip> }>, commitKey?: string) => void;
+  onCommitBatchClips?: (updater: (prev: TimelineClip[]) => TimelineClip[], commitKey?: string) => void;
+  onOpenAiDirector?: () => void;
   onFlipHorizontal: () => void;
   onSetAspectRatio: (ratio: AspectRatioOption) => void;
   onSetPreviewQuality: (q: PreviewQualityOption) => void;
@@ -239,6 +244,9 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
   onSelectClip,
   onUpdateClipProp,
   onBatchUpdateClipProps,
+  onBatchUpdateClips,
+  onCommitBatchClips,
+  onOpenAiDirector,
   onFlipHorizontal,
   onSetAspectRatio,
   onSetPreviewQuality,
@@ -295,7 +303,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
     mobileToastTimerRef.current = window.setTimeout(() => {
       setMobileToastMsg(null);
       mobileToastTimerRef.current = null;
-    }, 1800);
+    }, 2400);
   }, []);
   useEffect(() => {
     return () => {
@@ -1893,21 +1901,123 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
     if (!targetTransitionClipId) {
       // Default to the first clip or current clip
       const target = currentClip || videoClips[1] || videoClips[0];
-      if (target) {
-        setTargetTransitionClipId(target.id);
-        onSelectClip(target.id);
+      if (!target) {
+        triggerMobileToast(
+          isEn
+            ? 'Add video clips to Track 0 first to add transitions'
+            : 'Hãy thêm video vào rãnh chính trước khi chèn chuyển tiếp'
+        );
+        return;
+      }
+      setTargetTransitionClipId(target.id);
+      onSelectClip(target.id);
+      if (onBatchUpdateClipProps) {
+        onBatchUpdateClipProps(
+          { transitionType: type, transitionDuration },
+          target.id,
+          `clip:${target.id}:transition`
+        );
+      } else {
         onUpdateClipProp('transitionType', type, target.id);
         onUpdateClipProp('transitionDuration', transitionDuration, target.id);
       }
       return;
     }
     const target = clips.find((c) => c.id === targetTransitionClipId);
-    if (target) {
-      onSelectClip(target.id);
+    if (!target) {
+      triggerMobileToast(
+        isEn
+          ? 'Add video clips to Track 0 first to add transitions'
+          : 'Hãy thêm video vào rãnh chính trước khi chèn chuyển tiếp'
+      );
+      return;
+    }
+    onSelectClip(target.id);
+    if (onBatchUpdateClipProps) {
+      onBatchUpdateClipProps(
+        { transitionType: type, transitionDuration },
+        target.id,
+        `clip:${target.id}:transition`
+      );
+    } else {
       onUpdateClipProp('transitionType', type, target.id);
       onUpdateClipProp('transitionDuration', transitionDuration, target.id);
     }
   };
+
+  const handleBatchSubtitleCleanup = useCallback(
+    (mode: 'punctuation' | 'wrap') => {
+      const result = computeBatchSubtitleEdits(clips, mode, aspectRatio);
+      if (result.updatedCount === 0) {
+        triggerMobileToast(
+          mode === 'punctuation'
+            ? isEn
+              ? 'Subtitle punctuation is already clean'
+              : 'Dấu câu phụ đề đã chuẩn'
+            : isEn
+            ? 'Subtitle lines already fit the frame'
+            : 'Các dòng phụ đề đã vừa khung'
+        );
+        return;
+      }
+      const commitKey = `subtitles:${mode}`;
+      if (onCommitBatchClips) {
+        onCommitBatchClips(
+          (prev) => computeBatchSubtitleEdits(prev, mode, aspectRatio).nextClips,
+          commitKey
+        );
+      } else if (onBatchUpdateClips) {
+        onBatchUpdateClips(result.updates, commitKey);
+      } else if (onBatchUpdateClipProps) {
+        result.updates.forEach(({ id, patch }) => {
+          onBatchUpdateClipProps(patch, id, commitKey);
+        });
+      } else {
+        result.updates.forEach(({ id, patch }) => {
+          if (patch.subtitleText !== undefined) {
+            onUpdateClipProp('subtitleText', patch.subtitleText, id);
+          }
+        });
+      }
+      triggerHapticFeedback(12);
+      triggerMobileToast(
+        mode === 'punctuation'
+          ? isEn
+            ? `Cleaned punctuation (${result.updatedCount} clips)`
+            : `Đã chuẩn hóa dấu câu (${result.updatedCount} câu)`
+          : isEn
+          ? `Wrapped ${result.updatedCount} subtitles (≤${result.maxChars} chars)`
+          : `Đã ngắt dòng gọn ${result.updatedCount} câu (≤${result.maxChars} ký tự)`
+      );
+    },
+    [
+      clips,
+      aspectRatio,
+      isEn,
+      onCommitBatchClips,
+      onBatchUpdateClips,
+      onBatchUpdateClipProps,
+      onUpdateClipProp,
+      triggerMobileToast,
+    ]
+  );
+
+  // Theme-aware reusable surfaces for sub-docks & drawers (light/dark contrast)
+  const subDockTextCls = isLight ? 'text-[#0F172A]' : 'text-white';
+  const subDockTileNeutralCls = isLight
+    ? 'bg-slate-100 border-slate-200 text-slate-800'
+    : 'bg-white/5 border-white/10 text-[#E4E4E7]';
+  const subDockTileAccentCls = isLight
+    ? 'bg-slate-100 border-slate-200 text-[#0284C7]'
+    : 'bg-white/5 border-white/10 text-[#00CAE0]';
+  const subDockBackCircleCls = isLight ? 'bg-slate-100' : 'bg-white/10';
+  const drawerCardSurfaceCls = isLight
+    ? 'bg-slate-50 border-slate-200 text-[#0F172A]'
+    : 'bg-white/5 border-white/10 text-white';
+  const drawerInputSurfaceCls = isLight
+    ? 'bg-white border-slate-300 text-[#0F172A]'
+    : 'bg-[#141418] border-white/15 text-white';
+  const accentLabelCls = isLight ? 'text-[#0369A1]' : 'text-[#00CAE0]';
 
   // Sticker Catalog Items
   const allStickers = useMemo<StickerCatalogItem[]>(() => {
@@ -2008,7 +2118,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
 
       {/* 1. TOP MOBILE HEADER BAR (CapCut Mobile style) */}
       <header
-        className={`flex items-center justify-between px-3 h-11 shrink-0 border-b z-30 ${
+        className={`flex items-center justify-between gap-1 px-2 sm:px-3 h-11 shrink-0 border-b z-30 min-w-0 ${
           isLight ? 'bg-white border-[#E2E8F0]' : 'bg-[#14151B] border-[#22242D]'
         }`}
       >
@@ -2016,21 +2126,38 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
         <button
           type="button"
           onClick={onExitToHome}
-          aria-label="Đóng bàn dựng về Trang chủ"
-          className={`p-2 rounded-full cursor-pointer transition-colors active:scale-90 ${
+          aria-label={isEn ? 'Close editor and return home' : 'Đóng bàn dựng về Trang chủ'}
+          className={`p-1.5 sm:p-2 rounded-full cursor-pointer transition-colors active:scale-90 shrink-0 ${
             isLight ? 'hover:bg-gray-100 text-[#0F172A]' : 'hover:bg-white/10 text-white'
           }`}
         >
           <X className="w-5 h-5 stroke-[2.2]" />
         </button>
 
-        {/* Right side group: [Theme Sun/Moon] [Ratio Pill] [1080P ▾] [Xuất / Export] */}
-        <div className="flex items-center gap-1.5">
+        {/* Right side group: [AI Studio] [Ratio Pill] [Theme Sun/Moon] [1080P ▾] [Xuất / Export] */}
+        <div className="flex items-center gap-1 sm:gap-1.5 min-w-0 shrink-0">
+          {onOpenAiDirector && (
+            <button
+              type="button"
+              onClick={onOpenAiDirector}
+              aria-label={isEn ? 'Open AI Chatbot and Image Studio' : 'Mở AI Chatbot và Tạo ảnh AI'}
+              title={isEn ? 'AI Chatbot & Image Studio' : 'AI Chatbot & Tạo ảnh AI'}
+              className={`flex items-center gap-1 px-2 py-1 rounded-full text-[11px] font-bold border cursor-pointer active:scale-95 transition-all shrink-0 whitespace-nowrap ${
+                isLight
+                  ? 'bg-[#E0F2FE] border-[#7DD3FC] text-[#0369A1] hover:bg-[#BAE6FD]'
+                  : 'bg-[#00CAE0]/15 border-[#00CAE0]/50 text-[#00CAE0] hover:bg-[#00CAE0]/25'
+              }`}
+            >
+              <Bot className="w-3.5 h-3.5 shrink-0" />
+              <span>AI</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setActiveDrawer('ratio')}
+            aria-label={isEn ? 'Select aspect ratio' : 'Chọn nhanh tỷ lệ khung hình'}
             title="Chọn nhanh Tỉ lệ khung hình (9:16, 16:9, 1:1)"
-            className={`px-2 py-1 rounded-full text-[11px] font-mono font-semibold border cursor-pointer active:scale-95 transition-all ${
+            className={`px-2 py-1 rounded-full text-[11px] font-mono font-semibold border cursor-pointer active:scale-95 transition-all shrink-0 whitespace-nowrap ${
               isLight
                 ? 'bg-[#F1F5F9] border-[#CBD5E1] text-[#0F172A]'
                 : 'bg-[#22242F] border-[#313543] text-[#00CAE0]'
@@ -2042,8 +2169,8 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
           <button
             type="button"
             onClick={onToggleTheme}
-            aria-label="Đổi giao diện Sáng / Tối"
-            className={`p-1.5 rounded-full cursor-pointer transition-colors ${
+            aria-label={isEn ? 'Toggle light or dark theme' : 'Đổi giao diện Sáng / Tối'}
+            className={`p-1.5 rounded-full cursor-pointer transition-colors shrink-0 ${
               isLight ? 'bg-gray-100 hover:bg-gray-200 text-[#0F172A]' : 'bg-[#22242F] text-amber-400'
             }`}
           >
@@ -2051,11 +2178,13 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
           </button>
 
           {/* Resolution Dropdown (1080P ▾) */}
-          <div className="relative">
+          <div className="relative shrink-0">
             <button
               type="button"
               onClick={() => setIsResolutionMenuOpen((p) => !p)}
-              className={`flex items-center gap-1 px-3 py-1 rounded-full text-xs font-semibold cursor-pointer border active:scale-95 transition-all ${
+              aria-label={isEn ? 'Select export resolution' : 'Chọn độ phân giải xuất'}
+              aria-expanded={isResolutionMenuOpen}
+              className={`flex items-center gap-0.5 sm:gap-1 px-2 sm:px-3 py-1 rounded-full text-xs font-semibold cursor-pointer border active:scale-95 transition-all whitespace-nowrap ${
                 isLight
                   ? 'bg-[#F1F5F9] border-[#CBD5E1] text-[#0F172A]'
                   : 'bg-[#22242F] border-[#313543] text-white'
@@ -2075,13 +2204,13 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                   onClick={() => setIsResolutionMenuOpen(false)}
                 />
                 <div
-                  className={`absolute right-0 top-10 w-48 p-2 rounded-xl shadow-2xl z-50 text-xs border ${
+                  className={`absolute right-0 top-10 w-48 max-w-[calc(100vw-16px)] p-2 rounded-xl shadow-2xl z-50 text-xs border ${
                     isLight
                       ? 'bg-white border-[#CBD5E1] text-[#0F172A]'
                       : 'bg-[#1B1D26] border-[#313543] text-white'
                   }`}
                 >
-                  <div className="px-2 py-1 text-[10px] font-bold text-[#A1A1AA] uppercase">
+                  <div className="px-2 py-1 text-[10px] font-bold text-[#64748B] uppercase">
                     {isEn ? 'Export Quality' : 'Độ phân giải xuất'}
                   </div>
                   {(
@@ -2101,7 +2230,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                       }}
                       className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-left cursor-pointer transition-colors ${
                         exportRes === q.id
-                          ? 'bg-[#00CAE0]/20 text-[#00CAE0] font-bold'
+                          ? 'bg-[#00CAE0]/20 text-[#0284C7] font-bold'
                           : isLight
                           ? 'hover:bg-gray-100 text-[#0F172A]'
                           : 'hover:bg-white/5 text-white'
@@ -2120,7 +2249,8 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
           <button
             type="button"
             onClick={() => onOpenExport(exportRes)}
-            className="flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#00CAE0] hover:bg-[#00D8EE] active:bg-[#00B8CE] text-[#071013] font-bold text-xs shadow-sm cursor-pointer active:scale-95 transition-all"
+            aria-label={isEn ? 'Export video' : 'Xuất video'}
+            className="flex items-center gap-1 px-2.5 sm:px-3 py-1 rounded-full bg-[#00CAE0] hover:bg-[#00D8EE] active:bg-[#00B8CE] text-[#071013] font-bold text-xs shadow-sm cursor-pointer active:scale-95 transition-all shrink-0 whitespace-nowrap"
           >
             <Upload className="w-3.5 h-3.5 stroke-[2.5]" />
             <span>{isEn ? 'Export' : 'Xuất'}</span>
@@ -2202,18 +2332,18 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
 
       {/* 3. MOBILE TRANSPORT CONTROL ROW (CapCut Mobile style) */}
       <div
-        className={`relative flex items-center justify-between px-3 py-1.5 shrink-0 border-t border-b select-none ${
+        className={`relative flex items-center justify-between px-2 sm:px-3 py-1.5 shrink-0 border-t border-b select-none min-w-0 ${
           isLight ? 'bg-white border-[#E2E8F0]' : 'bg-[#14151B] border-[#22242D]'
         }`}
       >
         {/* Left: Fullscreen preview button & Current Timecode */}
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
           <button
             type="button"
             onClick={() => setIsFullCanvasMode(true)}
-            aria-label="Toàn màn hình canvas"
+            aria-label={isEn ? 'Fullscreen canvas preview' : 'Toàn màn hình canvas'}
             title="Toàn màn hình canvas"
-            className={`w-8 h-8 rounded-full flex items-center justify-center active:scale-90 border cursor-pointer transition-all ${
+            className={`w-8 h-8 rounded-full flex items-center justify-center active:scale-90 border cursor-pointer transition-all shrink-0 ${
               isLight
                 ? 'bg-gray-100 hover:bg-gray-200 border-gray-200 text-[#0F172A]'
                 : 'bg-white/5 hover:bg-white/10 border-white/10 text-white'
@@ -2231,13 +2361,14 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                 timelineScrollRef.current.scrollLeft = 0;
               }
             }}
+            aria-label={isEn ? 'Jump playhead to start' : 'Bấm để đưa đầu phát về 00:00'}
             title="Bấm để về 00:00"
-            className="font-mono text-xs font-semibold cursor-pointer active:scale-95 transition-colors"
+            className="font-mono text-[11px] sm:text-xs font-semibold cursor-pointer active:scale-95 transition-colors whitespace-nowrap"
           >
             <span className={isLight ? 'text-[#0F172A]' : 'text-white/90'}>
               {formatTimecode(playheadSec).slice(3, 8)}
             </span>
-            <span className="text-[#64748B] text-[10px] ml-1">
+            <span className="text-[#64748B] text-[10px] ml-1 hidden min-[375px]:inline">
               / {formatTimecode(totalTimelineDuration).slice(3, 8)}
             </span>
           </button>
@@ -3015,7 +3146,15 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
 
       {/* 5. MOBILE BOTTOM NAVIGATION DOCK (CapCut Mobile style) */}
       {mobileToastMsg && (
-        <div className="pointer-events-none fixed bottom-16 left-1/2 -translate-x-1/2 z-50 px-3 py-1 rounded-full bg-[#090B10]/90 border border-[#00CAE0]/50 text-[#00CAE0] text-[11px] font-semibold shadow-lg">
+        <div
+          role="status"
+          aria-live="polite"
+          className={`pointer-events-none fixed bottom-16 left-1/2 -translate-x-1/2 z-[60] max-w-[calc(100vw-24px)] px-3.5 py-1.5 rounded-2xl text-center leading-snug text-[11px] font-semibold shadow-lg border ${
+            isLight
+              ? 'bg-white/95 border-[#0284C7]/40 text-[#0F172A]'
+              : 'bg-[#090B10]/95 border-[#00CAE0]/50 text-[#00CAE0]'
+          }`}
+        >
           {mobileToastMsg}
         </div>
       )}
@@ -3041,18 +3180,17 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
             if (isTextSelected) {
               return (
                 /* SUB-ACTION DOCK FOR TEXT CLIPS */
-                <div className="flex items-center gap-1 min-w-full">
+                <div className={`flex items-center gap-1 min-w-full ${subDockTextCls}`}>
                   <button
                     type="button"
                     onClick={() => onSelectClip(null)}
-                    className={`flex flex-col items-center justify-center px-2.5 py-1 min-w-[50px] active:scale-90 transition-transform cursor-pointer ${
-                      isLight ? 'text-[#0F172A]' : 'text-white'
-                    }`}
+                    aria-label={isEn ? 'Back to main toolbar' : 'Quay lại thanh công cụ chính'}
+                    className={`flex flex-col items-center justify-center px-2.5 py-1 min-w-[50px] active:scale-90 transition-transform cursor-pointer ${subDockTextCls}`}
                   >
-                    <div className="w-7 h-7 rounded-full bg-white/10 flex items-center justify-center mb-0.5">
-                      <ChevronLeft className="w-4 h-4 text-[#00CAE0]" />
+                    <div className={`w-7 h-7 rounded-full ${subDockBackCircleCls} flex items-center justify-center mb-0.5`}>
+                      <ChevronLeft className={`w-4 h-4 ${accentLabelCls}`} />
                     </div>
-                    <span className="text-[9.5px] font-semibold text-[#00CAE0] whitespace-nowrap">Quay lại</span>
+                    <span className={`text-[9.5px] font-semibold ${accentLabelCls} whitespace-nowrap`}>Quay lại</span>
                   </button>
 
                   <button
@@ -3061,12 +3199,13 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                       setTextEditTab('text');
                       setActiveDrawer('text_edit');
                     }}
+                    aria-label={isEn ? 'Edit text content' : 'Sửa nội dung chữ'}
                     className="flex flex-col items-center justify-center px-2.5 py-1 min-w-[50px] cursor-pointer active:scale-95 transition-transform"
                   >
-                    <div className="w-7 h-7 rounded-lg bg-[#00CAE0]/20 border border-[#00CAE0] flex items-center justify-center mb-0.5 text-[#00CAE0]">
+                    <div className={`w-7 h-7 rounded-lg bg-[#00CAE0]/20 border border-[#00CAE0] flex items-center justify-center mb-0.5 ${accentLabelCls}`}>
                       <Type className="w-4 h-4" />
                     </div>
-                    <span className="text-[9.5px] font-medium text-[#00CAE0] whitespace-nowrap">Sửa chữ</span>
+                    <span className={`text-[9.5px] font-medium ${accentLabelCls} whitespace-nowrap`}>Sửa chữ</span>
                   </button>
 
                   <button
@@ -3075,9 +3214,10 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                       setTextEditTab('font');
                       setActiveDrawer('text_edit');
                     }}
+                    aria-label={isEn ? 'Change font family' : 'Đổi phông chữ'}
                     className="flex flex-col items-center justify-center px-2.5 py-1 min-w-[50px] cursor-pointer active:scale-95 transition-transform"
                   >
-                    <div className="w-7 h-7 rounded-lg bg-white/5 border border-white/10 flex items-center justify-center mb-0.5 text-[#E4E4E7]">
+                    <div className={`w-7 h-7 rounded-lg border flex items-center justify-center mb-0.5 ${subDockTileNeutralCls}`}>
                       <span className="font-serif font-black text-xs">F</span>
                     </div>
                     <span className="text-[9.5px] font-medium whitespace-nowrap">Phông chữ</span>
@@ -3089,12 +3229,13 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                       setTextEditTab('color');
                       setActiveDrawer('text_edit');
                     }}
+                    aria-label={isEn ? 'Font size and color' : 'Cỡ chữ và màu sắc'}
                     className="flex flex-col items-center justify-center px-2.5 py-1 min-w-[50px] cursor-pointer active:scale-95 transition-transform"
                   >
-                    <div className="w-7 h-7 rounded-lg bg-white/5 border border-white/10 flex items-center justify-center mb-0.5 text-[#E4E4E7]">
+                    <div className={`w-7 h-7 rounded-lg border flex items-center justify-center mb-0.5 ${subDockTileNeutralCls}`}>
                       <Sliders className="w-4 h-4" />
                     </div>
-                    <span className="text-[9.5px] font-medium whitespace-nowrap">Cỡ & Màu</span>
+                    <span className="text-[9.5px] font-medium whitespace-nowrap">Cỡ &amp; Màu</span>
                   </button>
 
                   <button
@@ -3103,9 +3244,10 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                       setTextEditTab('stroke');
                       setActiveDrawer('text_edit');
                     }}
+                    aria-label={isEn ? 'Text stroke and background' : 'Viền chữ và nền'}
                     className="flex flex-col items-center justify-center px-2.5 py-1 min-w-[50px] cursor-pointer active:scale-95 transition-transform"
                   >
-                    <div className="w-7 h-7 rounded-lg bg-white/5 border border-white/10 flex items-center justify-center mb-0.5 text-[#E4E4E7]">
+                    <div className={`w-7 h-7 rounded-lg border flex items-center justify-center mb-0.5 ${subDockTileNeutralCls}`}>
                       <Sparkles className="w-4 h-4" />
                     </div>
                     <span className="text-[9.5px] font-medium whitespace-nowrap">Viền chữ</span>
@@ -3117,9 +3259,10 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                       setTextEditTab('style');
                       setActiveDrawer('text_edit');
                     }}
+                    aria-label={isEn ? 'Text style options' : 'Kiểu dáng chữ'}
                     className="flex flex-col items-center justify-center px-2.5 py-1 min-w-[50px] cursor-pointer active:scale-95 transition-transform"
                   >
-                    <div className="w-7 h-7 rounded-lg bg-white/5 border border-white/10 flex items-center justify-center mb-0.5 text-sky-400">
+                    <div className={`w-7 h-7 rounded-lg border flex items-center justify-center mb-0.5 ${isLight ? 'bg-slate-100 border-slate-200 text-sky-600' : 'bg-white/5 border-white/10 text-sky-400'}`}>
                       <span className="font-mono font-bold text-xs">B/I</span>
                     </div>
                     <span className="text-[9.5px] font-medium whitespace-nowrap">Kiểu dáng</span>
@@ -3128,9 +3271,10 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                   <button
                     type="button"
                     onClick={onSplitClip}
+                    aria-label={isEn ? 'Split text clip' : 'Tách clip chữ'}
                     className="flex flex-col items-center justify-center px-2.5 py-1 min-w-[50px] cursor-pointer active:scale-95 transition-transform"
                   >
-                    <div className="w-7 h-7 rounded-lg bg-white/5 border border-white/10 flex items-center justify-center mb-0.5 text-[#00CAE0]">
+                    <div className={`w-7 h-7 rounded-lg border flex items-center justify-center mb-0.5 ${subDockTileAccentCls}`}>
                       <Split className="w-4 h-4" />
                     </div>
                     <span className="text-[9.5px] font-medium whitespace-nowrap">Tách</span>
@@ -3139,6 +3283,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                   <button
                     type="button"
                     onClick={onDeleteSelected}
+                    aria-label={isEn ? 'Delete text clip' : 'Xóa clip chữ'}
                     className="flex flex-col items-center justify-center px-2.5 py-1 min-w-[50px] text-rose-500 cursor-pointer active:scale-95 transition-transform"
                   >
                     <div className="w-7 h-7 rounded-lg bg-rose-500/10 border border-rose-500/30 flex items-center justify-center mb-0.5">
@@ -3150,9 +3295,10 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                   <button
                     type="button"
                     onClick={() => onDuplicateClip?.(currentClip.id)}
+                    aria-label={isEn ? 'Duplicate text clip' : 'Nhân bản clip chữ'}
                     className="flex flex-col items-center justify-center px-2.5 py-1 min-w-[50px] cursor-pointer active:scale-95 transition-transform"
                   >
-                    <div className="w-7 h-7 rounded-lg bg-white/5 border border-white/10 flex items-center justify-center mb-0.5 text-teal-400">
+                    <div className={`w-7 h-7 rounded-lg border flex items-center justify-center mb-0.5 ${isLight ? 'bg-slate-100 border-slate-200 text-teal-600' : 'bg-white/5 border-white/10 text-teal-400'}`}>
                       <Copy className="w-4 h-4" />
                     </div>
                     <span className="text-[9.5px] font-medium whitespace-nowrap">Nhân bản</span>
@@ -3164,26 +3310,26 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
             if (isAudioSelected) {
               return (
                 /* SUB-ACTION DOCK FOR AUDIO CLIPS */
-                <div className="flex items-center gap-1 min-w-full">
+                <div className={`flex items-center gap-1 min-w-full ${subDockTextCls}`}>
                   <button
                     type="button"
                     onClick={() => onSelectClip(null)}
-                    className={`flex flex-col items-center justify-center px-2.5 py-1 min-w-[50px] active:scale-90 transition-transform cursor-pointer ${
-                      isLight ? 'text-[#0F172A]' : 'text-white'
-                    }`}
+                    aria-label={isEn ? 'Back to main toolbar' : 'Quay lại thanh công cụ chính'}
+                    className={`flex flex-col items-center justify-center px-2.5 py-1 min-w-[50px] active:scale-90 transition-transform cursor-pointer ${subDockTextCls}`}
                   >
-                    <div className="w-7 h-7 rounded-full bg-white/10 flex items-center justify-center mb-0.5">
-                      <ChevronLeft className="w-4 h-4 text-[#00CAE0]" />
+                    <div className={`w-7 h-7 rounded-full ${subDockBackCircleCls} flex items-center justify-center mb-0.5`}>
+                      <ChevronLeft className={`w-4 h-4 ${accentLabelCls}`} />
                     </div>
-                    <span className="text-[9.5px] font-semibold text-[#00CAE0] whitespace-nowrap">Quay lại</span>
+                    <span className={`text-[9.5px] font-semibold ${accentLabelCls} whitespace-nowrap`}>Quay lại</span>
                   </button>
 
                   <button
                     type="button"
                     onClick={onSplitClip}
+                    aria-label={isEn ? 'Split audio clip' : 'Tách clip âm thanh'}
                     className="flex flex-col items-center justify-center px-2.5 py-1 min-w-[50px] cursor-pointer active:scale-95 transition-transform"
                   >
-                    <div className="w-7 h-7 rounded-lg bg-white/5 border border-white/10 flex items-center justify-center mb-0.5 text-[#00CAE0]">
+                    <div className={`w-7 h-7 rounded-lg border flex items-center justify-center mb-0.5 ${subDockTileAccentCls}`}>
                       <Split className="w-4 h-4" />
                     </div>
                     <span className="text-[9.5px] font-medium whitespace-nowrap">Tách</span>
@@ -3192,9 +3338,10 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                   <button
                     type="button"
                     onClick={onTrimStartToPlayhead}
+                    aria-label={isEn ? 'Trim audio start to playhead' : 'Xóa phần bên trái đầu phát'}
                     className="flex flex-col items-center justify-center px-2.5 py-1 min-w-[50px] cursor-pointer active:scale-95 transition-transform"
                   >
-                    <div className="w-7 h-7 rounded-lg bg-white/5 border border-white/10 flex items-center justify-center mb-0.5 text-[#E4E4E7] font-mono font-bold text-[10px]">
+                    <div className={`w-7 h-7 rounded-lg border flex items-center justify-center mb-0.5 font-mono font-bold text-[10px] ${subDockTileNeutralCls}`}>
                       ][←
                     </div>
                     <span className="text-[9.5px] font-medium whitespace-nowrap">Xóa trái</span>
@@ -3203,9 +3350,10 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                   <button
                     type="button"
                     onClick={onTrimEndToPlayhead}
+                    aria-label={isEn ? 'Trim audio end to playhead' : 'Xóa phần bên phải đầu phát'}
                     className="flex flex-col items-center justify-center px-2.5 py-1 min-w-[50px] cursor-pointer active:scale-95 transition-transform"
                   >
-                    <div className="w-7 h-7 rounded-lg bg-white/5 border border-white/10 flex items-center justify-center mb-0.5 text-[#E4E4E7] font-mono font-bold text-[10px]">
+                    <div className={`w-7 h-7 rounded-lg border flex items-center justify-center mb-0.5 font-mono font-bold text-[10px] ${subDockTileNeutralCls}`}>
                       →][
                     </div>
                     <span className="text-[9.5px] font-medium whitespace-nowrap">Xóa phải</span>
@@ -3214,9 +3362,10 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                   <button
                     type="button"
                     onClick={() => setActiveDrawer('volume')}
+                    aria-label={isEn ? 'Adjust audio volume and EQ' : 'Chỉnh âm lượng và EQ'}
                     className="flex flex-col items-center justify-center px-2.5 py-1 min-w-[50px] cursor-pointer active:scale-95 transition-transform"
                   >
-                    <div className="w-7 h-7 rounded-lg bg-white/5 border border-white/10 flex items-center justify-center mb-0.5 text-[#00CAE0]">
+                    <div className={`w-7 h-7 rounded-lg border flex items-center justify-center mb-0.5 ${subDockTileAccentCls}`}>
                       <Volume2 className="w-4 h-4" />
                     </div>
                     <span className="text-[9.5px] font-medium whitespace-nowrap">Âm lượng</span>
@@ -3225,9 +3374,10 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                   <button
                     type="button"
                     onClick={() => setActiveDrawer('speed')}
+                    aria-label={isEn ? 'Adjust audio speed' : 'Chỉnh tốc độ âm thanh'}
                     className="flex flex-col items-center justify-center px-2.5 py-1 min-w-[50px] cursor-pointer active:scale-95 transition-transform"
                   >
-                    <div className="w-7 h-7 rounded-lg bg-white/5 border border-white/10 flex items-center justify-center mb-0.5 text-[#00CAE0]">
+                    <div className={`w-7 h-7 rounded-lg border flex items-center justify-center mb-0.5 ${subDockTileAccentCls}`}>
                       <Gauge className="w-4 h-4" />
                     </div>
                     <span className="text-[9.5px] font-medium whitespace-nowrap">Tốc độ</span>
@@ -3236,6 +3386,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                   <button
                     type="button"
                     onClick={onDeleteSelected}
+                    aria-label={isEn ? 'Delete audio clip' : 'Xóa clip âm thanh'}
                     className="flex flex-col items-center justify-center px-2.5 py-1 min-w-[50px] text-rose-500 cursor-pointer active:scale-95 transition-transform"
                   >
                     <div className="w-7 h-7 rounded-lg bg-rose-500/10 border border-rose-500/30 flex items-center justify-center mb-0.5">
@@ -3247,9 +3398,10 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                   <button
                     type="button"
                     onClick={() => onDuplicateClip?.(currentClip.id)}
+                    aria-label={isEn ? 'Duplicate audio clip' : 'Nhân bản clip âm thanh'}
                     className="flex flex-col items-center justify-center px-2.5 py-1 min-w-[50px] cursor-pointer active:scale-95 transition-transform"
                   >
-                    <div className="w-7 h-7 rounded-lg bg-white/5 border border-white/10 flex items-center justify-center mb-0.5 text-teal-400">
+                    <div className={`w-7 h-7 rounded-lg border flex items-center justify-center mb-0.5 ${isLight ? 'bg-slate-100 border-slate-200 text-teal-600' : 'bg-white/5 border-white/10 text-teal-400'}`}>
                       <Copy className="w-4 h-4" />
                     </div>
                     <span className="text-[9.5px] font-medium whitespace-nowrap">Nhân bản</span>
@@ -3259,27 +3411,27 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
             }
 
             if (isStickerSelected) {
-              const curScale = currentClip.scale ?? 1;
+              const curScale = computeNextMobileStickerScalePercent(currentClip.scale, 0);
               const curRot = currentClip.rotation ?? 0;
               return (
                 /* SUB-ACTION DOCK FOR STICKERS */
-                <div className="flex items-center gap-1 min-w-full">
+                <div className={`flex items-center gap-1 min-w-full ${subDockTextCls}`}>
                   <button
                     type="button"
                     onClick={() => onSelectClip(null)}
-                    className={`flex flex-col items-center justify-center px-2.5 py-1 min-w-[50px] active:scale-90 transition-transform cursor-pointer ${
-                      isLight ? 'text-[#0F172A]' : 'text-white'
-                    }`}
+                    aria-label={isEn ? 'Back to main toolbar' : 'Quay lại thanh công cụ chính'}
+                    className={`flex flex-col items-center justify-center px-2.5 py-1 min-w-[50px] active:scale-90 transition-transform cursor-pointer ${subDockTextCls}`}
                   >
-                    <div className="w-7 h-7 rounded-full bg-white/10 flex items-center justify-center mb-0.5">
-                      <ChevronLeft className="w-4 h-4 text-[#00CAE0]" />
+                    <div className={`w-7 h-7 rounded-full ${subDockBackCircleCls} flex items-center justify-center mb-0.5`}>
+                      <ChevronLeft className={`w-4 h-4 ${accentLabelCls}`} />
                     </div>
-                    <span className="text-[9.5px] font-semibold text-[#00CAE0] whitespace-nowrap">Quay lại</span>
+                    <span className={`text-[9.5px] font-semibold ${accentLabelCls} whitespace-nowrap`}>Quay lại</span>
                   </button>
 
                   <button
                     type="button"
                     onClick={() => setActiveDrawer('stickers')}
+                    aria-label={isEn ? 'Add another sticker' : 'Thêm nhãn dán khác'}
                     className="flex flex-col items-center justify-center px-2.5 py-1 min-w-[52px] cursor-pointer active:scale-95 transition-transform"
                   >
                     <div className="w-7 h-7 rounded-lg bg-[#A855F7]/20 border border-[#A855F7]/50 flex items-center justify-center mb-0.5 text-[#C084FC]">
@@ -3290,12 +3442,20 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
 
                   <button
                     type="button"
-                    onClick={() =>
-                      onUpdateClipProp('scale', Number(Math.max(0.25, curScale - 0.15).toFixed(2)), currentClip.id)
-                    }
+                    aria-label={isEn ? `Zoom out sticker (current ${curScale}%)` : `Thu nhỏ nhãn dán (hiện ${curScale}%)`}
+                    title={`${curScale}%`}
+                    onClick={() => {
+                      const nextScale = computeNextMobileStickerScalePercent(
+                        currentClip.scale,
+                        -MOBILE_STICKER_SCALE_STEP_PCT
+                      );
+                      onUpdateClipProp('scale', nextScale, currentClip.id);
+                      triggerHapticFeedback(8);
+                      triggerMobileToast(isEn ? `Scale ${nextScale}%` : `Tỷ lệ nhãn dán ${nextScale}%`);
+                    }}
                     className="flex flex-col items-center justify-center px-2.5 py-1 min-w-[48px] cursor-pointer active:scale-95 transition-transform"
                   >
-                    <div className="w-7 h-7 rounded-lg bg-white/5 border border-white/10 flex items-center justify-center mb-0.5 text-[#00CAE0]">
+                    <div className={`w-7 h-7 rounded-lg border flex items-center justify-center mb-0.5 ${subDockTileAccentCls}`}>
                       <ZoomOut className="w-4 h-4" />
                     </div>
                     <span className="text-[9.5px] font-medium whitespace-nowrap">Thu nhỏ</span>
@@ -3303,12 +3463,20 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
 
                   <button
                     type="button"
-                    onClick={() =>
-                      onUpdateClipProp('scale', Number(Math.min(4.0, curScale + 0.15).toFixed(2)), currentClip.id)
-                    }
+                    aria-label={isEn ? `Zoom in sticker (current ${curScale}%)` : `Phóng to nhãn dán (hiện ${curScale}%)`}
+                    title={`${curScale}%`}
+                    onClick={() => {
+                      const nextScale = computeNextMobileStickerScalePercent(
+                        currentClip.scale,
+                        MOBILE_STICKER_SCALE_STEP_PCT
+                      );
+                      onUpdateClipProp('scale', nextScale, currentClip.id);
+                      triggerHapticFeedback(8);
+                      triggerMobileToast(isEn ? `Scale ${nextScale}%` : `Tỷ lệ nhãn dán ${nextScale}%`);
+                    }}
                     className="flex flex-col items-center justify-center px-2.5 py-1 min-w-[48px] cursor-pointer active:scale-95 transition-transform"
                   >
-                    <div className="w-7 h-7 rounded-lg bg-white/5 border border-white/10 flex items-center justify-center mb-0.5 text-[#00CAE0]">
+                    <div className={`w-7 h-7 rounded-lg border flex items-center justify-center mb-0.5 ${subDockTileAccentCls}`}>
                       <ZoomIn className="w-4 h-4" />
                     </div>
                     <span className="text-[9.5px] font-medium whitespace-nowrap">Phóng to</span>
@@ -3317,9 +3485,10 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                   <button
                     type="button"
                     onClick={() => onUpdateClipProp('rotation', (curRot + 45) % 360, currentClip.id)}
+                    aria-label={isEn ? 'Rotate sticker 45 degrees' : 'Xoay nhãn dán 45 độ'}
                     className="flex flex-col items-center justify-center px-2.5 py-1 min-w-[48px] cursor-pointer active:scale-95 transition-transform"
                   >
-                    <div className="w-7 h-7 rounded-lg bg-white/5 border border-white/10 flex items-center justify-center mb-0.5 text-[#00CAE0]">
+                    <div className={`w-7 h-7 rounded-lg border flex items-center justify-center mb-0.5 ${subDockTileAccentCls}`}>
                       <RotateCw className="w-4 h-4" />
                     </div>
                     <span className="text-[9.5px] font-medium whitespace-nowrap">Xoay 45°</span>
@@ -3328,12 +3497,13 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                   <button
                     type="button"
                     onClick={() => onUpdateClipProp('flipH', !currentClip.flipH, currentClip.id)}
+                    aria-label={isEn ? 'Flip sticker horizontally' : 'Lật ngang nhãn dán'}
                     className={`flex flex-col items-center justify-center px-2.5 py-1 min-w-[48px] cursor-pointer active:scale-95 transition-transform ${
-                      currentClip.flipH ? 'text-[#00CAE0]' : ''
+                      currentClip.flipH ? accentLabelCls : ''
                     }`}
                   >
                     <div className={`w-7 h-7 rounded-lg border flex items-center justify-center mb-0.5 ${
-                      currentClip.flipH ? 'bg-[#00CAE0]/20 border-[#00CAE0]' : 'bg-white/5 border-white/10'
+                      currentClip.flipH ? 'bg-[#00CAE0]/20 border-[#00CAE0]' : subDockTileNeutralCls
                     }`}>
                       <FlipHorizontal2 className="w-4 h-4" />
                     </div>
@@ -3343,12 +3513,13 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                   <button
                     type="button"
                     onClick={() => onUpdateClipProp('flipV', !currentClip.flipV, currentClip.id)}
+                    aria-label={isEn ? 'Flip sticker vertically' : 'Lật dọc nhãn dán'}
                     className={`flex flex-col items-center justify-center px-2.5 py-1 min-w-[48px] cursor-pointer active:scale-95 transition-transform ${
-                      currentClip.flipV ? 'text-[#00CAE0]' : ''
+                      currentClip.flipV ? accentLabelCls : ''
                     }`}
                   >
                     <div className={`w-7 h-7 rounded-lg border flex items-center justify-center mb-0.5 ${
-                      currentClip.flipV ? 'bg-[#00CAE0]/20 border-[#00CAE0]' : 'bg-white/5 border-white/10'
+                      currentClip.flipV ? 'bg-[#00CAE0]/20 border-[#00CAE0]' : subDockTileNeutralCls
                     }`}>
                       <FlipVertical2 className="w-4 h-4" />
                     </div>
@@ -3358,9 +3529,10 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                   <button
                     type="button"
                     onClick={onSplitClip}
+                    aria-label={isEn ? 'Split sticker clip' : 'Tách clip nhãn dán'}
                     className="flex flex-col items-center justify-center px-2.5 py-1 min-w-[48px] cursor-pointer active:scale-95 transition-transform"
                   >
-                    <div className="w-7 h-7 rounded-lg bg-white/5 border border-white/10 flex items-center justify-center mb-0.5 text-[#00CAE0]">
+                    <div className={`w-7 h-7 rounded-lg border flex items-center justify-center mb-0.5 ${subDockTileAccentCls}`}>
                       <Split className="w-4 h-4" />
                     </div>
                     <span className="text-[9.5px] font-medium whitespace-nowrap">Tách</span>
@@ -3369,9 +3541,10 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                   <button
                     type="button"
                     onClick={() => onDuplicateClip?.(currentClip.id)}
+                    aria-label={isEn ? 'Duplicate sticker clip' : 'Nhân bản nhãn dán'}
                     className="flex flex-col items-center justify-center px-2.5 py-1 min-w-[50px] cursor-pointer active:scale-95 transition-transform"
                   >
-                    <div className="w-7 h-7 rounded-lg bg-white/5 border border-white/10 flex items-center justify-center mb-0.5 text-teal-400">
+                    <div className={`w-7 h-7 rounded-lg border flex items-center justify-center mb-0.5 ${isLight ? 'bg-slate-100 border-slate-200 text-teal-600' : 'bg-white/5 border-white/10 text-teal-400'}`}>
                       <Copy className="w-4 h-4" />
                     </div>
                     <span className="text-[9.5px] font-medium whitespace-nowrap">Nhân bản</span>
@@ -3380,6 +3553,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                   <button
                     type="button"
                     onClick={onDeleteSelected}
+                    aria-label={isEn ? 'Delete sticker clip' : 'Xóa nhãn dán'}
                     className="flex flex-col items-center justify-center px-2.5 py-1 min-w-[48px] text-rose-500 cursor-pointer active:scale-95 transition-transform"
                   >
                     <div className="w-7 h-7 rounded-lg bg-rose-500/10 border border-rose-500/30 flex items-center justify-center mb-0.5">
@@ -3393,28 +3567,30 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
 
             return (
               /* SUB-ACTION DOCK FOR VIDEO CLIPS */
-              <div className="flex items-center gap-1 min-w-full">
+              <div className={`flex items-center gap-1 min-w-full ${subDockTextCls}`}>
                 {/* Back Button '‹' to Deselect Clip */}
                 <button
                   type="button"
                   onClick={() => onSelectClip(null)}
+                  aria-label={isEn ? 'Back to main toolbar' : 'Quay lại thanh công cụ chính'}
                   className={`flex flex-col items-center justify-center px-2.5 py-1 min-w-[50px] active:scale-90 transition-transform cursor-pointer ${
-                    isLight ? 'text-[#0F172A] hover:text-[#00A89A]' : 'text-white hover:text-[#00CAE0]'
+                    isLight ? 'text-[#0F172A] hover:text-[#0284C7]' : 'text-white hover:text-[#00CAE0]'
                   }`}
                 >
-                  <div className="w-7 h-7 rounded-full bg-white/10 flex items-center justify-center mb-0.5">
-                    <ChevronLeft className="w-4 h-4 text-[#00CAE0]" />
+                  <div className={`w-7 h-7 rounded-full ${subDockBackCircleCls} flex items-center justify-center mb-0.5`}>
+                    <ChevronLeft className={`w-4 h-4 ${accentLabelCls}`} />
                   </div>
-                  <span className="text-[9.5px] font-semibold text-[#00CAE0] whitespace-nowrap">Quay lại</span>
+                  <span className={`text-[9.5px] font-semibold ${accentLabelCls} whitespace-nowrap`}>Quay lại</span>
                 </button>
 
                 {/* Split (Tách) */}
                 <button
                   type="button"
                   onClick={onSplitClip}
+                  aria-label={isEn ? 'Split clip at playhead' : 'Tách clip tại đầu phát'}
                   className="flex flex-col items-center justify-center px-2.5 py-1 min-w-[50px] cursor-pointer active:scale-95 transition-transform"
                 >
-                  <div className="w-7 h-7 rounded-lg bg-white/5 border border-white/10 flex items-center justify-center mb-0.5 text-[#00CAE0]">
+                  <div className={`w-7 h-7 rounded-lg border flex items-center justify-center mb-0.5 ${subDockTileAccentCls}`}>
                     <Split className="w-4 h-4" />
                   </div>
                   <span className="text-[9.5px] font-medium text-current whitespace-nowrap">Tách</span>
@@ -3424,9 +3600,10 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                 <button
                   type="button"
                   onClick={onTrimStartToPlayhead}
+                  aria-label={isEn ? 'Trim start to playhead' : 'Xóa trái tới đầu phát'}
                   className="flex flex-col items-center justify-center px-2.5 py-1 min-w-[50px] cursor-pointer active:scale-95 transition-transform"
                 >
-                  <div className="w-7 h-7 rounded-lg bg-white/5 border border-white/10 flex items-center justify-center mb-0.5 text-[#E4E4E7] font-mono font-bold text-[10px]">
+                  <div className={`w-7 h-7 rounded-lg border flex items-center justify-center mb-0.5 font-mono font-bold text-[10px] ${subDockTileNeutralCls}`}>
                     ][←
                   </div>
                   <span className="text-[9.5px] font-medium text-current whitespace-nowrap">Xóa trái</span>
@@ -3436,9 +3613,10 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                 <button
                   type="button"
                   onClick={onTrimEndToPlayhead}
+                  aria-label={isEn ? 'Trim end to playhead' : 'Xóa phải tới đầu phát'}
                   className="flex flex-col items-center justify-center px-2.5 py-1 min-w-[50px] cursor-pointer active:scale-95 transition-transform"
                 >
-                  <div className="w-7 h-7 rounded-lg bg-white/5 border border-white/10 flex items-center justify-center mb-0.5 text-[#E4E4E7] font-mono font-bold text-[10px]">
+                  <div className={`w-7 h-7 rounded-lg border flex items-center justify-center mb-0.5 font-mono font-bold text-[10px] ${subDockTileNeutralCls}`}>
                     →][
                   </div>
                   <span className="text-[9.5px] font-medium text-current whitespace-nowrap">Xóa phải</span>
@@ -3448,6 +3626,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                 <button
                   type="button"
                   onClick={onDeleteSelected}
+                  aria-label={isEn ? 'Delete selected clip' : 'Xóa clip đang chọn'}
                   className="flex flex-col items-center justify-center px-2.5 py-1 min-w-[50px] text-rose-500 cursor-pointer active:scale-95 transition-transform"
                 >
                   <div className="w-7 h-7 rounded-lg bg-rose-500/10 border border-rose-500/30 flex items-center justify-center mb-0.5">
@@ -3460,9 +3639,10 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                 <button
                   type="button"
                   onClick={() => setActiveDrawer('speed')}
+                  aria-label={isEn ? 'Adjust clip speed' : 'Chỉnh tốc độ clip'}
                   className="flex flex-col items-center justify-center px-2.5 py-1 min-w-[50px] cursor-pointer active:scale-95 transition-transform"
                 >
-                  <div className="w-7 h-7 rounded-lg bg-white/5 border border-white/10 flex items-center justify-center mb-0.5 text-[#00CAE0]">
+                  <div className={`w-7 h-7 rounded-lg border flex items-center justify-center mb-0.5 ${subDockTileAccentCls}`}>
                     <Gauge className="w-4 h-4" />
                   </div>
                   <span className="text-[9.5px] font-medium text-current whitespace-nowrap">Tốc độ</span>
@@ -3472,9 +3652,10 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                 <button
                   type="button"
                   onClick={() => setActiveDrawer('volume')}
+                  aria-label={isEn ? 'Adjust clip volume' : 'Chỉnh âm lượng clip'}
                   className="flex flex-col items-center justify-center px-2.5 py-1 min-w-[50px] cursor-pointer active:scale-95 transition-transform"
                 >
-                  <div className="w-7 h-7 rounded-lg bg-white/5 border border-white/10 flex items-center justify-center mb-0.5 text-[#00CAE0]">
+                  <div className={`w-7 h-7 rounded-lg border flex items-center justify-center mb-0.5 ${subDockTileAccentCls}`}>
                     <Volume2 className="w-4 h-4" />
                   </div>
                   <span className="text-[9.5px] font-medium text-current whitespace-nowrap">Âm lượng</span>
@@ -3487,12 +3668,13 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                     if (!currentClip.autoCutout) warmUpBackgroundSegmenter();
                     onUpdateClipProp('autoCutout', !currentClip.autoCutout);
                   }}
+                  aria-label={isEn ? 'Toggle background cutout' : 'Bật tắt xóa nền tự động'}
                   className={`flex flex-col items-center justify-center px-2.5 py-1 min-w-[50px] cursor-pointer active:scale-95 transition-transform ${
-                    currentClip.autoCutout ? 'text-[#00CAE0]' : ''
+                    currentClip.autoCutout ? accentLabelCls : ''
                   }`}
                 >
                   <div className={`w-7 h-7 rounded-lg border flex items-center justify-center mb-0.5 ${
-                    currentClip.autoCutout ? 'bg-[#00CAE0]/20 border-[#00CAE0]' : 'bg-white/5 border-white/10'
+                    currentClip.autoCutout ? 'bg-[#00CAE0]/20 border-[#00CAE0]' : subDockTileNeutralCls
                   }`}>
                     <Wand2 className="w-4 h-4" />
                   </div>
@@ -3504,9 +3686,10 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                   <button
                     type="button"
                     onClick={() => onToggleClipOverlay(currentClip.id)}
+                    aria-label={currentClip.trackIndex === 0 ? 'Chuyển thành lớp phủ' : 'Chuyển về rãnh chính'}
                     className="flex flex-col items-center justify-center px-2.5 py-1 min-w-[54px] cursor-pointer active:scale-95 transition-transform"
                   >
-                    <div className="w-7 h-7 rounded-lg bg-white/5 border border-white/10 flex items-center justify-center mb-0.5 text-[#E4E4E7]">
+                    <div className={`w-7 h-7 rounded-lg border flex items-center justify-center mb-0.5 ${subDockTileNeutralCls}`}>
                       <Layers className="w-4 h-4" />
                     </div>
                     <span className="text-[10px] font-medium whitespace-nowrap">
@@ -3519,9 +3702,10 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                 <button
                   type="button"
                   onClick={onOpenCropModal}
+                  aria-label={isEn ? 'Crop video frame' : 'Cắt cúp khung hình'}
                   className="flex flex-col items-center justify-center px-2.5 py-1 min-w-[50px] cursor-pointer active:scale-95 transition-transform"
                 >
-                  <div className="w-7 h-7 rounded-lg bg-white/5 border border-white/10 flex items-center justify-center mb-0.5 text-[#00CAE0]">
+                  <div className={`w-7 h-7 rounded-lg border flex items-center justify-center mb-0.5 ${subDockTileAccentCls}`}>
                     <Crop className="w-4 h-4" />
                   </div>
                   <span className="text-[9.5px] font-medium whitespace-nowrap">Cắt cúp</span>
@@ -3531,9 +3715,10 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                 <button
                   type="button"
                   onClick={onFlipHorizontal}
+                  aria-label={isEn ? 'Flip horizontally' : 'Lật ngang khung hình'}
                   className="flex flex-col items-center justify-center px-2.5 py-1 min-w-[50px] cursor-pointer active:scale-95 transition-transform"
                 >
-                  <div className="w-7 h-7 rounded-lg bg-white/5 border border-white/10 flex items-center justify-center mb-0.5 text-[#00CAE0]">
+                  <div className={`w-7 h-7 rounded-lg border flex items-center justify-center mb-0.5 ${subDockTileAccentCls}`}>
                     <FlipHorizontal2 className="w-4 h-4" />
                   </div>
                   <span className="text-[9.5px] font-medium whitespace-nowrap">Lật</span>
@@ -3543,9 +3728,10 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                 <button
                   type="button"
                   onClick={() => setActiveDrawer('filters')}
+                  aria-label={isEn ? 'Color LUT filters' : 'Bộ lọc màu clip'}
                   className="flex flex-col items-center justify-center px-2.5 py-1 min-w-[50px] cursor-pointer active:scale-95 transition-transform"
                 >
-                  <div className="w-7 h-7 rounded-lg bg-white/5 border border-white/10 flex items-center justify-center mb-0.5 text-[#00CAE0]">
+                  <div className={`w-7 h-7 rounded-lg border flex items-center justify-center mb-0.5 ${subDockTileAccentCls}`}>
                     <Filter className="w-4 h-4" />
                   </div>
                   <span className="text-[9.5px] font-medium whitespace-nowrap">Bộ lọc</span>
@@ -3555,12 +3741,13 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                 <button
                   type="button"
                   onClick={() => setActiveDrawer('mask')}
+                  aria-label={isEn ? 'Clip shape mask' : 'Mặt nạ hình học'}
                   className="flex flex-col items-center justify-center px-2.5 py-1 min-w-[50px] cursor-pointer active:scale-95 transition-transform"
                 >
                   <div className={`w-7 h-7 rounded-lg border flex items-center justify-center mb-0.5 ${
                     currentClip.maskType && currentClip.maskType !== 'none'
-                      ? 'bg-[#00CAE0]/20 border-[#00CAE0] text-[#00CAE0]'
-                      : 'bg-white/5 border-white/10 text-[#00CAE0]'
+                      ? `bg-[#00CAE0]/20 border-[#00CAE0] ${accentLabelCls}`
+                      : subDockTileAccentCls
                   }`}>
                     <Square className="w-4 h-4" />
                   </div>
@@ -3571,12 +3758,13 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                 <button
                   type="button"
                   onClick={() => setActiveDrawer('pip_style')}
+                  aria-label={isEn ? 'Opacity and corner radius' : 'Độ mờ và bo góc'}
                   className="flex flex-col items-center justify-center px-2.5 py-1 min-w-[52px] cursor-pointer active:scale-95 transition-transform"
                 >
                   <div className={`w-7 h-7 rounded-lg border flex items-center justify-center mb-0.5 ${
                     (currentClip.cornerRadius ?? 0) > 0 || (currentClip.opacity ?? 100) < 100
-                      ? 'bg-[#00CAE0]/20 border-[#00CAE0] text-[#00CAE0]'
-                      : 'bg-white/5 border-white/10 text-[#00CAE0]'
+                      ? `bg-[#00CAE0]/20 border-[#00CAE0] ${accentLabelCls}`
+                      : subDockTileAccentCls
                   }`}>
                     <Sliders className="w-4 h-4" />
                   </div>
@@ -3592,9 +3780,10 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                       triggerHapticFeedback(15);
                       triggerMobileToast(isEn ? 'Clip duplicated' : 'Đã nhân bản clip');
                     }}
+                    aria-label={isEn ? 'Duplicate clip' : 'Nhân bản clip'}
                     className="flex flex-col items-center justify-center px-2.5 py-1 min-w-[50px] cursor-pointer active:scale-95 transition-transform"
                   >
-                    <div className="w-7 h-7 rounded-lg bg-white/5 border border-white/10 flex items-center justify-center mb-0.5 text-teal-400">
+                    <div className={`w-7 h-7 rounded-lg border flex items-center justify-center mb-0.5 ${isLight ? 'bg-slate-100 border-slate-200 text-teal-600' : 'bg-white/5 border-white/10 text-teal-400'}`}>
                       <Copy className="w-4 h-4" />
                     </div>
                     <span className="text-[9.5px] font-medium whitespace-nowrap">{isEn ? 'Copy' : 'Nhân bản'}</span>
@@ -3627,6 +3816,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                 <button
                   key={tool.id}
                   type="button"
+                  aria-label={tool.label}
                   onClick={() => {
                     if (tool.id === 'add_media') {
                       setShowAddMediaModal(true);
@@ -3638,6 +3828,13 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                       ) || videoClips[0];
                       if (target) {
                         onSelectClip(target.id);
+                      } else {
+                        triggerHapticFeedback(10);
+                        triggerMobileToast(
+                          isEn
+                            ? 'Tap "+ Add" to add a video or photo clip first'
+                            : 'Hãy bấm "Thêm tệp" để thêm video/ảnh vào rãnh chính trước khi chỉnh sửa'
+                        );
                       }
                       return;
                     }
@@ -3649,13 +3846,38 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                       }
                       return;
                     }
+                    if (
+                      videoClips.length === 0 &&
+                      (tool.id === 'adjust' ||
+                        tool.id === 'filters' ||
+                        tool.id === 'effects' ||
+                        tool.id === 'transitions')
+                    ) {
+                      triggerHapticFeedback(10);
+                      const emptyTrackToastMap: Record<'adjust' | 'filters' | 'effects' | 'transitions', string> = {
+                        adjust: isEn
+                          ? 'Add a video or photo to Track 0 first to adjust color & light'
+                          : 'Hãy thêm video/ảnh vào rãnh chính trước khi dùng Điều chỉnh màu',
+                        filters: isEn
+                          ? 'Add a video or photo to Track 0 first to apply LUT filters'
+                          : 'Hãy thêm video/ảnh vào rãnh chính trước khi dùng Bộ lọc LUT',
+                        effects: isEn
+                          ? 'Add a video or photo to Track 0 first to apply video effects'
+                          : 'Hãy thêm video/ảnh vào rãnh chính trước khi thêm Hiệu ứng',
+                        transitions: isEn
+                          ? 'Add video clips to Track 0 first to insert transitions'
+                          : 'Hãy thêm video vào rãnh chính trước khi chèn Chuyển tiếp',
+                      };
+                      triggerMobileToast(emptyTrackToastMap[tool.id]);
+                      return;
+                    }
                     setActiveDrawer((prev) => (prev === tool.id ? null : tool.id));
                   }}
                   className={`flex flex-col items-center justify-center py-1 px-3 min-w-[58px] rounded-lg cursor-pointer transition-all active:scale-95 ${
                     isActive
-                      ? 'text-[#00CAE0] bg-[#00CAE0]/15 font-bold'
+                      ? `${accentLabelCls} bg-[#00CAE0]/15 font-bold`
                       : isLight
-                      ? 'text-[#475569] hover:text-[#0F172A]'
+                      ? 'text-[#334155] hover:text-[#0F172A]'
                       : 'text-[#94A3B8] hover:text-white'
                   }`}
                 >
@@ -3687,7 +3909,10 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
               <button
                 type="button"
                 onClick={() => setShowAddMediaModal(false)}
-                className="p-1 rounded-full hover:bg-white/10 cursor-pointer"
+                aria-label={isEn ? 'Close media picker' : 'Đóng chọn phương tiện'}
+                className={`p-1 rounded-full cursor-pointer ${
+                  isLight ? 'hover:bg-slate-100 text-[#0F172A]' : 'hover:bg-white/10 text-white'
+                }`}
               >
                 <X className="w-4 h-4" />
               </button>
@@ -3699,14 +3924,21 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                   onAddMedia('video');
                   setShowAddMediaModal(false);
                 }}
-                className="w-full p-3 rounded-2xl bg-white/5 border border-white/10 hover:bg-white/10 flex items-center gap-3 active:scale-98 transition-all cursor-pointer text-left"
+                aria-label={isEn ? 'Open video library' : 'Mở thư viện video'}
+                className={`w-full p-3 rounded-2xl border flex items-center gap-3 active:scale-98 transition-all cursor-pointer text-left ${
+                  isLight
+                    ? 'bg-slate-50 border-slate-200 hover:bg-slate-100 text-[#0F172A]'
+                    : 'bg-white/5 border-white/10 hover:bg-white/10 text-white'
+                }`}
               >
-                <div className="w-10 h-10 rounded-xl bg-white/10 text-[#E4E4E7] flex items-center justify-center font-bold shrink-0">
+                <div className={`w-10 h-10 rounded-xl flex items-center justify-center font-bold shrink-0 ${
+                  isLight ? 'bg-slate-200 text-slate-800' : 'bg-white/10 text-[#E4E4E7]'
+                }`}>
                   <Film className="w-5 h-5" />
                 </div>
                 <div className="min-w-0">
-                  <div className="font-bold text-xs text-white">🎬 Thư viện Video</div>
-                  <div className="text-[10px] text-[#94A3B8] truncate">Mở video từ Thư viện điện thoại / Google Photos</div>
+                  <div className="font-bold text-xs">🎬 Thư viện Video</div>
+                  <div className="text-[10px] text-[#64748B] truncate">Mở video từ Thư viện điện thoại / Google Photos</div>
                 </div>
               </button>
 
@@ -3716,14 +3948,19 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                   onAddMedia('image');
                   setShowAddMediaModal(false);
                 }}
-                className="w-full p-3 rounded-2xl bg-[#26272E] border border-[#343640] hover:bg-[#2F3038] flex items-center gap-3 active:scale-98 transition-all cursor-pointer text-left"
+                aria-label={isEn ? 'Open image library' : 'Mở thư viện ảnh'}
+                className={`w-full p-3 rounded-2xl border flex items-center gap-3 active:scale-98 transition-all cursor-pointer text-left ${
+                  isLight
+                    ? 'bg-sky-50 border-sky-200 hover:bg-sky-100 text-[#0F172A]'
+                    : 'bg-[#26272E] border-[#343640] hover:bg-[#2F3038] text-[#E4E4E7]'
+                }`}
               >
                 <div className="w-10 h-10 rounded-xl bg-[#00CAE0] text-[#090D12] flex items-center justify-center font-bold shrink-0">
                   <ImageIcon className="w-5 h-5" />
                 </div>
                 <div className="min-w-0">
-                  <div className="font-bold text-xs text-[#E4E4E7]">🖼️ Thư viện Ảnh</div>
-                  <div className="text-[10px] text-[#94A3B8] truncate">Mở hình ảnh từ Thư viện điện thoại</div>
+                  <div className="font-bold text-xs">🖼️ Thư viện Ảnh</div>
+                  <div className="text-[10px] text-[#64748B] truncate">Mở hình ảnh từ Thư viện điện thoại</div>
                 </div>
               </button>
 
@@ -3733,14 +3970,21 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                   onAddMedia('audio');
                   setShowAddMediaModal(false);
                 }}
-                className="w-full p-3 rounded-2xl bg-white/5 border border-white/10 hover:bg-white/10 flex items-center gap-3 active:scale-98 transition-all cursor-pointer text-left"
+                aria-label={isEn ? 'Open audio files' : 'Mở tệp âm thanh'}
+                className={`w-full p-3 rounded-2xl border flex items-center gap-3 active:scale-98 transition-all cursor-pointer text-left ${
+                  isLight
+                    ? 'bg-slate-50 border-slate-200 hover:bg-slate-100 text-[#0F172A]'
+                    : 'bg-white/5 border-white/10 hover:bg-white/10 text-white'
+                }`}
               >
-                <div className="w-10 h-10 rounded-xl bg-white/10 text-[#E4E4E7] flex items-center justify-center font-bold shrink-0">
+                <div className={`w-10 h-10 rounded-xl flex items-center justify-center font-bold shrink-0 ${
+                  isLight ? 'bg-slate-200 text-slate-800' : 'bg-white/10 text-[#E4E4E7]'
+                }`}>
                   <Music className="w-5 h-5" />
                 </div>
                 <div className="min-w-0">
-                  <div className="font-bold text-xs text-white">🎵 Tệp Âm thanh</div>
-                  <div className="text-[10px] text-[#94A3B8] truncate">Mở file nhạc, MP3, WAV từ thiết bị</div>
+                  <div className="font-bold text-xs">🎵 Tệp Âm thanh</div>
+                  <div className="text-[10px] text-[#64748B] truncate">Mở file nhạc, MP3, WAV từ thiết bị</div>
                 </div>
               </button>
 
@@ -3750,8 +3994,9 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                   onAddMedia('all');
                   setShowAddMediaModal(false);
                 }}
+                aria-label={isEn ? 'Open all media files' : 'Mở tất cả tệp đa phương tiện'}
                 className={`w-full p-3 rounded-2xl border flex items-center gap-3 active:scale-98 transition-all cursor-pointer text-left ${
-                  isLight ? 'bg-gray-100 border-gray-200' : 'bg-white/5 border-white/10'
+                  isLight ? 'bg-gray-100 border-gray-200 text-[#0F172A]' : 'bg-white/5 border-white/10 text-white'
                 }`}
               >
                 <div className="w-10 h-10 rounded-xl bg-slate-600 text-white flex items-center justify-center font-bold shrink-0">
@@ -3759,7 +4004,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                 </div>
                 <div className="min-w-0">
                   <div className="font-bold text-xs">📁 Tất cả tệp đa phương tiện</div>
-                  <div className="text-[10px] text-[#94A3B8] truncate">Chọn bất kỳ tệp video, ảnh, âm thanh nào</div>
+                  <div className="text-[10px] text-[#64748B] truncate">Chọn bất kỳ tệp video, ảnh, âm thanh nào</div>
                 </div>
               </button>
             </div>
@@ -4316,11 +4561,49 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                 <span>{isEn ? 'Add Standard Text' : 'A+ Thêm chữ mặc định'}</span>
               </button>
 
+              {/* AI Chatbot & Image Studio Quick Launcher */}
+              {onOpenAiDirector && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveDrawer(null);
+                    onOpenAiDirector();
+                  }}
+                  aria-label={isEn ? 'Open AI Chatbot and Image Studio' : 'Mở AI Chatbot và Tạo ảnh AI'}
+                  className={`w-full p-3 rounded-xl border flex items-center justify-between gap-2 text-left cursor-pointer active:scale-98 transition-transform ${
+                    isLight
+                      ? 'bg-sky-50 border-sky-200 text-[#0F172A]'
+                      : 'bg-[#00CAE0]/10 border-[#00CAE0]/35 text-white'
+                  }`}
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <div className="w-8 h-8 rounded-lg bg-[#00CAE0] text-[#090D12] flex items-center justify-center shrink-0">
+                      <Bot className="w-4 h-4" />
+                    </div>
+                    <div className="min-w-0">
+                      <div className={`text-xs font-bold truncate ${accentLabelCls}`}>
+                        {isEn ? 'AI Chatbot & Image Studio' : 'AI Chatbot & Tạo ảnh Studio'}
+                      </div>
+                      <div className="text-[10px] text-[#64748B] truncate">
+                        {isEn ? 'Auto-edit timeline or generate AI images' : 'Dựng tự động bằng chat hoặc tạo ảnh AI'}
+                      </div>
+                    </div>
+                  </div>
+                  <span className="px-2 py-0.5 rounded-full bg-[#00CAE0] text-[#090D12] text-[10px] font-bold shrink-0">
+                    {isEn ? 'Open' : 'Mở'}
+                  </span>
+                </button>
+              )}
+
               {/* Motif Code-as-Video Frame-Accurate Overlays */}
-              <div className="p-3 rounded-xl bg-[#7C3AED]/10 border border-[#A78BFA]/30 space-y-2">
-                <div className="flex items-center justify-between text-xs font-bold text-[#DDD6FE]">
-                  <span>Motif (Đồ họa động chuẩn từng Frame)</span>
-                  <span className="text-[9.5px] font-mono text-[#A78BFA]">Code-as-Video</span>
+              <div className={`p-3 rounded-xl border space-y-2 ${
+                isLight ? 'bg-violet-50 border-violet-200' : 'bg-[#7C3AED]/10 border-[#A78BFA]/30'
+              }`}>
+                <div className={`flex items-center justify-between gap-2 text-xs font-bold ${
+                  isLight ? 'text-violet-900' : 'text-[#DDD6FE]'
+                }`}>
+                  <span className="truncate">Motif (Đồ họa động chuẩn từng Frame)</span>
+                  <span className={`text-[9.5px] font-mono shrink-0 ${isLight ? 'text-violet-700' : 'text-[#A78BFA]'}`}>Code-as-Video</span>
                 </div>
                 <div className="grid grid-cols-2 gap-1.5">
                   {MOTIF_PRESET_CATALOG.map((m) => (
@@ -4348,24 +4631,27 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                         setActiveDrawer(null);
                         triggerMobileToast(`Đã thêm Motif "${m.labelVi}"!`);
                       }}
-                      className="p-2 rounded-lg bg-[#161722] border border-white/10 hover:border-[#A78BFA] text-left cursor-pointer"
+                      className={`p-2 rounded-lg border hover:border-[#A78BFA] text-left cursor-pointer min-w-0 ${
+                        isLight ? 'bg-white border-violet-200 text-[#0F172A]' : 'bg-[#161722] border-white/10 text-white'
+                      }`}
                     >
-                      <div className="text-[11px] font-bold text-white truncate">{m.labelVi}</div>
-                      <div className="text-[9.5px] text-[#94A3B8] truncate">{m.defaultDurationSec}s · {m.defaultTitle}</div>
+                      <div className="text-[11px] font-bold truncate">{m.labelVi}</div>
+                      <div className="text-[9.5px] text-[#64748B] truncate">{m.defaultDurationSec}s · {m.defaultTitle}</div>
                     </button>
                   ))}
                 </div>
               </div>
 
               {onGenerateAutoCaptions && (
-                <div className="p-3 rounded-xl bg-white/5 border border-white/10 space-y-2.5">
-                  <div className="text-xs font-bold text-[#00CAE0]">Phụ đề tự động (Whisper AI)</div>
-                  <div className="flex items-center justify-between gap-2 text-[11px]">
-                    <span className="text-[#94A3B8]">Ngôn ngữ video:</span>
+                <div className={`p-3 rounded-xl border space-y-2.5 ${drawerCardSurfaceCls}`}>
+                  <div className={`text-xs font-bold ${accentLabelCls}`}>Phụ đề tự động (Whisper AI)</div>
+                  <div className="flex items-center justify-between gap-2 text-[11px] min-w-0">
+                    <span className="text-[#64748B] shrink-0">Ngôn ngữ video:</span>
                     <select
+                      aria-label="Ngôn ngữ nhận diện phụ đề"
                       value={captionLanguage}
                       onChange={(e) => onChangeCaptionLanguage?.(e.target.value)}
-                      className="max-w-[180px] px-2 py-1 bg-[#141418] border border-white/15 rounded text-white text-[11px]"
+                      className={`min-w-0 max-w-[180px] flex-1 px-2 py-1 border rounded text-[11px] ${drawerInputSurfaceCls}`}
                     >
                       {languageOptions.map((l) => (
                         <option key={`m-cap-${l.code}`} value={l.code}>{l.label}</option>
@@ -4373,7 +4659,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                     </select>
                   </div>
                   {onToggleBilingualSubtitles && (
-                    <label className="flex items-center gap-2 text-[11px] text-[#E4E4E7] cursor-pointer">
+                    <label className="flex items-center gap-2 text-[11px] cursor-pointer">
                       <input
                         type="checkbox"
                         checked={bilingualSubtitles}
@@ -4384,12 +4670,13 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                     </label>
                   )}
                   {bilingualSubtitles && (
-                    <div className="flex items-center justify-between gap-2 text-[11px] pl-4">
-                      <span className="text-[#94A3B8]">Ngôn ngữ dịch:</span>
+                    <div className="flex items-center justify-between gap-2 text-[11px] pl-4 min-w-0">
+                      <span className="text-[#64748B] shrink-0">Ngôn ngữ dịch:</span>
                       <select
+                        aria-label="Ngôn ngữ dịch phụ đề song ngữ"
                         value={bilingualTargetLang}
                         onChange={(e) => onChangeBilingualTargetLang?.(e.target.value)}
-                        className="max-w-[170px] px-2 py-1 bg-[#141418] border border-white/15 rounded text-white text-[11px]"
+                        className={`min-w-0 max-w-[170px] flex-1 px-2 py-1 border rounded text-[11px] ${drawerInputSurfaceCls}`}
                       >
                         {languageOptions.filter((l) => l.code !== 'auto').map((l) => (
                           <option key={`m-bi-${l.code}`} value={l.code}>{l.label}</option>
@@ -4397,18 +4684,20 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                       </select>
                     </div>
                   )}
-                  <div className="h-10 rounded-lg bg-[#14141A] border border-white/10 px-2.5 py-1.5 flex flex-col justify-between">
+                  <div className={`h-10 rounded-lg border px-2.5 py-1.5 flex flex-col justify-between ${
+                    isLight ? 'bg-white border-slate-200' : 'bg-[#14141A] border-white/10'
+                  }`}>
                     <div className="flex items-center justify-between gap-2 text-[10px]">
-                      <span className={`truncate ${isGeneratingCaptions ? 'text-[#00CAE0]' : 'text-[#71717A]'}`}>
+                      <span className={`truncate ${isGeneratingCaptions ? accentLabelCls : 'text-[#64748B]'}`}>
                         {isGeneratingCaptions
                           ? captionProgressText || 'Đang nhận diện giọng nói...'
                           : 'Whisper AI cân câu mượt · Chưa chạy'}
                       </span>
-                      <span className="font-mono tabular-nums text-[#00CAE0] shrink-0">
+                      <span className={`font-mono tabular-nums shrink-0 ${accentLabelCls}`}>
                         {isGeneratingCaptions ? `${captionProgressPct}%` : '—'}
                       </span>
                     </div>
-                    <div className="w-full h-1 rounded-full bg-white/10 overflow-hidden">
+                    <div className={`w-full h-1 rounded-full overflow-hidden ${isLight ? 'bg-slate-200' : 'bg-white/10'}`}>
                       <div
                         className="h-full bg-[#00CAE0] transition-[width] duration-200"
                         style={{ width: `${isGeneratingCaptions ? Math.max(4, captionProgressPct) : 0}%` }}
@@ -4416,7 +4705,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                     </div>
                   </div>
                   {captionErrorText && (
-                    <div className="text-[11px] text-rose-400 bg-rose-500/10 border border-rose-500/30 rounded-lg px-2 py-1">
+                    <div className="text-[11px] text-rose-500 bg-rose-500/10 border border-rose-500/30 rounded-lg px-2 py-1">
                       {captionErrorText}
                     </div>
                   )}
@@ -4432,40 +4721,25 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                     <div className="grid grid-cols-2 gap-1.5 pt-1">
                       <button
                         type="button"
-                        onClick={() => {
-                          let count = 0;
-                          clips.forEach((c) => {
-                            if (c.subtitleText?.trim()) {
-                              const next = cleanupSubtitlePunctuation(c.subtitleText);
-                              if (next !== c.subtitleText) {
-                                onUpdateClipProp('subtitleText', next, c.id);
-                                count++;
-                              }
-                            }
-                          });
-                          triggerMobileToast(count > 0 ? `Đã chuẩn hóa dấu câu (${count})` : 'Dấu câu phụ đề đã chuẩn');
-                        }}
-                        className="py-1.5 px-2 rounded-lg bg-white/10 border border-white/15 text-[10.5px] font-semibold cursor-pointer"
+                        onClick={() => handleBatchSubtitleCleanup('punctuation')}
+                        aria-label={isEn ? 'Clean subtitle punctuation for all clips' : 'Chuẩn hóa dấu câu cho tất cả phụ đề'}
+                        className={`py-1.5 px-2 rounded-lg border text-[10.5px] font-semibold cursor-pointer ${
+                          isLight
+                            ? 'bg-white border-slate-300 text-[#0F172A] hover:bg-slate-100'
+                            : 'bg-white/10 border-white/15 text-white hover:bg-white/15'
+                        }`}
                       >
                         Dọn dấu câu
                       </button>
                       <button
                         type="button"
-                        onClick={() => {
-                          const maxChars = aspectRatio === '9:16' || aspectRatio === '3:4' ? 22 : 34;
-                          let count = 0;
-                          clips.forEach((c) => {
-                            if (c.subtitleText?.trim()) {
-                              const next = wrapSubtitleLinesByMaxChars(c.subtitleText, maxChars);
-                              if (next !== c.subtitleText) {
-                                onUpdateClipProp('subtitleText', next, c.id);
-                                count++;
-                              }
-                            }
-                          });
-                          triggerMobileToast(count > 0 ? `Đã ngắt dòng gọn (${maxChars} ký tự)` : 'Các dòng đã vừa khung');
-                        }}
-                        className="py-1.5 px-2 rounded-lg bg-white/10 border border-white/15 text-[10.5px] font-semibold cursor-pointer"
+                        onClick={() => handleBatchSubtitleCleanup('wrap')}
+                        aria-label={isEn ? 'Wrap subtitle lines neatly for all clips' : 'Ngắt dòng gọn cho tất cả phụ đề'}
+                        className={`py-1.5 px-2 rounded-lg border text-[10.5px] font-semibold cursor-pointer ${
+                          isLight
+                            ? 'bg-white border-slate-300 text-[#0F172A] hover:bg-slate-100'
+                            : 'bg-white/10 border-white/15 text-white hover:bg-white/15'
+                        }`}
                       >
                         Ngắt dòng gọn
                       </button>
@@ -4475,15 +4749,17 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
               )}
 
               {onRunBatchTts && (
-                <div className="p-3 rounded-xl bg-white/5 border border-white/10 space-y-2">
-                  <div className="text-xs font-bold text-white">Chuyển văn bản thành giọng nói (Dubbing)</div>
+                <div className={`p-3 rounded-xl border space-y-2 ${drawerCardSurfaceCls}`}>
+                  <div className="text-xs font-bold">Chuyển văn bản thành giọng nói (Dubbing)</div>
                   <div className="grid grid-cols-2 gap-1.5 text-[11px]">
                     <button
                       type="button"
                       onClick={() => onChangeTtsSourceTrack?.('primary')}
                       className={`py-1.5 px-2 rounded-lg border font-semibold cursor-pointer ${
                         ttsSourceTrack === 'primary'
-                          ? 'bg-[#00CAE0]/20 border-[#00CAE0] text-[#00CAE0]'
+                          ? `bg-[#00CAE0]/20 border-[#00CAE0] ${accentLabelCls}`
+                          : isLight
+                          ? 'bg-white border-slate-200 text-slate-600'
                           : 'bg-[#141418] border-white/10 text-[#A1A1AA]'
                       }`}
                     >
@@ -4494,7 +4770,9 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                       onClick={() => onChangeTtsSourceTrack?.('bilingual')}
                       className={`py-1.5 px-2 rounded-lg border font-semibold cursor-pointer ${
                         ttsSourceTrack === 'bilingual'
-                          ? 'bg-[#00CAE0]/20 border-[#00CAE0] text-[#00CAE0]'
+                          ? `bg-[#00CAE0]/20 border-[#00CAE0] ${accentLabelCls}`
+                          : isLight
+                          ? 'bg-white border-slate-200 text-slate-600'
                           : 'bg-[#141418] border-white/10 text-[#A1A1AA]'
                       }`}
                     >
@@ -4503,18 +4781,20 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                   </div>
                   <div className="grid grid-cols-2 gap-2 text-[11px]">
                     <select
+                      aria-label="Ngôn ngữ đọc TTS"
                       value={ttsLang}
                       onChange={(e) => onChangeTtsLang?.(e.target.value)}
-                      className="px-2 py-1.5 bg-[#141418] border border-white/15 rounded text-white"
+                      className={`min-w-0 w-full px-2 py-1.5 border rounded ${drawerInputSurfaceCls}`}
                     >
                       {languageOptions.filter((l) => l.code !== 'auto').map((l) => (
                         <option key={`m-tts-l-${l.code}`} value={l.code}>{l.label}</option>
                       ))}
                     </select>
                     <select
+                      aria-label="Giới tính giọng đọc TTS"
                       value={ttsGender}
                       onChange={(e) => onChangeTtsGender?.(e.target.value as 'all' | 'male' | 'female')}
-                      className="px-2 py-1.5 bg-[#141418] border border-white/15 rounded text-white"
+                      className={`min-w-0 w-full px-2 py-1.5 border rounded ${drawerInputSurfaceCls}`}
                     >
                       <option value="all">Tất cả giới tính</option>
                       <option value="female">Giọng Nữ</option>
@@ -4522,9 +4802,10 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                     </select>
                   </div>
                   <select
+                    aria-label="Chọn mẫu giọng đọc TTS"
                     value={ttsPresetId}
                     onChange={(e) => onChangeTtsPresetId?.(e.target.value)}
-                    className="w-full px-2 py-1.5 bg-[#141418] border border-white/15 rounded text-white text-[11px]"
+                    className={`w-full px-2 py-1.5 border rounded text-[11px] ${drawerInputSurfaceCls}`}
                   >
                     {ttsPresets
                       .filter((p) => ttsGender === 'all' || p.gender === ttsGender)
@@ -4546,7 +4827,11 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                     <button
                       type="button"
                       onClick={() => onStopTts?.()}
-                      className="py-2 px-2 rounded-lg bg-[#25262C] text-white border border-white/15 font-semibold text-xs cursor-pointer"
+                      className={`py-2 px-2 rounded-lg border font-semibold text-xs cursor-pointer ${
+                        isLight
+                          ? 'bg-white text-[#0F172A] border-slate-300 hover:bg-slate-100'
+                          : 'bg-[#25262C] text-white border-white/15'
+                      }`}
                     >
                       Dừng
                     </button>
@@ -4762,7 +5047,11 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                           key={phrase}
                           type="button"
                           onClick={() => onUpdateClipProp('subtitleText', phrase, targetTextClip.id)}
-                          className="px-2.5 py-1 rounded-lg text-xs bg-white/5 hover:bg-white/10 border border-white/10 active:scale-95 cursor-pointer text-[#00CAE0]"
+                          className={`px-2.5 py-1 rounded-lg text-xs border active:scale-95 cursor-pointer ${
+                            isLight
+                              ? 'bg-sky-50 hover:bg-sky-100 border-sky-200 text-[#0369A1]'
+                              : 'bg-white/5 hover:bg-white/10 border-white/10 text-[#00CAE0]'
+                          }`}
                         >
                           {phrase}
                         </button>
@@ -4951,11 +5240,14 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                           <button
                             key={hex}
                             type="button"
+                            aria-label={`Chọn màu chữ ${hex}`}
                             onClick={() => onUpdateClipProp('textColor', hex, targetTextClip.id)}
                             style={{ backgroundColor: hex }}
                             className={`w-full aspect-square rounded-xl border-2 transition-transform active:scale-90 cursor-pointer shadow-xs ${
                               currentTextColor.toLowerCase() === hex.toLowerCase()
                                 ? 'border-[#00CAE0] scale-110 ring-2 ring-[#00CAE0]/60'
+                                : isLight
+                                ? 'border-slate-300'
                                 : 'border-white/20'
                             }`}
                           />
@@ -4986,7 +5278,9 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                             onClick={() => onUpdateClipProp('textStrokeColor', sw.color, targetTextClip.id)}
                             className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition-all cursor-pointer ${
                               currentStrokeColor === sw.color
-                                ? 'border-[#00CAE0] bg-[#00CAE0]/20 text-[#00CAE0]'
+                                ? `border-[#00CAE0] bg-[#00CAE0]/20 ${accentLabelCls}`
+                                : isLight
+                                ? 'border-slate-200 bg-slate-100 text-[#0F172A]'
                                 : 'border-white/10 bg-white/5'
                             }`}
                           >
@@ -5029,7 +5323,9 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                             onClick={() => onUpdateClipProp('textBgColor', bgItem.bg, targetTextClip.id)}
                             className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition-all cursor-pointer ${
                               currentBgColor === bgItem.bg
-                                ? 'border-[#00CAE0] bg-[#00CAE0]/20 text-[#00CAE0]'
+                                ? `border-[#00CAE0] bg-[#00CAE0]/20 ${accentLabelCls}`
+                                : isLight
+                                ? 'border-slate-200 bg-slate-100 text-[#0F172A]'
                                 : 'border-white/10 bg-white/5'
                             }`}
                           >
@@ -5049,7 +5345,11 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                         type="button"
                         onClick={() => onUpdateClipProp('textBold', !isBold, targetTextClip.id)}
                         className={`p-3 rounded-xl border flex flex-col items-center justify-center gap-1 font-bold text-xs cursor-pointer ${
-                          isBold ? 'border-[#00CAE0] bg-[#00CAE0]/20 text-[#00CAE0]' : 'border-white/10 bg-white/5'
+                          isBold
+                            ? `border-[#00CAE0] bg-[#00CAE0]/20 ${accentLabelCls}`
+                            : isLight
+                            ? 'border-slate-200 bg-slate-100 text-[#0F172A]'
+                            : 'border-white/10 bg-white/5'
                         }`}
                       >
                         <Bold className="w-5 h-5 stroke-[3]" />
@@ -5060,7 +5360,11 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                         type="button"
                         onClick={() => onUpdateClipProp('textItalic', !isItalic, targetTextClip.id)}
                         className={`p-3 rounded-xl border flex flex-col items-center justify-center gap-1 font-bold text-xs cursor-pointer ${
-                          isItalic ? 'border-[#00CAE0] bg-[#00CAE0]/20 text-[#00CAE0]' : 'border-white/10 bg-white/5'
+                          isItalic
+                            ? `border-[#00CAE0] bg-[#00CAE0]/20 ${accentLabelCls}`
+                            : isLight
+                            ? 'border-slate-200 bg-slate-100 text-[#0F172A]'
+                            : 'border-white/10 bg-white/5'
                         }`}
                       >
                         <Italic className="w-5 h-5 stroke-[2.5]" />
@@ -5071,7 +5375,11 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                         type="button"
                         onClick={() => onUpdateClipProp('textShadow', !hasShadow, targetTextClip.id)}
                         className={`p-3 rounded-xl border flex flex-col items-center justify-center gap-1 font-bold text-xs cursor-pointer ${
-                          hasShadow ? 'border-[#00CAE0] bg-[#00CAE0]/20 text-[#00CAE0]' : 'border-white/10 bg-white/5'
+                          hasShadow
+                            ? `border-[#00CAE0] bg-[#00CAE0]/20 ${accentLabelCls}`
+                            : isLight
+                            ? 'border-slate-200 bg-slate-100 text-[#0F172A]'
+                            : 'border-white/10 bg-white/5'
                         }`}
                       >
                         <Sparkles className="w-5 h-5" />
@@ -5156,7 +5464,12 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
           >
             <div className="flex items-center justify-between pb-3 border-b border-inherit">
               <span className="font-bold text-sm">Chọn Tỷ lệ khung hình</span>
-              <button type="button" onClick={() => setActiveDrawer(null)}>
+              <button
+                type="button"
+                onClick={() => setActiveDrawer(null)}
+                aria-label={isEn ? 'Close aspect ratio drawer' : 'Đóng chọn tỷ lệ khung hình'}
+                className="p-1 rounded-full cursor-pointer"
+              >
                 <X className="w-4 h-4" />
               </button>
             </div>
@@ -5222,7 +5535,12 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
           >
             <div className="flex items-center justify-between pb-3 border-b border-inherit">
               <span className="font-bold text-sm">Chỉnh Tốc độ Clip</span>
-              <button type="button" onClick={() => setActiveDrawer(null)}>
+              <button
+                type="button"
+                onClick={() => setActiveDrawer(null)}
+                aria-label={isEn ? 'Close speed drawer' : 'Đóng chỉnh tốc độ'}
+                className="p-1 rounded-full cursor-pointer"
+              >
                 <X className="w-4 h-4" />
               </button>
             </div>
@@ -5288,7 +5606,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                       ))}
                     </div>
 
-                    <div className="pt-2 border-t border-white/10 space-y-2">
+                    <div className={`pt-2 border-t space-y-2 ${isLight ? 'border-slate-200' : 'border-white/10'}`}>
                       <span className="text-xs font-bold text-[#94A3B8] block">
                         Đường cong Tốc độ (Velocity Ramp)
                       </span>
@@ -5345,7 +5663,12 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
           >
             <div className="flex items-center justify-between pb-2 border-b border-inherit">
               <span className="font-bold text-sm">Độ mờ &amp; Bo góc PIP / Video</span>
-              <button type="button" onClick={() => setActiveDrawer(null)} className="cursor-pointer">
+              <button
+                type="button"
+                onClick={() => setActiveDrawer(null)}
+                aria-label={isEn ? 'Close PIP style drawer' : 'Đóng chỉnh độ mờ và bo góc'}
+                className="p-1 rounded-full cursor-pointer"
+              >
                 <X className="w-4 h-4" />
               </button>
             </div>
@@ -5414,7 +5737,12 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
           >
             <div className="flex items-center justify-between pb-2 border-b border-inherit">
               <span className="font-bold text-sm">Mặt nạ Khung hình (Mask)</span>
-              <button type="button" onClick={() => setActiveDrawer(null)} className="cursor-pointer">
+              <button
+                type="button"
+                onClick={() => setActiveDrawer(null)}
+                aria-label={isEn ? 'Close mask drawer' : 'Đóng mặt nạ khung hình'}
+                className="p-1 rounded-full cursor-pointer"
+              >
                 <X className="w-4 h-4" />
               </button>
             </div>
@@ -5447,7 +5775,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
               ))}
             </div>
             {currentClip.maskType && currentClip.maskType !== 'none' && (
-              <label className="flex items-center justify-between p-2.5 rounded-xl bg-white/5 border border-white/10 cursor-pointer">
+              <label className={`flex items-center justify-between p-2.5 rounded-xl border cursor-pointer ${drawerCardSurfaceCls}`}>
                 <span className="text-xs font-medium">Đảo ngược vùng che (Invert)</span>
                 <input
                   type="checkbox"
@@ -5483,7 +5811,12 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
           >
             <div className="flex items-center justify-between pb-3 border-b border-inherit">
               <span className="font-bold text-sm">Chỉnh Âm lượng Clip</span>
-              <button type="button" onClick={() => setActiveDrawer(null)}>
+              <button
+                type="button"
+                onClick={() => setActiveDrawer(null)}
+                aria-label={isEn ? 'Close volume drawer' : 'Đóng chỉnh âm lượng'}
+                className="p-1 rounded-full cursor-pointer"
+              >
                 <X className="w-4 h-4" />
               </button>
             </div>
@@ -5615,7 +5948,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                     </div>
                   );
                 })}
-                <label className="flex items-center justify-between pt-1 border-t border-white/10 cursor-pointer">
+                <label className={`flex items-center justify-between pt-1 border-t cursor-pointer ${isLight ? 'border-slate-200' : 'border-white/10'}`}>
                   <span className="text-[11px] font-medium">Tự động giảm nhạc nền (Ducking)</span>
                   <input
                     type="checkbox"
@@ -5695,14 +6028,14 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                       if (targetClip) {
                         onUpdateClipProp('visualEffect', fx.id, targetClip.id);
                       } else {
-                        onDropResource(
-                          { kind: 'effect', name: fx.label, duration: 3, visualEffect: fx.id as any },
-                          3,
-                          playheadSec
+                        triggerMobileToast(
+                          isEn
+                            ? 'Add a video or photo to Track 0 first to apply video effects'
+                            : 'Hãy thêm video/ảnh vào rãnh chính trước khi thêm Hiệu ứng'
                         );
                       }
                     }}
-                    className="flex flex-col items-center text-center cursor-pointer active:scale-95 transition-transform"
+                    className="flex flex-col items-center text-center cursor-pointer active:scale-95 transition-transform min-w-0"
                   >
                     <div
                       className={`relative w-full aspect-square rounded-xl overflow-hidden border-2 transition-all ${
@@ -5788,9 +6121,15 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                       if (targetId) {
                         if (!selectedClipId) onSelectClip(targetId);
                         onUpdateClipProp('filterPreset', f.id, targetId);
+                      } else {
+                        triggerMobileToast(
+                          isEn
+                            ? 'Add a video or photo to Track 0 first to apply LUT filters'
+                            : 'Hãy thêm video/ảnh vào rãnh chính trước khi dùng Bộ lọc LUT'
+                        );
                       }
                     }}
-                    className="flex flex-col items-center gap-1.5 cursor-pointer active:scale-95 transition-transform"
+                    className="flex flex-col items-center gap-1.5 cursor-pointer active:scale-95 transition-transform min-w-0"
                   >
                     <div
                       className={`w-full aspect-square rounded-xl overflow-hidden shadow-sm border-2 transition-all ${
@@ -5875,7 +6214,10 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                 <button
                   type="button"
                   onClick={() => setActiveDrawer(null)}
-                  className="p-1 rounded-full hover:bg-white/10 cursor-pointer"
+                  aria-label={isEn ? 'Close color adjustments drawer' : 'Đóng điều chỉnh màu'}
+                  className={`p-1 rounded-full cursor-pointer ${
+                    isLight ? 'hover:bg-slate-100 text-[#0F172A]' : 'hover:bg-white/10 text-white'
+                  }`}
                 >
                   <X className="w-4 h-4" />
                 </button>

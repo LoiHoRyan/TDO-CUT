@@ -1,10 +1,19 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createDefaultClip } from './timelineEngine.ts';
 import {
   STUDIO_FONT_CATALOG,
   TEXT_COLOR_SWATCHES,
   TEXT_BUBBLE_PRESETS,
   TEXT_TYPOGRAPHY_STYLES,
+  MOBILE_STICKER_SCALE_MIN_PCT,
+  MOBILE_STICKER_SCALE_MAX_PCT,
+  MOBILE_STICKER_SCALE_STEP_PCT,
+  normalizeStickerScalePercent,
+  computeNextMobileStickerScalePercent,
+  resolveSubtitleWrapMaxChars,
+  computeBatchSubtitleEdits,
+  computeHexContrastRatio,
 } from './textStylePresets.ts';
 
 test('STUDIO_FONT_CATALOG exposes unique fonts with CSS family definitions', () => {
@@ -29,6 +38,13 @@ test('TEXT_COLOR_SWATCHES and TEXT_BUBBLE_PRESETS validate colors and bubble con
     assert.ok(bubble.labelVi.length > 0 && bubble.labelEn.length > 0);
     assert.match(bubble.textColor, /^#[0-9A-Fa-f]{6}$/);
     assert.ok(bubble.textStrokeWidth >= 0);
+    if (/^#[0-9A-Fa-f]{6}$/.test(bubble.textBgColor)) {
+      const ratio = computeHexContrastRatio(bubble.textColor, bubble.textBgColor);
+      assert.ok(
+        ratio >= 3.0,
+        `expected bubble ${bubble.id} (${bubble.textColor} on ${bubble.textBgColor}) contrast >= 3.0, got ${ratio}`
+      );
+    }
   }
 });
 
@@ -40,4 +56,116 @@ test('TEXT_TYPOGRAPHY_STYLES map to complete non-empty TimelineClip patches', ()
     assert.ok(Boolean(style.patch.fontFamily));
     assert.ok(Boolean(style.patch.textColor));
   }
+});
+
+test('normalizeStickerScalePercent handles defaults, percentages, and legacy 0.25-4x values', () => {
+  assert.equal(normalizeStickerScalePercent(undefined), 100);
+  assert.equal(normalizeStickerScalePercent(null), 100);
+  assert.equal(normalizeStickerScalePercent(0), 100);
+  assert.equal(normalizeStickerScalePercent(-50), 100);
+  assert.equal(normalizeStickerScalePercent(Number.NaN), 100);
+
+  // Legacy multiplier (0 < scale <= 4)
+  assert.equal(normalizeStickerScalePercent(1), 100);
+  assert.equal(normalizeStickerScalePercent(1.5), 150);
+  assert.equal(normalizeStickerScalePercent(0.5), 50);
+  assert.equal(normalizeStickerScalePercent(0.25), 25);
+  assert.equal(normalizeStickerScalePercent(4), 400);
+
+  // Modern percentage values
+  assert.equal(normalizeStickerScalePercent(100), 100);
+  assert.equal(normalizeStickerScalePercent(135), 135);
+  assert.equal(normalizeStickerScalePercent(10), MOBILE_STICKER_SCALE_MIN_PCT);
+  assert.equal(normalizeStickerScalePercent(550), MOBILE_STICKER_SCALE_MAX_PCT);
+});
+
+test('computeNextMobileStickerScalePercent steps ±15% and clamps [25, 400]', () => {
+  assert.equal(
+    computeNextMobileStickerScalePercent(undefined, MOBILE_STICKER_SCALE_STEP_PCT),
+    115
+  );
+  assert.equal(
+    computeNextMobileStickerScalePercent(undefined, -MOBILE_STICKER_SCALE_STEP_PCT),
+    85
+  );
+  // Legacy 1.0 sticker must NOT shrink to 25% when zooming in/out
+  assert.equal(computeNextMobileStickerScalePercent(1, 15), 115);
+  assert.equal(computeNextMobileStickerScalePercent(1, -15), 85);
+  assert.equal(computeNextMobileStickerScalePercent(1.2, 15), 135);
+
+  // Clamping boundaries
+  assert.equal(computeNextMobileStickerScalePercent(30, -15), 25);
+  assert.equal(computeNextMobileStickerScalePercent(25, -15), 25);
+  assert.equal(computeNextMobileStickerScalePercent(390, 15), 400);
+  assert.equal(computeNextMobileStickerScalePercent(400, 15), 400);
+});
+
+test('resolveSubtitleWrapMaxChars adapts line limits to aspect ratio', () => {
+  assert.equal(resolveSubtitleWrapMaxChars('9:16'), 22);
+  assert.equal(resolveSubtitleWrapMaxChars('3:4'), 22);
+  assert.equal(resolveSubtitleWrapMaxChars('5.8"'), 22);
+  assert.equal(resolveSubtitleWrapMaxChars('1:1'), 28);
+  assert.equal(resolveSubtitleWrapMaxChars('4:3'), 28);
+  assert.equal(resolveSubtitleWrapMaxChars('16:9'), 34);
+  assert.equal(resolveSubtitleWrapMaxChars('original'), 34);
+});
+
+test('computeBatchSubtitleEdits batches punctuation and line-wrap changes immutably', () => {
+  const videoClip = createDefaultClip({
+    id: 'v1',
+    name: 'Video 1',
+    trackIndex: 0,
+    startTime: 0,
+    duration: 5,
+  });
+  const sub1 = createDefaultClip({
+    id: 't1',
+    name: 'Sub 1',
+    trackIndex: 2,
+    startTime: 0,
+    duration: 2,
+    subtitleText: 'xin chào   ,các bạn !',
+  });
+  const sub2 = createDefaultClip({
+    id: 't2',
+    name: 'Sub 2',
+    trackIndex: 2,
+    startTime: 2,
+    duration: 3,
+    subtitleText: 'Đây là một câu phụ đề rất dài để kiểm tra ngắt dòng tự động',
+  });
+  const subEmpty = createDefaultClip({
+    id: 't3',
+    name: 'Empty Sub',
+    trackIndex: 2,
+    startTime: 5,
+    duration: 1,
+    subtitleText: '   ',
+  });
+
+  const clips = [videoClip, sub1, sub2, subEmpty];
+
+  const punctRes = computeBatchSubtitleEdits(clips, 'punctuation', '9:16');
+  assert.equal(punctRes.updatedCount, 1);
+  assert.deepEqual(punctRes.updates, [
+    { id: 't1', patch: { subtitleText: 'Xin chào, các bạn!' } },
+  ]);
+  assert.equal(punctRes.nextClips[1].subtitleText, 'Xin chào, các bạn!');
+  // Input clips stay untouched
+  assert.equal(sub1.subtitleText, 'xin chào   ,các bạn !');
+
+  const wrapRes = computeBatchSubtitleEdits(punctRes.nextClips, 'wrap', '9:16');
+  assert.equal(wrapRes.maxChars, 22);
+  assert.equal(wrapRes.updatedCount, 1);
+  assert.equal(wrapRes.updates[0].id, 't2');
+  const wrappedLines = (wrapRes.updates[0].patch.subtitleText || '').split('\n');
+  assert.ok(wrappedLines.length >= 2);
+  for (const line of wrappedLines) {
+    assert.ok(line.length <= 22, `expected wrapped line <= 22 chars, got "${line}" (${line.length})`);
+  }
+
+  // Idempotent when run a second time
+  const repeatWrap = computeBatchSubtitleEdits(wrapRes.nextClips, 'wrap', '9:16');
+  assert.equal(repeatWrap.updatedCount, 0);
+  assert.equal(repeatWrap.updates.length, 0);
 });

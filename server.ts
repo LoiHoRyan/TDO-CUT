@@ -62,6 +62,20 @@ interface AudioSegmentMeta {
   sourceIn: number;
   volume: number;
   muted: boolean;
+  eqLowDb?: number;
+  eqMidDb?: number;
+  eqHighDb?: number;
+}
+
+function buildFfmpegEqFilterChain(eqLowDb?: number, eqMidDb?: number, eqHighDb?: number): string {
+  const parts: string[] = [];
+  const low = Math.max(-12, Math.min(12, Number(eqLowDb || 0)));
+  const mid = Math.max(-12, Math.min(12, Number(eqMidDb || 0)));
+  const high = Math.max(-12, Math.min(12, Number(eqHighDb || 0)));
+  if (Math.abs(low) >= 0.25) parts.push(`equalizer=f=120:width_type=q:width=0.7:g=${low.toFixed(1)}`);
+  if (Math.abs(mid) >= 0.25) parts.push(`equalizer=f=1000:width_type=q:width=1.0:g=${mid.toFixed(1)}`);
+  if (Math.abs(high) >= 0.25) parts.push(`equalizer=f=6000:width_type=q:width=0.7:g=${high.toFixed(1)}`);
+  return parts.join(',');
 }
 
 interface OverlayPngMeta {
@@ -532,21 +546,35 @@ async function startServer() {
   });
 
   app.get('/api/health', async (_req: express.Request, res: express.Response) => {
-    if (ffmpegAvailableCache !== null) {
-      res.json({ ok: ffmpegAvailableCache, engine: 'ffmpeg' });
-      return;
+    let available = ffmpegAvailableCache;
+    if (available === null) {
+      available = await new Promise<boolean>((resolve) => {
+        try {
+          const proc = spawn('ffmpeg', ['-version']);
+          proc.on('close', (code) => resolve(code === 0));
+          proc.on('error', () => resolve(false));
+        } catch {
+          resolve(false);
+        }
+      });
+      ffmpegAvailableCache = available;
     }
-    const available = await new Promise<boolean>((resolve) => {
-      try {
-        const proc = spawn('ffmpeg', ['-version']);
-        proc.on('close', (code) => resolve(code === 0));
-        proc.on('error', () => resolve(false));
-      } catch {
-        resolve(false);
-      }
+    const mem = process.memoryUsage();
+    res.json({
+      ok: true,
+      service: 'tdo-cut-local-server',
+      runtime: 'express-nodejs',
+      engine: available ? 'ffmpeg' : 'webcodecs-client',
+      ffmpegAvailable: available,
+      uptimeSec: Math.round(process.uptime()),
+      rssMb: Math.round(mem.rss / (1024 * 1024)),
+      endpoints: {
+        health: '/api/health',
+        projects: '/api/projects',
+        dbStatus: '/api/db/status',
+      },
+      timestamp: new Date().toISOString(),
     });
-    ffmpegAvailableCache = available;
-    res.json({ ok: available, engine: 'ffmpeg' });
   });
 
   app.get('/api/export-video/status/:jobId', (req: express.Request, res: express.Response) => {
@@ -1105,11 +1133,13 @@ async function startServer() {
               const inIdx = extAudioInputIndices[aIdx];
               const delayMs = Math.max(0, Math.round((aseg.startTime || 0) * 1000));
               const vol = Math.max(0, Math.min(2.0, (aseg.volume ?? 100) / 100));
+              const eqChain = buildFfmpegEqFilterChain(aseg.eqLowDb, aseg.eqMidDb, aseg.eqHighDb);
+              const eqSegment = eqChain ? `,${eqChain}` : '';
               const lbl = `[exta${aIdx}]`;
               filterParts.push(
                 `[${inIdx}:a]aresample=48000:async=1:first_pts=0,asetpts=PTS-STARTPTS,volume=${vol.toFixed(
                   2
-                )},adelay=${delayMs}|${delayMs},aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo${lbl}`
+                )}${eqSegment},adelay=${delayMs}|${delayMs},aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo${lbl}`
               );
               mixInputs.push(lbl);
             });

@@ -12,9 +12,16 @@ A multi-layered web and desktop video editing studio featuring a 4-zone Desktop 
 
 ## Deployment Modes
 
-### Vercel (Static SPA + Serverless API)
-- Deploys `dist/` built via `npm run build` with split vendor chunks (`vendor-react`, `vendor-media`, `vendor-ai`, `vendor-ui`), PWA `manifest.webmanifest`, plus `api/tts.ts` and `api/health.ts` serverless endpoints.
-- Project state and imported media blobs persist locally via IndexedDB with orphan cache pruning in Launcher Spaces.
+### Vercel + Neon PostgreSQL (Cloud Serverless)
+- Deploys `dist/` (`npm run build`) with PWA support and serverless Node endpoints in `api/` (`/api/projects`, `/api/db/status`, `/api/settings`, `/api/tts`, `/api/health`).
+- Connect a **Neon** PostgreSQL database in Vercel Storage (automatically sets `POSTGRES_URL` / `DATABASE_URL`) so projects, settings, AI Tacks, and revision snapshots persist across devices without data loss, with automatic IndexedDB offline sync.
+
+### Docker Compose (Self-Hosted App + PostgreSQL + FFmpeg)
+```bash
+cp .env.example .env
+docker compose up -d --build
+```
+Starts PostgreSQL 16 with persistent volume `tdocut_pgdata`, initializes `src/db/schema.sql`, and launches TDO-CUT on `http://localhost:3000`.
 
 ### Local Development
 ```bash

@@ -6117,4 +6117,57 @@ export function computeCrossfadeGainsAtSeam(
   };
 }
 
+function formatChapterTimestamp(sec: number): string {
+  const safe = Math.max(0, Math.floor(sec));
+  const hh = Math.floor(safe / 3600);
+  const mm = Math.floor((safe % 3600) / 60);
+  const ss = safe % 60;
+  if (hh > 0) {
+    return `${hh}:${String(mm).padStart(2, '0')}:${String(ss).padStart(2, '0')}`;
+  }
+  return `${String(mm).padStart(2, '0')}:${String(ss).padStart(2, '0')}`;
+}
+
+/**
+ * Generates YouTube-compatible Chapter timestamps (always anchored with `00:00` intro if needed).
+ */
+export function exportMarkersToYouTubeChapters(
+  markers: TimelineMarker[],
+  clips: TimelineClip[] = []
+): string {
+  const clean = [...markers]
+    .filter((m) => Number.isFinite(m.timeSec) && m.timeSec >= 0)
+    .sort((a, b) => a.timeSec - b.timeSec);
+
+  const entries: Array<{ sec: number; title: string }> = [];
+  if (clean.length === 0) {
+    const track0 = [...clips]
+      .filter((c) => c.trackIndex === 0)
+      .sort((a, b) => a.startTime - b.startTime);
+    track0.forEach((clip, idx) => {
+      entries.push({
+        sec: idx === 0 ? 0 : clip.startTime,
+        title: clip.name.replace(/\.[^/.]+$/, '') || `Phần ${idx + 1}`,
+      });
+    });
+  } else {
+    if (Math.floor(clean[0].timeSec) > 0) {
+      entries.push({ sec: 0, title: 'Mở đầu (Intro)' });
+    }
+    for (const m of clean) {
+      const sec = Math.floor(m.timeSec);
+      if (entries.some((e) => Math.floor(e.sec) === sec)) continue;
+      entries.push({
+        sec,
+        title: (m.label || '').trim() || `Mốc ${entries.length + 1}`,
+      });
+    }
+  }
+
+  if (entries.length === 0) {
+    return '00:00 Intro\n';
+  }
+  return `${entries.map((e) => `${formatChapterTimestamp(e.sec)} ${e.title}`).join('\n')}\n`;
+}
+
 

@@ -332,12 +332,38 @@ public static class FfmpegBatchLauncher
             "-c:v", "libx264",
             "-preset", "medium",
             "-crf", "18",
+            "-vsync", "cfr",
             "-pix_fmt", "yuv420p",
+            "-movflags", "+faststart",
             "-c:a", "aac",
             "-b:a", "192k",
             outputPath
         });
         return args;
+    }
+
+    public static IReadOnlyList<string> BuildProbeArgs(string inputPath)
+    {
+        return new[]
+        {
+            "-v", "error",
+            "-show_format",
+            "-show_streams",
+            "-of", "json",
+            inputPath
+        };
+    }
+
+    public static IReadOnlyList<string> BuildVerifyOutputArgs(string outputPath)
+    {
+        return new[]
+        {
+            "-v", "error",
+            "-select_streams", "v:0",
+            "-show_entries", "stream=codec_name,width,height,r_frame_rate,bit_rate",
+            "-of", "json",
+            outputPath
+        };
     }
 
     public static string? BuildEqAudioFilter(TdoClipRecord clip)
@@ -454,5 +480,92 @@ public static class ManagedEdlExporter
             sb.AppendLine($"{ts} {cleanTitle}");
         }
         return sb.ToString();
+    }
+}
+
+public sealed record CSharpTimelineDiffEntry(string Kind, string ClipId, string Summary);
+
+public sealed record CSharpTimelineDiffSummary(
+    bool HasChanges,
+    int AddedCount,
+    int RemovedCount,
+    int ModifiedCount,
+    IReadOnlyList<CSharpTimelineDiffEntry> Entries
+);
+
+public static class TimelineDiffCalculator
+{
+    public static CSharpTimelineDiffSummary ComputeDiff(
+        IReadOnlyList<TdoClipRecord> before,
+        IReadOnlyList<TdoClipRecord> after)
+    {
+        var beforeMap = before.ToDictionary(c => c.Id, StringComparer.Ordinal);
+        var afterMap = after.ToDictionary(c => c.Id, StringComparer.Ordinal);
+        var entries = new List<CSharpTimelineDiffEntry>();
+        int added = 0, removed = 0, modified = 0;
+
+        foreach (var cur in after)
+        {
+            if (!beforeMap.TryGetValue(cur.Id, out var prev))
+            {
+                added++;
+                entries.Add(new CSharpTimelineDiffEntry("added", cur.Id, $"+ {cur.Name} @ {cur.StartTime:0.0}s"));
+                continue;
+            }
+            if (Math.Abs(prev.StartTime - cur.StartTime) > 1e-4 ||
+                Math.Abs(prev.Duration - cur.Duration) > 1e-4 ||
+                prev.TrackIndex != cur.TrackIndex ||
+                !string.Equals(prev.SubtitleText ?? "", cur.SubtitleText ?? "", StringComparison.Ordinal))
+            {
+                modified++;
+                entries.Add(new CSharpTimelineDiffEntry("modified", cur.Id, $"~ {cur.Name} ({prev.Duration:0.0}s -> {cur.Duration:0.0}s)"));
+            }
+        }
+        foreach (var prev in before)
+        {
+            if (!afterMap.ContainsKey(prev.Id))
+            {
+                removed++;
+                entries.Add(new CSharpTimelineDiffEntry("removed", prev.Id, $"- {prev.Name}"));
+            }
+        }
+        return new CSharpTimelineDiffSummary(entries.Count > 0, added, removed, modified, entries);
+    }
+}
+
+public static class CaptionClauseBalancer
+{
+    public static IReadOnlyList<string> SplitIntoBalancedClauses(string text, int maxWords = 7, int minWords = 3)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return Array.Empty<string>();
+        var words = text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+        if (words.Length <= maxWords) return new[] { string.Join(' ', words) };
+
+        var phrases = new List<List<string>>();
+        var buf = new List<string>();
+        for (var i = 0; i < words.Length; i++)
+        {
+            var w = words[i];
+            buf.Add(w);
+            var remaining = words.Length - 1 - i;
+            var hasPunct = w.EndsWith(',') || w.EndsWith('.') || w.EndsWith('!') || w.EndsWith('?') || w.EndsWith(';');
+            if ((buf.Count >= maxWords && remaining >= minWords) || (buf.Count >= minWords && remaining >= minWords && hasPunct))
+            {
+                phrases.Add(buf);
+                buf = new List<string>();
+            }
+        }
+        if (buf.Count > 0)
+        {
+            if (phrases.Count > 0 && buf.Count < 3 && phrases[^1].Count + buf.Count <= maxWords + 2)
+            {
+                phrases[^1].AddRange(buf);
+            }
+            else
+            {
+                phrases.Add(buf);
+            }
+        }
+        return phrases.Select(p => string.Join(' ', p)).ToList();
     }
 }

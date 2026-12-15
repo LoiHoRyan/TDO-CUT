@@ -1750,6 +1750,7 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
   }, [isOpen, initialResolution]);
   const [bitrateMode, setBitrateMode] = useState<'recommended' | 'higher' | 'lower'>('recommended');
   const [codec, setCodec] = useState<'h264' | 'hevc' | 'av1' | 'prores4444'>('h264');
+  const [codecSupportNote, setCodecSupportNote] = useState<string | null>(null);
   const [format, setFormat] = useState<'mp4' | 'mov' | 'webm' | 'gif'>('mp4');
   const [fps, setFps] = useState<'24fps' | '25fps' | '30fps' | '50fps' | '60fps'>('30fps');
   const [colorSpace, setColorSpace] = useState<'Rec.709 SDR' | 'HLG HDR' | 'PQ HDR10'>(() =>
@@ -1759,6 +1760,48 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
     if (!isOpen || !projectColorSpace) return;
     setColorSpace(projectColorSpace === 'Rec.2020 HDR' ? 'PQ HDR10' : 'Rec.709 SDR');
   }, [isOpen, projectColorSpace]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    let cancelled = false;
+    if (codec === 'h264' || codec === 'prores4444' || typeof VideoEncoder === 'undefined') {
+      setCodecSupportNote(null);
+      return;
+    }
+    const checkPreFlight = async () => {
+      const testCodecStr = codec === 'hevc' ? 'hvc1.1.6.L120.90' : 'av01.0.08M.08';
+      try {
+        const res = await VideoEncoder.isConfigSupported({
+          codec: testCodecStr,
+          width: 1920,
+          height: 1080,
+          bitrate: 8_000_000,
+          framerate: 30,
+        });
+        if (!cancelled) {
+          setCodecSupportNote(
+            res?.supported
+              ? null
+              : isEn
+              ? `${codec.toUpperCase()} encoder unavailable on this browser — will auto-fallback to H.264.`
+              : `Trình duyệt chưa hỗ trợ phần cứng ${codec.toUpperCase()} — hệ thống sẽ tự động chuyển về H.264 tương thích.`
+          );
+        }
+      } catch {
+        if (!cancelled) {
+          setCodecSupportNote(
+            isEn
+              ? `${codec.toUpperCase()} pre-flight failed — auto-fallback to H.264 enabled.`
+              : `Không thể khởi tạo ${codec.toUpperCase()} — tự động dự phòng H.264.`
+          );
+        }
+      }
+    };
+    checkPreFlight();
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, codec, isEn]);
 
   const [exportAudioChecked, setExportAudioChecked] = useState(false);
   const [audioFormat, setAudioFormat] = useState<'mp3' | 'wav' | 'aac' | 'flac'>('mp3');
@@ -5287,6 +5330,13 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
                       </select>
                     </div>
                   </div>
+
+                  {codecSupportNote && (
+                    <div className="px-2.5 py-1.5 rounded bg-amber-500/10 border border-amber-500/40 text-[10.5px] text-amber-300 flex items-center gap-1.5">
+                      <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                      <span>{codecSupportNote}</span>
+                    </div>
+                  )}
 
                   <div className="grid grid-cols-3 items-center gap-2">
                     <span className="text-[#A1A1AA]">

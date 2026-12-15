@@ -311,7 +311,6 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
   const [loadedAudioUrl, setLoadedAudioUrl] = useState<string>('');
   const outgoingClipCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const outgoingClipIdRef = useRef<string>('');
-  const currentClipCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const currentClipIdRef = useRef<string>('');
   const [showRatioMenu, setShowRatioMenu] = useState(false);
   const [showQualityMenu, setShowQualityMenu] = useState(false);
@@ -502,7 +501,12 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
   useEffect(() => {
     const newId = activeVideoClip?.id || '';
     if (newId && currentClipIdRef.current && currentClipIdRef.current !== newId) {
-      const srcCanvas = lastValidVideoFrameCanvasRef.current;
+      const srcCanvas =
+        lastValidVideoFrameCanvasRef.current &&
+        lastValidVideoUrlRef.current &&
+        lastValidVideoFrameCanvasRef.current.width > 0
+          ? lastValidVideoFrameCanvasRef.current
+          : bgCacheCanvasRef.current;
       if (srcCanvas && srcCanvas.width > 0 && srcCanvas.height > 0) {
         if (!outgoingClipCanvasRef.current) {
           outgoingClipCanvasRef.current = document.createElement('canvas');
@@ -1302,7 +1306,9 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
       // Resolve outgoing clip frame source (either cached canvas from previous clip or prevVideoClip thumbnail)
       const outgoingSource: CanvasImageSource | null =
         isDualClipTransActive
-          ? outgoingClipCanvasRef.current && outgoingClipCanvasRef.current.width > 0
+          ? outgoingClipCanvasRef.current &&
+            outgoingClipCanvasRef.current.width > 0 &&
+            (!prevVideoClip || outgoingClipIdRef.current === prevVideoClip.id)
             ? outgoingClipCanvasRef.current
             : prevVideoClip
             ? getOrLoadMediaImage(

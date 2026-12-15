@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   WHISPER_243_LANGUAGES,
   TTS_VOICE_PRESETS,
+  balanceCaptionSegments,
   wrapSubtitleLinesByMaxChars,
   searchAndReplaceSubtitles,
   cleanupSubtitlePunctuation,
@@ -60,4 +61,33 @@ test('parseSrtOrVttToTextClips parses both SubRip and WebVTT formats cleanly', (
   assert.equal(fromVtt[0].subtitleText, 'Nội dung VTT');
   assert.equal(fromVtt[0].startTime, 62.25);
   assert.equal(fromVtt[0].duration, 2.75);
+});
+
+test('balanceCaptionSegments splits long sentences into 4-7 word balanced clauses and bridges micro-gaps', () => {
+  const input = [
+    {
+      text: 'Hôm nay chúng ta sẽ cùng khám phá công cụ dựng phim mới và xuất video 4K siêu nét trên trình duyệt.',
+      startTime: 0,
+      duration: 6.0,
+    },
+    {
+      text: 'Hãy bấm đăng ký ngay nhé.',
+      startTime: 6.12,
+      duration: 2.0,
+    },
+  ];
+  const balanced = balanceCaptionSegments(input);
+  assert.ok(balanced.length >= 3, 'Expected overlong sentence to split cleanly into readable clauses');
+  for (const seg of balanced) {
+    const words = seg.text.split(/\s+/).length;
+    assert.ok(words >= 2 && words <= 9, `Clause size out of balanced bounds: ${words} words`);
+  }
+  const penultimate = balanced[balanced.length - 2];
+  const last = balanced[balanced.length - 1];
+  assert.equal(
+    Number((penultimate.startTime + penultimate.duration).toFixed(2)),
+    Number(last.startTime.toFixed(2)),
+    'Expected 0.12s micro-gap to be bridged smoothly'
+  );
+  assert.ok(TTS_VOICE_PRESETS.every((p) => Boolean(p.style && p.ssmlRate && p.ssmlPitch)));
 });

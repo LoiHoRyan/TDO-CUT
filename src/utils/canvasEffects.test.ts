@@ -18,6 +18,7 @@ import {
   applyPipRoundedCornerClip,
   drawPipBorderOutline,
   generateWaveformPeaksFromChannelData,
+  resolveVerticalSubtitleLanes,
 } from './canvasEffects.ts';
 import type { GlobalAdjustmentLayer, TimelineClip } from './timelineEngine.ts';
 import { TRANSITION_CATALOG, VISUAL_EFFECT_CATALOG } from './visualCatalog.ts';
@@ -349,4 +350,20 @@ test('anamorphic_flare, vhs_tracking and film_gate produce distinct CSS filters 
   assert.ok(flareCam.scaleMult > 1.03);
   assert.ok(Math.abs(vhsCam.offsetX) > 0);
   assert.ok(gateCam.scaleMult > 1.04);
+});
+
+test('resolveVerticalSubtitleLanes keeps multi-line bilingual captions separated and inside viewport bottom', () => {
+  const solved = resolveVerticalSubtitleLanes(
+    [
+      { id: 'primary', desiredCenterY: 450, halfH: 50 },
+      { id: 'bilingual', desiredCenterY: 560, halfH: 90 },
+    ],
+    640,
+    { minGap: 16, topMargin: 12, bottomMargin: 20 }
+  );
+  // Lower bilingual bottom must stay <= 640 - 20 = 620
+  assert.ok(solved.bilingual + 90 <= 620, `bilingual bottom overflowed: ${solved.bilingual + 90}`);
+  // Upper primary bottom must stay >= 16px above lower bilingual top
+  const gap = (solved.bilingual - 90) - (solved.primary + 50);
+  assert.ok(gap >= 15.9, `expected >= 16px separation, got ${gap}`);
 });

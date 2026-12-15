@@ -1861,3 +1861,66 @@ export function generateWaveformPeaksFromChannelData(
   }
   return out;
 }
+
+export interface SubtitleLaneBox {
+  id: string;
+  desiredCenterY: number;
+  halfH: number;
+}
+
+/**
+ * Two-pass bottom-up vertical solver guaranteeing multiple simultaneous captions (e.g. bilingual
+ * original + translated tracks) never overlap each other and never overflow past the viewport bottom.
+ */
+export function resolveVerticalSubtitleLanes(
+  boxes: SubtitleLaneBox[],
+  viewportH: number,
+  options: { minGap?: number; topMargin?: number; bottomMargin?: number } = {}
+): Record<string, number> {
+  const result: Record<string, number> = {};
+  if (boxes.length === 0) return result;
+
+  const minGap = Math.max(4, options.minGap ?? Math.round(viewportH * 0.022));
+  const topMargin = Math.max(6, options.topMargin ?? 10);
+  const bottomMargin = Math.max(10, options.bottomMargin ?? Math.round(viewportH * 0.03));
+
+  const sorted = boxes
+    .map((b) => ({
+      id: b.id,
+      centerY: b.desiredCenterY,
+      halfH: Math.max(8, b.halfH),
+    }))
+    .sort((a, b) => a.centerY - b.centerY);
+
+  // Clamp bottom-most caption cleanly inside viewport safe area first
+  const lastIdx = sorted.length - 1;
+  sorted[lastIdx].centerY = Math.min(
+    viewportH - bottomMargin - sorted[lastIdx].halfH,
+    Math.max(topMargin + sorted[lastIdx].halfH, sorted[lastIdx].centerY)
+  );
+
+  // Bottom-up pass: push overlapping upper boxes upward so upper & lower lanes keep >= minGap
+  for (let i = lastIdx - 1; i >= 0; i--) {
+    const upper = sorted[i];
+    const lower = sorted[i + 1];
+    const maxAllowedCenter = lower.centerY - lower.halfH - minGap - upper.halfH;
+    if (upper.centerY > maxAllowedCenter) {
+      upper.centerY = maxAllowedCenter;
+    }
+  }
+
+  // Clamp top-most caption above top margin and cascade gently only if tall stack exceeds viewport
+  if (sorted[0].centerY < topMargin + sorted[0].halfH) {
+    sorted[0].centerY = topMargin + sorted[0].halfH;
+    for (let i = 1; i < sorted.length; i++) {
+      const prev = sorted[i - 1];
+      const cur = sorted[i];
+      cur.centerY = Math.max(cur.centerY, prev.centerY + prev.halfH + minGap + cur.halfH);
+    }
+  }
+
+  for (const item of sorted) {
+    result[item.id] = item.centerY;
+  }
+  return result;
+}

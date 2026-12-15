@@ -129,6 +129,7 @@ import {
   setProjectInstallDir,
   resolveDefaultProjectTitle,
   repairOverlappingTrackClips,
+  computeClipSoloEffectiveMutedTracks,
 } from './utils/timelineEngine';
 import {
   extractTimelineAudio16kHzMono,
@@ -1280,6 +1281,16 @@ export default function App() {
     2: false,
     3: false,
   });
+  const [soloTrackIdx, setSoloTrackIdx] = useState<number | null>(null);
+  const effectiveTrackMuted = useMemo(
+    () =>
+      computeClipSoloEffectiveMutedTracks(
+        trackMuted,
+        soloTrackIdx,
+        timelineTracks.map((t) => t.index)
+      ),
+    [trackMuted, soloTrackIdx, timelineTracks]
+  );
   const [coverDataUrl, setCoverDataUrl] = useState<string | null>(null);
 
   // Range X..Y & Target Duration Đích(s)
@@ -6567,10 +6578,12 @@ export default function App() {
               activeClipsAtPlayhead={activeClipsAtPlayhead}
               allClips={clips}
               videoTrackHidden={trackHidden[0]}
-              videoTrackMuted={trackMuted[0]}
+              videoTrackMuted={effectiveTrackMuted[0]}
               overlayTrackHidden={trackHidden[3]}
               textTrackHidden={trackHidden[2]}
-              audioTrackMuted={trackMuted[1]}
+              audioTrackMuted={effectiveTrackMuted[1]}
+              trackMutedMap={effectiveTrackMuted}
+              soloTrackIdx={soloTrackIdx}
               globalAdjustments={globalAdjustments}
               blurredPadding916={blurredPadding916}
               antiDetectSpoof={antiDetect.spoofIphoneMeta}
@@ -9430,10 +9443,12 @@ export default function App() {
                 activeClipsAtPlayhead={activeClipsAtPlayhead}
                 allClips={clips}
                 videoTrackHidden={trackHidden[0]}
-                videoTrackMuted={trackMuted[0]}
+                videoTrackMuted={effectiveTrackMuted[0]}
                 overlayTrackHidden={trackHidden[3]}
                 textTrackHidden={trackHidden[2]}
-                audioTrackMuted={trackMuted[1]}
+                audioTrackMuted={effectiveTrackMuted[1]}
+                trackMutedMap={effectiveTrackMuted}
+                soloTrackIdx={soloTrackIdx}
                 globalAdjustments={globalAdjustments}
                 blurredPadding916={blurredPadding916}
                 antiDetectSpoof={antiDetect.spoofIphoneMeta}
@@ -12208,6 +12223,8 @@ export default function App() {
               trackLocks={trackLocks}
               trackHidden={trackHidden}
               trackMuted={trackMuted}
+              soloTrackIdx={soloTrackIdx}
+              onSoloTrackChange={setSoloTrackIdx}
               coverDataUrl={coverDataUrl}
               onClearInOutRange={() => {
                 setMarkInSec(null);

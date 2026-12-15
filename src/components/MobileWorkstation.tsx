@@ -183,6 +183,7 @@ export type MobileDrawerType =
   | 'ratio'
   | 'filters'
   | 'mask'
+  | 'pip_style'
   | 'adjust'
   | 'speed'
   | 'volume'
@@ -3467,6 +3468,22 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                   <span className="text-[9.5px] font-medium whitespace-nowrap">Mặt nạ</span>
                 </button>
 
+                {/* PIP Style: Corner Radius & Opacity */}
+                <button
+                  type="button"
+                  onClick={() => setActiveDrawer('pip_style')}
+                  className="flex flex-col items-center justify-center px-2.5 py-1 min-w-[52px] cursor-pointer active:scale-95 transition-transform"
+                >
+                  <div className={`w-7 h-7 rounded-lg border flex items-center justify-center mb-0.5 ${
+                    (currentClip.cornerRadius ?? 0) > 0 || (currentClip.opacity ?? 100) < 100
+                      ? 'bg-[#00CAE0]/20 border-[#00CAE0] text-[#00CAE0]'
+                      : 'bg-white/5 border-white/10 text-[#00CAE0]'
+                  }`}>
+                    <Sliders className="w-4 h-4" />
+                  </div>
+                  <span className="text-[9.5px] font-medium whitespace-nowrap">Mờ &amp; Bo góc</span>
+                </button>
+
                 {/* Duplicate Video Clip */}
                 {onDuplicateClip && (
                   <button
@@ -5113,6 +5130,75 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                   </>
                 );
               })()}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* DRAWER: PIP OPACITY & CORNER RADIUS */}
+      {activeDrawer === 'pip_style' && currentClip && (
+        <div className="fixed inset-0 z-50 flex flex-col justify-end">
+          <div
+            className="absolute inset-0 bg-black/60 backdrop-blur-xs animate-in fade-in"
+            onClick={() => setActiveDrawer(null)}
+          />
+          <div
+            className={`relative z-10 w-full p-4 rounded-t-3xl border-t shadow-2xl flex flex-col gap-3 animate-in slide-in-from-bottom duration-200 ${
+              isLight ? 'bg-white border-[#CBD5E1] text-[#0F172A]' : 'bg-[#161720] border-[#2C2E3C] text-white'
+            }`}
+          >
+            <div className="flex items-center justify-between pb-2 border-b border-inherit">
+              <span className="font-bold text-sm">Độ mờ &amp; Bo góc PIP / Video</span>
+              <button type="button" onClick={() => setActiveDrawer(null)} className="cursor-pointer">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="space-y-3 py-1">
+              <div className="space-y-1">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="text-[#94A3B8]">Độ hiển thị (Opacity)</span>
+                  <span className="font-mono font-bold text-[#00CAE0]">{currentClip.opacity ?? 100}%</span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={100}
+                  step={1}
+                  value={currentClip.opacity ?? 100}
+                  onChange={(e) => onUpdateClipProp('opacity', Number(e.target.value), currentClip.id)}
+                  className="w-full accent-[#00CAE0] h-1.5"
+                />
+              </div>
+              <div className="space-y-1">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="text-[#94A3B8]">Bo góc (Corner Radius)</span>
+                  <span className="font-mono font-bold text-[#00CAE0]">{currentClip.cornerRadius ?? 0}px</span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={200}
+                  step={2}
+                  value={currentClip.cornerRadius ?? 0}
+                  onChange={(e) => onUpdateClipProp('cornerRadius', Number(e.target.value), currentClip.id)}
+                  className="w-full accent-[#00CAE0] h-1.5"
+                />
+              </div>
+              <div className="space-y-1">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="text-[#94A3B8]">Viền khung PIP (Border Width)</span>
+                  <span className="font-mono font-bold text-[#00CAE0]">{currentClip.borderWidth ?? 0}px</span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={24}
+                  step={1}
+                  value={currentClip.borderWidth ?? 0}
+                  onChange={(e) => onUpdateClipProp('borderWidth', Number(e.target.value), currentClip.id)}
+                  className="w-full accent-[#00CAE0] h-1.5"
+                />
+              </div>
             </div>
           </div>
         </div>

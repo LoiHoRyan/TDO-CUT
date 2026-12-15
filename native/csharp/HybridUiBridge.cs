@@ -75,6 +75,25 @@ public static class NativeCppCoreInterop
         double intensity);
 
     [DllImport(EngineLib, CallingConvention = CallingConvention.Cdecl)]
+    public static extern double CoreEngine_ComputeStabilizeZoom(int stabilizeLevel);
+
+    [DllImport(EngineLib, CallingConvention = CallingConvention.Cdecl)]
+    public static extern double CoreEngine_EstimateFlickerDelta(
+        byte[] frameA,
+        byte[] frameB,
+        int width,
+        int height);
+
+    [DllImport(EngineLib, CallingConvention = CallingConvention.Cdecl)]
+    public static extern int CoreEngine_ApplyBiquadEq3Band(
+        float[] pcm,
+        int sampleCount,
+        double sampleRate,
+        double lowDb,
+        double midDb,
+        double highDb);
+
+    [DllImport(EngineLib, CallingConvention = CallingConvention.Cdecl)]
     public static extern nint CoreEngine_CloneBuffer(byte[] src, int byteLen);
 
     [DllImport(EngineLib, CallingConvention = CallingConvention.Cdecl)]
@@ -109,6 +128,18 @@ public sealed class TdoClipRecord
 
     [JsonPropertyName("volume")]
     public int Volume { get; set; } = 100;
+
+    [JsonPropertyName("eqLowDb")]
+    public double EqLowDb { get; set; } = 0.0;
+
+    [JsonPropertyName("eqMidDb")]
+    public double EqMidDb { get; set; } = 0.0;
+
+    [JsonPropertyName("eqHighDb")]
+    public double EqHighDb { get; set; } = 0.0;
+
+    [JsonPropertyName("stabilizeLevel")]
+    public string? StabilizeLevel { get; set; }
 }
 
 public sealed class TdoProjectDocument
@@ -212,14 +243,23 @@ public static class FfmpegBatchLauncher
         var ss = Math.Max(0, clip.SourceIn).ToString("0.###", System.Globalization.CultureInfo.InvariantCulture);
         var t = Math.Max(0.2, clip.Duration).ToString("0.###", System.Globalization.CultureInfo.InvariantCulture);
         var vf = $"setpts={invSpeed}*PTS,fps={fps},scale={width}:{height}:force_original_aspect_ratio=decrease,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:black";
+        var af = BuildEqAudioFilter(clip);
 
-        return new[]
+        var args = new List<string>
         {
             "-y",
             "-ss", ss,
             "-i", clip.FilePath,
             "-vf", vf,
             "-t", t,
+        };
+        if (!string.IsNullOrEmpty(af))
+        {
+            args.Add("-af");
+            args.Add(af);
+        }
+        args.AddRange(new[]
+        {
             "-c:v", "libx264",
             "-preset", "medium",
             "-crf", "18",
@@ -227,6 +267,31 @@ public static class FfmpegBatchLauncher
             "-c:a", "aac",
             "-b:a", "192k",
             outputPath
+        });
+        return args;
+    }
+
+    public static string? BuildEqAudioFilter(TdoClipRecord clip)
+    {
+        var filters = new List<string>();
+        var low = Math.Clamp(clip.EqLowDb, -12.0, 12.0);
+        var mid = Math.Clamp(clip.EqMidDb, -12.0, 12.0);
+        var high = Math.Clamp(clip.EqHighDb, -12.0, 12.0);
+        var inv = System.Globalization.CultureInfo.InvariantCulture;
+        if (Math.Abs(low) >= 0.25) filters.Add($"equalizer=f=120:width_type=q:width=0.7:g={low.ToString("0.0", inv)}");
+        if (Math.Abs(mid) >= 0.25) filters.Add($"equalizer=f=1000:width_type=q:width=1.0:g={mid.ToString("0.0", inv)}");
+        if (Math.Abs(high) >= 0.25) filters.Add($"equalizer=f=6000:width_type=q:width=0.7:g={high.ToString("0.0", inv)}");
+        return filters.Count > 0 ? string.Join(",", filters) : null;
+    }
+
+    public static double ComputeStabilizeZoomFactor(string? stabilizeLevel)
+    {
+        return stabilizeLevel switch
+        {
+            "minimum_cut" => 1.03,
+            "recommended" => 1.06,
+            "most_stable" => 1.12,
+            _ => 1.0
         };
     }
 
@@ -293,6 +358,31 @@ public static class ManagedEdlExporter
             var recOut = FormatTimecode(c.StartTime + c.Duration, fps);
             sb.AppendLine($"{i + 1:000}  {reel} B     C        {srcIn} {srcOut} {recIn} {recOut}");
             sb.AppendLine($"* FROM CLIP NAME: {c.Name}");
+        }
+        return sb.ToString();
+    }
+
+    public static string BuildYouTubeChapters(TdoProjectDocument doc)
+    {
+        var sb = new System.Text.StringBuilder();
+        var track0 = doc.Clips
+            .Where(c => c.TrackIndex == 0)
+            .OrderBy(c => c.StartTime)
+            .ToList();
+        if (track0.Count == 0)
+        {
+            return "00:00 Intro\n";
+        }
+        foreach (var clip in track0)
+        {
+            var secs = Math.Max(0, (int)Math.Floor(clip.StartTime));
+            var hh = secs / 3600;
+            var mm = (secs % 3600) / 60;
+            var ss = secs % 60;
+            var ts = hh > 0 ? $"{hh}:{mm:00}:{ss:00}" : $"{mm:00}:{ss:00}";
+            var rawTitle = Path.GetFileNameWithoutExtension(clip.Name);
+            var cleanTitle = string.IsNullOrWhiteSpace(rawTitle) ? clip.Id : rawTitle;
+            sb.AppendLine($"{ts} {cleanTitle}");
         }
         return sb.ToString();
     }

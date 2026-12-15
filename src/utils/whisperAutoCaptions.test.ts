@@ -12,6 +12,7 @@ import {
   encodeFloat32MonoToWavBytes,
   toGoogleTranslateCode,
   collapseWhisperRepetitions,
+  splitAudioAtSilenceBoundaries,
 } from './whisperAutoCaptions.ts';
 import { createDefaultClip } from './timelineEngine.ts';
 
@@ -165,4 +166,23 @@ test('collapseWhisperRepetitions and balanceCaptionSegments remove Whisper loops
   const deduped = balanceCaptionSegments(repeatedChunks);
   const joined = deduped.map((d) => d.text).join(' ');
   assert.equal((joined.match(/công viên/gi) || []).length, 1);
+
+  const smallProfile = selectWhisperExecutionProfile({
+    hasWebGpu: false,
+    isMobileDevice: false,
+    accuracyMode: 'accurate',
+    whisperModelSize: 'small',
+    totalDurationSec: 60,
+  });
+  assert.equal(smallProfile.modelId, 'Xenova/whisper-small');
+
+  // Synthesize 24s audio: silence 0..2s, tone 2..11s, quiet pause 11..13s, tone 13..22s, silence 22..24s
+  const sr = 16000;
+  const pcm = new Float32Array(24 * sr);
+  for (let i = 2 * sr; i < 11 * sr; i++) pcm[i] = 0.25 * Math.sin(i * 0.08);
+  for (let i = 13 * sr; i < 22 * sr; i++) pcm[i] = 0.25 * Math.sin(i * 0.08);
+  const slices = splitAudioAtSilenceBoundaries(pcm, 9, 16, sr);
+  assert.ok(slices.length >= 2);
+  assert.ok(slices[0].speechStartSec >= 1.9 && slices[0].speechStartSec <= 2.1);
+  assert.ok(slices[0].endSample / sr >= 11 && slices[0].endSample / sr <= 13.5);
 });

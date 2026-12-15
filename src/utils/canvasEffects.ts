@@ -232,6 +232,12 @@ export function buildClipCanvasFilterString(
       : 'blur(6px)'
     : effFx === 'sketch_pencil'
     ? 'grayscale(100%) contrast(215%) brightness(128%)'
+    : effFx === 'anamorphic_flare'
+    ? 'contrast(108%) saturate(116%) brightness(105%)'
+    : effFx === 'vhs_tracking'
+    ? 'contrast(118%) saturate(126%) hue-rotate(-6deg)'
+    : effFx === 'film_gate'
+    ? 'contrast(112%) sepia(14%) saturate(108%)'
     : motionBlurVal > 0
     ? `blur(${(motionBlurVal * 0.04).toFixed(1)}px)`
     : '';
@@ -466,6 +472,16 @@ export function computeVisualEffectCameraTransform(
     scaleMult *= 1 + progress * 0.24;
   } else if (effectiveVisualEffect === 'dolly_zoom') {
     scaleMult *= 1.18 - Math.sin((playheadSec + 0.3) * 3.5) * 0.12;
+  } else if (effectiveVisualEffect === 'anamorphic_flare') {
+    offsetX += Math.sin((playheadSec + 0.15) * 2.2) * (w * 0.008);
+    scaleMult *= 1.035;
+  } else if (effectiveVisualEffect === 'vhs_tracking') {
+    offsetX += (Math.sin(playheadSec * 57) > 0.78 ? 1 : -0.3) * (w * 0.011);
+    offsetY += Math.cos(playheadSec * 19) * (h * 0.004);
+  } else if (effectiveVisualEffect === 'film_gate') {
+    const weave = Math.sin(playheadSec * 7.5) * (w * 0.003);
+    offsetX += weave;
+    scaleMult *= 1.045;
   }
 
   return { offsetX, offsetY, scaleMult };

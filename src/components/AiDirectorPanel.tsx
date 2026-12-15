@@ -209,7 +209,7 @@ export const AiDirectorPanel: React.FC<AiDirectorPanelProps> = ({
   return (
     <aside
       aria-label="AI Director & Timeline Agent"
-      className="w-80 sm:w-96 shrink-0 bg-[#14151C] border-l border-[#282B38] flex flex-col min-h-0 h-full text-xs text-[#E4E4E7] select-text z-30"
+      className="fixed inset-y-0 right-0 md:static w-[min(100vw,24rem)] md:w-80 lg:w-96 shrink-0 bg-[#14151C] border-l border-[#282B38] flex flex-col min-h-0 h-full text-xs text-[#E4E4E7] select-text z-40 shadow-2xl md:shadow-none"
     >
       {/* Header */}
       <div className="px-3 py-2.5 bg-[#191B24] border-b border-[#282B38] flex items-center justify-between">

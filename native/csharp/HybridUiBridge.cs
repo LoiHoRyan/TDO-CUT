@@ -1,7 +1,11 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Text.RegularExpressions;
+using System.Xml.Linq;
 
 namespace TdoCut.DesktopHost;
 
@@ -97,10 +101,60 @@ public static class NativeCppCoreInterop
     public static extern int CoreEngine_ApplyBiquadEq3Band(
         float[] pcm,
         int sampleCount,
+        int channels,
         double sampleRate,
         double lowDb,
         double midDb,
         double highDb);
+
+    [DllImport(EngineLib, CallingConvention = CallingConvention.Cdecl)]
+    public static extern int CoreEngine_ApplyDeterministicGrain(
+        byte[] rgba,
+        int width,
+        int height,
+        double amount0To100,
+        int frameSeed);
+
+    [DllImport(EngineLib, CallingConvention = CallingConvention.Cdecl)]
+    public static extern int CoreEngine_ApplyAlphaEdgeFeather(
+        byte[] rgba,
+        int width,
+        int height,
+        double softLow,
+        double softHigh);
+
+    [DllImport(EngineLib, CallingConvention = CallingConvention.Cdecl)]
+    public static extern int CoreEngine_ApplyColorGradeRgba(
+        byte[] rgba,
+        int width,
+        int height,
+        double brightness,
+        double contrast,
+        double saturation,
+        double warmth,
+        double exposure);
+
+    [DllImport(EngineLib, CallingConvention = CallingConvention.Cdecl)]
+    public static extern int CoreEngine_ApplyBoxBlurRgba(
+        byte[] rgba,
+        int width,
+        int height,
+        int radius);
+
+    [DllImport(EngineLib, CallingConvention = CallingConvention.Cdecl)]
+    public static extern int CoreEngine_ApplySharpenRgba(
+        byte[] rgba,
+        int width,
+        int height,
+        double amount);
+
+    [DllImport(EngineLib, CallingConvention = CallingConvention.Cdecl, CharSet = CharSet.Ansi)]
+    public static extern int CoreEngine_ApplyFullCubeLutRgba(
+        byte[] rgba,
+        int width,
+        int height,
+        string cubeText,
+        double intensity);
 
     [DllImport(EngineLib, CallingConvention = CallingConvention.Cdecl)]
     public static extern nint CoreEngine_CloneBuffer(byte[] src, int byteLen);
@@ -300,19 +354,39 @@ public static class HybridProjectValidator
 
 public static class FfmpegBatchLauncher
 {
+    private static readonly Regex FfmpegTimeRegex = new(
+        @"time=(\d{1,3}):(\d{2}):(\d{2}(?:\.\d+)?)",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
     public static IReadOnlyList<string> BuildRenderArgs(
         TdoClipRecord clip,
         string outputPath,
         int width = 1920,
         int height = 1080,
-        int fps = 30)
+        int fps = 30,
+        string? vidstabTransformPath = null)
     {
-        var safeSpeed = Math.Clamp(clip.Speed <= 0 ? 1.0 : clip.Speed, 0.25, 4.0);
-        var invSpeed = (1.0 / safeSpeed).ToString("0.####", System.Globalization.CultureInfo.InvariantCulture);
-        var ss = Math.Max(0, clip.SourceIn).ToString("0.###", System.Globalization.CultureInfo.InvariantCulture);
-        var t = Math.Max(0.2, clip.Duration).ToString("0.###", System.Globalization.CultureInfo.InvariantCulture);
-        var vf = $"setpts={invSpeed}*PTS,fps={fps},scale={width}:{height}:force_original_aspect_ratio=decrease,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:black";
-        var af = BuildEqAudioFilter(clip);
+        var inv = CultureInfo.InvariantCulture;
+        var safeSpeed = NormalizeSpeed(clip.Speed);
+        var invSpeed = (1.0 / safeSpeed).ToString("0.####", inv);
+        var ss = Math.Max(0, clip.SourceIn).ToString("0.###", inv);
+        var t = Math.Max(0.2, clip.Duration).ToString("0.###", inv);
+
+        var vfParts = new List<string>
+        {
+            $"setpts={invSpeed}*PTS"
+        };
+        var stabilizeFilter = BuildStabilizeVideoFilter(clip.StabilizeLevel, vidstabTransformPath);
+        if (!string.IsNullOrEmpty(stabilizeFilter))
+        {
+            vfParts.Add(stabilizeFilter);
+        }
+        vfParts.Add($"fps={fps}");
+        vfParts.Add($"scale={width}:{height}:force_original_aspect_ratio=decrease");
+        vfParts.Add($"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:black");
+        var vf = string.Join(",", vfParts);
+
+        var af = BuildAudioFilterChain(clip);
 
         var args = new List<string>
         {
@@ -337,9 +411,99 @@ public static class FfmpegBatchLauncher
             "-movflags", "+faststart",
             "-c:a", "aac",
             "-b:a", "192k",
+            "-ac", "2",
+            "-ar", "48000",
             outputPath
         });
         return args;
+    }
+
+    public static double NormalizeSpeed(double speed)
+    {
+        if (!double.IsFinite(speed) || speed <= 0.0)
+        {
+            return 1.0;
+        }
+        return Math.Clamp(speed, 0.25, 4.0);
+    }
+
+    public static IReadOnlyList<string> BuildAtempoFilters(double speed)
+    {
+        var safeSpeed = NormalizeSpeed(speed);
+        if (Math.Abs(safeSpeed - 1.0) <= 1e-3)
+        {
+            return Array.Empty<string>();
+        }
+
+        var inv = CultureInfo.InvariantCulture;
+        var stages = new List<string>();
+        var remaining = safeSpeed;
+
+        while (remaining > 2.0 + 1e-6)
+        {
+            stages.Add("atempo=2.0");
+            remaining /= 2.0;
+        }
+        while (remaining < 0.5 - 1e-6)
+        {
+            stages.Add("atempo=0.5");
+            remaining /= 0.5;
+        }
+        if (Math.Abs(remaining - 1.0) > 1e-3 || stages.Count == 0)
+        {
+            stages.Add($"atempo={remaining.ToString("0.0###", inv)}");
+        }
+        return stages;
+    }
+
+    public static string? BuildStabilizeVideoFilter(string? stabilizeLevel, string? vidstabTransformPath = null)
+    {
+        var zoom = ComputeStabilizeZoomFactor(stabilizeLevel);
+        if (zoom <= 1.001)
+        {
+            return null;
+        }
+
+        var inv = CultureInfo.InvariantCulture;
+        if (!string.IsNullOrWhiteSpace(vidstabTransformPath))
+        {
+            var smoothing = stabilizeLevel switch
+            {
+                "minimum_cut" => 8,
+                "recommended" => 15,
+                "most_stable" => 25,
+                _ => 10
+            };
+            var zoomPct = ((zoom - 1.0) * 100.0).ToString("0.##", inv);
+            var escapedPath = vidstabTransformPath
+                .Replace('\\', '/')
+                .Replace(":", "\\:")
+                .Replace("'", "\\'");
+            return $"vidstabtransform=input='{escapedPath}':smoothing={smoothing}:zoom={zoomPct}:optzoom=1";
+        }
+
+        var zoomStr = zoom.ToString("0.##", inv);
+        return $"crop=iw/{zoomStr}:ih/{zoomStr}:(iw-ow)/2:(ih-oh)/2";
+    }
+
+    public static string? BuildAudioFilterChain(TdoClipRecord clip)
+    {
+        var filters = new List<string>();
+        filters.AddRange(BuildAtempoFilters(clip.Speed));
+
+        var vol = Math.Clamp(clip.Volume, 0, 200) / 100.0;
+        if (Math.Abs(vol - 1.0) >= 0.005)
+        {
+            filters.Add($"volume={vol.ToString("0.###", CultureInfo.InvariantCulture)}");
+        }
+
+        var eqFilter = BuildEqAudioFilter(clip);
+        if (!string.IsNullOrEmpty(eqFilter))
+        {
+            filters.Add(eqFilter);
+        }
+
+        return filters.Count > 0 ? string.Join(",", filters) : null;
     }
 
     public static IReadOnlyList<string> BuildProbeArgs(string inputPath)
@@ -372,7 +536,7 @@ public static class FfmpegBatchLauncher
         var low = Math.Clamp(clip.EqLowDb, -12.0, 12.0);
         var mid = Math.Clamp(clip.EqMidDb, -12.0, 12.0);
         var high = Math.Clamp(clip.EqHighDb, -12.0, 12.0);
-        var inv = System.Globalization.CultureInfo.InvariantCulture;
+        var inv = CultureInfo.InvariantCulture;
         if (Math.Abs(low) >= 0.25) filters.Add($"equalizer=f=120:width_type=q:width=0.7:g={low.ToString("0.0", inv)}");
         if (Math.Abs(mid) >= 0.25) filters.Add($"equalizer=f=1000:width_type=q:width=1.0:g={mid.ToString("0.0", inv)}");
         if (Math.Abs(high) >= 0.25) filters.Add($"equalizer=f=6000:width_type=q:width=0.7:g={high.ToString("0.0", inv)}");
@@ -390,9 +554,51 @@ public static class FfmpegBatchLauncher
         };
     }
 
+    public static bool TryParseFfmpegTimeSeconds(string? line, out double seconds)
+    {
+        seconds = 0.0;
+        if (string.IsNullOrWhiteSpace(line))
+        {
+            return false;
+        }
+        var match = FfmpegTimeRegex.Match(line);
+        if (!match.Success)
+        {
+            return false;
+        }
+        if (!int.TryParse(match.Groups[1].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var hh) ||
+            !int.TryParse(match.Groups[2].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var mm) ||
+            !double.TryParse(match.Groups[3].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out var ss))
+        {
+            return false;
+        }
+        seconds = hh * 3600.0 + mm * 60.0 + ss;
+        return double.IsFinite(seconds);
+    }
+
+    public static async Task DrainStderrWithProgressAsync(
+        StreamReader stderrReader,
+        Action<double>? onProgressSeconds,
+        CancellationToken ct = default)
+    {
+        while (true)
+        {
+            var line = await stderrReader.ReadLineAsync(ct).ConfigureAwait(false);
+            if (line is null)
+            {
+                break;
+            }
+            if (onProgressSeconds is not null && TryParseFfmpegTimeSeconds(line, out var secs))
+            {
+                onProgressSeconds(secs);
+            }
+        }
+    }
+
     public static async Task<int> ExecuteFfmpegAsync(
         IReadOnlyList<string> args,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        Action<double>? onProgressSeconds = null)
     {
         var psi = new ProcessStartInfo
         {
@@ -409,8 +615,34 @@ public static class FfmpegBatchLauncher
 
         using var proc = Process.Start(psi)
             ?? throw new InvalidOperationException("Failed to start ffmpeg process.");
-        await proc.WaitForExitAsync(ct);
-        return proc.ExitCode;
+
+        try
+        {
+            // Drain stdout and stderr concurrently before WaitForExitAsync to avoid pipe buffer deadlocks.
+            Task<string> stdoutTask = proc.StandardOutput.ReadToEndAsync(ct);
+            Task stderrTask = onProgressSeconds is null
+                ? proc.StandardError.ReadToEndAsync(ct)
+                : DrainStderrWithProgressAsync(proc.StandardError, onProgressSeconds, ct);
+
+            await Task.WhenAll(stdoutTask, stderrTask).ConfigureAwait(false);
+            await proc.WaitForExitAsync(ct).ConfigureAwait(false);
+            return proc.ExitCode;
+        }
+        catch (OperationCanceledException)
+        {
+            try
+            {
+                if (!proc.HasExited)
+                {
+                    proc.Kill(entireProcessTree: true);
+                }
+            }
+            catch
+            {
+                // Ignore cleanup error when process is already exiting.
+            }
+            throw;
+        }
     }
 }
 
@@ -480,6 +712,358 @@ public static class ManagedEdlExporter
             sb.AppendLine($"{ts} {cleanTitle}");
         }
         return sb.ToString();
+    }
+
+    public static (int Width, int Height) ResolveDimensions(string? aspectRatio)
+    {
+        return aspectRatio switch
+        {
+            "9:16" => (1080, 1920),
+            "1:1" => (1080, 1080),
+            "4:3" => (1440, 1080),
+            "3:4" => (1080, 1440),
+            _ => (1920, 1080)
+        };
+    }
+
+    private static string FormatFcpxmlTime(double seconds, int fps)
+    {
+        var safeFps = Math.Max(1, fps);
+        var frames = Math.Max(0, (long)Math.Round(seconds * safeFps));
+        if (frames == 0)
+        {
+            return "0s";
+        }
+        return frames % safeFps == 0
+            ? $"{frames / safeFps}s"
+            : $"{frames * 100}/{safeFps * 100}s";
+    }
+
+    private static string ResolveFileUri(string? filePath)
+    {
+        if (string.IsNullOrWhiteSpace(filePath))
+        {
+            return "file:///untitled.mp4";
+        }
+        if (Uri.TryCreate(filePath, UriKind.Absolute, out var uri))
+        {
+            return uri.AbsoluteUri;
+        }
+        var normalized = filePath.Replace('\\', '/').TrimStart('/');
+        return $"file:///{normalized}";
+    }
+
+    public static string BuildFcpxml(TdoProjectDocument doc, int fps = 30)
+    {
+        var safeFps = Math.Max(1, fps);
+        var (width, height) = ResolveDimensions(doc.AspectRatio);
+        var projectTitle = string.IsNullOrWhiteSpace(doc.Name) ? "TDO CUT Export" : doc.Name.Trim();
+
+        var resources = new XElement("resources",
+            new XElement("format",
+                new XAttribute("id", "r1"),
+                new XAttribute("name", $"FFVideoFormat{height}p{safeFps}"),
+                new XAttribute("frameDuration", $"100/{safeFps * 100}s"),
+                new XAttribute("width", width),
+                new XAttribute("height", height)));
+
+        var mediaClips = doc.Clips
+            .Where(c => c.TrackIndex == 0 || c.TrackIndex == 1)
+            .OrderBy(c => c.TrackIndex)
+            .ThenBy(c => c.StartTime)
+            .ToList();
+
+        var assetIdByClipId = new Dictionary<string, string>(StringComparer.Ordinal);
+        for (var i = 0; i < mediaClips.Count; i++)
+        {
+            var clip = mediaClips[i];
+            var resId = $"r{i + 2}";
+            assetIdByClipId[clip.Id] = resId;
+            var speed = FfmpegBatchLauncher.NormalizeSpeed(clip.Speed);
+            var sourceSpan = Math.Max(0.1, clip.SourceIn + clip.Duration * speed);
+            resources.Add(new XElement("asset",
+                new XAttribute("id", resId),
+                new XAttribute("name", string.IsNullOrWhiteSpace(clip.Name) ? clip.Id : clip.Name),
+                new XAttribute("src", ResolveFileUri(clip.FilePath)),
+                new XAttribute("start", "0s"),
+                new XAttribute("duration", FormatFcpxmlTime(sourceSpan, safeFps)),
+                new XAttribute("hasVideo", clip.TrackIndex == 0 ? "1" : "0"),
+                new XAttribute("hasAudio", "1"),
+                new XAttribute("format", "r1")));
+        }
+
+        var track0 = doc.Clips.Where(c => c.TrackIndex == 0).OrderBy(c => c.StartTime).ToList();
+        var track1 = doc.Clips.Where(c => c.TrackIndex == 1).OrderBy(c => c.StartTime).ToList();
+        var track2 = doc.Clips.Where(c => c.TrackIndex == 2 && !string.IsNullOrWhiteSpace(c.SubtitleText)).OrderBy(c => c.StartTime).ToList();
+
+        var spine = new XElement("spine");
+        double cursor = 0.0;
+        foreach (var clip in track0)
+        {
+            if (clip.StartTime > cursor + 0.001)
+            {
+                var gapDur = clip.StartTime - cursor;
+                spine.Add(new XElement("gap",
+                    new XAttribute("name", "Gap"),
+                    new XAttribute("offset", FormatFcpxmlTime(cursor, safeFps)),
+                    new XAttribute("duration", FormatFcpxmlTime(gapDur, safeFps))));
+            }
+
+            var speed = FfmpegBatchLauncher.NormalizeSpeed(clip.Speed);
+            var assetClip = new XElement("asset-clip",
+                new XAttribute("ref", assetIdByClipId[clip.Id]),
+                new XAttribute("offset", FormatFcpxmlTime(clip.StartTime, safeFps)),
+                new XAttribute("name", string.IsNullOrWhiteSpace(clip.Name) ? clip.Id : clip.Name),
+                new XAttribute("start", FormatFcpxmlTime(clip.SourceIn, safeFps)),
+                new XAttribute("duration", FormatFcpxmlTime(clip.Duration, safeFps)),
+                new XAttribute("tcFormat", "NDF"));
+
+            if (Math.Abs(speed - 1.0) > 1e-3)
+            {
+                var srcOut = clip.SourceIn + clip.Duration * speed;
+                assetClip.Add(new XElement("timeMap",
+                    new XElement("timept",
+                        new XAttribute("time", FormatFcpxmlTime(clip.StartTime, safeFps)),
+                        new XAttribute("value", FormatFcpxmlTime(clip.SourceIn, safeFps)),
+                        new XAttribute("interp", "linear")),
+                    new XElement("timept",
+                        new XAttribute("time", FormatFcpxmlTime(clip.StartTime + clip.Duration, safeFps)),
+                        new XAttribute("value", FormatFcpxmlTime(srcOut, safeFps)),
+                        new XAttribute("interp", "linear"))));
+            }
+
+            spine.Add(assetClip);
+            cursor = Math.Max(cursor, clip.StartTime + clip.Duration);
+        }
+
+        if (track1.Count > 0 || track2.Count > 0)
+        {
+            var anchor = spine.Elements().FirstOrDefault();
+            if (anchor is null)
+            {
+                var maxEnd = doc.Clips.Select(c => c.StartTime + c.Duration).DefaultIfEmpty(1.0).Max();
+                anchor = new XElement("gap",
+                    new XAttribute("name", "Timeline"),
+                    new XAttribute("offset", "0s"),
+                    new XAttribute("duration", FormatFcpxmlTime(maxEnd, safeFps)));
+                spine.Add(anchor);
+            }
+
+            foreach (var audioClip in track1)
+            {
+                anchor.Add(new XElement("asset-clip",
+                    new XAttribute("ref", assetIdByClipId[audioClip.Id]),
+                    new XAttribute("lane", "-1"),
+                    new XAttribute("offset", FormatFcpxmlTime(audioClip.StartTime, safeFps)),
+                    new XAttribute("name", string.IsNullOrWhiteSpace(audioClip.Name) ? audioClip.Id : audioClip.Name),
+                    new XAttribute("start", FormatFcpxmlTime(audioClip.SourceIn, safeFps)),
+                    new XAttribute("duration", FormatFcpxmlTime(audioClip.Duration, safeFps)),
+                    new XAttribute("role", "music")));
+            }
+
+            foreach (var subClip in track2)
+            {
+                anchor.Add(new XElement("title",
+                    new XAttribute("lane", "1"),
+                    new XAttribute("offset", FormatFcpxmlTime(subClip.StartTime, safeFps)),
+                    new XAttribute("name", string.IsNullOrWhiteSpace(subClip.Name) ? subClip.Id : subClip.Name),
+                    new XAttribute("duration", FormatFcpxmlTime(subClip.Duration, safeFps)),
+                    new XElement("text",
+                        new XElement("text-style",
+                            new XAttribute("ref", "ts1"),
+                            subClip.SubtitleText ?? string.Empty))));
+            }
+        }
+
+        var totalDuration = doc.Clips.Select(c => c.StartTime + c.Duration).DefaultIfEmpty(0.0).Max();
+        var fcpxmlDoc = new XDocument(
+            new XDeclaration("1.0", "UTF-8", null),
+            new XElement("fcpxml",
+                new XAttribute("version", "1.10"),
+                resources,
+                new XElement("library",
+                    new XElement("event",
+                        new XAttribute("name", "TDO CUT Export"),
+                        new XElement("project",
+                            new XAttribute("name", projectTitle),
+                            new XElement("sequence",
+                                new XAttribute("format", "r1"),
+                                new XAttribute("duration", FormatFcpxmlTime(totalDuration, safeFps)),
+                                new XAttribute("tcStart", "0s"),
+                                new XAttribute("tcFormat", "NDF"),
+                                new XAttribute("audioLayout", "stereo"),
+                                new XAttribute("audioRate", "48k"),
+                                spine))))));
+
+        using var writer = new Utf8StringWriter(CultureInfo.InvariantCulture);
+        fcpxmlDoc.Save(writer, SaveOptions.None);
+        return writer.ToString();
+    }
+
+    private sealed class Utf8StringWriter(IFormatProvider formatProvider) : StringWriter(formatProvider)
+    {
+        public override Encoding Encoding => Encoding.UTF8;
+    }
+}
+
+public sealed record TdoHostProbeInfo(
+    [property: JsonPropertyName("name")] string Name,
+    [property: JsonPropertyName("runtime")] string Runtime,
+    [property: JsonPropertyName("os")] string Os,
+    [property: JsonPropertyName("architecture")] string Architecture,
+    [property: JsonPropertyName("nativeLibraryLoaded")] bool NativeLibraryLoaded,
+    [property: JsonPropertyName("nativeStatus")] string NativeStatus,
+    [property: JsonPropertyName("ffmpegAvailable")] bool FfmpegAvailable,
+    [property: JsonPropertyName("ffprobeAvailable")] bool FfprobeAvailable
+);
+
+public sealed record TdoClipDiagnostic(
+    [property: JsonPropertyName("id")] string Id,
+    [property: JsonPropertyName("name")] string Name,
+    [property: JsonPropertyName("trackIndex")] int TrackIndex,
+    [property: JsonPropertyName("startTime")] double StartTime,
+    [property: JsonPropertyName("duration")] double Duration,
+    [property: JsonPropertyName("speed")] double Speed,
+    [property: JsonPropertyName("volume")] int Volume,
+    [property: JsonPropertyName("stabilizeLevel")] string? StabilizeLevel,
+    [property: JsonPropertyName("stabilizeZoomFactor")] double StabilizeZoomFactor,
+    [property: JsonPropertyName("atempoStages")] IReadOnlyList<string> AtempoStages,
+    [property: JsonPropertyName("audioFilter")] string? AudioFilter,
+    [property: JsonPropertyName("sourceFileExists")] bool SourceFileExists
+);
+
+public sealed record TdoProjectDiagnostic(
+    [property: JsonPropertyName("isValid")] bool IsValid,
+    [property: JsonPropertyName("errors")] IReadOnlyList<string> Errors,
+    [property: JsonPropertyName("id")] string Id,
+    [property: JsonPropertyName("name")] string Name,
+    [property: JsonPropertyName("aspectRatio")] string AspectRatio,
+    [property: JsonPropertyName("width")] int Width,
+    [property: JsonPropertyName("height")] int Height,
+    [property: JsonPropertyName("totalDurationSec")] double TotalDurationSec,
+    [property: JsonPropertyName("clipCount")] int ClipCount,
+    [property: JsonPropertyName("track0Count")] int Track0Count,
+    [property: JsonPropertyName("track1Count")] int Track1Count,
+    [property: JsonPropertyName("track2Count")] int Track2Count,
+    [property: JsonPropertyName("clips")] IReadOnlyList<TdoClipDiagnostic> Clips
+);
+
+public sealed record TdoDiagnosticReport(
+    [property: JsonPropertyName("host")] TdoHostProbeInfo Host,
+    [property: JsonPropertyName("project")] TdoProjectDiagnostic? Project
+);
+
+public static class HybridDiagnosticInspector
+{
+    private static readonly JsonSerializerOptions PrettyJsonOpts = new()
+    {
+        WriteIndented = true
+    };
+
+    private static bool CheckExecutableOnPath(string command)
+    {
+        try
+        {
+            var pathEnv = Environment.GetEnvironmentVariable("PATH") ?? string.Empty;
+            var dirs = pathEnv.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries);
+            var isWin = OperatingSystem.IsWindows();
+            var candidates = isWin
+                ? new[] { $"{command}.exe", $"{command}.cmd", $"{command}.bat", command }
+                : new[] { command };
+            foreach (var dir in dirs)
+            {
+                foreach (var candidate in candidates)
+                {
+                    if (File.Exists(Path.Combine(dir, candidate)))
+                    {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    public static TdoDiagnosticReport Inspect(string? projectJson = null, bool probeTools = true)
+    {
+        bool nativeLoaded = false;
+        string nativeStatus = "skipped";
+        if (probeTools)
+        {
+            try
+            {
+                nativeLoaded = NativeCppCoreInterop.CoreEngine_InitGpuContext(1920, 1080, 30.0) == 1;
+                nativeStatus = nativeLoaded ? "initialized" : "init_returned_false";
+            }
+            catch (DllNotFoundException)
+            {
+                nativeStatus = "native_library_not_found";
+            }
+            catch (Exception ex)
+            {
+                nativeStatus = $"native_error: {ex.GetType().Name}";
+            }
+        }
+
+        var host = new TdoHostProbeInfo(
+            Name: "TdoCutHost",
+            Runtime: RuntimeInformation.FrameworkDescription,
+            Os: RuntimeInformation.OSDescription,
+            Architecture: RuntimeInformation.ProcessArchitecture.ToString(),
+            NativeLibraryLoaded: nativeLoaded,
+            NativeStatus: nativeStatus,
+            FfmpegAvailable: probeTools && CheckExecutableOnPath("ffmpeg"),
+            FfprobeAvailable: probeTools && CheckExecutableOnPath("ffprobe")
+        );
+
+        TdoProjectDiagnostic? projectDiag = null;
+        if (projectJson is not null)
+        {
+            var (doc, validation) = HybridProjectValidator.ValidateJson(projectJson);
+            var (w, h) = ManagedEdlExporter.ResolveDimensions(doc?.AspectRatio);
+            var clipDiags = (doc?.Clips ?? new List<TdoClipRecord>())
+                .Select(c => new TdoClipDiagnostic(
+                    Id: c.Id,
+                    Name: c.Name,
+                    TrackIndex: c.TrackIndex,
+                    StartTime: c.StartTime,
+                    Duration: c.Duration,
+                    Speed: FfmpegBatchLauncher.NormalizeSpeed(c.Speed),
+                    Volume: c.Volume,
+                    StabilizeLevel: c.StabilizeLevel,
+                    StabilizeZoomFactor: FfmpegBatchLauncher.ComputeStabilizeZoomFactor(c.StabilizeLevel),
+                    AtempoStages: FfmpegBatchLauncher.BuildAtempoFilters(c.Speed),
+                    AudioFilter: FfmpegBatchLauncher.BuildAudioFilterChain(c),
+                    SourceFileExists: !string.IsNullOrWhiteSpace(c.FilePath) && File.Exists(c.FilePath)))
+                .ToList();
+
+            projectDiag = new TdoProjectDiagnostic(
+                IsValid: validation.IsValid,
+                Errors: validation.Errors,
+                Id: doc?.Id ?? string.Empty,
+                Name: doc?.Name ?? string.Empty,
+                AspectRatio: doc?.AspectRatio ?? "16:9",
+                Width: w,
+                Height: h,
+                TotalDurationSec: validation.TotalDurationSec,
+                ClipCount: clipDiags.Count,
+                Track0Count: clipDiags.Count(c => c.TrackIndex == 0),
+                Track1Count: clipDiags.Count(c => c.TrackIndex == 1),
+                Track2Count: clipDiags.Count(c => c.TrackIndex == 2),
+                Clips: clipDiags
+            );
+        }
+
+        return new TdoDiagnosticReport(host, projectDiag);
+    }
+
+    public static string BuildInspectJson(string? projectJson = null, bool probeTools = true)
+    {
+        return JsonSerializer.Serialize(Inspect(projectJson, probeTools), PrettyJsonOpts);
     }
 }
 

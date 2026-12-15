@@ -4721,6 +4721,44 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
               </div>
             </div>
 
+            {/* Social Platform One-Click Export Presets */}
+            <div className="space-y-1.5">
+              <span className="text-[11px] font-semibold text-[#D4D4D8]">
+                {isEn ? 'Quick Social Presets' : 'Cấu hình Nhanh Mạng Xã Hội'}
+              </span>
+              <div className="flex flex-wrap gap-1.5">
+                {(
+                  [
+                    { label: 'TikTok 1080p 60', res: '1080p', f: '60fps', bm: 'higher', fmt: 'mp4', cd: 'h264' },
+                    { label: 'YouTube 1080p', res: '1080p', f: '30fps', bm: 'recommended', fmt: 'mp4', cd: 'h264' },
+                    { label: 'YouTube 4K', res: '4K', f: '60fps', bm: 'higher', fmt: 'mp4', cd: 'h264' },
+                    { label: 'Reels 1080p', res: '1080p', f: '30fps', bm: 'higher', fmt: 'mp4', cd: 'h264' },
+                    { label: 'Nhẹ <25MB', res: '720p', f: '30fps', bm: 'lower', fmt: 'mp4', cd: 'h264' },
+                  ] as const
+                ).map((preset) => (
+                  <button
+                    key={`mob-${preset.label}`}
+                    type="button"
+                    onClick={() => {
+                      setExportVideoChecked(true);
+                      setResolution(preset.res);
+                      setFps(preset.f);
+                      setBitrateMode(preset.bm);
+                      setFormat(preset.fmt);
+                      setCodec(preset.cd);
+                    }}
+                    className={`px-2 py-1 rounded-md text-[10px] font-semibold border cursor-pointer ${
+                      resolution === preset.res && fps === preset.f && bitrateMode === preset.bm && format === preset.fmt
+                        ? 'bg-[#00CAE0]/20 border-[#00CAE0] text-[#00CAE0]'
+                        : 'bg-[#202028] border-[#2C2C36] text-[#D4D4D8]'
+                    }`}
+                  >
+                    {preset.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
             {/* Resolution Segmented Control */}
             <div className="space-y-1.5">
               <span className="text-[11px] font-semibold text-[#D4D4D8]">
@@ -5134,6 +5172,44 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
                   onChange={(e) => setExportPath(e.target.value)}
                   className="col-span-2 px-2.5 py-1.5 bg-[#141418] border border-[#32323C] rounded text-[#A1A1AA] font-mono text-[11px]"
                 />
+              </div>
+            </div>
+
+            {/* Quick Social Platform Export Presets */}
+            <div className="space-y-1.5 pb-3 border-b border-[#2B2B34]">
+              <span className="text-[11px] font-medium text-[#A1A1AA] block">
+                {isEn ? 'One-Click Export Presets:' : 'Mẫu cấu hình Nhanh Nền tảng (1-Click):'}
+              </span>
+              <div className="flex flex-wrap gap-1.5">
+                {(
+                  [
+                    { label: 'TikTok 1080p 60fps', res: '1080p', f: '60fps', bm: 'higher', fmt: 'mp4', cd: 'h264' },
+                    { label: 'YouTube 1080p', res: '1080p', f: '30fps', bm: 'recommended', fmt: 'mp4', cd: 'h264' },
+                    { label: 'YouTube 4K', res: '4K', f: '60fps', bm: 'higher', fmt: 'mp4', cd: 'h264' },
+                    { label: 'Reels 9:16 HQ', res: '1080p', f: '30fps', bm: 'higher', fmt: 'mp4', cd: 'h264' },
+                    { label: 'Nhẹ <25MB', res: '720p', f: '30fps', bm: 'lower', fmt: 'mp4', cd: 'h264' },
+                  ] as const
+                ).map((preset) => (
+                  <button
+                    key={preset.label}
+                    type="button"
+                    onClick={() => {
+                      setExportVideoChecked(true);
+                      setResolution(preset.res);
+                      setFps(preset.f);
+                      setBitrateMode(preset.bm);
+                      setFormat(preset.fmt);
+                      setCodec(preset.cd);
+                    }}
+                    className={`px-2 py-1 rounded text-[10.5px] font-semibold border cursor-pointer transition-colors ${
+                      resolution === preset.res && fps === preset.f && bitrateMode === preset.bm && format === preset.fmt
+                        ? 'bg-[#00CAE0]/20 border-[#00CAE0] text-[#00CAE0]'
+                        : 'bg-[#141418] border-[#32323C] text-[#D4D4D8] hover:border-[#00CAE0]/60'
+                    }`}
+                  >
+                    {preset.label}
+                  </button>
+                ))}
               </div>
             </div>
 

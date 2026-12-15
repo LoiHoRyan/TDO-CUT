@@ -4358,6 +4358,66 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
           </button>
         </div>
       </div>
+
+      {/* Sequence Mini-Map Overview Bar (Bottom Edge Click-to-Jump & Viewport Window) */}
+      {clips.length > 0 && (() => {
+        const seqSpan = Math.max(
+          1,
+          clips.reduce((acc, c) => Math.max(acc, c.startTime + c.duration), 0)
+        );
+        const viewStartSec = Math.max(0, timelineScrollLeft / Math.max(1, pixelsPerSecond));
+        const viewWidthSec = Math.max(
+          0.5,
+          Math.max(0, timelineViewportWidth - TRACK_HEADER_WIDTH) / Math.max(1, pixelsPerSecond)
+        );
+        const vpLeftPct = Math.min(98, (viewStartSec / seqSpan) * 100);
+        const vpWidthPct = Math.max(3, Math.min(100 - vpLeftPct, (viewWidthSec / seqSpan) * 100));
+        return (
+          <div
+            onMouseDown={(e) => {
+              const rect = e.currentTarget.getBoundingClientRect();
+              const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width)));
+              const jumpSec = Number((ratio * seqSpan).toFixed(2));
+              onPlayheadChange(jumpSec);
+              if (scrollContainerRef.current) {
+                scrollContainerRef.current.scrollLeft = Math.max(
+                  0,
+                  jumpSec * pixelsPerSecond - (timelineViewportWidth - TRACK_HEADER_WIDTH) / 2
+                );
+              }
+            }}
+            title={
+              language === 'en'
+                ? 'Timeline Mini-Map — Click anywhere to jump playhead'
+                : 'Bản đồ toàn cảnh Timeline — Bấm để nhảy nhanh đến vị trí'
+            }
+            className={`relative h-2.5 shrink-0 border-t cursor-pointer overflow-hidden ${
+              isLight ? 'bg-[#E2E8F0] border-[#CBD5E1]' : 'bg-[#0E0F13] border-[#24262E]'
+            }`}
+          >
+            {clips.map((c) => {
+              const leftPct = Math.min(100, (c.startTime / seqSpan) * 100);
+              const wPct = Math.max(0.5, Math.min(100 - leftPct, (c.duration / seqSpan) * 100));
+              const topClass = c.trackIndex === 0 ? 'top-0.5 h-1.5 bg-[#00CAE0]/55' : 'bottom-0.5 h-0.5 bg-amber-400/55';
+              return (
+                <span
+                  key={`mm-${c.id}`}
+                  style={{ left: `${leftPct}%`, width: `${wPct}%` }}
+                  className={`absolute rounded-[1px] pointer-events-none ${topClass}`}
+                />
+              );
+            })}
+            <div
+              style={{ left: `${vpLeftPct}%`, width: `${vpWidthPct}%` }}
+              className="absolute inset-y-0 border border-white/55 bg-white/10 pointer-events-none"
+            />
+            <div
+              style={{ left: `${Math.min(100, (playheadSec / seqSpan) * 100)}%` }}
+              className="absolute inset-y-0 w-0.5 bg-rose-400 pointer-events-none"
+            />
+          </div>
+        );
+      })()}
     </section>
   );
 };

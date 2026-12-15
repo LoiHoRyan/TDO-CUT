@@ -78,6 +78,46 @@ class FFmpegEngineTests(unittest.TestCase):
         self.assertIn("00:00:01:00 00:00:04:00 00:00:00:00 00:00:03:00", edl)
         self.assertNotIn("Sub1", edl)
 
+    def test_build_audio_eq_filter_bands(self) -> None:
+        clip = ClipData(
+            clip_id="a1",
+            name="Voice.wav",
+            file_path="voice.wav",
+            track_index=1,
+            start_time=0.0,
+            duration=4.0,
+        )
+        setattr(clip, "eq_low_db", 5.0)
+        setattr(clip, "eq_mid_db", -2.5)
+        setattr(clip, "eq_high_db", 4.0)
+        eq = FFmpegRenderEngine.build_audio_eq_filter(clip)
+        self.assertIn("equalizer=f=120", eq)
+        self.assertIn("g=5.0", eq)
+        self.assertIn("equalizer=f=1000", eq)
+        self.assertIn("equalizer=f=6000", eq)
+
+    def test_build_clip_filter_chain_stabilize_crop(self) -> None:
+        engine = FFmpegRenderEngine()
+        clip = ClipData(
+            clip_id="v_stab",
+            name="Walk.mp4",
+            file_path="walk.mp4",
+            track_index=0,
+            start_time=0.0,
+            duration=2.0,
+        )
+        setattr(clip, "stabilize_level", "most_stable")
+        vf = engine.build_clip_filter_chain(clip, 1920, 1080, inject_micro_noise=False)
+        self.assertIn("crop=iw/1.120:ih/1.120", vf)
+
+    def test_export_youtube_chapters(self) -> None:
+        clips = [
+            ClipData(clip_id="c1", name="01_Intro.mp4", file_path="a.mp4", track_index=0, start_time=0.0, duration=10.0),
+            ClipData(clip_id="c2", name="Demo_Setup.mp4", file_path="b.mp4", track_index=0, start_time=65.0, duration=20.0),
+        ]
+        chapters = FFmpegRenderEngine.export_youtube_chapters(clips)
+        self.assertEqual(chapters, "00:00 01_Intro\n01:05 Demo_Setup\n")
+
 
 if __name__ == "__main__":
     unittest.main()

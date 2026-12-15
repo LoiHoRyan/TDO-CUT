@@ -323,6 +323,89 @@ TDOCUT_API int32_t CoreEngine_ApplyCubeLutRgba(
   return 1;
 }
 
+// Apply cascaded 3-band RBJ biquad EQ (120Hz lowshelf, 1kHz peaking, 6kHz highshelf) to mono/interleaved float PCM.
+TDOCUT_API int32_t CoreEngine_ApplyBiquadEq3Band(
+    float* pcm,
+    int32_t sample_count,
+    double sample_rate,
+    double low_db,
+    double mid_db,
+    double high_db) {
+  if (!pcm || sample_count <= 0 || sample_rate < 8000.0) return 0;
+  constexpr double kPi = 3.14159265358979323846;
+
+  auto runBiquad = [pcm, sample_count](
+                       double b0, double b1, double b2, double a0, double a1, double a2) {
+    const double invA0 = 1.0 / a0;
+    const double nb0 = b0 * invA0;
+    const double nb1 = b1 * invA0;
+    const double nb2 = b2 * invA0;
+    const double na1 = a1 * invA0;
+    const double na2 = a2 * invA0;
+    double x1 = 0.0, x2 = 0.0, y1 = 0.0, y2 = 0.0;
+    for (int32_t i = 0; i < sample_count; ++i) {
+      const double x0 = static_cast<double>(pcm[i]);
+      const double y0 = nb0 * x0 + nb1 * x1 + nb2 * x2 - na1 * y1 - na2 * y2;
+      x2 = x1;
+      x1 = x0;
+      y2 = y1;
+      y1 = y0;
+      pcm[i] = static_cast<float>(std::clamp(y0, -1.0, 1.0));
+    }
+  };
+
+  const double lowGain = std::clamp(low_db, -12.0, 12.0);
+  if (std::abs(lowGain) >= 0.25) {
+    const double A = std::pow(10.0, lowGain / 40.0);
+    const double w0 = 2.0 * kPi * (120.0 / sample_rate);
+    const double cw = std::cos(w0);
+    const double sw = std::sin(w0);
+    const double alpha = sw / std::sqrt(2.0);
+    const double twoSqrtAAlpha = 2.0 * std::sqrt(A) * alpha;
+    runBiquad(
+        A * ((A + 1.0) - (A - 1.0) * cw + twoSqrtAAlpha),
+        2.0 * A * ((A - 1.0) - (A + 1.0) * cw),
+        A * ((A + 1.0) - (A - 1.0) * cw - twoSqrtAAlpha),
+        (A + 1.0) + (A - 1.0) * cw + twoSqrtAAlpha,
+        -2.0 * ((A - 1.0) + (A + 1.0) * cw),
+        (A + 1.0) + (A - 1.0) * cw - twoSqrtAAlpha);
+  }
+
+  const double midGain = std::clamp(mid_db, -12.0, 12.0);
+  if (std::abs(midGain) >= 0.25) {
+    const double A = std::pow(10.0, midGain / 40.0);
+    const double w0 = 2.0 * kPi * (1000.0 / sample_rate);
+    const double cw = std::cos(w0);
+    const double sw = std::sin(w0);
+    const double alpha = sw / 2.0;  // Q = 1.0
+    runBiquad(
+        1.0 + alpha * A,
+        -2.0 * cw,
+        1.0 - alpha * A,
+        1.0 + alpha / A,
+        -2.0 * cw,
+        1.0 - alpha / A);
+  }
+
+  const double highGain = std::clamp(high_db, -12.0, 12.0);
+  if (std::abs(highGain) >= 0.25) {
+    const double A = std::pow(10.0, highGain / 40.0);
+    const double w0 = 2.0 * kPi * std::min(0.45, 6000.0 / sample_rate);
+    const double cw = std::cos(w0);
+    const double sw = std::sin(w0);
+    const double alpha = sw / std::sqrt(2.0);
+    const double twoSqrtAAlpha = 2.0 * std::sqrt(A) * alpha;
+    runBiquad(
+        A * ((A + 1.0) + (A - 1.0) * cw + twoSqrtAAlpha),
+        -2.0 * A * ((A - 1.0) + (A + 1.0) * cw),
+        A * ((A + 1.0) + (A - 1.0) * cw - twoSqrtAAlpha),
+        (A + 1.0) - (A - 1.0) * cw + twoSqrtAAlpha,
+        2.0 * ((A - 1.0) - (A + 1.0) * cw),
+        (A + 1.0) - (A - 1.0) * cw - twoSqrtAAlpha);
+  }
+  return 1;
+}
+
 TDOCUT_API void CoreEngine_FreeBuffer(void* ptr) {
   if (ptr) {
     std::free(ptr);

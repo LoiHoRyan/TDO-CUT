@@ -79,6 +79,8 @@ import {
   nudgeClipsByFrames,
   computeSequenceDiagnostics,
   compactSequenceRemoveGaps,
+  resolveOverlappingSubtitles,
+  buildKeyframePresetSequence,
   TimelineClip,
 } from './timelineEngine';
 
@@ -2279,6 +2281,22 @@ test('computeSequenceDiagnostics & compactSequenceRemoveGaps summarize tracks an
   const compacted = compactSequenceRemoveGaps(clips, { 3: true });
   assert.equal(compacted[1].startTime, 2);
   assert.equal(compacted[2].startTime, 4, 'Locked track 3 keeps original startTime');
+});
+
+test('resolveOverlappingSubtitles eliminates overlaps & buildKeyframePresetSequence spans clip duration', () => {
+  const subs = [
+    createDefaultClip({ id: 's1', name: 'Sub 1', trackIndex: 2, startTime: 0, duration: 3.0, subtitleText: 'Câu 1' }),
+    createDefaultClip({ id: 's2', name: 'Sub 2', trackIndex: 2, startTime: 2.0, duration: 2.5, subtitleText: 'Câu 2' }),
+  ];
+  const resolved = resolveOverlappingSubtitles(subs);
+  assert.equal(resolved.adjustedCount, 1);
+  assert.ok(resolved.clips[0].startTime + resolved.clips[0].duration <= resolved.clips[1].startTime);
+
+  const kfs = buildKeyframePresetSequence('ken_burns_in', 4.0, 100);
+  assert.equal(kfs.length, 2);
+  assert.equal(kfs[0].scale, 100);
+  assert.equal(kfs[1].scale, 118);
+  assert.equal(kfs[1].timeOffset, 4.0);
 });
 
 

@@ -1,0 +1,11 @@
+node_modules
+dist
+.git
+.env
+.env.*
+!.env.example
+*.log
+python_src/__pycache__
+native/csharp/bin
+native/csharp/obj
+public/assets/temp

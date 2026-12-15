@@ -9,61 +9,76 @@ export interface SfxLibraryItem {
   category: string;
   subCat: 'bgm' | 'sfx' | 'tiktok' | 'meme' | 'youtube';
   durationSec: number;
+  assetUrl?: string;
+  peakOffsetSec?: number;
+  defaultLufsDb?: number;
+  isRealAudio?: boolean;
 }
 
 export const SFX_LIBRARY: SfxLibraryItem[] = [
-  // YOUTUBE, TIKTOK, IG, FB & UI SFX (15 items)
-  { id: 'youtube_subscribe_bell', label: 'Chuông Đăng Ký YouTube (Sub & Bell)', category: 'YouTube / Social', subCat: 'youtube', durationSec: 1.2 },
-  { id: 'youtube_like_pop', label: 'Thả Tim / Like Pop (TikTok / IG / FB)', category: 'TikTok / IG / FB', subCat: 'youtube', durationSec: 0.55 },
-  { id: 'notification_ig', label: 'Thông Báo Tin Nhắn (IG / Messenger)', category: 'Social Ping', subCat: 'youtube', durationSec: 0.85 },
-  { id: 'ding', label: 'Chuông Tinh! (Crystal Ding)', category: 'UI / Pop', subCat: 'sfx', durationSec: 1.0 },
-  { id: 'beep', label: 'Tiếng Bíp Kiểm Duyệt (Censor Beep)', category: 'Broadcast', subCat: 'sfx', durationSec: 0.7 },
-  { id: 'pop_bubble', label: 'Bong Bóng Nổ (Pop Bubble)', category: 'UI / Pop', subCat: 'sfx', durationSec: 0.5 },
-  { id: 'mouse_click', label: 'Click Chuột Gaming (Double Click)', category: 'UI / Tech', subCat: 'sfx', durationSec: 0.45 },
-  { id: 'camera_shutter', label: 'Chụp Ảnh Máy Cơ (Camera Shutter)', category: 'Vlog SFX', subCat: 'sfx', durationSec: 0.65 },
-  { id: 'keyboard_type', label: 'Gõ Bàn Phím Cơ (Mechanical Typing)', category: 'Tech SFX', subCat: 'sfx', durationSec: 1.5 },
-  { id: 'whoosh', label: 'Whoosh Chuyển Cảnh Nhanh', category: 'Transition SFX', subCat: 'sfx', durationSec: 1.0 },
-  { id: 'swish_fast', label: 'Vút Gió Nhanh (Fast Swish)', category: 'Transition SFX', subCat: 'sfx', durationSec: 0.65 },
-  { id: 'sword_slash', label: 'Chém Kiếm Kim Loại (Sword Slash)', category: 'Action SFX', subCat: 'sfx', durationSec: 0.9 },
-  { id: 'glitch_cyber', label: 'Nhiễu Sóng Điện Tử (Cyber Glitch)', category: 'Sci-Fi SFX', subCat: 'sfx', durationSec: 1.0 },
-  { id: 'victory_chime', label: 'Chiến Thắng / Level Up (Game Chime)', category: 'Gaming SFX', subCat: 'youtube', durationSec: 1.5 },
-  { id: 'timer_tick', label: 'Đồng Hồ Đếm Ngược (Tick-Tock)', category: 'Game Show', subCat: 'sfx', durationSec: 1.6 },
+  // REAL BUNDLED ACOUSTIC & CREATOR FOLEY PACK (/assets/sfx/*.mp3)
+  { id: 'pop_bubble', label: 'Pop Bong Bóng Thật (Crisp Pop)', category: 'Real Foley', subCat: 'sfx', durationSec: 0.48, assetUrl: '/assets/sfx/pop-bubble.mp3', peakOffsetSec: 0.04, defaultLufsDb: -9, isRealAudio: true },
+  { id: 'mouse_click', label: 'Click Chuột Cơ Thật (Mouse Click)', category: 'Real Foley', subCat: 'sfx', durationSec: 0.42, assetUrl: '/assets/sfx/mouse-click.mp3', peakOffsetSec: 0.03, defaultLufsDb: -9, isRealAudio: true },
+  { id: 'camera_shutter', label: 'Chụp Ảnh Máy Cơ Thật (Shutter)', category: 'Real Foley', subCat: 'sfx', durationSec: 0.55, assetUrl: '/assets/sfx/camera-shutter.mp3', peakOffsetSec: 0.06, defaultLufsDb: -9, isRealAudio: true },
+  { id: 'whoosh', label: 'Whoosh Gió Mịn (Crisp Air Whoosh)', category: 'Transition SFX', subCat: 'sfx', durationSec: 0.72, assetUrl: '/assets/sfx/whoosh-fast.mp3', peakOffsetSec: 0.28, defaultLufsDb: -10, isRealAudio: true },
+  { id: 'swish_fast', label: 'Vút Chuyển Cảnh Sâu (Deep Whoosh)', category: 'Transition SFX', subCat: 'sfx', durationSec: 1.15, assetUrl: '/assets/sfx/whoosh-deep.mp3', peakOffsetSec: 0.42, defaultLufsDb: -10, isRealAudio: true },
+  { id: 'whoosh_air', label: 'Whoosh Xoáy Khí (Air Swish)', category: 'Transition SFX', subCat: 'sfx', durationSec: 0.85, assetUrl: '/assets/sfx/whoosh-air.mp3', peakOffsetSec: 0.34, defaultLufsDb: -10, isRealAudio: true },
+  { id: 'paper_slide', label: 'Lật Giấy Sột Soạt (Paper Turn)', category: 'Real Foley', subCat: 'sfx', durationSec: 1.35, assetUrl: '/assets/sfx/paper-slide.mp3', peakOffsetSec: 0.18, defaultLufsDb: -11, isRealAudio: true },
+  { id: 'paper_fold', label: 'Gấp Giấy Nhanh (Paper Snap)', category: 'Real Foley', subCat: 'sfx', durationSec: 0.78, assetUrl: '/assets/sfx/paper-fold.mp3', peakOffsetSec: 0.12, defaultLufsDb: -10, isRealAudio: true },
+  { id: 'finger_snap', label: 'Búng Tay Chuyển Cảnh (Snap)', category: 'Real Foley', subCat: 'sfx', durationSec: 0.45, assetUrl: '/assets/sfx/finger-snap.mp3', peakOffsetSec: 0.04, defaultLufsDb: -8, isRealAudio: true },
+  { id: 'pc_boot', label: 'Bật Nguồn Máy Tính (PC Boot Chime)', category: 'Tech SFX', subCat: 'sfx', durationSec: 0.72, assetUrl: '/assets/sfx/pc-boot.mp3', peakOffsetSec: 0.08, defaultLufsDb: -10, isRealAudio: true },
+  { id: 'loading_ui', label: 'Tải Dữ Liệu UI (Digital Loading)', category: 'Tech SFX', subCat: 'sfx', durationSec: 1.65, assetUrl: '/assets/sfx/loading-ui.mp3', peakOffsetSec: 0.35, defaultLufsDb: -11, isRealAudio: true },
+  { id: 'timer_tick', label: 'Kim Đồng Hồ Tích Tắc (Real Clock)', category: 'Real Foley', subCat: 'sfx', durationSec: 1.65, assetUrl: '/assets/sfx/clock-tick.mp3', peakOffsetSec: 0.05, defaultLufsDb: -11, isRealAudio: true },
+  { id: 'cash_register', label: 'Tiền Về Tài Khoản (ATM Withdraw)', category: 'Viral / Sales', subCat: 'tiktok', durationSec: 0.75, assetUrl: '/assets/sfx/cash-register.mp3', peakOffsetSec: 0.12, defaultLufsDb: -9, isRealAudio: true },
+  { id: 'punch_impact', label: 'Cú Đấm Va Chạm Mạnh (Punch Hit)', category: 'Action SFX', subCat: 'sfx', durationSec: 0.65, assetUrl: '/assets/sfx/punch-impact.mp3', peakOffsetSec: 0.03, defaultLufsDb: -8, isRealAudio: true },
+  { id: 'meme_bonk', label: 'Cốc Tre Hài Hước (Bamboo Bonk)', category: 'Meme / Comedy', subCat: 'meme', durationSec: 0.95, assetUrl: '/assets/sfx/bamboo-bonk.mp3', peakOffsetSec: 0.05, defaultLufsDb: -9, isRealAudio: true },
+  { id: 'wrong_buzzer', label: 'Nope! Từ Chối Hài (Nope SFX)', category: 'Meme / Comedy', subCat: 'meme', durationSec: 1.05, assetUrl: '/assets/sfx/nope-buzzer.mp3', peakOffsetSec: 0.08, defaultLufsDb: -9, isRealAudio: true },
+  { id: 'bottle_cork', label: 'Bật Nút Chai Pop (Bottle Cork)', category: 'Real Foley', subCat: 'meme', durationSec: 0.85, assetUrl: '/assets/sfx/bottle-cork.mp3', peakOffsetSec: 0.1, defaultLufsDb: -9, isRealAudio: true },
+  { id: 'cartoon_swish', label: 'Vút Hoạt Hình (Cartoon Zip)', category: 'Transition SFX', subCat: 'tiktok', durationSec: 0.85, assetUrl: '/assets/sfx/cartoon-swish.mp3', peakOffsetSec: 0.25, defaultLufsDb: -9, isRealAudio: true },
+  { id: 'crowd_cheer', label: 'Vỗ Tay Khán Giả Thật (Applause)', category: 'Show / Viral', subCat: 'tiktok', durationSec: 2.35, assetUrl: '/assets/sfx/crowd-applause.mp3', peakOffsetSec: 0.35, defaultLufsDb: -12, isRealAudio: true },
+  { id: 'crowd_wow', label: 'Khán Giả Ồ Ngạc Nhiên (Wow Crowd)', category: 'Show / Viral', subCat: 'meme', durationSec: 1.75, assetUrl: '/assets/sfx/crowd-wow.mp3', peakOffsetSec: 0.22, defaultLufsDb: -11, isRealAudio: true },
+  // YOUTUBE, TIKTOK, IG, FB & UI SFX
+  { id: 'youtube_subscribe_bell', label: 'Chuông Đăng Ký YouTube (Sub & Bell)', category: 'YouTube / Social', subCat: 'youtube', durationSec: 1.2, peakOffsetSec: 0.16, defaultLufsDb: -10 },
+  { id: 'youtube_like_pop', label: 'Thả Tim / Like Pop (TikTok / IG / FB)', category: 'TikTok / IG / FB', subCat: 'youtube', durationSec: 0.55, peakOffsetSec: 0.04, defaultLufsDb: -10 },
+  { id: 'notification_ig', label: 'Thông Báo Tin Nhắn (IG / Messenger)', category: 'Social Ping', subCat: 'youtube', durationSec: 0.85, peakOffsetSec: 0.06, defaultLufsDb: -10 },
+  { id: 'ding', label: 'Chuông Tinh! (Crystal Ding)', category: 'UI / Pop', subCat: 'sfx', durationSec: 1.0, peakOffsetSec: 0.03, defaultLufsDb: -10 },
+  { id: 'beep', label: 'Tiếng Bíp Kiểm Duyệt (Censor Beep)', category: 'Broadcast', subCat: 'sfx', durationSec: 0.7, peakOffsetSec: 0.02, defaultLufsDb: -12 },
+  { id: 'keyboard_type', label: 'Gõ Bàn Phím Cơ (Mechanical Typing)', category: 'Tech SFX', subCat: 'sfx', durationSec: 1.5, peakOffsetSec: 0.05, defaultLufsDb: -11 },
+  { id: 'sword_slash', label: 'Chém Kiếm Kim Loại (Sword Slash)', category: 'Action SFX', subCat: 'sfx', durationSec: 0.9, peakOffsetSec: 0.12, defaultLufsDb: -9 },
+  { id: 'glitch_cyber', label: 'Nhiễu Sóng Điện Tử (Cyber Glitch)', category: 'Sci-Fi SFX', subCat: 'sfx', durationSec: 1.0, peakOffsetSec: 0.15, defaultLufsDb: -10 },
+  { id: 'victory_chime', label: 'Chiến Thắng / Level Up (Game Chime)', category: 'Gaming SFX', subCat: 'youtube', durationSec: 1.5, peakOffsetSec: 0.14, defaultLufsDb: -10 },
 
-  // MEME, TIẾNG CƯỜI & PHẢN ỨNG (14 items)
-  { id: 'bassdrop', label: 'Vine Boom / Bass Drop Cực Mạnh', category: 'Meme / TikTok', subCat: 'meme', durationSec: 1.6 },
-  { id: 'meme_laugh_chuckle', label: 'Tiếng Cười Khúc Khích (Meme Chuckle)', category: 'Tiếng Cười / Meme', subCat: 'meme', durationSec: 1.4 },
-  { id: 'meme_laugh_crowd', label: 'Tiếng Cười Vỡ Òa (Sitcom Laugh)', category: 'Tiếng Cười / Show', subCat: 'meme', durationSec: 2.0 },
-  { id: 'meme_bruh', label: 'Bruh! Trầm Lắng Hài Hước', category: 'Meme Voice FX', subCat: 'meme', durationSec: 0.9 },
-  { id: 'meme_bonk', label: 'Bonk! Gõ Đầu Hài Hước', category: 'Meme / Comedy', subCat: 'meme', durationSec: 0.65 },
-  { id: 'meme_rimshot', label: 'Ba-Dum-Tss! (Trống Hài Kịch)', category: 'Meme / Comedy', subCat: 'meme', durationSec: 1.2 },
-  { id: 'meme_sad_trombone', label: 'Thất Bại (Sad Trombone Wah-Wah)', category: 'Meme / Fail', subCat: 'meme', durationSec: 2.0 },
-  { id: 'meme_crickets', label: 'Dế Kêu Im Lặng (Awkward Crickets)', category: 'Meme / Comedy', subCat: 'meme', durationSec: 1.8 },
-  { id: 'wrong_buzzer', label: 'Sai Rồi! (Game Show Buzzer)', category: 'Game Show / Meme', subCat: 'meme', durationSec: 0.95 },
-  { id: 'funny_boing', label: 'Lò Xo Boing Hài Hước', category: 'Meme / Comedy', subCat: 'meme', durationSec: 1.0 },
-  { id: 'horn_air', label: 'Kèn Cổ Vũ MLG (Air Horn)', category: 'Hype / Meme', subCat: 'tiktok', durationSec: 1.4 },
-  { id: 'record_scratch', label: 'Chà Đĩa Đứng Hình (Record Scratch)', category: 'Comedy Cut', subCat: 'tiktok', durationSec: 0.9 },
-  { id: 'cash_register', label: 'Tiền Về Tài Khoản (Cha-Ching!)', category: 'Viral / Sales', subCat: 'tiktok', durationSec: 1.2 },
-  { id: 'crowd_cheer', label: 'Tiếng Vỗ Tay Reo Hò (Applause)', category: 'Show / Viral', subCat: 'tiktok', durationSec: 2.2 },
+  // MEME & PHẢN ỨNG
+  { id: 'bassdrop', label: 'Vine Boom / Bass Drop Cực Mạnh', category: 'Meme / TikTok', subCat: 'meme', durationSec: 1.6, peakOffsetSec: 0.05, defaultLufsDb: -8 },
+  { id: 'meme_laugh_chuckle', label: 'Tiếng Cười Khúc Khích (Meme Chuckle)', category: 'Tiếng Cười / Meme', subCat: 'meme', durationSec: 1.4, peakOffsetSec: 0.1, defaultLufsDb: -11 },
+  { id: 'meme_laugh_crowd', label: 'Tiếng Cười Vỡ Òa (Sitcom Laugh)', category: 'Tiếng Cười / Show', subCat: 'meme', durationSec: 2.0, peakOffsetSec: 0.25, defaultLufsDb: -12 },
+  { id: 'meme_bruh', label: 'Bruh! Trầm Lắng Hài Hước', category: 'Meme Voice FX', subCat: 'meme', durationSec: 0.9, peakOffsetSec: 0.08, defaultLufsDb: -10 },
+  { id: 'meme_rimshot', label: 'Ba-Dum-Tss! (Trống Hài Kịch)', category: 'Meme / Comedy', subCat: 'meme', durationSec: 1.2, peakOffsetSec: 0.36, defaultLufsDb: -10 },
+  { id: 'meme_sad_trombone', label: 'Thất Bại (Sad Trombone Wah-Wah)', category: 'Meme / Fail', subCat: 'meme', durationSec: 2.0, peakOffsetSec: 0.08, defaultLufsDb: -11 },
+  { id: 'meme_crickets', label: 'Dế Kêu Im Lặng (Awkward Crickets)', category: 'Meme / Comedy', subCat: 'meme', durationSec: 1.8, peakOffsetSec: 0.1, defaultLufsDb: -14 },
+  { id: 'funny_boing', label: 'Lò Xo Boing Hài Hước', category: 'Meme / Comedy', subCat: 'meme', durationSec: 1.0, peakOffsetSec: 0.06, defaultLufsDb: -10 },
+  { id: 'horn_air', label: 'Kèn Cổ Vũ MLG (Air Horn)', category: 'Hype / Meme', subCat: 'tiktok', durationSec: 1.4, peakOffsetSec: 0.05, defaultLufsDb: -10 },
+  { id: 'record_scratch', label: 'Chà Đĩa Đứng Hình (Record Scratch)', category: 'Comedy Cut', subCat: 'tiktok', durationSec: 0.9, peakOffsetSec: 0.12, defaultLufsDb: -9 },
 
-  // SOUND HOOK & CAO TRÀO MỞ ĐẦU VIDEO (6 items)
-  { id: 'suspense_riser', label: 'Cao Trào Hook (Cinematic Riser)', category: 'Sound Hook', subCat: 'tiktok', durationSec: 2.5 },
-  { id: 'hook_sub_impact', label: 'Cú Đập Mở Đầu Hook (Sub Impact)', category: 'Sound Hook', subCat: 'tiktok', durationSec: 1.5 },
-  { id: 'hook_reverse_cymbal', label: 'Chũm Chọe Ngược (Reverse Cymbal)', category: 'Sound Hook', subCat: 'tiktok', durationSec: 1.8 },
-  { id: 'hook_heartbeat', label: 'Nhịp Tim Hồi Hộp (Heartbeat)', category: 'Sound Hook', subCat: 'tiktok', durationSec: 1.8 },
-  { id: 'hook_siren', label: 'Cảnh Báo Khẩn Cấp (Alert Siren)', category: 'Sound Hook', subCat: 'tiktok', durationSec: 1.5 },
-  { id: 'dramatic_dun', label: 'Đứng Tim! (Dun-Dun-Dun!)', category: 'Sound Hook', subCat: 'meme', durationSec: 1.6 },
+  // SOUND HOOK & CAO TRÀO MỞ ĐẦU VIDEO
+  { id: 'suspense_riser', label: 'Cao Trào Hook (Cinematic Riser)', category: 'Sound Hook', subCat: 'tiktok', durationSec: 2.5, peakOffsetSec: 2.35, defaultLufsDb: -9 },
+  { id: 'hook_sub_impact', label: 'Cú Đập Mở Đầu Hook (Sub Impact)', category: 'Sound Hook', subCat: 'tiktok', durationSec: 1.5, peakOffsetSec: 0.04, defaultLufsDb: -8 },
+  { id: 'hook_reverse_cymbal', label: 'Chũm Chọe Ngược (Reverse Cymbal)', category: 'Sound Hook', subCat: 'tiktok', durationSec: 1.8, peakOffsetSec: 1.72, defaultLufsDb: -10 },
+  { id: 'hook_heartbeat', label: 'Nhịp Tim Hồi Hộp (Heartbeat)', category: 'Sound Hook', subCat: 'tiktok', durationSec: 1.8, peakOffsetSec: 0.08, defaultLufsDb: -10 },
+  { id: 'hook_siren', label: 'Cảnh Báo Khẩn Cấp (Alert Siren)', category: 'Sound Hook', subCat: 'tiktok', durationSec: 1.5, peakOffsetSec: 0.25, defaultLufsDb: -11 },
+  { id: 'dramatic_dun', label: 'Đứng Tim! (Dun-Dun-Dun!)', category: 'Sound Hook', subCat: 'meme', durationSec: 1.6, peakOffsetSec: 0.72, defaultLufsDb: -9 },
 
-  // BGM — NHẠC NỀN STUDIO (10 bài khác biệt hoàn toàn về giai điệu & nhịp)
-  { id: 'bgm_lofi', label: 'BGM Lo-Fi Chill Quán Cà Phê', category: 'Nhạc nền BGM', subCat: 'bgm', durationSec: 8.0 },
-  { id: 'bgm_phonk', label: 'BGM Drift Phonk Bass Căng (TikTok)', category: 'Nhạc nền BGM', subCat: 'bgm', durationSec: 6.5 },
-  { id: 'bgm_cinematic', label: 'BGM Điện Ảnh Hùng Tráng (Epic Trailer)', category: 'Nhạc nền BGM', subCat: 'bgm', durationSec: 9.0 },
-  { id: 'bgm_upbeat', label: 'BGM Vlog Du Lịch Tươi Sáng', category: 'Nhạc nền BGM', subCat: 'bgm', durationSec: 7.5 },
-  { id: 'bgm_cyber', label: 'BGM Cyberpunk Synthwave 2077', category: 'Nhạc nền BGM', subCat: 'bgm', durationSec: 8.0 },
-  { id: 'bgm_corporate', label: 'BGM Công Nghệ & Review Sản Phẩm', category: 'Nhạc nền BGM', subCat: 'bgm', durationSec: 7.0 },
-  { id: 'bgm_piano', label: 'BGM Piano Cảm Xúc Sâu Lắng', category: 'Nhạc nền BGM', subCat: 'bgm', durationSec: 8.5 },
-  { id: 'bgm_trap', label: 'BGM Trap Beat Năng Động (Shorts/Reels)', category: 'Nhạc nền BGM', subCat: 'bgm', durationSec: 7.0 },
-  { id: 'bgm_acoustic', label: 'BGM Acoustic Guitar Nhẹ Nhàng (Vlog)', category: 'Nhạc nền BGM', subCat: 'bgm', durationSec: 8.0 },
-  { id: 'bgm_podcast', label: 'BGM Podcast Trò Chuyện Ấm Áp', category: 'Nhạc nền BGM', subCat: 'bgm', durationSec: 8.0 },
+  // BGM — NHẠC NỀN STUDIO (8-BAR EVOLVING CHORD PROGRESSIONS)
+  { id: 'bgm_lofi', label: 'BGM Lo-Fi Chill Quán Cà Phê', category: 'Nhạc nền BGM', subCat: 'bgm', durationSec: 12.0, defaultLufsDb: -20 },
+  { id: 'bgm_phonk', label: 'BGM Drift Phonk Bass Căng (TikTok)', category: 'Nhạc nền BGM', subCat: 'bgm', durationSec: 10.0, defaultLufsDb: -18 },
+  { id: 'bgm_cinematic', label: 'BGM Điện Ảnh Hùng Tráng (Epic Trailer)', category: 'Nhạc nền BGM', subCat: 'bgm', durationSec: 12.0, defaultLufsDb: -18 },
+  { id: 'bgm_upbeat', label: 'BGM Vlog Du Lịch Tươi Sáng', category: 'Nhạc nền BGM', subCat: 'bgm', durationSec: 11.0, defaultLufsDb: -19 },
+  { id: 'bgm_cyber', label: 'BGM Cyberpunk Synthwave 2077', category: 'Nhạc nền BGM', subCat: 'bgm', durationSec: 12.0, defaultLufsDb: -19 },
+  { id: 'bgm_corporate', label: 'BGM Công Nghệ & Review Sản Phẩm', category: 'Nhạc nền BGM', subCat: 'bgm', durationSec: 11.0, defaultLufsDb: -21 },
+  { id: 'bgm_piano', label: 'BGM Piano Cảm Xúc Sâu Lắng', category: 'Nhạc nền BGM', subCat: 'bgm', durationSec: 12.0, defaultLufsDb: -21 },
+  { id: 'bgm_trap', label: 'BGM Trap Beat Năng Động (Shorts/Reels)', category: 'Nhạc nền BGM', subCat: 'bgm', durationSec: 10.5, defaultLufsDb: -18 },
+  { id: 'bgm_acoustic', label: 'BGM Acoustic Guitar Nhẹ Nhàng (Vlog)', category: 'Nhạc nền BGM', subCat: 'bgm', durationSec: 12.0, defaultLufsDb: -21 },
+  { id: 'bgm_podcast', label: 'BGM Podcast Trò Chuyện Ấm Áp', category: 'Nhạc nền BGM', subCat: 'bgm', durationSec: 12.0, defaultLufsDb: -23 },
 ];
 
 // Deterministic pseudo-random noise helper so every synthesis is reproducible and crisp
@@ -72,14 +87,26 @@ function fastNoise(idx: number): number {
   return (x - Math.floor(x)) * 2 - 1;
 }
 
-function synthesizeSamples(type: SfxPresetType, sampleRate: number, duration: number): Float32Array {
+export function synthesizeSamples(
+  type: SfxPresetType,
+  sampleRate: number,
+  duration: number,
+  variationSeed: number = 0
+): Float32Array {
   const numSamples = Math.floor(sampleRate * duration);
   const out = new Float32Array(numSamples);
+
+  // Subtle natural pitch & timbre jitter across repeated triggers (eliminates robotic uniformity)
+  const seedMod = variationSeed % 7;
+  const pitchRatio = variationSeed === 0 ? 1 : 0.96 + seedMod * 0.014;
 
   // Pre-track phase accumulators for smooth FM / pitch sweeps
   let phase1 = 0;
   let lpState = 0;
   let bpState = 0;
+  const roomDelaySamples = Math.max(120, Math.round(sampleRate * 0.028));
+  const roomBuf = new Float32Array(roomDelaySamples);
+  let roomIdx = 0;
 
   for (let i = 0; i < numSamples; i++) {
     const t = i / sampleRate;
@@ -281,18 +308,20 @@ function synthesizeSamples(type: SfxPresetType, sampleRate: number, duration: nu
       lpState = lpState * 0.72 + n * 0.28;
       s = lpState * 1.9 * env;
     } else if (type.startsWith('bgm_')) {
-      // Distinct multi-layered studio BGM loops!
+      // Non-repeating 8-bar evolving studio BGM engine (A/B section harmony + counter-melody + room tail)
       const beatLen =
         type === 'bgm_phonk' || type === 'bgm_trap'
           ? 0.42
           : type === 'bgm_cyber' || type === 'bgm_upbeat'
           ? 0.48
-          : 0.6;
+          : 0.58;
       const beatIdx = Math.floor(t / beatLen);
       const dt = t - beatIdx * beatLen;
-      const chordIdx = Math.floor(beatIdx / 2) % 4;
+      const barIdx = Math.floor(beatIdx / 4) % 8; // 8-bar phrase so motif does not loop rigidly every bar
+      const chordIdx = barIdx % 4;
+      const isSectionB = barIdx >= 4;
 
-      const chordRoots =
+      const progA =
         type === 'bgm_phonk'
           ? [130.81, 155.56, 116.54, 130.81]
           : type === 'bgm_cinematic'
@@ -302,36 +331,77 @@ function synthesizeSamples(type: SfxPresetType, sampleRate: number, duration: nu
           : type === 'bgm_cyber'
           ? [146.83, 174.61, 196.0, 220.0]
           : [220.0, 174.61, 261.63, 196.0];
+      const progB =
+        type === 'bgm_piano' || type === 'bgm_acoustic'
+          ? [293.66, 246.94, 196.0, 261.63]
+          : [progA[0] * 1.122, progA[1] * 1.122, progA[2], progA[3] * 1.059];
 
-      const root = chordRoots[chordIdx];
+      const root = (isSectionB ? progB[chordIdx] : progA[chordIdx]) * pitchRatio;
+      const groove = (beatIdx % 4 === 0 || beatIdx % 4 === 2) || (isSectionB && beatIdx % 4 === 3);
       const kick =
         (type === 'bgm_phonk' || type === 'bgm_trap' || type === 'bgm_cyber' || type === 'bgm_upbeat') &&
+        groove &&
         dt < 0.14
-          ? Math.sin(2 * Math.PI * (110 * Math.exp(-dt * 24) + 38) * dt) * Math.exp(-dt * 16) * 0.55
+          ? Math.sin(2 * Math.PI * (112 * Math.exp(-dt * 24) + 38) * dt) * Math.exp(-dt * 15) * 0.48
           : 0;
       const hat =
-        (type === 'bgm_trap' || type === 'bgm_phonk') && (dt % (beatLen / 2)) < 0.03
-          ? fastNoise(i) * 0.16
+        (type === 'bgm_trap' || type === 'bgm_phonk' || type === 'bgm_cyber') &&
+        (dt % (beatLen / 2)) < 0.028
+          ? fastNoise(i + seedMod * 37) * 0.11 * (beatIdx % 2 === 0 ? 1 : 0.65)
           : 0;
+
+      // Warm detuned harmonic voicing + passing tone melody
+      const filterSwirl = 0.72 + 0.28 * Math.sin(2 * Math.PI * (t / Math.max(2, duration)));
       const pad =
-        (Math.sin(2 * Math.PI * root * t) +
-          0.6 * Math.sin(2 * Math.PI * root * 1.5 * t) +
-          0.4 * Math.sin(2 * Math.PI * root * 1.25 * t)) *
-        0.16;
-      const arpFreq = root * (beatIdx % 2 === 0 ? 2 : 3);
-      const arp = Math.sin(2 * Math.PI * arpFreq * t) * Math.exp(-dt * 5.5) * 0.24;
+        (Math.sin(2 * Math.PI * root * t) * 0.55 +
+          Math.sin(2 * Math.PI * root * 1.498 * t) * 0.35 +
+          Math.sin(2 * Math.PI * root * (isSectionB ? 1.189 : 1.2599) * t) * 0.25) *
+        0.15 *
+        filterSwirl;
+
+      const scaleMultipliers = isSectionB ? [2, 2.5, 3, 2.25] : [2, 2.25, 2.67, 3];
+      const melodyMul = scaleMultipliers[(beatIdx + barIdx) % scaleMultipliers.length];
+      const arpFreq = root * melodyMul;
+      const arp = Math.sin(2 * Math.PI * arpFreq * t) * Math.exp(-dt * 5.8) * 0.2;
+
+      const dry = kick + hat + pad + arp;
+      const wet = roomBuf[roomIdx] * 0.22;
+      roomBuf[roomIdx] = dry * 0.65 + roomBuf[roomIdx] * 0.32;
+      roomIdx = (roomIdx + 1) % roomDelaySamples;
 
       const fade = t < 0.15 ? t / 0.15 : t > duration - 0.35 ? Math.max(0, (duration - t) / 0.35) : 1;
-      s = (kick + hat + pad + arp) * fade;
+      s = (dry + wet) * fade;
     } else {
       const env = Math.sin(Math.PI * progress);
-      s = fastNoise(i) * 0.45 * env;
+      s = fastNoise(i + seedMod * 19) * 0.45 * env;
     }
 
     out[i] = Math.max(-0.98, Math.min(0.98, s));
   }
 
   return out;
+}
+
+/**
+ * Sound cue timing & LUFS mix constants aligned with AnimationStudio reference levels.
+ */
+export const SOUND_CUE_DEFAULTS = {
+  targetMasterLufs: -14,
+  sfxGainDb: -9,
+  musicBedGainDb: -22,
+  minSpeechGapSec: 0.25,
+};
+
+/**
+ * Computes exact timeline startTime for an SFX so its transient peak (rather than silent lead-in onset)
+ * aligns squarely with a visual cut or animation impact frame.
+ */
+export function alignSfxStartToImpactTime(
+  impactTimeSec: number,
+  item: Pick<SfxLibraryItem, 'peakOffsetSec'>
+): number {
+  const peakOffset = Math.max(0, item.peakOffsetSec ?? 0);
+  return Math.max(0, Number((impactTimeSec - peakOffset).toFixed(3)));
 }
 
 export interface AudioDspOptions {
@@ -697,7 +767,9 @@ class WebAudioEngine {
   }
 
   private sfxBlobUrlCache = new Map<string, string>();
+  private decodedBufferCache = new Map<string, AudioBuffer>();
   private activeSfxSource: AudioBufferSourceNode | null = null;
+  private triggerVariationCounter = 0;
 
   public stopSfxPreview(): void {
     if (this.activeSfxSource) {
@@ -711,53 +783,87 @@ class WebAudioEngine {
     }
   }
 
-  public playSfx(type: SfxPresetType, volumeRatioOrPercent: number = 1): void {
+  private playAudioBuffer(ctx: AudioContext, buf: AudioBuffer, volumeRatioOrPercent: number): void {
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+    this.activeSfxSource = src;
+    src.onended = () => {
+      if (this.activeSfxSource === src) {
+        this.activeSfxSource = null;
+      }
+    };
+    const gain = ctx.createGain();
+    const normalized =
+      volumeRatioOrPercent > 2 ? volumeRatioOrPercent / 100 : volumeRatioOrPercent;
+    gain.gain.setValueAtTime(Math.max(0, Math.min(2, normalized)) * 0.8, ctx.currentTime);
+
+    src.connect(gain);
+    gain.connect(ctx.destination);
+    if (this.analyser) {
+      gain.connect(this.analyser);
+    }
+    if (this.dest) {
+      gain.connect(this.dest);
+    }
+    src.start(ctx.currentTime);
+  }
+
+  public playSfx(type: SfxPresetType, volumeRatioOrPercent: number = 1, directAssetUrl?: string): void {
     try {
       this.stopSfxPreview();
       const ctx = this.ensureContext();
       const item = SFX_LIBRARY.find((s) => s.id === type);
-      const previewDur = item ? Math.min(3.0, Math.max(0.45, item.durationSec)) : 1.0;
-      const sampleRate = 22050;
-      const samples = synthesizeSamples(type, sampleRate, previewDur);
+      const assetUrl = directAssetUrl || item?.assetUrl;
 
+      if (assetUrl) {
+        const cachedBuf = this.decodedBufferCache.get(assetUrl);
+        if (cachedBuf) {
+          this.playAudioBuffer(ctx, cachedBuf, volumeRatioOrPercent);
+          return;
+        }
+        if (typeof fetch === 'function') {
+          fetch(assetUrl)
+            .then((r) => (r.ok ? r.arrayBuffer() : Promise.reject(new Error('HTTP error'))))
+            .then((ab) => ctx.decodeAudioData(ab))
+            .then((decoded) => {
+              this.decodedBufferCache.set(assetUrl, decoded);
+              this.stopSfxPreview();
+              this.playAudioBuffer(ctx, decoded, volumeRatioOrPercent);
+            })
+            .catch(() => {
+              // Fallback to synthesized buffer if fetch/decode fails
+              const previewDur = item ? Math.min(4.0, Math.max(0.45, item.durationSec)) : 1.0;
+              const sr = 24000;
+              const samples = synthesizeSamples(type, sr, previewDur, ++this.triggerVariationCounter);
+              const audioBuf = ctx.createBuffer(1, samples.length, sr);
+              audioBuf.getChannelData(0).set(samples);
+              this.playAudioBuffer(ctx, audioBuf, volumeRatioOrPercent);
+            });
+          return;
+        }
+      }
+
+      const previewDur = item ? Math.min(4.5, Math.max(0.45, item.durationSec)) : 1.0;
+      const sampleRate = 24000;
+      const samples = synthesizeSamples(type, sampleRate, previewDur, ++this.triggerVariationCounter);
       const audioBuf = ctx.createBuffer(1, samples.length, sampleRate);
       audioBuf.getChannelData(0).set(samples);
-
-      const src = ctx.createBufferSource();
-      src.buffer = audioBuf;
-      this.activeSfxSource = src;
-      src.onended = () => {
-        if (this.activeSfxSource === src) {
-          this.activeSfxSource = null;
-        }
-      };
-
-      const gain = ctx.createGain();
-      const normalized =
-        volumeRatioOrPercent > 2 ? volumeRatioOrPercent / 100 : volumeRatioOrPercent;
-      gain.gain.setValueAtTime(Math.max(0, Math.min(2, normalized)) * 0.75, ctx.currentTime);
-
-      src.connect(gain);
-      gain.connect(ctx.destination);
-      if (this.analyser) {
-        gain.connect(this.analyser);
-      }
-      if (this.dest) {
-        gain.connect(this.dest);
-      }
-      src.start(ctx.currentTime);
+      this.playAudioBuffer(ctx, audioBuf, volumeRatioOrPercent);
     } catch {
       // Ignore audio errors if blocked by autoplay policy
     }
   }
 
   public generateSfxWavBlobUrl(type: SfxPresetType): string {
+    const item = SFX_LIBRARY.find((s) => s.id === type);
+    if (item?.assetUrl) {
+      return item.assetUrl;
+    }
     const cached = this.sfxBlobUrlCache.get(type);
     if (cached) return cached;
-    const sampleRate = 22050;
-    const item = SFX_LIBRARY.find((s) => s.id === type);
-    const duration = item ? Math.min(8.5, Math.max(0.45, item.durationSec)) : 1.0;
-    const samples = synthesizeSamples(type, sampleRate, duration);
+    const sampleRate = 24000;
+    const duration = item ? Math.min(12.0, Math.max(0.45, item.durationSec)) : 1.0;
+    const samples = synthesizeSamples(type, sampleRate, duration, ++this.triggerVariationCounter);
     const numSamples = samples.length;
     const buffer = new ArrayBuffer(44 + numSamples * 2);
     const view = new DataView(buffer);

@@ -41,6 +41,9 @@ export default function handler(req: IncomingMessage, res: ServerResponse): void
       endpoints: {
         tts: '/api/tts',
         health: '/api/health',
+        dbStatus: '/api/db/status',
+        projects: '/api/projects',
+        settings: '/api/settings',
       },
       timestamp: new Date().toISOString(),
     })

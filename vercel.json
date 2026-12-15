@@ -10,6 +10,30 @@
     "api/health.ts": {
       "maxDuration": 10,
       "memory": 256
+    },
+    "api/db/status.ts": {
+      "maxDuration": 10,
+      "memory": 256
+    },
+    "api/projects.ts": {
+      "maxDuration": 15,
+      "memory": 512
+    },
+    "api/projects/[id].ts": {
+      "maxDuration": 15,
+      "memory": 512
+    },
+    "api/projects/[id]/trash.ts": {
+      "maxDuration": 10,
+      "memory": 256
+    },
+    "api/projects/[id]/duplicate.ts": {
+      "maxDuration": 15,
+      "memory": 512
+    },
+    "api/settings.ts": {
+      "maxDuration": 10,
+      "memory": 256
     }
   },
   "headers": [

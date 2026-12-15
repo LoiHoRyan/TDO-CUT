@@ -353,7 +353,6 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
   const timelineSectionRef = useRef<HTMLElement | null>(null);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const trackRowRefs = useRef<Record<number, HTMLDivElement | null>>({});
-  const lastEmptyClickTsRef = useRef<number>(0);
   const lastClipClickRef = useRef<{ clipId: string; ts: number }>({
     clipId: '',
     ts: 0,
@@ -518,7 +517,6 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
     origDuration: number;
   } | null>(null);
 
-  const [showBatchTrimPopover, setShowBatchTrimPopover] = useState(false);
   const [showEditPilotPopover, setShowEditPilotPopover] = useState(false);
   const [minTrimSec, setMinTrimSec] = useState(2.0);
   const [maxTrimSec, setMaxTrimSec] = useState(4.0);

@@ -1463,7 +1463,7 @@ test('Mobile Workstation stationary center playhead, Mute+Cover row 1, and -100.
   }
 
   // 2. Verify all adjustments support full -100 to 100 range
-  for (const key of adjustmentKeys) {
+  for (const _key of adjustmentKeys) {
     // Min boundary
     const minVal = -100;
     const maxVal = 100;
@@ -1475,7 +1475,6 @@ test('Mobile Workstation stationary center playhead, Mute+Cover row 1, and -100.
   const containerW = 400;
   const halfWidth = containerW / 2; // 200px
   const pxPerSec = 40;
-  const totalDuration = 10.0;
 
   // At playheadSec = 0: scrollLeft must be 0, and track start (0s) sits at halfWidth (200px)
   let playheadSec = 0.0;
@@ -1503,6 +1502,7 @@ test('Mobile Workstation stationary center playhead, Mute+Cover row 1, and -100.
   scrollLeft = scrollLeft - dragRightDeltaX; // 40px
   playheadSec = scrollLeft / pxPerSec; // 1.0s
   assert.equal(playheadSec, 1.0, 'Swiping right pulls earlier frames back under center line');
+  assert.notEqual(playheadSec, initialTime, 'Drag shifts playhead relative to initial time');
 
   // 5. Negative Vignette & Adjustments Canvas Spec:
   // Vignette supports -100 to 100: positive is dark vignette (0,0,0), negative is white halo (255,255,255)

@@ -29,8 +29,6 @@ export interface PostgresStatus {
 }
 
 let pool: Pool | null = null;
-let isConnected = false;
-let lastError: string | null = null;
 
 /**
  * Configure and initialize PostgreSQL Connection Pool
@@ -58,8 +56,6 @@ export function getPostgresPool(): Pool {
   pool = new Pool(config);
 
   pool.on('error', (err) => {
-    isConnected = false;
-    lastError = err.message;
     console.warn('[PostgreSQL Pool Warning]:', err.message);
   });
 
@@ -95,16 +91,12 @@ export async function initPostgresDatabase(): Promise<boolean> {
           updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
         );
       `);
-      isConnected = true;
-      lastError = null;
       console.log('✅ [PostgreSQL] Connected and initialized "projects" table successfully!');
       return true;
     } finally {
       client.release();
     }
   } catch (err: any) {
-    isConnected = false;
-    lastError = err.message;
     console.warn(
       '⚠️ [PostgreSQL Notice]: Could not connect to PostgreSQL database (' +
         err.message +
@@ -134,8 +126,6 @@ export async function getPostgresStatus(): Promise<PostgresStatus> {
   try {
     const client = await p.connect();
     client.release();
-    isConnected = true;
-    lastError = null;
     return {
       connected: true,
       engine: 'postgresql',
@@ -145,8 +135,6 @@ export async function getPostgresStatus(): Promise<PostgresStatus> {
       message: 'PostgreSQL database connected and operational.',
     };
   } catch (err: any) {
-    isConnected = false;
-    lastError = err.message;
     return {
       connected: false,
       engine: 'postgresql',
@@ -296,7 +284,6 @@ export async function duplicateProjectInDb(
   newId: string,
   copyLabel: string = 'Bản sao'
 ): Promise<DbProjectRecord | null> {
-  const p = getPostgresPool();
   const source = await getProjectByIdFromDb(id);
   if (!source) return null;
 

@@ -134,6 +134,7 @@ import {
   resolveOverlappingSubtitles,
   KeyframeMotionPresetId,
   buildKeyframePresetSequence,
+  computeSequenceDiagnostics,
 } from './utils/timelineEngine';
 import {
   extractTimelineAudio16kHzMono,
@@ -1302,6 +1303,7 @@ export default function App() {
       ),
     [trackMuted, soloTrackIdx, timelineTracks]
   );
+  const sequenceDiagnostics = useMemo(() => computeSequenceDiagnostics(clips), [clips]);
   const [coverDataUrl, setCoverDataUrl] = useState<string | null>(null);
 
   // Range X..Y & Target Duration Đích(s)
@@ -5871,6 +5873,33 @@ export default function App() {
 
           <button
             type="button"
+            onClick={() => {
+              setActiveView('workstation');
+              setInspectorMode('project_details');
+            }}
+            title={
+              sequenceDiagnostics.warnings.length > 0
+                ? sequenceDiagnostics.warnings.join(' | ')
+                : language === 'en'
+                ? 'Sequence ready to export'
+                : 'Chuỗi Timeline sẵn sàng xuất video'
+            }
+            className={`hidden lg:flex items-center gap-1.5 px-2 py-1 rounded text-[11px] font-mono border transition-colors cursor-pointer ${
+              sequenceDiagnostics.warnings.length > 0
+                ? 'bg-amber-500/15 text-amber-400 border-amber-500/40'
+                : themeMode === 'light'
+                ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                : 'bg-emerald-500/10 text-emerald-400 border-emerald-500/30'
+            }`}
+          >
+            <span>{sequenceDiagnostics.warnings.length > 0 ? '!' : '✓'}</span>
+            <span>
+              {sequenceDiagnostics.totalClips}c · {sequenceDiagnostics.totalDurationSec.toFixed(1)}s
+            </span>
+          </button>
+
+          <button
+            type="button"
             onClick={() => setIsExportModalOpen(true)}
             className="flex items-center gap-1.5 px-4 py-1 text-xs font-bold bg-[#00CAE0] hover:bg-[#00D8EE] active:bg-[#00B8CE] text-[#071013] rounded transition-all shadow-xs cursor-pointer"
           >
@@ -9838,6 +9867,38 @@ export default function App() {
                       <span className={`col-span-2 font-mono ${themeMode === 'light' ? 'text-[#0F172A]' : 'text-white'}`}>
                         {aspectRatio === 'original' ? 'Tỉ lệ gốc' : aspectRatio} · 30.00 FPS
                       </span>
+                    </div>
+
+                    <div className={`p-2.5 rounded border space-y-1.5 ${
+                      themeMode === 'light'
+                        ? 'bg-[#F8FAFC] border-[#E2E8F0]'
+                        : 'bg-[#141418] border-[#2A2B34]'
+                    }`}>
+                      <div className="flex items-center justify-between">
+                        <span className="font-semibold text-[11px] text-[#00CAE0]">
+                          Kiểm tra Trước Khi Xuất (Diagnostics)
+                        </span>
+                        <span className={`text-[10px] font-mono font-bold ${
+                          sequenceDiagnostics.warnings.length > 0 ? 'text-amber-400' : 'text-emerald-400'
+                        }`}>
+                          {sequenceDiagnostics.warnings.length > 0
+                            ? `${sequenceDiagnostics.warnings.length} cảnh báo`
+                            : 'Sẵn sàng'}
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-2 gap-1 text-[10px] font-mono text-[#9CA3AF]">
+                        <span>PIP/Overlay: {sequenceDiagnostics.overlayClipCount}</span>
+                        <span>Thời lượng: {sequenceDiagnostics.totalDurationSec}s</span>
+                        <span>Tắt tiếng: {sequenceDiagnostics.mutedClipCount}</span>
+                        <span>Đã vô hiệu: {sequenceDiagnostics.disabledClipCount}</span>
+                      </div>
+                      {sequenceDiagnostics.warnings.length > 0 && (
+                        <ul className="space-y-0.5 pt-1 border-t border-[#262630] text-[10px] text-amber-400">
+                          {sequenceDiagnostics.warnings.map((w) => (
+                            <li key={w}>• {w}</li>
+                          ))}
+                        </ul>
+                      )}
                     </div>
 
                     <div className={`pt-3 border-t space-y-2 ${themeMode === 'light' ? 'border-[#E2E8F0]' : 'border-[#2B2B30]'}`}>

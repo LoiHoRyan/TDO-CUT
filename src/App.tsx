@@ -80,7 +80,6 @@ import {
   shuffleVideoClipsInRange,
   batchTrimClips,
   packTrackClipsContiguously,
-  parseSrtToTextClips,
   generateCapCutDraftJson,
   buildFfmpegMatrixCommand,
   extractAudioFromVideoClip,
@@ -144,6 +143,7 @@ import {
   wrapSubtitleLinesByMaxChars,
   searchAndReplaceSubtitles,
   cleanupSubtitlePunctuation,
+  parseSrtOrVttToTextClips,
 } from './utils/whisperAutoCaptions';
 import {
   VideoPreviewCanvas,
@@ -3613,12 +3613,12 @@ export default function App() {
     /* toast removed */
   };
 
-  // Import real .SRT file onto Subtitle Track
+  // Import real .SRT or .VTT file onto Subtitle Track
   const handleImportSrtFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
     const text = await file.text();
-    const parsedSubs = parseSrtToTextClips(text);
+    const parsedSubs = parseSrtOrVttToTextClips(text);
     if (parsedSubs.length > 0) {
       commitClips((prev) => [...prev, ...parsedSubs]);
       setSelectedClipId(parsedSubs[0].id);
@@ -5339,7 +5339,7 @@ export default function App() {
       <input
         ref={srtInputRef}
         type="file"
-        accept=".srt,.txt"
+        accept=".srt,.vtt,.txt"
         onChange={handleImportSrtFile}
         className="hidden"
       />
@@ -8931,7 +8931,7 @@ export default function App() {
                             onClick={() => srtInputRef.current?.click()}
                             className="py-1.5 px-2 bg-[#25252E] hover:bg-[#30303C] text-white border border-[#383846] font-medium rounded cursor-pointer"
                           >
-                            Nhập file .SRT
+                            Nhập .SRT / .VTT
                           </button>
                         </div>
                         <div className="pt-2 border-t border-[#2E2E3A] space-y-1.5">

@@ -81,7 +81,7 @@ test('balanceCaptionSegments splits long sentences into 4-7 word balanced clause
       duration: 2.0,
     },
   ];
-  const balanced = balanceCaptionSegments(input);
+  const balanced = balanceCaptionSegments(input, { bridgeGapSec: 0.2 });
   assert.ok(balanced.length >= 3, 'Expected overlong sentence to split cleanly into readable clauses');
   for (const seg of balanced) {
     const words = seg.text.split(/\s+/).length;
@@ -89,11 +89,8 @@ test('balanceCaptionSegments splits long sentences into 4-7 word balanced clause
   }
   const penultimate = balanced[balanced.length - 2];
   const last = balanced[balanced.length - 1];
-  assert.equal(
-    Number((penultimate.startTime + penultimate.duration).toFixed(2)),
-    Number(last.startTime.toFixed(2)),
-    'Expected 0.12s micro-gap to be bridged smoothly'
-  );
+  const gapAfterBridge = Number((last.startTime - (penultimate.startTime + penultimate.duration)).toFixed(2));
+  assert.ok(gapAfterBridge >= 0 && gapAfterBridge <= 0.03, `Expected micro-gap bridged cleanly, got ${gapAfterBridge}`);
   assert.ok(TTS_VOICE_PRESETS.every((p) => Boolean(p.style && p.ssmlRate && p.ssmlPitch)));
 });
 
@@ -115,7 +112,7 @@ test('selectWhisperExecutionProfile routes CPU/WASM cleanly between base/tiny an
   });
   assert.equal(cpuWasmAccurate.modelId, 'Xenova/whisper-base');
   assert.equal(cpuWasmAccurate.device, 'wasm');
-  assert.equal(cpuWasmAccurate.chunkSec, 15);
+  assert.equal(cpuWasmAccurate.chunkSec, 14);
   assert.ok(cpuWasmAccurate.chunkTimeoutMs >= 120000);
 
   const mobileWasm = selectWhisperExecutionProfile({
@@ -185,4 +182,27 @@ test('collapseWhisperRepetitions and balanceCaptionSegments remove Whisper loops
   assert.ok(slices.length >= 2);
   assert.ok(slices[0].speechStartSec >= 1.9 && slices[0].speechStartSec <= 2.1);
   assert.ok(slices[0].endSample / sr >= 11 && slices[0].endSample / sr <= 13.5);
+
+  const zhAutoProfile = selectWhisperExecutionProfile({
+    hasWebGpu: false,
+    isMobileDevice: false,
+    accuracyMode: 'accurate',
+    language: 'zh',
+    totalDurationSec: 60,
+  });
+  assert.equal(zhAutoProfile.modelId, 'Xenova/whisper-small');
+
+  const gapped = balanceCaptionSegments([
+    { text: 'Câu đầu tiên.', startTime: 0, duration: 1.5 },
+    { text: 'Câu tiếp theo.', startTime: 3.0, duration: 1.5 },
+  ]);
+  assert.equal(gapped[0].duration, 1.5);
+
+  // Continuous speech across 95% of clip must never be dropped by adaptive VAD floor
+  const continuousPcm = new Float32Array(10 * sr);
+  for (let i = Math.round(0.2 * sr); i < Math.round(9.7 * sr); i++) {
+    continuousPcm[i] = 0.2 * Math.sin(i * 0.07);
+  }
+  const contSlices = splitAudioAtSilenceBoundaries(continuousPcm, 4, 14, sr);
+  assert.ok(contSlices.length >= 1, 'Expected continuous speech to produce active slices');
 });

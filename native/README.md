@@ -20,4 +20,7 @@ dotnet run --project native/csharp/TdoCutHost.csproj -- --probe-native
 dotnet run --project native/csharp/TdoCutHost.csproj -- --validate path/to/project.json
 dotnet run --project native/csharp/TdoCutHost.csproj -- --export-edl path/to/project.json 30
 dotnet run --project native/csharp/TdoCutHost.csproj -- --chapters path/to/project.json
+dotnet run --project native/csharp/TdoCutHost.csproj -- --diff before.json after.json
+dotnet run --project native/csharp/TdoCutHost.csproj -- --balance-captions "Long Vietnamese sentence to split neatly"
+dotnet run --project native/csharp/TdoCutHost.csproj -- --ffprobe media.mp4
 ```

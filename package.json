@@ -8,7 +8,7 @@
     "build": "vite build",
     "start": "node server.ts",
     "preview": "vite preview",
-    "test": "tsx --test src/utils/timelineEngine.test.ts src/utils/canvasEffects.test.ts src/utils/storageSafety.test.ts src/utils/gifEncoder.test.ts src/utils/whisperAutoCaptions.test.ts src/utils/projectDatabase.test.ts src/utils/soundCueEngine.test.ts",
+    "test": "tsx --test src/utils/timelineEngine.test.ts src/utils/canvasEffects.test.ts src/utils/storageSafety.test.ts src/utils/gifEncoder.test.ts src/utils/whisperAutoCaptions.test.ts src/utils/projectDatabase.test.ts src/utils/soundCueEngine.test.ts src/utils/timelineDiff.test.ts",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit"
   },

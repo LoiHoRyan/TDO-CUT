@@ -153,6 +153,7 @@ interface MultiTrackTimelineProps {
   hasClipboardClips?: boolean;
   onToggleDisableClip?: (clipId?: string) => void;
   onToggleClipLock?: (clipId: string) => void;
+  onUpdateClipQuickFields?: (clipId: string, patch: Partial<TimelineClip>, commitKey?: string) => void;
   onGroupSelectedClips?: () => void;
   onUngroupSelectedClips?: () => void;
   onAiExtendClip?: (clipId: string) => void;
@@ -290,6 +291,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
   hasClipboardClips = false,
   onToggleDisableClip,
   onToggleClipLock,
+  onUpdateClipQuickFields,
   onGroupSelectedClips,
   onUngroupSelectedClips,
   onAiExtendClip,
@@ -4072,6 +4074,41 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
                 : 'Hiển thị hiệu ứng động tốc độ thay đổi'}
             </span>
           </button>
+
+          {onUpdateClipQuickFields && (
+            <>
+              <div className="my-1 border-t border-[#2D303E]" />
+              <button
+                type="button"
+                onClick={() => {
+                  onUpdateClipQuickFields(
+                    contextMenu.clip.id,
+                    { posX: 0, posY: 0, scale: 100, scaleX: 100, scaleY: 100, rotation: 0 },
+                    `clip:${contextMenu.clip.id}:reset-tf`
+                  );
+                  setContextMenu(null);
+                }}
+                className="w-full px-3 py-1.5 text-left hover:bg-[#2B2F3E] flex items-center justify-between cursor-pointer"
+              >
+                <span>{language === 'en' ? '⊡ Reset Transform (100%)' : '⊡ Đặt lại vị trí & Tỷ lệ (100%)'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const origLen = contextMenu.clip.duration * (contextMenu.clip.speed || 1);
+                  onUpdateClipQuickFields(
+                    contextMenu.clip.id,
+                    { speed: 1.0, speedCurve: 'none', speedCurvePreset: 'none', duration: Number(Math.max(0.4, origLen).toFixed(2)) },
+                    `clip:${contextMenu.clip.id}:reset-spd`
+                  );
+                  setContextMenu(null);
+                }}
+                className="w-full px-3 py-1.5 text-left hover:bg-[#2B2F3E] flex items-center justify-between cursor-pointer"
+              >
+                <span>{language === 'en' ? '⚡ Reset Speed (1.0x)' : '⚡ Khôi phục tốc độ gốc (1.0x)'}</span>
+              </button>
+            </>
+          )}
         </div>
       )}
 

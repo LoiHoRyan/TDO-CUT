@@ -1,4 +1,4 @@
-import { applyApiCors, readJsonBody, sendJson, type VercelRequest } from './_lib/http';
+import { applyApiCors, handleApiError, readJsonBody, sendJson, type VercelRequest } from './_lib/http';
 import { getAllProjectsFromDb, upsertProjectToDb } from '../src/server/db';
 import type { ServerResponse } from 'http';
 
@@ -13,27 +13,29 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
     try {
       const projects = await getAllProjectsFromDb();
       sendJson(res, 200, { ok: true, data: projects, engine: 'postgresql' });
-    } catch (err: any) {
-      sendJson(res, 503, { ok: false, error: err?.message || 'Database unavailable', engine: 'fallback' });
+    } catch (err: unknown) {
+      handleApiError(res, err, 503, 'Database unavailable');
     }
     return;
   }
 
   if (req.method === 'POST') {
     try {
-      const project = await readJsonBody<any>(req);
-      if (!project || !project.id || !project.name) {
+      const project = await readJsonBody<any>(req, 12 * 1024 * 1024, res);
+      if (res.writableEnded) return;
+      if (!project || typeof project !== 'object' || !project.id || !project.name) {
         sendJson(res, 400, { ok: false, error: 'Invalid project payload' });
         return;
       }
-      await upsertProjectToDb(project);
+      const version = await upsertProjectToDb(project);
       sendJson(res, 200, {
         ok: true,
+        version,
         message: 'Project saved to PostgreSQL successfully',
         engine: 'postgresql',
       });
-    } catch (err: any) {
-      sendJson(res, 500, { ok: false, error: err?.message || 'Failed to save project' });
+    } catch (err: unknown) {
+      handleApiError(res, err, 500, 'Failed to save project');
     }
     return;
   }

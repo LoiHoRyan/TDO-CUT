@@ -2,8 +2,105 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { Readable } from 'node:stream';
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import { PayloadTooLargeError, readJsonBody, type VercelRequest } from '../../api/_lib/http';
+import ttsHandler from '../../api/tts';
+import healthHandler from '../../api/health';
+import projectsHandler from '../../api/projects';
+import projectByIdHandler from '../../api/projects/[id]';
+import {
+  DbNotConfiguredError,
+  ensureDbReady,
+  getAllProjectsFromDb,
+  getPostgresStatus,
+  initPostgresDatabase,
+  resolveDatabaseConnectionInfo,
+} from '../server/db';
 
 const ROOT = process.cwd();
+
+const DB_ENV_KEYS = [
+  'POSTGRES_URL',
+  'DATABASE_URL',
+  'POSTGRES_PRISMA_URL',
+  'POSTGRES_URL_NON_POOLING',
+  'NEON_DATABASE_URL',
+  'PG_CONNECTION_STRING',
+  'PGHOST',
+  'PGUSER',
+  'PGDATABASE',
+  'PGPASSWORD',
+  'PGPORT',
+  'VERCEL',
+] as const;
+
+function withClearedDbEnv<T>(fn: () => Promise<T> | T): Promise<T> | T {
+  const saved: Record<string, string | undefined> = {};
+  for (const k of DB_ENV_KEYS) {
+    saved[k] = process.env[k];
+    delete process.env[k];
+  }
+  const restore = () => {
+    for (const k of DB_ENV_KEYS) {
+      if (saved[k] === undefined) delete process.env[k];
+      else process.env[k] = saved[k];
+    }
+  };
+  try {
+    const out = fn();
+    if (out && typeof (out as Promise<T>).then === 'function') {
+      return (out as Promise<T>).finally(restore);
+    }
+    restore();
+    return out;
+  } catch (err) {
+    restore();
+    throw err;
+  }
+}
+
+function createMockRes() {
+  const headers: Record<string, string> = {};
+  const chunks: Buffer[] = [];
+  const res = {
+    statusCode: 200,
+    writableEnded: false,
+    setHeader(name: string, value: string | string[]) {
+      headers[name.toLowerCase()] = Array.isArray(value) ? value.join(', ') : String(value);
+    },
+    getHeader(name: string) {
+      return headers[name.toLowerCase()];
+    },
+    end(chunk?: any) {
+      if (chunk !== undefined && chunk !== null) {
+        chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk)));
+      }
+      res.writableEnded = true;
+    },
+  };
+  return {
+    res: res as unknown as ServerResponse,
+    headers,
+    getBodyBuffer: () => Buffer.concat(chunks),
+    getJson: () => JSON.parse(Buffer.concat(chunks).toString('utf8')),
+  };
+}
+
+function listServerlessApiFiles(dir: string, relBase = 'api'): string[] {
+  const results: string[] = [];
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (entry.name.startsWith('_')) continue;
+    const fullPath = path.join(dir, entry.name);
+    const relPath = `${relBase}/${entry.name}`;
+    if (entry.isDirectory()) {
+      results.push(...listServerlessApiFiles(fullPath, relPath));
+    } else if (entry.isFile() && /\.(ts|js)$/.test(entry.name)) {
+      results.push(relPath);
+    }
+  }
+  return results.sort();
+}
 
 test('vercel.json configures all API serverless functions and non-api SPA fallback', () => {
   const vercelRaw = fs.readFileSync(path.join(ROOT, 'vercel.json'), 'utf8');
@@ -36,15 +133,219 @@ test('vercel.json configures all API serverless functions and non-api SPA fallba
   );
 });
 
+test('Vercel api/ serverless function count stays strictly <= 12 (currently 11)', () => {
+  const discovered = listServerlessApiFiles(path.join(ROOT, 'api'));
+  assert.ok(discovered.length <= 12, `Too many Vercel functions: ${discovered.length}`);
+  assert.equal(discovered.length, 11);
+
+  const vercelCfg = JSON.parse(fs.readFileSync(path.join(ROOT, 'vercel.json'), 'utf8'));
+  const configured = Object.keys(vercelCfg.functions || {}).sort();
+  assert.deepEqual(configured, discovered);
+});
+
 test('PostgreSQL schema, Neon connection resolver, and Docker stack files are intact', () => {
   const schemaSql = fs.readFileSync(path.join(ROOT, 'src/db/schema.sql'), 'utf8');
   assert.match(schemaSql, /CREATE TABLE IF NOT EXISTS projects/i);
   assert.match(schemaSql, /CREATE TABLE IF NOT EXISTS project_snapshots/i);
   assert.match(schemaSql, /CREATE TABLE IF NOT EXISTS app_settings/i);
 
+  const dbSource = fs.readFileSync(path.join(ROOT, 'src/server/db.ts'), 'utf8');
+  assert.match(dbSource, /version\s*=\s*projects\.version\s*\+\s*1/i);
+  assert.match(dbSource, /RETURNING\s+version/i);
+
   assert.ok(fs.existsSync(path.join(ROOT, 'Dockerfile')));
   assert.ok(fs.existsSync(path.join(ROOT, 'docker-compose.yml')));
   const compose = fs.readFileSync(path.join(ROOT, 'docker-compose.yml'), 'utf8');
   assert.match(compose, /postgres:16/i);
   assert.match(compose, /tdocut_pgdata/i);
+});
+
+test('DB fast-fails immediately with DbNotConfiguredError when no database URL is configured', async () => {
+  await withClearedDbEnv(async () => {
+    const info = resolveDatabaseConnectionInfo();
+    assert.equal(info.configured, false);
+    assert.equal(info.provider, 'unconfigured');
+    assert.equal(info.connectionString, '');
+
+    const startMs = Date.now();
+    await assert.rejects(
+      () => ensureDbReady(),
+      (err: unknown) => err instanceof DbNotConfiguredError && err.code === 'DB_NOT_CONFIGURED'
+    );
+    await assert.rejects(
+      () => getAllProjectsFromDb(),
+      (err: unknown) => err instanceof DbNotConfiguredError && err.code === 'DB_NOT_CONFIGURED'
+    );
+    const status = await getPostgresStatus();
+    assert.equal(status.connected, false);
+    assert.equal(status.configured, false);
+    assert.equal(status.provider, 'unconfigured');
+    assert.equal(await initPostgresDatabase(), false);
+    assert.ok(Date.now() - startMs < 500, 'Expected fast-fail well below 6s pool timeout');
+  });
+});
+
+test('readJsonBody and API routes return HTTP 413 on payload size overflow', async () => {
+  const oversizedStream = Readable.from([Buffer.alloc(200, 'a')]) as unknown as VercelRequest;
+  oversizedStream.headers = {};
+  await assert.rejects(
+    () => readJsonBody(oversizedStream, 64),
+    (err: unknown) => err instanceof PayloadTooLargeError && err.statusCode === 413
+  );
+
+  const mock = createMockRes();
+  const oversizedStreamWithRes = Readable.from([Buffer.alloc(200, 'b')]) as unknown as VercelRequest;
+  oversizedStreamWithRes.headers = {};
+  await assert.rejects(
+    () => readJsonBody(oversizedStreamWithRes, 64, mock.res),
+    (err: unknown) => err instanceof PayloadTooLargeError && err.statusCode === 413
+  );
+  assert.equal(mock.res.statusCode, 413);
+  assert.equal(mock.getJson().ok, false);
+
+  const preParsedOverflowReq = {
+    headers: {},
+    body: { text: 'x'.repeat(256) },
+  } as unknown as VercelRequest;
+  await assert.rejects(
+    () => readJsonBody(preParsedOverflowReq, 64),
+    (err: unknown) => err instanceof PayloadTooLargeError && err.statusCode === 413
+  );
+
+  // End-to-end check on POST /api/projects and POST /api/projects/:id?snapshots=1 via Content-Length overflow
+  const projMock = createMockRes();
+  const projReq = Readable.from([]) as unknown as VercelRequest;
+  projReq.method = 'POST';
+  projReq.url = '/api/projects';
+  projReq.headers = { 'content-length': String(20 * 1024 * 1024) };
+  await projectsHandler(projReq, projMock.res);
+  assert.equal(projMock.res.statusCode, 413);
+
+  const snapMock = createMockRes();
+  const snapReq = Readable.from([]) as unknown as VercelRequest;
+  snapReq.method = 'POST';
+  snapReq.url = '/api/projects/proj_123?snapshots=1';
+  snapReq.headers = { 'content-length': String(20 * 1024 * 1024) };
+  await projectByIdHandler(snapReq, snapMock.res);
+  assert.equal(snapMock.res.statusCode, 413);
+});
+
+test('api/tts.ts handles pre-parsed Express req.body before raw stream and enforces 413', async () => {
+  // 1. Pre-parsed req.body must NOT iterate the raw request stream
+  const createPoisonedStreamReq = (body: unknown, method = 'POST', url = '/api/tts') => {
+    const req: any = {
+      method,
+      url,
+      headers: {},
+      body,
+      [Symbol.asyncIterator]() {
+        throw new Error('Must check pre-parsed req.body before reading raw stream');
+      },
+    };
+    return req as IncomingMessage;
+  };
+
+  // Missing text in pre-parsed body -> 400 (without iterating stream)
+  const emptyMock = createMockRes();
+  await ttsHandler(createPoisonedStreamReq({ text: '   ' }), emptyMock.res);
+  assert.equal(emptyMock.res.statusCode, 400);
+  assert.equal(emptyMock.getJson().error, 'Missing text');
+
+  // Pre-parsed body exceeding 16 KB -> 413 (without iterating stream)
+  const bigMock = createMockRes();
+  await ttsHandler(createPoisonedStreamReq({ text: 'a'.repeat(20 * 1024) }), bigMock.res);
+  assert.equal(bigMock.res.statusCode, 413);
+  assert.equal(bigMock.getJson().error, 'Request body too large');
+
+  // Valid pre-parsed Express JSON body (using non-Edge language 'af' to hit mocked fetch cleanly)
+  const origFetch = globalThis.fetch;
+  const fakeMp3 = Buffer.from('ID3-FAKE-MP3-BYTES');
+  globalThis.fetch = (async () =>
+    new Response(fakeMp3, {
+      status: 200,
+      headers: { 'Content-Type': 'audio/mpeg' },
+    })) as typeof fetch;
+
+  try {
+    const okMock = createMockRes();
+    await ttsHandler(createPoisonedStreamReq({ text: 'Hello Express', lang: 'af' }), okMock.res);
+    assert.equal(okMock.res.statusCode, 200);
+    assert.equal(okMock.headers['content-type'], 'audio/mpeg');
+    assert.deepEqual(okMock.getBodyBuffer(), fakeMp3);
+
+    // 2. Raw stream fallback (Vercel unparsed stream) also works cleanly
+    const rawStreamReq = Readable.from([
+      Buffer.from(JSON.stringify({ text: 'Hello Vercel Stream', lang: 'af' })),
+    ]) as unknown as IncomingMessage;
+    rawStreamReq.method = 'POST';
+    rawStreamReq.url = '/api/tts';
+    rawStreamReq.headers = {};
+
+    const streamMock = createMockRes();
+    await ttsHandler(rawStreamReq, streamMock.res);
+    assert.equal(streamMock.res.statusCode, 200);
+    assert.equal(streamMock.headers['content-type'], 'audio/mpeg');
+    assert.deepEqual(streamMock.getBodyBuffer(), fakeMp3);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test('api/projects/[id].ts supports ?snapshots=1 GET/POST and api/health.ts exposes full endpoints catalog', async () => {
+  const healthMock = createMockRes();
+  const healthReq = { method: 'GET', url: '/api/health', headers: {} } as IncomingMessage;
+  healthHandler(healthReq, healthMock.res);
+  assert.equal(healthMock.res.statusCode, 200);
+  const healthJson = healthMock.getJson();
+  assert.equal(healthJson.ok, true);
+  assert.equal(healthJson.endpoints.tts, '/api/tts');
+  assert.equal(healthJson.endpoints.projectById, '/api/projects/:id');
+  assert.equal(healthJson.endpoints.projectSnapshots, '/api/projects/:id?snapshots=1');
+  assert.equal(healthJson.endpoints.projectTrash, '/api/projects/:id/trash');
+  assert.equal(healthJson.endpoints.projectDuplicate, '/api/projects/:id/duplicate');
+
+  await withClearedDbEnv(async () => {
+    // GET ?snapshots=1 without DB fast-fails with 503 DB_NOT_CONFIGURED
+    const snapGetMock = createMockRes();
+    const snapGetReq = {
+      method: 'GET',
+      url: '/api/projects/proj_abc?snapshots=1',
+      headers: {},
+    } as unknown as VercelRequest;
+    await projectByIdHandler(snapGetReq, snapGetMock.res);
+    assert.equal(snapGetMock.res.statusCode, 503);
+    assert.equal(snapGetMock.getJson().code, 'DB_NOT_CONFIGURED');
+
+    // POST ?snapshots=1 with invalid body returns 400 before DB call
+    const snapBadMock = createMockRes();
+    const snapBadReq = Readable.from([]) as unknown as VercelRequest;
+    snapBadReq.method = 'POST';
+    snapBadReq.url = '/api/projects/proj_abc?snapshots=1';
+    snapBadReq.headers = {};
+    await projectByIdHandler(snapBadReq, snapBadMock.res);
+    assert.equal(snapBadMock.res.statusCode, 400);
+
+    // POST ?snapshots=1 with valid body without DB fast-fails with 503 DB_NOT_CONFIGURED
+    const snapPostMock = createMockRes();
+    const snapPostReq = {
+      method: 'POST',
+      url: '/api/projects/proj_abc?snapshots=1',
+      headers: {},
+      body: { label: 'Checkpoint 1', source: 'manual', clips: [] },
+    } as unknown as VercelRequest;
+    await projectByIdHandler(snapPostReq, snapPostMock.res);
+    assert.equal(snapPostMock.res.statusCode, 503);
+    assert.equal(snapPostMock.getJson().code, 'DB_NOT_CONFIGURED');
+
+    // POST without ?snapshots=1 returns 405 Method Not Allowed
+    const nonSnapPostMock = createMockRes();
+    const nonSnapPostReq = {
+      method: 'POST',
+      url: '/api/projects/proj_abc',
+      headers: {},
+      body: {},
+    } as unknown as VercelRequest;
+    await projectByIdHandler(nonSnapPostReq, nonSnapPostMock.res);
+    assert.equal(nonSnapPostMock.res.statusCode, 405);
+  });
 });

@@ -9,6 +9,7 @@ import crypto from 'node:crypto';
 import { createReadStream } from 'node:fs';
 
 import {
+  DbNotConfiguredError,
   initPostgresDatabase,
   getPostgresStatus,
   getAllProjectsFromDb,
@@ -459,6 +460,16 @@ async function startServer() {
   // POSTGRESQL DATABASE API ENDPOINTS
   // ========================================================================
 
+  const sendDbRouteError = (res: express.Response, err: any, fallbackStatus: number) => {
+    if (err instanceof DbNotConfiguredError || err?.code === 'DB_NOT_CONFIGURED') {
+      return res.status(503).json({ ok: false, error: err.message, code: 'DB_NOT_CONFIGURED', engine: 'fallback' });
+    }
+    if (err?.code === '23503') {
+      return res.status(404).json({ ok: false, error: 'Project not found' });
+    }
+    return res.status(fallbackStatus).json({ ok: false, error: err?.message || 'Database error' });
+  };
+
   // Database Connection Health & Info
   app.get('/api/db/status', async (_req: express.Request, res: express.Response) => {
     try {
@@ -475,20 +486,52 @@ async function startServer() {
       const projects = await getAllProjectsFromDb();
       res.json({ ok: true, data: projects, engine: 'postgresql' });
     } catch (err: any) {
-      res.status(503).json({ ok: false, error: err.message, engine: 'fallback' });
+      sendDbRouteError(res, err, 503);
     }
   });
 
-  // GET Single Project by ID
+  // GET Single Project by ID (also supports ?snapshots=1 parity with Vercel)
   app.get('/api/projects/:id', async (req: express.Request, res: express.Response) => {
     try {
+      if (req.query.snapshots === '1' || req.query.snapshots === 'true') {
+        const parsedLimit = Number(req.query.limit);
+        const limit = Number.isFinite(parsedLimit) && parsedLimit > 0 ? parsedLimit : 20;
+        const data = await getProjectSnapshotsFromDb(req.params.id, limit);
+        return res.json({ ok: true, data, engine: 'postgresql' });
+      }
       const project = await getProjectByIdFromDb(req.params.id);
       if (!project) {
         return res.status(404).json({ ok: false, error: 'Project not found' });
       }
       res.json({ ok: true, data: project, engine: 'postgresql' });
     } catch (err: any) {
-      res.status(503).json({ ok: false, error: err.message });
+      sendDbRouteError(res, err, 503);
+    }
+  });
+
+  // POST Snapshot onto Project ID via ?snapshots=1 (parity with Vercel api/projects/[id].ts)
+  app.post('/api/projects/:id', async (req: express.Request, res: express.Response) => {
+    if (req.query.snapshots !== '1' && req.query.snapshots !== 'true') {
+      return res.status(405).json({ ok: false, error: 'Method Not Allowed' });
+    }
+    try {
+      if (!req.body || typeof req.body !== 'object') {
+        return res.status(400).json({ ok: false, error: 'Invalid snapshot payload' });
+      }
+      const id =
+        typeof req.body.id === 'string' && req.body.id.trim()
+          ? req.body.id.trim()
+          : `snap_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      await saveProjectSnapshotInDb({
+        id,
+        projectId: req.params.id,
+        label: String(req.body.label || 'Checkpoint'),
+        source: String(req.body.source || 'manual'),
+        clips: Array.isArray(req.body.clips) ? req.body.clips : [],
+      });
+      res.json({ ok: true, id, engine: 'postgresql' });
+    } catch (err: any) {
+      sendDbRouteError(res, err, 500);
     }
   });
 
@@ -496,13 +539,13 @@ async function startServer() {
   app.post('/api/projects', async (req: express.Request, res: express.Response) => {
     try {
       const project = req.body;
-      if (!project || !project.id || !project.name) {
+      if (!project || typeof project !== 'object' || !project.id || !project.name) {
         return res.status(400).json({ ok: false, error: 'Invalid project payload' });
       }
-      await upsertProjectToDb(project);
-      res.json({ ok: true, message: 'Project saved to PostgreSQL successfully', engine: 'postgresql' });
+      const version = await upsertProjectToDb(project);
+      res.json({ ok: true, version, message: 'Project saved to PostgreSQL successfully', engine: 'postgresql' });
     } catch (err: any) {
-      res.status(500).json({ ok: false, error: err.message });
+      sendDbRouteError(res, err, 500);
     }
   });
 
@@ -512,18 +555,18 @@ async function startServer() {
       await deleteProjectFromDb(req.params.id);
       res.json({ ok: true, message: 'Project deleted permanently from PostgreSQL' });
     } catch (err: any) {
-      res.status(500).json({ ok: false, error: err.message });
+      sendDbRouteError(res, err, 500);
     }
   });
 
   // PUT Move Project to / from Trash in PostgreSQL
   app.put('/api/projects/:id/trash', async (req: express.Request, res: express.Response) => {
     try {
-      const { isDeletedInTrash } = req.body;
+      const { isDeletedInTrash } = req.body || {};
       await setProjectTrashStatusInDb(req.params.id, Boolean(isDeletedInTrash));
       res.json({ ok: true, message: 'Project trash status updated in PostgreSQL' });
     } catch (err: any) {
-      res.status(500).json({ ok: false, error: err.message });
+      sendDbRouteError(res, err, 500);
     }
   });
 
@@ -538,7 +581,7 @@ async function startServer() {
       }
       res.json({ ok: true, data: duplicated, engine: 'postgresql' });
     } catch (err: any) {
-      res.status(500).json({ ok: false, error: err.message });
+      sendDbRouteError(res, err, 500);
     }
   });
 
@@ -553,7 +596,7 @@ async function startServer() {
         res.json({ ok: true, data: settings });
       }
     } catch (err: any) {
-      res.status(503).json({ ok: false, error: err.message });
+      sendDbRouteError(res, err, 503);
     }
   });
 
@@ -567,7 +610,7 @@ async function startServer() {
       await upsertSettingToDb(key, req.body?.value ?? {});
       res.json({ ok: true, key });
     } catch (err: any) {
-      res.status(500).json({ ok: false, error: err.message });
+      sendDbRouteError(res, err, 500);
     }
   });
 
@@ -589,26 +632,34 @@ async function startServer() {
 
   app.get('/api/projects/:id/snapshots', async (req: express.Request, res: express.Response) => {
     try {
-      const data = await getProjectSnapshotsFromDb(req.params.id);
-      res.json({ ok: true, data });
+      const parsedLimit = Number(req.query.limit);
+      const limit = Number.isFinite(parsedLimit) && parsedLimit > 0 ? parsedLimit : 20;
+      const data = await getProjectSnapshotsFromDb(req.params.id, limit);
+      res.json({ ok: true, data, engine: 'postgresql' });
     } catch (err: any) {
-      res.status(503).json({ ok: false, error: err.message });
+      sendDbRouteError(res, err, 503);
     }
   });
 
   app.post('/api/projects/:id/snapshots', async (req: express.Request, res: express.Response) => {
     try {
-      const id = req.body?.id || `snap_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      if (!req.body || typeof req.body !== 'object') {
+        return res.status(400).json({ ok: false, error: 'Invalid snapshot payload' });
+      }
+      const id =
+        typeof req.body.id === 'string' && req.body.id.trim()
+          ? req.body.id.trim()
+          : `snap_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
       await saveProjectSnapshotInDb({
         id,
         projectId: req.params.id,
-        label: String(req.body?.label || 'Checkpoint'),
-        source: String(req.body?.source || 'manual'),
-        clips: Array.isArray(req.body?.clips) ? req.body.clips : [],
+        label: String(req.body.label || 'Checkpoint'),
+        source: String(req.body.source || 'manual'),
+        clips: Array.isArray(req.body.clips) ? req.body.clips : [],
       });
-      res.json({ ok: true, id });
+      res.json({ ok: true, id, engine: 'postgresql' });
     } catch (err: any) {
-      res.status(500).json({ ok: false, error: err.message });
+      sendDbRouteError(res, err, 500);
     }
   });
 
@@ -648,9 +699,19 @@ async function startServer() {
       uptimeSec: Math.round(process.uptime()),
       rssMb: Math.round(mem.rss / (1024 * 1024)),
       endpoints: {
+        tts: '/api/tts',
         health: '/api/health',
-        projects: '/api/projects',
         dbStatus: '/api/db/status',
+        projects: '/api/projects',
+        projectById: '/api/projects/:id',
+        projectSnapshots: '/api/projects/:id/snapshots',
+        projectTrash: '/api/projects/:id/trash',
+        projectDuplicate: '/api/projects/:id/duplicate',
+        settings: '/api/settings',
+        aiProxy: '/api/ai-proxy',
+        transcribe: '/api/transcribe',
+        translate: '/api/translate',
+        exportVideo: '/api/export-video',
       },
       timestamp: new Date().toISOString(),
     });

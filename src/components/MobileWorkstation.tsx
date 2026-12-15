@@ -2551,6 +2551,8 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                             onSelectClip(clip.id);
                           }}
                           className={`absolute h-11 rounded-lg overflow-hidden border flex items-center px-1.5 transition-all cursor-pointer shadow-xs ${
+                            clip.disabled ? 'opacity-45 grayscale ' : ''
+                          }${
                             isSelected
                               ? 'border-2 border-white ring-2 ring-white/60 bg-[#00CAE0]/25 z-10'
                               : isLight
@@ -2580,8 +2582,11 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                           )}
 
                           {/* Duration Badge & Title */}
-                          <div className="min-w-0 flex-1 z-10 pointer-events-none flex items-center justify-between pl-3 pr-3">
-                            <span className="text-[8px] font-mono font-bold bg-black/70 backdrop-blur-xs text-[#00CAE0] px-1 py-0.5 rounded shadow-xs">
+                          <div className="min-w-0 flex-1 z-10 pointer-events-none flex items-center justify-between pl-3 pr-3 gap-1">
+                            <span className="text-[8px] font-mono font-bold bg-black/70 backdrop-blur-xs text-[#00CAE0] px-1 py-0.5 rounded shadow-xs shrink-0 flex items-center gap-0.5">
+                              {(clip.muted || trackMuted[0] || (clip.volume ?? 100) === 0) && (
+                                <VolumeX className="w-2.5 h-2.5 text-rose-400" />
+                              )}
                               {clip.duration.toFixed(1)}s
                             </span>
                             <span className="text-[9.5px] font-bold truncate text-white drop-shadow-[0_1px_2px_rgba(0,0,0,0.9)] max-w-[65%]">
@@ -2700,6 +2705,8 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                           onSelectClip(clip.id);
                         }}
                         className={`overflow-hidden absolute h-7 rounded-[3px] border flex items-center px-1.5 gap-1.5 text-[9px] font-semibold truncate cursor-grab active:cursor-grabbing shadow-xs ${
+                          clip.disabled || clip.muted || trackMuted[1] ? 'opacity-55 ' : ''
+                        }${
                           activeLongPressClipId === clip.id
                             ? 'scale-[1.03] ring-2 ring-[#00CAE0] shadow-xl shadow-cyan-500/40 z-30 bg-[#0284C7] text-white transition-none'
                             : isSelected
@@ -2743,7 +2750,11 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                           </div>
                         )}
 
-                        <Music className="w-3.5 h-3.5 shrink-0" />
+                        {clip.muted || trackMuted[1] || (clip.volume ?? 100) === 0 ? (
+                          <VolumeX className="w-3.5 h-3.5 shrink-0 text-rose-400" />
+                        ) : (
+                          <Music className="w-3.5 h-3.5 shrink-0" />
+                        )}
                         <span className="truncate flex-1">{clip.name}</span>
 
                         {/* Right Trim Handle for Audio */}

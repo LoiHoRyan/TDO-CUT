@@ -6327,4 +6327,38 @@ export function resolveOverlappingSubtitles(clips: TimelineClip[]): {
   };
 }
 
+/**
+ * Closes all unintentional empty gaps on unlocked tracks cleanly, preserving contiguous clip order.
+ */
+export function compactSequenceRemoveGaps(
+  clips: TimelineClip[],
+  trackLocks: Record<number, boolean> = {}
+): TimelineClip[] {
+  const byTrack = new Map<number, TimelineClip[]>();
+  for (const c of clips) {
+    const arr = byTrack.get(c.trackIndex) || [];
+    arr.push(c);
+    byTrack.set(c.trackIndex, arr);
+  }
+
+  const nextStartMap = new Map<string, number>();
+  for (const [trackIdx, list] of byTrack.entries()) {
+    if (trackLocks[trackIdx]) continue;
+    const sorted = [...list].sort((a, b) => a.startTime - b.startTime);
+    let cursor = 0;
+    for (const c of sorted) {
+      if (c.locked) {
+        cursor = Math.max(cursor, c.startTime + c.duration);
+        continue;
+      }
+      nextStartMap.set(c.id, Number(cursor.toFixed(4)));
+      cursor += c.duration;
+    }
+  }
+
+  return clips.map((c) =>
+    nextStartMap.has(c.id) ? { ...c, startTime: nextStartMap.get(c.id)! } : c
+  );
+}
+
 

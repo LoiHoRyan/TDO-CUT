@@ -188,6 +188,7 @@ interface HomeLauncherViewProps {
     gradient: string;
   }) => void;
   onBackupProjectsJson?: () => void;
+  onImportProjectFile?: () => void;
   language?: AppLanguage;
   onChangeLanguage?: (lang: AppLanguage) => void;
   themeMode?: StudioThemeMode;
@@ -213,6 +214,7 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
   onUseTemplatePreset,
   onApplyPosterDesign,
   onBackupProjectsJson,
+  onImportProjectFile,
   language = 'vi',
   onChangeLanguage: _onChangeLanguage,
   themeMode = 'dark',
@@ -1149,6 +1151,21 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                   }`}
                 />
               </div>
+              {navTab === 'home' && onImportProjectFile && (
+                <button
+                  type="button"
+                  onClick={onImportProjectFile}
+                  title={isEn ? 'Import .tdocut.json project' : 'Mở tệp dự án .tdocut.json'}
+                  className={`flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-lg border cursor-pointer transition-colors whitespace-nowrap ${
+                    themeMode === 'light'
+                      ? 'bg-white hover:bg-[#F1F5F9] text-[#0F766E] border-[#CBD5E1]'
+                      : 'bg-[#181A22] hover:bg-[#20232E] text-[#00CAE0] border-[#2B2E3C]'
+                  }`}
+                >
+                  <UploadCloud className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">{isEn ? 'Import .json' : 'Nhập .tdocut'}</span>
+                </button>
+              )}
               {navTab === 'home' && (
                 <button
                   type="button"

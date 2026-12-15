@@ -6384,6 +6384,7 @@ export default function App() {
             URL.revokeObjectURL(url);
             showToast(`Đã xuất sao lưu ${subProjects.length} dự án thành tệp JSON!`);
           }}
+          onImportProjectFile={() => tdoCutProjectInputRef.current?.click()}
           onOpenSettings={() => setIsSettingsModalOpen(true)}
           onBackToEditor={() => setActiveView('workstation')}
           language={language}

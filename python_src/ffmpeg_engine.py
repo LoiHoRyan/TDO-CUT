@@ -43,6 +43,10 @@ except ImportError:
         muted: bool = False
         subtitle_text: str = ""
         color_hex: str = "#1B7A6E"
+        eq_low_db: float = 0.0
+        eq_mid_db: float = 0.0
+        eq_high_db: float = 0.0
+        stabilize_level: str = "none"
 
 
 ASPECT_RATIO_SIZES = {
@@ -151,9 +155,12 @@ class FFmpegRenderEngine:
             filters.append(f"rotate={rad:.5f}:fillcolor=black@1")
 
         crop_r = max(1.0, min(3.0, float(clip.crop_ratio or 1.0)))
-        if crop_r > 1.01:
+        stab_map = {"minimum_cut": 1.03, "recommended": 1.06, "most_stable": 1.12}
+        stab_zoom = stab_map.get(str(getattr(clip, "stabilize_level", "none") or "none"), 1.0)
+        eff_crop = crop_r * stab_zoom
+        if eff_crop > 1.01:
             filters.append(
-                f"crop=iw/{crop_r:.3f}:ih/{crop_r:.3f}:(iw-ow)/2:(ih-oh)/2"
+                f"crop=iw/{eff_crop:.3f}:ih/{eff_crop:.3f}:(iw-ow)/2:(ih-oh)/2"
             )
 
         bri = max(-100.0, min(100.0, float(getattr(clip, "brightness", 0.0) or 0.0))) / 250.0
@@ -265,7 +272,12 @@ class FFmpegRenderEngine:
                             ]
                         )
                     else:
-                        af_chain = f"{_build_atempo_chain(spd)},volume={vol:.3f},aresample=48000"
+                        eq_filter = self.build_audio_eq_filter(clip)
+                        af_parts = [_build_atempo_chain(spd), f"volume={vol:.3f}"]
+                        if eq_filter:
+                            af_parts.append(eq_filter)
+                        af_parts.append("aresample=48000")
+                        af_chain = ",".join(af_parts)
                         cmd.extend(["-map", "0:v:0", "-map", "0:a:0", "-af", af_chain])
                 else:
                     # Demo fallback synthetic clip + silent stereo track
@@ -476,3 +488,34 @@ class FFmpegRenderEngine:
             )
             lines.append(f"* FROM CLIP NAME: {clip.name}")
         return "\n".join(lines) + "\n"
+
+    @staticmethod
+    def build_audio_eq_filter(clip: ClipData) -> str:
+        """Build FFmpeg 3-band equalizer filter string matching Web Audio BiquadFilterNode."""
+        bands: List[str] = []
+        low = max(-12.0, min(12.0, float(getattr(clip, "eq_low_db", 0.0) or 0.0)))
+        mid = max(-12.0, min(12.0, float(getattr(clip, "eq_mid_db", 0.0) or 0.0)))
+        high = max(-12.0, min(12.0, float(getattr(clip, "eq_high_db", 0.0) or 0.0)))
+        if abs(low) >= 0.25:
+            bands.append(f"equalizer=f=120:width_type=q:width=0.7:g={low:.1f}")
+        if abs(mid) >= 0.25:
+            bands.append(f"equalizer=f=1000:width_type=q:width=1.0:g={mid:.1f}")
+        if abs(high) >= 0.25:
+            bands.append(f"equalizer=f=6000:width_type=q:width=0.7:g={high:.1f}")
+        return ",".join(bands)
+
+    @staticmethod
+    def export_youtube_chapters(clips: List[ClipData]) -> str:
+        """Export YouTube description chapters (MM:SS Title) from Track 0 clips."""
+        track0 = sorted([c for c in clips if c.track_index == 0], key=lambda c: c.start_time)
+        if not track0:
+            return "00:00 Intro\n"
+        out: List[str] = []
+        for idx, clip in enumerate(track0):
+            sec = max(0, int(clip.start_time))
+            hh, rem = divmod(sec, 3600)
+            mm, ss = divmod(rem, 60)
+            ts = f"{hh}:{mm:02d}:{ss:02d}" if hh > 0 else f"{mm:02d}:{ss:02d}"
+            stem = os.path.splitext(clip.name or f"Scene {idx + 1}")[0] or f"Scene {idx + 1}"
+            out.append(f"{ts} {stem}")
+        return "\n".join(out) + "\n"

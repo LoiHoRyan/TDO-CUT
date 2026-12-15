@@ -1484,10 +1484,10 @@ async function renderOverlayClipToSpriteData(
   ctx.strokeStyle = itemClip.textStrokeColor || '#000000';
   ctx.fillStyle = itemClip.textColor || '#FFFFFF';
 
-  if (itemClip.textShadow) {
-    ctx.shadowColor = itemClip.textShadowColor || 'rgba(0, 0, 0, 0.72)';
+  if (itemClip.textShadow !== false) {
+    ctx.shadowColor = itemClip.textShadowColor || 'rgba(0, 0, 0, 0.85)';
     ctx.shadowBlur = Math.max(4, effectiveFontSize * 0.22);
-    ctx.shadowOffsetX = Math.max(1, effectiveFontSize * 0.06);
+    ctx.shadowOffsetX = Math.max(1, effectiveFontSize * 0.05);
     ctx.shadowOffsetY = Math.max(2, effectiveFontSize * 0.08);
   }
 

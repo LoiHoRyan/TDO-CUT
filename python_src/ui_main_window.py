@@ -659,8 +659,10 @@ class TDOCutMainWindow(QMainWindow):
         self.btn_matrix_render = QPushButton("🚀 Xuất hàng loạt N phiên bản (Smart Matrix Render)")
         self.btn_matrix_render.setObjectName("accentBtn")
         self.btn_export_capcut = QPushButton("📦 Xuất sang CapCut PC Draft (draft_content.json)")
+        self.btn_export_edl = QPushButton("🎬 Xuất Timeline CMX 3600 EDL (.edl)")
         g_anti.addWidget(self.btn_matrix_render, 5, 0, 1, 2)
         g_anti.addWidget(self.btn_export_capcut, 6, 0, 1, 2)
+        g_anti.addWidget(self.btn_export_edl, 7, 0, 1, 2)
 
         layout.addWidget(grp_clip)
         layout.addWidget(grp_anti)
@@ -708,6 +710,7 @@ class TDOCutMainWindow(QMainWindow):
         # Matrix Render & CapCut Draft Exporter
         self.btn_matrix_render.clicked.connect(self._on_run_matrix_render)
         self.btn_export_capcut.clicked.connect(self._on_export_capcut_draft)
+        self.btn_export_edl.clicked.connect(self._on_export_edl)
 
     # ========================================================================
     # XỬ LÝ SỰ KIỆN THỰC TẾ
@@ -939,6 +942,22 @@ class TDOCutMainWindow(QMainWindow):
             "Xuất CapCut PC Draft thành công",
             f"Đã tạo draft_content.json và draft_meta_info.json tại:\n{saved_path}\n\n"
             f"(Thư mục CapCut mặc định: {default_dir})",
+        )
+
+    def _on_export_edl(self) -> None:
+        out_dir = Path("./CapCut_Drafts_Output").resolve()
+        out_dir.mkdir(parents=True, exist_ok=True)
+        edl_text = FFmpegRenderEngine.export_timeline_to_edl(
+            self.timeline_widget.get_all_clips(),
+            title="TDO_CUT_Desktop_Sequence",
+            fps=30,
+        )
+        edl_path = out_dir / "TDO_CUT_Sequence.edl"
+        edl_path.write_text(edl_text, encoding="utf-8")
+        QMessageBox.information(
+            self,
+            "Xuất CMX 3600 EDL thành công",
+            f"Đã lưu tệp EDL tương thích Premiere / DaVinci tại:\n{edl_path}",
         )
 
 

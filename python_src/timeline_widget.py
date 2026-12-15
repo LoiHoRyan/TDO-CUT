@@ -75,6 +75,10 @@ class ClipData:
     muted: bool = False
     subtitle_text: str = ""   # Nội dung phụ đề nếu ở Track 2
     color_hex: str = "#1B7A6E"
+    eq_low_db: float = 0.0
+    eq_mid_db: float = 0.0
+    eq_high_db: float = 0.0
+    stabilize_level: str = "none"
 
     @property
     def end_time(self) -> float:
@@ -101,6 +105,10 @@ class ClipData:
             "muted": self.muted,
             "subtitle_text": self.subtitle_text,
             "color_hex": self.color_hex,
+            "eq_low_db": self.eq_low_db,
+            "eq_mid_db": self.eq_mid_db,
+            "eq_high_db": self.eq_high_db,
+            "stabilize_level": self.stabilize_level,
         }
         data.update(kwargs)
         return ClipData(**data)
@@ -526,6 +534,7 @@ class TimelineGraphicsView(QGraphicsView):
 
     splitShortcutPressed = pyqtSignal()
     deleteShortcutPressed = pyqtSignal()
+    nudgeShortcutPressed = pyqtSignal(int)
 
     def __init__(self, scene: TimelineGraphicsScene, parent=None):
         super().__init__(scene, parent)
@@ -574,6 +583,15 @@ class TimelineGraphicsView(QGraphicsView):
             self.deleteShortcutPressed.emit()
             event.accept()
             return
+        if (event.modifiers() & Qt.KeyboardModifier.AltModifier) and event.key() in (
+            Qt.Key.Key_Left,
+            Qt.Key.Key_Right,
+        ):
+            step = 5 if (event.modifiers() & Qt.KeyboardModifier.ShiftModifier) else 1
+            delta = -step if event.key() == Qt.Key.Key_Left else step
+            self.nudgeShortcutPressed.emit(delta)
+            event.accept()
+            return
         super().keyPressEvent(event)
 
 
@@ -594,6 +612,7 @@ class MultiTrackTimelineWidget(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.clip_items: List[TimelineClipItem] = []
+        self.solo_track_idx: Optional[int] = None
 
         self._build_ui()
         self._connect_signals()
@@ -719,6 +738,7 @@ class MultiTrackTimelineWidget(QWidget):
 
         self.view.splitShortcutPressed.connect(self.split_clip_at_playhead)
         self.view.deleteShortcutPressed.connect(self.delete_selected_clips)
+        self.view.nudgeShortcutPressed.connect(self.nudge_selected_clips)
 
         self.scene.playheadTimeChanged.connect(self.playheadChanged.emit)
         self.scene.clipSelectionChanged.connect(self._on_scene_selection_changed)
@@ -948,6 +968,39 @@ class MultiTrackTimelineWidget(QWidget):
 
     def get_all_clips(self) -> List[ClipData]:
         return [it.clip_data for it in self.clip_items]
+
+    def set_solo_track(self, track_index: Optional[int]) -> Optional[int]:
+        """Toggle solo state for a track index (pressing same track clears solo)."""
+        if track_index is not None and self.solo_track_idx == track_index:
+            self.solo_track_idx = None
+        else:
+            self.solo_track_idx = track_index
+        for it in self.clip_items:
+            if self.solo_track_idx is None:
+                it.setOpacity(1.0)
+            else:
+                it.setOpacity(1.0 if it.clip_data.track_index == self.solo_track_idx else 0.35)
+        self.scene.update()
+        return self.solo_track_idx
+
+    def nudge_selected_clips(self, delta_frames: int, fps: float = 30.0) -> None:
+        """Shift selected clips by `delta_frames` horizontally and re-pack Track 0."""
+        selected = [it for it in self.clip_items if it.isSelected()]
+        if not selected or delta_frames == 0:
+            return
+        delta_sec = delta_frames / max(1.0, fps)
+        touched_t0 = False
+        for it in selected:
+            if it.clip_data.track_index == 0:
+                touched_t0 = True
+            it.clip_data.start_time = max(0.0, round(it.clip_data.start_time + delta_sec, 4))
+            it.sync_geometry_from_data()
+        if touched_t0:
+            self._ripple_pack_track(0)
+        else:
+            self.total_duration_recalc()
+            self.scene.update()
+        self._emit_all_clips()
 
     def refresh_selected_clip_ui(self) -> None:
         """Gọi từ Inspector sau khi thay đổi thông số (Speed, Volume, Flip) của Clip."""

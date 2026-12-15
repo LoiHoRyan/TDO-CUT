@@ -484,6 +484,31 @@ TDOCUT_API double CoreEngine_AlignSfxStartToImpact(
   return std::max(0.0, impact_time_sec - safe_peak);
 }
 
+// Apply deterministic temporal film grain per frame index onto RGBA pixels.
+TDOCUT_API int32_t CoreEngine_ApplyDeterministicGrain(
+    uint8_t* rgba,
+    int32_t width,
+    int32_t height,
+    double amount_0_to_100,
+    int32_t frame_seed) {
+  if (!rgba || width <= 0 || height <= 0 || amount_0_to_100 <= 0.1) return 0;
+  const double amp = std::clamp(amount_0_to_100, 0.0, 100.0) * 0.28;
+  const size_t total = static_cast<size_t>(width) * static_cast<size_t>(height);
+  uint32_t state = static_cast<uint32_t>(frame_seed) * 747796405u + 2891336453u;
+  for (size_t i = 0; i < total; ++i) {
+    state ^= state << 13;
+    state ^= state >> 17;
+    state ^= state << 5;
+    const double n = (static_cast<double>(state & 0xFFFFu) / 32767.5) - 1.0;
+    const double delta = n * amp;
+    const size_t p = i * 4;
+    for (int ch = 0; ch < 3; ++ch) {
+      rgba[p + ch] = static_cast<uint8_t>(std::clamp(std::lround(rgba[p + ch] + delta), 0L, 255L));
+    }
+  }
+  return 1;
+}
+
 TDOCUT_API void CoreEngine_FreeBuffer(void* ptr) {
   if (ptr) {
     std::free(ptr);

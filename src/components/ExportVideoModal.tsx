@@ -2,7 +2,20 @@ import React, { useEffect, useRef, useState } from 'react';
 import { getCutoutFrameAsync } from '../utils/backgroundCutout';
 import { renderMotifToCanvas2D } from '../utils/motifRenderer';
 import { isStaticBrowserDeployment } from '../utils/projectDatabase';
-import { buildFrameEncodeTiming } from '../utils/exportDiagnostics';
+import {
+  buildFrameEncodeTiming,
+  computeClipAudioFadeAndCrossfadeGain,
+  computeMotionTrackingOverlayOffset,
+  computeMotionTrackingTargetLayout,
+  probeAudioOnlyCapabilities,
+  resolveAudioOnlyExportSpec,
+  resolveColorSpaceExportMetadata,
+  syncMatrixEndOrder,
+  type AudioExportCapabilities,
+  type AudioOnlyExportSpec,
+  type AudioOnlyFormatOption,
+  type ColorSpaceExportMetadata,
+} from '../utils/exportDiagnostics';
 import {
   X,
   Download,
@@ -33,7 +46,6 @@ import {
   computeHighQualityExportSpec,
   computeRealisticExportEstimate,
   resolveDefaultProjectTitle,
-  getDefaultExportDirPath,
   patchMediaRecorderBlobDuration,
   canUseDirectStreamCopyForExport,
   extractFlagIsoCode,
@@ -674,14 +686,19 @@ class Mp4DemuxVideoDecoder {
  * Validates bitrate > 0, tests bitrateMode: 'constant' with fallback 'variable',
  * and prioritizes H.264 level based on target resolution and FPS.
  */
+type VideoEncoderConfigWithColorSpace = VideoEncoderConfig & {
+  colorSpace?: ColorSpaceExportMetadata['webCodecs'];
+};
+
 async function selectSupportedVideoEncoderConfig(
   width: number,
   height: number,
   fps: number,
   bitrate: number,
   preferSoftware: boolean = false,
-  preferredCodec: 'h264' | 'hevc' | 'av1' | 'prores4444' = 'h264'
-): Promise<VideoEncoderConfig | null> {
+  preferredCodec: 'h264' | 'hevc' | 'av1' | 'prores4444' = 'h264',
+  colorSpaceMeta?: ColorSpaceExportMetadata
+): Promise<VideoEncoderConfigWithColorSpace | null> {
   if (typeof VideoEncoder === 'undefined') return null;
 
   // Video encoders strictly require even dimensions (multiples of 2)
@@ -734,27 +751,36 @@ async function selectSupportedVideoEncoderConfig(
     ? ['prefer-software', undefined]
     : ['prefer-hardware', undefined, 'prefer-software'];
 
-  for (const hw of hwOrder) {
-    for (const bMode of bitrateModes) {
-      for (const codec of fullCodecCandidates) {
-        const isAvc = codec.startsWith('avc1');
-        const config: VideoEncoderConfig = {
-          codec,
-          width: safeW,
-          height: safeH,
-          bitrate: safeBitrate,
-          framerate: fps,
-          bitrateMode: bMode,
-          ...(hw ? { hardwareAcceleration: hw } : {}),
-          ...(isAvc ? { avc: { format: 'avc' } } : {}),
-        };
-        try {
-          const res = await VideoEncoder.isConfigSupported(config);
-          if (res && res.supported && res.config) {
-            return res.config;
+  const colorSpaceCandidates: Array<ColorSpaceExportMetadata['webCodecs'] | undefined> =
+    colorSpaceMeta ? [colorSpaceMeta.webCodecs, undefined] : [undefined];
+
+  for (const csConfig of colorSpaceCandidates) {
+    for (const hw of hwOrder) {
+      for (const bMode of bitrateModes) {
+        for (const codec of fullCodecCandidates) {
+          const isAvc = codec.startsWith('avc1');
+          const config: VideoEncoderConfigWithColorSpace = {
+            codec,
+            width: safeW,
+            height: safeH,
+            bitrate: safeBitrate,
+            framerate: fps,
+            bitrateMode: bMode,
+            ...(hw ? { hardwareAcceleration: hw } : {}),
+            ...(isAvc ? { avc: { format: 'avc' } } : {}),
+            ...(csConfig ? { colorSpace: csConfig } : {}),
+          };
+          try {
+            const res = await VideoEncoder.isConfigSupported(config);
+            if (res && res.supported && res.config) {
+              const supportedCfg = res.config as VideoEncoderConfigWithColorSpace;
+              return csConfig && !supportedCfg.colorSpace
+                ? { ...supportedCfg, colorSpace: csConfig }
+                : supportedCfg;
+            }
+          } catch {
+            // continue
           }
-        } catch {
-          // continue
         }
       }
     }
@@ -793,6 +819,25 @@ async function mixProjectAudioOffline(
   }
 
   const audioBufferCache = new Map<string, AudioBuffer | null>();
+
+  // Group clips by trackIndex sorted by startTime so adjacent equalPowerCrossfade seams match preview parity
+  const nextSameTrackClipMap = new Map<string, TimelineClip>();
+  const clipsByTrack = new Map<number, TimelineClip[]>();
+  for (const c of audioClips) {
+    const list = clipsByTrack.get(c.trackIndex) || [];
+    list.push(c);
+    clipsByTrack.set(c.trackIndex, list);
+  }
+  for (const trackList of clipsByTrack.values()) {
+    trackList.sort((a, b) => a.startTime - b.startTime);
+    for (let i = 0; i < trackList.length - 1; i++) {
+      const cur = trackList[i];
+      const nxt = trackList[i + 1];
+      if (nxt.startTime <= cur.startTime + cur.duration + 0.15) {
+        nextSameTrackClipMap.set(cur.id, nxt);
+      }
+    }
+  }
 
   for (const clip of audioClips) {
     if (abortSignal.current) return null;
@@ -862,29 +907,37 @@ async function mixProjectAudioOffline(
 
       const gainNode = offlineCtx.createGain();
 
-      // Proportional fade in / fade out + time-accurate audio ducking automation
+      // Proportional fade in / fade out + equalPowerCrossfade seam curve + audio ducking automation
       const actualPlayDur = Math.min(clip.duration, sourcePlayDur / spd);
-      let effectiveFadeIn = Math.max(0, clip.fadeIn || 0);
-      let effectiveFadeOut = Math.max(0, clip.fadeOut || 0);
-      if (effectiveFadeIn + effectiveFadeOut > actualPlayDur && actualPlayDur > 0) {
-        const factor = actualPlayDur / (effectiveFadeIn + effectiveFadeOut);
-        effectiveFadeIn *= factor;
-        effectiveFadeOut *= factor;
-      }
-      if (clip.audioDucking && speechActiveClips.length > 0 && actualPlayDur > 0) {
-        const stepSec = 0.1;
+      const nextSameTrackClip = nextSameTrackClipMap.get(clip.id);
+      const hasInCrossfade = Boolean(
+        clip.transitionType && clip.transitionType !== 'none' && clip.equalPowerCrossfade !== false
+      );
+      const hasOutCrossfade = Boolean(
+        nextSameTrackClip?.transitionType &&
+          nextSameTrackClip.transitionType !== 'none' &&
+          nextSameTrackClip.equalPowerCrossfade !== false
+      );
+      const needsEnvelopeSampling =
+        actualPlayDur > 0 &&
+        ((clip.audioDucking && speechActiveClips.length > 0) || hasInCrossfade || hasOutCrossfade);
+
+      if (needsEnvelopeSampling) {
+        const stepSec = hasInCrossfade || hasOutCrossfade ? 0.04 : 0.1;
         const sampleCount = Math.max(2, Math.ceil(actualPlayDur / stepSec));
         for (let sIdx = 0; sIdx <= sampleCount; sIdx++) {
           const relT = Math.min(actualPlayDur, sIdx * stepSec);
           const absT = clipStart + relT;
-          let fadeMult = 1;
-          if (effectiveFadeIn > 0 && relT < effectiveFadeIn) {
-            fadeMult = relT / effectiveFadeIn;
-          } else if (effectiveFadeOut > 0 && actualPlayDur - relT < effectiveFadeOut) {
-            fadeMult = Math.max(0, (actualPlayDur - relT) / effectiveFadeOut);
-          }
-          const duckGain = computeAutoDuckingGainAtTime(clip, absT, speechActiveClips);
-          const gVal = Math.max(0, vol * fadeMult * duckGain);
+          const fadeAndCrossfadeMult = computeClipAudioFadeAndCrossfadeGain(
+            { ...clip, duration: actualPlayDur },
+            nextSameTrackClip,
+            relT
+          );
+          const duckGain =
+            clip.audioDucking && speechActiveClips.length > 0
+              ? computeAutoDuckingGainAtTime(clip, absT, speechActiveClips)
+              : 1;
+          const gVal = Math.max(0, vol * fadeAndCrossfadeMult * duckGain);
           if (sIdx === 0) {
             gainNode.gain.setValueAtTime(gVal, absT);
           } else {
@@ -892,6 +945,13 @@ async function mixProjectAudioOffline(
           }
         }
       } else {
+        let effectiveFadeIn = Math.max(0, clip.fadeIn || 0);
+        let effectiveFadeOut = Math.max(0, clip.fadeOut || 0);
+        if (effectiveFadeIn + effectiveFadeOut > actualPlayDur && actualPlayDur > 0) {
+          const factor = actualPlayDur / (effectiveFadeIn + effectiveFadeOut);
+          effectiveFadeIn *= factor;
+          effectiveFadeOut *= factor;
+        }
         if (effectiveFadeIn > 0) {
           gainNode.gain.setValueAtTime(0, clipStart);
           gainNode.gain.linearRampToValueAtTime(vol, clipStart + effectiveFadeIn);
@@ -899,7 +959,10 @@ async function mixProjectAudioOffline(
           gainNode.gain.setValueAtTime(vol, clipStart);
         }
         if (effectiveFadeOut > 0) {
-          const fadeOutStart = Math.max(clipStart + effectiveFadeIn, clipStart + actualPlayDur - effectiveFadeOut);
+          const fadeOutStart = Math.max(
+            clipStart + effectiveFadeIn,
+            clipStart + actualPlayDur - effectiveFadeOut
+          );
           gainNode.gain.setValueAtTime(vol, fadeOutStart);
           gainNode.gain.linearRampToValueAtTime(0, clipStart + actualPlayDur);
         }
@@ -1128,6 +1191,205 @@ async function encodeAudioBufferToMuxer(
       activeAudioEncoderRef.current = null;
     }
   }
+}
+
+async function encodeAudioBufferWithMediaRecorder(
+  audioBuffer: AudioBuffer,
+  mimeType: string,
+  abortSignal: React.MutableRefObject<boolean>
+): Promise<Blob | null> {
+  if (typeof window === 'undefined' || typeof MediaRecorder === 'undefined') return null;
+  const AudioCtxClass =
+    window.AudioContext ||
+    (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+  if (!AudioCtxClass) return null;
+
+  const ctx = new AudioCtxClass({ sampleRate: audioBuffer.sampleRate });
+  try {
+    if (ctx.state === 'suspended') {
+      await ctx.resume().catch(() => {});
+    }
+    const dest = ctx.createMediaStreamDestination();
+    const source = ctx.createBufferSource();
+    source.buffer = audioBuffer;
+    source.connect(dest);
+
+    let recorder: MediaRecorder;
+    try {
+      recorder = new MediaRecorder(dest.stream, { mimeType, audioBitsPerSecond: 192_000 });
+    } catch {
+      recorder = new MediaRecorder(dest.stream);
+    }
+
+    const chunks: BlobPart[] = [];
+    recorder.ondataavailable = (ev) => {
+      if (ev.data && ev.data.size > 0) chunks.push(ev.data);
+    };
+
+    const donePromise = new Promise<Blob | null>((resolve) => {
+      let settled = false;
+      const finish = (blob: Blob | null) => {
+        if (settled) return;
+        settled = true;
+        resolve(blob);
+      };
+      recorder.onstop = () => {
+        const outType = recorder.mimeType || mimeType || 'audio/webm';
+        finish(chunks.length > 0 ? new Blob(chunks, { type: outType }) : null);
+      };
+      recorder.onerror = () => finish(null);
+      source.onended = () => {
+        if (recorder.state !== 'inactive') {
+          try {
+            recorder.stop();
+          } catch {
+            finish(null);
+          }
+        }
+      };
+      const maxWaitMs = Math.max(1500, Math.ceil((audioBuffer.duration + 1.5) * 1000));
+      window.setTimeout(() => {
+        if (recorder.state !== 'inactive') {
+          try {
+            recorder.stop();
+          } catch {
+            finish(null);
+          }
+        }
+      }, maxWaitMs);
+    });
+
+    const abortInterval = window.setInterval(() => {
+      if (abortSignal.current && recorder.state !== 'inactive') {
+        try {
+          source.stop();
+        } catch {}
+        try {
+          recorder.stop();
+        } catch {}
+      }
+    }, 100);
+
+    try {
+      recorder.start(250);
+      source.start(0);
+      const blob = await donePromise;
+      return abortSignal.current ? null : blob;
+    } finally {
+      window.clearInterval(abortInterval);
+    }
+  } catch {
+    return null;
+  } finally {
+    if (ctx.state !== 'closed') {
+      await ctx.close().catch(() => {});
+    }
+  }
+}
+
+async function encodeStandaloneAudioBlob(
+  audioBuffer: AudioBuffer,
+  spec: AudioOnlyExportSpec,
+  abortSignal: React.MutableRefObject<boolean>,
+  activeAudioEncoderRef?: React.MutableRefObject<AudioEncoder | null>
+): Promise<{
+  blob: Blob;
+  extension: 'wav' | 'm4a' | 'webm' | 'mp3';
+  note?: string;
+}> {
+  if (
+    (spec.strategy === 'webcodecs_m4a_aac' || spec.strategy === 'webcodecs_m4a_opus') &&
+    spec.encoderCodec &&
+    spec.muxerCodec &&
+    typeof AudioEncoder !== 'undefined' &&
+    typeof AudioData !== 'undefined'
+  ) {
+    const candidateRates =
+      spec.encoderCodec === 'opus'
+        ? [48000]
+        : Array.from(new Set([audioBuffer.sampleRate, 48000, 44100]));
+
+    for (const sampleRate of candidateRates) {
+      try {
+        const support = await AudioEncoder.isConfigSupported({
+          codec: spec.encoderCodec,
+          numberOfChannels: 2,
+          sampleRate,
+          bitrate: 192_000,
+        });
+        if (!support?.supported) continue;
+
+        const muxerTarget = new ArrayBufferTarget();
+        const audioMuxer = new Muxer({
+          target: muxerTarget,
+          audio: {
+            codec: spec.muxerCodec,
+            numberOfChannels: 2,
+            sampleRate,
+          },
+          fastStart: 'in-memory',
+          firstTimestampBehavior: 'offset',
+        });
+
+        const ok = await encodeAudioBufferToMuxer(
+          audioBuffer,
+          audioMuxer,
+          abortSignal,
+          activeAudioEncoderRef,
+          {
+            encoderCodec: spec.encoderCodec,
+            muxerCodec: spec.muxerCodec,
+            sampleRate,
+            bitrate: 192_000,
+          }
+        );
+
+        if (ok && !abortSignal.current) {
+          audioMuxer.finalize();
+          const m4aBlob = new Blob([muxerTarget.buffer], { type: spec.mimeType });
+          if (m4aBlob.size > 0) {
+            return {
+              blob: m4aBlob,
+              extension: spec.extension,
+              note: spec.fallbackReason,
+            };
+          }
+        }
+      } catch {
+        // Try next sample rate or fall back below
+      }
+    }
+  }
+
+  if (
+    spec.strategy === 'mediarecorder_webm_opus' ||
+    spec.strategy === 'mediarecorder_m4a' ||
+    spec.strategy === 'mediarecorder_mp3'
+  ) {
+    const recordedBlob = await encodeAudioBufferWithMediaRecorder(
+      audioBuffer,
+      spec.mimeType,
+      abortSignal
+    );
+    if (recordedBlob && recordedBlob.size > 0) {
+      return {
+        blob: recordedBlob,
+        extension: spec.extension,
+        note: spec.fallbackReason,
+      };
+    }
+  }
+
+  const wavBlob = encodeAudioBufferToWavBlob(audioBuffer);
+  return {
+    blob: wavBlob,
+    extension: 'wav',
+    note:
+      spec.fallbackReason ||
+      (spec.requestedFormat !== 'wav'
+        ? `${spec.requestedFormat.toUpperCase()} encoder unavailable in browser; exported lossless WAV PCM.`
+        : undefined),
+  };
 }
 
 interface RenderedOverlaySprite {
@@ -1649,7 +1911,12 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
   }, []);
 
   const [title, setTitle] = useState(() => resolveDefaultProjectTitle(projectName, language));
-  const [exportPath, setExportPath] = useState(() => getDefaultExportDirPath());
+  const supportsFileSystemSavePicker =
+    typeof window !== 'undefined' &&
+    typeof (window as unknown as { showSaveFilePicker?: unknown }).showSaveFilePicker === 'function';
+  const saveFileHandleRef = useRef<any>(null);
+  const [pickedSaveFileName, setPickedSaveFileName] = useState<string | null>(null);
+  const [saveDestinationNotice, setSaveDestinationNotice] = useState<string | null>(null);
 
   // Sync default project name when projectName prop or language changes
   useEffect(() => {
@@ -1843,7 +2110,29 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
   }, [isOpen, codec, isEn]);
 
   const [exportAudioChecked, setExportAudioChecked] = useState(false);
-  const [audioFormat, setAudioFormat] = useState<'mp3' | 'wav' | 'aac' | 'flac'>('mp3');
+  const [audioFormat, setAudioFormat] = useState<AudioOnlyFormatOption>('aac');
+  const [audioCapabilities, setAudioCapabilities] = useState<AudioExportCapabilities>({
+    webCodecsAudioAac: false,
+    webCodecsAudioOpus: false,
+    mediaRecorderWebmOpus: false,
+    mediaRecorderMp4Aac: false,
+    mediaRecorderMp3: false,
+  });
+
+  useEffect(() => {
+    if (!isOpen || !exportAudioChecked) return;
+    let cancelled = false;
+    probeAudioOnlyCapabilities().then((caps) => {
+      if (!cancelled) {
+        setAudioCapabilities(caps);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, exportAudioChecked]);
+
+  const resolvedAudioSpec = resolveAudioOnlyExportSpec(audioFormat, audioCapabilities);
 
   const [exportCaptionChecked, setExportCaptionChecked] = useState(false);
   const [captionFormat, setCaptionFormat] = useState<'srt' | 'vtt' | 'txt'>('srt');
@@ -1970,6 +2259,9 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
     } else {
       cleanupActiveExportResources();
     }
+    saveFileHandleRef.current = null;
+    setPickedSaveFileName(null);
+    setSaveDestinationNotice(null);
     revokeAllObjectUrls();
     onClose();
   };
@@ -2272,6 +2564,100 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
     }
   };
 
+  const handlePickSaveFileLocation = async () => {
+    if (!supportsFileSystemSavePicker) return;
+    const ext = !exportVideoChecked && exportAudioChecked
+      ? resolvedAudioSpec.extension
+      : format === 'gif'
+      ? 'gif'
+      : format === 'mov'
+      ? 'mov'
+      : format === 'webm'
+      ? 'webm'
+      : 'mp4';
+    const mimeByExt: Record<string, Record<string, string[]>> = {
+      mp4: { 'video/mp4': ['.mp4'] },
+      mov: { 'video/quicktime': ['.mov'] },
+      webm: { 'video/webm': ['.webm'] },
+      gif: { 'image/gif': ['.gif'] },
+      m4a: { 'audio/mp4': ['.m4a'] },
+      wav: { 'audio/wav': ['.wav'] },
+      mp3: { 'audio/mpeg': ['.mp3'] },
+    };
+    const suggestedName = !exportVideoChecked && exportAudioChecked
+      ? `${safeFileBaseTitle}_AudioMix.${ext}`
+      : `${safeFileBaseTitle}_${resolution}_${exportSpec.fps}fps.${ext}`;
+    try {
+      const picker = (window as unknown as {
+        showSaveFilePicker: (opts?: unknown) => Promise<any>;
+      }).showSaveFilePicker;
+      const handle = await picker({
+        suggestedName,
+        types: [
+          {
+            description: `${ext.toUpperCase()} Media File`,
+            accept: mimeByExt[ext] || { 'video/mp4': ['.mp4'] },
+          },
+        ],
+      });
+      saveFileHandleRef.current = handle;
+      setPickedSaveFileName(handle?.name || suggestedName);
+      setSaveDestinationNotice(
+        isEn
+          ? `Ready to save directly to "${handle?.name || suggestedName}".`
+          : `Sẵn sàng lưu trực tiếp vào tệp "${handle?.name || suggestedName}".`
+      );
+    } catch (err) {
+      if ((err as { name?: string })?.name !== 'AbortError') {
+        setSaveDestinationNotice(
+          isEn
+            ? 'Save picker unavailable here — using Browser Downloads folder.'
+            : 'Không mở được hộp thoại lưu tệp — sẽ tải vào thư mục Downloads.'
+        );
+      }
+    }
+  };
+
+  const handleClearPickedSaveFile = () => {
+    saveFileHandleRef.current = null;
+    setPickedSaveFileName(null);
+    setSaveDestinationNotice(null);
+  };
+
+  const saveExportedBlobToDestination = async (
+    blob: Blob,
+    blobUrl: string,
+    fileName: string,
+    allowPickedHandle: boolean
+  ): Promise<void> => {
+    if (allowPickedHandle && saveFileHandleRef.current) {
+      try {
+        const writable = await saveFileHandleRef.current.createWritable();
+        await writable.write(blob);
+        await writable.close();
+        setSaveDestinationNotice(
+          isEn
+            ? `Saved "${pickedSaveFileName || fileName}" via File System Access API.`
+            : `Đã lưu "${pickedSaveFileName || fileName}" qua File System Access API.`
+        );
+        return;
+      } catch {
+        // Fall back to standard browser download if handle permission expired or write failed
+        saveFileHandleRef.current = null;
+        setPickedSaveFileName(null);
+      }
+    }
+    const a = document.createElement('a');
+    a.href = blobUrl;
+    a.download = fileName;
+    a.click();
+    setSaveDestinationNotice(
+      isEn
+        ? `Downloaded "${fileName}" to your browser Downloads folder.`
+        : `Đã tải "${fileName}" về thư mục Downloads của trình duyệt.`
+    );
+  };
+
   const handleStartRealVideoExport = async () => {
     const canvas = canvasRef.current;
     if (!canvas || isRendering) return;
@@ -2297,8 +2683,14 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
       (c) => !c.disabled && (c.trackIndex === 2 || c.trackIndex === 7 || c.name?.startsWith('TTS:'))
     );
 
+    let exportedAudioFileName: string | null = null;
+    let exportedAudioFallbackNote: string | undefined;
+
     if (exportAudioChecked) {
       try {
+        const liveAudioCaps = await probeAudioOnlyCapabilities();
+        setAudioCapabilities(liveAudioCaps);
+        const audioSpec = resolveAudioOnlyExportSpec(audioFormat, liveAudioCaps);
         const audioMixClips = [...v1ClipsForAudio, ...extraAudioForMix];
         const mixedBuf = await mixProjectAudioOffline(
           audioMixClips,
@@ -2307,14 +2699,25 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
           48000,
           speechClipsForDucking
         );
-        if (mixedBuf) {
-          const wavBlob = encodeAudioBufferToWavBlob(mixedBuf);
-          const wavUrl = URL.createObjectURL(wavBlob);
-          activeObjectUrlsRef.current.add(wavUrl);
-          const a = document.createElement('a');
-          a.href = wavUrl;
-          a.download = `${safeFileBaseTitle}_AudioMix.wav`;
-          a.click();
+        if (mixedBuf && !abortExportRef.current) {
+          const encodedAudio = await encodeStandaloneAudioBlob(
+            mixedBuf,
+            audioSpec,
+            abortExportRef,
+            activeAudioEncoderRef
+          );
+          if (!abortExportRef.current) {
+            const audioUrl = URL.createObjectURL(encodedAudio.blob);
+            activeObjectUrlsRef.current.add(audioUrl);
+            exportedAudioFileName = `${safeFileBaseTitle}_AudioMix.${encodedAudio.extension}`;
+            exportedAudioFallbackNote = encodedAudio.note;
+            await saveExportedBlobToDestination(
+              encodedAudio.blob,
+              audioUrl,
+              exportedAudioFileName,
+              !exportVideoChecked
+            );
+          }
         }
       } catch (audioErr) {
         console.warn('[AudioOnly Export] failed:', audioErr);
@@ -2323,10 +2726,15 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
 
     if (!exportVideoChecked && !isMobile) {
       setProgress(100);
+      const baseMsg = exportedAudioFileName
+        ? isEn
+          ? `Exported "${exportedAudioFileName}" directly (Video Export unchecked).`
+          : `Đã xuất tệp "${exportedAudioFileName}" thành công (tùy chọn Xuất Video đang tắt).`
+        : isEn
+        ? 'Exported Captions directly (Video Export unchecked).'
+        : 'Đã xuất tệp Phụ đề thành công (tùy chọn Xuất Video đang tắt).';
       setCancelNotice(
-        isEn
-          ? 'Exported Audio / Captions directly (Video Export unchecked).'
-          : 'Đã xuất tệp Âm thanh / Phụ đề thành công (tùy chọn Xuất Video đang tắt).'
+        exportedAudioFallbackNote ? `${baseMsg} ${exportedAudioFallbackNote}` : baseMsg
       );
       return;
     }
@@ -2396,10 +2804,7 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
           qualitySummary: `${nativeW}×${nativeH} Full HD · ${exportSpec.fps} FPS · ${primaryClip.duration.toFixed(1)}s · ${actualMb} MB`,
         });
 
-        const a = document.createElement('a');
-        a.href = outUrl;
-        a.download = outName;
-        a.click();
+        await saveExportedBlobToDestination(sourceBlob, outUrl, outName, totalVariants === 1);
 
         setExportedFiles(generatedList);
         setProgress(100);
@@ -2584,6 +2989,8 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
           if (abortExportRef.current) break;
           setProgress(35);
 
+          const colorSpaceMeta = resolveColorSpaceExportMetadata(colorSpace);
+
           // 3. Build binary payload: [4-byte uint32 metaLen][UTF-8 JSON meta][mediaBlobs...]
           const buildExportPayload = (includeOverlays: boolean) => {
             const metaObj = {
@@ -2593,6 +3000,8 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
               fps: exportSpec.fps,
               format,
               codec,
+              colorSpace: colorSpaceMeta.label,
+              colorMetadata: colorSpaceMeta.ffmpeg,
               crf: crfValue,
               bitrateMode,
               targetBitrateMbps: realisticEstimate.effectiveBitrateMbps,
@@ -2736,10 +3145,12 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
             qualitySummary: `${finalResLabel} · ${exportSpec.fps} FPS · ${actualMbps} Mbps · ${exactOutDurationSec.toFixed(1)}s · ${actualMb} MB`,
           });
 
-          const a = document.createElement('a');
-          a.href = outUrl;
-          a.download = outName;
-          a.click();
+          await saveExportedBlobToDestination(
+            outBlob,
+            outUrl,
+            outName,
+            totalVariants === 1 && vIdx === 1
+          );
         }
 
         if (!abortExportRef.current && generatedList.length > 0) {
@@ -3432,6 +3843,36 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
           } else if (canvasRef.current && canvasRef.current.width > 0 && canvasRef.current.height > 0) {
             expCtx.drawImage(canvasRef.current, 0, 0, w, h);
           }
+
+          // Motion Tracking Yellow Target Box (Preview parity with VideoPreviewCanvas)
+          const motionTrackLayout = computeMotionTrackingTargetLayout(
+            activeClip,
+            w,
+            h,
+            dpiScale
+          );
+          if (motionTrackLayout) {
+            expCtx.save();
+            expCtx.strokeStyle = '#FACC15';
+            expCtx.lineWidth = motionTrackLayout.lineWidth;
+            expCtx.strokeRect(
+              motionTrackLayout.centerX - motionTrackLayout.boxHalf,
+              motionTrackLayout.centerY - motionTrackLayout.boxHalf,
+              motionTrackLayout.boxHalf * 2,
+              motionTrackLayout.boxHalf * 2
+            );
+            expCtx.beginPath();
+            expCtx.arc(
+              motionTrackLayout.centerX,
+              motionTrackLayout.centerY,
+              motionTrackLayout.dotRadius,
+              0,
+              Math.PI * 2
+            );
+            expCtx.fillStyle = '#FACC15';
+            expCtx.fill();
+            expCtx.restore();
+          }
         }
 
         // Composite all active Track 3+ PIP media overlays (ascending track order)
@@ -3464,7 +3905,18 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
             0,
             Math.min(1, ((ovInterp.opacity ?? curPip.opacity ?? 100) / 100) * ovAnim.alphaMult)
           );
-          expCtx.translate(w / 2 + (ovPosX / 1920) * w + ovAnim.offsetX, h / 2 + (ovPosY / 1080) * h + ovAnim.offsetY);
+          const activeVideoClipForMotion = activeV1Clips.find(
+            (c) => timelineSec >= c.startTime - 0.02 && timelineSec <= c.startTime + c.duration + 0.04
+          );
+          const pipMotionOffset = computeMotionTrackingOverlayOffset(
+            curPip,
+            activeVideoClipForMotion,
+            dpiScale
+          );
+          expCtx.translate(
+            w / 2 + (ovPosX / 1920) * w + ovAnim.offsetX + pipMotionOffset.offsetX,
+            h / 2 + (ovPosY / 1080) * h + ovAnim.offsetY + pipMotionOffset.offsetY
+          );
           const ovRot = ((ovInterp.rotation ?? curPip.rotation) || 0) + ovAnim.rotDeg;
           if (ovRot !== 0) {
             expCtx.rotate((ovRot * Math.PI) / 180);
@@ -3587,8 +4039,18 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
               0,
               Math.min(1, ((ovInterp.opacity ?? ov.clip.opacity ?? 100) / 100) * ovAnim.alphaMult)
             );
-            const ovCenterX = ov.x + dx + ov.frameWidth / 2 + ovAnim.offsetX;
-            const ovCenterY = drawY + ov.frameHeight / 2 + ovAnim.offsetY;
+            const activeVideoClipForOvMotion = activeV1Clips.find(
+              (c) => timelineSec >= c.startTime - 0.02 && timelineSec <= c.startTime + c.duration + 0.04
+            );
+            const ovMotionOffset = computeMotionTrackingOverlayOffset(
+              ov.clip,
+              activeVideoClipForOvMotion,
+              dpiScale
+            );
+            const ovCenterX =
+              ov.x + dx + ov.frameWidth / 2 + ovAnim.offsetX + ovMotionOffset.offsetX;
+            const ovCenterY =
+              drawY + ov.frameHeight / 2 + ovAnim.offsetY + ovMotionOffset.offsetY;
             expCtx.translate(ovCenterX, ovCenterY);
             if (ovAnim.rotDeg !== 0) {
               expCtx.rotate((ovAnim.rotDeg * Math.PI) / 180);
@@ -3661,6 +4123,7 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
       } catch {
         // Ignore storage read failure
       }
+      const colorSpaceMeta = resolveColorSpaceExportMetadata(colorSpace);
       let activeEncodeW = renderExportW;
       let activeEncodeH = renderExportH;
       let activeEncodeFps = targetFps;
@@ -3672,7 +4135,8 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
               activeEncodeFps,
               effectiveTargetBps,
               preferSoftwareFromSettings,
-              codec
+              codec,
+              colorSpaceMeta
             )
           : null;
       if (isWebCodecsSupported && wantsMp4Container && !chosenVideoConfig && activeEncodeFps > 30) {
@@ -3683,7 +4147,8 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
           activeEncodeFps,
           effectiveTargetBps,
           preferSoftwareFromSettings,
-          codec
+          codec,
+          colorSpaceMeta
         );
       }
       if (
@@ -3703,7 +4168,8 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
           activeEncodeFps,
           Math.min(effectiveTargetBps, 16_000_000),
           preferSoftwareFromSettings,
-          codec
+          codec,
+          colorSpaceMeta
         );
       }
 
@@ -3771,7 +4237,8 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
             activeEncodeFps,
             effectiveTargetBps,
             true,
-            codec
+            codec,
+            colorSpaceMeta
           );
           if (swFallbackCfg && swFallbackCfg.codec !== chosenVideoConfig.codec) {
             candidateEncoderConfigs.push(swFallbackCfg);
@@ -4189,10 +4656,12 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
           rewindPreloadedVideos();
 
           if (!isMobile) {
-            const a = document.createElement('a');
-            a.href = url;
-            a.download = outName;
-            a.click();
+            await saveExportedBlobToDestination(
+              mp4Blob,
+              url,
+              outName,
+              totalVariants === 1 && vIdx === 1
+            );
           }
           } // end candidateEncoderConfigs loop
         }
@@ -4276,10 +4745,12 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
               });
               webCodecsVariantDone = true;
               if (!isMobile) {
-                const a = document.createElement('a');
-                a.href = gifUrl;
-                a.download = outName;
-                a.click();
+                await saveExportedBlobToDestination(
+                  gifBlob,
+                  gifUrl,
+                  outName,
+                  totalVariants === 1 && vIdx === 1
+                );
               }
             }
           }
@@ -4486,7 +4957,9 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
               break;
             }
 
-            for (const vClip of activeV1Clips) {
+            for (let vClipIdx = 0; vClipIdx < activeV1Clips.length; vClipIdx++) {
+              const vClip = activeV1Clips[vClipIdx];
+              const nextVClip = activeV1Clips[vClipIdx + 1];
               const entry = preloadedVideos.get(vClip.id);
               if (!entry) continue;
               const { el, gainNode } = entry;
@@ -4505,10 +4978,18 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
                   clipOffset
                 );
                 if (gainNode && exportAudioCtx) {
-                  const targetGain = vClip.muted
+                  const baseGain = vClip.muted
                     ? 0
                     : Math.max(0, Math.min(2, (vClip.volume ?? 100) / 100));
-                  gainNode.gain.setValueAtTime(targetGain, exportAudioCtx.currentTime);
+                  const seamMult = computeClipAudioFadeAndCrossfadeGain(
+                    vClip,
+                    nextVClip,
+                    clipOffset
+                  );
+                  gainNode.gain.setValueAtTime(
+                    baseGain * seamMult,
+                    exportAudioCtx.currentTime
+                  );
                 }
                 if (el.paused) {
                   el.play().catch(() => {});
@@ -4689,10 +5170,12 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
           });
 
           if (!isMobile) {
-            const a = document.createElement('a');
-            a.href = url;
-            a.download = outName;
-            a.click();
+            await saveExportedBlobToDestination(
+              videoBlob,
+              url,
+              outName,
+              totalVariants === 1 && vIdx === 1
+            );
           }
         }
       }
@@ -5012,7 +5495,11 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
                   onChange={(e) => setExportAudioChecked(e.target.checked)}
                   className="accent-[#00CAE0]"
                 />
-                <span>{isEn ? 'Export Audio (.wav)' : 'Kèm âm thanh (.wav)'}</span>
+                <span>
+                  {isEn
+                    ? `Export Audio (.${resolvedAudioSpec.extension})`
+                    : `Kèm âm thanh (.${resolvedAudioSpec.extension})`}
+                </span>
               </label>
               <label className="flex items-center gap-2 px-2.5 py-2 rounded-lg bg-[#202028] border border-[#2C2C36] text-[11px] font-semibold text-[#D4D4D8] cursor-pointer">
                 <input
@@ -5314,17 +5801,57 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
                 />
               </div>
 
-              <div className="grid grid-cols-3 items-center gap-2">
-                <label htmlFor="export-path" className="text-[#A1A1AA]">
-                  {isEn ? 'Export to:' : 'Xuất đến (Export to):'}
-                </label>
-                <input
-                  id="export-path"
-                  type="text"
-                  value={exportPath}
-                  onChange={(e) => setExportPath(e.target.value)}
-                  className="col-span-2 px-2.5 py-1.5 bg-[#141418] border border-[#32323C] rounded text-[#A1A1AA] font-mono text-[11px]"
-                />
+              <div className="grid grid-cols-3 items-start gap-2">
+                <span className="text-[#A1A1AA] pt-1">
+                  {isEn ? 'Save to:' : 'Nơi lưu (Save to):'}
+                </span>
+                <div className="col-span-2 space-y-1">
+                  <div className="flex items-center gap-1.5">
+                    <div className="flex-1 min-w-0 px-2.5 py-1.5 bg-[#141418] border border-[#32323C] rounded text-[#D4D4D8] font-mono text-[11px] truncate">
+                      {pickedSaveFileName
+                        ? pickedSaveFileName
+                        : isEn
+                        ? 'Browser Downloads (Default)'
+                        : 'Thư mục Downloads của trình duyệt'}
+                    </div>
+                    {supportsFileSystemSavePicker && (
+                      <button
+                        type="button"
+                        onClick={handlePickSaveFileLocation}
+                        className="px-2.5 py-1.5 bg-[#25252E] hover:bg-[#32323E] text-[#00CAE0] border border-[#383846] rounded text-[11px] font-semibold cursor-pointer shrink-0"
+                      >
+                        {pickedSaveFileName
+                          ? isEn
+                            ? 'Change...'
+                            : 'Đổi tệp...'
+                          : isEn
+                          ? 'Choose File...'
+                          : 'Chọn nơi lưu...'}
+                      </button>
+                    )}
+                    {pickedSaveFileName && (
+                      <button
+                        type="button"
+                        onClick={handleClearPickedSaveFile}
+                        title={isEn ? 'Reset to Browser Downloads' : 'Quay lại Downloads mặc định'}
+                        className="px-2 py-1.5 bg-[#25252E] hover:bg-[#32323E] text-[#A1A1AA] hover:text-white border border-[#383846] rounded text-[11px] cursor-pointer shrink-0"
+                      >
+                        ×
+                      </button>
+                    )}
+                  </div>
+                  <p className="text-[10px] text-[#9CA3AF] leading-snug">
+                    {saveDestinationNotice
+                      ? saveDestinationNotice
+                      : supportsFileSystemSavePicker
+                      ? isEn
+                        ? 'Use "Choose File..." to write directly via File System Access API, or export straight to your browser Downloads folder.'
+                        : 'Bấm "Chọn nơi lưu..." để ghi trực tiếp qua File System Access API, hoặc xuất thẳng vào thư mục Downloads của trình duyệt.'
+                      : isEn
+                      ? 'Files save to your browser Downloads folder (File System Access API picker is not supported in this browser).'
+                      : 'Tệp sẽ được lưu vào thư mục Downloads của trình duyệt (trình duyệt này chưa hỗ trợ File System Access API).'}
+                  </p>
+                </div>
               </div>
             </div>
 
@@ -5622,18 +6149,46 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
                   <span>{isEn ? 'Export Audio' : 'Xuất Âm thanh rời (Audio)'}</span>
                 </label>
                 {exportAudioChecked && (
-                  <select
-                    value={audioFormat}
-                    onChange={(e) =>
-                      setAudioFormat(e.target.value as 'mp3' | 'wav' | 'aac' | 'flac')
-                    }
-                    className="w-full px-2 py-1 bg-[#1E1E26] border border-[#32323C] rounded text-white text-[11px]"
-                  >
-                    <option value="mp3">MP3 (320kbps)</option>
-                    <option value="wav">WAV (Lossless PCM)</option>
-                    <option value="aac">AAC</option>
-                    <option value="flac">FLAC</option>
-                  </select>
+                  <div className="space-y-1">
+                    <select
+                      aria-label={isEn ? 'Audio Export Format' : 'Định dạng xuất âm thanh'}
+                      value={audioFormat}
+                      onChange={(e) =>
+                        setAudioFormat(e.target.value as AudioOnlyFormatOption)
+                      }
+                      className="w-full px-2 py-1 bg-[#1E1E26] border border-[#32323C] rounded text-white text-[11px]"
+                    >
+                      <option value="aac">
+                        {audioCapabilities.webCodecsAudioAac || audioCapabilities.mediaRecorderMp4Aac
+                          ? 'AAC (.m4a)'
+                          : isEn
+                          ? 'AAC (.m4a — WAV fallback)'
+                          : 'AAC (.m4a — dự phòng WAV)'}
+                      </option>
+                      <option value="opus">
+                        {audioCapabilities.mediaRecorderWebmOpus || audioCapabilities.webCodecsAudioOpus
+                          ? audioCapabilities.mediaRecorderWebmOpus
+                            ? 'Opus (.webm)'
+                            : 'Opus (.m4a)'
+                          : isEn
+                          ? 'Opus (WAV fallback)'
+                          : 'Opus (dự phòng WAV)'}
+                      </option>
+                      <option value="wav">WAV (Lossless PCM .wav)</option>
+                      <option value="mp3">
+                        {audioCapabilities.mediaRecorderMp3
+                          ? 'MP3 (.mp3)'
+                          : isEn
+                          ? `MP3 (Browser lacks native MP3 -> .${resolvedAudioSpec.extension})`
+                          : `MP3 (Trình duyệt chưa mã hóa MP3 -> .${resolvedAudioSpec.extension})`}
+                      </option>
+                    </select>
+                    {resolvedAudioSpec.fallbackReason && (
+                      <p className="text-[10px] text-amber-300/90 leading-snug">
+                        {resolvedAudioSpec.fallbackReason}
+                      </p>
+                    )}
+                  </div>
                 )}
               </div>
 
@@ -5882,13 +6437,22 @@ export const MatrixBatchGeneratorModal: React.FC<MatrixBatchGeneratorModalProps>
   maxClipCount,
   onGenerateBatchVariants,
 }) => {
+  const safeMaxClips = Math.max(1, maxClipCount);
+  const prevMaxClipCountRef = useRef(safeMaxClips);
   const [startOrder, setStartOrder] = useState(1);
-  const [endOrder, setEndOrder] = useState(Math.max(1, maxClipCount));
+  const [endOrder, setEndOrder] = useState(safeMaxClips);
   const [targetDurationSec, setTargetDurationSec] = useState(60);
   const [enableSubClipSlicing, setEnableSubClipSlicing] = useState(true);
   const [minSliceSec, setMinSliceSec] = useState(2.0);
   const [maxSliceSec, setMaxSliceSec] = useState(5.0);
   const [variantCount, setVariantCount] = useState(5);
+
+  useEffect(() => {
+    const prevMax = prevMaxClipCountRef.current;
+    prevMaxClipCountRef.current = safeMaxClips;
+    setEndOrder((prevEnd) => syncMatrixEndOrder(prevEnd, prevMax, safeMaxClips));
+    setStartOrder((prevStart) => Math.max(1, Math.min(prevStart, safeMaxClips)));
+  }, [safeMaxClips, isOpen]);
 
   if (!isOpen) return null;
 

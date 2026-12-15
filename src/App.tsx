@@ -61,6 +61,7 @@ import {
   TimelineTack,
   TimelineTrackDef,
   DEFAULT_TIMELINE_TRACKS,
+  createDefaultClip,
   TimelineDragPayload,
   AntiDetectConfig,
   BlendMode,
@@ -1645,7 +1646,7 @@ export default function App() {
           batchClips.push({
             id: newId,
             name: item.name,
-            filePath: `C:/Media/${item.name}`,
+            filePath: `media://${item.name}`,
             trackIndex: trackToUse,
             startTime: Number(cursorSec.toFixed(2)),
             duration: dur,
@@ -1821,12 +1822,13 @@ export default function App() {
         ...prev,
         {
           id: newId,
-          name: `SFX_${payload.name}.wav`,
-          filePath: `C:/Audio/SFX_${payload.name}.wav`,
+          name: sfxItem?.isRealAudio ? `${payload.name}.mp3` : `SFX_${payload.name}`,
+          filePath: wavUrl || `media://audio/${payload.name}`,
           trackIndex: targetTrackIndex === 0 ? 1 : targetTrackIndex,
           startTime: startSec,
           duration: payload.duration || 2.0,
           sourceIn: 0,
+          sourceDuration: payload.duration || 2.0,
           speed: 1.0,
           volume: 110,
           flipH: false,
@@ -1838,6 +1840,25 @@ export default function App() {
       setSelectedClipId(newId);
       setSelectedClipIds([newId]);
       /* toast removed */
+      return;
+    }
+
+    if (payload.kind === 'motif' && payload.motifConfig) {
+      const newId = `drop-motif-${Date.now()}`;
+      commitClips((prev) => [
+        ...prev,
+        createDefaultClip({
+          id: newId,
+          name: payload.name || `Motif: ${payload.motifConfig!.title}`,
+          trackIndex: targetTrackIndex === 0 || targetTrackIndex === 1 ? 4 : targetTrackIndex,
+          startTime: startSec,
+          duration: payload.duration || 4.5,
+          colorHex: '#7C3AED',
+          motifConfig: payload.motifConfig,
+        }),
+      ]);
+      setSelectedClipId(newId);
+      setSelectedClipIds([newId]);
       return;
     }
 

@@ -3408,6 +3408,20 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
             />
           )}
 
+          {/* External Media/Asset Drop Insertion Guide Line */}
+          {externalDropIndicator && (
+            <div
+              style={{
+                left: `${TRACK_HEADER_WIDTH + externalDropIndicator.timeSec * pixelsPerSecond}px`,
+              }}
+              className="absolute top-0 bottom-0 z-40 w-[2px] bg-emerald-400 shadow-[0_0_8px_rgba(16,185,129,0.75)] pointer-events-none"
+            >
+              <span className="absolute top-1 left-1 px-1.5 py-0.5 rounded bg-emerald-600/95 text-[8.5px] font-mono font-bold text-white whitespace-nowrap shadow">
+                + {tracks.find((tr) => tr.index === externalDropIndicator.trackId)?.label || `Track ${externalDropIndicator.trackId}`} · {formatTimecode(externalDropIndicator.timeSec, 30)}
+              </span>
+            </div>
+          )}
+
           {/* Razor Mode Live Hover Cut Laser Line */}
           {toolMode === 'razor' && razorHoverSec !== null && (
             <div

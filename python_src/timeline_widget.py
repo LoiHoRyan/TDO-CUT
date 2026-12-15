@@ -469,6 +469,7 @@ class TimelineGraphicsScene(QGraphicsScene):
         super().__init__(parent)
         self.pps = 45.0  # Pixels per second mặc định
         self.total_duration = 120.0  # Độ dài vùng dựng tối thiểu (giây)
+        self.tacks: List[TimelineTackMarker] = []
 
         total_h = RULER_HEIGHT + 24 + len(TRACK_NAMES) * (TRACK_HEIGHT + TRACK_GAP)
         self.playhead = TimelinePlayheadItem(total_h, self.pps)
@@ -553,6 +554,33 @@ class TimelineGraphicsScene(QGraphicsScene):
             Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
             "TRACKS / TIMECODE",
         )
+
+    def drawForeground(self, painter: QPainter, rect: QRectF) -> None:
+        """Render AI Director / review Tacks as clickable diamond pins along the ruler."""
+        if not self.tacks:
+            return
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        tack_font = QFont("Segoe UI", 7, QFont.Weight.Bold)
+        painter.setFont(tack_font)
+        for tack in self.tacks:
+            if tack.status == "dismissed":
+                continue
+            tx = HEADER_WIDTH + max(0.0, tack.time_sec) * self.pps
+            if tx < rect.left() - 60 or tx > rect.right() + 60:
+                continue
+            pin_color = QColor("#10B981") if tack.status == "approved" else QColor("#F59E0B")
+            diamond = QPolygonF([
+                QPointF(tx, 3.0),
+                QPointF(tx + 6.0, 10.0),
+                QPointF(tx, 17.0),
+                QPointF(tx - 6.0, 10.0),
+            ])
+            painter.setPen(QPen(QColor("#0F172A"), 1.0))
+            painter.setBrush(QBrush(pin_color))
+            painter.drawPolygon(diamond)
+            if tack.label:
+                painter.setPen(pin_color)
+                painter.drawText(QPointF(tx + 8.0, 13.0), tack.label[:18])
 
 
 class TimelineGraphicsView(QGraphicsView):
@@ -778,22 +806,42 @@ class MultiTrackTimelineWidget(QWidget):
         """Nạp sẵn các Clip mẫu trên 3 Track để kiểm thử ngay lập tức."""
         self.clear_all_clips()
         demo_clips = [
-            ClipData("c1", "01_CyberCity_Establishing.mp4", "C:/Media/01_CyberCity_Establishing.mp4", 0, 0.0, 4.0, 0.0, 1.0, 100, False, 1.0, "", "#0F766E"),
-            ClipData("c2", "02_Drone_Highway_Chase.mp4", "C:/Media/02_Drone_Highway_Chase.mp4", 0, 4.0, 5.2, 1.5, 1.0, 100, False, 1.0, "", "#0D9488"),
-            ClipData("c3", "03_Neon_Samurai_CloseUp.mp4", "C:/Media/03_Neon_Samurai_CloseUp.mp4", 0, 9.2, 3.8, 0.0, 1.0, 100, False, 1.0, "", "#0F766E"),
-            ClipData("c4", "04_Rain_Alley_Fight.mp4", "C:/Media/04_Rain_Alley_Fight.mp4", 0, 13.0, 4.5, 2.0, 1.0, 100, False, 1.0, "", "#0D9488"),
-            ClipData("c5", "05_Final_Rooftop_Reveal.mp4", "C:/Media/05_Final_Rooftop_Reveal.mp4", 0, 17.5, 5.0, 0.0, 1.0, 100, False, 1.0, "", "#0F766E"),
+            ClipData("c1", "01_CyberCity_Establishing.mp4", "samples/01_CyberCity_Establishing.mp4", 0, 0.0, 4.0, 0.0, 1.0, 100, False, 1.0, "", "#0F766E"),
+            ClipData("c2", "02_Drone_Highway_Chase.mp4", "samples/02_Drone_Highway_Chase.mp4", 0, 4.0, 5.2, 1.5, 1.0, 100, False, 1.0, "", "#0D9488"),
+            ClipData("c3", "03_Neon_Samurai_CloseUp.mp4", "samples/03_Neon_Samurai_CloseUp.mp4", 0, 9.2, 3.8, 0.0, 1.0, 100, False, 1.0, "", "#0F766E"),
+            ClipData("c4", "04_Rain_Alley_Fight.mp4", "samples/04_Rain_Alley_Fight.mp4", 0, 13.0, 4.5, 2.0, 1.0, 100, False, 1.0, "", "#0D9488"),
+            ClipData("c5", "05_Final_Rooftop_Reveal.mp4", "samples/05_Final_Rooftop_Reveal.mp4", 0, 17.5, 5.0, 0.0, 1.0, 100, False, 1.0, "", "#0F766E"),
             # Audio Track (Track 1)
-            ClipData("a1", "BGM_DarkSynth_Pulse_128BPM.wav", "C:/Audio/BGM_DarkSynth_Pulse_128BPM.wav", 1, 0.0, 22.5, 0.0, 1.0, 85, False, 1.0, "", "#1D4ED8"),
-            # Subtitle Track (Track 2)
+            ClipData("a1", "BGM_DarkSynth_Pulse_128BPM.wav", "samples/BGM_DarkSynth_Pulse_128BPM.wav", 1, 0.0, 22.5, 0.0, 1.0, 85, False, 1.0, "", "#1D4ED8"),
+            # Subtitle / Motif Track (Track 2)
             ClipData("s1", "SRT #01", "", 2, 0.4, 3.4, 0.0, 1.0, 100, False, 1.0, "Trong thế giới hậu kỳ số hóa năm 2089...", "#C2410C"),
             ClipData("s2", "SRT #02", "", 2, 4.2, 4.8, 0.0, 1.0, 100, False, 1.0, "Mỗi khung hình đều được tái cấu trúc bằng AI.", "#C2410C"),
-            ClipData("s3", "SRT #03", "", 2, 9.4, 3.4, 0.0, 1.0, 100, False, 1.0, "Không một thuật toán bản quyền nào nhận diện được.", "#C2410C"),
+            ClipData("s3", "Motif LowerThird", "", 2, 9.4, 3.4, 0.0, 1.0, 100, False, 1.0, "TDO CUT Studio", "#4C1D95", motif_preset="lower_third"),
         ]
         for clip in demo_clips:
             self.add_clip(clip, emit_update=False)
+        self.set_tacks([
+            TimelineTackMarker("t1", 4.0, "Hook Peak", "Align impact whoosh here", "approved"),
+            TimelineTackMarker("t2", 13.0, "Trim Pause", "Agent suggests trimming 0.4s lead-in", "open"),
+        ])
         self.spin_to_idx.setValue(5)
         self._emit_all_clips()
+
+    def set_tacks(self, tacks: List[TimelineTackMarker]) -> None:
+        self.scene.tacks = list(tacks)
+        self.scene.update()
+
+    def add_tack(self, time_sec: float, label: str, note: str = "") -> TimelineTackMarker:
+        marker = TimelineTackMarker(
+            tack_id=uuid.uuid4().hex[:8],
+            time_sec=max(0.0, float(time_sec)),
+            label=label.strip() or "Tack",
+            note=note.strip(),
+            status="open",
+        )
+        self.scene.tacks.append(marker)
+        self.scene.update()
+        return marker
 
     def clear_all_clips(self) -> None:
         for item in list(self.clip_items):

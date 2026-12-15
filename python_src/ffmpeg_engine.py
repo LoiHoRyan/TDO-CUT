@@ -67,6 +67,15 @@ except ImportError:
         eq_high_db: float = 0.0
         stabilize_level: str = "none"
         motif_preset: str = ""
+        diff_status: str = ""
+
+        def clone_with(self, **kwargs) -> "ClipData":
+            from dataclasses import asdict
+            import uuid as _uuid
+            data = asdict(self)
+            data["clip_id"] = _uuid.uuid4().hex[:8]
+            data.update(kwargs)
+            return ClipData(**data)
 
 
 ASPECT_RATIO_SIZES = {

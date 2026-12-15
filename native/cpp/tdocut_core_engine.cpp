@@ -406,6 +406,42 @@ TDOCUT_API int32_t CoreEngine_ApplyBiquadEq3Band(
   return 1;
 }
 
+// Compute anti-shake stabilization crop scale factor: 0=none(1.0), 1=minimum(1.03), 2=recommended(1.06), 3=most_stable(1.12).
+TDOCUT_API double CoreEngine_ComputeStabilizeZoom(int32_t stabilize_level) {
+  switch (stabilize_level) {
+    case 1:
+      return 1.03;
+    case 2:
+      return 1.06;
+    case 3:
+      return 1.12;
+    default:
+      return 1.0;
+  }
+}
+
+// Estimate average luminance delta [0..255] between two RGBA frames for de-flicker analysis.
+TDOCUT_API double CoreEngine_EstimateFlickerDelta(
+    const uint8_t* frame_a,
+    const uint8_t* frame_b,
+    int32_t width,
+    int32_t height) {
+  if (!frame_a || !frame_b || width <= 0 || height <= 0) return 0.0;
+  const size_t pixel_count = static_cast<size_t>(width) * static_cast<size_t>(height);
+  double mean_a = 0.0;
+  double mean_b = 0.0;
+  const size_t stride = std::max<size_t>(1, pixel_count / 4096);
+  size_t sampled = 0;
+  for (size_t i = 0; i < pixel_count; i += stride) {
+    const size_t p = i * 4;
+    mean_a += 0.299 * frame_a[p] + 0.587 * frame_a[p + 1] + 0.114 * frame_a[p + 2];
+    mean_b += 0.299 * frame_b[p] + 0.587 * frame_b[p + 1] + 0.114 * frame_b[p + 2];
+    sampled++;
+  }
+  if (sampled == 0) return 0.0;
+  return std::abs((mean_a / static_cast<double>(sampled)) - (mean_b / static_cast<double>(sampled)));
+}
+
 TDOCUT_API void CoreEngine_FreeBuffer(void* ptr) {
   if (ptr) {
     std::free(ptr);

@@ -23,6 +23,8 @@ import {
   translateSubtitlesBatch,
   clearTranslationCache,
   WHISPER_SILENT_ARTIFACT_RE,
+  extractGeminiResponseText,
+  parseGeminiSegmentsJson,
 } from './whisperAutoCaptions.ts';
 import { createDefaultClip } from './timelineEngine.ts';
 
@@ -838,4 +840,95 @@ test('transcribeAudioSmart & translateSubtitlesBatch cascade Gemini models on 40
       }),
     /gemini-3\.8-flash: Quota exceeded primary/
   );
+});
+
+test('Gemini thinking-part extraction, wrapped JSON unwrapping & empty-proxy direct rescue emit valid captions', async (t) => {
+  const prevStorage = (globalThis as any).localStorage;
+  const prevFetch = globalThis.fetch;
+  const store = new Map<string, string>();
+  (globalThis as any).localStorage = {
+    getItem: (k: string) => store.get(k) ?? null,
+    setItem: (k: string, v: string) => store.set(k, String(v)),
+    removeItem: (k: string) => store.delete(k),
+  };
+  t.after(() => {
+    (globalThis as any).localStorage = prevStorage;
+    globalThis.fetch = prevFetch;
+    clearTranslationCache();
+  });
+
+  // 1. extractGeminiResponseText skips thought:true parts
+  const extracted = extractGeminiResponseText({
+    candidates: [
+      {
+        content: {
+          parts: [
+            { thought: true, text: 'Let me carefully analyze the audio...' },
+            { text: '{"segments":[{"start":"00:01.5","end":"00:04.0","transcript":"Xin chào các bạn","translation":"Hello everyone"}]}' },
+          ],
+        },
+      },
+    ],
+  });
+  const parsedWrapped = parseGeminiSegmentsJson(extracted);
+  assert.equal(parsedWrapped.length, 1);
+  assert.equal(parsedWrapped[0].startTime, 1.5);
+  assert.equal(parsedWrapped[0].duration, 2.5);
+  assert.equal(parsedWrapped[0].text, 'Xin chào các bạn');
+  assert.equal(parsedWrapped[0].translatedText, 'Hello everyone');
+
+  // 2. /api/transcribe returning { ok: true, segments: [] } rescues via direct Gemini & emits non-empty segments
+  store.set(
+    'tdo_cut_ai_vault_v1',
+    JSON.stringify({
+      activeProvider: 'gemini',
+      keys: { gemini: 'AIzaRescueEmptyProxy' },
+      models: { gemini: 'gemini-3.8-flash' },
+    })
+  );
+  globalThis.fetch = (async (input: any) => {
+    const url = String(input);
+    if (url === '/api/transcribe') {
+      return new Response(JSON.stringify({ ok: true, provider: 'gemini', segments: [] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    if (url.includes('models/gemini-3.8-flash:generateContent')) {
+      return new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              content: {
+                parts: [
+                  { thought: true, text: 'Thinking about timestamps...' },
+                  {
+                    text: JSON.stringify({
+                      captions: [
+                        { startTime: 0.2, duration: 2.1, text: 'Chào mừng trở lại', translatedText: 'Welcome back' },
+                      ],
+                    }),
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    throw new Error(`Unexpected fetch URL: ${url}`);
+  }) as typeof fetch;
+
+  const pcm = new Float32Array(16000 * 3);
+  for (let i = 0; i < pcm.length; i++) pcm[i] = 0.15 * Math.sin(i * 0.06);
+  const res = await transcribeAudioSmart(pcm, 0, {
+    language: 'vi',
+    engineMode: 'cloud',
+    bilingual: true,
+    translateToLang: 'en',
+  });
+  assert.equal(res.segments.length, 1);
+  assert.equal(res.segments[0].text, 'Chào mừng trở lại');
+  assert.equal(res.segments[0].translatedText, 'Welcome back');
 });

@@ -276,7 +276,7 @@ export async function extractTimelineAudio16kHzMono(
     gain.connect(offlineCtx.destination);
 
     const relStart = Math.max(0, clip.startTime - minStart);
-    const sourceIn = Math.max(0, clip.sourceIn || 0);
+    const sourceIn = Math.max(0, Math.min(Math.max(0, decoded.duration - 0.05), clip.sourceIn || 0));
     const playDur = Math.max(0.05, Math.min(clip.duration * spd, decoded.duration - sourceIn));
 
     try {
@@ -295,12 +295,26 @@ export async function extractTimelineAudio16kHzMono(
   const channelData = rendered.getChannelData(0);
 
   let peak = 0;
-  for (let i = 0; i < channelData.length; i += 64) {
+  for (let i = 0; i < channelData.length; i += 16) {
     const v = Math.abs(channelData[i]);
     if (v > peak) peak = v;
   }
-  if (peak < 0.0005) {
+  if (peak < 0.0001) {
+    for (let i = 0; i < channelData.length; i++) {
+      const v = Math.abs(channelData[i]);
+      if (v > peak) peak = v;
+      if (peak >= 0.0001) break;
+    }
+  }
+  if (peak < 0.0001) {
     throw new Error('Âm thanh quá nhỏ hoặc bị tắt tiếng, không thể nhận diện giọng nói.');
+  }
+  // Normalize very quiet recordings so fixed-25s slicing and Whisper/Cloud STT never miss soft speech
+  if (peak < 0.08) {
+    const gainBoost = Math.min(12, 0.5 / peak);
+    for (let i = 0; i < channelData.length; i++) {
+      channelData[i] = Math.max(-1, Math.min(1, channelData[i] * gainBoost));
+    }
   }
 
   return {
@@ -1510,7 +1524,7 @@ async function fetchGeminiGenerateContentWithCascade(options: {
   const tried = new Set<string>();
   let primaryError: string | null = null;
   let lastError = 'Gemini request failed';
-  let all404 = staticModels.length > 0;
+  let saw404 = false;
 
   const tryModels = async (
     candidateModels: string[]
@@ -1536,7 +1550,7 @@ async function fetchGeminiGenerateContentWithCascade(options: {
         const errText = `${modelId}: ${msg}`;
         if (!primaryError) primaryError = errText;
         lastError = errText;
-        if (resp.status !== 404) all404 = false;
+        if (resp.status === 404) saw404 = true;
         if (resp.status === 404 || resp.status === 429 || resp.status === 503) {
           continue;
         }
@@ -1551,7 +1565,7 @@ async function fetchGeminiGenerateContentWithCascade(options: {
   const staticHit = await tryModels(staticModels);
   if (staticHit) return staticHit;
 
-  if (all404) {
+  if (saw404) {
     const liveModels = await discoverLiveGeminiCaptionModels(options.apiKey);
     const rescueModels = liveModels.filter((m) => !tried.has(m));
     const rescueHit = await tryModels(rescueModels);
@@ -1565,6 +1579,116 @@ async function fetchGeminiGenerateContentWithCascade(options: {
   );
 }
 
+export function extractGeminiResponseText(json: any): string {
+  const parts = json?.candidates?.[0]?.content?.parts;
+  if (Array.isArray(parts) && parts.length > 0) {
+    const nonThought = parts
+      .filter((p: any) => !p?.thought && typeof p?.text === 'string' && p.text.trim().length > 0)
+      .map((p: any) => String(p.text));
+    if (nonThought.length > 0) return nonThought.join('\n');
+    const anyText = parts
+      .filter((p: any) => typeof p?.text === 'string' && p.text.trim().length > 0)
+      .map((p: any) => String(p.text));
+    if (anyText.length > 0) return anyText.join('\n');
+  }
+  return '';
+}
+
+function parseFlexibleTimeSec(val: unknown): number | null {
+  if (typeof val === 'number' && Number.isFinite(val)) return Math.max(0, val);
+  if (typeof val === 'string') {
+    const trimmed = val.trim();
+    if (!trimmed) return null;
+    const asNum = Number(trimmed);
+    if (Number.isFinite(asNum)) return Math.max(0, asNum);
+    if (trimmed.includes(':')) {
+      const parts = trimmed.replace(',', '.').split(':').map(Number);
+      if (parts.every((n) => Number.isFinite(n))) {
+        if (parts.length === 3) return Math.max(0, parts[0] * 3600 + parts[1] * 60 + parts[2]);
+        if (parts.length === 2) return Math.max(0, parts[0] * 60 + parts[1]);
+      }
+    }
+  }
+  return null;
+}
+
+export function parseGeminiSegmentsJson(rawText: string): TranscribedSubtitleSegment[] {
+  const cleanedJson = String(rawText || '').replace(/```json|```/gi, '').trim();
+  if (!cleanedJson) return [];
+
+  const unwrapArray = (parsed: unknown): any[] => {
+    if (Array.isArray(parsed)) return parsed;
+    if (parsed && typeof parsed === 'object') {
+      const obj = parsed as Record<string, unknown>;
+      for (const key of ['segments', 'captions', 'subtitles', 'items', 'transcript', 'cues', 'data']) {
+        if (Array.isArray(obj[key])) return obj[key] as any[];
+      }
+      for (const val of Object.values(obj)) {
+        if (Array.isArray(val)) return val as any[];
+      }
+    }
+    return [];
+  };
+
+  let parsedSegments: any[] = [];
+  try {
+    parsedSegments = unwrapArray(JSON.parse(cleanedJson));
+  } catch {
+    const arrMatch = cleanedJson.match(/\[[\s\S]*\]/);
+    if (arrMatch) {
+      try {
+        parsedSegments = unwrapArray(JSON.parse(arrMatch[0]));
+      } catch {
+        parsedSegments = [];
+      }
+    }
+  }
+
+  const out: TranscribedSubtitleSegment[] = [];
+  let cursorSec = 0;
+  for (const s of parsedSegments) {
+    if (!s || typeof s !== 'object') continue;
+    const textCandidate = s.text ?? s.transcript ?? s.caption ?? s.content ?? '';
+    const text = typeof textCandidate === 'string' ? textCandidate.trim() : '';
+    if (!text) continue;
+
+    const startParsed =
+      parseFlexibleTimeSec(s.startTime) ??
+      parseFlexibleTimeSec(s.start) ??
+      parseFlexibleTimeSec(s.start_time) ??
+      parseFlexibleTimeSec(s.from);
+    const startTime = startParsed !== null ? startParsed : cursorSec;
+
+    const durParsed = parseFlexibleTimeSec(s.duration) ?? parseFlexibleTimeSec(s.dur);
+    const endParsed =
+      parseFlexibleTimeSec(s.endTime) ??
+      parseFlexibleTimeSec(s.end) ??
+      parseFlexibleTimeSec(s.end_time) ??
+      parseFlexibleTimeSec(s.to);
+    const duration = Math.max(
+      0.4,
+      durParsed !== null && durParsed > 0
+        ? durParsed
+        : endParsed !== null && endParsed > startTime
+        ? endParsed - startTime
+        : 2.0
+    );
+
+    const trCandidate = s.translatedText ?? s.translation ?? s.translated ?? '';
+    const translatedText = typeof trCandidate === 'string' && trCandidate.trim() ? trCandidate.trim() : undefined;
+
+    out.push({
+      startTime: Number(startTime.toFixed(2)),
+      duration: Number(duration.toFixed(2)),
+      text,
+      ...(translatedText ? { translatedText } : {}),
+    });
+    cursorSec = startTime + duration;
+  }
+
+  return out;
+}
+
 async function transcribeChunkWithGeminiDirect(
   audioBase64: string,
   mimeType: string,
@@ -1572,7 +1696,7 @@ async function transcribeChunkWithGeminiDirect(
   primaryModel: string,
   language?: string,
   translateToLang?: string
-): Promise<{ segments: any[]; model: string }> {
+): Promise<{ segments: TranscribedSubtitleSegment[]; model: string }> {
   const primaryLang =
     language && language !== 'auto' ? language.toLowerCase().split('-')[0].trim() : '';
   const langIso = primaryLang.length === 2 ? primaryLang : '';
@@ -1610,26 +1734,8 @@ async function transcribeChunkWithGeminiDirect(
     },
   });
 
-  const rawText: string = json?.candidates?.[0]?.content?.parts?.[0]?.text || '[]';
-  const cleanedJson = rawText.replace(/```json|```/gi, '').trim();
-  let parsedSegments: any[] = [];
-  try {
-    const parsed = JSON.parse(cleanedJson);
-    parsedSegments = Array.isArray(parsed) ? parsed : [];
-  } catch {
-    parsedSegments = [];
-  }
-
-  const segments = parsedSegments
-    .filter((s) => typeof s?.text === 'string' && s.text.trim().length > 0)
-    .map((s) => ({
-      startTime: Math.max(0, Number(s.startTime) || 0),
-      duration: Math.max(0.4, Number(s.duration) || 2.0),
-      text: String(s.text).trim(),
-      ...(typeof s.translatedText === 'string' && s.translatedText.trim()
-        ? { translatedText: s.translatedText.trim() }
-        : {}),
-    }));
+  const rawText = extractGeminiResponseText(json) || '[]';
+  const segments = parseGeminiSegmentsJson(rawText);
 
   return { segments, model: modelId };
 }
@@ -1706,11 +1812,22 @@ export async function transcribeAudioSmart(
                 });
                 const data: any = await resp.json().catch(() => null);
                 if (resp.ok && data?.ok && Array.isArray(data.segments)) {
-                  chunkRawSegments = data.segments;
-                  if (data.model) activeModel = String(data.model);
+                  if (data.segments.length === 0 && cred?.provider === 'gemini') {
+                    // Proxy may have failed to unwrap thinking parts or object-wrapped JSON — retry direct
+                    preferDirectGemini = true;
+                  } else {
+                    chunkRawSegments = data.segments;
+                    if (data.model) activeModel = String(data.model);
+                  }
                 } else if (
                   cred?.provider === 'gemini' &&
-                  (resp.status === 404 || resp.status === 502 || resp.status === 503 || resp.status === 504 || !data)
+                  (resp.status === 404 ||
+                    resp.status === 413 ||
+                    resp.status === 500 ||
+                    resp.status === 502 ||
+                    resp.status === 503 ||
+                    resp.status === 504 ||
+                    !data)
                 ) {
                   preferDirectGemini = true;
                 } else {
@@ -1760,9 +1877,13 @@ export async function transcribeAudioSmart(
             maxCjkChars: bilingual ? 22 : 16,
             onProgress,
           });
-          if (balanced.length > 0) {
+          const finalSegs =
+            balanced.length > 0
+              ? balanced
+              : allSegs.filter((s) => Boolean(s.text && s.text.trim()));
+          if (finalSegs.length > 0) {
             return {
-              segments: balanced,
+              segments: finalSegs,
               engineUsed: cred
                 ? `Cloud ${cred.provider} (${activeModel || cred.model})`
                 : 'Cloud STT Server',
@@ -1942,6 +2063,8 @@ export async function transcribeAudioWithWhisper(
   const speechSlices = sliceAudioFixed25s(audio16k, execProfile.chunkSec, 16000);
   const totalChunks = Math.max(1, speechSlices.length);
   const segments: TranscribedSubtitleSegment[] = [];
+  let activeDevice: 'webgpu' | 'wasm' = execProfile.device;
+  let lastSliceError: unknown = null;
 
   for (let cIdx = 0; cIdx < speechSlices.length; cIdx++) {
     const spSlice = speechSlices[cIdx];
@@ -1980,19 +2103,10 @@ export async function transcribeAudioWithWhisper(
       }
     };
 
-    let result: any;
-    try {
-      result = await runWithTimeout(transcriber, execProfile.chunkTimeoutMs, 'Chunk timeout');
-    } catch {
-      // Clean WASM retry on timeout/WebGPU failure (stepping down from small -> base -> tiny only if already on WASM)
-      const fallbackModelId =
-        execProfile.device === 'webgpu'
-          ? targetModelId
-          : targetModelId.includes('whisper-small')
-          ? 'onnx-community/whisper-base'
-          : 'Xenova/whisper-tiny';
+    const loadWasmFallbackModel = async (fallbackModelId: string) => {
       targetModelId = fallbackModelId;
       cachedModelId = fallbackModelId;
+      activeDevice = 'wasm';
       cachedPipelinePromise = createWhisperPipeline(fallbackModelId, true, emitProgress).catch(
         (err) => {
           cachedPipelinePromise = null;
@@ -2001,13 +2115,50 @@ export async function transcribeAudioWithWhisper(
         }
       );
       transcriber = await cachedPipelinePromise;
-      result = await runWithTimeout(transcriber, 45000, 'WASM chunk timeout');
+      return transcriber;
+    };
+
+    let result: any = null;
+    const primaryTimeoutMs =
+      activeDevice === 'wasm'
+        ? Math.max(execProfile.chunkTimeoutMs, 75000)
+        : execProfile.chunkTimeoutMs;
+    try {
+      result = await runWithTimeout(transcriber, primaryTimeoutMs, 'Chunk timeout');
+    } catch (firstErr) {
+      lastSliceError = firstErr;
+      try {
+        if (activeDevice === 'webgpu') {
+          // Preserve Whisper Base accuracy first by retrying the same model on WASM
+          await loadWasmFallbackModel(targetModelId);
+          result = await runWithTimeout(transcriber, 75000, 'WASM chunk timeout');
+        } else {
+          const stepDownModel = targetModelId.includes('whisper-small')
+            ? 'onnx-community/whisper-base'
+            : 'Xenova/whisper-tiny';
+          await loadWasmFallbackModel(stepDownModel);
+          result = await runWithTimeout(transcriber, 75000, 'WASM fallback chunk timeout');
+        }
+      } catch (secondErr) {
+        lastSliceError = secondErr;
+        if (targetModelId !== 'Xenova/whisper-tiny') {
+          try {
+            await loadWasmFallbackModel('Xenova/whisper-tiny');
+            result = await runWithTimeout(transcriber, 75000, 'WASM tiny chunk timeout');
+          } catch (thirdErr) {
+            lastSliceError = thirdErr;
+            continue;
+          }
+        } else {
+          continue;
+        }
+      }
     }
 
     const rawChunks: Array<{ text?: string; timestamp?: [number | null, number | null] }> =
-      Array.isArray(result?.chunks)
+      Array.isArray(result?.chunks) && result.chunks.length > 0
         ? result.chunks
-        : result?.text
+        : result?.text && String(result.text).trim()
         ? [{ text: String(result.text), timestamp: [0, sliceDurSec] }]
         : [];
 
@@ -2032,22 +2183,30 @@ export async function transcribeAudioWithWhisper(
         duration: Number(Math.max(0.45, t1 - t0).toFixed(2)),
       });
     } else {
+      let prevEndInSlice = 0;
       for (const item of validRaw) {
-        const rawStart = typeof item.ts0 === 'number' ? Math.max(0, item.ts0) : 0;
-        const tsStart = Math.min(sliceDurSec - 0.2, rawStart);
+        const rawStart =
+          typeof item.ts0 === 'number' ? Math.max(0, item.ts0) : prevEndInSlice;
+        const tsStart = Math.max(0, Math.min(Math.max(0, sliceDurSec - 0.15), rawStart));
         const maxNatural = estimateNaturalMaxDur(item.clean);
         const tsEnd =
           typeof item.ts1 === 'number' && item.ts1 > tsStart
             ? Math.min(sliceDurSec, tsStart + maxNatural, item.ts1)
             : Math.min(sliceDurSec, tsStart + maxNatural * 0.8);
+        const dur = Math.max(0.4, tsEnd - tsStart);
+        prevEndInSlice = Math.min(sliceDurSec, tsStart + dur);
 
         segments.push({
           text: item.clean,
           startTime: Number((startTimeOffset + chunkOffsetSec + tsStart).toFixed(2)),
-          duration: Number(Math.max(0.4, tsEnd - tsStart).toFixed(2)),
+          duration: Number(dur.toFixed(2)),
         });
       }
     }
+  }
+
+  if (segments.length === 0 && lastSliceError) {
+    throw lastSliceError;
   }
 
   emitProgress(97, 'Đang tối ưu ngắt câu & đồng bộ lời nói...');
@@ -2060,7 +2219,7 @@ export async function transcribeAudioWithWhisper(
     onProgress: emitProgress,
   });
   emitProgress(99, 'Đang đồng bộ phụ đề lên Timeline...');
-  return balanced;
+  return balanced.length > 0 ? balanced : segments;
 }
 
 export function toGoogleTranslateCode(code?: string): string {
@@ -2218,7 +2377,7 @@ export async function translateSubtitlesBatch(
               generationConfig: { temperature: 0.15, responseMimeType: 'application/json' },
             },
           });
-          const raw = String(gj?.candidates?.[0]?.content?.parts?.[0]?.text || '[]')
+          const raw = (extractGeminiResponseText(gj) || '[]')
             .replace(/```json|```/gi, '')
             .trim();
           const parsed = JSON.parse(raw);

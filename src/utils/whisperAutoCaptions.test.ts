@@ -9,6 +9,8 @@ import {
   cleanupSubtitlePunctuation,
   parseSrtOrVttToTextClips,
   selectWhisperExecutionProfile,
+  encodeFloat32MonoToWavBytes,
+  toGoogleTranslateCode,
 } from './whisperAutoCaptions.ts';
 import { createDefaultClip } from './timelineEngine.ts';
 
@@ -93,7 +95,7 @@ test('balanceCaptionSegments splits long sentences into 4-7 word balanced clause
   assert.ok(TTS_VOICE_PRESETS.every((p) => Boolean(p.style && p.ssmlRate && p.ssmlPitch)));
 });
 
-test('selectWhisperExecutionProfile routes CPU/WASM away from slow whisper-base to prevent WASM chunk timeout', () => {
+test('selectWhisperExecutionProfile routes CPU/WASM cleanly between base/tiny and 15s chunks', () => {
   const desktopGpu = selectWhisperExecutionProfile({
     hasWebGpu: true,
     isMobileDevice: false,
@@ -103,14 +105,45 @@ test('selectWhisperExecutionProfile routes CPU/WASM away from slow whisper-base 
   assert.equal(desktopGpu.modelId, 'onnx-community/whisper-base');
   assert.equal(desktopGpu.device, 'webgpu');
 
-  const cpuWasm = selectWhisperExecutionProfile({
+  const cpuWasmAccurate = selectWhisperExecutionProfile({
     hasWebGpu: false,
     isMobileDevice: false,
     accuracyMode: 'accurate',
     totalDurationSec: 45,
   });
-  assert.equal(cpuWasm.modelId, 'Xenova/whisper-tiny');
-  assert.equal(cpuWasm.device, 'wasm');
-  assert.equal(cpuWasm.chunkSec, 15);
-  assert.ok(cpuWasm.chunkTimeoutMs >= 120000);
+  assert.equal(cpuWasmAccurate.modelId, 'Xenova/whisper-base');
+  assert.equal(cpuWasmAccurate.device, 'wasm');
+  assert.equal(cpuWasmAccurate.chunkSec, 15);
+  assert.ok(cpuWasmAccurate.chunkTimeoutMs >= 120000);
+
+  const mobileWasm = selectWhisperExecutionProfile({
+    hasWebGpu: false,
+    isMobileDevice: true,
+    accuracyMode: 'accurate',
+    totalDurationSec: 45,
+  });
+  assert.equal(mobileWasm.modelId, 'Xenova/whisper-tiny');
+});
+
+test('balanceCaptionSegments splits CJK sentences accurately and WAV encoder emits valid PCM header', () => {
+  const cjkInput = [
+    {
+      text: '今天天气非常好，我们一起去公园散步，顺便聊聊新的视频剪辑项目吧！',
+      startTime: 1.0,
+      duration: 7.5,
+    },
+  ];
+  const balanced = balanceCaptionSegments(cjkInput);
+  assert.ok(balanced.length >= 2, 'Expected long Chinese sentence to split into balanced clauses');
+  for (const cue of balanced) {
+    assert.ok(cue.text.length <= 18, `CJK cue too long: ${cue.text}`);
+    assert.ok(cue.duration >= 0.45);
+  }
+
+  const wav = encodeFloat32MonoToWavBytes(new Float32Array([0, 0.5, -0.5, 0.25]), 16000);
+  assert.equal(String.fromCharCode(...wav.subarray(0, 4)), 'RIFF');
+  assert.equal(String.fromCharCode(...wav.subarray(8, 12)), 'WAVE');
+  assert.equal(wav.length, 44 + 8);
+  assert.equal(toGoogleTranslateCode('zh'), 'zh-CN');
+  assert.equal(toGoogleTranslateCode('vi'), 'vi');
 });

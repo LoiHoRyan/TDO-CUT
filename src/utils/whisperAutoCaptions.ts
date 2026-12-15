@@ -3,9 +3,11 @@ import {
   createDefaultClip,
   parseSrtToTextClips,
 } from './timelineEngine';
+import { loadAiVaultConfig, type AiProviderId } from './aiAgentEngine';
 
 export interface TranscribedSubtitleSegment {
   text: string;
+  translatedText?: string;
   startTime: number;
   duration: number;
 }
@@ -189,6 +191,8 @@ export interface WhisperTranscribeOptions {
   language?: string;
   isMobile?: boolean;
   accuracyMode?: 'fast' | 'accurate';
+  engineMode?: 'auto' | 'cloud' | 'local';
+  translateToLang?: string;
   onProgress?: (pct: number, message: string) => void;
 }
 
@@ -319,7 +323,6 @@ export function selectWhisperExecutionProfile(opts: {
   chunkSec: number;
   chunkTimeoutMs: number;
 } {
-  // whisper-base runs fast on WebGPU, while CPU/WASM uses whisper-tiny + 15s chunks to avoid timeouts
   if (
     opts.hasWebGpu &&
     !opts.isMobileDevice &&
@@ -331,6 +334,15 @@ export function selectWhisperExecutionProfile(opts: {
       device: 'webgpu',
       chunkSec: 25,
       chunkTimeoutMs: 45000,
+    };
+  }
+  if (!opts.isMobileDevice && opts.accuracyMode === 'accurate' && opts.totalDurationSec <= 180) {
+    // 15s slices avoid CPU WASM stalls while preserving Chinese/Vietnamese accuracy vs whisper-tiny
+    return {
+      modelId: 'Xenova/whisper-base',
+      device: 'wasm',
+      chunkSec: 15,
+      chunkTimeoutMs: 120000,
     };
   }
   return {
@@ -383,6 +395,68 @@ async function createWhisperPipeline(
   });
 }
 
+function containsCjk(text: string): boolean {
+  return /[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]/.test(text);
+}
+
+function splitCjkBalanced(text: string, maxChars: number = 14): string[] {
+  const punctParts = text
+    .split(/(?<=[，。！？；：、…,.!?;:])/)
+    .map((p) => p.trim())
+    .filter(Boolean);
+  const result: string[] = [];
+
+  for (const part of punctParts) {
+    if (part.length <= maxChars) {
+      if (result.length > 0 && part.length <= 3 && result[result.length - 1].length + part.length <= maxChars + 2) {
+        result[result.length - 1] += part;
+      } else {
+        result.push(part);
+      }
+      continue;
+    }
+    let idx = 0;
+    while (idx < part.length) {
+      let end = Math.min(part.length, idx + maxChars);
+      const rem = part.length - end;
+      if (rem > 0 && rem <= 3) {
+        end = part.length;
+      }
+      result.push(part.slice(idx, end).trim());
+      idx = end;
+    }
+  }
+  return result.filter(Boolean);
+}
+
+function dedupeBoundarySegments(segments: TranscribedSubtitleSegment[]): TranscribedSubtitleSegment[] {
+  const sorted = [...segments].sort((a, b) => a.startTime - b.startTime);
+  const out: TranscribedSubtitleSegment[] = [];
+  for (const seg of sorted) {
+    const clean = seg.text.trim();
+    if (!clean) continue;
+    const prev = out[out.length - 1];
+    if (prev) {
+      const prevEnd = prev.startTime + prev.duration;
+      const overlapSec = prevEnd - seg.startTime;
+      const normPrev = prev.text.toLowerCase().replace(/[\s,.!?，。！？]/g, '');
+      const normCur = clean.toLowerCase().replace(/[\s,.!?，。！？]/g, '');
+      if (overlapSec > -0.25 && (normPrev === normCur || normPrev.endsWith(normCur) || normCur.startsWith(normPrev))) {
+        if (normCur.length > normPrev.length) {
+          prev.text = clean;
+          prev.duration = Number(Math.max(prev.duration, seg.startTime + seg.duration - prev.startTime).toFixed(2));
+        }
+        continue;
+      }
+      if (overlapSec > 0) {
+        prev.duration = Number(Math.max(0.35, seg.startTime - prev.startTime).toFixed(2));
+      }
+    }
+    out.push({ ...seg, text: clean });
+  }
+  return out;
+}
+
 export function balanceCaptionSegments(
   rawSegments: TranscribedSubtitleSegment[],
   options: { maxWordsPerCue?: number; minWordsPerCue?: number; bridgeGapSec?: number } = {}
@@ -398,13 +472,45 @@ export function balanceCaptionSegments(
 
   const expanded: TranscribedSubtitleSegment[] = [];
 
-  for (const seg of rawSegments) {
+  for (const seg of dedupeBoundarySegments(rawSegments)) {
     const cleanText = cleanupSubtitlePunctuation(seg.text || '');
     if (!cleanText) continue;
+
+    // Handle CJK (Chinese / Japanese / Korean) where words have no whitespace boundaries
+    if (containsCjk(cleanText) && cleanText.split(/\s+/).length <= 3) {
+      const cjkClauses = splitCjkBalanced(cleanText, 14);
+      if (cjkClauses.length <= 1) {
+        expanded.push({
+          text: cjkClauses[0] || cleanText,
+          ...(seg.translatedText ? { translatedText: seg.translatedText } : {}),
+          startTime: seg.startTime,
+          duration: Math.max(0.45, seg.duration),
+        });
+        continue;
+      }
+      const totalLen = Math.max(1, cjkClauses.reduce((s, p) => s + p.length, 0));
+      let curT = seg.startTime;
+      for (let ci = 0; ci < cjkClauses.length; ci++) {
+        const phrase = cjkClauses[ci];
+        const sliceDur =
+          ci === cjkClauses.length - 1
+            ? Math.max(0.45, seg.startTime + seg.duration - curT)
+            : Math.max(0.45, seg.duration * (phrase.length / totalLen));
+        expanded.push({
+          text: phrase,
+          startTime: Number(curT.toFixed(2)),
+          duration: Number(sliceDur.toFixed(2)),
+        });
+        curT += sliceDur;
+      }
+      continue;
+    }
+
     const words = cleanText.split(/\s+/).filter(Boolean);
     if (words.length <= maxWords) {
       expanded.push({
         text: cleanText,
+        ...(seg.translatedText ? { translatedText: seg.translatedText } : {}),
         startTime: seg.startTime,
         duration: Math.max(0.45, seg.duration),
       });
@@ -472,6 +578,149 @@ export function balanceCaptionSegments(
   return expanded;
 }
 
+export function encodeFloat32MonoToWavBytes(samples: Float32Array, sampleRate: number = 16000): Uint8Array {
+  const numSamples = samples.length;
+  const buffer = new ArrayBuffer(44 + numSamples * 2);
+  const view = new DataView(buffer);
+
+  const writeStr = (off: number, str: string) => {
+    for (let i = 0; i < str.length; i++) view.setUint8(off + i, str.charCodeAt(i));
+  };
+  writeStr(0, 'RIFF');
+  view.setUint32(4, 36 + numSamples * 2, true);
+  writeStr(8, 'WAVE');
+  writeStr(12, 'fmt ');
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, 1, true);
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, sampleRate * 2, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);
+  writeStr(36, 'data');
+  view.setUint32(40, numSamples * 2, true);
+
+  let offset = 44;
+  for (let i = 0; i < numSamples; i++, offset += 2) {
+    const clamped = Math.max(-1, Math.min(1, samples[i]));
+    view.setInt16(offset, clamped < 0 ? clamped * 0x8000 : clamped * 0x7fff, true);
+  }
+  return new Uint8Array(buffer);
+}
+
+function uint8ToBase64(bytes: Uint8Array): string {
+  let binary = '';
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(i, Math.min(bytes.length, i + chunk)));
+  }
+  return btoa(binary);
+}
+
+export function pickCloudSttCredentials(): {
+  provider: 'groq' | 'openai' | 'gemini';
+  apiKey: string;
+  model: string;
+} | null {
+  const vault = loadAiVaultConfig();
+  const order: Array<{ p: AiProviderId; model: string }> = [
+    { p: 'groq', model: 'whisper-large-v3-turbo' },
+    { p: 'openai', model: 'whisper-1' },
+    { p: 'gemini', model: 'gemini-2.0-flash' },
+  ];
+  // Prefer user's active provider if it supports direct audio transcription
+  const active = vault.activeProvider;
+  if (active === 'groq' || active === 'openai' || active === 'gemini') {
+    const key = (vault.keys[active] || '').trim();
+    if (key) {
+      const m = order.find((o) => o.p === active)!;
+      return { provider: active, apiKey: key, model: m.model };
+    }
+  }
+  for (const item of order) {
+    const key = (vault.keys[item.p] || '').trim();
+    if (key) {
+      return {
+        provider: item.p as 'groq' | 'openai' | 'gemini',
+        apiKey: key,
+        model: item.model,
+      };
+    }
+  }
+  return null;
+}
+
+export async function transcribeAudioSmart(
+  audio16k: Float32Array,
+  startTimeOffset: number,
+  options: WhisperTranscribeOptions = {}
+): Promise<{ segments: TranscribedSubtitleSegment[]; engineUsed: string }> {
+  const { language = 'auto', engineMode = 'auto', translateToLang, onProgress } = options;
+  const creds = engineMode !== 'local' ? pickCloudSttCredentials() : null;
+
+  if (creds) {
+    try {
+      const CLOUD_CHUNK_SEC = 75; // ~2.4 MB WAV chunk, safely below Vercel 4.5MB limit
+      const chunkSamples = CLOUD_CHUNK_SEC * 16000;
+      const totalChunks = Math.max(1, Math.ceil(audio16k.length / chunkSamples));
+      const allSegs: TranscribedSubtitleSegment[] = [];
+
+      for (let ci = 0; ci < totalChunks; ci++) {
+        const s0 = ci * chunkSamples;
+        const s1 = Math.min(audio16k.length, s0 + chunkSamples);
+        const wavBytes = encodeFloat32MonoToWavBytes(audio16k.subarray(s0, s1), 16000);
+        const pct = Math.min(94, 30 + Math.round(((ci + 0.5) / totalChunks) * 62));
+        onProgress?.(
+          pct,
+          `Đang chép lời chuẩn Cloud ${creds.provider.toUpperCase()} (${ci + 1}/${totalChunks})...`
+        );
+
+        const resp = await fetch('/api/transcribe', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            provider: creds.provider,
+            apiKey: creds.apiKey,
+            model: creds.model,
+            audioBase64: uint8ToBase64(wavBytes),
+            mimeType: 'audio/wav',
+            language,
+            translateToLang,
+          }),
+          signal: AbortSignal.timeout(30000),
+        });
+        const data: any = await resp.json().catch(() => null);
+        if (!resp.ok || !data?.ok || !Array.isArray(data.segments)) {
+          throw new Error(data?.error || `Cloud STT HTTP ${resp.status}`);
+        }
+        const offsetSec = startTimeOffset + s0 / 16000;
+        for (const seg of data.segments) {
+          allSegs.push({
+            text: String(seg.text || '').trim(),
+            ...(typeof seg.translatedText === 'string' && seg.translatedText.trim()
+              ? { translatedText: seg.translatedText.trim() }
+              : {}),
+            startTime: Number((offsetSec + Math.max(0, Number(seg.startTime) || 0)).toFixed(2)),
+            duration: Number(Math.max(0.4, Number(seg.duration) || 1.8).toFixed(2)),
+          });
+        }
+      }
+
+      onProgress?.(97, 'Đang cân câu & đồng bộ mốc thời gian...');
+      const balanced = balanceCaptionSegments(allSegs);
+      if (balanced.length > 0) {
+        return { segments: balanced, engineUsed: `Cloud ${creds.provider} (${creds.model})` };
+      }
+    } catch (err) {
+      if (engineMode === 'cloud') throw err;
+      onProgress?.(25, 'Cloud STT gián đoạn — chuyển sang Whisper trình duyệt...');
+    }
+  }
+
+  const localSegments = await transcribeAudioWithWhisper(audio16k, startTimeOffset, options);
+  return { segments: localSegments, engineUsed: 'Local Browser Whisper' };
+}
+
 export async function transcribeAudioWithWhisper(
   audio16k: Float32Array,
   startTimeOffset: number,
@@ -518,13 +767,17 @@ export async function transcribeAudioWithWhisper(
   const whisperLang = langEntry?.whisperLang;
 
   const CHUNK_SEC = execProfile.chunkSec;
+  const OVERLAP_SEC = 2;
+  const STEP_SEC = Math.max(5, CHUNK_SEC - OVERLAP_SEC);
   const CHUNK_SAMPLES = CHUNK_SEC * 16000;
-  const totalChunks = Math.max(1, Math.ceil(audio16k.length / CHUNK_SAMPLES));
+  const STEP_SAMPLES = STEP_SEC * 16000;
+  const totalChunks = Math.max(1, Math.ceil(Math.max(1, audio16k.length - OVERLAP_SEC * 16000) / STEP_SAMPLES));
   const segments: TranscribedSubtitleSegment[] = [];
 
   for (let cIdx = 0; cIdx < totalChunks; cIdx++) {
-    const startSample = cIdx * CHUNK_SAMPLES;
+    const startSample = cIdx * STEP_SAMPLES;
     const endSample = Math.min(audio16k.length, startSample + CHUNK_SAMPLES);
+    if (endSample <= startSample) break;
     const slice = audio16k.subarray(startSample, endSample);
     const chunkOffsetSec = startSample / 16000;
 
@@ -545,9 +798,9 @@ export async function transcribeAudioWithWhisper(
         return await Promise.race([
           fn(slice, {
             return_timestamps: true,
-            chunk_length_s: 30,
-            stride_length_s: 5,
             task: 'transcribe',
+            condition_on_previous_text: false,
+            temperature: 0,
             ...(whisperLang ? { language: whisperLang } : {}),
           }),
           new Promise((_, reject) => {
@@ -563,7 +816,6 @@ export async function transcribeAudioWithWhisper(
     try {
       result = await runWithTimeout(transcriber, execProfile.chunkTimeoutMs, 'Chunk timeout');
     } catch {
-      // Downgrade from WebGPU/base to fast whisper-tiny WASM pipeline on timeout or driver error
       const fallbackModelId = 'Xenova/whisper-tiny';
       targetModelId = fallbackModelId;
       cachedModelId = fallbackModelId;
@@ -596,10 +848,13 @@ export async function transcribeAudioWithWhisper(
       const sliceDurSec = slice.length / 16000;
       const rawStart = typeof ch.timestamp?.[0] === 'number' ? Math.max(0, ch.timestamp[0]) : 0;
       const tsStart = Math.min(sliceDurSec - 0.2, rawStart);
+      const estDur = containsCjk(clean)
+        ? Math.max(1.0, clean.length * 0.24)
+        : Math.max(1.0, clean.split(/\s+/).length * 0.38);
       const tsEnd =
         typeof ch.timestamp?.[1] === 'number' && ch.timestamp[1] > tsStart
           ? Math.min(sliceDurSec, ch.timestamp[1])
-          : Math.min(sliceDurSec, tsStart + Math.max(1.0, clean.split(/\s+/).length * 0.38));
+          : Math.min(sliceDurSec, tsStart + estDur);
 
       const dur = Math.max(0.4, tsEnd - tsStart);
       segments.push({
@@ -616,27 +871,188 @@ export async function transcribeAudioWithWhisper(
   return balanced;
 }
 
+export function toGoogleTranslateCode(code?: string): string {
+  if (!code || code === 'auto') return 'auto';
+  const low = code.toLowerCase().trim();
+  if (low === 'zh' || low === 'zh-cn') return 'zh-CN';
+  if (low === 'zh-tw' || low === 'zh-hk') return 'zh-TW';
+  if (low === 'pt-br') return 'pt';
+  return low.split('-')[0];
+}
+
 export async function translateSubtitleLine(
   text: string,
-  targetLangCode: string = 'vi'
+  targetLangCode: string = 'vi',
+  sourceLangCode: string = 'auto'
 ): Promise<string> {
   if (!text.trim()) return text;
-  const tl = targetLangCode === 'auto' ? 'vi' : targetLangCode.split('-')[0];
+  const tl = targetLangCode === 'auto' ? 'vi' : toGoogleTranslateCode(targetLangCode);
+  const sl = toGoogleTranslateCode(sourceLangCode);
   try {
-    const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=${encodeURIComponent(
-      tl
-    )}&dt=t&q=${encodeURIComponent(text)}`;
-    const resp = await fetch(url, { signal: AbortSignal.timeout(4500) });
-    if (!resp.ok) return text;
-    const data = await resp.json();
-    if (Array.isArray(data?.[0])) {
-      const joined = data[0].map((part: any) => (Array.isArray(part) ? part[0] || '' : '')).join('').trim();
-      if (joined) return joined;
+    const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=${encodeURIComponent(
+      sl
+    )}&tl=${encodeURIComponent(tl)}&dt=t&q=${encodeURIComponent(text)}`;
+    const resp = await fetch(url, { signal: AbortSignal.timeout(5000) });
+    if (resp.ok) {
+      const data = await resp.json();
+      if (Array.isArray(data?.[0])) {
+        const joined = data[0].map((part: any) => (Array.isArray(part) ? part[0] || '' : '')).join('').trim();
+        if (joined) return joined;
+      }
     }
   } catch {
-    // Offline or blocked fallback
+    // Fall through to secondary translation endpoint
+  }
+  if (sl !== 'auto' && sl !== tl) {
+    try {
+      const mmResp = await fetch(
+        `https://api.mymemory.translated.net/get?q=${encodeURIComponent(text)}&langpair=${encodeURIComponent(
+          `${sl}|${tl}`
+        )}`,
+        { signal: AbortSignal.timeout(5000) }
+      );
+      const mmData: any = await mmResp.json().catch(() => null);
+      const translated = String(mmData?.responseData?.translatedText || '').trim();
+      if (translated && !translated.toUpperCase().includes('INVALID LANGUAGE')) {
+        return translated;
+      }
+    } catch {
+      // Offline fallback
+    }
   }
   return text;
+}
+
+export async function translateSubtitlesBatch(
+  lines: string[],
+  targetLangCode: string = 'vi',
+  sourceLangCode: string = 'auto',
+  onProgress?: (done: number, total: number) => void
+): Promise<string[]> {
+  if (lines.length === 0) return [];
+  const tl = targetLangCode === 'auto' ? 'vi' : toGoogleTranslateCode(targetLangCode);
+  const sl = toGoogleTranslateCode(sourceLangCode);
+  const results = new Array<string>(lines.length).fill('');
+
+  // 1. Prefer context-aware LLM batch translation when user configured an AI API key
+  const vault = loadAiVaultConfig();
+  const active = vault.activeProvider;
+  const llmKey = (vault.keys[active] || '').trim();
+  const anyLlmProvider = llmKey
+    ? active
+    : (['gemini', 'openai', 'groq', 'anthropic', 'openrouter'] as AiProviderId[]).find((p) =>
+        Boolean((vault.keys[p] || '').trim())
+      );
+  const effectiveKey = anyLlmProvider ? (vault.keys[anyLlmProvider] || '').trim() : '';
+
+  if (anyLlmProvider && effectiveKey) {
+    const LLM_BATCH = 24;
+    let llmSucceeded = true;
+    for (let start = 0; start < lines.length; start += LLM_BATCH) {
+      const slice = lines.slice(start, start + LLM_BATCH);
+      onProgress?.(start, lines.length);
+      try {
+        const numbered = slice.map((t, i) => `${i}: ${t}`).join('\n');
+        const systemPrompt =
+          `Translate the following sequential video subtitle lines from ${sl === 'auto' ? 'the spoken language' : sl} into natural ${tl}. Keep context continuous across neighboring lines. Return ONLY a JSON array of ${slice.length} translated strings in exact order.`;
+        let translatedArr: string[] | null = null;
+
+        if (anyLlmProvider === 'gemini') {
+          const gResp = await fetch(
+            `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${encodeURIComponent(
+              effectiveKey
+            )}`,
+            {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                contents: [{ role: 'user', parts: [{ text: `${systemPrompt}\n\n${numbered}` }] }],
+                generationConfig: { temperature: 0.15, responseMimeType: 'application/json' },
+              }),
+              signal: AbortSignal.timeout(20000),
+            }
+          );
+          const gj: any = await gResp.json();
+          const raw = String(gj?.candidates?.[0]?.content?.parts?.[0]?.text || '[]').replace(/```json|```/gi, '').trim();
+          const parsed = JSON.parse(raw);
+          if (Array.isArray(parsed) && parsed.length === slice.length) {
+            translatedArr = parsed.map((x: any) => String(x || '').trim());
+          }
+        } else {
+          const pResp = await fetch('/api/ai-proxy', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              provider: anyLlmProvider,
+              apiKey: effectiveKey,
+              systemPrompt,
+              userPrompt: numbered,
+            }),
+            signal: AbortSignal.timeout(20000),
+          });
+          const pj: any = await pResp.json();
+          const raw = String(pj?.text || '[]').replace(/```json|```/gi, '').trim();
+          const parsed = JSON.parse(raw);
+          if (Array.isArray(parsed) && parsed.length === slice.length) {
+            translatedArr = parsed.map((x: any) => String(x || '').trim());
+          }
+        }
+
+        if (!translatedArr) {
+          llmSucceeded = false;
+          break;
+        }
+        translatedArr.forEach((tr, idx) => {
+          results[start + idx] = tr || slice[idx];
+        });
+      } catch {
+        llmSucceeded = false;
+        break;
+      }
+    }
+    if (llmSucceeded) {
+      onProgress?.(lines.length, lines.length);
+      return results;
+    }
+  }
+
+  // 2. Context-grouped Google Translate GTX batches (explicit sl, 10 lines/call preserves phrase context)
+  const GTX_BATCH = 10;
+  for (let start = 0; start < lines.length; start += GTX_BATCH) {
+    const slice = lines.slice(start, start + GTX_BATCH);
+    onProgress?.(start, lines.length);
+    const joinedQuery = slice.map((s) => s.replace(/\r?\n/g, ' ').trim()).join('\n');
+    let batchApplied = false;
+    try {
+      const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=${encodeURIComponent(
+        sl
+      )}&tl=${encodeURIComponent(tl)}&dt=t&q=${encodeURIComponent(joinedQuery)}`;
+      const resp = await fetch(url, { signal: AbortSignal.timeout(8000) });
+      if (resp.ok) {
+        const data = await resp.json();
+        if (Array.isArray(data?.[0])) {
+          const merged = data[0].map((part: any) => (Array.isArray(part) ? part[0] || '' : '')).join('');
+          const splitLines = merged.split(/\r?\n/).map((l: string) => l.trim());
+          if (splitLines.length === slice.length) {
+            for (let i = 0; i < slice.length; i++) {
+              results[start + i] = splitLines[i] || slice[i];
+            }
+            batchApplied = true;
+          }
+        }
+      }
+    } catch {
+      // Fall back per line below
+    }
+
+    if (!batchApplied) {
+      for (let i = 0; i < slice.length; i++) {
+        results[start + i] = await translateSubtitleLine(slice[i], tl, sl);
+      }
+    }
+  }
+  onProgress?.(lines.length, lines.length);
+  return results;
 }
 
 export interface TtsVoicePreset {

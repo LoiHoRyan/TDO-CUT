@@ -4355,11 +4355,24 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                       </select>
                     </div>
                   )}
-                  {isGeneratingCaptions && (
-                    <div className="text-[11px] text-[#00CAE0]">
-                      {captionProgressText || 'Đang nhận diện...'} ({captionProgressPct}%)
+                  <div className="h-10 rounded-lg bg-[#14141A] border border-white/10 px-2.5 py-1.5 flex flex-col justify-between">
+                    <div className="flex items-center justify-between gap-2 text-[10px]">
+                      <span className={`truncate ${isGeneratingCaptions ? 'text-[#00CAE0]' : 'text-[#71717A]'}`}>
+                        {isGeneratingCaptions
+                          ? captionProgressText || 'Đang nhận diện giọng nói...'
+                          : 'Whisper AI cân câu mượt · Chưa chạy'}
+                      </span>
+                      <span className="font-mono tabular-nums text-[#00CAE0] shrink-0">
+                        {isGeneratingCaptions ? `${captionProgressPct}%` : '—'}
+                      </span>
                     </div>
-                  )}
+                    <div className="w-full h-1 rounded-full bg-white/10 overflow-hidden">
+                      <div
+                        className="h-full bg-[#00CAE0] transition-[width] duration-200"
+                        style={{ width: `${isGeneratingCaptions ? Math.max(4, captionProgressPct) : 0}%` }}
+                      />
+                    </div>
+                  </div>
                   {captionErrorText && (
                     <div className="text-[11px] text-rose-400 bg-rose-500/10 border border-rose-500/30 rounded-lg px-2 py-1">
                       {captionErrorText}
@@ -4369,7 +4382,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                     type="button"
                     disabled={isGeneratingCaptions}
                     onClick={onGenerateAutoCaptions}
-                    className="w-full py-2 px-3 rounded-lg bg-[#00CAE0] disabled:opacity-50 text-[#090D12] font-bold text-xs cursor-pointer"
+                    className="w-full py-2 px-3 rounded-lg bg-[#00CAE0] disabled:opacity-50 text-[#090D12] font-bold text-xs cursor-pointer tabular-nums"
                   >
                     {isGeneratingCaptions ? `Đang nhận diện (${captionProgressPct}%)` : 'Tạo phụ đề tự động'}
                   </button>

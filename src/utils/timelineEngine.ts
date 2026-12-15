@@ -316,6 +316,9 @@ export interface TimelineClip {
   audioDucking?: boolean;
   duckingDepthPercent?: number; // 10 to 90 (default 72% ducking => 0.28 gain)
   equalPowerCrossfade?: boolean;
+  eqLowDb?: number;       // -12 to +12 dB (120Hz Lowshelf)
+  eqMidDb?: number;       // -12 to +12 dB (1kHz Peaking)
+  eqHighDb?: number;      // -12 to +12 dB (6kHz Highshelf)
   vocalIsolation?: 'none' | 'off' | 'keep_vocal' | 'remove_vocal';
   voiceChanger?: 'none' | 'chipmunk' | 'robot' | 'deep' | 'echo' | 'megaphone';
   voiceEffect?: 'none' | 'chipmunk' | 'robot' | 'deep' | 'echo' | 'megaphone';
@@ -401,6 +404,11 @@ export interface TimelineClip {
   textShadow?: boolean;
   textShadowColor?: string;
   textCurveDeg?: number;  // -360 to 360
+  letterSpacing?: number; // -4 to 24 px
+  lineHeight?: number;    // 0.8 to 2.5 multiplier
+  cornerRadius?: number;  // 0 to 120 px for PIP overlays
+  borderWidth?: number;   // 0 to 24 px for PIP overlays
+  borderColor?: string;
   colorHex: string;
   thumbnailSeed?: number;
   thumbnailDataUrl?: string;
@@ -523,6 +531,9 @@ export function createDefaultClip(
     normalizeLoudness: false,
     enhanceVoice: false,
     audioDucking: false,
+    eqLowDb: 0,
+    eqMidDb: 0,
+    eqHighDb: 0,
     vocalIsolation: 'none',
     voiceChanger: 'none',
     brightness: 0,
@@ -575,6 +586,11 @@ export function createDefaultClip(
     textBgColor: 'transparent',
     textShadow: true,
     textCurveDeg: 0,
+    letterSpacing: 0,
+    lineHeight: 1.25,
+    cornerRadius: 0,
+    borderWidth: 0,
+    borderColor: '#FFFFFF',
     colorHex:
       partial.trackIndex === 0
         ? '#0D5C56'

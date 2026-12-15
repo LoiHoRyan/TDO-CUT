@@ -340,10 +340,27 @@ export interface AudioDspOptions {
   loudnessNormalize?: boolean;
   normalizeLoudness?: boolean;
   loudnessTargetLufs?: -14 | -16 | -23;
+  eqLowDb?: number;
+  eqMidDb?: number;
+  eqHighDb?: number;
   vocalIsolation?: 'none' | 'off' | 'keep_vocal' | 'remove_vocal';
   voiceEffect?: 'none' | 'chipmunk' | 'robot' | 'deep' | 'echo' | 'megaphone';
   voiceChanger?: 'none' | 'chipmunk' | 'robot' | 'deep' | 'echo' | 'megaphone';
 }
+
+export const AUDIO_EQ_PRESETS: Array<{
+  id: 'flat' | 'podcast' | 'broadcast' | 'bass_boost' | 'treble_air';
+  label: string;
+  lowDb: number;
+  midDb: number;
+  highDb: number;
+}> = [
+  { id: 'flat', label: 'Mặc định (Flat)', lowDb: 0, midDb: 0, highDb: 0 },
+  { id: 'podcast', label: 'Podcast Rõ Giọng', lowDb: -3, midDb: 4, highDb: 2 },
+  { id: 'broadcast', label: 'Phát Thanh (Warm)', lowDb: 4, midDb: 2, highDb: 3 },
+  { id: 'bass_boost', label: 'Trầm Mạnh (Bass+)', lowDb: 7, midDb: -1, highDb: 1 },
+  { id: 'treble_air', label: 'Sáng Trong (Air+)', lowDb: -2, midDb: 1, highDb: 6 },
+];
 
 /**
  * Shared Web Audio DSP chain usable on both real-time AudioContext and OfflineAudioContext.
@@ -398,6 +415,37 @@ export function connectAudioDspChain(
     notch.Q.value = 0.8;
     tail.connect(notch);
     tail = notch;
+  }
+
+  const eqLow = Math.max(-12, Math.min(12, opts.eqLowDb ?? 0));
+  if (Math.abs(eqLow) >= 0.25) {
+    const lowFilter = ctx.createBiquadFilter();
+    lowFilter.type = 'lowshelf';
+    lowFilter.frequency.value = 120;
+    lowFilter.gain.value = eqLow;
+    tail.connect(lowFilter);
+    tail = lowFilter;
+  }
+
+  const eqMid = Math.max(-12, Math.min(12, opts.eqMidDb ?? 0));
+  if (Math.abs(eqMid) >= 0.25) {
+    const midFilter = ctx.createBiquadFilter();
+    midFilter.type = 'peaking';
+    midFilter.frequency.value = 1000;
+    midFilter.Q.value = 1.0;
+    midFilter.gain.value = eqMid;
+    tail.connect(midFilter);
+    tail = midFilter;
+  }
+
+  const eqHigh = Math.max(-12, Math.min(12, opts.eqHighDb ?? 0));
+  if (Math.abs(eqHigh) >= 0.25) {
+    const highFilter = ctx.createBiquadFilter();
+    highFilter.type = 'highshelf';
+    highFilter.frequency.value = 6000;
+    highFilter.gain.value = eqHigh;
+    tail.connect(highFilter);
+    tail = highFilter;
   }
 
   const vFx = (opts.voiceEffect || opts.voiceChanger || 'none') as string;

@@ -47,6 +47,7 @@ import {
   applyBeautyRetouchToOffscreenCanvas,
   drawFilmGrainOverlay,
   applySplitBeforeAfterClip,
+  computeStabilizeCropScale,
 } from '../utils/canvasEffects';
 import { webAudioEngine } from '../utils/webAudioSynthesizer';
 
@@ -1071,6 +1072,8 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
     }:${effectiveFilterPreset}:${effectiveVisualEffect}:${
       activeVideoClip?.transitionType || 'none'
     }:${videoTrackHidden ? 1 : 0}:${activeVideoClip?.filmGrain || 0}:${activeVideoClip?.halation || 0}:${
+      activeVideoClip?.stabilizeLevel || 'none'
+    }:${
       showBeforeAfterSplit ? Math.round(splitComparePercent) : -1
     }`;
 
@@ -1356,18 +1359,21 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
         ctx.rotate((totalRotDeg * Math.PI) / 180);
       }
 
+      const stabScale = computeStabilizeCropScale(activeVideoClip.stabilizeLevel);
       const scaleXFactor =
         ((activeVideoClip.uniformScale === false
           ? activeVideoClip.scaleX ?? effVideoScale
           : effVideoScale) /
           100) *
-        fxScaleMult;
+        fxScaleMult *
+        stabScale;
       const scaleYFactor =
         ((activeVideoClip.uniformScale === false
           ? activeVideoClip.scaleY ?? effVideoScale
           : effVideoScale) /
           100) *
-        fxScaleMult;
+        fxScaleMult *
+        stabScale;
       const flipX =
         (activeVideoClip.flipH ? -1 : 1) *
         ((activeVideoClip.maskType || 'none') === 'mirror' ? -1 : 1);

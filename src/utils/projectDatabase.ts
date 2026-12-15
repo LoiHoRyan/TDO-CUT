@@ -19,6 +19,7 @@ export interface StoredProject {
   aspectRatio: '16:9' | '9:16' | '1:1' | '4:3' | '21:9' | string;
   durationSec: number;
   clips: TimelineClip[];
+  metadata?: Record<string, any>;
   thumbnailUrl?: string;
   isDeletedInTrash?: boolean;
   version: number;
@@ -26,7 +27,9 @@ export interface StoredProject {
 
 export interface DbStatusResponse {
   connected: boolean;
+  configured?: boolean;
   engine: 'postgresql' | 'indexeddb_fallback';
+  provider?: 'neon' | 'supabase' | 'docker-postgres' | 'custom-postgres' | 'unconfigured' | string;
   host?: string;
   database?: string;
   message?: string;
@@ -406,9 +409,12 @@ async function deleteFromIndexedDb(id: string): Promise<void> {
  */
 export async function getPostgresDbStatus(): Promise<DbStatusResponse> {
   try {
-    const res = await fetchApiWithTimeout('/api/db/status');
+    const res = await fetchApiWithTimeout('/api/db/status', {}, 3500);
     if (res && res.ok) {
-      const json = await res.json();
+      const json = (await res.json()) as DbStatusResponse;
+      if (json.connected) {
+        postgresApiUnavailable = false;
+      }
       return json;
     }
   } catch {
@@ -416,9 +422,131 @@ export async function getPostgresDbStatus(): Promise<DbStatusResponse> {
   }
   return {
     connected: false,
+    configured: false,
     engine: 'indexeddb_fallback',
+    provider: 'unconfigured',
     message: 'PostgreSQL API offline; using local IndexedDB storage cache.',
   };
+}
+
+export async function syncLocalProjectsToPostgres(): Promise<{ uploaded: number; skipped: number }> {
+  try {
+    const status = await getPostgresDbStatus();
+    if (!status.connected) return { uploaded: 0, skipped: 0 };
+    const [localList, remoteRes] = await Promise.all([
+      getIndexedDbProjects(),
+      fetchApiWithTimeout('/api/projects', {}, 4000),
+    ]);
+    if (!remoteRes || !remoteRes.ok) return { uploaded: 0, skipped: localList.length };
+    const remoteJson = await remoteRes.json();
+    const remoteMap = new Map<string, StoredProject>();
+    if (remoteJson?.ok && Array.isArray(remoteJson.data)) {
+      for (const item of remoteJson.data as StoredProject[]) {
+        remoteMap.set(item.id, item);
+      }
+    }
+    let uploaded = 0;
+    let skipped = 0;
+    for (const localProj of localList) {
+      const remoteProj = remoteMap.get(localProj.id);
+      const localTs = new Date(localProj.updatedAt || 0).getTime();
+      const remoteTs = remoteProj ? new Date(remoteProj.updatedAt || 0).getTime() : 0;
+      if (!remoteProj || localTs > remoteTs) {
+        const res = await fetchApiWithTimeout('/api/projects', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(sanitizeProjectForLocalStorageFallback(localProj)),
+        }, 4000);
+        if (res && res.ok) uploaded++;
+        else skipped++;
+      } else {
+        skipped++;
+      }
+    }
+    return { uploaded, skipped };
+  } catch {
+    return { uploaded: 0, skipped: 0 };
+  }
+}
+
+export function serializeProjectBackup(project: StoredProject): string {
+  return JSON.stringify(
+    {
+      format: 'tdo-cut-project-v2',
+      exportedAt: new Date().toISOString(),
+      project: sanitizeProjectForLocalStorageFallback(project),
+    },
+    null,
+    2
+  );
+}
+
+export function parseProjectBackup(rawJson: string): StoredProject | null {
+  try {
+    const parsed = JSON.parse(rawJson);
+    const candidate = parsed?.format?.startsWith('tdo-cut-project') && parsed?.project ? parsed.project : parsed;
+    if (!candidate || typeof candidate !== 'object' || !candidate.name || !Array.isArray(candidate.clips)) {
+      return null;
+    }
+    const now = new Date().toISOString();
+    return {
+      id: typeof candidate.id === 'string' && candidate.id.trim() ? candidate.id : `project_${Date.now()}`,
+      name: String(candidate.name).trim(),
+      createdAt: typeof candidate.createdAt === 'string' ? candidate.createdAt : now,
+      updatedAt: now,
+      aspectRatio: typeof candidate.aspectRatio === 'string' ? candidate.aspectRatio : '16:9',
+      durationSec: Number(candidate.durationSec) || 0,
+      clips: candidate.clips,
+      metadata: candidate.metadata && typeof candidate.metadata === 'object' ? candidate.metadata : {},
+      thumbnailUrl: typeof candidate.thumbnailUrl === 'string' ? candidate.thumbnailUrl : undefined,
+      isDeletedInTrash: false,
+      version: Number(candidate.version) || 1,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function saveStudioSetting<T = any>(key: string, value: T): Promise<void> {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(`tdo_cut_setting_${key}`, JSON.stringify(value));
+    }
+  } catch {
+    // ignore storage quota errors
+  }
+  try {
+    await fetchApiWithTimeout('/api/settings', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ key, value }),
+    }, 2500);
+  } catch {
+    // localStorage cache already saved
+  }
+}
+
+export async function loadStudioSetting<T = any>(key: string): Promise<T | null> {
+  try {
+    const res = await fetchApiWithTimeout(`/api/settings?key=${encodeURIComponent(key)}`, {}, 2000);
+    if (res && res.ok) {
+      const json = await res.json();
+      if (json?.ok && json.value !== null && json.value !== undefined) {
+        return json.value as T;
+      }
+    }
+  } catch {
+    // fallback to localStorage
+  }
+  try {
+    if (typeof localStorage !== 'undefined') {
+      const raw = localStorage.getItem(`tdo_cut_setting_${key}`);
+      if (raw) return JSON.parse(raw) as T;
+    }
+  } catch {
+    // ignore parse errors
+  }
+  return null;
 }
 
 /**

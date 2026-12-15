@@ -132,6 +132,8 @@ import {
   nudgeClipsByFrames,
   compactSequenceRemoveGaps,
   resolveOverlappingSubtitles,
+  KeyframeMotionPresetId,
+  buildKeyframePresetSequence,
 } from './utils/timelineEngine';
 import {
   extractTimelineAudio16kHzMono,
@@ -11684,6 +11686,7 @@ export default function App() {
                             );
                           })}
                         </div>
+
                       </div>
                     )}
 
@@ -11903,6 +11906,62 @@ export default function App() {
                               </button>
                             );
                           })}
+                        </div>
+
+                        <div className="pt-2 border-t border-[#2B2B30] space-y-1.5">
+                          <div className="flex items-center justify-between">
+                            <span className="font-semibold text-white text-[11px]">
+                              Preset Keyframe Chuyển Động (1-Click)
+                            </span>
+                            {(currentClip.keyframes?.length ?? 0) > 0 && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  commitClips((prev) =>
+                                    prev.map((c) =>
+                                      c.id === currentClip.id ? { ...c, keyframes: [] } : c
+                                    )
+                                  )
+                                }
+                                className="text-[10px] text-rose-400 hover:underline cursor-pointer"
+                              >
+                                Xóa {currentClip.keyframes?.length} KF
+                              </button>
+                            )}
+                          </div>
+                          <div className="grid grid-cols-2 gap-1.5">
+                            {(
+                              [
+                                { id: 'ken_burns_in', label: 'Ken Burns (Zoom Vào)' },
+                                { id: 'ken_burns_out', label: 'Ken Burns (Zoom Ra)' },
+                                { id: 'punch_zoom', label: 'Punch Zoom Nhanh' },
+                                { id: 'pan_left_right', label: 'Pan Ngang Trái → Phải' },
+                                { id: 'bounce_pop', label: 'Nảy Bật (Bounce Pop)' },
+                              ] as Array<{ id: KeyframeMotionPresetId; label: string }>
+                            ).map((preset) => (
+                              <button
+                                key={preset.id}
+                                type="button"
+                                onClick={() => {
+                                  const nextKfs = buildKeyframePresetSequence(
+                                    preset.id,
+                                    currentClip.duration,
+                                    currentClip.scale ?? 100,
+                                    currentClip.volume ?? 100
+                                  );
+                                  commitClips((prev) =>
+                                    prev.map((c) =>
+                                      c.id === currentClip.id ? { ...c, keyframes: nextKfs } : c
+                                    )
+                                  );
+                                  showToast(`Đã áp dụng ${nextKfs.length} keyframe (${preset.label})`);
+                                }}
+                                className="p-1.5 rounded border border-[#30303A] bg-[#222228] hover:border-[#00CAE0] hover:text-[#00CAE0] text-[10px] text-left text-[#D4D4D8] cursor-pointer"
+                              >
+                                ◆ {preset.label}
+                              </button>
+                            ))}
+                          </div>
                         </div>
                       </div>
                     )}

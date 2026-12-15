@@ -640,9 +640,15 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
         {/* TAB 3: CLOUD SPACES */}
         {navTab === 'spaces' && (
           <div className="space-y-4">
-            <div className="p-4 bg-[#161820] border border-[#272A36] rounded-xl flex flex-wrap items-center justify-between gap-3">
+            <div className={`p-4 rounded-xl flex flex-wrap items-center justify-between gap-3 border ${
+              themeMode === 'light'
+                ? 'bg-white border-[#CBD5E1] text-[#0F172A]'
+                : 'bg-[#161820] border-[#272A36] text-white'
+            }`}>
               <div className="space-y-1">
-                <div className="text-sm font-bold text-white flex items-center gap-2">
+                <div className={`text-sm font-bold flex items-center gap-2 ${
+                  themeMode === 'light' ? 'text-[#0F172A]' : 'text-white'
+                }`}>
                   <Cloud className="w-4 h-4 text-[#00CAE0]" />
                   <span>
                     {isEn
@@ -650,14 +656,16 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                       : `Không Gian Lưu Trữ TDO CUT (${activeCloudSyncedCount}/${activeProjectsList.length} đã sao lưu · ${cloudUsedMb} MB)`}
                   </span>
                 </div>
-                <p className="text-xs text-[#9CA3AF]">
+                <p className={`text-xs ${themeMode === 'light' ? 'text-[#64748B]' : 'text-[#9CA3AF]'}`}>
                   {isEn
                     ? 'Projects auto-persist in browser IndexedDB & exportable JSON packages.'
                     : 'Dự án được lưu tự động vào bộ nhớ trình duyệt (IndexedDB) và hỗ trợ xuất gói sao lưu JSON.'}
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2.5">
-                <label className="flex items-center gap-2 text-xs text-white cursor-pointer">
+                <label className={`flex items-center gap-2 text-xs cursor-pointer ${
+                  themeMode === 'light' ? 'text-[#0F172A]' : 'text-white'
+                }`}>
                   <input
                     type="checkbox"
                     checked={autoCloudBackup}
@@ -681,9 +689,15 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
             </div>
 
             {/* Live IndexedDB & Browser Storage Quota Health Monitor */}
-            <div className="p-4 bg-[#161820] border border-[#272A36] rounded-xl space-y-2.5">
+            <div className={`p-4 rounded-xl space-y-2.5 border ${
+              themeMode === 'light'
+                ? 'bg-white border-[#CBD5E1] text-[#0F172A]'
+                : 'bg-[#161820] border-[#272A36] text-white'
+            }`}>
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="text-xs font-bold text-white flex items-center gap-2">
+                <div className={`text-xs font-bold flex items-center gap-2 ${
+                  themeMode === 'light' ? 'text-[#0F172A]' : 'text-white'
+                }`}>
                   <HardDrive className="w-4 h-4 text-[#00CAE0]" />
                   <span>
                     {isEn
@@ -706,12 +720,18 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                         : 'Bộ nhớ đã tối ưu — Không có tệp đệm thừa'
                     );
                   }}
-                  className="px-2.5 py-1 rounded bg-[#232634] hover:bg-[#2F3346] border border-[#343848] text-[11px] font-semibold text-[#00CAE0] cursor-pointer"
+                  className={`px-2.5 py-1 rounded border text-[11px] font-semibold cursor-pointer ${
+                    themeMode === 'light'
+                      ? 'bg-[#F1F5F9] hover:bg-[#E2E8F0] border-[#CBD5E1] text-[#0F766E]'
+                      : 'bg-[#232634] hover:bg-[#2F3346] border-[#343848] text-[#00CAE0]'
+                  }`}
                 >
                   {isEn ? 'Prune Orphaned Cache' : 'Dọn tệp đệm thừa'}
                 </button>
               </div>
-              <div className="w-full h-2 rounded-full bg-[#0C0D12] overflow-hidden border border-[#252834]">
+              <div className={`w-full h-2 rounded-full overflow-hidden border ${
+                themeMode === 'light' ? 'bg-[#E2E8F0] border-[#CBD5E1]' : 'bg-[#0C0D12] border-[#252834]'
+              }`}>
                 <div
                   style={{ width: `${Math.max(2, storageStats.usagePercent)}%` }}
                   className={`h-full transition-all duration-300 ${
@@ -720,7 +740,7 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                 />
               </div>
               {pruneNotice && (
-                <div className="text-[11px] text-emerald-400 font-medium">{pruneNotice}</div>
+                <div className="text-[11px] text-emerald-500 font-medium">{pruneNotice}</div>
               )}
             </div>
           </div>
@@ -728,9 +748,15 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
 
         {/* TAB 4: AI DESIGN & POSTER STUDIO */}
         {navTab === 'ai_design' && (
-          <div className="grid grid-cols-1 md:grid-cols-12 gap-5 bg-[#161820] border border-[#272A36] rounded-xl p-5">
+          <div className={`grid grid-cols-1 md:grid-cols-12 gap-5 rounded-xl p-5 border ${
+            themeMode === 'light'
+              ? 'bg-white border-[#CBD5E1] text-[#0F172A]'
+              : 'bg-[#161820] border-[#272A36] text-white'
+          }`}>
             <div className="md:col-span-5 space-y-3">
-              <h2 className="text-sm font-bold text-white flex items-center gap-2">
+              <h2 className={`text-sm font-bold flex items-center gap-2 ${
+                themeMode === 'light' ? 'text-[#0F172A]' : 'text-white'
+              }`}>
                 <ImageIcon className="w-4 h-4 text-[#00CAE0]" />
                 <span>
                   {isEn
@@ -739,14 +765,18 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                 </span>
               </h2>
               <div className="space-y-1.5">
-                <label className="block text-xs text-[#A1A1AA]">
+                <label className={`block text-xs ${themeMode === 'light' ? 'text-[#475569]' : 'text-[#A1A1AA]'}`}>
                   {isEn ? 'Poster Headline Text:' : 'Tiêu đề Poster / Ảnh bìa:'}
                 </label>
                 <input
                   type="text"
                   value={posterHeadline}
                   onChange={(e) => setPosterHeadline(e.target.value)}
-                  className="w-full px-3 py-1.5 bg-[#101218] border border-[#2E3240] rounded text-xs text-white"
+                  className={`w-full px-3 py-1.5 border rounded text-xs ${
+                    themeMode === 'light'
+                      ? 'bg-[#F8FAFC] border-[#CBD5E1] text-[#0F172A]'
+                      : 'bg-[#101218] border-[#2E3240] text-white'
+                  }`}
                 />
               </div>
               <div className="space-y-1.5">

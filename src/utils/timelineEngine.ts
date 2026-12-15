@@ -6276,4 +6276,55 @@ export function computeSequenceDiagnostics(clips: TimelineClip[]): SequenceDiagn
   };
 }
 
+/**
+ * Resolves overlapping caption/subtitle clips cleanly by capping the earlier subtitle's duration
+ * at the start of the subsequent caption (preserving at least 0.25s minimum visibility).
+ */
+export function resolveOverlappingSubtitles(clips: TimelineClip[]): {
+  clips: TimelineClip[];
+  adjustedCount: number;
+} {
+  const subtitleClips = [...clips]
+    .filter((c) => Boolean(c.subtitleText?.trim()) && c.trackIndex === 2)
+    .sort((a, b) => a.startTime - b.startTime);
+
+  if (subtitleClips.length <= 1) {
+    return { clips, adjustedCount: 0 };
+  }
+
+  const fixedMap = new Map<string, { startTime: number; duration: number }>();
+  let adjustedCount = 0;
+
+  for (let i = 0; i < subtitleClips.length - 1; i++) {
+    const curr = subtitleClips[i];
+    const currFixed = fixedMap.get(curr.id) || { startTime: curr.startTime, duration: curr.duration };
+    const next = subtitleClips[i + 1];
+    const currEnd = currFixed.startTime + currFixed.duration;
+
+    if (currEnd > next.startTime) {
+      const trimmedDur = Math.max(0.25, Number((next.startTime - currFixed.startTime - 0.02).toFixed(3)));
+      if (currFixed.startTime + trimmedDur <= next.startTime) {
+        fixedMap.set(curr.id, { startTime: currFixed.startTime, duration: trimmedDur });
+      } else {
+        fixedMap.set(next.id, {
+          startTime: Number((currFixed.startTime + 0.27).toFixed(3)),
+          duration: next.duration,
+        });
+      }
+      adjustedCount++;
+    }
+  }
+
+  if (adjustedCount === 0) {
+    return { clips, adjustedCount: 0 };
+  }
+
+  return {
+    clips: clips.map((c) =>
+      fixedMap.has(c.id) ? { ...c, ...fixedMap.get(c.id)! } : c
+    ),
+    adjustedCount,
+  };
+}
+
 

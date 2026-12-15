@@ -49,6 +49,17 @@ import {
   clampTimelineZoom,
   stepTimelineZoom,
   stepTimelineZoomByWheelDelta,
+  timelineZoomToSliderPercent,
+  sliderPercentToTimelineZoom,
+  computeFitTimelineZoomPps,
+  MIN_TRACK_HEIGHT_SCALE,
+  MAX_TRACK_HEIGHT_SCALE,
+  DEFAULT_TRACK_HEIGHT_SCALE,
+  clampTrackHeightScale,
+  stepTrackHeightScale,
+  computeTimelineTrackRowHeight,
+  parseTimelineDragPayloadFromTransfer,
+  resolveVisibleTimelineTracks,
   computeSynchronizedClipLayout,
   computeExtendedTimelineDuration,
   computeAdaptiveTimelineRuler,
@@ -393,15 +404,70 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
   const [chaptersCopied, setChaptersCopied] = useState(false);
   const [timelineScrollLeft, setTimelineScrollLeft] = useState(0);
   const [timelineViewportWidth, setTimelineViewportWidth] = useState(1440);
+  const [trackHeightScale, setTrackHeightScale] = useState<number>(DEFAULT_TRACK_HEIGHT_SCALE);
+  const [collapsedTracks, setCollapsedTracks] = useState<Record<number, boolean>>({});
+  const [customTrackHeights, setCustomTrackHeights] = useState<Record<number, number>>({});
+  const [resizingTrackHeight, setResizingTrackHeight] = useState<{
+    trackIndex: number;
+    startY: number;
+    startHeight: number;
+  } | null>(null);
+  const latestPpsRef = useRef<number>(clampTimelineZoom(pixelsPerSecond));
+  latestPpsRef.current = clampTimelineZoom(pixelsPerSecond);
+  const zoomScrollRafRef = useRef<number | null>(null);
+
+  const toggleTrackCollapsed = (trackIdx: number) => {
+    setCollapsedTracks((prev) => ({ ...prev, [trackIdx]: !prev[trackIdx] }));
+  };
+
+  const adjustGlobalTrackHeightScale = (direction: 'in' | 'out') => {
+    setCustomTrackHeights({});
+    setCollapsedTracks({});
+    setTrackHeightScale((prev) => stepTrackHeightScale(prev, direction));
+  };
+
+  const resetAllTrackHeights = () => {
+    setCustomTrackHeights({});
+    setCollapsedTracks({});
+    setTrackHeightScale(DEFAULT_TRACK_HEIGHT_SCALE);
+  };
+
+  useEffect(() => {
+    if (!resizingTrackHeight) return;
+    const onMove = (ev: MouseEvent) => {
+      const nextH = Math.round(
+        Math.max(24, Math.min(160, resizingTrackHeight.startHeight + (ev.clientY - resizingTrackHeight.startY)))
+      );
+      setCustomTrackHeights((prev) => ({ ...prev, [resizingTrackHeight.trackIndex]: nextH }));
+      if (nextH > 26) {
+        setCollapsedTracks((prev) =>
+          prev[resizingTrackHeight.trackIndex]
+            ? { ...prev, [resizingTrackHeight.trackIndex]: false }
+            : prev
+        );
+      }
+    };
+    const onUp = () => setResizingTrackHeight(null);
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+    window.addEventListener('blur', onUp);
+    return () => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+      window.removeEventListener('blur', onUp);
+    };
+  }, [resizingTrackHeight]);
+
   const handleZoomToFit = () => {
     const container = scrollContainerRef.current;
-    const availW = container ? container.clientWidth - TRACK_HEADER_WIDTH : 800;
-    const totalDur = Math.max(5, incomingClips.reduce((acc, c) => Math.max(acc, c.startTime + c.duration), 0));
-    const fitPps = clampTimelineZoom(
-      Math.max(MIN_TIMELINE_ZOOM_PPS, Math.min(MAX_TIMELINE_ZOOM_PPS, availW / (totalDur + 2)))
-    );
+    const availW = container ? Math.max(120, container.clientWidth - TRACK_HEADER_WIDTH) : 800;
+    const fitPps = computeFitTimelineZoomPps(incomingClips, availW);
+    latestPpsRef.current = fitPps;
     onZoomChange(fitPps);
-    if (container) container.scrollLeft = 0;
+    if (container) {
+      container.scrollLeft = 0;
+    }
+    setTimelineScrollLeft(0);
   };
 
   const shortcutHandlersRef = useRef({
@@ -590,7 +656,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
           }}
           style={{ left: `${Math.max(4, Math.min(clip.duration * pixelsPerSecond - 4, offsetSec * pixelsPerSecond))}px` }}
           title={`Keyframe @ ${offsetSec.toFixed(2)}s (${kf.easing || 'linear'}) — Bấm để chỉnh Easing / Xóa`}
-          className={`absolute bottom-0.5 -translate-x-1/2 w-2.5 h-2.5 rotate-45 z-25 cursor-pointer transition-transform hover:scale-125 border ${
+          className={`absolute bottom-0.5 -translate-x-1/2 w-2.5 h-2.5 rotate-45 z-20 cursor-pointer transition-transform hover:scale-125 border ${
             isMenuOpen
               ? 'bg-amber-400 border-white ring-2 ring-[#00CAE0]'
               : 'bg-[#00CAE0] border-black'
@@ -613,7 +679,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
               background:
                 'linear-gradient(to bottom right, rgba(0, 0, 0, 0.55) 49%, transparent 51%)',
             }}
-            className="absolute left-0 top-0 bottom-0 pointer-events-none z-15"
+            className="absolute left-0 top-0 bottom-0 pointer-events-none z-[15]"
           />
         )}
         {fadeOutPx >= 3 && (
@@ -623,7 +689,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
               background:
                 'linear-gradient(to bottom left, rgba(0, 0, 0, 0.55) 49%, transparent 51%)',
             }}
-            className="absolute right-0 top-0 bottom-0 pointer-events-none z-15"
+            className="absolute right-0 top-0 bottom-0 pointer-events-none z-[15]"
           />
         )}
       </>
@@ -639,20 +705,16 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
 
   const isClipSelected = (id: string) => effectiveSelectedIds.includes(id);
 
-  // Always keep Main Video Track (index === 0) and user-added custom tracks (index >= 4) visible;
-  // when dragging a clip above/below Track 0, dynamically expose Overlay/PIP (3), Text (2), or Audio (1) tracks!
+  // Always keep Main Video Track (index === 0), custom tracks (index >= 4), and any track with clips
+  // (including Track 2 primary subtitles & Track 6 bilingual subtitles, auto-synthesizing missing TrackDefs!)
   const visibleTracks = useMemo(
     () =>
-      tracks.filter(
-        (tr) =>
-          tr.index === 0 ||
-          tr.index >= 4 ||
-          clips.some((c) => c.trackIndex === tr.index) ||
-          (isFloatingDragActive &&
-            dragHoverTrackId === tr.index &&
-            (tr.index === 3 || tr.index === 2 || tr.index === 1))
-      ),
-    [tracks, clips, isFloatingDragActive, dragHoverTrackId]
+      resolveVisibleTimelineTracks(tracks, clips, {
+        isFloatingDragActive,
+        dragHoverTrackId,
+        externalDropTrackId: externalDropIndicator?.trackId ?? null,
+      }),
+    [tracks, clips, isFloatingDragActive, dragHoverTrackId, externalDropIndicator?.trackId]
   );
 
   const timelineTotalSec = useMemo(
@@ -1363,11 +1425,12 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
     pendingTimelineDragClipsRef.current = previewClips;
   };
 
-  // Touchpad 2-finger pinch (ctrlKey wheel) / vertical scroll zoom over timeline (smooth synchronous scaling)
+  // Touchpad 2-finger pinch (ctrlKey wheel) / Ctrl+wheel / slider zoom over timeline (smooth synchronous scaling)
   const applyTimelineZoomWithAnchor = (nextPps: number, focalClientX?: number) => {
     const clampedNext = clampTimelineZoom(nextPps);
-    const prevPps = clampTimelineZoom(pixelsPerSecond);
+    const prevPps = latestPpsRef.current;
     if (Math.abs(clampedNext - prevPps) < 0.01) return;
+    latestPpsRef.current = clampedNext;
 
     const container = scrollContainerRef.current;
     if (container) {
@@ -1404,7 +1467,11 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
         Math.round(anchorTimeSec * clampedNext + TRACK_HEADER_WIDTH - anchorOffsetInViewportPx)
       );
       onZoomChange(clampedNext);
-      requestAnimationFrame(() => {
+      if (zoomScrollRafRef.current !== null) {
+        window.cancelAnimationFrame(zoomScrollRafRef.current);
+      }
+      zoomScrollRafRef.current = requestAnimationFrame(() => {
+        zoomScrollRafRef.current = null;
         if (scrollContainerRef.current) {
           scrollContainerRef.current.scrollLeft = nextScrollLeft;
           setTimelineScrollLeft(nextScrollLeft);
@@ -1415,20 +1482,46 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
     }
   };
 
+  useEffect(() => {
+    return () => {
+      if (zoomScrollRafRef.current !== null) {
+        window.cancelAnimationFrame(zoomScrollRafRef.current);
+      }
+    };
+  }, []);
+
   const handleWheelTimeline = (e: React.WheelEvent) => {
     const isPinch = e.ctrlKey || e.metaKey;
-    if (isPinch || e.altKey || Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
-      const nextPps = stepTimelineZoomByWheelDelta(pixelsPerSecond, e.deltaY, isPinch);
+    // Alt + Shift + Wheel: zoom timeline layer/track height ("phóng to thu nhỏ layer")
+    if (e.altKey && e.shiftKey) {
+      const stepDelta = e.deltaY < 0 ? 0.15 : -0.15;
+      setCustomTrackHeights({});
+      setTrackHeightScale((prev) => clampTrackHeightScale(prev + stepDelta));
+      return;
+    }
+    // Ctrl/Cmd + Wheel (or touchpad pinch) or Alt + Wheel: horizontal timeline zoom anchored at cursor
+    if (isPinch || e.altKey) {
+      const nextPps = stepTimelineZoomByWheelDelta(latestPpsRef.current, e.deltaY, isPinch);
       applyTimelineZoomWithAnchor(nextPps, e.clientX);
+      return;
+    }
+    // Shift + Wheel: smooth horizontal scroll along timeline
+    if (e.shiftKey) {
+      const container = scrollContainerRef.current;
+      if (container) {
+        container.scrollLeft += e.deltaY || e.deltaX;
+        setTimelineScrollLeft(container.scrollLeft);
+      }
+      return;
     }
   };
 
-  // Prevent browser page zoom when pinching 2 fingers on touchpad over the timeline
+  // Prevent browser page zoom when pinching 2 fingers or Ctrl/Alt/Shift wheel over the timeline
   useEffect(() => {
     const el = timelineSectionRef.current;
     if (!el) return;
     const onNativeWheel = (ev: WheelEvent) => {
-      if (ev.ctrlKey || ev.metaKey || ev.altKey) {
+      if (ev.ctrlKey || ev.metaKey || ev.altKey || ev.shiftKey) {
         ev.preventDefault();
       }
     };
@@ -1436,12 +1529,52 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
     return () => el.removeEventListener('wheel', onNativeWheel);
   }, []);
 
-  // HTML5 Drag-and-Drop from Zone 1 Resource Pool onto Timeline Tracks
+  // Ensure external drag highlight is always cleaned up if drag ends/cancels outside the timeline
+  useEffect(() => {
+    if (!externalDropIndicator && !dragOverSeamKey) return;
+    const clearDragVisuals = () => {
+      setExternalDropIndicator(null);
+      setDragOverSeamKey(null);
+    };
+    window.addEventListener('dragend', clearDragVisuals);
+    window.addEventListener('drop', clearDragVisuals);
+    return () => {
+      window.removeEventListener('dragend', clearDragVisuals);
+      window.removeEventListener('drop', clearDragVisuals);
+    };
+  }, [externalDropIndicator, dragOverSeamKey]);
+
+  const applySafeDropEffect = (e: React.DragEvent) => {
+    try {
+      const allowed = e.dataTransfer.effectAllowed;
+      e.dataTransfer.dropEffect = allowed === 'move' ? 'move' : 'copy';
+    } catch {
+      // Ignore restricted drag environments
+    }
+  };
+
+  const resolveExternalDropTrackId = (clientY: number): number => {
+    for (const tr of visibleTracks) {
+      const el = trackRowRefs.current[tr.index];
+      if (!el) continue;
+      const r = el.getBoundingClientRect();
+      if (clientY >= r.top - 2 && clientY <= r.bottom + 2) {
+        return tr.index;
+      }
+    }
+    return 0;
+  };
+
+  // HTML5 Drag-and-Drop from Zone 1 Resource Pool onto Timeline Tracks or Empty Canvas
   const handleDragOverTrack = (e: React.DragEvent, trackId: number) => {
     e.preventDefault();
-    e.dataTransfer.dropEffect = 'copy';
+    applySafeDropEffect(e);
     const sec = clientXToSeconds(e.clientX);
-    setExternalDropIndicator({ trackId, timeSec: sec });
+    setExternalDropIndicator((prev) =>
+      prev && prev.trackId === trackId && Math.abs(prev.timeSec - sec) < 0.01
+        ? prev
+        : { trackId, timeSec: sec }
+    );
 
     if (trackId === 0 && videoClipsSorted.length > 1) {
       const nearSeam = videoClipsSorted.find(
@@ -1467,19 +1600,26 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
     e.preventDefault();
     e.stopPropagation();
     setExternalDropIndicator(null);
-    if (trackLocks[trackId]) return;
-    const raw =
-      e.dataTransfer.getData('application/x-tdocut-drag') ||
-      e.dataTransfer.getData('application/x-trendopsis-drag') ||
-      e.dataTransfer.getData('application/json');
-    if (!raw || !onDropResourceOnTimeline) return;
-    try {
-      const payload = JSON.parse(raw) as TimelineDragPayload;
-      const dropTimeSec = clientXToSeconds(e.clientX);
-      onDropResourceOnTimeline(payload, trackId, dropTimeSec, targetClipId);
-    } catch {
-      // Ignore malformed drag data
-    }
+    setDragOverSeamKey(null);
+    if (!onDropResourceOnTimeline) return;
+
+    const payload = parseTimelineDragPayloadFromTransfer((mime) => e.dataTransfer.getData(mime));
+    if (!payload) return;
+
+    // Only block if the effective destination track is locked;
+    // drops onto empty Track 0 that auto-route to Track 1/2/3/4 (audio/text/sticker/motif) still succeed.
+    const autoRoutesAwayFromTrack0 =
+      trackId === 0 &&
+      (payload.kind === 'audio' ||
+        payload.kind === 'audio_sfx' ||
+        payload.kind === 'text' ||
+        payload.kind === 'sticker' ||
+        payload.kind === 'motif' ||
+        (payload.kind === 'media' && payload.mediaType === 'audio'));
+    if (trackLocks[trackId] && !autoRoutesAwayFromTrack0) return;
+
+    const dropTimeSec = clientXToSeconds(e.clientX);
+    onDropResourceOnTimeline(payload, trackId, dropTimeSec, targetClipId);
   };
 
   const videoClipsSorted = useMemo(
@@ -2314,6 +2454,67 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
 
           <div className={`h-4 w-px mx-0.5 ${tbDividerClass}`} />
 
+          {/* Layer Height Zoom Controls ("phóng to thu nhỏ layer") */}
+          <div
+            data-testid="layer-height-controls"
+            className={`flex items-center gap-0.5 border rounded px-1 py-0.5 ${
+              isLight
+                ? 'bg-[#F1F5F9] border-[#CBD5E1]'
+                : 'bg-[#1C1D22] border-[#2A2C34]'
+            }`}
+          >
+            <button
+              type="button"
+              onClick={() => adjustGlobalTrackHeightScale('out')}
+              disabled={trackHeightScale <= MIN_TRACK_HEIGHT_SCALE && Object.keys(customTrackHeights).length === 0}
+              title={
+                language === 'en'
+                  ? 'Shrink Layer Height (Alt+Shift+Wheel)'
+                  : 'Thu nhỏ chiều cao Layer (Alt+Shift+Cuộn)'
+              }
+              className={`px-1 py-0.5 text-[10px] font-mono font-bold rounded cursor-pointer disabled:opacity-35 transition-colors ${
+                isLight ? 'text-[#64748B] hover:text-[#0F172A]' : 'text-[#9CA3AF] hover:text-white'
+              }`}
+            >
+              ↕−
+            </button>
+            <button
+              type="button"
+              onClick={resetAllTrackHeights}
+              title={
+                language === 'en'
+                  ? 'Reset Layer Height to 100% & expand all tracks'
+                  : 'Đặt lại chiều cao Layer về 100% & mở rộng tất cả tầng'
+              }
+              className={`px-1 py-0.5 text-[9px] font-mono font-semibold rounded cursor-pointer transition-colors ${
+                trackHeightScale !== DEFAULT_TRACK_HEIGHT_SCALE ||
+                Object.keys(customTrackHeights).length > 0 ||
+                Object.values(collapsedTracks).some(Boolean)
+                  ? 'text-[#00CAE0] bg-[#00CAE0]/10'
+                  : isLight
+                  ? 'text-[#475569] hover:text-[#0F172A]'
+                  : 'text-[#9CA3AF] hover:text-white'
+              }`}
+            >
+              {Math.round(trackHeightScale * 100)}%
+            </button>
+            <button
+              type="button"
+              onClick={() => adjustGlobalTrackHeightScale('in')}
+              disabled={trackHeightScale >= MAX_TRACK_HEIGHT_SCALE && Object.keys(customTrackHeights).length === 0}
+              title={
+                language === 'en'
+                  ? 'Expand Layer Height (Alt+Shift+Wheel)'
+                  : 'Phóng to chiều cao Layer (Alt+Shift+Cuộn)'
+              }
+              className={`px-1 py-0.5 text-[10px] font-mono font-bold rounded cursor-pointer disabled:opacity-35 transition-colors ${
+                isLight ? 'text-[#64748B] hover:text-[#0F172A]' : 'text-[#9CA3AF] hover:text-white'
+              }`}
+            >
+              ↕+
+            </button>
+          </div>
+
           {/* Timeline Zoom Controls */}
           <div className={`flex items-center gap-1 border rounded px-1.5 py-0.5 ${
             isLight
@@ -2322,7 +2523,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
           }`}>
             <button
               type="button"
-              onClick={() => applyTimelineZoomWithAnchor(stepTimelineZoom(pixelsPerSecond, 'out'))}
+              onClick={() => applyTimelineZoomWithAnchor(stepTimelineZoom(latestPpsRef.current, 'out'))}
               title={language === 'en' ? 'Zoom Out (Ctrl + -)' : 'Thu nhỏ Timeline (Ctrl + -)'}
               className={`p-1 cursor-pointer transition-colors ${
                 isLight ? 'text-[#64748B] hover:text-[#0F172A]' : 'text-[#9CA3AF] hover:text-white'
@@ -2332,13 +2533,13 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
             </button>
             <input
               type="range"
-              min={MIN_TIMELINE_ZOOM_PPS}
-              max={MAX_TIMELINE_ZOOM_PPS}
+              min={0}
+              max={100}
               step={0.5}
-              value={clampTimelineZoom(pixelsPerSecond)}
+              value={timelineZoomToSliderPercent(pixelsPerSecond)}
               onChange={(e) => {
-                const rawTarget = Number(e.target.value);
-                applyTimelineZoomWithAnchor(clampTimelineZoom(Number(rawTarget.toFixed(1))));
+                const sliderPct = Number(e.target.value);
+                applyTimelineZoomWithAnchor(sliderPercentToTimelineZoom(sliderPct));
               }}
               title={`Thu phóng Timeline (${Math.round(pixelsPerSecond)} px/s)`}
               aria-label="Thanh phóng to thu nhỏ Timeline"
@@ -2346,7 +2547,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
             />
             <button
               type="button"
-              onClick={() => applyTimelineZoomWithAnchor(stepTimelineZoom(pixelsPerSecond, 'in'))}
+              onClick={() => applyTimelineZoomWithAnchor(stepTimelineZoom(latestPpsRef.current, 'in'))}
               title={language === 'en' ? 'Zoom In (Ctrl + =)' : 'Phóng to Timeline (Ctrl + =)'}
               className={`p-1 cursor-pointer transition-colors ${
                 isLight ? 'text-[#64748B] hover:text-[#0F172A]' : 'text-[#9CA3AF] hover:text-white'
@@ -2405,12 +2606,30 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
         </div>
       </div>
 
-      {/* Scrollable Multi-Track Canvas */}
+      {/* Scrollable Multi-Track Canvas (Full-area HTML5 Drag-and-Drop Fallback) */}
       <div
         ref={scrollContainerRef}
         data-timeline-scroll="true"
         onScroll={(e) => setTimelineScrollLeft(e.currentTarget.scrollLeft)}
         onMouseDown={handleMouseDownEmptyTrackArea}
+        onDragEnter={(e) => {
+          e.preventDefault();
+          applySafeDropEffect(e);
+        }}
+        onDragOver={(e) => {
+          const resolvedTrackId = resolveExternalDropTrackId(e.clientY);
+          handleDragOverTrack(e, resolvedTrackId);
+        }}
+        onDragLeave={(e) => {
+          if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+            setExternalDropIndicator(null);
+            setDragOverSeamKey(null);
+          }
+        }}
+        onDrop={(e) => {
+          const resolvedTrackId = resolveExternalDropTrackId(e.clientY);
+          handleDropOnTrack(e, resolvedTrackId);
+        }}
         onMouseMove={(e) => {
           if (toolMode === 'razor') {
             setRazorHoverSec(clientXToSeconds(e.clientX));
@@ -2430,7 +2649,22 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
           className="relative min-h-full pb-6"
           style={{ width: `${timelineWidthPx}px` }}
         >
-          {/* Timecode Ruler + Markers (Phím M) */}
+          {/* Sticky Top-Left Ruler Corner (z-[45] top-level stacking context: strictly ABOVE playhead z-30 and sticky track headers z-40) */}
+          <div
+            data-ruler-corner="true"
+            style={{ width: `${TRACK_HEADER_WIDTH}px`, height: `${RULER_HEIGHT_PX}px` }}
+            onMouseDown={(e) => e.stopPropagation()}
+            className={`sticky top-0 left-0 z-[45] flex items-center justify-between px-2.5 border-r border-b text-[10px] font-mono shrink-0 ${
+              isLight
+                ? 'bg-[#F1F5F9] border-[#CBD5E1] text-[#475569]'
+                : 'bg-[#16161A] border-[#232329] text-[#71717A]'
+            }`}
+          >
+            <span>{visibleTracks.length} LAYERS</span>
+            <span>{clips.length} mục</span>
+          </div>
+
+          {/* Timecode Ruler + Markers (Phím M) — z-[25]: above selected clips (z-20), below playhead (z-30) */}
           <div
             onMouseDown={handlePointerDownRuler}
             onTouchStart={(e) => {
@@ -2459,24 +2693,18 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
               window.addEventListener('touchcancel', onTouchEnd);
             }}
             data-track-ruler="true"
-            className={`sticky top-0 z-20 flex items-center h-6 border-b cursor-ew-resize ${
+            style={{ marginTop: `-${RULER_HEIGHT_PX}px` }}
+            className={`sticky top-0 z-[25] flex items-center h-6 border-b cursor-ew-resize ${
               isLight
                 ? 'bg-[#F1F5F9] border-[#CBD5E1] text-[#475569]'
                 : 'bg-[#16161A] border-[#232329] text-[#71717A]'
             }`}
           >
+            {/* Spacer matching sticky top-left ruler corner */}
             <div
               style={{ width: `${TRACK_HEADER_WIDTH}px` }}
-              onMouseDown={(e) => e.stopPropagation()}
-              className={`sticky left-0 z-[45] flex items-center justify-between px-2.5 h-full border-r text-[10px] font-mono shrink-0 ${
-                isLight
-                  ? 'bg-[#F1F5F9] border-[#CBD5E1] text-[#475569]'
-                  : 'bg-[#16161A] border-[#232329] text-[#71717A]'
-              }`}
-            >
-              <span>{visibleTracks.length} LAYERS</span>
-              <span>{clips.length} mục</span>
-            </div>
+              className="h-full shrink-0 pointer-events-none"
+            />
 
             <div
               style={{
@@ -2574,25 +2802,43 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
             </div>
           </div>
 
-          {/* Dynamic Multi-Layer Tracks (Only non-empty tracks stay visible; empty tracks disappear automatically) */}
+          {/* Dynamic Multi-Layer Tracks (Track 0, custom tracks >= 4, and all non-empty tracks including Track 2 & Track 6 subtitles) */}
           <div className="pt-2 space-y-1">
             {visibleTracks.map((track, rowPosition) => {
               const tIdx = track.index;
               const isMainVideo = tIdx === 0;
               const isOverlayTrack = tIdx === 3 || track.kind === 'overlay';
-              const rowHeightPx = isMainVideo
-                ? 60
-                : isOverlayTrack && isFloatingDragActive
-                ? 44
-                : 26;
+              const isCollapsed = Boolean(collapsedTracks[tIdx]);
+              const rowHeightPx = computeTimelineTrackRowHeight(track, trackHeightScale, {
+                collapsed: isCollapsed,
+                isFloatingDragActive,
+                customHeightPx: customTrackHeights[tIdx],
+              });
               const isLocked = Boolean(trackLocks[tIdx]);
               const isHidden = Boolean(trackHidden[tIdx]);
               const isMuted = Boolean(trackMuted[tIdx]);
+              const isSoloDimmed = soloTrackIdx !== null && soloTrackIdx !== tIdx;
               const isDropTarget =
                 externalDropIndicator?.trackId === tIdx || dragHoverTrackId === tIdx;
               const trackClips = clips
                 .filter((c) => c.trackIndex === tIdx)
                 .sort((a, b) => a.startTime - b.startTime);
+              const trackShortBadge =
+                tIdx === 0
+                  ? 'V1'
+                  : tIdx === 2
+                  ? 'T1'
+                  : tIdx === 6
+                  ? 'T2'
+                  : tIdx === 1
+                  ? 'A1'
+                  : tIdx === 7
+                  ? 'A2'
+                  : track.kind === 'text'
+                  ? 'TI'
+                  : track.kind === 'audio'
+                  ? '♫'
+                  : '▣';
 
               return (
                 <div
@@ -2601,16 +2847,28 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
                     trackRowRefs.current[tIdx] = el;
                   }}
                   data-track-index={tIdx}
+                  data-track-height={rowHeightPx}
                   style={{ height: `${rowHeightPx}px` }}
                   onContextMenu={(e) => openEmptyTrackContextMenu(e, tIdx)}
-                  onDragOver={(e) => handleDragOverTrack(e, tIdx)}
-                  onDragLeave={() => {
-                    if (externalDropIndicator?.trackId === tIdx) {
+                  onDragEnter={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    handleDragOverTrack(e, tIdx);
+                  }}
+                  onDragOver={(e) => {
+                    e.stopPropagation();
+                    handleDragOverTrack(e, tIdx);
+                  }}
+                  onDragLeave={(e) => {
+                    if (
+                      !e.currentTarget.contains(e.relatedTarget as Node | null) &&
+                      externalDropIndicator?.trackId === tIdx
+                    ) {
                       setExternalDropIndicator(null);
                     }
                   }}
                   onDrop={(e) => handleDropOnTrack(e, tIdx)}
-                  className={`relative flex items-center transition-all duration-150 ${
+                  className={`relative flex items-center transition-[background-color,box-shadow] duration-150 ${
                     isDropTarget
                       ? 'bg-[#00CAE0]/10 ring-1 ring-[#00CAE0]/60'
                       : isMainVideo
@@ -2620,31 +2878,43 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
                       : isLight
                       ? 'bg-[#F8FAFC] border-b border-[#E2E8F0]'
                       : 'bg-[#141418]'
-                  } ${
-                    soloTrackIdx !== null && soloTrackIdx !== tIdx ? 'opacity-40' : ''
                   }`}
                 >
-                  {/* Sticky Left Track Header (Matches CapCut PC left track icons + Up/Down order + Delete Layer) */}
+                  {/* Sticky Left Track Header (z-40: strictly ABOVE playhead z-30, BELOW sticky ruler corner z-[45]) */}
                   <div
                     style={{ width: `${TRACK_HEADER_WIDTH}px` }}
-                    className={`sticky left-0 z-40 flex items-center justify-between px-2 h-full border-r ${
+                    onMouseDown={(e) => e.stopPropagation()}
+                    onDoubleClick={(e) => {
+                      e.stopPropagation();
+                      toggleTrackCollapsed(tIdx);
+                    }}
+                    title={`${track.label} (${rowHeightPx}px) — Nhấp đúp để thu gọn/mở rộng hoặc kéo viền dưới`}
+                    className={`sticky left-0 z-40 flex items-center justify-between px-1.5 h-full border-r shrink-0 ${
                       isLight
                         ? 'bg-[#F1F5F9] border-[#CBD5E1] text-[#475569]'
                         : 'bg-[#16161A] border-[#24242C] text-[#71717A]'
                     }`}
                   >
-                    <div className="flex items-center gap-1 text-[#71717A]">
-                      {/* Track Type Badge */}
-                      <span
-                        title={`${track.label} (Kéo clip lên/xuống để chuyển tầng)`}
-                        className="w-4 text-[10px] font-mono font-bold text-[#9CA3AF] select-none"
+                    <div className="flex items-center gap-0.5 text-[#71717A] min-w-0">
+                      {/* Track Type Badge (Click to toggle layer collapse/expand) */}
+                      <button
+                        type="button"
+                        onClick={() => toggleTrackCollapsed(tIdx)}
+                        title={
+                          isCollapsed
+                            ? `Mở rộng tầng ${track.label}`
+                            : `Thu gọn tầng ${track.label}`
+                        }
+                        className={`min-w-[18px] px-0.5 text-[9.5px] font-mono font-bold rounded cursor-pointer select-none transition-colors ${
+                          isCollapsed
+                            ? 'text-[#00CAE0] bg-[#00CAE0]/15'
+                            : tIdx === 6
+                            ? 'text-amber-300 hover:text-white'
+                            : 'text-[#9CA3AF] hover:text-white'
+                        }`}
                       >
-                        {track.kind === 'text'
-                          ? 'TI'
-                          : track.kind === 'audio'
-                          ? '♫'
-                          : '▣'}
-                      </span>
+                        {trackShortBadge}
+                      </button>
 
                       <button
                         type="button"
@@ -2740,8 +3010,8 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
                       )}
                     </div>
 
-                    {/* "Ảnh bìa" button on Main Video Track */}
-                    {isMainVideo && (
+                    {/* "Ảnh bìa" button on Main Video Track (adapts when track is collapsed) */}
+                    {isMainVideo && rowHeightPx >= 46 && (
                       <button
                         type="button"
                         onClick={onCaptureCover}
@@ -2773,10 +3043,29 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
                         </div>
                       </button>
                     )}
+
+                    {/* Bottom Track Height Drag-Resize Handle */}
+                    <div
+                      onMouseDown={(e) => {
+                        e.stopPropagation();
+                        e.preventDefault();
+                        setResizingTrackHeight({
+                          trackIndex: tIdx,
+                          startY: e.clientY,
+                          startHeight: rowHeightPx,
+                        });
+                      }}
+                      title={
+                        language === 'en'
+                          ? `Drag to resize ${track.label} height`
+                          : `Kéo để phóng to / thu nhỏ chiều cao ${track.label}`
+                      }
+                      className="absolute inset-x-0 bottom-0 h-1 cursor-ns-resize hover:bg-[#00CAE0]/70 transition-colors"
+                    />
                   </div>
 
                   {/* Track Lane Body */}
-                  <div className="relative flex-1 h-full">
+                  <div className={`relative flex-1 h-full ${isSoloDimmed ? 'opacity-40' : ''}`}>
                     {/* Show diagonal hatch when track is Locked, Hidden, or when dragging a clip over the Overlay drop zone (CapCut PC style) */}
                     {(isLocked || isHidden || (isOverlayTrack && isFloatingDragActive)) && (
                       <div
@@ -2842,7 +3131,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
                             Math.floor(
                               Math.max(
                                 0,
-                                timelineScrollLeft - TRACK_HEADER_WIDTH - leftPx - 1200
+                                timelineScrollLeft - leftPx - 800
                               ) / 3
                             )
                           )
@@ -2853,11 +3142,15 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
                             Math.ceil(
                               Math.min(
                                 widthPx,
-                                timelineScrollLeft - TRACK_HEADER_WIDTH - leftPx + 4200
+                                timelineScrollLeft - leftPx + timelineViewportWidth + 1400
                               ) / 3
                             )
                           )
                         : totalWaveformBars;
+                      const clipThumbSrc =
+                        clip.thumbnailUrl ||
+                        clip.thumbnailDataUrl ||
+                        (clip.mediaKind === 'image' ? clip.mediaUrl : undefined);
 
                       // Slim Overlay / Text / Audio / Effect / Sticker Clip Rendering
                       if (!isMainVideo) {
@@ -2899,9 +3192,14 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
                             data-clip-item="true"
                             data-clip-id={clip.id}
                             onContextMenu={(e) => openClipContextMenu(e, clip)}
-                            onDragOver={(e) => {
+                            onDragEnter={(e) => {
                               e.preventDefault();
                               e.stopPropagation();
+                              handleDragOverTrack(e, tIdx);
+                            }}
+                            onDragOver={(e) => {
+                              e.stopPropagation();
+                              handleDragOverTrack(e, tIdx);
                             }}
                             onDrop={(e) => handleDropOnTrack(e, tIdx, clip.id)}
                             onMouseDown={(e) => startClipDragOrSelect(e, clip, isLocked)}
@@ -2915,15 +3213,15 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
                                 : 'cursor-grab active:cursor-grabbing'
                             } ${bgClass} ${diffBorderClass} ${isHidden || isMuted || clip.disabled ? 'opacity-35 grayscale' : ''} ${
                               isSelected
-                                ? 'border-2 border-white shadow-sm brightness-125 z-30 after:absolute after:inset-0 after:bg-white/10 after:pointer-events-none'
-                                : 'border border-[#1E3A40] opacity-90 hover:brightness-110'
+                                ? 'border-2 border-white shadow-sm brightness-125 z-20 after:absolute after:inset-0 after:bg-white/10 after:pointer-events-none'
+                                : 'border border-[#1E3A40] opacity-90 hover:brightness-110 z-10'
                             }`}
                           >
-                            {/* Overlay video thumbnail strip if it's a video PIP clip */}
-                            {!isTextOrSub && !isAudio && (clip.thumbnailUrl || clip.thumbnailDataUrl) && (
+                            {/* Overlay video/image thumbnail strip if it's a PIP clip */}
+                            {!isTextOrSub && !isAudio && clipThumbSrc && rowHeightPx >= 28 && (
                               <div
                                 style={{
-                                  backgroundImage: `url("${clip.thumbnailUrl || clip.thumbnailDataUrl}")`,
+                                  backgroundImage: `url("${clipThumbSrc}")`,
                                   backgroundRepeat: 'repeat-x',
                                   backgroundPosition: 'left center',
                                   backgroundSize: 'auto 100%',
@@ -2932,8 +3230,8 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
                               />
                             )}
 
-                            {/* Audio Clip Dense Vertical Amplitude Waveform Bars (Fixed 3px pitch, never stretches apart) */}
-                            {isAudio && (
+                            {/* Audio Clip Dense Vertical Amplitude Waveform Bars (Fixed 3px pitch, scales cleanly with layer height) */}
+                            {isAudio && rowHeightPx >= 26 && (
                               <>
                                 {renderClipFadeRamps(clip, widthPx)}
                                 <div
@@ -2969,7 +3267,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
                             )}
 
                             {/* PIP Video Clip Mini Audio Amplitude Waveform Strip (Fixed 3px pitch) */}
-                            {!isTextOrSub && !isAudio && !isFxClip && !isFilterClip && (
+                            {!isTextOrSub && !isAudio && !isFxClip && !isFilterClip && rowHeightPx >= 30 && (
                               <div
                                 data-testid="clip-waveform-bars"
                                 data-clip-volume={clip.muted || isMuted ? 0 : clip.volume ?? 100}
@@ -3135,16 +3433,24 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
                         );
                       }
 
-                      // Main Video Track Clip (60px CapCut PC Teal Header + Thumbnail + Bottom Cyan Waveform + Highlighted Selection)
+                      // Main Video Track Clip (Responsive CapCut PC Teal Header + Thumbnail + Bottom Cyan Waveform + Highlighted Selection)
+                      const isMainCompact = rowHeightPx <= 32;
+                      const mainWaveformHeightClass =
+                        rowHeightPx >= 104 ? 'h-6' : rowHeightPx >= 80 ? 'h-5' : 'h-4';
                       return (
                         <div
                           key={clip.id}
                           data-clip-item="true"
                           data-clip-id={clip.id}
                           onContextMenu={(e) => openClipContextMenu(e, clip)}
-                          onDragOver={(e) => {
+                          onDragEnter={(e) => {
                             e.preventDefault();
                             e.stopPropagation();
+                            handleDragOverTrack(e, tIdx);
+                          }}
+                          onDragOver={(e) => {
+                            e.stopPropagation();
+                            handleDragOverTrack(e, tIdx);
                           }}
                           onDrop={(e) => handleDropOnTrack(e, tIdx, clip.id)}
                           onMouseDown={(e) => startClipDragOrSelect(e, clip, isLocked)}
@@ -3161,13 +3467,15 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
                               : 'cursor-grab active:cursor-grabbing'
                           } ${isHidden || clip.disabled ? 'opacity-35 grayscale' : ''} ${
                             isSelected
-                              ? 'border-2 border-white shadow-sm brightness-125 z-30 after:absolute after:inset-0 after:bg-white/10 after:pointer-events-none'
-                              : 'border border-[#1E3A40] opacity-90'
+                              ? 'border-2 border-white shadow-sm brightness-125 z-20 after:absolute after:inset-0 after:bg-white/10 after:pointer-events-none'
+                              : 'border border-[#1E3A40] opacity-90 z-10'
                           }`}
                         >
                           {/* Top header strip: Bright Cyan when selected, Teal #126E72 when unselected */}
                           <div
-                            className={`flex items-center px-1.5 h-3.5 text-[9.5px] truncate leading-none shrink-0 ${
+                            className={`flex items-center px-1.5 ${
+                              isMainCompact ? 'flex-1' : 'h-3.5'
+                            } text-[9.5px] truncate leading-none shrink-0 ${
                               isSelected
                                 ? 'bg-[#00CAE0] text-[#090D12] font-bold'
                                 : 'bg-[#126E72] text-[#E2F8F5] font-medium'
@@ -3181,12 +3489,13 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
                             </span>
                           </div>
 
-                          {/* Middle Filmstrip Thumbnail */}
+                          {/* Middle Filmstrip Thumbnail (hidden when track is collapsed to compact strip) */}
+                          {!isMainCompact && (
                           <div
                             style={
-                              clip.thumbnailUrl || clip.thumbnailDataUrl
+                              clipThumbSrc
                                 ? {
-                                    backgroundImage: `url("${clip.thumbnailUrl || clip.thumbnailDataUrl}")`,
+                                    backgroundImage: `url("${clipThumbSrc}")`,
                                     backgroundRepeat: 'repeat-x',
                                     backgroundPosition: 'left center',
                                     backgroundSize: 'auto 100%',
@@ -3288,8 +3597,10 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
                             {renderClipFadeRamps(clip, widthPx)}
                             {renderKeyframeDiamonds(clip)}
                           </div>
+                          )}
 
-                          {/* Bottom Audio Amplitude Waveform Bar Strip (Fixed 3px pitch — never stretches apart on zoom!) */}
+                          {/* Bottom Audio Amplitude Waveform Bar Strip (Fixed 3px pitch — scales cleanly with layer height!) */}
+                          {!isMainCompact && (
                           <div
                             data-testid="clip-waveform-bars"
                             data-clip-volume={clip.muted || isMuted ? 0 : clip.volume ?? 100}
@@ -3298,7 +3609,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
                                 ? { paddingLeft: `${wfStartIdx * 3 + 4}px` }
                                 : undefined
                             }
-                            className="relative h-4 bg-[#072B30] border-t border-[#188088]/55 flex items-end justify-start gap-[1.5px] px-1 pt-0.5 pb-[1px] overflow-hidden shrink-0 pointer-events-none"
+                            className={`relative ${mainWaveformHeightClass} bg-[#072B30] border-t border-[#188088]/55 flex items-end justify-start gap-[1.5px] px-1 pt-0.5 pb-[1px] overflow-hidden shrink-0 pointer-events-none`}
                           >
                             {computeClipWaveformBars(
                               clip,
@@ -3327,6 +3638,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
                               </span>
                             )}
                           </div>
+                          )}
 
                           {/* Left & Right trim handles (White crisp bars when selected) */}
                           {!isLocked && !clip.locked && (
@@ -3409,7 +3721,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
                                 left: `${gapLeftPx}px`,
                                 width: `${gapWidthPx}px`,
                               }}
-                              className="absolute top-1.5 bottom-1.5 z-25 rounded-xs border border-dashed border-[#00CAE0]/45 bg-[#00CAE0]/[0.06] hover:bg-[#00CAE0]/20 text-[#00CAE0] flex items-center justify-center text-[9px] font-mono cursor-pointer transition-colors overflow-hidden"
+                              className="absolute top-1.5 bottom-1.5 z-[15] rounded-xs border border-dashed border-[#00CAE0]/45 bg-[#00CAE0]/[0.06] hover:bg-[#00CAE0]/20 text-[#00CAE0] flex items-center justify-center text-[9px] font-mono cursor-pointer transition-colors overflow-hidden"
                             >
                               <span className="truncate px-1">⇄ {gapSec.toFixed(1)}s</span>
                             </button>
@@ -3430,7 +3742,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
                               onDragOver={(e) => {
                                 e.preventDefault();
                                 e.stopPropagation();
-                                e.dataTransfer.dropEffect = 'copy';
+                                applySafeDropEffect(e);
                                 if (dragOverSeamKey !== seamKey) {
                                   setDragOverSeamKey(seamKey);
                                 }
@@ -3438,6 +3750,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
                               onDragEnter={(e) => {
                                 e.preventDefault();
                                 e.stopPropagation();
+                                applySafeDropEffect(e);
                                 setDragOverSeamKey(seamKey);
                               }}
                               onDragLeave={(e) => {
@@ -3450,21 +3763,24 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
                                 e.preventDefault();
                                 e.stopPropagation();
                                 setDragOverSeamKey(null);
-                                const raw =
-                                  e.dataTransfer.getData('application/x-tdocut-drag') ||
-                                  e.dataTransfer.getData('application/x-trendopsis-drag') ||
-                                  e.dataTransfer.getData('application/json');
-                                if (!raw || !onDropResourceOnTimeline) return;
-                                try {
-                                  const payload = JSON.parse(raw) as TimelineDragPayload;
-                                  if (payload.kind === 'transition') {
-                                    onDropResourceOnTimeline(payload, 0, clip.startTime, clip.id);
-                                    onSelectClip(clip.id);
-                                    onPlayheadChange(clip.startTime);
-                                    onOpenTransitions?.(clip.id);
-                                  }
-                                } catch {
-                                  // Ignore malformed drag data
+                                setExternalDropIndicator(null);
+                                if (!onDropResourceOnTimeline) return;
+                                const payload = parseTimelineDragPayloadFromTransfer((mime) =>
+                                  e.dataTransfer.getData(mime)
+                                );
+                                if (!payload) return;
+                                if (payload.kind === 'transition') {
+                                  onDropResourceOnTimeline(payload, 0, clip.startTime, clip.id);
+                                  onSelectClip(clip.id);
+                                  onPlayheadChange(clip.startTime);
+                                  onOpenTransitions?.(clip.id);
+                                } else {
+                                  onDropResourceOnTimeline(
+                                    payload,
+                                    0,
+                                    clientXToSeconds(e.clientX),
+                                    clip.id
+                                  );
                                 }
                               }}
                               onClick={(e) => {
@@ -3498,7 +3814,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
                                   : 'Mắc nối tiếp (Cut Joint) — Bấm để thêm hiệu ứng Chuyển cảnh (Transition ⋈) hoặc kéo thả trực tiếp vào đây'
                               }
                               style={{ left: `${seamLeftPx}px` }}
-                              className={`absolute top-1/2 -translate-x-1/2 -translate-y-1/2 z-35 w-6 h-6 rounded flex items-center justify-center text-[11px] font-black shadow-md cursor-pointer transition-all before:absolute before:-inset-2 before:content-[''] ${
+                              className={`absolute top-1/2 -translate-x-1/2 -translate-y-1/2 z-[25] w-6 h-6 rounded flex items-center justify-center text-[11px] font-black shadow-md cursor-pointer transition-all before:absolute before:-inset-2 before:content-[''] ${
                                 isDragOverSeam
                                   ? 'scale-125 bg-[#00CAE0] text-[#071013] border-2 border-white shadow-sm ring-2 ring-[#00CAE0]'
                                   : hasTr
@@ -3518,7 +3834,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
             })}
           </div>
 
-          {/* Real-time Thin Marquee Selection Rectangle (Click-and-Drag or Double-Click-and-Drag on empty Timeline) */}
+          {/* Real-time Thin Marquee Selection Rectangle (z-[35]: above playhead z-30, below sticky left track header z-40) */}
           {marqueeBox && (
             <div
               style={{
@@ -3527,42 +3843,42 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
                 width: `${Math.max(2, Math.abs(marqueeBox.currX - marqueeBox.startX))}px`,
                 height: `${Math.max(2, Math.abs(marqueeBox.currY - marqueeBox.startY))}px`,
               }}
-              className="absolute z-40 pointer-events-none border border-[#00CAE0] bg-[#00CAE0]/15 rounded-xs shadow-sm"
+              className="absolute z-[35] pointer-events-none border border-[#00CAE0] bg-[#00CAE0]/15 rounded-xs shadow-sm"
             />
           )}
 
-          {/* Clean Vertical Cyan Magnetic Snap Line (No Floating Text Box) */}
+          {/* Clean Vertical Cyan Magnetic Snap Line (z-[35]: below sticky left track header z-40) */}
           {snapGuideTimeSec !== null && (
             <div
               data-testid="floating-drag-guide-line"
               style={{
                 left: `${TRACK_HEADER_WIDTH + snapGuideTimeSec * pixelsPerSecond}px`,
               }}
-              className="absolute top-0 bottom-0 z-40 w-[1.5px] bg-[#00CAE0] shadow-sm pointer-events-none"
+              className="absolute top-0 bottom-0 z-[35] w-[1.5px] bg-[#00CAE0] shadow-sm pointer-events-none"
             />
           )}
 
-          {/* External Media/Asset Drop Insertion Guide Line */}
+          {/* External Media/Asset Drop Insertion Guide Line (z-[35]: below sticky left track header z-40) */}
           {externalDropIndicator && (
             <div
               style={{
                 left: `${TRACK_HEADER_WIDTH + externalDropIndicator.timeSec * pixelsPerSecond}px`,
               }}
-              className="absolute top-0 bottom-0 z-40 w-[2px] bg-emerald-400 shadow-[0_0_8px_rgba(16,185,129,0.75)] pointer-events-none"
+              className="absolute top-0 bottom-0 z-[35] w-[2px] bg-emerald-400 shadow-[0_0_8px_rgba(16,185,129,0.75)] pointer-events-none"
             >
               <span className="absolute top-1 left-1 px-1.5 py-0.5 rounded bg-emerald-600/95 text-[8.5px] font-mono font-bold text-white whitespace-nowrap shadow">
-                + {tracks.find((tr) => tr.index === externalDropIndicator.trackId)?.label || `Track ${externalDropIndicator.trackId}`} · {formatTimecode(externalDropIndicator.timeSec, 30)}
+                + {visibleTracks.find((tr) => tr.index === externalDropIndicator.trackId)?.label || `Track ${externalDropIndicator.trackId}`} · {formatTimecode(externalDropIndicator.timeSec, 30)}
               </span>
             </div>
           )}
 
-          {/* Razor Mode Live Hover Cut Laser Line */}
+          {/* Razor Mode Live Hover Cut Laser Line (z-30: above selected clips z-20, below sticky left track header z-40) */}
           {toolMode === 'razor' && razorHoverSec !== null && (
             <div
               style={{
                 left: `${TRACK_HEADER_WIDTH + razorHoverSec * pixelsPerSecond}px`,
               }}
-              className="absolute top-0 bottom-0 z-25 w-[1.5px] bg-rose-500 shadow-[0_0_6px_rgba(244,63,94,0.8)] pointer-events-none"
+              className="absolute top-0 bottom-0 z-30 w-[1.5px] bg-rose-500 shadow-[0_0_6px_rgba(244,63,94,0.8)] pointer-events-none"
             >
               <span className="absolute top-1 left-1 px-1 py-0.5 rounded bg-rose-600 text-[8.5px] font-mono font-bold text-white whitespace-nowrap shadow">
                 ✂ {formatTimecode(razorHoverSec, 30)}
@@ -3570,13 +3886,13 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
             </div>
           )}
 
-          {/* Vertical Playhead Line (Shaft is pointer-events-none so free cursor movement or clicking clips never grabs the shaft; top cap is draggable) */}
+          {/* Vertical Playhead Line (z-30: strictly ABOVE selected clips z-20 & ruler z-[25], BELOW sticky left track header z-40 & sticky ruler corner z-[45]) */}
           <div
             data-playhead-line="true"
             style={{
               left: `${TRACK_HEADER_WIDTH + playheadSec * pixelsPerSecond}px`,
             }}
-            className="absolute top-0 bottom-0 z-25 w-0.5 bg-white pointer-events-none"
+            className="absolute top-0 bottom-0 z-30 w-0.5 bg-white pointer-events-none"
           >
             <div
               data-playhead-cap="true"
@@ -3585,7 +3901,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
                 e.stopPropagation();
                 setDraggingPlayhead(true);
               }}
-              className="absolute -top-0 -left-1.5 w-3.5 h-3.5 bg-white border border-black/40 rounded-t-xs shadow pointer-events-auto cursor-ew-resize"
+              className="sticky top-0 -ml-1.5 w-3.5 h-3.5 bg-white border border-black/40 rounded-t-xs shadow pointer-events-auto cursor-ew-resize"
             />
           </div>
         </div>
@@ -4360,7 +4676,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
       {showEditPilotPopover && (
         <div
           onClick={(e) => e.stopPropagation()}
-          className="absolute top-10 right-3 z-40 w-72 p-3 bg-[#1E1F28] border border-[#363948] rounded-xl shadow-2xl space-y-3 text-xs text-[#E4E4E7]"
+          className="absolute top-10 right-3 z-50 w-72 p-3 bg-[#1E1F28] border border-[#363948] rounded-xl shadow-2xl space-y-3 text-xs text-[#E4E4E7]"
         >
             <div className="flex items-center justify-between border-b border-[#2D303E] pb-1.5">
               <span className="font-bold text-[#00CAE0] flex items-center gap-1.5">

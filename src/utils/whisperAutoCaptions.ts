@@ -298,6 +298,49 @@ export async function extractTimelineAudio16kHzMono(
   };
 }
 
+export async function detectWebGpuSupport(): Promise<boolean> {
+  if (typeof navigator === 'undefined' || !(navigator as any).gpu) return false;
+  try {
+    const adapter = await (navigator as any).gpu.requestAdapter();
+    return Boolean(adapter);
+  } catch {
+    return false;
+  }
+}
+
+export function selectWhisperExecutionProfile(opts: {
+  hasWebGpu: boolean;
+  isMobileDevice: boolean;
+  accuracyMode: 'fast' | 'accurate';
+  totalDurationSec: number;
+}): {
+  modelId: string;
+  device: 'webgpu' | 'wasm';
+  chunkSec: number;
+  chunkTimeoutMs: number;
+} {
+  // whisper-base runs fast on WebGPU, while CPU/WASM uses whisper-tiny + 15s chunks to avoid timeouts
+  if (
+    opts.hasWebGpu &&
+    !opts.isMobileDevice &&
+    opts.accuracyMode !== 'fast' &&
+    opts.totalDurationSec <= 240
+  ) {
+    return {
+      modelId: 'onnx-community/whisper-base',
+      device: 'webgpu',
+      chunkSec: 25,
+      chunkTimeoutMs: 45000,
+    };
+  }
+  return {
+    modelId: 'Xenova/whisper-tiny',
+    device: 'wasm',
+    chunkSec: 15,
+    chunkTimeoutMs: 120000,
+  };
+}
+
 async function createWhisperPipeline(
   modelId: string,
   forceWasm: boolean,
@@ -306,8 +349,10 @@ async function createWhisperPipeline(
   const { pipeline, env } = await import('@huggingface/transformers');
   env.allowLocalModels = false;
   if (env.backends?.onnx?.wasm) {
-    // Single-threaded WASM avoids SharedArrayBuffer / COOP-COEP errors on mobile & Vercel
-    env.backends.onnx.wasm.numThreads = 1;
+    // Multi-thread WASM only when crossOriginIsolated; single-thread avoids SharedArrayBuffer errors on Vercel
+    const cores = typeof navigator !== 'undefined' ? navigator.hardwareConcurrency || 2 : 1;
+    env.backends.onnx.wasm.numThreads =
+      typeof crossOriginIsolated !== 'undefined' && crossOriginIsolated ? Math.min(4, cores) : 1;
   }
 
   const progressCallback = (info: any) => {
@@ -317,15 +362,7 @@ async function createWhisperPipeline(
     }
   };
 
-  let canWebGpu = false;
-  if (!forceWasm && typeof navigator !== 'undefined' && (navigator as any).gpu) {
-    try {
-      const adapter = await (navigator as any).gpu.requestAdapter();
-      canWebGpu = Boolean(adapter);
-    } catch {
-      canWebGpu = false;
-    }
-  }
+  const canWebGpu = !forceWasm && (await detectWebGpuSupport());
 
   if (canWebGpu) {
     try {
@@ -454,15 +491,22 @@ export async function transcribeAudioWithWhisper(
     isMobile ||
     (typeof window !== 'undefined' && window.innerWidth < 768) ||
     (typeof navigator !== 'undefined' && /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent));
-  // Use higher-accuracy whisper-base by default on desktop so Vietnamese/multilingual semantics stay sharp
-  const targetModelId =
-    accuracyMode === 'fast' || isMobileDevice || totalDur > 240
-      ? 'Xenova/whisper-tiny'
-      : 'onnx-community/whisper-base';
+  const hasWebGpu = !isMobileDevice && (await detectWebGpuSupport());
+  const execProfile = selectWhisperExecutionProfile({
+    hasWebGpu,
+    isMobileDevice,
+    accuracyMode,
+    totalDurationSec: totalDur,
+  });
+  let targetModelId = execProfile.modelId;
 
   if (!cachedPipelinePromise || cachedModelId !== targetModelId) {
     cachedModelId = targetModelId;
-    cachedPipelinePromise = createWhisperPipeline(targetModelId, isMobileDevice, emitProgress).catch((err) => {
+    cachedPipelinePromise = createWhisperPipeline(
+      targetModelId,
+      execProfile.device === 'wasm',
+      emitProgress
+    ).catch((err) => {
       cachedPipelinePromise = null;
       cachedModelId = null;
       throw err;
@@ -473,8 +517,7 @@ export async function transcribeAudioWithWhisper(
   const langEntry = WHISPER_243_LANGUAGES.find((l) => l.code === language);
   const whisperLang = langEntry?.whisperLang;
 
-  // Process in 25-second chunks so progress smoothly advances from 75% -> 96% and never freezes at 78%
-  const CHUNK_SEC = 25;
+  const CHUNK_SEC = execProfile.chunkSec;
   const CHUNK_SAMPLES = CHUNK_SEC * 16000;
   const totalChunks = Math.max(1, Math.ceil(audio16k.length / CHUNK_SAMPLES));
   const segments: TranscribedSubtitleSegment[] = [];
@@ -492,38 +535,47 @@ export async function transcribeAudioWithWhisper(
     );
     await new Promise((r) => setTimeout(r, 0));
 
+    const runWithTimeout = async (
+      fn: any,
+      timeoutMs: number,
+      timeoutLabel: string
+    ) => {
+      let timerId: ReturnType<typeof setTimeout> | undefined;
+      try {
+        return await Promise.race([
+          fn(slice, {
+            return_timestamps: true,
+            chunk_length_s: 30,
+            stride_length_s: 5,
+            task: 'transcribe',
+            ...(whisperLang ? { language: whisperLang } : {}),
+          }),
+          new Promise((_, reject) => {
+            timerId = setTimeout(() => reject(new Error(timeoutLabel)), timeoutMs);
+          }),
+        ]);
+      } finally {
+        if (timerId !== undefined) clearTimeout(timerId);
+      }
+    };
+
     let result: any;
     try {
-      result = await Promise.race([
-        transcriber(slice, {
-          return_timestamps: true,
-          chunk_length_s: 30,
-          stride_length_s: 5,
-          task: 'transcribe',
-          ...(whisperLang ? { language: whisperLang } : {}),
-        }),
-        new Promise((_, reject) =>
-          setTimeout(() => reject(new Error('Chunk timeout')), 30000)
-        ),
-      ]);
+      result = await runWithTimeout(transcriber, execProfile.chunkTimeoutMs, 'Chunk timeout');
     } catch {
-      // If WebGPU stalled on a chunk, switch pipeline to WASM and retry once with timeout guard
-      cachedPipelinePromise = createWhisperPipeline(targetModelId, true, emitProgress).catch((err) => {
-        cachedPipelinePromise = null;
-        cachedModelId = null;
-        throw err;
-      });
+      // Downgrade from WebGPU/base to fast whisper-tiny WASM pipeline on timeout or driver error
+      const fallbackModelId = 'Xenova/whisper-tiny';
+      targetModelId = fallbackModelId;
+      cachedModelId = fallbackModelId;
+      cachedPipelinePromise = createWhisperPipeline(fallbackModelId, true, emitProgress).catch(
+        (err) => {
+          cachedPipelinePromise = null;
+          cachedModelId = null;
+          throw err;
+        }
+      );
       transcriber = await cachedPipelinePromise;
-      result = await Promise.race([
-        transcriber(slice, {
-          return_timestamps: true,
-          task: 'transcribe',
-          ...(whisperLang ? { language: whisperLang } : {}),
-        }),
-        new Promise((_, reject) =>
-          setTimeout(() => reject(new Error('WASM chunk timeout')), 35000)
-        ),
-      ]);
+      result = await runWithTimeout(transcriber, 120000, 'WASM chunk timeout');
     }
 
     const rawChunks: Array<{ text?: string; timestamp?: [number | null, number | null] }> =

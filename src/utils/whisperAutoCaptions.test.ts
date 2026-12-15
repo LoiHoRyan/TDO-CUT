@@ -8,6 +8,7 @@ import {
   searchAndReplaceSubtitles,
   cleanupSubtitlePunctuation,
   parseSrtOrVttToTextClips,
+  selectWhisperExecutionProfile,
 } from './whisperAutoCaptions.ts';
 import { createDefaultClip } from './timelineEngine.ts';
 
@@ -90,4 +91,26 @@ test('balanceCaptionSegments splits long sentences into 4-7 word balanced clause
     'Expected 0.12s micro-gap to be bridged smoothly'
   );
   assert.ok(TTS_VOICE_PRESETS.every((p) => Boolean(p.style && p.ssmlRate && p.ssmlPitch)));
+});
+
+test('selectWhisperExecutionProfile routes CPU/WASM away from slow whisper-base to prevent WASM chunk timeout', () => {
+  const desktopGpu = selectWhisperExecutionProfile({
+    hasWebGpu: true,
+    isMobileDevice: false,
+    accuracyMode: 'accurate',
+    totalDurationSec: 45,
+  });
+  assert.equal(desktopGpu.modelId, 'onnx-community/whisper-base');
+  assert.equal(desktopGpu.device, 'webgpu');
+
+  const cpuWasm = selectWhisperExecutionProfile({
+    hasWebGpu: false,
+    isMobileDevice: false,
+    accuracyMode: 'accurate',
+    totalDurationSec: 45,
+  });
+  assert.equal(cpuWasm.modelId, 'Xenova/whisper-tiny');
+  assert.equal(cpuWasm.device, 'wasm');
+  assert.equal(cpuWasm.chunkSec, 15);
+  assert.ok(cpuWasm.chunkTimeoutMs >= 120000);
 });

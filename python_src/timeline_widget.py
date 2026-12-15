@@ -298,7 +298,7 @@ class TimelineClipItem(QGraphicsRectItem):
         rect = self.rect()
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
 
-        base_color = QColor(self.clip_data.color_hex)
+        base_color = QColor("#4C1D95") if self.clip_data.motif_preset else QColor(self.clip_data.color_hex)
         if self._is_hovered:
             base_color = base_color.lighter(112)
 
@@ -308,8 +308,15 @@ class TimelineClipItem(QGraphicsRectItem):
 
         painter.setBrush(QBrush(grad))
 
+        diff_ring_colors = {
+            "added": "#10B981",
+            "modified": "#F59E0B",
+            "removed": "#EF4444",
+        }
         if self.isSelected():
             pen = QPen(QColor("#00F5D4"), 2.2)
+        elif self.clip_data.diff_status in diff_ring_colors:
+            pen = QPen(QColor(diff_ring_colors[self.clip_data.diff_status]), 2.0)
         else:
             pen = QPen(QColor("#2D3548"), 1.0)
         painter.setPen(pen)
@@ -321,12 +328,16 @@ class TimelineClipItem(QGraphicsRectItem):
         painter.setBrush(QColor(0, 0, 0, 85))
         painter.drawRoundedRect(header_rect, 4.0, 4.0)
 
-        # Vẽ tên clip & thông số tốc độ / lật hình
+        # Vẽ tên clip & thông số tốc độ / lật hình / Motif / Diff
         painter.setPen(QColor("#F1F5F9"))
         font = QFont("Segoe UI", 8, QFont.Weight.DemiBold)
         painter.setFont(font)
 
         badge_suffix = ""
+        if self.clip_data.motif_preset:
+            badge_suffix += f" [Motif:{self.clip_data.motif_preset}]"
+        if self.clip_data.diff_status:
+            badge_suffix += f" [{self.clip_data.diff_status.upper()}]"
         if self.clip_data.speed != 1.0:
             badge_suffix += f" [{self.clip_data.speed:.1f}x]"
         if self.clip_data.flip_h:

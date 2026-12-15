@@ -1,22 +1,21 @@
+#include "tdocut_core_engine.hpp"
+
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <sstream>
 #include <string>
-
-#if defined(_WIN32)
-#define TDOCUT_API __declspec(dllexport)
-#else
-#define TDOCUT_API __attribute__((visibility("default")))
-#endif
+#include <vector>
 
 namespace {
 
 struct EngineState {
-  int width = 1920;
-  int height = 1080;
+  int32_t width = 1920;
+  int32_t height = 1080;
   double fps = 30.0;
   double playhead_sec = 0.0;
   bool initialized = false;
@@ -24,35 +23,102 @@ struct EngineState {
 
 EngineState g_state;
 
+inline uint8_t ClampByte(double value) {
+  return static_cast<uint8_t>(std::clamp<long>(std::lround(value), 0L, 255L));
+}
+
+inline double Rec601Luma(uint8_t r, uint8_t g, uint8_t b) {
+  return 0.299 * static_cast<double>(r) + 0.587 * static_cast<double>(g) +
+         0.114 * static_cast<double>(b);
+}
+
+int32_t ApplyCubeLutRgbaWithDomain(
+    uint8_t* rgba,
+    int32_t width,
+    int32_t height,
+    const float* lut_rgb,
+    int32_t lut_size,
+    const std::array<double, 3>& domain_min,
+    const std::array<double, 3>& domain_max,
+    double intensity) {
+  if (!rgba || !lut_rgb || width <= 0 || height <= 0 || lut_size < 2 || !std::isfinite(intensity)) {
+    return 0;
+  }
+  const double mix = std::clamp(intensity, 0.0, 1.0);
+  if (mix <= 0.001) {
+    return 1;
+  }
+
+  std::array<double, 3> inv_span{1.0, 1.0, 1.0};
+  for (std::size_t ch = 0; ch < 3; ++ch) {
+    const double span = domain_max[ch] - domain_min[ch];
+    inv_span[ch] = (std::isfinite(span) && span > 1e-9) ? (1.0 / span) : 1.0;
+  }
+
+  const int32_t n = lut_size;
+  const int32_t n_max = n - 1;
+  auto sampleLut = [lut_rgb, n](int32_t r, int32_t g, int32_t b, int32_t ch) -> double {
+    const std::size_t idx = static_cast<std::size_t>(((b * n + g) * n + r) * 3 + ch);
+    return static_cast<double>(lut_rgb[idx]);
+  };
+
+  const std::size_t total = static_cast<std::size_t>(width) * static_cast<std::size_t>(height) * 4;
+  for (std::size_t i = 0; i < total; i += 4) {
+    if (rgba[i + 3] == 0) {
+      continue;
+    }
+
+    const double rn = std::clamp((static_cast<double>(rgba[i]) / 255.0 - domain_min[0]) * inv_span[0], 0.0, 1.0);
+    const double gn = std::clamp((static_cast<double>(rgba[i + 1]) / 255.0 - domain_min[1]) * inv_span[1], 0.0, 1.0);
+    const double bn = std::clamp((static_cast<double>(rgba[i + 2]) / 255.0 - domain_min[2]) * inv_span[2], 0.0, 1.0);
+
+    const double rf = rn * static_cast<double>(n_max);
+    const double gf = gn * static_cast<double>(n_max);
+    const double bf = bn * static_cast<double>(n_max);
+
+    const int32_t r0 = std::clamp(static_cast<int32_t>(std::floor(rf)), 0, n_max);
+    const int32_t g0 = std::clamp(static_cast<int32_t>(std::floor(gf)), 0, n_max);
+    const int32_t b0 = std::clamp(static_cast<int32_t>(std::floor(bf)), 0, n_max);
+    const int32_t r1 = std::min(r0 + 1, n_max);
+    const int32_t g1 = std::min(g0 + 1, n_max);
+    const int32_t b1 = std::min(b0 + 1, n_max);
+
+    const double dr = rf - static_cast<double>(r0);
+    const double dg = gf - static_cast<double>(g0);
+    const double db = bf - static_cast<double>(b0);
+
+    for (std::size_t ch = 0; ch < 3; ++ch) {
+      const int32_t ch_i = static_cast<int32_t>(ch);
+      const double c000 = sampleLut(r0, g0, b0, ch_i);
+      const double c100 = sampleLut(r1, g0, b0, ch_i);
+      const double c010 = sampleLut(r0, g1, b0, ch_i);
+      const double c110 = sampleLut(r1, g1, b0, ch_i);
+      const double c001 = sampleLut(r0, g0, b1, ch_i);
+      const double c101 = sampleLut(r1, g0, b1, ch_i);
+      const double c011 = sampleLut(r0, g1, b1, ch_i);
+      const double c111 = sampleLut(r1, g1, b1, ch_i);
+
+      const double c00 = c000 * (1.0 - dr) + c100 * dr;
+      const double c10 = c010 * (1.0 - dr) + c110 * dr;
+      const double c01 = c001 * (1.0 - dr) + c101 * dr;
+      const double c11 = c011 * (1.0 - dr) + c111 * dr;
+
+      const double c0 = c00 * (1.0 - dg) + c10 * dg;
+      const double c1 = c01 * (1.0 - dg) + c11 * dg;
+      const double lut_val = std::clamp(c0 * (1.0 - db) + c1 * db, 0.0, 1.0) * 255.0;
+      const double blended = static_cast<double>(rgba[i + ch]) * (1.0 - mix) + lut_val * mix;
+      rgba[i + ch] = ClampByte(blended);
+    }
+  }
+  return 1;
+}
+
 }  // namespace
 
 extern "C" {
 
-struct TdoCropPayload {
-  double left;
-  double top;
-  double width;
-  double height;
-};
-
-struct TdoCubeLutSummary {
-  int32_t valid;
-  int32_t lut_size;
-  int32_t entry_count;
-  double warmth_shift;
-  double brightness_shift;
-  double contrast_shift;
-};
-
-struct TdoMotifFrameMetrics {
-  double progress;
-  double eased_progress;
-  double remaining_sec;
-  int32_t pct;
-};
-
 TDOCUT_API int32_t CoreEngine_InitGpuContext(int32_t width, int32_t height, double fps) {
-  if (width <= 0 || height <= 0 || fps <= 0.0) {
+  if (width <= 0 || height <= 0 || !std::isfinite(fps) || fps <= 0.0) {
     return 0;
   }
   g_state.width = width;
@@ -64,11 +130,16 @@ TDOCUT_API int32_t CoreEngine_InitGpuContext(int32_t width, int32_t height, doub
 }
 
 TDOCUT_API void CoreEngine_SeekPlayhead(double time_seconds) {
+  if (!std::isfinite(time_seconds)) {
+    return;
+  }
   g_state.playhead_sec = time_seconds < 0.0 ? 0.0 : time_seconds;
 }
 
 TDOCUT_API int32_t CoreEngine_UpdateClipCrop(const char* clip_id, TdoCropPayload crop) {
-  if (!clip_id || clip.width <= 0.0 || crop.height <= 0.0) {
+  if (!clip_id || clip_id[0] == '\0' || !std::isfinite(crop.left) || !std::isfinite(crop.top) ||
+      !std::isfinite(crop.width) || !std::isfinite(crop.height) ||
+      crop.width <= 0.0 || crop.height <= 0.0) {
     return 0;
   }
   return 1;
@@ -102,7 +173,9 @@ TDOCUT_API double CoreEngine_DetectSceneCutHistogram(
     sampled++;
   }
 
-  if (sampled == 0) return 0.0;
+  if (sampled == 0) {
+    return 0.0;
+  }
   double l1 = 0.0;
   for (int i = 0; i < kBins; ++i) {
     const double pa = static_cast<double>(hist_a[i]) / static_cast<double>(sampled);
@@ -142,7 +215,7 @@ TDOCUT_API int32_t CoreEngine_ApplyChromaKeyRgba(
       const double dominance = static_cast<double>(primary) - static_cast<double>(other_max) * ratio_threshold;
       const uint8_t alpha = dominance > 28.0
           ? 0
-          : static_cast<uint8_t>(std::clamp(std::lround((1.0 - dominance / 28.0) * 180.0), 0L, 255L));
+          : ClampByte((1.0 - dominance / 28.0) * 180.0);
       rgba[i + 3] = std::min(rgba[i + 3], alpha);
       if (target_color == 1) {
         rgba[i + 2] = std::min(b, other_max);
@@ -157,7 +230,9 @@ TDOCUT_API int32_t CoreEngine_ApplyChromaKeyRgba(
 // Parse .cube 3D LUT text into summary tonal shifts for preview/export matching.
 TDOCUT_API TdoCubeLutSummary CoreEngine_ParseCubeLut(const char* cube_text) {
   TdoCubeLutSummary out{0, 0, 0, 0.0, 0.0, 0.0};
-  if (!cube_text) return out;
+  if (!cube_text) {
+    return out;
+  }
 
   std::istringstream iss(cube_text);
   std::string line;
@@ -171,8 +246,10 @@ TDOCUT_API TdoCubeLutSummary CoreEngine_ParseCubeLut(const char* cube_text) {
 
   while (std::getline(iss, line)) {
     const auto first = line.find_first_not_of(" \t\r\n");
-    if (first == std::string::npos || line[first] == '#') continue;
-    std::string trimmed = line.substr(first);
+    if (first == std::string::npos || line[first] == '#') {
+      continue;
+    }
+    const std::string trimmed = line.substr(first);
     if (trimmed.rfind("LUT_3D_SIZE", 0) == 0) {
       std::istringstream szs(trimmed.substr(11));
       szs >> out.lut_size;
@@ -201,15 +278,17 @@ TDOCUT_API TdoCubeLutSummary CoreEngine_ParseCubeLut(const char* cube_text) {
     }
   }
 
-  if (out.entry_count <= 0) return out;
+  if (out.entry_count <= 0) {
+    return out;
+  }
   const double n = static_cast<double>(out.entry_count);
   const double avg_r = sum_r / n;
   const double avg_b = sum_b / n;
   const double avg_l = sum_luma / n;
   out.warmth_shift = std::clamp((avg_r - avg_b) * 120.0, -60.0, 60.0);
   out.brightness_shift = std::clamp((avg_l - 0.5) * 110.0, -50.0, 50.0);
-  const double avg_low = low_count > 0 ? (low_luma / low_count) : 0.2;
-  const double avg_high = high_count > 0 ? (high_luma / high_count) : 0.8;
+  const double avg_low = low_count > 0 ? (low_luma / static_cast<double>(low_count)) : 0.2;
+  const double avg_high = high_count > 0 ? (high_luma / static_cast<double>(high_count)) : 0.8;
   out.contrast_shift = std::clamp(((avg_high - avg_low) - 0.6) * 85.0, -45.0, 45.0);
   out.valid = 1;
   return out;
@@ -217,23 +296,29 @@ TDOCUT_API TdoCubeLutSummary CoreEngine_ParseCubeLut(const char* cube_text) {
 
 // Compute normalized RMS amplitude in dBFS [-96.0 .. 0.0] over an interleaved float PCM buffer.
 TDOCUT_API double CoreEngine_ComputeRmsDbfs(const float* pcm, int32_t sample_count) {
-  if (!pcm || sample_count <= 0) return -96.0;
+  if (!pcm || sample_count <= 0) {
+    return -96.0;
+  }
   double sum_sq = 0.0;
   for (int32_t i = 0; i < sample_count; ++i) {
     const double s = static_cast<double>(pcm[i]);
     sum_sq += s * s;
   }
   const double rms = std::sqrt(sum_sq / static_cast<double>(sample_count));
-  if (rms <= 1e-5) return -96.0;
+  if (rms <= 1e-5) {
+    return -96.0;
+  }
   return std::clamp(20.0 * std::log10(rms), -96.0, 0.0);
 }
 
 // Allocate & copy RGBA buffer helper for native C# P/Invoke zero-leak roundtrips.
 TDOCUT_API uint8_t* CoreEngine_CloneBuffer(const uint8_t* src, int32_t byte_len) {
-  if (!src || byte_len <= 0) return nullptr;
-  auto* dst = static_cast<uint8_t*>(std::malloc(static_cast<size_t>(byte_len)));
+  if (!src || byte_len <= 0) {
+    return nullptr;
+  }
+  auto* dst = static_cast<uint8_t*>(std::malloc(static_cast<std::size_t>(byte_len)));
   if (dst) {
-    std::memcpy(dst, src, static_cast<size_t>(byte_len));
+    std::memcpy(dst, src, static_cast<std::size_t>(byte_len));
   }
   return dst;
 }
@@ -243,11 +328,14 @@ TDOCUT_API double CoreEngine_ComputeLaplacianSharpness(
     const uint8_t* rgba,
     int32_t width,
     int32_t height) {
-  if (!rgba || width < 3 || height < 3) return 0.0;
+  if (!rgba || width < 3 || height < 3) {
+    return 0.0;
+  }
   const int32_t stride = width * 4;
   auto lumaAt = [rgba, stride](int32_t x, int32_t y) -> double {
-    const size_t idx = static_cast<size_t>(y * stride + x * 4);
-    return 0.299 * rgba[idx] + 0.587 * rgba[idx + 1] + 0.114 * rgba[idx + 2];
+    const std::size_t idx = static_cast<std::size_t>(y) * static_cast<std::size_t>(stride) +
+                            static_cast<std::size_t>(x) * 4;
+    return Rec601Luma(rgba[idx], rgba[idx + 1], rgba[idx + 2]);
   };
 
   double sum = 0.0;
@@ -263,7 +351,9 @@ TDOCUT_API double CoreEngine_ComputeLaplacianSharpness(
       count++;
     }
   }
-  if (count <= 0) return 0.0;
+  if (count <= 0) {
+    return 0.0;
+  }
   const double mean = sum / static_cast<double>(count);
   return std::max(0.0, (sum_sq / static_cast<double>(count)) - (mean * mean));
 }
@@ -276,72 +366,267 @@ TDOCUT_API int32_t CoreEngine_ApplyCubeLutRgba(
     const float* lut_rgb,
     int32_t lut_size,
     double intensity) {
-  if (!rgba || !lut_rgb || width <= 0 || height <= 0 || lut_size < 2) return 0;
-  const double mix = std::clamp(intensity, 0.0, 1.0);
-  if (mix <= 0.001) return 1;
+  constexpr std::array<double, 3> kDomainMin{0.0, 0.0, 0.0};
+  constexpr std::array<double, 3> kDomainMax{1.0, 1.0, 1.0};
+  return ApplyCubeLutRgbaWithDomain(rgba, width, height, lut_rgb, lut_size, kDomainMin, kDomainMax, intensity);
+}
 
-  const int32_t n = lut_size;
-  const int32_t n_max = n - 1;
-  auto sampleLut = [lut_rgb, n](int32_t r, int32_t g, int32_t b, int32_t ch) -> double {
-    const size_t idx = static_cast<size_t>(((b * n + g) * n + r) * 3 + ch);
-    return static_cast<double>(lut_rgb[idx]);
-  };
+// Parse raw Adobe .cube 3D LUT text (including DOMAIN_MIN / DOMAIN_MAX) and apply trilinear interpolation.
+TDOCUT_API int32_t CoreEngine_ApplyFullCubeLutRgba(
+    uint8_t* rgba,
+    int32_t width,
+    int32_t height,
+    const char* cube_text,
+    double intensity) {
+  if (!rgba || !cube_text || width <= 0 || height <= 0 || !std::isfinite(intensity)) {
+    return 0;
+  }
 
-  const size_t total = static_cast<size_t>(width) * static_cast<size_t>(height) * 4;
-  for (size_t i = 0; i < total; i += 4) {
-    if (rgba[i + 3] == 0) continue;
-    const double rf = (rgba[i] / 255.0) * n_max;
-    const double gf = (rgba[i + 1] / 255.0) * n_max;
-    const double bf = (rgba[i + 2] / 255.0) * n_max;
+  std::istringstream iss(cube_text);
+  std::string line;
+  int32_t lut_size = 0;
+  std::array<double, 3> domain_min{0.0, 0.0, 0.0};
+  std::array<double, 3> domain_max{1.0, 1.0, 1.0};
+  std::vector<float> lut_rgb;
 
-    const int32_t r0 = std::clamp(static_cast<int32_t>(rf), 0, n_max);
-    const int32_t g0 = std::clamp(static_cast<int32_t>(gf), 0, n_max);
-    const int32_t b0 = std::clamp(static_cast<int32_t>(bf), 0, n_max);
-    const int32_t r1 = std::min(r0 + 1, n_max);
-    const int32_t g1 = std::min(g0 + 1, n_max);
-    const int32_t b1 = std::min(b0 + 1, n_max);
+  while (std::getline(iss, line)) {
+    const auto first = line.find_first_not_of(" \t\r\n");
+    if (first == std::string::npos || line[first] == '#') {
+      continue;
+    }
+    const std::string trimmed = line.substr(first);
+    if (trimmed.rfind("LUT_3D_SIZE", 0) == 0) {
+      std::istringstream szs(trimmed.substr(11));
+      if (!(szs >> lut_size) || lut_size < 2 || lut_size > 256) {
+        return 0;
+      }
+      const std::size_t expected =
+          static_cast<std::size_t>(lut_size) * static_cast<std::size_t>(lut_size) *
+          static_cast<std::size_t>(lut_size) * 3;
+      lut_rgb.reserve(expected);
+      continue;
+    }
+    if (trimmed.rfind("DOMAIN_MIN", 0) == 0) {
+      std::istringstream ds(trimmed.substr(10));
+      double r = 0.0, g = 0.0, b = 0.0;
+      if (ds >> r >> g >> b) {
+        domain_min = {r, g, b};
+      }
+      continue;
+    }
+    if (trimmed.rfind("DOMAIN_MAX", 0) == 0) {
+      std::istringstream ds(trimmed.substr(10));
+      double r = 1.0, g = 1.0, b = 1.0;
+      if (ds >> r >> g >> b) {
+        domain_max = {r, g, b};
+      }
+      continue;
+    }
+    if (trimmed.rfind("TITLE", 0) == 0 || trimmed.rfind("LUT_1D_SIZE", 0) == 0) {
+      continue;
+    }
+    std::istringstream ls(trimmed);
+    float r = 0.0f;
+    float g = 0.0f;
+    float b = 0.0f;
+    if (ls >> r >> g >> b) {
+      lut_rgb.push_back(r);
+      lut_rgb.push_back(g);
+      lut_rgb.push_back(b);
+    }
+  }
 
-    const double dr = rf - r0;
-    const double dg = gf - g0;
-    const double db = bf - b0;
+  if (lut_size < 2) {
+    return 0;
+  }
+  const std::size_t expected =
+      static_cast<std::size_t>(lut_size) * static_cast<std::size_t>(lut_size) *
+      static_cast<std::size_t>(lut_size) * 3;
+  if (lut_rgb.size() != expected) {
+    return 0;
+  }
 
-    for (int32_t ch = 0; ch < 3; ++ch) {
-      const double c000 = sampleLut(r0, g0, b0, ch);
-      const double c100 = sampleLut(r1, g0, b0, ch);
-      const double c010 = sampleLut(r0, g1, b0, ch);
-      const double c110 = sampleLut(r1, g1, b0, ch);
-      const double c001 = sampleLut(r0, g0, b1, ch);
-      const double c101 = sampleLut(r1, g0, b1, ch);
-      const double c011 = sampleLut(r0, g1, b1, ch);
-      const double c111 = sampleLut(r1, g1, b1, ch);
+  return ApplyCubeLutRgbaWithDomain(
+      rgba, width, height, lut_rgb.data(), lut_size, domain_min, domain_max, intensity);
+}
 
-      const double c00 = c000 * (1.0 - dr) + c100 * dr;
-      const double c10 = c010 * (1.0 - dr) + c110 * dr;
-      const double c01 = c001 * (1.0 - dr) + c101 * dr;
-      const double c11 = c011 * (1.0 - dr) + c111 * dr;
+// In-place RGBA color grading: exposure (EV -5..+5), brightness/contrast/saturation/warmth (-100..+100).
+TDOCUT_API int32_t CoreEngine_ApplyColorGradeRgba(
+    uint8_t* rgba,
+    int32_t width,
+    int32_t height,
+    double brightness,
+    double contrast,
+    double saturation,
+    double warmth,
+    double exposure) {
+  if (!rgba || width <= 0 || height <= 0 ||
+      !std::isfinite(brightness) || !std::isfinite(contrast) ||
+      !std::isfinite(saturation) || !std::isfinite(warmth) || !std::isfinite(exposure)) {
+    return 0;
+  }
 
-      const double c0 = c00 * (1.0 - dg) + c10 * dg;
-      const double c1 = c01 * (1.0 - dg) + c11 * dg;
-      const double lut_val = std::clamp(c0 * (1.0 - db) + c1 * db, 0.0, 1.0) * 255.0;
-      const double blended = static_cast<double>(rgba[i + ch]) * (1.0 - mix) + lut_val * mix;
-      rgba[i + ch] = static_cast<uint8_t>(std::clamp(std::lround(blended), 0L, 255L));
+  const double b_val = std::clamp(brightness, -100.0, 100.0);
+  const double c_val = std::clamp(contrast, -100.0, 100.0);
+  const double s_val = std::clamp(saturation, -100.0, 100.0);
+  const double w_val = std::clamp(warmth, -100.0, 100.0);
+  const double e_val = std::clamp(exposure, -5.0, 5.0);
+
+  if (std::abs(b_val) < 1e-6 && std::abs(c_val) < 1e-6 && std::abs(s_val) < 1e-6 &&
+      std::abs(w_val) < 1e-6 && std::abs(e_val) < 1e-6) {
+    return 1;
+  }
+
+  const double e_gain = std::pow(2.0, e_val);
+  const double b_off = b_val / 200.0;
+  const double c_fac = (100.0 + c_val) / 100.0;
+  const double s_fac = (100.0 + s_val) / 100.0;
+  const double w_off = w_val / 400.0;
+
+  const std::size_t total = static_cast<std::size_t>(width) * static_cast<std::size_t>(height) * 4;
+  for (std::size_t i = 0; i < total; i += 4) {
+    double r = (static_cast<double>(rgba[i]) / 255.0) * e_gain + b_off;
+    double g = (static_cast<double>(rgba[i + 1]) / 255.0) * e_gain + b_off;
+    double b = (static_cast<double>(rgba[i + 2]) / 255.0) * e_gain + b_off;
+
+    r = (r - 0.5) * c_fac + 0.5 + w_off;
+    g = (g - 0.5) * c_fac + 0.5;
+    b = (b - 0.5) * c_fac + 0.5 - w_off;
+
+    const double luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    r = luma + (r - luma) * s_fac;
+    g = luma + (g - luma) * s_fac;
+    b = luma + (b - luma) * s_fac;
+
+    rgba[i] = ClampByte(std::clamp(r, 0.0, 1.0) * 255.0);
+    rgba[i + 1] = ClampByte(std::clamp(g, 0.0, 1.0) * 255.0);
+    rgba[i + 2] = ClampByte(std::clamp(b, 0.0, 1.0) * 255.0);
+  }
+  return 1;
+}
+
+// Separable O(W * H) sliding-window RGBA box blur with clamp-to-edge boundaries.
+TDOCUT_API int32_t CoreEngine_ApplyBoxBlurRgba(
+    uint8_t* rgba,
+    int32_t width,
+    int32_t height,
+    int32_t radius) {
+  if (!rgba || width <= 0 || height <= 0 || radius < 0) {
+    return 0;
+  }
+  if (radius == 0) {
+    return 1;
+  }
+
+  const int32_t r = std::min(radius, 128);
+  const int32_t win = 2 * r + 1;
+  const int32_t half_win = win / 2;
+  std::vector<uint8_t> temp(static_cast<std::size_t>(width) * static_cast<std::size_t>(height) * 4);
+
+  // Horizontal pass: rgba -> temp
+  for (int32_t y = 0; y < height; ++y) {
+    const std::size_t row_off = static_cast<std::size_t>(y) * static_cast<std::size_t>(width) * 4;
+    std::array<int32_t, 4> sum{0, 0, 0, 0};
+    for (int32_t k = -r; k <= r; ++k) {
+      const int32_t sx = std::clamp(k, 0, width - 1);
+      const std::size_t off = row_off + static_cast<std::size_t>(sx) * 4;
+      for (std::size_t ch = 0; ch < 4; ++ch) {
+        sum[ch] += static_cast<int32_t>(rgba[off + ch]);
+      }
+    }
+    for (int32_t x = 0; x < width; ++x) {
+      const std::size_t dst_off = row_off + static_cast<std::size_t>(x) * 4;
+      for (std::size_t ch = 0; ch < 4; ++ch) {
+        temp[dst_off + ch] = static_cast<uint8_t>((sum[ch] + half_win) / win);
+      }
+      const int32_t rem_x = std::clamp(x - r, 0, width - 1);
+      const int32_t add_x = std::clamp(x + r + 1, 0, width - 1);
+      const std::size_t rem_off = row_off + static_cast<std::size_t>(rem_x) * 4;
+      const std::size_t add_off = row_off + static_cast<std::size_t>(add_x) * 4;
+      for (std::size_t ch = 0; ch < 4; ++ch) {
+        sum[ch] += static_cast<int32_t>(rgba[add_off + ch]) - static_cast<int32_t>(rgba[rem_off + ch]);
+      }
+    }
+  }
+
+  // Vertical pass: temp -> rgba
+  const std::size_t row_stride = static_cast<std::size_t>(width) * 4;
+  for (int32_t x = 0; x < width; ++x) {
+    const std::size_t col_off = static_cast<std::size_t>(x) * 4;
+    std::array<int32_t, 4> sum{0, 0, 0, 0};
+    for (int32_t k = -r; k <= r; ++k) {
+      const int32_t sy = std::clamp(k, 0, height - 1);
+      const std::size_t off = static_cast<std::size_t>(sy) * row_stride + col_off;
+      for (std::size_t ch = 0; ch < 4; ++ch) {
+        sum[ch] += static_cast<int32_t>(temp[off + ch]);
+      }
+    }
+    for (int32_t y = 0; y < height; ++y) {
+      const std::size_t dst_off = static_cast<std::size_t>(y) * row_stride + col_off;
+      for (std::size_t ch = 0; ch < 4; ++ch) {
+        rgba[dst_off + ch] = static_cast<uint8_t>((sum[ch] + half_win) / win);
+      }
+      const int32_t rem_y = std::clamp(y - r, 0, height - 1);
+      const int32_t add_y = std::clamp(y + r + 1, 0, height - 1);
+      const std::size_t rem_off = static_cast<std::size_t>(rem_y) * row_stride + col_off;
+      const std::size_t add_off = static_cast<std::size_t>(add_y) * row_stride + col_off;
+      for (std::size_t ch = 0; ch < 4; ++ch) {
+        sum[ch] += static_cast<int32_t>(temp[add_off + ch]) - static_cast<int32_t>(temp[rem_off + ch]);
+      }
+    }
+  }
+
+  return 1;
+}
+
+// Unsharp-mask RGBA sharpen filter (amount: 0 .. 100) preserving alpha.
+TDOCUT_API int32_t CoreEngine_ApplySharpenRgba(
+    uint8_t* rgba,
+    int32_t width,
+    int32_t height,
+    double amount) {
+  if (!rgba || width <= 0 || height <= 0 || !std::isfinite(amount) || amount < 0.0) {
+    return 0;
+  }
+  if (amount <= 1e-6) {
+    return 1;
+  }
+
+  const double strength = std::clamp(amount, 0.0, 100.0) / 50.0;
+  const std::size_t byte_len = static_cast<std::size_t>(width) * static_cast<std::size_t>(height) * 4;
+  std::vector<uint8_t> blurred(rgba, rgba + byte_len);
+  if (CoreEngine_ApplyBoxBlurRgba(blurred.data(), width, height, 1) == 0) {
+    return 0;
+  }
+
+  for (std::size_t i = 0; i < byte_len; i += 4) {
+    for (std::size_t ch = 0; ch < 3; ++ch) {
+      const double orig = static_cast<double>(rgba[i + ch]);
+      const double blur = static_cast<double>(blurred[i + ch]);
+      rgba[i + ch] = ClampByte(orig + strength * (orig - blur));
     }
   }
   return 1;
 }
 
-// Apply cascaded 3-band RBJ biquad EQ (120Hz lowshelf, 1kHz peaking, 6kHz highshelf) to mono/interleaved float PCM.
+// Apply cascaded 3-band RBJ biquad EQ (120Hz lowshelf, 1kHz peaking, 6kHz highshelf)
+// over interleaved float PCM with independent per-channel delay states (0 .. channels-1).
 TDOCUT_API int32_t CoreEngine_ApplyBiquadEq3Band(
     float* pcm,
     int32_t sample_count,
+    int32_t channels,
     double sample_rate,
     double low_db,
     double mid_db,
     double high_db) {
-  if (!pcm || sample_count <= 0 || sample_rate < 8000.0) return 0;
+  if (!pcm || sample_count <= 0 || channels <= 0 || channels > 16 ||
+      !std::isfinite(sample_rate) || sample_rate < 8000.0 ||
+      !std::isfinite(low_db) || !std::isfinite(mid_db) || !std::isfinite(high_db)) {
+    return 0;
+  }
   constexpr double kPi = 3.14159265358979323846;
 
-  auto runBiquad = [pcm, sample_count](
+  auto runBiquad = [pcm, sample_count, channels](
                        double b0, double b1, double b2, double a0, double a1, double a2) {
     const double invA0 = 1.0 / a0;
     const double nb0 = b0 * invA0;
@@ -349,15 +634,20 @@ TDOCUT_API int32_t CoreEngine_ApplyBiquadEq3Band(
     const double nb2 = b2 * invA0;
     const double na1 = a1 * invA0;
     const double na2 = a2 * invA0;
-    double x1 = 0.0, x2 = 0.0, y1 = 0.0, y2 = 0.0;
-    for (int32_t i = 0; i < sample_count; ++i) {
-      const double x0 = static_cast<double>(pcm[i]);
-      const double y0 = nb0 * x0 + nb1 * x1 + nb2 * x2 - na1 * y1 - na2 * y2;
-      x2 = x1;
-      x1 = x0;
-      y2 = y1;
-      y1 = y0;
-      pcm[i] = static_cast<float>(std::clamp(y0, -1.0, 1.0));
+    for (int32_t ch = 0; ch < channels; ++ch) {
+      double x1 = 0.0;
+      double x2 = 0.0;
+      double y1 = 0.0;
+      double y2 = 0.0;
+      for (int32_t i = ch; i < sample_count; i += channels) {
+        const double x0 = static_cast<double>(pcm[i]);
+        const double y0 = nb0 * x0 + nb1 * x1 + nb2 * x2 - na1 * y1 - na2 * y2;
+        x2 = x1;
+        x1 = x0;
+        y2 = y1;
+        y1 = y0;
+        pcm[i] = static_cast<float>(std::clamp(y0, -1.0, 1.0));
+      }
     }
   };
 
@@ -433,19 +723,23 @@ TDOCUT_API double CoreEngine_EstimateFlickerDelta(
     const uint8_t* frame_b,
     int32_t width,
     int32_t height) {
-  if (!frame_a || !frame_b || width <= 0 || height <= 0) return 0.0;
-  const size_t pixel_count = static_cast<size_t>(width) * static_cast<size_t>(height);
+  if (!frame_a || !frame_b || width <= 0 || height <= 0) {
+    return 0.0;
+  }
+  const std::size_t pixel_count = static_cast<std::size_t>(width) * static_cast<std::size_t>(height);
   double mean_a = 0.0;
   double mean_b = 0.0;
-  const size_t stride = std::max<size_t>(1, pixel_count / 4096);
-  size_t sampled = 0;
-  for (size_t i = 0; i < pixel_count; i += stride) {
-    const size_t p = i * 4;
-    mean_a += 0.299 * frame_a[p] + 0.587 * frame_a[p + 1] + 0.114 * frame_a[p + 2];
-    mean_b += 0.299 * frame_b[p] + 0.587 * frame_b[p + 1] + 0.114 * frame_b[p + 2];
+  const std::size_t stride = std::max<std::size_t>(1, pixel_count / 4096);
+  std::size_t sampled = 0;
+  for (std::size_t i = 0; i < pixel_count; i += stride) {
+    const std::size_t p = i * 4;
+    mean_a += Rec601Luma(frame_a[p], frame_a[p + 1], frame_a[p + 2]);
+    mean_b += Rec601Luma(frame_b[p], frame_b[p + 1], frame_b[p + 2]);
     sampled++;
   }
-  if (sampled == 0) return 0.0;
+  if (sampled == 0) {
+    return 0.0;
+  }
   return std::abs((mean_a / static_cast<double>(sampled)) - (mean_b / static_cast<double>(sampled)));
 }
 
@@ -470,7 +764,9 @@ TDOCUT_API TdoMotifFrameMetrics CoreEngine_ComputeMotifMetrics(
 TDOCUT_API double CoreEngine_ComputeLufsGainScalar(
     double measured_lufs,
     double target_lufs) {
-  if (!std::isfinite(measured_lufs) || !std::isfinite(target_lufs)) return 1.0;
+  if (!std::isfinite(measured_lufs) || !std::isfinite(target_lufs)) {
+    return 1.0;
+  }
   const double delta_db = std::clamp(target_lufs - measured_lufs, -18.0, 18.0);
   return std::pow(10.0, delta_db / 20.0);
 }
@@ -479,7 +775,9 @@ TDOCUT_API double CoreEngine_ComputeLufsGainScalar(
 TDOCUT_API double CoreEngine_AlignSfxStartToImpact(
     double impact_time_sec,
     double peak_offset_sec) {
-  if (!std::isfinite(impact_time_sec)) return 0.0;
+  if (!std::isfinite(impact_time_sec)) {
+    return 0.0;
+  }
   const double safe_peak = std::max(0.0, std::isfinite(peak_offset_sec) ? peak_offset_sec : 0.0);
   return std::max(0.0, impact_time_sec - safe_peak);
 }
@@ -491,19 +789,21 @@ TDOCUT_API int32_t CoreEngine_ApplyDeterministicGrain(
     int32_t height,
     double amount_0_to_100,
     int32_t frame_seed) {
-  if (!rgba || width <= 0 || height <= 0 || amount_0_to_100 <= 0.1) return 0;
+  if (!rgba || width <= 0 || height <= 0 || !std::isfinite(amount_0_to_100) || amount_0_to_100 <= 0.1) {
+    return 0;
+  }
   const double amp = std::clamp(amount_0_to_100, 0.0, 100.0) * 0.28;
-  const size_t total = static_cast<size_t>(width) * static_cast<size_t>(height);
+  const std::size_t total = static_cast<std::size_t>(width) * static_cast<std::size_t>(height);
   uint32_t state = static_cast<uint32_t>(frame_seed) * 747796405u + 2891336453u;
-  for (size_t i = 0; i < total; ++i) {
+  for (std::size_t i = 0; i < total; ++i) {
     state ^= state << 13;
     state ^= state >> 17;
     state ^= state << 5;
     const double n = (static_cast<double>(state & 0xFFFFu) / 32767.5) - 1.0;
     const double delta = n * amp;
-    const size_t p = i * 4;
-    for (int ch = 0; ch < 3; ++ch) {
-      rgba[p + ch] = static_cast<uint8_t>(std::clamp(std::lround(rgba[p + ch] + delta), 0L, 255L));
+    const std::size_t p = i * 4;
+    for (std::size_t ch = 0; ch < 3; ++ch) {
+      rgba[p + ch] = ClampByte(static_cast<double>(rgba[p + ch]) + delta);
     }
   }
   return 1;
@@ -516,19 +816,21 @@ TDOCUT_API int32_t CoreEngine_ApplyAlphaEdgeFeather(
     int32_t height,
     double soft_low,
     double soft_high) {
-  if (!rgba || width <= 0 || height <= 0) return 0;
+  if (!rgba || width <= 0 || height <= 0 || !std::isfinite(soft_low) || !std::isfinite(soft_high)) {
+    return 0;
+  }
   const double lo = std::clamp(soft_low, 0.0, 250.0);
   const double hi = std::max(lo + 1.0, std::clamp(soft_high, 1.0, 255.0));
-  const size_t total = static_cast<size_t>(width) * static_cast<size_t>(height);
-  for (size_t i = 0; i < total; ++i) {
-    const size_t aIdx = i * 4 + 3;
+  const std::size_t total = static_cast<std::size_t>(width) * static_cast<std::size_t>(height);
+  for (std::size_t i = 0; i < total; ++i) {
+    const std::size_t aIdx = i * 4 + 3;
     const double a = static_cast<double>(rgba[aIdx]);
     if (a <= lo) {
       rgba[aIdx] = 0;
     } else if (a < hi) {
       const double t = (a - lo) / (hi - lo);
       const double hermite = t * t * (3.0 - 2.0 * t);
-      rgba[aIdx] = static_cast<uint8_t>(std::clamp(std::lround(hermite * 255.0), 0L, 255L));
+      rgba[aIdx] = ClampByte(hermite * 255.0);
     }
   }
   return 1;
@@ -543,8 +845,8 @@ TDOCUT_API uint64_t CoreEngine_ComputeClipHash64(
     double speed,
     double volume) {
   uint64_t hash = 14695981039346656037ULL;
-  auto mixBytes = [&hash](const uint8_t* ptr, size_t len) {
-    for (size_t i = 0; i < len; ++i) {
+  auto mixBytes = [&hash](const uint8_t* ptr, std::size_t len) {
+    for (std::size_t i = 0; i < len; ++i) {
       hash ^= static_cast<uint64_t>(ptr[i]);
       hash *= 1099511628211ULL;
     }

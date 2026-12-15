@@ -5,12 +5,14 @@
 
 import React, { useState } from 'react';
 import {
+  AlertCircle,
   Bot,
   Check,
   CheckCircle2,
   Code2,
   GitCompare,
   KeyRound,
+  Loader2,
   MessageSquare,
   Pin,
   RotateCcw,
@@ -38,6 +40,7 @@ import {
   maskApiKey,
   runAiDirectorAgent,
   saveAiVaultConfig,
+  testAiProviderConnection,
   type AgentProposalResult,
   type AiProviderId,
   type AiVaultConfig,
@@ -107,6 +110,48 @@ export const AiDirectorPanel: React.FC<AiDirectorPanelProps> = ({
   // Vault state
   const [vault, setVault] = useState<AiVaultConfig>(() => loadAiVaultConfig());
   const [keySaveNotice, setKeySaveNotice] = useState<string | null>(null);
+  const [testingProvider, setTestingProvider] = useState<AiProviderId | null>(null);
+  const [testResults, setTestResults] = useState<
+    Partial<Record<AiProviderId, { ok: boolean; message: string }>>
+  >({});
+
+  const commitVault = (next: AiVaultConfig) => {
+    setVault(next);
+    saveAiVaultConfig(next);
+  };
+
+  const handleTestProviderKey = async (providerId: AiProviderId) => {
+    if (testingProvider) return;
+    const meta = AI_PROVIDER_CATALOG.find((item) => item.id === providerId);
+    const apiKey = (vault.keys[providerId] || '').trim();
+    const currentModel = vault.models[providerId] || meta?.defaultModel;
+    setTestingProvider(providerId);
+    setTestResults((prev) => {
+      const next = { ...prev };
+      delete next[providerId];
+      return next;
+    });
+    try {
+      const res = await testAiProviderConnection(
+        providerId,
+        apiKey,
+        currentModel,
+        vault.customBaseUrl
+      );
+      if (res.ok && res.workingModel && res.workingModel !== vault.models[providerId]) {
+        commitVault({
+          ...vault,
+          models: { ...vault.models, [providerId]: res.workingModel },
+        });
+      }
+      setTestResults((prev) => ({
+        ...prev,
+        [providerId]: { ok: res.ok, message: res.message },
+      }));
+    } finally {
+      setTestingProvider(null);
+    }
+  };
 
   // Tacks composer state
   const [newTackTitle, setNewTackTitle] = useState('');
@@ -769,9 +814,7 @@ export const AiDirectorPanel: React.FC<AiDirectorPanelProps> = ({
             <select
               value={vault.activeProvider}
               onChange={(e) => {
-                const next = { ...vault, activeProvider: e.target.value as AiProviderId };
-                setVault(next);
-                saveAiVaultConfig(next);
+                commitVault({ ...vault, activeProvider: e.target.value as AiProviderId });
               }}
               className="w-full px-2.5 py-1.5 rounded bg-[#111218] border border-[#2E3240] text-white text-xs"
             >
@@ -785,6 +828,13 @@ export const AiDirectorPanel: React.FC<AiDirectorPanelProps> = ({
 
           {AI_PROVIDER_CATALOG.map((p) => {
             const isSelected = vault.activeProvider === p.id;
+            const currentModel = vault.models[p.id] || p.defaultModel;
+            const modelOptions = p.models.includes(currentModel)
+              ? p.models
+              : [currentModel, ...p.models];
+            const testResult = testResults[p.id];
+            const isTesting = testingProvider === p.id;
+            const hasKeyOrLocal = Boolean((vault.keys[p.id] || '').trim()) || p.id === 'custom';
             return (
               <div
                 key={p.id}
@@ -801,36 +851,78 @@ export const AiDirectorPanel: React.FC<AiDirectorPanelProps> = ({
                 <input
                   type="password"
                   value={vault.keys[p.id] || ''}
-                  onChange={(e) =>
-                    setVault((prev) => ({
-                      ...prev,
-                      keys: { ...prev.keys, [p.id]: e.target.value },
-                    }))
-                  }
+                  onChange={(e) => {
+                    commitVault({
+                      ...vault,
+                      keys: { ...vault.keys, [p.id]: e.target.value },
+                    });
+                    if (testResult) {
+                      setTestResults((prev) => {
+                        const next = { ...prev };
+                        delete next[p.id];
+                        return next;
+                      });
+                    }
+                  }}
                   placeholder={`API Key (${p.placeholderKey}) — ${p.docsHint}`}
                   className="w-full px-2 py-1 rounded bg-[#0E0F14] border border-[#2E3240] text-white font-mono text-[11px]"
                 />
-                <select
-                  value={vault.models[p.id] || p.defaultModel}
-                  onChange={(e) =>
-                    setVault((prev) => ({
-                      ...prev,
-                      models: { ...prev.models, [p.id]: e.target.value },
-                    }))
-                  }
-                  className="w-full px-2 py-1 rounded bg-[#0E0F14] border border-[#2E3240] text-[#D4D4D8] text-[11px]"
-                >
-                  {p.models.map((m) => (
-                    <option key={m} value={m}>
-                      {m}
-                    </option>
-                  ))}
-                </select>
+                <div className="flex items-center gap-1.5">
+                  <select
+                    value={currentModel}
+                    onChange={(e) =>
+                      commitVault({
+                        ...vault,
+                        models: { ...vault.models, [p.id]: e.target.value },
+                      })
+                    }
+                    className="flex-1 min-w-0 px-2 py-1 rounded bg-[#0E0F14] border border-[#2E3240] text-[#D4D4D8] text-[11px]"
+                  >
+                    {modelOptions.map((m) => (
+                      <option key={m} value={m}>
+                        {m}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    onClick={() => handleTestProviderKey(p.id)}
+                    disabled={Boolean(testingProvider) || !hasKeyOrLocal}
+                    className="shrink-0 px-2.5 py-1 rounded bg-[#222638] hover:bg-[#2B3047] border border-[#363C54] text-[#E4E4E7] text-[10.5px] font-semibold flex items-center gap-1 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed transition-colors"
+                  >
+                    {isTesting ? (
+                      <>
+                        <Loader2 className="w-3 h-3 animate-spin text-[#00CAE0]" />
+                        <span>Đang thử...</span>
+                      </>
+                    ) : (
+                      <span>Kiểm tra Key</span>
+                    )}
+                  </button>
+                </div>
+                {testResult && (
+                  <div
+                    className={`flex items-start gap-1.5 text-[10.5px] leading-snug rounded px-2 py-1 border ${
+                      testResult.ok
+                        ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+                        : 'bg-rose-500/10 border-rose-500/30 text-rose-300'
+                    }`}
+                  >
+                    {testResult.ok ? (
+                      <CheckCircle2 className="w-3.5 h-3.5 shrink-0 mt-0.5 text-emerald-400" />
+                    ) : (
+                      <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-rose-400" />
+                    )}
+                    <span className="break-words">{testResult.message}</span>
+                  </div>
+                )}
                 {p.id === 'custom' && (
                   <input
                     type="text"
                     value={vault.customBaseUrl || ''}
-                    onChange={(e) => setVault((prev) => ({ ...prev, customBaseUrl: e.target.value }))}
+                    onChange={(e) =>
+                      commitVault({ ...vault, customBaseUrl: e.target.value })
+                    }
                     placeholder="http://localhost:11434/v1"
                     className="w-full px-2 py-1 rounded bg-[#0E0F14] border border-[#2E3240] text-white font-mono text-[10.5px]"
                   />

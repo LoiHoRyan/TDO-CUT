@@ -36,12 +36,30 @@ export interface AiProviderMeta {
   docsHint: string;
 }
 
+export const GEMINI_MODEL_CASCADE: string[] = [
+  'gemini-2.5-flash',
+  'gemini-2.5-flash-lite',
+  'gemini-2.5-pro',
+  'gemini-2.0-flash',
+];
+
+export function normalizeGeminiModelId(raw?: string): string {
+  const stripped = String(raw || '')
+    .trim()
+    .replace(/^models\//i, '');
+  if (!stripped) return '';
+  if (/^gemini-2\.0-flash/i.test(stripped) || /^gemini-1\.5-/i.test(stripped)) {
+    return 'gemini-2.5-flash';
+  }
+  return stripped;
+}
+
 export const AI_PROVIDER_CATALOG: AiProviderMeta[] = [
   {
     id: 'gemini',
     label: 'Google Gemini (Free / Pro)',
     defaultModel: 'gemini-2.5-flash',
-    models: ['gemini-2.5-flash', 'gemini-2.5-pro', 'gemini-2.0-flash'],
+    models: ['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.5-pro'],
     placeholderKey: 'AIzaSy...',
     defaultBaseUrl: 'https://generativelanguage.googleapis.com/v1beta',
     docsHint: 'aistudio.google.com/apikey',
@@ -118,10 +136,15 @@ export function loadAiVaultConfig(): AiVaultConfig {
     const raw = localStorage.getItem(VAULT_STORAGE_KEY);
     if (!raw) return defaults;
     const parsed = JSON.parse(raw);
+    const rawModels: Partial<Record<AiProviderId, string>> =
+      parsed?.models && typeof parsed.models === 'object' ? { ...parsed.models } : {};
+    if (typeof rawModels.gemini === 'string' && rawModels.gemini.trim()) {
+      rawModels.gemini = normalizeGeminiModelId(rawModels.gemini) || 'gemini-2.5-flash';
+    }
     return {
       activeProvider: parsed?.activeProvider || 'gemini',
       keys: parsed?.keys && typeof parsed.keys === 'object' ? parsed.keys : {},
-      models: parsed?.models && typeof parsed.models === 'object' ? parsed.models : {},
+      models: rawModels,
       customBaseUrl:
         typeof parsed?.customBaseUrl === 'string' && parsed.customBaseUrl.trim()
           ? parsed.customBaseUrl.trim()
@@ -595,6 +618,154 @@ function parseJsonToolResponse(rawText: string): { replyText: string; toolCalls:
   }
 }
 
+export interface AiConnectionTestResult {
+  ok: boolean;
+  workingModel?: string;
+  message: string;
+}
+
+/**
+ * Verifies a provider API key & model live without silently falling back to offline mode.
+ * Never direct-fetches Anthropic from the browser (always routes through /api/ai-proxy).
+ */
+export async function testAiProviderConnection(
+  provider: AiProviderId,
+  apiKey: string,
+  model?: string,
+  customBaseUrl?: string
+): Promise<AiConnectionTestResult> {
+  const cleanKey = (apiKey || '').trim();
+  if (!cleanKey && provider !== 'custom') {
+    return { ok: false, message: 'Vui lòng nhập API Key trước khi kiểm tra.' };
+  }
+
+  const providerMeta = AI_PROVIDER_CATALOG.find((p) => p.id === provider) || AI_PROVIDER_CATALOG[0];
+  const requestedModel = (model || providerMeta.defaultModel).trim().replace(/^models\//i, '');
+
+  if (provider === 'gemini') {
+    const startModel = normalizeGeminiModelId(requestedModel) || 'gemini-2.5-flash';
+    const candidates = Array.from(new Set([startModel, ...GEMINI_MODEL_CASCADE]));
+    let lastError = 'Không thể kết nối Gemini API';
+
+    for (let i = 0; i < candidates.length; i++) {
+      const candidateModel = candidates[i];
+      try {
+        const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
+          candidateModel
+        )}:generateContent?key=${encodeURIComponent(cleanKey)}`;
+        const resp = await fetch(endpoint, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            contents: [{ role: 'user', parts: [{ text: 'Ping. Reply OK.' }] }],
+            generationConfig: { maxOutputTokens: 8, temperature: 0 },
+          }),
+          signal: AbortSignal.timeout(15000),
+        });
+        const data: any = await resp.json().catch(() => null);
+        if (resp.ok) {
+          return {
+            ok: true,
+            workingModel: candidateModel,
+            message: `OK (${candidateModel})`,
+          };
+        }
+        const apiMsg = data?.error?.message || '';
+        lastError = `Gemini HTTP ${resp.status}${apiMsg ? `: ${apiMsg}` : ''}`;
+        if ((resp.status === 404 || resp.status === 429 || resp.status === 503) && i < candidates.length - 1) {
+          continue;
+        }
+        return { ok: false, message: lastError };
+      } catch (err: any) {
+        lastError = err?.message || 'Lỗi mạng khi gọi Gemini API';
+        if (i === candidates.length - 1) {
+          return { ok: false, message: lastError };
+        }
+      }
+    }
+    return { ok: false, message: lastError };
+  }
+
+  const baseUrl = (provider === 'custom' ? customBaseUrl : providerMeta.defaultBaseUrl) || providerMeta.defaultBaseUrl;
+  const shouldUseProxy = provider === 'anthropic' || (typeof window !== 'undefined' && Boolean(cleanKey));
+
+  if (shouldUseProxy) {
+    try {
+      const proxyResp = await fetch('/api/ai-proxy', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          provider,
+          apiKey: cleanKey,
+          model: requestedModel,
+          baseUrl,
+          systemPrompt: 'Reply OK only.',
+          userPrompt: 'Ping',
+        }),
+        signal: AbortSignal.timeout(15000),
+      });
+      const pj: any = await proxyResp.json().catch(() => null);
+      if (proxyResp.ok && pj?.ok) {
+        return {
+          ok: true,
+          workingModel: pj.model || requestedModel,
+          message: `OK (${pj.model || requestedModel})`,
+        };
+      }
+      if (!proxyResp.ok) {
+        const errMsg = pj?.error || `HTTP ${proxyResp.status}`;
+        if (provider === 'anthropic' || pj !== null) {
+          return { ok: false, message: errMsg };
+        }
+      } else if (pj && !pj.ok) {
+        return { ok: false, message: pj.error || 'AI proxy error' };
+      }
+    } catch (err: any) {
+      if (provider === 'anthropic') {
+        return {
+          ok: false,
+          message: err?.message || 'Không thể kết nối /api/ai-proxy cho Anthropic.',
+        };
+      }
+    }
+  }
+
+  if (provider === 'anthropic') {
+    return { ok: false, message: 'Anthropic yêu cầu /api/ai-proxy (trình duyệt chặn CORS).' };
+  }
+
+  try {
+    const directResp = await fetch(`${baseUrl.replace(/\/$/, '')}/chat/completions`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(cleanKey ? { Authorization: `Bearer ${cleanKey}` } : {}),
+      },
+      body: JSON.stringify({
+        model: requestedModel,
+        temperature: 0,
+        max_tokens: 8,
+        messages: [{ role: 'user', content: 'Ping. Reply OK.' }],
+      }),
+      signal: AbortSignal.timeout(15000),
+    });
+    const dj: any = await directResp.json().catch(() => null);
+    if (!directResp.ok) {
+      return {
+        ok: false,
+        message: dj?.error?.message || `API HTTP ${directResp.status}`,
+      };
+    }
+    return {
+      ok: true,
+      workingModel: requestedModel,
+      message: `OK (${requestedModel})`,
+    };
+  } catch (err: any) {
+    return { ok: false, message: err?.message || 'Lỗi mạng khi kiểm tra API Key' };
+  }
+}
+
 /**
  * Runs an AI Agent turn using user's connected LLM provider (or falls back to smart local planner).
  */
@@ -608,7 +779,11 @@ export async function runAiDirectorAgent(
   const provider = vault.activeProvider || 'gemini';
   const apiKey = (vault.keys?.[provider] || '').trim();
   const providerMeta = AI_PROVIDER_CATALOG.find((p) => p.id === provider) || AI_PROVIDER_CATALOG[0];
-  const model = (vault.models?.[provider] || providerMeta.defaultModel).trim();
+  const rawModel = (vault.models?.[provider] || providerMeta.defaultModel).trim();
+  const model =
+    provider === 'gemini'
+      ? normalizeGeminiModelId(rawModel) || providerMeta.defaultModel
+      : rawModel;
 
   if (!apiKey && provider !== 'custom') {
     const localPlan = planTimelineEditsOffline(prompt, clips, playheadSec);
@@ -630,30 +805,47 @@ Current timeline: ${buildTimelineSummaryForPrompt(clips, tacks)}`;
 
   try {
     if (provider === 'gemini') {
-      const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
-        model
-      )}:generateContent?key=${encodeURIComponent(apiKey)}`;
-      const resp = await fetch(endpoint, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          contents: [{ role: 'user', parts: [{ text: `${systemInstruction}\n\nUser request: ${prompt}` }] }],
-          generationConfig: { temperature: 0.25, responseMimeType: 'application/json' },
-        }),
-        signal: AbortSignal.timeout(25000),
-      });
-      if (!resp.ok) throw new Error(`Gemini HTTP ${resp.status}`);
-      const data = await resp.json();
-      const rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
-      const parsed = parseJsonToolResponse(rawText);
-      return executeAgentToolPlan(clips, tacks, parsed.toolCalls, parsed.replyText, `Gemini (${model})`);
+      const candidates = Array.from(new Set([model, ...GEMINI_MODEL_CASCADE]));
+      let lastGeminiError = 'Gemini API error';
+
+      for (let i = 0; i < candidates.length; i++) {
+        const candidateModel = candidates[i];
+        const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
+          candidateModel
+        )}:generateContent?key=${encodeURIComponent(apiKey)}`;
+        const resp = await fetch(endpoint, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            contents: [{ role: 'user', parts: [{ text: `${systemInstruction}\n\nUser request: ${prompt}` }] }],
+            generationConfig: { temperature: 0.25, responseMimeType: 'application/json' },
+          }),
+          signal: AbortSignal.timeout(25000),
+        });
+        const data: any = await resp.json().catch(() => null);
+        if (!resp.ok) {
+          const apiMsg = data?.error?.message || '';
+          lastGeminiError = `Gemini HTTP ${resp.status}${apiMsg ? `: ${apiMsg}` : ''}`;
+          if ((resp.status === 404 || resp.status === 429 || resp.status === 503) && i < candidates.length - 1) {
+            continue;
+          }
+          throw new Error(lastGeminiError);
+        }
+        const rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
+        const parsed = parseJsonToolResponse(rawText);
+        return executeAgentToolPlan(clips, tacks, parsed.toolCalls, parsed.replyText, `Gemini (${candidateModel})`);
+      }
+
+      throw new Error(lastGeminiError);
     }
 
     // Use /api/ai-proxy for Anthropic / OpenAI / Groq / OpenRouter (avoids browser CORS issues with Claude)
     const useProxy = provider === 'anthropic' || (typeof window !== 'undefined' && Boolean(apiKey));
     if (useProxy) {
+      let proxyResp: Response | null = null;
+      let pj: any = null;
       try {
-        const proxyResp = await fetch('/api/ai-proxy', {
+        proxyResp = await fetch('/api/ai-proxy', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -666,16 +858,34 @@ Current timeline: ${buildTimelineSummaryForPrompt(clips, tacks)}`;
           }),
           signal: AbortSignal.timeout(25000),
         });
-        if (proxyResp.ok) {
-          const pj = await proxyResp.json();
-          if (pj?.ok && pj.text) {
-            const parsed = parseJsonToolResponse(pj.text);
-            return executeAgentToolPlan(clips, tacks, parsed.toolCalls, parsed.replyText, `${provider} (${model})`);
-          }
+        pj = await proxyResp.json().catch(() => null);
+      } catch (proxyNetErr: any) {
+        if (provider === 'anthropic') {
+          throw new Error(proxyNetErr?.message || 'Anthropic proxy unreachable');
         }
-      } catch {
-        // Fall through to direct browser fetch for OpenAI-compatible CORS providers
       }
+
+      if (proxyResp) {
+        if (proxyResp.ok && pj?.ok && pj.text) {
+          const parsed = parseJsonToolResponse(pj.text);
+          return executeAgentToolPlan(clips, tacks, parsed.toolCalls, parsed.replyText, `${provider} (${model})`);
+        }
+        if (!proxyResp.ok) {
+          if (
+            pj?.error ||
+            (proxyResp.status >= 400 && proxyResp.status < 500 && pj !== null) ||
+            provider === 'anthropic'
+          ) {
+            throw new Error(pj?.error || `API HTTP ${proxyResp.status}`);
+          }
+        } else if (pj && !pj.ok) {
+          throw new Error(pj.error || 'AI proxy error');
+        }
+      }
+    }
+
+    if (provider === 'anthropic') {
+      throw new Error('Anthropic requires /api/ai-proxy (browser CORS blocked)');
     }
 
     const baseUrl = (provider === 'custom' ? vault.customBaseUrl : providerMeta.defaultBaseUrl) || '';
@@ -695,8 +905,10 @@ Current timeline: ${buildTimelineSummaryForPrompt(clips, tacks)}`;
       }),
       signal: AbortSignal.timeout(25000),
     });
-    if (!directResp.ok) throw new Error(`API HTTP ${directResp.status}`);
-    const dj = await directResp.json();
+    const dj: any = await directResp.json().catch(() => null);
+    if (!directResp.ok) {
+      throw new Error(dj?.error?.message || `API HTTP ${directResp.status}`);
+    }
     const content = dj?.choices?.[0]?.message?.content || '';
     const parsed = parseJsonToolResponse(content);
     return executeAgentToolPlan(clips, tacks, parsed.toolCalls, parsed.replyText, `${provider} (${model})`);

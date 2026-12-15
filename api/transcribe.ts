@@ -73,7 +73,22 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
     }
 
     if (provider === 'gemini') {
-      const modelId = String(body?.model || 'gemini-2.0-flash').trim();
+      const GEMINI_TRANSCRIBE_CASCADE = [
+        'gemini-2.5-flash',
+        'gemini-2.5-flash-lite',
+        'gemini-2.0-flash',
+      ];
+      const requestedModel = String(body?.model || '')
+        .trim()
+        .replace(/^models\//i, '');
+      const initialModel =
+        requestedModel &&
+        !/^gemini-2\.0-flash/i.test(requestedModel) &&
+        !/^gemini-1\.5-/i.test(requestedModel)
+          ? requestedModel
+          : 'gemini-2.5-flash';
+      const candidates = Array.from(new Set([initialModel, ...GEMINI_TRANSCRIBE_CASCADE]));
+
       const targetLangHint = translateToLang
         ? `Also include "translatedText" translated accurately into natural ${translateToLang} matching full conversational context.`
         : '';
@@ -88,63 +103,73 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
         .filter(Boolean)
         .join('\n');
 
-      const upstream = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
-          modelId
-        )}:generateContent?key=${encodeURIComponent(apiKey)}`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            contents: [
-              {
-                role: 'user',
-                parts: [
-                  { text: promptText },
-                  { inlineData: { mimeType, data: audioBase64 } },
-                ],
+      for (let i = 0; i < candidates.length; i++) {
+        const modelId = candidates[i];
+        const upstream = await fetch(
+          `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
+            modelId
+          )}:generateContent?key=${encodeURIComponent(apiKey)}`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              contents: [
+                {
+                  role: 'user',
+                  parts: [
+                    { text: promptText },
+                    { inlineData: { mimeType, data: audioBase64 } },
+                  ],
+                },
+              ],
+              generationConfig: {
+                temperature: 0.1,
+                responseMimeType: 'application/json',
               },
-            ],
-            generationConfig: {
-              temperature: 0.1,
-              responseMimeType: 'application/json',
-            },
-          }),
-          signal: AbortSignal.timeout(28000),
-        }
-      );
+            }),
+            signal: AbortSignal.timeout(28000),
+          }
+        );
 
-      const json: any = await upstream.json();
-      if (!upstream.ok) {
-        sendJson(res, upstream.status, {
-          ok: false,
-          error: json?.error?.message || `Gemini HTTP ${upstream.status}`,
-        });
+        const json: any = await upstream.json().catch(() => null);
+        if (!upstream.ok) {
+          if (
+            (upstream.status === 404 || upstream.status === 429 || upstream.status === 503) &&
+            i < candidates.length - 1
+          ) {
+            continue;
+          }
+          sendJson(res, upstream.status, {
+            ok: false,
+            error: json?.error?.message || `Gemini HTTP ${upstream.status}`,
+          });
+          return;
+        }
+
+        const rawText: string = json?.candidates?.[0]?.content?.parts?.[0]?.text || '[]';
+        const cleanedJson = rawText.replace(/```json|```/gi, '').trim();
+        let parsedSegments: any[] = [];
+        try {
+          const parsed = JSON.parse(cleanedJson);
+          parsedSegments = Array.isArray(parsed) ? parsed : [];
+        } catch {
+          parsedSegments = [];
+        }
+
+        const segments = parsedSegments
+          .filter((s) => typeof s?.text === 'string' && s.text.trim().length > 0)
+          .map((s) => ({
+            startTime: Math.max(0, Number(s.startTime) || 0),
+            duration: Math.max(0.4, Number(s.duration) || 2.0),
+            text: String(s.text).trim(),
+            ...(typeof s.translatedText === 'string' && s.translatedText.trim()
+              ? { translatedText: s.translatedText.trim() }
+              : {}),
+          }));
+
+        sendJson(res, 200, { ok: true, provider: 'gemini', model: modelId, segments });
         return;
       }
-
-      const rawText: string = json?.candidates?.[0]?.content?.parts?.[0]?.text || '[]';
-      const cleanedJson = rawText.replace(/```json|```/gi, '').trim();
-      let parsedSegments: any[] = [];
-      try {
-        const parsed = JSON.parse(cleanedJson);
-        parsedSegments = Array.isArray(parsed) ? parsed : [];
-      } catch {
-        parsedSegments = [];
-      }
-
-      const segments = parsedSegments
-        .filter((s) => typeof s?.text === 'string' && s.text.trim().length > 0)
-        .map((s) => ({
-          startTime: Math.max(0, Number(s.startTime) || 0),
-          duration: Math.max(0.4, Number(s.duration) || 2.0),
-          text: String(s.text).trim(),
-          ...(typeof s.translatedText === 'string' && s.translatedText.trim()
-            ? { translatedText: s.translatedText.trim() }
-            : {}),
-        }));
-
-      sendJson(res, 200, { ok: true, provider: 'gemini', model: modelId, segments });
       return;
     }
 
@@ -175,7 +200,7 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
       signal: AbortSignal.timeout(28000),
     });
 
-    const json: any = await upstream.json();
+    const json: any = await upstream.json().catch(() => null);
     if (!upstream.ok) {
       sendJson(res, upstream.status, {
         ok: false,

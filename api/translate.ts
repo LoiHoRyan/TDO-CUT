@@ -134,30 +134,40 @@ async function translateLlmChunk(
 
   try {
     if (creds.geminiKey) {
-      const r = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${encodeURIComponent(
-          creds.geminiKey
-        )}`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            contents: [{ role: 'user', parts: [{ text: prompt }] }],
-            generationConfig: { temperature: 0.15, responseMimeType: 'application/json' },
-          }),
-          signal: AbortSignal.timeout(14000),
+      const geminiModels = ['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.0-flash'];
+      for (let i = 0; i < geminiModels.length; i++) {
+        const modelId = geminiModels[i];
+        const r = await fetch(
+          `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
+            modelId
+          )}:generateContent?key=${encodeURIComponent(creds.geminiKey)}`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              contents: [{ role: 'user', parts: [{ text: prompt }] }],
+              generationConfig: { temperature: 0.15, responseMimeType: 'application/json' },
+            }),
+            signal: AbortSignal.timeout(14000),
+          }
+        );
+        if (!r.ok) {
+          if ((r.status === 404 || r.status === 429 || r.status === 503) && i < geminiModels.length - 1) {
+            continue;
+          }
+          break;
         }
-      );
-      if (!r.ok) return null;
-      const j: any = await r.json();
-      const raw = String(j?.candidates?.[0]?.content?.parts?.[0]?.text || '[]')
-        .replace(/```json|```/gi, '')
-        .trim();
-      const arr = JSON.parse(raw);
-      if (Array.isArray(arr) && arr.length === chunk.length) {
-        return arr.map((s: any, i: number) => String(s || '').trim() || chunk[i]);
+        const j: any = await r.json().catch(() => null);
+        const raw = String(j?.candidates?.[0]?.content?.parts?.[0]?.text || '[]')
+          .replace(/```json|```/gi, '')
+          .trim();
+        const arr = JSON.parse(raw);
+        if (Array.isArray(arr) && arr.length === chunk.length) {
+          return arr.map((s: any, idx: number) => String(s || '').trim() || chunk[idx]);
+        }
       }
-    } else {
+    }
+    if (creds.groqKey || creds.openaiKey) {
       const key = creds.groqKey || creds.openaiKey;
       const url = creds.groqKey
         ? 'https://api.groq.com/openai/v1/chat/completions'
@@ -177,7 +187,7 @@ async function translateLlmChunk(
         signal: AbortSignal.timeout(14000),
       });
       if (!r.ok) return null;
-      const j: any = await r.json();
+      const j: any = await r.json().catch(() => null);
       const raw = String(j?.choices?.[0]?.message?.content || '[]')
         .replace(/```json|```/gi, '')
         .trim();

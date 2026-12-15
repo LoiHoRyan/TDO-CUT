@@ -4,7 +4,7 @@ These native sources mirror TDO CUT Web Studio's color LUT, chroma key, scene hi
 
 ## 1. Build C++20 Core Engine (`tdocut_core_engine`)
 
-Exports ABI functions including `CoreEngine_DetectSceneCutHistogram`, `CoreEngine_ApplyChromaKeyRgba`, `CoreEngine_ParseCubeLut`, `CoreEngine_ApplyCubeLutRgba`, `CoreEngine_ApplyBiquadEq3Band`, `CoreEngine_ComputeStabilizeZoom`, and `CoreEngine_EstimateFlickerDelta`.
+Exports ABI functions including `CoreEngine_DetectSceneCutHistogram`, `CoreEngine_ApplyChromaKeyRgba`, `CoreEngine_ParseCubeLut`, `CoreEngine_ApplyCubeLutRgba`, `CoreEngine_ApplyBiquadEq3Band`, `CoreEngine_ComputeStabilizeZoom`, `CoreEngine_ComputeMotifMetrics`, `CoreEngine_ComputeLufsGainScalar`, `CoreEngine_AlignSfxStartToImpact`, `CoreEngine_ApplyDeterministicGrain`, `CoreEngine_ApplyAlphaEdgeFeather`, and `CoreEngine_ComputeClipHash64`.
 
 ```bash
 cmake -S native/cpp -B native/cpp/build

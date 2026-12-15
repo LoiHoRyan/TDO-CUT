@@ -146,14 +146,79 @@ function sendJsonError(res: ServerResponse, statusCode: number, error: string): 
   res.end(JSON.stringify({ ok: false, error }));
 }
 
-export default async function handler(req: IncomingMessage, res: ServerResponse) {
+type TtsRequest = IncomingMessage & {
+  body?: unknown;
+  query?: Record<string, unknown>;
+};
+
+async function readTtsPostPayload(req: TtsRequest): Promise<Record<string, unknown> | null> {
+  const preParsed = req.body;
+  if (preParsed !== undefined && preParsed !== null) {
+    if (typeof preParsed === 'string') {
+      if (Buffer.byteLength(preParsed, 'utf8') > MAX_POST_BODY_BYTES) {
+        throw Object.assign(new Error('Request body too large'), { statusCode: 413 });
+      }
+      const trimmed = preParsed.trim();
+      if (!trimmed) return null;
+      try {
+        const parsed = JSON.parse(trimmed);
+        return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : null;
+      } catch {
+        return null;
+      }
+    }
+    if (Buffer.isBuffer(preParsed)) {
+      if (preParsed.length > MAX_POST_BODY_BYTES) {
+        throw Object.assign(new Error('Request body too large'), { statusCode: 413 });
+      }
+      const trimmed = preParsed.toString('utf8').trim();
+      if (!trimmed) return null;
+      try {
+        const parsed = JSON.parse(trimmed);
+        return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : null;
+      } catch {
+        return null;
+      }
+    }
+    if (typeof preParsed === 'object') {
+      const serialized = JSON.stringify(preParsed);
+      if (serialized && Buffer.byteLength(serialized, 'utf8') > MAX_POST_BODY_BYTES) {
+        throw Object.assign(new Error('Request body too large'), { statusCode: 413 });
+      }
+      return preParsed as Record<string, unknown>;
+    }
+    return null;
+  }
+
+  const contentLength = Number(req.headers?.['content-length']);
+  if (Number.isFinite(contentLength) && contentLength > MAX_POST_BODY_BYTES) {
+    throw Object.assign(new Error('Request body too large'), { statusCode: 413 });
+  }
+
+  const bodyChunks: Buffer[] = [];
+  let totalBytes = 0;
+  for await (const chunk of req) {
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    totalBytes += buf.length;
+    if (totalBytes > MAX_POST_BODY_BYTES) {
+      throw Object.assign(new Error('Request body too large'), { statusCode: 413 });
+    }
+    bodyChunks.push(buf);
+  }
+  const rawStr = Buffer.concat(bodyChunks).toString('utf8').trim();
+  if (!rawStr) return null;
+  try {
+    const parsed = JSON.parse(rawStr);
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : null;
+  } catch {
+    return null;
+  }
+}
+
+export default async function handler(req: TtsRequest, res: ServerResponse) {
   const reqOrigin = typeof req.headers.origin === 'string' ? req.headers.origin : '';
   const allowedOrigin = process.env.ALLOWED_ORIGIN?.trim();
-  const corsOrigin = allowedOrigin
-    ? reqOrigin === allowedOrigin
-      ? allowedOrigin
-      : allowedOrigin
-    : reqOrigin || '*';
+  const corsOrigin = allowedOrigin || reqOrigin || '*';
   res.setHeader('Vary', 'Origin');
   res.setHeader('Access-Control-Allow-Origin', corsOrigin);
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
@@ -179,27 +244,23 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     let styleParam = (urlObj.searchParams.get('style') || 'warm').trim().toLowerCase();
 
     if (req.method === 'POST' && !text) {
-      const bodyChunks: Buffer[] = [];
-      let totalBytes = 0;
-      for await (const chunk of req) {
-        const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-        totalBytes += buf.length;
-        if (totalBytes > MAX_POST_BODY_BYTES) {
+      let parsed: Record<string, unknown> | null = null;
+      try {
+        parsed = await readTtsPostPayload(req);
+      } catch (bodyErr: any) {
+        if (bodyErr?.statusCode === 413) {
           sendJsonError(res, 413, 'Request body too large');
           return;
         }
-        bodyChunks.push(buf);
+        throw bodyErr;
       }
-      try {
-        const parsed = JSON.parse(Buffer.concat(bodyChunks).toString('utf8'));
+      if (parsed) {
         if (typeof parsed.text === 'string') text = parsed.text.trim();
         if (typeof parsed.lang === 'string') langRaw = parsed.lang.trim();
         if (typeof parsed.gender === 'string') gender = parsed.gender.trim().toLowerCase();
         if (typeof parsed.rate === 'string') rateParam = parsed.rate.trim();
         if (typeof parsed.pitch === 'string') pitchParam = parsed.pitch.trim();
         if (typeof parsed.style === 'string') styleParam = parsed.style.trim().toLowerCase();
-      } catch {
-        // Ignore invalid JSON body
       }
     }
 

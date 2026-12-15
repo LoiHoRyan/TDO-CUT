@@ -25,37 +25,126 @@ export function applyApiCors(
   return false;
 }
 
+export class PayloadTooLargeError extends Error {
+  readonly statusCode = 413;
+  readonly maxBytes: number;
+
+  constructor(maxBytes: number, message?: string) {
+    super(message || `Request body exceeds limit of ${maxBytes} bytes`);
+    this.name = 'PayloadTooLargeError';
+    this.maxBytes = maxBytes;
+  }
+}
+
 export function sendJson(res: ServerResponse, statusCode: number, payload: unknown): void {
   res.setHeader('Content-Type', 'application/json; charset=utf-8');
   res.statusCode = statusCode;
   res.end(JSON.stringify(payload));
 }
 
-export async function readJsonBody<T = any>(req: VercelRequest, maxBytes: number = 12 * 1024 * 1024): Promise<T | null> {
+export function resolveApiErrorStatus(err: unknown, fallbackStatus: number = 500): number {
+  if (err instanceof PayloadTooLargeError) return 413;
+  const anyErr = err as { statusCode?: number; code?: string; name?: string } | null;
+  if (anyErr?.statusCode === 413) return 413;
+  if (anyErr?.code === 'DB_NOT_CONFIGURED' || anyErr?.name === 'DbNotConfiguredError') return 503;
+  if (anyErr?.code === '23503') return 404;
+  return fallbackStatus;
+}
+
+export function handleApiError(
+  res: ServerResponse,
+  err: unknown,
+  fallbackStatus: number = 500,
+  fallbackMessage: string = 'Internal Server Error'
+): void {
+  if (res.writableEnded) return;
+  const status = resolveApiErrorStatus(err, fallbackStatus);
+  const message = err instanceof Error && err.message ? err.message : fallbackMessage;
+  const payload: Record<string, unknown> = { ok: false, error: message };
+  const anyErr = err as { code?: string } | null;
+  if (anyErr?.code === 'DB_NOT_CONFIGURED') {
+    payload.code = 'DB_NOT_CONFIGURED';
+    payload.engine = 'fallback';
+  }
+  sendJson(res, status, payload);
+}
+
+export async function readJsonBody<T = any>(
+  req: VercelRequest,
+  maxBytes: number = 12 * 1024 * 1024,
+  res?: ServerResponse
+): Promise<T | null> {
+  const throwTooLarge = (): never => {
+    const err = new PayloadTooLargeError(maxBytes);
+    if (res && !res.writableEnded) {
+      sendJson(res, 413, { ok: false, error: err.message });
+    }
+    throw err;
+  };
+
+  const contentLength = Number(req.headers?.['content-length']);
+  if (Number.isFinite(contentLength) && contentLength > maxBytes) {
+    throwTooLarge();
+  }
+
   if (req.body !== undefined && req.body !== null) {
     if (typeof req.body === 'string') {
+      if (Buffer.byteLength(req.body, 'utf8') > maxBytes) {
+        throwTooLarge();
+      }
+      const trimmed = req.body.trim();
+      if (!trimmed) return null;
       try {
-        return JSON.parse(req.body) as T;
+        return JSON.parse(trimmed) as T;
       } catch {
         return null;
+      }
+    }
+    if (Buffer.isBuffer(req.body)) {
+      if (req.body.length > maxBytes) {
+        throwTooLarge();
+      }
+      const trimmed = req.body.toString('utf8').trim();
+      if (!trimmed) return null;
+      try {
+        return JSON.parse(trimmed) as T;
+      } catch {
+        return null;
+      }
+    }
+    if (typeof req.body === 'object') {
+      const serialized = JSON.stringify(req.body);
+      if (serialized && Buffer.byteLength(serialized, 'utf8') > maxBytes) {
+        throwTooLarge();
       }
     }
     return req.body as T;
   }
 
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];
     let total = 0;
-    req.on('data', (chunk: Buffer) => {
-      total += chunk.length;
+    let settled = false;
+
+    req.on('data', (chunk: Buffer | string) => {
+      if (settled) return;
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      total += buf.length;
       if (total > maxBytes) {
+        settled = true;
         chunks.length = 0;
-        resolve(null);
+        const err = new PayloadTooLargeError(maxBytes);
+        if (res && !res.writableEnded) {
+          sendJson(res, 413, { ok: false, error: err.message });
+        }
+        reject(err);
         return;
       }
-      chunks.push(chunk);
+      chunks.push(buf);
     });
     req.on('end', () => {
+      if (settled) return;
+      settled = true;
       if (chunks.length === 0) {
         resolve(null);
         return;
@@ -71,7 +160,11 @@ export async function readJsonBody<T = any>(req: VercelRequest, maxBytes: number
         resolve(null);
       }
     });
-    req.on('error', () => resolve(null));
+    req.on('error', () => {
+      if (settled) return;
+      settled = true;
+      resolve(null);
+    });
   });
 }
 

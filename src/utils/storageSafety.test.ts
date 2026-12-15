@@ -5,6 +5,8 @@ import {
   collectReferencedMediaKeysFromProjects,
   StoredProject,
 } from './projectDatabase.ts';
+import { createDefaultClip } from './timelineEngine.ts';
+import { wrapSubtitleLinesByMaxChars, searchAndReplaceSubtitles, cleanupSubtitlePunctuation } from './whisperAutoCaptions.ts';
 import {
   registerObjectUrl,
   revokeDetachedBlobUrls,
@@ -106,4 +108,18 @@ test('collectReferencedMediaKeysFromProjects collects unique non-empty storage k
     mkProj('p2', ['media_b', '   ', 'media_c']),
   ]);
   assert.deepEqual(Array.from(set).sort(), ['media_a', 'media_b', 'media_c']);
+});
+
+test('caption batch helpers wrap long lines, replace text case-insensitively, and clean punctuation', () => {
+  const wrapped = wrapSubtitleLinesByMaxChars('Hôm nay chúng ta sẽ cùng khám phá công cụ dựng phim TDO CUT Studio', 22);
+  const lines = wrapped.split('\n');
+  assert.ok(lines.length >= 3);
+  assert.ok(lines.every((l) => l.length <= 22));
+
+  assert.equal(cleanupSubtitlePunctuation('xin chào  ,tôi là   editor !'), 'Xin chào, tôi là editor!');
+
+  const sub = createDefaultClip({ id: 'sub1', name: 'Sub', trackIndex: 2, subtitleText: 'Xin chào capcut pro' });
+  const rep = searchAndReplaceSubtitles([sub], 'capcut', 'TDO CUT', false);
+  assert.equal(rep.replacedCount, 1);
+  assert.equal(rep.clips[0].subtitleText, 'Xin chào TDO CUT pro');
 });

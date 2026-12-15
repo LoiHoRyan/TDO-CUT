@@ -2375,6 +2375,7 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
               : Math.max(2.5, Math.round(activeFontSize * 0.16));
           const hasStroke = strokeW > 0 && itemClip.textStrokeColor !== 'transparent';
           ctx.lineWidth = strokeW;
+          ctx.lineJoin = 'round';
           ctx.strokeStyle = itemClip.textStrokeColor || 'rgba(0,0,0,0.95)';
           ctx.fillStyle = itemClip.textColor || '#FFFFFF';
 

@@ -5,6 +5,7 @@ coverage/
 .DS_Store
 *.log
 .env*
+!.env.example
 native/csharp/bin/
 native/csharp/obj/
 native/cpp/build/

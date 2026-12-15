@@ -6170,4 +6170,45 @@ export function exportMarkersToYouTubeChapters(
   return `${entries.map((e) => `${formatChapterTimestamp(e.sec)} ${e.title}`).join('\n')}\n`;
 }
 
+/**
+ * Nudges selected unlocked clips horizontally by `deltaFrames` at the active sequence FPS,
+ * automatically re-packing magnetic Track 0 if main track clips were shifted.
+ */
+export function nudgeClipsByFrames(
+  clips: TimelineClip[],
+  selectedIds: string[],
+  deltaFrames: number,
+  fps: number = 30,
+  trackLocks: Record<number, boolean> = {}
+): TimelineClip[] {
+  if (selectedIds.length === 0 || deltaFrames === 0) return clips;
+  const safeFps = Math.max(1, Math.min(240, fps));
+  const deltaSec = deltaFrames / safeFps;
+  const selectedSet = new Set(selectedIds);
+  let touchedTrack0 = false;
+
+  const nudged = clips.map((clip) => {
+    if (!selectedSet.has(clip.id)) return clip;
+    if (clip.locked || trackLocks[clip.trackIndex]) return clip;
+    if (clip.trackIndex === 0) touchedTrack0 = true;
+    const nextStart = Math.max(0, Number((clip.startTime + deltaSec).toFixed(4)));
+    return { ...clip, startTime: nextStart };
+  });
+
+  if (!touchedTrack0) return nudged;
+
+  const track0 = nudged
+    .filter((c) => c.trackIndex === 0)
+    .sort((a, b) => a.startTime - b.startTime);
+  const packedStarts = new Map<string, number>();
+  let cursor = 0;
+  for (const c of track0) {
+    packedStarts.set(c.id, Number(cursor.toFixed(4)));
+    cursor += c.duration;
+  }
+  return nudged.map((c) =>
+    packedStarts.has(c.id) ? { ...c, startTime: packedStarts.get(c.id)! } : c
+  );
+}
+
 

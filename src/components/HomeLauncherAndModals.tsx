@@ -47,6 +47,9 @@ import {
   getBrowserStorageEstimate,
   pruneOrphanedMediaBlobs,
   clearMediaBlobCache,
+  getPostgresDbStatus,
+  syncLocalProjectsToPostgres,
+  type DbStatusResponse,
 } from '../utils/projectDatabase';
 import { renderTemplateSceneDataUrl } from '../utils/templateArtwork';
 
@@ -290,9 +293,15 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
     estimatedMb: number;
   }>({ usageMb: 0, quotaMb: 0, usagePercent: 0, mediaBlobCount: 0, estimatedMb: 0 });
   const [pruneNotice, setPruneNotice] = useState<string | null>(null);
+  const [dbStatus, setDbStatus] = useState<DbStatusResponse | null>(null);
+  const [syncingDb, setSyncingDb] = useState(false);
 
   const refreshStorageTelemetry = async () => {
-    const [est, idb] = await Promise.all([getBrowserStorageEstimate(), getLocalCacheStats()]);
+    const [est, idb, pg] = await Promise.all([
+      getBrowserStorageEstimate(),
+      getLocalCacheStats(),
+      getPostgresDbStatus().catch(() => null),
+    ]);
     setStorageStats({
       usageMb: est.usageMb,
       quotaMb: est.quotaMb,
@@ -300,6 +309,7 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
       mediaBlobCount: idb.mediaBlobCount,
       estimatedMb: idb.estimatedMb,
     });
+    if (pg) setDbStatus(pg);
   };
 
   useEffect(() => {
@@ -682,12 +692,37 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                   </span>
                 </div>
                 <p className={`text-xs ${themeMode === 'light' ? 'text-[#64748B]' : 'text-[#9CA3AF]'}`}>
-                  {isEn
-                    ? 'Projects auto-persist in browser IndexedDB & exportable JSON packages.'
-                    : 'Dự án được lưu tự động vào bộ nhớ trình duyệt (IndexedDB) và hỗ trợ xuất gói sao lưu JSON.'}
+                  {dbStatus?.connected
+                    ? isEn
+                      ? `Connected to ${dbStatus.provider === 'neon' ? 'Neon Serverless' : 'PostgreSQL'} (${dbStatus.database}) + IndexedDB offline cache.`
+                      : `Đã kết nối ${dbStatus.provider === 'neon' ? 'Neon PostgreSQL' : 'PostgreSQL'} (${dbStatus.database}) + đồng bộ IndexedDB offline.`
+                    : isEn
+                    ? 'Projects persist in IndexedDB & exportable JSON; attach POSTGRES_URL (Neon) or run Docker Compose for cloud DB.'
+                    : 'Dự án tự lưu vào IndexedDB & hỗ trợ xuất JSON; gắn POSTGRES_URL (Neon) trên Vercel hoặc chạy Docker để đồng bộ PostgreSQL.'}
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2.5">
+                {dbStatus?.connected && (
+                  <button
+                    type="button"
+                    disabled={syncingDb}
+                    onClick={async () => {
+                      setSyncingDb(true);
+                      const res = await syncLocalProjectsToPostgres();
+                      setSyncingDb(false);
+                      setCloudSyncedIds(activeProjectsList.map((p) => p.id));
+                      setPruneNotice(
+                        isEn
+                          ? `Synced ${res.uploaded} project(s) to PostgreSQL (${res.skipped} up to date).`
+                          : `Đã đồng bộ ${res.uploaded} dự án lên PostgreSQL (${res.skipped} bản đã khớp).`
+                      );
+                    }}
+                    className="flex items-center gap-1.5 px-3 py-1.5 bg-[#10B981]/20 hover:bg-[#10B981]/30 border border-[#10B981]/40 text-emerald-300 font-bold text-xs rounded-md cursor-pointer"
+                  >
+                    <Globe className="w-3.5 h-3.5" />
+                    <span>{syncingDb ? (isEn ? 'Syncing...' : 'Đang đồng bộ...') : (isEn ? 'Push to Neon DB' : 'Đồng bộ Neon DB')}</span>
+                  </button>
+                )}
                 <label className={`flex items-center gap-2 text-xs cursor-pointer ${
                   themeMode === 'light' ? 'text-[#0F172A]' : 'text-white'
                 }`}>

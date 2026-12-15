@@ -81,6 +81,10 @@ import {
   webAudioEngine,
 } from '../utils/webAudioSynthesizer';
 import {
+  cleanupSubtitlePunctuation,
+  wrapSubtitleLinesByMaxChars,
+} from '../utils/whisperAutoCaptions';
+import {
   AspectRatioOption,
   PreviewQualityOption,
 } from './VideoPreviewCanvas';
@@ -4343,6 +4347,49 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                   >
                     {isGeneratingCaptions ? `Đang nhận diện (${captionProgressPct}%)` : 'Tạo phụ đề tự động'}
                   </button>
+                  {clips.some((c) => Boolean(c.subtitleText?.trim())) && (
+                    <div className="grid grid-cols-2 gap-1.5 pt-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          let count = 0;
+                          clips.forEach((c) => {
+                            if (c.subtitleText?.trim()) {
+                              const next = cleanupSubtitlePunctuation(c.subtitleText);
+                              if (next !== c.subtitleText) {
+                                onUpdateClipProp('subtitleText', next, c.id);
+                                count++;
+                              }
+                            }
+                          });
+                          triggerMobileToast(count > 0 ? `Đã chuẩn hóa dấu câu (${count})` : 'Dấu câu phụ đề đã chuẩn');
+                        }}
+                        className="py-1.5 px-2 rounded-lg bg-white/10 border border-white/15 text-[10.5px] font-semibold cursor-pointer"
+                      >
+                        Dọn dấu câu
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const maxChars = aspectRatio === '9:16' || aspectRatio === '3:4' ? 22 : 34;
+                          let count = 0;
+                          clips.forEach((c) => {
+                            if (c.subtitleText?.trim()) {
+                              const next = wrapSubtitleLinesByMaxChars(c.subtitleText, maxChars);
+                              if (next !== c.subtitleText) {
+                                onUpdateClipProp('subtitleText', next, c.id);
+                                count++;
+                              }
+                            }
+                          });
+                          triggerMobileToast(count > 0 ? `Đã ngắt dòng gọn (${maxChars} ký tự)` : 'Các dòng đã vừa khung');
+                        }}
+                        className="py-1.5 px-2 rounded-lg bg-white/10 border border-white/15 text-[10.5px] font-semibold cursor-pointer"
+                      >
+                        Ngắt dòng gọn
+                      </button>
+                    </div>
+                  )}
                 </div>
               )}
 

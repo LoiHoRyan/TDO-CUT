@@ -1,0 +1,29 @@
+import { applyApiCors, extractRouteId, readJsonBody, sendJson, type VercelRequest } from '../../_lib/http';
+import { setProjectTrashStatusInDb } from '../../../src/server/db';
+import type { ServerResponse } from 'http';
+
+export const config = {
+  maxDuration: 10,
+};
+
+export default async function handler(req: VercelRequest, res: ServerResponse): Promise<void> {
+  if (applyApiCors(req, res, 'PUT, OPTIONS')) return;
+  if (req.method !== 'PUT') {
+    sendJson(res, 405, { ok: false, error: 'Method Not Allowed' });
+    return;
+  }
+
+  const id = extractRouteId(req, 1);
+  if (!id) {
+    sendJson(res, 400, { ok: false, error: 'Missing project id' });
+    return;
+  }
+
+  try {
+    const body = await readJsonBody<{ isDeletedInTrash?: boolean }>(req);
+    await setProjectTrashStatusInDb(id, Boolean(body?.isDeletedInTrash));
+    sendJson(res, 200, { ok: true, message: 'Project trash status updated in PostgreSQL' });
+  } catch (err: any) {
+    sendJson(res, 500, { ok: false, error: err?.message || 'Failed to update trash status' });
+  }
+}

@@ -1821,6 +1821,11 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
 
   const [isRendering, setIsRendering] = useState(false);
   const [progress, setProgress] = useState(0);
+  const [renderStats, setRenderStats] = useState<{
+    frame: number;
+    totalFrames: number;
+    speedRatio: string;
+  } | null>(null);
   const exportStartedAtRef = useRef<number>(0);
   const [cancelNotice, setCancelNotice] = useState<string | null>(null);
   const [exportedFiles, setExportedFiles] = useState<
@@ -1914,6 +1919,7 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
     cleanupActiveExportResources();
     setIsRendering(false);
     setProgress(0);
+    setRenderStats(null);
     setCancelNotice(
       isEn
         ? 'Video export cancelled by user.'
@@ -2289,6 +2295,7 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
 
     setIsRendering(true);
     setProgress(4);
+    setRenderStats(null);
     setExportedFiles([]);
 
     const totalVariants = Math.max(1, Math.min(20, batchVariantCount));
@@ -4034,6 +4041,17 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
                 )
               );
               setProgress(pct);
+              const wallElapsedSec = Math.max(
+                0.25,
+                exportStartedAtRef.current > 0 ? (Date.now() - exportStartedAtRef.current) / 1000 : 1
+              );
+              const renderedSec = Math.max(0.05, t);
+              const speedRatio = `${Math.max(0.1, renderedSec / wallElapsedSec).toFixed(1)}x`;
+              setRenderStats({
+                frame: frameIdx + 1,
+                totalFrames: encodeTotalFrames,
+                speedRatio,
+              });
             }
           }
 
@@ -4945,6 +4963,12 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
                   </div>
                   <span className="font-mono font-bold text-white text-sm">{progress}%</span>
                 </div>
+                {renderStats && (
+                  <div className="flex items-center justify-between text-[10px] font-mono text-[#9CA3AF]">
+                    <span>Frame {renderStats.frame}/{renderStats.totalFrames}</span>
+                    <span className="text-emerald-400">Speed {renderStats.speedRatio}</span>
+                  </div>
+                )}
                 <div className="w-full h-2.5 bg-[#141418] rounded-full overflow-hidden">
                   <div
                     className="h-full bg-gradient-to-r from-[#00CAE0] to-[#38BDF8] transition-all duration-150"
@@ -5625,6 +5649,11 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
                       : `Đã kết xuất ${exportedFiles.length} file video thành công!`}
                   </span>
                   <div className="flex items-center gap-2 shrink-0">
+                    {isRendering && renderStats && (
+                      <span className="font-mono text-[10px] text-emerald-400">
+                        {renderStats.frame}/{renderStats.totalFrames} · {renderStats.speedRatio}
+                      </span>
+                    )}
                     {isRendering && progress >= 5 && progress < 100 && exportStartedAtRef.current > 0 && (() => {
                       const elapsedSec = Math.max(0.5, (Date.now() - exportStartedAtRef.current) / 1000);
                       const etaSec = Math.max(1, Math.round((elapsedSec / progress) * (100 - progress)));

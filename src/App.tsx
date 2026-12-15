@@ -53,10 +53,12 @@ import {
   Play,
   Pause,
   X,
+  Bot,
 } from 'lucide-react';
 import {
   TimelineClip,
   TimelineMarker,
+  TimelineTack,
   TimelineTrackDef,
   DEFAULT_TIMELINE_TRACKS,
   TimelineDragPayload,
@@ -187,6 +189,8 @@ import {
   HomeTemplatePreset,
 } from './components/HomeLauncherAndModals';
 import { PythonCodeExplorer } from './components/PythonCodeExplorer';
+import { AiDirectorPanel } from './components/AiDirectorPanel';
+import type { AgentProposalResult } from './utils/aiAgentEngine';
 import {
   SFX_LIBRARY,
   SfxPresetId,
@@ -1362,6 +1366,10 @@ export default function App() {
     height: number;
   } | null>(null);
   const [isMatrixModalOpen, setIsMatrixModalOpen] = useState<boolean>(false);
+  const [isAiDirectorOpen, setIsAiDirectorOpen] = useState<boolean>(false);
+  const [tacks, setTacks] = useState<TimelineTack[]>([]);
+  const [stagedBaselineClips, setStagedBaselineClips] = useState<TimelineClip[] | null>(null);
+  const [stagedProposal, setStagedProposal] = useState<AgentProposalResult | null>(null);
   const [isSceneCutModalOpen, setIsSceneCutModalOpen] = useState<boolean>(false);
   const [cropModalClipId, setCropModalClipId] = useState<string | null>(null);
   const [isRecordingMedia, setIsRecordingMedia] = useState<boolean>(false);
@@ -1433,6 +1441,7 @@ export default function App() {
         aspectRatio,
         durationSec: dur,
         clips,
+        metadata: { tacks },
         version: 1,
       }).then(() => {
         setAutoSaveTimeStr(
@@ -1448,7 +1457,18 @@ export default function App() {
       }).catch(() => {});
     }, 600);
     return () => clearTimeout(timer);
-  }, [activeProjectId, projectName, aspectRatio, clips]);
+  }, [activeProjectId, projectName, aspectRatio, clips, tacks]);
+
+  const effectiveTimelineClips = stagedProposal ? stagedProposal.proposedClips : clips;
+  const diffByClipId = useMemo(() => {
+    const map: Record<string, 'added' | 'modified' | 'removed'> = {};
+    if (stagedProposal?.diff?.entries) {
+      for (const e of stagedProposal.diff.entries) {
+        map[e.clipId] = e.kind;
+      }
+    }
+    return map;
+  }, [stagedProposal]);
 
   // Helper to push current workspace state into Undo history (coalesces continuous slider/drag ticks on the same commitKey)
   const pushUndoSnapshot = (overrideClips?: TimelineClip[], commitKey?: string) => {
@@ -5955,6 +5975,27 @@ export default function App() {
 
           <button
             type="button"
+            onClick={() => setIsAiDirectorOpen((v) => !v)}
+            title="Mở AI Agent điều khiển Timeline, Tacks, Timeline Diff, Motif & API Key"
+            className={`flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold rounded border transition-all cursor-pointer ${
+              isAiDirectorOpen || stagedProposal?.diff?.hasChanges
+                ? 'bg-[#7C3AED]/20 border-[#A78BFA] text-[#DDD6FE]'
+                : themeMode === 'light'
+                ? 'bg-[#F1F5F9] hover:bg-[#E2E8F0] text-[#0F172A] border-[#CBD5E1]'
+                : 'bg-[#1E2028] hover:bg-[#262832] text-[#E4E4E7] border-[#2E313C]'
+            }`}
+          >
+            <Bot className="w-3.5 h-3.5 text-[#00CAE0]" />
+            <span className="hidden sm:inline">AI Agent &amp; Motif</span>
+            {(stagedProposal?.diff?.entries?.length || tacks.filter((t) => t.status === 'pending').length) > 0 && (
+              <span className="px-1 py-0.2 rounded-full bg-amber-400 text-black font-mono text-[9.5px] font-bold">
+                {(stagedProposal?.diff?.entries?.length || 0) + tacks.filter((t) => t.status === 'pending').length}
+              </span>
+            )}
+          </button>
+
+          <button
+            type="button"
             onClick={handleExportTdoCutProject}
             title={uiText.saveProjectJson}
             className={`hidden md:flex items-center gap-1.5 px-3 py-1 text-xs font-semibold rounded border transition-all cursor-pointer ${
@@ -6865,7 +6906,8 @@ export default function App() {
           )}
         />
       ) : (
-        <main className="flex-1 flex flex-col min-h-0 overflow-hidden">
+        <div className="flex-1 flex min-h-0 overflow-hidden">
+        <main className="flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden">
           {/* UPPER HALF: 3 ZONES (Resource Pool | 60 FPS Preview Player | Context Inspector) */}
           <div className="flex flex-col md:flex-[60] md:grid md:grid-cols-12 gap-1 md:gap-1.5 p-1 md:p-1.5 min-h-0 overflow-hidden shrink-0 md:shrink">
             {/* ZONE 1: TOP-LEFT RESOURCE PANEL (4 cols — 9 Tabs) */}
@@ -13106,9 +13148,12 @@ export default function App() {
             className="flex-1 md:flex-[40] min-h-0 overflow-hidden"
           >
             <MultiTrackTimeline
-              clips={clips}
+              clips={effectiveTimelineClips}
               tracks={timelineTracks}
               markers={markers}
+              tacks={tacks}
+              diffByClipId={diffByClipId}
+              onSelectTack={() => setIsAiDirectorOpen(true)}
               playheadSec={playheadSec}
               isPlaying={isPlaying}
               pixelsPerSecond={pixelsPerSecond}
@@ -14148,6 +14193,45 @@ export default function App() {
             </div>
           )}
         </main>
+        <AiDirectorPanel
+          isOpen={isAiDirectorOpen}
+          onClose={() => setIsAiDirectorOpen(false)}
+          clips={clips}
+          playheadSec={playheadSec}
+          tacks={tacks}
+          onChangeTacks={setTacks}
+          onJumpToTime={(sec) => setPlayheadSec(sec)}
+          onCommitTimelineClips={(nextClips, commitKey) => {
+            setStagedBaselineClips(null);
+            setStagedProposal(null);
+            commitClips(nextClips, commitKey);
+          }}
+          stagedBaselineClips={stagedBaselineClips}
+          stagedProposal={stagedProposal}
+          onStageProposal={(baseline, proposal) => {
+            setStagedBaselineClips(baseline);
+            setStagedProposal(proposal);
+          }}
+          onUpdateStagedProposal={(updated) => setStagedProposal(updated)}
+          onApproveStaged={() => {
+            if (stagedProposal) {
+              commitClips(stagedProposal.proposedClips, 'ai:approve-diff');
+              showToast('Đã Approve Timeline Diff từ AI Agent!');
+            }
+            setStagedBaselineClips(null);
+            setStagedProposal(null);
+          }}
+          onRevertStaged={() => {
+            if (stagedBaselineClips) {
+              setClips(stagedBaselineClips);
+            }
+            setStagedBaselineClips(null);
+            setStagedProposal(null);
+            showToast('Đã Revert toàn bộ thay đổi AI về trạng thái trước.');
+          }}
+          language={language}
+        />
+        </div>
       )}
 
       {/* TDO CUT EXPORT VIDEO MODAL */}

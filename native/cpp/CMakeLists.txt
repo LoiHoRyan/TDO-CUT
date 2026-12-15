@@ -9,8 +9,15 @@ add_library(tdocut_core_engine SHARED
   tdocut_core_engine.cpp
 )
 
+add_executable(tdocut_cpp_selftest
+  tdocut_cpp_selftest.cpp
+  tdocut_core_engine.cpp
+)
+
 if (MSVC)
   target_compile_options(tdocut_core_engine PRIVATE /W4 /O2)
+  target_compile_options(tdocut_cpp_selftest PRIVATE /W4 /O2)
 else()
   target_compile_options(tdocut_core_engine PRIVATE -Wall -Wextra -O3)
+  target_compile_options(tdocut_cpp_selftest PRIVATE -Wall -Wextra -O3)
 endif()

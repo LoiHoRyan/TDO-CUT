@@ -939,24 +939,45 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
             </div>
 
             <div className="md:col-span-7 flex items-center justify-center bg-[#0C0D12] border border-[#252834] rounded-xl p-4 md:p-6">
-              <div
-                data-keep-white-text="true"
-                style={{ background: posterGradient }}
-                className={`rounded-xl border-2 border-white/20 shadow-2xl flex flex-col items-center justify-center p-6 text-center ${
+              {(() => {
+                const livePosterUrl = renderTemplateSceneDataUrl({
+                  id: 'poster-live',
+                  gradient: posterGradient,
+                  badgeText: 'TDO CUT COVER',
+                  aspectRatio: posterRatio,
+                  title: posterHeadline || 'TDO CUT',
+                  subtitle: `${posterRatio} STUDIO EDITION`,
+                });
+                const sizeClass =
                   posterRatio === '9:16'
                     ? 'w-48 h-72'
                     : posterRatio === '1:1'
                     ? 'w-60 h-60'
-                    : 'w-full max-w-md aspect-video'
-                }`}
-              >
-                <span className="px-2 py-0.5 text-[10px] font-mono bg-black/60 text-[#00CAE0] rounded mb-3">
-                  TDO CUT COVER DESIGN · {posterRatio}
-                </span>
-                <div className="text-lg font-extrabold text-white uppercase tracking-wide drop-shadow-md px-3 py-1.5 bg-black/55 rounded-lg border border-white/15">
-                  {posterHeadline}
-                </div>
-              </div>
+                    : 'w-full max-w-md aspect-video';
+                if (livePosterUrl) {
+                  return (
+                    <img
+                      src={livePosterUrl}
+                      alt={posterHeadline || 'Cover Poster Preview'}
+                      className={`${sizeClass} object-cover rounded-xl border-2 border-white/20 shadow-2xl`}
+                    />
+                  );
+                }
+                return (
+                  <div
+                    data-keep-white-text="true"
+                    style={{ background: posterGradient }}
+                    className={`rounded-xl border-2 border-white/20 shadow-2xl flex flex-col items-center justify-center p-6 text-center ${sizeClass}`}
+                  >
+                    <span className="px-2 py-0.5 text-[10px] font-mono bg-black/60 text-[#00CAE0] rounded mb-3">
+                      TDO CUT COVER DESIGN · {posterRatio}
+                    </span>
+                    <div className="text-lg font-extrabold text-white uppercase tracking-wide drop-shadow-md px-3 py-1.5 bg-black/55 rounded-lg border border-white/15">
+                      {posterHeadline}
+                    </div>
+                  </div>
+                );
+              })()}
             </div>
           </div>
         )}

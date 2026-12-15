@@ -1805,3 +1805,43 @@ export function drawPipBorderOutline(
   ctx.stroke();
   ctx.restore();
 }
+
+/**
+ * Downsamples raw Float32 PCM channel samples into normalized RMS waveform peaks [0.08 .. 1.0].
+ */
+export function generateWaveformPeaksFromChannelData(
+  samples: ArrayLike<number>,
+  targetBars: number = 96
+): number[] {
+  const len = samples.length;
+  const bars = Math.max(4, Math.min(2000, Math.round(targetBars)));
+  if (len === 0) {
+    return Array.from({ length: bars }, () => 0.15);
+  }
+
+  const rawRms = new Float64Array(bars);
+  const step = len / bars;
+  let peakMax = 1e-6;
+
+  for (let b = 0; b < bars; b++) {
+    const start = Math.floor(b * step);
+    const end = Math.max(start + 1, Math.min(len, Math.floor((b + 1) * step)));
+    const stride = Math.max(1, Math.floor((end - start) / 64));
+    let sumSq = 0;
+    let count = 0;
+    for (let i = start; i < end; i += stride) {
+      const s = Number(samples[i]) || 0;
+      sumSq += s * s;
+      count++;
+    }
+    const rms = count > 0 ? Math.sqrt(sumSq / count) : 0;
+    rawRms[b] = rms;
+    if (rms > peakMax) peakMax = rms;
+  }
+
+  const out: number[] = new Array(bars);
+  for (let b = 0; b < bars; b++) {
+    out[b] = Number(Math.max(0.08, Math.min(1, rawRms[b] / peakMax)).toFixed(3));
+  }
+  return out;
+}

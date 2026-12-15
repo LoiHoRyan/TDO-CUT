@@ -1,4 +1,8 @@
-import { TimelineClip } from './timelineEngine';
+import {
+  TimelineClip,
+  createDefaultClip,
+  parseSrtToTextClips,
+} from './timelineEngine';
 
 export interface TranscribedSubtitleSegment {
   text: string;
@@ -750,4 +754,78 @@ export function searchAndReplaceSubtitles(
   });
 
   return { clips: updated, replacedCount };
+}
+
+/**
+ * Removes redundant spaces before punctuation and capitalizes the first character cleanly.
+ */
+export function cleanupSubtitlePunctuation(text: string): string {
+  const cleaned = text
+    .replace(/\s+([,.!?;:])/g, '$1')
+    .replace(/([,.!?;:])([^\s\n\d])/g, '$1 $2')
+    .replace(/[ \t]+/g, ' ')
+    .trim();
+  if (!cleaned) return '';
+  return cleaned.charAt(0).toUpperCase() + cleaned.slice(1);
+}
+
+function parseVttTimestampSec(ts: string): number {
+  const clean = ts.trim().split(/\s+/)[0].replace(',', '.');
+  const parts = clean.split(':').map(Number);
+  if (parts.some((n) => !Number.isFinite(n))) return 0;
+  if (parts.length === 3) {
+    return parts[0] * 3600 + parts[1] * 60 + parts[2];
+  }
+  if (parts.length === 2) {
+    return parts[0] * 60 + parts[1];
+  }
+  return parts[0] || 0;
+}
+
+/**
+ * Parses either SubRip (.srt) or WebVTT (.vtt) caption text into Track 2 timeline clips.
+ */
+export function parseSrtOrVttToTextClips(rawText: string): TimelineClip[] {
+  const normalized = rawText.replace(/\r\n/g, '\n').trim();
+  if (!normalized) return [];
+  if (!normalized.toUpperCase().startsWith('WEBVTT') && normalized.includes(',')) {
+    const srtResult = parseSrtToTextClips(normalized);
+    if (srtResult.length > 0) return srtResult;
+  }
+
+  const blocks = normalized
+    .replace(/^WEBVTT[^\n]*\n?/i, '')
+    .split(/\n\s*\n/);
+  const out: TimelineClip[] = [];
+
+  blocks.forEach((blk, idx) => {
+    const lines = blk.split('\n').map((l) => l.trim()).filter(Boolean);
+    const arrowIdx = lines.findIndex((l) => l.includes('-->'));
+    if (arrowIdx === -1) return;
+
+    const [startRaw, endRaw] = lines[arrowIdx].split('-->');
+    const startSec = parseVttTimestampSec(startRaw);
+    const endSec = parseVttTimestampSec(endRaw);
+    const duration = Math.max(0.25, Number((endSec - startSec).toFixed(3)));
+    const body = lines
+      .slice(arrowIdx + 1)
+      .join('\n')
+      .replace(/<\/?[^>]+>/g, '')
+      .trim();
+    if (!body) return;
+
+    out.push(
+      createDefaultClip({
+        id: `cap_vtt_${Date.now()}_${idx}`,
+        name: body.slice(0, 28),
+        trackIndex: 2,
+        startTime: Number(startSec.toFixed(3)),
+        duration,
+        subtitleText: body,
+        colorHex: '#B97818',
+      })
+    );
+  });
+
+  return out;
 }

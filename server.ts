@@ -17,6 +17,11 @@ import {
   deleteProjectFromDb,
   setProjectTrashStatusInDb,
   duplicateProjectInDb,
+  getAllSettingsFromDb,
+  getSettingFromDb,
+  upsertSettingToDb,
+  saveProjectSnapshotInDb,
+  getProjectSnapshotsFromDb,
 } from './src/server/db';
 
 interface MediaFileMeta {
@@ -528,6 +533,60 @@ async function startServer() {
         return res.status(404).json({ ok: false, error: 'Source project not found' });
       }
       res.json({ ok: true, data: duplicated, engine: 'postgresql' });
+    } catch (err: any) {
+      res.status(500).json({ ok: false, error: err.message });
+    }
+  });
+
+  app.get('/api/settings', async (req: express.Request, res: express.Response) => {
+    try {
+      const key = typeof req.query?.key === 'string' ? req.query.key.trim() : '';
+      if (key) {
+        const value = await getSettingFromDb(key);
+        res.json({ ok: true, key, value });
+      } else {
+        const settings = await getAllSettingsFromDb();
+        res.json({ ok: true, data: settings });
+      }
+    } catch (err: any) {
+      res.status(503).json({ ok: false, error: err.message });
+    }
+  });
+
+  app.put('/api/settings', async (req: express.Request, res: express.Response) => {
+    try {
+      const key = typeof req.body?.key === 'string' ? req.body.key.trim() : '';
+      if (!key) {
+        res.status(400).json({ ok: false, error: 'Missing setting key' });
+        return;
+      }
+      await upsertSettingToDb(key, req.body?.value ?? {});
+      res.json({ ok: true, key });
+    } catch (err: any) {
+      res.status(500).json({ ok: false, error: err.message });
+    }
+  });
+
+  app.get('/api/projects/:id/snapshots', async (req: express.Request, res: express.Response) => {
+    try {
+      const data = await getProjectSnapshotsFromDb(req.params.id);
+      res.json({ ok: true, data });
+    } catch (err: any) {
+      res.status(503).json({ ok: false, error: err.message });
+    }
+  });
+
+  app.post('/api/projects/:id/snapshots', async (req: express.Request, res: express.Response) => {
+    try {
+      const id = req.body?.id || `snap_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      await saveProjectSnapshotInDb({
+        id,
+        projectId: req.params.id,
+        label: String(req.body?.label || 'Checkpoint'),
+        source: String(req.body?.source || 'manual'),
+        clips: Array.isArray(req.body?.clips) ? req.body.clips : [],
+      });
+      res.json({ ok: true, id });
     } catch (err: any) {
       res.status(500).json({ ok: false, error: err.message });
     }

@@ -74,20 +74,23 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
 
     if (provider === 'gemini') {
       const GEMINI_TRANSCRIBE_CASCADE = [
+        'gemini-3.8-flash',
+        'gemini-3.5-flash-lite',
+        'gemini-3.8-pro',
         'gemini-2.5-flash',
-        'gemini-2.5-flash-lite',
-        'gemini-2.0-flash',
       ];
       const requestedModel = String(body?.model || '')
         .trim()
         .replace(/^models\//i, '');
       const initialModel =
         requestedModel &&
-        !/^gemini-2\.0-flash/i.test(requestedModel) &&
-        !/^gemini-1\.5-/i.test(requestedModel)
+        !/^gemini-(2\.0|1\.5)-/i.test(requestedModel) &&
+        !/^gemini-2\.5-flash/i.test(requestedModel)
           ? requestedModel
-          : 'gemini-2.5-flash';
+          : 'gemini-3.8-flash';
       const candidates = Array.from(new Set([initialModel, ...GEMINI_TRANSCRIBE_CASCADE]));
+      let primaryStatus = 500;
+      let primaryError = '';
 
       const targetLangHint = translateToLang
         ? `Also include "translatedText" translated accurately into natural ${translateToLang} matching full conversational context.`
@@ -111,7 +114,10 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
           )}:generateContent?key=${encodeURIComponent(apiKey)}`,
           {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: {
+              'Content-Type': 'application/json',
+              'x-goog-api-key': apiKey,
+            },
             body: JSON.stringify({
               contents: [
                 {
@@ -133,15 +139,20 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
 
         const json: any = await upstream.json().catch(() => null);
         if (!upstream.ok) {
+          const errMsg = json?.error?.message || `Gemini HTTP ${upstream.status}`;
+          if (!primaryError) {
+            primaryStatus = upstream.status;
+            primaryError = errMsg;
+          }
           if (
             (upstream.status === 404 || upstream.status === 429 || upstream.status === 503) &&
             i < candidates.length - 1
           ) {
             continue;
           }
-          sendJson(res, upstream.status, {
+          sendJson(res, primaryStatus || upstream.status, {
             ok: false,
-            error: json?.error?.message || `Gemini HTTP ${upstream.status}`,
+            error: primaryError || errMsg,
           });
           return;
         }

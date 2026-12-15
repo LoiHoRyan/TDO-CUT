@@ -111,6 +111,7 @@ export const AiDirectorPanel: React.FC<AiDirectorPanelProps> = ({
   const [vault, setVault] = useState<AiVaultConfig>(() => loadAiVaultConfig());
   const [keySaveNotice, setKeySaveNotice] = useState<string | null>(null);
   const [testingProvider, setTestingProvider] = useState<AiProviderId | null>(null);
+  const [discoveredGeminiModels, setDiscoveredGeminiModels] = useState<string[]>([]);
   const [testResults, setTestResults] = useState<
     Partial<Record<AiProviderId, { ok: boolean; message: string }>>
   >({});
@@ -124,7 +125,13 @@ export const AiDirectorPanel: React.FC<AiDirectorPanelProps> = ({
     if (testingProvider) return;
     const meta = AI_PROVIDER_CATALOG.find((item) => item.id === providerId);
     const apiKey = (vault.keys[providerId] || '').trim();
-    const currentModel = vault.models[providerId] || meta?.defaultModel;
+    const rawStoredModel = vault.models[providerId];
+    const currentModel =
+      providerId === 'gemini'
+        ? rawStoredModel && !/^gemini-(2\.0|1\.5)-/i.test(rawStoredModel)
+          ? rawStoredModel
+          : meta?.defaultModel
+        : rawStoredModel || meta?.defaultModel;
     setTestingProvider(providerId);
     setTestResults((prev) => {
       const next = { ...prev };
@@ -138,6 +145,14 @@ export const AiDirectorPanel: React.FC<AiDirectorPanelProps> = ({
         currentModel,
         vault.customBaseUrl
       );
+      if (providerId === 'gemini' && Array.isArray(res.discoveredModels) && res.discoveredModels.length > 0) {
+        const cleanDiscovered = res.discoveredModels.filter(
+          (m) => m && !/^gemini-(2\.0|1\.5)-/i.test(m)
+        );
+        if (cleanDiscovered.length > 0) {
+          setDiscoveredGeminiModels((prev) => Array.from(new Set([...cleanDiscovered, ...prev])));
+        }
+      }
       if (res.ok && res.workingModel && res.workingModel !== vault.models[providerId]) {
         commitVault({
           ...vault,
@@ -828,10 +843,22 @@ export const AiDirectorPanel: React.FC<AiDirectorPanelProps> = ({
 
           {AI_PROVIDER_CATALOG.map((p) => {
             const isSelected = vault.activeProvider === p.id;
-            const currentModel = vault.models[p.id] || p.defaultModel;
-            const modelOptions = p.models.includes(currentModel)
-              ? p.models
-              : [currentModel, ...p.models];
+            const rawStoredModel = vault.models[p.id];
+            const currentModel =
+              p.id === 'gemini'
+                ? rawStoredModel && !/^gemini-(2\.0|1\.5)-/i.test(rawStoredModel)
+                  ? rawStoredModel
+                  : p.defaultModel
+                : rawStoredModel || p.defaultModel;
+            const baseOptions =
+              p.id === 'gemini'
+                ? Array.from(new Set([...p.models, ...discoveredGeminiModels])).filter(
+                    (m) => m && !/^gemini-(2\.0|1\.5)-/i.test(m)
+                  )
+                : p.models;
+            const modelOptions = baseOptions.includes(currentModel)
+              ? baseOptions
+              : [currentModel, ...baseOptions];
             const testResult = testResults[p.id];
             const isTesting = testingProvider === p.id;
             const hasKeyOrLocal = Boolean((vault.keys[p.id] || '').trim()) || p.id === 'custom';
@@ -856,6 +883,9 @@ export const AiDirectorPanel: React.FC<AiDirectorPanelProps> = ({
                       ...vault,
                       keys: { ...vault.keys, [p.id]: e.target.value },
                     });
+                    if (p.id === 'gemini' && discoveredGeminiModels.length > 0) {
+                      setDiscoveredGeminiModels([]);
+                    }
                     if (testResult) {
                       setTestResults((prev) => {
                         const next = { ...prev };

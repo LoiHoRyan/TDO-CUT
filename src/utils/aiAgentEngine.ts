@@ -37,10 +37,12 @@ export interface AiProviderMeta {
 }
 
 export const GEMINI_MODEL_CASCADE: string[] = [
+  'gemini-3.8-flash',
+  'gemini-3.5-flash-lite',
+  'gemini-3.8-pro',
+  'gemini-3-flash-preview',
   'gemini-2.5-flash',
   'gemini-2.5-flash-lite',
-  'gemini-2.5-pro',
-  'gemini-2.0-flash',
 ];
 
 export function normalizeGeminiModelId(raw?: string): string {
@@ -48,8 +50,12 @@ export function normalizeGeminiModelId(raw?: string): string {
     .trim()
     .replace(/^models\//i, '');
   if (!stripped) return '';
-  if (/^gemini-2\.0-flash/i.test(stripped) || /^gemini-1\.5-/i.test(stripped)) {
-    return 'gemini-2.5-flash';
+  if (
+    /^gemini-2\.0-/i.test(stripped) ||
+    /^gemini-1\.5-/i.test(stripped) ||
+    /^gemini-2\.5-flash/i.test(stripped)
+  ) {
+    return 'gemini-3.8-flash';
   }
   return stripped;
 }
@@ -58,9 +64,9 @@ export const AI_PROVIDER_CATALOG: AiProviderMeta[] = [
   {
     id: 'gemini',
     label: 'Google Gemini (Free / Pro)',
-    defaultModel: 'gemini-2.5-flash',
-    models: ['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.5-pro'],
-    placeholderKey: 'AIzaSy...',
+    defaultModel: 'gemini-3.8-flash',
+    models: ['gemini-3.8-flash', 'gemini-3.5-flash-lite', 'gemini-3.8-pro', 'gemini-2.5-flash'],
+    placeholderKey: 'AQ.... / AIzaSy...',
     defaultBaseUrl: 'https://generativelanguage.googleapis.com/v1beta',
     docsHint: 'aistudio.google.com/apikey',
   },
@@ -139,7 +145,7 @@ export function loadAiVaultConfig(): AiVaultConfig {
     const rawModels: Partial<Record<AiProviderId, string>> =
       parsed?.models && typeof parsed.models === 'object' ? { ...parsed.models } : {};
     if (typeof rawModels.gemini === 'string' && rawModels.gemini.trim()) {
-      rawModels.gemini = normalizeGeminiModelId(rawModels.gemini) || 'gemini-2.5-flash';
+      rawModels.gemini = normalizeGeminiModelId(rawModels.gemini) || 'gemini-3.8-flash';
     }
     return {
       activeProvider: parsed?.activeProvider || 'gemini',
@@ -621,7 +627,60 @@ function parseJsonToolResponse(rawText: string): { replyText: string; toolCalls:
 export interface AiConnectionTestResult {
   ok: boolean;
   workingModel?: string;
+  discoveredModels?: string[];
   message: string;
+}
+
+function scoreDiscoveredGeminiModel(modelId: string): number {
+  let score = 0;
+  if (/^gemini-3\.8/i.test(modelId)) score += 120;
+  else if (/^gemini-3\.5/i.test(modelId)) score += 110;
+  else if (/^gemini-3/i.test(modelId)) score += 100;
+  else if (/^gemini-2\.5/i.test(modelId)) score += 60;
+  else if (/^gemini-/i.test(modelId)) score += 20;
+
+  if (/flash/i.test(modelId)) score += 50;
+  if (!/lite/i.test(modelId)) score += 10;
+  if (/preview|exp/i.test(modelId)) score -= 5;
+  return score;
+}
+
+/**
+ * Discovers active Gemini models supporting generateContent for the given API key
+ * via GET /v1beta/models, preferring Gemini 3.x and Flash variants.
+ */
+export async function discoverLiveGeminiModels(apiKey: string): Promise<string[]> {
+  const cleanKey = (apiKey || '').trim();
+  if (!cleanKey) return [];
+  try {
+    const resp = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(cleanKey)}`,
+      {
+        method: 'GET',
+        signal: AbortSignal.timeout(12000),
+      }
+    );
+    if (!resp.ok) return [];
+    const data: any = await resp.json().catch(() => null);
+    if (!Array.isArray(data?.models)) return [];
+
+    const names = data.models
+      .filter((m: any) => {
+        const methods = Array.isArray(m?.supportedGenerationMethods) ? m.supportedGenerationMethods : [];
+        if (!methods.includes('generateContent')) return false;
+        const id = String(m?.name || '').trim().replace(/^models\//i, '');
+        if (!id) return false;
+        if (/embedding|imagen|veo|tts|aqa|bison|gecko/i.test(id)) return false;
+        return true;
+      })
+      .map((m: any) => String(m.name).trim().replace(/^models\//i, ''));
+
+    return Array.from(new Set<string>(names)).sort(
+      (a, b) => scoreDiscoveredGeminiModel(b) - scoreDiscoveredGeminiModel(a)
+    );
+  } catch {
+    return [];
+  }
 }
 
 /**
@@ -643,26 +702,33 @@ export async function testAiProviderConnection(
   const requestedModel = (model || providerMeta.defaultModel).trim().replace(/^models\//i, '');
 
   if (provider === 'gemini') {
-    const startModel = normalizeGeminiModelId(requestedModel) || 'gemini-2.5-flash';
+    const startModel = normalizeGeminiModelId(requestedModel) || 'gemini-3.8-flash';
     const candidates = Array.from(new Set([startModel, ...GEMINI_MODEL_CASCADE]));
+    let primaryError = '';
     let lastError = 'Không thể kết nối Gemini API';
+    let saw404 = false;
+
+    const tryGeminiPing = async (candidateModel: string) => {
+      const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
+        candidateModel
+      )}:generateContent?key=${encodeURIComponent(cleanKey)}`;
+      const resp = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          contents: [{ role: 'user', parts: [{ text: 'Ping. Reply OK.' }] }],
+          generationConfig: { maxOutputTokens: 8, temperature: 0 },
+        }),
+        signal: AbortSignal.timeout(15000),
+      });
+      const data: any = await resp.json().catch(() => null);
+      return { resp, data };
+    };
 
     for (let i = 0; i < candidates.length; i++) {
       const candidateModel = candidates[i];
       try {
-        const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
-          candidateModel
-        )}:generateContent?key=${encodeURIComponent(cleanKey)}`;
-        const resp = await fetch(endpoint, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            contents: [{ role: 'user', parts: [{ text: 'Ping. Reply OK.' }] }],
-            generationConfig: { maxOutputTokens: 8, temperature: 0 },
-          }),
-          signal: AbortSignal.timeout(15000),
-        });
-        const data: any = await resp.json().catch(() => null);
+        const { resp, data } = await tryGeminiPing(candidateModel);
         if (resp.ok) {
           return {
             ok: true,
@@ -671,19 +737,58 @@ export async function testAiProviderConnection(
           };
         }
         const apiMsg = data?.error?.message || '';
-        lastError = `Gemini HTTP ${resp.status}${apiMsg ? `: ${apiMsg}` : ''}`;
-        if ((resp.status === 404 || resp.status === 429 || resp.status === 503) && i < candidates.length - 1) {
+        const errMsg = `Gemini HTTP ${resp.status}${apiMsg ? `: ${apiMsg}` : ''}`;
+        if (!primaryError) primaryError = errMsg;
+        lastError = errMsg;
+        if (resp.status === 404) saw404 = true;
+        if (resp.status === 404 || resp.status === 429 || resp.status === 503) {
           continue;
         }
-        return { ok: false, message: lastError };
+        return { ok: false, message: primaryError || lastError };
       } catch (err: any) {
-        lastError = err?.message || 'Lỗi mạng khi gọi Gemini API';
-        if (i === candidates.length - 1) {
-          return { ok: false, message: lastError };
-        }
+        const netMsg = err?.message || 'Lỗi mạng khi gọi Gemini API';
+        if (!primaryError) primaryError = netMsg;
+        lastError = netMsg;
       }
     }
-    return { ok: false, message: lastError };
+
+    if (saw404) {
+      const discoveredModels = await discoverLiveGeminiModels(cleanKey);
+      const rescueCandidates = discoveredModels.filter((m) => !candidates.includes(m)).slice(0, 4);
+      for (const rescueModel of rescueCandidates) {
+        try {
+          const { resp, data } = await tryGeminiPing(rescueModel);
+          if (resp.ok) {
+            return {
+              ok: true,
+              workingModel: rescueModel,
+              discoveredModels,
+              message: `OK (${rescueModel})`,
+            };
+          }
+          const apiMsg = data?.error?.message || '';
+          const errMsg = `Gemini HTTP ${resp.status}${apiMsg ? `: ${apiMsg}` : ''}`;
+          if (!primaryError) primaryError = errMsg;
+          lastError = errMsg;
+          if (resp.status !== 404 && resp.status !== 429 && resp.status !== 503) {
+            return {
+              ok: false,
+              discoveredModels,
+              message: primaryError || lastError,
+            };
+          }
+        } catch (err: any) {
+          lastError = err?.message || lastError;
+        }
+      }
+      return {
+        ok: false,
+        ...(discoveredModels.length > 0 ? { discoveredModels } : {}),
+        message: primaryError || lastError,
+      };
+    }
+
+    return { ok: false, message: primaryError || lastError };
   }
 
   const baseUrl = (provider === 'custom' ? customBaseUrl : providerMeta.defaultBaseUrl) || providerMeta.defaultBaseUrl;
@@ -806,10 +911,11 @@ Current timeline: ${buildTimelineSummaryForPrompt(clips, tacks)}`;
   try {
     if (provider === 'gemini') {
       const candidates = Array.from(new Set([model, ...GEMINI_MODEL_CASCADE]));
+      let primaryError = '';
       let lastGeminiError = 'Gemini API error';
+      let saw404 = false;
 
-      for (let i = 0; i < candidates.length; i++) {
-        const candidateModel = candidates[i];
+      const callGeminiAgent = async (candidateModel: string) => {
         const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
           candidateModel
         )}:generateContent?key=${encodeURIComponent(apiKey)}`;
@@ -823,20 +929,50 @@ Current timeline: ${buildTimelineSummaryForPrompt(clips, tacks)}`;
           signal: AbortSignal.timeout(25000),
         });
         const data: any = await resp.json().catch(() => null);
+        return { resp, data };
+      };
+
+      for (let i = 0; i < candidates.length; i++) {
+        const candidateModel = candidates[i];
+        const { resp, data } = await callGeminiAgent(candidateModel);
         if (!resp.ok) {
           const apiMsg = data?.error?.message || '';
-          lastGeminiError = `Gemini HTTP ${resp.status}${apiMsg ? `: ${apiMsg}` : ''}`;
-          if ((resp.status === 404 || resp.status === 429 || resp.status === 503) && i < candidates.length - 1) {
+          const errMsg = `Gemini HTTP ${resp.status}${apiMsg ? `: ${apiMsg}` : ''}`;
+          if (!primaryError) primaryError = errMsg;
+          lastGeminiError = errMsg;
+          if (resp.status === 404) saw404 = true;
+          if (resp.status === 404 || resp.status === 429 || resp.status === 503) {
             continue;
           }
-          throw new Error(lastGeminiError);
+          throw new Error(primaryError || lastGeminiError);
         }
         const rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
         const parsed = parseJsonToolResponse(rawText);
         return executeAgentToolPlan(clips, tacks, parsed.toolCalls, parsed.replyText, `Gemini (${candidateModel})`);
       }
 
-      throw new Error(lastGeminiError);
+      if (saw404) {
+        const discoveredModels = await discoverLiveGeminiModels(apiKey);
+        const rescueCandidates = discoveredModels.filter((m) => !candidates.includes(m)).slice(0, 4);
+        for (const rescueModel of rescueCandidates) {
+          const { resp, data } = await callGeminiAgent(rescueModel);
+          if (!resp.ok) {
+            const apiMsg = data?.error?.message || '';
+            const errMsg = `Gemini HTTP ${resp.status}${apiMsg ? `: ${apiMsg}` : ''}`;
+            if (!primaryError) primaryError = errMsg;
+            lastGeminiError = errMsg;
+            if (resp.status === 404 || resp.status === 429 || resp.status === 503) {
+              continue;
+            }
+            throw new Error(primaryError || lastGeminiError);
+          }
+          const rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
+          const parsed = parseJsonToolResponse(rawText);
+          return executeAgentToolPlan(clips, tacks, parsed.toolCalls, parsed.replyText, `Gemini (${rescueModel})`);
+        }
+      }
+
+      throw new Error(primaryError || lastGeminiError);
     }
 
     // Use /api/ai-proxy for Anthropic / OpenAI / Groq / OpenRouter (avoids browser CORS issues with Claude)

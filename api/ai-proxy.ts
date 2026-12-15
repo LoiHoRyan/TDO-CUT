@@ -15,7 +15,7 @@ interface AiProxyBody {
 }
 
 const DEFAULT_PROVIDER_MODELS: Record<string, string> = {
-  gemini: 'gemini-2.5-flash',
+  gemini: 'gemini-3.8-flash',
   groq: 'llama-3.3-70b-versatile',
   openrouter: 'google/gemini-2.5-flash',
   openai: 'gpt-4o-mini',
@@ -23,11 +23,20 @@ const DEFAULT_PROVIDER_MODELS: Record<string, string> = {
 };
 
 const GEMINI_MODEL_CASCADE = [
+  'gemini-3.8-flash',
+  'gemini-3.5-flash-lite',
+  'gemini-3.8-pro',
   'gemini-2.5-flash',
-  'gemini-2.5-flash-lite',
-  'gemini-2.5-pro',
-  'gemini-2.0-flash',
 ];
+
+function normalizeIncomingGeminiModel(rawModel: string): string {
+  const clean = rawModel.trim().replace(/^models\//i, '');
+  if (!clean) return 'gemini-3.8-flash';
+  if (/^gemini-(2\.0|1\.5)-/i.test(clean) || /^gemini-2\.5-flash/i.test(clean)) {
+    return 'gemini-3.8-flash';
+  }
+  return clean;
+}
 
 export default async function handler(req: VercelRequest, res: ServerResponse): Promise<void> {
   if (applyApiCors(req, res, 'POST, OPTIONS')) return;
@@ -51,11 +60,10 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
     }
 
     if (provider === 'gemini') {
-      const startModel =
-        rawModel && !/^gemini-2\.0-flash/i.test(rawModel) && !/^gemini-1\.5-/i.test(rawModel)
-          ? rawModel
-          : 'gemini-2.5-flash';
+      const startModel = normalizeIncomingGeminiModel(rawModel);
       const candidates = Array.from(new Set([startModel, ...GEMINI_MODEL_CASCADE]));
+      let primaryStatus = 500;
+      let primaryError = '';
 
       for (let i = 0; i < candidates.length; i++) {
         const candidateModel = candidates[i];
@@ -65,7 +73,10 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
           )}:generateContent?key=${encodeURIComponent(apiKey)}`,
           {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: {
+              'Content-Type': 'application/json',
+              'x-goog-api-key': apiKey,
+            },
             body: JSON.stringify({
               contents: [
                 {
@@ -85,15 +96,20 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
 
         const json: any = await upstream.json().catch(() => null);
         if (!upstream.ok) {
+          const errMsg = json?.error?.message || `Gemini HTTP ${upstream.status}`;
+          if (!primaryError) {
+            primaryStatus = upstream.status;
+            primaryError = errMsg;
+          }
           if (
             (upstream.status === 404 || upstream.status === 429 || upstream.status === 503) &&
             i < candidates.length - 1
           ) {
             continue;
           }
-          sendJson(res, upstream.status, {
+          sendJson(res, primaryStatus || upstream.status, {
             ok: false,
-            error: json?.error?.message || `Gemini HTTP ${upstream.status}`,
+            error: primaryError || errMsg,
           });
           return;
         }

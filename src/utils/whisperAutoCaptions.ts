@@ -1131,13 +1131,41 @@ export interface CloudSttCredential {
   model: string;
 }
 
+const DEFAULT_GEMINI_CAPTION_MODEL = 'gemini-3.8-flash';
+const GEMINI_STT_CASCADE = [
+  'gemini-3.8-flash',
+  'gemini-3.5-flash-lite',
+  'gemini-3.8-pro',
+  'gemini-3-flash-preview',
+  'gemini-2.5-flash',
+  'gemini-2.5-flash-lite',
+];
+
+function isRetiredGeminiModelId(modelId: string): boolean {
+  const id = String(modelId || '').trim().replace(/^models\//i, '');
+  return /^gemini-(?:2\.0|1\.5|1\.0)-/i.test(id) || /^gemini-pro$/i.test(id);
+}
+
+function normalizeGeminiCaptionModelId(raw?: string): string {
+  const cleaned = String(raw || '').trim().replace(/^models\//i, '');
+  if (!cleaned) return '';
+  if (isRetiredGeminiModelId(cleaned) || /^gemini-2\.5-flash$/i.test(cleaned)) {
+    return DEFAULT_GEMINI_CAPTION_MODEL;
+  }
+  const upstream = normalizeGeminiModelId(cleaned);
+  if (!upstream || isRetiredGeminiModelId(upstream) || /^gemini-2\.5-flash$/i.test(upstream)) {
+    return DEFAULT_GEMINI_CAPTION_MODEL;
+  }
+  return upstream;
+}
+
 function resolveCloudSttModel(
   provider: 'groq' | 'openai' | 'gemini',
   configuredModel?: string
 ): string {
   const raw = String(configuredModel || '').trim();
   if (provider === 'gemini') {
-    return normalizeGeminiModelId(raw) || 'gemini-2.5-flash';
+    return normalizeGeminiCaptionModelId(raw) || DEFAULT_GEMINI_CAPTION_MODEL;
   }
   if (provider === 'groq') {
     if (raw && /whisper/i.test(raw)) return raw;
@@ -1413,12 +1441,128 @@ export function sliceAudioFixed25s(
   return out;
 }
 
-const GEMINI_STT_CASCADE = ['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.0-flash'];
-
 function buildGeminiModelTryList(primaryModel?: string): string[] {
-  const normalized = normalizeGeminiModelId(primaryModel);
-  const raw = [normalized, ...GEMINI_STT_CASCADE, ...GEMINI_MODEL_CASCADE].filter(Boolean);
+  const normalized = normalizeGeminiCaptionModelId(primaryModel);
+  const raw = [normalized, ...GEMINI_STT_CASCADE, ...GEMINI_MODEL_CASCADE].filter(
+    (m) => Boolean(m) && !isRetiredGeminiModelId(m)
+  );
   return Array.from(new Set(raw));
+}
+
+async function discoverLiveGeminiCaptionModels(apiKey: string): Promise<string[]> {
+  try {
+    const resp = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(apiKey)}`,
+      {
+        method: 'GET',
+        signal: AbortSignal.timeout(10000),
+      }
+    );
+    if (!resp.ok) return [];
+    const json: any = await resp.json().catch(() => null);
+    const items = Array.isArray(json?.models) ? json.models : [];
+    const candidates: string[] = [];
+    for (const item of items) {
+      const methods: string[] = Array.isArray(item?.supportedGenerationMethods)
+        ? item.supportedGenerationMethods
+        : [];
+      if (!methods.includes('generateContent')) continue;
+      const id = String(item?.name || '').trim().replace(/^models\//i, '');
+      if (!id || !/^gemini/i.test(id)) continue;
+      if (!/(flash|pro)/i.test(id)) continue;
+      if (/embedding|embed|imagen|tts|aqa|image-generation|veo|lyria|native-audio/i.test(id)) {
+        continue;
+      }
+      if (isRetiredGeminiModelId(id)) continue;
+      candidates.push(id);
+    }
+
+    const scoreModel = (id: string): number => {
+      let score = 0;
+      if (/gemini-4/i.test(id)) score += 0;
+      else if (/gemini-3\.8/i.test(id)) score += 10;
+      else if (/gemini-3\.5/i.test(id)) score += 20;
+      else if (/gemini-3/i.test(id)) score += 30;
+      else if (/gemini-2\.5/i.test(id)) score += 40;
+      else score += 50;
+
+      if (/flash-lite/i.test(id)) score += 2;
+      else if (/flash/i.test(id)) score += 0;
+      else if (/pro/i.test(id)) score += 4;
+
+      if (/preview|exp/i.test(id)) score += 1;
+      return score;
+    };
+
+    return Array.from(new Set(candidates)).sort((a, b) => scoreModel(a) - scoreModel(b));
+  } catch {
+    return [];
+  }
+}
+
+async function fetchGeminiGenerateContentWithCascade(options: {
+  apiKey: string;
+  primaryModel?: string;
+  body: Record<string, unknown>;
+  timeoutMs: number;
+}): Promise<{ model: string; json: any }> {
+  const staticModels = buildGeminiModelTryList(options.primaryModel);
+  const tried = new Set<string>();
+  let primaryError: string | null = null;
+  let lastError = 'Gemini request failed';
+  let all404 = staticModels.length > 0;
+
+  const tryModels = async (
+    candidateModels: string[]
+  ): Promise<{ model: string; json: any } | null> => {
+    for (const modelId of candidateModels) {
+      if (!modelId || tried.has(modelId)) continue;
+      tried.add(modelId);
+      const resp = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
+          modelId
+        )}:generateContent?key=${encodeURIComponent(options.apiKey)}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(options.body),
+          signal: AbortSignal.timeout(options.timeoutMs),
+        }
+      );
+
+      const json: any = await resp.json().catch(() => null);
+      if (!resp.ok) {
+        const msg = json?.error?.message || `Gemini HTTP ${resp.status}`;
+        const errText = `${modelId}: ${msg}`;
+        if (!primaryError) primaryError = errText;
+        lastError = errText;
+        if (resp.status !== 404) all404 = false;
+        if (resp.status === 404 || resp.status === 429 || resp.status === 503) {
+          continue;
+        }
+        throw new Error(primaryError || lastError);
+      }
+
+      return { model: modelId, json };
+    }
+    return null;
+  };
+
+  const staticHit = await tryModels(staticModels);
+  if (staticHit) return staticHit;
+
+  if (all404) {
+    const liveModels = await discoverLiveGeminiCaptionModels(options.apiKey);
+    const rescueModels = liveModels.filter((m) => !tried.has(m));
+    const rescueHit = await tryModels(rescueModels);
+    if (rescueHit) return rescueHit;
+  }
+
+  throw new Error(
+    primaryError && lastError && primaryError !== lastError
+      ? `${primaryError} (fallback: ${lastError})`
+      : primaryError || lastError
+  );
 }
 
 async function transcribeChunkWithGeminiDirect(
@@ -1448,68 +1592,46 @@ async function transcribeChunkWithGeminiDirect(
     .filter(Boolean)
     .join('\n');
 
-  const models = buildGeminiModelTryList(primaryModel);
-  let lastError = 'Gemini STT failed';
+  const { model: modelId, json } = await fetchGeminiGenerateContentWithCascade({
+    apiKey,
+    primaryModel,
+    timeoutMs: 45000,
+    body: {
+      contents: [
+        {
+          role: 'user',
+          parts: [{ text: promptText }, { inlineData: { mimeType, data: audioBase64 } }],
+        },
+      ],
+      generationConfig: {
+        temperature: 0.1,
+        responseMimeType: 'application/json',
+      },
+    },
+  });
 
-  for (const modelId of models) {
-    const resp = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
-        modelId
-      )}:generateContent?key=${encodeURIComponent(apiKey)}`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          contents: [
-            {
-              role: 'user',
-              parts: [{ text: promptText }, { inlineData: { mimeType, data: audioBase64 } }],
-            },
-          ],
-          generationConfig: {
-            temperature: 0.1,
-            responseMimeType: 'application/json',
-          },
-        }),
-        signal: AbortSignal.timeout(45000),
-      }
-    );
-
-    const json: any = await resp.json().catch(() => null);
-    if (!resp.ok) {
-      const msg = json?.error?.message || `Gemini HTTP ${resp.status}`;
-      lastError = `${modelId}: ${msg}`;
-      if (resp.status === 404 || resp.status === 429 || resp.status === 503) {
-        continue;
-      }
-      throw new Error(lastError);
-    }
-
-    const rawText: string = json?.candidates?.[0]?.content?.parts?.[0]?.text || '[]';
-    const cleanedJson = rawText.replace(/```json|```/gi, '').trim();
-    let parsedSegments: any[] = [];
-    try {
-      const parsed = JSON.parse(cleanedJson);
-      parsedSegments = Array.isArray(parsed) ? parsed : [];
-    } catch {
-      parsedSegments = [];
-    }
-
-    const segments = parsedSegments
-      .filter((s) => typeof s?.text === 'string' && s.text.trim().length > 0)
-      .map((s) => ({
-        startTime: Math.max(0, Number(s.startTime) || 0),
-        duration: Math.max(0.4, Number(s.duration) || 2.0),
-        text: String(s.text).trim(),
-        ...(typeof s.translatedText === 'string' && s.translatedText.trim()
-          ? { translatedText: s.translatedText.trim() }
-          : {}),
-      }));
-
-    return { segments, model: modelId };
+  const rawText: string = json?.candidates?.[0]?.content?.parts?.[0]?.text || '[]';
+  const cleanedJson = rawText.replace(/```json|```/gi, '').trim();
+  let parsedSegments: any[] = [];
+  try {
+    const parsed = JSON.parse(cleanedJson);
+    parsedSegments = Array.isArray(parsed) ? parsed : [];
+  } catch {
+    parsedSegments = [];
   }
 
-  throw new Error(lastError);
+  const segments = parsedSegments
+    .filter((s) => typeof s?.text === 'string' && s.text.trim().length > 0)
+    .map((s) => ({
+      startTime: Math.max(0, Number(s.startTime) || 0),
+      duration: Math.max(0.4, Number(s.duration) || 2.0),
+      text: String(s.text).trim(),
+      ...(typeof s.translatedText === 'string' && s.translatedText.trim()
+        ? { translatedText: s.translatedText.trim() }
+        : {}),
+    }));
+
+  return { segments, model: modelId };
 }
 
 export async function transcribeAudioSmart(
@@ -2069,7 +2191,7 @@ export async function translateSubtitlesBatch(
     const providerMeta = AI_PROVIDER_CATALOG.find((p) => p.id === llmProvider);
     const effectiveModel =
       llmProvider === 'gemini'
-        ? normalizeGeminiModelId(vault.models?.gemini) || 'gemini-2.5-flash'
+        ? normalizeGeminiCaptionModelId(vault.models?.gemini) || DEFAULT_GEMINI_CAPTION_MODEL
         : (vault.models?.[llmProvider] || '').trim() || providerMeta?.defaultModel || 'gpt-4o-mini';
 
     const LLM_BATCH = 24;
@@ -2087,38 +2209,22 @@ export async function translateSubtitlesBatch(
         let translatedArr: string[] | null = null;
 
         if (llmProvider === 'gemini') {
-          const geminiModels = buildGeminiModelTryList(activeGeminiModel);
-          for (const gm of geminiModels) {
-            const gResp = await fetch(
-              `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
-                gm
-              )}:generateContent?key=${encodeURIComponent(effectiveKey)}`,
-              {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                  contents: [{ role: 'user', parts: [{ text: `${systemPrompt}\n\n${numbered}` }] }],
-                  generationConfig: { temperature: 0.15, responseMimeType: 'application/json' },
-                }),
-                signal: AbortSignal.timeout(20000),
-              }
-            );
-            if (!gResp.ok) {
-              if (gResp.status === 404 || gResp.status === 429 || gResp.status === 503) {
-                continue;
-              }
-              break;
-            }
-            const gj: any = await gResp.json().catch(() => null);
-            const raw = String(gj?.candidates?.[0]?.content?.parts?.[0]?.text || '[]')
-              .replace(/```json|```/gi, '')
-              .trim();
-            const parsed = JSON.parse(raw);
-            if (Array.isArray(parsed) && parsed.length === slice.length) {
-              translatedArr = parsed.map((x: any) => String(x || '').trim());
-              activeGeminiModel = gm;
-              break;
-            }
+          const { model: gm, json: gj } = await fetchGeminiGenerateContentWithCascade({
+            apiKey: effectiveKey,
+            primaryModel: activeGeminiModel,
+            timeoutMs: 20000,
+            body: {
+              contents: [{ role: 'user', parts: [{ text: `${systemPrompt}\n\n${numbered}` }] }],
+              generationConfig: { temperature: 0.15, responseMimeType: 'application/json' },
+            },
+          });
+          const raw = String(gj?.candidates?.[0]?.content?.parts?.[0]?.text || '[]')
+            .replace(/```json|```/gi, '')
+            .trim();
+          const parsed = JSON.parse(raw);
+          if (Array.isArray(parsed) && parsed.length === slice.length) {
+            translatedArr = parsed.map((x: any) => String(x || '').trim());
+            activeGeminiModel = gm;
           }
         } else {
           const pResp = await fetch('/api/ai-proxy', {

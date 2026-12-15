@@ -134,7 +134,12 @@ async function translateLlmChunk(
 
   try {
     if (creds.geminiKey) {
-      const geminiModels = ['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.0-flash'];
+      const geminiModels = [
+        'gemini-3.8-flash',
+        'gemini-3.5-flash-lite',
+        'gemini-3.8-pro',
+        'gemini-2.5-flash',
+      ];
       for (let i = 0; i < geminiModels.length; i++) {
         const modelId = geminiModels[i];
         const r = await fetch(
@@ -143,7 +148,10 @@ async function translateLlmChunk(
           )}:generateContent?key=${encodeURIComponent(creds.geminiKey)}`,
           {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: {
+              'Content-Type': 'application/json',
+              'x-goog-api-key': creds.geminiKey,
+            },
             body: JSON.stringify({
               contents: [{ role: 'user', parts: [{ text: prompt }] }],
               generationConfig: { temperature: 0.15, responseMimeType: 'application/json' },

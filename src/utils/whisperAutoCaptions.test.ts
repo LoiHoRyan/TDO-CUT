@@ -548,7 +548,7 @@ test('sliceAudioFixed25s preserves soft speech and bright speech without VAD dro
   assert.equal(slices[1].endSample, 60 * sr);
 });
 
-test('pickCloudSttCredentials migrates gemini-2.0-flash -> gemini-2.5-flash & preserves translatedText across balanceCaptionSegments', () => {
+test('pickCloudSttCredentials migrates gemini-2.0-flash & gemini-2.5-flash -> gemini-3.8-flash & preserves translatedText across balanceCaptionSegments', () => {
   const prevStorage = (globalThis as any).localStorage;
   const store = new Map<string, string>();
   (globalThis as any).localStorage = {
@@ -568,7 +568,7 @@ test('pickCloudSttCredentials migrates gemini-2.0-flash -> gemini-2.5-flash & pr
     const primary = pickCloudSttCredentials();
     assert.ok(primary);
     assert.equal(primary.provider, 'gemini');
-    assert.equal(primary.model, 'gemini-2.5-flash');
+    assert.equal(primary.model, 'gemini-3.8-flash');
 
     const all = pickAllCloudSttCredentials();
     assert.equal(all.length, 2);
@@ -576,16 +576,27 @@ test('pickCloudSttCredentials migrates gemini-2.0-flash -> gemini-2.5-flash & pr
     assert.equal(all[1].provider, 'groq');
     assert.equal(all[1].model, 'whisper-large-v3-turbo');
 
+    // Legacy gemini-2.5-flash also migrates -> gemini-3.8-flash
+    store.set(
+      'tdo_cut_ai_vault_v1',
+      JSON.stringify({
+        activeProvider: 'gemini',
+        keys: { gemini: 'AIzaTestKey' },
+        models: { gemini: 'gemini-2.5-flash' },
+      })
+    );
+    assert.equal(pickCloudSttCredentials()?.model, 'gemini-3.8-flash');
+
     // Also respects explicit non-retired Gemini model
     store.set(
       'tdo_cut_ai_vault_v1',
       JSON.stringify({
         activeProvider: 'gemini',
         keys: { gemini: 'AIzaTestKey' },
-        models: { gemini: 'gemini-2.5-flash-lite' },
+        models: { gemini: 'gemini-3.5-flash-lite' },
       })
     );
-    assert.equal(pickCloudSttCredentials()?.model, 'gemini-2.5-flash-lite');
+    assert.equal(pickCloudSttCredentials()?.model, 'gemini-3.5-flash-lite');
   } finally {
     (globalThis as any).localStorage = prevStorage;
   }
@@ -620,7 +631,7 @@ test('transcribeAudioSmart & translateSubtitlesBatch cascade Gemini models on 40
     clearTranslationCache();
   });
 
-  // 1. /api/transcribe returns 404 -> direct browser Gemini 2.5-flash -> 404 -> cascade to gemini-2.5-flash-lite
+  // 1. /api/transcribe returns 404 -> direct browser Gemini 3.8-flash -> 404 -> cascade to gemini-3.5-flash-lite
   store.set(
     'tdo_cut_ai_vault_v1',
     JSON.stringify({
@@ -636,10 +647,10 @@ test('transcribeAudioSmart & translateSubtitlesBatch cascade Gemini models on 40
     if (url === '/api/transcribe') {
       return new Response(JSON.stringify({ ok: false, error: 'Not Found' }), { status: 404 });
     }
-    if (url.includes('models/gemini-2.5-flash:generateContent')) {
+    if (url.includes('models/gemini-3.8-flash:generateContent')) {
       return new Response(JSON.stringify({ error: { message: 'Model not found' } }), { status: 404 });
     }
-    if (url.includes('models/gemini-2.5-flash-lite:generateContent')) {
+    if (url.includes('models/gemini-3.5-flash-lite:generateContent')) {
       return new Response(
         JSON.stringify({
           candidates: [
@@ -673,8 +684,9 @@ test('transcribeAudioSmart & translateSubtitlesBatch cascade Gemini models on 40
   assert.equal(res.segments.length, 1);
   assert.equal(res.segments[0].text, 'Xin chào mọi người');
   assert.equal(res.segments[0].translatedText, 'Hello everyone');
-  assert.ok(res.engineUsed.includes('gemini-2.5-flash-lite'));
-  assert.ok(calledUrls.some((u) => u.includes('models/gemini-2.5-flash:generateContent')));
+  assert.ok(res.engineUsed.includes('gemini-3.5-flash-lite'));
+  assert.ok(calledUrls.some((u) => u.includes('models/gemini-3.8-flash:generateContent')));
+  assert.ok(!calledUrls.some((u) => u.includes('gemini-2.0-flash')));
 
   // 2. translateSubtitlesBatch cascades Gemini 404 -> Groq vault fallback before /api/translate
   clearTranslationCache();
@@ -686,8 +698,10 @@ test('transcribeAudioSmart & translateSubtitlesBatch cascade Gemini models on 40
       models: { gemini: 'gemini-2.0-flash' },
     })
   );
+  const translateUrls: string[] = [];
   globalThis.fetch = (async (input: any) => {
     const url = String(input);
+    translateUrls.push(url);
     if (url.includes('generativelanguage.googleapis.com')) {
       return new Response(JSON.stringify({ error: { message: 'Model not found' } }), { status: 404 });
     }
@@ -702,4 +716,126 @@ test('transcribeAudioSmart & translateSubtitlesBatch cascade Gemini models on 40
 
   const translated = await translateSubtitlesBatch(['你好'], 'vi', 'zh');
   assert.deepEqual(translated, ['Xin chào']);
+  assert.ok(!translateUrls.some((u) => u.includes('gemini-2.0-flash')));
+
+  // 3. Live GET /v1beta/models?key=... rescue when all static cascade models return 404 (STT & translate)
+  clearTranslationCache();
+  store.set(
+    'tdo_cut_ai_vault_v1',
+    JSON.stringify({
+      activeProvider: 'gemini',
+      keys: { gemini: 'AQ.TestLiveKey' },
+      models: { gemini: 'gemini-2.5-flash' },
+    })
+  );
+  const rescueUrls: string[] = [];
+  globalThis.fetch = (async (input: any) => {
+    const url = String(input);
+    rescueUrls.push(url);
+    if (url === '/api/transcribe') {
+      return new Response(JSON.stringify({ ok: false, error: 'Not Found' }), { status: 404 });
+    }
+    if (url.includes('/v1beta/models?key=')) {
+      return new Response(
+        JSON.stringify({
+          models: [
+            { name: 'models/gemini-embedding-001', supportedGenerationMethods: ['embedContent'] },
+            { name: 'models/imagen-3.0-generate-002', supportedGenerationMethods: ['generateContent'] },
+            { name: 'models/gemini-2.5-flash-preview-tts', supportedGenerationMethods: ['generateContent'] },
+            { name: 'models/gemini-2.0-flash', supportedGenerationMethods: ['generateContent'] },
+            { name: 'models/gemini-3.9-flash', supportedGenerationMethods: ['generateContent'] },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (url.includes('models/gemini-3.9-flash:generateContent')) {
+      return new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              content: {
+                parts: [
+                  {
+                    text: JSON.stringify([{ startTime: 0.2, duration: 1.8, text: 'Live rescued audio' }]),
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (url.includes(':generateContent?key=')) {
+      return new Response(JSON.stringify({ error: { message: 'Model not found' } }), { status: 404 });
+    }
+    throw new Error(`Unexpected fetch URL: ${url}`);
+  }) as typeof fetch;
+
+  const rescuedStt = await transcribeAudioSmart(pcm, 0, {
+    language: 'en',
+    engineMode: 'cloud',
+    bilingual: false,
+  });
+  assert.equal(rescuedStt.segments[0].text, 'Live rescued audio');
+  assert.ok(rescuedStt.engineUsed.includes('gemini-3.9-flash'));
+  assert.ok(rescueUrls.some((u) => u.includes('/v1beta/models?key=AQ.TestLiveKey')));
+  assert.ok(!rescueUrls.some((u) => u.includes('gemini-embedding') || u.includes('imagen') || u.includes('-tts') || u.includes('gemini-2.0-flash')));
+
+  // Live GET /v1beta/models?key=... rescue for translateSubtitlesBatch when static cascade returns 404
+  const translateRescueUrls: string[] = [];
+  globalThis.fetch = (async (input: any) => {
+    const url = String(input);
+    translateRescueUrls.push(url);
+    if (url.includes('/v1beta/models?key=')) {
+      return new Response(
+        JSON.stringify({
+          models: [
+            { name: 'models/gemini-embedding-001', supportedGenerationMethods: ['embedContent'] },
+            { name: 'models/gemini-3.9-pro', supportedGenerationMethods: ['generateContent'] },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (url.includes('models/gemini-3.9-pro:generateContent')) {
+      return new Response(
+        JSON.stringify({
+          candidates: [{ content: { parts: [{ text: JSON.stringify(['Xin chào thế giới']) }] } }],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (url.includes(':generateContent?key=')) {
+      return new Response(JSON.stringify({ error: { message: 'Model not found' } }), { status: 404 });
+    }
+    throw new Error(`Unexpected fetch URL: ${url}`);
+  }) as typeof fetch;
+
+  const rescuedTranslated = await translateSubtitlesBatch(['Hello world'], 'vi', 'en');
+  assert.deepEqual(rescuedTranslated, ['Xin chào thế giới']);
+  assert.ok(translateRescueUrls.some((u) => u.includes('/v1beta/models?key=AQ.TestLiveKey')));
+  assert.ok(translateRescueUrls.some((u) => u.includes('models/gemini-3.9-pro:generateContent')));
+
+  // Also test primary error preservation when all cascade + live models fail (e.g. primary 429, fallback 404)
+  globalThis.fetch = (async (input: any) => {
+    const url = String(input);
+    if (url === '/api/transcribe') {
+      return new Response(JSON.stringify({ ok: false, error: 'Not Found' }), { status: 404 });
+    }
+    if (url.includes('models/gemini-3.8-flash:generateContent')) {
+      return new Response(JSON.stringify({ error: { message: 'Quota exceeded primary' } }), { status: 429 });
+    }
+    return new Response(JSON.stringify({ error: { message: 'Fallback model not found' } }), { status: 404 });
+  }) as typeof fetch;
+
+  await assert.rejects(
+    () =>
+      transcribeAudioSmart(pcm, 0, {
+        language: 'en',
+        engineMode: 'cloud',
+      }),
+    /gemini-3\.8-flash: Quota exceeded primary/
+  );
 });

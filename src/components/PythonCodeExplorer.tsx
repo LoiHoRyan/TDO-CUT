@@ -30,7 +30,9 @@ export const PythonCodeExplorer: React.FC<PythonCodeExplorerProps> = ({
   const [activeTab, setActiveTab] = useState<
     | 'cpp_core_engine'
     | 'cs_hybrid_bridge'
+    | 'cs_program'
     | 'ffmpeg_engine'
+    | 'test_ffmpeg_engine'
     | 'ui_main_window'
     | 'timeline_widget'
     | 'requirements'
@@ -233,7 +235,20 @@ export const PythonCodeExplorer: React.FC<PythonCodeExplorerProps> = ({
             }`}
           >
             <FileCode2 className="w-3.5 h-3.5" />
-            <span>hybrid_ui_bridge.cs (C#/TS)</span>
+            <span>HybridUiBridge.cs (C#)</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveTab('cs_program')}
+            className={`flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              activeTab === 'cs_program'
+                ? 'bg-[#00CAE0] text-[#0B0E11]'
+                : 'bg-[#28282E] text-[#D4D4D8] hover:text-white'
+            }`}
+          >
+            <FileCode2 className="w-3.5 h-3.5" />
+            <span>Program.cs (CLI)</span>
           </button>
 
           <button
@@ -247,6 +262,19 @@ export const PythonCodeExplorer: React.FC<PythonCodeExplorerProps> = ({
           >
             <FileCode2 className="w-3.5 h-3.5" />
             <span>ffmpeg_engine.py (Python AI)</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveTab('test_ffmpeg_engine')}
+            className={`flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              activeTab === 'test_ffmpeg_engine'
+                ? 'bg-[#00CAE0] text-[#0B0E11]'
+                : 'bg-[#28282E] text-[#D4D4D8] hover:text-white'
+            }`}
+          >
+            <FileCode2 className="w-3.5 h-3.5" />
+            <span>test_ffmpeg_engine.py</span>
           </button>
 
           <button
@@ -353,6 +381,32 @@ export const PythonCodeExplorer: React.FC<PythonCodeExplorerProps> = ({
               {matchLineCount} khớp
             </button>
           )}
+          <button
+            type="button"
+            onClick={() => {
+              navigator.clipboard?.writeText('dotnet run --project native/csharp/TdoCutHost.csproj -- --self-test').catch(() => {});
+              setCopiedId('cli_cs');
+              setTimeout(() => setCopiedId(null), 1600);
+            }}
+            title="Sao chép lệnh test C# .NET Host"
+            className="px-2 py-1 text-[10.5px] font-mono bg-[#181920] hover:bg-[#232634] text-sky-300 border border-[#323C54] rounded cursor-pointer"
+          >
+            {copiedId === 'cli_cs' ? 'Copied C# CLI!' : '$ dotnet --self-test'}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              navigator.clipboard?.writeText('python -m unittest python_src/test_ffmpeg_engine.py').catch(() => {});
+              setCopiedId('cli_py');
+              setTimeout(() => setCopiedId(null), 1600);
+            }}
+            title="Sao chép lệnh test Python FFmpeg Engine"
+            className="px-2 py-1 text-[10.5px] font-mono bg-[#181920] hover:bg-[#232634] text-amber-300 border border-[#323C54] rounded cursor-pointer"
+          >
+            {copiedId === 'cli_py' ? 'Copied Py CLI!' : '$ python unittest'}
+          </button>
+
           <button
             type="button"
             onClick={handleCopy}

@@ -1,6 +1,8 @@
 import cppCoreEngineSrc from '../../native/cpp/tdocut_core_engine.cpp?raw';
 import csHybridBridgeSrc from '../../native/csharp/HybridUiBridge.cs?raw';
+import csProgramSrc from '../../native/csharp/Program.cs?raw';
 import ffmpegEngineSrc from '../../python_src/ffmpeg_engine.py?raw';
+import testFfmpegEngineSrc from '../../python_src/test_ffmpeg_engine.py?raw';
 import uiMainWindowSrc from '../../python_src/ui_main_window.py?raw';
 import timelineWidgetSrc from '../../python_src/timeline_widget.py?raw';
 
@@ -82,5 +84,23 @@ export const PYTHON_MODULES: PythonSourceModule[] = [
     description:
       'Cầu nối .NET DllImport khớp cấu trúc ABI C++, kiểm tra tính hợp lệ của project JSON và sinh tham số FFmpeg batch render.',
     code: csHybridBridgeSrc,
+  },
+  {
+    id: 'cs_program',
+    filename: 'Program.cs',
+    role: 'Tầng 2: C# .NET CLI Host & Self-Test',
+    linesCount: lineLabel(csProgramSrc),
+    description:
+      'Ứng dụng CLI .NET thực thi kiểm định dự án JSON, chạy FFmpeg dry-run, xuất YouTube Chapters và chạy suite --self-test.',
+    code: csProgramSrc,
+  },
+  {
+    id: 'test_ffmpeg_engine',
+    filename: 'test_ffmpeg_engine.py',
+    role: 'Tầng 3: Python Unit Test Suite',
+    linesCount: lineLabel(testFfmpegEngineSrc),
+    description:
+      'Bộ test unittest kiểm thử FFmpeg filtergraph builder, setpts/atempo trim, tỷ lệ khung hình, EQ và YouTube chapters.',
+    code: testFfmpegEngineSrc,
   },
 ];

@@ -8,6 +8,15 @@ import {
   alignSfxStartToImpactTime,
   synthesizeSamples,
 } from './webAudioSynthesizer.ts';
+import {
+  buildProceduralAudioCueUrl,
+  buildProceduralAudioCueWavBytes,
+  decodeWavBytesToSummary,
+  hydrateAudioCueItem,
+  hydrateSfxLibraryWithProceduralCues,
+  resolveAudioCueUrl,
+  resolveCuePresetId,
+} from './soundCueEngine.ts';
 
 test('bundled real SFX assets exist under public/assets/sfx and stay lightweight', () => {
   const realItems = SFX_LIBRARY.filter((item) => item.isRealAudio && item.assetUrl);
@@ -46,4 +55,78 @@ test('synthesizeSamples produces non-identical variations across seeds and disti
     abSectionDiff += Math.abs(a[i] - a[i + 24000 * 5]);
   }
   assert.ok(abSectionDiff > 50, 'Expected evolving A/B harmonic progression inside BGM');
+});
+
+test('buildProceduralAudioCueUrl generates valid, non-silent stereo PCM WAV data URLs for ambient/SFX/BGM items', () => {
+  const cues: Array<[string, string, number, string]> = [
+    ['cloud-4', 'Cloud_Voiceover_Studio_Master.wav', 4.0, 'bgm_podcast'],
+    ['ambient-rain-01', 'Heavy Night Rain Ambience', 2.5, 'ambient_rain'],
+    ['ambient-ocean-02', 'Ocean Surf Loop', 2.2, 'ambient_ocean'],
+    ['bgm_cyber', 'Cyberpunk Synthwave 2077', 3.0, 'bgm_cyber'],
+    ['whoosh', 'Whoosh Transition', 0.8, 'whoosh'],
+  ];
+
+  for (const [id, name, dur, expectedPreset] of cues) {
+    assert.equal(resolveCuePresetId(id, name), expectedPreset);
+    const dataUrl = buildProceduralAudioCueUrl(id, name, dur);
+    assert.ok(dataUrl.startsWith('data:audio/wav;base64,'));
+    const summary = decodeWavBytesToSummary(dataUrl);
+    assert.equal(summary.isValidWav, true, `Expected valid WAV header for ${id}`);
+    assert.equal(summary.numChannels, 2);
+    assert.equal(summary.bitsPerSample, 16);
+    assert.ok(Math.abs(summary.durationSec - dur) < 0.02, `Expected duration ~${dur}s, got ${summary.durationSec}s`);
+    assert.ok(summary.peakAmplitude > 0.1 && summary.peakAmplitude <= 1.0, `Unexpected peak for ${id}: ${summary.peakAmplitude}`);
+    assert.ok(summary.rmsAmplitude > 0.01, `Expected audible RMS energy for ${id}`);
+  }
+});
+
+test('buildProceduralAudioCueWavBytes caches deterministically and produces distinct waveforms per category', () => {
+  const rain = buildProceduralAudioCueWavBytes('amb-rain', 'Rain Storm', 1.5);
+  const pad = buildProceduralAudioCueWavBytes('custom-cue-99', 'Studio Texture', 1.5);
+  assert.notEqual(rain.presetId, pad.presetId);
+  assert.ok(rain.wavBytes.byteLength > 44);
+  assert.notDeepEqual(rain.wavBytes.subarray(44, 444), pad.wavBytes.subarray(44, 444));
+
+  const url1 = buildProceduralAudioCueUrl('bgm_lofi', 'Lo-Fi Chill', 2.0);
+  const url2 = buildProceduralAudioCueUrl('bgm_lofi', 'Lo-Fi Chill', 2.0);
+  assert.equal(url1, url2);
+});
+
+test('resolveAudioCueUrl & hydrateSfxLibraryWithProceduralCues replace dead/missing external paths cleanly', () => {
+  const knownAssets = new Set(['/assets/sfx/pop-bubble.mp3']);
+  assert.equal(
+    resolveAudioCueUrl('pop_bubble', 'Pop', '/assets/sfx/pop-bubble.mp3', 0.5, knownAssets),
+    '/assets/sfx/pop-bubble.mp3'
+  );
+  assert.equal(
+    resolveAudioCueUrl('blob-item', 'Custom', 'blob:http://localhost/1234', 1.0, knownAssets),
+    'blob:http://localhost/1234'
+  );
+
+  const deadReplaced = resolveAudioCueUrl(
+    'dead_external',
+    'Missing Rain',
+    'https://cdn.example.invalid/missing-rain.mp3',
+    1.2,
+    knownAssets
+  );
+  assert.ok(deadReplaced.startsWith('data:audio/wav;base64,'));
+  assert.equal(decodeWavBytesToSummary(deadReplaced).isValidWav, true);
+
+  const stockAudio = hydrateAudioCueItem({
+    id: 'cloud-4',
+    name: 'Cloud_Voiceover_Studio_Master.wav',
+    dur: 2.0,
+  });
+  assert.equal(stockAudio.isProceduralCue, true);
+  assert.ok(stockAudio.mediaUrl.startsWith('data:audio/wav;base64,'));
+
+  const hydratedLib = hydrateSfxLibraryWithProceduralCues(SFX_LIBRARY.slice(0, 25), knownAssets);
+  assert.equal(hydratedLib.length, 25);
+  assert.equal(hydratedLib[0].mediaUrl, '/assets/sfx/pop-bubble.mp3');
+  assert.equal(hydratedLib[0].isProceduralCue, false);
+  const unbundledEntry = hydratedLib.find((x) => !x.isRealAudio);
+  assert.ok(unbundledEntry);
+  assert.equal(unbundledEntry.isProceduralCue, true);
+  assert.ok(unbundledEntry.mediaUrl.startsWith('data:audio/wav;base64,'));
 });

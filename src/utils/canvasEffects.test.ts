@@ -19,9 +19,14 @@ import {
   drawPipBorderOutline,
   generateWaveformPeaksFromChannelData,
   resolveVerticalSubtitleLanes,
+  renderVisualEffectOverlay,
+  validateFilterPreset,
+  validateTransitionPreset,
+  validateVisualEffectPreset,
+  resolveColorGradeSummary,
 } from './canvasEffects.ts';
 import type { GlobalAdjustmentLayer, TimelineClip } from './timelineEngine.ts';
-import { TRANSITION_CATALOG, VISUAL_EFFECT_CATALOG } from './visualCatalog.ts';
+import { FILTER_CATALOG, TRANSITION_CATALOG, VISUAL_EFFECT_CATALOG } from './visualCatalog.ts';
 
 function makeClip(overrides: Partial<TimelineClip> = {}): TimelineClip {
   return {
@@ -366,4 +371,81 @@ test('resolveVerticalSubtitleLanes keeps multi-line bilingual captions separated
   // Upper primary bottom must stay >= 16px above lower bilingual top
   const gap = (solved.bilingual - 90) - (solved.primary + 50);
   assert.ok(gap >= 15.9, `expected >= 16px separation, got ${gap}`);
+});
+
+test('validateFilterPreset, validateTransitionPreset, and validateVisualEffectPreset validate full catalogs and aliases', () => {
+  for (const f of FILTER_CATALOG) {
+    const res = validateFilterPreset(f.id);
+    assert.equal(res.valid, true);
+    assert.equal(res.normalizedId, f.id);
+  }
+  assert.equal(validateFilterPreset('noir').normalizedId, 'bw');
+  assert.equal(validateFilterPreset('nonexistent_lut_xyz').valid, false);
+  assert.equal(validateFilterPreset('nonexistent_lut_xyz').normalizedId, 'none');
+
+  for (const tr of TRANSITION_CATALOG) {
+    const res = validateTransitionPreset(tr.id);
+    assert.equal(res.valid, true);
+    assert.equal(res.normalizedId, tr.id);
+    assert.ok(res.clampedDurationSec >= 0.15 && res.clampedDurationSec <= 3.0);
+  }
+  assert.equal(validateTransitionPreset('dissolve', 99).clampedDurationSec, 3.0);
+  assert.equal(validateTransitionPreset('slide', 0.01).clampedDurationSec, 0.15);
+  assert.equal(validateTransitionPreset('unknown_tr').valid, false);
+
+  for (const fx of VISUAL_EFFECT_CATALOG) {
+    const res = validateVisualEffectPreset(fx.id);
+    assert.equal(res.valid, true);
+    assert.equal(res.normalizedId, fx.id);
+  }
+  assert.equal(validateVisualEffectPreset('laser_body').normalizedId, 'neon_outline');
+  assert.equal(validateVisualEffectPreset('anamorphic_flare').hasCameraMotion, true);
+  assert.equal(validateVisualEffectPreset('unknown_fx').valid, false);
+});
+
+test('renderVisualEffectOverlay draws anamorphic_flare, vhs_tracking, and film_gate overlays cleanly', () => {
+  const ops: string[] = [];
+  const mockGrad = { addColorStop: () => {} };
+  const mockCtx = {
+    globalCompositeOperation: 'source-over',
+    fillStyle: '',
+    strokeStyle: '',
+    lineWidth: 0,
+    save: () => ops.push('save'),
+    restore: () => ops.push('restore'),
+    createLinearGradient: () => mockGrad,
+    fillRect: (...args: number[]) => ops.push(`fillRect:${args.join(',')}`),
+    strokeRect: (...args: number[]) => ops.push(`strokeRect:${args.join(',')}`),
+  } as unknown as CanvasRenderingContext2D;
+  const dummySrc = {} as HTMLCanvasElement;
+
+  renderVisualEffectOverlay(mockCtx, dummySrc, 'anamorphic_flare', 1.0, 0.5, 1920, 1080, 1);
+  assert.ok(ops.some((o) => o.startsWith('fillRect:')));
+
+  ops.length = 0;
+  renderVisualEffectOverlay(mockCtx, dummySrc, 'vhs_tracking', 1.0, 0.5, 1920, 1080, 1);
+  assert.ok(ops.filter((o) => o.startsWith('fillRect:')).length >= 3);
+
+  ops.length = 0;
+  renderVisualEffectOverlay(mockCtx, dummySrc, 'film_gate', 1.0, 0.5, 1920, 1080, 1);
+  assert.ok(ops.some((o) => o.startsWith('strokeRect:')));
+});
+
+test('resolveColorGradeSummary detects CSS, pixel LUT/HSL, and vignette/tint grading accurately', () => {
+  const cleanSummary = resolveColorGradeSummary(makeClip());
+  assert.equal(cleanSummary.hasAnyGrade, false);
+  assert.equal(cleanSummary.normalizedFilterId, 'none');
+
+  const gradedSummary = resolveColorGradeSummary(
+    makeClip({
+      filterPreset: 'noir',
+      vignette: 25,
+      colorWheels: { lift: [0.4, 0] },
+    })
+  );
+  assert.equal(gradedSummary.hasAnyGrade, true);
+  assert.equal(gradedSummary.hasPixelGrading, true);
+  assert.equal(gradedSummary.hasVignetteOrTint, true);
+  assert.equal(gradedSummary.normalizedFilterId, 'bw');
+  assert.match(gradedSummary.cssFilter, /grayscale/);
 });

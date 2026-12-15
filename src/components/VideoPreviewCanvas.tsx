@@ -182,13 +182,30 @@ function getOrCreateFlagCanvasImage(
   return img;
 }
 
+const IMAGE_EXT_REGEX = /\.(png|jpe?g|webp|gif|bmp|svg|avif)(?:[?#].*)?$/i;
+
+function isImageMediaUrl(url?: string): boolean {
+  if (!url) return false;
+  return url.startsWith('data:image') || IMAGE_EXT_REGEX.test(url);
+}
+
+function isImageMediaClip(clip?: TimelineClip | null): boolean {
+  if (!clip) return false;
+  return (
+    clip.mediaKind === 'image' ||
+    isImageMediaUrl(clip.mediaUrl) ||
+    IMAGE_EXT_REGEX.test(clip.name || '') ||
+    IMAGE_EXT_REGEX.test(clip.filePath || '')
+  );
+}
+
 function applySafeMediaPlaybackRate(
   el: HTMLMediaElement,
   targetRate: number,
   preservePitch: boolean
 ): void {
   const safeRate = Math.max(0.25, Math.min(4.0, Number.isFinite(targetRate) ? targetRate : 1));
-  if (Math.abs(el.playbackRate - safeRate) > 0.01) {
+  if (Math.abs(el.playbackRate - safeRate) > 0.005) {
     try {
       el.playbackRate = safeRate;
     } catch {
@@ -247,6 +264,8 @@ interface VideoPreviewCanvasProps {
   totalDurationSec: number;
   fps: number;
   isPlaying: boolean;
+  playbackRate?: number;
+  onPlaybackRateChange?: (rate: number) => void;
   aspectRatio: AspectRatioOption;
   previewQuality?: PreviewQualityOption;
   proxyEnabled?: boolean;
@@ -325,6 +344,8 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
   totalDurationSec,
   fps,
   isPlaying,
+  playbackRate,
+  onPlaybackRateChange,
   aspectRatio,
   previewQuality = 'full',
   proxyEnabled = false,
@@ -431,7 +452,66 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
   const [showBeforeAfterSplit, setShowBeforeAfterSplit] = useState(false);
   const [splitComparePercent, setSplitComparePercent] = useState(50);
   const [showScopes, setShowScopes] = useState(false);
-  const [monitorSpeed, setMonitorSpeed] = useState<0.5 | 1 | 1.5 | 2>(1);
+  const [internalMonitorSpeed, setInternalMonitorSpeed] = useState<0.5 | 1 | 1.5 | 2>(1);
+  const monitorSpeed: number =
+    playbackRate !== undefined && Number.isFinite(playbackRate) && playbackRate > 0
+      ? Math.max(0.25, Math.min(4.0, playbackRate))
+      : internalMonitorSpeed;
+
+  useEffect(() => {
+    if (
+      playbackRate === 0.5 ||
+      playbackRate === 1 ||
+      playbackRate === 1.5 ||
+      playbackRate === 2
+    ) {
+      setInternalMonitorSpeed(playbackRate);
+    }
+  }, [playbackRate]);
+
+  const zoomMenuContainerRef = useRef<HTMLDivElement | null>(null);
+  const qualityMenuContainerRef = useRef<HTMLDivElement | null>(null);
+  const ratioMenuContainerRef = useRef<HTMLDivElement | null>(null);
+  const playerMenuContainerRef = useRef<HTMLDivElement | null>(null);
+  const desiredVideoRateRef = useRef<{ rate: number; preservePitch: boolean }>({
+    rate: 1,
+    preservePitch: true,
+  });
+  const prevPlayheadSecRef = useRef<number>(playheadSec);
+
+  useEffect(() => {
+    if (!showZoomMenu && !showQualityMenu && !showRatioMenu && !showPlayerMenu) return;
+    const closeAllPopovers = () => {
+      setShowZoomMenu(false);
+      setShowQualityMenu(false);
+      setShowRatioMenu(false);
+      setShowPlayerMenu(false);
+    };
+    const handlePointerDown = (e: MouseEvent | TouchEvent) => {
+      const target = e.target as Node | null;
+      if (!target) return;
+      const inZoom = zoomMenuContainerRef.current?.contains(target);
+      const inQuality = qualityMenuContainerRef.current?.contains(target);
+      const inRatio = ratioMenuContainerRef.current?.contains(target);
+      const inPlayer = playerMenuContainerRef.current?.contains(target);
+      if (!inZoom && !inQuality && !inRatio && !inPlayer) {
+        closeAllPopovers();
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        closeAllPopovers();
+      }
+    };
+    document.addEventListener('mousedown', handlePointerDown, true);
+    document.addEventListener('touchstart', handlePointerDown, true);
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown, true);
+      document.removeEventListener('touchstart', handlePointerDown, true);
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [showZoomMenu, showQualityMenu, showRatioMenu, showPlayerMenu]);
   const [shuttleHudText, setShuttleHudText] = useState<string | null>(null);
   const shuttleHudTimerRef = useRef<number | null>(null);
   const flashShuttleHud = (label: string) => {
@@ -501,22 +581,45 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
     soloTrackIdx
   );
 
-  const getOrLoadMediaImage = (url?: string): HTMLImageElement | null => {
+  const getOrLoadMediaImage = (
+    url?: string,
+    onLoadedDims?: (naturalWidth: number, naturalHeight: number) => void
+  ): HTMLImageElement | null => {
     if (!url) return null;
     const cached = mediaThumbImageCacheRef.current[url];
     if (cached) {
-      return cached.complete && cached.naturalWidth > 0 ? cached : null;
+      if (cached.complete && cached.naturalWidth > 0) {
+        onLoadedDims?.(cached.naturalWidth, cached.naturalHeight);
+        return cached;
+      }
+      return null;
     }
     const img = new Image();
-    if (!url.startsWith('blob:') && !url.startsWith('data:')) {
+    const isExternalHttp =
+      (url.startsWith('http://') || url.startsWith('https://')) &&
+      (typeof window === 'undefined' || !url.startsWith(window.location.origin));
+    if (isExternalHttp) {
       img.crossOrigin = 'anonymous';
     }
     img.onload = () => {
+      if (img.naturalWidth > 0) {
+        onLoadedDims?.(img.naturalWidth, img.naturalHeight);
+      }
       setVideoFrameReadyTick((t) => t + 1);
+    };
+    img.onerror = () => {
+      if (img.crossOrigin) {
+        img.removeAttribute('crossorigin');
+        img.src = url;
+      }
     };
     img.src = url;
     mediaThumbImageCacheRef.current[url] = img;
-    return img.complete && img.naturalWidth > 0 ? img : null;
+    if (img.complete && img.naturalWidth > 0) {
+      onLoadedDims?.(img.naturalWidth, img.naturalHeight);
+      return img;
+    }
+    return null;
   };
 
   const triggerSnapFrameFeedback = (active: boolean) => {
@@ -638,9 +741,7 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
   useEffect(() => {
     const vid = videoElRef.current;
     if (!vid) return;
-    const isImageClip =
-      Boolean(activeVideoClip?.mediaUrl?.startsWith('data:image')) ||
-      /\.(png|jpe?g|webp|gif|bmp|svg)$/i.test(activeVideoClip?.name || '');
+    const isImageClip = isImageMediaClip(activeVideoClip);
     const url = isImageClip ? '' : activeVideoClip?.mediaUrl || '';
     if (url !== loadedUrl) {
       setLoadedUrl(url);
@@ -659,15 +760,13 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
         vid.load();
       }
     }
-  }, [activeVideoClip?.mediaUrl, activeVideoClip?.name, loadedUrl]);
+  }, [activeVideoClip, loadedUrl]);
 
   // Pre-buffer upcoming nextVideoClip on Track 0 for zero-latency concat cuts
   useEffect(() => {
     const nextVid = nextVideoElRef.current;
     if (!nextVid) return;
-    const isImageClip =
-      Boolean(nextVideoClip?.mediaUrl?.startsWith('data:image')) ||
-      /\.(png|jpe?g|webp|gif|bmp|svg)$/i.test(nextVideoClip?.name || '');
+    const isImageClip = isImageMediaClip(nextVideoClip);
     const nextUrl = isImageClip ? '' : nextVideoClip?.mediaUrl || '';
     if (nextUrl !== loadedNextUrl) {
       setLoadedNextUrl(nextUrl);
@@ -687,7 +786,7 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
         nextVid.load();
       }
     }
-    if (nextUrl && nextVideoClip && nextVid.readyState >= 1) {
+    if (nextUrl && nextVideoClip && nextVid.readyState >= 1 && !nextVid.seeking) {
       const targetIn = Math.max(0, nextVideoClip.sourceIn || 0);
       if (Math.abs(nextVid.currentTime - targetIn) > 0.08) {
         try {
@@ -703,9 +802,7 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
   useEffect(() => {
     const pipVid = pipVideoElRef.current;
     if (!pipVid) return;
-    const isImageOverlay =
-      Boolean(activeOverlayClip?.mediaUrl?.startsWith('data:image')) ||
-      /\.(png|jpe?g|webp|gif|bmp|svg)$/i.test(activeOverlayClip?.name || '');
+    const isImageOverlay = isImageMediaClip(activeOverlayClip);
     const pipUrl = isImageOverlay ? '' : activeOverlayClip?.mediaUrl || '';
     if (pipUrl !== loadedPipUrl) {
       setLoadedPipUrl(pipUrl);
@@ -731,14 +828,16 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
     const pipElapsed = Math.max(0, playheadSec - activeOverlayClip.startTime);
     const { targetMediaTime: pipTargetTime, instantaneousRate: pipSpd } =
       sampleSourceTimeWithSpeedCurve(activeOverlayClip, pipElapsed);
-    if (Math.abs(pipVid.playbackRate - pipSpd) > 0.01) {
-      pipVid.playbackRate = pipSpd;
-    }
+    applySafeMediaPlaybackRate(
+      pipVid,
+      (pipSpd || 1) * monitorSpeed,
+      activeOverlayClip.keepPitch !== false
+    );
     const pipVol = Math.max(0, Math.min(1, (activeOverlayClip.volume ?? 100) / 100));
     pipVid.muted = Boolean(videoTrackMuted || activeOverlayClip.muted || pipVol <= 0.001);
     pipVid.volume = pipVol;
-    const pipTol = isPlaying ? 0.3 : 0.08;
-    if (Math.abs(pipVid.currentTime - pipTargetTime) > pipTol) {
+    const pipTol = isPlaying ? Math.max(0.45, 0.35 * monitorSpeed) : 0.08;
+    if (!pipVid.seeking && Math.abs(pipVid.currentTime - pipTargetTime) > pipTol) {
       try {
         pipVid.currentTime = pipTargetTime;
       } catch {
@@ -750,14 +849,24 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
     } else if (!isPlaying && !pipVid.paused) {
       pipVid.pause();
     }
-  }, [playheadSec, isPlaying, activeOverlayClip, overlayTrackHidden, videoTrackMuted, loadedPipUrl]);
+  }, [playheadSec, isPlaying, activeOverlayClip, overlayTrackHidden, videoTrackMuted, loadedPipUrl, monitorSpeed]);
 
-  // Preload and cache active video clip thumbnail immediately to eliminate any black flicker
+  // Preload and cache active clip thumbnail or image mediaUrl immediately and report image dimensions
   useEffect(() => {
     if (activeVideoClip?.thumbnailUrl) {
       getOrLoadMediaImage(activeVideoClip.thumbnailUrl);
     }
-  }, [activeVideoClip?.thumbnailUrl]);
+    if (activeVideoClip && isImageMediaClip(activeVideoClip) && activeVideoClip.mediaUrl) {
+      const targetUrl = activeVideoClip.mediaUrl;
+      getOrLoadMediaImage(targetUrl, (natW, natH) => {
+        if (natW > 0 && natH > 0 && lastAutoDetectedUrlRef.current !== targetUrl) {
+          lastAutoDetectedUrlRef.current = targetUrl;
+          const detected = detectAspectRatioFromDimensions(natW, natH) as AspectRatioOption;
+          onDetectedClipDimensions?.(activeVideoClip.id, natW, natH, detected);
+        }
+      });
+    }
+  }, [activeVideoClip, onDetectedClipDimensions]);
 
   // Continuous 60-FPS video frame repaint while playing a real video clip
   useEffect(() => {
@@ -774,7 +883,10 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
   // Sync hidden <video> time, speed, and audio volume
   useEffect(() => {
     const vid = videoElRef.current;
-    if (!vid || !activeVideoClip?.mediaUrl) return;
+    if (!vid || !activeVideoClip?.mediaUrl || isImageMediaClip(activeVideoClip)) {
+      prevPlayheadSecRef.current = playheadSec;
+      return;
+    }
 
     const clipElapsed = Math.max(0, playheadSec - activeVideoClip.startTime);
     const isFrozen = Boolean(activeVideoClip.isFrozenFrame);
@@ -783,8 +895,13 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
 
     const voiceFx = activeVideoClip.voiceEffect || activeVideoClip.voiceChanger || 'none';
     const voicePitchMult = voiceFx === 'chipmunk' ? 1.32 : voiceFx === 'deep' ? 0.82 : 1.0;
-    const rate = (curvedBaseSpeed || 1) * voicePitchMult * monitorSpeed;
-    applySafeMediaPlaybackRate(vid, rate, activeVideoClip.keepPitch !== false && voiceFx === 'none');
+    const effectiveRate = Math.max(
+      0.25,
+      Math.min(4.0, (curvedBaseSpeed || 1) * voicePitchMult * monitorSpeed)
+    );
+    const preservePitch = activeVideoClip.keepPitch !== false && voiceFx === 'none';
+    desiredVideoRateRef.current = { rate: effectiveRate, preservePitch };
+    applySafeMediaPlaybackRate(vid, effectiveRate, preservePitch);
 
     const interpolated = interpolateClipAtPlayhead(activeVideoClip, playheadSec);
     let vol = (interpolated.volume ?? 100) / 100;
@@ -844,10 +961,15 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
         ? Math.max(0, Math.min(rawOffset, Math.max(0, vid.duration - 0.04)))
         : Math.max(0, rawOffset);
 
+    const playheadJump = Math.abs(playheadSec - prevPlayheadSecRef.current);
+    prevPlayheadSecRef.current = playheadSec;
+    const isDiscontinuousSeek = playheadJump > Math.max(0.35, 0.25 * effectiveRate);
+
     const isExportPlaying = vid.dataset.exportPlaying === 'true';
     if ((isPlaying || isExportPlaying) && !isFrozen) {
-      // During active playback, never force seek if deviation is within smooth drift tolerance (< 2.0s).
-      if (Math.abs(vid.currentTime - targetOffset) > 2.0) {
+      // During continuous RAF playback, guard against seek-snap stutters; only snap immediately on user scrub jumps.
+      const driftTolerance = isDiscontinuousSeek ? 0.12 : Math.max(2.0, effectiveRate * 1.25);
+      if (!vid.seeking && Math.abs(vid.currentTime - targetOffset) > driftTolerance) {
         try {
           vid.currentTime = Math.max(0.001, targetOffset);
         } catch {
@@ -856,7 +978,7 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
       }
     } else {
       // When paused, scrubbing, or frozen frame, perform precise seek
-      if (Math.abs(vid.currentTime - targetOffset) > 0.04) {
+      if (!vid.seeking && Math.abs(vid.currentTime - targetOffset) > 0.04) {
         try {
           vid.currentTime = Math.max(0.001, targetOffset);
         } catch {
@@ -927,7 +1049,7 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
       const envPulse = 0.65 + 0.35 * Math.abs(Math.cos(playheadSec * 11.2));
       webAudioEngine.reportExternalAudioLevel(Math.round(vol * 82 * envPulse));
     }
-    if (Math.abs(aud.currentTime - targetTime) > 0.22) {
+    if (!aud.seeking && Math.abs(aud.currentTime - targetTime) > 0.22) {
       try {
         aud.currentTime = targetTime;
       } catch {
@@ -1012,7 +1134,7 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
         speed * voicePitchMult * monitorSpeed,
         clip.keepPitch !== false && vFx === 'none'
       );
-      if (Math.abs(el.currentTime - targetTime) > 0.25) {
+      if (!el.seeking && Math.abs(el.currentTime - targetTime) > 0.25) {
         try {
           el.currentTime = targetTime;
         } catch {
@@ -1206,7 +1328,8 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
         : 'none');
 
     const currentBgKey = `${w}x${h}:${playheadSec.toFixed(3)}:${activeVideoClip?.id || 'none'}:${
-      activeVideoClip?.posX || 0
+      activeVideoClip?.mediaUrl || ''
+    }:${activeVideoClip?.posX || 0
     }:${activeVideoClip?.posY || 0}:${activeVideoClip?.scale ?? 100}:${
       activeVideoClip?.rotation || 0
     }:${activeVideoClip?.cropLeft || 0}:${activeVideoClip?.cropTop || 0}:${
@@ -1286,9 +1409,7 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
 
       const vid = videoElRef.current;
       const nextVid = nextVideoElRef.current;
-      const isMainV1ImageClip =
-        Boolean(activeVideoClip.mediaUrl?.startsWith('data:image')) ||
-        /\.(png|jpe?g|webp|gif|bmp|svg)$/i.test(activeVideoClip.name || '');
+      const isMainV1ImageClip = isImageMediaClip(activeVideoClip);
 
       const hasRealVideoFrame = Boolean(
         !isMainV1ImageClip && activeVideoClip.mediaUrl && vid && vid.readyState >= 2 && vid.videoWidth > 0
@@ -1340,11 +1461,16 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
           ? lastValidVideoFrameCanvasRef.current
           : null;
 
-      const fallbackThumbImg = getOrLoadMediaImage(
-        activeVideoClip.thumbnailUrl ||
-          activeVideoClip.thumbnailDataUrl ||
-          (isMainV1ImageClip ? activeVideoClip.mediaUrl : undefined)
-      );
+      const primaryImageSource = isMainV1ImageClip
+        ? getOrLoadMediaImage(activeVideoClip.mediaUrl)
+        : null;
+      const fallbackThumbImg =
+        primaryImageSource ||
+        getOrLoadMediaImage(
+          activeVideoClip.thumbnailUrl ||
+            activeVideoClip.thumbnailDataUrl ||
+            (isMainV1ImageClip ? activeVideoClip.mediaUrl : undefined)
+        );
 
       const drawableMediaSource: CanvasImageSource | null =
         activeVidSource && activeVidSource.readyState >= 2
@@ -1422,11 +1548,10 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
             ? outgoingClipCanvasRef.current
             : prevVideoClip
             ? getOrLoadMediaImage(
-                prevVideoClip.thumbnailUrl ||
+                (isImageMediaClip(prevVideoClip) ? prevVideoClip.mediaUrl : undefined) ||
+                  prevVideoClip.thumbnailUrl ||
                   prevVideoClip.thumbnailDataUrl ||
-                  (prevVideoClip.mediaUrl?.startsWith('data:image')
-                    ? prevVideoClip.mediaUrl
-                    : undefined)
+                  (isImageMediaUrl(prevVideoClip.mediaUrl) ? prevVideoClip.mediaUrl : undefined)
               )
             : null
           : null;
@@ -1826,11 +1951,13 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
           pipVid.readyState >= 2 &&
           pipVid.videoWidth > 0
       );
+      const isOverlayImageClip = isImageMediaClip(activeOverlayClip);
       const pipImg = !hasPipVideoFrame
-        ? getOrLoadMediaImage(
+        ? (isOverlayImageClip ? getOrLoadMediaImage(activeOverlayClip.mediaUrl) : null) ||
+          getOrLoadMediaImage(
             activeOverlayClip.thumbnailUrl ||
               activeOverlayClip.thumbnailDataUrl ||
-              (activeOverlayClip.mediaUrl?.startsWith('data:image') ||
+              (isImageMediaUrl(activeOverlayClip.mediaUrl) ||
               activeOverlayClip.mediaUrl?.startsWith('blob:')
                 ? activeOverlayClip.mediaUrl
                 : undefined)
@@ -1848,11 +1975,12 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
         ? pipImg.naturalHeight || h
         : activeOverlayClip.mediaHeight || h;
 
+      const ovInterp = interpolateClipAtPlayhead(activeOverlayClip, playheadSec);
       const ovDrag =
         liveDragTransform && liveDragTransform.clipId === activeOverlayClip.id
           ? liveDragTransform
           : null;
-      const ovScale = ((ovDrag ? ovDrag.scale : activeOverlayClip.scale) ?? 48) / 100;
+      const ovScale = ((ovDrag ? ovDrag.scale : ovInterp.scale) ?? 48) / 100;
       const scaledFactor = Math.min(5.0, Math.max(0.08, ovScale <= 1 ? ovScale * 0.55 : 0.55 + (ovScale - 1) * 1.1125));
       const ovMaxW = w * scaledFactor;
       const ovMaxH = h * scaledFactor;
@@ -1862,8 +1990,8 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
 
       const ovElapsed = Math.max(0, playheadSec - activeOverlayClip.startTime);
       const ovAnim = computeAnimationTransform(activeOverlayClip, playheadSec, ovElapsed, ovW, ovH);
-      const ovPosX = ovDrag ? ovDrag.posX : activeOverlayClip.posX ?? 380;
-      const ovPosY = ovDrag ? ovDrag.posY : activeOverlayClip.posY ?? -220;
+      const ovPosX = ovDrag ? ovDrag.posX : ovInterp.posX ?? activeOverlayClip.posX ?? 380;
+      const ovPosY = ovDrag ? ovDrag.posY : ovInterp.posY ?? activeOverlayClip.posY ?? -220;
       const ovCenterX = w / 2 + (ovPosX / 1920) * w + ovAnim.offsetX;
       const ovCenterY = h / 2 + (ovPosY / 1080) * h + ovAnim.offsetY;
 
@@ -1877,10 +2005,10 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
 
       ctx.globalAlpha = Math.max(
         0,
-        Math.min(1, ((activeOverlayClip.opacity ?? 100) / 100) * ovAnim.alphaMult)
+        Math.min(1, ((ovInterp.opacity ?? activeOverlayClip.opacity ?? 100) / 100) * ovAnim.alphaMult)
       );
       ctx.translate(ovCenterX, ovCenterY);
-      const ovRotDeg = (activeOverlayClip.rotation || 0) + ovAnim.rotDeg;
+      const ovRotDeg = (ovInterp.rotation ?? activeOverlayClip.rotation ?? 0) + ovAnim.rotDeg;
       if (ovRotDeg !== 0) {
         ctx.rotate((ovRotDeg * Math.PI) / 180);
       }
@@ -3455,7 +3583,10 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
 
       {/* Top Player Header Bar + ≡ Hamburger Menu (Desktop only, hidden on mobile for edge-to-edge canvas) */}
       {!hideTopBar && !isMobile && (
-        <div className="flex items-center justify-between px-3 h-7 border-b border-[#2B2B30] shrink-0 relative">
+        <div
+          ref={playerMenuContainerRef}
+          className="flex items-center justify-between px-3 h-7 border-b border-[#2B2B30] shrink-0 relative"
+        >
           <span className="text-[11px] font-medium text-[#D4D4D8] truncate">
             Trình phát-Dòng thời gian 01
           </span>
@@ -3824,9 +3955,17 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
               muted={Boolean(videoTrackMuted || activeVideoClip?.muted)}
               onLoadedMetadata={(e) => {
                 const vid = e.currentTarget;
+                applySafeMediaPlaybackRate(
+                  vid,
+                  desiredVideoRateRef.current.rate,
+                  desiredVideoRateRef.current.preservePitch
+                );
                 if (activeVideoClip) {
                   const clipElapsed = Math.max(0, playheadSec - activeVideoClip.startTime);
-                  const rawOffset = (activeVideoClip.sourceIn || 0) + clipElapsed * (activeVideoClip.speed || 1);
+                  const { targetMediaTime: rawOffset } = sampleSourceTimeWithSpeedCurve(
+                    activeVideoClip,
+                    clipElapsed
+                  );
                   const targetOffset =
                     Number.isFinite(vid.duration) && vid.duration > 0
                       ? Math.max(0, Math.min(rawOffset, Math.max(0, vid.duration - 0.04)))
@@ -3866,12 +4005,26 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
                 }
                 setVideoFrameReadyTick((t) => t + 1);
               }}
-              onLoadedData={() => setVideoFrameReadyTick((t) => t + 1)}
+              onLoadedData={(e) => {
+                applySafeMediaPlaybackRate(
+                  e.currentTarget,
+                  desiredVideoRateRef.current.rate,
+                  desiredVideoRateRef.current.preservePitch
+                );
+                setVideoFrameReadyTick((t) => t + 1);
+              }}
               onCanPlay={() => setVideoFrameReadyTick((t) => t + 1)}
               onCanPlayThrough={() => setVideoFrameReadyTick((t) => t + 1)}
               onSeeked={() => setVideoFrameReadyTick((t) => t + 1)}
               onTimeUpdate={() => setVideoFrameReadyTick((t) => t + 1)}
-              onPlaying={() => setVideoFrameReadyTick((t) => t + 1)}
+              onPlaying={(e) => {
+                applySafeMediaPlaybackRate(
+                  e.currentTarget,
+                  desiredVideoRateRef.current.rate,
+                  desiredVideoRateRef.current.preservePitch
+                );
+                setVideoFrameReadyTick((t) => t + 1);
+              }}
             />
 
             {/* Pre-buffer Next Video Element for gapless concat */}
@@ -4274,15 +4427,18 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
         <div className="flex items-center gap-1.5">
           <button
             type="button"
+            data-testid="canvas-monitor-speed-btn"
             onClick={() => {
               const order = [0.5, 1, 1.5, 2] as const;
-              const next = order[(order.indexOf(monitorSpeed) + 1) % order.length];
-              setMonitorSpeed(next);
+              const currentIdx = order.findIndex((r) => Math.abs(r - monitorSpeed) < 0.05);
+              const next = order[((currentIdx >= 0 ? currentIdx : 1) + 1) % order.length];
+              setInternalMonitorSpeed(next);
+              onPlaybackRateChange?.(next);
               flashShuttleHud(`Monitor ${next}x`);
             }}
             title="Tốc độ xem thử trên Player (0.5x / 1x / 1.5x / 2x - không làm đổi dữ liệu clip)"
             className={`px-1.5 py-0.5 text-[10px] font-mono font-semibold rounded border cursor-pointer transition-colors ${
-              monitorSpeed !== 1
+              Math.abs(monitorSpeed - 1) > 0.01
                 ? 'bg-[#00CAE0]/20 border-[#00CAE0] text-[#00CAE0]'
                 : 'bg-[#1C1D22] border-[#2A2C34] text-[#9CA3AF] hover:text-white'
             }`}
@@ -4290,7 +4446,7 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
             {monitorSpeed}x
           </button>
           {/* Player Zoom Selector */}
-          <div className="relative">
+          <div ref={zoomMenuContainerRef} className="relative">
             <button
               type="button"
               onClick={() => {
@@ -4326,7 +4482,7 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
           </div>
 
           {/* Preview Quality Selector */}
-          <div className="relative">
+          <div ref={qualityMenuContainerRef} className="relative">
             <button
               type="button"
               onClick={() => {
@@ -4369,7 +4525,7 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
           </div>
 
           {/* Expanded 11-Format Cinema & Social Aspect Ratio Selector (Defaults to 'Tỉ lệ' -> 'Tỉ lệ gốc') */}
-          <div className="relative">
+          <div ref={ratioMenuContainerRef} className="relative">
             <button
               type="button"
               data-testid="canvas-aspect-ratio-btn"

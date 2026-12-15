@@ -7,7 +7,11 @@ import type {
   TransitionPresetType,
   VisualEffectType,
 } from './timelineEngine';
-import { FILTER_CATALOG } from './visualCatalog';
+import {
+  FILTER_CATALOG,
+  TRANSITION_CATALOG,
+  VISUAL_EFFECT_CATALOG,
+} from './visualCatalog';
 
 const FILTER_CSS_MAP: Record<string, string> = Object.fromEntries(
   FILTER_CATALOG.map((f) => [f.id, f.cssFilter === 'none' ? '' : f.cssFilter])
@@ -1195,6 +1199,41 @@ export function renderVisualEffectOverlay(
     ctx.fillStyle = spot;
     ctx.fillRect(0, 0, w, h);
     ctx.restore();
+  } else if (effectiveVisualEffect === 'anamorphic_flare') {
+    ctx.save();
+    ctx.globalCompositeOperation = 'screen';
+    const flareY = h * (0.38 + Math.sin(playheadSec * 1.4) * 0.04);
+    const streakH = Math.max(8, h * 0.06);
+    const streak = ctx.createLinearGradient(0, flareY, w, flareY);
+    streak.addColorStop(0, 'rgba(14, 165, 233, 0)');
+    streak.addColorStop(0.28, 'rgba(56, 189, 248, 0.38)');
+    streak.addColorStop(0.5, 'rgba(224, 242, 254, 0.62)');
+    streak.addColorStop(0.72, 'rgba(56, 189, 248, 0.38)');
+    streak.addColorStop(1, 'rgba(14, 165, 233, 0)');
+    ctx.fillStyle = streak;
+    ctx.fillRect(0, flareY - streakH / 2, w, streakH);
+    ctx.restore();
+  } else if (effectiveVisualEffect === 'vhs_tracking') {
+    ctx.save();
+    const bandY = ((playheadSec * 95) % Math.max(1, h - 24 * dpiScale));
+    const bandH = Math.max(10, 18 * dpiScale);
+    ctx.fillStyle = 'rgba(6, 182, 212, 0.22)';
+    ctx.fillRect(0, bandY, w, bandH * 0.45);
+    ctx.fillStyle = 'rgba(236, 72, 153, 0.22)';
+    ctx.fillRect(0, bandY + bandH * 0.45, w, bandH * 0.55);
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.16)';
+    ctx.fillRect(0, (bandY + bandH * 0.3) % h, w, Math.max(1, 2 * dpiScale));
+    ctx.restore();
+  } else if (effectiveVisualEffect === 'film_gate') {
+    ctx.save();
+    const barH = Math.round(h * 0.085);
+    ctx.fillStyle = '#09090B';
+    ctx.fillRect(0, 0, w, barH);
+    ctx.fillRect(0, h - barH, w, barH);
+    ctx.strokeStyle = 'rgba(245, 158, 11, 0.28)';
+    ctx.lineWidth = Math.max(1.5, 2 * dpiScale);
+    ctx.strokeRect(4 * dpiScale, barH, w - 8 * dpiScale, h - barH * 2);
+    ctx.restore();
   }
 }
 
@@ -1923,4 +1962,143 @@ export function resolveVerticalSubtitleLanes(
     result[item.id] = item.centerY;
   }
   return result;
+}
+
+const FILTER_ALIAS_MAP: Record<string, string> = {
+  noir: 'bw',
+  noir_bw: 'bw',
+  leica_mono: 'bw',
+  ilford_hp5: 'vintage',
+  silver_selenium: 'cool',
+  food_warm: 'warm',
+  original: 'none',
+};
+
+const TRANSITION_ALIAS_MAP: Record<string, string> = {
+  overlay: 'cross_dissolve',
+  dissolve: 'cross_dissolve',
+  slide: 'slide_left',
+  camera: 'zoom_in',
+  light_flash: 'white_flash',
+  glitch: 'glitch_transition',
+};
+
+const VISUAL_EFFECT_ALIAS_MAP: Record<string, string> = {
+  laser_body: 'neon_outline',
+  neon_aura: 'neon_glow',
+};
+
+const CAMERA_MOTION_EFFECT_IDS = new Set([
+  'shake',
+  'bass_impact',
+  'zoom_pulse',
+  'ken_burns',
+  'dolly_zoom',
+  'anamorphic_flare',
+  'vhs_tracking',
+  'film_gate',
+]);
+
+export function validateFilterPreset(filterId: string | undefined): {
+  valid: boolean;
+  normalizedId: string;
+  cssFilter: string;
+  catalogEntry: (typeof FILTER_CATALOG)[number] | null;
+} {
+  const raw = (filterId || 'none').trim();
+  const canonical = FILTER_ALIAS_MAP[raw] || raw;
+  const direct = FILTER_CATALOG.find((f) => f.id === raw);
+  const entry = direct || FILTER_CATALOG.find((f) => f.id === canonical) || null;
+  const cssFilter = FILTER_CSS_MAP[raw] ?? FILTER_CSS_MAP[canonical] ?? '';
+  return {
+    valid: Boolean(entry || raw in FILTER_CSS_MAP || raw === 'none'),
+    normalizedId: entry ? entry.id : raw in FILTER_CSS_MAP ? raw : 'none',
+    cssFilter,
+    catalogEntry: entry,
+  };
+}
+
+export function validateTransitionPreset(
+  transitionId: string | undefined,
+  durationSec?: number
+): {
+  valid: boolean;
+  normalizedId: string;
+  clampedDurationSec: number;
+  catalogEntry: (typeof TRANSITION_CATALOG)[number] | null;
+} {
+  const raw = (transitionId || 'none').trim();
+  const canonical = TRANSITION_ALIAS_MAP[raw] || raw;
+  const entry =
+    TRANSITION_CATALOG.find((t) => t.id === raw) ||
+    TRANSITION_CATALOG.find((t) => t.id === canonical) ||
+    null;
+  const fallbackDur = entry?.dur ?? 0.6;
+  const clampedDurationSec = Number(
+    Math.max(0.15, Math.min(3.0, Number.isFinite(durationSec) && (durationSec || 0) > 0 ? durationSec! : fallbackDur)).toFixed(2)
+  );
+  return {
+    valid: Boolean(entry),
+    normalizedId: entry ? entry.id : 'none',
+    clampedDurationSec,
+    catalogEntry: entry,
+  };
+}
+
+export function validateVisualEffectPreset(effectId: string | undefined): {
+  valid: boolean;
+  normalizedId: string;
+  hasCameraMotion: boolean;
+  hasOverlay: boolean;
+  catalogEntry: (typeof VISUAL_EFFECT_CATALOG)[number] | null;
+} {
+  const raw = (effectId || 'none').trim();
+  const canonical = VISUAL_EFFECT_ALIAS_MAP[raw] || raw;
+  const entry =
+    VISUAL_EFFECT_CATALOG.find((fx) => fx.id === raw) ||
+    VISUAL_EFFECT_CATALOG.find((fx) => fx.id === canonical) ||
+    null;
+  const normalizedId = entry ? entry.id : 'none';
+  return {
+    valid: Boolean(entry),
+    normalizedId,
+    hasCameraMotion: CAMERA_MOTION_EFFECT_IDS.has(normalizedId),
+    hasOverlay: normalizedId !== 'none',
+    catalogEntry: entry,
+  };
+}
+
+export function resolveColorGradeSummary(
+  clip: TimelineClip,
+  globalAdjustments?: GlobalAdjustmentLayer | null,
+  track3AdjustClip?: TimelineClip | null
+): {
+  hasAnyGrade: boolean;
+  cssFilter: string;
+  hasPixelGrading: boolean;
+  hasVignetteOrTint: boolean;
+  normalizedFilterId: string;
+} {
+  const filterInfo = validateFilterPreset(
+    clip.filterPreset || track3AdjustClip?.filterPreset || 'none'
+  );
+  const cssFilter = buildClipCanvasFilterString(clip, globalAdjustments, track3AdjustClip);
+  const hasPixelGrading = hasClipPixelColorGrading(clip, track3AdjustClip);
+  const totalVignette =
+    (clip.vignette || 0) +
+    (globalAdjustments?.enabled ? globalAdjustments.vignette : 0) +
+    (track3AdjustClip?.vignette || 0);
+  const totalTint = (clip.tint || 0) + (track3AdjustClip?.tint || 0);
+  const hasVignetteOrTint =
+    Math.abs(totalVignette) > 0.001 ||
+    Math.abs(totalTint) >= 2 ||
+    Boolean(clip.relightEnabled && clip.relightMode && clip.relightMode !== 'none');
+
+  return {
+    hasAnyGrade: Boolean(cssFilter || hasPixelGrading || hasVignetteOrTint),
+    cssFilter,
+    hasPixelGrading,
+    hasVignetteOrTint,
+    normalizedFilterId: filterInfo.normalizedId,
+  };
 }

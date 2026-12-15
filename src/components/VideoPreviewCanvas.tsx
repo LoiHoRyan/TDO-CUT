@@ -2148,6 +2148,11 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
             lines.push(cur);
           }
           const activeLines = lines.length > 0 ? lines : [textStr];
+          const lsPx = (itemClip.letterSpacing ?? 0) * dpiScale;
+          const ctxWithSpacing = ctx as CanvasRenderingContext2D & { letterSpacing?: string };
+          if ('letterSpacing' in ctx && Math.abs(lsPx) > 0.05) {
+            ctxWithSpacing.letterSpacing = `${lsPx.toFixed(1)}px`;
+          }
           let maxLineW = Math.max(...activeLines.map((l) => ctx.measureText(l).width));
 
           // Auto-scale font size down if text exceeds viewport width
@@ -2161,7 +2166,8 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
             maxLineW = Math.max(...activeLines.map((l) => ctx.measureText(l).width));
           }
 
-          const lineHeight = Math.round(activeFontSize * 1.25);
+          const lineHeightMult = Math.max(0.8, Math.min(2.5, itemClip.lineHeight ?? 1.25));
+          const lineHeight = Math.round(activeFontSize * lineHeightMult);
           const totalTextH = activeLines.length * lineHeight;
           const padX = Math.round(14 * dpiScale);
           const padY = Math.round(8 * dpiScale);

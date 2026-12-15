@@ -72,6 +72,7 @@ import {
 } from '../utils/timelineEngine';
 import {
   SFX_LIBRARY,
+  AUDIO_EQ_PRESETS,
   webAudioEngine,
 } from '../utils/webAudioSynthesizer';
 import {
@@ -5097,6 +5098,101 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                 >
                   Tăng cực đại (200%)
                 </button>
+              </div>
+
+              {/* 3-Band Equalizer & Auto-Ducking */}
+              <div className={`p-3 rounded-2xl border space-y-2.5 ${
+                isLight ? 'bg-slate-50 border-[#CBD5E1]' : 'bg-white/5 border-white/10'
+              }`}>
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-bold">Equalizer 3 Băng Tần</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (onBatchUpdateClipProps) {
+                        onBatchUpdateClipProps({ eqLowDb: 0, eqMidDb: 0, eqHighDb: 0 });
+                      } else {
+                        onUpdateClipProp('eqLowDb', 0);
+                        onUpdateClipProp('eqMidDb', 0);
+                        onUpdateClipProp('eqHighDb', 0);
+                      }
+                    }}
+                    className="text-[10px] text-[#00CAE0] font-semibold cursor-pointer"
+                  >
+                    Đặt lại 0dB
+                  </button>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {AUDIO_EQ_PRESETS.map((preset) => {
+                    const isPresetActive =
+                      (currentClip.eqLowDb ?? 0) === preset.lowDb &&
+                      (currentClip.eqMidDb ?? 0) === preset.midDb &&
+                      (currentClip.eqHighDb ?? 0) === preset.highDb;
+                    return (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        onClick={() => {
+                          if (onBatchUpdateClipProps) {
+                            onBatchUpdateClipProps({
+                              eqLowDb: preset.lowDb,
+                              eqMidDb: preset.midDb,
+                              eqHighDb: preset.highDb,
+                            });
+                          } else {
+                            onUpdateClipProp('eqLowDb', preset.lowDb);
+                            onUpdateClipProp('eqMidDb', preset.midDb);
+                            onUpdateClipProp('eqHighDb', preset.highDb);
+                          }
+                        }}
+                        className={`px-2 py-1 rounded-lg text-[10px] font-semibold border cursor-pointer ${
+                          isPresetActive
+                            ? 'bg-[#00CAE0]/20 border-[#00CAE0] text-[#00CAE0]'
+                            : isLight
+                            ? 'bg-white border-slate-200 text-slate-600'
+                            : 'bg-[#12131A] border-white/10 text-[#CBD5E1]'
+                        }`}
+                      >
+                        {preset.label}
+                      </button>
+                    );
+                  })}
+                </div>
+                {(
+                  [
+                    { key: 'eqLowDb', label: 'Bass' },
+                    { key: 'eqMidDb', label: 'Mid' },
+                    { key: 'eqHighDb', label: 'Treble' },
+                  ] as const
+                ).map((band) => {
+                  const val = currentClip[band.key] ?? 0;
+                  return (
+                    <div key={band.key} className="flex items-center gap-2">
+                      <span className="text-[10.5px] text-[#94A3B8] w-12 shrink-0">{band.label}</span>
+                      <input
+                        type="range"
+                        min={-12}
+                        max={12}
+                        step={0.5}
+                        value={val}
+                        onChange={(e) => onUpdateClipProp(band.key, Number(e.target.value))}
+                        className="flex-1 accent-[#00CAE0] h-1.5"
+                      />
+                      <span className="text-[10px] font-mono w-11 text-right">
+                        {val > 0 ? `+${val}` : val}dB
+                      </span>
+                    </div>
+                  );
+                })}
+                <label className="flex items-center justify-between pt-1 border-t border-white/10 cursor-pointer">
+                  <span className="text-[11px] font-medium">Tự động giảm nhạc nền (Ducking)</span>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(currentClip.audioDucking)}
+                    onChange={(e) => onUpdateClipProp('audioDucking', e.target.checked)}
+                    className="accent-[#00CAE0]"
+                  />
+                </label>
               </div>
             </div>
           </div>

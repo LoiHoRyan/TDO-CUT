@@ -188,6 +188,8 @@ interface MultiTrackTimelineProps {
   onRippleTrimRange?: (mode: 'keep_inside' | 'ripple_delete_inside') => void;
   onRemoveDeadAirSilence?: () => void;
   onSyncClipsToBeats?: () => void;
+  soloTrackIdx?: number | null;
+  onSoloTrackChange?: (idx: number | null) => void;
   language?: 'vi' | 'en';
   themeMode?: 'light' | 'dark';
 }
@@ -300,6 +302,8 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
   onRippleTrimRange,
   onRemoveDeadAirSilence,
   onSyncClipsToBeats,
+  soloTrackIdx: controlledSoloTrackIdx,
+  onSoloTrackChange,
   language = 'vi',
   themeMode = 'dark',
 }) => {
@@ -360,7 +364,13 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
   } | null>(null);
 
   const [draggingPlayhead, setDraggingPlayhead] = useState(false);
-  const [soloTrackIdx, setSoloTrackIdx] = useState<number | null>(null);
+  const [localSoloTrackIdx, setLocalSoloTrackIdx] = useState<number | null>(null);
+  const soloTrackIdx =
+    controlledSoloTrackIdx !== undefined ? controlledSoloTrackIdx : localSoloTrackIdx;
+  const setSoloTrackIdx = (next: number | null) => {
+    setLocalSoloTrackIdx(next);
+    onSoloTrackChange?.(next);
+  };
   const [razorHoverSec, setRazorHoverSec] = useState<number | null>(null);
   const [timelineScrollLeft, setTimelineScrollLeft] = useState(0);
   const [timelineViewportWidth, setTimelineViewportWidth] = useState(1440);
@@ -2405,7 +2415,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
                           </button>
                           <button
                             type="button"
-                            onClick={() => setSoloTrackIdx((prev) => (prev === tIdx ? null : tIdx))}
+                            onClick={() => setSoloTrackIdx(soloTrackIdx === tIdx ? null : tIdx)}
                             title={`Solo ${track.label} (Tập trung tầng này)`}
                             className={`px-1 rounded text-[8.5px] font-bold cursor-pointer ${
                               soloTrackIdx === tIdx

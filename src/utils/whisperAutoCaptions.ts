@@ -693,3 +693,61 @@ export async function synthesizeCaptionToAudioClip(
     speed: preset.rate,
   };
 }
+
+/**
+ * Wraps long subtitle lines cleanly at word boundaries to fit vertical/horizontal safe areas.
+ */
+export function wrapSubtitleLinesByMaxChars(text: string, maxCharsPerLine: number = 32): string {
+  const limit = Math.max(8, Math.min(80, Math.round(maxCharsPerLine)));
+  const clean = text.replace(/\r?\n/g, ' ').replace(/\s+/g, ' ').trim();
+  if (!clean || clean.length <= limit) return clean;
+
+  const words = clean.split(' ');
+  const lines: string[] = [];
+  let current = '';
+  for (const w of words) {
+    if (!current) {
+      current = w;
+    } else if (current.length + 1 + w.length <= limit) {
+      current += ` ${w}`;
+    } else {
+      lines.push(current);
+      current = w;
+    }
+  }
+  if (current) lines.push(current);
+  return lines.join('\n');
+}
+
+/**
+ * Batch search-and-replace across all subtitle clips on the timeline cleanly.
+ */
+export function searchAndReplaceSubtitles(
+  clips: TimelineClip[],
+  searchText: string,
+  replaceText: string,
+  caseSensitive: boolean = false
+): { clips: TimelineClip[]; replacedCount: number } {
+  const needle = searchText.trim();
+  if (!needle) return { clips, replacedCount: 0 };
+
+  const escaped = needle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const regex = new RegExp(escaped, caseSensitive ? 'g' : 'gi');
+  let replacedCount = 0;
+
+  const updated = clips.map((clip) => {
+    if (!clip.subtitleText) return clip;
+    const nextText = clip.subtitleText.replace(regex, () => {
+      replacedCount++;
+      return replaceText;
+    });
+    if (nextText === clip.subtitleText) return clip;
+    return {
+      ...clip,
+      subtitleText: nextText,
+      name: nextText.slice(0, 32) || clip.name,
+    };
+  });
+
+  return { clips: updated, replacedCount };
+}

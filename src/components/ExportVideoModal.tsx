@@ -1939,7 +1939,7 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
 
   if (!isOpen) return null;
 
-  const effectiveCoverUrl = coverDataUrl || localCapturedCoverUrl;
+  const effectiveCoverUrl = localCapturedCoverUrl || coverDataUrl;
 
   const handleCaptureCoverFrame = () => {
     const cvs = canvasRef.current;
@@ -1954,6 +1954,12 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
       }
     }
     onCaptureCover?.();
+  };
+
+  const handleResetCoverFrame = () => {
+    setLocalCapturedCoverUrl(null);
+    setCoverTextOverlay(isEn ? 'Enter text' : 'Nhập văn bản');
+    setCoverTemplateColor('#00CAE0');
   };
 
   const activeV1Clips = collectSequentialExportVideoClips(clips);
@@ -2099,14 +2105,14 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
       : 'TDO_CUT_Video'
   ).replace(/\s+/g, '_');
 
-  const downloadSidecarBlob = (filename: string, content: string, mimeType: string) => {
-    const blob = new Blob([content], { type: mimeType });
+  const downloadSidecarBlob = (filename: string, content: Blob | string, mimeType: string = 'text/plain;charset=utf-8') => {
+    const blob = content instanceof Blob ? content : new Blob([content], { type: mimeType });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
     a.download = filename;
     a.click();
-    URL.revokeObjectURL(url);
+    setTimeout(() => URL.revokeObjectURL(url), 1500);
   };
 
   const handleExportSrtDirect = () => {
@@ -2197,12 +2203,7 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
 
     covCanvas.toBlob((blob) => {
       if (!blob) return;
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `${safeFileBaseTitle}_Cover.png`;
-      a.click();
-      setTimeout(() => URL.revokeObjectURL(url), 2000);
+      downloadSidecarBlob(`${safeFileBaseTitle}_Cover.png`, blob);
     }, 'image/png');
   };
 
@@ -4694,13 +4695,7 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
         : `#!/usr/bin/env bash\n# TDO CUT — Studio FFmpeg Export Script (${antiDetect.gpuEncoder} / -crf ${crfValue} -preset slow)\n# Project: ${title}\n\n`;
 
     const fullScript = `${header}${cmdBody}\n`;
-    const blob = new Blob([fullScript], { type: 'text/plain;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `${title.replace(/\s+/g, '_')}_TDOCut_FFmpeg.${scriptOs}`;
-    a.click();
-    URL.revokeObjectURL(url);
+    downloadSidecarBlob(`${title.replace(/\s+/g, '_')}_TDOCut_FFmpeg.${scriptOs}`, fullScript);
   };
 
   // Dedicated Mobile Export Bottom Sheet (Matching CapCut Mobile aesthetics)
@@ -5102,18 +5097,29 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
           {/* LEFT COLUMN (5 cols): Cover Preview & Thumbnail Title Overlay */}
           <div className="col-span-5 bg-[#16161B] border-r border-[#2B2B34] p-4 flex flex-col justify-between">
             <div className="space-y-3">
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-2">
                 <span className="font-semibold text-white">
                   {isEn ? 'Video Cover (Edit Cover)' : 'Ảnh bìa video (Edit Cover)'}
                 </span>
-                <button
-                  type="button"
-                  onClick={handleCaptureCoverFrame}
-                  className="flex items-center gap-1 px-2 py-1 text-[10px] font-semibold bg-[#25252E] hover:bg-[#32323E] text-[#00CAE0] border border-[#383846] rounded cursor-pointer"
-                >
-                  <ImageIcon className="w-3 h-3" />
-                  <span>{isEn ? 'Capture current frame' : 'Chụp khung hình hiện tại'}</span>
-                </button>
+                <div className="flex items-center gap-1">
+                  {localCapturedCoverUrl && (
+                    <button
+                      type="button"
+                      onClick={handleResetCoverFrame}
+                      className="px-2 py-1 text-[10px] font-medium bg-[#25252E] hover:bg-[#32323E] text-[#A1A1AA] hover:text-white border border-[#383846] rounded cursor-pointer"
+                    >
+                      {isEn ? 'Reset' : 'Đặt lại'}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={handleCaptureCoverFrame}
+                    className="flex items-center gap-1 px-2 py-1 text-[10px] font-semibold bg-[#25252E] hover:bg-[#32323E] text-[#00CAE0] border border-[#383846] rounded cursor-pointer"
+                  >
+                    <ImageIcon className="w-3 h-3" />
+                    <span>{isEn ? 'Capture current frame' : 'Chụp khung hình hiện tại'}</span>
+                  </button>
+                </div>
               </div>
 
               {/* Cover Preview Frame (Shows actual captured video frame) */}

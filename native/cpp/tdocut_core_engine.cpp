@@ -466,6 +466,15 @@ TDOCUT_API TdoMotifFrameMetrics CoreEngine_ComputeMotifMetrics(
   };
 }
 
+// Compute LUFS target linear gain multiplier (-14 / -16 / -23 LUFS targets).
+TDOCUT_API double CoreEngine_ComputeLufsGainScalar(
+    double measured_lufs,
+    double target_lufs) {
+  if (!std::isfinite(measured_lufs) || !std::isfinite(target_lufs)) return 1.0;
+  const double delta_db = std::clamp(target_lufs - measured_lufs, -18.0, 18.0);
+  return std::pow(10.0, delta_db / 20.0);
+}
+
 TDOCUT_API void CoreEngine_FreeBuffer(void* ptr) {
   if (ptr) {
     std::free(ptr);

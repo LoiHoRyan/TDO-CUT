@@ -14,6 +14,8 @@ import {
   generateCinematicCubeLut,
   computeSplitCompareClipRect,
   computeStabilizeCropScale,
+  clampPipCornerRadius,
+  generateWaveformPeaksFromChannelData,
 } from './canvasEffects.ts';
 import type { GlobalAdjustmentLayer, TimelineClip } from './timelineEngine.ts';
 import { TRANSITION_CATALOG, VISUAL_EFFECT_CATALOG } from './visualCatalog.ts';
@@ -284,4 +286,18 @@ test('computeStabilizeCropScale & removeFlicker apply calibrated optical crop an
   const flickerFixed = buildClipCanvasFilterString(makeClip({ removeFlicker: true }));
   assert.ok(flickerFixed.includes('brightness(102.0%)'));
   assert.ok(flickerFixed.includes('contrast(96.0%)'));
+});
+
+test('clampPipCornerRadius & generateWaveformPeaksFromChannelData normalize bounds safely', () => {
+  assert.equal(clampPipCornerRadius(200, 100, 80), 50, 'Radius caps at half smallest dimension');
+  assert.equal(clampPipCornerRadius(200, 100, -10), 0);
+
+  const pcm = new Float32Array(400);
+  for (let i = 0; i < 400; i++) {
+    pcm[i] = i >= 200 ? 0.8 : 0.1;
+  }
+  const peaks = generateWaveformPeaksFromChannelData(pcm, 8);
+  assert.equal(peaks.length, 8);
+  assert.ok(peaks[6] > peaks[1], 'Higher energy tail produces larger peak bar');
+  assert.equal(peaks[7], 1, 'Peak bin normalizes cleanly to 1.0');
 });

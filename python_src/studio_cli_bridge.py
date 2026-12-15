@@ -1,0 +1,883 @@
+# -*- coding: utf-8 -*-
+"""
+TDO CUT - Headless Studio CLI Bridge
+====================================
+Structured JSON-stdout CLI bridge for Electron, MCP, C#, and automated workflows:
+  - probe       : Inspect media streams/format via ffprobe
+  - scene-cut   : Detect scene cuts (PySceneDetect if installed, else FFmpeg select='gt(scene,T)')
+  - beat-detect : Detect audio beat onsets via FFmpeg PCM energy-flux analysis
+  - transcribe  : Optional faster-whisper speech-to-text wrapper with JSON capability check
+  - tts         : Optional edge-tts neural voice synthesis wrapper
+  - render      : Headless multi-track MP4 render delegating to FFmpegRenderEngine
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import importlib.util
+import json
+import math
+import re
+import shutil
+import statistics
+import subprocess
+import sys
+from array import array
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Sequence, Tuple
+
+_THIS_DIR = Path(__file__).resolve().parent
+if str(_THIS_DIR) not in sys.path:
+    sys.path.insert(0, str(_THIS_DIR))
+
+from ffmpeg_engine import (  # noqa: E402
+    ClipData,
+    FFmpegRenderEngine,
+    FFmpegValidationError,
+    _format_srt_timestamp,
+    normalize_color_space,
+)
+
+
+class BridgeCliError(RuntimeError):
+    """Structured CLI error mapped directly to JSON error envelopes."""
+
+    def __init__(self, code: str, message: str, details: Optional[Dict[str, Any]] = None):
+        super().__init__(message)
+        self.code = code
+        self.message = message
+        self.details = details or {}
+
+
+def _ok_envelope(command: str, data: Dict[str, Any], warnings: Optional[List[str]] = None) -> Dict[str, Any]:
+    return {
+        "ok": True,
+        "command": command,
+        "data": data,
+        "warnings": warnings or [],
+        "error": None,
+    }
+
+
+def _err_envelope(
+    command: str,
+    code: str,
+    message: str,
+    details: Optional[Dict[str, Any]] = None,
+    warnings: Optional[List[str]] = None,
+) -> Dict[str, Any]:
+    err_obj: Dict[str, Any] = {"code": code, "message": message}
+    if details:
+        err_obj["details"] = details
+    return {
+        "ok": False,
+        "command": command,
+        "data": None,
+        "warnings": warnings or [],
+        "error": err_obj,
+    }
+
+
+def has_python_package(module_name: str) -> bool:
+    return importlib.util.find_spec(module_name) is not None
+
+
+def _parse_fps_fraction(raw_rate: Optional[str]) -> Optional[float]:
+    if not raw_rate or raw_rate in ("0/0", "N/A"):
+        return None
+    if "/" in raw_rate:
+        num_s, den_s = raw_rate.split("/", 1)
+        try:
+            num = float(num_s)
+            den = float(den_s)
+            return round(num / den, 4) if den > 0 else None
+        except ValueError:
+            return None
+    try:
+        return round(float(raw_rate), 4)
+    except ValueError:
+        return None
+
+
+def parse_ffprobe_output(raw_json: str, media_path: str) -> Dict[str, Any]:
+    """Normalize ffprobe JSON output into a stable Studio schema."""
+    try:
+        parsed = json.loads(raw_json or "{}")
+    except json.JSONDecodeError as exc:
+        raise BridgeCliError("FFPROBE_PARSE_ERROR", f"Invalid ffprobe JSON output: {exc}") from exc
+
+    fmt = parsed.get("format") or {}
+    streams = parsed.get("streams") or []
+    video_stream = next((s for s in streams if s.get("codec_type") == "video"), None)
+    audio_stream = next((s for s in streams if s.get("codec_type") == "audio"), None)
+
+    duration_sec = 0.0
+    for cand in (
+        fmt.get("duration"),
+        video_stream.get("duration") if video_stream else None,
+        audio_stream.get("duration") if audio_stream else None,
+    ):
+        if cand is not None:
+            try:
+                duration_sec = max(0.0, float(cand))
+                break
+            except (TypeError, ValueError):
+                continue
+
+    return {
+        "path": str(media_path),
+        "format_name": fmt.get("format_name"),
+        "duration_sec": round(duration_sec, 4),
+        "size_bytes": int(fmt["size"]) if str(fmt.get("size", "")).isdigit() else None,
+        "bit_rate": int(fmt["bit_rate"]) if str(fmt.get("bit_rate", "")).isdigit() else None,
+        "has_video": video_stream is not None,
+        "has_audio": audio_stream is not None,
+        "video": (
+            {
+                "codec": video_stream.get("codec_name"),
+                "width": video_stream.get("width"),
+                "height": video_stream.get("height"),
+                "fps": _parse_fps_fraction(video_stream.get("r_frame_rate") or video_stream.get("avg_frame_rate")),
+                "pix_fmt": video_stream.get("pix_fmt"),
+                "color_space": video_stream.get("color_space"),
+                "color_transfer": video_stream.get("color_transfer"),
+                "color_primaries": video_stream.get("color_primaries"),
+            }
+            if video_stream
+            else None
+        ),
+        "audio": (
+            {
+                "codec": audio_stream.get("codec_name"),
+                "sample_rate": int(audio_stream["sample_rate"])
+                if str(audio_stream.get("sample_rate", "")).isdigit()
+                else None,
+                "channels": audio_stream.get("channels"),
+                "channel_layout": audio_stream.get("channel_layout"),
+            }
+            if audio_stream
+            else None
+        ),
+        "stream_count": len(streams),
+    }
+
+
+def _probe_duration_sec(media_path: Path, ffprobe_bin: str = "ffprobe") -> Optional[float]:
+    if shutil.which(ffprobe_bin) is None:
+        return None
+    res = subprocess.run(
+        [ffprobe_bin, *FFmpegRenderEngine.build_ffprobe_args(str(media_path))],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        check=False,
+    )
+    if res.returncode != 0 or not res.stdout.strip():
+        return None
+    try:
+        info = parse_ffprobe_output(res.stdout, str(media_path))
+        return float(info.get("duration_sec") or 0.0) or None
+    except Exception:
+        return None
+
+
+_SHOWINFO_PTS_RE = re.compile(
+    r"\[Parsed_showinfo[^\]]*\]\s+n:\s*\d+\b.*?\bpts_time:([0-9]+(?:\.[0-9]+)?)"
+)
+
+
+def build_scene_ranges(
+    cut_timestamps: Sequence[float],
+    total_duration_sec: Optional[float] = None,
+) -> List[Dict[str, Any]]:
+    """Build contiguous scene ranges [start_sec, end_sec] from sorted cut timestamps."""
+    cuts = sorted({round(float(t), 4) for t in cut_timestamps if float(t) > 0.0})
+    boundaries = [0.0, *cuts]
+    if total_duration_sec is not None and total_duration_sec > boundaries[-1] + 1e-4:
+        boundaries.append(round(float(total_duration_sec), 4))
+
+    scenes: List[Dict[str, Any]] = []
+    for idx in range(len(boundaries) - 1):
+        start_t = boundaries[idx]
+        end_t = boundaries[idx + 1]
+        if end_t > start_t + 1e-4:
+            scenes.append(
+                {
+                    "index": len(scenes) + 1,
+                    "start_sec": round(start_t, 4),
+                    "end_sec": round(end_t, 4),
+                    "duration_sec": round(end_t - start_t, 4),
+                }
+            )
+    if not scenes and total_duration_sec is not None and total_duration_sec > 0:
+        scenes.append(
+            {
+                "index": 1,
+                "start_sec": 0.0,
+                "end_sec": round(float(total_duration_sec), 4),
+                "duration_sec": round(float(total_duration_sec), 4),
+            }
+        )
+    return scenes
+
+
+def parse_ffmpeg_scene_showinfo(
+    stderr_text: str,
+    min_scene_len_sec: float = 0.5,
+    total_duration_sec: Optional[float] = None,
+) -> Dict[str, Any]:
+    """Parse FFmpeg `select='gt(scene,T)',showinfo` stderr output into deduplicated scene cuts."""
+    if min_scene_len_sec < 0 or not math.isfinite(min_scene_len_sec):
+        raise BridgeCliError("INVALID_ARGUMENT", f"min_scene_len_sec must be >= 0, got {min_scene_len_sec!r}")
+
+    raw_pts: List[float] = []
+    for line in (stderr_text or "").splitlines():
+        m = _SHOWINFO_PTS_RE.search(line)
+        if m:
+            t_sec = float(m.group(1))
+            if t_sec > 0.0:
+                raw_pts.append(round(t_sec, 4))
+
+    filtered_cuts: List[float] = []
+    last_t = 0.0
+    for t_sec in sorted(raw_pts):
+        if t_sec - last_t >= min_scene_len_sec - 1e-6:
+            filtered_cuts.append(t_sec)
+            last_t = t_sec
+
+    scenes = build_scene_ranges(filtered_cuts, total_duration_sec=total_duration_sec)
+    return {
+        "cut_timestamps_sec": filtered_cuts,
+        "scenes": scenes,
+        "scene_count": len(scenes) if scenes else (len(filtered_cuts) + 1),
+    }
+
+
+def detect_beats_from_pcm_s16le(
+    pcm_bytes: bytes,
+    sample_rate: int = 22050,
+    sensitivity: float = 1.35,
+    min_interval_sec: float = 0.25,
+    min_bpm: float = 60.0,
+    max_bpm: float = 180.0,
+) -> Dict[str, Any]:
+    """
+    Pure-Python energy-flux beat/onset detector operating on mono 16-bit signed LE PCM.
+    Designed to consume FFmpeg `pipe:1` s16le output with zero external DSP dependencies.
+    """
+    if sample_rate <= 0:
+        raise BridgeCliError("INVALID_ARGUMENT", f"sample_rate must be > 0, got {sample_rate!r}")
+    if sensitivity <= 0.5 or not math.isfinite(sensitivity):
+        raise BridgeCliError("INVALID_ARGUMENT", f"sensitivity must be > 0.5, got {sensitivity!r}")
+    if min_interval_sec < 0.05 or not math.isfinite(min_interval_sec):
+        raise BridgeCliError("INVALID_ARGUMENT", f"min_interval_sec must be >= 0.05, got {min_interval_sec!r}")
+    if min_bpm <= 0 or max_bpm <= min_bpm:
+        raise BridgeCliError("INVALID_ARGUMENT", f"Invalid BPM range [{min_bpm}, {max_bpm}].")
+
+    even_len = len(pcm_bytes) - (len(pcm_bytes) % 2)
+    if even_len == 0:
+        return {
+            "engine": "ffmpeg-pcm-energy-flux",
+            "sample_rate": sample_rate,
+            "duration_sec": 0.0,
+            "estimated_bpm": 0.0,
+            "beat_count": 0,
+            "beats": [],
+            "beat_timestamps_sec": [],
+        }
+
+    samples = array("h")
+    samples.frombytes(pcm_bytes[:even_len])
+    if sys.byteorder != "little":
+        samples.byteswap()
+
+    n_samples = len(samples)
+    duration_sec = round(n_samples / float(sample_rate), 4)
+    win_size = max(256, int(round(sample_rate * 0.046)))  # ~46ms window
+    hop_size = max(128, win_size // 2)                    # ~23ms hop
+
+    if n_samples < hop_size:
+        return {
+            "engine": "ffmpeg-pcm-energy-flux",
+            "sample_rate": sample_rate,
+            "duration_sec": duration_sec,
+            "estimated_bpm": 0.0,
+            "beat_count": 0,
+            "beats": [],
+            "beat_timestamps_sec": [],
+        }
+
+    norm_denom = 32768.0 * 32768.0
+    energies: List[float] = []
+    for start in range(0, max(1, n_samples - win_size + 1), hop_size):
+        end = min(n_samples, start + win_size)
+        acc = 0.0
+        for s in samples[start:end]:
+            acc += float(s) * float(s)
+        mean_sq = acc / float(max(1, end - start)) / norm_denom
+        energies.append(math.log1p(1000.0 * mean_sq))
+
+    if len(energies) < 3:
+        return {
+            "engine": "ffmpeg-pcm-energy-flux",
+            "sample_rate": sample_rate,
+            "duration_sec": duration_sec,
+            "estimated_bpm": 0.0,
+            "beat_count": 0,
+            "beats": [],
+            "beat_timestamps_sec": [],
+        }
+
+    flux: List[float] = [max(0.0, energies[0])]
+    for idx in range(1, len(energies)):
+        flux.append(max(0.0, energies[idx] - energies[idx - 1]))
+
+    half_win = max(4, int(round(0.28 * sample_rate / hop_size)))
+    noise_floor = 0.02
+    beats: List[Dict[str, float]] = []
+    last_beat_t = -min_interval_sec
+
+    for idx in range(1, len(flux) - 1):
+        cur = flux[idx]
+        if cur < flux[idx - 1] or cur < flux[idx + 1]:
+            continue
+        lo = max(0, idx - half_win)
+        hi = min(len(flux), idx + half_win + 1)
+        local_mean = sum(flux[lo:hi]) / float(max(1, hi - lo))
+        thresh = local_mean * sensitivity + noise_floor
+        if cur <= thresh:
+            continue
+        t_sec = round((idx * hop_size) / float(sample_rate), 3)
+        if t_sec - last_beat_t < min_interval_sec - 1e-6:
+            continue
+        strength = round(min(10.0, cur / max(1e-6, thresh)), 3)
+        beats.append({"time_sec": t_sec, "strength": strength})
+        last_beat_t = t_sec
+
+    estimated_bpm = 0.0
+    if len(beats) >= 2:
+        intervals = [
+            beats[i]["time_sec"] - beats[i - 1]["time_sec"]
+            for i in range(1, len(beats))
+            if beats[i]["time_sec"] > beats[i - 1]["time_sec"]
+        ]
+        if intervals:
+            med_ioi = statistics.median(intervals)
+            if med_ioi > 0:
+                bpm = 60.0 / med_ioi
+                while bpm < min_bpm and bpm > 0:
+                    bpm *= 2.0
+                while bpm > max_bpm:
+                    bpm /= 2.0
+                estimated_bpm = round(bpm, 1)
+
+    return {
+        "engine": "ffmpeg-pcm-energy-flux",
+        "sample_rate": sample_rate,
+        "duration_sec": duration_sec,
+        "estimated_bpm": estimated_bpm,
+        "beat_count": len(beats),
+        "beats": beats,
+        "beat_timestamps_sec": [b["time_sec"] for b in beats],
+    }
+
+
+def _require_existing_file(path_str: str) -> Path:
+    p = Path(path_str)
+    if not p.exists() or not p.is_file():
+        raise BridgeCliError("FILE_NOT_FOUND", f"Media file does not exist: {path_str}")
+    return p
+
+
+def _handle_probe(args: argparse.Namespace) -> Tuple[Dict[str, Any], List[str]]:
+    media = _require_existing_file(args.media_path)
+    if shutil.which(args.ffprobe_bin) is None:
+        raise BridgeCliError("MISSING_FFPROBE", f"ffprobe binary not found: {args.ffprobe_bin}")
+
+    res = subprocess.run(
+        [args.ffprobe_bin, *FFmpegRenderEngine.build_ffprobe_args(str(media))],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        check=False,
+    )
+    if res.returncode != 0:
+        raise BridgeCliError(
+            "FFPROBE_FAILED",
+            f"ffprobe exited with code {res.returncode}: {(res.stderr or '').strip()}",
+        )
+    return parse_ffprobe_output(res.stdout, str(media)), []
+
+
+def _handle_scene_cut(args: argparse.Namespace) -> Tuple[Dict[str, Any], List[str]]:
+    media = _require_existing_file(args.media_path)
+    threshold = float(args.threshold)
+    min_scene_len = float(args.min_scene_len)
+    if not (0.0 < threshold < 1.0):
+        raise BridgeCliError("INVALID_ARGUMENT", f"threshold must be in (0, 1), got {threshold!r}")
+    if min_scene_len < 0.0:
+        raise BridgeCliError("INVALID_ARGUMENT", f"min_scene_len must be >= 0, got {min_scene_len!r}")
+
+    warnings: List[str] = []
+    total_dur = _probe_duration_sec(media, ffprobe_bin=args.ffprobe_bin)
+
+    use_pyscenedetect = (not args.prefer_ffmpeg) and has_python_package("scenedetect")
+    if use_pyscenedetect:
+        try:
+            from scenedetect import ContentDetector, SceneManager, open_video  # type: ignore
+
+            video = open_video(str(media))
+            scene_manager = SceneManager()
+            fps = float(getattr(video, "frame_rate", 30.0) or 30.0)
+            min_frames = max(1, int(round(min_scene_len * fps)))
+            scene_manager.add_detector(
+                ContentDetector(threshold=max(5.0, min(80.0, threshold * 80.0)), min_scene_len=min_frames)
+            )
+            scene_manager.detect_scenes(video=video, show_progress=False)
+            scene_list = scene_manager.get_scene_list()
+            cuts = [round(s[0].get_seconds(), 4) for s in scene_list[1:] if s[0].get_seconds() > 0]
+            scenes = build_scene_ranges(cuts, total_duration_sec=total_dur)
+            return (
+                {
+                    "engine": "pyscenedetect",
+                    "path": str(media),
+                    "threshold": threshold,
+                    "min_scene_len_sec": min_scene_len,
+                    "cut_timestamps_sec": cuts,
+                    "scenes": scenes,
+                    "scene_count": len(scenes) if scenes else len(cuts) + 1,
+                },
+                warnings,
+            )
+        except Exception as exc:
+            warnings.append(f"PySceneDetect fallback to ffmpeg-select: {exc}")
+
+    if shutil.which(args.ffmpeg_bin) is None:
+        raise BridgeCliError("MISSING_FFMPEG", f"ffmpeg binary not found: {args.ffmpeg_bin}")
+
+    cmd = [
+        args.ffmpeg_bin,
+        "-hide_banner",
+        "-nostats",
+        "-i",
+        str(media),
+        "-vf",
+        f"select='gt(scene,{threshold:.4f})',showinfo",
+        "-f",
+        "null",
+        "-",
+    ]
+    res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, check=False)
+    if res.returncode != 0:
+        raise BridgeCliError(
+            "FFMPEG_SCENE_CUT_FAILED",
+            f"ffmpeg scene detection failed ({res.returncode}): {(res.stderr or '').strip()[-400:]}",
+        )
+
+    parsed = parse_ffmpeg_scene_showinfo(
+        res.stderr or "",
+        min_scene_len_sec=min_scene_len,
+        total_duration_sec=total_dur,
+    )
+    return (
+        {
+            "engine": "ffmpeg-select",
+            "path": str(media),
+            "threshold": threshold,
+            "min_scene_len_sec": min_scene_len,
+            **parsed,
+        },
+        warnings,
+    )
+
+
+def _handle_beat_detect(args: argparse.Namespace) -> Tuple[Dict[str, Any], List[str]]:
+    media = _require_existing_file(args.media_path)
+    if shutil.which(args.ffmpeg_bin) is None:
+        raise BridgeCliError("MISSING_FFMPEG", f"ffmpeg binary not found: {args.ffmpeg_bin}")
+
+    sample_rate = 22050
+    cmd = [
+        args.ffmpeg_bin,
+        "-v",
+        "error",
+        "-i",
+        str(media),
+        "-vn",
+        "-ac",
+        "1",
+        "-ar",
+        str(sample_rate),
+        "-f",
+        "s16le",
+        "pipe:1",
+    ]
+    res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False)
+    if res.returncode != 0:
+        raise BridgeCliError(
+            "FFMPEG_BEAT_DETECT_FAILED",
+            f"ffmpeg audio decode failed ({res.returncode}): {res.stderr.decode('utf-8', errors='replace').strip()}",
+        )
+
+    result = detect_beats_from_pcm_s16le(
+        res.stdout,
+        sample_rate=sample_rate,
+        sensitivity=float(args.sensitivity),
+        min_interval_sec=float(args.min_interval),
+        min_bpm=float(args.min_bpm),
+        max_bpm=float(args.max_bpm),
+    )
+    result["path"] = str(media)
+    return result, []
+
+
+def _handle_transcribe(args: argparse.Namespace) -> Tuple[Dict[str, Any], List[str]]:
+    available = has_python_package("faster_whisper")
+    if args.check_only:
+        return (
+            {
+                "available": available,
+                "package": "faster-whisper",
+                "engine": "faster-whisper",
+                "model": args.model,
+                "device": args.device,
+            },
+            [],
+        )
+
+    if not available:
+        raise BridgeCliError(
+            "MISSING_DEPENDENCY",
+            "Optional package 'faster-whisper' is not installed. Install with: pip install faster-whisper",
+            details={"available": False, "package": "faster-whisper"},
+        )
+
+    media = _require_existing_file(args.media_path)
+    from faster_whisper import WhisperModel  # type: ignore
+
+    model = WhisperModel(args.model, device=args.device, compute_type=args.compute_type)
+    lang = None if args.language == "auto" else args.language
+    raw_segments, info = model.transcribe(str(media), language=lang)
+    segments: List[Dict[str, Any]] = []
+    srt_lines: List[str] = []
+    for idx, seg in enumerate(raw_segments, start=1):
+        txt = (seg.text or "").strip()
+        segments.append(
+            {
+                "id": idx,
+                "start_sec": round(float(seg.start), 3),
+                "end_sec": round(float(seg.end), 3),
+                "text": txt,
+            }
+        )
+        srt_lines.append(
+            f"{idx}\n{_format_srt_timestamp(float(seg.start))} --> {_format_srt_timestamp(float(seg.end))}\n{txt}\n"
+        )
+
+    return (
+        {
+            "engine": "faster-whisper",
+            "path": str(media),
+            "model": args.model,
+            "language": getattr(info, "language", lang or "auto"),
+            "segment_count": len(segments),
+            "segments": segments,
+            "srt": "\n".join(srt_lines),
+        },
+        [],
+    )
+
+
+async def _synthesize_edge_tts(text: str, voice: str, rate: str, pitch: str, out_path: Path) -> None:
+    import edge_tts  # type: ignore
+
+    communicate = edge_tts.Communicate(text=text, voice=voice, rate=rate, pitch=pitch)
+    await communicate.save(str(out_path))
+
+
+def _handle_tts(args: argparse.Namespace) -> Tuple[Dict[str, Any], List[str]]:
+    available = has_python_package("edge_tts")
+    if args.check_only:
+        return (
+            {
+                "available": available,
+                "package": "edge-tts",
+                "engine": "edge-tts",
+                "default_voice": args.voice,
+            },
+            [],
+        )
+
+    if not available:
+        raise BridgeCliError(
+            "MISSING_DEPENDENCY",
+            "Optional package 'edge-tts' is not installed. Install with: pip install edge-tts",
+            details={"available": False, "package": "edge-tts"},
+        )
+
+    text = (args.text or "").strip()
+    if not text:
+        raise BridgeCliError("INVALID_ARGUMENT", "TTS requires non-empty --text.")
+    if not args.output:
+        raise BridgeCliError("INVALID_ARGUMENT", "TTS requires --output file path.")
+
+    out_path = Path(args.output)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        asyncio.run(_synthesize_edge_tts(text, args.voice, args.rate, args.pitch, out_path))
+    except Exception as exc:
+        raise BridgeCliError("TTS_SYNTHESIS_FAILED", f"edge-tts failed: {exc}") from exc
+
+    if not out_path.exists() or out_path.stat().st_size == 0:
+        raise BridgeCliError("TTS_EMPTY_OUTPUT", f"edge-tts produced empty output at {out_path}")
+
+    return (
+        {
+            "engine": "edge-tts",
+            "output_path": str(out_path.resolve()),
+            "voice": args.voice,
+            "rate": args.rate,
+            "pitch": args.pitch,
+            "bytes": out_path.stat().st_size,
+        },
+        [],
+    )
+
+
+def _dict_to_clip(item: Dict[str, Any], idx: int) -> ClipData:
+    if not isinstance(item, dict):
+        raise BridgeCliError("INVALID_CLIP_SPEC", f"Clip entry #{idx} must be a JSON object.")
+    clip_id = str(item.get("clip_id") or item.get("id") or f"clip_{idx}")
+    name = str(item.get("name") or f"Clip_{idx}")
+    file_path = str(item.get("file_path") or item.get("filePath") or "")
+    track_index = int(item.get("track_index") if "track_index" in item else item.get("trackIndex", 0))
+    start_time = float(item.get("start_time") if "start_time" in item else item.get("startTime", 0.0))
+    duration = float(item.get("duration", 3.0))
+    source_in = float(item.get("source_in") if "source_in" in item else item.get("sourceIn", 0.0))
+    speed = float(item.get("speed", 1.0))
+    volume = int(item.get("volume", 100))
+    clip = ClipData(
+        clip_id=clip_id,
+        name=name,
+        file_path=file_path,
+        track_index=track_index,
+        start_time=start_time,
+        duration=duration,
+        source_in=source_in,
+        speed=speed,
+        volume=volume,
+        flip_h=bool(item.get("flip_h", item.get("flipH", False))),
+        flip_v=bool(item.get("flip_v", item.get("flipV", False))),
+        rotation=float(item.get("rotation", 0.0)),
+        crop_ratio=float(item.get("crop_ratio", item.get("cropRatio", 1.0))),
+        brightness=float(item.get("brightness", 0.0)),
+        contrast=float(item.get("contrast", 0.0)),
+        saturation=float(item.get("saturation", 0.0)),
+        muted=bool(item.get("muted", False)),
+        subtitle_text=str(item.get("subtitle_text", item.get("subtitleText", "")) or ""),
+        color_hex=str(item.get("color_hex", item.get("colorHex", "#1B7A6E"))),
+    )
+    for extra in ("eq_low_db", "eq_mid_db", "eq_high_db", "fade_in", "fade_out"):
+        if extra in item:
+            setattr(clip, extra, float(item[extra]))
+    if "stabilize_level" in item or "stabilizeLevel" in item:
+        setattr(clip, "stabilize_level", str(item.get("stabilize_level", item.get("stabilizeLevel", "none"))))
+    return clip
+
+
+def _handle_render(args: argparse.Namespace) -> Tuple[Dict[str, Any], List[str]]:
+    raw_spec: str
+    if args.spec_json:
+        raw_spec = args.spec_json
+    elif args.spec:
+        spec_path = _require_existing_file(args.spec)
+        raw_spec = spec_path.read_text(encoding="utf-8")
+    else:
+        raise BridgeCliError("INVALID_ARGUMENT", "render requires --spec <file.json> or --spec-json <json>.")
+
+    try:
+        spec = json.loads(raw_spec)
+    except json.JSONDecodeError as exc:
+        raise BridgeCliError("INVALID_JSON", f"Failed to parse render spec JSON: {exc}") from exc
+
+    if not isinstance(spec, dict) or not isinstance(spec.get("clips"), list):
+        raise BridgeCliError("INVALID_RENDER_SPEC", "Render spec JSON must be an object containing a 'clips' array.")
+
+    clips = [_dict_to_clip(c, idx) for idx, c in enumerate(spec["clips"])]
+    output_mp4 = Path(args.output or spec.get("output_mp4") or "output.mp4")
+    aspect_ratio = str(args.aspect_ratio or spec.get("aspect_ratio") or "16:9")
+    gpu_encoder = str(args.gpu_encoder or spec.get("gpu_encoder") or "libx264")
+    color_space_raw = args.color_space or spec.get("color_space")
+    color_space = normalize_color_space(color_space_raw) if color_space_raw else None
+    spoof_meta = bool(spec.get("spoof_iphone_meta", not args.no_spoof_meta))
+    inject_noise = bool(spec.get("inject_micro_noise", not args.no_micro_noise))
+    audio_crossfade_sec = float(
+        args.audio_crossfade_sec if args.audio_crossfade_sec is not None else spec.get("audio_crossfade_sec", 0.0)
+    )
+    equal_power = bool(spec.get("equal_power_crossfade", True))
+
+    engine = FFmpegRenderEngine(ffmpeg_binary=args.ffmpeg_bin, ffprobe_binary=args.ffprobe_bin)
+    try:
+        rendered_path = engine.render_timeline_to_mp4(
+            clips=clips,
+            output_mp4=output_mp4,
+            aspect_ratio=aspect_ratio,
+            gpu_encoder=gpu_encoder,
+            spoof_iphone_meta=spoof_meta,
+            inject_micro_noise=inject_noise,
+            color_space=color_space,
+            audio_crossfade_sec=audio_crossfade_sec,
+            equal_power_crossfade=equal_power,
+        )
+    except FFmpegValidationError as exc:
+        raise BridgeCliError("VALIDATION_ERROR", str(exc)) from exc
+    except RuntimeError as exc:
+        raise BridgeCliError("RENDER_RUNTIME_ERROR", str(exc)) from exc
+    except subprocess.CalledProcessError as exc:
+        stderr_txt = (exc.stderr or b"").decode("utf-8", errors="replace") if isinstance(exc.stderr, bytes) else str(exc.stderr or "")
+        raise BridgeCliError("FFMPEG_RENDER_FAILED", f"FFmpeg render failed: {stderr_txt[-400:]}") from exc
+
+    verification: Optional[Dict[str, Any]] = None
+    if shutil.which(args.ffprobe_bin) is not None:
+        v_res = subprocess.run(
+            [args.ffprobe_bin, *FFmpegRenderEngine.build_verify_output_args(str(rendered_path))],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            check=False,
+        )
+        if v_res.returncode == 0 and v_res.stdout.strip():
+            try:
+                v_json = json.loads(v_res.stdout)
+                streams = v_json.get("streams") or []
+                verification = streams[0] if streams else v_json
+            except json.JSONDecodeError:
+                verification = None
+
+    return (
+        {
+            "output_path": str(rendered_path.resolve()),
+            "size_bytes": rendered_path.stat().st_size if rendered_path.exists() else 0,
+            "aspect_ratio": aspect_ratio,
+            "color_space": color_space or "rec709",
+            "gpu_encoder": gpu_encoder,
+            "clip_count": len(clips),
+            "verification": verification,
+        },
+        [],
+    )
+
+
+class _JsonArgumentParser(argparse.ArgumentParser):
+    def error(self, message: str) -> None:  # type: ignore[override]
+        raise BridgeCliError("INVALID_CLI_ARGS", message)
+
+
+def build_arg_parser() -> argparse.ArgumentParser:
+    parser = _JsonArgumentParser(
+        prog="studio_cli_bridge.py",
+        description="TDO CUT headless JSON-stdout media & FFmpeg studio bridge.",
+    )
+    parser.add_argument("--pretty", action="store_true", help="Pretty-print JSON stdout.")
+    parser.add_argument("--ffmpeg-bin", default="ffmpeg", help="FFmpeg executable path/name.")
+    parser.add_argument("--ffprobe-bin", default="ffprobe", help="FFprobe executable path/name.")
+
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p_probe = sub.add_parser("probe", help="Inspect media streams and metadata via ffprobe.")
+    p_probe.add_argument("media_path", help="Path to video/audio file.")
+
+    p_scene = sub.add_parser("scene-cut", help="Detect scene cuts via PySceneDetect or FFmpeg select filter.")
+    p_scene.add_argument("media_path", help="Path to video file.")
+    p_scene.add_argument("--threshold", type=float, default=0.35, help="Scene change threshold in (0, 1).")
+    p_scene.add_argument("--min-scene-len", type=float, default=0.5, help="Minimum seconds between cuts.")
+    p_scene.add_argument("--prefer-ffmpeg", action="store_true", help="Force native FFmpeg select detector.")
+
+    p_beat = sub.add_parser("beat-detect", help="Detect audio beat onsets via FFmpeg PCM energy-flux.")
+    p_beat.add_argument("media_path", help="Path to audio or video file.")
+    p_beat.add_argument("--sensitivity", type=float, default=1.35, help="Adaptive threshold multiplier (>0.5).")
+    p_beat.add_argument("--min-interval", type=float, default=0.25, help="Minimum seconds between beats.")
+    p_beat.add_argument("--min-bpm", type=float, default=60.0, help="Minimum BPM bound.")
+    p_beat.add_argument("--max-bpm", type=float, default=180.0, help="Maximum BPM bound.")
+
+    p_stt = sub.add_parser("transcribe", help="Optional faster-whisper transcription with capability check.")
+    p_stt.add_argument("media_path", nargs="?", default="", help="Path to audio/video file.")
+    p_stt.add_argument("--model", default="base", help="Whisper model size.")
+    p_stt.add_argument("--language", default="auto", help="Language code or 'auto'.")
+    p_stt.add_argument("--device", default="cpu", help="Inference device (cpu/cuda).")
+    p_stt.add_argument("--compute-type", default="int8", help="CTranslate2 compute type.")
+    p_stt.add_argument("--check-only", action="store_true", help="Only report faster-whisper availability.")
+
+    p_tts = sub.add_parser("tts", help="Optional edge-tts neural speech synthesis wrapper.")
+    p_tts.add_argument("--text", default="", help="Text to synthesize.")
+    p_tts.add_argument("--output", default="", help="Output MP3 file path.")
+    p_tts.add_argument("--voice", default="vi-VN-HoaiMyNeural", help="Edge TTS voice name.")
+    p_tts.add_argument("--rate", default="+0%", help="Speech rate adjustment.")
+    p_tts.add_argument("--pitch", default="+0Hz", help="Speech pitch adjustment.")
+    p_tts.add_argument("--check-only", action="store_true", help="Only report edge-tts availability.")
+
+    p_render = sub.add_parser("render", help="Render timeline JSON spec via FFmpegRenderEngine.")
+    p_render.add_argument("--spec", default="", help="Path to JSON timeline spec file.")
+    p_render.add_argument("--spec-json", default="", help="Inline JSON timeline spec string.")
+    p_render.add_argument("--output", default="", help="Output MP4 path.")
+    p_render.add_argument("--aspect-ratio", default="", help="Aspect ratio (16:9, 9:16, 1:1, 4:3, 3:4).")
+    p_render.add_argument("--gpu-encoder", default="", help="Video encoder (libx264, h264_nvenc, etc.).")
+    p_render.add_argument("--color-space", default="", help="Color space metadata (rec709, hlg, hdr10).")
+    p_render.add_argument("--audio-crossfade-sec", type=float, default=None, help="Audio crossfade seconds.")
+    p_render.add_argument("--no-spoof-meta", action="store_true", help="Disable iPhone metadata tags.")
+    p_render.add_argument("--no-micro-noise", action="store_true", help="Disable micro-noise pass.")
+
+    return parser
+
+
+def run_cli(argv: Optional[Sequence[str]] = None) -> Tuple[int, Optional[Dict[str, Any]]]:
+    """Execute a CLI subcommand and return (exit_code, response_dict) without side-effect exit."""
+    parser = build_arg_parser()
+    try:
+        args = parser.parse_args(list(argv) if argv is not None else None)
+    except BridgeCliError as exc:
+        return 2, _err_envelope("cli", exc.code, exc.message)
+    except SystemExit as exc:
+        code = int(exc.code) if isinstance(exc.code, int) else 2
+        if code == 0:
+            return 0, None
+        return code, _err_envelope("cli", "INVALID_CLI_ARGS", "Invalid command-line arguments.")
+
+    cmd_name = str(args.command)
+    handlers = {
+        "probe": _handle_probe,
+        "scene-cut": _handle_scene_cut,
+        "beat-detect": _handle_beat_detect,
+        "transcribe": _handle_transcribe,
+        "tts": _handle_tts,
+        "render": _handle_render,
+    }
+    handler = handlers.get(cmd_name)
+    if handler is None:
+        return 2, _err_envelope(cmd_name, "UNKNOWN_COMMAND", f"Unknown subcommand: {cmd_name}")
+
+    try:
+        data, warnings = handler(args)
+        return 0, _ok_envelope(cmd_name, data, warnings=warnings)
+    except BridgeCliError as exc:
+        return 1, _err_envelope(cmd_name, exc.code, exc.message, details=exc.details)
+    except FFmpegValidationError as exc:
+        return 1, _err_envelope(cmd_name, "VALIDATION_ERROR", str(exc))
+    except Exception as exc:
+        return 1, _err_envelope(cmd_name, "INTERNAL_ERROR", str(exc))
+
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    exit_code, payload = run_cli(argv)
+    if payload is not None:
+        pretty = bool(argv and "--pretty" in argv) or ("--pretty" in sys.argv[1:])
+        if pretty:
+            print(json.dumps(payload, ensure_ascii=False, indent=2))
+        else:
+            print(json.dumps(payload, ensure_ascii=False))
+    return exit_code
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -20,6 +20,62 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 
+class FFmpegValidationError(ValueError):
+    """Raised when timeline clip parameters, paths, or render settings fail validation."""
+
+
+COLOR_SPACE_PROFILES: Dict[str, Dict[str, str]] = {
+    "rec709": {
+        "canonical": "rec709",
+        "color_primaries": "bt709",
+        "color_trc": "bt709",
+        "colorspace": "bt709",
+        "color_range": "tv",
+        "pix_fmt": "yuv420p",
+    },
+    "hlg": {
+        "canonical": "hlg",
+        "color_primaries": "bt2020",
+        "color_trc": "arib-std-b67",
+        "colorspace": "bt2020nc",
+        "color_range": "tv",
+        "pix_fmt": "yuv420p10le",
+    },
+    "hdr10": {
+        "canonical": "hdr10",
+        "color_primaries": "bt2020",
+        "color_trc": "smpte2084",
+        "colorspace": "bt2020nc",
+        "color_range": "tv",
+        "pix_fmt": "yuv420p10le",
+    },
+}
+
+_COLOR_SPACE_ALIASES: Dict[str, str] = {
+    "rec709": "rec709",
+    "rec.709": "rec709",
+    "rec 709": "rec709",
+    "rec709 sdr": "rec709",
+    "rec.709 sdr": "rec709",
+    "sdr": "rec709",
+    "bt709": "rec709",
+    "hlg": "hlg",
+    "hlg hdr": "hlg",
+    "arib-std-b67": "hlg",
+    "bt2020_hlg": "hlg",
+    "hdr10": "hdr10",
+    "pq": "hdr10",
+    "pq hdr10": "hdr10",
+    "smpte2084": "hdr10",
+    "bt2020_pq": "hdr10",
+}
+
+_VALID_CROSSFADE_CURVES = {
+    "tri", "qsin", "esin", "hsin", "log", "ipar", "qua", "cub",
+    "squ", "cbr", "par", "exp", "iqsin", "ihsin", "dese", "desi", "losi", "nofade",
+}
+
+
 @dataclass
 class MotifConfig:
     preset_id: str = "lower_third"
@@ -68,6 +124,8 @@ except ImportError:
         stabilize_level: str = "none"
         motif_preset: str = ""
         diff_status: str = ""
+        fade_in: float = 0.0
+        fade_out: float = 0.0
 
         def clone_with(self, **kwargs) -> "ClipData":
             from dataclasses import asdict
@@ -96,8 +154,15 @@ def _format_srt_timestamp(seconds: float) -> str:
 
 
 def _build_atempo_chain(speed: float) -> str:
-    """Build chained FFmpeg atempo filters for speeds in [0.25 .. 4.0]."""
-    spd = max(0.25, min(4.0, float(speed or 1.0)))
+    """Build chained FFmpeg atempo filters with each stage strictly in [0.5 .. 2.0]."""
+    try:
+        spd_raw = float(1.0 if speed is None else speed)
+    except (TypeError, ValueError) as exc:
+        raise FFmpegValidationError(f"Invalid audio speed value: {speed!r}") from exc
+    if not math.isfinite(spd_raw) or spd_raw <= 0.0:
+        raise FFmpegValidationError(f"Audio speed must be a finite positive number, got {speed!r}")
+
+    spd = max(0.25, min(4.0, spd_raw))
     parts: List[str] = []
     remaining = spd
     while remaining > 2.0 + 1e-6:
@@ -111,11 +176,31 @@ def _build_atempo_chain(speed: float) -> str:
     return ",".join(parts) if parts else "anull"
 
 
+def escape_filtergraph_value(value: Any) -> str:
+    """Strictly escape text/path values embedded in FFmpeg filtergraph arguments."""
+    raw = str(value)
+    if "\x00" in raw or "\n" in raw or "\r" in raw:
+        raise FFmpegValidationError("Filtergraph value contains disallowed control characters (NUL/CR/LF).")
+    # Escape backslash first, then FFmpeg filtergraph metacharacters.
+    for ch in ("\\", ":", "'", ",", ";", "[", "]", "="):
+        raw = raw.replace(ch, "\\" + ch)
+    return raw
+
+
 def _escape_ffmpeg_sub_path(path: Path) -> str:
     raw = str(path.resolve()).replace("\\", "/")
-    raw = raw.replace(":", "\\:")
-    raw = raw.replace("'", "\\'")
-    return raw
+    return escape_filtergraph_value(raw)
+
+
+def normalize_color_space(color_space: Optional[str]) -> str:
+    """Normalize user/UI color space names to canonical 'rec709', 'hlg', or 'hdr10'."""
+    key = str(color_space or "rec709").strip().lower()
+    canonical = _COLOR_SPACE_ALIASES.get(key)
+    if not canonical:
+        raise FFmpegValidationError(
+            f"Unsupported color_space {color_space!r}. Expected one of: rec709, hlg, hdr10."
+        )
+    return canonical
 
 
 class FFmpegRenderEngine:
@@ -124,12 +209,82 @@ class FFmpegRenderEngine:
     def __init__(self, ffmpeg_binary: str = "ffmpeg", ffprobe_binary: str = "ffprobe"):
         self.ffmpeg_bin = ffmpeg_binary
         self.ffprobe_bin = ffprobe_binary
+        self._cached_fps_mode_flag: Optional[str] = None
 
     def is_ffmpeg_available(self) -> bool:
         return shutil.which(self.ffmpeg_bin) is not None
 
-    def resolve_dimensions(self, aspect_ratio: str) -> Tuple[int, int]:
-        return ASPECT_RATIO_SIZES.get(aspect_ratio, (1920, 1080))
+    def _resolve_fps_mode_flag(self) -> str:
+        """Use -fps_mode on FFmpeg 5.1+/9.x where -vsync was removed, falling back to -vsync on older builds."""
+        if self._cached_fps_mode_flag is not None:
+            return self._cached_fps_mode_flag
+        flag = "-vsync"
+        if self.is_ffmpeg_available():
+            try:
+                res = subprocess.run(
+                    [self.ffmpeg_bin, "-hide_banner", "-h", "long"],
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                    timeout=5,
+                    check=False,
+                )
+                combined = (res.stdout or "") + (res.stderr or "")
+                if "-fps_mode" in combined and res.returncode == 0:
+                    flag = "-fps_mode"
+            except Exception:
+                flag = "-fps_mode"
+        self._cached_fps_mode_flag = flag
+        return flag
+
+    def resolve_dimensions(self, aspect_ratio: str, strict: bool = False) -> Tuple[int, int]:
+        if aspect_ratio in ASPECT_RATIO_SIZES:
+            return ASPECT_RATIO_SIZES[aspect_ratio]
+        if strict:
+            raise FFmpegValidationError(
+                f"Unsupported aspect_ratio {aspect_ratio!r}. Expected one of {sorted(ASPECT_RATIO_SIZES)}."
+            )
+        return (1920, 1080)
+
+    @staticmethod
+    def validate_clip_data(clip: ClipData) -> None:
+        """Validate numeric ranges and path safety on a single ClipData item."""
+        if not isinstance(clip.track_index, int) or clip.track_index < 0:
+            raise FFmpegValidationError(f"Clip {clip.clip_id!r} has invalid track_index {clip.track_index!r}.")
+        for field_name in ("start_time", "duration", "source_in", "speed", "volume"):
+            val = getattr(clip, field_name, 0.0)
+            try:
+                num = float(val)
+            except (TypeError, ValueError) as exc:
+                raise FFmpegValidationError(
+                    f"Clip {clip.clip_id!r} field '{field_name}' must be numeric, got {val!r}."
+                ) from exc
+            if not math.isfinite(num):
+                raise FFmpegValidationError(
+                    f"Clip {clip.clip_id!r} field '{field_name}' must be finite, got {val!r}."
+                )
+        if float(clip.duration) <= 0.0:
+            raise FFmpegValidationError(f"Clip {clip.clip_id!r} duration must be > 0, got {clip.duration!r}.")
+        if float(clip.start_time) < 0.0:
+            raise FFmpegValidationError(f"Clip {clip.clip_id!r} start_time must be >= 0, got {clip.start_time!r}.")
+        if float(clip.source_in) < 0.0:
+            raise FFmpegValidationError(f"Clip {clip.clip_id!r} source_in must be >= 0, got {clip.source_in!r}.")
+        if float(clip.speed) <= 0.0:
+            raise FFmpegValidationError(f"Clip {clip.clip_id!r} speed must be > 0, got {clip.speed!r}.")
+        if float(clip.volume) < 0.0:
+            raise FFmpegValidationError(f"Clip {clip.clip_id!r} volume must be >= 0, got {clip.volume!r}.")
+        if "\x00" in str(clip.file_path) or "\n" in str(clip.file_path) or "\r" in str(clip.file_path):
+            raise FFmpegValidationError(f"Clip {clip.clip_id!r} file_path contains invalid control characters.")
+
+    @classmethod
+    def validate_timeline_clips(cls, clips: List[ClipData]) -> None:
+        """Validate timeline clips list before invoking FFmpeg."""
+        if not clips:
+            raise FFmpegValidationError("Timeline clips list is empty.")
+        for clip in clips:
+            cls.validate_clip_data(clip)
+        if not any(c.track_index == 0 for c in clips):
+            raise FFmpegValidationError("Timeline has no clips on Track 0 to render.")
 
     def _has_audio_stream(self, media_path: Path) -> bool:
         if not media_path.exists() or shutil.which(self.ffprobe_bin) is None:
@@ -164,8 +319,13 @@ class FFmpegRenderEngine:
         target_w: int = 1920,
         target_h: int = 1080,
         inject_micro_noise: bool = True,
+        color_space: Optional[str] = None,
     ) -> str:
         """Build per-clip FFmpeg video filtergraph matching Editor Inspector parameters."""
+        self.validate_clip_data(clip)
+        if int(target_w) <= 0 or int(target_h) <= 0:
+            raise FFmpegValidationError(f"Invalid target dimensions: {target_w}x{target_h}")
+
         filters: List[str] = []
 
         spd = max(0.25, min(4.0, float(clip.speed or 1.0)))
@@ -179,6 +339,8 @@ class FFmpegRenderEngine:
             filters.append("vflip")
 
         rot_deg = float(getattr(clip, "rotation", 0.0) or 0.0)
+        if not math.isfinite(rot_deg):
+            raise FFmpegValidationError(f"Clip {clip.clip_id!r} rotation must be finite.")
         if abs(rot_deg % 360.0) > 0.1:
             rad = math.radians(rot_deg)
             filters.append(f"rotate={rad:.5f}:fillcolor=black@1")
@@ -203,13 +365,108 @@ class FFmpegRenderEngine:
         if inject_micro_noise:
             filters.append("noise=alls=1:allf=t")
 
+        pix_fmt = "yuv420p"
+        if color_space is not None:
+            cs_key = normalize_color_space(color_space)
+            pix_fmt = COLOR_SPACE_PROFILES[cs_key]["pix_fmt"]
+
         filters.append("fps=30")
         filters.append(
-            f"scale={target_w}:{target_h}:force_original_aspect_ratio=decrease,"
-            f"pad={target_w}:{target_h}:(ow-iw)/2:(oh-ih)/2:black,"
-            f"setsar=1,format=yuv420p"
+            f"scale={int(target_w)}:{int(target_h)}:force_original_aspect_ratio=decrease,"
+            f"pad={int(target_w)}:{int(target_h)}:(ow-iw)/2:(oh-ih)/2:black,"
+            f"setsar=1,format={pix_fmt}"
         )
         return ",".join(filters)
+
+    @staticmethod
+    def build_color_metadata_flags(color_space: str = "rec709") -> List[str]:
+        """Build FFmpeg bitstream color primaries, transfer, matrix, and range flags for Rec.709/HLG/HDR10."""
+        canonical = normalize_color_space(color_space)
+        profile = COLOR_SPACE_PROFILES[canonical]
+        return [
+            "-color_primaries",
+            profile["color_primaries"],
+            "-color_trc",
+            profile["color_trc"],
+            "-colorspace",
+            profile["colorspace"],
+            "-color_range",
+            profile["color_range"],
+        ]
+
+    @staticmethod
+    def build_audio_crossfade_filter(
+        fade_sec: float = 0.5,
+        curve: Optional[str] = None,
+        equal_power: bool = True,
+        input_a: str = "[0:a]",
+        input_b: str = "[1:a]",
+        output_label: str = "[aout]",
+    ) -> str:
+        """Build an FFmpeg acrossfade filter expression between two audio streams."""
+        try:
+            dur = float(fade_sec)
+        except (TypeError, ValueError) as exc:
+            raise FFmpegValidationError(f"Invalid crossfade duration: {fade_sec!r}") from exc
+        if not math.isfinite(dur) or dur <= 0.0 or dur > 30.0:
+            raise FFmpegValidationError(f"Crossfade duration must be in (0, 30], got {fade_sec!r}")
+
+        chosen_curve = (curve or ("qsin" if equal_power else "tri")).strip().lower()
+        if chosen_curve not in _VALID_CROSSFADE_CURVES:
+            raise FFmpegValidationError(f"Unsupported acrossfade curve: {chosen_curve!r}")
+
+        return f"{input_a}{input_b}acrossfade=d={dur:.3f}:c1={chosen_curve}:c2={chosen_curve}{output_label}"
+
+    @classmethod
+    def build_audio_crossfade_sequence(
+        cls,
+        stream_labels: List[str],
+        fade_sec: float = 0.5,
+        equal_power: bool = True,
+    ) -> Tuple[str, str]:
+        """Chain N audio stream labels through acrossfade stages, returning (filtergraph, output_label)."""
+        if not stream_labels:
+            raise FFmpegValidationError("stream_labels cannot be empty.")
+        if len(stream_labels) == 1:
+            return ("", stream_labels[0])
+
+        stages: List[str] = []
+        current = stream_labels[0]
+        for idx, nxt in enumerate(stream_labels[1:], start=1):
+            out_lbl = "[acfade_out]" if idx == len(stream_labels) - 1 else f"[acfade_{idx}]"
+            stages.append(
+                cls.build_audio_crossfade_filter(
+                    fade_sec=fade_sec,
+                    equal_power=equal_power,
+                    input_a=current,
+                    input_b=nxt,
+                    output_label=out_lbl,
+                )
+            )
+            current = out_lbl
+        return (";".join(stages), current)
+
+    @staticmethod
+    def build_clip_audio_fade_filter(
+        duration: float,
+        fade_in: float = 0.0,
+        fade_out: float = 0.0,
+        equal_power: bool = True,
+    ) -> str:
+        """Build per-clip afade in/out filter chain."""
+        dur = max(0.1, float(duration))
+        curve = "qsin" if equal_power else "tri"
+        parts: List[str] = []
+        fi = max(0.0, float(fade_in or 0.0))
+        fo = max(0.0, float(fade_out or 0.0))
+        if fi > 0.01:
+            safe_fi = min(fi, dur * 0.49)
+            parts.append(f"afade=t=in:st=0:d={safe_fi:.3f}:curve={curve}")
+        if fo > 0.01:
+            safe_fo = min(fo, dur * 0.49)
+            st_out = max(0.0, dur - safe_fo)
+            parts.append(f"afade=t=out:st={st_out:.3f}:d={safe_fo:.3f}:curve={curve}")
+        return ",".join(parts)
 
     def _build_metadata_flags(self, spoof_iphone_meta: bool) -> List[str]:
         if not spoof_iphone_meta:
@@ -234,14 +491,22 @@ class FFmpegRenderEngine:
         spoof_iphone_meta: bool = True,
         inject_micro_noise: bool = True,
         progress_callback: Optional[Callable[[int, str], None]] = None,
+        color_space: Optional[str] = None,
+        audio_crossfade_sec: float = 0.0,
+        equal_power_crossfade: bool = True,
     ) -> Path:
         """Render Track 0 video, Track 1 external audio, and Track 2 SRT subtitles to MP4."""
+        self.validate_timeline_clips(clips)
+        target_w, target_h = self.resolve_dimensions(aspect_ratio, strict=True)
+        canonical_cs = normalize_color_space(color_space) if color_space is not None else None
+        if not math.isfinite(float(audio_crossfade_sec)) or float(audio_crossfade_sec) < 0.0:
+            raise FFmpegValidationError(f"audio_crossfade_sec must be >= 0, got {audio_crossfade_sec!r}")
+
         if not self.is_ffmpeg_available():
             raise RuntimeError(
                 "FFmpeg was not found in system PATH. Install FFmpeg to render desktop exports."
             )
 
-        target_w, target_h = self.resolve_dimensions(aspect_ratio)
         video_clips = sorted(
             [c for c in clips if c.track_index == 0], key=lambda c: c.start_time
         )
@@ -254,12 +519,10 @@ class FFmpegRenderEngine:
             key=lambda c: c.start_time,
         )
 
-        if not video_clips:
-            raise ValueError("Timeline has no clips on Track 0 to render.")
-
         output_mp4 = Path(output_mp4)
         output_mp4.parent.mkdir(parents=True, exist_ok=True)
         meta_flags = self._build_metadata_flags(spoof_iphone_meta)
+        seg_pix_fmt = COLOR_SPACE_PROFILES[canonical_cs]["pix_fmt"] if canonical_cs else "yuv420p"
 
         with tempfile.TemporaryDirectory(prefix="tdocut_render_") as tmpdir:
             tmp_path = Path(tmpdir)
@@ -275,7 +538,11 @@ class FFmpegRenderEngine:
                 seg_out = tmp_path / f"seg_{idx:04d}.mp4"
                 src_path = Path(clip.file_path)
                 vf_chain = self.build_clip_filter_chain(
-                    clip, target_w=target_w, target_h=target_h, inject_micro_noise=inject_micro_noise
+                    clip,
+                    target_w=target_w,
+                    target_h=target_h,
+                    inject_micro_noise=inject_micro_noise,
+                    color_space=canonical_cs,
                 )
                 spd = max(0.25, min(4.0, float(clip.speed or 1.0)))
                 vol = max(0.0, min(2.0, float(clip.volume) / 100.0)) if not getattr(clip, "muted", False) else 0.0
@@ -302,9 +569,22 @@ class FFmpegRenderEngine:
                         )
                     else:
                         eq_filter = self.build_audio_eq_filter(clip)
+                        fi = float(getattr(clip, "fade_in", 0.0) or 0.0)
+                        fo = float(getattr(clip, "fade_out", 0.0) or 0.0)
+                        if audio_crossfade_sec > 0.01 and total > 1:
+                            half_cf = min(audio_crossfade_sec * 0.5, safe_dur * 0.25)
+                            if idx > 0:
+                                fi = max(fi, half_cf)
+                            if idx < total - 1:
+                                fo = max(fo, half_cf)
+                        fade_filter = self.build_clip_audio_fade_filter(
+                            safe_dur, fade_in=fi, fade_out=fo, equal_power=equal_power_crossfade
+                        )
                         af_parts = [_build_atempo_chain(spd), f"volume={vol:.3f}"]
                         if eq_filter:
                             af_parts.append(eq_filter)
+                        if fade_filter:
+                            af_parts.append(fade_filter)
                         af_parts.append("aresample=48000")
                         af_chain = ",".join(af_parts)
                         cmd.extend(["-map", "0:v:0", "-map", "0:a:0", "-af", af_chain])
@@ -341,7 +621,7 @@ class FFmpegRenderEngine:
                         "-crf",
                         "16",
                         "-pix_fmt",
-                        "yuv420p",
+                        seg_pix_fmt,
                         "-c:a",
                         "aac",
                         "-ar",
@@ -363,7 +643,7 @@ class FFmpegRenderEngine:
             concat_txt = tmp_path / "concat_list.txt"
             with open(concat_txt, "w", encoding="utf-8") as f:
                 for seg in segment_files:
-                    safe_seg = str(seg.resolve()).replace("'", "\\'")
+                    safe_seg = str(seg.resolve()).replace("\\", "/").replace("'", "'\\''")
                     f.write(f"file '{safe_seg}'\n")
 
             merged_video = tmp_path / "merged_v0.mp4"
@@ -401,7 +681,7 @@ class FFmpegRenderEngine:
             valid_ext_audio = [ac for ac in audio_clips if Path(ac.file_path).exists()]
             filter_complex_parts: List[str] = []
             cmd_final: List[str] = [self.ffmpeg_bin, "-y", "-i", str(merged_video)]
-            audio_labels: List[str] = ["[0:a]"]
+            ext_audio_labels: List[str] = []
 
             for a_idx, aclip in enumerate(valid_ext_audio, start=1):
                 cmd_final.extend(
@@ -417,12 +697,35 @@ class FFmpegRenderEngine:
                 delay_ms = max(0, int(round(aclip.start_time * 1000)))
                 a_vol = max(0.0, min(2.0, float(aclip.volume) / 100.0))
                 a_spd = max(0.25, min(4.0, float(aclip.speed or 1.0)))
-                lbl = f"[exta{a_idx}]"
-                filter_complex_parts.append(
-                    f"[{a_idx}:a]{_build_atempo_chain(a_spd)},volume={a_vol:.3f},"
-                    f"adelay={delay_ms}|{delay_ms},aresample=48000{lbl}"
+                eq_filter = self.build_audio_eq_filter(aclip)
+                fade_filter = self.build_clip_audio_fade_filter(
+                    max(0.1, float(aclip.duration)),
+                    fade_in=float(getattr(aclip, "fade_in", 0.0) or 0.0),
+                    fade_out=float(getattr(aclip, "fade_out", 0.0) or 0.0),
+                    equal_power=equal_power_crossfade,
                 )
-                audio_labels.append(lbl)
+                ext_parts = [_build_atempo_chain(a_spd), f"volume={a_vol:.3f}"]
+                if eq_filter:
+                    ext_parts.append(eq_filter)
+                if fade_filter:
+                    ext_parts.append(fade_filter)
+                ext_parts.extend([f"adelay={delay_ms}|{delay_ms}", "aresample=48000"])
+                lbl = f"[exta{a_idx}]"
+                filter_complex_parts.append(f"[{a_idx}:a]{','.join(ext_parts)}{lbl}")
+                ext_audio_labels.append(lbl)
+
+            audio_labels: List[str] = ["[0:a]"]
+            if len(ext_audio_labels) > 1 and audio_crossfade_sec > 0.01:
+                cf_graph, cf_out = self.build_audio_crossfade_sequence(
+                    ext_audio_labels,
+                    fade_sec=audio_crossfade_sec,
+                    equal_power=equal_power_crossfade,
+                )
+                if cf_graph:
+                    filter_complex_parts.append(cf_graph)
+                audio_labels.append(cf_out)
+            else:
+                audio_labels.extend(ext_audio_labels)
 
             if len(audio_labels) > 1:
                 mix_inputs = "".join(audio_labels)
@@ -447,12 +750,24 @@ class FFmpegRenderEngine:
             else:
                 cmd_final.extend(["-map", "0:v:0", "-map", "0:a:0"])
 
+            fps_mode_flag = self._resolve_fps_mode_flag()
+
             def _build_encode_tail(vcodec: str) -> List[str]:
-                can_stream_copy = (vcodec == "libx264") and not final_vf_filters and not use_filter_complex and len(audio_labels) == 1
+                can_stream_copy = (
+                    (vcodec == "libx264")
+                    and not final_vf_filters
+                    and not use_filter_complex
+                    and len(audio_labels) == 1
+                    and canonical_cs is None
+                )
                 v_flags = (
                     ["-c:v", "copy"]
                     if can_stream_copy
-                    else FFmpegRenderEngine.build_cfr_video_flags(vcodec)
+                    else FFmpegRenderEngine.build_cfr_video_flags(
+                        vcodec,
+                        color_space=canonical_cs,
+                        fps_mode_flag=fps_mode_flag,
+                    )
                 )
                 a_flags = (
                     ["-c:a", "copy"]
@@ -685,7 +1000,32 @@ class FFmpegRenderEngine:
         return [" ".join(c) for c in chunks]
 
     @staticmethod
-    def build_cfr_video_flags(vcodec: str = "libx264", fps: int = 30, bitrate: str = "14M") -> List[str]:
-        """Build constant-frame-rate video encoder flags preventing 0.8s startup stalls."""
-        safe_fps = max(1, int(fps))
-        return ["-c:v", vcodec, "-r", str(safe_fps), "-vsync", "cfr", "-b:v", bitrate, "-pix_fmt", "yuv420p"]
+    def build_cfr_video_flags(
+        vcodec: str = "libx264",
+        fps: int = 30,
+        bitrate: str = "14M",
+        color_space: Optional[str] = None,
+        fps_mode_flag: str = "-vsync",
+    ) -> List[str]:
+        """Build constant-frame-rate video encoder flags with optional Rec.709/HLG/HDR10 metadata."""
+        if int(fps) <= 0:
+            raise FFmpegValidationError(f"fps must be > 0, got {fps!r}")
+        if not str(vcodec or "").strip():
+            raise FFmpegValidationError("vcodec cannot be empty.")
+        if fps_mode_flag not in ("-vsync", "-fps_mode"):
+            raise FFmpegValidationError(f"Invalid fps_mode_flag: {fps_mode_flag!r}")
+        safe_fps = int(fps)
+        pix_fmt = "yuv420p"
+        extra_flags: List[str] = []
+        if color_space is not None:
+            cs_key = normalize_color_space(color_space)
+            pix_fmt = COLOR_SPACE_PROFILES[cs_key]["pix_fmt"]
+            extra_flags = FFmpegRenderEngine.build_color_metadata_flags(cs_key)
+        return [
+            "-c:v", vcodec,
+            "-r", str(safe_fps),
+            fps_mode_flag, "cfr",
+            "-b:v", bitrate,
+            "-pix_fmt", pix_fmt,
+            *extra_flags,
+        ]

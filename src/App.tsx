@@ -153,7 +153,11 @@ import {
   AspectRatioOption,
   PreviewQualityOption,
 } from './components/VideoPreviewCanvas';
-import { parseCubeLutToAdjustment, CINEMATIC_LUT_LOOKS } from './utils/canvasEffects';
+import {
+  parseCubeLutToAdjustment,
+  CINEMATIC_LUT_LOOKS,
+  generateWaveformPeaksFromChannelData,
+} from './utils/canvasEffects';
 import { revokeDetachedBlobUrls } from './utils/objectUrlRegistry';
 import { warmUpBackgroundSegmenter } from './utils/backgroundCutout';
 import { MultiTrackTimeline } from './components/MultiTrackTimeline';
@@ -3114,32 +3118,7 @@ export default function App() {
           try {
             const arrBuf = await file.arrayBuffer();
             const audioBuf = await actx.decodeAudioData(arrBuf);
-            const chData = audioBuf.getChannelData(0);
-            const bucketCount = 120;
-            const step = Math.max(1, Math.floor(chData.length / bucketCount));
-            const rawPeaks: number[] = [];
-            let maxPeak = 0.01;
-            for (let b = 0; b < bucketCount; b++) {
-              const startIdx = b * step;
-              const endIdx = Math.min(chData.length, startIdx + step);
-              let sumSq = 0;
-              let localMax = 0;
-              const stride = Math.max(1, Math.floor((endIdx - startIdx) / 64));
-              let samples = 0;
-              for (let s = startIdx; s < endIdx; s += stride) {
-                const abs = Math.abs(chData[s]);
-                if (abs > localMax) localMax = abs;
-                sumSq += abs * abs;
-                samples++;
-              }
-              const rms = samples > 0 ? Math.sqrt(sumSq / samples) : 0;
-              const combined = localMax * 0.65 + rms * 0.35;
-              if (combined > maxPeak) maxPeak = combined;
-              rawPeaks.push(combined);
-            }
-            extractedPeaks = rawPeaks.map((p) =>
-              Number(Math.max(0.08, Math.min(0.98, p / maxPeak)).toFixed(3))
-            );
+            extractedPeaks = generateWaveformPeaksFromChannelData(audioBuf.getChannelData(0), 120);
           } finally {
             actx.close().catch(() => {});
           }

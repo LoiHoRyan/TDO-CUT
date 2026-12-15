@@ -77,6 +77,8 @@ import {
   exportSubtitlesToVtt,
   exportMarkersToYouTubeChapters,
   nudgeClipsByFrames,
+  computeSequenceDiagnostics,
+  compactSequenceRemoveGaps,
   TimelineClip,
 } from './timelineEngine';
 
@@ -2260,6 +2262,23 @@ test('nudgeClipsByFrames moves unlocked overlay clips by exact frame delta and s
   const res = nudgeClipsByFrames(clips, ['t1-unlocked', 't2-locked'], 3, 30, { 2: true });
   assert.ok(Math.abs(res[0].startTime - 2.1) < 1e-4, `3 frames @30fps = +0.1s, got ${res[0].startTime}`);
   assert.equal(res[1].startTime, 1.0, 'Locked track 2 must stay put');
+});
+
+test('computeSequenceDiagnostics & compactSequenceRemoveGaps summarize tracks and close unlocked gaps', () => {
+  const clips = [
+    createDefaultClip({ id: 'v1', name: 'A.mp4', trackIndex: 0, startTime: 0, duration: 2, muted: true }),
+    createDefaultClip({ id: 'v2', name: 'B.mp4', trackIndex: 0, startTime: 5, duration: 3, muted: true }),
+    createDefaultClip({ id: 't1', name: 'LockedOverlay', trackIndex: 3, startTime: 4, duration: 2 }),
+  ];
+  const diag = computeSequenceDiagnostics(clips);
+  assert.equal(diag.videoTrack0Count, 2);
+  assert.equal(diag.mutedClipCount, 2);
+  assert.equal(diag.missingMediaCount, 2);
+  assert.ok(diag.warnings.length >= 2);
+
+  const compacted = compactSequenceRemoveGaps(clips, { 3: true });
+  assert.equal(compacted[1].startTime, 2);
+  assert.equal(compacted[2].startTime, 4, 'Locked track 3 keeps original startTime');
 });
 
 

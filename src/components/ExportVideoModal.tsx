@@ -1049,13 +1049,31 @@ async function encodeAudioBufferToMuxer(
   }
 
   try {
+    let encodeBuf = audioBuffer;
+    if (encodeBuf.numberOfChannels === 0 || encodeBuf.length === 0) {
+      return true;
+    }
+    if (encodeBuf.sampleRate !== sampleRate && typeof OfflineAudioContext !== 'undefined') {
+      try {
+        const resampleFrames = Math.max(1, Math.ceil(encodeBuf.duration * sampleRate));
+        const resampleCtx = new OfflineAudioContext(2, resampleFrames, sampleRate);
+        const src = resampleCtx.createBufferSource();
+        src.buffer = encodeBuf;
+        src.connect(resampleCtx.destination);
+        src.start(0);
+        encodeBuf = await resampleCtx.startRendering();
+      } catch {
+        // Proceed with source buffer if browser rejects secondary OfflineAudioContext
+      }
+    }
+
     audioEncoder.configure(audioConfig);
 
     // AAC standard packet size is 1024 frames; Opus standard 20ms packet size at 48kHz is 960 frames
     const CHUNK_SIZE = codec === 'opus' ? 960 : 1024;
-    const totalSamples = audioBuffer.length;
-    const left = audioBuffer.getChannelData(0);
-    const right = audioBuffer.numberOfChannels > 1 ? audioBuffer.getChannelData(1) : left;
+    const totalSamples = encodeBuf.length;
+    const left = encodeBuf.getChannelData(0);
+    const right = encodeBuf.numberOfChannels > 1 ? encodeBuf.getChannelData(1) : left;
 
     for (let offset = 0; offset < totalSamples; offset += CHUNK_SIZE) {
       if (abortSignal.current || encoderError) break;

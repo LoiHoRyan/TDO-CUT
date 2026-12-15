@@ -24,6 +24,7 @@ import {
   getProjectSnapshotsFromDb,
 } from './src/server/db';
 import ttsHandler from './api/tts';
+import aiProxyHandler from './api/ai-proxy';
 
 interface MediaFileMeta {
   index: number;
@@ -570,6 +571,10 @@ async function startServer() {
 
   app.all('/api/tts', async (req: express.Request, res: express.Response) => {
     await ttsHandler(req, res);
+  });
+
+  app.all('/api/ai-proxy', async (req: express.Request, res: express.Response) => {
+    await aiProxyHandler(req as any, res);
   });
 
   app.get('/api/projects/:id/snapshots', async (req: express.Request, res: express.Response) => {

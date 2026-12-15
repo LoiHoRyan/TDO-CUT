@@ -188,6 +188,7 @@ export const WHISPER_243_LANGUAGES: WhisperLanguageOption[] = [
 export interface WhisperTranscribeOptions {
   language?: string;
   isMobile?: boolean;
+  accuracyMode?: 'fast' | 'accurate';
   onProgress?: (pct: number, message: string) => void;
 }
 
@@ -345,26 +346,123 @@ async function createWhisperPipeline(
   });
 }
 
+export function balanceCaptionSegments(
+  rawSegments: TranscribedSubtitleSegment[],
+  options: { maxWordsPerCue?: number; minWordsPerCue?: number; bridgeGapSec?: number } = {}
+): TranscribedSubtitleSegment[] {
+  const maxWords = Math.max(4, options.maxWordsPerCue ?? 7);
+  const minWords = Math.max(2, options.minWordsPerCue ?? 3);
+  const bridgeGap = Math.max(0, options.bridgeGapSec ?? 0.2);
+
+  const clauseConjunctions = new Set([
+    'và', 'nhưng', 'vì', 'nên', 'mà', 'thì', 'khi', 'nếu', 'hoặc', 'rồi', 'sau', 'để',
+    'and', 'but', 'so', 'because', 'when', 'if', 'or', 'then', 'that', 'while', 'which',
+  ]);
+
+  const expanded: TranscribedSubtitleSegment[] = [];
+
+  for (const seg of rawSegments) {
+    const cleanText = cleanupSubtitlePunctuation(seg.text || '');
+    if (!cleanText) continue;
+    const words = cleanText.split(/\s+/).filter(Boolean);
+    if (words.length <= maxWords) {
+      expanded.push({
+        text: cleanText,
+        startTime: seg.startTime,
+        duration: Math.max(0.45, seg.duration),
+      });
+      continue;
+    }
+
+    // Balanced multi-clause splitting (keeps 4..7 words per phrase without 1-2 word orphans)
+    const chunks: string[][] = [];
+    let current: string[] = [];
+    for (let wi = 0; wi < words.length; wi++) {
+      const w = words[wi];
+      current.push(w);
+      const remaining = words.length - 1 - wi;
+      const endsPunct = /[,.;:!?—…]$/.test(w);
+      const nextIsConj = wi + 1 < words.length && clauseConjunctions.has(words[wi + 1].toLowerCase().replace(/[,.!?]/g, ''));
+
+      if (current.length >= maxWords && remaining >= minWords) {
+        chunks.push(current);
+        current = [];
+      } else if (current.length >= minWords && remaining >= minWords && (endsPunct || nextIsConj)) {
+        chunks.push(current);
+        current = [];
+      }
+    }
+    if (current.length > 0) {
+      if (chunks.length > 0 && current.length < 3 && chunks[chunks.length - 1].length + current.length <= maxWords + 2) {
+        chunks[chunks.length - 1].push(...current);
+      } else {
+        chunks.push(current);
+      }
+    }
+
+    const totalChars = Math.max(1, chunks.reduce((acc, arr) => acc + arr.join(' ').length, 0));
+    let cursor = seg.startTime;
+    for (let ci = 0; ci < chunks.length; ci++) {
+      const phrase = chunks[ci].join(' ');
+      const weight = phrase.length / totalChars;
+      const sliceDur =
+        ci === chunks.length - 1
+          ? Math.max(0.45, seg.startTime + seg.duration - cursor)
+          : Math.max(0.45, seg.duration * weight);
+      expanded.push({
+        text: cleanupSubtitlePunctuation(phrase),
+        startTime: Number(cursor.toFixed(2)),
+        duration: Number(sliceDur.toFixed(2)),
+      });
+      cursor += sliceDur;
+    }
+  }
+
+  // Sort chronologically and bridge tiny micro-gaps (< 0.20s) to prevent flicker
+  expanded.sort((a, b) => a.startTime - b.startTime);
+  for (let i = 0; i < expanded.length - 1; i++) {
+    const cur = expanded[i];
+    const nxt = expanded[i + 1];
+    const endCur = cur.startTime + cur.duration;
+    const gap = nxt.startTime - endCur;
+    if (gap > 0 && gap <= bridgeGap) {
+      cur.duration = Number((nxt.startTime - cur.startTime).toFixed(2));
+    } else if (gap < 0) {
+      cur.duration = Math.max(0.35, Number((nxt.startTime - cur.startTime).toFixed(2)));
+    }
+  }
+
+  return expanded;
+}
+
 export async function transcribeAudioWithWhisper(
   audio16k: Float32Array,
   startTimeOffset: number,
   options: WhisperTranscribeOptions = {}
 ): Promise<TranscribedSubtitleSegment[]> {
-  const { language = 'auto', isMobile = false, onProgress } = options;
+  const { language = 'auto', isMobile = false, accuracyMode = 'accurate', onProgress } = options;
 
-  onProgress?.(22, 'Đang nạp thư viện Whisper AI...');
+  let highestPct = 0;
+  const emitProgress = (pct: number, msg: string) => {
+    highestPct = Math.max(highestPct, Math.min(100, Math.round(pct)));
+    onProgress?.(highestPct, msg);
+  };
+
+  emitProgress(22, 'Đang nạp thư viện Whisper AI...');
   const totalDur = audio16k.length / 16000;
-  // Use whisper-tiny on mobile or longer videos (> 60s) for speed & stability
   const isMobileDevice =
     isMobile ||
     (typeof window !== 'undefined' && window.innerWidth < 768) ||
     (typeof navigator !== 'undefined' && /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent));
+  // Use higher-accuracy whisper-base by default on desktop so Vietnamese/multilingual semantics stay sharp
   const targetModelId =
-    isMobileDevice || totalDur > 60 ? 'Xenova/whisper-tiny' : 'onnx-community/whisper-base';
+    accuracyMode === 'fast' || isMobileDevice || totalDur > 240
+      ? 'Xenova/whisper-tiny'
+      : 'onnx-community/whisper-base';
 
   if (!cachedPipelinePromise || cachedModelId !== targetModelId) {
     cachedModelId = targetModelId;
-    cachedPipelinePromise = createWhisperPipeline(targetModelId, isMobileDevice, onProgress).catch((err) => {
+    cachedPipelinePromise = createWhisperPipeline(targetModelId, isMobileDevice, emitProgress).catch((err) => {
       cachedPipelinePromise = null;
       cachedModelId = null;
       throw err;
@@ -387,8 +485,8 @@ export async function transcribeAudioWithWhisper(
     const slice = audio16k.subarray(startSample, endSample);
     const chunkOffsetSec = startSample / 16000;
 
-    const pct = Math.min(96, 75 + Math.round((cIdx / totalChunks) * 21));
-    onProgress?.(
+    const pct = Math.min(95, 75 + Math.round((cIdx / totalChunks) * 20));
+    emitProgress(
       pct,
       `Đang nhận diện giọng nói (${cIdx + 1}/${totalChunks})...`
     );
@@ -410,7 +508,7 @@ export async function transcribeAudioWithWhisper(
       ]);
     } catch {
       // If WebGPU stalled on a chunk, switch pipeline to WASM and retry once with timeout guard
-      cachedPipelinePromise = createWhisperPipeline(targetModelId, true, onProgress).catch((err) => {
+      cachedPipelinePromise = createWhisperPipeline(targetModelId, true, emitProgress).catch((err) => {
         cachedPipelinePromise = null;
         cachedModelId = null;
         throw err;
@@ -460,8 +558,10 @@ export async function transcribeAudioWithWhisper(
     }
   }
 
-  onProgress?.(98, 'Đang đồng bộ phụ đề lên Timeline...');
-  return segments;
+  emitProgress(97, 'Đang tối ưu ngắt câu & ngữ nghĩa...');
+  const balanced = balanceCaptionSegments(segments);
+  emitProgress(99, 'Đang đồng bộ phụ đề lên Timeline...');
+  return balanced;
 }
 
 export async function translateSubtitleLine(
@@ -493,17 +593,20 @@ export interface TtsVoicePreset {
   gender: 'male' | 'female';
   pitch: number;
   rate: number;
+  style?: 'warm' | 'energetic' | 'news' | 'story' | 'dramatic' | 'calm';
+  ssmlRate?: string;
+  ssmlPitch?: string;
 }
 
 export const TTS_VOICE_PRESETS: TtsVoicePreset[] = [
-  { id: 'female_soft', label: 'Nữ - Dịu dàng (Soft)', gender: 'female', pitch: 1.12, rate: 1.0 },
-  { id: 'female_bright', label: 'Nữ - Năng động (Bright)', gender: 'female', pitch: 1.22, rate: 1.08 },
-  { id: 'female_news', label: 'Nữ - Phát thanh viên (News)', gender: 'female', pitch: 1.05, rate: 1.02 },
-  { id: 'female_warm', label: 'Nữ - Kể chuyện (Story)', gender: 'female', pitch: 1.08, rate: 0.94 },
-  { id: 'male_deep', label: 'Nam - Trầm ấm (Deep)', gender: 'male', pitch: 0.82, rate: 0.96 },
-  { id: 'male_young', label: 'Nam - Trẻ trung (Young)', gender: 'male', pitch: 0.96, rate: 1.06 },
-  { id: 'male_narrator', label: 'Nam - Thuyết minh (Narrator)', gender: 'male', pitch: 0.88, rate: 1.0 },
-  { id: 'male_energetic', label: 'Nam - Sôi nổi (Energetic)', gender: 'male', pitch: 1.0, rate: 1.12 },
+  { id: 'female_soft', label: 'Nữ - Dịu dàng truyền cảm (Soft)', gender: 'female', pitch: 1.04, rate: 0.96, style: 'calm', ssmlRate: '-4%', ssmlPitch: '+2Hz' },
+  { id: 'female_bright', label: 'Nữ - Sôi nổi Shorts/Reels (Vibrant)', gender: 'female', pitch: 1.12, rate: 1.08, style: 'energetic', ssmlRate: '+9%', ssmlPitch: '+6Hz' },
+  { id: 'female_news', label: 'Nữ - Tin tức & Phóng sự (News)', gender: 'female', pitch: 1.02, rate: 1.02, style: 'news', ssmlRate: '+2%', ssmlPitch: '+1Hz' },
+  { id: 'female_warm', label: 'Nữ - Kể chuyện sâu lắng (Storytelling)', gender: 'female', pitch: 0.98, rate: 0.93, style: 'story', ssmlRate: '-7%', ssmlPitch: '-3Hz' },
+  { id: 'male_deep', label: 'Nam - Trầm ấm điện ảnh (Cinema)', gender: 'male', pitch: 0.86, rate: 0.94, style: 'dramatic', ssmlRate: '-6%', ssmlPitch: '-8Hz' },
+  { id: 'male_young', label: 'Nam - Trẻ trung Review (Creator)', gender: 'male', pitch: 1.0, rate: 1.06, style: 'energetic', ssmlRate: '+7%', ssmlPitch: '+2Hz' },
+  { id: 'male_narrator', label: 'Nam - Thuyết minh tài liệu (Narrator)', gender: 'male', pitch: 0.92, rate: 0.98, style: 'story', ssmlRate: '-2%', ssmlPitch: '-4Hz' },
+  { id: 'male_energetic', label: 'Nam - Viral Hook nhiệt huyết (Hype)', gender: 'male', pitch: 1.05, rate: 1.12, style: 'energetic', ssmlRate: '+12%', ssmlPitch: '+5Hz' },
 ];
 
 export function speakCaptionsSequentially(
@@ -627,7 +730,14 @@ export async function synthesizeCaptionToAudioClip(
     const resp = await fetch('/api/tts', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ text: clean, lang: tl, gender: preset.gender }),
+      body: JSON.stringify({
+        text: clean,
+        lang: tl,
+        gender: preset.gender,
+        rate: preset.ssmlRate || '+0%',
+        pitch: preset.ssmlPitch || '+0Hz',
+        style: preset.style || 'warm',
+      }),
       signal: reqCtrl.signal,
     });
     if (resp.ok && (resp.headers.get('content-type') || '').includes('audio')) {

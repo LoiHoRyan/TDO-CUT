@@ -106,6 +106,12 @@ async function synthesizeWithEdgeTts(text: string, voiceName: string): Promise<B
   }
 }
 
+function sendJsonError(res: ServerResponse, statusCode: number, error: string): void {
+  res.setHeader('Content-Type', 'application/json; charset=utf-8');
+  res.statusCode = statusCode;
+  res.end(JSON.stringify({ ok: false, error }));
+}
+
 export default async function handler(req: IncomingMessage, res: ServerResponse) {
   const reqOrigin = typeof req.headers.origin === 'string' ? req.headers.origin : '';
   const allowedOrigin = process.env.ALLOWED_ORIGIN?.trim();
@@ -123,6 +129,11 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     res.end();
     return;
   }
+  if (req.method && req.method !== 'GET' && req.method !== 'POST') {
+    res.setHeader('Allow', 'GET, POST, OPTIONS');
+    sendJsonError(res, 405, 'Method Not Allowed');
+    return;
+  }
 
   try {
     const urlObj = new URL(req.url || '/', 'http://localhost');
@@ -137,8 +148,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
         const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
         totalBytes += buf.length;
         if (totalBytes > MAX_POST_BODY_BYTES) {
-          res.statusCode = 413;
-          res.end('Request body too large');
+          sendJsonError(res, 413, 'Request body too large');
           return;
         }
         bodyChunks.push(buf);
@@ -155,8 +165,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
 
     text = sanitizeTtsText(text);
     if (!text) {
-      res.statusCode = 400;
-      res.end('Missing text');
+      sendJsonError(res, 400, 'Missing text');
       return;
     }
 
@@ -192,8 +201,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     const tl = LANG_MAP[rawLower] || LANG_MAP[baseLang] || baseLang;
     const textChunks = splitTextIntoChunks(text, 180);
     if (textChunks.length === 0) {
-      res.statusCode = 400;
-      res.end('Missing speakable text');
+      sendJsonError(res, 400, 'Missing speakable text');
       return;
     }
     const audioBuffers: Buffer[] = new Array(textChunks.length);
@@ -227,8 +235,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
 
     const validBuffers = audioBuffers.filter((b): b is Buffer => Buffer.isBuffer(b) && b.length > 0);
     if (validBuffers.length === 0) {
-      res.statusCode = 502;
-      res.end('Upstream TTS returned empty audio');
+      sendJsonError(res, 502, 'Upstream TTS returned empty audio');
       return;
     }
 
@@ -237,7 +244,6 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     res.statusCode = 200;
     res.end(Buffer.concat(validBuffers));
   } catch (err) {
-    res.statusCode = 500;
-    res.end(err instanceof Error ? err.message : 'TTS server error');
+    sendJsonError(res, 500, err instanceof Error ? err.message : 'TTS server error');
   }
 }

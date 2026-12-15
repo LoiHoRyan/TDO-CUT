@@ -132,6 +132,7 @@ import {
   computeClipSoloEffectiveMutedTracks,
   nudgeClipsByFrames,
   compactSequenceRemoveGaps,
+  resolveOverlappingSubtitles,
 } from './utils/timelineEngine';
 import {
   extractTimelineAudio16kHzMono,
@@ -9938,6 +9939,42 @@ export default function App() {
                         </div>
 
                         <div className="flex items-center justify-between gap-1.5">
+                          <span className="text-[#A1A1AA] w-16 shrink-0 truncate">Giãn chữ</span>
+                          <input
+                            type="range"
+                            min={-2}
+                            max={24}
+                            step={0.5}
+                            value={currentClip.letterSpacing ?? 0}
+                            onChange={(e) =>
+                              updateSelectedClipProp('letterSpacing', Number(e.target.value))
+                            }
+                            className="flex-1 min-w-0 accent-[#00CAE0] h-1"
+                          />
+                          <span className="text-[10px] font-mono w-11 text-right text-[#D4D4D8]">
+                            {currentClip.letterSpacing ?? 0}px
+                          </span>
+                        </div>
+
+                        <div className="flex items-center justify-between gap-1.5">
+                          <span className="text-[#A1A1AA] w-16 shrink-0 truncate">Giãn dòng</span>
+                          <input
+                            type="range"
+                            min={0.9}
+                            max={2.4}
+                            step={0.05}
+                            value={currentClip.lineHeight ?? 1.25}
+                            onChange={(e) =>
+                              updateSelectedClipProp('lineHeight', Number(e.target.value))
+                            }
+                            className="flex-1 min-w-0 accent-[#00CAE0] h-1"
+                          />
+                          <span className="text-[10px] font-mono w-11 text-right text-[#D4D4D8]">
+                            {(currentClip.lineHeight ?? 1.25).toFixed(2)}
+                          </span>
+                        </div>
+
+                        <div className="flex items-center justify-between gap-1.5">
                           <span className="text-[#A1A1AA] w-14">Vị trí</span>
                           <div className="flex-1 grid grid-cols-2 gap-1.5">
                             <NumericBoxWithSteppers
@@ -9976,6 +10013,8 @@ export default function App() {
                                       textColor: currentClip.textColor,
                                       textStrokeColor: currentClip.textStrokeColor,
                                       textBgColor: currentClip.textBgColor,
+                                      letterSpacing: currentClip.letterSpacing,
+                                      lineHeight: currentClip.lineHeight,
                                     }
                                   : c
                               )
@@ -9985,6 +10024,30 @@ export default function App() {
                           className="w-full py-1.5 px-2 bg-[#00CAE0]/15 hover:bg-[#00CAE0] hover:text-black text-[#00CAE0] border border-[#00CAE0]/40 font-semibold rounded transition-colors cursor-pointer"
                         >
                           Áp dụng cho tất cả phụ đề (Apply to All)
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const { clips: nextClips, adjustedCount } = resolveOverlappingSubtitles(clips);
+                            if (adjustedCount > 0) {
+                              commitClips(nextClips);
+                              showToast(
+                                language === 'en'
+                                  ? `Resolved ${adjustedCount} overlapping subtitle(s)`
+                                  : `Đã tự động tách gọn ${adjustedCount} phụ đề bị chồng chéo`
+                              );
+                            } else {
+                              showToast(
+                                language === 'en'
+                                  ? 'No overlapping subtitles found'
+                                  : 'Các phụ đề hiện tại đã tách gọn, không bị chồng chéo'
+                              );
+                            }
+                          }}
+                          className="w-full py-1.5 px-2 bg-[#222228] hover:bg-[#2B2B34] text-[#D4D4D8] border border-[#30303C] text-[10.5px] font-medium rounded transition-colors cursor-pointer"
+                        >
+                          Khắc phục chồng chéo phụ đề
                         </button>
                       </>
                     )}

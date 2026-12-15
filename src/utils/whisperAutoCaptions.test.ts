@@ -11,6 +11,7 @@ import {
   selectWhisperExecutionProfile,
   encodeFloat32MonoToWavBytes,
   toGoogleTranslateCode,
+  collapseWhisperRepetitions,
 } from './whisperAutoCaptions.ts';
 import { createDefaultClip } from './timelineEngine.ts';
 
@@ -146,4 +147,22 @@ test('balanceCaptionSegments splits CJK sentences accurately and WAV encoder emi
   assert.equal(wav.length, 44 + 8);
   assert.equal(toGoogleTranslateCode('zh'), 'zh-CN');
   assert.equal(toGoogleTranslateCode('vi'), 'vi');
+});
+
+test('collapseWhisperRepetitions and balanceCaptionSegments remove Whisper loops and boundary overlaps', () => {
+  assert.equal(
+    collapseWhisperRepetitions('cảm ơn các bạn cảm ơn các bạn cảm ơn các bạn rất nhiều'),
+    'cảm ơn các bạn rất nhiều'
+  );
+  assert.equal(collapseWhisperRepetitions('请订阅请订阅请订阅'), '请订阅');
+  assert.equal(collapseWhisperRepetitions('Thanks for watching!'), '');
+
+  const repeatedChunks = [
+    { text: 'Hôm nay chúng ta sẽ đi công viên', startTime: 0, duration: 2.8 },
+    { text: 'chúng ta sẽ đi công viên cùng nhau', startTime: 2.6, duration: 2.5 },
+    { text: 'Hôm nay chúng ta sẽ đi công viên', startTime: 3.1, duration: 2.0 },
+  ];
+  const deduped = balanceCaptionSegments(repeatedChunks);
+  const joined = deduped.map((d) => d.text).join(' ');
+  assert.equal((joined.match(/công viên/gi) || []).length, 1);
 });

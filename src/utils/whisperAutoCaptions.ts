@@ -429,26 +429,115 @@ function splitCjkBalanced(text: string, maxChars: number = 14): string[] {
   return result.filter(Boolean);
 }
 
+const WHISPER_SILENT_ARTIFACT_RE =
+  /^(?:thanks for watching|thank you for watching|please subscribe|subscribe to my channel|amara\.org|字幕由|请不吝点赞|感谢观看|谢谢观看|subtitles by).*$/i;
+
+export function collapseWhisperRepetitions(raw: string): string {
+  let text = (raw || '').replace(/\s+/g, ' ').trim();
+  if (!text) return '';
+  if (WHISPER_SILENT_ARTIFACT_RE.test(text)) return '';
+
+  // Collapse repeated Latin multi-word phrases (e.g. "cảm ơn các bạn cảm ơn các bạn cảm ơn các bạn")
+  for (let pass = 0; pass < 3; pass++) {
+    text = text.replace(
+      /\b([A-Za-zÀ-ỹ0-9']+(?:\s+[A-Za-zÀ-ỹ0-9']+){0,4})(?:\s+\1\b)+/gi,
+      '$1'
+    );
+    // Collapse repeated CJK sequences of 2..10 chars
+    text = text.replace(
+      /([\u3040-\u30ff\u3400-\u9fff]{2,10})(?:\s*\1)+/g,
+      '$1'
+    );
+  }
+  return text.trim();
+}
+
+function normalizeCmp(s: string): string {
+  return s
+    .toLowerCase()
+    .replace(/[\s,.!?;:'"()[\]{}，。！？；：、“”‘’…—–-]+/g, '')
+    .trim();
+}
+
+function isNearDuplicateText(a: string, b: string): boolean {
+  const na = normalizeCmp(a);
+  const nb = normalizeCmp(b);
+  if (!na || !nb) return false;
+  if (na === nb) return true;
+  if (na.length >= 6 && nb.length >= 6 && (na.includes(nb) || nb.includes(na))) {
+    const ratio = Math.min(na.length, nb.length) / Math.max(na.length, nb.length);
+    if (ratio >= 0.72) return true;
+  }
+  if (!containsCjk(a) && !containsCjk(b)) {
+    const wa = new Set(a.toLowerCase().split(/\s+/).filter(Boolean));
+    const wb = new Set(b.toLowerCase().split(/\s+/).filter(Boolean));
+    if (wa.size >= 3 && wb.size >= 3) {
+      let inter = 0;
+      wa.forEach((w) => {
+        if (wb.has(w)) inter++;
+      });
+      if (inter / Math.max(wa.size, wb.size) >= 0.78) return true;
+    }
+  }
+  return false;
+}
+
+function stripBoundaryOverlap(prevText: string, curText: string): string {
+  if (containsCjk(prevText) || containsCjk(curText)) {
+    const maxLen = Math.min(8, prevText.length, curText.length);
+    for (let k = maxLen; k >= 3; k--) {
+      if (prevText.slice(-k) === curText.slice(0, k)) {
+        return curText.slice(k).trim();
+      }
+    }
+    return curText;
+  }
+  const prevWords = prevText.trim().split(/\s+/);
+  const curWords = curText.trim().split(/\s+/);
+  const maxW = Math.min(6, prevWords.length, curWords.length);
+  for (let k = maxW; k >= 2; k--) {
+    const tail = prevWords.slice(-k).join(' ').toLowerCase();
+    const head = curWords.slice(0, k).join(' ').toLowerCase();
+    if (tail === head) {
+      return curWords.slice(k).join(' ').trim();
+    }
+  }
+  return curText;
+}
+
 function dedupeBoundarySegments(segments: TranscribedSubtitleSegment[]): TranscribedSubtitleSegment[] {
   const sorted = [...segments].sort((a, b) => a.startTime - b.startTime);
   const out: TranscribedSubtitleSegment[] = [];
   for (const seg of sorted) {
-    const clean = seg.text.trim();
+    let clean = collapseWhisperRepetitions(seg.text || '');
     if (!clean) continue;
+
+    // Check against the last 3 segments so interleaved Whisper overlap echoes are caught
+    let droppedAsEcho = false;
+    for (let bi = Math.max(0, out.length - 3); bi < out.length; bi++) {
+      const prior = out[bi];
+      const priorEnd = prior.startTime + prior.duration;
+      const gapFromPrior = seg.startTime - priorEnd;
+      if (gapFromPrior < 3.5 && isNearDuplicateText(prior.text, clean)) {
+        if (clean.length > prior.text.length && seg.startTime <= priorEnd + 0.3) {
+          prior.text = clean;
+          prior.duration = Number(Math.max(prior.duration, seg.startTime + seg.duration - prior.startTime).toFixed(2));
+        }
+        droppedAsEcho = true;
+        break;
+      }
+    }
+    if (droppedAsEcho) continue;
+
     const prev = out[out.length - 1];
     if (prev) {
       const prevEnd = prev.startTime + prev.duration;
-      const overlapSec = prevEnd - seg.startTime;
-      const normPrev = prev.text.toLowerCase().replace(/[\s,.!?，。！？]/g, '');
-      const normCur = clean.toLowerCase().replace(/[\s,.!?，。！？]/g, '');
-      if (overlapSec > -0.25 && (normPrev === normCur || normPrev.endsWith(normCur) || normCur.startsWith(normPrev))) {
-        if (normCur.length > normPrev.length) {
-          prev.text = clean;
-          prev.duration = Number(Math.max(prev.duration, seg.startTime + seg.duration - prev.startTime).toFixed(2));
-        }
-        continue;
+      const gapSec = seg.startTime - prevEnd;
+      if (gapSec < 0.8) {
+        clean = stripBoundaryOverlap(prev.text, clean);
+        if (!clean) continue;
       }
-      if (overlapSec > 0) {
+      if (gapSec < 0) {
         prev.duration = Number(Math.max(0.35, seg.startTime - prev.startTime).toFixed(2));
       }
     }
@@ -457,12 +546,44 @@ function dedupeBoundarySegments(segments: TranscribedSubtitleSegment[]): Transcr
   return out;
 }
 
+function mergeContinuousThoughts(
+  segments: TranscribedSubtitleSegment[],
+  maxLatinWords: number,
+  maxCjkChars: number
+): TranscribedSubtitleSegment[] {
+  if (segments.length <= 1) return segments;
+  const merged: TranscribedSubtitleSegment[] = [{ ...segments[0] }];
+  for (let i = 1; i < segments.length; i++) {
+    const cur = segments[i];
+    const prev = merged[merged.length - 1];
+    const prevEnd = prev.startTime + prev.duration;
+    const gap = cur.startTime - prevEnd;
+    const endsSentence = /[.!?。！？]$/.test(prev.text.trim());
+    const combinedSpan = cur.startTime + cur.duration - prev.startTime;
+    const cjk = containsCjk(prev.text) || containsCjk(cur.text);
+    const joiner = cjk ? '' : ' ';
+    const candidate = `${prev.text.trim()}${joiner}${cur.text.trim()}`;
+    const withinBudget = cjk
+      ? candidate.length <= maxCjkChars
+      : candidate.split(/\s+/).length <= maxLatinWords;
+
+    if (!endsSentence && gap <= 0.38 && combinedSpan <= 6.5 && withinBudget && !cur.translatedText && !prev.translatedText) {
+      prev.text = candidate;
+      prev.duration = Number(Math.max(0.45, combinedSpan).toFixed(2));
+    } else {
+      merged.push({ ...cur });
+    }
+  }
+  return merged;
+}
+
 export function balanceCaptionSegments(
   rawSegments: TranscribedSubtitleSegment[],
-  options: { maxWordsPerCue?: number; minWordsPerCue?: number; bridgeGapSec?: number } = {}
+  options: { maxWordsPerCue?: number; minWordsPerCue?: number; bridgeGapSec?: number; maxCjkChars?: number } = {}
 ): TranscribedSubtitleSegment[] {
-  const maxWords = Math.max(4, options.maxWordsPerCue ?? 7);
+  const maxWords = Math.max(4, options.maxWordsPerCue ?? 9);
   const minWords = Math.max(2, options.minWordsPerCue ?? 3);
+  const maxCjk = Math.max(10, options.maxCjkChars ?? 16);
   const bridgeGap = Math.max(0, options.bridgeGapSec ?? 0.2);
 
   const clauseConjunctions = new Set([
@@ -470,15 +591,17 @@ export function balanceCaptionSegments(
     'and', 'but', 'so', 'because', 'when', 'if', 'or', 'then', 'that', 'while', 'which',
   ]);
 
+  const deduped = dedupeBoundarySegments(rawSegments);
+  const grouped = mergeContinuousThoughts(deduped, maxWords, maxCjk);
   const expanded: TranscribedSubtitleSegment[] = [];
 
-  for (const seg of dedupeBoundarySegments(rawSegments)) {
+  for (const seg of grouped) {
     const cleanText = cleanupSubtitlePunctuation(seg.text || '');
     if (!cleanText) continue;
 
     // Handle CJK (Chinese / Japanese / Korean) where words have no whitespace boundaries
     if (containsCjk(cleanText) && cleanText.split(/\s+/).length <= 3) {
-      const cjkClauses = splitCjkBalanced(cleanText, 14);
+      const cjkClauses = splitCjkBalanced(cleanText, maxCjk);
       if (cjkClauses.length <= 1) {
         expanded.push({
           text: cjkClauses[0] || cleanText,
@@ -801,6 +924,8 @@ export async function transcribeAudioWithWhisper(
             task: 'transcribe',
             condition_on_previous_text: false,
             temperature: 0,
+            repetition_penalty: 1.25,
+            no_repeat_ngram_size: 3,
             ...(whisperLang ? { language: whisperLang } : {}),
           }),
           new Promise((_, reject) => {
@@ -1016,27 +1141,53 @@ export async function translateSubtitlesBatch(
     }
   }
 
-  // 2. Context-grouped Google Translate GTX batches (explicit sl, 10 lines/call preserves phrase context)
-  const GTX_BATCH = 10;
+  // 2. Try server-side Vercel/Express /api/translate proxy (tagged batch, zero CORS issues)
+  try {
+    const srvResp = await fetch('/api/translate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        lines,
+        sourceLang: sl,
+        targetLang: tl,
+      }),
+      signal: AbortSignal.timeout(18000),
+    });
+    const srvJson: any = await srvResp.json().catch(() => null);
+    if (srvResp.ok && srvJson?.ok && Array.isArray(srvJson.translated) && srvJson.translated.length === lines.length) {
+      onProgress?.(lines.length, lines.length);
+      return srvJson.translated.map((x: any, idx: number) => String(x || '').trim() || lines[idx]);
+    }
+  } catch {
+    // Fall back to direct browser GTX/MyMemory below
+  }
+
+  // 3. Direct browser GTX batches with explicit sl & indexed delimiter
+  const GTX_BATCH = 8;
   for (let start = 0; start < lines.length; start += GTX_BATCH) {
     const slice = lines.slice(start, start + GTX_BATCH);
     onProgress?.(start, lines.length);
-    const joinedQuery = slice.map((s) => s.replace(/\r?\n/g, ' ').trim()).join('\n');
+    const tagged = slice.map((s, idx) => `【${idx}】 ${s.replace(/\r?\n/g, ' ').trim()}`).join('\n');
     let batchApplied = false;
     try {
       const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=${encodeURIComponent(
         sl
-      )}&tl=${encodeURIComponent(tl)}&dt=t&q=${encodeURIComponent(joinedQuery)}`;
+      )}&tl=${encodeURIComponent(tl)}&dt=t&q=${encodeURIComponent(tagged)}`;
       const resp = await fetch(url, { signal: AbortSignal.timeout(8000) });
       if (resp.ok) {
         const data = await resp.json();
         if (Array.isArray(data?.[0])) {
           const merged = data[0].map((part: any) => (Array.isArray(part) ? part[0] || '' : '')).join('');
-          const splitLines = merged.split(/\r?\n/).map((l: string) => l.trim());
-          if (splitLines.length === slice.length) {
-            for (let i = 0; i < slice.length; i++) {
-              results[start + i] = splitLines[i] || slice[i];
-            }
+          const parsed: Array<string | null> = new Array(slice.length).fill(null);
+          const rx = /【\s*(\d+)\s*】\s*([\s\S]*?)(?=【\s*\d+\s*】|$)/g;
+          let m: RegExpExecArray | null;
+          while ((m = rx.exec(merged)) !== null) {
+            const bi = Number(m[1]);
+            const val = (m[2] || '').replace(/\r?\n/g, ' ').trim();
+            if (bi >= 0 && bi < slice.length && val) parsed[bi] = val;
+          }
+          if (parsed.every(Boolean)) {
+            for (let i = 0; i < slice.length; i++) results[start + i] = parsed[i]!;
             batchApplied = true;
           }
         }

@@ -13,6 +13,7 @@ import {
   CINEMATIC_LUT_LOOKS,
   generateCinematicCubeLut,
   computeSplitCompareClipRect,
+  computeStabilizeCropScale,
 } from './canvasEffects.ts';
 import type { GlobalAdjustmentLayer, TimelineClip } from './timelineEngine.ts';
 import { TRANSITION_CATALOG, VISUAL_EFFECT_CATALOG } from './visualCatalog.ts';
@@ -272,4 +273,15 @@ test('all CINEMATIC_LUT_LOOKS generate finite non-empty .cube RGB lattice entrie
       .filter((l) => /^\d\.\d+/.test(l));
     assert.equal(dataLines.length, 27, `${look.id} size=3 cube must have exactly 3^3=27 RGB triplets`);
   }
+});
+
+test('computeStabilizeCropScale & removeFlicker apply calibrated optical crop and mild luminance smoothing', () => {
+  assert.equal(computeStabilizeCropScale('none'), 1.0);
+  assert.equal(computeStabilizeCropScale('minimum_cut'), 1.03);
+  assert.equal(computeStabilizeCropScale('recommended'), 1.06);
+  assert.equal(computeStabilizeCropScale('most_stable'), 1.12);
+
+  const flickerFixed = buildClipCanvasFilterString(makeClip({ removeFlicker: true }));
+  assert.ok(flickerFixed.includes('brightness(102.0%)'));
+  assert.ok(flickerFixed.includes('contrast(96.0%)'));
 });

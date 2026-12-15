@@ -475,6 +475,15 @@ TDOCUT_API double CoreEngine_ComputeLufsGainScalar(
   return std::pow(10.0, delta_db / 20.0);
 }
 
+// Align an SFX clip start time so its peak transient lands cleanly on an animation/cut impact.
+TDOCUT_API double CoreEngine_AlignSfxStartToImpact(
+    double impact_time_sec,
+    double peak_offset_sec) {
+  if (!std::isfinite(impact_time_sec)) return 0.0;
+  const double safe_peak = std::max(0.0, std::isfinite(peak_offset_sec) ? peak_offset_sec : 0.0);
+  return std::max(0.0, impact_time_sec - safe_peak);
+}
+
 TDOCUT_API void CoreEngine_FreeBuffer(void* ptr) {
   if (ptr) {
     std::free(ptr);

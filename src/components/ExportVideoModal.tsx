@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { getCutoutFrameAsync } from '../utils/backgroundCutout';
 import { renderMotifToCanvas2D } from '../utils/motifRenderer';
 import { isStaticBrowserDeployment } from '../utils/projectDatabase';
+import { buildFrameEncodeTiming } from '../utils/exportDiagnostics';
 import {
   X,
   Download,
@@ -3848,8 +3849,11 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
               if (abortExportRef.current || videoEncoderError) break;
 
               const t = frameIdx / activeEncodeFps;
-              const timestampUs = Math.round(t * 1_000_000);
-              const durationUs = Math.round(1_000_000 / activeEncodeFps);
+              const { timestampUs, durationUs, keyFrame: isKeyFrame } = buildFrameEncodeTiming(
+                frameIdx,
+                activeEncodeFps,
+                activeEncodeFps * 2
+              );
 
             // Find active video clip at timeline second t
             const activeIdx = activeV1Clips.findIndex(
@@ -4018,7 +4022,6 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
               duration: durationUs,
             });
             try {
-              const isKeyFrame = frameIdx === 0 || frameIdx % (activeEncodeFps * 2) === 0;
               videoEncoder.encode(videoFrame, { keyFrame: isKeyFrame });
             } catch (encErr) {
               videoEncoderError = encErr instanceof Error ? encErr : new Error(String(encErr));

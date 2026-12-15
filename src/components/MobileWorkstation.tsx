@@ -71,6 +71,7 @@ import {
   extractFlagIsoCode,
   resolveDefaultTextFontSizeByAspectRatio,
   computeClipWaveformBars,
+  buildKeyframePresetSequence,
 } from '../utils/timelineEngine';
 import {
   SFX_LIBRARY,
@@ -5587,7 +5588,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                   }}
                   className="text-xs text-[#00CAE0] hover:underline font-medium cursor-pointer"
                 >
-                  Đặt lại về 0
+                  Đặt lại màu
                 </button>
                 <button
                   type="button"
@@ -5599,6 +5600,43 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
               </div>
             </div>
             <div className="py-3 space-y-3.5 max-h-[60vh] overflow-y-auto pr-1">
+              {activeAdjustmentClip && (
+                <div className={`p-2.5 rounded-xl border flex items-center justify-between gap-2 ${
+                  isLight ? 'bg-slate-50 border-slate-200' : 'bg-white/5 border-white/10'
+                }`}>
+                  <div>
+                    <div className="text-xs font-bold">Chuyển động Ken Burns</div>
+                    <div className="text-[10px] text-[#94A3B8]">
+                      {(activeAdjustmentClip.keyframes?.length ?? 0) > 0
+                        ? `Đang bật (${activeAdjustmentClip.keyframes?.length} keyframe)`
+                        : 'Zoom mượt suốt thời lượng clip'}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const hasKf = (activeAdjustmentClip.keyframes?.length ?? 0) > 0;
+                      const nextKfs = hasKf
+                        ? []
+                        : buildKeyframePresetSequence(
+                            'ken_burns_in',
+                            activeAdjustmentClip.duration,
+                            activeAdjustmentClip.scale ?? 100,
+                            activeAdjustmentClip.volume ?? 100
+                          );
+                      onUpdateClipProp('keyframes', nextKfs, activeAdjustmentClip.id);
+                      triggerHapticFeedback(10);
+                    }}
+                    className={`px-3 py-1.5 rounded-lg text-[11px] font-bold border cursor-pointer ${
+                      (activeAdjustmentClip.keyframes?.length ?? 0) > 0
+                        ? 'bg-[#00CAE0] text-black border-[#00CAE0]'
+                        : 'bg-[#00CAE0]/15 text-[#00CAE0] border-[#00CAE0]/40'
+                    }`}
+                  >
+                    {(activeAdjustmentClip.keyframes?.length ?? 0) > 0 ? 'Đã bật ✓' : 'Bật Ken Burns'}
+                  </button>
+                </div>
+              )}
               {[
                 { key: 'brightness', label: 'Độ sáng (Brightness)', min: -100, max: 100 },
                 { key: 'contrast', label: 'Độ tương phản (Contrast)', min: -100, max: 100 },

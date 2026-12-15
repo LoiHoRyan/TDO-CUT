@@ -9369,28 +9369,61 @@ export default function App() {
                             {captionErrorText}
                           </div>
                         )}
-                        {isGeneratingCaptions && (
-                          <div className="p-2 bg-[#141418] border border-[#2C2C36] rounded space-y-1">
-                            <div className="flex items-center justify-between text-[10px] text-[#00CAE0]">
-                              <span className="truncate">{captionProgressText || 'Đang xử lý...'}</span>
-                              <span className="font-mono">{captionProgressPct}%</span>
-                            </div>
-                            <div className="w-full h-1.5 bg-[#25252E] rounded overflow-hidden">
-                              <div
-                                className="h-full bg-[#00CAE0] transition-all duration-200"
-                                style={{ width: `${captionProgressPct}%` }}
-                              />
-                            </div>
+                        {/* Fixed-height Reserved Progress Box (prevents layout jitter) */}
+                        <div
+                          className={`h-[72px] p-2 rounded border flex flex-col justify-between transition-colors ${
+                            isGeneratingCaptions
+                              ? 'bg-[#12161E] border-[#00CAE0]/50'
+                              : 'bg-[#141418] border-[#252630]'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2 text-[10px]">
+                            <span className={`truncate font-medium h-4 leading-4 ${isGeneratingCaptions ? 'text-[#00CAE0]' : 'text-[#71717A]'}`}>
+                              {isGeneratingCaptions
+                                ? captionProgressText || 'Đang phân tích giọng nói...'
+                                : 'Sẵn sàng nhận diện Whisper (cân câu 4-7 từ)'}
+                            </span>
+                            <span className="font-mono tabular-nums text-right w-10 shrink-0 text-[#00CAE0]">
+                              {isGeneratingCaptions ? `${captionProgressPct}%` : '100%'}
+                            </span>
                           </div>
-                        )}
+                          <div className="w-full h-1.5 bg-[#25252E] rounded overflow-hidden">
+                            <div
+                              className={`h-full transition-[width] duration-200 ${
+                                isGeneratingCaptions ? 'bg-[#00CAE0]' : 'bg-[#2E3444]'
+                              }`}
+                              style={{ width: `${isGeneratingCaptions ? Math.max(4, captionProgressPct) : 0}%` }}
+                            />
+                          </div>
+                          <div className="grid grid-cols-4 gap-1 text-[9px] font-mono">
+                            {[
+                              { min: 1, label: '1. Âm 16k' },
+                              { min: 22, label: '2. Mô hình' },
+                              { min: 75, label: '3. Nhận diện' },
+                              { min: 97, label: '4. Cân câu' },
+                            ].map((st) => {
+                              const active = isGeneratingCaptions && captionProgressPct >= st.min;
+                              return (
+                                <span
+                                  key={st.label}
+                                  className={`text-center py-0.5 rounded truncate ${
+                                    active ? 'bg-[#00CAE0]/20 text-[#00CAE0]' : 'bg-[#1C1D24] text-[#52525B]'
+                                  }`}
+                                >
+                                  {st.label}
+                                </span>
+                              );
+                            })}
+                          </div>
+                        </div>
                         <div className="grid grid-cols-2 gap-1.5 pt-1">
                           <button
                             type="button"
                             disabled={isGeneratingCaptions}
                             onClick={() => handleGenerateAutoCaptions()}
-                            className="py-1.5 px-2 bg-[#00CAE0] disabled:opacity-50 text-[#090D12] font-bold rounded cursor-pointer hover:bg-[#00D8EE] transition-colors"
+                            className="py-1.5 px-2 bg-[#00CAE0] disabled:opacity-50 text-[#090D12] font-bold rounded cursor-pointer hover:bg-[#00D8EE] transition-colors tabular-nums"
                           >
-                            {isGeneratingCaptions ? `Đang nhận diện (${captionProgressPct}%)` : 'Tạo Phụ đề tự động'}
+                            {isGeneratingCaptions ? `Đang chạy (${captionProgressPct}%)` : 'Tạo Phụ đề tự động'}
                           </button>
                           <button
                             type="button"

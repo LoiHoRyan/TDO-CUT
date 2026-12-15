@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { getCutoutFrameSync } from '../utils/backgroundCutout';
+import { renderMotifToCanvas2D } from '../utils/motifRenderer';
 import {
   Play,
   Pause,
@@ -1952,6 +1953,12 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
     if (!textTrackHidden) {
       const textAndStickerClipsToDraw: TimelineClip[] = [];
       const seenIds = new Set<string>();
+
+      // 0. Render Motif (Code-as-Video frame-accurate overlays)
+      activeClipsAtPlayhead.forEach((mc) => {
+        if (mc.disabled || !mc.motifConfig) return;
+        renderMotifToCanvas2D(ctx, w, h, mc, playheadSec);
+      });
 
       // 1. All active text/sticker clips from activeClipsAtPlayhead
       activeClipsAtPlayhead.forEach((c) => {

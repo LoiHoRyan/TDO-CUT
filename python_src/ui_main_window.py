@@ -552,6 +552,34 @@ class TDOCutMainWindow(QMainWindow):
         l_wh.addStretch()
         tabs.addTab(tab_whisper, "Phụ đề Whisper")
 
+        # --- Tab 5: AI Director · Motif · Timeline Diff ---
+        tab_director = QWidget()
+        l_dir = QVBoxLayout(tab_director)
+        db_ok, db_msg = check_postgres_env_status()
+        lbl_db = QLabel(f"PostgreSQL / Neon: {'READY' if db_ok else 'LOCAL'} ({db_msg})")
+        lbl_db.setStyleSheet("color: #10B981;" if db_ok else "color: #94A3B8;")
+        l_dir.addWidget(lbl_db)
+
+        l_dir.addWidget(QLabel("Motif Code-as-Video Overlay:"))
+        self.cmb_motif_preset = QComboBox()
+        self.cmb_motif_preset.addItems(["lower_third", "countdown", "breaking_ticker", "kpi_card", "progress_bar"])
+        self.txt_motif_label = QLineEdit("TDO CUT Studio")
+        self.btn_add_motif = QPushButton("✨ Chèn Motif vào Playhead")
+        self.btn_add_motif.setObjectName("accentBtn")
+        l_dir.addWidget(self.cmb_motif_preset)
+        l_dir.addWidget(self.txt_motif_label)
+        l_dir.addWidget(self.btn_add_motif)
+
+        l_dir.addWidget(QLabel("Tacks & Timeline Diff:"))
+        self.btn_add_tack_pin = QPushButton("📌 Ghim Tack duyệt cắt tại Playhead")
+        self.btn_preview_diff = QPushButton("🔍 Tính Timeline Diff")
+        self.lbl_diff_summary = QLabel("Chưa có thay đổi chưa duyệt.")
+        self.lbl_diff_summary.setStyleSheet("color: #CBD5E1; font-size: 11px;")
+        l_dir.addWidget(self.btn_add_tack_pin)
+        l_dir.addWidget(self.btn_preview_diff)
+        l_dir.addWidget(self.lbl_diff_summary)
+        l_dir.addStretch()
+        tabs.addTab(tab_director, "AI Director · Motif")
 
         return tabs
 
@@ -738,6 +766,9 @@ class TDOCutMainWindow(QMainWindow):
         self.btn_matrix_render.clicked.connect(self._on_run_matrix_render)
         self.btn_export_capcut.clicked.connect(self._on_export_capcut_draft)
         self.btn_export_edl.clicked.connect(self._on_export_edl)
+        self.btn_add_motif.clicked.connect(self._on_add_motif_clip)
+        self.btn_add_tack_pin.clicked.connect(self._on_add_tack_pin)
+        self.btn_preview_diff.clicked.connect(self._on_compute_diff_summary)
 
     # ========================================================================
     # XỬ LÝ SỰ KIỆN THỰC TẾ
@@ -990,6 +1021,41 @@ class TDOCutMainWindow(QMainWindow):
             self,
             "Xuất CMX 3600 EDL thành công",
             f"Đã lưu tệp EDL tương thích Premiere / DaVinci tại:\n{edl_path}",
+        )
+
+    def _on_add_motif_clip(self) -> None:
+        preset = self.cmb_motif_preset.currentText()
+        label = self.txt_motif_label.text().strip() or preset
+        playhead = self.timeline_widget.scene.playhead.current_time
+        self.timeline_widget.add_clip(
+            ClipData(
+                clip_id=uuid.uuid4().hex[:8],
+                name=f"Motif:{preset}",
+                file_path="",
+                track_index=2,
+                start_time=round(playhead, 2),
+                duration=3.0,
+                subtitle_text=label,
+                color_hex="#4C1D95",
+                motif_preset=preset,
+                diff_status="added",
+            )
+        )
+
+    def _on_add_tack_pin(self) -> None:
+        playhead = self.timeline_widget.scene.playhead.current_time
+        self.timeline_widget.add_tack(playhead, "Review Cut", "Added via AI Director tab")
+
+    def _on_compute_diff_summary(self) -> None:
+        clips = self.timeline_widget.get_all_clips()
+        baseline = getattr(self, "_diff_baseline", None)
+        if baseline is None:
+            self._diff_baseline = [c.clone_with(clip_id=c.clip_id) for c in clips]
+            self.lbl_diff_summary.setText(f"Đã lưu snapshot gốc ({len(clips)} clips). Chỉnh rồi bấm lại.")
+            return
+        diff = FFmpegRenderEngine.compute_timeline_diff(baseline, clips)
+        self.lbl_diff_summary.setText(
+            f"+{diff['added_count']} added · ~{diff['modified_count']} mod · -{diff['removed_count']} del"
         )
 
 

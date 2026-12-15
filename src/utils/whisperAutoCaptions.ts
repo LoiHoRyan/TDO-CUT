@@ -3,7 +3,7 @@ import {
   createDefaultClip,
   parseSrtToTextClips,
 } from './timelineEngine';
-import { loadAiVaultConfig, type AiProviderId } from './aiAgentEngine';
+import { AI_PROVIDER_CATALOG, loadAiVaultConfig, type AiProviderId } from './aiAgentEngine';
 
 export interface TranscribedSubtitleSegment {
   text: string;
@@ -329,18 +329,18 @@ export function selectWhisperExecutionProfile(opts: {
 } {
   const size = opts.whisperModelSize || 'auto';
   const langCode = (opts.language || 'auto').toLowerCase().split('-')[0];
-  const isTonalOrCjk = ['zh', 'vi', 'ja', 'ko', 'th'].includes(langCode);
+  const isTonalOrCjk = ['zh', 'vi', 'ja', 'ko', 'th', 'yue', 'wuu', 'nan', 'hak'].includes(langCode);
   // Only run Whisper Small when explicitly chosen OR when WebGPU acceleration is available;
   // on single-thread CPU WASM it routinely stalls past timeout and forces tiny fallback.
   if (
-    (size === 'small' || (size === 'auto' && opts.hasWebGpu && isTonalOrCjk && opts.totalDurationSec <= 180)) &&
+    (size === 'small' || (size === 'auto' && opts.hasWebGpu && isTonalOrCjk && opts.totalDurationSec <= 300)) &&
     !opts.isMobileDevice &&
     opts.accuracyMode !== 'fast'
   ) {
     return {
       modelId: 'Xenova/whisper-small',
       device: opts.hasWebGpu ? 'webgpu' : 'wasm',
-      chunkSec: opts.hasWebGpu ? 22 : 16,
+      chunkSec: isTonalOrCjk ? 16 : opts.hasWebGpu ? 22 : 16,
       chunkTimeoutMs: 180000,
     };
   }
@@ -434,19 +434,89 @@ async function createWhisperPipeline(
 }
 
 function containsCjk(text: string): boolean {
-  return /[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]/.test(text);
+  return /[\u3040-\u30ff\u3400-\u9fff]/.test(text);
+}
+
+const SPACELESS_CJK_CHAR_RE = /[\u3040-\u30ff\u3400-\u9fff]/g;
+const PUNCT_STRIP_RE = /[\s,.!?;:'"()[\]{}，。！？；：、“”‘’…—–-]+/g;
+
+export function normalizeCjkSpacing(text: string): string {
+  if (!text) return '';
+  const out = text
+    .replace(
+      /([\u3040-\u30ff\u3400-\u9fff])\s+([\u3040-\u30ff\u3400-\u9fff])/g,
+      '$1$2'
+    )
+    .replace(
+      /([\u3040-\u30ff\u3400-\u9fff])\s+([\u3040-\u30ff\u3400-\u9fff])/g,
+      '$1$2'
+    )
+    .replace(/([\u3040-\u30ff\u3400-\u9fff])\s+([，。！？；：、…,.!?;:])/g, '$1$2')
+    .replace(/([，。！？；：、…])\s+([\u3040-\u30ff\u3400-\u9fff])/g, '$1$2');
+  return out.replace(/[ \t]+/g, ' ').trim();
+}
+
+function countCjkChars(text: string): number {
+  return (text.match(SPACELESS_CJK_CHAR_RE) || []).length;
+}
+
+function countCoreChars(text: string): number {
+  return text.replace(PUNCT_STRIP_RE, '').length;
+}
+
+function isCjkDominant(text: string): boolean {
+  const cjk = countCjkChars(text);
+  if (cjk === 0) return false;
+  const spacedWords = text
+    .replace(SPACELESS_CJK_CHAR_RE, ' ')
+    .replace(PUNCT_STRIP_RE, ' ')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean).length;
+  return cjk >= 2 && cjk >= spacedWords * 2;
 }
 
 function splitCjkBalanced(text: string, maxChars: number = 14): string[] {
-  const punctParts = text
+  const normalized = normalizeCjkSpacing(text);
+  const rawParts = normalized
     .split(/(?<=[，。！？；：、…,.!?;:])/)
     .map((p) => p.trim())
     .filter(Boolean);
-  const result: string[] = [];
 
+  // Coalesce comma/clause parts so neither left nor right side becomes an orphaned <= 4 char stub
+  const punctParts: string[] = [];
+  for (let i = 0; i < rawParts.length; i++) {
+    let part = rawParts[i];
+    const isCommaBreak = /[，、,]$/.test(part);
+    const curCore = countCoreChars(part);
+    if (isCommaBreak && i + 1 < rawParts.length) {
+      const nextCore = countCoreChars(rawParts[i + 1]);
+      if ((curCore <= 4 || nextCore <= 4) && part.length + rawParts[i + 1].length <= maxChars + 6) {
+        rawParts[i + 1] = `${part}${rawParts[i + 1]}`;
+        continue;
+      }
+    }
+    if (curCore <= 4) {
+      if (punctParts.length > 0 && punctParts[punctParts.length - 1].length + part.length <= maxChars + 4) {
+        punctParts[punctParts.length - 1] += part;
+        continue;
+      }
+      if (i + 1 < rawParts.length && part.length + rawParts[i + 1].length <= maxChars + 4) {
+        rawParts[i + 1] = `${part}${rawParts[i + 1]}`;
+        continue;
+      }
+    }
+    punctParts.push(part);
+  }
+
+  const result: string[] = [];
   for (const part of punctParts) {
     if (part.length <= maxChars) {
-      if (result.length > 0 && part.length <= 3 && result[result.length - 1].length + part.length <= maxChars + 2) {
+      if (
+        result.length > 0 &&
+        countCoreChars(part) <= 4 &&
+        result[result.length - 1].length + part.length <= maxChars + 4
+      ) {
         result[result.length - 1] += part;
       } else {
         result.push(part);
@@ -457,7 +527,7 @@ function splitCjkBalanced(text: string, maxChars: number = 14): string[] {
     while (idx < part.length) {
       let end = Math.min(part.length, idx + maxChars);
       const rem = part.length - end;
-      if (rem > 0 && rem <= 3) {
+      if (rem > 0 && rem <= 4) {
         end = part.length;
       }
       result.push(part.slice(idx, end).trim());
@@ -467,34 +537,91 @@ function splitCjkBalanced(text: string, maxChars: number = 14): string[] {
   return result.filter(Boolean);
 }
 
-const WHISPER_SILENT_ARTIFACT_RE =
-  /^(?:thanks for watching|thank you for watching|please subscribe|subscribe to my channel|amara\.org|字幕由|请不吝点赞|感谢观看|谢谢观看|subtitles by).*$/i;
+export const WHISPER_SILENT_ARTIFACT_RE =
+  /^(?:(?:thanks for watching|thank you for watching|please subscribe|subscribe to my channel|amara\.org|字幕由|字幕制作|优优独播剧场|请订阅|请不吝点赞|感谢观看|谢谢观看|感谢收看|谢谢收看|subtitles by|♪).*|(?:纯?音乐)[。.!！?？\s]*)$/i;
 
 export function collapseWhisperRepetitions(raw: string): string {
-  let text = (raw || '').replace(/\s+/g, ' ').trim();
+  let text = normalizeCjkSpacing((raw || '').replace(/\s+/g, ' ').trim());
+  if (!text) return '';
+  // Strip pure music markers or bracketed [音乐]/(音乐)/【音乐】 tags
+  text = text
+    .replace(/(?:\[|\(|【)\s*(?:音乐|music|bgm|applause|laughter)\s*(?:\]|\)|】)/gi, '')
+    .replace(/^[♪♫\s]+|[♪♫\s]+$/g, '')
+    .trim();
   if (!text) return '';
   if (WHISPER_SILENT_ARTIFACT_RE.test(text)) return '';
 
-  // Collapse repeated Latin multi-word phrases (e.g. "cảm ơn các bạn cảm ơn các bạn cảm ơn các bạn")
+  // Collapse repeated Latin phrases, alternating A-B loops, and CJK 1-char / multi-char runs
   for (let pass = 0; pass < 3; pass++) {
+    // Single-char CJK runs of 3+ identical chars ("啊啊啊" -> "啊"), preserving natural 2-char words ("哈哈", "谢谢")
+    text = text.replace(/([\u3040-\u30ff\u3400-\u9fff])(?:\s*\1){2,}/g, '$1');
+
+    // Alternating A-B CJK loops separated by punctuation/spaces (e.g. "对吧。哈哈。对吧。哈哈。")
+    text = text.replace(
+      /([\u3040-\u30ff\u3400-\u9fff]{1,10}[\s,，。！？!?、]+[\u3040-\u30ff\u3400-\u9fff]{1,10})(?:[\s,，。！？!?、]*\1)+/g,
+      '$1'
+    );
+
+    // Repeated CJK sequences of 2..12 chars (with optional separator punctuation/spaces)
+    text = text.replace(
+      /([\u3040-\u30ff\u3400-\u9fff]{2,12})(?:[\s,，。！？!?、]*\1)+/g,
+      '$1'
+    );
+
+    // Alternating Latin A-B loops
+    text = text.replace(
+      /\b([A-Za-zÀ-ỹ0-9']+(?:\s+[A-Za-zÀ-ỹ0-9']+){0,3})[\s,.;!?]+([A-Za-zÀ-ỹ0-9']+(?:\s+[A-Za-zÀ-ỹ0-9']+){0,3})(?:[\s,.;!?]+\1[\s,.;!?]+\2)+\b/gi,
+      '$1 $2'
+    );
+
+    // Repeated Latin multi-word phrases
     text = text.replace(
       /\b([A-Za-zÀ-ỹ0-9']+(?:\s+[A-Za-zÀ-ỹ0-9']+){0,4})(?:\s+\1\b)+/gi,
       '$1'
     );
-    // Collapse repeated CJK sequences of 2..10 chars
-    text = text.replace(
-      /([\u3040-\u30ff\u3400-\u9fff]{2,10})(?:\s*\1)+/g,
-      '$1'
-    );
   }
-  return text.trim();
+  text = text.trim();
+  if (!text || WHISPER_SILENT_ARTIFACT_RE.test(text)) return '';
+  return text;
 }
 
 function normalizeCmp(s: string): string {
-  return s
+  return normalizeCjkSpacing(s)
     .toLowerCase()
-    .replace(/[\s,.!?;:'"()[\]{}，。！？；：、“”‘’…—–-]+/g, '')
+    .replace(PUNCT_STRIP_RE, '')
     .trim();
+}
+
+function cjkSimilarityScore(na: string, nb: string): number {
+  const countsA = new Map<string, number>();
+  for (const ch of na) countsA.set(ch, (countsA.get(ch) || 0) + 1);
+  let charInter = 0;
+  for (const ch of nb) {
+    const c = countsA.get(ch) || 0;
+    if (c > 0) {
+      charInter++;
+      countsA.set(ch, c - 1);
+    }
+  }
+  const charDice = (2 * charInter) / (na.length + nb.length);
+
+  if (na.length < 2 || nb.length < 2) return charDice;
+  const biA = new Map<string, number>();
+  for (let i = 0; i < na.length - 1; i++) {
+    const bg = na.slice(i, i + 2);
+    biA.set(bg, (biA.get(bg) || 0) + 1);
+  }
+  let biInter = 0;
+  for (let i = 0; i < nb.length - 1; i++) {
+    const bg = nb.slice(i, i + 2);
+    const c = biA.get(bg) || 0;
+    if (c > 0) {
+      biInter++;
+      biA.set(bg, c - 1);
+    }
+  }
+  const biDice = (2 * biInter) / (na.length - 1 + (nb.length - 1));
+  return 0.7 * charDice + 0.3 * biDice;
 }
 
 function isNearDuplicateText(a: string, b: string): boolean {
@@ -505,6 +632,9 @@ function isNearDuplicateText(a: string, b: string): boolean {
   if (na.length >= 6 && nb.length >= 6 && (na.includes(nb) || nb.includes(na))) {
     const ratio = Math.min(na.length, nb.length) / Math.max(na.length, nb.length);
     if (ratio >= 0.72) return true;
+  }
+  if ((containsCjk(a) || containsCjk(b)) && na.length >= 2 && nb.length >= 2) {
+    if (cjkSimilarityScore(na, nb) >= 0.72) return true;
   }
   if (!containsCjk(a) && !containsCjk(b)) {
     const wa = new Set(a.toLowerCase().split(/\s+/).filter(Boolean));
@@ -521,17 +651,19 @@ function isNearDuplicateText(a: string, b: string): boolean {
 }
 
 function stripBoundaryOverlap(prevText: string, curText: string): string {
-  if (containsCjk(prevText) || containsCjk(curText)) {
-    const maxLen = Math.min(8, prevText.length, curText.length);
+  const pNorm = normalizeCjkSpacing(prevText);
+  const cNorm = normalizeCjkSpacing(curText);
+  if (containsCjk(pNorm) || containsCjk(cNorm)) {
+    const maxLen = Math.min(8, pNorm.length, cNorm.length);
     for (let k = maxLen; k >= 3; k--) {
-      if (prevText.slice(-k) === curText.slice(0, k)) {
-        return curText.slice(k).trim();
+      if (pNorm.slice(-k) === cNorm.slice(0, k)) {
+        return cNorm.slice(k).trim();
       }
     }
-    return curText;
+    return cNorm;
   }
-  const prevWords = prevText.trim().split(/\s+/);
-  const curWords = curText.trim().split(/\s+/);
+  const prevWords = pNorm.trim().split(/\s+/);
+  const curWords = cNorm.trim().split(/\s+/);
   const maxW = Math.min(6, prevWords.length, curWords.length);
   for (let k = maxW; k >= 2; k--) {
     const tail = prevWords.slice(-k).join(' ').toLowerCase();
@@ -540,23 +672,27 @@ function stripBoundaryOverlap(prevText: string, curText: string): string {
       return curWords.slice(k).join(' ').trim();
     }
   }
-  return curText;
+  return cNorm;
 }
 
 function dedupeBoundarySegments(segments: TranscribedSubtitleSegment[]): TranscribedSubtitleSegment[] {
   const sorted = [...segments].sort((a, b) => a.startTime - b.startTime);
   const out: TranscribedSubtitleSegment[] = [];
+  const lastEchoEnd: number[] = [];
+
   for (const seg of sorted) {
     let clean = collapseWhisperRepetitions(seg.text || '');
     if (!clean) continue;
 
-    // Check against the last 3 segments so interleaved Whisper overlap echoes are caught
+    // Check against the last 10 segments and track rolling echo end up to 6.5s gap so sustained spam never re-enters
     let droppedAsEcho = false;
-    for (let bi = Math.max(0, out.length - 3); bi < out.length; bi++) {
+    for (let bi = Math.max(0, out.length - 10); bi < out.length; bi++) {
       const prior = out[bi];
       const priorEnd = prior.startTime + prior.duration;
-      const gapFromPrior = seg.startTime - priorEnd;
-      if (gapFromPrior < 3.5 && isNearDuplicateText(prior.text, clean)) {
+      const rollingEnd = Math.max(priorEnd, lastEchoEnd[bi]);
+      const gapFromPrior = seg.startTime - rollingEnd;
+      if (gapFromPrior < 6.5 && isNearDuplicateText(prior.text, clean)) {
+        lastEchoEnd[bi] = Math.max(rollingEnd, seg.startTime + seg.duration);
         if (clean.length > prior.text.length && seg.startTime <= priorEnd + 0.3) {
           prior.text = clean;
           prior.duration = Number(Math.max(prior.duration, seg.startTime + seg.duration - prior.startTime).toFixed(2));
@@ -580,8 +716,30 @@ function dedupeBoundarySegments(segments: TranscribedSubtitleSegment[]): Transcr
       }
     }
     out.push({ ...seg, text: clean });
+    lastEchoEnd.push(seg.startTime + seg.duration);
   }
   return out;
+}
+
+function isTinyCaptionFragment(text: string): boolean {
+  const cjk = containsCjk(text);
+  if (cjk) return countCoreChars(text) <= 4;
+  const words = text.replace(PUNCT_STRIP_RE, ' ').trim().split(/\s+/).filter(Boolean);
+  return words.length <= 2;
+}
+
+function joinSegmentsText(prevText: string, curText: string, cjk: boolean, softPrevPeriod: boolean): string {
+  let left = normalizeCjkSpacing(prevText.trim());
+  const right = normalizeCjkSpacing(curText.trim());
+  if (softPrevPeriod) {
+    if (cjk) {
+      left = left.replace(/[。.]$/, '，');
+    } else {
+      left = left.replace(/\.$/, ',');
+    }
+  }
+  const joiner = cjk ? '' : ' ';
+  return normalizeCjkSpacing(`${left}${joiner}${right}`);
 }
 
 function mergeContinuousThoughts(
@@ -590,26 +748,41 @@ function mergeContinuousThoughts(
   maxCjkChars: number
 ): TranscribedSubtitleSegment[] {
   if (segments.length <= 1) return segments;
-  const merged: TranscribedSubtitleSegment[] = [{ ...segments[0] }];
+  const merged: TranscribedSubtitleSegment[] = [{ ...segments[0], text: normalizeCjkSpacing(segments[0].text || '') }];
   for (let i = 1; i < segments.length; i++) {
-    const cur = segments[i];
+    const curText = normalizeCjkSpacing(segments[i].text || '');
+    const cur = { ...segments[i], text: curText };
     const prev = merged[merged.length - 1];
     const prevEnd = prev.startTime + prev.duration;
     const gap = cur.startTime - prevEnd;
     const endsSentence = /[.!?。！？]$/.test(prev.text.trim());
     const combinedSpan = cur.startTime + cur.duration - prev.startTime;
     const cjk = containsCjk(prev.text) || containsCjk(cur.text);
-    const joiner = cjk ? '' : ' ';
-    const candidate = `${prev.text.trim()}${joiner}${cur.text.trim()}`;
+
+    const prevTiny = isTinyCaptionFragment(prev.text);
+    const curTiny = isTinyCaptionFragment(cur.text);
+    const hasTiny = prevTiny || curTiny;
+    const maxGap = hasTiny ? 0.75 : 0.38;
+    const allowSentenceBridge = !endsSentence || hasTiny;
+
+    const candidate = joinSegmentsText(prev.text, cur.text, cjk, endsSentence && prevTiny);
+    const cjkBudget = hasTiny ? Math.max(maxCjkChars, 18) : maxCjkChars;
     const withinBudget = cjk
-      ? candidate.length <= maxCjkChars
+      ? countCoreChars(candidate) <= cjkBudget
       : candidate.split(/\s+/).length <= maxLatinWords;
 
-    if (!endsSentence && gap <= 0.38 && combinedSpan <= 6.5 && withinBudget && !cur.translatedText && !prev.translatedText) {
+    if (
+      allowSentenceBridge &&
+      gap <= maxGap &&
+      combinedSpan <= 6.5 &&
+      withinBudget &&
+      !cur.translatedText &&
+      !prev.translatedText
+    ) {
       prev.text = candidate;
       prev.duration = Number(Math.max(0.45, combinedSpan).toFixed(2));
     } else {
-      merged.push({ ...cur });
+      merged.push(cur);
     }
   }
   return merged;
@@ -634,15 +807,16 @@ export function balanceCaptionSegments(
   const expanded: TranscribedSubtitleSegment[] = [];
 
   for (const seg of grouped) {
-    const cleanText = cleanupSubtitlePunctuation(seg.text || '');
+    const cleanText = cleanupSubtitlePunctuation(normalizeCjkSpacing(seg.text || ''));
     if (!cleanText) continue;
 
-    // Handle CJK (Chinese / Japanese / Korean) where words have no whitespace boundaries
-    if (containsCjk(cleanText) && cleanText.split(/\s+/).length <= 3) {
-      const cjkClauses = splitCjkBalanced(cleanText, maxCjk);
+    // Route CJK-dominant cues cleanly to splitCjkBalanced regardless of stray whitespace
+    if (isCjkDominant(cleanText) || (containsCjk(cleanText) && cleanText.split(/\s+/).length <= 3)) {
+      const cjkText = normalizeCjkSpacing(cleanText);
+      const cjkClauses = splitCjkBalanced(cjkText, maxCjk);
       if (cjkClauses.length <= 1) {
         expanded.push({
-          text: cjkClauses[0] || cleanText,
+          text: cjkClauses[0] || cjkText,
           ...(seg.translatedText ? { translatedText: seg.translatedText } : {}),
           startTime: seg.startTime,
           duration: Math.max(0.45, seg.duration),
@@ -722,8 +896,61 @@ export function balanceCaptionSegments(
     }
   }
 
-  // Sort chronologically and bridge only micro-gaps (<= 0.14s) while clamping overlaps strictly
+  // Sort chronologically, then run orphan-merge post-pass so no cue ends up < 4 CJK chars or < 0.7s when adjacent within 0.8s
   expanded.sort((a, b) => a.startTime - b.startTime);
+
+  const canMergePair = (a: TranscribedSubtitleSegment, b: TranscribedSubtitleSegment, forceOrphan: boolean): boolean => {
+    if (a.translatedText || b.translatedText) return false;
+    const gap = b.startTime - (a.startTime + a.duration);
+    if (gap > 0.8) return false;
+    const cjk = containsCjk(a.text) || containsCjk(b.text);
+    const combinedCore = countCoreChars(a.text) + countCoreChars(b.text);
+    if (cjk) {
+      return forceOrphan ? combinedCore <= maxCjk + 6 : combinedCore <= maxCjk + 2;
+    }
+    const combinedWords = a.text.split(/\s+/).filter(Boolean).length + b.text.split(/\s+/).filter(Boolean).length;
+    return forceOrphan ? combinedWords <= maxWords + 4 : combinedWords <= maxWords + 2;
+  };
+
+  let mergedOrphan = true;
+  while (mergedOrphan && expanded.length > 1) {
+    mergedOrphan = false;
+    for (let i = 0; i < expanded.length; i++) {
+      const cue = expanded[i];
+      const isCjkOrphan = containsCjk(cue.text) && countCoreChars(cue.text) < 4;
+      const isShortDurOrphan = cue.duration < 0.7;
+      if (!isCjkOrphan && !isShortDurOrphan) continue;
+
+      const prev = i > 0 ? expanded[i - 1] : null;
+      const next = i + 1 < expanded.length ? expanded[i + 1] : null;
+      const prevGap = prev ? cue.startTime - (prev.startTime + prev.duration) : Number.POSITIVE_INFINITY;
+      const nextGap = next ? next.startTime - (cue.startTime + cue.duration) : Number.POSITIVE_INFINITY;
+
+      const canPrev = prev ? canMergePair(prev, cue, isCjkOrphan) : false;
+      const canNext = next ? canMergePair(cue, next, isCjkOrphan) : false;
+      if (!canPrev && !canNext) continue;
+
+      const mergeWithPrev = canPrev && (!canNext || prevGap <= nextGap);
+      if (mergeWithPrev && prev) {
+        const cjk = containsCjk(prev.text) || containsCjk(cue.text);
+        const softPrev = /[.。]$/.test(prev.text.trim()) && countCoreChars(prev.text) <= 4;
+        prev.text = joinSegmentsText(prev.text, cue.text, cjk, softPrev);
+        prev.duration = Number(Math.max(prev.duration, cue.startTime + cue.duration - prev.startTime).toFixed(2));
+        expanded.splice(i, 1);
+      } else if (next) {
+        const cjk = containsCjk(cue.text) || containsCjk(next.text);
+        const softCur = /[.。]$/.test(cue.text.trim()) && countCoreChars(cue.text) <= 4;
+        next.text = joinSegmentsText(cue.text, next.text, cjk, softCur);
+        next.duration = Number(Math.max(0.45, next.startTime + next.duration - cue.startTime).toFixed(2));
+        next.startTime = cue.startTime;
+        expanded.splice(i, 1);
+      }
+      mergedOrphan = true;
+      break;
+    }
+  }
+
+  // Bridge only micro-gaps (<= 0.14s) while clamping overlaps strictly
   for (let i = 0; i < expanded.length - 1; i++) {
     const cur = expanded[i];
     const nxt = expanded[i + 1];
@@ -832,29 +1059,60 @@ export function splitAudioAtSilenceBoundaries(
   const winSamples = Math.max(160, Math.round(sampleRate * 0.02)); // 20ms frame
   const totalFrames = Math.ceil(audio16k.length / winSamples);
   const frameRms = new Float32Array(totalFrames);
+  const frameVocalRatio = new Float32Array(totalFrames);
+  const frameZcr = new Float32Array(totalFrames);
   let peakRms = 0;
+
+  // Lightweight 1-pole DC/sub-bass blocker (~75Hz) + 2-tap HF attenuator (~3.5kHz)
+  const hpAlpha = 0.03;
+  let lpState = 0;
+  let prevHp = 0;
 
   for (let f = 0; f < totalFrames; f++) {
     const s0 = f * winSamples;
     const s1 = Math.min(audio16k.length, s0 + winSamples);
+    const n = Math.max(1, s1 - s0);
     let sumSq = 0;
+    let vocalSq = 0;
+    let zcrCount = 0;
+    let prevSample = s0 > 0 ? audio16k[s0 - 1] : 0;
+
     for (let i = s0; i < s1; i++) {
       const v = audio16k[i];
       sumSq += v * v;
+      if ((v >= 0 && prevSample < 0) || (v < 0 && prevSample >= 0)) zcrCount++;
+      prevSample = v;
+
+      lpState += hpAlpha * (v - lpState);
+      const hp = v - lpState;
+      const bp = 0.5 * (hp + prevHp);
+      prevHp = hp;
+      vocalSq += bp * bp;
     }
-    const rms = Math.sqrt(sumSq / Math.max(1, s1 - s0));
+    const rms = Math.sqrt(sumSq / n);
+    const vocalRms = Math.sqrt(vocalSq / n);
     frameRms[f] = rms;
+    frameVocalRatio[f] = rms > 1e-6 ? vocalRms / rms : 0;
+    frameZcr[f] = zcrCount / n;
     if (rms > peakRms) peakRms = rms;
   }
 
-  // Adaptive BGM-resistant threshold using quietest 8% floor & 92% vocal peak so soft openings are kept intact
+  // Adaptive BGM-resistant threshold using quietest 3%/8% floor & 92% vocal peak;
+  // capped safely below highRms so <3%-silence jump-cut speech and softer speakers are never dropped.
   const sortedRms = Array.from(frameRms).sort((a, b) => a - b);
+  const quietRms = sortedRms[Math.floor(sortedRms.length * 0.03)] || 0;
   const floorRms = sortedRms[Math.floor(sortedRms.length * 0.08)] || 0;
   const highRms = sortedRms[Math.floor(sortedRms.length * 0.92)] || peakRms;
-  const speechThreshold = Math.min(
-    Math.max(0.004, highRms * 0.35),
-    Math.max(0.005, floorRms + (highRms - floorRms) * 0.12)
-  );
+  const hasBgmContrast = quietRms > 0.008 && highRms > quietRms * 1.45;
+  const speechThreshold = hasBgmContrast
+    ? Math.min(highRms * 0.6, Math.min(quietRms * 1.35, quietRms + (highRms - quietRms) * 0.08))
+    : Math.min(
+        Math.max(0.004, highRms * 0.32),
+        Math.max(0.005, floorRms + (highRms - floorRms) * 0.14)
+      );
+
+  const isVocalFrame = (f: number): boolean =>
+    frameRms[f] >= speechThreshold && frameVocalRatio[f] >= 0.42 && frameZcr[f] <= 0.42;
 
   // Extract genuine contiguous vocal islands (bridging brief < 0.85s pauses) so mid-sentence breathing never breaks context
   const rawIslands: Array<{ fStart: number; fEnd: number }> = [];
@@ -864,7 +1122,7 @@ export function splitAudioAtSilenceBoundaries(
   let silentRun = 0;
 
   for (let f = 0; f < totalFrames; f++) {
-    if (frameRms[f] >= speechThreshold) {
+    if (isVocalFrame(f)) {
       if (curStart < 0) curStart = f;
       silentRun = 0;
     } else if (curStart >= 0) {
@@ -880,11 +1138,50 @@ export function splitAudioAtSilenceBoundaries(
     rawIslands.push({ fStart: curStart, fEnd: Math.max(curStart, totalFrames - 1 - silentRun) });
   }
 
+  // Reject sustained steady BGM / non-vocal islands (flat envelope over continuous background or non-vocal spectrum)
+  const vocalIslands = rawIslands.filter((isl) => {
+    const frameCount = isl.fEnd - isl.fStart + 1;
+    const islDurSec = (frameCount * winSamples) / sampleRate;
+    let sumRms = 0;
+    let sumVoc = 0;
+    let sumZcr = 0;
+    let activeCount = 0;
+    for (let f = isl.fStart; f <= isl.fEnd; f++) {
+      if (frameRms[f] >= speechThreshold * 0.6) {
+        sumRms += frameRms[f];
+        sumVoc += frameVocalRatio[f];
+        sumZcr += frameZcr[f];
+        activeCount++;
+      }
+    }
+    if (activeCount === 0) return false;
+    const meanRms = sumRms / activeCount;
+    const avgVoc = sumVoc / activeCount;
+    const avgZcr = sumZcr / activeCount;
+    if (avgVoc < 0.42 || avgZcr > 0.42) return false;
+
+    let varSq = 0;
+    for (let f = isl.fStart; f <= isl.fEnd; f++) {
+      if (frameRms[f] >= speechThreshold * 0.6) {
+        const d = frameRms[f] - meanRms;
+        varSq += d * d;
+      }
+    }
+    const cv = Math.sqrt(varSq / activeCount) / Math.max(1e-5, meanRms);
+    if (islDurSec >= 2.5 && hasBgmContrast && cv < 0.08 && meanRms < quietRms * 1.4) {
+      return false;
+    }
+    if (islDurSec >= 3.0 && meanRms < 0.038 && cv < 0.06) {
+      return false;
+    }
+    return true;
+  });
+
   const slices: AudioSpeechSlice[] = [];
   const minSamples = Math.round(minChunkSec * sampleRate);
   const maxSamples = Math.round(maxChunkSec * sampleRate);
 
-  for (const isl of rawIslands) {
+  for (const isl of vocalIslands) {
     const islStartSample = Math.max(0, (isl.fStart - padFrames) * winSamples);
     const islEndSample = Math.min(audio16k.length, (isl.fEnd + 1 + padFrames) * winSamples);
     let cursor = islStartSample;
@@ -913,7 +1210,7 @@ export function splitAudioAtSilenceBoundaries(
       let activeA = -1;
       let activeB = -1;
       for (let f = f0; f <= f1; f++) {
-        if (frameRms[f] >= speechThreshold) {
+        if (isVocalFrame(f)) {
           if (activeA < 0) activeA = f;
           activeB = f;
         }
@@ -1030,6 +1327,120 @@ export async function transcribeAudioSmart(
   return { segments: localSegments, engineUsed: 'Local Browser Whisper' };
 }
 
+export interface CleanedWhisperRawChunk {
+  clean: string;
+  ts0: number | null | undefined;
+  ts1: number | null | undefined;
+}
+
+/**
+ * Collapses consecutive/cyclical repeated Whisper rawChunks inside a slice BEFORE timing,
+ * and enforces a hallucination-spam density gate so BGM/singing loops never emit dozens of micro-strips.
+ */
+export function pruneWhisperSliceHallucinations(
+  rawChunks: Array<{ text?: string; timestamp?: [number | null, number | null] }>,
+  sliceDurSec: number
+): CleanedWhisperRawChunk[] {
+  const validRaw: CleanedWhisperRawChunk[] = rawChunks
+    .map((ch) => ({
+      clean: collapseWhisperRepetitions(
+        (ch.text || '')
+          .replace(/\[BLANK_AUDIO\]/gi, '')
+          .replace(/\[Music\]/gi, '')
+          .replace(/\(âm thanh trống\)/gi, '')
+          .trim()
+      ),
+      ts0: ch.timestamp?.[0],
+      ts1: ch.timestamp?.[1],
+    }))
+    .filter((x) => x.clean.length > 0);
+
+  if (validRaw.length === 0) return [];
+
+  const isShortChunk = (txt: string) =>
+    containsCjk(txt) ? countCoreChars(txt) <= 12 : txt.split(/\s+/).filter(Boolean).length <= 4;
+
+  // Group into near-duplicate equivalence classes to detect cyclical/repeated spam loops
+  const representatives: string[] = [];
+  const itemGroup: number[] = [];
+  const groupCounts: number[] = [];
+
+  for (const item of validRaw) {
+    let foundIdx = -1;
+    for (let g = 0; g < representatives.length; g++) {
+      if (isNearDuplicateText(representatives[g], item.clean)) {
+        foundIdx = g;
+        break;
+      }
+    }
+    if (foundIdx === -1) {
+      foundIdx = representatives.length;
+      representatives.push(item.clean);
+      groupCounts.push(0);
+    }
+    itemGroup.push(foundIdx);
+    groupCounts[foundIdx]++;
+  }
+
+  const rawDensity = validRaw.length / Math.max(1, sliceDurSec);
+  const highDensity = rawDensity > 2.2;
+  const spamGroups = new Set<number>();
+
+  for (let g = 0; g < representatives.length; g++) {
+    const count = groupCounts[g];
+    if (count >= 4 && isShortChunk(representatives[g])) {
+      spamGroups.add(g);
+    } else if (highDensity && count >= 2) {
+      spamGroups.add(g);
+    }
+  }
+
+  // Filter out spam groups and collapse consecutive/cyclical duplicates
+  const collapsed: CleanedWhisperRawChunk[] = [];
+  const keptSpamOnce = new Set<number>();
+
+  for (let i = 0; i < validRaw.length; i++) {
+    const item = validRaw[i];
+    const g = itemGroup[i];
+
+    if (spamGroups.has(g)) {
+      // Under high density (>2.2 chunks/s) or >=6 repeats, prune the entire BGM spam loop cleanly
+      if (highDensity || groupCounts[g] >= 6 || keptSpamOnce.has(g)) {
+        continue;
+      }
+      keptSpamOnce.add(g);
+    }
+
+    // Collapse consecutive or immediate A-B alternating repeats before timing
+    const recentDup = collapsed
+      .slice(-3)
+      .some((prev) => isNearDuplicateText(prev.clean, item.clean));
+    if (recentDup) continue;
+
+    collapsed.push({ ...item });
+  }
+
+  // Final density guard: if a slice STILL exceeds 2.2 chunks/sec (e.g. varied garbage 0.3s strips), drop micro-fragments
+  if (collapsed.length / Math.max(1, sliceDurSec) > 2.2) {
+    const nonMicro = collapsed.filter((item) => {
+      const dur =
+        typeof item.ts0 === 'number' && typeof item.ts1 === 'number' && item.ts1 > item.ts0
+          ? item.ts1 - item.ts0
+          : 1.0;
+      const shortText = containsCjk(item.clean)
+        ? countCoreChars(item.clean) <= 3
+        : item.clean.split(/\s+/).filter(Boolean).length <= 1;
+      return !(dur < 0.65 || shortText);
+    });
+    if (nonMicro.length / Math.max(1, sliceDurSec) <= 2.2) {
+      return nonMicro;
+    }
+    return [];
+  }
+
+  return collapsed;
+}
+
 export async function transcribeAudioWithWhisper(
   audio16k: Float32Array,
   startTimeOffset: number,
@@ -1083,12 +1494,16 @@ export async function transcribeAudioWithWhisper(
   let transcriber = await cachedPipelinePromise;
   const langEntry = WHISPER_243_LANGUAGES.find((l) => l.code === language);
   const whisperLang = langEntry?.whisperLang;
+  const langCode = (language || 'auto').toLowerCase().split('-')[0];
+  const isTonalOrCjk = ['zh', 'vi', 'ja', 'ko', 'th', 'yue', 'wuu', 'nan', 'hak'].includes(langCode);
+  const maxSliceSec = isTonalOrCjk ? Math.min(16, execProfile.chunkSec) : execProfile.chunkSec;
+  const minSliceSec = Math.min(12, Math.max(7, Math.round(maxSliceSec * 0.6)));
 
-  // Slice at natural pauses using full ~14-24s windows so Whisper retains sentence context (prevents chopped words & repetition)
+  // Slice at natural pauses using <=16s for tonal/CJK (prevents decoder loops & keeps sentence context)
   const speechSlices = splitAudioAtSilenceBoundaries(
     audio16k,
-    Math.min(14, Math.max(8, Math.round(execProfile.chunkSec * 0.6))),
-    execProfile.chunkSec,
+    minSliceSec,
+    maxSliceSec,
     16000
   );
   const totalChunks = Math.max(1, speechSlices.length);
@@ -1097,6 +1512,7 @@ export async function transcribeAudioWithWhisper(
   for (let cIdx = 0; cIdx < speechSlices.length; cIdx++) {
     const spSlice = speechSlices[cIdx];
     const slice = audio16k.subarray(spSlice.startSample, spSlice.endSample);
+    const sliceDurSec = slice.length / 16000;
     const chunkOffsetSec = spSlice.startSample / 16000;
     const localSpeechStart = Math.max(0, spSlice.speechStartSec - chunkOffsetSec);
     const localSpeechEnd = Math.max(localSpeechStart + 0.5, spSlice.speechEndSec - chunkOffsetSec);
@@ -1119,8 +1535,10 @@ export async function transcribeAudioWithWhisper(
           fn(slice, {
             return_timestamps: true,
             task: 'transcribe',
-            condition_on_previous_text: false,
             temperature: 0,
+            repetition_penalty: 1.18,
+            no_repeat_ngram_size: 3,
+            ...(sliceDurSec > 18 ? { chunk_length_s: 15, stride_length_s: 3 } : {}),
             ...(whisperLang ? { language: whisperLang } : {}),
           }),
           new Promise((_, reject) => {
@@ -1159,20 +1577,7 @@ export async function transcribeAudioWithWhisper(
         ? [{ text: String(result.text), timestamp: [localSpeechStart, localSpeechEnd] }]
         : [];
 
-    const sliceDurSec = slice.length / 16000;
-    const validRaw = rawChunks
-      .map((ch) => ({
-        clean: collapseWhisperRepetitions(
-          (ch.text || '')
-            .replace(/\[BLANK_AUDIO\]/gi, '')
-            .replace(/\[Music\]/gi, '')
-            .replace(/\(âm thanh trống\)/gi, '')
-            .trim()
-        ),
-        ts0: ch.timestamp?.[0],
-        ts1: ch.timestamp?.[1],
-      }))
-      .filter((x) => x.clean.length > 0);
+    const validRaw = pruneWhisperSliceHallucinations(rawChunks, sliceDurSec);
 
     const estimateNaturalMaxDur = (txt: string) =>
       containsCjk(txt)
@@ -1273,6 +1678,12 @@ export async function translateSubtitleLine(
   return text;
 }
 
+const subtitleTranslationCache = new Map<string, string>();
+
+export function clearTranslationCache(): void {
+  subtitleTranslationCache.clear();
+}
+
 export async function translateSubtitlesBatch(
   lines: string[],
   targetLangCode: string = 'vi',
@@ -1282,7 +1693,47 @@ export async function translateSubtitlesBatch(
   if (lines.length === 0) return [];
   const tl = targetLangCode === 'auto' ? 'vi' : toGoogleTranslateCode(targetLangCode);
   const sl = toGoogleTranslateCode(sourceLangCode);
-  const results = new Array<string>(lines.length).fill('');
+
+  // Normalize inter-CJK spacing & deduplicate identical strings before hitting any translation tier
+  const normalizedLines = lines.map((l) =>
+    normalizeCjkSpacing(String(l || '')).replace(/\s+/g, ' ').trim()
+  );
+  const uniqueLines: string[] = [];
+  const uniqueIdxByNorm = new Map<string, number>();
+  const lineToUniqueIdx: number[] = new Array(lines.length).fill(-1);
+
+  for (let i = 0; i < normalizedLines.length; i++) {
+    const norm = normalizedLines[i];
+    if (!norm) continue;
+    const cacheKey = `${sl}->${tl}::${norm}`;
+    if (subtitleTranslationCache.has(cacheKey)) continue;
+    let uIdx = uniqueIdxByNorm.get(norm);
+    if (uIdx === undefined) {
+      uIdx = uniqueLines.length;
+      uniqueIdxByNorm.set(norm, uIdx);
+      uniqueLines.push(norm);
+    }
+    lineToUniqueIdx[i] = uIdx;
+  }
+
+  const buildOutput = (): string[] =>
+    normalizedLines.map((norm, i) => {
+      if (!norm) return lines[i] || '';
+      const cacheKey = `${sl}->${tl}::${norm}`;
+      return subtitleTranslationCache.get(cacheKey) || norm;
+    });
+
+  const storeCache = (srcNorm: string, translated: string) => {
+    const val = String(translated || '').trim();
+    if (!val) return;
+    if (subtitleTranslationCache.size > 2000) subtitleTranslationCache.clear();
+    subtitleTranslationCache.set(`${sl}->${tl}::${srcNorm}`, val);
+  };
+
+  if (uniqueLines.length === 0) {
+    onProgress?.(lines.length, lines.length);
+    return buildOutput();
+  }
 
   // 1. Prefer context-aware LLM batch translation when user configured an AI API key
   const vault = loadAiVaultConfig();
@@ -1296,11 +1747,16 @@ export async function translateSubtitlesBatch(
   const effectiveKey = anyLlmProvider ? (vault.keys[anyLlmProvider] || '').trim() : '';
 
   if (anyLlmProvider && effectiveKey) {
+    const providerMeta = AI_PROVIDER_CATALOG.find((p) => p.id === anyLlmProvider);
+    const effectiveModel =
+      (vault.models?.[anyLlmProvider] || '').trim() || providerMeta?.defaultModel || 'gpt-4o-mini';
     const LLM_BATCH = 24;
     let llmSucceeded = true;
-    for (let start = 0; start < lines.length; start += LLM_BATCH) {
-      const slice = lines.slice(start, start + LLM_BATCH);
-      onProgress?.(start, lines.length);
+    const uniqueTranslated = new Array<string>(uniqueLines.length).fill('');
+
+    for (let start = 0; start < uniqueLines.length; start += LLM_BATCH) {
+      const slice = uniqueLines.slice(start, start + LLM_BATCH);
+      onProgress?.(Math.min(lines.length, start), lines.length);
       try {
         const numbered = slice.map((t, i) => `${i}: ${t}`).join('\n');
         const systemPrompt =
@@ -1308,10 +1764,12 @@ export async function translateSubtitlesBatch(
         let translatedArr: string[] | null = null;
 
         if (anyLlmProvider === 'gemini') {
+          const geminiModel =
+            (vault.models?.gemini || '').trim() || providerMeta?.defaultModel || 'gemini-2.0-flash';
           const gResp = await fetch(
-            `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${encodeURIComponent(
-              effectiveKey
-            )}`,
+            `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
+              geminiModel
+            )}:generateContent?key=${encodeURIComponent(effectiveKey)}`,
             {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
@@ -1323,7 +1781,9 @@ export async function translateSubtitlesBatch(
             }
           );
           const gj: any = await gResp.json();
-          const raw = String(gj?.candidates?.[0]?.content?.parts?.[0]?.text || '[]').replace(/```json|```/gi, '').trim();
+          const raw = String(gj?.candidates?.[0]?.content?.parts?.[0]?.text || '[]')
+            .replace(/```json|```/gi, '')
+            .trim();
           const parsed = JSON.parse(raw);
           if (Array.isArray(parsed) && parsed.length === slice.length) {
             translatedArr = parsed.map((x: any) => String(x || '').trim());
@@ -1335,16 +1795,22 @@ export async function translateSubtitlesBatch(
             body: JSON.stringify({
               provider: anyLlmProvider,
               apiKey: effectiveKey,
+              model: effectiveModel,
+              ...(anyLlmProvider === 'custom' && vault.customBaseUrl
+                ? { baseUrl: vault.customBaseUrl }
+                : {}),
               systemPrompt,
               userPrompt: numbered,
             }),
             signal: AbortSignal.timeout(20000),
           });
           const pj: any = await pResp.json();
-          const raw = String(pj?.text || '[]').replace(/```json|```/gi, '').trim();
-          const parsed = JSON.parse(raw);
-          if (Array.isArray(parsed) && parsed.length === slice.length) {
-            translatedArr = parsed.map((x: any) => String(x || '').trim());
+          if (pResp.ok && pj?.ok !== false) {
+            const raw = String(pj?.text || '[]').replace(/```json|```/gi, '').trim();
+            const parsed = JSON.parse(raw);
+            if (Array.isArray(parsed) && parsed.length === slice.length) {
+              translatedArr = parsed.map((x: any) => String(x || '').trim());
+            }
           }
         }
 
@@ -1353,7 +1819,7 @@ export async function translateSubtitlesBatch(
           break;
         }
         translatedArr.forEach((tr, idx) => {
-          results[start + idx] = tr || slice[idx];
+          uniqueTranslated[start + idx] = tr || slice[idx];
         });
       } catch {
         llmSucceeded = false;
@@ -1361,37 +1827,46 @@ export async function translateSubtitlesBatch(
       }
     }
     if (llmSucceeded) {
+      uniqueLines.forEach((srcNorm, idx) => storeCache(srcNorm, uniqueTranslated[idx]));
       onProgress?.(lines.length, lines.length);
-      return results;
+      return buildOutput();
     }
   }
 
-  // 2. Try server-side Vercel/Express /api/translate proxy (tagged batch, zero CORS issues)
+  // 2. Try server-side Vercel/Express /api/translate proxy (only unique lines sent)
   try {
     const srvResp = await fetch('/api/translate', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        lines,
+        lines: uniqueLines,
         sourceLang: sl,
         targetLang: tl,
       }),
       signal: AbortSignal.timeout(18000),
     });
     const srvJson: any = await srvResp.json().catch(() => null);
-    if (srvResp.ok && srvJson?.ok && Array.isArray(srvJson.translated) && srvJson.translated.length === lines.length) {
+    if (
+      srvResp.ok &&
+      srvJson?.ok &&
+      Array.isArray(srvJson.translated) &&
+      srvJson.translated.length === uniqueLines.length
+    ) {
+      uniqueLines.forEach((srcNorm, idx) =>
+        storeCache(srcNorm, String(srvJson.translated[idx] || '').trim() || srcNorm)
+      );
       onProgress?.(lines.length, lines.length);
-      return srvJson.translated.map((x: any, idx: number) => String(x || '').trim() || lines[idx]);
+      return buildOutput();
     }
   } catch {
     // Fall back to direct browser GTX/MyMemory below
   }
 
-  // 3. Direct per-sentence concurrent translation (never corrupts line numbering or mixes sentence indices)
+  // 3. Direct per-sentence concurrent translation (unique lines only, cached across duplicates)
   const DIRECT_CONCURRENCY = 4;
-  for (let start = 0; start < lines.length; start += DIRECT_CONCURRENCY) {
-    const slice = lines.slice(start, start + DIRECT_CONCURRENCY);
-    onProgress?.(start, lines.length);
+  for (let start = 0; start < uniqueLines.length; start += DIRECT_CONCURRENCY) {
+    const slice = uniqueLines.slice(start, start + DIRECT_CONCURRENCY);
+    onProgress?.(Math.min(lines.length, Math.round((start / uniqueLines.length) * lines.length)), lines.length);
     const chunkTranslated = await Promise.all(
       slice.map((line) => {
         const effSl =
@@ -1410,11 +1885,11 @@ export async function translateSubtitlesBatch(
       })
     );
     for (let i = 0; i < slice.length; i++) {
-      results[start + i] = chunkTranslated[i] || slice[i];
+      storeCache(slice[i], chunkTranslated[i] || slice[i]);
     }
   }
   onProgress?.(lines.length, lines.length);
-  return results;
+  return buildOutput();
 }
 
 export interface TtsVoicePreset {
@@ -1700,9 +2175,10 @@ export function searchAndReplaceSubtitles(
  * Removes redundant spaces before punctuation and capitalizes the first character cleanly.
  */
 export function cleanupSubtitlePunctuation(text: string): string {
-  const cleaned = text
+  const pre = isCjkDominant(text) ? normalizeCjkSpacing(text) : text;
+  const cleaned = pre
     .replace(/\s+([,.!?;:])/g, '$1')
-    .replace(/([,.!?;:])([^\s\n\d])/g, '$1 $2')
+    .replace(/([,.!?;:])([^\s\n\d\u3040-\u30ff\u3400-\u9fff])/g, '$1 $2')
     .replace(/[ \t]+/g, ' ')
     .trim();
   if (!cleaned) return '';

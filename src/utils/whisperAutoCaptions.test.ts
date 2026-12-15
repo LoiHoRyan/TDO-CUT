@@ -13,6 +13,11 @@ import {
   toGoogleTranslateCode,
   collapseWhisperRepetitions,
   splitAudioAtSilenceBoundaries,
+  pruneWhisperSliceHallucinations,
+  normalizeCjkSpacing,
+  translateSubtitlesBatch,
+  clearTranslationCache,
+  WHISPER_SILENT_ARTIFACT_RE,
 } from './whisperAutoCaptions.ts';
 import { createDefaultClip } from './timelineEngine.ts';
 
@@ -152,8 +157,17 @@ test('collapseWhisperRepetitions and balanceCaptionSegments remove Whisper loops
     collapseWhisperRepetitions('cảm ơn các bạn cảm ơn các bạn cảm ơn các bạn rất nhiều'),
     'cảm ơn các bạn rất nhiều'
   );
-  assert.equal(collapseWhisperRepetitions('请订阅请订阅请订阅'), '请订阅');
+  assert.equal(collapseWhisperRepetitions('你好世界你好世界你好世界'), '你好世界');
+  assert.equal(collapseWhisperRepetitions('请订阅请订阅请订阅'), '');
   assert.equal(collapseWhisperRepetitions('Thanks for watching!'), '');
+  assert.equal(collapseWhisperRepetitions('啊啊啊啊'), '啊');
+  assert.equal(collapseWhisperRepetitions('哈哈'), '哈哈');
+  assert.equal(collapseWhisperRepetitions('对吧。哈哈。对吧。哈哈。'), '对吧。哈哈。');
+  for (const artifact of ['优优独播剧场', '字幕制作', '请订阅', '请不吝点赞', '音乐', '音乐。', '纯音乐', '♪', '♪ 音乐 ♪']) {
+    assert.equal(collapseWhisperRepetitions(artifact), '', `Expected artifact filtered: ${artifact}`);
+    assert.ok(WHISPER_SILENT_ARTIFACT_RE.test(artifact) || artifact.includes('♪'));
+  }
+  assert.equal(collapseWhisperRepetitions('音乐很好听'), '音乐很好听');
 
   const repeatedChunks = [
     { text: 'Hôm nay chúng ta sẽ đi công viên', startTime: 0, duration: 2.8 },
@@ -215,4 +229,256 @@ test('collapseWhisperRepetitions and balanceCaptionSegments remove Whisper loops
   }
   const contSlices = splitAudioAtSilenceBoundaries(continuousPcm, 4, 14, sr);
   assert.ok(contSlices.length >= 1, 'Expected continuous speech to produce active slices');
+});
+
+test('(a) pruneWhisperSliceHallucinations prunes 70-chunk timestamp/loop spam while keeping genuine speech', () => {
+  // 70 identical 0.3s strips in 24s slice (> 2.2 chunks/sec + >= 4 repeats)
+  const spam70 = Array.from({ length: 70 }, (_, i) => ({
+    text: i % 2 === 0 ? '哈哈' : '对吧',
+    timestamp: [Number((i * 0.34).toFixed(2)), Number((i * 0.34 + 0.3).toFixed(2))] as [number, number],
+  }));
+  const prunedSpam = pruneWhisperSliceHallucinations(spam70, 24);
+  assert.equal(prunedSpam.length, 0, 'Expected 70-chunk BGM loop spam to be pruned completely');
+
+  // Mixed slice: 2 genuine sentences followed by 60 BGM spam strips
+  const mixed = [
+    { text: '今天天气非常好，我们去公园散步。', timestamp: [0.2, 3.4] as [number, number] },
+    { text: '顺便买两杯冰咖啡吧。', timestamp: [3.6, 6.2] as [number, number] },
+    ...Array.from({ length: 60 }, (_, i) => ({
+      text: '呜呜呜',
+      timestamp: [Number((7.0 + i * 0.3).toFixed(2)), Number((7.28 + i * 0.3).toFixed(2))] as [number, number],
+    })),
+  ];
+  const prunedMixed = pruneWhisperSliceHallucinations(mixed, 25);
+  assert.equal(prunedMixed.length, 2, 'Expected genuine speech kept while 60-chunk spam tail is pruned');
+  assert.equal(prunedMixed[0].clean, '今天天气非常好，我们去公园散步。');
+  assert.equal(prunedMixed[1].clean, '顺便买两杯冰咖啡吧。');
+});
+
+test('(b) CJK spacing normalization, fragment merging (>= 5 CJK chars), and orphan post-pass', () => {
+  assert.equal(normalizeCjkSpacing('你 好 吗 ， 今 天 去 公 园 ！'), '你好吗，今天去公园！');
+
+  // Tiny 1-2 char fragments with sentence punctuation and pauses up to 0.75s must coalesce
+  const fragments = [
+    { text: '他们。', startTime: 0.0, duration: 0.55 },
+    { text: '对吧？', startTime: 0.85, duration: 0.5 },
+    { text: '我', startTime: 1.65, duration: 0.45 },
+    { text: '今天去公园。', startTime: 2.35, duration: 1.4 },
+  ];
+  const merged = balanceCaptionSegments(fragments);
+  assert.ok(merged.length >= 1 && merged.length <= 2);
+  for (const cue of merged) {
+    const cjkOnly = cue.text.replace(/[^\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]/g, '');
+    assert.ok(cjkOnly.length >= 5, `Expected merged CJK clause >= 5 chars, got "${cue.text}"`);
+    assert.ok(cue.duration >= 0.7, `Expected merged cue duration >= 0.7s, got ${cue.duration}`);
+  }
+
+  // Comma with <= 4 char left/right side must not split into a tiny orphan
+  const commaCues = balanceCaptionSegments([
+    { text: '好，今天天气非常好，我们一起去公园散步吧！', startTime: 0, duration: 5.0 },
+  ]);
+  for (const cue of commaCues) {
+    const cjkOnly = cue.text.replace(/[^\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]/g, '');
+    assert.ok(cjkOnly.length >= 4, `Comma split produced tiny CJK orphan: "${cue.text}"`);
+  }
+});
+
+test('(c) sustained >3.5s duplicate echo suppression, 10-cue lookback, and short CJK similarity', () => {
+  // Identical echo repeating every 1.4s for 14s (would previously re-enter every ~3.9s)
+  const sustainedEchoes = Array.from({ length: 10 }, (_, i) => ({
+    text: '他们对吧',
+    startTime: i * 1.4,
+    duration: 0.6,
+  }));
+  const dedupedSustained = balanceCaptionSegments(sustainedEchoes);
+  assert.equal(dedupedSustained.length, 1, 'Expected sustained >3.5s duplicate spam collapsed to 1 cue');
+
+  // 4-cycle interleaved loop (A, B, C, D, A, B) exceeds old 3-segment lookback
+  const cycle4 = [
+    { text: '第一句台词内容非常长', startTime: 0.0, duration: 1.2 },
+    { text: '第二段解说继续往前走', startTime: 1.3, duration: 1.2 },
+    { text: '第三部分画面切换过来', startTime: 2.6, duration: 1.2 },
+    { text: '第四个结论总结得很好', startTime: 3.9, duration: 1.2 },
+    { text: '第一句台词内容非常长', startTime: 5.2, duration: 1.2 },
+    { text: '第二段解说继续往前走', startTime: 6.5, duration: 1.2 },
+  ];
+  const dedupedCycle = balanceCaptionSegments(cycle4);
+  assert.equal(dedupedCycle.length, 4, 'Expected 10-segment lookback to drop 4-cycle repeats');
+
+  // Short 2-5 char CJK near-duplicate ("他们对吧" vs "他们对啊")
+  const shortCjkEcho = balanceCaptionSegments([
+    { text: '他们对吧', startTime: 0.0, duration: 1.2 },
+    { text: '他们对啊', startTime: 1.8, duration: 1.2 },
+  ]);
+  assert.equal(shortCjkEcho.length, 1, 'Expected 4-char CJK near-duplicate echo suppressed');
+});
+
+test('(d) non-Gemini vault proxy passes catalog default model & deduplicates cached lines', async (t) => {
+  const prevStorage = (globalThis as any).localStorage;
+  const prevFetch = globalThis.fetch;
+  const store = new Map<string, string>();
+  (globalThis as any).localStorage = {
+    getItem: (k: string) => store.get(k) ?? null,
+    setItem: (k: string, v: string) => store.set(k, String(v)),
+    removeItem: (k: string) => store.delete(k),
+  };
+  t.after(() => {
+    (globalThis as any).localStorage = prevStorage;
+    globalThis.fetch = prevFetch;
+    clearTranslationCache();
+  });
+
+  // 1. Groq vault without custom model -> must send llama-3.3-70b-versatile and dedupe repeated/spaced CJK lines
+  clearTranslationCache();
+  store.set(
+    'tdo_cut_ai_vault_v1',
+    JSON.stringify({ activeProvider: 'groq', keys: { groq: 'gsk_test_123' }, models: {} })
+  );
+  const proxyPayloads: any[] = [];
+  globalThis.fetch = (async (input: any, init?: any) => {
+    const url = String(input);
+    if (url === '/api/ai-proxy') {
+      const body = JSON.parse(String(init?.body || '{}'));
+      proxyPayloads.push(body);
+      const count = String(body.userPrompt || '').split('\n').filter(Boolean).length;
+      const fakeResp =
+        count === 1 ? ['Chào buổi sáng'] : ['Xin chào', 'Tạm biệt'];
+      return new Response(JSON.stringify({ ok: true, text: JSON.stringify(fakeResp) }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    throw new Error(`Unexpected fetch URL: ${url}`);
+  }) as typeof fetch;
+
+  const groqOut = await translateSubtitlesBatch(['你 好', '你好', '你好', '再见'], 'vi', 'zh');
+  assert.equal(proxyPayloads.length, 1);
+  assert.equal(proxyPayloads[0].provider, 'groq');
+  assert.equal(proxyPayloads[0].model, 'llama-3.3-70b-versatile');
+  assert.equal(proxyPayloads[0].userPrompt, '0: 你好\n1: 再见');
+  assert.deepEqual(groqOut, ['Xin chào', 'Xin chào', 'Xin chào', 'Tạm biệt']);
+
+  // Second identical batch hits cache -> 0 new fetch calls
+  const groqCached = await translateSubtitlesBatch(['你好', '再见'], 'vi', 'zh');
+  assert.equal(proxyPayloads.length, 1);
+  assert.deepEqual(groqCached, ['Xin chào', 'Tạm biệt']);
+
+  // 2. OpenRouter vault -> must pass openrouter default model google/gemini-2.5-flash
+  clearTranslationCache();
+  store.set(
+    'tdo_cut_ai_vault_v1',
+    JSON.stringify({ activeProvider: 'openrouter', keys: { openrouter: 'sk-or-test' }, models: {} })
+  );
+  const orOut = await translateSubtitlesBatch(['早上好'], 'vi', 'zh');
+  assert.equal(proxyPayloads[1].provider, 'openrouter');
+  assert.equal(proxyPayloads[1].model, 'google/gemini-2.5-flash');
+  assert.deepEqual(orOut, ['Chào buổi sáng']);
+
+  // 2b. OpenAI & Anthropic vault -> pass catalog default models gpt-4o-mini & claude-sonnet-4-20250514
+  clearTranslationCache();
+  store.set(
+    'tdo_cut_ai_vault_v1',
+    JSON.stringify({ activeProvider: 'openai', keys: { openai: 'sk-openai-test' }, models: {} })
+  );
+  await translateSubtitlesBatch(['晚安'], 'vi', 'zh');
+  assert.equal(proxyPayloads[2].provider, 'openai');
+  assert.equal(proxyPayloads[2].model, 'gpt-4o-mini');
+
+  clearTranslationCache();
+  store.set(
+    'tdo_cut_ai_vault_v1',
+    JSON.stringify({ activeProvider: 'anthropic', keys: { anthropic: 'sk-ant-test' }, models: {} })
+  );
+  await translateSubtitlesBatch(['谢谢'], 'vi', 'zh');
+  assert.equal(proxyPayloads[3].provider, 'anthropic');
+  assert.equal(proxyPayloads[3].model, 'claude-sonnet-4-20250514');
+
+  // 3. No vault key -> /api/translate receives only deduplicated unique lines (not 70 repeats)
+  clearTranslationCache();
+  store.clear();
+  const translatePayloads: any[] = [];
+  globalThis.fetch = (async (input: any, init?: any) => {
+    const url = String(input);
+    if (url === '/api/translate') {
+      const body = JSON.parse(String(init?.body || '{}'));
+      translatePayloads.push(body);
+      return new Response(
+        JSON.stringify({ ok: true, translated: ['Đúng không', 'Hôm nay thời tiết đẹp'] }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    throw new Error(`Unexpected fetch URL: ${url}`);
+  }) as typeof fetch;
+
+  const seventyPlusOne = [...Array(70).fill('对 吧'), '今天天气好'];
+  const srvOut = await translateSubtitlesBatch(seventyPlusOne, 'vi', 'zh');
+  assert.equal(translatePayloads.length, 1);
+  assert.deepEqual(translatePayloads[0].lines, ['对吧', '今天天气好']);
+  assert.equal(srvOut.length, 71);
+  assert.equal(srvOut[0], 'Đúng không');
+  assert.equal(srvOut[69], 'Đúng không');
+  assert.equal(srvOut[70], 'Hôm nay thời tiết đẹp');
+});
+
+test('splitAudioAtSilenceBoundaries rejects steady BGM/hiss while preserving speech over BGM', () => {
+  const sr = 16000;
+  // Pure steady 6kHz hiss / non-vocal BGM across 8s -> rejected
+  const hissPcm = new Float32Array(8 * sr);
+  for (let i = 0; i < hissPcm.length; i++) {
+    hissPcm[i] = 0.08 * Math.sin((2 * Math.PI * 6200 * i) / sr);
+  }
+  assert.equal(splitAudioAtSilenceBoundaries(hissPcm, 4, 14, sr).length, 0);
+
+  // Speech burst (0.22 amp @ 350Hz) 1..6s over continuous steady quiet BGM (0.025 amp @ 280Hz) 0..16s
+  const bgmWithSpeech = new Float32Array(16 * sr);
+  for (let i = 0; i < bgmWithSpeech.length; i++) {
+    bgmWithSpeech[i] = 0.025 * Math.sin((2 * Math.PI * 280 * i) / sr);
+  }
+  for (let i = 1 * sr; i < 6 * sr; i++) {
+    const syllabicMod = 0.5 + 0.5 * Math.sin((2 * Math.PI * 4 * i) / sr);
+    bgmWithSpeech[i] += 0.22 * syllabicMod * Math.sin((2 * Math.PI * 350 * i) / sr);
+  }
+  const slices = splitAudioAtSilenceBoundaries(bgmWithSpeech, 4, 14, sr);
+  assert.equal(slices.length, 1, 'Expected only speech island kept and steady BGM tail rejected');
+  assert.ok(slices[0].speechStartSec >= 0.8 && slices[0].speechStartSec <= 1.3);
+  assert.ok(slices[0].speechEndSec >= 5.5 && slices[0].speechEndSec <= 6.3);
+});
+
+test('VAD preserves <3%-silence jump-cut speech, softer speakers, and Korean Hangul spacing', () => {
+  const sr = 16000;
+  // 1. Jump-cut speech with only 0.1s (<1%) silence in 10s at 0.11 amp (~0.08 RMS)
+  const jumpCut = new Float32Array(10 * sr);
+  for (let i = Math.round(0.1 * sr); i < jumpCut.length; i++) {
+    jumpCut[i] = 0.11 * Math.sin((2 * Math.PI * 260 * i) / sr);
+  }
+  assert.ok(
+    splitAudioAtSilenceBoundaries(jumpCut, 4, 14, sr).length >= 1,
+    'Expected <3%-silence jump-cut speech to remain active'
+  );
+
+  // 2. Quiet room tone (0.017 amp -> ~0.012 RMS) + loud speaker (0.35 amp) + soft speaker (0.05 amp -> ~0.035 RMS)
+  const mixedSpeakers = new Float32Array(14 * sr);
+  for (let i = 0; i < mixedSpeakers.length; i++) {
+    mixedSpeakers[i] = 0.017 * Math.sin((2 * Math.PI * 220 * i) / sr);
+  }
+  for (let i = 1 * sr; i < 4 * sr; i++) {
+    const mod = 0.6 + 0.4 * Math.sin((2 * Math.PI * 4 * i) / sr);
+    mixedSpeakers[i] += 0.35 * mod * Math.sin((2 * Math.PI * 340 * i) / sr);
+  }
+  for (let i = 7 * sr; i < 11 * sr; i++) {
+    const mod = 0.6 + 0.4 * Math.sin((2 * Math.PI * 4 * i) / sr);
+    mixedSpeakers[i] += 0.05 * mod * Math.sin((2 * Math.PI * 340 * i) / sr);
+  }
+  const speakerSlices = splitAudioAtSilenceBoundaries(mixedSpeakers, 3, 14, sr);
+  assert.ok(speakerSlices.length >= 2, `Expected both loud and soft speakers kept, got ${speakerSlices.length}`);
+
+  // 3. Korean Hangul word spaces must be preserved across normalizeCjkSpacing & balanceCaptionSegments
+  const korean = '오늘 날씨가 정말 좋네요';
+  assert.equal(normalizeCjkSpacing(korean), korean);
+  const koBalanced = balanceCaptionSegments([
+    { text: '오늘 날씨가', startTime: 0, duration: 0.9 },
+    { text: '정말 좋네요', startTime: 1.0, duration: 1.0 },
+  ]);
+  assert.equal(koBalanced.length, 1);
+  assert.equal(koBalanced[0].text, '오늘 날씨가 정말 좋네요');
 });

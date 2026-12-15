@@ -20,6 +20,15 @@ function toGtxCode(code?: string): string {
   return low.split('-')[0];
 }
 
+function normalizeCjkSpacing(text: string): string {
+  return text
+    .replace(
+      /([\u3040-\u30ff\u3400-\u9fff])\s+(?=[\u3040-\u30ff\u3400-\u9fff，。！？；：、])/g,
+      '$1'
+    )
+    .trim();
+}
+
 function inferExplicitSourceLang(text: string, sl: string): string {
   if (sl && sl !== 'auto') return sl;
   if (/[\u3040-\u309f\u30a0-\u30ff]/.test(text)) return 'ja';
@@ -31,12 +40,11 @@ function inferExplicitSourceLang(text: string, sl: string): string {
   return 'auto';
 }
 
-async function translateSingleSentence(text: string, sl: string, tl: string): Promise<string> {
-  const clean = text.trim();
-  if (!clean) return clean;
-  const effectiveSl = inferExplicitSourceLang(clean, sl);
-  if (effectiveSl === tl) return clean;
-
+async function fetchSingleSentenceTranslation(
+  clean: string,
+  effectiveSl: string,
+  tl: string
+): Promise<string> {
   try {
     const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=${encodeURIComponent(
       effectiveSl
@@ -60,8 +68,11 @@ async function translateSingleSentence(text: string, sl: string, tl: string): Pr
     // Fall through to MyMemory
   }
 
-  const mmSl = effectiveSl === 'auto' ? 'en' : effectiveSl;
-  if (mmSl !== tl) {
+  // Only default 'auto' to 'en' for MyMemory when text is Latin-script (never force non-Latin text as 'en')
+  const isLatinOnlyText =
+    /\p{Script=Latin}/u.test(clean) && !/(?!\p{Script=Latin})\p{L}/u.test(clean);
+  const mmSl = effectiveSl === 'auto' ? (isLatinOnlyText ? 'en' : null) : effectiveSl;
+  if (mmSl && mmSl !== tl) {
     try {
       const mmResp = await fetch(
         `https://api.mymemory.translated.net/get?q=${encodeURIComponent(clean)}&langpair=${encodeURIComponent(
@@ -81,30 +92,51 @@ async function translateSingleSentence(text: string, sl: string, tl: string): Pr
   return clean;
 }
 
-async function tryServerEnvLlmBatch(
-  lines: string[],
+async function translateSingleSentence(
+  text: string,
   sl: string,
-  tl: string
-): Promise<string[] | null> {
-  const geminiKey = (process.env.GEMINI_API_KEY || '').trim();
-  const groqKey = (process.env.GROQ_API_KEY || '').trim();
-  const openaiKey = (process.env.OPENAI_API_KEY || '').trim();
-  if (!geminiKey && !groqKey && !openaiKey) return null;
+  tl: string,
+  memo?: Map<string, Promise<string>>
+): Promise<string> {
+  const clean = normalizeCjkSpacing(text);
+  if (!clean || !/[\p{L}\p{N}]/u.test(clean)) return clean;
+  const effectiveSl = inferExplicitSourceLang(clean, sl);
+  if (effectiveSl === tl) return clean;
 
-  const numbered = lines.map((l, i) => `${i}: ${l.replace(/\r?\n/g, ' ').trim()}`).join('\n');
+  if (memo) {
+    const cacheKey = `${effectiveSl}|${tl}|${clean}`;
+    const cached = memo.get(cacheKey);
+    if (cached) return cached;
+    const pending = fetchSingleSentenceTranslation(clean, effectiveSl, tl);
+    memo.set(cacheKey, pending);
+    return pending;
+  }
+
+  return fetchSingleSentenceTranslation(clean, effectiveSl, tl);
+}
+
+const LLM_BATCH = 20;
+
+async function translateLlmChunk(
+  chunk: string[],
+  sl: string,
+  tl: string,
+  creds: { geminiKey: string; groqKey: string; openaiKey: string }
+): Promise<string[] | null> {
+  const numbered = chunk.map((l, i) => `${i}: ${l.replace(/\r?\n/g, ' ').trim()}`).join('\n');
   const prompt = [
     `Translate these sequential video subtitle sentences from ${sl === 'auto' ? 'the spoken language' : sl} to natural conversational ${tl}.`,
     'Preserve full narrative context across lines, fix any obvious phonetic ASR slips cleanly using surrounding context, and keep each translation concise and fluent.',
-    `Return ONLY a JSON array of exactly ${lines.length} strings in the exact same order.`,
+    `Return ONLY a JSON array of exactly ${chunk.length} strings in the exact same order.`,
     '',
     numbered,
   ].join('\n');
 
   try {
-    if (geminiKey) {
+    if (creds.geminiKey) {
       const r = await fetch(
         `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${encodeURIComponent(
-          geminiKey
+          creds.geminiKey
         )}`,
         {
           method: 'POST',
@@ -113,23 +145,24 @@ async function tryServerEnvLlmBatch(
             contents: [{ role: 'user', parts: [{ text: prompt }] }],
             generationConfig: { temperature: 0.15, responseMimeType: 'application/json' },
           }),
-          signal: AbortSignal.timeout(20000),
+          signal: AbortSignal.timeout(14000),
         }
       );
+      if (!r.ok) return null;
       const j: any = await r.json();
       const raw = String(j?.candidates?.[0]?.content?.parts?.[0]?.text || '[]')
         .replace(/```json|```/gi, '')
         .trim();
       const arr = JSON.parse(raw);
-      if (Array.isArray(arr) && arr.length === lines.length) {
-        return arr.map((s: any, i: number) => String(s || '').trim() || lines[i]);
+      if (Array.isArray(arr) && arr.length === chunk.length) {
+        return arr.map((s: any, i: number) => String(s || '').trim() || chunk[i]);
       }
     } else {
-      const key = groqKey || openaiKey;
-      const url = groqKey
+      const key = creds.groqKey || creds.openaiKey;
+      const url = creds.groqKey
         ? 'https://api.groq.com/openai/v1/chat/completions'
         : 'https://api.openai.com/v1/chat/completions';
-      const model = groqKey ? 'llama-3.3-70b-versatile' : 'gpt-4o-mini';
+      const model = creds.groqKey ? 'llama-3.3-70b-versatile' : 'gpt-4o-mini';
       const r = await fetch(url, {
         method: 'POST',
         headers: {
@@ -141,21 +174,53 @@ async function tryServerEnvLlmBatch(
           temperature: 0.15,
           messages: [{ role: 'user', content: prompt }],
         }),
-        signal: AbortSignal.timeout(20000),
+        signal: AbortSignal.timeout(14000),
       });
+      if (!r.ok) return null;
       const j: any = await r.json();
       const raw = String(j?.choices?.[0]?.message?.content || '[]')
         .replace(/```json|```/gi, '')
         .trim();
       const arr = JSON.parse(raw);
-      if (Array.isArray(arr) && arr.length === lines.length) {
-        return arr.map((s: any, i: number) => String(s || '').trim() || lines[i]);
+      if (Array.isArray(arr) && arr.length === chunk.length) {
+        return arr.map((s: any, i: number) => String(s || '').trim() || chunk[i]);
       }
     }
   } catch {
     return null;
   }
   return null;
+}
+
+async function tryServerEnvLlmBatch(
+  lines: string[],
+  sl: string,
+  tl: string
+): Promise<string[] | null> {
+  const geminiKey = (process.env.GEMINI_API_KEY || '').trim();
+  const groqKey = (process.env.GROQ_API_KEY || '').trim();
+  const openaiKey = (process.env.OPENAI_API_KEY || '').trim();
+  if (!geminiKey && !groqKey && !openaiKey) return null;
+
+  const chunks: string[][] = [];
+  for (let i = 0; i < lines.length; i += LLM_BATCH) {
+    chunks.push(lines.slice(i, i + LLM_BATCH));
+  }
+
+  const out: string[] = [];
+  const LLM_CONCURRENCY = 3;
+  for (let i = 0; i < chunks.length; i += LLM_CONCURRENCY) {
+    const wave = chunks.slice(i, i + LLM_CONCURRENCY);
+    const waveResults = await Promise.all(
+      wave.map((chunk) => translateLlmChunk(chunk, sl, tl, { geminiKey, groqKey, openaiKey }))
+    );
+    for (const chunkRes of waveResults) {
+      if (!chunkRes) return null;
+      out.push(...chunkRes);
+    }
+  }
+
+  return out.length === lines.length ? out : null;
 }
 
 export default async function handler(req: VercelRequest, res: ServerResponse): Promise<void> {
@@ -167,7 +232,9 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
 
   try {
     const body = await readJsonBody<TranslateBody>(req, 1024 * 1024);
-    const rawLines = Array.isArray(body?.lines) ? body.lines.map((l) => String(l || '')) : [];
+    const rawLines = Array.isArray(body?.lines)
+      ? body.lines.map((l) => normalizeCjkSpacing(String(l || '')))
+      : [];
     const sl = toGtxCode(body?.sourceLang || 'auto');
     const tl = toGtxCode(body?.targetLang || 'vi');
 
@@ -185,11 +252,12 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
 
     // 2. Concurrent per-sentence GTX/MyMemory translation (guarantees 1:1 index alignment & full sentence grammar)
     const translated: string[] = new Array(rawLines.length).fill('');
+    const requestMemo = new Map<string, Promise<string>>();
     const CONCURRENCY = 5;
     for (let start = 0; start < rawLines.length; start += CONCURRENCY) {
       const batch = rawLines.slice(start, start + CONCURRENCY);
       const resBatch = await Promise.all(
-        batch.map((line) => translateSingleSentence(line, sl, tl))
+        batch.map((line) => translateSingleSentence(line, sl, tl, requestMemo))
       );
       resBatch.forEach((tr, offset) => {
         translated[start + offset] = tr;

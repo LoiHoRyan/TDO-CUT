@@ -3722,7 +3722,9 @@ export default function App() {
         : removeFillerWords;
 
     const effectiveBilingual =
-      bilingualOverride !== undefined ? bilingualOverride : bilingualSubtitles;
+      bilingualOverride !== undefined
+        ? bilingualOverride
+        : activeMode === 'bilingual' || bilingualSubtitles;
 
     const targetClips =
       currentClip && (currentClip.trackIndex === 0 || currentClip.trackIndex === 1 || currentClip.trackIndex === 3)
@@ -3757,12 +3759,17 @@ export default function App() {
         }
       );
 
-      const targetBilingualCode = bilingualTargetLang || (captionLanguage === 'vi' ? 'en' : 'vi');
-      const { segments, engineUsed } = await transcribeAudioSmart(audio, startTimeOffset, {
+      const srcLangBase = (captionLanguage || 'auto').toLowerCase().split('-')[0];
+      let targetBilingualCode = bilingualTargetLang || (srcLangBase === 'vi' ? 'en' : 'vi');
+      const tgtLangBase = targetBilingualCode.toLowerCase().split('-')[0];
+      if (srcLangBase !== 'auto' && tgtLangBase === srcLangBase) {
+        targetBilingualCode = srcLangBase === 'vi' ? 'en' : 'vi';
+      }
+      const { segments, engineUsed, cloudError } = await transcribeAudioSmart(audio, startTimeOffset, {
         language: captionLanguage,
         isMobile,
         engineMode: 'auto',
-        whisperModelSize: 'auto',
+        whisperModelSize: 'base',
         bilingual: effectiveBilingual,
         translateToLang: effectiveBilingual ? targetBilingualCode : undefined,
         onProgress: (pct, msg) => {
@@ -3770,6 +3777,15 @@ export default function App() {
           setCaptionProgressText(msg);
         },
       });
+
+      if (cloudError) {
+        const cloudWarn =
+          language === 'en'
+            ? `Cloud API failed (${cloudError}). Fell back to ${engineUsed}.`
+            : `Cloud API lỗi (${cloudError}). Đã chuyển sang ${engineUsed}.`;
+        setCaptionErrorText(cloudWarn);
+        showToast(cloudWarn);
+      }
 
       if (!segments || segments.length === 0) {
         showToast(
@@ -3834,24 +3850,32 @@ export default function App() {
 
       let translatedList: string[] = [];
       if (effectiveBilingual && cleanedEntries.length > 0) {
-        const hasAllInline = cleanedEntries.every((e) => Boolean(e.seg.translatedText));
+        const hasAllInline = cleanedEntries.every((e) =>
+          Boolean(e.seg.translatedText && e.seg.translatedText.trim())
+        );
         if (hasAllInline) {
-          translatedList = cleanedEntries.map((e) => String(e.seg.translatedText));
+          translatedList = cleanedEntries.map((e) => String(e.seg.translatedText).trim());
         } else {
           setCaptionProgressPct(98);
           setCaptionProgressText(
             `Đang dịch song ngữ theo ngữ cảnh (${cleanedEntries.length} câu)...`
           );
-          translatedList = await translateSubtitlesBatch(
-            cleanedEntries.map((e) => e.cleanedText),
-            targetBilingualCode,
-            captionLanguage,
-            (done, total) => {
-              const p = total > 0 ? Math.min(99, 96 + Math.round((done / total) * 3)) : 98;
-              setCaptionProgressPct(p);
-              setCaptionProgressText(`Đang dịch song ngữ (${done}/${total} câu)...`);
-            }
-          );
+          try {
+            translatedList = await translateSubtitlesBatch(
+              cleanedEntries.map((e) => e.cleanedText),
+              targetBilingualCode,
+              captionLanguage,
+              (done, total) => {
+                const p = total > 0 ? Math.min(99, 96 + Math.round((done / total) * 3)) : 98;
+                setCaptionProgressPct(p);
+                setCaptionProgressText(`Đang dịch song ngữ (${done}/${total} câu)...`);
+              }
+            );
+          } catch {
+            translatedList = cleanedEntries.map(
+              (e) => String(e.seg.translatedText || e.cleanedText).trim()
+            );
+          }
         }
       }
 
@@ -3886,44 +3910,48 @@ export default function App() {
 
         // Track 6: Separate second Text timeline for bilingual translated subtitle (positioned lower)
         if (effectiveBilingual) {
-          const translated = normalizeDisplayCjk(translatedList[idx] || '');
-          if (translated && normalizeSubForHygiene(translated).length > 0) {
-            if (
-              lastTrack6Clip &&
-              seg.startTime - (lastTrack6Clip.startTime + lastTrack6Clip.duration) <= 1.5 &&
-              normalizeSubForHygiene(lastTrack6Clip.subtitleText || '') ===
-                normalizeSubForHygiene(translated)
-            ) {
-              const mergedEnd = Math.max(
-                lastTrack6Clip.startTime + lastTrack6Clip.duration,
-                seg.startTime + seg.duration
-              );
-              lastTrack6Clip.duration = Number(
-                Math.max(0.1, mergedEnd - lastTrack6Clip.startTime).toFixed(3)
-              );
-            } else {
-              const track6Clip = {
-                id: `auto-sub-bi-${batchStamp}-${idx}`,
-                name: translated,
-                filePath: '',
-                trackIndex: BILINGUAL_TRACK_IDX,
-                startTime: seg.startTime,
-                duration: seg.duration,
-                sourceIn: 0,
-                speed: 1.0,
-                volume: 100,
-                flipH: false,
-                cropRatio: 1.0,
-                posY: -70,
-                subtitleText: translated,
-                fontSize: activeMode === 'lyrics' ? 20 : 17,
-                textColor: '#FFFFFF',
-                textStrokeColor: '#000000',
-                colorHex: '#6E4135',
-              } as TimelineClip;
-              generated.push(track6Clip);
-              lastTrack6Clip = track6Clip;
-            }
+          const candidateTranslated = normalizeDisplayCjk(
+            translatedList[idx] || seg.translatedText || ''
+          );
+          const translated =
+            candidateTranslated && normalizeSubForHygiene(candidateTranslated).length > 0
+              ? candidateTranslated
+              : cleanedText;
+          if (
+            lastTrack6Clip &&
+            seg.startTime - (lastTrack6Clip.startTime + lastTrack6Clip.duration) <= 1.5 &&
+            normalizeSubForHygiene(lastTrack6Clip.subtitleText || '') ===
+              normalizeSubForHygiene(translated)
+          ) {
+            const mergedEnd = Math.max(
+              lastTrack6Clip.startTime + lastTrack6Clip.duration,
+              seg.startTime + seg.duration
+            );
+            lastTrack6Clip.duration = Number(
+              Math.max(0.1, mergedEnd - lastTrack6Clip.startTime).toFixed(3)
+            );
+          } else {
+            const track6Clip = {
+              id: `auto-sub-bi-${batchStamp}-${idx}`,
+              name: translated,
+              filePath: '',
+              trackIndex: BILINGUAL_TRACK_IDX,
+              startTime: seg.startTime,
+              duration: seg.duration,
+              sourceIn: 0,
+              speed: 1.0,
+              volume: 100,
+              flipH: false,
+              cropRatio: 1.0,
+              posY: -70,
+              subtitleText: translated,
+              fontSize: activeMode === 'lyrics' ? 20 : 17,
+              textColor: '#FFFFFF',
+              textStrokeColor: '#000000',
+              colorHex: '#6E4135',
+            } as TimelineClip;
+            generated.push(track6Clip);
+            lastTrack6Clip = track6Clip;
           }
         }
       }

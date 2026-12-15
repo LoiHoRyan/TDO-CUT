@@ -15,6 +15,11 @@ import {
   splitAudioAtSilenceBoundaries,
   pruneWhisperSliceHallucinations,
   normalizeCjkSpacing,
+  cjkSimilarityScore,
+  sliceAudioFixed25s,
+  pickCloudSttCredentials,
+  pickAllCloudSttCredentials,
+  transcribeAudioSmart,
   translateSubtitlesBatch,
   clearTranslationCache,
   WHISPER_SILENT_ARTIFACT_RE,
@@ -99,7 +104,7 @@ test('balanceCaptionSegments splits long sentences into 4-7 word balanced clause
   assert.ok(TTS_VOICE_PRESETS.every((p) => Boolean(p.style && p.ssmlRate && p.ssmlPitch)));
 });
 
-test('selectWhisperExecutionProfile routes CPU/WASM cleanly between base/tiny and 15s chunks', () => {
+test('selectWhisperExecutionProfile restores #33-#49 base/tiny routing and explicit-only small', () => {
   const desktopGpu = selectWhisperExecutionProfile({
     hasWebGpu: true,
     isMobileDevice: false,
@@ -108,6 +113,8 @@ test('selectWhisperExecutionProfile routes CPU/WASM cleanly between base/tiny an
   });
   assert.equal(desktopGpu.modelId, 'onnx-community/whisper-base');
   assert.equal(desktopGpu.device, 'webgpu');
+  assert.equal(desktopGpu.chunkSec, 25);
+  assert.equal(desktopGpu.chunkTimeoutMs, 45000);
 
   const cpuWasmAccurate = selectWhisperExecutionProfile({
     hasWebGpu: false,
@@ -115,10 +122,27 @@ test('selectWhisperExecutionProfile routes CPU/WASM cleanly between base/tiny an
     accuracyMode: 'accurate',
     totalDurationSec: 45,
   });
-  assert.equal(cpuWasmAccurate.modelId, 'Xenova/whisper-base');
+  assert.equal(cpuWasmAccurate.modelId, 'onnx-community/whisper-base');
   assert.equal(cpuWasmAccurate.device, 'wasm');
-  assert.equal(cpuWasmAccurate.chunkSec, 22);
-  assert.ok(cpuWasmAccurate.chunkTimeoutMs >= 120000);
+  assert.equal(cpuWasmAccurate.chunkSec, 25);
+  assert.equal(cpuWasmAccurate.chunkTimeoutMs, 45000);
+
+  const longVideoDesktop = selectWhisperExecutionProfile({
+    hasWebGpu: true,
+    isMobileDevice: false,
+    accuracyMode: 'accurate',
+    totalDurationSec: 95,
+  });
+  assert.equal(longVideoDesktop.modelId, 'Xenova/whisper-tiny');
+
+  const explicitBaseLong = selectWhisperExecutionProfile({
+    hasWebGpu: false,
+    isMobileDevice: false,
+    accuracyMode: 'accurate',
+    whisperModelSize: 'base',
+    totalDurationSec: 95,
+  });
+  assert.equal(explicitBaseLong.modelId, 'onnx-community/whisper-base');
 
   const mobileWasm = selectWhisperExecutionProfile({
     hasWebGpu: false,
@@ -127,6 +151,7 @@ test('selectWhisperExecutionProfile routes CPU/WASM cleanly between base/tiny an
     totalDurationSec: 45,
   });
   assert.equal(mobileWasm.modelId, 'Xenova/whisper-tiny');
+  assert.equal(mobileWasm.device, 'wasm');
 });
 
 test('balanceCaptionSegments splits CJK sentences accurately and WAV encoder emits valid PCM header', () => {
@@ -204,7 +229,7 @@ test('collapseWhisperRepetitions and balanceCaptionSegments remove Whisper loops
     language: 'zh',
     totalDurationSec: 60,
   });
-  assert.equal(zhCpuWasmProfile.modelId, 'Xenova/whisper-base');
+  assert.equal(zhCpuWasmProfile.modelId, 'onnx-community/whisper-base');
 
   const zhWebGpuProfile = selectWhisperExecutionProfile({
     hasWebGpu: true,
@@ -213,7 +238,7 @@ test('collapseWhisperRepetitions and balanceCaptionSegments remove Whisper loops
     language: 'zh',
     totalDurationSec: 60,
   });
-  assert.equal(zhWebGpuProfile.modelId, 'Xenova/whisper-small');
+  assert.equal(zhWebGpuProfile.modelId, 'onnx-community/whisper-base');
   assert.equal(zhWebGpuProfile.device, 'webgpu');
 
   const gapped = balanceCaptionSegments([
@@ -231,14 +256,14 @@ test('collapseWhisperRepetitions and balanceCaptionSegments remove Whisper loops
   assert.ok(contSlices.length >= 1, 'Expected continuous speech to produce active slices');
 });
 
-test('(a) pruneWhisperSliceHallucinations prunes 70-chunk timestamp/loop spam while keeping genuine speech', () => {
-  // 70 identical 0.3s strips in 24s slice (> 2.2 chunks/sec + >= 4 repeats)
+test('(a) pruneWhisperSliceHallucinations prunes >=4 runaway spam non-destructively and never returns [] on fast speech', () => {
+  // 70 identical 0.3s strips in 24s slice -> collapsed non-destructively to 1 occurrence per group (2 total, never 0)
   const spam70 = Array.from({ length: 70 }, (_, i) => ({
     text: i % 2 === 0 ? '哈哈' : '对吧',
     timestamp: [Number((i * 0.34).toFixed(2)), Number((i * 0.34 + 0.3).toFixed(2))] as [number, number],
   }));
   const prunedSpam = pruneWhisperSliceHallucinations(spam70, 24);
-  assert.equal(prunedSpam.length, 0, 'Expected 70-chunk BGM loop spam to be pruned completely');
+  assert.equal(prunedSpam.length, 2, 'Expected 70-chunk loop collapsed to 1 per unique group without wiping to []');
 
   // Mixed slice: 2 genuine sentences followed by 60 BGM spam strips
   const mixed = [
@@ -250,9 +275,25 @@ test('(a) pruneWhisperSliceHallucinations prunes 70-chunk timestamp/loop spam wh
     })),
   ];
   const prunedMixed = pruneWhisperSliceHallucinations(mixed, 25);
-  assert.equal(prunedMixed.length, 2, 'Expected genuine speech kept while 60-chunk spam tail is pruned');
+  assert.ok(prunedMixed.length >= 2 && prunedMixed.length <= 3);
   assert.equal(prunedMixed[0].clean, '今天天气非常好，我们去公园散步。');
   assert.equal(prunedMixed[1].clean, '顺便买两杯冰咖啡吧。');
+
+  // Fast speech (> 2.2 chunks/sec) with 25 distinct short phrases and 2x natural repeats -> NEVER return []
+  const fastSpeech = Array.from({ length: 25 }, (_, i) => ({
+    text: `第${i + 1}句台词`,
+    timestamp: [Number((i * 0.38).toFixed(2)), Number((i * 0.38 + 0.32).toFixed(2))] as [number, number],
+  }));
+  const prunedFast = pruneWhisperSliceHallucinations(fastSpeech, 10);
+  assert.equal(prunedFast.length, 25, 'Expected fast distinct speech never dropped or wiped to []');
+
+  // Count = 2 or 3 non-consecutive occurrences must NOT be deleted to 0
+  const twoOccurrences = [
+    { text: '你说得对', timestamp: [0.2, 1.0] as [number, number] },
+    { text: '我觉得也是', timestamp: [1.1, 2.0] as [number, number] },
+    { text: '你说得对', timestamp: [2.1, 3.0] as [number, number] },
+  ];
+  assert.equal(pruneWhisperSliceHallucinations(twoOccurrences, 3.2).length, 3);
 });
 
 test('(b) CJK spacing normalization, fragment merging (>= 5 CJK chars), and orphan post-pass', () => {
@@ -305,12 +346,19 @@ test('(c) sustained >3.5s duplicate echo suppression, 10-cue lookback, and short
   const dedupedCycle = balanceCaptionSegments(cycle4);
   assert.equal(dedupedCycle.length, 4, 'Expected 10-segment lookback to drop 4-cycle repeats');
 
-  // Short 2-5 char CJK near-duplicate ("他们对吧" vs "他们对啊")
-  const shortCjkEcho = balanceCaptionSegments([
-    { text: '他们对吧', startTime: 0.0, duration: 1.2 },
-    { text: '他们对啊', startTime: 1.8, duration: 1.2 },
+  // Distinct short CJK phrases ("我知道" vs "我不知道", "他们对吧" vs "他们对啊") must NEVER be deleted
+  assert.ok(cjkSimilarityScore('我知道', '我不知道') < 0.90);
+  const distinctShortCjk = balanceCaptionSegments([
+    { text: '我知道', startTime: 0.0, duration: 1.0 },
+    { text: '我不知道', startTime: 2.0, duration: 1.1 },
   ]);
-  assert.equal(shortCjkEcho.length, 1, 'Expected 4-char CJK near-duplicate echo suppressed');
+  assert.equal(distinctShortCjk.length, 2, 'Expected "我知道" and "我不知道" both preserved');
+
+  const distinctShortCjk2 = balanceCaptionSegments([
+    { text: '他们对吧', startTime: 0.0, duration: 1.2 },
+    { text: '他们对啊', startTime: 2.2, duration: 1.2 },
+  ]);
+  assert.equal(distinctShortCjk2.length, 2, 'Expected distinct <6-char CJK phrases preserved');
 });
 
 test('(d) non-Gemini vault proxy passes catalog default model & deduplicates cached lines', async (t) => {
@@ -481,4 +529,177 @@ test('VAD preserves <3%-silence jump-cut speech, softer speakers, and Korean Han
   ]);
   assert.equal(koBalanced.length, 1);
   assert.equal(koBalanced[0].text, '오늘 날씨가 정말 좋네요');
+});
+
+test('sliceAudioFixed25s preserves soft speech and bright speech without VAD dropping, skipping only dead silence', () => {
+  const sr = 16000;
+  const pcm = new Float32Array(60 * sr);
+  // 0..25s: very soft speech (0.004 peak >= 0.0005)
+  for (let i = 1 * sr; i < 10 * sr; i++) pcm[i] = 0.004 * Math.sin(i * 0.1);
+  // 25..50s: literal dead silence (< 0.0005)
+  // 50..60s: bright high-ZCR speech
+  for (let i = 51 * sr; i < 58 * sr; i++) pcm[i] = 0.08 * Math.sin((2 * Math.PI * 3800 * i) / sr);
+
+  const slices = sliceAudioFixed25s(pcm, 25, sr);
+  assert.equal(slices.length, 2, 'Expected 0..25s soft speech and 50..60s slice preserved while dead silence skipped');
+  assert.equal(slices[0].startSample, 0);
+  assert.equal(slices[0].endSample, 25 * sr);
+  assert.equal(slices[1].startSample, 50 * sr);
+  assert.equal(slices[1].endSample, 60 * sr);
+});
+
+test('pickCloudSttCredentials migrates gemini-2.0-flash -> gemini-2.5-flash & preserves translatedText across balanceCaptionSegments', () => {
+  const prevStorage = (globalThis as any).localStorage;
+  const store = new Map<string, string>();
+  (globalThis as any).localStorage = {
+    getItem: (k: string) => store.get(k) ?? null,
+    setItem: (k: string, v: string) => store.set(k, String(v)),
+    removeItem: (k: string) => store.delete(k),
+  };
+  try {
+    store.set(
+      'tdo_cut_ai_vault_v1',
+      JSON.stringify({
+        activeProvider: 'gemini',
+        keys: { gemini: 'AIzaTestKey', groq: 'gsk_test' },
+        models: { gemini: 'gemini-2.0-flash', groq: 'llama-3.3-70b-versatile' },
+      })
+    );
+    const primary = pickCloudSttCredentials();
+    assert.ok(primary);
+    assert.equal(primary.provider, 'gemini');
+    assert.equal(primary.model, 'gemini-2.5-flash');
+
+    const all = pickAllCloudSttCredentials();
+    assert.equal(all.length, 2);
+    assert.equal(all[0].provider, 'gemini');
+    assert.equal(all[1].provider, 'groq');
+    assert.equal(all[1].model, 'whisper-large-v3-turbo');
+
+    // Also respects explicit non-retired Gemini model
+    store.set(
+      'tdo_cut_ai_vault_v1',
+      JSON.stringify({
+        activeProvider: 'gemini',
+        keys: { gemini: 'AIzaTestKey' },
+        models: { gemini: 'gemini-2.5-flash-lite' },
+      })
+    );
+    assert.equal(pickCloudSttCredentials()?.model, 'gemini-2.5-flash-lite');
+  } finally {
+    (globalThis as any).localStorage = prevStorage;
+  }
+
+  // balanceCaptionSegments preserves translatedText even when splitting long bilingual sentences
+  const splitBilingual = balanceCaptionSegments([
+    {
+      text: '今天天气非常好，我们一起去公园散步，顺便聊聊新的视频剪辑项目吧！',
+      translatedText: 'Hôm nay thời tiết rất đẹp, chúng ta cùng đi dạo công viên, nhân tiện bàn về dự án dựng video mới nhé!',
+      startTime: 0,
+      duration: 8.0,
+    },
+  ]);
+  assert.ok(splitBilingual.length >= 2);
+  for (const cue of splitBilingual) {
+    assert.ok(cue.translatedText && cue.translatedText.trim().length > 0, `Missing translatedText on split cue: ${cue.text}`);
+  }
+});
+
+test('transcribeAudioSmart & translateSubtitlesBatch cascade Gemini models on 404 and fall back across vault providers', async (t) => {
+  const prevStorage = (globalThis as any).localStorage;
+  const prevFetch = globalThis.fetch;
+  const store = new Map<string, string>();
+  (globalThis as any).localStorage = {
+    getItem: (k: string) => store.get(k) ?? null,
+    setItem: (k: string, v: string) => store.set(k, String(v)),
+    removeItem: (k: string) => store.delete(k),
+  };
+  t.after(() => {
+    (globalThis as any).localStorage = prevStorage;
+    globalThis.fetch = prevFetch;
+    clearTranslationCache();
+  });
+
+  // 1. /api/transcribe returns 404 -> direct browser Gemini 2.5-flash -> 404 -> cascade to gemini-2.5-flash-lite
+  store.set(
+    'tdo_cut_ai_vault_v1',
+    JSON.stringify({
+      activeProvider: 'gemini',
+      keys: { gemini: 'AIzaTestCascade' },
+      models: { gemini: 'gemini-2.0-flash' },
+    })
+  );
+  const calledUrls: string[] = [];
+  globalThis.fetch = (async (input: any) => {
+    const url = String(input);
+    calledUrls.push(url);
+    if (url === '/api/transcribe') {
+      return new Response(JSON.stringify({ ok: false, error: 'Not Found' }), { status: 404 });
+    }
+    if (url.includes('models/gemini-2.5-flash:generateContent')) {
+      return new Response(JSON.stringify({ error: { message: 'Model not found' } }), { status: 404 });
+    }
+    if (url.includes('models/gemini-2.5-flash-lite:generateContent')) {
+      return new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              content: {
+                parts: [
+                  {
+                    text: JSON.stringify([
+                      { startTime: 0.1, duration: 2.2, text: 'Xin chào mọi người', translatedText: 'Hello everyone' },
+                    ]),
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    throw new Error(`Unexpected fetch URL: ${url}`);
+  }) as typeof fetch;
+
+  const pcm = new Float32Array(16000 * 2);
+  for (let i = 0; i < pcm.length; i++) pcm[i] = 0.1 * Math.sin(i * 0.05);
+  const res = await transcribeAudioSmart(pcm, 0, {
+    language: 'vi',
+    engineMode: 'cloud',
+    bilingual: true,
+    translateToLang: 'en',
+  });
+  assert.equal(res.segments.length, 1);
+  assert.equal(res.segments[0].text, 'Xin chào mọi người');
+  assert.equal(res.segments[0].translatedText, 'Hello everyone');
+  assert.ok(res.engineUsed.includes('gemini-2.5-flash-lite'));
+  assert.ok(calledUrls.some((u) => u.includes('models/gemini-2.5-flash:generateContent')));
+
+  // 2. translateSubtitlesBatch cascades Gemini 404 -> Groq vault fallback before /api/translate
+  clearTranslationCache();
+  store.set(
+    'tdo_cut_ai_vault_v1',
+    JSON.stringify({
+      activeProvider: 'gemini',
+      keys: { gemini: 'AIzaBad', groq: 'gsk_backup' },
+      models: { gemini: 'gemini-2.0-flash' },
+    })
+  );
+  globalThis.fetch = (async (input: any) => {
+    const url = String(input);
+    if (url.includes('generativelanguage.googleapis.com')) {
+      return new Response(JSON.stringify({ error: { message: 'Model not found' } }), { status: 404 });
+    }
+    if (url === '/api/ai-proxy') {
+      return new Response(JSON.stringify({ ok: true, text: JSON.stringify(['Xin chào']) }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    throw new Error(`Unexpected fetch URL: ${url}`);
+  }) as typeof fetch;
+
+  const translated = await translateSubtitlesBatch(['你好'], 'vi', 'zh');
+  assert.deepEqual(translated, ['Xin chào']);
 });

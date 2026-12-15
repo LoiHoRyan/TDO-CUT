@@ -3,7 +3,13 @@ import {
   createDefaultClip,
   parseSrtToTextClips,
 } from './timelineEngine';
-import { AI_PROVIDER_CATALOG, loadAiVaultConfig, type AiProviderId } from './aiAgentEngine';
+import {
+  AI_PROVIDER_CATALOG,
+  GEMINI_MODEL_CASCADE,
+  loadAiVaultConfig,
+  normalizeGeminiModelId,
+  type AiProviderId,
+} from './aiAgentEngine';
 
 export interface TranscribedSubtitleSegment {
   text: string;
@@ -328,43 +334,39 @@ export function selectWhisperExecutionProfile(opts: {
   chunkTimeoutMs: number;
 } {
   const size = opts.whisperModelSize || 'auto';
-  const langCode = (opts.language || 'auto').toLowerCase().split('-')[0];
-  const isTonalOrCjk = ['zh', 'vi', 'ja', 'ko', 'th', 'yue', 'wuu', 'nan', 'hak'].includes(langCode);
-  // Only run Whisper Small when explicitly chosen OR when WebGPU acceleration is available;
-  // on single-thread CPU WASM it routinely stalls past timeout and forces tiny fallback.
-  if (
-    (size === 'small' || (size === 'auto' && opts.hasWebGpu && isTonalOrCjk && opts.totalDurationSec <= 300)) &&
-    !opts.isMobileDevice &&
-    opts.accuracyMode !== 'fast'
-  ) {
+  const useWebGpu = opts.hasWebGpu && !opts.isMobileDevice;
+
+  // 'small' ONLY when explicitly requested ('small') on desktop
+  if (size === 'small' && !opts.isMobileDevice) {
     return {
       modelId: 'Xenova/whisper-small',
-      device: opts.hasWebGpu ? 'webgpu' : 'wasm',
-      chunkSec: isTonalOrCjk ? 16 : opts.hasWebGpu ? 22 : 16,
-      chunkTimeoutMs: 180000,
+      device: useWebGpu ? 'webgpu' : 'wasm',
+      chunkSec: 25,
+      chunkTimeoutMs: 45000,
     };
   }
-  if (size === 'tiny' || opts.accuracyMode === 'fast' || opts.isMobileDevice) {
+
+  // Mobile, >60s (when auto), fast mode, or explicit 'tiny' -> Xenova/whisper-tiny (q8)
+  if (
+    size === 'tiny' ||
+    opts.isMobileDevice ||
+    opts.accuracyMode === 'fast' ||
+    (size === 'auto' && opts.totalDurationSec > 60)
+  ) {
     return {
       modelId: 'Xenova/whisper-tiny',
-      device: 'wasm',
-      chunkSec: 18,
-      chunkTimeoutMs: 120000,
+      device: useWebGpu ? 'webgpu' : 'wasm',
+      chunkSec: 25,
+      chunkTimeoutMs: 45000,
     };
   }
-  if (opts.hasWebGpu && opts.totalDurationSec <= 240) {
-    return {
-      modelId: 'onnx-community/whisper-base',
-      device: 'webgpu',
-      chunkSec: 24,
-      chunkTimeoutMs: 60000,
-    };
-  }
+
+  // Desktop <=60s or explicit 'base' -> onnx-community/whisper-base (q8)
   return {
-    modelId: 'Xenova/whisper-base',
-    device: 'wasm',
-    chunkSec: 22,
-    chunkTimeoutMs: 180000,
+    modelId: 'onnx-community/whisper-base',
+    device: useWebGpu ? 'webgpu' : 'wasm',
+    chunkSec: 25,
+    chunkTimeoutMs: 45000,
   };
 }
 
@@ -389,48 +391,25 @@ async function createWhisperPipeline(
     }
   };
 
-  // Preserve full fp32 encoder spectrogram clarity for base/tiny; use fast q8 (~125MB) for heavy small WASM
-  const useLightQ8Wasm = modelId.includes('whisper-small');
-  const precisionDtype: Record<string, 'fp32' | 'q8'> = {
-    encoder_model: useLightQ8Wasm ? 'q8' : 'fp32',
-    decoder_model_merged: 'q8',
-  };
-
   const canWebGpu = !forceWasm && (await detectWebGpuSupport());
 
   if (canWebGpu) {
     try {
       return await pipeline('automatic-speech-recognition', modelId, {
         device: 'webgpu',
-        dtype: precisionDtype,
+        dtype: 'q8',
         progress_callback: progressCallback,
       });
     } catch {
-      try {
-        return await pipeline('automatic-speech-recognition', modelId, {
-          device: 'webgpu',
-          dtype: 'q8',
-          progress_callback: progressCallback,
-        });
-      } catch {
-        // Fall back to WASM
-      }
+      // Fall back to WASM
     }
   }
 
-  try {
-    return await pipeline('automatic-speech-recognition', modelId, {
-      device: 'wasm',
-      dtype: precisionDtype,
-      progress_callback: progressCallback,
-    });
-  } catch {
-    return await pipeline('automatic-speech-recognition', modelId, {
-      device: 'wasm',
-      dtype: 'q8',
-      progress_callback: progressCallback,
-    });
-  }
+  return await pipeline('automatic-speech-recognition', modelId, {
+    device: 'wasm',
+    dtype: 'q8',
+    progress_callback: progressCallback,
+  });
 }
 
 function containsCjk(text: string): boolean {
@@ -592,7 +571,7 @@ function normalizeCmp(s: string): string {
     .trim();
 }
 
-function cjkSimilarityScore(na: string, nb: string): number {
+export function cjkSimilarityScore(na: string, nb: string): number {
   const countsA = new Map<string, number>();
   for (const ch of na) countsA.set(ch, (countsA.get(ch) || 0) + 1);
   let charInter = 0;
@@ -631,10 +610,15 @@ function isNearDuplicateText(a: string, b: string): boolean {
   if (na === nb) return true;
   if (na.length >= 6 && nb.length >= 6 && (na.includes(nb) || nb.includes(na))) {
     const ratio = Math.min(na.length, nb.length) / Math.max(na.length, nb.length);
-    if (ratio >= 0.72) return true;
+    const minRatio = containsCjk(a) || containsCjk(b) ? 0.90 : 0.85;
+    if (ratio >= minRatio) return true;
   }
   if ((containsCjk(a) || containsCjk(b)) && na.length >= 2 && nb.length >= 2) {
-    if (cjkSimilarityScore(na, nb) >= 0.72) return true;
+    // Exact normalized match only for < 6 char CJK cues so distinct phrases like "我知道" vs "我不知道" are never deleted
+    if (Math.min(na.length, nb.length) < 6) {
+      return false;
+    }
+    if (cjkSimilarityScore(na, nb) >= 0.90) return true;
   }
   if (!containsCjk(a) && !containsCjk(b)) {
     const wa = new Set(a.toLowerCase().split(/\s+/).filter(Boolean));
@@ -644,7 +628,7 @@ function isNearDuplicateText(a: string, b: string): boolean {
       wa.forEach((w) => {
         if (wb.has(w)) inter++;
       });
-      if (inter / Math.max(wa.size, wb.size) >= 0.78) return true;
+      if (inter / Math.max(wa.size, wb.size) >= 0.82) return true;
     }
   }
   return false;
@@ -696,6 +680,9 @@ function dedupeBoundarySegments(segments: TranscribedSubtitleSegment[]): Transcr
         if (clean.length > prior.text.length && seg.startTime <= priorEnd + 0.3) {
           prior.text = clean;
           prior.duration = Number(Math.max(prior.duration, seg.startTime + seg.duration - prior.startTime).toFixed(2));
+          if (!prior.translatedText && seg.translatedText) {
+            prior.translatedText = seg.translatedText;
+          }
         }
         droppedAsEcho = true;
         break;
@@ -788,8 +775,66 @@ function mergeContinuousThoughts(
   return merged;
 }
 
-export function balanceCaptionSegments(
-  rawSegments: TranscribedSubtitleSegment[],
+function splitTranslatedTextProportionally(translatedText: string, weights: number[]): string[] {
+  const clean = String(translatedText || '').trim();
+  const k = weights.length;
+  if (!clean || k <= 1) return weights.map(() => clean);
+
+  // 1. If the translation already has matching clause punctuation breaks, align 1:1
+  const punctClauses = clean
+    .split(/(?<=[,.;!?，。！？；：、])\s+/)
+    .map((p) => p.trim())
+    .filter(Boolean);
+  if (punctClauses.length === k) {
+    return punctClauses;
+  }
+
+  const totalW = weights.reduce((s, w) => s + Math.max(1, w), 0) || k;
+  const words = clean.split(/\s+/).filter(Boolean);
+
+  // 2. Space-separated translation with enough words -> split proportionally at word boundaries
+  if (words.length >= k) {
+    const out: string[] = [];
+    let cursor = 0;
+    for (let i = 0; i < k; i++) {
+      if (i === k - 1) {
+        out.push(words.slice(cursor).join(' '));
+      } else {
+        const remainingSlots = k - 1 - i;
+        const maxTake = words.length - cursor - remainingSlots;
+        const target = Math.max(1, Math.round((Math.max(1, weights[i]) / totalW) * words.length));
+        const take = Math.min(maxTake, target);
+        out.push(words.slice(cursor, cursor + take).join(' '));
+        cursor += take;
+      }
+    }
+    return out;
+  }
+
+  // 3. CJK spaceless translation -> split proportionally at character boundaries
+  if (clean.length >= k) {
+    const out: string[] = [];
+    let cursor = 0;
+    for (let i = 0; i < k; i++) {
+      if (i === k - 1) {
+        out.push(clean.slice(cursor));
+      } else {
+        const remainingSlots = k - 1 - i;
+        const maxTake = clean.length - cursor - remainingSlots;
+        const target = Math.max(1, Math.round((Math.max(1, weights[i]) / totalW) * clean.length));
+        const take = Math.min(maxTake, target);
+        out.push(clean.slice(cursor, cursor + take));
+        cursor += take;
+      }
+    }
+    return out;
+  }
+
+  return weights.map(() => clean);
+}
+
+function finalizeBalancedSegments(
+  grouped: TranscribedSubtitleSegment[],
   options: { maxWordsPerCue?: number; minWordsPerCue?: number; bridgeGapSec?: number; maxCjkChars?: number } = {}
 ): TranscribedSubtitleSegment[] {
   const maxWords = Math.max(4, options.maxWordsPerCue ?? 9);
@@ -802,8 +847,6 @@ export function balanceCaptionSegments(
     'and', 'but', 'so', 'because', 'when', 'if', 'or', 'then', 'that', 'while', 'which',
   ]);
 
-  const deduped = dedupeBoundarySegments(rawSegments);
-  const grouped = mergeContinuousThoughts(deduped, maxWords, maxCjk);
   const expanded: TranscribedSubtitleSegment[] = [];
 
   for (const seg of grouped) {
@@ -824,6 +867,12 @@ export function balanceCaptionSegments(
         continue;
       }
       const totalLen = Math.max(1, cjkClauses.reduce((s, p) => s + p.length, 0));
+      const trParts = seg.translatedText
+        ? splitTranslatedTextProportionally(
+            seg.translatedText,
+            cjkClauses.map((p) => p.length)
+          )
+        : null;
       let curT = seg.startTime;
       for (let ci = 0; ci < cjkClauses.length; ci++) {
         const phrase = cjkClauses[ci];
@@ -833,6 +882,7 @@ export function balanceCaptionSegments(
             : Math.max(0.45, seg.duration * (phrase.length / totalLen));
         expanded.push({
           text: phrase,
+          ...(trParts?.[ci] ? { translatedText: trParts[ci] } : {}),
           startTime: Number(curT.toFixed(2)),
           duration: Number(sliceDur.toFixed(2)),
         });
@@ -879,6 +929,12 @@ export function balanceCaptionSegments(
     }
 
     const totalChars = Math.max(1, chunks.reduce((acc, arr) => acc + arr.join(' ').length, 0));
+    const trParts = seg.translatedText
+      ? splitTranslatedTextProportionally(
+          seg.translatedText,
+          chunks.map((arr) => arr.join(' ').length)
+        )
+      : null;
     let cursor = seg.startTime;
     for (let ci = 0; ci < chunks.length; ci++) {
       const phrase = chunks[ci].join(' ');
@@ -889,6 +945,7 @@ export function balanceCaptionSegments(
           : Math.max(0.45, seg.duration * weight);
       expanded.push({
         text: cleanupSubtitlePunctuation(phrase),
+        ...(trParts?.[ci] ? { translatedText: trParts[ci] } : {}),
         startTime: Number(cursor.toFixed(2)),
         duration: Number(sliceDur.toFixed(2)),
       });
@@ -966,6 +1023,69 @@ export function balanceCaptionSegments(
   return expanded;
 }
 
+export function balanceCaptionSegments(
+  rawSegments: TranscribedSubtitleSegment[],
+  options: { maxWordsPerCue?: number; minWordsPerCue?: number; bridgeGapSec?: number; maxCjkChars?: number } = {}
+): TranscribedSubtitleSegment[] {
+  const maxWords = Math.max(4, options.maxWordsPerCue ?? 9);
+  const maxCjk = Math.max(10, options.maxCjkChars ?? 16);
+  const deduped = dedupeBoundarySegments(rawSegments);
+  const grouped = mergeContinuousThoughts(deduped, maxWords, maxCjk);
+  return finalizeBalancedSegments(grouped, options);
+}
+
+async function balanceAndTranslateCaptionSegments(
+  rawSegments: TranscribedSubtitleSegment[],
+  options: {
+    bilingual?: boolean;
+    translateToLang?: string;
+    sourceLang?: string;
+    maxWordsPerCue?: number;
+    minWordsPerCue?: number;
+    bridgeGapSec?: number;
+    maxCjkChars?: number;
+    onProgress?: (pct: number, message: string) => void;
+  } = {}
+): Promise<TranscribedSubtitleSegment[]> {
+  const maxWords = Math.max(4, options.maxWordsPerCue ?? 9);
+  const maxCjk = Math.max(10, options.maxCjkChars ?? 16);
+  const deduped = dedupeBoundarySegments(rawSegments);
+  const grouped = mergeContinuousThoughts(deduped, maxWords, maxCjk);
+
+  if (options.bilingual && options.translateToLang && grouped.length > 0) {
+    const missingIdxs: number[] = [];
+    for (let i = 0; i < grouped.length; i++) {
+      if (!grouped[i].translatedText || !grouped[i].translatedText!.trim()) {
+        missingIdxs.push(i);
+      }
+    }
+    if (missingIdxs.length > 0) {
+      options.onProgress?.(98, `Đang dịch song ngữ theo ngữ cảnh (${missingIdxs.length} câu)...`);
+      try {
+        const translated = await translateSubtitlesBatch(
+          missingIdxs.map((idx) => grouped[idx].text),
+          options.translateToLang,
+          options.sourceLang || 'auto',
+          (done, total) => {
+            const p = total > 0 ? Math.min(99, 96 + Math.round((done / total) * 3)) : 98;
+            options.onProgress?.(p, `Đang dịch song ngữ (${done}/${total} câu)...`);
+          }
+        );
+        missingIdxs.forEach((segIdx, pos) => {
+          const tr = String(translated[pos] || '').trim();
+          if (tr) {
+            grouped[segIdx] = { ...grouped[segIdx], translatedText: tr };
+          }
+        });
+      } catch {
+        // App.tsx will still run fallback translation if any translatedText is missing
+      }
+    }
+  }
+
+  return finalizeBalancedSegments(grouped, options);
+}
+
 export function encodeFloat32MonoToWavBytes(samples: Float32Array, sampleRate: number = 16000): Uint8Array {
   const numSamples = samples.length;
   const buffer = new ArrayBuffer(44 + numSamples * 2);
@@ -1005,37 +1125,55 @@ function uint8ToBase64(bytes: Uint8Array): string {
   return btoa(binary);
 }
 
-export function pickCloudSttCredentials(): {
+export interface CloudSttCredential {
   provider: 'groq' | 'openai' | 'gemini';
   apiKey: string;
   model: string;
-} | null {
+}
+
+function resolveCloudSttModel(
+  provider: 'groq' | 'openai' | 'gemini',
+  configuredModel?: string
+): string {
+  const raw = String(configuredModel || '').trim();
+  if (provider === 'gemini') {
+    return normalizeGeminiModelId(raw) || 'gemini-2.5-flash';
+  }
+  if (provider === 'groq') {
+    if (raw && /whisper/i.test(raw)) return raw;
+    return 'whisper-large-v3-turbo';
+  }
+  if (raw && /(whisper|transcribe)/i.test(raw)) return raw;
+  return 'whisper-1';
+}
+
+export function pickAllCloudSttCredentials(): CloudSttCredential[] {
   const vault = loadAiVaultConfig();
-  const order: Array<{ p: AiProviderId; model: string }> = [
-    { p: 'groq', model: 'whisper-large-v3-turbo' },
-    { p: 'openai', model: 'whisper-1' },
-    { p: 'gemini', model: 'gemini-2.0-flash' },
-  ];
-  // Prefer user's active provider if it supports direct audio transcription
+  const baseOrder: Array<'gemini' | 'groq' | 'openai'> = ['groq', 'gemini', 'openai'];
+  const orderedProviders: Array<'gemini' | 'groq' | 'openai'> = [];
   const active = vault.activeProvider;
   if (active === 'groq' || active === 'openai' || active === 'gemini') {
-    const key = (vault.keys[active] || '').trim();
-    if (key) {
-      const m = order.find((o) => o.p === active)!;
-      return { provider: active, apiKey: key, model: m.model };
-    }
+    orderedProviders.push(active);
   }
-  for (const item of order) {
-    const key = (vault.keys[item.p] || '').trim();
-    if (key) {
-      return {
-        provider: item.p as 'groq' | 'openai' | 'gemini',
-        apiKey: key,
-        model: item.model,
-      };
-    }
+  for (const p of baseOrder) {
+    if (!orderedProviders.includes(p)) orderedProviders.push(p);
   }
-  return null;
+
+  const out: CloudSttCredential[] = [];
+  for (const p of orderedProviders) {
+    const key = (vault.keys[p] || '').trim();
+    if (!key) continue;
+    out.push({
+      provider: p,
+      apiKey: key,
+      model: resolveCloudSttModel(p, vault.models?.[p]),
+    });
+  }
+  return out;
+}
+
+export function pickCloudSttCredentials(): CloudSttCredential | null {
+  return pickAllCloudSttCredentials()[0] ?? null;
 }
 
 export interface AudioSpeechSlice {
@@ -1112,7 +1250,7 @@ export function splitAudioAtSilenceBoundaries(
       );
 
   const isVocalFrame = (f: number): boolean =>
-    frameRms[f] >= speechThreshold && frameVocalRatio[f] >= 0.42 && frameZcr[f] <= 0.42;
+    frameRms[f] >= speechThreshold && frameVocalRatio[f] >= 0.3 && frameZcr[f] <= 0.55;
 
   // Extract genuine contiguous vocal islands (bridging brief < 0.85s pauses) so mid-sentence breathing never breaks context
   const rawIslands: Array<{ fStart: number; fEnd: number }> = [];
@@ -1158,7 +1296,7 @@ export function splitAudioAtSilenceBoundaries(
     const meanRms = sumRms / activeCount;
     const avgVoc = sumVoc / activeCount;
     const avgZcr = sumZcr / activeCount;
-    if (avgVoc < 0.42 || avgZcr > 0.42) return false;
+    if (avgVoc < 0.3 || avgZcr > 0.55) return false;
 
     let varSq = 0;
     for (let f = isl.fStart; f <= isl.fEnd; f++) {
@@ -1171,7 +1309,7 @@ export function splitAudioAtSilenceBoundaries(
     if (islDurSec >= 2.5 && hasBgmContrast && cv < 0.08 && meanRms < quietRms * 1.4) {
       return false;
     }
-    if (islDurSec >= 3.0 && meanRms < 0.038 && cv < 0.06) {
+    if (islDurSec >= 4.0 && meanRms < 0.008 && cv < 0.03) {
       return false;
     }
     return true;
@@ -1232,17 +1370,161 @@ export function splitAudioAtSilenceBoundaries(
   return slices;
 }
 
+export function sliceAudioFixed25s(
+  audio16k: Float32Array,
+  chunkSec: number = 25,
+  sampleRate: number = 16000
+): AudioSpeechSlice[] {
+  if (audio16k.length === 0) return [];
+  const chunkSamples = Math.max(sampleRate, Math.round(chunkSec * sampleRate));
+  const totalChunks = Math.max(1, Math.ceil(audio16k.length / chunkSamples));
+  const out: AudioSpeechSlice[] = [];
+
+  for (let cIdx = 0; cIdx < totalChunks; cIdx++) {
+    const startSample = cIdx * chunkSamples;
+    const endSample = Math.min(audio16k.length, startSample + chunkSamples);
+    let peak = 0;
+    for (let i = startSample; i < endSample; i += 16) {
+      const v = Math.abs(audio16k[i]);
+      if (v > peak) {
+        peak = v;
+        if (peak >= 0.0005) break;
+      }
+    }
+    if (peak < 0.0005) {
+      // Check dense samples in case narrow transient was missed by stride-16 scan
+      for (let i = startSample; i < endSample; i++) {
+        const v = Math.abs(audio16k[i]);
+        if (v > peak) {
+          peak = v;
+          if (peak >= 0.0005) break;
+        }
+      }
+    }
+    if (peak < 0.0005) continue;
+
+    out.push({
+      startSample,
+      endSample,
+      speechStartSec: Number((startSample / sampleRate).toFixed(2)),
+      speechEndSec: Number((endSample / sampleRate).toFixed(2)),
+    });
+  }
+  return out;
+}
+
+const GEMINI_STT_CASCADE = ['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.0-flash'];
+
+function buildGeminiModelTryList(primaryModel?: string): string[] {
+  const normalized = normalizeGeminiModelId(primaryModel);
+  const raw = [normalized, ...GEMINI_STT_CASCADE, ...GEMINI_MODEL_CASCADE].filter(Boolean);
+  return Array.from(new Set(raw));
+}
+
+async function transcribeChunkWithGeminiDirect(
+  audioBase64: string,
+  mimeType: string,
+  apiKey: string,
+  primaryModel: string,
+  language?: string,
+  translateToLang?: string
+): Promise<{ segments: any[]; model: string }> {
+  const primaryLang =
+    language && language !== 'auto' ? language.toLowerCase().split('-')[0].trim() : '';
+  const langIso = primaryLang.length === 2 ? primaryLang : '';
+  const targetLangHint = translateToLang
+    ? `Also include "translatedText" translated accurately into natural ${translateToLang} matching full conversational context.`
+    : '';
+  const promptText = [
+    'Transcribe EVERY spoken word verbatim in the attached audio clip with accurate timestamps.',
+    langIso
+      ? `The primary spoken language ISO code is "${langIso}". Do not omit fast speech or sentences.`
+      : '',
+    targetLangHint,
+    'Return ONLY a raw JSON array (no markdown fences) where every element has: {"startTime": number, "duration": number, "text": string' +
+      (translateToLang ? ', "translatedText": string' : '') +
+      '}.',
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  const models = buildGeminiModelTryList(primaryModel);
+  let lastError = 'Gemini STT failed';
+
+  for (const modelId of models) {
+    const resp = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
+        modelId
+      )}:generateContent?key=${encodeURIComponent(apiKey)}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          contents: [
+            {
+              role: 'user',
+              parts: [{ text: promptText }, { inlineData: { mimeType, data: audioBase64 } }],
+            },
+          ],
+          generationConfig: {
+            temperature: 0.1,
+            responseMimeType: 'application/json',
+          },
+        }),
+        signal: AbortSignal.timeout(45000),
+      }
+    );
+
+    const json: any = await resp.json().catch(() => null);
+    if (!resp.ok) {
+      const msg = json?.error?.message || `Gemini HTTP ${resp.status}`;
+      lastError = `${modelId}: ${msg}`;
+      if (resp.status === 404 || resp.status === 429 || resp.status === 503) {
+        continue;
+      }
+      throw new Error(lastError);
+    }
+
+    const rawText: string = json?.candidates?.[0]?.content?.parts?.[0]?.text || '[]';
+    const cleanedJson = rawText.replace(/```json|```/gi, '').trim();
+    let parsedSegments: any[] = [];
+    try {
+      const parsed = JSON.parse(cleanedJson);
+      parsedSegments = Array.isArray(parsed) ? parsed : [];
+    } catch {
+      parsedSegments = [];
+    }
+
+    const segments = parsedSegments
+      .filter((s) => typeof s?.text === 'string' && s.text.trim().length > 0)
+      .map((s) => ({
+        startTime: Math.max(0, Number(s.startTime) || 0),
+        duration: Math.max(0.4, Number(s.duration) || 2.0),
+        text: String(s.text).trim(),
+        ...(typeof s.translatedText === 'string' && s.translatedText.trim()
+          ? { translatedText: s.translatedText.trim() }
+          : {}),
+      }));
+
+    return { segments, model: modelId };
+  }
+
+  throw new Error(lastError);
+}
+
 export async function transcribeAudioSmart(
   audio16k: Float32Array,
   startTimeOffset: number,
   options: WhisperTranscribeOptions = {}
-): Promise<{ segments: TranscribedSubtitleSegment[]; engineUsed: string }> {
+): Promise<{ segments: TranscribedSubtitleSegment[]; engineUsed: string; cloudError?: string }> {
   const { language = 'auto', engineMode = 'auto', bilingual = false, translateToLang, onProgress } = options;
-  const creds = engineMode !== 'local' ? pickCloudSttCredentials() : null;
+  const allCreds = engineMode !== 'local' ? pickAllCloudSttCredentials() : [];
+  const creds = allCreds[0] ?? null;
+  let cloudError: string | undefined;
 
   if (engineMode !== 'local') {
     let serverHasKey = false;
-    if (!creds) {
+    if (allCreds.length === 0) {
       try {
         const probeResp = await fetch('/api/transcribe', {
           method: 'GET',
@@ -1255,68 +1537,128 @@ export async function transcribeAudioSmart(
       }
     }
 
-    if (creds || serverHasKey) {
-      try {
-        const CLOUD_CHUNK_SEC = 35; // ~1.4 MB JSON payload, uploads fast & never hits Vercel timeout/413
-        const chunkSamples = CLOUD_CHUNK_SEC * 16000;
-        const totalChunks = Math.max(1, Math.ceil(audio16k.length / chunkSamples));
-        const allSegs: TranscribedSubtitleSegment[] = [];
+    const candidateCreds: Array<CloudSttCredential | null> =
+      allCreds.length > 0 ? allCreds : serverHasKey ? [null] : [];
 
-        for (let ci = 0; ci < totalChunks; ci++) {
-          const s0 = ci * chunkSamples;
-          const s1 = Math.min(audio16k.length, s0 + chunkSamples);
-          const wavBytes = encodeFloat32MonoToWavBytes(audio16k.subarray(s0, s1), 16000);
-          const pct = Math.min(94, 30 + Math.round(((ci + 0.5) / totalChunks) * 62));
-          onProgress?.(
-            pct,
-            creds
-              ? `Đang chép lời Cloud ${creds.provider.toUpperCase()} (${ci + 1}/${totalChunks})...`
-              : `Đang chép lời Cloud Server (${ci + 1}/${totalChunks})...`
-          );
+    if (candidateCreds.length > 0) {
+      const failedReasons: string[] = [];
 
-          const resp = await fetch('/api/transcribe', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              ...(creds ? { provider: creds.provider, apiKey: creds.apiKey, model: creds.model } : {}),
-              audioBase64: uint8ToBase64(wavBytes),
-              mimeType: 'audio/wav',
-              language,
-              translateToLang,
-            }),
-            signal: AbortSignal.timeout(60000),
+      for (const cred of candidateCreds) {
+        try {
+          const CLOUD_CHUNK_SEC = cred?.provider === 'gemini' ? 25 : 35;
+          const chunkSamples = CLOUD_CHUNK_SEC * 16000;
+          const totalChunks = Math.max(1, Math.ceil(audio16k.length / chunkSamples));
+          const allSegs: TranscribedSubtitleSegment[] = [];
+          let activeModel = cred?.model || '';
+          let preferDirectGemini = false;
+
+          for (let ci = 0; ci < totalChunks; ci++) {
+            const s0 = ci * chunkSamples;
+            const s1 = Math.min(audio16k.length, s0 + chunkSamples);
+            const wavBytes = encodeFloat32MonoToWavBytes(audio16k.subarray(s0, s1), 16000);
+            const wavBase64 = uint8ToBase64(wavBytes);
+            const pct = Math.min(94, 30 + Math.round(((ci + 0.5) / totalChunks) * 62));
+            onProgress?.(
+              pct,
+              cred
+                ? `Đang chép lời Cloud ${cred.provider.toUpperCase()} (${ci + 1}/${totalChunks})...`
+                : `Đang chép lời Cloud Server (${ci + 1}/${totalChunks})...`
+            );
+
+            let chunkRawSegments: any[] | null = null;
+            if (!preferDirectGemini) {
+              try {
+                const resp = await fetch('/api/transcribe', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({
+                    ...(cred
+                      ? { provider: cred.provider, apiKey: cred.apiKey, model: activeModel || cred.model }
+                      : {}),
+                    audioBase64: wavBase64,
+                    mimeType: 'audio/wav',
+                    language,
+                    translateToLang,
+                  }),
+                  signal: AbortSignal.timeout(60000),
+                });
+                const data: any = await resp.json().catch(() => null);
+                if (resp.ok && data?.ok && Array.isArray(data.segments)) {
+                  chunkRawSegments = data.segments;
+                  if (data.model) activeModel = String(data.model);
+                } else if (
+                  cred?.provider === 'gemini' &&
+                  (resp.status === 404 || resp.status === 502 || resp.status === 503 || resp.status === 504 || !data)
+                ) {
+                  preferDirectGemini = true;
+                } else {
+                  throw new Error(data?.error || `Cloud STT HTTP ${resp.status}`);
+                }
+              } catch (routeErr) {
+                if (cred?.provider === 'gemini') {
+                  preferDirectGemini = true;
+                } else {
+                  throw routeErr;
+                }
+              }
+            }
+
+            if (preferDirectGemini && cred?.provider === 'gemini') {
+              const directRes = await transcribeChunkWithGeminiDirect(
+                wavBase64,
+                'audio/wav',
+                cred.apiKey,
+                activeModel || cred.model,
+                language,
+                translateToLang
+              );
+              chunkRawSegments = directRes.segments;
+              activeModel = directRes.model;
+            }
+
+            const offsetSec = startTimeOffset + s0 / 16000;
+            for (const seg of chunkRawSegments || []) {
+              allSegs.push({
+                text: String(seg.text || '').trim(),
+                ...(typeof seg.translatedText === 'string' && seg.translatedText.trim()
+                  ? { translatedText: seg.translatedText.trim() }
+                  : {}),
+                startTime: Number((offsetSec + Math.max(0, Number(seg.startTime) || 0)).toFixed(2)),
+                duration: Number(Math.max(0.4, Number(seg.duration) || 1.8).toFixed(2)),
+              });
+            }
+          }
+
+          onProgress?.(97, 'Đang cân câu & đồng bộ mốc thời gian...');
+          const balanced = await balanceAndTranslateCaptionSegments(allSegs, {
+            bilingual,
+            translateToLang,
+            sourceLang: language,
+            maxWordsPerCue: bilingual ? 12 : 9,
+            maxCjkChars: bilingual ? 22 : 16,
+            onProgress,
           });
-          const data: any = await resp.json().catch(() => null);
-          if (!resp.ok || !data?.ok || !Array.isArray(data.segments)) {
-            throw new Error(data?.error || `Cloud STT HTTP ${resp.status}`);
+          if (balanced.length > 0) {
+            return {
+              segments: balanced,
+              engineUsed: cred
+                ? `Cloud ${cred.provider} (${activeModel || cred.model})`
+                : 'Cloud STT Server',
+            };
           }
-          const offsetSec = startTimeOffset + s0 / 16000;
-          for (const seg of data.segments) {
-            allSegs.push({
-              text: String(seg.text || '').trim(),
-              ...(typeof seg.translatedText === 'string' && seg.translatedText.trim()
-                ? { translatedText: seg.translatedText.trim() }
-                : {}),
-              startTime: Number((offsetSec + Math.max(0, Number(seg.startTime) || 0)).toFixed(2)),
-              duration: Number(Math.max(0.4, Number(seg.duration) || 1.8).toFixed(2)),
-            });
-          }
+          failedReasons.push(`${cred ? cred.provider.toUpperCase() : 'Server'}: empty transcript`);
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          failedReasons.push(`${cred ? cred.provider.toUpperCase() : 'Server'}: ${msg}`);
         }
+      }
 
-        onProgress?.(97, 'Đang cân câu & đồng bộ mốc thời gian...');
-        const balanced = balanceCaptionSegments(
-          allSegs,
-          bilingual ? { maxWordsPerCue: 12, maxCjkChars: 22 } : undefined
-        );
-        if (balanced.length > 0) {
-          return {
-            segments: balanced,
-            engineUsed: creds ? `Cloud ${creds.provider} (${creds.model})` : 'Cloud STT Server',
-          };
+      if (failedReasons.length > 0) {
+        cloudError = failedReasons.join(' | ');
+        if (engineMode === 'cloud' && creds) {
+          throw new Error(cloudError);
         }
-      } catch (err) {
-        if (engineMode === 'cloud' && creds) throw err;
-        onProgress?.(25, 'Cloud STT gián đoạn — tự động dùng Whisper trình duyệt...');
+        onProgress?.(25, `Cloud STT lỗi (${cloudError}) — chuyển sang Whisper trình duyệt...`);
       }
     } else if (engineMode === 'cloud') {
       onProgress?.(25, 'Chưa có API Key Cloud → Đang dùng Whisper Offline trình duyệt...');
@@ -1324,7 +1666,11 @@ export async function transcribeAudioSmart(
   }
 
   const localSegments = await transcribeAudioWithWhisper(audio16k, startTimeOffset, options);
-  return { segments: localSegments, engineUsed: 'Local Browser Whisper' };
+  return {
+    segments: localSegments,
+    engineUsed: 'Local Browser Whisper',
+    ...(cloudError ? { cloudError } : {}),
+  };
 }
 
 export interface CleanedWhisperRawChunk {
@@ -1339,7 +1685,7 @@ export interface CleanedWhisperRawChunk {
  */
 export function pruneWhisperSliceHallucinations(
   rawChunks: Array<{ text?: string; timestamp?: [number | null, number | null] }>,
-  sliceDurSec: number
+  _sliceDurSec: number
 ): CleanedWhisperRawChunk[] {
   const validRaw: CleanedWhisperRawChunk[] = rawChunks
     .map((ch) => ({
@@ -1357,10 +1703,7 @@ export function pruneWhisperSliceHallucinations(
 
   if (validRaw.length === 0) return [];
 
-  const isShortChunk = (txt: string) =>
-    containsCjk(txt) ? countCoreChars(txt) <= 12 : txt.split(/\s+/).filter(Boolean).length <= 4;
-
-  // Group into near-duplicate equivalence classes to detect cyclical/repeated spam loops
+  // Group into near-duplicate equivalence classes to detect runaway spam (>= 4 identical/near-identical chunks)
   const representatives: string[] = [];
   const itemGroup: number[] = [];
   const groupCounts: number[] = [];
@@ -1382,20 +1725,15 @@ export function pruneWhisperSliceHallucinations(
     groupCounts[foundIdx]++;
   }
 
-  const rawDensity = validRaw.length / Math.max(1, sliceDurSec);
-  const highDensity = rawDensity > 2.2;
+  // Non-destructive runaway spam guard: NEVER delete count >= 2 to 0, NEVER return [] when validRaw > 0.
+  // Keep at least 1 occurrence per group and prune ONLY true runaway spam (>= 4 identical/near-identical chunks).
   const spamGroups = new Set<number>();
-
   for (let g = 0; g < representatives.length; g++) {
-    const count = groupCounts[g];
-    if (count >= 4 && isShortChunk(representatives[g])) {
-      spamGroups.add(g);
-    } else if (highDensity && count >= 2) {
+    if (groupCounts[g] >= 4) {
       spamGroups.add(g);
     }
   }
 
-  // Filter out spam groups and collapse consecutive/cyclical duplicates
   const collapsed: CleanedWhisperRawChunk[] = [];
   const keptSpamOnce = new Set<number>();
 
@@ -1404,41 +1742,23 @@ export function pruneWhisperSliceHallucinations(
     const g = itemGroup[i];
 
     if (spamGroups.has(g)) {
-      // Under high density (>2.2 chunks/s) or >=6 repeats, prune the entire BGM spam loop cleanly
-      if (highDensity || groupCounts[g] >= 6 || keptSpamOnce.has(g)) {
+      if (keptSpamOnce.has(g)) {
         continue;
       }
       keptSpamOnce.add(g);
     }
 
-    // Collapse consecutive or immediate A-B alternating repeats before timing
-    const recentDup = collapsed
-      .slice(-3)
-      .some((prev) => isNearDuplicateText(prev.clean, item.clean));
-    if (recentDup) continue;
+    // Collapse immediate consecutive duplicates while never dropping distinct fast speech
+    const prev = collapsed[collapsed.length - 1];
+    if (prev && isNearDuplicateText(prev.clean, item.clean)) {
+      continue;
+    }
 
     collapsed.push({ ...item });
   }
 
-  // Final density guard: if a slice STILL exceeds 2.2 chunks/sec (e.g. varied garbage 0.3s strips), drop micro-fragments
-  if (collapsed.length / Math.max(1, sliceDurSec) > 2.2) {
-    const nonMicro = collapsed.filter((item) => {
-      const dur =
-        typeof item.ts0 === 'number' && typeof item.ts1 === 'number' && item.ts1 > item.ts0
-          ? item.ts1 - item.ts0
-          : 1.0;
-      const shortText = containsCjk(item.clean)
-        ? countCoreChars(item.clean) <= 3
-        : item.clean.split(/\s+/).filter(Boolean).length <= 1;
-      return !(dur < 0.65 || shortText);
-    });
-    if (nonMicro.length / Math.max(1, sliceDurSec) <= 2.2) {
-      return nonMicro;
-    }
-    return [];
-  }
-
-  return collapsed;
+  // Safety guarantee: if validRaw was non-empty, never return []
+  return collapsed.length > 0 ? collapsed : [{ ...validRaw[0] }];
 }
 
 export async function transcribeAudioWithWhisper(
@@ -1452,6 +1772,7 @@ export async function transcribeAudioWithWhisper(
     accuracyMode = 'accurate',
     whisperModelSize = 'auto',
     bilingual = false,
+    translateToLang,
     onProgress,
   } = options;
 
@@ -1494,18 +1815,9 @@ export async function transcribeAudioWithWhisper(
   let transcriber = await cachedPipelinePromise;
   const langEntry = WHISPER_243_LANGUAGES.find((l) => l.code === language);
   const whisperLang = langEntry?.whisperLang;
-  const langCode = (language || 'auto').toLowerCase().split('-')[0];
-  const isTonalOrCjk = ['zh', 'vi', 'ja', 'ko', 'th', 'yue', 'wuu', 'nan', 'hak'].includes(langCode);
-  const maxSliceSec = isTonalOrCjk ? Math.min(16, execProfile.chunkSec) : execProfile.chunkSec;
-  const minSliceSec = Math.min(12, Math.max(7, Math.round(maxSliceSec * 0.6)));
 
-  // Slice at natural pauses using <=16s for tonal/CJK (prevents decoder loops & keeps sentence context)
-  const speechSlices = splitAudioAtSilenceBoundaries(
-    audio16k,
-    minSliceSec,
-    maxSliceSec,
-    16000
-  );
+  // Contiguous fixed 25s slices (skipping only literal dead silence < 0.0005 peak) so NO spoken segments are ever dropped
+  const speechSlices = sliceAudioFixed25s(audio16k, execProfile.chunkSec, 16000);
   const totalChunks = Math.max(1, speechSlices.length);
   const segments: TranscribedSubtitleSegment[] = [];
 
@@ -1514,8 +1826,6 @@ export async function transcribeAudioWithWhisper(
     const slice = audio16k.subarray(spSlice.startSample, spSlice.endSample);
     const sliceDurSec = slice.length / 16000;
     const chunkOffsetSec = spSlice.startSample / 16000;
-    const localSpeechStart = Math.max(0, spSlice.speechStartSec - chunkOffsetSec);
-    const localSpeechEnd = Math.max(localSpeechStart + 0.5, spSlice.speechEndSec - chunkOffsetSec);
 
     const pct = Math.min(95, 75 + Math.round((cIdx / totalChunks) * 20));
     emitProgress(
@@ -1534,11 +1844,9 @@ export async function transcribeAudioWithWhisper(
         return await Promise.race([
           fn(slice, {
             return_timestamps: true,
+            chunk_length_s: 30,
+            stride_length_s: 5,
             task: 'transcribe',
-            temperature: 0,
-            repetition_penalty: 1.18,
-            no_repeat_ngram_size: 3,
-            ...(sliceDurSec > 18 ? { chunk_length_s: 15, stride_length_s: 3 } : {}),
             ...(whisperLang ? { language: whisperLang } : {}),
           }),
           new Promise((_, reject) => {
@@ -1554,9 +1862,13 @@ export async function transcribeAudioWithWhisper(
     try {
       result = await runWithTimeout(transcriber, execProfile.chunkTimeoutMs, 'Chunk timeout');
     } catch {
-      const fallbackModelId = targetModelId.includes('whisper-small')
-        ? 'Xenova/whisper-base'
-        : 'Xenova/whisper-tiny';
+      // Clean WASM retry on timeout/WebGPU failure (stepping down from small -> base -> tiny only if already on WASM)
+      const fallbackModelId =
+        execProfile.device === 'webgpu'
+          ? targetModelId
+          : targetModelId.includes('whisper-small')
+          ? 'onnx-community/whisper-base'
+          : 'Xenova/whisper-tiny';
       targetModelId = fallbackModelId;
       cachedModelId = fallbackModelId;
       cachedPipelinePromise = createWhisperPipeline(fallbackModelId, true, emitProgress).catch(
@@ -1567,27 +1879,27 @@ export async function transcribeAudioWithWhisper(
         }
       );
       transcriber = await cachedPipelinePromise;
-      result = await runWithTimeout(transcriber, 150000, 'WASM chunk timeout');
+      result = await runWithTimeout(transcriber, 45000, 'WASM chunk timeout');
     }
 
     const rawChunks: Array<{ text?: string; timestamp?: [number | null, number | null] }> =
       Array.isArray(result?.chunks)
         ? result.chunks
         : result?.text
-        ? [{ text: String(result.text), timestamp: [localSpeechStart, localSpeechEnd] }]
+        ? [{ text: String(result.text), timestamp: [0, sliceDurSec] }]
         : [];
 
     const validRaw = pruneWhisperSliceHallucinations(rawChunks, sliceDurSec);
 
     const estimateNaturalMaxDur = (txt: string) =>
       containsCjk(txt)
-        ? Math.max(1.4, txt.length * 0.38 + 0.9)
-        : Math.max(1.4, txt.split(/\s+/).length * 0.58 + 0.9);
+        ? Math.max(1.8, txt.length * 0.48 + 1.2)
+        : Math.max(1.8, txt.split(/\s+/).length * 0.7 + 1.2);
 
     if (validRaw.length === 1) {
       const only = validRaw[0];
-      const t0 = typeof only.ts0 === 'number' ? Math.max(localSpeechStart * 0.8, only.ts0) : localSpeechStart;
-      const capEnd = Math.min(sliceDurSec, localSpeechEnd, t0 + estimateNaturalMaxDur(only.clean));
+      const t0 = typeof only.ts0 === 'number' ? Math.max(0, only.ts0) : 0;
+      const capEnd = Math.min(sliceDurSec, t0 + estimateNaturalMaxDur(only.clean));
       const t1 =
         typeof only.ts1 === 'number' && only.ts1 > t0
           ? Math.min(capEnd, only.ts1)
@@ -1599,14 +1911,13 @@ export async function transcribeAudioWithWhisper(
       });
     } else {
       for (const item of validRaw) {
-        const rawStart =
-          typeof item.ts0 === 'number' ? Math.max(localSpeechStart * 0.5, item.ts0) : localSpeechStart;
+        const rawStart = typeof item.ts0 === 'number' ? Math.max(0, item.ts0) : 0;
         const tsStart = Math.min(sliceDurSec - 0.2, rawStart);
         const maxNatural = estimateNaturalMaxDur(item.clean);
         const tsEnd =
           typeof item.ts1 === 'number' && item.ts1 > tsStart
             ? Math.min(sliceDurSec, tsStart + maxNatural, item.ts1)
-            : Math.min(localSpeechEnd, tsStart + maxNatural * 0.8);
+            : Math.min(sliceDurSec, tsStart + maxNatural * 0.8);
 
         segments.push({
           text: item.clean,
@@ -1618,10 +1929,14 @@ export async function transcribeAudioWithWhisper(
   }
 
   emitProgress(97, 'Đang tối ưu ngắt câu & đồng bộ lời nói...');
-  const balanced = balanceCaptionSegments(
-    segments,
-    bilingual ? { maxWordsPerCue: 12, maxCjkChars: 22 } : undefined
-  );
+  const balanced = await balanceAndTranslateCaptionSegments(segments, {
+    bilingual,
+    translateToLang,
+    sourceLang: language,
+    maxWordsPerCue: bilingual ? 12 : 9,
+    maxCjkChars: bilingual ? 22 : 16,
+    onProgress: emitProgress,
+  });
   emitProgress(99, 'Đang đồng bộ phụ đề lên Timeline...');
   return balanced;
 }
@@ -1735,24 +2050,32 @@ export async function translateSubtitlesBatch(
     return buildOutput();
   }
 
-  // 1. Prefer context-aware LLM batch translation when user configured an AI API key
+  // 1. Prefer context-aware LLM batch translation when user configured an AI API key (cascade across vault providers)
   const vault = loadAiVaultConfig();
   const active = vault.activeProvider;
-  const llmKey = (vault.keys[active] || '').trim();
-  const anyLlmProvider = llmKey
-    ? active
-    : (['gemini', 'openai', 'groq', 'anthropic', 'openrouter'] as AiProviderId[]).find((p) =>
-        Boolean((vault.keys[p] || '').trim())
-      );
-  const effectiveKey = anyLlmProvider ? (vault.keys[anyLlmProvider] || '').trim() : '';
+  const providerOrder: AiProviderId[] = [];
+  if (active && (vault.keys[active] || '').trim()) {
+    providerOrder.push(active);
+  }
+  for (const p of ['gemini', 'groq', 'openai', 'openrouter', 'anthropic'] as AiProviderId[]) {
+    if (!providerOrder.includes(p) && (vault.keys[p] || '').trim()) {
+      providerOrder.push(p);
+    }
+  }
 
-  if (anyLlmProvider && effectiveKey) {
-    const providerMeta = AI_PROVIDER_CATALOG.find((p) => p.id === anyLlmProvider);
+  for (const llmProvider of providerOrder) {
+    const effectiveKey = (vault.keys[llmProvider] || '').trim();
+    if (!effectiveKey) continue;
+    const providerMeta = AI_PROVIDER_CATALOG.find((p) => p.id === llmProvider);
     const effectiveModel =
-      (vault.models?.[anyLlmProvider] || '').trim() || providerMeta?.defaultModel || 'gpt-4o-mini';
+      llmProvider === 'gemini'
+        ? normalizeGeminiModelId(vault.models?.gemini) || 'gemini-2.5-flash'
+        : (vault.models?.[llmProvider] || '').trim() || providerMeta?.defaultModel || 'gpt-4o-mini';
+
     const LLM_BATCH = 24;
     let llmSucceeded = true;
     const uniqueTranslated = new Array<string>(uniqueLines.length).fill('');
+    let activeGeminiModel = effectiveModel;
 
     for (let start = 0; start < uniqueLines.length; start += LLM_BATCH) {
       const slice = uniqueLines.slice(start, start + LLM_BATCH);
@@ -1763,40 +2086,49 @@ export async function translateSubtitlesBatch(
           `Translate the following sequential video subtitle lines from ${sl === 'auto' ? 'the spoken language' : sl} into natural ${tl}. Keep context continuous across neighboring lines. Return ONLY a JSON array of ${slice.length} translated strings in exact order.`;
         let translatedArr: string[] | null = null;
 
-        if (anyLlmProvider === 'gemini') {
-          const geminiModel =
-            (vault.models?.gemini || '').trim() || providerMeta?.defaultModel || 'gemini-2.0-flash';
-          const gResp = await fetch(
-            `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
-              geminiModel
-            )}:generateContent?key=${encodeURIComponent(effectiveKey)}`,
-            {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                contents: [{ role: 'user', parts: [{ text: `${systemPrompt}\n\n${numbered}` }] }],
-                generationConfig: { temperature: 0.15, responseMimeType: 'application/json' },
-              }),
-              signal: AbortSignal.timeout(20000),
+        if (llmProvider === 'gemini') {
+          const geminiModels = buildGeminiModelTryList(activeGeminiModel);
+          for (const gm of geminiModels) {
+            const gResp = await fetch(
+              `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
+                gm
+              )}:generateContent?key=${encodeURIComponent(effectiveKey)}`,
+              {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  contents: [{ role: 'user', parts: [{ text: `${systemPrompt}\n\n${numbered}` }] }],
+                  generationConfig: { temperature: 0.15, responseMimeType: 'application/json' },
+                }),
+                signal: AbortSignal.timeout(20000),
+              }
+            );
+            if (!gResp.ok) {
+              if (gResp.status === 404 || gResp.status === 429 || gResp.status === 503) {
+                continue;
+              }
+              break;
             }
-          );
-          const gj: any = await gResp.json();
-          const raw = String(gj?.candidates?.[0]?.content?.parts?.[0]?.text || '[]')
-            .replace(/```json|```/gi, '')
-            .trim();
-          const parsed = JSON.parse(raw);
-          if (Array.isArray(parsed) && parsed.length === slice.length) {
-            translatedArr = parsed.map((x: any) => String(x || '').trim());
+            const gj: any = await gResp.json().catch(() => null);
+            const raw = String(gj?.candidates?.[0]?.content?.parts?.[0]?.text || '[]')
+              .replace(/```json|```/gi, '')
+              .trim();
+            const parsed = JSON.parse(raw);
+            if (Array.isArray(parsed) && parsed.length === slice.length) {
+              translatedArr = parsed.map((x: any) => String(x || '').trim());
+              activeGeminiModel = gm;
+              break;
+            }
           }
         } else {
           const pResp = await fetch('/api/ai-proxy', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
-              provider: anyLlmProvider,
+              provider: llmProvider,
               apiKey: effectiveKey,
               model: effectiveModel,
-              ...(anyLlmProvider === 'custom' && vault.customBaseUrl
+              ...(llmProvider === 'custom' && vault.customBaseUrl
                 ? { baseUrl: vault.customBaseUrl }
                 : {}),
               systemPrompt,
@@ -1804,7 +2136,7 @@ export async function translateSubtitlesBatch(
             }),
             signal: AbortSignal.timeout(20000),
           });
-          const pj: any = await pResp.json();
+          const pj: any = await pResp.json().catch(() => null);
           if (pResp.ok && pj?.ok !== false) {
             const raw = String(pj?.text || '[]').replace(/```json|```/gi, '').trim();
             const parsed = JSON.parse(raw);

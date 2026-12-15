@@ -2033,15 +2033,14 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
           autoOffsetY;
         if (!isStickerOnly) {
           const estFont = Math.max(14, Math.round(((itemClip.fontSize ?? 24) / 540) * h));
-          const estLines = Math.max(1, Math.ceil((itemClip.subtitleText || itemClip.name || '').length / 24));
+          const rawTxt = itemClip.subtitleText || itemClip.name || '';
+          const charsPerLine = /[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]/.test(rawTxt) ? 14 : 26;
+          const estLines = Math.max(1, Math.min(3, Math.ceil(rawTxt.length / charsPerLine)));
           const estHalfH = (estLines * estFont * 1.25) / 2 + 8;
           for (const box of occupiedSubtitleBoxes) {
             if (ty - estHalfH < box.bottom + 8 && ty + estHalfH > box.top - 8) {
-              if (box.bottom + 8 + estHalfH * 2 <= h - 10) {
-                ty = box.bottom + 8 + estHalfH;
-              } else {
-                ty = Math.max(estHalfH + 12, box.top - 8 - estHalfH);
-              }
+              // Maintain strict top-to-bottom lane order so lower bilingual text never flips above primary text
+              ty = Math.min(h - estHalfH - 6, box.bottom + 8 + estHalfH);
             }
           }
           occupiedSubtitleBoxes.push({ top: ty - estHalfH, bottom: ty + estHalfH });
@@ -2302,7 +2301,24 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
           for (const para of rawParas) {
             const words = para.split(/\s+/).filter(Boolean);
             if (words.length <= 1) {
-              lines.push(para);
+              if (
+                /[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]/.test(para) &&
+                ctx.measureText(para).width > maxSafeTextW
+              ) {
+                let cLine = '';
+                for (const ch of Array.from(para)) {
+                  const cand = cLine + ch;
+                  if (cLine && ctx.measureText(cand).width > maxSafeTextW) {
+                    lines.push(cLine);
+                    cLine = ch;
+                  } else {
+                    cLine = cand;
+                  }
+                }
+                if (cLine) lines.push(cLine);
+              } else {
+                lines.push(para);
+              }
               continue;
             }
             let cur = words[0];

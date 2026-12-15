@@ -1386,7 +1386,23 @@ async function renderOverlayClipToSpriteData(
   for (const para of rawParas) {
     const words = para.split(/\s+/).filter(Boolean);
     if (words.length <= 1) {
-      lines.push(para);
+      const rawW = mCtx ? mCtx.measureText(para).width : para.length * fontSize * 0.65;
+      if (/[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]/.test(para) && rawW > maxSafeTextW) {
+        let cLine = '';
+        for (const ch of Array.from(para)) {
+          const cand = cLine + ch;
+          const cw = mCtx ? mCtx.measureText(cand).width : cand.length * fontSize * 0.85;
+          if (cLine && cw > maxSafeTextW) {
+            lines.push(cLine);
+            cLine = ch;
+          } else {
+            cLine = cand;
+          }
+        }
+        if (cLine) lines.push(cLine);
+      } else {
+        lines.push(para);
+      }
       continue;
     }
     let cur = words[0];
@@ -3537,11 +3553,8 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
             if (isSub && Math.abs(dy) < 1) {
               for (const b of usedYBoxes) {
                 if (drawY < b.bottom + 8 && drawY + ov.frameHeight > b.top - 8) {
-                  if (b.bottom + 8 + ov.frameHeight <= h - 8) {
-                    drawY = b.bottom + 8;
-                  } else {
-                    drawY = Math.max(8, b.top - 8 - ov.frameHeight);
-                  }
+                  // Keep sorted top-to-bottom order stably so lower bilingual lines never flip over primary lines
+                  drawY = Math.min(h - ov.frameHeight - 6, b.bottom + 8);
                 }
               }
               usedYBoxes.push({ top: drawY, bottom: drawY + ov.frameHeight });

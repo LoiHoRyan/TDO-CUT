@@ -4880,6 +4880,38 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                         className="w-full accent-[#00CAE0] cursor-pointer"
                       />
                     </div>
+
+                    <div>
+                      <div className="flex items-center justify-between text-xs font-bold mb-2">
+                        <span className="text-[#94A3B8]">Giãn chữ (Letter Spacing)</span>
+                        <span className="font-mono text-[#00CAE0]">{targetTextClip.letterSpacing ?? 0}px</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={-2}
+                        max={24}
+                        step={0.5}
+                        value={targetTextClip.letterSpacing ?? 0}
+                        onChange={(e) => onUpdateClipProp('letterSpacing', Number(e.target.value), targetTextClip.id)}
+                        className="w-full accent-[#00CAE0] cursor-pointer"
+                      />
+                    </div>
+
+                    <div>
+                      <div className="flex items-center justify-between text-xs font-bold mb-2">
+                        <span className="text-[#94A3B8]">Giãn dòng (Line Height)</span>
+                        <span className="font-mono text-[#00CAE0]">{(targetTextClip.lineHeight ?? 1.25).toFixed(2)}x</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0.9}
+                        max={2.4}
+                        step={0.05}
+                        value={targetTextClip.lineHeight ?? 1.25}
+                        onChange={(e) => onUpdateClipProp('lineHeight', Number(e.target.value), targetTextClip.id)}
+                        className="w-full accent-[#00CAE0] cursor-pointer"
+                      />
+                    </div>
                   </div>
                 )}
               </div>

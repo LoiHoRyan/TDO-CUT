@@ -1,0 +1,63 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  WHISPER_243_LANGUAGES,
+  TTS_VOICE_PRESETS,
+  wrapSubtitleLinesByMaxChars,
+  searchAndReplaceSubtitles,
+  cleanupSubtitlePunctuation,
+  parseSrtOrVttToTextClips,
+} from './whisperAutoCaptions.ts';
+import { createDefaultClip } from './timelineEngine.ts';
+
+test('WHISPER_243_LANGUAGES and TTS_VOICE_PRESETS expose complete non-empty catalogs', () => {
+  assert.ok(WHISPER_243_LANGUAGES.length >= 200, 'Expected full multi-language Whisper catalog');
+  assert.ok(WHISPER_243_LANGUAGES.some((l) => l.code === 'vi'));
+  assert.ok(WHISPER_243_LANGUAGES.some((l) => l.code === 'en'));
+  assert.ok(TTS_VOICE_PRESETS.length >= 2);
+  assert.ok(TTS_VOICE_PRESETS.some((p) => p.gender === 'female'));
+  assert.ok(TTS_VOICE_PRESETS.some((p) => p.gender === 'male'));
+});
+
+test('wrapSubtitleLinesByMaxChars respects word boundaries and line caps', () => {
+  const input = 'Đây là câu phụ đề rất dài cần tự động ngắt dòng cho khung hình dọc.';
+  const wrapped = wrapSubtitleLinesByMaxChars(input, 22);
+  const lines = wrapped.split('\n');
+  assert.ok(lines.length >= 2);
+  for (const line of lines) {
+    assert.ok(line.length <= 26, `Expected wrapped line near cap, got: ${line}`);
+  }
+  assert.equal(wrapSubtitleLinesByMaxChars('   ', 20), '');
+});
+
+test('searchAndReplaceSubtitles handles regex special characters and counts replacements accurately', () => {
+  const clips = [
+    createDefaultClip({ id: 'c1', name: 'Sub 1', trackIndex: 2, subtitleText: 'Giá $100 (hot) và $100' }),
+    createDefaultClip({ id: 'c2', name: 'Video', trackIndex: 0 }),
+  ];
+  const { clips: updated, replacedCount } = searchAndReplaceSubtitles(clips, '$100', '$99');
+  assert.equal(replacedCount, 2);
+  assert.equal(updated[0].subtitleText, 'Giá $99 (hot) và $99');
+});
+
+test('cleanupSubtitlePunctuation fixes spacing and capitalizes opening letter', () => {
+  assert.equal(cleanupSubtitlePunctuation('  xin   chào , thế giới !  '), 'Xin chào, thế giới!');
+  assert.equal(cleanupSubtitlePunctuation('chào.bạn'), 'Chào. bạn');
+  assert.equal(cleanupSubtitlePunctuation('   '), '');
+});
+
+test('parseSrtOrVttToTextClips parses both SubRip and WebVTT formats cleanly', () => {
+  const srt = `1\n00:00:00,500 --> 00:00:02,000\nĐoạn mở đầu\n`;
+  const fromSrt = parseSrtOrVttToTextClips(srt);
+  assert.equal(fromSrt.length, 1);
+  assert.equal(fromSrt[0].subtitleText, 'Đoạn mở đầu');
+  assert.equal(fromSrt[0].startTime, 0.5);
+  assert.equal(fromSrt[0].duration, 1.5);
+
+  const vtt = `WEBVTT\n\n00:01:02.250 --> 00:01:05.000\n<b>Nội dung VTT</b>\n`;
+  const fromVtt = parseSrtOrVttToTextClips(vtt);
+  assert.equal(fromVtt.length, 1);
+  assert.equal(fromVtt[0].subtitleText, 'Nội dung VTT');
+  assert.equal(fromVtt[0].startTime, 62.25);
+  assert.equal(fromVtt[0].duration, 2.75);
+});

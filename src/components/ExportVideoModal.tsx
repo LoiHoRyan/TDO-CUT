@@ -4847,6 +4847,22 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
                   );
                 })}
               </div>
+              {resolution === '4K' && (
+                <div className="p-2 rounded-lg bg-amber-500/15 border border-amber-500/40 flex items-center justify-between gap-2 text-[10.5px] text-amber-300">
+                  <span>
+                    {isEn
+                      ? '4K encoding uses high RAM on mobile devices. 1080p is recommended.'
+                      : 'Xuất 4K tiêu tốn rất nhiều RAM trên điện thoại. Khuyên dùng 1080p để tránh văng trình duyệt.'}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setResolution('1080p')}
+                    className="px-2 py-0.5 rounded bg-amber-400 text-black font-bold shrink-0 cursor-pointer"
+                  >
+                    1080P
+                  </button>
+                </div>
+              )}
             </div>
 
             {/* Frame Rate Segmented Control */}

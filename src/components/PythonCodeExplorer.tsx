@@ -10,6 +10,8 @@ import {
   Cpu,
   Layers,
   Sparkles,
+  Search,
+  X,
 } from 'lucide-react';
 import { ARCHITECTURE_DIAGRAM, PYTHON_MODULES } from '../data/pythonSourceCode';
 import requirementsTxtSrc from '../../python_src/requirements.txt?raw';
@@ -37,6 +39,8 @@ export const PythonCodeExplorer: React.FC<PythonCodeExplorerProps> = ({
   >('cpp_core_engine');
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [downloadedAll, setDownloadedAll] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [filterMatchesOnly, setFilterMatchesOnly] = useState(false);
 
   const getActiveContent = (): { filename: string; content: string } => {
     if (activeTab === 'requirements') {
@@ -65,6 +69,11 @@ export const PythonCodeExplorer: React.FC<PythonCodeExplorerProps> = ({
   };
 
   const { filename, content } = getActiveContent();
+  const normalizedQuery = searchQuery.trim().toLowerCase();
+  const contentLines = content.split(/\r?\n/);
+  const matchLineCount = normalizedQuery
+    ? contentLines.filter((l) => l.toLowerCase().includes(normalizedQuery)).length
+    : 0;
 
   const handleCopy = () => {
     navigator.clipboard.writeText(content);
@@ -306,7 +315,44 @@ export const PythonCodeExplorer: React.FC<PythonCodeExplorerProps> = ({
           </button>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="relative flex items-center">
+            <Search className="w-3.5 h-3.5 text-[#71717A] absolute left-2 pointer-events-none" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Tìm trong mã nguồn..."
+              className="pl-7 pr-6 py-1 text-xs bg-[#121318] border border-[#323C54] rounded text-[#F1F5F9] placeholder-[#71717A] w-44 focus:outline-none focus:border-[#00CAE0]"
+            />
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSearchQuery('');
+                  setFilterMatchesOnly(false);
+                }}
+                className="absolute right-1.5 text-[#71717A] hover:text-white cursor-pointer"
+                aria-label="Xóa tìm kiếm"
+              >
+                <X className="w-3 h-3" />
+              </button>
+            )}
+          </div>
+          {normalizedQuery && (
+            <button
+              type="button"
+              onClick={() => setFilterMatchesOnly((f) => !f)}
+              title="Bật/tắt lọc chỉ hiện dòng khớp"
+              className={`px-2 py-1 text-[11px] font-mono rounded border cursor-pointer ${
+                filterMatchesOnly
+                  ? 'bg-[#00CAE0]/20 border-[#00CAE0] text-[#00CAE0]'
+                  : 'bg-[#181920] border-[#323C54] text-[#9CA3AF]'
+              }`}
+            >
+              {matchLineCount} khớp
+            </button>
+          )}
           <button
             type="button"
             onClick={handleCopy}
@@ -347,9 +393,33 @@ export const PythonCodeExplorer: React.FC<PythonCodeExplorerProps> = ({
 
       {/* Code Viewport */}
       <div className="flex-1 overflow-auto p-4 bg-[#0B0D13]">
-        <pre className="text-xs font-mono leading-relaxed text-[#E2E8F0] select-all">
-          <code>{content}</code>
-        </pre>
+        {normalizedQuery ? (
+          <pre className="text-xs font-mono leading-relaxed text-[#E2E8F0]">
+            {contentLines
+              .map((line, idx) => ({ line, idx }))
+              .filter((row) => !filterMatchesOnly || row.line.toLowerCase().includes(normalizedQuery))
+              .map((row) => {
+                const isHit = row.line.toLowerCase().includes(normalizedQuery);
+                return (
+                  <div
+                    key={row.idx}
+                    className={`flex gap-3 px-1.5 rounded-xs ${
+                      isHit ? 'bg-[#00CAE0]/15 border-l-2 border-[#00CAE0] text-white' : ''
+                    }`}
+                  >
+                    <span className="w-10 text-right select-none text-[#52525B] shrink-0">
+                      {row.idx + 1}
+                    </span>
+                    <span className="whitespace-pre">{row.line}</span>
+                  </div>
+                );
+              })}
+          </pre>
+        ) : (
+          <pre className="text-xs font-mono leading-relaxed text-[#E2E8F0] select-all">
+            <code>{content}</code>
+          </pre>
+        )}
       </div>
     </section>
   );

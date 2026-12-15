@@ -118,6 +118,39 @@ class FFmpegEngineTests(unittest.TestCase):
         chapters = FFmpegRenderEngine.export_youtube_chapters(clips)
         self.assertEqual(chapters, "00:00 01_Intro\n01:05 Demo_Setup\n")
 
+    def test_motif_frame_metrics_and_sfx_alignment(self) -> None:
+        metrics = FFmpegRenderEngine.compute_motif_frame_metrics(2.5, 5.0)
+        self.assertEqual(metrics["pct"], 50)
+        self.assertAlmostEqual(metrics["progress"], 0.5, places=4)
+        self.assertGreater(metrics["eased_progress"], 0.85)
+        self.assertEqual(FFmpegRenderEngine.align_sfx_peak_to_impact(5.0, 2.35), 2.65)
+        self.assertEqual(FFmpegRenderEngine.align_sfx_peak_to_impact(0.1, 1.0), 0.0)
+        self.assertEqual(FFmpegRenderEngine.build_lufs_loudnorm_filter(-14), "loudnorm=I=-14:TP=-1.5:LRA=11")
+
+    def test_compute_timeline_diff(self) -> None:
+        before = [
+            ClipData(clip_id="c1", name="Intro", file_path="a.mp4", track_index=0, start_time=0.0, duration=5.0),
+            ClipData(clip_id="c2", name="Pause", file_path="b.mp4", track_index=0, start_time=5.0, duration=2.0),
+        ]
+        after = [
+            ClipData(clip_id="c1", name="Intro", file_path="a.mp4", track_index=0, start_time=0.0, duration=3.0),
+            ClipData(clip_id="c3", name="Title", file_path="", track_index=2, start_time=0.2, duration=2.5, subtitle_text="HOOK"),
+        ]
+        diff = FFmpegRenderEngine.compute_timeline_diff(before, after)
+        self.assertTrue(diff["has_changes"])
+        self.assertEqual(diff["added_count"], 1)
+        self.assertEqual(diff["modified_count"], 1)
+        self.assertEqual(diff["removed_count"], 1)
+
+    def test_balance_caption_clauses_and_ffprobe_args(self) -> None:
+        sentence = "Hôm nay chúng ta sẽ khám phá quy trình dựng phim tự động và xuất video chuẩn 4K nét."
+        clauses = FFmpegRenderEngine.balance_caption_clauses(sentence, max_words=7)
+        self.assertGreaterEqual(len(clauses), 2)
+        for clause in clauses:
+            self.assertLessEqual(len(clause.split()), 9)
+        self.assertIn("-show_streams", FFmpegRenderEngine.build_ffprobe_args("demo.mp4"))
+        self.assertIn("r_frame_rate", " ".join(FFmpegRenderEngine.build_verify_output_args("out.mp4")))
+
 
 if __name__ == "__main__":
     unittest.main()

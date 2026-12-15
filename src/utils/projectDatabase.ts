@@ -10,6 +10,13 @@
  */
 
 import { TimelineClip } from './timelineEngine';
+import {
+  computeSafeStorageQuotaMetrics,
+  runIdbTransactionSafely,
+  safeRevokeBlobUrls,
+  validateStoredProjectList,
+  validateStoredProjectRecord,
+} from './storageSafety';
 
 export interface StoredProject {
   id: string;
@@ -61,35 +68,55 @@ export function markLocalServerBackendState(state: 'available' | 'unavailable'):
   localServerBackendState = state;
 }
 
-export async function getLocalCacheStats(): Promise<{ projectCount: number; mediaBlobCount: number; estimatedMb: number }> {
+const resetDbOnInvalidState = () => {
+  if (dbInstance) {
+    try {
+      dbInstance.close();
+    } catch {
+      // Ignore close error
+    }
+    dbInstance = null;
+  }
+};
+
+export async function getLocalCacheStats(): Promise<{
+  projectCount: number;
+  mediaBlobCount: number;
+  estimatedMb: number;
+  estimatedBytes: number;
+}> {
   if (typeof window === 'undefined' || !window.indexedDB) {
-    return { projectCount: 0, mediaBlobCount: 0, estimatedMb: 0 };
+    return { projectCount: 0, mediaBlobCount: 0, estimatedMb: 0, estimatedBytes: 0 };
   }
   try {
     const db = await getDB();
-    const projectCount = await new Promise<number>((resolve) => {
-      const tx = db.transaction(STORE_NAME, 'readonly');
-      const req = tx.objectStore(STORE_NAME).count();
-      req.onsuccess = () => resolve(req.result || 0);
-      req.onerror = () => resolve(0);
-    });
-    const mediaStats = await new Promise<{ count: number; bytes: number }>((resolve) => {
-      const tx = db.transaction(MEDIA_STORE_NAME, 'readonly');
-      const req = tx.objectStore(MEDIA_STORE_NAME).getAll();
-      req.onsuccess = () => {
-        const rows = (req.result || []) as Array<{ blob?: Blob }>;
-        const bytes = rows.reduce((sum, r) => sum + (r.blob?.size || 0), 0);
-        resolve({ count: rows.length, bytes });
-      };
-      req.onerror = () => resolve({ count: 0, bytes: 0 });
-    });
+    const projectCount =
+      (await runIdbTransactionSafely<number>({
+        db,
+        storeName: STORE_NAME,
+        mode: 'readonly',
+        onInvalidState: resetDbOnInvalidState,
+        execute: (store) => store.count(),
+      }).catch(() => 0)) ?? 0;
+
+    const rows =
+      (await runIdbTransactionSafely<Array<{ blob?: Blob }>>({
+        db,
+        storeName: MEDIA_STORE_NAME,
+        mode: 'readonly',
+        onInvalidState: resetDbOnInvalidState,
+        execute: (store) => store.getAll(),
+      }).catch(() => [])) ?? [];
+
+    const bytes = rows.reduce((sum, r) => sum + (r.blob?.size || 0), 0);
     return {
       projectCount,
-      mediaBlobCount: mediaStats.count,
-      estimatedMb: Number((mediaStats.bytes / (1024 * 1024)).toFixed(2)),
+      mediaBlobCount: rows.length,
+      estimatedMb: Number((bytes / (1024 * 1024)).toFixed(2)),
+      estimatedBytes: bytes,
     };
   } catch {
-    return { projectCount: 0, mediaBlobCount: 0, estimatedMb: 0 };
+    return { projectCount: 0, mediaBlobCount: 0, estimatedMb: 0, estimatedBytes: 0 };
   }
 }
 
@@ -109,21 +136,34 @@ export async function getBrowserStorageEstimate(): Promise<{
   usageMb: number;
   quotaMb: number;
   usagePercent: number;
+  isNearQuota?: boolean;
 }> {
-  if (typeof navigator === 'undefined' || !navigator.storage?.estimate) {
-    return { usageMb: 0, quotaMb: 0, usagePercent: 0 };
+  let usageBytes = 0;
+  let quotaBytes = 0;
+  if (typeof navigator !== 'undefined' && navigator.storage?.estimate) {
+    try {
+      const est = await navigator.storage.estimate();
+      usageBytes = typeof est.usage === 'number' && Number.isFinite(est.usage) ? est.usage : 0;
+      quotaBytes = typeof est.quota === 'number' && Number.isFinite(est.quota) ? est.quota : 0;
+    } catch {
+      usageBytes = 0;
+      quotaBytes = 0;
+    }
   }
-  try {
-    const est = await navigator.storage.estimate();
-    const usage = typeof est.usage === 'number' ? est.usage : 0;
-    const quota = typeof est.quota === 'number' && est.quota > 0 ? est.quota : 0;
-    const usageMb = Number((usage / (1024 * 1024)).toFixed(2));
-    const quotaMb = Number((quota / (1024 * 1024)).toFixed(2));
-    const usagePercent = quota > 0 ? Math.min(100, Number(((usage / quota) * 100).toFixed(1))) : 0;
-    return { usageMb, quotaMb, usagePercent };
-  } catch {
-    return { usageMb: 0, quotaMb: 0, usagePercent: 0 };
+
+  let fallbackBytes = 0;
+  if (usageBytes <= 0) {
+    const cacheStats = await getLocalCacheStats().catch(() => ({ estimatedBytes: 0 }));
+    fallbackBytes = cacheStats.estimatedBytes || 0;
   }
+
+  const metrics = computeSafeStorageQuotaMetrics(usageBytes, quotaBytes, fallbackBytes);
+  return {
+    usageMb: metrics.usageMb,
+    quotaMb: metrics.quotaMb,
+    usagePercent: metrics.usagePercent,
+    isNearQuota: metrics.isNearQuota,
+  };
 }
 
 export async function pruneOrphanedMediaBlobs(activeProjects?: StoredProject[]): Promise<{
@@ -137,12 +177,14 @@ export async function pruneOrphanedMediaBlobs(activeProjects?: StoredProject[]):
     const projects = activeProjects || (await getAllProjects());
     const referenced = collectReferencedMediaKeysFromProjects(projects);
     const db = await getDB();
-    const rows = await new Promise<Array<{ key: string; blob?: Blob }>>((resolve) => {
-      const tx = db.transaction(MEDIA_STORE_NAME, 'readonly');
-      const req = tx.objectStore(MEDIA_STORE_NAME).getAll();
-      req.onsuccess = () => resolve((req.result || []) as Array<{ key: string; blob?: Blob }>);
-      req.onerror = () => resolve([]);
-    });
+    const rows =
+      (await runIdbTransactionSafely<Array<{ key: string; blob?: Blob }>>({
+        db,
+        storeName: MEDIA_STORE_NAME,
+        mode: 'readonly',
+        onInvalidState: resetDbOnInvalidState,
+        execute: (store) => store.getAll(),
+      }).catch(() => [])) ?? [];
 
     const orphaned = rows.filter((row) => row.key && !referenced.has(row.key));
     if (orphaned.length === 0) {
@@ -150,26 +192,30 @@ export async function pruneOrphanedMediaBlobs(activeProjects?: StoredProject[]):
     }
 
     let freedBytes = 0;
-    await new Promise<void>((resolve) => {
-      const tx = db.transaction(MEDIA_STORE_NAME, 'readwrite');
-      const store = tx.objectStore(MEDIA_STORE_NAME);
-      for (const item of orphaned) {
-        freedBytes += item.blob?.size || 0;
-        store.delete(item.key);
-        const cachedUrl = restoredBlobUrlCache.get(item.key);
-        if (cachedUrl && cachedUrl.startsWith('blob:')) {
-          try {
-            URL.revokeObjectURL(cachedUrl);
-          } catch {
-            // Ignore revoke error
+    const urlsToRevoke: string[] = [];
+    await runIdbTransactionSafely<void>({
+      db,
+      storeName: MEDIA_STORE_NAME,
+      mode: 'readwrite',
+      onInvalidState: resetDbOnInvalidState,
+      execute: (store) => {
+        for (const item of orphaned) {
+          freedBytes += item.blob?.size || 0;
+          store.delete(item.key);
+          const cachedUrl = restoredBlobUrlCache.get(item.key);
+          if (cachedUrl && cachedUrl.startsWith('blob:')) {
+            urlsToRevoke.push(cachedUrl);
           }
         }
-        restoredBlobUrlCache.delete(item.key);
-        savedMediaUrlKeys.delete(item.key);
-      }
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => resolve();
+      },
     });
+
+    // Only evict caches and revoke blob URLs after IndexedDB commit succeeds
+    for (const item of orphaned) {
+      restoredBlobUrlCache.delete(item.key);
+      savedMediaUrlKeys.delete(item.key);
+    }
+    safeRevokeBlobUrls(urlsToRevoke);
 
     return {
       removedCount: orphaned.length,
@@ -184,21 +230,14 @@ export async function clearMediaBlobCache(): Promise<void> {
   if (typeof window === 'undefined' || !window.indexedDB) return;
   try {
     const db = await getDB();
-    await new Promise<void>((resolve) => {
-      const tx = db.transaction(MEDIA_STORE_NAME, 'readwrite');
-      tx.objectStore(MEDIA_STORE_NAME).clear();
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => resolve();
+    await runIdbTransactionSafely<void>({
+      db,
+      storeName: MEDIA_STORE_NAME,
+      mode: 'readwrite',
+      onInvalidState: resetDbOnInvalidState,
+      execute: (store) => store.clear(),
     });
-    for (const url of restoredBlobUrlCache.values()) {
-      if (url.startsWith('blob:')) {
-        try {
-          URL.revokeObjectURL(url);
-        } catch {
-          // Ignore revoke errors
-        }
-      }
-    }
+    safeRevokeBlobUrls(restoredBlobUrlCache.values());
     restoredBlobUrlCache.clear();
     savedMediaUrlKeys.clear();
   } catch {
@@ -252,6 +291,9 @@ async function getDB(): Promise<IDBDatabase> {
         } catch {}
         if (dbInstance === db) dbInstance = null;
       };
+      db.onclose = () => {
+        if (dbInstance === db) dbInstance = null;
+      };
       dbInstance = db;
       resolve(db);
     };
@@ -303,7 +345,7 @@ function readLocalStorageFallback(): StoredProject[] {
     if (typeof localStorage === 'undefined') return [];
     const raw = localStorage.getItem(FALLBACK_KEY);
     if (!raw) return [];
-    return JSON.parse(raw);
+    return validateStoredProjectList(JSON.parse(raw));
   } catch {
     return [];
   }
@@ -340,44 +382,37 @@ function writeLocalStorageFallback(projects: StoredProject[]): void {
 async function getIndexedDbProjects(): Promise<StoredProject[]> {
   try {
     const db = await getDB();
-    return new Promise((resolve) => {
-      const transaction = db.transaction(STORE_NAME, 'readonly');
-      const store = transaction.objectStore(STORE_NAME);
-      const request = store.getAll();
-
-      request.onsuccess = () => {
-        const list: StoredProject[] = request.result || [];
-        list.sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime());
-        resolve(list);
-      };
-
-      request.onerror = () => {
-        resolve(readLocalStorageFallback());
-      };
+    const rawList = await runIdbTransactionSafely<unknown[]>({
+      db,
+      storeName: STORE_NAME,
+      mode: 'readonly',
+      onInvalidState: resetDbOnInvalidState,
+      execute: (store) => store.getAll(),
     });
+    return validateStoredProjectList(rawList || []);
   } catch {
     return readLocalStorageFallback();
   }
 }
 
 async function saveToIndexedDb(project: StoredProject): Promise<void> {
+  const validated = validateStoredProjectRecord(project, { requireId: true }) || project;
   try {
     const db = await getDB();
-    await new Promise<void>((resolve, reject) => {
-      const transaction = db.transaction(STORE_NAME, 'readwrite');
-      const store = transaction.objectStore(STORE_NAME);
-      const request = store.put(project);
-
-      request.onsuccess = () => resolve();
-      request.onerror = () => reject(request.error);
+    await runIdbTransactionSafely<IDBValidKey>({
+      db,
+      storeName: STORE_NAME,
+      mode: 'readwrite',
+      onInvalidState: resetDbOnInvalidState,
+      execute: (store) => store.put(validated),
     });
   } catch {
     const list = readLocalStorageFallback();
-    const idx = list.findIndex((p) => p.id === project.id);
+    const idx = list.findIndex((p) => p.id === validated.id);
     if (idx >= 0) {
-      list[idx] = project;
+      list[idx] = validated;
     } else {
-      list.unshift(project);
+      list.unshift(validated);
     }
     writeLocalStorageFallback(list);
   }
@@ -386,13 +421,12 @@ async function saveToIndexedDb(project: StoredProject): Promise<void> {
 async function deleteFromIndexedDb(id: string): Promise<void> {
   try {
     const db = await getDB();
-    await new Promise<void>((resolve, reject) => {
-      const transaction = db.transaction(STORE_NAME, 'readwrite');
-      const store = transaction.objectStore(STORE_NAME);
-      const request = store.delete(id);
-
-      request.onsuccess = () => resolve();
-      request.onerror = () => reject(request.error);
+    await runIdbTransactionSafely<void>({
+      db,
+      storeName: STORE_NAME,
+      mode: 'readwrite',
+      onInvalidState: resetDbOnInvalidState,
+      execute: (store) => store.delete(id),
     });
   } catch {
     const list = readLocalStorageFallback().filter((p) => p.id !== id);
@@ -485,22 +519,17 @@ export function parseProjectBackup(rawJson: string): StoredProject | null {
   try {
     const parsed = JSON.parse(rawJson);
     const candidate = parsed?.format?.startsWith('tdo-cut-project') && parsed?.project ? parsed.project : parsed;
-    if (!candidate || typeof candidate !== 'object' || !candidate.name || !Array.isArray(candidate.clips)) {
+    const now = new Date().toISOString();
+    const normalized = validateStoredProjectRecord(candidate, {
+      requireId: false,
+      fallbackUpdatedAt: now,
+    });
+    if (!normalized) {
       return null;
     }
-    const now = new Date().toISOString();
     return {
-      id: typeof candidate.id === 'string' && candidate.id.trim() ? candidate.id : `project_${Date.now()}`,
-      name: String(candidate.name).trim(),
-      createdAt: typeof candidate.createdAt === 'string' ? candidate.createdAt : now,
-      updatedAt: now,
-      aspectRatio: typeof candidate.aspectRatio === 'string' ? candidate.aspectRatio : '16:9',
-      durationSec: Number(candidate.durationSec) || 0,
-      clips: candidate.clips,
-      metadata: candidate.metadata && typeof candidate.metadata === 'object' ? candidate.metadata : {},
-      thumbnailUrl: typeof candidate.thumbnailUrl === 'string' ? candidate.thumbnailUrl : undefined,
+      ...normalized,
       isDeletedInTrash: false,
-      version: Number(candidate.version) || 1,
     };
   } catch {
     return null;
@@ -558,7 +587,7 @@ export async function getAllProjects(): Promise<StoredProject[]> {
     if (res && res.ok) {
       const json = await res.json();
       if (json.ok && Array.isArray(json.data)) {
-        const list: StoredProject[] = json.data;
+        const list = validateStoredProjectList(json.data);
         // Keep local cache up to date
         for (const proj of list) {
           saveToIndexedDb(proj).catch(() => {});
@@ -582,9 +611,11 @@ export async function getProjectById(id: string): Promise<StoredProject | null> 
     if (res && res.ok) {
       const json = await res.json();
       if (json.ok && json.data) {
-        const proj: StoredProject = json.data;
-        saveToIndexedDb(proj).catch(() => {});
-        return proj;
+        const proj = validateStoredProjectRecord(json.data, { requireId: true });
+        if (proj) {
+          saveToIndexedDb(proj).catch(() => {});
+          return proj;
+        }
       }
     }
   } catch {
@@ -615,13 +646,15 @@ export async function persistProjectMediaBlobs(clips: TimelineClip[]): Promise<T
           try {
             const resp = await fetch(c.mediaUrl);
             const blob = await resp.blob();
-            storedSuccessfully = await new Promise<boolean>((resolve) => {
-              const tx = db.transaction(MEDIA_STORE_NAME, 'readwrite');
-              tx.objectStore(MEDIA_STORE_NAME).put({ key, blob });
-              tx.oncomplete = () => resolve(true);
-              tx.onerror = () => resolve(false);
-              tx.onabort = () => resolve(false);
-            });
+            storedSuccessfully = await runIdbTransactionSafely<IDBValidKey>({
+              db,
+              storeName: MEDIA_STORE_NAME,
+              mode: 'readwrite',
+              onInvalidState: resetDbOnInvalidState,
+              execute: (store) => store.put({ key, blob }),
+            })
+              .then(() => true)
+              .catch(() => false);
             if (storedSuccessfully) {
               savedMediaUrlKeys.set(key, c.mediaUrl);
               restoredBlobUrlCache.set(key, c.mediaUrl);
@@ -652,12 +685,13 @@ export async function restoreProjectMediaBlobs(clips: TimelineClip[]): Promise<T
         let freshUrl = restoredBlobUrlCache.get(anyClip.mediaStorageKey);
         if (!freshUrl) {
           try {
-            const record = await new Promise<{ key: string; blob: Blob } | undefined>((resolve) => {
-              const tx = db.transaction(MEDIA_STORE_NAME, 'readonly');
-              const req = tx.objectStore(MEDIA_STORE_NAME).get(anyClip.mediaStorageKey!);
-              req.onsuccess = () => resolve(req.result);
-              req.onerror = () => resolve(undefined);
-            });
+            const record = await runIdbTransactionSafely<{ key: string; blob: Blob } | undefined>({
+              db,
+              storeName: MEDIA_STORE_NAME,
+              mode: 'readonly',
+              onInvalidState: resetDbOnInvalidState,
+              execute: (store) => store.get(anyClip.mediaStorageKey!),
+            }).catch(() => undefined);
             if (record?.blob) {
               freshUrl = URL.createObjectURL(record.blob);
               restoredBlobUrlCache.set(anyClip.mediaStorageKey, freshUrl);
@@ -714,34 +748,38 @@ async function cleanupOrphanedMediaBlobs(): Promise<void> {
       }
     }
     const db = await getDB();
-    const storedKeys = await new Promise<string[]>((resolve) => {
-      const tx = db.transaction(MEDIA_STORE_NAME, 'readonly');
-      const req = tx.objectStore(MEDIA_STORE_NAME).getAllKeys();
-      req.onsuccess = () => resolve((req.result || []).map(String));
-      req.onerror = () => resolve([]);
-    });
+    const storedKeys =
+      (await runIdbTransactionSafely<IDBValidKey[]>({
+        db,
+        storeName: MEDIA_STORE_NAME,
+        mode: 'readonly',
+        onInvalidState: resetDbOnInvalidState,
+        execute: (store) => store.getAllKeys(),
+      }).catch(() => []))?.map(String) ?? [];
     const orphanKeys = storedKeys.filter((k) => !activeKeys.has(k));
     if (orphanKeys.length === 0) return;
 
-    await new Promise<void>((resolve) => {
-      const tx = db.transaction(MEDIA_STORE_NAME, 'readwrite');
-      const store = tx.objectStore(MEDIA_STORE_NAME);
-      for (const k of orphanKeys) {
-        store.delete(k);
-        const cachedUrl = restoredBlobUrlCache.get(k);
-        if (cachedUrl && cachedUrl.startsWith('blob:')) {
-          try {
-            URL.revokeObjectURL(cachedUrl);
-          } catch {
-            // Ignore revoke errors
+    const urlsToRevoke: string[] = [];
+    await runIdbTransactionSafely<void>({
+      db,
+      storeName: MEDIA_STORE_NAME,
+      mode: 'readwrite',
+      onInvalidState: resetDbOnInvalidState,
+      execute: (store) => {
+        for (const k of orphanKeys) {
+          store.delete(k);
+          const cachedUrl = restoredBlobUrlCache.get(k);
+          if (cachedUrl && cachedUrl.startsWith('blob:')) {
+            urlsToRevoke.push(cachedUrl);
           }
         }
-        restoredBlobUrlCache.delete(k);
-        savedMediaUrlKeys.delete(k);
-      }
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => resolve();
+      },
     });
+    for (const k of orphanKeys) {
+      restoredBlobUrlCache.delete(k);
+      savedMediaUrlKeys.delete(k);
+    }
+    safeRevokeBlobUrls(urlsToRevoke);
   } catch {
     // Ignore orphan GC error
   }

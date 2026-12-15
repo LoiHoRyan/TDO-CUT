@@ -12,6 +12,12 @@ import {
   revokeDetachedBlobUrls,
   getTrackedObjectUrlCount,
 } from './objectUrlRegistry.ts';
+import {
+  computeSafeStorageQuotaMetrics,
+  runIdbTransactionSafely,
+  validateStoredProjectList,
+  validateStoredProjectRecord,
+} from './storageSafety.ts';
 
 test('sanitizeProjectForLocalStorageFallback strips oversized data URIs while preserving compact metadata', () => {
   const bigDataUri = `data:image/png;base64,${'A'.repeat(4096)}`;
@@ -122,4 +128,121 @@ test('caption batch helpers wrap long lines, replace text case-insensitively, an
   const rep = searchAndReplaceSubtitles([sub], 'capcut', 'TDO CUT', false);
   assert.equal(rep.replacedCount, 1);
   assert.equal(rep.clips[0].subtitleText, 'Xin chào TDO CUT pro');
+});
+
+test('computeSafeStorageQuotaMetrics handles NaN, fallback media bytes, and near-quota thresholds', () => {
+  const invalid = computeSafeStorageQuotaMetrics(Number.NaN, -100, Number.POSITIVE_INFINITY);
+  assert.deepEqual(invalid, {
+    usageMb: 0,
+    quotaMb: 0,
+    usagePercent: 0,
+    isEstimatedFromFallback: false,
+    isNearQuota: false,
+  });
+
+  const fallback = computeSafeStorageQuotaMetrics(0, 100 * 1024 * 1024, 90 * 1024 * 1024);
+  assert.equal(fallback.usageMb, 90);
+  assert.equal(fallback.quotaMb, 100);
+  assert.equal(fallback.usagePercent, 90);
+  assert.equal(fallback.isEstimatedFromFallback, true);
+  assert.equal(fallback.isNearQuota, true);
+});
+
+test('validateStoredProjectList drops invalid schemas, deduplicates by id, and sorts newest first', () => {
+  const validated = validateStoredProjectList([
+    null,
+    'bad',
+    { id: 'p1', name: 'Older', updatedAt: '2026-12-01T00:00:00.000Z', clips: [] },
+    { id: 'p1', name: 'Newer', updatedAt: '2026-12-02T00:00:00.000Z', clips: [{ id: 'c1', name: 'A' }] },
+    { id: 'p2', name: 'Latest', updatedAt: '2026-12-05T00:00:00.000Z', clips: [] },
+    { id: '', name: 'No ID', clips: [] },
+  ]);
+
+  assert.equal(validated.length, 2);
+  assert.equal(validated[0].id, 'p2');
+  assert.equal(validated[1].id, 'p1');
+  assert.equal(validated[1].name, 'Newer');
+  assert.equal(validateStoredProjectRecord({ name: 'Missing clips' }), null);
+});
+
+test('runIdbTransactionSafely settles on tx.oncomplete, handles abort, and resets InvalidStateError', async () => {
+  let invalidResetCount = 0;
+
+  // 1. Normal completion waits for tx.oncomplete
+  const okDb = {
+    transaction: () => {
+      const tx: any = {
+        objectStore: () => ({
+          get: () => {
+            const req: any = {};
+            queueMicrotask(() => {
+              req.result = { ok: true };
+              req.onsuccess?.();
+              queueMicrotask(() => tx.oncomplete?.());
+            });
+            return req;
+          },
+        }),
+      };
+      return tx;
+    },
+  } as unknown as IDBDatabase;
+
+  const okRes = await runIdbTransactionSafely<{ ok: boolean }>({
+    db: okDb,
+    storeName: 'projects',
+    mode: 'readonly',
+    execute: (store) => store.get('1'),
+  });
+  assert.deepEqual(okRes, { ok: true });
+
+  // 2. Transaction abort rejects cleanly
+  const abortDb = {
+    transaction: () => {
+      const tx: any = {
+        error: new Error('AbortError'),
+        objectStore: () => ({
+          put: () => {
+            const req: any = {};
+            queueMicrotask(() => tx.onabort?.());
+            return req;
+          },
+        }),
+      };
+      return tx;
+    },
+  } as unknown as IDBDatabase;
+
+  await assert.rejects(
+    runIdbTransactionSafely({
+      db: abortDb,
+      storeName: 'projects',
+      mode: 'readwrite',
+      execute: (store) => store.put({ id: '1' }),
+    }),
+    /AbortError/
+  );
+
+  // 3. Synchronous InvalidStateError triggers onInvalidState cleanup
+  const closedDb = {
+    transaction: () => {
+      const err = new Error('The database connection is closing.');
+      err.name = 'InvalidStateError';
+      throw err;
+    },
+  } as unknown as IDBDatabase;
+
+  await assert.rejects(
+    runIdbTransactionSafely({
+      db: closedDb,
+      storeName: 'projects',
+      mode: 'readonly',
+      onInvalidState: () => {
+        invalidResetCount++;
+      },
+      execute: (store) => store.getAll(),
+    }),
+    /closing/
+  );
+  assert.equal(invalidResetCount, 1);
 });

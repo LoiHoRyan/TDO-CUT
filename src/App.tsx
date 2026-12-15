@@ -191,6 +191,8 @@ import {
   SFX_LIBRARY,
   SfxPresetId,
   AUDIO_EQ_PRESETS,
+  SOUND_CUE_DEFAULTS,
+  alignSfxStartToImpactTime,
   webAudioEngine,
 } from './utils/webAudioSynthesizer';
 import {
@@ -946,7 +948,11 @@ export default function App() {
   const videoInputRef = useRef<HTMLInputElement | null>(null);
   const imageInputRef = useRef<HTMLInputElement | null>(null);
   const audioInputRef = useRef<HTMLInputElement | null>(null);
+  const audioFolderInputRef = useRef<HTMLInputElement | null>(null);
   const srtInputRef = useRef<HTMLInputElement | null>(null);
+  const [localSfxPack, setLocalSfxPack] = useState<
+    Array<{ id: string; label: string; category: string; durationSec: number; url: string }>
+  >([]);
   const overlayInputRef = useRef<HTMLInputElement | null>(null);
   const tdoCutProjectInputRef = useRef<HTMLInputElement | null>(null);
   const lutInputRef = useRef<HTMLInputElement | null>(null);
@@ -3580,33 +3586,46 @@ export default function App() {
     /* toast removed */
   };
 
-  // Add Web Audio Synthesizer SFX to Audio Track
-  const handleAddSynthesizedSfx = (presetId: SfxPresetId, label: string, durationSec: number) => {
-    webAudioEngine.playSfx(presetId, 0.8);
-    const wavUrl = webAudioEngine.generateSfxWavBlobUrl(presetId);
-    const maxEnd = clips
-      .filter((c) => c.trackIndex === 1)
-      .reduce((acc, c) => Math.max(acc, c.startTime + c.duration), playheadSec);
+  // Add Web Audio / Real MP3 SFX to Audio Track (peak-aligned to cut/playhead)
+  const handleAddSynthesizedSfx = (
+    presetId: SfxPresetId,
+    label: string,
+    durationSec: number,
+    directMediaUrl?: string
+  ) => {
+    webAudioEngine.playSfx(presetId, 0.85, directMediaUrl);
+    const wavUrl = directMediaUrl || webAudioEngine.generateSfxWavBlobUrl(presetId);
+    const sfxMeta = SFX_LIBRARY.find((s) => s.id === presetId);
+    const basePlayhead = Number(playheadSec.toFixed(2));
+    const cueStart =
+      basePlayhead > 0 && sfxMeta?.peakOffsetSec
+        ? alignSfxStartToImpactTime(basePlayhead, sfxMeta)
+        : basePlayhead;
+    const isBgm = presetId.startsWith('bgm_');
 
     commitClips((prev) => [
       ...prev,
       {
         id: `sfx-${Date.now()}`,
-        name: `SFX_${label}.wav`,
-        filePath: `C:/Audio/SFX_${label}.wav`,
+        name: sfxMeta?.isRealAudio ? `${label}.mp3` : `SFX_${label}`,
+        filePath: directMediaUrl || wavUrl,
+        mediaKind: 'audio',
         trackIndex: 1,
-        startTime: Number(playheadSec.toFixed(2)) || Number(maxEnd.toFixed(2)),
+        startTime: Number(Math.max(0, cueStart).toFixed(2)),
         duration: durationSec,
         sourceIn: 0,
+        sourceDuration: durationSec,
         speed: 1.0,
-        volume: 110,
+        volume: isBgm ? 55 : 100,
         flipH: false,
         cropRatio: 1.0,
-        colorHex: '#0284C7',
+        colorHex: sfxMeta?.isRealAudio ? '#0EA5E9' : '#0284C7',
         mediaUrl: wavUrl,
+        sfxType: (['whoosh', 'beep', 'bassdrop', 'ding'].includes(presetId) ? presetId : undefined) as any,
+        normalizeLoudness: true,
+        loudnessTargetLufs: SOUND_CUE_DEFAULTS.targetMasterLufs as -14,
       },
     ]);
-    /* toast removed */
   };
 
   const downloadTextSidecarFile = (filename: string, content: string, mimeType: string) => {
@@ -5340,6 +5359,36 @@ export default function App() {
         multiple
         accept="audio/*,audio/mpeg,audio/wav,audio/aac,audio/mp4,audio/ogg,.mp3,.wav,.m4a,.aac,.ogg"
         onChange={handleImportRealFiles}
+        className="hidden"
+      />
+      <input
+        ref={audioFolderInputRef}
+        type="file"
+        multiple
+        // @ts-expect-error non-standard webkitdirectory allows importing entire local SFX folders
+        webkitdirectory=""
+        accept="audio/*,.mp3,.wav,.m4a,.aac,.ogg,.flac"
+        onChange={async (e) => {
+          const files = Array.from(e.target.files || []).filter((f) =>
+            /\.(mp3|wav|m4a|aac|ogg|flac)$/i.test(f.name)
+          );
+          if (files.length === 0) return;
+          const loaded = files.slice(0, 120).map((f, idx) => {
+            const url = URL.createObjectURL(f);
+            const rel = (f as any).webkitRelativePath || f.name;
+            const folder = rel.includes('/') ? rel.split('/').slice(-2, -1)[0] : 'Local Pack';
+            return {
+              id: `local-sfx-${Date.now()}-${idx}`,
+              label: f.name.replace(/\.[^.]+$/, ''),
+              category: folder,
+              durationSec: 2.0,
+              url,
+            };
+          });
+          setLocalSfxPack((prev) => [...loaded, ...prev].slice(0, 240));
+          showToast(`Đã nạp ${loaded.length} tệp âm thanh từ thư mục máy!`);
+          e.target.value = '';
+        }}
         className="hidden"
       />
       <input
@@ -7838,14 +7887,24 @@ export default function App() {
                   {/* TAB 2: AUDIO & WEB AUDIO SYNTHESIZER SFX (Supports 2D Marquee Selection & Batch Add) */}
                   {topLeftCategory === 'audio' && (
                     <div className="flex-1 overflow-y-auto p-3 space-y-3 text-xs">
-                      <div data-no-marquee="true" className="grid grid-cols-2 gap-2">
+                      <div data-no-marquee="true" className="grid grid-cols-3 gap-1.5">
                         <button
                           type="button"
                           onClick={() => audioInputRef.current?.click()}
-                          className="py-2 px-2 bg-[#00CAE0] hover:bg-[#00D8EE] text-black font-semibold rounded flex items-center justify-center gap-1 cursor-pointer"
+                          className="py-2 px-1.5 bg-[#00CAE0] hover:bg-[#00D8EE] text-black font-semibold rounded flex items-center justify-center gap-1 cursor-pointer text-[11px]"
                         >
-                          <Upload className="w-3.5 h-3.5" />
-                          <span>Tải MP3 / WAV</span>
+                          <Upload className="w-3.5 h-3.5 shrink-0" />
+                          <span className="truncate">Tải MP3</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => audioFolderInputRef.current?.click()}
+                          title="Chọn thư mục SFX trên máy tính (ví dụ D:\FORGOTTEN ISLAND YOUTUBE\sfx)"
+                          className="py-2 px-1.5 bg-[#25252E] hover:bg-[#30303C] text-[#00CAE0] border border-[#00CAE0]/40 font-semibold rounded flex items-center justify-center gap-1 cursor-pointer text-[11px]"
+                        >
+                          <Folder className="w-3.5 h-3.5 shrink-0" />
+                          <span className="truncate">Nạp thư mục</span>
                         </button>
 
                         <button
@@ -7857,12 +7916,66 @@ export default function App() {
                               `Đã trích xuất âm thanh rời từ "${currentClip.name}" xuống Track Âm thanh!`
                             );
                           }}
-                          className="py-2 px-2 bg-[#25252E] hover:bg-[#30303C] text-white border border-[#383846] font-medium rounded flex items-center justify-center gap-1 cursor-pointer"
+                          className="py-2 px-1.5 bg-[#25252E] hover:bg-[#30303C] text-white border border-[#383846] font-medium rounded flex items-center justify-center gap-1 cursor-pointer text-[11px]"
                         >
-                          <Volume2 className="w-3.5 h-3.5 text-[#00CAE0]" />
-                          <span>Trích xuất âm thanh</span>
+                          <Volume2 className="w-3.5 h-3.5 text-[#00CAE0] shrink-0" />
+                          <span className="truncate">Tách tiếng</span>
                         </button>
                       </div>
+
+                      {localSfxPack.length > 0 && (
+                        <div className="space-y-1.5 p-2 rounded-lg bg-[#161922] border border-[#00CAE0]/30">
+                          <div className="flex items-center justify-between">
+                            <span className="font-semibold text-[#00CAE0] text-[11px]">
+                              Kho SFX Từ Máy ({localSfxPack.length} tệp thật)
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => webAudioEngine.stopSfxPreview()}
+                              className="text-[10px] text-[#9CA3AF] hover:text-white cursor-pointer"
+                            >
+                              Dừng phát
+                            </button>
+                          </div>
+                          <div className="max-h-44 overflow-y-auto space-y-1">
+                            {localSfxPack
+                              .filter((item) =>
+                                !searchQuery.trim() ||
+                                item.label.toLowerCase().includes(searchQuery.trim().toLowerCase()) ||
+                                item.category.toLowerCase().includes(searchQuery.trim().toLowerCase())
+                              )
+                              .map((item) => (
+                                <div
+                                  key={item.id}
+                                  className="p-1.5 rounded bg-[#22222A] border border-[#30303C] flex items-center justify-between gap-2"
+                                >
+                                  <div className="min-w-0">
+                                    <div className="font-medium text-white truncate text-[11px]">{item.label}</div>
+                                    <div className="text-[9.5px] text-[#9CA3AF] truncate">{item.category}</div>
+                                  </div>
+                                  <div className="flex items-center gap-1 shrink-0">
+                                    <button
+                                      type="button"
+                                      onClick={() => webAudioEngine.playSfx(item.id, 0.9, item.url)}
+                                      className="px-2 py-0.5 text-[10px] bg-[#2E2E3A] hover:bg-[#3A3A48] text-white rounded cursor-pointer"
+                                    >
+                                      Nghe
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        handleAddSynthesizedSfx(item.id, item.label, item.durationSec, item.url)
+                                      }
+                                      className="px-2 py-0.5 text-[10px] font-semibold bg-[#00CAE0] text-black rounded cursor-pointer"
+                                    >
+                                      + Thêm
+                                    </button>
+                                  </div>
+                                </div>
+                              ))}
+                          </div>
+                        </div>
+                      )}
 
                       {subCategoryFilter === 'extract' ? (
                         <div className="space-y-2">
@@ -7994,11 +8107,17 @@ export default function App() {
                                   }`}
                                 >
                                   <div className="min-w-0">
-                                    <div className="font-medium text-white leading-snug">
-                                      {isSfxSelected ? `✓ ${sfx.label}` : sfx.label}
+                                    <div className="font-medium text-white leading-snug flex items-center gap-1.5 flex-wrap">
+                                      <span>{isSfxSelected ? `✓ ${sfx.label}` : sfx.label}</span>
+                                      {sfx.isRealAudio && (
+                                        <span className="px-1 py-0.2 rounded bg-emerald-500/20 text-emerald-300 text-[9px] font-mono">
+                                          HD MP3
+                                        </span>
+                                      )}
                                     </div>
                                     <div className="text-[10px] text-[#9CA3AF]">
-                                      {sfx.category} · {sfx.durationSec}s · Kéo thả vào Track ♫
+                                      {sfx.category} · {sfx.durationSec}s
+                                      {sfx.peakOffsetSec ? ` · Peak ${sfx.peakOffsetSec}s` : ''} · Kéo thả vào Track ♫
                                     </div>
                                   </div>
                                   <div className="flex items-center gap-1.5 shrink-0">

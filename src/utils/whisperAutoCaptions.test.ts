@@ -112,7 +112,7 @@ test('selectWhisperExecutionProfile routes CPU/WASM cleanly between base/tiny an
   });
   assert.equal(cpuWasmAccurate.modelId, 'Xenova/whisper-base');
   assert.equal(cpuWasmAccurate.device, 'wasm');
-  assert.equal(cpuWasmAccurate.chunkSec, 14);
+  assert.equal(cpuWasmAccurate.chunkSec, 22);
   assert.ok(cpuWasmAccurate.chunkTimeoutMs >= 120000);
 
   const mobileWasm = selectWhisperExecutionProfile({
@@ -183,14 +183,24 @@ test('collapseWhisperRepetitions and balanceCaptionSegments remove Whisper loops
   assert.ok(slices[0].speechStartSec >= 1.9 && slices[0].speechStartSec <= 2.1);
   assert.ok(slices[0].endSample / sr >= 11 && slices[0].endSample / sr <= 13.5);
 
-  const zhAutoProfile = selectWhisperExecutionProfile({
+  const zhCpuWasmProfile = selectWhisperExecutionProfile({
     hasWebGpu: false,
     isMobileDevice: false,
     accuracyMode: 'accurate',
     language: 'zh',
     totalDurationSec: 60,
   });
-  assert.equal(zhAutoProfile.modelId, 'Xenova/whisper-small');
+  assert.equal(zhCpuWasmProfile.modelId, 'Xenova/whisper-base');
+
+  const zhWebGpuProfile = selectWhisperExecutionProfile({
+    hasWebGpu: true,
+    isMobileDevice: false,
+    accuracyMode: 'accurate',
+    language: 'zh',
+    totalDurationSec: 60,
+  });
+  assert.equal(zhWebGpuProfile.modelId, 'Xenova/whisper-small');
+  assert.equal(zhWebGpuProfile.device, 'webgpu');
 
   const gapped = balanceCaptionSegments([
     { text: 'Câu đầu tiên.', startTime: 0, duration: 1.5 },

@@ -40,7 +40,6 @@ import {
   ArrowRightLeft,
   Subtitles,
   Scissors,
-  Layout,
   Sun,
   Moon,
   Download,
@@ -1396,8 +1395,6 @@ export default function App() {
   const [ttsPresetId, setTtsPresetId] = useState<string>('female_soft');
   const [removeFillerWords, setRemoveFillerWords] = useState<boolean>(false);
   const [captionLanguage, setCaptionLanguage] = useState<string>('auto');
-  const [captionEngineMode, setCaptionEngineMode] = useState<'auto' | 'cloud' | 'local'>('auto');
-  const [captionModelSize, setCaptionModelSize] = useState<'auto' | 'base' | 'small' | 'tiny'>('auto');
   const [isGeneratingCaptions, setIsGeneratingCaptions] = useState<boolean>(false);
   const [captionProgressText, setCaptionProgressText] = useState<string>('');
   const [captionProgressPct, setCaptionProgressPct] = useState<number>(0);
@@ -3761,8 +3758,8 @@ export default function App() {
       const { segments, engineUsed } = await transcribeAudioSmart(audio, startTimeOffset, {
         language: captionLanguage,
         isMobile,
-        engineMode: captionEngineMode,
-        whisperModelSize: captionModelSize,
+        engineMode: 'auto',
+        whisperModelSize: 'base',
         bilingual: bilingualSubtitles,
         translateToLang: bilingualSubtitles ? targetBilingualCode : undefined,
         onProgress: (pct, msg) => {
@@ -5528,7 +5525,7 @@ export default function App() {
 
       {/* TOP TDO CUT APPLICATION TITLE BAR (Desktop Workstation only, hidden on Home page) */}
       {activeView !== 'home' && !isMobile && (
-        <header className={`flex items-center justify-between px-3 h-11 border-b shrink-0 z-30 select-none ${
+        <header className={`relative flex items-center justify-between px-3 h-11 border-b shrink-0 z-[90] select-none ${
           themeMode === 'light'
             ? 'bg-[#FFFFFF] border-[#E2E8F0] text-[#0F172A]'
             : 'bg-[#131418] border-[#24262E] text-[#E4E4E7]'
@@ -5565,13 +5562,13 @@ export default function App() {
             {isTopMenuOpen && (
               <>
                 <div
-                  className="fixed inset-0 z-40 bg-black/10"
+                  className="fixed inset-0 z-[90] bg-black/10"
                   onClick={() => setIsTopMenuOpen(false)}
                   onTouchStart={() => setIsTopMenuOpen(false)}
                 />
                 <div
                   ref={topMenuPopoverRef}
-                  className={`absolute left-0 top-9 w-64 rounded-lg shadow-2xl py-1.5 z-50 text-xs backdrop-blur-md border ${
+                  className={`absolute left-0 top-9 w-64 rounded-lg shadow-2xl py-1.5 z-[95] text-xs backdrop-blur-md border ${
                     themeMode === 'light'
                       ? 'bg-[#FFFFFF] border-[#CBD5E1] text-[#0F172A]'
                       : 'bg-[#181920] border-[#2D303B] text-[#E5E7EB]'
@@ -5964,31 +5961,6 @@ export default function App() {
 
           <button
             type="button"
-            onClick={() => {
-              setActiveView('workstation');
-              setInspectorMode((m) => (m === 'clip' ? 'project_details' : 'clip'));
-            }}
-            title={
-              language === 'en'
-                ? 'Toggle Layout / Project Info'
-                : 'Chuyển đổi Bố cục / Chi tiết dự án'
-            }
-            aria-label="Chuyển đổi bố cục"
-            className={`p-1.5 rounded border transition-all cursor-pointer ${
-              inspectorMode === 'project_details' && activeView === 'workstation'
-                ? themeMode === 'light'
-                  ? 'bg-[#CCFBF1] text-[#0F766E] border-[#00CAE0]'
-                  : 'bg-[#242630] text-[#00CAE0] border-[#00CAE0]/50'
-                : themeMode === 'light'
-                ? 'bg-[#F1F5F9] text-[#475569] border-[#CBD5E1] hover:text-[#0F172A] hover:bg-[#E2E8F0]'
-                : 'bg-[#1A1B22] text-[#D1D5DB] border-[#2D303C] hover:text-white hover:border-[#383C48]'
-            }`}
-          >
-            <Layout className="w-3.5 h-3.5" />
-          </button>
-
-          <button
-            type="button"
             onClick={() => setActiveView((v) => (v === 'pyqt_source' ? 'workstation' : 'pyqt_source'))}
             title={
               language === 'en'
@@ -6068,33 +6040,6 @@ export default function App() {
           >
             <Download className="w-3.5 h-3.5 text-[#00CAE0]" />
             <span>{language === 'en' ? 'Save Project' : 'Lưu Dự án'}</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => {
-              setActiveView('workstation');
-              setInspectorMode('project_details');
-            }}
-            title={
-              sequenceDiagnostics.warnings.length > 0
-                ? sequenceDiagnostics.warnings.join(' | ')
-                : language === 'en'
-                ? 'Sequence ready to export'
-                : 'Chuỗi Timeline sẵn sàng xuất video'
-            }
-            className={`hidden lg:flex items-center gap-1.5 px-2 py-1 rounded text-[11px] font-mono border transition-colors cursor-pointer ${
-              sequenceDiagnostics.warnings.length > 0
-                ? 'bg-amber-500/15 text-amber-400 border-amber-500/40'
-                : themeMode === 'light'
-                ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                : 'bg-emerald-500/10 text-emerald-400 border-emerald-500/30'
-            }`}
-          >
-            <span>{sequenceDiagnostics.warnings.length > 0 ? '!' : '✓'}</span>
-            <span>
-              {sequenceDiagnostics.totalClips}c · {sequenceDiagnostics.totalDurationSec.toFixed(1)}s
-            </span>
           </button>
 
           <button
@@ -9468,46 +9413,35 @@ export default function App() {
                           />
                           <span>Lọc từ thừa</span>
                         </label>
-                        <div className="p-2 rounded bg-[#141418] border border-[#2B2D3A] space-y-1.5 text-[10.5px]">
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="text-[#9CA3AF]">Bộ nhận diện & Dịch:</span>
-                            <select
-                              value={captionEngineMode}
-                              onChange={(e) => setCaptionEngineMode(e.target.value as 'auto' | 'cloud' | 'local')}
-                              className="px-1.5 py-0.5 bg-[#1D1F28] border border-[#323442] rounded text-white outline-none"
-                            >
-                              <option value="auto">Tự động (Cloud AI → Local)</option>
-                              <option value="cloud">Cloud STT (Groq / Gemini / OpenAI)</option>
-                              <option value="local">Local Whisper (Offline)</option>
-                            </select>
-                          </div>
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="text-[#9CA3AF]">Model Offline:</span>
-                            <select
-                              value={captionModelSize}
-                              onChange={(e) => setCaptionModelSize(e.target.value as 'auto' | 'base' | 'small' | 'tiny')}
-                              className="px-1.5 py-0.5 bg-[#1D1F28] border border-[#323442] rounded text-white outline-none"
-                            >
-                              <option value="auto">Tự động (Base)</option>
-                              <option value="small">Whisper Small (Chuẩn Trung/Việt hơn)</option>
-                              <option value="base">Whisper Base (Cân bằng)</option>
-                              <option value="tiny">Whisper Tiny (Nhanh nhẹ)</option>
-                            </select>
-                          </div>
+                        <div className="p-2 rounded bg-[#141418] border border-[#2B2D3A] space-y-1 text-[10.5px]">
                           {(() => {
                             const activeCloud = pickCloudSttCredentials();
                             return activeCloud ? (
-                              <div className="text-[10px] text-emerald-400">
-                                Đã gắn {activeCloud.provider.toUpperCase()} ({activeCloud.model}) — chép lời & dịch ngữ cảnh chính xác cao.
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-emerald-400 leading-snug">
+                                  Đang dùng Cloud AI ({activeCloud.provider.toUpperCase()}) — chép lời & dịch ngữ cảnh chính xác cao.
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => setIsAiDirectorOpen(true)}
+                                  className="shrink-0 text-[10px] text-[#00CAE0] hover:underline cursor-pointer"
+                                >
+                                  Đổi Key
+                                </button>
                               </div>
                             ) : (
-                              <button
-                                type="button"
-                                onClick={() => setIsAiDirectorOpen(true)}
-                                className="text-[10px] text-[#00CAE0] hover:underline text-left cursor-pointer"
-                              >
-                                Gắn API Key Groq / Gemini (miễn phí) để chép lời & dịch chuẩn 99% →
-                              </button>
+                              <div className="space-y-1">
+                                <div className="text-[10px] text-[#A1A1AA]">
+                                  Mặc định: Whisper Base (Offline) + Google Translate theo câu.
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() => setIsAiDirectorOpen(true)}
+                                  className="text-[10px] text-[#00CAE0] hover:underline text-left cursor-pointer"
+                                >
+                                  Gắn API Key Groq / Gemini (miễn phí) để nhận diện & dịch chuẩn 99% →
+                                </button>
+                              </div>
                             );
                           })()}
                         </div>

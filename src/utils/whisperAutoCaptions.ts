@@ -330,15 +330,17 @@ export function selectWhisperExecutionProfile(opts: {
   const size = opts.whisperModelSize || 'auto';
   const langCode = (opts.language || 'auto').toLowerCase().split('-')[0];
   const isTonalOrCjk = ['zh', 'vi', 'ja', 'ko', 'th'].includes(langCode);
+  // Only run Whisper Small when explicitly chosen OR when WebGPU acceleration is available;
+  // on single-thread CPU WASM it routinely stalls past timeout and forces tiny fallback.
   if (
-    (size === 'small' || (size === 'auto' && isTonalOrCjk && opts.totalDurationSec <= 180)) &&
+    (size === 'small' || (size === 'auto' && opts.hasWebGpu && isTonalOrCjk && opts.totalDurationSec <= 180)) &&
     !opts.isMobileDevice &&
     opts.accuracyMode !== 'fast'
   ) {
     return {
       modelId: 'Xenova/whisper-small',
       device: opts.hasWebGpu ? 'webgpu' : 'wasm',
-      chunkSec: 14,
+      chunkSec: opts.hasWebGpu ? 22 : 16,
       chunkTimeoutMs: 180000,
     };
   }
@@ -346,7 +348,7 @@ export function selectWhisperExecutionProfile(opts: {
     return {
       modelId: 'Xenova/whisper-tiny',
       device: 'wasm',
-      chunkSec: 14,
+      chunkSec: 18,
       chunkTimeoutMs: 120000,
     };
   }
@@ -354,15 +356,15 @@ export function selectWhisperExecutionProfile(opts: {
     return {
       modelId: 'onnx-community/whisper-base',
       device: 'webgpu',
-      chunkSec: 20,
-      chunkTimeoutMs: 45000,
+      chunkSec: 24,
+      chunkTimeoutMs: 60000,
     };
   }
   return {
     modelId: 'Xenova/whisper-base',
     device: 'wasm',
-    chunkSec: 14,
-    chunkTimeoutMs: 120000,
+    chunkSec: 22,
+    chunkTimeoutMs: 180000,
   };
 }
 
@@ -845,18 +847,18 @@ export function splitAudioAtSilenceBoundaries(
     if (rms > peakRms) peakRms = rms;
   }
 
-  // Adaptive BGM-resistant threshold using quietest 8% floor & 92% vocal peak, capped at 45% of peak so non-stop speech is never dropped
+  // Adaptive BGM-resistant threshold using quietest 8% floor & 92% vocal peak so soft openings are kept intact
   const sortedRms = Array.from(frameRms).sort((a, b) => a - b);
   const floorRms = sortedRms[Math.floor(sortedRms.length * 0.08)] || 0;
   const highRms = sortedRms[Math.floor(sortedRms.length * 0.92)] || peakRms;
   const speechThreshold = Math.min(
-    Math.max(0.004, highRms * 0.45),
-    Math.max(0.005, floorRms + (highRms - floorRms) * 0.18)
+    Math.max(0.004, highRms * 0.35),
+    Math.max(0.005, floorRms + (highRms - floorRms) * 0.12)
   );
 
-  // Extract genuine contiguous vocal islands (bridging brief < 0.65s pauses) so silent/BGM spans are never forced into cues
+  // Extract genuine contiguous vocal islands (bridging brief < 0.85s pauses) so mid-sentence breathing never breaks context
   const rawIslands: Array<{ fStart: number; fEnd: number }> = [];
-  const bridgeFrames = Math.round(0.65 / (winSamples / sampleRate));
+  const bridgeFrames = Math.round(0.85 / (winSamples / sampleRate));
   const padFrames = Math.round(0.18 / (winSamples / sampleRate));
   let curStart = -1;
   let silentRun = 0;
@@ -1082,8 +1084,13 @@ export async function transcribeAudioWithWhisper(
   const langEntry = WHISPER_243_LANGUAGES.find((l) => l.code === language);
   const whisperLang = langEntry?.whisperLang;
 
-  // Slice strictly on real vocal islands split at quiet pauses (never dragging captions over silence)
-  const speechSlices = splitAudioAtSilenceBoundaries(audio16k, 4, execProfile.chunkSec, 16000);
+  // Slice at natural pauses using full ~14-24s windows so Whisper retains sentence context (prevents chopped words & repetition)
+  const speechSlices = splitAudioAtSilenceBoundaries(
+    audio16k,
+    Math.min(14, Math.max(8, Math.round(execProfile.chunkSec * 0.6))),
+    execProfile.chunkSec,
+    16000
+  );
   const totalChunks = Math.max(1, speechSlices.length);
   const segments: TranscribedSubtitleSegment[] = [];
 
@@ -1129,7 +1136,9 @@ export async function transcribeAudioWithWhisper(
     try {
       result = await runWithTimeout(transcriber, execProfile.chunkTimeoutMs, 'Chunk timeout');
     } catch {
-      const fallbackModelId = 'Xenova/whisper-tiny';
+      const fallbackModelId = targetModelId.includes('whisper-small')
+        ? 'Xenova/whisper-base'
+        : 'Xenova/whisper-tiny';
       targetModelId = fallbackModelId;
       cachedModelId = fallbackModelId;
       cachedPipelinePromise = createWhisperPipeline(fallbackModelId, true, emitProgress).catch(
@@ -1140,7 +1149,7 @@ export async function transcribeAudioWithWhisper(
         }
       );
       transcriber = await cachedPipelinePromise;
-      result = await runWithTimeout(transcriber, 120000, 'WASM chunk timeout');
+      result = await runWithTimeout(transcriber, 150000, 'WASM chunk timeout');
     }
 
     const rawChunks: Array<{ text?: string; timestamp?: [number | null, number | null] }> =

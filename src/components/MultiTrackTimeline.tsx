@@ -669,6 +669,41 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
     return Math.max(0, Number((xInTrack / pixelsPerSecond).toFixed(3)));
   };
 
+  // Strict playhead scrub mapping: clamps cursor inside track zone (>= TRACK_HEADER_WIDTH) & auto-scrolls when scrubbing into edges
+  const scrubPlayheadToClientX = (clientX: number, enableSnap: boolean) => {
+    const container = scrollContainerRef.current;
+    if (!container) {
+      onPlayheadChange(clientXToSeconds(clientX));
+      return;
+    }
+    const rect = container.getBoundingClientRect();
+    const minScreenX = rect.left + TRACK_HEADER_WIDTH;
+    if (clientX < minScreenX && container.scrollLeft > 0) {
+      container.scrollLeft = Math.max(
+        0,
+        container.scrollLeft - Math.min(36, Math.round(minScreenX - clientX))
+      );
+    } else if (clientX > rect.right - 8) {
+      container.scrollLeft += Math.min(36, Math.round(clientX - (rect.right - 8)));
+    }
+    const clampedClientX = Math.max(minScreenX, clientX);
+    let targetSec = clientXToSeconds(clampedClientX);
+    if (enableSnap) {
+      const snapThreshold = Math.min(0.45, Math.max(0.2, 14 / pixelsPerSecond));
+      const snapTargets = buildTimelineSnapTargets(clips, new Set(), false);
+      const snapRes = findClosestTimelineSnapPoint([targetSec], snapTargets, snapThreshold);
+      if (snapRes.snapped && snapRes.snapTimeSec !== null) {
+        targetSec = snapRes.snapTimeSec;
+        setSnapGuideTimeSec(snapRes.snapTimeSec);
+        setSnapGuideLabel(null);
+      } else {
+        setSnapGuideTimeSec(null);
+        setSnapGuideLabel(null);
+      }
+    }
+    onPlayheadChange(targetSec);
+  };
+
   const getTrackIdAtClientY = (clientY: number): number | undefined => {
     const session = dragSessionRef.current;
     const mainEl = trackRowRefs.current[0];
@@ -784,6 +819,10 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
   const handlePointerDownRuler = (e: React.MouseEvent) => {
     if (e.button !== 0) return;
     e.stopPropagation();
+    const container = scrollContainerRef.current;
+    if (container && e.clientX - container.getBoundingClientRect().left < TRACK_HEADER_WIDTH) {
+      return;
+    }
     setContextMenu(null);
     setEmptyContextMenu(null);
     if (dragSessionRef.current?.isDoubleClickPickup) {
@@ -791,7 +830,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
       return;
     }
     setDraggingPlayhead(true);
-    onPlayheadChange(clientXToSeconds(e.clientX));
+    scrubPlayheadToClientX(e.clientX, autoSnapEdge || snapEnabled);
   };
 
   // Start Marquee Selection Box when clicking and dragging on empty timeline space
@@ -805,6 +844,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
     const container = scrollContainerRef.current;
     if (!container) return;
     const rect = container.getBoundingClientRect();
+    if (e.clientX - rect.left < TRACK_HEADER_WIDTH) return;
     const clickX = e.clientX - rect.left + container.scrollLeft;
     const clickY = e.clientY - rect.top + container.scrollTop;
     if (clickX < TRACK_HEADER_WIDTH) return;
@@ -938,21 +978,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
     }
 
     if (draggingPlayhead) {
-      let targetSec = clientXToSeconds(e.clientX);
-      if (autoSnapEdge || snapEnabled) {
-        const snapThreshold = Math.min(0.45, Math.max(0.2, 14 / pixelsPerSecond));
-        const snapTargets = buildTimelineSnapTargets(clips, new Set(), false);
-        const snapRes = findClosestTimelineSnapPoint([targetSec], snapTargets, snapThreshold);
-        if (snapRes.snapped && snapRes.snapTimeSec !== null) {
-          targetSec = snapRes.snapTimeSec;
-          setSnapGuideTimeSec(snapRes.snapTimeSec);
-          setSnapGuideLabel(null);
-        } else {
-          setSnapGuideTimeSec(null);
-          setSnapGuideLabel(null);
-        }
-      }
-      onPlayheadChange(targetSec);
+      scrubPlayheadToClientX(e.clientX, autoSnapEdge || snapEnabled);
     } else if (marqueeBoxRef.current) {
       const container = scrollContainerRef.current;
       if (!container) return;
@@ -1077,6 +1103,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
 
   const handlePointerUpTimeline = () => {
     const activeSession = dragSessionRef.current;
+    const activeMarquee = marqueeBoxRef.current;
     const hadActualDrag = Boolean(activeSession?.hasMovedThreshold || resizingState);
     if (timelineDragRafRef.current !== null) {
       window.cancelAnimationFrame(timelineDragRafRef.current);
@@ -1084,6 +1111,17 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
     }
     if (hadActualDrag && pendingTimelineDragClipsRef.current && onPreviewClipsDuringDrag) {
       onPreviewClipsDuringDrag(pendingTimelineDragClipsRef.current);
+    }
+    if (
+      activeMarquee &&
+      !hadActualDrag &&
+      Math.hypot(activeMarquee.currX - activeMarquee.startX, activeMarquee.currY - activeMarquee.startY) < 6
+    ) {
+      const clickedSec = Math.max(
+        0,
+        Number(((activeMarquee.startX - TRACK_HEADER_WIDTH) / pixelsPerSecond).toFixed(3))
+      );
+      onPlayheadChange(clickedSec);
     }
     pendingTimelineDragClipsRef.current = null;
     setDragPreviewClips(null);
@@ -1106,6 +1144,8 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
 
   const processClipDragRef = useRef(processClipDragAtClientCoords);
   processClipDragRef.current = processClipDragAtClientCoords;
+  const scrubPlayheadRef = useRef(scrubPlayheadToClientX);
+  scrubPlayheadRef.current = scrubPlayheadToClientX;
   const handlePointerUpRef = useRef(handlePointerUpTimeline);
   handlePointerUpRef.current = handlePointerUpTimeline;
   const hasActiveMarquee = Boolean(marqueeBox);
@@ -1129,7 +1169,9 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
         handlePointerUpRef.current();
         return;
       }
-      if (isClipDrag) {
+      if (draggingPlayhead) {
+        scrubPlayheadRef.current(ev.clientX, autoSnapEdge || snapEnabled);
+      } else if (isClipDrag) {
         processClipDragRef.current(ev.clientX, ev.clientY);
       }
     };
@@ -1215,6 +1257,11 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
     if (!isClipSelected(clip.id)) {
       activeIds = [clip.id];
       onSelectMultipleClips?.([clip.id]);
+    } else if (onSelectMultipleClips) {
+      // Ensure clicking an already-selected clip still switches inspector out of project_details
+      onSelectMultipleClips(effectiveSelectedIds);
+    } else {
+      onSelectClip(clip.id);
     }
 
     if (isLocked || clip.locked) return;
@@ -1265,6 +1312,11 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
     if (!isClipSelected(clip.id)) {
       activeIds = [clip.id];
       onSelectMultipleClips?.([clip.id]);
+    } else if (onSelectMultipleClips) {
+      // Ensure clicking an already-selected clip still switches inspector out of project_details
+      onSelectMultipleClips(effectiveSelectedIds);
+    } else {
+      onSelectClip(clip.id);
     }
 
     onDragSessionStart?.();
@@ -2383,14 +2435,18 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
             onMouseDown={handlePointerDownRuler}
             onTouchStart={(e) => {
               if (e.touches.length !== 1) return;
+              const container = scrollContainerRef.current;
               const startTouch = e.touches[0];
+              if (container && startTouch.clientX - container.getBoundingClientRect().left < TRACK_HEADER_WIDTH) {
+                return;
+              }
               setContextMenu(null);
               setEmptyContextMenu(null);
-              onPlayheadChange(clientXToSeconds(startTouch.clientX));
+              scrubPlayheadToClientX(startTouch.clientX, false);
               const onTouchMove = (ev: TouchEvent) => {
                 if (ev.touches.length === 1) {
                   ev.preventDefault();
-                  onPlayheadChange(clientXToSeconds(ev.touches[0].clientX));
+                  scrubPlayheadToClientX(ev.touches[0].clientX, false);
                 }
               };
               const onTouchEnd = () => {
@@ -2412,7 +2468,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
             <div
               style={{ width: `${TRACK_HEADER_WIDTH}px` }}
               onMouseDown={(e) => e.stopPropagation()}
-              className={`sticky left-0 z-30 flex items-center justify-between px-2.5 h-full border-r text-[10px] font-mono shrink-0 ${
+              className={`sticky left-0 z-[45] flex items-center justify-between px-2.5 h-full border-r text-[10px] font-mono shrink-0 ${
                 isLight
                   ? 'bg-[#F1F5F9] border-[#CBD5E1] text-[#475569]'
                   : 'bg-[#16161A] border-[#232329] text-[#71717A]'
@@ -2571,7 +2627,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
                   {/* Sticky Left Track Header (Matches CapCut PC left track icons + Up/Down order + Delete Layer) */}
                   <div
                     style={{ width: `${TRACK_HEADER_WIDTH}px` }}
-                    className={`sticky left-0 z-20 flex items-center justify-between px-2 h-full border-r ${
+                    className={`sticky left-0 z-40 flex items-center justify-between px-2 h-full border-r ${
                       isLight
                         ? 'bg-[#F1F5F9] border-[#CBD5E1] text-[#475569]'
                         : 'bg-[#16161A] border-[#24242C] text-[#71717A]'
@@ -3506,7 +3562,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
               style={{
                 left: `${TRACK_HEADER_WIDTH + razorHoverSec * pixelsPerSecond}px`,
               }}
-              className="absolute top-0 bottom-0 z-40 w-[1.5px] bg-rose-500 shadow-[0_0_6px_rgba(244,63,94,0.8)] pointer-events-none"
+              className="absolute top-0 bottom-0 z-25 w-[1.5px] bg-rose-500 shadow-[0_0_6px_rgba(244,63,94,0.8)] pointer-events-none"
             >
               <span className="absolute top-1 left-1 px-1 py-0.5 rounded bg-rose-600 text-[8.5px] font-mono font-bold text-white whitespace-nowrap shadow">
                 ✂ {formatTimecode(razorHoverSec, 30)}
@@ -3520,7 +3576,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
             style={{
               left: `${TRACK_HEADER_WIDTH + playheadSec * pixelsPerSecond}px`,
             }}
-            className="absolute top-0 bottom-0 z-30 w-0.5 bg-white pointer-events-none"
+            className="absolute top-0 bottom-0 z-25 w-0.5 bg-white pointer-events-none"
           >
             <div
               data-playhead-cap="true"

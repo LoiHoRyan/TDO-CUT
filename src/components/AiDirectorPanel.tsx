@@ -90,16 +90,19 @@ export const AiDirectorPanel: React.FC<AiDirectorPanelProps> = ({
   const [tab, setTab] = useState<'agent' | 'diff' | 'tacks' | 'motif' | 'keys'>('agent');
   const [promptInput, setPromptInput] = useState('');
   const [isRunning, setIsRunning] = useState(false);
-  const [chatHistory, setChatHistory] = useState<ChatLogItem[]>([
-    {
-      id: 'welcome',
-      role: 'assistant',
-      text: isEn
-        ? 'AI Director ready. Tell me what to cut, add lower-thirds/countdowns (Motif), or audit timeline pacing. All changes preview cleanly in Timeline Diff before finalizing.'
-        : 'AI Director đã sẵn sàng! Hãy ra lệnh cắt clip, thêm thẻ giới thiệu / đếm ngược (Motif), hoặc rà soát timeline. Mọi thay đổi đều đi qua Timeline Diff để bạn Approve hoặc Revert.',
-      provider: 'WeftCut Protocol',
-    },
-  ]);
+  const initialWelcomeItem = (): ChatLogItem => ({
+    id: `welcome-${Date.now()}`,
+    role: 'assistant',
+    text: isEn
+      ? 'AI Director ready. Tell me what to cut, add lower-thirds/countdowns (Motif), or audit timeline pacing. All changes preview cleanly in Timeline Diff before finalizing.'
+      : 'AI Director đã sẵn sàng! Hãy ra lệnh cắt clip, thêm thẻ giới thiệu / đếm ngược (Motif), hoặc rà soát timeline. Mọi thay đổi đều đi qua Timeline Diff để bạn Approve hoặc Revert.',
+    provider: 'WeftCut Protocol',
+  });
+  const [chatHistory, setChatHistory] = useState<ChatLogItem[]>(() => [initialWelcomeItem()]);
+  const handleClearChatHistory = () => {
+    setChatHistory([initialWelcomeItem()]);
+    setPromptInput('');
+  };
 
   // Vault state
   const [vault, setVault] = useState<AiVaultConfig>(() => loadAiVaultConfig());
@@ -274,22 +277,39 @@ export const AiDirectorPanel: React.FC<AiDirectorPanelProps> = ({
       {/* TAB 1: AI AGENT CHATBOT */}
       {tab === 'agent' && (
         <div className="flex-1 flex flex-col min-h-0">
-          <div className="px-3 py-2 border-b border-[#232632] flex flex-wrap gap-1 bg-[#161822]">
-            {[
-              'Thêm Lower Third & Hook đầu video',
-              'Tạo đồng hồ đếm ngược 5 giây',
-              'Cắt đôi clip tại playhead & review',
-              'Chạy thanh tiến trình & hiệu ứng vivid',
-            ].map((chip) => (
+          <div className="px-3 py-2 border-b border-[#232632] bg-[#161822] space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[10px] font-semibold uppercase tracking-wide text-[#9CA3AF]">
+                {isEn ? 'Quick Commands' : 'Gợi ý nhanh'}
+              </span>
               <button
-                key={chip}
                 type="button"
-                onClick={() => handleRunPrompt(chip)}
-                className="px-2 py-0.5 rounded-full bg-[#222534] hover:bg-[#00CAE0]/20 hover:text-[#00CAE0] border border-[#303448] text-[10px] text-[#D4D4D8] cursor-pointer"
+                onClick={handleClearChatHistory}
+                disabled={isRunning || chatHistory.length <= 1}
+                title={isEn ? 'Clear chat history' : 'Xóa lịch sử trò chuyện AI'}
+                className="px-2 py-0.5 rounded bg-[#222534] hover:bg-rose-500/20 hover:text-rose-300 border border-[#303448] text-[10px] text-[#9CA3AF] flex items-center gap-1 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
               >
-                {chip}
+                <Trash2 className="w-3 h-3" />
+                <span>{isEn ? 'Clear history' : 'Xóa lịch sử'}</span>
               </button>
-            ))}
+            </div>
+            <div className="flex flex-wrap gap-1">
+              {[
+                'Thêm Lower Third & Hook đầu video',
+                'Tạo đồng hồ đếm ngược 5 giây',
+                'Cắt đôi clip tại playhead & review',
+                'Chạy thanh tiến trình & hiệu ứng vivid',
+              ].map((chip) => (
+                <button
+                  key={chip}
+                  type="button"
+                  onClick={() => handleRunPrompt(chip)}
+                  className="px-2 py-0.5 rounded-full bg-[#222534] hover:bg-[#00CAE0]/20 hover:text-[#00CAE0] border border-[#303448] text-[10px] text-[#D4D4D8] cursor-pointer"
+                >
+                  {chip}
+                </button>
+              ))}
+            </div>
           </div>
 
           <div className="flex-1 overflow-y-auto p-3 space-y-2.5">

@@ -1345,7 +1345,9 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                 return (
                   <div
                     key={proj.id}
-                    className={`group relative rounded-lg overflow-hidden transition-all border ${
+                    className={`group relative rounded-lg transition-all border ${
+                      openMenuId === proj.id ? 'z-30' : 'z-0'
+                    } ${
                       themeMode === 'light'
                         ? 'bg-[#FFFFFF] border-[#CBD5E1] hover:border-[#00CAE0] shadow-xs'
                         : 'bg-[#161820] border-[#272A36] hover:border-[#00CAE0]'
@@ -1354,7 +1356,7 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                     {/* Project Cover Thumbnail */}
                     <div
                       onClick={() => !proj.isDeletedInTrash && onOpenProject(proj)}
-                      className={`h-24 sm:h-28 p-2.5 sm:p-3 flex flex-col justify-between cursor-pointer transition-colors ${
+                      className={`h-24 sm:h-28 p-2.5 sm:p-3 rounded-t-lg overflow-hidden flex flex-col justify-between cursor-pointer transition-colors ${
                         themeMode === 'light'
                           ? 'bg-gradient-to-br from-[#E0F2FE] via-[#F0FDFA] to-[#CCFBF1] text-[#0F172A] border-b border-[#CBD5E1]'
                           : 'bg-gradient-to-br from-[#0F172A] via-[#1E293B] to-[#0D9488] text-white/90'
@@ -1408,7 +1410,7 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                     </div>
 
                     {/* Project Footer & "..." Context Menu */}
-                    <div className={`p-2.5 flex items-center justify-between gap-2 ${
+                    <div className={`p-2.5 rounded-b-lg flex items-center justify-between gap-2 ${
                       themeMode === 'light' ? 'bg-[#FFFFFF] text-[#0F172A]' : 'bg-[#181A22]'
                     }`}>
                       <div className="min-w-0 flex-1">
@@ -1480,7 +1482,7 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                             <MoreHorizontal className="w-4 h-4" />
                           </button>
                           {openMenuId === proj.id && (
-                            <div className={`absolute right-0 bottom-7 z-30 w-44 rounded-md shadow-2xl py-1 text-xs border ${
+                            <div className={`absolute right-0 bottom-8 z-50 w-44 rounded-md shadow-2xl py-1 text-xs border ${
                               themeMode === 'light'
                                 ? 'bg-white border-[#CBD5E1] text-[#0F172A]'
                                 : 'bg-[#1F222D] border-[#363A4B] text-white'

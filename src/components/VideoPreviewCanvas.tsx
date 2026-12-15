@@ -300,6 +300,21 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
   const [splitComparePercent, setSplitComparePercent] = useState(50);
   const [showScopes, setShowScopes] = useState(false);
   const [monitorSpeed, setMonitorSpeed] = useState<0.5 | 1 | 1.5 | 2>(1);
+  const [shuttleHudText, setShuttleHudText] = useState<string | null>(null);
+  const shuttleHudTimerRef = useRef<number | null>(null);
+  const flashShuttleHud = (label: string) => {
+    setShuttleHudText(label);
+    if (shuttleHudTimerRef.current) window.clearTimeout(shuttleHudTimerRef.current);
+    shuttleHudTimerRef.current = window.setTimeout(() => {
+      setShuttleHudText(null);
+      shuttleHudTimerRef.current = null;
+    }, 1100);
+  };
+  useEffect(() => {
+    return () => {
+      if (shuttleHudTimerRef.current) window.clearTimeout(shuttleHudTimerRef.current);
+    };
+  }, []);
   const scopeSampleCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const scopeBarElsRef = useRef<Array<HTMLDivElement | null>>([]);
   const scopeIreLabelRef = useRef<HTMLSpanElement | null>(null);
@@ -3469,6 +3484,11 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
           </div>
         )}
         {/* Video Scopes Overlay (Real sampled RGB histogram & average IRE) */}
+        {shuttleHudText && !isMobile && (
+          <div className="pointer-events-none absolute top-3 left-1/2 -translate-x-1/2 z-30 px-2.5 py-1 rounded-full bg-black/80 border border-[#00CAE0]/60 text-[10.5px] font-mono font-bold text-[#00CAE0] shadow-lg">
+            {shuttleHudText}
+          </div>
+        )}
         {playerZoom !== 'fit' && !isMobile && (
           <button
             type="button"
@@ -3966,7 +3986,10 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
         <div className="flex items-center justify-center gap-1.5">
           <button
             type="button"
-            onClick={() => onStepFrame(-1)}
+            onClick={() => {
+              onStepFrame(-1);
+              flashShuttleHud('« -1 Frame');
+            }}
             title="Lùi 1 khung hình (Phím Trái / J)"
             className="p-1.5 text-[#9CA3AF] hover:text-white hover:bg-[#252830] rounded transition-colors cursor-pointer"
           >
@@ -3990,7 +4013,10 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
           </button>
           <button
             type="button"
-            onClick={() => onStepFrame(1)}
+            onClick={() => {
+              onStepFrame(1);
+              flashShuttleHud('+1 Frame »');
+            }}
             title="Tiến 1 khung hình (Phím Phải / L)"
             className="p-1.5 text-[#9CA3AF] hover:text-white hover:bg-[#252830] rounded transition-colors cursor-pointer"
           >
@@ -4006,6 +4032,7 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
               const order = [0.5, 1, 1.5, 2] as const;
               const next = order[(order.indexOf(monitorSpeed) + 1) % order.length];
               setMonitorSpeed(next);
+              flashShuttleHud(`Monitor ${next}x`);
             }}
             title="Tốc độ xem thử trên Player (0.5x / 1x / 1.5x / 2x - không làm đổi dữ liệu clip)"
             className={`px-1.5 py-0.5 text-[10px] font-mono font-semibold rounded border cursor-pointer transition-colors ${

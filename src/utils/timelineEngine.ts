@@ -6211,4 +6211,69 @@ export function nudgeClipsByFrames(
   );
 }
 
+export interface SequenceDiagnostics {
+  totalClips: number;
+  videoTrack0Count: number;
+  audioClipCount: number;
+  captionClipCount: number;
+  overlayClipCount: number;
+  mutedClipCount: number;
+  disabledClipCount: number;
+  missingMediaCount: number;
+  totalDurationSec: number;
+  warnings: string[];
+}
+
+/**
+ * Inspects all active timeline clips and summarizes track counts + readiness warnings before export.
+ */
+export function computeSequenceDiagnostics(clips: TimelineClip[]): SequenceDiagnostics {
+  let videoTrack0Count = 0;
+  let audioClipCount = 0;
+  let captionClipCount = 0;
+  let overlayClipCount = 0;
+  let mutedClipCount = 0;
+  let disabledClipCount = 0;
+  let missingMediaCount = 0;
+  let totalDurationSec = 0;
+
+  for (const clip of clips) {
+    totalDurationSec = Math.max(totalDurationSec, clip.startTime + clip.duration);
+    if (clip.muted) mutedClipCount++;
+    if (clip.disabled) disabledClipCount++;
+    if (clip.trackIndex === 0) {
+      videoTrack0Count++;
+      if (!clip.mediaUrl && !clip.thumbnailDataUrl && !clip.thumbnailUrl && !clip.subtitleText) {
+        missingMediaCount++;
+      }
+    } else if (clip.trackIndex === 1) {
+      audioClipCount++;
+    } else if (clip.trackIndex === 2 || Boolean(clip.subtitleText)) {
+      captionClipCount++;
+    } else {
+      overlayClipCount++;
+    }
+  }
+
+  const warnings: string[] = [];
+  if (videoTrack0Count === 0) warnings.push('Chưa có video nào trên rãnh chính (Track 0).');
+  if (missingMediaCount > 0) warnings.push(`${missingMediaCount} clip Track 0 chưa liên kết nguồn media.`);
+  if (videoTrack0Count > 0 && mutedClipCount === videoTrack0Count && audioClipCount === 0) {
+    warnings.push('Tất cả clip chính đang tắt tiếng và chưa có nhạc nền.');
+  }
+
+  return {
+    totalClips: clips.length,
+    videoTrack0Count,
+    audioClipCount,
+    captionClipCount,
+    overlayClipCount,
+    mutedClipCount,
+    disabledClipCount,
+    missingMediaCount,
+    totalDurationSec: Number(totalDurationSec.toFixed(2)),
+    warnings,
+  };
+}
+
 

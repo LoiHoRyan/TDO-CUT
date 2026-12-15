@@ -1397,6 +1397,7 @@ export default function App() {
   const [removeFillerWords, setRemoveFillerWords] = useState<boolean>(false);
   const [captionLanguage, setCaptionLanguage] = useState<string>('auto');
   const [captionEngineMode, setCaptionEngineMode] = useState<'auto' | 'cloud' | 'local'>('auto');
+  const [captionModelSize, setCaptionModelSize] = useState<'auto' | 'base' | 'small' | 'tiny'>('auto');
   const [isGeneratingCaptions, setIsGeneratingCaptions] = useState<boolean>(false);
   const [captionProgressText, setCaptionProgressText] = useState<string>('');
   const [captionProgressPct, setCaptionProgressPct] = useState<number>(0);
@@ -3761,6 +3762,8 @@ export default function App() {
         language: captionLanguage,
         isMobile,
         engineMode: captionEngineMode,
+        whisperModelSize: captionModelSize,
+        bilingual: bilingualSubtitles,
         translateToLang: bilingualSubtitles ? targetBilingualCode : undefined,
         onProgress: (pct, msg) => {
           setCaptionProgressPct(pct);
@@ -3829,9 +3832,9 @@ export default function App() {
           volume: 100,
           flipH: false,
           cropRatio: 1.0,
-          posY: bilingualSubtitles ? -155 : 0,
+          posY: bilingualSubtitles ? -220 : 0,
           subtitleText: cleanedText,
-          fontSize: bilingualSubtitles ? 22 : activeMode === 'lyrics' ? 30 : 26,
+          fontSize: bilingualSubtitles ? 20 : activeMode === 'lyrics' ? 30 : 26,
           textColor: '#FFFFFF',
           textStrokeColor: '#000000',
           colorHex: '#7A483B',
@@ -3853,9 +3856,9 @@ export default function App() {
               volume: 100,
               flipH: false,
               cropRatio: 1.0,
-              posY: -22,
+              posY: -65,
               subtitleText: translated,
-              fontSize: activeMode === 'lyrics' ? 24 : 20,
+              fontSize: activeMode === 'lyrics' ? 22 : 19,
               textColor: '#FFFFFF',
               textStrokeColor: '#000000',
               colorHex: '#6E4135',
@@ -9476,6 +9479,19 @@ export default function App() {
                               <option value="auto">Tự động (Cloud AI → Local)</option>
                               <option value="cloud">Cloud STT (Groq / Gemini / OpenAI)</option>
                               <option value="local">Local Whisper (Offline)</option>
+                            </select>
+                          </div>
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[#9CA3AF]">Model Offline:</span>
+                            <select
+                              value={captionModelSize}
+                              onChange={(e) => setCaptionModelSize(e.target.value as 'auto' | 'base' | 'small' | 'tiny')}
+                              className="px-1.5 py-0.5 bg-[#1D1F28] border border-[#323442] rounded text-white outline-none"
+                            >
+                              <option value="auto">Tự động (Base)</option>
+                              <option value="small">Whisper Small (Chuẩn Trung/Việt hơn)</option>
+                              <option value="base">Whisper Base (Cân bằng)</option>
+                              <option value="tiny">Whisper Tiny (Nhanh nhẹ)</option>
                             </select>
                           </div>
                           {(() => {

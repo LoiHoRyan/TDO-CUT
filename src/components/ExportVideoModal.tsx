@@ -3551,10 +3551,12 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
             const dy = (((ovInterp.posY ?? ov.clip.posY) || 0) - (ov.clip.posY || 0)) * (h / 1080);
             let drawY = ov.y + dy;
             if (isSub && Math.abs(dy) < 1) {
+              const minLaneGap = Math.max(12, Math.round(h * 0.02));
+              const bottomMargin = Math.max(14, Math.round(h * 0.025));
+              drawY = Math.min(h - ov.frameHeight - bottomMargin, Math.max(10, drawY));
               for (const b of usedYBoxes) {
-                if (drawY < b.bottom + 8 && drawY + ov.frameHeight > b.top - 8) {
-                  // Keep sorted top-to-bottom order stably so lower bilingual lines never flip over primary lines
-                  drawY = Math.min(h - ov.frameHeight - 6, b.bottom + 8);
+                if (drawY < b.bottom + minLaneGap && drawY + ov.frameHeight > b.top - minLaneGap) {
+                  drawY = Math.min(h - ov.frameHeight - bottomMargin, b.bottom + minLaneGap);
                 }
               }
               usedYBoxes.push({ top: drawY, bottom: drawY + ov.frameHeight });

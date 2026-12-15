@@ -2032,18 +2032,75 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
           (itemPosY / 1080) * h +
           autoOffsetY;
         if (!isStickerOnly) {
-          const estFont = Math.max(14, Math.round(((itemClip.fontSize ?? 24) / 540) * h));
-          const rawTxt = itemClip.subtitleText || itemClip.name || '';
-          const charsPerLine = /[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]/.test(rawTxt) ? 14 : 26;
-          const estLines = Math.max(1, Math.min(3, Math.ceil(rawTxt.length / charsPerLine)));
-          const estHalfH = (estLines * estFont * 1.25) / 2 + 8;
-          for (const box of occupiedSubtitleBoxes) {
-            if (ty - estHalfH < box.bottom + 8 && ty + estHalfH > box.top - 8) {
-              // Maintain strict top-to-bottom lane order so lower bilingual text never flips above primary text
-              ty = Math.min(h - estHalfH - 6, box.bottom + 8 + estHalfH);
+          // Compute exact wrapped text height matching text renderer (/ 450 scale) so lanes never collide or clip below screen
+          const rawTxt = itemClip.subtitleText || itemClip.stickerText || itemClip.name || '';
+          const mFont = Math.max(14, Math.round(((itemClip.fontSize || 28) / 450) * h));
+          const mWeight = itemClip.textBold === false ? '600' : '800';
+          const mStyle = itemClip.textItalic ? 'italic' : 'normal';
+          ctx.font = `${mStyle} ${mWeight} ${mFont}px "${itemClip.fontFamily || 'Plus Jakarta Sans'}", sans-serif`;
+          const mMaxW = Math.max(120, w * 0.82);
+          let lineCount = 0;
+          let maxMeasuredW = 0;
+          for (const para of rawTxt.split('\n')) {
+            const words = para.split(/\s+/).filter(Boolean);
+            if (words.length <= 1) {
+              if (/[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]/.test(para) && ctx.measureText(para).width > mMaxW) {
+                let cLine = '';
+                for (const ch of Array.from(para)) {
+                  const cand = cLine + ch;
+                  if (cLine && ctx.measureText(cand).width > mMaxW) {
+                    maxMeasuredW = Math.max(maxMeasuredW, ctx.measureText(cLine).width);
+                    lineCount++;
+                    cLine = ch;
+                  } else {
+                    cLine = cand;
+                  }
+                }
+                if (cLine) {
+                  maxMeasuredW = Math.max(maxMeasuredW, ctx.measureText(cLine).width);
+                  lineCount++;
+                }
+              } else {
+                maxMeasuredW = Math.max(maxMeasuredW, ctx.measureText(para).width);
+                lineCount++;
+              }
+            } else {
+              let cur = words[0];
+              for (let wi = 1; wi < words.length; wi++) {
+                const cand = cur + ' ' + words[wi];
+                if (ctx.measureText(cand).width <= mMaxW) {
+                  cur = cand;
+                } else {
+                  maxMeasuredW = Math.max(maxMeasuredW, ctx.measureText(cur).width);
+                  lineCount++;
+                  cur = words[wi];
+                }
+              }
+              maxMeasuredW = Math.max(maxMeasuredW, ctx.measureText(cur).width);
+              lineCount++;
             }
           }
-          occupiedSubtitleBoxes.push({ top: ty - estHalfH, bottom: ty + estHalfH });
+          lineCount = Math.max(1, lineCount);
+          const effScale = maxMeasuredW > mMaxW && maxMeasuredW > 0 ? mMaxW / maxMeasuredW : 1;
+          const effFont = Math.max(12, Math.round(mFont * effScale));
+          const lh = Math.round(effFont * Math.max(0.8, Math.min(2.5, itemClip.lineHeight ?? 1.25)));
+          const realHalfH = (lineCount * lh) / 2 + Math.round(8 * dpiScale) + 3;
+          const minLaneGap = Math.max(12, Math.round(h * 0.02));
+          const bottomMargin = Math.max(14, Math.round(h * 0.025));
+
+          ty = Math.min(h - realHalfH - bottomMargin, Math.max(realHalfH + 10, ty));
+          for (const box of occupiedSubtitleBoxes) {
+            if (ty - realHalfH < box.bottom + minLaneGap && ty + realHalfH > box.top - minLaneGap) {
+              const pushedDown = box.bottom + minLaneGap + realHalfH;
+              if (pushedDown + realHalfH <= h - bottomMargin) {
+                ty = pushedDown;
+              } else {
+                // Clamp within viewport bottom without ever flipping over upper line
+                ty = Math.min(h - realHalfH - bottomMargin, Math.max(box.bottom + 6 + realHalfH, ty));
+              }
+            }
+          }
+          occupiedSubtitleBoxes.push({ top: ty - realHalfH, bottom: ty + realHalfH });
         }
         const rawScalePct =
           (itemDrag ? itemDrag.scale : interpolatedItem.scale ?? itemClip.scale) ?? 100;

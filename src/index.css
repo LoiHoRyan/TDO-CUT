@@ -207,6 +207,8 @@ html.light .bg-\[\#1B1B22\]:not([data-keep-dark="true"]):not([data-keep-dark="tr
 [data-theme="light"] .bg-\[\#1B1B22\]:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
 html.light .bg-\[\#1B1D26\]:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
 [data-theme="light"] .bg-\[\#1B1D26\]:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
+html.light .bg-\[\#1B1C22\]:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
+[data-theme="light"] .bg-\[\#1B1C22\]:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
 html.light .bg-\[\#1B222C\]:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
 [data-theme="light"] .bg-\[\#1B222C\]:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
 html.light .bg-\[\#1C1C22\]:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
@@ -501,8 +503,11 @@ html.light .bg-\[\#1A2624\]:not([data-clip-item="true"]):not([data-clip-item="tr
 }
 
 /* Borders in Light Mode */
+html.light [class*="border-[#1"]:not([data-clip-item="true"]),
 [data-theme="light"] [class*="border-[#1"]:not([data-clip-item="true"]),
+html.light [class*="border-[#2"]:not([data-clip-item="true"]),
 [data-theme="light"] [class*="border-[#2"]:not([data-clip-item="true"]),
+html.light [class*="border-[#3"]:not([data-clip-item="true"]),
 [data-theme="light"] [class*="border-[#3"]:not([data-clip-item="true"]) {
   border-color: #CBD5E1 !important;
 }

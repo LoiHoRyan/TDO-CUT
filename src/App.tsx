@@ -10386,7 +10386,7 @@ export default function App() {
               ) : (
                 /* CLIP INSPECTOR MODE (5 Main Tabs: Video | Âm thanh | Tốc độ | Hiệu ứng động | Điều chỉnh) */
                 <>
-                  <div className={`flex items-center justify-between px-1 h-8 border-b overflow-x-auto no-scrollbar shrink-0 ${
+                  <div className={`flex flex-wrap items-center justify-between gap-0.5 px-1.5 min-h-8 py-0.5 border-b shrink-0 ${
                     themeMode === 'light' ? 'bg-[#F8FAFC] border-[#E2E8F0]' : 'bg-[#141418] border-[#2B2B30]'
                   }`}>
                     {(

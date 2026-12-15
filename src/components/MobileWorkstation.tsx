@@ -5,6 +5,7 @@
 
 import React, { useState, useMemo, useRef, useEffect, useCallback } from 'react';
 import { warmUpBackgroundSegmenter } from '../utils/backgroundCutout';
+import { MOTIF_PRESET_CATALOG } from '../utils/motifRenderer';
 import {
   X,
   Upload,
@@ -4314,6 +4315,47 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                 <Plus className="w-4 h-4 stroke-[3]" />
                 <span>{isEn ? 'Add Standard Text' : 'A+ Thêm chữ mặc định'}</span>
               </button>
+
+              {/* Motif Code-as-Video Frame-Accurate Overlays */}
+              <div className="p-3 rounded-xl bg-[#7C3AED]/10 border border-[#A78BFA]/30 space-y-2">
+                <div className="flex items-center justify-between text-xs font-bold text-[#DDD6FE]">
+                  <span>Motif (Đồ họa động chuẩn từng Frame)</span>
+                  <span className="text-[9.5px] font-mono text-[#A78BFA]">Code-as-Video</span>
+                </div>
+                <div className="grid grid-cols-2 gap-1.5">
+                  {MOTIF_PRESET_CATALOG.map((m) => (
+                    <button
+                      key={`m-motif-${m.id}`}
+                      type="button"
+                      onClick={() => {
+                        onDropResource(
+                          {
+                            kind: 'motif',
+                            name: `Motif: ${m.defaultTitle}`,
+                            duration: m.defaultDurationSec,
+                            motifConfig: {
+                              presetId: m.id,
+                              title: m.defaultTitle,
+                              subtitle: m.defaultSubtitle,
+                              accentColor: m.defaultAccent,
+                              position: m.defaultPosition,
+                              paramValue: 100,
+                            },
+                          },
+                          4,
+                          playheadSec
+                        );
+                        setActiveDrawer(null);
+                        triggerMobileToast(`Đã thêm Motif "${m.labelVi}"!`);
+                      }}
+                      className="p-2 rounded-lg bg-[#161722] border border-white/10 hover:border-[#A78BFA] text-left cursor-pointer"
+                    >
+                      <div className="text-[11px] font-bold text-white truncate">{m.labelVi}</div>
+                      <div className="text-[9.5px] text-[#94A3B8] truncate">{m.defaultDurationSec}s · {m.defaultTitle}</div>
+                    </button>
+                  ))}
+                </div>
+              </div>
 
               {onGenerateAutoCaptions && (
                 <div className="p-3 rounded-xl bg-white/5 border border-white/10 space-y-2.5">

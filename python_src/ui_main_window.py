@@ -60,6 +60,33 @@ from timeline_widget import (
 # WORKER BẤT ĐỒNG BỘ (QTHREAD) GIỮ GIAO DIỆN 60 FPS KHÔNG BAO GIỜ ĐƠ
 # ============================================================================
 
+def get_default_projects_dir() -> Path:
+    """Resolve OS-agnostic default TDO CUT workspace directory."""
+    env_dir = os.environ.get("TDOCUT_PROJECTS_DIR", "").strip()
+    if env_dir:
+        return Path(env_dir).expanduser()
+    return Path.home() / "Documents" / "TDO-CUT" / "projects"
+
+
+def check_postgres_env_status() -> tuple[bool, str]:
+    """Inspect .env / environment variables for Neon / local PostgreSQL URL."""
+    for key in ("POSTGRES_URL", "DATABASE_URL", "POSTGRES_PRISMA_URL"):
+        val = os.environ.get(key, "").strip()
+        if val:
+            return True, f"Configured via {key}"
+    env_file = Path(".env")
+    if env_file.exists():
+        text = env_file.read_text(encoding="utf-8", errors="ignore")
+        for line in text.splitlines():
+            clean = line.strip()
+            if clean and not clean.startswith("#") and any(
+                clean.startswith(f"{k}=") for k in ("POSTGRES_URL", "DATABASE_URL", "POSTGRES_PRISMA_URL")
+            ):
+                k = clean.split("=", 1)[0]
+                return True, f"Found in .env ({k})"
+    return False, "No POSTGRES_URL / DATABASE_URL configured"
+
+
 class AsyncTaskWorker(QThread):
     """QThread tổng quát cho các tác vụ nặng: yt-dlp, PySceneDetect, Whisper, Matrix Render."""
 
@@ -756,7 +783,11 @@ class TDOCutMainWindow(QMainWindow):
             return
         raw = current.text()
         name = raw.split(" (")[0]
-        real_path = raw.split(" | ", 1)[1].strip() if " | " in raw else f"C:/Media/{name}"
+        real_path = (
+            raw.split(" | ", 1)[1].strip()
+            if " | " in raw
+            else str(get_default_projects_dir() / "media" / name)
+        )
         is_audio = name.lower().endswith((".wav", ".mp3"))
         dur = self._probe_media_duration(real_path, 15.0 if is_audio else 4.2)
         self.timeline_widget.append_media_to_track(
@@ -881,11 +912,12 @@ class TDOCutMainWindow(QMainWindow):
 
     def _on_worker_completed(self, task_type: str, payload: dict) -> None:
         if task_type == "PySceneDetect":
+            media_dir = get_default_projects_dir() / "media"
             self.timeline_widget.append_media_to_track(
-                "SceneCut_Auto_06.mp4", "C:/Media/SceneCut_Auto_06.mp4", 3.2, 0
+                "SceneCut_Auto_06.mp4", str(media_dir / "SceneCut_Auto_06.mp4"), 3.2, 0
             )
             self.timeline_widget.append_media_to_track(
-                "SceneCut_Auto_07.mp4", "C:/Media/SceneCut_Auto_07.mp4", 2.8, 0
+                "SceneCut_Auto_07.mp4", str(media_dir / "SceneCut_Auto_07.mp4"), 2.8, 0
             )
         elif task_type == "Faster-Whisper":
             self.timeline_widget.add_clip(

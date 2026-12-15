@@ -25,6 +25,15 @@ public struct TdoCubeLutSummary
     public double ContrastShift;
 }
 
+[StructLayout(LayoutKind.Sequential)]
+public struct TdoMotifFrameMetrics
+{
+    public double Progress;
+    public double EasedProgress;
+    public double RemainingSec;
+    public int Pct;
+}
+
 public static class NativeCppCoreInterop
 {
     private const string EngineLib = "tdocut_core_engine";
@@ -98,6 +107,57 @@ public static class NativeCppCoreInterop
 
     [DllImport(EngineLib, CallingConvention = CallingConvention.Cdecl)]
     public static extern void CoreEngine_FreeBuffer(nint ptr);
+
+    [DllImport(EngineLib, CallingConvention = CallingConvention.Cdecl)]
+    public static extern TdoMotifFrameMetrics CoreEngine_ComputeMotifMetrics(double localTimeSec, double durationSec);
+
+    [DllImport(EngineLib, CallingConvention = CallingConvention.Cdecl)]
+    public static extern double CoreEngine_ComputeLufsGainScalar(double measuredLufs, double targetLufs);
+
+    [DllImport(EngineLib, CallingConvention = CallingConvention.Cdecl)]
+    public static extern double CoreEngine_AlignSfxStartToImpact(double impactTimeSec, double peakOffsetSec);
+
+    [DllImport(EngineLib, CallingConvention = CallingConvention.Cdecl, CharSet = CharSet.Ansi)]
+    public static extern ulong CoreEngine_ComputeClipHash64(
+        string clipId,
+        int trackIndex,
+        double startTime,
+        double duration,
+        double speed,
+        double volume);
+}
+
+public sealed class TdoMotifConfig
+{
+    [JsonPropertyName("presetId")]
+    public string PresetId { get; set; } = "lower_third";
+
+    [JsonPropertyName("title")]
+    public string Title { get; set; } = string.Empty;
+
+    [JsonPropertyName("subtitle")]
+    public string? Subtitle { get; set; }
+
+    [JsonPropertyName("accentColor")]
+    public string AccentColor { get; set; } = "#00CAE0";
+}
+
+public sealed class TdoTackRecord
+{
+    [JsonPropertyName("id")]
+    public string Id { get; set; } = string.Empty;
+
+    [JsonPropertyName("startTime")]
+    public double StartTime { get; set; }
+
+    [JsonPropertyName("title")]
+    public string Title { get; set; } = string.Empty;
+
+    [JsonPropertyName("comment")]
+    public string Comment { get; set; } = string.Empty;
+
+    [JsonPropertyName("status")]
+    public string Status { get; set; } = "pending";
 }
 
 public sealed class TdoClipRecord
@@ -140,6 +200,12 @@ public sealed class TdoClipRecord
 
     [JsonPropertyName("stabilizeLevel")]
     public string? StabilizeLevel { get; set; }
+
+    [JsonPropertyName("subtitleText")]
+    public string? SubtitleText { get; set; }
+
+    [JsonPropertyName("motifConfig")]
+    public TdoMotifConfig? MotifConfig { get; set; }
 }
 
 public sealed class TdoProjectDocument
@@ -155,6 +221,9 @@ public sealed class TdoProjectDocument
 
     [JsonPropertyName("clips")]
     public List<TdoClipRecord> Clips { get; set; } = new();
+
+    [JsonPropertyName("tacks")]
+    public List<TdoTackRecord> Tacks { get; set; } = new();
 }
 
 public sealed record ProjectValidationResult(

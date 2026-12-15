@@ -176,6 +176,7 @@ import { PythonCodeExplorer } from './components/PythonCodeExplorer';
 import {
   SFX_LIBRARY,
   SfxPresetId,
+  AUDIO_EQ_PRESETS,
   webAudioEngine,
 } from './utils/webAudioSynthesizer';
 import {
@@ -11385,6 +11386,90 @@ export default function App() {
                             <option value="echo">Vang vọng (Echo)</option>
                             <option value="megaphone">Loa phóng thanh</option>
                           </select>
+                        </div>
+
+                        <div className="p-2 bg-[#222228] rounded space-y-2 border border-[#2D2E38]">
+                          <div className="flex items-center justify-between">
+                            <span className="font-medium text-white">Equalizer 3 Băng Tần (dB)</span>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                commitClips((prev) =>
+                                  prev.map((c) =>
+                                    c.id === currentClip.id
+                                      ? { ...c, eqLowDb: 0, eqMidDb: 0, eqHighDb: 0 }
+                                      : c
+                                  )
+                                )
+                              }
+                              className="text-[10px] text-[#00CAE0] hover:underline cursor-pointer"
+                            >
+                              Đặt lại 0dB
+                            </button>
+                          </div>
+                          <div className="flex flex-wrap gap-1">
+                            {AUDIO_EQ_PRESETS.map((preset) => {
+                              const isActive =
+                                (currentClip.eqLowDb ?? 0) === preset.lowDb &&
+                                (currentClip.eqMidDb ?? 0) === preset.midDb &&
+                                (currentClip.eqHighDb ?? 0) === preset.highDb;
+                              return (
+                                <button
+                                  key={preset.id}
+                                  type="button"
+                                  onClick={() =>
+                                    commitClips((prev) =>
+                                      prev.map((c) =>
+                                        c.id === currentClip.id
+                                          ? {
+                                              ...c,
+                                              eqLowDb: preset.lowDb,
+                                              eqMidDb: preset.midDb,
+                                              eqHighDb: preset.highDb,
+                                            }
+                                          : c
+                                      )
+                                    )
+                                  }
+                                  className={`px-1.5 py-0.5 rounded text-[9.5px] border cursor-pointer ${
+                                    isActive
+                                      ? 'bg-[#00CAE0]/20 border-[#00CAE0] text-[#00CAE0] font-semibold'
+                                      : 'bg-[#181920] border-[#30303C] text-[#A1A1AA] hover:text-white'
+                                  }`}
+                                >
+                                  {preset.label}
+                                </button>
+                              );
+                            })}
+                          </div>
+                          {(
+                            [
+                              { key: 'eqLowDb', label: 'Bass (120Hz)' },
+                              { key: 'eqMidDb', label: 'Mid (1kHz)' },
+                              { key: 'eqHighDb', label: 'Treble (6kHz)' },
+                            ] as const
+                          ).map((band) => {
+                            const val = currentClip[band.key] ?? 0;
+                            return (
+                              <div key={band.key} className="flex items-center justify-between gap-2">
+                                <span className="text-[10px] text-[#A1A1AA] w-20 shrink-0">{band.label}</span>
+                                <input
+                                  type="range"
+                                  min={-12}
+                                  max={12}
+                                  step={0.5}
+                                  value={val}
+                                  onChange={(e) =>
+                                    updateSelectedClipProp(band.key, Number(e.target.value))
+                                  }
+                                  className="flex-1 min-w-0 accent-[#00CAE0] h-1"
+                                />
+                                <span className="text-[10px] font-mono w-11 text-right text-[#D4D4D8]">
+                                  {val > 0 ? `+${val}` : val}dB
+                                </span>
+                              </div>
+                            );
+                          })}
                         </div>
                       </div>
                     )}

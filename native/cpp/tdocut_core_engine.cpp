@@ -44,6 +44,13 @@ struct TdoCubeLutSummary {
   double contrast_shift;
 };
 
+struct TdoMotifFrameMetrics {
+  double progress;
+  double eased_progress;
+  double remaining_sec;
+  int32_t pct;
+};
+
 TDOCUT_API int32_t CoreEngine_InitGpuContext(int32_t width, int32_t height, double fps) {
   if (width <= 0 || height <= 0 || fps <= 0.0) {
     return 0;
@@ -440,6 +447,23 @@ TDOCUT_API double CoreEngine_EstimateFlickerDelta(
   }
   if (sampled == 0) return 0.0;
   return std::abs((mean_a / static_cast<double>(sampled)) - (mean_b / static_cast<double>(sampled)));
+}
+
+// Compute deterministic frame metrics and cubic ease-out curve for Motif overlays.
+TDOCUT_API TdoMotifFrameMetrics CoreEngine_ComputeMotifMetrics(
+    double local_time_sec,
+    double duration_sec) {
+  const double safe_dur = std::max(0.1, std::isfinite(duration_sec) ? duration_sec : 4.0);
+  const double safe_t = std::clamp(std::isfinite(local_time_sec) ? local_time_sec : 0.0, 0.0, safe_dur);
+  const double progress = std::clamp(safe_t / safe_dur, 0.0, 1.0);
+  const double inv = 1.0 - progress;
+  const double eased = 1.0 - (inv * inv * inv);
+  return {
+      progress,
+      eased,
+      std::max(0.0, safe_dur - safe_t),
+      static_cast<int32_t>(std::lround(progress * 100.0)),
+  };
 }
 
 TDOCUT_API void CoreEngine_FreeBuffer(void* ptr) {

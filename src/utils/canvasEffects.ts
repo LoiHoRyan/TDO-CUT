@@ -1756,3 +1756,52 @@ export function computeStabilizeCropScale(
       return 1.0;
   }
 }
+
+export function clampPipCornerRadius(width: number, height: number, cornerRadius: number): number {
+  const maxRadius = Math.max(0, Math.min(width, height) / 2);
+  return Math.max(0, Math.min(maxRadius, Number.isFinite(cornerRadius) ? cornerRadius : 0));
+}
+
+/**
+ * Clips a rectangular overlay (PIP / image card) with rounded corners and optionally strokes a border.
+ */
+export function applyPipRoundedCornerClip(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  width: number,
+  height: number,
+  cornerRadius: number
+): void {
+  const r = clampPipCornerRadius(width, height, cornerRadius);
+  if (r <= 0.5) return;
+  ctx.beginPath();
+  ctx.roundRect(x, y, width, height, r);
+  ctx.clip();
+}
+
+export function drawPipBorderOutline(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  width: number,
+  height: number,
+  cornerRadius: number,
+  borderWidth: number,
+  borderColor: string = '#FFFFFF'
+): void {
+  const bw = Math.max(0, Math.min(24, Number.isFinite(borderWidth) ? borderWidth : 0));
+  if (bw <= 0) return;
+  const r = clampPipCornerRadius(width, height, cornerRadius);
+  ctx.save();
+  ctx.strokeStyle = borderColor || '#FFFFFF';
+  ctx.lineWidth = bw;
+  ctx.beginPath();
+  if (r > 0.5) {
+    ctx.roundRect(x, y, width, height, r);
+  } else {
+    ctx.rect(x, y, width, height);
+  }
+  ctx.stroke();
+  ctx.restore();
+}

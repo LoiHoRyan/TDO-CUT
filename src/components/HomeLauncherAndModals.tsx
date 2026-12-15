@@ -1988,6 +1988,24 @@ export const SystemSettingsModal: React.FC<SystemSettingsModalProps> = ({
     apiLatencyMs: null,
   });
   const [draftSavePath, setDraftSavePath] = useState(() => getProjectInstallDir());
+  const [sysDbStatus, setSysDbStatus] = useState<DbStatusResponse | null>(null);
+  const [checkingDb, setCheckingDb] = useState(false);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    let active = true;
+    setCheckingDb(true);
+    getPostgresDbStatus()
+      .then((res) => {
+        if (active) setSysDbStatus(res);
+      })
+      .finally(() => {
+        if (active) setCheckingDb(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [isOpen]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -2305,6 +2323,34 @@ export const SystemSettingsModal: React.FC<SystemSettingsModalProps> = ({
                   onChange={(e) => onChangeDefaultImageDuration(Number(e.target.value))}
                   className="w-20 px-2 py-1 bg-[#141418] border border-[#2B2B34] rounded font-mono text-white text-right"
                 />
+              </div>
+
+              <div className="p-3 bg-[#141418] border border-[#2B2B34] rounded space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-semibold text-white">
+                    {language === 'en' ? 'PostgreSQL / Neon Persistence' : 'Cơ sở dữ liệu PostgreSQL / Neon'}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={checkingDb}
+                    onClick={async () => {
+                      setCheckingDb(true);
+                      const res = await getPostgresDbStatus();
+                      setSysDbStatus(res);
+                      setCheckingDb(false);
+                    }}
+                    className="px-2 py-0.5 rounded bg-[#252832] hover:bg-[#303442] text-[10px] text-[#00CAE0] font-semibold cursor-pointer"
+                  >
+                    {checkingDb ? '...' : language === 'en' ? 'Recheck DB' : 'Kiểm tra lại'}
+                  </button>
+                </div>
+                <p className="text-[11px] text-[#A1A1AA]">
+                  {sysDbStatus?.connected
+                    ? `${sysDbStatus.provider === 'neon' ? 'Neon Serverless' : 'PostgreSQL'} · ${sysDbStatus.database || 'postgres'} (${sysDbStatus.host || 'cloud'})`
+                    : language === 'en'
+                    ? 'Local IndexedDB active. Set POSTGRES_URL (Vercel Neon) or run `docker compose up -d` for persistent PostgreSQL.'
+                    : 'Đang dùng IndexedDB cục bộ. Gắn POSTGRES_URL (Neon trên Vercel) hoặc chạy `docker compose up -d` để lưu vĩnh viễn trên PostgreSQL.'}
+                </p>
               </div>
             </div>
           )}

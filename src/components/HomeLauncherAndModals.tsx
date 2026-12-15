@@ -1691,6 +1691,16 @@ export const ShortcutsWindowModal: React.FC<ShortcutsWindowModalProps> = ({
         keys: 'Ctrl + Shift + S',
         desc: isEn ? 'Separate audio from video onto audio track' : 'Tách riêng âm thanh khỏi video thành 1 tầng dưới',
       },
+      {
+        name: isEn ? 'AI Director & Timeline Diff' : 'AI Agent & Timeline Diff',
+        keys: 'Header: AI Agent & Motif',
+        desc: isEn ? 'Execute AI edits via MCP tools, inspect Tacks, Approve or Revert Diffs' : 'Giao AI Agent sửa Timeline, gắn Tack & Approve/Revert Timeline Diff',
+      },
+      {
+        name: isEn ? 'Motif (Code-as-Video Overlay)' : 'Motif (Đồ họa động chuẩn Frame)',
+        keys: 'Tab Motif',
+        desc: isEn ? 'Add Countdown, Lower Third, Breaking Ticker or Visualizer synced per frame' : 'Thêm Đếm ngược, Thẻ tên, Ticker hoặc Sóng nhạc render chuẩn từng frame',
+      },
     ],
     player: [
       {

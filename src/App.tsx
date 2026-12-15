@@ -2690,6 +2690,9 @@ export default function App() {
       } else if ((e.ctrlKey || e.metaKey) && (e.code === 'Minus' || e.code === 'NumpadSubtract')) {
         e.preventDefault();
         setPixelsPerSecond((prev) => stepTimelineZoom(prev, 'out'));
+      } else if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key === '?') {
+        e.preventDefault();
+        setIsShortcutsModalOpen((s) => !s);
       }
     };
     window.addEventListener('keydown', onKeyDown);

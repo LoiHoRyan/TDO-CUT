@@ -1547,6 +1547,19 @@ export const ShortcutsWindowModal: React.FC<ShortcutsWindowModalProps> = ({
   const isEn = language === 'en';
   const [tab, setTab] = useState<'timeline' | 'player' | 'basic' | 'other'>('timeline');
   const [shortcutQuery, setShortcutQuery] = useState('');
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [isOpen, onClose]);
+
   if (!isOpen) return null;
 
   const SHORTCUTS_DATA: Record<
@@ -1699,6 +1712,16 @@ export const ShortcutsWindowModal: React.FC<ShortcutsWindowModalProps> = ({
         name: isEn ? 'Jump Start / End' : 'Nhảy Đầu / Cuối dự án',
         keys: 'Home / End',
         desc: isEn ? 'Move playhead directly to 00:00 or sequence tail' : 'Đưa vạch Playhead về đầu (00:00) hoặc cuối chuỗi clip',
+      },
+      {
+        name: isEn ? 'Duplicate Clip' : 'Nhân bản Clip (Duplicate)',
+        keys: 'Ctrl + D',
+        desc: isEn ? 'Duplicate the active timeline clip onto the same track' : 'Tạo bản sao clip đang chọn nối tiếp trên cùng rãnh',
+      },
+      {
+        name: isEn ? 'Toggle Shortcuts Help' : 'Mở / Đóng Bảng Phím Tắt',
+        keys: '? / Esc',
+        desc: isEn ? 'Open keyboard reference anywhere or close with Escape' : 'Mở nhanh bảng phím tắt bằng ? và đóng bằng Esc',
       },
     ],
   };

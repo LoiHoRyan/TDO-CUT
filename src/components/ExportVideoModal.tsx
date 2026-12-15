@@ -1752,6 +1752,8 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
   const [codec, setCodec] = useState<'h264' | 'hevc' | 'av1' | 'prores4444'>('h264');
   const [codecSupportNote, setCodecSupportNote] = useState<string | null>(null);
   const [format, setFormat] = useState<'mp4' | 'mov' | 'webm' | 'gif'>('mp4');
+  const [gifTargetFps, setGifTargetFps] = useState<10 | 15 | 24>(15);
+  const [gifMaxEdge, setGifMaxEdge] = useState<480 | 640 | 800>(640);
   const [fps, setFps] = useState<'24fps' | '25fps' | '30fps' | '50fps' | '60fps'>('30fps');
   const [colorSpace, setColorSpace] = useState<'Rec.709 SDR' | 'HLG HDR' | 'PQ HDR10'>(() =>
     projectColorSpace === 'Rec.2020 HDR' ? 'PQ HDR10' : 'Rec.709 SDR'
@@ -4116,9 +4118,9 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
         }
 
         if (!abortExportRef.current && !webCodecsVariantDone && format === 'gif') {
-          const gifFps = Math.min(12, Math.max(6, Math.round(targetFps / 2)));
-          const maxGifFrames = Math.min(240, Math.max(1, Math.round(fullTimelineSec * gifFps)));
-          const maxGifEdge = 480;
+          const gifFps = Math.max(6, Math.min(24, gifTargetFps));
+          const maxGifFrames = Math.min(300, Math.max(1, Math.round(fullTimelineSec * gifFps)));
+          const maxGifEdge = gifMaxEdge;
           const gifScale = Math.min(1, maxGifEdge / Math.max(renderExportW, renderExportH));
           const gifW = Math.max(2, Math.round((renderExportW * gifScale) / 2) * 2);
           const gifH = Math.max(2, Math.round((renderExportH * gifScale) / 2) * 2);
@@ -5354,7 +5356,7 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
                         <option value="mp4">mp4</option>
                         <option value="mov">mov</option>
                         <option value="webm">webm</option>
-                        <option value="gif">GIF (640P)</option>
+                        <option value="gif">GIF ({gifMaxEdge}P)</option>
                       </select>
 
                       <select
@@ -5390,6 +5392,36 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
                       </select>
                     </div>
                   </div>
+
+                  {format === 'gif' && (
+                    <div className="grid grid-cols-3 items-center gap-2">
+                      <span className="text-[#A1A1AA]">
+                        {isEn ? 'GIF FPS & Size:' : 'GIF FPS & Khổ tối đa:'}
+                      </span>
+                      <div className="col-span-2 grid grid-cols-2 gap-2">
+                        <select
+                          aria-label={isEn ? 'GIF FPS' : 'Tốc độ khung hình GIF'}
+                          value={gifTargetFps}
+                          onChange={(e) => setGifTargetFps(Number(e.target.value) as 10 | 15 | 24)}
+                          className="px-2 py-1 bg-[#141418] border border-[#32323C] rounded text-white text-[11px]"
+                        >
+                          <option value={10}>10 FPS (Nhẹ nhất)</option>
+                          <option value={15}>15 FPS (Khuyên dùng)</option>
+                          <option value={24}>24 FPS (Mượt cao)</option>
+                        </select>
+                        <select
+                          aria-label={isEn ? 'GIF Max Width' : 'Kích thước GIF tối đa'}
+                          value={gifMaxEdge}
+                          onChange={(e) => setGifMaxEdge(Number(e.target.value) as 480 | 640 | 800)}
+                          className="px-2 py-1 bg-[#141418] border border-[#32323C] rounded text-white text-[11px]"
+                        >
+                          <option value={480}>480px Edge</option>
+                          <option value={640}>640px Edge</option>
+                          <option value={800}>800px Edge</option>
+                        </select>
+                      </div>
+                    </div>
+                  )}
 
                   <div className="grid grid-cols-3 items-center gap-2">
                     <span className="text-[#A1A1AA]">Encoder GPU &amp; CRF:</span>

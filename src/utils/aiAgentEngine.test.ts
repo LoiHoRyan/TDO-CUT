@@ -6,6 +6,7 @@ import {
   GEMINI_MODEL_CASCADE,
   discoverLiveGeminiModels,
   executeAgentToolPlan,
+  generateAiImage,
   loadAiVaultConfig,
   maskApiKey,
   normalizeGeminiModelId,
@@ -35,7 +36,7 @@ test('executeAgentToolPlan executes split, trim, keyframe, text, motif, and tack
   assert.equal(res.addedTacks[0].title, 'Check cut');
 });
 
-test('planTimelineEditsOffline produces valid tool calls for natural Vietnamese prompts', () => {
+test('planTimelineEditsOffline produces valid tool calls for natural Vietnamese prompts and answers greetings conversationally', () => {
   const clips = [
     createDefaultClip({ id: 'v1', name: 'Intro', trackIndex: 0, startTime: 0, duration: 10 }),
   ];
@@ -43,6 +44,22 @@ test('planTimelineEditsOffline produces valid tool calls for natural Vietnamese 
   assert.ok(res.toolCalls.some((t) => t.tool === 'add_motif'));
   assert.ok(res.toolCalls.some((t) => t.tool === 'split_clip'));
   assert.ok(res.toolCalls.some((t) => t.tool === 'add_tack'));
+
+  const chat = planTimelineEditsOffline('Xin chào, bạn có thể làm gì?', clips, 0);
+  assert.equal(chat.toolCalls.length, 0);
+  assert.ok(chat.replyText.includes('TDO CUT'));
+});
+
+test('generateAiImage generates clean offline studio artwork DataURL across aspect ratios', async () => {
+  const res = await generateAiImage({
+    prompt: 'Sunset cyber studio banner',
+    aspectRatio: '16:9',
+    style: 'Cinematic',
+    vault: { activeProvider: 'gemini', keys: {}, models: {} },
+  });
+  assert.equal(res.ok, true);
+  assert.ok(res.dataUrl.startsWith('data:image/'));
+  assert.ok(res.providerUsed.includes('TDO CUT'));
 });
 
 test('AI_PROVIDER_CATALOG & maskApiKey expose providers without leaking keys', () => {

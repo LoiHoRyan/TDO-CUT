@@ -14332,6 +14332,61 @@ export default function App() {
           tacks={tacks}
           onChangeTacks={setTacks}
           onJumpToTime={(sec) => setPlayheadSec(sec)}
+          projectAspectRatio={aspectRatio}
+          onInsertGeneratedImage={(dataUrl, label) => {
+            const cleanName = `${label.replace(/[^\w\s-]/g, '').trim() || 'AI_Image'}.png`;
+            const nowId = Date.now();
+            const newMedia = {
+              id: `media-ai-img-${nowId}`,
+              name: cleanName,
+              duration: 5.0,
+              timeLabel: '00:05',
+              type: 'video' as const,
+              added: true,
+              gradient: 'linear-gradient(135deg, #00CAE0 0%, #0F172A 100%)',
+              mediaUrl: dataUrl,
+              thumbnailUrl: dataUrl,
+            };
+            const hasMainVideo = clips.some((c) => c.trackIndex === 0);
+            const targetTrackIdx = hasMainVideo ? 3 : 0;
+            const clipId = `ai-img-${nowId}`;
+            const newClip = createDefaultClip({
+              id: clipId,
+              name: cleanName,
+              trackIndex: targetTrackIdx,
+              startTime: Number(playheadSec.toFixed(2)),
+              duration: 5.0,
+              sourceDuration: 60.0,
+              mediaUrl: dataUrl,
+              thumbnailUrl: dataUrl,
+              scale: 100,
+              colorHex: targetTrackIdx === 3 ? '#EC4899' : '#00CAE0',
+            });
+            setMediaCards((prev) => [newMedia, ...prev]);
+            if (targetTrackIdx === 3) {
+              setTimelineTracks((prev) =>
+                prev.some((t) => t.index === 3)
+                  ? prev
+                  : [
+                      {
+                        id: 3,
+                        index: 3,
+                        name: 'Lớp phủ / PIP',
+                        label: 'Lớp phủ / PIP',
+                        type: 'overlay',
+                        kind: 'overlay',
+                        heightPx: 26,
+                      },
+                      ...prev,
+                    ]
+              );
+            }
+            commitClips((prev) => [...prev, newClip], 'ai:insert-image');
+            setSelectedClipId(clipId);
+            setSelectedClipIds([clipId]);
+            setInspectorMode('clip');
+            showToast(`Đã thêm ảnh AI "${cleanName}" vào Thư viện & Timeline!`);
+          }}
           onCommitTimelineClips={(nextClips, commitKey) => {
             setStagedBaselineClips(null);
             setStagedProposal(null);

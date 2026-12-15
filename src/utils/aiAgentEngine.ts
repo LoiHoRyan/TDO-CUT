@@ -544,6 +544,49 @@ export function planTimelineEditsOffline(
     }
   }
 
+  // Conversational Q&A / greeting without edit command -> respond helpfully without forcing unsolicited timeline edits
+  const hasExplicitEditIntent =
+    lower.includes('đếm ngược') ||
+    lower.includes('countdown') ||
+    lower.includes('lower') ||
+    lower.includes('bảng tên') ||
+    lower.includes('giới thiệu') ||
+    lower.includes('ticker') ||
+    lower.includes('chữ chạy') ||
+    lower.includes('tin nóng') ||
+    lower.includes('cắt') ||
+    lower.includes('split') ||
+    lower.includes('trim') ||
+    lower.includes('chữ') ||
+    lower.includes('hook') ||
+    lower.includes('tiêu đề') ||
+    lower.includes('text') ||
+    lower.includes('zoom') ||
+    lower.includes('keyframe') ||
+    lower.includes('màu') ||
+    lower.includes('filter') ||
+    lower.includes('review') ||
+    lower.includes('audit') ||
+    lower.includes('kiểm tra');
+
+  const isConversationalQuestion =
+    !hasExplicitEditIntent &&
+    (/\b(xin chào|chào bạn|hello|hi|hey|bạn là ai|làm được gì|có thể làm gì|giúp gì|hướng dẫn|tư vấn|kịch bản|ý tưởng)\b/i.test(
+      prompt
+    ) ||
+      prompt.trim().endsWith('?'));
+
+  if (isConversationalQuestion) {
+    return {
+      replyText:
+        'Xin chào! Tôi là Trợ lý Chatbot & AI Director của TDO CUT. Tôi có thể:\n' +
+        '• Trò chuyện, lên kịch bản, viết hook mở đầu & tiêu đề YouTube/TikTok.\n' +
+        '• Trực tiếp cắt ghép clip (`cắt đôi tại playhead`), thêm chữ, keyframe zoom, màu sắc và hiệu ứng Motif (`Lower Third`, `Đếm ngược`, `Thanh tiến trình`) — duyệt qua Timeline Diff trước khi áp dụng.\n' +
+        '• Tạo ảnh AI ngay trong tab **Tạo ảnh** để đưa thẳng xuống Timeline.\n\nHãy nhập câu hỏi hoặc yêu cầu chỉnh sửa bạn muốn nhé!',
+      toolCalls: [],
+    };
+  }
+
   // Always offer an intelligent Tack audit when reviewing or when no explicit command matched
   if (toolCalls.length === 0) {
     if (primaryClip) {
@@ -645,6 +688,8 @@ function scoreDiscoveredGeminiModel(modelId: string): number {
   return score;
 }
 
+const geminiLiveModelsCache = new Map<string, string[]>();
+
 /**
  * Discovers active Gemini models supporting generateContent for the given API key
  * via GET /v1beta/models, preferring Gemini 3.x and Flash variants.
@@ -652,12 +697,14 @@ function scoreDiscoveredGeminiModel(modelId: string): number {
 export async function discoverLiveGeminiModels(apiKey: string): Promise<string[]> {
   const cleanKey = (apiKey || '').trim();
   if (!cleanKey) return [];
+  const cached = geminiLiveModelsCache.get(cleanKey);
+  if (cached && cached.length > 0) return cached;
   try {
     const resp = await fetch(
       `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(cleanKey)}`,
       {
         method: 'GET',
-        signal: AbortSignal.timeout(12000),
+        signal: AbortSignal.timeout(8000),
       }
     );
     if (!resp.ok) return [];
@@ -675,9 +722,11 @@ export async function discoverLiveGeminiModels(apiKey: string): Promise<string[]
       })
       .map((m: any) => String(m.name).trim().replace(/^models\//i, ''));
 
-    return Array.from(new Set<string>(names)).sort(
+    const sorted = Array.from(new Set<string>(names)).sort(
       (a, b) => scoreDiscoveredGeminiModel(b) - scoreDiscoveredGeminiModel(a)
     );
+    if (sorted.length > 0) geminiLiveModelsCache.set(cleanKey, sorted);
+    return sorted;
   } catch {
     return [];
   }
@@ -781,11 +830,36 @@ export async function testAiProviderConnection(
           lastError = err?.message || lastError;
         }
       }
-      return {
-        ok: false,
-        ...(discoveredModels.length > 0 ? { discoveredModels } : {}),
-        message: primaryError || lastError,
-      };
+    }
+
+    // Server-side proxy rescue when browser direct connection to Google stalls/times out
+    if (typeof window !== 'undefined') {
+      try {
+        const proxyResp = await fetch('/api/ai-proxy', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            provider: 'gemini',
+            apiKey: cleanKey,
+            model: startModel,
+            systemPrompt: 'Reply OK only.',
+            userPrompt: 'Ping',
+          }),
+          signal: AbortSignal.timeout(25000),
+        });
+        const pj: any = await proxyResp.json().catch(() => null);
+        if (proxyResp.ok && pj?.ok) {
+          return {
+            ok: true,
+            workingModel: pj.model || startModel,
+            discoveredModels: pj.discoveredModels,
+            message: `OK (${pj.model || startModel})`,
+          };
+        }
+        if (pj?.error && !primaryError) primaryError = pj.error;
+      } catch {
+        // Keep primaryError
+      }
     }
 
     return { ok: false, message: primaryError || lastError };
@@ -879,7 +953,8 @@ export async function runAiDirectorAgent(
   clips: TimelineClip[],
   tacks: TimelineTack[],
   vault: AiVaultConfig,
-  playheadSec: number = 0
+  playheadSec: number = 0,
+  chatHistory: Array<{ role: 'user' | 'assistant'; text: string }> = []
 ): Promise<AgentProposalResult> {
   const provider = vault.activeProvider || 'gemini';
   const apiKey = (vault.keys?.[provider] || '').trim();
@@ -895,22 +970,29 @@ export async function runAiDirectorAgent(
     return executeAgentToolPlan(clips, tacks, localPlan.toolCalls, localPlan.replyText, 'Local Smart Director');
   }
 
-  const systemInstruction = `You are the TDO-CUT Timeline Agent (inspired by WeftCut MCP).
-You control the user's multi-track video timeline with real tools.
-Given the user's request and current timeline state JSON, respond ONLY with valid JSON:
+  const recentContext = chatHistory
+    .slice(-6)
+    .map((m) => `${m.role === 'user' ? 'User' : 'Assistant'}: ${m.text.slice(0, 280)}`)
+    .join('\n');
+
+  const systemInstruction = `You are the TDO-CUT AI Chatbot & Timeline Director.
+You can BOTH hold helpful natural conversations (greetings, brainstorming hooks, script writing, editing advice, YouTube/TikTok titles) AND execute real timeline edits when asked.
+Respond ONLY with valid JSON:
 {
-  "replyText": "concise Vietnamese response explaining proposed edits",
+  "replyText": "helpful conversational Vietnamese response (use markdown bullets cleanly when answering)",
   "toolCalls": [
     { "tool": "split_clip"|"trim_clip"|"delete_clips"|"move_clip"|"add_text"|"add_effect"|"add_keyframe"|"add_motif"|"set_audio"|"add_tack", "args": { ... } }
   ]
 }
+Rule: When the user is chatting, greeting, or asking questions without requesting timeline modifications, set "toolCalls": [].
 Available Motif presets: countdown, lower_third, breaking_ticker, progress_bar, audio_visualizer, kpi_card.
 Timeline playhead is at ${playheadSec.toFixed(2)}s.
-Current timeline: ${buildTimelineSummaryForPrompt(clips, tacks)}`;
+Current timeline: ${buildTimelineSummaryForPrompt(clips, tacks)}${recentContext ? `\nRecent conversation:\n${recentContext}` : ''}`;
 
   try {
     if (provider === 'gemini') {
-      const candidates = Array.from(new Set([model, ...GEMINI_MODEL_CASCADE]));
+      const cachedLive = geminiLiveModelsCache.get(apiKey) || [];
+      const candidates = Array.from(new Set([...cachedLive.slice(0, 2), model, ...GEMINI_MODEL_CASCADE]));
       let primaryError = '';
       let lastGeminiError = 'Gemini API error';
       let saw404 = false;
@@ -924,9 +1006,9 @@ Current timeline: ${buildTimelineSummaryForPrompt(clips, tacks)}`;
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             contents: [{ role: 'user', parts: [{ text: `${systemInstruction}\n\nUser request: ${prompt}` }] }],
-            generationConfig: { temperature: 0.25, responseMimeType: 'application/json' },
+            generationConfig: { temperature: 0.3, responseMimeType: 'application/json' },
           }),
-          signal: AbortSignal.timeout(25000),
+          signal: AbortSignal.timeout(18000),
         });
         const data: any = await resp.json().catch(() => null);
         return { resp, data };
@@ -934,33 +1016,14 @@ Current timeline: ${buildTimelineSummaryForPrompt(clips, tacks)}`;
 
       for (let i = 0; i < candidates.length; i++) {
         const candidateModel = candidates[i];
-        const { resp, data } = await callGeminiAgent(candidateModel);
-        if (!resp.ok) {
-          const apiMsg = data?.error?.message || '';
-          const errMsg = `Gemini HTTP ${resp.status}${apiMsg ? `: ${apiMsg}` : ''}`;
-          if (!primaryError) primaryError = errMsg;
-          lastGeminiError = errMsg;
-          if (resp.status === 404) saw404 = true;
-          if (resp.status === 404 || resp.status === 429 || resp.status === 503) {
-            continue;
-          }
-          throw new Error(primaryError || lastGeminiError);
-        }
-        const rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
-        const parsed = parseJsonToolResponse(rawText);
-        return executeAgentToolPlan(clips, tacks, parsed.toolCalls, parsed.replyText, `Gemini (${candidateModel})`);
-      }
-
-      if (saw404) {
-        const discoveredModels = await discoverLiveGeminiModels(apiKey);
-        const rescueCandidates = discoveredModels.filter((m) => !candidates.includes(m)).slice(0, 4);
-        for (const rescueModel of rescueCandidates) {
-          const { resp, data } = await callGeminiAgent(rescueModel);
+        try {
+          const { resp, data } = await callGeminiAgent(candidateModel);
           if (!resp.ok) {
             const apiMsg = data?.error?.message || '';
             const errMsg = `Gemini HTTP ${resp.status}${apiMsg ? `: ${apiMsg}` : ''}`;
             if (!primaryError) primaryError = errMsg;
             lastGeminiError = errMsg;
+            if (resp.status === 404) saw404 = true;
             if (resp.status === 404 || resp.status === 429 || resp.status === 503) {
               continue;
             }
@@ -968,7 +1031,64 @@ Current timeline: ${buildTimelineSummaryForPrompt(clips, tacks)}`;
           }
           const rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
           const parsed = parseJsonToolResponse(rawText);
-          return executeAgentToolPlan(clips, tacks, parsed.toolCalls, parsed.replyText, `Gemini (${rescueModel})`);
+          return executeAgentToolPlan(clips, tacks, parsed.toolCalls, parsed.replyText, `Gemini (${candidateModel})`);
+        } catch (attemptErr: any) {
+          const msg = attemptErr?.message || 'Gemini timeout';
+          if (!primaryError) primaryError = msg;
+          lastGeminiError = msg;
+          // On network timeout or CORS error from browser, try server proxy immediately instead of spinning more timeouts
+          if (/timed out|abort|failed to fetch|network/i.test(msg)) {
+            break;
+          }
+        }
+      }
+
+      if (saw404) {
+        const discoveredModels = await discoverLiveGeminiModels(apiKey);
+        const rescueCandidates = discoveredModels.filter((m) => !candidates.includes(m)).slice(0, 3);
+        for (const rescueModel of rescueCandidates) {
+          try {
+            const { resp, data } = await callGeminiAgent(rescueModel);
+            if (resp.ok) {
+              const rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
+              const parsed = parseJsonToolResponse(rawText);
+              return executeAgentToolPlan(clips, tacks, parsed.toolCalls, parsed.replyText, `Gemini (${rescueModel})`);
+            }
+          } catch {
+            // Fall through to proxy
+          }
+        }
+      }
+
+      // Server-side edge proxy rescue when browser direct call stalls or times out
+      if (typeof window !== 'undefined') {
+        try {
+          const proxyResp = await fetch('/api/ai-proxy', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              provider: 'gemini',
+              apiKey,
+              model,
+              systemPrompt: systemInstruction,
+              userPrompt: prompt,
+            }),
+            signal: AbortSignal.timeout(30000),
+          });
+          const pj: any = await proxyResp.json().catch(() => null);
+          if (proxyResp.ok && pj?.ok && pj.text) {
+            const parsed = parseJsonToolResponse(pj.text);
+            return executeAgentToolPlan(
+              clips,
+              tacks,
+              parsed.toolCalls,
+              parsed.replyText,
+              `Gemini (${pj.model || model})`
+            );
+          }
+          if (pj?.error && !primaryError) primaryError = pj.error;
+        } catch {
+          // Keep primaryError
         }
       }
 
@@ -1058,4 +1178,208 @@ Current timeline: ${buildTimelineSummaryForPrompt(clips, tacks)}`;
       `${provider} -> Local Fallback`
     );
   }
+}
+
+export interface AiImageGenerationResult {
+  ok: boolean;
+  dataUrl: string;
+  providerUsed: string;
+  note?: string;
+}
+
+function renderLocalStudioArtworkDataUrl(
+  prompt: string,
+  aspectRatio: '9:16' | '16:9' | '1:1',
+  style: string
+): string {
+  const width = aspectRatio === '9:16' ? 720 : aspectRatio === '16:9' ? 1280 : 960;
+  const height = aspectRatio === '9:16' ? 1280 : aspectRatio === '16:9' ? 720 : 960;
+
+  let hash = 0;
+  for (let i = 0; i < prompt.length; i++) {
+    hash = (hash * 31 + prompt.charCodeAt(i)) >>> 0;
+  }
+  const hueA = hash % 360;
+  const hueB = (hueA + 58) % 360;
+
+  if (typeof document === 'undefined') {
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="hsl(${hueA},65%,18%)"/><stop offset="100%" stop-color="hsl(${hueB},70%,32%)"/></linearGradient></defs><rect width="100%" height="100%" fill="url(#g)"/><text x="50%" y="50%" fill="#ffffff" font-family="sans-serif" font-size="34" font-weight="bold" text-anchor="middle">${prompt.slice(0, 40).replace(/[<>&]/g, '')}</text></svg>`;
+    return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+  }
+
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return '';
+
+  const grad = ctx.createLinearGradient(0, 0, width, height);
+  grad.addColorStop(0, `hsl(${hueA}, 62%, 14%)`);
+  grad.addColorStop(0.55, `hsl(${(hueA + 28) % 360}, 68%, 24%)`);
+  grad.addColorStop(1, `hsl(${hueB}, 72%, 18%)`);
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, width, height);
+
+  for (let i = 0; i < 6; i++) {
+    const cx = ((hash >> (i * 4)) % 100) * 0.01 * width;
+    const cy = ((hash >> ((i * 5) % 24)) % 100) * 0.01 * height;
+    const r = Math.min(width, height) * (0.18 + (i % 3) * 0.12);
+    const orb = ctx.createRadialGradient(cx, cy, r * 0.05, cx, cy, r);
+    orb.addColorStop(0, `hsla(${(hueB + i * 35) % 360}, 85%, 62%, 0.42)`);
+    orb.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = orb;
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  ctx.fillStyle = 'rgba(0,0,0,0.34)';
+  ctx.fillRect(40, height - 220, width - 80, 160);
+  ctx.strokeStyle = 'rgba(0,202,224,0.65)';
+  ctx.lineWidth = 3;
+  ctx.strokeRect(40, height - 220, width - 80, 160);
+
+  ctx.fillStyle = '#00CAE0';
+  ctx.font = 'bold 24px sans-serif';
+  ctx.fillText(`TDO CUT AI STUDIO · ${style.toUpperCase()}`, 70, height - 170);
+
+  ctx.fillStyle = '#FFFFFF';
+  ctx.font = 'bold 34px sans-serif';
+  ctx.fillText(prompt.slice(0, 44), 70, height - 115);
+
+  return canvas.toDataURL('image/png');
+}
+
+/**
+ * Generates an AI image using configured Gemini/OpenAI keys via /api/ai-proxy,
+ * direct Gemini fallback, Pollinations public endpoint, or local high-res Studio Canvas fallback.
+ */
+export async function generateAiImage(options: {
+  prompt: string;
+  aspectRatio?: '9:16' | '16:9' | '1:1';
+  style?: string;
+  vault: AiVaultConfig;
+}): Promise<AiImageGenerationResult> {
+  const cleanPrompt = options.prompt.trim();
+  const aspectRatio = options.aspectRatio || '9:16';
+  const style = options.style || 'Cinematic';
+  const vault = options.vault;
+
+  const preferredOrder: AiProviderId[] = [
+    ...(vault.activeProvider === 'gemini' || vault.activeProvider === 'openai'
+      ? [vault.activeProvider]
+      : []),
+    'gemini',
+    'openai',
+  ];
+  const uniqueProviders = Array.from(new Set(preferredOrder));
+
+  let cloudNote = '';
+  for (const p of uniqueProviders) {
+    const key = (vault.keys?.[p] || '').trim();
+    if (!key) continue;
+
+    if (typeof window !== 'undefined') {
+      try {
+        const resp = await fetch('/api/ai-proxy', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'image',
+            provider: p,
+            apiKey: key,
+            model: vault.models?.[p],
+            userPrompt: cleanPrompt,
+            imageAspectRatio: aspectRatio,
+            imageStyle: style,
+          }),
+          signal: AbortSignal.timeout(28000),
+        });
+        const j: any = await resp.json().catch(() => null);
+        if (resp.ok && j?.ok && j.imageBase64) {
+          return {
+            ok: true,
+            dataUrl: `data:${j.mimeType || 'image/png'};base64,${j.imageBase64}`,
+            providerUsed: `${p.toUpperCase()} (${j.model || 'Image'})`,
+          };
+        }
+        if (j?.error) cloudNote = j.error;
+      } catch {
+        // Fall through to direct browser attempt
+      }
+    }
+
+    if (p === 'gemini') {
+      const stylePrompt = `${style} style: ${cleanPrompt}. Aspect ratio ${aspectRatio}.`;
+      for (const m of ['gemini-2.5-flash-image', 'gemini-3.8-flash']) {
+        try {
+          const resp = await fetch(
+            `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
+              m
+            )}:generateContent?key=${encodeURIComponent(key)}`,
+            {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                contents: [{ role: 'user', parts: [{ text: stylePrompt }] }],
+                generationConfig: { responseModalities: ['IMAGE', 'TEXT'] },
+              }),
+              signal: AbortSignal.timeout(20000),
+            }
+          );
+          const data: any = await resp.json().catch(() => null);
+          const parts: any[] = data?.candidates?.[0]?.content?.parts || [];
+          const imgPart = parts.find((part) => part?.inlineData?.data);
+          if (resp.ok && imgPart?.inlineData?.data) {
+            return {
+              ok: true,
+              dataUrl: `data:${imgPart.inlineData.mimeType || 'image/png'};base64,${imgPart.inlineData.data}`,
+              providerUsed: `Gemini (${m})`,
+            };
+          }
+          if (data?.error?.message) cloudNote = data.error.message;
+        } catch {
+          // Try next
+        }
+      }
+    }
+  }
+
+  // Try free Pollinations AI endpoint when in browser without paid image quota
+  if (typeof window !== 'undefined' && typeof FileReader !== 'undefined') {
+    const w = aspectRatio === '9:16' ? 768 : aspectRatio === '16:9' ? 1280 : 1024;
+    const h = aspectRatio === '9:16' ? 1344 : aspectRatio === '16:9' ? 720 : 1024;
+    try {
+      const polUrl = `https://image.pollinations.ai/prompt/${encodeURIComponent(
+        `${style}, ${cleanPrompt}`
+      )}?width=${w}&height=${h}&nologo=true&seed=${Date.now() % 100000}`;
+      const pResp = await fetch(polUrl, { signal: AbortSignal.timeout(15000) });
+      if (pResp.ok && (pResp.headers.get('content-type') || '').startsWith('image/')) {
+        const blob = await pResp.blob();
+        const dataUrl = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result || ''));
+          reader.onerror = () => reject(new Error('FileReader error'));
+          reader.readAsDataURL(blob);
+        });
+        if (dataUrl.startsWith('data:image/')) {
+          return {
+            ok: true,
+            dataUrl,
+            providerUsed: 'Pollinations Free AI',
+            ...(cloudNote ? { note: `Cloud key fallback: ${cloudNote}` } : {}),
+          };
+        }
+      }
+    } catch {
+      // Offline fallback below
+    }
+  }
+
+  return {
+    ok: true,
+    dataUrl: renderLocalStudioArtworkDataUrl(cleanPrompt, aspectRatio, style),
+    providerUsed: 'TDO CUT Studio Canvas',
+    note: cloudNote || 'Offline Studio Artwork preview',
+  };
 }

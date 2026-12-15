@@ -23,6 +23,7 @@ import {
   saveProjectSnapshotInDb,
   getProjectSnapshotsFromDb,
 } from './src/server/db';
+import ttsHandler from './api/tts';
 
 interface MediaFileMeta {
   index: number;
@@ -565,6 +566,10 @@ async function startServer() {
     } catch (err: any) {
       res.status(500).json({ ok: false, error: err.message });
     }
+  });
+
+  app.all('/api/tts', async (req: express.Request, res: express.Response) => {
+    await ttsHandler(req, res);
   });
 
   app.get('/api/projects/:id/snapshots', async (req: express.Request, res: express.Response) => {

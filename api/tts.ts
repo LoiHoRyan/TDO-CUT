@@ -69,14 +69,48 @@ const MAX_POST_BODY_BYTES = 16 * 1024;
 const EDGE_TTS_TIMEOUT_MS = 4500;
 const UPSTREAM_FETCH_TIMEOUT_MS = 3500;
 
-async function synthesizeWithEdgeTts(text: string, voiceName: string): Promise<Buffer | null> {
+function resolveProsodyForStyle(
+  style: string,
+  explicitRate?: string,
+  explicitPitch?: string
+): { rate: string; pitch: string } {
+  const presets: Record<string, { rate: string; pitch: string }> = {
+    energetic: { rate: '+9%', pitch: '+5Hz' },
+    dramatic: { rate: '-6%', pitch: '-7Hz' },
+    story: { rate: '-4%', pitch: '-3Hz' },
+    calm: { rate: '-5%', pitch: '+1Hz' },
+    news: { rate: '+2%', pitch: '+1Hz' },
+    warm: { rate: '+0%', pitch: '+0Hz' },
+  };
+  const base = presets[style] || presets.warm;
+  return {
+    rate: explicitRate && /^[+-]?\d{1,3}%$/.test(explicitRate) ? explicitRate : base.rate,
+    pitch: explicitPitch && /^[+-]?\d{1,3}Hz$/i.test(explicitPitch) ? explicitPitch : base.pitch,
+  };
+}
+
+async function synthesizeWithEdgeTts(
+  text: string,
+  voiceName: string,
+  prosody?: { rate?: string; pitch?: string }
+): Promise<Buffer | null> {
   let timer: ReturnType<typeof setTimeout> | null = null;
   try {
-    const { MsEdgeTTS, OUTPUT_FORMAT } = await import('msedge-tts');
+    const mod: any = await import('msedge-tts');
+    const { MsEdgeTTS, OUTPUT_FORMAT, ProsodyOptions } = mod;
     const tts = new MsEdgeTTS();
     const synthesisPromise = (async (): Promise<Buffer | null> => {
       await tts.setMetadata(voiceName, OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3);
-      const { audioStream } = tts.toStream(text);
+      let streamOpts: any = undefined;
+      if (ProsodyOptions && (prosody?.rate || prosody?.pitch)) {
+        const po = new ProsodyOptions();
+        if (prosody.rate) po.rate = prosody.rate;
+        if (prosody.pitch) po.pitch = prosody.pitch;
+        streamOpts = po;
+      } else if (prosody?.rate || prosody?.pitch) {
+        streamOpts = { rate: prosody.rate || '+0%', pitch: prosody.pitch || '+0Hz' };
+      }
+      const { audioStream } = tts.toStream(text, streamOpts);
       const bufs: Buffer[] = [];
       await new Promise<void>((resolve, reject) => {
         audioStream.on('data', (chunk: Buffer) => bufs.push(Buffer.from(chunk)));
@@ -140,6 +174,9 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     let text = (urlObj.searchParams.get('text') || '').trim();
     let langRaw = (urlObj.searchParams.get('lang') || 'vi').trim();
     let gender = (urlObj.searchParams.get('gender') || 'female').trim().toLowerCase();
+    let rateParam = (urlObj.searchParams.get('rate') || '').trim();
+    let pitchParam = (urlObj.searchParams.get('pitch') || '').trim();
+    let styleParam = (urlObj.searchParams.get('style') || 'warm').trim().toLowerCase();
 
     if (req.method === 'POST' && !text) {
       const bodyChunks: Buffer[] = [];
@@ -158,6 +195,9 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
         if (typeof parsed.text === 'string') text = parsed.text.trim();
         if (typeof parsed.lang === 'string') langRaw = parsed.lang.trim();
         if (typeof parsed.gender === 'string') gender = parsed.gender.trim().toLowerCase();
+        if (typeof parsed.rate === 'string') rateParam = parsed.rate.trim();
+        if (typeof parsed.pitch === 'string') pitchParam = parsed.pitch.trim();
+        if (typeof parsed.style === 'string') styleParam = parsed.style.trim().toLowerCase();
       } catch {
         // Ignore invalid JSON body
       }
@@ -177,10 +217,11 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     const baseLang = rawLower.split('-')[0];
     const voicePair = EDGE_NEURAL_VOICES[rawLower] || EDGE_NEURAL_VOICES[baseLang];
 
-    // 1. Try Microsoft Edge Neural TTS first (distinct Male/Female AI voices)
+    // 1. Try Microsoft Edge Neural TTS first (expressive Male/Female AI voices with prosody contours)
     if (voicePair) {
       const voiceName = gender === 'male' ? voicePair.male : voicePair.female;
-      const edgeBuf = await synthesizeWithEdgeTts(text, voiceName);
+      const prosody = resolveProsodyForStyle(styleParam, rateParam, pitchParam);
+      const edgeBuf = await synthesizeWithEdgeTts(text, voiceName, prosody);
       if (edgeBuf) {
         res.setHeader('Content-Type', 'audio/mpeg');
         res.setHeader('Cache-Control', 'public, max-age=86400');

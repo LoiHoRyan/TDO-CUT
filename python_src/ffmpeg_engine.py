@@ -17,7 +17,26 @@ import subprocess
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
+
+
+@dataclass
+class MotifConfig:
+    preset_id: str = "lower_third"
+    title: str = ""
+    subtitle: str = ""
+    accent_color: str = "#00CAE0"
+    position: str = "bottom"
+
+
+@dataclass
+class TimelineTack:
+    tack_id: str
+    start_time: float
+    title: str
+    comment: str
+    status: str = "pending"
+    author: str = "assistant"
 
 try:
     from timeline_widget import ClipData
@@ -47,6 +66,7 @@ except ImportError:
         eq_mid_db: float = 0.0
         eq_high_db: float = 0.0
         stabilize_level: str = "none"
+        motif_preset: str = ""
 
 
 ASPECT_RATIO_SIZES = {
@@ -519,3 +539,138 @@ class FFmpegRenderEngine:
             stem = os.path.splitext(clip.name or f"Scene {idx + 1}")[0] or f"Scene {idx + 1}"
             out.append(f"{ts} {stem}")
         return "\n".join(out) + "\n"
+
+    @staticmethod
+    def compute_motif_frame_metrics(local_time_sec: float, duration_sec: float) -> Dict[str, Any]:
+        """Deterministic cubic ease-out frame progress matching WebCodecs Canvas renderer."""
+        safe_dur = max(0.1, float(duration_sec or 4.0))
+        safe_t = max(0.0, min(safe_dur, float(local_time_sec or 0.0)))
+        progress = max(0.0, min(1.0, safe_t / safe_dur))
+        eased = 1.0 - ((1.0 - progress) ** 3)
+        return {
+            "progress": round(progress, 6),
+            "eased_progress": round(eased, 6),
+            "remaining_sec": round(max(0.0, safe_dur - safe_t), 3),
+            "pct": int(round(progress * 100)),
+        }
+
+    @staticmethod
+    def align_sfx_peak_to_impact(impact_time_sec: float, peak_offset_sec: float) -> float:
+        """Align SFX clip startTime so transient peak lands directly on impact timestamp."""
+        return round(max(0.0, float(impact_time_sec) - max(0.0, float(peak_offset_sec))), 3)
+
+    @staticmethod
+    def build_lufs_loudnorm_filter(target_lufs: int = -14) -> str:
+        """Build EBU R128 loudness normalization filter matching -14/-16/-23 LUFS targets."""
+        safe_target = target_lufs if target_lufs in (-14, -16, -23) else -14
+        return f"loudnorm=I={safe_target}:TP=-1.5:LRA=11"
+
+    @staticmethod
+    def build_ffprobe_args(media_path: str) -> List[str]:
+        return [
+            "-v", "error",
+            "-show_format",
+            "-show_streams",
+            "-of", "json",
+            media_path,
+        ]
+
+    @staticmethod
+    def build_verify_output_args(output_mp4: str) -> List[str]:
+        return [
+            "-v", "error",
+            "-select_streams", "v:0",
+            "-show_entries", "stream=codec_name,width,height,r_frame_rate,bit_rate",
+            "-of", "json",
+            output_mp4,
+        ]
+
+    @staticmethod
+    def compute_timeline_diff(
+        before_clips: List[ClipData],
+        after_clips: List[ClipData],
+    ) -> Dict[str, Any]:
+        """Compute Added / Modified / Removed clip diffs matching frontend TimelineDiffSummary."""
+        before_map = {c.clip_id: c for c in before_clips}
+        after_map = {c.clip_id: c for c in after_clips}
+        entries: List[Dict[str, Any]] = []
+        added = 0
+        removed = 0
+        modified = 0
+
+        for cur in after_clips:
+            prev = before_map.get(cur.clip_id)
+            if prev is None:
+                added += 1
+                entries.append({
+                    "kind": "added",
+                    "clip_id": cur.clip_id,
+                    "summary": f"+ {cur.name} (T{cur.track_index} @ {cur.start_time:.2f}s)",
+                })
+                continue
+            changed: List[str] = []
+            for attr in ("track_index", "start_time", "duration", "source_in", "speed", "volume", "subtitle_text"):
+                v1 = getattr(prev, attr, None)
+                v2 = getattr(cur, attr, None)
+                if isinstance(v1, float) and isinstance(v2, float):
+                    if abs(v1 - v2) > 1e-4:
+                        changed.append(attr)
+                elif v1 != v2:
+                    changed.append(attr)
+            if changed:
+                modified += 1
+                entries.append({
+                    "kind": "modified",
+                    "clip_id": cur.clip_id,
+                    "changed_fields": changed,
+                    "summary": f"~ {cur.name}: {', '.join(changed)}",
+                })
+
+        for prev in before_clips:
+            if prev.clip_id not in after_map:
+                removed += 1
+                entries.append({
+                    "kind": "removed",
+                    "clip_id": prev.clip_id,
+                    "summary": f"- {prev.name}",
+                })
+
+        return {
+            "has_changes": len(entries) > 0,
+            "added_count": added,
+            "removed_count": removed,
+            "modified_count": modified,
+            "entries": entries,
+        }
+
+    @staticmethod
+    def balance_caption_clauses(
+        text: str,
+        max_words: int = 7,
+        min_words: int = 3,
+    ) -> List[str]:
+        """Balanced clause chunking without 1-2 word orphan fragments."""
+        words = [w for w in (text or "").strip().split() if w]
+        if not words:
+            return []
+        if len(words) <= max_words:
+            return [" ".join(words)]
+        conjunctions = {"và", "nhưng", "vì", "nên", "and", "but", "so", "because", "when", "if", "or"}
+        chunks: List[List[str]] = []
+        buf: List[str] = []
+        for idx, w in enumerate(words):
+            buf.append(w)
+            rem = len(words) - 1 - idx
+            punct = w[-1] in ",.;:!?…"
+            next_conj = idx + 1 < len(words) and words[idx + 1].lower().strip(",.!?") in conjunctions
+            if (len(buf) >= max_words and rem >= min_words) or (
+                len(buf) >= min_words and rem >= min_words and (punct or next_conj)
+            ):
+                chunks.append(buf)
+                buf = []
+        if buf:
+            if chunks and len(buf) < 3 and len(chunks[-1]) + len(buf) <= max_words + 2:
+                chunks[-1].extend(buf)
+            else:
+                chunks.append(buf)
+        return [" ".join(c) for c in chunks]

@@ -71,6 +71,7 @@ import {
   computeStabilizeCropScale,
   applyPipRoundedCornerClip,
   drawPipBorderOutline,
+  resolveVerticalSubtitleLanes,
 } from '../utils/canvasEffects';
 import { AspectRatioOption } from './VideoPreviewCanvas';
 import { Muxer, ArrayBufferTarget } from 'mp4-muxer';
@@ -3541,25 +3542,34 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
         // Draw active text, subtitle, world flag, and sticker overlays at full targetExportW x targetExportH (skip if Track 2 hidden)
         if (!trackHidden[2]) {
           const activeOvs = renderedOverlays
-            .filter((ov) => timelineSec >= ov.clip.startTime && timelineSec <= ov.clip.startTime + ov.clip.duration)
+            .filter((ov) => timelineSec >= ov.clip.startTime && timelineSec < ov.clip.startTime + ov.clip.duration)
             .sort((a, b) => a.y - b.y);
-          const usedYBoxes: Array<{ top: number; bottom: number }> = [];
+          const subLaneBoxes: Array<{ id: string; desiredCenterY: number; halfH: number }> = [];
           for (const ov of activeOvs) {
-            const isSub = Boolean(ov.clip.subtitleText);
+            if (!ov.clip.subtitleText) continue;
+            const ovInterp = interpolateClipAtPlayhead(ov.clip, timelineSec);
+            const dy = (((ovInterp.posY ?? ov.clip.posY) || 0) - (ov.clip.posY || 0)) * (h / 1080);
+            if (Math.abs(dy) < 1) {
+              subLaneBoxes.push({
+                id: ov.clip.id,
+                desiredCenterY: ov.y + dy + ov.frameHeight / 2,
+                halfH: ov.frameHeight / 2,
+              });
+            }
+          }
+          const solvedExpCenterY = resolveVerticalSubtitleLanes(subLaneBoxes, h, {
+            minGap: Math.max(12, Math.round(h * 0.024)),
+            topMargin: 10,
+            bottomMargin: Math.max(16, Math.round(h * 0.032)),
+          });
+
+          for (const ov of activeOvs) {
             const ovInterp = interpolateClipAtPlayhead(ov.clip, timelineSec);
             const dx = (((ovInterp.posX ?? ov.clip.posX) || 0) - (ov.clip.posX || 0)) * (w / 1920);
             const dy = (((ovInterp.posY ?? ov.clip.posY) || 0) - (ov.clip.posY || 0)) * (h / 1080);
             let drawY = ov.y + dy;
-            if (isSub && Math.abs(dy) < 1) {
-              const minLaneGap = Math.max(12, Math.round(h * 0.02));
-              const bottomMargin = Math.max(14, Math.round(h * 0.025));
-              drawY = Math.min(h - ov.frameHeight - bottomMargin, Math.max(10, drawY));
-              for (const b of usedYBoxes) {
-                if (drawY < b.bottom + minLaneGap && drawY + ov.frameHeight > b.top - minLaneGap) {
-                  drawY = Math.min(h - ov.frameHeight - bottomMargin, b.bottom + minLaneGap);
-                }
-              }
-              usedYBoxes.push({ top: drawY, bottom: drawY + ov.frameHeight });
+            if (ov.clip.subtitleText && solvedExpCenterY[ov.clip.id] !== undefined) {
+              drawY = solvedExpCenterY[ov.clip.id] - ov.frameHeight / 2;
             }
             const ovAnim = computeAnimationTransform(
               ov.clip,

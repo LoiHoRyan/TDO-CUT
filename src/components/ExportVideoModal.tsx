@@ -64,6 +64,9 @@ import {
   applySelectiveColorGradingToOffscreenCanvas,
   applyBeautyRetouchToOffscreenCanvas,
   drawFilmGrainOverlay,
+  computeStabilizeCropScale,
+  applyPipRoundedCornerClip,
+  drawPipBorderOutline,
 } from '../utils/canvasEffects';
 import { AspectRatioOption } from './VideoPreviewCanvas';
 import { Muxer, ArrayBufferTarget } from 'mp4-muxer';
@@ -1346,8 +1349,12 @@ async function renderOverlayClipToSpriteData(
   const rawParas = text.split('\n');
   const measureCanvas = document.createElement('canvas');
   const mCtx = measureCanvas.getContext('2d');
+  const letterSpacingPx = (itemClip.letterSpacing ?? 0) * dpiScale;
   if (mCtx) {
     mCtx.font = `${fontStyleStr}${fontWeightStr} ${fontSize}px ${fontFamilyStr}`;
+    if (letterSpacingPx !== 0 && 'letterSpacing' in mCtx) {
+      (mCtx as unknown as { letterSpacing: string }).letterSpacing = `${letterSpacingPx}px`;
+    }
   }
 
   const lines: string[] = [];
@@ -1392,7 +1399,8 @@ async function renderOverlayClipToSpriteData(
   }
 
   const curveDeg = itemClip.textCurveDeg || 0;
-  const lineHeight = Math.round(effectiveFontSize * 1.25);
+  const lineHeightMult = Math.max(0.85, Math.min(2.6, itemClip.lineHeight ?? 1.25));
+  const lineHeight = Math.round(effectiveFontSize * lineHeightMult);
   const totalTextH = activeLines.length * lineHeight;
   const curveExtraPad = Math.abs(curveDeg) > 2 ? effectiveFontSize * 1.4 : 0;
   const padX = effectiveFontSize * 0.8 + curveExtraPad;
@@ -1419,6 +1427,9 @@ async function renderOverlayClipToSpriteData(
   ctx.scale(scaleXFactor, scaleYFactor);
 
   ctx.font = `${fontStyleStr}${fontWeightStr} ${effectiveFontSize}px ${fontFamilyStr}`;
+  if (letterSpacingPx !== 0 && 'letterSpacing' in ctx) {
+    (ctx as unknown as { letterSpacing: string }).letterSpacing = `${letterSpacingPx}px`;
+  }
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
 
@@ -3237,7 +3248,10 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
               expCtx.rotate((totalRotDeg * Math.PI) / 180);
             }
 
-            const rawScale = (interp.scale ?? activeClip.scale ?? 100) * transScale;
+            const rawScale =
+              (interp.scale ?? activeClip.scale ?? 100) *
+              transScale *
+              computeStabilizeCropScale(activeClip.stabilizeLevel);
             const scaleXFactor =
               ((activeClip.uniformScale === false ? activeClip.scaleX ?? rawScale : rawScale) / 100) *
               (activeClip.flipH ? -1 : 1);
@@ -3369,15 +3383,20 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
           const oT = curPip.cropTop || 0;
           const oR = curPip.cropRight || 0;
           const oB = curPip.cropBottom || 0;
-          expCtx.beginPath();
-          expCtx.roundRect(
-            -ovW / 2 + (oL / 100) * ovW,
-            -ovH / 2 + (oT / 100) * ovH,
-            Math.max(12, ovW * (1 - (oL + oR) / 100)),
-            Math.max(12, ovH * (1 - (oT + oB) / 100)),
-            6 * dpiScale
-          );
-          expCtx.clip();
+          const pipX = -ovW / 2 + (oL / 100) * ovW;
+          const pipY = -ovH / 2 + (oT / 100) * ovH;
+          const pipW = Math.max(12, ovW * (1 - (oL + oR) / 100));
+          const pipH = Math.max(12, ovH * (1 - (oT + oB) / 100));
+          const pipRadius = ((curPip.cornerRadius ?? 6) as number) * dpiScale;
+
+          expCtx.save();
+          if (pipRadius > 0.5) {
+            applyPipRoundedCornerClip(expCtx, pipX, pipY, pipW, pipH, pipRadius);
+          } else {
+            expCtx.beginPath();
+            expCtx.rect(pipX, pipY, pipW, pipH);
+            expCtx.clip();
+          }
 
           const ovFilter = buildClipCanvasFilterString(curPip, globalAdjustments);
           if (ovFilter) expCtx.filter = ovFilter;
@@ -3393,6 +3412,20 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
               ) || pSrc
             : pSrc;
           expCtx.drawImage(finalPipSrc, -ovW / 2, -ovH / 2, ovW, ovH);
+          expCtx.restore();
+
+          if ((curPip.borderWidth ?? 0) > 0) {
+            drawPipBorderOutline(
+              expCtx,
+              pipX,
+              pipY,
+              pipW,
+              pipH,
+              pipRadius,
+              (curPip.borderWidth ?? 0) * dpiScale,
+              curPip.borderColor || '#FFFFFF'
+            );
+          }
           expCtx.restore();
         }
 

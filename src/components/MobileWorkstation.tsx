@@ -49,9 +49,11 @@ import {
   Copy,
   Bold,
   Italic,
+  Flag,
 } from 'lucide-react';
 import {
   TimelineClip,
+  TimelineMarker,
   TimelineTrackDef,
   TimelineDragPayload,
   TransitionPresetType,
@@ -141,6 +143,8 @@ export interface MobileWorkstationProps {
   onOpenCropModal: () => void;
   onToggleTrackMute: (trackIdx: number) => void;
   onCaptureCover?: () => void;
+  markers?: TimelineMarker[];
+  onAddMarker?: () => void;
   renderPlayer: (helpers?: { openTextEditor?: (clipId: string) => void }) => React.ReactNode;
   onReorderClips?: (reorderedTrack0Clips: TimelineClip[]) => void;
   onDuplicateClip?: (clipId: string) => void;
@@ -242,6 +246,8 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
   onOpenCropModal,
   onToggleTrackMute,
   onCaptureCover,
+  markers = [],
+  onAddMarker,
   renderPlayer,
   onReorderClips,
   onDuplicateClip,
@@ -2228,8 +2234,46 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
           </button>
         </div>
 
-        {/* Right: Undo, Redo Controls */}
+        {/* Right: Marker, Undo, Redo Controls */}
         <div className="flex items-center gap-1.5">
+          {onAddMarker && (
+            <button
+              type="button"
+              onClick={() => {
+                onAddMarker();
+                triggerHapticFeedback(10);
+                triggerMobileToast(isEn ? 'Added timeline marker' : 'Đã cắm cờ mốc thời gian');
+              }}
+              aria-label="Cắm cờ mốc thời gian"
+              title="Cắm cờ tại Playhead"
+              className={`p-1.5 rounded-md cursor-pointer transition-colors ${
+                isLight ? 'hover:bg-gray-100 text-amber-600' : 'hover:bg-white/10 text-amber-400'
+              }`}
+            >
+              <Flag className="w-3.5 h-3.5" />
+            </button>
+          )}
+          {markers.length > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                const sorted = [...markers].sort((a, b) => a.timeSec - b.timeSec);
+                const next = sorted.find((m) => m.timeSec > playheadSec + 0.08) || sorted[0];
+                if (next) {
+                  onPlayheadChange(next.timeSec);
+                  if (timelineScrollRef.current) {
+                    isProgrammaticScrollRef.current = true;
+                    lastProgrammaticScrollTimeRef.current = Date.now();
+                    timelineScrollRef.current.scrollLeft = Math.round(next.timeSec * pxPerSec);
+                  }
+                }
+              }}
+              title="Nhảy tới Cờ tiếp theo"
+              className="px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-500/40 text-amber-400 font-mono text-[10px] font-bold cursor-pointer"
+            >
+              ⚑{markers.length}
+            </button>
+          )}
           <button
             type="button"
             onClick={() => {
@@ -2318,6 +2362,19 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
             {/* ROW 0: TIMELINE RULER STRIP (00:00 starts at halfWidth) */}
             <div className="h-4 relative border-b border-white/10 select-none">
               {rulerMarks}
+              {markers.map((m) => (
+                <button
+                  key={m.id}
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onPlayheadChange(m.timeSec);
+                  }}
+                  style={{ left: `${halfWidth + m.timeSec * pxPerSec - 4}px` }}
+                  title={m.label || `Mốc ${m.timeSec.toFixed(1)}s`}
+                  className="absolute top-0.5 w-2 h-2 rotate-45 bg-amber-400 border border-black/40 cursor-pointer z-20"
+                />
+              ))}
             </div>
 
             {/* ROW 1: TRACK 0 (VIDEO TRACK) & LEFT RUNWAY (MUTE CLIP + COVER ON 1 ROW) */}

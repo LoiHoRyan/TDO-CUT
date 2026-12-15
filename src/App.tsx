@@ -6496,6 +6496,16 @@ export default function App() {
             }
           }}
           onReorderClips={(newClips) => commitClips(newClips)}
+          markers={markers}
+          onAddMarker={() => {
+            const newMarker: TimelineMarker = {
+              id: `m-${Date.now()}`,
+              timeSec: Number(playheadSec.toFixed(2)),
+              label: `Mốc ${markers.length + 1}`,
+              color: '#F59E0B',
+            };
+            setMarkers((prev) => [...prev, newMarker]);
+          }}
           onDuplicateClip={(clipId) => {
             const target = clips.find((c) => c.id === clipId);
             if (!target) return;

@@ -299,6 +299,7 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
   const [showBeforeAfterSplit, setShowBeforeAfterSplit] = useState(false);
   const [splitComparePercent, setSplitComparePercent] = useState(50);
   const [showScopes, setShowScopes] = useState(false);
+  const [monitorSpeed, setMonitorSpeed] = useState<0.5 | 1 | 1.5 | 2>(1);
   const scopeSampleCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const scopeBarElsRef = useRef<Array<HTMLDivElement | null>>([]);
   const scopeIreLabelRef = useRef<HTMLSpanElement | null>(null);
@@ -630,7 +631,7 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
 
     const voiceFx = activeVideoClip.voiceEffect || activeVideoClip.voiceChanger || 'none';
     const voicePitchMult = voiceFx === 'chipmunk' ? 1.32 : voiceFx === 'deep' ? 0.82 : 1.0;
-    const rate = Math.max(0.25, Math.min(4.0, (curvedBaseSpeed || 1) * voicePitchMult));
+    const rate = Math.max(0.25, Math.min(4.0, (curvedBaseSpeed || 1) * voicePitchMult * monitorSpeed));
     if (Math.abs(vid.playbackRate - rate) > 0.01) {
       vid.playbackRate = rate;
     }
@@ -732,7 +733,7 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
     } else if ((!isPlaying && !isExportPlaying || activeVideoClip.reversed || isFrozen) && !vid.paused) {
       vid.pause();
     }
-  }, [playheadSec, isPlaying, activeVideoClip, videoTrackMuted]);
+  }, [playheadSec, isPlaying, activeVideoClip, videoTrackMuted, monitorSpeed, trackMutedMap, soloTrackIdx]);
 
   // Ambient animation loop removed: stickers and flags are clean and static for maximum performance
 
@@ -757,7 +758,7 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
     const elapsed = Math.max(0, playheadSec - activeAudioClip.startTime);
     const audioVoiceFx = activeAudioClip.voiceEffect || activeAudioClip.voiceChanger || 'none';
     const audioPitchMult = audioVoiceFx === 'chipmunk' ? 1.32 : audioVoiceFx === 'deep' ? 0.82 : 1.0;
-    const rate = Math.max(0.25, Math.min(4.0, (activeAudioClip.speed || 1) * audioPitchMult));
+    const rate = Math.max(0.25, Math.min(4.0, (activeAudioClip.speed || 1) * audioPitchMult * monitorSpeed));
     if (Math.abs(aud.playbackRate - rate) > 0.01) {
       aud.playbackRate = rate;
     }
@@ -794,7 +795,7 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
     } else if (!isPlaying && !aud.paused) {
       aud.pause();
     }
-  }, [playheadSec, isPlaying, activeAudioClip, activeSubtitleClip, audioTrackMuted, loadedAudioUrl]);
+  }, [playheadSec, isPlaying, activeAudioClip, activeSubtitleClip, audioTrackMuted, loadedAudioUrl, monitorSpeed, trackMutedMap, soloTrackIdx]);
 
   // Multi-Track Secondary Audio Pool: plays all simultaneous audio/TTS tracks (e.g. background music + Track 7 TTS) in sync
   const extraAudioPoolRef = useRef<Map<string, HTMLAudioElement>>(new Map());
@@ -862,7 +863,7 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
       );
       el.muted = Boolean(isClipTrackMuted || clip.muted || clipVol <= 0.001);
       el.volume = Math.max(0, Math.min(1, clipVol));
-      el.playbackRate = Math.max(0.25, Math.min(4.0, speed * voicePitchMult));
+      el.playbackRate = Math.max(0.25, Math.min(4.0, speed * voicePitchMult * monitorSpeed));
       try {
         (el as HTMLMediaElement & { preservesPitch?: boolean }).preservesPitch =
           clip.keepPitch !== false && vFx === 'none';
@@ -886,7 +887,7 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
         el.pause();
       }
     });
-  }, [playheadSec, isPlaying, activeClipsAtPlayhead, activeAudioClip?.id, audioTrackMuted]);
+  }, [playheadSec, isPlaying, activeClipsAtPlayhead, activeAudioClip?.id, audioTrackMuted, monitorSpeed, trackMutedMap, soloTrackIdx]);
 
   useEffect(() => {
     const pool = extraAudioPoolRef.current;
@@ -3997,8 +3998,24 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
           </button>
         </div>
 
-        {/* Right: Player Zoom (Fit/100%/200%), Preview Quality, Expanded 10-Format Aspect Ratio & Fullscreen */}
+        {/* Right: Monitor Speed (0.5x-2x), Player Zoom, Preview Quality, Aspect Ratio & Fullscreen */}
         <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => {
+              const order = [0.5, 1, 1.5, 2] as const;
+              const next = order[(order.indexOf(monitorSpeed) + 1) % order.length];
+              setMonitorSpeed(next);
+            }}
+            title="Tốc độ xem thử trên Player (0.5x / 1x / 1.5x / 2x - không làm đổi dữ liệu clip)"
+            className={`px-1.5 py-0.5 text-[10px] font-mono font-semibold rounded border cursor-pointer transition-colors ${
+              monitorSpeed !== 1
+                ? 'bg-[#00CAE0]/20 border-[#00CAE0] text-[#00CAE0]'
+                : 'bg-[#1C1D22] border-[#2A2C34] text-[#9CA3AF] hover:text-white'
+            }`}
+          >
+            {monitorSpeed}x
+          </button>
           {/* Player Zoom Selector */}
           <div className="relative">
             <button

@@ -48,6 +48,17 @@ export interface PostgresStatus {
   error?: string;
 }
 
+export class DbNotConfiguredError extends Error {
+  readonly code = 'DB_NOT_CONFIGURED';
+
+  constructor(
+    message: string = 'PostgreSQL database is not configured (set POSTGRES_URL or DATABASE_URL).'
+  ) {
+    super(message);
+    this.name = 'DbNotConfiguredError';
+  }
+}
+
 let pool: Pool | null = null;
 let poolConnKey = '';
 let schemaInitPromise: Promise<boolean> | null = null;
@@ -64,6 +75,7 @@ export function resolveDatabaseConnectionInfo(): {
     process.env.POSTGRES_URL,
     process.env.DATABASE_URL,
     process.env.POSTGRES_PRISMA_URL,
+    process.env.POSTGRES_URL_NON_POOLING,
     process.env.NEON_DATABASE_URL,
     process.env.PG_CONNECTION_STRING,
   ].filter((v): v is string => typeof v === 'string' && v.trim().length > 0);
@@ -95,7 +107,7 @@ export function resolveDatabaseConnectionInfo(): {
   }
 
   return {
-    connectionString: 'postgresql://postgres:postgres@localhost:5432/tdocut_db',
+    connectionString: '',
     configured: false,
     provider: 'unconfigured',
   };
@@ -105,7 +117,10 @@ export function resolveDatabaseConnectionInfo(): {
  * Configure and initialize PostgreSQL Connection Pool (Serverless-safe)
  */
 export function getPostgresPool(): Pool {
-  const { connectionString } = resolveDatabaseConnectionInfo();
+  const { connectionString, configured } = resolveDatabaseConnectionInfo();
+  if (!configured || !connectionString) {
+    throw new DbNotConfiguredError();
+  }
   if (pool && poolConnKey === connectionString) return pool;
 
   const isServerless = Boolean(process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME);
@@ -178,9 +193,13 @@ CREATE INDEX IF NOT EXISTS idx_project_snapshots_pid ON project_snapshots (proje
  * Initialize PostgreSQL Schema safely (idempotent across serverless invocations)
  */
 export async function initPostgresDatabase(force: boolean = false): Promise<boolean> {
-  const { configured } = resolveDatabaseConnectionInfo();
-  if (!configured && process.env.VERCEL) {
+  const { configured, connectionString } = resolveDatabaseConnectionInfo();
+  if (!configured || !connectionString) {
+    schemaInitPromise = null;
     return false;
+  }
+  if (poolConnKey && poolConnKey !== connectionString) {
+    schemaInitPromise = null;
   }
   if (!force && schemaInitPromise) {
     return schemaInitPromise;
@@ -211,10 +230,40 @@ export async function initPostgresDatabase(force: boolean = false): Promise<bool
 }
 
 /**
+ * Fast-fail guard ensuring PostgreSQL is configured and initialized before running queries.
+ */
+export async function ensureDbReady(): Promise<Pool> {
+  const { configured } = resolveDatabaseConnectionInfo();
+  if (!configured) {
+    throw new DbNotConfiguredError();
+  }
+  const ready = await initPostgresDatabase();
+  if (!ready) {
+    throw new Error('PostgreSQL database connection unavailable');
+  }
+  return getPostgresPool();
+}
+
+/**
  * Check Current PostgreSQL / Neon Connection Health
  */
 export async function getPostgresStatus(): Promise<PostgresStatus> {
   const { connectionString, configured, provider } = resolveDatabaseConnectionInfo();
+  if (!configured || !connectionString) {
+    return {
+      connected: false,
+      configured: false,
+      engine: 'postgresql',
+      provider: 'unconfigured',
+      host: 'none',
+      database: 'none',
+      poolSize: 0,
+      message: process.env.VERCEL
+        ? 'No POSTGRES_URL or DATABASE_URL configured on Vercel; connect Neon Postgres in Vercel Storage.'
+        : 'No POSTGRES_URL or DATABASE_URL configured; connect Neon Postgres or set DATABASE_URL.',
+    };
+  }
+
   let host = 'localhost';
   let dbName = 'tdocut_db';
 
@@ -224,19 +273,6 @@ export async function getPostgresStatus(): Promise<PostgresStatus> {
     dbName = url.pathname.replace(/^\//, '') || 'tdocut_db';
   } catch {
     // Ignore URL parse error
-  }
-
-  if (!configured && process.env.VERCEL) {
-    return {
-      connected: false,
-      configured: false,
-      engine: 'postgresql',
-      provider: 'unconfigured',
-      host: 'none',
-      database: 'none',
-      poolSize: 0,
-      message: 'No POSTGRES_URL or DATABASE_URL configured on Vercel; connect Neon Postgres in Vercel Storage.',
-    };
   }
 
   const p = getPostgresPool();
@@ -309,8 +345,7 @@ function mapProjectRow(r: any): DbProjectRecord {
  * Retrieve All Projects from PostgreSQL
  */
 export async function getAllProjectsFromDb(): Promise<DbProjectRecord[]> {
-  await initPostgresDatabase();
-  const p = getPostgresPool();
+  const p = await ensureDbReady();
   const res = await p.query(`
     SELECT
       id,
@@ -335,8 +370,7 @@ export async function getAllProjectsFromDb(): Promise<DbProjectRecord[]> {
  * Retrieve Single Project by ID from PostgreSQL
  */
 export async function getProjectByIdFromDb(id: string): Promise<DbProjectRecord | null> {
-  await initPostgresDatabase();
-  const p = getPostgresPool();
+  const p = await ensureDbReady();
   const res = await p.query(
     `
     SELECT
@@ -362,16 +396,16 @@ export async function getProjectByIdFromDb(id: string): Promise<DbProjectRecord 
 }
 
 /**
- * Save or Update (Upsert) Project in PostgreSQL
+ * Save or Update (Upsert) Project in PostgreSQL with atomic version increment
  */
-export async function upsertProjectToDb(proj: DbProjectRecord): Promise<void> {
-  await initPostgresDatabase();
-  const p = getPostgresPool();
+export async function upsertProjectToDb(proj: DbProjectRecord): Promise<number> {
+  const p = await ensureDbReady();
   const clipsJson = JSON.stringify(Array.isArray(proj.clips) ? proj.clips : []);
   const metadataJson = JSON.stringify(proj.metadata && typeof proj.metadata === 'object' ? proj.metadata : {});
   const now = new Date().toISOString();
+  const initialVersion = Math.max(1, Math.floor(Number(proj.version) || 1));
 
-  await p.query(
+  const res = await p.query(
     `
     INSERT INTO projects (
       id,
@@ -395,7 +429,8 @@ export async function upsertProjectToDb(proj: DbProjectRecord): Promise<void> {
       metadata = EXCLUDED.metadata,
       thumbnail_url = EXCLUDED.thumbnail_url,
       is_deleted_in_trash = EXCLUDED.is_deleted_in_trash,
-      version = EXCLUDED.version;
+      version = projects.version + 1
+    RETURNING version;
   `,
     [
       proj.id,
@@ -408,17 +443,18 @@ export async function upsertProjectToDb(proj: DbProjectRecord): Promise<void> {
       metadataJson,
       proj.thumbnailUrl || null,
       Boolean(proj.isDeletedInTrash),
-      Number(proj.version) || 1,
+      initialVersion,
     ]
   );
+
+  return Number(res.rows[0]?.version ?? initialVersion);
 }
 
 /**
  * Permanently Delete Project from PostgreSQL
  */
 export async function deleteProjectFromDb(id: string): Promise<void> {
-  await initPostgresDatabase();
-  const p = getPostgresPool();
+  const p = await ensureDbReady();
   await p.query('DELETE FROM projects WHERE id = $1', [id]);
 }
 
@@ -426,8 +462,7 @@ export async function deleteProjectFromDb(id: string): Promise<void> {
  * Move to Trash or Restore Project in PostgreSQL
  */
 export async function setProjectTrashStatusInDb(id: string, isDeleted: boolean): Promise<void> {
-  await initPostgresDatabase();
-  const p = getPostgresPool();
+  const p = await ensureDbReady();
   await p.query(
     'UPDATE projects SET is_deleted_in_trash = $2, updated_at = NOW() WHERE id = $1',
     [id, isDeleted]
@@ -460,9 +495,10 @@ export async function duplicateProjectInDb(
     updatedAt: now,
     clips: duplicatedClips,
     isDeletedInTrash: false,
+    version: 1,
   };
 
-  await upsertProjectToDb(newRecord);
+  newRecord.version = await upsertProjectToDb(newRecord);
   return newRecord;
 }
 
@@ -470,8 +506,7 @@ export async function duplicateProjectInDb(
  * Persistent Studio Settings CRUD (app_settings table)
  */
 export async function getAllSettingsFromDb(): Promise<Record<string, any>> {
-  await initPostgresDatabase();
-  const p = getPostgresPool();
+  const p = await ensureDbReady();
   const res = await p.query('SELECT key, value FROM app_settings ORDER BY key ASC');
   const out: Record<string, any> = {};
   for (const row of res.rows) {
@@ -481,15 +516,13 @@ export async function getAllSettingsFromDb(): Promise<Record<string, any>> {
 }
 
 export async function getSettingFromDb(key: string): Promise<any | null> {
-  await initPostgresDatabase();
-  const p = getPostgresPool();
+  const p = await ensureDbReady();
   const res = await p.query('SELECT value FROM app_settings WHERE key = $1', [key]);
   return res.rows.length > 0 ? res.rows[0].value : null;
 }
 
 export async function upsertSettingToDb(key: string, value: any): Promise<void> {
-  await initPostgresDatabase();
-  const p = getPostgresPool();
+  const p = await ensureDbReady();
   await p.query(
     `
     INSERT INTO app_settings (key, value, updated_at)
@@ -503,8 +536,7 @@ export async function upsertSettingToDb(key: string, value: any): Promise<void> 
 }
 
 export async function saveProjectSnapshotInDb(snapshot: Omit<DbSnapshotRecord, 'createdAt'>): Promise<void> {
-  await initPostgresDatabase();
-  const p = getPostgresPool();
+  const p = await ensureDbReady();
   await p.query(
     `
     INSERT INTO project_snapshots (id, project_id, label, source, clips)
@@ -519,8 +551,7 @@ export async function saveProjectSnapshotInDb(snapshot: Omit<DbSnapshotRecord, '
 }
 
 export async function getProjectSnapshotsFromDb(projectId: string, limit: number = 20): Promise<DbSnapshotRecord[]> {
-  await initPostgresDatabase();
-  const p = getPostgresPool();
+  const p = await ensureDbReady();
   const res = await p.query(
     `
     SELECT

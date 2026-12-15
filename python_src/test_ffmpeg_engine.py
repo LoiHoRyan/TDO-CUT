@@ -153,6 +153,23 @@ class FFmpegEngineTests(unittest.TestCase):
         cfr_flags = FFmpegRenderEngine.build_cfr_video_flags("libx264", 30, "14M")
         self.assertEqual(cfr_flags, ["-c:v", "libx264", "-r", "30", "-vsync", "cfr", "-b:v", "14M", "-pix_fmt", "yuv420p"])
 
+    def test_clip_clone_motif_and_diff_metadata(self) -> None:
+        clip = ClipData(
+            clip_id="m1",
+            name="Motif:lower_third",
+            file_path="",
+            track_index=2,
+            start_time=1.0,
+            duration=3.0,
+            subtitle_text="TDO CUT",
+        )
+        setattr(clip, "motif_preset", "lower_third")
+        setattr(clip, "diff_status", "added")
+        cloned = clip.clone_with(duration=4.5)
+        self.assertEqual(getattr(cloned, "motif_preset", ""), "lower_third")
+        self.assertEqual(getattr(cloned, "diff_status", ""), "added")
+        self.assertEqual(cloned.duration, 4.5)
+
 
 if __name__ == "__main__":
     unittest.main()

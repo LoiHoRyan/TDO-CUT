@@ -79,6 +79,8 @@ class ClipData:
     eq_mid_db: float = 0.0
     eq_high_db: float = 0.0
     stabilize_level: str = "none"
+    motif_preset: str = ""
+    diff_status: str = ""     # '', 'added', 'modified', 'removed'
 
     @property
     def end_time(self) -> float:
@@ -109,9 +111,22 @@ class ClipData:
             "eq_mid_db": self.eq_mid_db,
             "eq_high_db": self.eq_high_db,
             "stabilize_level": self.stabilize_level,
+            "motif_preset": self.motif_preset,
+            "diff_status": self.diff_status,
         }
         data.update(kwargs)
         return ClipData(**data)
+
+
+@dataclass
+class TimelineTackMarker:
+    """Ruler pin marker placed by AI Director or reviewer for cut/note approval."""
+
+    tack_id: str
+    time_sec: float
+    label: str
+    note: str = ""
+    status: str = "open"  # open | approved | dismissed
 
 
 # ============================================================================

@@ -1,0 +1,39 @@
+name: TDO CUT Studio CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  web-and-python:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+
+      - name: Install web dependencies
+        run: npm ci
+
+      - name: TypeScript typecheck
+        run: npm run lint
+
+      - name: Run Web, MCP & E2E unit suites
+        run: npm test
+
+      - name: Build Vite SPA bundle
+        run: npm run build
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Compile and test Python FFmpeg engine
+        run: |
+          python -m py_compile python_src/ffmpeg_engine.py python_src/timeline_widget.py python_src/ui_main_window.py python_src/test_ffmpeg_engine.py
+          python -m unittest discover -s python_src -v

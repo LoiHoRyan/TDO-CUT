@@ -443,7 +443,7 @@ class FFmpegRenderEngine:
                 v_flags = (
                     ["-c:v", "copy"]
                     if can_stream_copy
-                    else ["-c:v", vcodec, "-b:v", "14M", "-pix_fmt", "yuv420p"]
+                    else FFmpegRenderEngine.build_cfr_video_flags(vcodec)
                 )
                 a_flags = (
                     ["-c:a", "copy"]
@@ -674,3 +674,9 @@ class FFmpegRenderEngine:
             else:
                 chunks.append(buf)
         return [" ".join(c) for c in chunks]
+
+    @staticmethod
+    def build_cfr_video_flags(vcodec: str = "libx264", fps: int = 30, bitrate: str = "14M") -> List[str]:
+        """Build constant-frame-rate video encoder flags preventing 0.8s startup stalls."""
+        safe_fps = max(1, int(fps))
+        return ["-c:v", vcodec, "-r", str(safe_fps), "-vsync", "cfr", "-b:v", bitrate, "-pix_fmt", "yuv420p"]

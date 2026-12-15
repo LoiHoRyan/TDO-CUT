@@ -1,9 +1,8 @@
 -- ============================================================================
--- TDO-CUT Studio — PostgreSQL Database Schema
--- High-Performance Persistent Storage for Projects, Timelines & Metadata
+-- TDO-CUT Studio — PostgreSQL / Neon Serverless Schema
+-- Persistent storage for projects, timeline revisions, AI tacks & studio settings
 -- ============================================================================
 
--- Create table for storing video editing projects
 CREATE TABLE IF NOT EXISTS projects (
   id VARCHAR(255) PRIMARY KEY,
   name VARCHAR(255) NOT NULL,
@@ -12,23 +11,34 @@ CREATE TABLE IF NOT EXISTS projects (
   aspect_ratio VARCHAR(32) NOT NULL DEFAULT '16:9',
   duration_sec NUMERIC(10, 3) NOT NULL DEFAULT 0,
   clips JSONB NOT NULL DEFAULT '[]'::jsonb,
+  metadata JSONB NOT NULL DEFAULT '{}'::jsonb,
   thumbnail_url TEXT,
   is_deleted_in_trash BOOLEAN NOT NULL DEFAULT FALSE,
   version INT NOT NULL DEFAULT 1
 );
 
--- Optimize project lookups by last modified date (Home launcher sorting)
+ALTER TABLE projects
+  ADD COLUMN IF NOT EXISTS metadata JSONB NOT NULL DEFAULT '{}'::jsonb;
+
 CREATE INDEX IF NOT EXISTS idx_projects_updated_at ON projects (updated_at DESC);
-
--- Optimize active projects vs trash filtering
 CREATE INDEX IF NOT EXISTS idx_projects_is_deleted ON projects (is_deleted_in_trash);
-
--- High-performance GIN index for JSONB clip queries (searching audio tracks, visual effects, text subtitles)
 CREATE INDEX IF NOT EXISTS idx_projects_clips_gin ON projects USING gin (clips);
 
--- Optional table for persistent Studio system settings and preferences
+-- Persistent workspace settings & non-secret preferences
 CREATE TABLE IF NOT EXISTS app_settings (
   key VARCHAR(128) PRIMARY KEY,
-  value JSONB NOT NULL,
+  value JSONB NOT NULL DEFAULT '{}'::jsonb,
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+-- Project revision snapshots (supports Timeline Diff checkpoints across devices)
+CREATE TABLE IF NOT EXISTS project_snapshots (
+  id VARCHAR(255) PRIMARY KEY,
+  project_id VARCHAR(255) NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  label VARCHAR(255) NOT NULL DEFAULT 'Checkpoint',
+  source VARCHAR(64) NOT NULL DEFAULT 'manual',
+  clips JSONB NOT NULL DEFAULT '[]'::jsonb,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_project_snapshots_pid ON project_snapshots (project_id, created_at DESC);

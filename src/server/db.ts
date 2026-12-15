@@ -5,6 +5,14 @@
 
 import { Pool, PoolConfig } from 'pg';
 
+export interface DbProjectMetadata {
+  tacks?: any[];
+  aiHistory?: any[];
+  customFonts?: string[];
+  workspacePath?: string;
+  [key: string]: any;
+}
+
 export interface DbProjectRecord {
   id: string;
   name: string;
@@ -13,14 +21,26 @@ export interface DbProjectRecord {
   aspectRatio: string;
   durationSec: number;
   clips: any[];
+  metadata?: DbProjectMetadata;
   thumbnailUrl?: string;
   isDeletedInTrash?: boolean;
   version: number;
 }
 
+export interface DbSnapshotRecord {
+  id: string;
+  projectId: string;
+  label: string;
+  source: string;
+  clips: any[];
+  createdAt: string;
+}
+
 export interface PostgresStatus {
   connected: boolean;
+  configured: boolean;
   engine: 'postgresql';
+  provider: 'neon' | 'supabase' | 'docker-postgres' | 'custom-postgres' | 'unconfigured';
   host: string;
   database: string;
   poolSize: number;
@@ -29,31 +49,90 @@ export interface PostgresStatus {
 }
 
 let pool: Pool | null = null;
+let poolConnKey = '';
+let schemaInitPromise: Promise<boolean> | null = null;
 
 /**
- * Configure and initialize PostgreSQL Connection Pool
+ * Resolve database connection string from standard Vercel/Neon/Postgres env vars.
+ */
+export function resolveDatabaseConnectionInfo(): {
+  connectionString: string;
+  configured: boolean;
+  provider: PostgresStatus['provider'];
+} {
+  const candidates = [
+    process.env.POSTGRES_URL,
+    process.env.DATABASE_URL,
+    process.env.POSTGRES_PRISMA_URL,
+    process.env.NEON_DATABASE_URL,
+    process.env.PG_CONNECTION_STRING,
+  ].filter((v): v is string => typeof v === 'string' && v.trim().length > 0);
+
+  if (candidates.length > 0) {
+    const conn = candidates[0].trim();
+    const lower = conn.toLowerCase();
+    const provider: PostgresStatus['provider'] = lower.includes('neon.tech')
+      ? 'neon'
+      : lower.includes('supabase')
+      ? 'supabase'
+      : lower.includes('postgres:5432') || lower.includes('localhost') || lower.includes('127.0.0.1')
+      ? 'docker-postgres'
+      : 'custom-postgres';
+    return { connectionString: conn, configured: true, provider };
+  }
+
+  if (process.env.PGHOST && process.env.PGUSER && process.env.PGDATABASE) {
+    const user = encodeURIComponent(process.env.PGUSER);
+    const pass = process.env.PGPASSWORD ? `:${encodeURIComponent(process.env.PGPASSWORD)}` : '';
+    const port = process.env.PGPORT || '5432';
+    const host = process.env.PGHOST;
+    const db = process.env.PGDATABASE;
+    return {
+      connectionString: `postgresql://${user}${pass}@${host}:${port}/${db}`,
+      configured: true,
+      provider: host.includes('neon.tech') ? 'neon' : 'custom-postgres',
+    };
+  }
+
+  return {
+    connectionString: 'postgresql://postgres:postgres@localhost:5432/tdocut_db',
+    configured: false,
+    provider: 'unconfigured',
+  };
+}
+
+/**
+ * Configure and initialize PostgreSQL Connection Pool (Serverless-safe)
  */
 export function getPostgresPool(): Pool {
-  if (pool) return pool;
+  const { connectionString } = resolveDatabaseConnectionInfo();
+  if (pool && poolConnKey === connectionString) return pool;
 
-  const connectionString =
-    process.env.DATABASE_URL ||
-    process.env.PG_CONNECTION_STRING ||
-    'postgresql://postgres:postgres@localhost:5432/tdocut_db';
+  const isServerless = Boolean(process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME);
+  const needsSsl =
+    process.env.PGSSL === 'true' ||
+    connectionString.includes('sslmode=require') ||
+    connectionString.includes('sslmode=verify-full') ||
+    connectionString.includes('neon.tech') ||
+    connectionString.includes('supabase.com') ||
+    connectionString.includes('rds.amazonaws.com');
 
   const config: PoolConfig = {
     connectionString,
-    max: 10,
-    idleTimeoutMillis: 30000,
-    connectionTimeoutMillis: 5000,
+    max: isServerless ? 3 : 10,
+    idleTimeoutMillis: isServerless ? 10000 : 30000,
+    connectionTimeoutMillis: 6000,
   };
 
-  // Enable SSL if connecting to remote cloud databases (Neon, Supabase, Render, AWS RDS)
-  if (process.env.PGSSL === 'true' || connectionString.includes('sslmode=require')) {
+  if (needsSsl) {
     config.ssl = { rejectUnauthorized: false };
   }
 
+  if (pool) {
+    pool.end().catch(() => {});
+  }
   pool = new Pool(config);
+  poolConnKey = connectionString;
 
   pool.on('error', (err) => {
     console.warn('[PostgreSQL Pool Warning]:', err.message);
@@ -62,95 +141,175 @@ export function getPostgresPool(): Pool {
   return pool;
 }
 
+const SCHEMA_SQL = `
+CREATE TABLE IF NOT EXISTS projects (
+  id VARCHAR(255) PRIMARY KEY,
+  name VARCHAR(255) NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  aspect_ratio VARCHAR(32) NOT NULL DEFAULT '16:9',
+  duration_sec NUMERIC(10, 3) NOT NULL DEFAULT 0,
+  clips JSONB NOT NULL DEFAULT '[]'::jsonb,
+  metadata JSONB NOT NULL DEFAULT '{}'::jsonb,
+  thumbnail_url TEXT,
+  is_deleted_in_trash BOOLEAN NOT NULL DEFAULT FALSE,
+  version INT NOT NULL DEFAULT 1
+);
+ALTER TABLE projects ADD COLUMN IF NOT EXISTS metadata JSONB NOT NULL DEFAULT '{}'::jsonb;
+CREATE INDEX IF NOT EXISTS idx_projects_updated_at ON projects (updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_projects_is_deleted ON projects (is_deleted_in_trash);
+CREATE TABLE IF NOT EXISTS app_settings (
+  key VARCHAR(128) PRIMARY KEY,
+  value JSONB NOT NULL DEFAULT '{}'::jsonb,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE TABLE IF NOT EXISTS project_snapshots (
+  id VARCHAR(255) PRIMARY KEY,
+  project_id VARCHAR(255) NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  label VARCHAR(255) NOT NULL DEFAULT 'Checkpoint',
+  source VARCHAR(64) NOT NULL DEFAULT 'manual',
+  clips JSONB NOT NULL DEFAULT '[]'::jsonb,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_project_snapshots_pid ON project_snapshots (project_id, created_at DESC);
+`;
+
 /**
- * Initialize PostgreSQL Schema on Server Startup
+ * Initialize PostgreSQL Schema safely (idempotent across serverless invocations)
  */
-export async function initPostgresDatabase(): Promise<boolean> {
-  const p = getPostgresPool();
-  try {
-    const client = await p.connect();
-    try {
-      await client.query(`
-        CREATE TABLE IF NOT EXISTS projects (
-          id VARCHAR(255) PRIMARY KEY,
-          name VARCHAR(255) NOT NULL,
-          created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-          updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-          aspect_ratio VARCHAR(32) NOT NULL DEFAULT '16:9',
-          duration_sec NUMERIC(10, 3) NOT NULL DEFAULT 0,
-          clips JSONB NOT NULL DEFAULT '[]'::jsonb,
-          thumbnail_url TEXT,
-          is_deleted_in_trash BOOLEAN NOT NULL DEFAULT FALSE,
-          version INT NOT NULL DEFAULT 1
-        );
-        CREATE INDEX IF NOT EXISTS idx_projects_updated_at ON projects (updated_at DESC);
-        CREATE INDEX IF NOT EXISTS idx_projects_is_deleted ON projects (is_deleted_in_trash);
-        CREATE TABLE IF NOT EXISTS app_settings (
-          key VARCHAR(128) PRIMARY KEY,
-          value JSONB NOT NULL,
-          updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-        );
-      `);
-      console.log('✅ [PostgreSQL] Connected and initialized "projects" table successfully!');
-      return true;
-    } finally {
-      client.release();
-    }
-  } catch (err: any) {
-    console.warn(
-      '⚠️ [PostgreSQL Notice]: Could not connect to PostgreSQL database (' +
-        err.message +
-        '). The server will operate with fallback local project storage until PostgreSQL is available.'
-    );
+export async function initPostgresDatabase(force: boolean = false): Promise<boolean> {
+  const { configured } = resolveDatabaseConnectionInfo();
+  if (!configured && process.env.VERCEL) {
     return false;
   }
+  if (!force && schemaInitPromise) {
+    return schemaInitPromise;
+  }
+
+  schemaInitPromise = (async () => {
+    const p = getPostgresPool();
+    try {
+      const client = await p.connect();
+      try {
+        await client.query(SCHEMA_SQL);
+        return true;
+      } finally {
+        client.release();
+      }
+    } catch (err: any) {
+      schemaInitPromise = null;
+      console.warn(
+        '[PostgreSQL Notice]: Could not connect to PostgreSQL database (' +
+          (err?.message || 'unknown error') +
+          '). Using fallback local project storage until PostgreSQL is available.'
+      );
+      return false;
+    }
+  })();
+
+  return schemaInitPromise;
 }
 
 /**
- * Check Current PostgreSQL Connection Health
+ * Check Current PostgreSQL / Neon Connection Health
  */
 export async function getPostgresStatus(): Promise<PostgresStatus> {
-  const p = getPostgresPool();
-  const connStr = process.env.DATABASE_URL || 'postgresql://localhost:5432/tdocut_db';
+  const { connectionString, configured, provider } = resolveDatabaseConnectionInfo();
   let host = 'localhost';
   let dbName = 'tdocut_db';
 
   try {
-    const url = new URL(connStr.replace('postgresql://', 'http://'));
+    const url = new URL(connectionString.replace(/^postgres(ql)?:\/\//i, 'http://'));
     host = url.hostname;
     dbName = url.pathname.replace(/^\//, '') || 'tdocut_db';
   } catch {
     // Ignore URL parse error
   }
 
+  if (!configured && process.env.VERCEL) {
+    return {
+      connected: false,
+      configured: false,
+      engine: 'postgresql',
+      provider: 'unconfigured',
+      host: 'none',
+      database: 'none',
+      poolSize: 0,
+      message: 'No POSTGRES_URL or DATABASE_URL configured on Vercel; connect Neon Postgres in Vercel Storage.',
+    };
+  }
+
+  const p = getPostgresPool();
   try {
+    const ready = await initPostgresDatabase();
+    if (!ready) {
+      throw new Error('Schema initialization failed');
+    }
     const client = await p.connect();
-    client.release();
+    try {
+      await client.query('SELECT 1');
+    } finally {
+      client.release();
+    }
     return {
       connected: true,
+      configured,
       engine: 'postgresql',
+      provider,
       host,
       database: dbName,
       poolSize: p.totalCount,
-      message: 'PostgreSQL database connected and operational.',
+      message:
+        provider === 'neon'
+          ? 'Neon PostgreSQL serverless database connected.'
+          : 'PostgreSQL database connected and operational.',
     };
   } catch (err: any) {
     return {
       connected: false,
+      configured,
       engine: 'postgresql',
+      provider,
       host,
       database: dbName,
       poolSize: 0,
-      message: 'PostgreSQL database disconnected: ' + err.message,
-      error: err.message,
+      message: 'PostgreSQL database disconnected: ' + (err?.message || 'error'),
+      error: err?.message,
     };
   }
+}
+
+function mapProjectRow(r: any): DbProjectRecord {
+  const parseJson = (val: any, fallback: any) => {
+    if (typeof val === 'string') {
+      try {
+        return JSON.parse(val);
+      } catch {
+        return fallback;
+      }
+    }
+    return val ?? fallback;
+  };
+  return {
+    id: String(r.id),
+    name: String(r.name),
+    createdAt: new Date(r.createdAt).toISOString(),
+    updatedAt: new Date(r.updatedAt).toISOString(),
+    aspectRatio: String(r.aspectRatio || '16:9'),
+    durationSec: Number(r.durationSec || 0),
+    clips: parseJson(r.clips, []),
+    metadata: parseJson(r.metadata, {}),
+    thumbnailUrl: r.thumbnailUrl || undefined,
+    isDeletedInTrash: Boolean(r.isDeletedInTrash),
+    version: Number(r.version || 1),
+  };
 }
 
 /**
  * Retrieve All Projects from PostgreSQL
  */
 export async function getAllProjectsFromDb(): Promise<DbProjectRecord[]> {
+  await initPostgresDatabase();
   const p = getPostgresPool();
   const res = await p.query(`
     SELECT
@@ -161,6 +320,7 @@ export async function getAllProjectsFromDb(): Promise<DbProjectRecord[]> {
       aspect_ratio AS "aspectRatio",
       duration_sec::float AS "durationSec",
       clips,
+      metadata,
       thumbnail_url AS "thumbnailUrl",
       is_deleted_in_trash AS "isDeletedInTrash",
       version
@@ -168,18 +328,14 @@ export async function getAllProjectsFromDb(): Promise<DbProjectRecord[]> {
     ORDER BY updated_at DESC;
   `);
 
-  return res.rows.map((r) => ({
-    ...r,
-    createdAt: new Date(r.createdAt).toISOString(),
-    updatedAt: new Date(r.updatedAt).toISOString(),
-    clips: typeof r.clips === 'string' ? JSON.parse(r.clips) : r.clips || [],
-  }));
+  return res.rows.map(mapProjectRow);
 }
 
 /**
  * Retrieve Single Project by ID from PostgreSQL
  */
 export async function getProjectByIdFromDb(id: string): Promise<DbProjectRecord | null> {
+  await initPostgresDatabase();
   const p = getPostgresPool();
   const res = await p.query(
     `
@@ -191,6 +347,7 @@ export async function getProjectByIdFromDb(id: string): Promise<DbProjectRecord 
       aspect_ratio AS "aspectRatio",
       duration_sec::float AS "durationSec",
       clips,
+      metadata,
       thumbnail_url AS "thumbnailUrl",
       is_deleted_in_trash AS "isDeletedInTrash",
       version
@@ -201,21 +358,17 @@ export async function getProjectByIdFromDb(id: string): Promise<DbProjectRecord 
   );
 
   if (res.rows.length === 0) return null;
-  const r = res.rows[0];
-  return {
-    ...r,
-    createdAt: new Date(r.createdAt).toISOString(),
-    updatedAt: new Date(r.updatedAt).toISOString(),
-    clips: typeof r.clips === 'string' ? JSON.parse(r.clips) : r.clips || [],
-  };
+  return mapProjectRow(res.rows[0]);
 }
 
 /**
  * Save or Update (Upsert) Project in PostgreSQL
  */
 export async function upsertProjectToDb(proj: DbProjectRecord): Promise<void> {
+  await initPostgresDatabase();
   const p = getPostgresPool();
-  const clipsJson = JSON.stringify(proj.clips || []);
+  const clipsJson = JSON.stringify(Array.isArray(proj.clips) ? proj.clips : []);
+  const metadataJson = JSON.stringify(proj.metadata && typeof proj.metadata === 'object' ? proj.metadata : {});
   const now = new Date().toISOString();
 
   await p.query(
@@ -228,16 +381,18 @@ export async function upsertProjectToDb(proj: DbProjectRecord): Promise<void> {
       aspect_ratio,
       duration_sec,
       clips,
+      metadata,
       thumbnail_url,
       is_deleted_in_trash,
       version
-    ) VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8, $9, $10)
+    ) VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8::jsonb, $9, $10, $11)
     ON CONFLICT (id) DO UPDATE SET
       name = EXCLUDED.name,
       updated_at = EXCLUDED.updated_at,
       aspect_ratio = EXCLUDED.aspect_ratio,
       duration_sec = EXCLUDED.duration_sec,
       clips = EXCLUDED.clips,
+      metadata = EXCLUDED.metadata,
       thumbnail_url = EXCLUDED.thumbnail_url,
       is_deleted_in_trash = EXCLUDED.is_deleted_in_trash,
       version = EXCLUDED.version;
@@ -248,11 +403,12 @@ export async function upsertProjectToDb(proj: DbProjectRecord): Promise<void> {
       proj.createdAt || now,
       now,
       proj.aspectRatio || '16:9',
-      proj.durationSec || 0,
+      Number(proj.durationSec) || 0,
       clipsJson,
+      metadataJson,
       proj.thumbnailUrl || null,
       Boolean(proj.isDeletedInTrash),
-      proj.version || 1,
+      Number(proj.version) || 1,
     ]
   );
 }
@@ -261,6 +417,7 @@ export async function upsertProjectToDb(proj: DbProjectRecord): Promise<void> {
  * Permanently Delete Project from PostgreSQL
  */
 export async function deleteProjectFromDb(id: string): Promise<void> {
+  await initPostgresDatabase();
   const p = getPostgresPool();
   await p.query('DELETE FROM projects WHERE id = $1', [id]);
 }
@@ -269,6 +426,7 @@ export async function deleteProjectFromDb(id: string): Promise<void> {
  * Move to Trash or Restore Project in PostgreSQL
  */
 export async function setProjectTrashStatusInDb(id: string, isDeleted: boolean): Promise<void> {
+  await initPostgresDatabase();
   const p = getPostgresPool();
   await p.query(
     'UPDATE projects SET is_deleted_in_trash = $2, updated_at = NOW() WHERE id = $1',
@@ -306,4 +464,85 @@ export async function duplicateProjectInDb(
 
   await upsertProjectToDb(newRecord);
   return newRecord;
+}
+
+/**
+ * Persistent Studio Settings CRUD (app_settings table)
+ */
+export async function getAllSettingsFromDb(): Promise<Record<string, any>> {
+  await initPostgresDatabase();
+  const p = getPostgresPool();
+  const res = await p.query('SELECT key, value FROM app_settings ORDER BY key ASC');
+  const out: Record<string, any> = {};
+  for (const row of res.rows) {
+    out[String(row.key)] = row.value;
+  }
+  return out;
+}
+
+export async function getSettingFromDb(key: string): Promise<any | null> {
+  await initPostgresDatabase();
+  const p = getPostgresPool();
+  const res = await p.query('SELECT value FROM app_settings WHERE key = $1', [key]);
+  return res.rows.length > 0 ? res.rows[0].value : null;
+}
+
+export async function upsertSettingToDb(key: string, value: any): Promise<void> {
+  await initPostgresDatabase();
+  const p = getPostgresPool();
+  await p.query(
+    `
+    INSERT INTO app_settings (key, value, updated_at)
+    VALUES ($1, $2::jsonb, NOW())
+    ON CONFLICT (key) DO UPDATE SET
+      value = EXCLUDED.value,
+      updated_at = NOW();
+  `,
+    [key, JSON.stringify(value ?? {})]
+  );
+}
+
+export async function saveProjectSnapshotInDb(snapshot: Omit<DbSnapshotRecord, 'createdAt'>): Promise<void> {
+  await initPostgresDatabase();
+  const p = getPostgresPool();
+  await p.query(
+    `
+    INSERT INTO project_snapshots (id, project_id, label, source, clips)
+    VALUES ($1, $2, $3, $4, $5::jsonb)
+    ON CONFLICT (id) DO UPDATE SET
+      label = EXCLUDED.label,
+      source = EXCLUDED.source,
+      clips = EXCLUDED.clips;
+  `,
+    [snapshot.id, snapshot.projectId, snapshot.label, snapshot.source, JSON.stringify(snapshot.clips || [])]
+  );
+}
+
+export async function getProjectSnapshotsFromDb(projectId: string, limit: number = 20): Promise<DbSnapshotRecord[]> {
+  await initPostgresDatabase();
+  const p = getPostgresPool();
+  const res = await p.query(
+    `
+    SELECT
+      id,
+      project_id AS "projectId",
+      label,
+      source,
+      clips,
+      created_at AS "createdAt"
+    FROM project_snapshots
+    WHERE project_id = $1
+    ORDER BY created_at DESC
+    LIMIT $2;
+  `,
+    [projectId, Math.max(1, Math.min(50, limit))]
+  );
+  return res.rows.map((r) => ({
+    id: String(r.id),
+    projectId: String(r.projectId),
+    label: String(r.label),
+    source: String(r.source),
+    clips: typeof r.clips === 'string' ? JSON.parse(r.clips) : r.clips || [],
+    createdAt: new Date(r.createdAt).toISOString(),
+  }));
 }

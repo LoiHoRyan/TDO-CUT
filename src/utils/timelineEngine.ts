@@ -6522,4 +6522,321 @@ export function computeClipSoloEffectiveMutedTracks(
   return effective;
 }
 
+export const TIMELINE_DRAG_MIME_TYPES = [
+  'application/x-tdocut-drag',
+  'application/x-trendopsis-drag',
+  'application/json',
+  'text/plain',
+] as const;
+
+const VALID_TIMELINE_DRAG_KINDS = new Set<TimelineDragPayload['kind']>([
+  'media',
+  'audio',
+  'audio_sfx',
+  'text',
+  'sticker',
+  'effect',
+  'transition',
+  'filter',
+  'adjust',
+  'adjustment',
+  'motif',
+]);
+
+/**
+ * Parses a TimelineDragPayload reliably across all supported MIME channels
+ * (`application/x-tdocut-drag`, `application/x-trendopsis-drag`, `application/json`, `text/plain`).
+ */
+export function parseTimelineDragPayloadFromTransfer(
+  getData: (mime: string) => string
+): TimelineDragPayload | null {
+  for (const mime of TIMELINE_DRAG_MIME_TYPES) {
+    let raw = '';
+    try {
+      raw = getData(mime);
+    } catch {
+      raw = '';
+    }
+    if (!raw || !raw.trim()) continue;
+    try {
+      const parsed = JSON.parse(raw) as Partial<TimelineDragPayload> | null;
+      if (!parsed || typeof parsed !== 'object') continue;
+      if (
+        typeof parsed.kind === 'string' &&
+        VALID_TIMELINE_DRAG_KINDS.has(parsed.kind as TimelineDragPayload['kind']) &&
+        (typeof parsed.name === 'string' ||
+          (Array.isArray(parsed.batchItems) && parsed.batchItems.length > 0))
+      ) {
+        return {
+          ...parsed,
+          kind: parsed.kind as TimelineDragPayload['kind'],
+          name: typeof parsed.name === 'string' ? parsed.name : parsed.batchItems?.[0]?.name || 'Media',
+        };
+      }
+    } catch {
+      // Try next MIME channel (e.g. non-JSON text/plain)
+    }
+  }
+  return null;
+}
+
+function createCanonicalTrackDef(trackIndex: number, trackClips: TimelineClip[]): TimelineTrackDef {
+  if (trackIndex === 0) {
+    return { id: 0, index: 0, name: 'Video chính', label: 'Video chính', type: 'video', kind: 'video', heightPx: 62 };
+  }
+  if (trackIndex === 1) {
+    return { id: 1, index: 1, name: 'Âm thanh', label: 'Âm thanh', type: 'audio', kind: 'audio', heightPx: 36 };
+  }
+  if (trackIndex === 2) {
+    return { id: 2, index: 2, name: 'Văn bản / Phụ đề', label: 'Văn bản / Phụ đề', type: 'text', kind: 'text', heightPx: 28 };
+  }
+  if (trackIndex === 3) {
+    return { id: 3, index: 3, name: 'Lớp phủ / PIP', label: 'Lớp phủ / PIP', type: 'overlay', kind: 'overlay', heightPx: 36 };
+  }
+  if (trackIndex === 6) {
+    return { id: 6, index: 6, name: 'Phụ đề Song ngữ', label: 'Phụ đề Song ngữ', type: 'text', kind: 'text', heightPx: 28 };
+  }
+  if (trackIndex === 7) {
+    return { id: 7, index: 7, name: 'Giọng đọc AI 2', label: 'Giọng đọc AI 2', type: 'audio', kind: 'audio', heightPx: 36 };
+  }
+
+  const hasText = trackClips.some((c) => Boolean(c.subtitleText));
+  const hasAudio = trackClips.some(
+    (c) =>
+      c.mediaKind === 'audio' ||
+      c.name?.startsWith('TTS:') ||
+      c.filePath?.toLowerCase().endsWith('.wav') ||
+      c.filePath?.toLowerCase().endsWith('.mp3')
+  );
+  if (hasText) {
+    return {
+      id: trackIndex,
+      index: trackIndex,
+      name: `Văn bản ${trackIndex}`,
+      label: `Văn bản ${trackIndex}`,
+      type: 'text',
+      kind: 'text',
+      heightPx: 28,
+    };
+  }
+  if (hasAudio) {
+    return {
+      id: trackIndex,
+      index: trackIndex,
+      name: `Âm thanh ${trackIndex}`,
+      label: `Âm thanh ${trackIndex}`,
+      type: 'audio',
+      kind: 'audio',
+      heightPx: 36,
+    };
+  }
+  return {
+    id: trackIndex,
+    index: trackIndex,
+    name: `Lớp phủ ${trackIndex}`,
+    label: `Lớp phủ ${trackIndex}`,
+    type: 'overlay',
+    kind: 'overlay',
+    heightPx: 36,
+  };
+}
+
+/**
+ * Resolves all visible timeline tracks and auto-synthesizes any missing TrackDef
+ * for clips on Track 2 (primary subtitles), Track 6 (bilingual subtitles), Track 7 (dub audio),
+ * or custom layers so newly added subtitle/overlay/audio clips NEVER become invisible.
+ */
+export function resolveVisibleTimelineTracks(
+  tracks: TimelineTrackDef[],
+  clips: TimelineClip[],
+  options?: {
+    isFloatingDragActive?: boolean;
+    dragHoverTrackId?: number | null;
+    externalDropTrackId?: number | null;
+  }
+): TimelineTrackDef[] {
+  const isFloatingDragActive = Boolean(options?.isFloatingDragActive);
+  const dragHoverTrackId = options?.dragHoverTrackId ?? null;
+  const externalDropTrackId = options?.externalDropTrackId ?? null;
+
+  // Deduplicate incoming tracks while preserving order
+  const merged: TimelineTrackDef[] = [];
+  const seenIndices = new Set<number>();
+  for (const tr of tracks) {
+    if (!seenIndices.has(tr.index)) {
+      seenIndices.add(tr.index);
+      merged.push(tr);
+    }
+  }
+
+  // Ensure Main Video Track (0) always exists
+  if (!seenIndices.has(0)) {
+    seenIndices.add(0);
+    merged.push(createCanonicalTrackDef(0, clips.filter((c) => c.trackIndex === 0)));
+  }
+
+  // Auto-synthesize missing track definitions for any clip trackIndex (e.g. Track 2, Track 6, Track 7, etc.)
+  const clipTrackIndices = Array.from(new Set(clips.map((c) => c.trackIndex))).sort((a, b) => a - b);
+  for (const tIdx of clipTrackIndices) {
+    if (seenIndices.has(tIdx)) continue;
+    seenIndices.add(tIdx);
+    const synth = createCanonicalTrackDef(
+      tIdx,
+      clips.filter((c) => c.trackIndex === tIdx)
+    );
+    const mainPos = merged.findIndex((t) => t.index === 0);
+    if (synth.kind === 'audio') {
+      merged.push(synth);
+    } else if (tIdx === 6) {
+      const idx2 = merged.findIndex((t) => t.index === 2);
+      if (idx2 >= 0) {
+        merged.splice(idx2 + 1, 0, synth);
+      } else if (mainPos >= 0) {
+        merged.splice(mainPos, 0, synth);
+      } else {
+        merged.unshift(synth);
+      }
+    } else if (tIdx === 2) {
+      if (mainPos >= 0) {
+        merged.splice(mainPos, 0, synth);
+      } else {
+        merged.unshift(synth);
+      }
+    } else if (mainPos >= 0) {
+      merged.splice(mainPos, 0, synth);
+    } else {
+      merged.unshift(synth);
+    }
+  }
+
+  const clipTrackSet = new Set(clipTrackIndices);
+  const hasTrack6Visible =
+    seenIndices.has(6) && (clipTrackSet.has(6) || tracks.some((t) => t.index === 6));
+
+  return merged.filter((tr) => {
+    if (tr.index === 0) return true;
+    if (tr.index >= 4) return true;
+    if (clipTrackSet.has(tr.index)) return true;
+    if (tr.index === 2 && hasTrack6Visible) return true;
+    if (
+      isFloatingDragActive &&
+      dragHoverTrackId === tr.index &&
+      (tr.index === 3 || tr.index === 2 || tr.index === 1)
+    ) {
+      return true;
+    }
+    if (
+      externalDropTrackId === tr.index &&
+      (tr.index === 3 || tr.index === 2 || tr.index === 1)
+    ) {
+      return true;
+    }
+    return false;
+  });
+}
+
+export const MIN_TRACK_HEIGHT_SCALE = 0.75;
+export const MAX_TRACK_HEIGHT_SCALE = 2.0;
+export const DEFAULT_TRACK_HEIGHT_SCALE = 1.0;
+export const COLLAPSED_TRACK_HEIGHT_PX = 24;
+
+export function clampTrackHeightScale(scale: number): number {
+  if (!Number.isFinite(scale)) return DEFAULT_TRACK_HEIGHT_SCALE;
+  return Math.max(
+    MIN_TRACK_HEIGHT_SCALE,
+    Math.min(MAX_TRACK_HEIGHT_SCALE, Number(scale.toFixed(2)))
+  );
+}
+
+export function stepTrackHeightScale(
+  currentScale: number,
+  direction: 'in' | 'out'
+): number {
+  const safe = clampTrackHeightScale(currentScale);
+  const delta = direction === 'in' ? 0.25 : -0.25;
+  return clampTrackHeightScale(Number((safe + delta).toFixed(2)));
+}
+
+export function computeTimelineTrackRowHeight(
+  track: Pick<TimelineTrackDef, 'index' | 'kind' | 'type' | 'heightPx'>,
+  scale: number = DEFAULT_TRACK_HEIGHT_SCALE,
+  options?: {
+    collapsed?: boolean;
+    isFloatingDragActive?: boolean;
+    customHeightPx?: number;
+  }
+): number {
+  if (options?.collapsed) {
+    return COLLAPSED_TRACK_HEIGHT_PX;
+  }
+  if (
+    typeof options?.customHeightPx === 'number' &&
+    Number.isFinite(options.customHeightPx) &&
+    options.customHeightPx > 0
+  ) {
+    return Math.round(Math.max(COLLAPSED_TRACK_HEIGHT_PX, Math.min(160, options.customHeightPx)));
+  }
+
+  const safeScale = clampTrackHeightScale(scale);
+  const kind = track.kind || track.type;
+  let baseHeight: number;
+  if (track.index === 0 || kind === 'video') {
+    baseHeight = Math.max(58, track.heightPx || 62);
+  } else if (kind === 'overlay' || track.index === 3) {
+    baseHeight = options?.isFloatingDragActive ? 44 : Math.max(36, track.heightPx || 36);
+  } else if (kind === 'audio' || track.index === 1 || track.index === 7) {
+    baseHeight = Math.max(36, track.heightPx || 36);
+  } else {
+    baseHeight = Math.max(28, track.heightPx || 28);
+  }
+
+  return Math.round(
+    Math.max(COLLAPSED_TRACK_HEIGHT_PX, Math.min(160, baseHeight * safeScale))
+  );
+}
+
+/**
+ * Maps timeline pixels-per-second [1..600] logarithmically to slider percentage [0..100]
+ * so normal editing scales (~20-40 px/s) sit comfortably near the center of the zoom slider.
+ */
+export function timelineZoomToSliderPercent(pps: number): number {
+  const safe = clampTimelineZoom(pps);
+  const ratio =
+    Math.log(safe / MIN_TIMELINE_ZOOM_PPS) /
+    Math.log(MAX_TIMELINE_ZOOM_PPS / MIN_TIMELINE_ZOOM_PPS);
+  return Number(Math.max(0, Math.min(100, ratio * 100)).toFixed(2));
+}
+
+/**
+ * Inverse logarithmic mapping from slider percentage [0..100] to pixels-per-second [1..600].
+ */
+export function sliderPercentToTimelineZoom(percent: number): number {
+  if (!Number.isFinite(percent)) return 28;
+  const clampedPct = Math.max(0, Math.min(100, percent));
+  const raw =
+    MIN_TIMELINE_ZOOM_PPS *
+    Math.pow(MAX_TIMELINE_ZOOM_PPS / MIN_TIMELINE_ZOOM_PPS, clampedPct / 100);
+  return clampTimelineZoom(Number(raw.toFixed(2)));
+}
+
+/**
+ * Computes optimal pixelsPerSecond for the Fit button so all clips fit cleanly in viewport.
+ */
+export function computeFitTimelineZoomPps(
+  clips: Array<Pick<TimelineClip, 'startTime' | 'duration'>>,
+  availableWidthPx: number
+): number {
+  if (!clips || clips.length === 0) {
+    return 28;
+  }
+  const totalDur = clips.reduce(
+    (acc, c) => Math.max(acc, (c.startTime || 0) + (c.duration || 0)),
+    0
+  );
+  if (totalDur <= 0.1) return 28;
+  const safeAvail = Math.max(120, availableWidthPx - 24);
+  return clampTimelineZoom(safeAvail / (totalDur * 1.04));
+}
+
+
 

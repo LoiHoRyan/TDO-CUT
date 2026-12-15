@@ -82,6 +82,18 @@ import {
   resolveOverlappingSubtitles,
   buildKeyframePresetSequence,
   computeClipSoloEffectiveMutedTracks,
+  DEFAULT_TIMELINE_TRACKS,
+  parseTimelineDragPayloadFromTransfer,
+  resolveVisibleTimelineTracks,
+  MIN_TRACK_HEIGHT_SCALE,
+  MAX_TRACK_HEIGHT_SCALE,
+  COLLAPSED_TRACK_HEIGHT_PX,
+  clampTrackHeightScale,
+  stepTrackHeightScale,
+  computeTimelineTrackRowHeight,
+  timelineZoomToSliderPercent,
+  sliderPercentToTimelineZoom,
+  computeFitTimelineZoomPps,
   TimelineClip,
 } from './timelineEngine';
 import { parseSrtOrVttToTextClips } from './whisperAutoCaptions';
@@ -2342,6 +2354,120 @@ test('createDefaultClip initializes 3-band EQ, PIP border, and text spacing defa
   const bounce = buildKeyframePresetSequence('bounce_pop', 2.5, 100);
   assert.equal(bounce.length, 3);
   assert.equal(bounce[0].easing, 'bounce');
+});
+
+test('parseTimelineDragPayloadFromTransfer parses all MIME types with priority and safely rejects invalid plain text', () => {
+  const payload = { kind: 'media', name: 'clip01.mp4', duration: 8.5, mediaType: 'video' };
+  const serialized = JSON.stringify(payload);
+
+  // 1) Preferred MIME: application/x-tdocut-drag
+  const fromPrimary = parseTimelineDragPayloadFromTransfer((mime) =>
+    mime === 'application/x-tdocut-drag' ? serialized : ''
+  );
+  assert.ok(fromPrimary);
+  assert.equal(fromPrimary.kind, 'media');
+  assert.equal(fromPrimary.name, 'clip01.mp4');
+
+  // 2) Legacy MIME: application/x-trendopsis-drag
+  const fromLegacy = parseTimelineDragPayloadFromTransfer((mime) =>
+    mime === 'application/x-trendopsis-drag' ? serialized : ''
+  );
+  assert.ok(fromLegacy);
+  assert.equal(fromLegacy.name, 'clip01.mp4');
+
+  // 3) application/json fallback
+  const fromJson = parseTimelineDragPayloadFromTransfer((mime) =>
+    mime === 'application/json' ? serialized : ''
+  );
+  assert.ok(fromJson);
+  assert.equal(fromJson.duration, 8.5);
+
+  // 4) text/plain JSON fallback (crucial when browsers strip custom MIME types)
+  const fromTextPlain = parseTimelineDragPayloadFromTransfer((mime) =>
+    mime === 'text/plain' ? serialized : ''
+  );
+  assert.ok(fromTextPlain);
+  assert.equal(fromTextPlain.name, 'clip01.mp4');
+
+  // 5) Non-JSON plain text or unknown kind returns null cleanly
+  assert.equal(
+    parseTimelineDragPayloadFromTransfer((mime) => (mime === 'text/plain' ? 'random browser selection' : '')),
+    null
+  );
+  assert.equal(
+    parseTimelineDragPayloadFromTransfer((mime) =>
+      mime === 'application/json' ? JSON.stringify({ kind: 'unknown_kind', name: 'bad' }) : ''
+    ),
+    null
+  );
+});
+
+test('resolveVisibleTimelineTracks auto-synthesizes Track 2 & Track 6 subtitle tracks and keeps them visible cleanly', () => {
+  // Empty timeline shows Main Video Track 0
+  const emptyVisible = resolveVisibleTimelineTracks(DEFAULT_TIMELINE_TRACKS, []);
+  assert.deepEqual(emptyVisible.map((t) => t.index), [0]);
+
+  // Adding bilingual subtitle clips on Track 2 and Track 6 when tracks only has DEFAULT_TIMELINE_TRACKS
+  // MUST auto-synthesize Track 6 and keep BOTH Track 2 and Track 6 visible above Track 0!
+  const subClips: TimelineClip[] = [
+    createDefaultClip({ id: 'v1', name: 'Main.mp4', trackIndex: 0, startTime: 0, duration: 10 }),
+    createDefaultClip({ id: 'sub1', name: 'Sub VI', trackIndex: 2, startTime: 1, duration: 3, subtitleText: 'Xin chào' }),
+    createDefaultClip({ id: 'sub2', name: 'Sub EN', trackIndex: 6, startTime: 1, duration: 3, subtitleText: 'Hello' }),
+    createDefaultClip({ id: 'dub2', name: 'TTS: Hello', trackIndex: 7, startTime: 1, duration: 3, mediaKind: 'audio' }),
+  ];
+
+  const withSubs = resolveVisibleTimelineTracks(DEFAULT_TIMELINE_TRACKS, subClips);
+  const indices = withSubs.map((t) => t.index);
+  assert.ok(indices.includes(0), 'Main video track 0 must be visible');
+  assert.ok(indices.includes(2), 'Primary subtitle track 2 must be visible');
+  assert.ok(indices.includes(6), 'Bilingual subtitle track 6 must be auto-synthesized and visible');
+  assert.ok(indices.includes(7), 'Dub audio track 7 must be auto-synthesized and visible');
+  assert.ok(indices.indexOf(2) < indices.indexOf(0), 'Subtitle track 2 renders above Main video track 0');
+  assert.ok(indices.indexOf(6) < indices.indexOf(0), 'Bilingual subtitle track 6 renders above Main video track 0');
+  assert.ok(indices.indexOf(7) > indices.indexOf(0), 'Audio track 7 renders below Main video track 0');
+  assert.equal(withSubs.find((t) => t.index === 6)?.kind, 'text');
+  assert.equal(withSubs.find((t) => t.index === 7)?.kind, 'audio');
+
+  // External drag hover over Track 3 temporarily exposes Track 3
+  const hoverOverlay = resolveVisibleTimelineTracks(DEFAULT_TIMELINE_TRACKS, [], {
+    externalDropTrackId: 3,
+  });
+  assert.ok(hoverOverlay.some((t) => t.index === 3));
+});
+
+test('Timeline layer height scaling, collapse/expand, logarithmic zoom slider, and Fit calculation work accurately', () => {
+  assert.equal(clampTrackHeightScale(0.1), MIN_TRACK_HEIGHT_SCALE);
+  assert.equal(clampTrackHeightScale(5.0), MAX_TRACK_HEIGHT_SCALE);
+  assert.equal(stepTrackHeightScale(1.0, 'in'), 1.25);
+  assert.equal(stepTrackHeightScale(1.0, 'out'), 0.75);
+
+  const mainTrack = DEFAULT_TIMELINE_TRACKS.find((t) => t.index === 0)!;
+  const audioTrack = DEFAULT_TIMELINE_TRACKS.find((t) => t.index === 1)!;
+  const textTrack = DEFAULT_TIMELINE_TRACKS.find((t) => t.index === 2)!;
+
+  assert.equal(computeTimelineTrackRowHeight(mainTrack, 1.0), 62);
+  assert.equal(computeTimelineTrackRowHeight(mainTrack, 2.0), 124);
+  assert.equal(computeTimelineTrackRowHeight(audioTrack, 1.0), 36);
+  assert.equal(computeTimelineTrackRowHeight(audioTrack, 1.5), 54);
+  assert.equal(computeTimelineTrackRowHeight(textTrack, 1.0), 28);
+  assert.equal(computeTimelineTrackRowHeight(mainTrack, 1.5, { collapsed: true }), COLLAPSED_TRACK_HEIGHT_PX);
+  assert.equal(computeTimelineTrackRowHeight(mainTrack, 1.0, { customHeightPx: 96 }), 96);
+  assert.equal(computeTimelineTrackRowHeight(mainTrack, 1.0, { customHeightPx: 300 }), 160);
+
+  // Logarithmic zoom slider maps 1..600 -> 0..100 with 28 px/s near the middle (~52%)
+  assert.equal(timelineZoomToSliderPercent(MIN_TIMELINE_ZOOM_PPS), 0);
+  assert.equal(timelineZoomToSliderPercent(MAX_TIMELINE_ZOOM_PPS), 100);
+  const midPct = timelineZoomToSliderPercent(28);
+  assert.ok(midPct > 45 && midPct < 60, `Expected 28 px/s near center of slider, got ${midPct}%`);
+  assert.ok(Math.abs(sliderPercentToTimelineZoom(midPct) - 28) < 0.25);
+
+  // Fit button defaults cleanly on empty timeline and fits full duration with margin when clips exist
+  assert.equal(computeFitTimelineZoomPps([], 1000), 28);
+  const fitClips = [
+    createDefaultClip({ id: 'v1', name: 'A.mp4', trackIndex: 0, startTime: 0, duration: 20 }),
+  ];
+  const fitPps = computeFitTimelineZoomPps(fitClips, 1000);
+  assert.ok(fitPps > 44 && fitPps < 50, `Expected ~46.9 px/s for 20s clip in 1000px viewport, got ${fitPps}`);
 });
 
 

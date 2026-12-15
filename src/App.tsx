@@ -91,6 +91,9 @@ import {
   KeyframeableClipProperty,
   generateAutoBeatsForAudioClip,
   exportTimelineToXml,
+  exportTimelineToEdl,
+  exportSubtitlesToVtt,
+  exportMarkersToYouTubeChapters,
   moveSelectedClipsByDelta,
   closeGapAtTimeOnTrack,
   closeAllGapsOnTrack,
@@ -3596,6 +3599,16 @@ export default function App() {
     /* toast removed */
   };
 
+  const downloadTextSidecarFile = (filename: string, content: string, mimeType: string) => {
+    const blob = new Blob([content], { type: mimeType });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
   // Import real .SRT or .VTT file onto Subtitle Track
   const handleImportSrtFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -5530,13 +5543,11 @@ export default function App() {
                   type="button"
                   onClick={() => {
                     const xml = exportTimelineToXml(clips, projectName, 30);
-                    const blob = new Blob([xml], { type: 'application/xml;charset=utf-8' });
-                    const url = URL.createObjectURL(blob);
-                    const a = document.createElement('a');
-                    a.href = url;
-                    a.download = `${projectName.replace(/\s+/g, '_')}_Premiere.xml`;
-                    a.click();
-                    URL.revokeObjectURL(url);
+                    downloadTextSidecarFile(
+                      `${projectName.replace(/\s+/g, '_')}_Premiere.xml`,
+                      xml,
+                      'application/xml;charset=utf-8'
+                    );
                     setIsTopMenuOpen(false);
                     showToast('Đã xuất file XML tương thích Adobe Premiere & DaVinci Resolve!');
                   }}
@@ -5544,6 +5555,53 @@ export default function App() {
                 >
                   <FileCode className="w-3.5 h-3.5 text-[#00CAE0]" />
                   <span>{language === 'en' ? 'Export XML (Premiere / DaVinci)' : 'Xuất XML (Premiere / DaVinci)'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const edl = exportTimelineToEdl(clips, projectName, 30);
+                    downloadTextSidecarFile(
+                      `${projectName.replace(/\s+/g, '_')}.edl`,
+                      edl,
+                      'text/plain;charset=utf-8'
+                    );
+                    setIsTopMenuOpen(false);
+                    showToast('Đã xuất file CMX 3600 EDL!');
+                  }}
+                  className="w-full px-3 py-1.5 text-left hover:bg-[#00CAE0]/15 hover:text-[#00CAE0] flex items-center gap-1.5 cursor-pointer"
+                >
+                  <FileCode className="w-3.5 h-3.5 text-[#00CAE0]" />
+                  <span>{language === 'en' ? 'Export EDL (CMX 3600)' : 'Xuất EDL (CMX 3600)'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const vtt = exportSubtitlesToVtt(clips);
+                    downloadTextSidecarFile(
+                      `${projectName.replace(/\s+/g, '_')}_subtitles.vtt`,
+                      vtt,
+                      'text/vtt;charset=utf-8'
+                    );
+                    setIsTopMenuOpen(false);
+                    showToast('Đã xuất phụ đề WebVTT (.vtt)!');
+                  }}
+                  className="w-full px-3 py-1.5 text-left hover:bg-[#00CAE0]/15 hover:text-[#00CAE0] flex items-center gap-1.5 cursor-pointer"
+                >
+                  <FileText className="w-3.5 h-3.5 text-[#00CAE0]" />
+                  <span>{language === 'en' ? 'Export Subtitles (.VTT)' : 'Xuất phụ đề (.VTT)'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const chapters = exportMarkersToYouTubeChapters(markers, clips);
+                    navigator.clipboard?.writeText(chapters).catch(() => {});
+                    setIsTopMenuOpen(false);
+                    showToast('Đã sao chép mục lục YouTube Chapters vào Clipboard!');
+                  }}
+                  className="w-full px-3 py-1.5 text-left hover:bg-[#00CAE0]/15 hover:text-[#00CAE0] flex items-center gap-1.5 cursor-pointer"
+                >
+                  <FileText className="w-3.5 h-3.5 text-[#F59E0B]" />
+                  <span>{language === 'en' ? 'Copy YouTube Chapters' : 'Sao chép YouTube Chapters'}</span>
                 </button>
 
                 <div className="my-1 border-t border-[#2E2E3A]" />

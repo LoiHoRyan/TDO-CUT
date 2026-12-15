@@ -403,19 +403,36 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
     clips: incomingClips,
     onPlayheadChange,
     onNudgeSelectedClips,
+    onDuplicateClip,
+    selectedClipId,
+    selectedClipIds,
   });
   shortcutHandlersRef.current = {
     handleZoomToFit,
     clips: incomingClips,
     onPlayheadChange,
     onNudgeSelectedClips,
+    onDuplicateClip,
+    selectedClipId,
+    selectedClipIds,
   };
 
-  // Timeline keyboard shortcuts: Shift+Z (Fit), Home/End, Alt+Left/Right (Frame Nudge)
+  // Timeline keyboard shortcuts: Shift+Z (Fit), Ctrl+D (Duplicate), Home/End, Alt+Left/Right (Frame Nudge)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
       if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) {
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'd') {
+        if (document.querySelector('[role="dialog"]')) return;
+        const { selectedClipId: activeId, selectedClipIds: activeIds, onDuplicateClip: dupFn } =
+          shortcutHandlersRef.current;
+        const targetClipId = activeId || activeIds[0];
+        if (targetClipId && dupFn) {
+          e.preventDefault();
+          dupFn(targetClipId);
+        }
         return;
       }
       if (e.altKey && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {

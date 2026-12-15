@@ -6361,4 +6361,76 @@ export function compactSequenceRemoveGaps(
   );
 }
 
+export type KeyframeMotionPresetId =
+  | 'ken_burns_in'
+  | 'ken_burns_out'
+  | 'punch_zoom'
+  | 'pan_left_right'
+  | 'bounce_pop';
+
+/**
+ * Builds an animated studio keyframe track across `clipDuration` for one-click motion presets.
+ */
+export function buildKeyframePresetSequence(
+  presetId: KeyframeMotionPresetId,
+  clipDuration: number,
+  baseScale: number = 100,
+  baseVolume: number = 100
+): ClipKeyframe[] {
+  const dur = Math.max(0.4, clipDuration || 3.0);
+  const mkKf = (
+    offset: number,
+    scale: number,
+    posX: number = 0,
+    posY: number = 0,
+    rotation: number = 0,
+    opacity: number = 100,
+    easing: KeyframeEasingType = 's_curve'
+  ): ClipKeyframe => {
+    const safeOffset = Number(Math.max(0, Math.min(dur, offset)).toFixed(3));
+    return {
+      id: `kf_${presetId}_${Math.round(safeOffset * 1000)}`,
+      timeOffset: safeOffset,
+      offsetSec: safeOffset,
+      scale,
+      posX,
+      posY,
+      rotation,
+      opacity,
+      volume: baseVolume,
+      easing,
+    };
+  };
+
+  switch (presetId) {
+    case 'ken_burns_in':
+      return [
+        mkKf(0, baseScale, 0, 0, 0, 100, 'linear'),
+        mkKf(dur, Math.min(240, Math.round(baseScale * 1.18)), 0, -18, 0, 100, 'ease_out'),
+      ];
+    case 'ken_burns_out':
+      return [
+        mkKf(0, Math.min(240, Math.round(baseScale * 1.2)), 0, 0, 0, 100, 'ease_in'),
+        mkKf(dur, baseScale, 0, 0, 0, 100, 'ease_out'),
+      ];
+    case 'punch_zoom':
+      return [
+        mkKf(0, baseScale, 0, 0, 0, 100, 'ease_in'),
+        mkKf(Math.min(dur * 0.25, 0.35), Math.min(280, Math.round(baseScale * 1.32)), 0, 0, -1.5, 100, 'ease_out'),
+        mkKf(Math.min(dur * 0.65, 0.9), baseScale, 0, 0, 0, 100, 's_curve'),
+      ];
+    case 'pan_left_right':
+      return [
+        mkKf(0, Math.min(240, Math.round(baseScale * 1.16)), -90, 0, 0, 100, 'linear'),
+        mkKf(dur, Math.min(240, Math.round(baseScale * 1.16)), 90, 0, 0, 100, 'linear'),
+      ];
+    case 'bounce_pop':
+      return [
+        mkKf(0, Math.max(25, Math.round(baseScale * 0.68)), 0, 35, 0, 40, 'bounce'),
+        mkKf(Math.min(dur * 0.25, 0.45), Math.min(240, Math.round(baseScale * 1.08)), 0, -8, 0, 100, 'bounce'),
+        mkKf(Math.min(dur * 0.45, 0.8), baseScale, 0, 0, 0, 100, 'ease_out'),
+      ];
+  }
+}
+
 

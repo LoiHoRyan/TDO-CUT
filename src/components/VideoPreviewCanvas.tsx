@@ -48,6 +48,8 @@ import {
   drawFilmGrainOverlay,
   applySplitBeforeAfterClip,
   computeStabilizeCropScale,
+  applyPipRoundedCornerClip,
+  drawPipBorderOutline,
 } from '../utils/canvasEffects';
 import { webAudioEngine } from '../utils/webAudioSynthesizer';
 
@@ -1720,20 +1722,20 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
         ctx.scale(ovAnim.scaleMult, ovAnim.scaleMult);
       }
 
-      // Spatial crop + Mask clip on PIP overlay
+      // Spatial crop + user Corner Radius Mask clip on PIP overlay
       const oL = activeOverlayClip.cropLeft || 0;
       const oT = activeOverlayClip.cropTop || 0;
       const oR = activeOverlayClip.cropRight || 0;
       const oB = activeOverlayClip.cropBottom || 0;
-      ctx.beginPath();
-      ctx.roundRect(
-        -ovW / 2 + (oL / 100) * ovW,
-        -ovH / 2 + (oT / 100) * ovH,
-        Math.max(12, ovW * (1 - (oL + oR) / 100)),
-        Math.max(12, ovH * (1 - (oT + oB) / 100)),
-        6 * dpiScale
-      );
-      ctx.clip();
+      const cropX = -ovW / 2 + (oL / 100) * ovW;
+      const cropY = -ovH / 2 + (oT / 100) * ovH;
+      const cropW = Math.max(12, ovW * (1 - (oL + oR) / 100));
+      const cropH = Math.max(12, ovH * (1 - (oT + oB) / 100));
+      const pipCorner =
+        activeOverlayClip.cornerRadius !== undefined
+          ? activeOverlayClip.cornerRadius * dpiScale
+          : 6 * dpiScale;
+      applyPipRoundedCornerClip(ctx, cropX, cropY, cropW, cropH, pipCorner);
 
       const ovFilter = buildClipCanvasFilterString(activeOverlayClip, globalAdjustments);
       if (ovFilter) ctx.filter = ovFilter;
@@ -1755,6 +1757,19 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
         ctx.font = `700 ${Math.max(10, Math.round(ovH * 0.13))}px "Plus Jakarta Sans", sans-serif`;
         ctx.textAlign = 'center';
         ctx.fillText(`▣ PIP: ${activeOverlayClip.name}`, 0, 4 * dpiScale);
+      }
+
+      if ((activeOverlayClip.borderWidth || 0) > 0) {
+        drawPipBorderOutline(
+          ctx,
+          cropX,
+          cropY,
+          cropW,
+          cropH,
+          pipCorner,
+          (activeOverlayClip.borderWidth || 0) * dpiScale,
+          activeOverlayClip.borderColor || '#FFFFFF'
+        );
       }
 
       if (showCanvasBoundingBox && selectedClipId === activeOverlayClip.id && !isHighResExport) {

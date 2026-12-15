@@ -144,9 +144,10 @@ import {
 } from './utils/timelineEngine';
 import {
   extractTimelineAudio16kHzMono,
-  transcribeAudioWithWhisper,
+  transcribeAudioSmart,
+  translateSubtitlesBatch,
+  pickCloudSttCredentials,
   WHISPER_243_LANGUAGES,
-  translateSubtitleLine,
   TTS_VOICE_PRESETS,
   synthesizeCaptionToAudioClip,
   wrapSubtitleLinesByMaxChars,
@@ -1395,6 +1396,7 @@ export default function App() {
   const [ttsPresetId, setTtsPresetId] = useState<string>('female_soft');
   const [removeFillerWords, setRemoveFillerWords] = useState<boolean>(false);
   const [captionLanguage, setCaptionLanguage] = useState<string>('auto');
+  const [captionEngineMode, setCaptionEngineMode] = useState<'auto' | 'cloud' | 'local'>('auto');
   const [isGeneratingCaptions, setIsGeneratingCaptions] = useState<boolean>(false);
   const [captionProgressText, setCaptionProgressText] = useState<string>('');
   const [captionProgressPct, setCaptionProgressPct] = useState<number>(0);
@@ -3754,9 +3756,12 @@ export default function App() {
         }
       );
 
-      const segments = await transcribeAudioWithWhisper(audio, startTimeOffset, {
+      const targetBilingualCode = bilingualTargetLang || (captionLanguage === 'vi' ? 'en' : 'vi');
+      const { segments, engineUsed } = await transcribeAudioSmart(audio, startTimeOffset, {
         language: captionLanguage,
         isMobile,
+        engineMode: captionEngineMode,
+        translateToLang: bilingualSubtitles ? targetBilingualCode : undefined,
         onProgress: (pct, msg) => {
           setCaptionProgressPct(pct);
           setCaptionProgressText(msg);
@@ -3772,18 +3777,48 @@ export default function App() {
         return;
       }
 
+      const cleanedEntries = segments
+        .map((seg) => ({
+          seg,
+          cleanedText: useFillerFilter
+            ? seg.text.replace(/\b(ờ|à|ừm|uh|um)\b/gi, '').replace(/\s{2,}/g, ' ').trim()
+            : seg.text,
+        }))
+        .filter((e) => e.cleanedText.length > 0);
+
+      let translatedList: string[] = [];
+      if (bilingualSubtitles && cleanedEntries.length > 0) {
+        const hasAllInline = cleanedEntries.every((e) => Boolean(e.seg.translatedText));
+        if (hasAllInline) {
+          translatedList = cleanedEntries.map((e) => String(e.seg.translatedText));
+        } else {
+          setCaptionProgressPct(98);
+          setCaptionProgressText(
+            `Đang dịch song ngữ theo ngữ cảnh (${cleanedEntries.length} câu)...`
+          );
+          translatedList = await translateSubtitlesBatch(
+            cleanedEntries.map((e) => e.cleanedText),
+            targetBilingualCode,
+            captionLanguage,
+            (done, total) => {
+              const p = total > 0 ? Math.min(99, 96 + Math.round((done / total) * 3)) : 98;
+              setCaptionProgressPct(p);
+              setCaptionProgressText(`Đang dịch song ngữ (${done}/${total} câu)...`);
+            }
+          );
+        }
+      }
+
       const BILINGUAL_TRACK_IDX = 6;
+      const batchStamp = Date.now();
       const generated: TimelineClip[] = [];
-      for (let idx = 0; idx < segments.length; idx++) {
-        const seg = segments[idx];
-        const cleanedText = useFillerFilter
-          ? seg.text.replace(/\b(ờ|à|ừm|uh|um)\b/gi, '').replace(/\s{2,}/g, ' ').trim()
-          : seg.text;
-        if (!cleanedText) continue;
+      for (let idx = 0; idx < cleanedEntries.length; idx++) {
+        const { seg } = cleanedEntries[idx];
+        const cleanedText = cleanedEntries[idx].cleanedText;
 
         // Track 2: Original text (positioned upper on screen when bilingual is active)
         generated.push({
-          id: `auto-sub-${Date.now()}-${idx}`,
+          id: `auto-sub-${batchStamp}-${idx}`,
           name: cleanedText,
           filePath: '',
           trackIndex: 2,
@@ -3804,11 +3839,10 @@ export default function App() {
 
         // Track 6: Separate second Text timeline for bilingual translated subtitle (positioned lower)
         if (bilingualSubtitles) {
-          const targetBilingualCode = bilingualTargetLang || (captionLanguage === 'vi' ? 'en' : 'vi');
-          const translated = await translateSubtitleLine(cleanedText, targetBilingualCode);
+          const translated = (translatedList[idx] || '').trim();
           if (translated) {
             generated.push({
-              id: `auto-sub-bi-${Date.now()}-${idx}`,
+              id: `auto-sub-bi-${batchStamp}-${idx}`,
               name: translated,
               filePath: '',
               trackIndex: BILINGUAL_TRACK_IDX,
@@ -3822,7 +3856,7 @@ export default function App() {
               posY: 16,
               subtitleText: translated,
               fontSize: activeMode === 'lyrics' ? 24 : 20,
-              textColor: '#FFFFFF',
+              textColor: '#FDE047',
               textStrokeColor: '#000000',
               colorHex: '#6E4135',
             } as TimelineClip);
@@ -3865,7 +3899,7 @@ export default function App() {
         ...prev.filter(
           (c) =>
             !(
-              c.trackIndex === 2 &&
+              (c.trackIndex === 2 || c.trackIndex === BILINGUAL_TRACK_IDX) &&
               !c.stickerEmoji &&
               (!c.stickerType || c.stickerType === 'none')
             )
@@ -3877,8 +3911,8 @@ export default function App() {
       setPlayheadSec(generated[0].startTime);
       showToast(
         language === 'en'
-          ? `Generated ${generated.length} Whisper captions on Timeline!`
-          : `Đã nhận diện và tạo ${generated.length} câu phụ đề từ giọng nói!`
+          ? `Generated ${generated.length} captions via ${engineUsed}!`
+          : `Đã tạo ${generated.length} câu phụ đề (${engineUsed})!`
       );
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -9431,6 +9465,36 @@ export default function App() {
                           />
                           <span>Lọc từ thừa</span>
                         </label>
+                        <div className="p-2 rounded bg-[#141418] border border-[#2B2D3A] space-y-1.5 text-[10.5px]">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[#9CA3AF]">Bộ nhận diện & Dịch:</span>
+                            <select
+                              value={captionEngineMode}
+                              onChange={(e) => setCaptionEngineMode(e.target.value as 'auto' | 'cloud' | 'local')}
+                              className="px-1.5 py-0.5 bg-[#1D1F28] border border-[#323442] rounded text-white outline-none"
+                            >
+                              <option value="auto">Tự động (Cloud AI → Local)</option>
+                              <option value="cloud">Cloud STT (Groq / Gemini / OpenAI)</option>
+                              <option value="local">Local Whisper (Offline)</option>
+                            </select>
+                          </div>
+                          {(() => {
+                            const activeCloud = pickCloudSttCredentials();
+                            return activeCloud ? (
+                              <div className="text-[10px] text-emerald-400">
+                                Đã gắn {activeCloud.provider.toUpperCase()} ({activeCloud.model}) — chép lời & dịch ngữ cảnh chính xác cao.
+                              </div>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => setIsAiDirectorOpen(true)}
+                                className="text-[10px] text-[#00CAE0] hover:underline text-left cursor-pointer"
+                              >
+                                Gắn API Key Groq / Gemini (miễn phí) để chép lời & dịch chuẩn 99% →
+                              </button>
+                            );
+                          })()}
+                        </div>
                         {captionErrorText && (
                           <div className="p-2 bg-rose-500/10 border border-rose-500/30 rounded text-[11px] text-rose-400">
                             {captionErrorText}

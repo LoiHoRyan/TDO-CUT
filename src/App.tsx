@@ -202,6 +202,7 @@ import {
   restoreProjectMediaBlobs,
   StoredProject,
 } from './utils/projectDatabase';
+import { renderTemplateSceneDataUrl } from './utils/templateArtwork';
 
 const INITIAL_CLIPS: TimelineClip[] = [];
 
@@ -6120,20 +6121,39 @@ export default function App() {
           }}
           onOpenQuickTool={(tool: HomeQuickToolId) => {
             setActiveView('workstation');
+            const hasVideo = clips.some((c) => c.trackIndex === 0);
             if (tool === 'long_to_shorts') {
               setAspectRatio('9:16');
-              setIsSceneCutModalOpen(true);
-              showToast(
-                language === 'en'
-                  ? 'Opened AI Scene Split (Long Video to 9:16 Shorts)!'
-                  : 'Đã mở Công cụ Cắt Phim Dài thành Shorts 9:16!'
-              );
+              if (hasVideo) {
+                setIsSceneCutModalOpen(true);
+                showToast(
+                  language === 'en'
+                    ? 'Opened AI Scene Split (Long Video to 9:16 Shorts)!'
+                    : 'Đã mở Công cụ Cắt Phim Dài thành Shorts 9:16!'
+                );
+              } else {
+                setTopLeftCategory('media');
+                mediaInputRef.current?.click();
+                showToast(
+                  language === 'en'
+                    ? 'Switched to 9:16 Shorts canvas — select a video to auto-split!'
+                    : 'Đã đặt khung 9:16 Shorts — hãy chọn video để cắt nhanh!'
+                );
+              }
             } else if (tool === 'script_to_video') {
               pendingSubCategoryFilterRef.current = 'bilingual';
               setTopLeftCategory('captions');
               setSubCategoryFilter('bilingual');
               setBilingualSubtitles(true);
-              handleGenerateAutoCaptions('bilingual', true);
+              if (hasVideo) {
+                handleGenerateAutoCaptions('bilingual', true);
+              } else {
+                showToast(
+                  language === 'en'
+                    ? 'Captions Studio ready — import a video first, then click Auto Captions.'
+                    : 'Đã mở tab Phụ đề — hãy nhập video hoặc tệp .SRT để tạo phụ đề!'
+                );
+              }
             } else if ((tool as string) === 'tts' || (tool as string) === 'tts_ai') {
               setTopLeftCategory('text');
               const existingTextClip = clips.find(
@@ -6144,10 +6164,44 @@ export default function App() {
                 setSelectedClipIds([existingTextClip.id]);
                 setInspectorMode('clip');
                 setTextSubTab('tts');
-                handleSpeakSubtitleTts(existingTextClip.subtitleText || existingTextClip.name);
               } else {
-                handleGenerateAutoCaptions('all');
+                const newId = `txt-tts-${Date.now()}`;
+                const starterText =
+                  language === 'en'
+                    ? 'Welcome to TDO-CUT Studio!'
+                    : 'Chào mừng bạn đến với TDO-CUT Studio!';
+                commitClips((prev) => [
+                  ...prev,
+                  {
+                    id: newId,
+                    name: 'Lồng tiếng AI',
+                    filePath: '',
+                    trackIndex: 2,
+                    startTime: 0,
+                    duration: 4.5,
+                    sourceIn: 0,
+                    speed: 1,
+                    volume: 100,
+                    flipH: false,
+                    cropRatio: 1,
+                    subtitleText: starterText,
+                    fontSize: resolveDefaultTextFontSizeByAspectRatio(aspectRatio),
+                    textColor: '#FFFFFF',
+                    textStrokeColor: '#000000',
+                    textStrokeWidth: 2,
+                    colorHex: '#A45A49',
+                  },
+                ]);
+                setSelectedClipId(newId);
+                setSelectedClipIds([newId]);
+                setInspectorMode('clip');
+                setTextSubTab('tts');
               }
+              showToast(
+                language === 'en'
+                  ? 'Text-to-Speech studio ready — edit script & choose expressive voice!'
+                  : 'Đã mở Trình Lồng tiếng AI — sửa lời thoại và chọn giọng đọc diễn cảm!'
+              );
             } else if (tool === 'auto_cutout') {
               const firstVid = clips.find((c) => c.trackIndex === 0);
               if (firstVid) {
@@ -6158,15 +6212,25 @@ export default function App() {
                     c.id === firstVid.id ? { ...c, autoCutout: true } : c
                   )
                 );
+                setInspectorMode('clip');
+                setInspectorTab('video');
+                setVideoSubTab('cutout');
+                showToast(
+                  language === 'en'
+                    ? 'Enabled AI Auto Cutout on active video clip!'
+                    : 'Đã bật Tách nền nhân vật AI (Auto Cutout) cho clip!'
+                );
+              } else {
+                setTopLeftCategory('media');
+                setInspectorTab('video');
+                setVideoSubTab('cutout');
+                mediaInputRef.current?.click();
+                showToast(
+                  language === 'en'
+                    ? 'Cutout workspace ready — import a clip to remove background.'
+                    : 'Đã mở tab Tách nền — hãy nhập video hoặc ảnh để tách phông!'
+                );
               }
-              setInspectorMode('clip');
-              setInspectorTab('video');
-              setVideoSubTab('cutout');
-              showToast(
-                language === 'en'
-                  ? 'Enabled AI Auto Cutout on active video clip!'
-                  : 'Đã bật Tách nền nhân vật AI (Auto Cutout) cho clip!'
-              );
             } else if (tool === 'batch_edit') {
               setIsMatrixModalOpen(true);
             }
@@ -6175,33 +6239,6 @@ export default function App() {
             const tplName = tpl.name || (language === 'en' ? tpl.titleEn : tpl.titleVi);
             setProjectName(tplName);
             setAspectRatio(tpl.aspectRatio);
-            const makeGradientCardUrl = (gradient: string, ratio: string, label?: string) => {
-              const cw = ratio === '9:16' ? 360 : ratio === '1:1' ? 480 : 640;
-              const ch = ratio === '9:16' ? 640 : ratio === '1:1' ? 480 : 360;
-              const cvs = document.createElement('canvas');
-              cvs.width = cw;
-              cvs.height = ch;
-              const ctx = cvs.getContext('2d');
-              if (ctx) {
-                const cols = gradient.match(/#[0-9A-Fa-f]{6}/g) || ['#00CAE0', '#1E1B4B'];
-                const grad = ctx.createLinearGradient(0, 0, cw, ch);
-                grad.addColorStop(0, cols[0]);
-                grad.addColorStop(0.55, cols[Math.min(1, cols.length - 1)]);
-                grad.addColorStop(1, cols[cols.length - 1]);
-                ctx.fillStyle = grad;
-                ctx.fillRect(0, 0, cw, ch);
-                if (label) {
-                  ctx.fillStyle = 'rgba(0,0,0,0.28)';
-                  ctx.fillRect(0, ch - 46, cw, 46);
-                  ctx.fillStyle = 'rgba(255,255,255,0.92)';
-                  ctx.font = 'bold 16px sans-serif';
-                  ctx.textAlign = 'center';
-                  ctx.textBaseline = 'middle';
-                  ctx.fillText(label, cw / 2, ch - 23, cw - 24);
-                }
-              }
-              return cvs.toDataURL('image/png');
-            };
             const totalTplDur = Math.max(3, tpl.durationSec || 12);
             const slotsCount = Math.max(1, Math.min(12, tpl.clipsCount || 4));
             const perClipDur = Number((totalTplDur / slotsCount).toFixed(2));
@@ -6222,7 +6259,7 @@ export default function App() {
               const starterTitle: TimelineClip = {
                 id: `tpl-txt-${baseTs}`,
                 name: `Mẫu: ${tplName}`,
-                subtitleText: tplName.toUpperCase(),
+                subtitleText: tplName,
                 filePath: '',
                 trackIndex: 2,
                 startTime: 0,
@@ -6264,7 +6301,16 @@ export default function App() {
               }
               const templateScenes: TimelineClip[] = Array.from({ length: slotsCount }).map((_, idx) => {
                 const startT = Number((idx * perClipDur).toFixed(2));
-                const cardUrl = makeGradientCardUrl(tpl.gradient, tpl.aspectRatio, `${tpl.badgeText} · Scene ${idx + 1}`);
+                const cardUrl = renderTemplateSceneDataUrl({
+                  id: tpl.id,
+                  gradient: tpl.gradient,
+                  badgeText: tpl.badgeText,
+                  aspectRatio: tpl.aspectRatio,
+                  title: tplName,
+                  subtitle: `${tpl.categoryEn} · ${(perClipDur).toFixed(1)}s`,
+                  sceneIndex: idx,
+                  totalScenes: slotsCount,
+                });
                 return {
                   id: `tpl-scene-${baseTs}-${idx}`,
                   name: `${tpl.badgeText} Scene ${idx + 1}`,
@@ -6300,22 +6346,14 @@ export default function App() {
           onApplyPosterDesign={(poster) => {
             setProjectName(poster.headline || 'Poster AI');
             setAspectRatio(poster.ratio);
-            const cw = poster.ratio === '9:16' ? 360 : poster.ratio === '1:1' ? 480 : 640;
-            const ch = poster.ratio === '9:16' ? 640 : poster.ratio === '1:1' ? 480 : 360;
-            const cvs = document.createElement('canvas');
-            cvs.width = cw;
-            cvs.height = ch;
-            const ctx = cvs.getContext('2d');
-            if (ctx) {
-              const cols = poster.gradient.match(/#[0-9A-Fa-f]{6}/g) || ['#00CAE0', '#1E1B4B', '#7000FF'];
-              const grad = ctx.createLinearGradient(0, 0, cw, ch);
-              grad.addColorStop(0, cols[0]);
-              grad.addColorStop(0.55, cols[1] || cols[0]);
-              grad.addColorStop(1, cols[2] || cols[cols.length - 1]);
-              ctx.fillStyle = grad;
-              ctx.fillRect(0, 0, cw, ch);
-            }
-            const backdropUrl = cvs.toDataURL('image/png');
+            const backdropUrl = renderTemplateSceneDataUrl({
+              id: 'poster',
+              gradient: poster.gradient,
+              badgeText: 'TDO CUT COVER',
+              aspectRatio: poster.ratio,
+              title: poster.headline || 'TDO CUT',
+              subtitle: `${poster.ratio} STUDIO COVER`,
+            });
             const nowTs = Date.now();
             const backdropClip: TimelineClip = {
               id: `poster-bg-${nowTs}`,

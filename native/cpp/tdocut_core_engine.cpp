@@ -509,6 +509,31 @@ TDOCUT_API int32_t CoreEngine_ApplyDeterministicGrain(
   return 1;
 }
 
+// Apply Hermite smoothstep alpha edge feathering around cutout silhouettes.
+TDOCUT_API int32_t CoreEngine_ApplyAlphaEdgeFeather(
+    uint8_t* rgba,
+    int32_t width,
+    int32_t height,
+    double soft_low,
+    double soft_high) {
+  if (!rgba || width <= 0 || height <= 0) return 0;
+  const double lo = std::clamp(soft_low, 0.0, 250.0);
+  const double hi = std::max(lo + 1.0, std::clamp(soft_high, 1.0, 255.0));
+  const size_t total = static_cast<size_t>(width) * static_cast<size_t>(height);
+  for (size_t i = 0; i < total; ++i) {
+    const size_t aIdx = i * 4 + 3;
+    const double a = static_cast<double>(rgba[aIdx]);
+    if (a <= lo) {
+      rgba[aIdx] = 0;
+    } else if (a < hi) {
+      const double t = (a - lo) / (hi - lo);
+      const double hermite = t * t * (3.0 - 2.0 * t);
+      rgba[aIdx] = static_cast<uint8_t>(std::clamp(std::lround(hermite * 255.0), 0L, 255L));
+    }
+  }
+  return 1;
+}
+
 TDOCUT_API void CoreEngine_FreeBuffer(void* ptr) {
   if (ptr) {
     std::free(ptr);

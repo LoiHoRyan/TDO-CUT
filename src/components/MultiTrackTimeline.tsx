@@ -152,6 +152,7 @@ interface MultiTrackTimelineProps {
   onPasteClipboardClips?: (targetTimeSec?: number, targetTrackIndex?: number) => void;
   hasClipboardClips?: boolean;
   onToggleDisableClip?: (clipId?: string) => void;
+  onToggleClipLock?: (clipId: string) => void;
   onGroupSelectedClips?: () => void;
   onUngroupSelectedClips?: () => void;
   onAiExtendClip?: (clipId: string) => void;
@@ -288,6 +289,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
   onPasteClipboardClips,
   hasClipboardClips = false,
   onToggleDisableClip,
+  onToggleClipLock,
   onGroupSelectedClips,
   onUngroupSelectedClips,
   onAiExtendClip,
@@ -2813,6 +2815,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
                               } ${isSelected ? 'font-bold text-white' : 'font-medium text-white'}`}
                             >
                               {clip.disabled ? '🚫 ' : ''}
+                              {clip.locked ? '🔒 ' : ''}
                               {clip.groupId ? '🔗 ' : ''}
                               {isAudio && clip.audioDucking && (
                                 <span className="px-1 py-0 bg-emerald-400/90 text-[#071013] rounded-xs text-[7.5px] font-bold shrink-0">
@@ -2984,6 +2987,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
                           >
                             <span className="truncate">
                               {clip.disabled ? '🚫 ' : ''}
+                              {clip.locked ? '🔒 ' : ''}
                               {clip.groupId ? '🔗 ' : ''}
                               {clip.isCompoundClip ? `📦 ${clip.name}` : clip.name}
                             </span>
@@ -3957,6 +3961,25 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
             className="w-full px-3 py-1.5 text-left hover:bg-[#2B2F3E] flex items-center justify-between cursor-pointer"
           >
             <span>{language === 'en' ? 'Export Selected Clips' : 'Xuất các clip đã chọn'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              onToggleClipLock?.(contextMenu.clip.id);
+              setContextMenu(null);
+            }}
+            className="w-full px-3 py-1.5 text-left hover:bg-[#2B2F3E] flex items-center justify-between cursor-pointer"
+          >
+            <span>
+              {contextMenu.clip.locked
+                ? language === 'en'
+                  ? '🔓 Unlock Clip'
+                  : '🔓 Mở khóa vị trí Clip'
+                : language === 'en'
+                ? '🔒 Lock Clip Position'
+                : '🔒 Khóa cố định Clip (Lock)'}
+            </span>
           </button>
 
           <button

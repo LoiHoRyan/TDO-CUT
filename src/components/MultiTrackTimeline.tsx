@@ -33,6 +33,7 @@ import {
 import {
   TimelineClip,
   TimelineMarker,
+  TimelineTack,
   TimelineTrackDef,
   TimelineDragPayload,
   DEFAULT_TIMELINE_TRACKS,
@@ -77,6 +78,9 @@ interface MultiTrackTimelineProps {
   isPlaying?: boolean;
   toolMode?: 'select' | 'razor';
   markers?: TimelineMarker[];
+  tacks?: TimelineTack[];
+  onSelectTack?: (tack: TimelineTack) => void;
+  diffByClipId?: Record<string, 'added' | 'modified' | 'removed'>;
   hasCopiedAttributes?: boolean;
   hasClipboardAttributes?: boolean;
   trackLocks: Record<number, boolean>;
@@ -221,6 +225,9 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
   isPlaying = false,
   toolMode = 'select',
   markers = [],
+  tacks = [],
+  onSelectTack,
+  diffByClipId,
   hasCopiedAttributes = false,
   hasClipboardAttributes = false,
   trackLocks,
@@ -2462,6 +2469,33 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
                 </button>
               ))}
 
+              {/* AI & User Tacks Pins on Ruler */}
+              {tacks.map((tk) => (
+                <button
+                  key={tk.id}
+                  type="button"
+                  data-tack-pin="true"
+                  onMouseDown={(e) => {
+                    e.stopPropagation();
+                    onPlayheadChange(tk.startTime);
+                    onSelectTack?.(tk);
+                  }}
+                  style={{
+                    left: `${tk.startTime * pixelsPerSecond}px`,
+                  }}
+                  title={`Tack [${tk.status.toUpperCase()}]: ${tk.title} — ${tk.comment}`}
+                  className={`absolute top-0 -translate-x-1/2 z-30 px-1 rounded-b text-[9px] font-bold shadow cursor-pointer flex items-center gap-0.5 ${
+                    tk.status === 'approved'
+                      ? 'bg-emerald-500 text-black'
+                      : tk.status === 'rejected'
+                      ? 'bg-rose-500 text-white opacity-70'
+                      : 'bg-amber-400 text-black'
+                  }`}
+                >
+                  <span>📌</span>
+                </button>
+              ))}
+
               {/* In / Out Range Bracket Overlay on Ruler */}
               {(markInSec !== null || markOutSec !== null) && (
                 <div
@@ -2780,7 +2814,11 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
                         const isFilterClip =
                           Boolean(clip.filterPreset && clip.filterPreset !== 'none') &&
                           !clip.mediaUrl;
-                        const bgClass = clip.stickerEmoji
+                        const isMotifClip = Boolean(clip.motifConfig);
+                        const diffStatus = diffByClipId?.[clip.id];
+                        const bgClass = isMotifClip
+                          ? 'bg-[#4C1D95]'
+                          : clip.stickerEmoji
                           ? 'bg-[#6D28D9]'
                           : isFxClip
                           ? 'bg-[#463F6E]'
@@ -2791,6 +2829,13 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
                           : isAudio
                           ? 'bg-[#1E4D5C]'
                           : 'bg-[#136F72]';
+
+                        const diffBorderClass =
+                          diffStatus === 'added'
+                            ? 'ring-2 ring-emerald-400 border-emerald-400'
+                            : diffStatus === 'modified'
+                            ? 'ring-2 ring-amber-400 border-amber-400'
+                            : '';
 
                         return (
                           <div
@@ -2812,7 +2857,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
                               toolMode === 'razor'
                                 ? 'cursor-crosshair'
                                 : 'cursor-grab active:cursor-grabbing'
-                            } ${bgClass} ${isHidden || isMuted || clip.disabled ? 'opacity-35 grayscale' : ''} ${
+                            } ${bgClass} ${diffBorderClass} ${isHidden || isMuted || clip.disabled ? 'opacity-35 grayscale' : ''} ${
                               isSelected
                                 ? 'border-2 border-white shadow-sm brightness-125 z-30 after:absolute after:inset-0 after:bg-white/10 after:pointer-events-none'
                                 : 'border border-[#1E3A40] opacity-90 hover:brightness-110'

@@ -435,6 +435,25 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
 
   // Dynamic Pixels per second for mobile timeline scale (pinch-to-zoom support)
   const [pxPerSec, setPxPerSec] = useState<number>(45);
+  const [showZoomTelemetry, setShowZoomTelemetry] = useState(false);
+  const zoomTelemetryTimerRef = useRef<number | null>(null);
+  const flashZoomTelemetry = useCallback(() => {
+    setShowZoomTelemetry(true);
+    if (zoomTelemetryTimerRef.current !== null) {
+      window.clearTimeout(zoomTelemetryTimerRef.current);
+    }
+    zoomTelemetryTimerRef.current = window.setTimeout(() => {
+      setShowZoomTelemetry(false);
+      zoomTelemetryTimerRef.current = null;
+    }, 950);
+  }, []);
+  useEffect(() => {
+    return () => {
+      if (zoomTelemetryTimerRef.current !== null) {
+        window.clearTimeout(zoomTelemetryTimerRef.current);
+      }
+    };
+  }, []);
   const isPinchingTimeline = useRef(false);
   const wasPinchingTimeline = useRef(false);
   const timelinePinchStartDist = useRef(0);
@@ -640,6 +659,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
       const ratio = dist / Math.max(10, timelinePinchStartDist.current);
       const nextPx = Math.round(Math.max(12, Math.min(220, timelinePinchStartPx.current * ratio)));
       setPxPerSec(nextPx);
+      flashZoomTelemetry();
       if (timelineScrollRef.current) {
         isProgrammaticScrollRef.current = true;
         timelineScrollRef.current.scrollLeft = Math.round(dragStartPlayhead.current * nextPx);
@@ -2317,6 +2337,11 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
           isLight ? 'bg-[#F8FAFC] border-[#E2E8F0]' : 'bg-[#101116] border-[#22242D]'
         }`}
       >
+        {showZoomTelemetry && (
+          <div className="absolute top-2 right-2 z-40 px-2 py-0.5 rounded-full bg-black/75 border border-[#00CAE0]/50 text-[10px] font-mono font-bold text-[#00CAE0] pointer-events-none shadow-md">
+            Zoom {pxPerSec} px/s ({(pxPerSec / 45).toFixed(1)}x)
+          </div>
+        )}
         {/* Stationary White Center Playhead Indicator (Vertically aligned directly below Play button) */}
         <div className="absolute top-0 bottom-0 left-1/2 -translate-x-1/2 z-30 pointer-events-none flex flex-col items-center">
           <div className="w-3 h-3 bg-white rotate-45 -mt-1 shadow-md border border-black/30" />
@@ -2338,6 +2363,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
               const factor = e.deltaY < 0 ? 1.15 : 0.87;
               const nextPx = Math.round(Math.max(12, Math.min(220, pxPerSec * factor)));
               setPxPerSec(nextPx);
+              flashZoomTelemetry();
               if (timelineScrollRef.current) {
                 isProgrammaticScrollRef.current = true;
                 timelineScrollRef.current.scrollLeft = Math.round(playheadSec * nextPx);

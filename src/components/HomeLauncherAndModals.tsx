@@ -307,6 +307,7 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
     'linear-gradient(135deg, #00CAE0 0%, #1E1B4B 60%, #7000FF 100%)'
   );
   const [confirmEmptyTrash, setConfirmEmptyTrash] = useState(false);
+  const [templateCat, setTemplateCat] = useState<'all' | 'tiktok' | 'youtube' | 'vlog' | 'ads'>('all');
   const trashCount = projects.filter((p) => Boolean(p.isDeletedInTrash)).length;
 
   const visibleProjects = projects.filter((p) => {
@@ -556,8 +557,41 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                 {isEn ? '+ Blank Project' : '+ Dự án trống'}
               </button>
             </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {(
+                [
+                  { id: 'all', label: isEn ? 'All' : 'Tất cả' },
+                  { id: 'tiktok', label: 'TikTok / Reels' },
+                  { id: 'youtube', label: 'YouTube' },
+                  { id: 'vlog', label: 'Vlog / Cinema' },
+                  { id: 'ads', label: isEn ? 'Ads & Music' : 'Quảng cáo & Nhạc' },
+                ] as const
+              ).map((cat) => (
+                <button
+                  key={cat.id}
+                  type="button"
+                  onClick={() => setTemplateCat(cat.id)}
+                  className={`px-2.5 py-1 rounded-full text-[11px] font-semibold border cursor-pointer transition-colors ${
+                    templateCat === cat.id
+                      ? 'bg-[#00CAE0] text-[#090D12] border-[#00CAE0]'
+                      : themeMode === 'light'
+                      ? 'bg-white border-[#CBD5E1] text-[#475569] hover:text-[#0F172A]'
+                      : 'bg-[#181A22] border-[#2E3140] text-[#A1A1AA] hover:text-white'
+                  }`}
+                >
+                  {cat.label}
+                </button>
+              ))}
+            </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3 md:gap-4">
-              {STUDIO_TEMPLATES.map((tpl) => (
+              {STUDIO_TEMPLATES.filter((tpl) => {
+                if (templateCat === 'all') return true;
+                const haystack = `${tpl.categoryEn} ${tpl.titleEn}`.toLowerCase();
+                if (templateCat === 'tiktok') return haystack.includes('tiktok') || haystack.includes('reels') || haystack.includes('shorts');
+                if (templateCat === 'youtube') return haystack.includes('youtube');
+                if (templateCat === 'vlog') return haystack.includes('vlog') || haystack.includes('cinematic');
+                return haystack.includes('promo') || haystack.includes('ads') || haystack.includes('music');
+              }).map((tpl) => (
                 <div
                   key={tpl.id}
                   onClick={() => handleApplyTemplate(tpl)}

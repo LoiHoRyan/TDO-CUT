@@ -56,6 +56,7 @@ import {
   TimelineDragPayload,
   TransitionPresetType,
   TransitionType,
+  MaskType,
   StudioThemeMode,
   AppLanguage,
   formatTimecode,
@@ -179,6 +180,7 @@ export type MobileDrawerType =
   | 'transitions'
   | 'ratio'
   | 'filters'
+  | 'mask'
   | 'adjust'
   | 'speed'
   | 'volume'
@@ -3447,6 +3449,22 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                   <span className="text-[9.5px] font-medium whitespace-nowrap">Bộ lọc</span>
                 </button>
 
+                {/* Mask (Mặt nạ hình học) */}
+                <button
+                  type="button"
+                  onClick={() => setActiveDrawer('mask')}
+                  className="flex flex-col items-center justify-center px-2.5 py-1 min-w-[50px] cursor-pointer active:scale-95 transition-transform"
+                >
+                  <div className={`w-7 h-7 rounded-lg border flex items-center justify-center mb-0.5 ${
+                    currentClip.maskType && currentClip.maskType !== 'none'
+                      ? 'bg-[#00CAE0]/20 border-[#00CAE0] text-[#00CAE0]'
+                      : 'bg-white/5 border-white/10 text-[#00CAE0]'
+                  }`}>
+                    <Square className="w-4 h-4" />
+                  </div>
+                  <span className="text-[9.5px] font-medium whitespace-nowrap">Mặt nạ</span>
+                </button>
+
                 {/* Duplicate Video Clip */}
                 {onDuplicateClip && (
                   <button
@@ -5026,6 +5044,67 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                 );
               })()}
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* DRAWER: MASK SHAPE DRAWER */}
+      {activeDrawer === 'mask' && currentClip && (
+        <div className="fixed inset-0 z-50 flex flex-col justify-end">
+          <div
+            className="absolute inset-0 bg-black/60 backdrop-blur-xs animate-in fade-in"
+            onClick={() => setActiveDrawer(null)}
+          />
+          <div
+            className={`relative z-10 w-full p-4 rounded-t-3xl border-t shadow-2xl flex flex-col gap-3 animate-in slide-in-from-bottom duration-200 ${
+              isLight ? 'bg-white border-[#CBD5E1] text-[#0F172A]' : 'bg-[#161720] border-[#2C2E3C] text-white'
+            }`}
+          >
+            <div className="flex items-center justify-between pb-2 border-b border-inherit">
+              <span className="font-bold text-sm">Mặt nạ Khung hình (Mask)</span>
+              <button type="button" onClick={() => setActiveDrawer(null)} className="cursor-pointer">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="grid grid-cols-4 gap-2">
+              {(
+                [
+                  { id: 'none', label: 'Tắt' },
+                  { id: 'circle', label: 'Tròn' },
+                  { id: 'rectangle', label: 'Chữ nhật' },
+                  { id: 'split', label: 'Chia đôi' },
+                  { id: 'mirror', label: 'Đối xứng' },
+                  { id: 'star', label: 'Ngôi sao' },
+                  { id: 'heart', label: 'Trái tim' },
+                ] as Array<{ id: MaskType; label: string }>
+              ).map((m) => (
+                <button
+                  key={m.id}
+                  type="button"
+                  onClick={() => onUpdateClipProp('maskType', m.id, currentClip.id)}
+                  className={`py-2 px-1 rounded-xl border text-xs font-semibold cursor-pointer ${
+                    (currentClip.maskType || 'none') === m.id
+                      ? 'bg-[#00CAE0]/20 border-[#00CAE0] text-[#00CAE0]'
+                      : isLight
+                      ? 'bg-slate-50 border-slate-200 text-slate-700'
+                      : 'bg-white/5 border-white/10 text-[#CBD5E1]'
+                  }`}
+                >
+                  {m.label}
+                </button>
+              ))}
+            </div>
+            {currentClip.maskType && currentClip.maskType !== 'none' && (
+              <label className="flex items-center justify-between p-2.5 rounded-xl bg-white/5 border border-white/10 cursor-pointer">
+                <span className="text-xs font-medium">Đảo ngược vùng che (Invert)</span>
+                <input
+                  type="checkbox"
+                  checked={Boolean(currentClip.maskInvert)}
+                  onChange={(e) => onUpdateClipProp('maskInvert', e.target.checked, currentClip.id)}
+                  className="accent-[#00CAE0]"
+                />
+              </label>
+            )}
           </div>
         </div>
       )}

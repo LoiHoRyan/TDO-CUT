@@ -1,0 +1,843 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import React, { useState } from 'react';
+import {
+  Bot,
+  Check,
+  CheckCircle2,
+  Code2,
+  GitCompare,
+  KeyRound,
+  MessageSquare,
+  Pin,
+  RotateCcw,
+  Send,
+  Sparkles,
+  Trash2,
+  X,
+} from 'lucide-react';
+import {
+  createDefaultClip,
+  type MotifPresetId,
+  type TimelineClip,
+  type TimelineTack,
+} from '../utils/timelineEngine';
+import { MOTIF_PRESET_CATALOG } from '../utils/motifRenderer';
+import {
+  computeTimelineDiff,
+  revertSingleDiffEntry,
+  type TimelineDiffSummary,
+} from '../utils/timelineDiff';
+import {
+  AI_PROVIDER_CATALOG,
+  executeAgentToolPlan,
+  loadAiVaultConfig,
+  maskApiKey,
+  runAiDirectorAgent,
+  saveAiVaultConfig,
+  type AgentProposalResult,
+  type AiProviderId,
+  type AiVaultConfig,
+} from '../utils/aiAgentEngine';
+
+interface AiDirectorPanelProps {
+  isOpen: boolean;
+  onClose: () => void;
+  clips: TimelineClip[];
+  playheadSec: number;
+  tacks: TimelineTack[];
+  onChangeTacks: (nextTacks: TimelineTack[]) => void;
+  onJumpToTime: (sec: number) => void;
+  onCommitTimelineClips: (nextClips: TimelineClip[], label?: string) => void;
+  stagedBaselineClips: TimelineClip[] | null;
+  stagedProposal: AgentProposalResult | null;
+  onStageProposal: (baseline: TimelineClip[], proposal: AgentProposalResult) => void;
+  onApproveStaged: () => void;
+  onRevertStaged: () => void;
+  onUpdateStagedProposal?: (updatedProposal: AgentProposalResult) => void;
+  language?: 'vi' | 'en';
+}
+
+interface ChatLogItem {
+  id: string;
+  role: 'user' | 'assistant';
+  text: string;
+  provider?: string;
+  logs?: string[];
+}
+
+export const AiDirectorPanel: React.FC<AiDirectorPanelProps> = ({
+  isOpen,
+  onClose,
+  clips,
+  playheadSec,
+  tacks,
+  onChangeTacks,
+  onJumpToTime,
+  onCommitTimelineClips,
+  stagedBaselineClips,
+  stagedProposal,
+  onStageProposal,
+  onApproveStaged,
+  onRevertStaged,
+  onUpdateStagedProposal,
+  language = 'vi',
+}) => {
+  const isEn = language === 'en';
+  const [tab, setTab] = useState<'agent' | 'diff' | 'tacks' | 'motif' | 'keys'>('agent');
+  const [promptInput, setPromptInput] = useState('');
+  const [isRunning, setIsRunning] = useState(false);
+  const [chatHistory, setChatHistory] = useState<ChatLogItem[]>([
+    {
+      id: 'welcome',
+      role: 'assistant',
+      text: isEn
+        ? 'AI Director ready. Tell me what to cut, add lower-thirds/countdowns (Motif), or audit timeline pacing. All changes preview cleanly in Timeline Diff before finalizing.'
+        : 'AI Director đã sẵn sàng! Hãy ra lệnh cắt clip, thêm thẻ giới thiệu / đếm ngược (Motif), hoặc rà soát timeline. Mọi thay đổi đều đi qua Timeline Diff để bạn Approve hoặc Revert.',
+      provider: 'WeftCut Protocol',
+    },
+  ]);
+
+  // Vault state
+  const [vault, setVault] = useState<AiVaultConfig>(() => loadAiVaultConfig());
+  const [keySaveNotice, setKeySaveNotice] = useState<string | null>(null);
+
+  // Tacks composer state
+  const [newTackTitle, setNewTackTitle] = useState('');
+  const [newTackComment, setNewTackComment] = useState('');
+  const [replyDrafts, setReplyDrafts] = useState<Record<string, string>>({});
+
+  // Motif state
+  const [selectedMotif, setSelectedMotif] = useState<MotifPresetId>('lower_third');
+  const [motifTitle, setMotifTitle] = useState('HỒ PHÚC LỢI');
+  const [motifSubtitle, setMotifSubtitle] = useState('Creative Director · TDO-CUT');
+  const [motifAccent, setMotifAccent] = useState('#00CAE0');
+  const [motifDuration, setMotifDuration] = useState(4.5);
+
+  if (!isOpen) return null;
+
+  const activeDiff: TimelineDiffSummary | null = stagedProposal?.diff || null;
+  const pendingTackCount = tacks.filter((t) => t.status === 'pending').length;
+
+  const handleRunPrompt = async (customPrompt?: string) => {
+    const q = (customPrompt ?? promptInput).trim();
+    if (!q || isRunning) return;
+    setPromptInput('');
+    setChatHistory((prev) => [...prev, { id: `u_${Date.now()}`, role: 'user', text: q }]);
+    setIsRunning(true);
+
+    const baseClips = stagedBaselineClips || clips;
+    const workingInput = stagedProposal ? stagedProposal.proposedClips : clips;
+    const result = await runAiDirectorAgent(q, workingInput, tacks, vault, playheadSec);
+
+    if (result.addedTacks.length > 0) {
+      onChangeTacks([...tacks, ...result.addedTacks]);
+    }
+    const mergedProposal = stagedProposal
+      ? executeAgentToolPlan(
+          baseClips,
+          tacks,
+          [...stagedProposal.toolCalls, ...result.toolCalls],
+          result.replyText,
+          result.providerUsed
+        )
+      : result;
+
+    onStageProposal(baseClips, mergedProposal);
+    setChatHistory((prev) => [
+      ...prev,
+      {
+        id: `a_${Date.now()}`,
+        role: 'assistant',
+        text: result.replyText,
+        provider: result.providerUsed,
+        logs: result.logs,
+      },
+    ]);
+    setIsRunning(false);
+    if (mergedProposal.diff.hasChanges) {
+      setTab('diff');
+    } else if (result.addedTacks.length > 0) {
+      setTab('tacks');
+    }
+  };
+
+  const handleInsertMotifClip = () => {
+    const presetMeta =
+      MOTIF_PRESET_CATALOG.find((p) => p.id === selectedMotif) || MOTIF_PRESET_CATALOG[0];
+    const newClip = createDefaultClip({
+      id: `motif_${Date.now()}`,
+      name: `Motif: ${motifTitle || presetMeta.defaultTitle}`,
+      trackIndex: 4,
+      startTime: Number(playheadSec.toFixed(2)),
+      duration: Math.max(1, motifDuration),
+      colorHex: '#7C3AED',
+      motifConfig: {
+        presetId: selectedMotif,
+        title: motifTitle || presetMeta.defaultTitle,
+        subtitle: motifSubtitle || presetMeta.defaultSubtitle,
+        accentColor: motifAccent || presetMeta.defaultAccent,
+        position: presetMeta.defaultPosition,
+        paramValue: 100,
+      },
+    });
+    onCommitTimelineClips([...clips, newClip], `motif:${selectedMotif}`);
+  };
+
+  const handleAddManualTack = () => {
+    const title = newTackTitle.trim() || `Ghi chú @ ${playheadSec.toFixed(1)}s`;
+    const comment = newTackComment.trim() || 'Kiểm tra nhịp cắt hoặc thêm hiệu ứng tại mốc này.';
+    const next: TimelineTack = {
+      id: `tack_${Date.now()}`,
+      startTime: Number(playheadSec.toFixed(2)),
+      title,
+      comment,
+      author: 'user',
+      status: 'pending',
+      color: '#00CAE0',
+      replies: [],
+      createdAt: new Date().toISOString(),
+    };
+    onChangeTacks([...tacks, next].sort((a, b) => a.startTime - b.startTime));
+    setNewTackTitle('');
+    setNewTackComment('');
+  };
+
+  return (
+    <aside
+      aria-label="AI Director & Timeline Agent"
+      className="w-80 sm:w-96 shrink-0 bg-[#14151C] border-l border-[#282B38] flex flex-col min-h-0 h-full text-xs text-[#E4E4E7] select-text z-30"
+    >
+      {/* Header */}
+      <div className="px-3 py-2.5 bg-[#191B24] border-b border-[#282B38] flex items-center justify-between">
+        <div className="flex items-center gap-2 font-bold text-white">
+          <Bot className="w-4 h-4 text-[#00CAE0]" />
+          <span>{isEn ? 'AI Director & MCP' : 'AI Agent & Motif'}</span>
+          {activeDiff?.hasChanges && (
+            <span className="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 font-mono text-[10px]">
+              Diff: {activeDiff.entries.length}
+            </span>
+          )}
+        </div>
+        <button
+          type="button"
+          onClick={onClose}
+          className="p-1 text-[#9CA3AF] hover:text-white rounded cursor-pointer"
+          aria-label="Đóng AI Director"
+        >
+          <X className="w-4 h-4" />
+        </button>
+      </div>
+
+      {/* Sub-navigation Tabs */}
+      <div className="grid grid-cols-5 border-b border-[#252834] bg-[#121319] text-[10.5px]">
+        {(
+          [
+            { id: 'agent', label: 'Agent', icon: Sparkles },
+            {
+              id: 'diff',
+              label: activeDiff?.hasChanges ? `Diff (${activeDiff.entries.length})` : 'Diff',
+              icon: GitCompare,
+            },
+            {
+              id: 'tacks',
+              label: pendingTackCount > 0 ? `Tacks (${pendingTackCount})` : 'Tacks',
+              icon: Pin,
+            },
+            { id: 'motif', label: 'Motif', icon: Code2 },
+            { id: 'keys', label: 'API Key', icon: KeyRound },
+          ] as const
+        ).map((item) => {
+          const Icon = item.icon;
+          const active = tab === item.id;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => setTab(item.id)}
+              className={`py-2 px-1 flex flex-col items-center gap-0.5 border-b-2 cursor-pointer transition-colors ${
+                active
+                  ? 'border-[#00CAE0] text-[#00CAE0] bg-[#00CAE0]/10 font-semibold'
+                  : 'border-transparent text-[#9CA3AF] hover:text-white'
+              }`}
+            >
+              <Icon className="w-3.5 h-3.5" />
+              <span className="truncate max-w-full">{item.label}</span>
+            </button>
+          );
+        })}
+      </div>
+
+      {/* TAB 1: AI AGENT CHATBOT */}
+      {tab === 'agent' && (
+        <div className="flex-1 flex flex-col min-h-0">
+          <div className="px-3 py-2 border-b border-[#232632] flex flex-wrap gap-1 bg-[#161822]">
+            {[
+              'Thêm Lower Third & Hook đầu video',
+              'Tạo đồng hồ đếm ngược 5 giây',
+              'Cắt đôi clip tại playhead & review',
+              'Chạy thanh tiến trình & hiệu ứng vivid',
+            ].map((chip) => (
+              <button
+                key={chip}
+                type="button"
+                onClick={() => handleRunPrompt(chip)}
+                className="px-2 py-0.5 rounded-full bg-[#222534] hover:bg-[#00CAE0]/20 hover:text-[#00CAE0] border border-[#303448] text-[10px] text-[#D4D4D8] cursor-pointer"
+              >
+                {chip}
+              </button>
+            ))}
+          </div>
+
+          <div className="flex-1 overflow-y-auto p-3 space-y-2.5">
+            {chatHistory.map((m) => (
+              <div
+                key={m.id}
+                className={`p-2.5 rounded-lg border ${
+                  m.role === 'user'
+                    ? 'bg-[#00CAE0]/15 border-[#00CAE0]/30 text-white ml-6'
+                    : 'bg-[#1B1D27] border-[#2C2F3E] text-[#E4E4E7] mr-2'
+                }`}
+              >
+                {m.provider && (
+                  <div className="text-[9.5px] font-mono text-[#00CAE0] mb-1">{m.provider}</div>
+                )}
+                <div className="leading-relaxed whitespace-pre-wrap">{m.text}</div>
+                {m.logs && m.logs.length > 0 && (
+                  <div className="mt-2 pt-1.5 border-t border-white/10 space-y-0.5 font-mono text-[10px] text-emerald-300">
+                    {m.logs.map((l, idx) => (
+                      <div key={idx}>• {l}</div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+
+          {/* Pending Staged Banner */}
+          {activeDiff?.hasChanges && (
+            <div className="px-3 py-2 bg-amber-500/10 border-t border-amber-500/30 flex items-center justify-between gap-2">
+              <span className="text-[10.5px] text-amber-300 font-semibold truncate">
+                Đang chờ duyệt {activeDiff.entries.length} thay đổi
+              </span>
+              <div className="flex items-center gap-1 shrink-0">
+                <button
+                  type="button"
+                  onClick={onRevertStaged}
+                  className="px-2 py-1 rounded bg-[#272A36] hover:bg-rose-500/20 text-rose-300 text-[10px] font-bold cursor-pointer"
+                >
+                  Revert
+                </button>
+                <button
+                  type="button"
+                  onClick={onApproveStaged}
+                  className="px-2 py-1 rounded bg-[#00CAE0] text-[#090D12] text-[10px] font-bold cursor-pointer"
+                >
+                  Approve
+                </button>
+              </div>
+            </div>
+          )}
+
+          <div className="p-2.5 border-t border-[#252834] bg-[#161822] flex items-center gap-1.5">
+            <input
+              type="text"
+              value={promptInput}
+              onChange={(e) => setPromptInput(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && !e.shiftKey) {
+                  e.preventDefault();
+                  void handleRunPrompt();
+                }
+              }}
+              placeholder={
+                isEn
+                  ? 'Ask Agent to trim, add Motif, review...'
+                  : 'Ra lệnh cho AI cắt, thêm Motif, review...'
+              }
+              className="flex-1 bg-[#0F1016] border border-[#2E3240] focus:border-[#00CAE0] rounded px-2.5 py-1.5 text-white text-xs outline-hidden"
+            />
+            <button
+              type="button"
+              disabled={isRunning || !promptInput.trim()}
+              onClick={() => void handleRunPrompt()}
+              className="p-2 rounded bg-[#00CAE0] disabled:opacity-50 text-[#090D12] cursor-pointer"
+              title="Gửi lệnh tới AI Agent"
+            >
+              <Send className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 2: TIMELINE DIFF (APPROVE / REVERT) */}
+      {tab === 'diff' && (
+        <div className="flex-1 overflow-y-auto p-3 space-y-3">
+          {!activeDiff || !activeDiff.hasChanges ? (
+            <div className="p-6 rounded-xl border border-dashed border-[#2C2F3D] text-center space-y-2 text-[#9CA3AF]">
+              <GitCompare className="w-7 h-7 mx-auto text-[#52525B]" />
+              <div className="font-semibold text-white">Không có Timeline Diff đang chờ</div>
+              <p className="text-[11px]">
+                Khi AI Agent thực hiện cắt, thêm chữ hoặc Motif, mọi khác biệt sẽ hiện tại đây để bạn Approve hoặc Revert chỉ với 1 click.
+              </p>
+            </div>
+          ) : (
+            <>
+              <div className="p-2.5 rounded-lg bg-[#1B1D27] border border-[#2C2F3E] space-y-2">
+                <div className="flex items-center justify-between text-[11px]">
+                  <span className="font-bold text-white">Tổng quan thay đổi</span>
+                  <span className="font-mono text-[#00CAE0]">
+                    {activeDiff.totalDurationBefore}s → {activeDiff.totalDurationAfter}s
+                  </span>
+                </div>
+                <div className="grid grid-cols-3 gap-1.5 text-center font-mono text-[10px]">
+                  <div className="py-1 rounded bg-emerald-500/15 text-emerald-300">
+                    +{activeDiff.addedCount} Thêm
+                  </div>
+                  <div className="py-1 rounded bg-amber-500/15 text-amber-300">
+                    ~{activeDiff.modifiedCount} Sửa
+                  </div>
+                  <div className="py-1 rounded bg-rose-500/15 text-rose-300">
+                    -{activeDiff.removedCount} Xóa
+                  </div>
+                </div>
+                <div className="grid grid-cols-2 gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={onRevertStaged}
+                    className="py-1.5 rounded bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/40 text-rose-300 font-bold flex items-center justify-center gap-1 cursor-pointer"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    <span>Revert Tất Cả</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={onApproveStaged}
+                    className="py-1.5 rounded bg-[#00CAE0] hover:bg-[#00D8EE] text-[#090D12] font-bold flex items-center justify-center gap-1 cursor-pointer"
+                  >
+                    <Check className="w-3.5 h-3.5" />
+                    <span>Approve Tất Cả</span>
+                  </button>
+                </div>
+              </div>
+
+              <div className="space-y-2">
+                {activeDiff.entries.map((entry) => {
+                  const badgeStyle =
+                    entry.kind === 'added'
+                      ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                      : entry.kind === 'removed'
+                      ? 'bg-rose-500/15 border-rose-500/40 text-rose-300'
+                      : 'bg-amber-500/15 border-amber-500/40 text-amber-300';
+                  return (
+                    <div
+                      key={`${entry.kind}-${entry.clipId}`}
+                      className="p-2.5 rounded-lg bg-[#1A1C26] border border-[#2B2E3C] space-y-1.5"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className={`px-1.5 py-0.5 rounded border text-[9.5px] font-bold uppercase ${badgeStyle}`}>
+                          {entry.kind}
+                        </span>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => onJumpToTime(entry.startTime)}
+                            className="text-[10px] font-mono text-[#00CAE0] hover:underline cursor-pointer"
+                          >
+                            @{entry.startTime.toFixed(1)}s
+                          </button>
+                          {stagedBaselineClips && stagedProposal && onUpdateStagedProposal && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const nextProposed = revertSingleDiffEntry(
+                                  stagedBaselineClips,
+                                  stagedProposal.proposedClips,
+                                  entry.clipId
+                                );
+                                onUpdateStagedProposal({
+                                  ...stagedProposal,
+                                  proposedClips: nextProposed,
+                                  diff: computeTimelineDiff(stagedBaselineClips, nextProposed),
+                                });
+                              }}
+                              className="px-1.5 py-0.5 rounded bg-[#272A36] hover:bg-rose-500/20 text-[9.5px] text-[#D4D4D8] cursor-pointer"
+                            >
+                              Hoàn tác mục
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                      <div className="text-[11px] font-medium text-white">{entry.summary}</div>
+                      {entry.changedFields.length > 0 && (
+                        <div className="space-y-0.5 font-mono text-[10px] text-[#9CA3AF]">
+                          {entry.changedFields.slice(0, 4).map((d) => (
+                            <div key={d.field} className="truncate">
+                              {d.field}: {String(d.before ?? '∅')} → <span className="text-amber-300">{String(d.after ?? '∅')}</span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </>
+          )}
+        </div>
+      )}
+
+      {/* TAB 3: TACKS (PINNED REVIEW NOTES & REPLIES) */}
+      {tab === 'tacks' && (
+        <div className="flex-1 overflow-y-auto p-3 space-y-3">
+          <div className="p-2.5 rounded-lg bg-[#1A1C26] border border-[#2B2E3C] space-y-2">
+            <div className="text-[11px] font-bold text-[#00CAE0] flex items-center justify-between">
+              <span>Ghim Tack mới tại {playheadSec.toFixed(2)}s</span>
+            </div>
+            <input
+              type="text"
+              value={newTackTitle}
+              onChange={(e) => setNewTackTitle(e.target.value)}
+              placeholder="Tiêu đề (ví dụ: Cắt đoạn ấp úng)"
+              className="w-full px-2 py-1 rounded bg-[#111218] border border-[#2E3240] text-white text-xs"
+            />
+            <textarea
+              rows={2}
+              value={newTackComment}
+              onChange={(e) => setNewTackComment(e.target.value)}
+              placeholder="Ghi chú đề xuất cắt / thêm hiệu ứng..."
+              className="w-full px-2 py-1 rounded bg-[#111218] border border-[#2E3240] text-white text-xs resize-none"
+            />
+            <button
+              type="button"
+              onClick={handleAddManualTack}
+              className="w-full py-1.5 rounded bg-[#00CAE0] text-[#090D12] font-bold cursor-pointer"
+            >
+              + Ghim Tack vào Timeline
+            </button>
+          </div>
+
+          {tacks.length === 0 ? (
+            <div className="p-4 rounded-lg border border-dashed border-[#2C2F3D] text-center text-[#9CA3AF]">
+              Chưa có Tack nào trên Timeline.
+            </div>
+          ) : (
+            <div className="space-y-2">
+              {tacks.map((tk) => (
+                <div
+                  key={tk.id}
+                  className="p-2.5 rounded-lg bg-[#1B1D27] border border-[#2C2F3E] space-y-2"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <button
+                      type="button"
+                      onClick={() => onJumpToTime(tk.startTime)}
+                      className="font-bold text-white hover:text-[#00CAE0] flex items-center gap-1 cursor-pointer truncate"
+                    >
+                      <Pin className="w-3 h-3 text-amber-400 shrink-0" />
+                      <span className="truncate">{tk.title}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onJumpToTime(tk.startTime)}
+                      className="px-1.5 py-0.5 rounded bg-[#111218] text-[#00CAE0] font-mono text-[10px] shrink-0 cursor-pointer"
+                    >
+                      {tk.startTime.toFixed(1)}s
+                    </button>
+                  </div>
+                  <p className="text-[11px] text-[#D4D4D8] leading-snug">{tk.comment}</p>
+                  <div className="flex items-center justify-between gap-1.5">
+                    <span
+                      className={`px-1.5 py-0.5 rounded text-[9.5px] font-bold uppercase ${
+                        tk.status === 'approved'
+                          ? 'bg-emerald-500/20 text-emerald-300'
+                          : tk.status === 'rejected'
+                          ? 'bg-rose-500/20 text-rose-300'
+                          : 'bg-amber-500/20 text-amber-300'
+                      }`}
+                    >
+                      {tk.status}
+                    </span>
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onChangeTacks(
+                            tacks.map((item) =>
+                              item.id === tk.id ? { ...item, status: 'approved' } : item
+                            )
+                          )
+                        }
+                        className="px-1.5 py-0.5 rounded bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 text-[10px] cursor-pointer"
+                      >
+                        Duyệt
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onChangeTacks(
+                            tacks.map((item) =>
+                              item.id === tk.id ? { ...item, status: 'rejected' } : item
+                            )
+                          )
+                        }
+                        className="px-1.5 py-0.5 rounded bg-rose-500/20 hover:bg-rose-500/30 text-rose-300 text-[10px] cursor-pointer"
+                      >
+                        Từ chối
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onChangeTacks(tacks.filter((item) => item.id !== tk.id))}
+                        className="p-1 text-[#9CA3AF] hover:text-rose-400 cursor-pointer"
+                        title="Xóa Tack"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                      </button>
+                    </div>
+                  </div>
+                  {tk.replies.length > 0 && (
+                    <div className="pt-1 border-t border-white/10 space-y-1 text-[10.5px]">
+                      {tk.replies.map((r) => (
+                        <div key={r.id} className="text-[#A1A1AA]">
+                          <strong className="text-white">{r.author === 'user' ? 'Bạn' : 'AI'}:</strong> {r.text}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                  <div className="flex items-center gap-1 pt-0.5">
+                    <input
+                      type="text"
+                      value={replyDrafts[tk.id] || ''}
+                      onChange={(e) => setReplyDrafts((prev) => ({ ...prev, [tk.id]: e.target.value }))}
+                      placeholder="Trả lời Tack..."
+                      className="flex-1 px-2 py-1 rounded bg-[#111218] border border-[#2E3240] text-[10.5px] text-white"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const txt = (replyDrafts[tk.id] || '').trim();
+                        if (!txt) return;
+                        onChangeTacks(
+                          tacks.map((item) =>
+                            item.id === tk.id
+                              ? {
+                                  ...item,
+                                  replies: [
+                                    ...item.replies,
+                                    {
+                                      id: `rep_${Date.now()}`,
+                                      author: 'user',
+                                      text: txt,
+                                      createdAt: new Date().toISOString(),
+                                    },
+                                  ],
+                                }
+                              : item
+                          )
+                        );
+                        setReplyDrafts((prev) => ({ ...prev, [tk.id]: '' }));
+                      }}
+                      className="p-1.5 rounded bg-[#272A36] hover:bg-[#00CAE0] hover:text-black cursor-pointer"
+                    >
+                      <MessageSquare className="w-3 h-3" />
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* TAB 4: MOTIF (CODE AS VIDEO FRAME-ACCURATE OVERLAYS) */}
+      {tab === 'motif' && (
+        <div className="flex-1 overflow-y-auto p-3 space-y-3">
+          <p className="text-[11px] text-[#9CA3AF]">
+            Motif render đồ họa theo từng frame cố định — không bao giờ lệch khi xuất MP4 WebCodecs.
+          </p>
+          <div className="grid grid-cols-2 gap-1.5">
+            {MOTIF_PRESET_CATALOG.map((preset) => (
+              <button
+                key={preset.id}
+                type="button"
+                onClick={() => {
+                  setSelectedMotif(preset.id);
+                  setMotifTitle(preset.defaultTitle);
+                  setMotifSubtitle(preset.defaultSubtitle);
+                  setMotifAccent(preset.defaultAccent);
+                  setMotifDuration(preset.defaultDurationSec);
+                }}
+                className={`p-2 rounded-lg border text-left cursor-pointer transition-colors ${
+                  selectedMotif === preset.id
+                    ? 'bg-[#7C3AED]/20 border-[#A78BFA] text-white'
+                    : 'bg-[#1A1C26] border-[#2B2E3C] text-[#D4D4D8] hover:border-[#00CAE0]'
+                }`}
+              >
+                <div className="font-bold text-[11px] truncate">{preset.labelVi}</div>
+                <div className="text-[9.5px] text-[#9CA3AF] line-clamp-2 mt-0.5">
+                  {preset.descriptionVi}
+                </div>
+              </button>
+            ))}
+          </div>
+
+          <div className="p-2.5 rounded-lg bg-[#1A1C26] border border-[#2B2E3C] space-y-2">
+            <div>
+              <label className="block text-[10px] text-[#9CA3AF] mb-1">Tiêu đề chính (Title)</label>
+              <input
+                type="text"
+                value={motifTitle}
+                onChange={(e) => setMotifTitle(e.target.value)}
+                className="w-full px-2 py-1 rounded bg-[#111218] border border-[#2E3240] text-white text-xs"
+              />
+            </div>
+            <div>
+              <label className="block text-[10px] text-[#9CA3AF] mb-1">Phụ đề / Nội dung (Subtitle)</label>
+              <input
+                type="text"
+                value={motifSubtitle}
+                onChange={(e) => setMotifSubtitle(e.target.value)}
+                className="w-full px-2 py-1 rounded bg-[#111218] border border-[#2E3240] text-white text-xs"
+              />
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <label className="block text-[10px] text-[#9CA3AF] mb-1">Màu nhấn (Accent)</label>
+                <input
+                  type="color"
+                  value={motifAccent}
+                  onChange={(e) => setMotifAccent(e.target.value)}
+                  className="w-full h-7 bg-[#111218] border border-[#2E3240] rounded cursor-pointer"
+                />
+              </div>
+              <div>
+                <label className="block text-[10px] text-[#9CA3AF] mb-1">Thời lượng (giây)</label>
+                <input
+                  type="number"
+                  min={1}
+                  max={120}
+                  step={0.5}
+                  value={motifDuration}
+                  onChange={(e) => setMotifDuration(Math.max(0.5, Number(e.target.value)))}
+                  className="w-full px-2 py-1 rounded bg-[#111218] border border-[#2E3240] text-white font-mono text-xs"
+                />
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={handleInsertMotifClip}
+              className="w-full py-2 rounded-lg bg-[#00CAE0] hover:bg-[#00D8EE] text-[#090D12] font-bold cursor-pointer"
+            >
+              + Thêm Motif tại {playheadSec.toFixed(1)}s
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 5: BYO API KEYS (MULTI-PROVIDER AI VAULT) */}
+      {tab === 'keys' && (
+        <div className="flex-1 overflow-y-auto p-3 space-y-3">
+          <div className="text-[11px] text-[#9CA3AF]">
+            Gắn API key của riêng bạn (lưu cục bộ trên trình duyệt). Hỗ trợ Gemini, OpenAI GPT, Claude, Groq, OpenRouter &amp; Ollama.
+          </div>
+
+          <div className="space-y-2">
+            <label className="block text-[11px] font-semibold text-white">Nhà cung cấp AI đang chọn:</label>
+            <select
+              value={vault.activeProvider}
+              onChange={(e) => {
+                const next = { ...vault, activeProvider: e.target.value as AiProviderId };
+                setVault(next);
+                saveAiVaultConfig(next);
+              }}
+              className="w-full px-2.5 py-1.5 rounded bg-[#111218] border border-[#2E3240] text-white text-xs"
+            >
+              {AI_PROVIDER_CATALOG.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.label} — ({maskApiKey(vault.keys[p.id])})
+                </option>
+              ))}
+            </select>
+          </div>
+
+          {AI_PROVIDER_CATALOG.map((p) => {
+            const isSelected = vault.activeProvider === p.id;
+            return (
+              <div
+                key={p.id}
+                className={`p-2.5 rounded-lg border space-y-2 ${
+                  isSelected ? 'bg-[#181B27] border-[#00CAE0]/50' : 'bg-[#14151C] border-[#252834]'
+                }`}
+              >
+                <div className="flex items-center justify-between">
+                  <span className="font-semibold text-white text-[11px]">{p.label}</span>
+                  <span className="text-[9.5px] font-mono text-[#00CAE0]">
+                    {maskApiKey(vault.keys[p.id])}
+                  </span>
+                </div>
+                <input
+                  type="password"
+                  value={vault.keys[p.id] || ''}
+                  onChange={(e) =>
+                    setVault((prev) => ({
+                      ...prev,
+                      keys: { ...prev.keys, [p.id]: e.target.value },
+                    }))
+                  }
+                  placeholder={`API Key (${p.placeholderKey}) — ${p.docsHint}`}
+                  className="w-full px-2 py-1 rounded bg-[#0E0F14] border border-[#2E3240] text-white font-mono text-[11px]"
+                />
+                <select
+                  value={vault.models[p.id] || p.defaultModel}
+                  onChange={(e) =>
+                    setVault((prev) => ({
+                      ...prev,
+                      models: { ...prev.models, [p.id]: e.target.value },
+                    }))
+                  }
+                  className="w-full px-2 py-1 rounded bg-[#0E0F14] border border-[#2E3240] text-[#D4D4D8] text-[11px]"
+                >
+                  {p.models.map((m) => (
+                    <option key={m} value={m}>
+                      {m}
+                    </option>
+                  ))}
+                </select>
+                {p.id === 'custom' && (
+                  <input
+                    type="text"
+                    value={vault.customBaseUrl || ''}
+                    onChange={(e) => setVault((prev) => ({ ...prev, customBaseUrl: e.target.value }))}
+                    placeholder="http://localhost:11434/v1"
+                    className="w-full px-2 py-1 rounded bg-[#0E0F14] border border-[#2E3240] text-white font-mono text-[10.5px]"
+                  />
+                )}
+              </div>
+            );
+          })}
+
+          <button
+            type="button"
+            onClick={() => {
+              saveAiVaultConfig(vault);
+              setKeySaveNotice('Đã lưu cấu hình API Key cục bộ an toàn!');
+              setTimeout(() => setKeySaveNotice(null), 3000);
+            }}
+            className="w-full py-2 rounded-lg bg-[#00CAE0] hover:bg-[#00D8EE] text-[#090D12] font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+          >
+            <CheckCircle2 className="w-4 h-4" />
+            <span>Lưu API Keys Cục Bộ</span>
+          </button>
+          {keySaveNotice && (
+            <div className="text-[11px] text-emerald-400 text-center font-medium">
+              {keySaveNotice}
+            </div>
+          )}
+        </div>
+      )}
+    </aside>
+  );
+};

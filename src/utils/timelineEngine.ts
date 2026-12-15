@@ -6433,4 +6433,23 @@ export function buildKeyframePresetSequence(
   }
 }
 
+/**
+ * Resolves effective per-track mute map when a single track is Soloed,
+ * without mutating the underlying user trackMuted map.
+ */
+export function computeClipSoloEffectiveMutedTracks(
+  trackMuted: Record<number, boolean>,
+  soloTrackIdx: number | null | undefined,
+  trackIndices: number[] = [0, 1, 2, 3, 4, 5, 6, 7]
+): Record<number, boolean> {
+  if (soloTrackIdx === null || soloTrackIdx === undefined) {
+    return trackMuted;
+  }
+  const effective: Record<number, boolean> = { ...trackMuted };
+  for (const idx of trackIndices) {
+    effective[idx] = idx === soloTrackIdx ? Boolean(trackMuted[idx]) : true;
+  }
+  return effective;
+}
+
 

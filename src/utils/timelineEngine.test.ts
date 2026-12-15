@@ -56,10 +56,10 @@ import {
   detectAspectRatioFromDimensions,
   deleteMediaCardsAndLinkedClips,
   resolveDefaultProjectTitle,
+  getDefaultWorkspaceProjectsDir,
   getProjectInstallDir,
   getProjectFullDirPath,
   getDefaultExportDirPath,
-  DEFAULT_TDO_INSTALL_DIR,
   computeRealisticExportEstimate,
   resolveEffectiveClipAspectRatio,
   packTrackClipsContiguously,
@@ -106,9 +106,10 @@ test('resolveDefaultProjectTitle replaces 0421-sao chép / empty / Chưa có d�
 });
 
 test('getProjectInstallDir and getProjectFullDirPath compute exact dynamic installation path', () => {
-  assert.equal(getProjectInstallDir(), DEFAULT_TDO_INSTALL_DIR);
-  assert.equal(getProjectFullDirPath('Dự án 1'), 'd:/DỰ ÁN TDO-CUT/TDO-CUT/projects/Dự án 1');
-  assert.equal(getDefaultExportDirPath(), 'd:/DỰ ÁN TDO-CUT/TDO-CUT/exports');
+  const expectedBase = getDefaultWorkspaceProjectsDir();
+  assert.equal(getProjectInstallDir(), expectedBase);
+  assert.equal(getProjectFullDirPath('Dự án 1'), `${expectedBase}/Dự án 1`);
+  assert.equal(getDefaultExportDirPath(), expectedBase.replace(/\/projects\/?$/, '/exports'));
 });
 
 test('computeRealisticExportEstimate calculates realistic MB size from source fileSizeBytes instead of inflated 731.2 MB', () => {

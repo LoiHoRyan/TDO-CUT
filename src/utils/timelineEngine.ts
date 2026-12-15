@@ -496,7 +496,7 @@ export function createDefaultClip(
   const dur = partial.duration ?? 5.0;
   const start = partial.startTime ?? 0.0;
   return {
-    filePath: `C:/Media/${partial.name}`,
+    filePath: `media://${partial.name}`,
     sourceIn: 0,
     sourceDuration: dur,
     startTime: start,
@@ -3012,24 +3012,48 @@ export function resolveDefaultProjectTitle(
   return trimmed;
 }
 
-export const DEFAULT_TDO_INSTALL_DIR = 'd:/DỰ ÁN TDO-CUT/TDO-CUT/projects';
+export function getDefaultWorkspaceProjectsDir(): string {
+  if (typeof navigator !== 'undefined') {
+    const ua = (navigator.userAgent || '').toLowerCase();
+    const plat = ((navigator as any).platform || '').toLowerCase();
+    if (ua.includes('android') || ua.includes('iphone') || ua.includes('ipad')) {
+      return '~/Movies/TDO-CUT/projects';
+    }
+    if (plat.includes('mac') || ua.includes('macintosh')) {
+      return '~/Movies/TDO-CUT/projects';
+    }
+    if (plat.includes('win') || ua.includes('windows')) {
+      return '~/Documents/TDO-CUT/projects';
+    }
+  }
+  return '~/TDO-CUT/projects';
+}
+
+export const DEFAULT_TDO_INSTALL_DIR = '~/TDO-CUT/projects';
 
 export function getProjectInstallDir(): string {
   try {
     if (typeof window !== 'undefined' && window.localStorage) {
       const saved = window.localStorage.getItem('tdo_cut_install_path');
-      if (saved && saved.trim()) return saved.trim().replace(/\\/g, '/');
+      if (saved && saved.trim() && !saved.includes('d:/DỰ ÁN TDO-CUT')) {
+        return saved.trim().replace(/\\/g, '/');
+      }
     }
   } catch {
     // fallback
   }
-  return DEFAULT_TDO_INSTALL_DIR;
+  return getDefaultWorkspaceProjectsDir();
 }
 
 export function setProjectInstallDir(dir: string): void {
   try {
     if (typeof window !== 'undefined' && window.localStorage) {
-      window.localStorage.setItem('tdo_cut_install_path', dir.trim().replace(/\\/g, '/'));
+      const cleaned = dir.trim().replace(/\\/g, '/');
+      if (cleaned) {
+        window.localStorage.setItem('tdo_cut_install_path', cleaned);
+      } else {
+        window.localStorage.removeItem('tdo_cut_install_path');
+      }
     }
   } catch {
     // fallback

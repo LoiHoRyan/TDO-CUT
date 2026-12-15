@@ -37,6 +37,7 @@ import {
   AppLanguage,
   StudioThemeMode,
   getFlagGraphicDataUrl,
+  getDefaultWorkspaceProjectsDir,
   getProjectInstallDir,
   setProjectInstallDir,
   serializeTdoCutProject,
@@ -2211,14 +2212,28 @@ export const SystemSettingsModal: React.FC<SystemSettingsModalProps> = ({
                   />
                   <button
                     type="button"
-                    onClick={() => {
-                      const fallback = 'd:/DỰ ÁN TDO-CUT';
+                    onClick={async () => {
+                      const picker = (window as any)?.showDirectoryPicker;
+                      if (typeof picker === 'function') {
+                        try {
+                          const dirHandle = await picker();
+                          if (dirHandle?.name) {
+                            const nextPath = `~/Local/${dirHandle.name}/projects`;
+                            setDraftSavePath(nextPath);
+                            setProjectInstallDir(nextPath);
+                            return;
+                          }
+                        } catch {
+                          // User cancelled folder picker
+                        }
+                      }
+                      const fallback = getDefaultWorkspaceProjectsDir();
                       setDraftSavePath(fallback);
                       setProjectInstallDir(fallback);
                     }}
                     className="px-2.5 py-1.5 bg-[#252832] hover:bg-[#303442] text-[#00CAE0] rounded text-[11px] font-semibold cursor-pointer shrink-0"
                   >
-                    {language === 'en' ? 'Reset' : 'Mặc định'}
+                    {language === 'en' ? 'Choose / Reset' : 'Chọn / Mặc định'}
                   </button>
                 </div>
                 <p className="text-[10px] text-[#71717A] mt-1">

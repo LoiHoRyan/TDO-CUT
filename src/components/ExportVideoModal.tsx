@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { getCutoutFrameAsync } from '../utils/backgroundCutout';
+import { renderMotifToCanvas2D } from '../utils/motifRenderer';
 import { isStaticBrowserDeployment } from '../utils/projectDatabase';
 import {
   X,
@@ -3505,6 +3506,20 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
         }
 
         expCtx.restore();
+
+        // Draw active Motif (Code-as-Video frame-accurate overlays)
+        for (const mc of clips) {
+          if (
+            mc.disabled ||
+            !mc.motifConfig ||
+            trackHidden[mc.trackIndex] ||
+            timelineSec < mc.startTime ||
+            timelineSec > mc.startTime + mc.duration
+          ) {
+            continue;
+          }
+          renderMotifToCanvas2D(expCtx, w, h, mc, timelineSec);
+        }
 
         // Draw active text, subtitle, world flag, and sticker overlays at full targetExportW x targetExportH (skip if Track 2 hidden)
         if (!trackHidden[2]) {

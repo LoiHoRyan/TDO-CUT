@@ -57,6 +57,7 @@ import {
   TransitionPresetType,
   TransitionType,
   MaskType,
+  SpeedCurvePreset,
   StudioThemeMode,
   AppLanguage,
   formatTimecode,
@@ -5039,6 +5040,42 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                           {s}x
                         </button>
                       ))}
+                    </div>
+
+                    <div className="pt-2 border-t border-white/10 space-y-2">
+                      <span className="text-xs font-bold text-[#94A3B8] block">
+                        Đường cong Tốc độ (Velocity Ramp)
+                      </span>
+                      <div className="grid grid-cols-3 gap-1.5">
+                        {(
+                          [
+                            { id: 'none', label: 'Mặc định' },
+                            { id: 'montage', label: 'Montage' },
+                            { id: 'hero', label: 'Hero' },
+                            { id: 'bullet', label: 'Bullet' },
+                            { id: 'jump_cut', label: 'Jump Cut' },
+                            { id: 'flash_in', label: 'Flash In' },
+                          ] as Array<{ id: SpeedCurvePreset; label: string }>
+                        ).map((preset) => (
+                          <button
+                            key={preset.id}
+                            type="button"
+                            onClick={() => {
+                              onUpdateClipProp('speedCurve', preset.id, currentClip.id);
+                              triggerHapticFeedback(10);
+                            }}
+                            className={`py-1.5 px-2 rounded-lg text-[11px] font-semibold border cursor-pointer ${
+                              (currentClip.speedCurve || 'none') === preset.id
+                                ? 'bg-[#00CAE0]/20 border-[#00CAE0] text-[#00CAE0]'
+                                : isLight
+                                ? 'bg-slate-50 border-slate-200 text-slate-700'
+                                : 'bg-white/5 border-white/10 text-[#CBD5E1]'
+                            }`}
+                          >
+                            📈 {preset.label}
+                          </button>
+                        ))}
+                      </div>
                     </div>
                   </>
                 );

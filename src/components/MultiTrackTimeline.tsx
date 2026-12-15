@@ -55,6 +55,7 @@ import {
   getFlagGraphicDataUrl,
   extractFlagIsoCode,
   formatTimecode,
+  exportMarkersToYouTubeChapters,
 } from '../utils/timelineEngine';
 import { webAudioEngine } from '../utils/webAudioSynthesizer';
 
@@ -131,6 +132,7 @@ interface MultiTrackTimelineProps {
   isRecordingVoiceover?: boolean;
   onAddMarker?: () => void;
   onCycleMarkerColor?: (markerId: string) => void;
+  onDeleteMarker?: (markerId: string) => void;
   onAutoBeats?: (mode?: 'beat1' | 'beat2' | 'clear') => void;
   onExtractAudio?: (clipId: string) => void;
   onCopyAttributes?: (clipId: string) => void;
@@ -266,6 +268,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
   isRecordingVoiceover = false,
   onAddMarker,
   onCycleMarkerColor,
+  onDeleteMarker,
   onAutoBeats,
   onExtractAudio,
   onCopyAttributes,
@@ -374,6 +377,8 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
     onSoloTrackChange?.(next);
   };
   const [razorHoverSec, setRazorHoverSec] = useState<number | null>(null);
+  const [showMarkersPopover, setShowMarkersPopover] = useState(false);
+  const [chaptersCopied, setChaptersCopied] = useState(false);
   const [timelineScrollLeft, setTimelineScrollLeft] = useState(0);
   const [timelineViewportWidth, setTimelineViewportWidth] = useState(1440);
   const handleZoomToFit = () => {
@@ -1649,6 +1654,84 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
             >
               ]
             </button>
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => setShowMarkersPopover((p) => !p)}
+                title={language === 'en' ? 'Markers & YouTube Chapters' : 'Danh sách Dấu mốc & Chương YouTube'}
+                className={`px-1.5 py-0.5 rounded text-[9.5px] font-mono font-semibold border cursor-pointer ${
+                  showMarkersPopover
+                    ? 'bg-amber-400/20 border-amber-400 text-amber-300'
+                    : isLight
+                    ? 'border-[#CBD5E1] text-[#475569] hover:text-[#0F172A]'
+                    : 'border-[#2E303A] text-[#9CA3AF] hover:text-white'
+                }`}
+              >
+                Ch({markers.length})
+              </button>
+              {showMarkersPopover && (
+                <div className="absolute top-7 left-0 z-50 w-64 p-2.5 bg-[#1C1E26] border border-[#343846] rounded-md shadow-2xl text-[11px] text-[#E4E4E7] space-y-2">
+                  <div className="flex items-center justify-between border-b border-[#2B2F3C] pb-1.5">
+                    <span className="font-bold text-amber-300">
+                      {language === 'en' ? 'Markers & Chapters' : 'Dấu mốc & Chương YouTube'}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const txt = exportMarkersToYouTubeChapters(markers, clips);
+                        navigator.clipboard?.writeText(txt).catch(() => {});
+                        setChaptersCopied(true);
+                        window.setTimeout(() => setChaptersCopied(false), 1800);
+                      }}
+                      className="px-2 py-0.5 rounded bg-[#00CAE0] text-[#071013] font-bold text-[9.5px] cursor-pointer"
+                    >
+                      {chaptersCopied ? 'Copied ✓' : language === 'en' ? 'Copy Chapters' : 'Chép Chapters'}
+                    </button>
+                  </div>
+                  <div className="max-h-40 overflow-y-auto space-y-1">
+                    {markers.length === 0 ? (
+                      <div className="text-[10px] text-[#71717A] py-2 text-center">
+                        {language === 'en' ? 'Press M to add a timeline marker' : 'Nhấn phím M hoặc nút Cờ để gắn mốc'}
+                      </div>
+                    ) : (
+                      [...markers]
+                        .sort((a, b) => a.timeSec - b.timeSec)
+                        .map((m) => (
+                          <div
+                            key={m.id}
+                            className="flex items-center justify-between gap-1.5 px-1.5 py-1 rounded bg-[#14161D] hover:bg-[#232633]"
+                          >
+                            <button
+                              type="button"
+                              onClick={() => {
+                                onPlayheadChange(m.timeSec);
+                                setShowMarkersPopover(false);
+                              }}
+                              className="flex items-center gap-1.5 min-w-0 flex-1 text-left cursor-pointer"
+                            >
+                              <span style={{ backgroundColor: m.color }} className="w-2 h-2 rounded-full shrink-0" />
+                              <span className="font-mono text-[10px] text-[#00CAE0] shrink-0">
+                                {formatTimecode(m.timeSec, 30).slice(3, 8)}
+                              </span>
+                              <span className="truncate text-white">{m.label}</span>
+                            </button>
+                            {onDeleteMarker && (
+                              <button
+                                type="button"
+                                onClick={() => onDeleteMarker(m.id)}
+                                title="Xóa dấu mốc"
+                                className="text-[#71717A] hover:text-rose-400 px-1 cursor-pointer"
+                              >
+                                ×
+                              </button>
+                            )}
+                          </div>
+                        ))
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
           </div>
 
           {/* 9. Crop & Zoom */}

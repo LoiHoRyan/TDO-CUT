@@ -1395,11 +1395,89 @@ export default function App() {
   const [ttsPresetId, setTtsPresetId] = useState<string>('female_soft');
   const [removeFillerWords, setRemoveFillerWords] = useState<boolean>(false);
   const [captionLanguage, setCaptionLanguage] = useState<string>('auto');
+  const [captionEngineMode, setCaptionEngineMode] = useState<'auto' | 'local' | 'cloud'>('auto');
   const [isGeneratingCaptions, setIsGeneratingCaptions] = useState<boolean>(false);
   const [captionProgressText, setCaptionProgressText] = useState<string>('');
   const [captionProgressPct, setCaptionProgressPct] = useState<number>(0);
   const [captionErrorText, setCaptionErrorText] = useState<string>('');
   const [isGeneratingTts, setIsGeneratingTts] = useState<boolean>(false);
+
+  const resetAiDirectorSession = () => {
+    setIsAiDirectorOpen(false);
+    setStagedProposal(null);
+    setStagedBaselineClips(null);
+  };
+
+  useEffect(() => {
+    if (activeView === 'home') {
+      setIsAiDirectorOpen(false);
+      setStagedProposal(null);
+      setStagedBaselineClips(null);
+    }
+  }, [activeView]);
+
+  const ensureTracksForClips = (clipList: TimelineClip[]) => {
+    setTimelineTracks((prev) => {
+      const next = [...prev];
+      const ensureTrack = (def: TimelineTrackDef) => {
+        if (!next.some((t) => t.index === def.index)) {
+          next.push(def);
+        }
+      };
+      for (const base of DEFAULT_TIMELINE_TRACKS) {
+        ensureTrack(base);
+      }
+      const indices = new Set(clipList.map((c) => c.trackIndex));
+      if (indices.has(6)) {
+        if (!next.some((t) => t.index === 6)) {
+          const idx2 = next.findIndex((t) => t.index === 2);
+          const biTrack: TimelineTrackDef = {
+            id: 6,
+            index: 6,
+            name: 'Phụ đề Song ngữ',
+            label: 'Phụ đề Song ngữ',
+            type: 'text',
+            kind: 'text',
+            heightPx: 26,
+          };
+          if (idx2 >= 0) next.splice(idx2 + 1, 0, biTrack);
+          else next.unshift(biTrack);
+        }
+      }
+      for (const idx of indices) {
+        if (idx >= 4 && !next.some((t) => t.index === idx)) {
+          const sample = clipList.find((c) => c.trackIndex === idx);
+          const isText = Boolean(sample?.subtitleText);
+          const isAudio = idx === 7 || Boolean(sample?.waveformPeaks);
+          next.push({
+            id: idx,
+            index: idx,
+            name: isText ? `Phụ đề ${idx}` : isAudio ? `Âm thanh ${idx}` : `Lớp ${idx}`,
+            label: isText ? `Phụ đề ${idx}` : isAudio ? `Âm thanh ${idx}` : `Lớp ${idx}`,
+            type: isText ? 'text' : isAudio ? 'audio' : 'overlay',
+            kind: isText ? 'text' : isAudio ? 'audio' : 'overlay',
+            heightPx: 28,
+          });
+        }
+      }
+      return next;
+    });
+  };
+
+  const writeTimelineDragPayload = (
+    e: React.DragEvent<HTMLElement>,
+    payload: TimelineDragPayload
+  ) => {
+    resourceDragSessionRef.current = null;
+    setResourceMarqueeBox(null);
+    setResourceTimelineDragGhost(null);
+    const serialized = JSON.stringify(payload);
+    e.dataTransfer.setData('application/x-tdocut-drag', serialized);
+    e.dataTransfer.setData('application/x-trendopsis-drag', serialized);
+    e.dataTransfer.setData('application/json', serialized);
+    e.dataTransfer.setData('text/plain', serialized);
+    e.dataTransfer.effectAllowed = 'copyMove';
+  };
   const [aiFilterPrompt, setAiFilterPrompt] = useState<string>(
     'Giữ lại các cảnh chuyển động nhanh, kịch tính và tự động tạo phụ đề song ngữ Việt - Anh'
   );
@@ -1621,6 +1699,10 @@ export default function App() {
     dropTimeSec: number,
     targetClipId?: string
   ) => {
+    if (stagedProposal) {
+      setStagedProposal(null);
+      setStagedBaselineClips(null);
+    }
     const startSec = Number(Math.max(0, dropTimeSec).toFixed(2));
     const targetIds =
       targetClipId
@@ -1769,7 +1851,7 @@ export default function App() {
       const trackToUse =
         payload.mediaType === 'audio'
           ? 1
-          : targetTrackIndex === 0 || targetTrackIndex >= 4
+          : targetTrackIndex === 0 || targetTrackIndex === 3 || targetTrackIndex >= 4
           ? targetTrackIndex
           : 0;
 
@@ -1811,11 +1893,11 @@ export default function App() {
       return;
     }
 
-    if (payload.kind === 'audio_sfx') {
+    if (payload.kind === 'audio_sfx' || payload.kind === 'audio') {
       const sfxItem = SFX_LIBRARY.find((s) => s.id === payload.sfxPresetId);
       const wavUrl = sfxItem
         ? webAudioEngine.generateSfxWavBlobUrl(sfxItem.id)
-        : undefined;
+        : payload.mediaUrl;
       if (sfxItem) webAudioEngine.playSfx(sfxItem.id, 0.7);
       const newId = `drop-sfx-${Date.now()}`;
       commitClips((prev) => [
@@ -2493,6 +2575,8 @@ export default function App() {
         setSelectedClipIds([]);
         setSelectedResourceIds([]);
         setPlayheadSec(0);
+        setTimelineTracks(DEFAULT_TIMELINE_TRACKS);
+        resetAiDirectorSession();
         setSubProjects((prev) => [newProj, ...prev]);
         setActiveView('workstation');
         showToast(
@@ -3564,7 +3648,9 @@ export default function App() {
 
   // Clear all sample data / Create blank project
   const handleClearAllSampleData = () => {
+    resetAiDirectorSession();
     commitClips([]);
+    setTimelineTracks(DEFAULT_TIMELINE_TRACKS);
     setMediaCards([]);
     setSubProjects([]);
     setProjectName('');
@@ -3690,8 +3776,13 @@ export default function App() {
     const text = await file.text();
     const parsedSubs = parseSrtOrVttToTextClips(text);
     if (parsedSubs.length > 0) {
+      setStagedProposal(null);
+      setStagedBaselineClips(null);
+      ensureTracksForClips(parsedSubs);
+      setTrackHidden((prev) => ({ ...prev, 2: false }));
       commitClips((prev) => [...prev, ...parsedSubs]);
       setSelectedClipId(parsedSubs[0].id);
+      setSelectedClipIds([parsedSubs[0].id]);
       /* toast removed */
     }
     e.target.value = '';
@@ -3726,10 +3817,9 @@ export default function App() {
         ? bilingualOverride
         : activeMode === 'bilingual' || bilingualSubtitles;
 
-    const targetClips =
-      currentClip && (currentClip.trackIndex === 0 || currentClip.trackIndex === 1 || currentClip.trackIndex === 3)
-        ? [currentClip]
-        : clips;
+    // Always read live timeline clips so all audible tracks (Video 0, Audio 1, Overlay 3, Custom 4+)
+    // are captured even if an image, text clip, or muted clip is currently selected.
+    const targetClips = clipsRef.current.length > 0 ? clipsRef.current : clips;
 
     setCaptionErrorText('');
     setIsGeneratingCaptions(true);
@@ -3768,7 +3858,7 @@ export default function App() {
       const { segments, engineUsed, cloudError } = await transcribeAudioSmart(audio, startTimeOffset, {
         language: captionLanguage,
         isMobile,
-        engineMode: 'auto',
+        engineMode: captionEngineMode,
         whisperModelSize: 'base',
         bilingual: effectiveBilingual,
         translateToLang: effectiveBilingual ? targetBilingualCode : undefined,
@@ -3788,11 +3878,12 @@ export default function App() {
       }
 
       if (!segments || segments.length === 0) {
-        showToast(
+        const noSpeechMsg =
           language === 'en'
             ? 'No speech detected in the selected audio.'
-            : 'Không phát hiện thấy giọng nói rõ ràng trong video.'
-        );
+            : 'Không phát hiện thấy giọng nói rõ ràng trong video.';
+        setCaptionErrorText(noSpeechMsg);
+        showToast(noSpeechMsg);
         return;
       }
 
@@ -3957,35 +4048,61 @@ export default function App() {
       }
 
       if (generated.length === 0) {
-        showToast(
+        const emptyGenMsg =
           language === 'en'
             ? 'No valid captions generated.'
-            : 'Không tạo được câu phụ đề hợp lệ từ giọng nói.'
-        );
+            : 'Không tạo được câu phụ đề hợp lệ từ giọng nói.';
+        setCaptionErrorText(emptyGenMsg);
+        showToast(emptyGenMsg);
         return;
       }
 
-      if (effectiveBilingual) {
-        setTimelineTracks((prev) => {
-          if (prev.some((t) => t.index === BILINGUAL_TRACK_IDX)) return prev;
-          const idx2 = prev.findIndex((t) => t.index === 2);
-          const newTrack = {
+      // Guarantee Track 2 (primary captions) and Track 6 (bilingual captions) exist and are unhidden
+      setTimelineTracks((prev) => {
+        const next = [...prev];
+        if (!next.some((t) => t.index === 2)) {
+          const idx0 = next.findIndex((t) => t.index === 0);
+          const textTrack: TimelineTrackDef = {
+            id: 2,
+            index: 2,
+            name: 'Văn bản / Phụ đề',
+            label: 'Văn bản / Phụ đề',
+            type: 'text',
+            kind: 'text',
+            heightPx: 26,
+          };
+          if (idx0 >= 0) next.splice(idx0, 0, textTrack);
+          else next.unshift(textTrack);
+        }
+        if (effectiveBilingual && !next.some((t) => t.index === BILINGUAL_TRACK_IDX)) {
+          const idx2 = next.findIndex((t) => t.index === 2);
+          const newTrack: TimelineTrackDef = {
             id: BILINGUAL_TRACK_IDX,
             index: BILINGUAL_TRACK_IDX,
             name: 'Phụ đề Song ngữ',
             label: 'Phụ đề Song ngữ',
-            type: 'text' as const,
-            kind: 'text' as const,
+            type: 'text',
+            kind: 'text',
             heightPx: 26,
           };
           if (idx2 >= 0) {
-            const copy = [...prev];
-            copy.splice(idx2 + 1, 0, newTrack);
-            return copy;
+            next.splice(idx2 + 1, 0, newTrack);
+          } else {
+            next.unshift(newTrack);
           }
-          return [newTrack, ...prev];
-        });
-      }
+        }
+        return next;
+      });
+      setTrackHidden((prev) => {
+        const next: Record<number, boolean> = { ...prev, 2: false };
+        if (effectiveBilingual) {
+          next[BILINGUAL_TRACK_IDX] = false;
+        }
+        return next;
+      });
+      // Clear any stale AI staged diff so newly emitted subtitle clips appear immediately on Timeline
+      setStagedProposal(null);
+      setStagedBaselineClips(null);
 
       commitClips((prev) => [
         ...prev.filter(
@@ -4293,6 +4410,8 @@ export default function App() {
       const parsed = parseTdoCutProject(text);
       if (parsed && parsed.clips.length > 0) {
         const repaired = repairOverlappingTrackClips(parsed.clips);
+        resetAiDirectorSession();
+        ensureTracksForClips(repaired.clips);
         commitClips(repaired.clips);
         setProjectName(parsed.projectName);
         if (parsed.aspectRatio) {
@@ -5297,8 +5416,14 @@ export default function App() {
       return;
     }
 
-    // Clicking/dragging directly on a resource card selects it immediately and enters timeline_drag mode
-    // so dragging a card drags it to the Timeline instead of drawing a marquee box over it!
+    // Let native HTML5 draggable cards handle drag-to-timeline cleanly without conflicting mousemove sessions
+    if (targetEl.closest('[draggable="true"]')) {
+      resourceDragSessionRef.current = null;
+      return;
+    }
+
+    // Clicking/dragging directly on a non-draggable resource item selects it and enters timeline_drag mode
+    // so dragging an item drags it to the Timeline instead of drawing a marquee box over it!
     if (clickedId) {
       const nextSelected = selectedResourceIds.includes(clickedId)
         ? [...selectedResourceIds]
@@ -5698,6 +5823,8 @@ export default function App() {
                     setSelectedClipIds([]);
                     setSelectedResourceIds([]);
                     setPlayheadSec(0);
+                    setTimelineTracks(DEFAULT_TIMELINE_TRACKS);
+                    resetAiDirectorSession();
                     setSubProjects((prev) => [newProj, ...prev]);
                     setActiveView('workstation');
                     setIsTopMenuOpen(false);
@@ -5935,6 +6062,7 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => {
+                    resetAiDirectorSession();
                     setActiveView('home');
                     setIsTopMenuOpen(false);
                   }}
@@ -6184,6 +6312,8 @@ export default function App() {
             setInspectorTab('video');
             setTextSubTab('basic');
             setPlayheadSec(0);
+            setTimelineTracks(DEFAULT_TIMELINE_TRACKS);
+            resetAiDirectorSession();
             setSubProjects((prev) => [newProj, ...prev]);
             setActiveView('workstation');
             showToast(
@@ -6193,6 +6323,7 @@ export default function App() {
             );
           }}
           onOpenProject={async (sub) => {
+            resetAiDirectorSession();
             setActiveProjectId(sub.id);
             let restored = sub.clips.map((c) => ({ ...c }));
             try {
@@ -6207,6 +6338,8 @@ export default function App() {
             }
             const integrity = repairOverlappingTrackClips(restored);
             setClips(integrity.clips);
+            setTimelineTracks(DEFAULT_TIMELINE_TRACKS);
+            ensureTracksForClips(integrity.clips);
             setMediaCards([]);
             setHistoryPast([]);
             setHistoryFuture([]);
@@ -6307,14 +6440,17 @@ export default function App() {
             );
           }}
           onStartRecordScreen={() => {
+            resetAiDirectorSession();
             setActiveView('workstation');
             handleToggleRecordMedia();
           }}
           onOpenMatrixBatch={() => {
+            resetAiDirectorSession();
             setActiveView('workstation');
             setIsMatrixModalOpen(true);
           }}
           onOpenQuickTool={(tool: HomeQuickToolId) => {
+            resetAiDirectorSession();
             setActiveView('workstation');
             const hasVideo = clips.some((c) => c.trackIndex === 0);
             if (tool === 'long_to_shorts') {
@@ -6531,6 +6667,7 @@ export default function App() {
               });
               return [...templateScenes, starterAdj, starterTitle];
             });
+            resetAiDirectorSession();
             setActiveView('workstation');
             showToast(
               language === 'en'
@@ -6599,6 +6736,7 @@ export default function App() {
             setSelectedClipId(posterClip.id);
             setSelectedClipIds([posterClip.id]);
             setInspectorMode('clip');
+            resetAiDirectorSession();
             setActiveView('workstation');
             showToast(`Đã tạo thiết kế Poster "${poster.headline}" (${poster.ratio}) kèm nền gradient lên Timeline!`);
           }}
@@ -6622,7 +6760,10 @@ export default function App() {
           }}
           onImportProjectFile={() => tdoCutProjectInputRef.current?.click()}
           onOpenSettings={() => setIsSettingsModalOpen(true)}
-          onBackToEditor={() => setActiveView('workstation')}
+          onBackToEditor={() => {
+            resetAiDirectorSession();
+            setActiveView('workstation');
+          }}
           language={language}
           onChangeLanguage={setLanguage}
           themeMode={themeMode}
@@ -6781,6 +6922,7 @@ export default function App() {
                 version: 1,
               }).catch(() => {});
             }
+            resetAiDirectorSession();
             setActiveView('home');
           }}
           onOpenExport={(res) => {
@@ -7715,11 +7857,7 @@ export default function App() {
                                       batchItems:
                                         batchPayloads.length > 1 ? batchPayloads : undefined,
                                     };
-                                    e.dataTransfer.setData(
-                                      'application/x-trendopsis-drag',
-                                      JSON.stringify(payload)
-                                    );
-                                    e.dataTransfer.effectAllowed = 'copyMove';
+                                    writeTimelineDragPayload(e, payload);
                                   }}
                                   onClick={(e) => {
                                     if (e.ctrlKey || e.metaKey || e.shiftKey) {
@@ -7831,17 +7969,18 @@ export default function App() {
                                   <div
                                     key={card.id}
                                     data-resource-id={card.id}
-                                    draggable={true}
+                                    draggable={card.type !== 'folder'}
                                     onDragStart={(e) => {
+                                      if (card.type === 'folder') {
+                                        e.preventDefault();
+                                        return;
+                                      }
                                       const activeIds =
                                         isCardSelected && selectedResourceIds.length > 0
                                           ? selectedResourceIds
                                           : [card.id];
-                                      if (!isCardSelected) {
-                                        setSelectedResourceIds([card.id]);
-                                      }
-                                      const selectedCards = filteredMediaCards.filter((c) =>
-                                        activeIds.includes(c.id)
+                                      const selectedCards = filteredMediaCards.filter(
+                                        (c) => c.type !== 'folder' && activeIds.includes(c.id)
                                       );
                                       const batchPayloads: TimelineDragPayload[] = selectedCards.map(
                                         (c) => ({
@@ -7871,11 +8010,7 @@ export default function App() {
                                         batchItems:
                                           batchPayloads.length > 1 ? batchPayloads : undefined,
                                       };
-                                      e.dataTransfer.setData(
-                                        'application/x-trendopsis-drag',
-                                        JSON.stringify(payload)
-                                      );
-                                      e.dataTransfer.effectAllowed = 'copyMove';
+                                      writeTimelineDragPayload(e, payload);
                                     }}
                                     onClick={(e) => {
                                       setActiveZoneFocus('resource_pool');
@@ -8224,11 +8359,7 @@ export default function App() {
                                       batchItems:
                                         batchPayloads.length > 1 ? batchPayloads : undefined,
                                     };
-                                    e.dataTransfer.setData(
-                                      'application/x-trendopsis-drag',
-                                      JSON.stringify(payload)
-                                    );
-                                    e.dataTransfer.effectAllowed = 'copyMove';
+                                    writeTimelineDragPayload(e, payload);
                                   }}
                                   onClick={(e) => {
                                     if (e.ctrlKey || e.metaKey || e.shiftKey) {
@@ -8314,10 +8445,7 @@ export default function App() {
                               duration: 4.5,
                               subtitleText: 'Nhập văn bản mới...',
                             };
-                            e.dataTransfer.setData(
-                              'application/x-trendopsis-drag',
-                              JSON.stringify(payload)
-                            );
+                            writeTimelineDragPayload(e, payload);
                           }}
                           onClick={() => {
                             const newId = `txt-${Date.now()}`;
@@ -8634,11 +8762,7 @@ export default function App() {
                                   batchItems:
                                     batchPayloads.length > 1 ? batchPayloads : undefined,
                                 };
-                                e.dataTransfer.setData(
-                                  'application/x-trendopsis-drag',
-                                  JSON.stringify(payload)
-                                );
-                                e.dataTransfer.effectAllowed = 'copyMove';
+                                writeTimelineDragPayload(e, payload);
                               }}
                               onClick={(e) => {
                                 if (e.ctrlKey || e.metaKey || e.shiftKey) {
@@ -9027,11 +9151,7 @@ export default function App() {
                                   stickerText: stk.badgeText || '',
                                   stickerSubText: stk.badgeSubText || '',
                                 };
-                                e.dataTransfer.setData(
-                                  'application/x-trendopsis-drag',
-                                  JSON.stringify(payload)
-                                );
-                                e.dataTransfer.effectAllowed = 'copyMove';
+                                writeTimelineDragPayload(e, payload);
                               }}
                               onClick={() => {
                                 setSelectedResourceIds([stk.uid]);
@@ -9090,6 +9210,7 @@ export default function App() {
                                     <img
                                       src={flagGraphicUrl}
                                       alt={displayLabel}
+                                      draggable={false}
                                       className="w-10 h-7 object-cover rounded shadow-xs"
                                     />
                                   ) : stk.badgeText ? (
@@ -9181,11 +9302,7 @@ export default function App() {
                                   duration: 3.0,
                                   visualEffect: fx.id,
                                 };
-                                e.dataTransfer.setData(
-                                  'application/x-trendopsis-drag',
-                                  JSON.stringify(payload)
-                                );
-                                e.dataTransfer.effectAllowed = 'copyMove';
+                                writeTimelineDragPayload(e, payload);
                               }}
                               onClick={() => {
                                 setSelectedResourceIds([fx.uid]);
@@ -9323,11 +9440,7 @@ export default function App() {
                                   duration: tr.dur,
                                   transitionType: tr.id,
                                 };
-                                const str = JSON.stringify(payload);
-                                e.dataTransfer.setData('application/x-trendopsis-drag', str);
-                                e.dataTransfer.setData('application/x-tdocut-drag', str);
-                                e.dataTransfer.setData('application/json', str);
-                                e.dataTransfer.effectAllowed = 'copyMove';
+                                writeTimelineDragPayload(e, payload);
                               }}
                               onClick={() => {
                                 setSelectedResourceIds([tr.uid]);
@@ -9505,13 +9618,40 @@ export default function App() {
                           />
                           <span>Lọc từ thừa</span>
                         </label>
-                        <div className="p-2 rounded bg-[#141418] border border-[#2B2D3A] space-y-1 text-[10.5px]">
+                        <div className="p-2 rounded bg-[#141418] border border-[#2B2D3A] space-y-1.5 text-[10.5px]">
+                          <div className="grid grid-cols-3 gap-1 text-[9.5px]">
+                            {[
+                              { id: 'auto' as const, label: 'Tự động' },
+                              { id: 'local' as const, label: 'Whisper Base' },
+                              { id: 'cloud' as const, label: 'Cloud AI' },
+                            ].map((mode) => (
+                              <button
+                                key={mode.id}
+                                type="button"
+                                onClick={() => setCaptionEngineMode(mode.id)}
+                                className={`py-1 px-1 rounded border font-semibold transition-colors cursor-pointer ${
+                                  captionEngineMode === mode.id
+                                    ? 'bg-[#00CAE0]/20 border-[#00CAE0] text-[#00CAE0]'
+                                    : 'bg-[#1B1C24] border-[#2C2D3A] text-[#9CA3AF] hover:text-white'
+                                }`}
+                              >
+                                {mode.label}
+                              </button>
+                            ))}
+                          </div>
                           {(() => {
                             const activeCloud = pickCloudSttCredentials();
+                            if (captionEngineMode === 'local') {
+                              return (
+                                <div className="text-[10px] text-[#00CAE0] leading-snug">
+                                  Whisper Base Offline (cắt chuẩn 25s) — ổn định, không cần API Key.
+                                </div>
+                              );
+                            }
                             return activeCloud ? (
                               <div className="flex items-center justify-between gap-2">
                                 <span className="text-emerald-400 leading-snug">
-                                  Đang dùng Cloud AI ({activeCloud.provider.toUpperCase()}) — chép lời & dịch ngữ cảnh chính xác cao.
+                                  Đang dùng Cloud AI ({activeCloud.provider.toUpperCase()}) — tự chuyển Whisper Base nếu lỗi.
                                 </span>
                                 <button
                                   type="button"
@@ -9524,14 +9664,14 @@ export default function App() {
                             ) : (
                               <div className="space-y-1">
                                 <div className="text-[10px] text-[#A1A1AA]">
-                                  Mặc định: Whisper Base (Offline) + Google Translate theo câu.
+                                  Mặc định: Whisper Base (Offline) + dịch song ngữ theo câu.
                                 </div>
                                 <button
                                   type="button"
                                   onClick={() => setIsAiDirectorOpen(true)}
                                   className="text-[10px] text-[#00CAE0] hover:underline text-left cursor-pointer"
                                 >
-                                  Gắn API Key Groq / Gemini (miễn phí) để nhận diện & dịch chuẩn 99% →
+                                  Gắn API Key Groq / Gemini (miễn phí) để nhận diện &amp; dịch chuẩn 99% →
                                 </button>
                               </div>
                             );
@@ -9908,11 +10048,7 @@ export default function App() {
                                   duration: 3.5,
                                   filterPreset: lut.id,
                                 };
-                                e.dataTransfer.setData(
-                                  'application/x-trendopsis-drag',
-                                  JSON.stringify(payload)
-                                );
-                                e.dataTransfer.effectAllowed = 'copyMove';
+                                writeTimelineDragPayload(e, payload);
                               }}
                               onClick={() => {
                                 setSelectedResourceIds([lut.uid]);
@@ -9987,10 +10123,7 @@ export default function App() {
                             name: 'Custom Adjustment',
                             duration: 5.0,
                           };
-                          e.dataTransfer.setData(
-                            'application/x-trendopsis-drag',
-                            JSON.stringify(payload)
-                          );
+                          writeTimelineDragPayload(e, payload);
                         }}
                         onClick={() =>
                           handleDropResourceOnTimeline(

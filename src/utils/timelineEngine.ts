@@ -20,7 +20,8 @@ export const DEFAULT_TIMELINE_TRACKS: TimelineTrackDef[] = [
 ];
 
 export interface TimelineDragPayload {
-  kind: 'media' | 'audio' | 'audio_sfx' | 'text' | 'sticker' | 'effect' | 'transition' | 'filter' | 'adjust' | 'adjustment';
+  kind: 'media' | 'audio' | 'audio_sfx' | 'text' | 'sticker' | 'effect' | 'transition' | 'filter' | 'adjust' | 'adjustment' | 'motif';
+  motifConfig?: MotifConfig;
   name: string;
   duration?: number;
   mediaType?: 'video' | 'audio' | 'folder';

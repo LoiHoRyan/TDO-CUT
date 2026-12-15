@@ -141,6 +141,9 @@ import {
   translateSubtitleLine,
   TTS_VOICE_PRESETS,
   synthesizeCaptionToAudioClip,
+  wrapSubtitleLinesByMaxChars,
+  searchAndReplaceSubtitles,
+  cleanupSubtitlePunctuation,
 } from './utils/whisperAutoCaptions';
 import {
   VideoPreviewCanvas,
@@ -953,6 +956,8 @@ export default function App() {
   });
 
   const uiText = useMemo(() => getStudioTranslations(language), [language]);
+  const [captionFindText, setCaptionFindText] = useState<string>('');
+  const [captionReplaceText, setCaptionReplaceText] = useState<string>('');
 
   useEffect(() => {
     try {
@@ -9044,6 +9049,84 @@ export default function App() {
                               </div>
                             </button>
                           ))}
+                        </div>
+                      </div>
+
+                      {/* Batch Caption Search & Replace / Auto-Wrap / Punctuation */}
+                      <div data-no-marquee="true" className="p-2.5 bg-[#1E1E26] border border-[#30303E] rounded space-y-2">
+                        <span className="text-[11px] font-semibold text-white block">
+                          Tìm &amp; Thay thế / Dọn dòng phụ đề
+                        </span>
+                        <div className="grid grid-cols-2 gap-1.5">
+                          <input
+                            type="text"
+                            value={captionFindText}
+                            onChange={(e) => setCaptionFindText(e.target.value)}
+                            placeholder="Tìm từ..."
+                            className="px-2 py-1 bg-[#141418] border border-[#32323C] rounded text-white text-[11px] outline-none focus:border-[#00CAE0]"
+                          />
+                          <input
+                            type="text"
+                            value={captionReplaceText}
+                            onChange={(e) => setCaptionReplaceText(e.target.value)}
+                            placeholder="Thay bằng..."
+                            className="px-2 py-1 bg-[#141418] border border-[#32323C] rounded text-white text-[11px] outline-none focus:border-[#00CAE0]"
+                          />
+                        </div>
+                        <div className="grid grid-cols-3 gap-1">
+                          <button
+                            type="button"
+                            disabled={!captionFindText.trim()}
+                            onClick={() => {
+                              const { clips: nextClips, replacedCount } = searchAndReplaceSubtitles(
+                                clips,
+                                captionFindText,
+                                captionReplaceText
+                              );
+                              if (replacedCount > 0) {
+                                commitClips(nextClips);
+                                showToast(`Đã thay thế ${replacedCount} vị trí trong phụ đề.`);
+                              } else {
+                                showToast('Không tìm thấy từ khóa phù hợp trong phụ đề.');
+                              }
+                            }}
+                            className="py-1 px-1.5 bg-[#00CAE0]/20 hover:bg-[#00CAE0] hover:text-black disabled:opacity-40 text-[#00CAE0] border border-[#00CAE0]/40 rounded text-[10px] font-semibold cursor-pointer"
+                          >
+                            Thay thế
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const maxChars = aspectRatio === '9:16' || aspectRatio === '3:4' ? 24 : 36;
+                              commitClips((prev) =>
+                                prev.map((c) =>
+                                  (c.trackIndex === 2 || Boolean(c.subtitleText)) && c.subtitleText
+                                    ? { ...c, subtitleText: wrapSubtitleLinesByMaxChars(c.subtitleText, maxChars) }
+                                    : c
+                                )
+                              );
+                              showToast(`Đã tự động ngắt dòng tối đa ${maxChars} ký tự.`);
+                            }}
+                            className="py-1 px-1.5 bg-[#25252E] hover:bg-[#30303C] text-[#D4D4D8] border border-[#383846] rounded text-[10px] font-medium cursor-pointer"
+                          >
+                            Ngắt dòng
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              commitClips((prev) =>
+                                prev.map((c) =>
+                                  (c.trackIndex === 2 || Boolean(c.subtitleText)) && c.subtitleText
+                                    ? { ...c, subtitleText: cleanupSubtitlePunctuation(c.subtitleText) }
+                                    : c
+                                )
+                              );
+                              showToast('Đã chuẩn hóa dấu câu & viết hoa đầu câu phụ đề.');
+                            }}
+                            className="py-1 px-1.5 bg-[#25252E] hover:bg-[#30303C] text-[#D4D4D8] border border-[#383846] rounded text-[10px] font-medium cursor-pointer"
+                          >
+                            Chuẩn dấu
+                          </button>
                         </div>
                       </div>
 

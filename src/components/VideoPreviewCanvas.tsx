@@ -3486,7 +3486,31 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
               }}
               className="w-full px-3 py-1.5 text-left hover:bg-[#00CAE0]/15 hover:text-[#00CAE0] flex items-center justify-between cursor-pointer"
             >
-              <span>{language === 'en' ? '⊞ Toggle Safe Zone & Grid' : '⊞ Bật/Tắt Khung an toàn & Lưới'}</span>
+              <span>{language === 'en' ? '⊞ Toggle Safe Zone HUD' : '⊞ Khung an toàn (Safe Zone)'}</span>
+              {showSafeArea && <span className="text-[#00CAE0] font-bold">✓</span>}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setShowGridOverlay((g) => !g);
+                setCanvasContextMenu(null);
+              }}
+              className="w-full px-3 py-1.5 text-left hover:bg-[#00CAE0]/15 hover:text-[#00CAE0] flex items-center justify-between cursor-pointer"
+            >
+              <span>{language === 'en' ? '⌗ Toggle Grid Overlay (3×3)' : '⌗ Lưới bố cục 1/3 (3×3)'}</span>
+              {showGridOverlay && <span className="text-[#00CAE0] font-bold">✓</span>}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                const tc = formatTimecode(playheadSec, fps);
+                navigator.clipboard?.writeText(tc).catch(() => {});
+                flashShuttleHud(`Copied ${tc}`);
+                setCanvasContextMenu(null);
+              }}
+              className="w-full px-3 py-1.5 text-left hover:bg-[#00CAE0]/15 hover:text-[#00CAE0] flex items-center justify-between cursor-pointer"
+            >
+              <span>{language === 'en' ? '📋 Copy Current Timecode' : '📋 Chép mốc thời gian (Timecode)'}</span>
             </button>
             <div className="my-1 border-t border-[#2E303C]" />
             <button

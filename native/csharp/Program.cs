@@ -8,6 +8,9 @@ if (args.Length == 0 || args[0] == "--help")
     Console.WriteLine("  TdoCutHost --ffmpeg-dry <project.json> <outputDir>");
     Console.WriteLine("  TdoCutHost --export-edl <project.json> <fps>");
     Console.WriteLine("  TdoCutHost --chapters <project.json>");
+    Console.WriteLine("  TdoCutHost --diff <before.json> <after.json>");
+    Console.WriteLine("  TdoCutHost --balance-captions \"<sentence>\"");
+    Console.WriteLine("  TdoCutHost --ffprobe <media.mp4>");
     Console.WriteLine("  TdoCutHost --self-test");
     Console.WriteLine("  TdoCutHost --probe-native");
     return 0;
@@ -95,6 +98,47 @@ switch (args[0])
         return 0;
     }
 
+    case "--diff":
+    {
+        if (args.Length < 3 || !File.Exists(args[1]) || !File.Exists(args[2]))
+        {
+            Console.Error.WriteLine("Error: before and after project JSON files are required.");
+            return 2;
+        }
+        var (beforeDoc, bVal) = HybridProjectValidator.ValidateJson(await File.ReadAllTextAsync(args[1]));
+        var (afterDoc, aVal) = HybridProjectValidator.ValidateJson(await File.ReadAllTextAsync(args[2]));
+        if (!bVal.IsValid || !aVal.IsValid || beforeDoc is null || afterDoc is null)
+        {
+            Console.Error.WriteLine("Invalid project JSON for diff.");
+            return 1;
+        }
+        var diff = TimelineDiffCalculator.ComputeDiff(beforeDoc.Clips, afterDoc.Clips);
+        Console.WriteLine($"HasChanges={diff.HasChanges} Added={diff.AddedCount} Modified={diff.ModifiedCount} Removed={diff.RemovedCount}");
+        foreach (var e in diff.Entries) Console.WriteLine(e.Summary);
+        return 0;
+    }
+
+    case "--balance-captions":
+    {
+        var rawText = args.Length >= 2 ? args[1] : "";
+        foreach (var clause in CaptionClauseBalancer.SplitIntoBalancedClauses(rawText))
+        {
+            Console.WriteLine(clause);
+        }
+        return 0;
+    }
+
+    case "--ffprobe":
+    {
+        if (args.Length < 2)
+        {
+            Console.Error.WriteLine("Error: media path required.");
+            return 2;
+        }
+        Console.WriteLine($"ffprobe {string.Join(' ', FfmpegBatchLauncher.BuildProbeArgs(args[1]))}");
+        return 0;
+    }
+
     case "--self-test":
     {
         var sampleJson = """
@@ -119,7 +163,7 @@ switch (args[0])
             return 1;
         }
         var argsDry = FfmpegBatchLauncher.BuildRenderArgs(doc.Clips[0], "out.mp4");
-        if (!argsDry.Contains("-crf") || !argsDry.Contains("-t") || !argsDry.Contains("-af"))
+        if (!argsDry.Contains("-crf") || !argsDry.Contains("-t") || !argsDry.Contains("-af") || !argsDry.Contains("+faststart"))
         {
             Console.Error.WriteLine("Self-test failed: FFmpeg CLI args mismatch.");
             return 1;
@@ -129,7 +173,28 @@ switch (args[0])
             Console.Error.WriteLine("Self-test failed: stabilize zoom mismatch.");
             return 1;
         }
-        Console.WriteLine("TdoCutHost self-test OK (Validator + EDL + Chapters + EQ + Stabilize).");
+        var diffCheck = TimelineDiffCalculator.ComputeDiff(
+            doc.Clips,
+            new[] { new TdoClipRecord { Id = "c1", Name = "IntroCam.mp4", StartTime = 0, Duration = 2.5, Speed = 1.0 } });
+        if (!diffCheck.HasChanges || diffCheck.ModifiedCount != 1)
+        {
+            Console.Error.WriteLine("Self-test failed: TimelineDiffCalculator mismatch.");
+            return 1;
+        }
+        var balanced = CaptionClauseBalancer.SplitIntoBalancedClauses(
+            "Today we examine frame accurate rendering and smart audio ducking curves on desktop."
+        );
+        if (balanced.Count < 2)
+        {
+            Console.Error.WriteLine("Self-test failed: CaptionClauseBalancer split count mismatch.");
+            return 1;
+        }
+        if (!FfmpegBatchLauncher.BuildProbeArgs("in.mp4").Contains("-show_streams"))
+        {
+            Console.Error.WriteLine("Self-test failed: FFprobe args mismatch.");
+            return 1;
+        }
+        Console.WriteLine("TdoCutHost self-test OK (Validator + EDL + Chapters + EQ + Faststart + Diff + ClauseBalancer + FFprobe).");
         return 0;
     }
 

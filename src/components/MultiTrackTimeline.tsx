@@ -190,6 +190,7 @@ interface MultiTrackTimelineProps {
   onSyncClipsToBeats?: () => void;
   soloTrackIdx?: number | null;
   onSoloTrackChange?: (idx: number | null) => void;
+  onNudgeSelectedClips?: (deltaFrames: number) => void;
   language?: 'vi' | 'en';
   themeMode?: 'light' | 'dark';
 }
@@ -304,6 +305,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
   onSyncClipsToBeats,
   soloTrackIdx: controlledSoloTrackIdx,
   onSoloTrackChange,
+  onNudgeSelectedClips,
   language = 'vi',
   themeMode = 'dark',
 }) => {
@@ -385,14 +387,30 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
     if (container) container.scrollLeft = 0;
   };
 
-  const shortcutHandlersRef = useRef({ handleZoomToFit, clips: incomingClips, onPlayheadChange });
-  shortcutHandlersRef.current = { handleZoomToFit, clips: incomingClips, onPlayheadChange };
+  const shortcutHandlersRef = useRef({
+    handleZoomToFit,
+    clips: incomingClips,
+    onPlayheadChange,
+    onNudgeSelectedClips,
+  });
+  shortcutHandlersRef.current = {
+    handleZoomToFit,
+    clips: incomingClips,
+    onPlayheadChange,
+    onNudgeSelectedClips,
+  };
 
-  // Timeline keyboard shortcuts: Shift+Z (Fit), Home (00:00), End (Project Tail)
+  // Timeline keyboard shortcuts: Shift+Z (Fit), Home/End, Alt+Left/Right (Frame Nudge)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
       if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) {
+        return;
+      }
+      if (e.altKey && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
+        e.preventDefault();
+        const step = e.shiftKey ? 5 : 1;
+        shortcutHandlersRef.current.onNudgeSelectedClips?.(e.key === 'ArrowLeft' ? -step : step);
         return;
       }
       if (e.shiftKey && e.key.toLowerCase() === 'z' && !e.ctrlKey && !e.metaKey) {

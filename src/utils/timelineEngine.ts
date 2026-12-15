@@ -426,6 +426,51 @@ export interface TimelineClip {
   isCompoundClip?: boolean;
   groupId?: string;
   disabled?: boolean;
+  // Motif (Code-as-Video frame-accurate dynamic overlay)
+  motifConfig?: MotifConfig;
+}
+
+export type MotifPresetId =
+  | 'countdown'
+  | 'breaking_ticker'
+  | 'progress_bar'
+  | 'lower_third'
+  | 'audio_visualizer'
+  | 'kpi_card'
+  | 'custom_svg';
+
+export interface MotifConfig {
+  presetId: MotifPresetId;
+  title: string;
+  subtitle?: string;
+  accentColor?: string;
+  bgColor?: string;
+  textColor?: string;
+  position?: 'top' | 'bottom' | 'center' | 'custom';
+  svgTemplate?: string;
+  paramValue?: number;
+}
+
+export interface TimelineTackReply {
+  id: string;
+  author: 'user' | 'assistant';
+  text: string;
+  createdAt: string;
+}
+
+export interface TimelineTack {
+  id: string;
+  startTime: number;
+  endTime?: number;
+  title: string;
+  comment: string;
+  author: 'assistant' | 'user';
+  status: 'pending' | 'approved' | 'rejected';
+  suggestedAction?: string;
+  clipId?: string;
+  color?: string;
+  replies: TimelineTackReply[];
+  createdAt: string;
 }
 
 export interface GlobalAdjustmentLayer {

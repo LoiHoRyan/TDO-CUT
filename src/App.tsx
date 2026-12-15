@@ -140,6 +140,7 @@ import {
   KeyframeMotionPresetId,
   buildKeyframePresetSequence,
   computeSequenceDiagnostics,
+  MotifConfig,
 } from './utils/timelineEngine';
 import {
   extractTimelineAudio16kHzMono,
@@ -207,15 +208,38 @@ import {
   duplicateProject as duplicateDbProject,
   ensureInitialProjects,
   restoreProjectMediaBlobs,
+  getLocalCacheStats,
+  getBrowserStorageEstimate,
+  getPostgresDbStatus,
+  syncLocalProjectsToPostgres,
+  saveStudioSetting,
+  loadStudioSetting,
   StoredProject,
 } from './utils/projectDatabase';
-import { renderTemplateSceneDataUrl } from './utils/templateArtwork';
+import {
+  renderTemplateSceneDataUrl,
+  synthesizeStockArtworkDataUrl,
+} from './utils/templateArtwork';
+import {
+  buildProceduralAudioCueUrl,
+  hydrateSfxLibraryWithProceduralCues,
+} from './utils/soundCueEngine';
 import {
   STUDIO_FONT_CATALOG,
   TEXT_COLOR_SWATCHES,
   TEXT_BUBBLE_PRESETS,
   TEXT_TYPOGRAPHY_STYLES,
 } from './utils/textStylePresets';
+
+const KNOWN_LOCAL_SFX_ASSETS = new Set(
+  SFX_LIBRARY.map((s) => s.assetUrl).filter(
+    (u): u is string => typeof u === 'string' && u.startsWith('/assets/sfx/')
+  )
+);
+const HYDRATED_SFX_LIBRARY = hydrateSfxLibraryWithProceduralCues(
+  SFX_LIBRARY,
+  KNOWN_LOCAL_SFX_ASSETS
+);
 
 const INITIAL_CLIPS: TimelineClip[] = [];
 
@@ -229,6 +253,8 @@ interface MediaCardItem {
   gradient: string;
   mediaUrl?: string;
   thumbnailUrl?: string;
+  mediaKind?: 'video' | 'image' | 'audio';
+  motifConfig?: MotifConfig;
   mediaWidth?: number;
   mediaHeight?: number;
   nativeAspectRatio?: AspectRatioOption;
@@ -1296,6 +1322,55 @@ export default function App() {
 
   const [playheadSec, setPlayheadSec] = useState<number>(0.0);
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
+  const [monitorSpeed, setMonitorSpeed] = useState<number>(1);
+  const monitorSpeedRef = useRef<number>(1);
+  monitorSpeedRef.current = monitorSpeed;
+  const [storageStats, setStorageStats] = useState<{
+    usageMb: number;
+    quotaMb?: number;
+    usagePercent?: number;
+    mediaBlobCount?: number;
+    estimatedMb?: number;
+  }>({
+    usageMb: 0,
+    quotaMb: 1024,
+    usagePercent: 0,
+    mediaBlobCount: 0,
+    estimatedMb: 0,
+  });
+  const [autoCloudBackup, setAutoCloudBackup] = useState<boolean>(false);
+  const autoCloudBackupRef = useRef<boolean>(false);
+  autoCloudBackupRef.current = autoCloudBackup;
+  const refreshStorageStats = async () => {
+    try {
+      const [est, idb] = await Promise.all([
+        getBrowserStorageEstimate(),
+        getLocalCacheStats(),
+      ]);
+      setStorageStats({
+        usageMb: est.usageMb,
+        quotaMb: est.quotaMb,
+        usagePercent: est.usagePercent,
+        mediaBlobCount: idb.mediaBlobCount,
+        estimatedMb: idb.estimatedMb,
+      });
+    } catch {
+      // Ignore storage estimate errors in restricted contexts
+    }
+  };
+  useEffect(() => {
+    let active = true;
+    loadStudioSetting<boolean>('auto_cloud_backup')
+      .then((val) => {
+        if (active && typeof val === 'boolean') {
+          setAutoCloudBackup(val);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
   const [aspectRatio, setAspectRatio] = useState<AspectRatioOption>('original');
   const [previewQuality, setPreviewQuality] = useState<PreviewQualityOption>('full');
   const [pixelsPerSecond, setPixelsPerSecond] = useState<number>(28);
@@ -1538,10 +1613,18 @@ export default function App() {
               : p
           )
         );
+        void refreshStorageStats();
+        if (autoCloudBackupRef.current) {
+          void syncLocalProjectsToPostgres().catch(() => {});
+        }
       }).catch(() => {});
     }, 600);
     return () => clearTimeout(timer);
   }, [activeProjectId, projectName, aspectRatio, clips, tacks]);
+
+  useEffect(() => {
+    void refreshStorageStats();
+  }, [subProjects.length, clips.length, activeView]);
 
   const effectiveTimelineClips = stagedProposal ? stagedProposal.proposedClips : clips;
   const diffByClipId = useMemo(() => {
@@ -1724,11 +1807,18 @@ export default function App() {
           const rawDur = item.duration ?? defaultImageDuration;
           const dur = resolveMediaClipDuration(rawDur, defaultImageDuration);
           const trackToUse = item.mediaType === 'audio' ? 1 : targetTrackIndex;
+          const inferredKind =
+            item.mediaType === 'audio'
+              ? 'audio'
+              : item.mediaUrl?.startsWith('data:image')
+              ? 'image'
+              : undefined;
           batchIds.push(newId);
           batchClips.push({
             id: newId,
             name: item.name,
             filePath: `media://${item.name}`,
+            mediaKind: inferredKind,
             trackIndex: trackToUse,
             startTime: Number(cursorSec.toFixed(2)),
             duration: dur,
@@ -1742,16 +1832,17 @@ export default function App() {
             colorHex: item.colorHex || (item.mediaType === 'audio' ? '#164E63' : '#0D9488'),
             mediaUrl: item.mediaUrl,
             thumbnailUrl: item.thumbnailUrl,
+            motifConfig: item.motifConfig,
             mediaWidth: item.mediaWidth,
             mediaHeight: item.mediaHeight,
             nativeAspectRatio: item.nativeAspectRatio,
           });
           cursorSec += dur;
         } else if (item.kind === 'audio_sfx') {
-          const sfxItem = SFX_LIBRARY.find((s) => s.id === item.sfxPresetId);
-          const wavUrl = sfxItem
-            ? webAudioEngine.generateSfxWavBlobUrl(sfxItem.id)
-            : undefined;
+          const sfxItem = HYDRATED_SFX_LIBRARY.find((s) => s.id === item.sfxPresetId);
+          const wavUrl =
+            sfxItem?.mediaUrl ||
+            (sfxItem ? webAudioEngine.generateSfxWavBlobUrl(sfxItem.id) : undefined);
           const newId = `drop-batch-sfx-${Date.now()}-${idx}`;
           const dur = item.duration || 2.0;
           batchIds.push(newId);
@@ -1854,11 +1945,18 @@ export default function App() {
           : targetTrackIndex === 0 || targetTrackIndex === 3 || targetTrackIndex >= 4
           ? targetTrackIndex
           : 0;
+      const inferredKind =
+        payload.mediaType === 'audio'
+          ? 'audio'
+          : payload.mediaUrl?.startsWith('data:image')
+          ? 'image'
+          : undefined;
 
       const newClip: TimelineClip = {
         id: newId,
         name: payload.name,
         filePath: `C:/Media/${payload.name}`,
+        mediaKind: inferredKind,
         trackIndex: trackToUse,
         startTime: startSec,
         duration: dur,
@@ -1872,6 +1970,7 @@ export default function App() {
         colorHex: payload.colorHex || (payload.mediaType === 'audio' ? '#164E63' : '#0D9488'),
         mediaUrl: payload.mediaUrl,
         thumbnailUrl: payload.thumbnailUrl,
+        motifConfig: payload.motifConfig,
         mediaWidth: payload.mediaWidth,
         mediaHeight: payload.mediaHeight,
         nativeAspectRatio: payload.nativeAspectRatio,
@@ -1894,10 +1993,10 @@ export default function App() {
     }
 
     if (payload.kind === 'audio_sfx' || payload.kind === 'audio') {
-      const sfxItem = SFX_LIBRARY.find((s) => s.id === payload.sfxPresetId);
-      const wavUrl = sfxItem
-        ? webAudioEngine.generateSfxWavBlobUrl(sfxItem.id)
-        : payload.mediaUrl;
+      const sfxItem = HYDRATED_SFX_LIBRARY.find((s) => s.id === payload.sfxPresetId);
+      const wavUrl =
+        sfxItem?.mediaUrl ||
+        (sfxItem ? webAudioEngine.generateSfxWavBlobUrl(sfxItem.id) : payload.mediaUrl);
       if (sfxItem) webAudioEngine.playSfx(sfxItem.id, 0.7);
       const newId = `drop-sfx-${Date.now()}`;
       commitClips((prev) => [
@@ -2408,16 +2507,19 @@ export default function App() {
     if (!isPlaying) return;
     let rafId = 0;
     let lastTs = performance.now();
-    let accumMs = 0;
+    let rawAccumMs = 0;
+    let scaledAccumMs = 0;
     const stepThresholdMs = 1000 / 30; // 30 FPS timeline playhead state sync for smooth UI without excessive React re-renders
 
     const tick = (now: number) => {
       const dt = Math.min(100, Math.max(0, now - lastTs));
       lastTs = now;
-      accumMs += dt;
-      if (accumMs >= stepThresholdMs) {
-        const deltaSec = accumMs / 1000;
-        accumMs = 0;
+      rawAccumMs += dt;
+      scaledAccumMs += dt * monitorSpeedRef.current;
+      if (rawAccumMs >= stepThresholdMs) {
+        const deltaSec = scaledAccumMs / 1000;
+        rawAccumMs = 0;
+        scaledAccumMs = 0;
         setPlayheadSec((prev) => {
           const next = prev + deltaSec;
           if (
@@ -3053,6 +3155,13 @@ export default function App() {
           nextClip = { ...c, faceSlim: Number(val), retouchVLine: Number(val) };
         } else if (prop === 'bodySlim' || prop === 'retouchSlimBody') {
           nextClip = { ...c, bodySlim: Number(val), retouchSlimBody: Number(val) };
+        } else if (prop === 'loudnessNormalize' || prop === 'normalizeLoudness') {
+          const nextNorm = Boolean(val);
+          nextClip = {
+            ...c,
+            loudnessNormalize: nextNorm,
+            normalizeLoudness: nextNorm,
+          };
         } else {
           nextClip = { ...c, [prop]: val };
         }
@@ -3724,9 +3833,10 @@ export default function App() {
     durationSec: number,
     directMediaUrl?: string
   ) => {
-    webAudioEngine.playSfx(presetId, 0.85, directMediaUrl);
-    const wavUrl = directMediaUrl || webAudioEngine.generateSfxWavBlobUrl(presetId);
-    const sfxMeta = SFX_LIBRARY.find((s) => s.id === presetId);
+    const sfxMeta = HYDRATED_SFX_LIBRARY.find((s) => s.id === presetId);
+    const wavUrl =
+      directMediaUrl || sfxMeta?.mediaUrl || webAudioEngine.generateSfxWavBlobUrl(presetId);
+    webAudioEngine.playSfx(presetId, 0.85, wavUrl);
     const basePlayhead = Number(playheadSec.toFixed(2));
     const cueStart =
       basePlayhead > 0 && sfxMeta?.peakOffsetSec
@@ -4818,10 +4928,39 @@ export default function App() {
     [clips]
   );
 
-  const STOCK_LIBRARY_ITEMS = useMemo(
-    () => [
+  const stockArtRatio: '16:9' | '9:16' | '1:1' =
+    aspectRatio === '9:16' || aspectRatio === '3:4' || aspectRatio === '5.8"'
+      ? '9:16'
+      : aspectRatio === '1:1'
+      ? '1:1'
+      : '16:9';
+
+  const STOCK_LIBRARY_ITEMS = useMemo(() => {
+    const baseItems: Array<{
+      id: string;
+      name: string;
+      dur: number;
+      color: string;
+      folder: 'library' | 'brand' | 'cloud';
+      tag: string;
+      motifConfig?: MotifConfig;
+    }> = [
       // Library (Thư viện Phông xanh, Đếm ngược & Intro/Outro)
-      { id: 'stock-0', name: 'Intro_Countdown_321_Neon.mp4', dur: 3.0, color: '#0D9488', folder: 'library', tag: 'Đếm ngược' },
+      {
+        id: 'stock-0',
+        name: 'Intro_Countdown_321_Neon.mp4',
+        dur: 3.0,
+        color: '#0D9488',
+        folder: 'library',
+        tag: 'Đếm ngược',
+        motifConfig: {
+          presetId: 'countdown',
+          title: '3 · 2 · 1 · GO!',
+          subtitle: 'TDO CUT STUDIO INTRO',
+          accentColor: '#0D9488',
+          position: 'center',
+        },
+      },
       { id: 'stock-1', name: 'GreenScreen_Subscribe_Bell_4K.mp4', dur: 4.0, color: '#10B981', folder: 'library', tag: 'Phông xanh' },
       { id: 'stock-2', name: 'Cinema_Anamorphic_Bars_Overlay.mp4', dur: 6.0, color: '#6366F1', folder: 'library', tag: 'Overlay' },
       { id: 'stock-3', name: 'Outro_ThanksForWatching_Glow.mp4', dur: 5.0, color: '#EC4899', folder: 'library', tag: 'Outro' },
@@ -4829,17 +4968,74 @@ export default function App() {
       { id: 'stock-5', name: 'GreenScreen_Like_Share_Follow.mp4', dur: 3.5, color: '#059669', folder: 'library', tag: 'Phông xanh' },
       { id: 'stock-6', name: 'Glitch_Static_TV_NoSignal.mp4', dur: 2.0, color: '#8B5CF6', folder: 'library', tag: 'Hiệu ứng' },
       { id: 'stock-7', name: 'Bokeh_Golden_Particles_Loop.mp4', dur: 8.0, color: '#D97706', folder: 'library', tag: 'Background' },
-      { id: 'stock-8', name: 'Rec_Camera_Viewfinder_Frame.mp4', dur: 6.0, color: '#EF4444', folder: 'library', tag: 'Overlay' },
+      {
+        id: 'stock-8',
+        name: 'Rec_Camera_Viewfinder_Frame.mp4',
+        dur: 6.0,
+        color: '#EF4444',
+        folder: 'library',
+        tag: 'Overlay',
+        motifConfig: {
+          presetId: 'progress_bar',
+          title: 'REC · 4K 60FPS',
+          subtitle: 'CAMERA VIEWFINDER',
+          accentColor: '#EF4444',
+          position: 'top',
+        },
+      },
       { id: 'stock-9', name: 'Cyberpunk_Grid_Tunnel_Loop.mp4', dur: 7.0, color: '#0284C7', folder: 'library', tag: 'Background' },
       { id: 'stock-10', name: 'GreenScreen_Explosion_Meme.mp4', dur: 2.8, color: '#EA580C', folder: 'library', tag: 'Phông xanh' },
       { id: 'stock-11', name: 'Paper_Rip_StopMotion_Intro.mp4', dur: 3.2, color: '#64748B', folder: 'library', tag: 'Intro' },
       // Brand Assets (Tài sản thương hiệu)
       { id: 'brand-0', name: 'TDO_Cut_Watermark_Corner.png', dur: 5.0, color: '#0D9488', folder: 'brand', tag: 'Logo Kênh' },
       { id: 'brand-1', name: 'Brand_Intro_Stinger_Pro.mp4', dur: 3.5, color: '#0284C7', folder: 'brand', tag: 'Intro Kênh' },
-      { id: 'brand-2', name: 'LowerThird_Creator_Socials.mp4', dur: 4.5, color: '#7C3AED', folder: 'brand', tag: 'Lower Third' },
-      { id: 'brand-3', name: 'Sponsor_Banner_Callout_9x16.mp4', dur: 4.0, color: '#10B981', folder: 'brand', tag: 'Banner' },
+      {
+        id: 'brand-2',
+        name: 'LowerThird_Creator_Socials.mp4',
+        dur: 4.5,
+        color: '#7C3AED',
+        folder: 'brand',
+        tag: 'Lower Third',
+        motifConfig: {
+          presetId: 'lower_third',
+          title: '@TDO_CUT_CREATOR',
+          subtitle: 'Subscribe · Like · Follow',
+          accentColor: '#7C3AED',
+          position: 'bottom',
+        },
+      },
+      {
+        id: 'brand-3',
+        name: 'Sponsor_Banner_Callout_9x16.mp4',
+        dur: 4.0,
+        color: '#10B981',
+        folder: 'brand',
+        tag: 'Banner',
+        motifConfig: {
+          presetId: 'breaking_ticker',
+          title: 'SPONSOR SPOTLIGHT',
+          subtitle: 'TDO CUT STUDIO · OFFICIAL CREATOR PARTNER',
+          accentColor: '#10B981',
+          position: 'bottom',
+        },
+      },
       { id: 'brand-4', name: 'Outro_EndScreen_2Videos.mp4', dur: 6.0, color: '#E11D48', folder: 'brand', tag: 'End Screen' },
-      { id: 'brand-5', name: 'Official_Badge_Verified_Loop.mp4', dur: 4.0, color: '#2563EB', folder: 'brand', tag: 'Huy hiệu' },
+      {
+        id: 'brand-5',
+        name: 'Official_Badge_Verified_Loop.mp4',
+        dur: 4.0,
+        color: '#2563EB',
+        folder: 'brand',
+        tag: 'Huy hiệu',
+        motifConfig: {
+          presetId: 'kpi_card',
+          title: 'VERIFIED CREATOR',
+          subtitle: '100% HD STUDIO ASSET',
+          accentColor: '#2563EB',
+          position: 'top',
+          paramValue: 100,
+        },
+      },
       // Cloud Workspace (Không gian đám mây)
       { id: 'cloud-0', name: 'Cloud_Backup_ProductReview_A.mp4', dur: 6.5, color: '#0891B2', folder: 'cloud', tag: 'Cloud Sync' },
       { id: 'cloud-1', name: 'Cloud_Podcast_CamA_4K.mp4', dur: 8.0, color: '#4F46E5', folder: 'cloud', tag: 'Multi-Cam' },
@@ -4847,9 +5043,30 @@ export default function App() {
       { id: 'cloud-3', name: 'Cloud_BRoll_City_Night_Drone.mp4', dur: 5.5, color: '#0D9488', folder: 'cloud', tag: 'B-Roll 4K' },
       { id: 'cloud-4', name: 'Cloud_Voiceover_Studio_Master.wav', dur: 6.0, color: '#059669', folder: 'cloud', tag: 'Voiceover' },
       { id: 'cloud-5', name: 'Cloud_Thumbnail_Pack_2026.png', dur: 4.0, color: '#D97706', folder: 'cloud', tag: 'Thumbnail' },
-    ],
-    []
-  );
+    ];
+
+    return baseItems.map((item) => {
+      const isAudio = item.name.endsWith('.wav');
+      const itemRatio: '16:9' | '9:16' | '1:1' = item.name.includes('9x16')
+        ? '9:16'
+        : stockArtRatio;
+      const artworkUrl = synthesizeStockArtworkDataUrl(
+        item.id,
+        item.name,
+        item.folder,
+        itemRatio
+      );
+      const mediaUrl = isAudio
+        ? buildProceduralAudioCueUrl(item.id, item.name, item.dur)
+        : artworkUrl;
+      return {
+        ...item,
+        mediaKind: (isAudio ? 'audio' : 'image') as 'audio' | 'image',
+        mediaUrl,
+        thumbnailUrl: artworkUrl,
+      };
+    });
+  }, [stockArtRatio]);
 
   const TEXT_TEMPLATE_ITEMS = useMemo(
     () => [
@@ -5054,6 +5271,9 @@ export default function App() {
         id: newId,
         name: card.name,
         filePath: `C:/Media/${card.name}`,
+        mediaKind:
+          card.mediaKind ??
+          (isAudio ? 'audio' : card.mediaUrl?.startsWith('data:image') ? 'image' : undefined),
         trackIndex: trackToUse,
         startTime: Number(startSec.toFixed(2)),
         duration: clipDur,
@@ -5067,6 +5287,7 @@ export default function App() {
         colorHex: isAudio ? '#164E63' : '#0D9488',
         mediaUrl: card.mediaUrl,
         thumbnailUrl: card.thumbnailUrl,
+        motifConfig: card.motifConfig,
         mediaWidth: card.mediaWidth,
         mediaHeight: card.mediaHeight,
         nativeAspectRatio: card.nativeAspectRatio,
@@ -5116,10 +5337,14 @@ export default function App() {
           id: s.id,
           name: s.name,
           duration: s.dur,
-          timeLabel: `00:0${Math.round(s.dur)}`,
+          timeLabel: `00:${String(Math.round(s.dur)).padStart(2, '0')}`,
           type: s.name.endsWith('.wav') ? 'audio' : 'video',
           added: true,
           gradient: `linear-gradient(135deg, ${s.color} 0%, #0F172A 100%)`,
+          mediaUrl: s.mediaUrl,
+          thumbnailUrl: s.thumbnailUrl,
+          mediaKind: s.mediaKind,
+          motifConfig: s.motifConfig,
         }));
         handlePushMultipleCardsToTimeline(asMediaCards, targetTrackIdx, dropStartTimeSec);
         return;
@@ -5146,9 +5371,9 @@ export default function App() {
     }
 
     if (topLeftCategory === 'audio') {
-      const matchedSfx = SFX_LIBRARY.filter((s) => idSet.has(s.id));
+      const matchedSfx = HYDRATED_SFX_LIBRARY.filter((s) => idSet.has(s.id));
       if (matchedSfx.length === 0) return;
-      webAudioEngine.playSfx(matchedSfx[0].id, 0.75);
+      webAudioEngine.playSfx(matchedSfx[0].id, 0.75, matchedSfx[0].mediaUrl);
       let cursor =
         dropStartTimeSec !== undefined
           ? dropStartTimeSec
@@ -5165,6 +5390,7 @@ export default function App() {
           id,
           name: `SFX_${sfx.label}.wav`,
           filePath: `C:/Audio/SFX_${sfx.label}.wav`,
+          mediaKind: 'audio',
           trackIndex: targetTrackIdx && targetTrackIdx !== 0 ? targetTrackIdx : 1,
           startTime: start,
           duration: sfx.durationSec,
@@ -5174,7 +5400,7 @@ export default function App() {
           flipH: false,
           cropRatio: 1.0,
           colorHex: '#0284C7',
-          mediaUrl: webAudioEngine.generateSfxWavBlobUrl(sfx.id),
+          mediaUrl: sfx.mediaUrl || webAudioEngine.generateSfxWavBlobUrl(sfx.id),
         };
       });
       commitClips((prev) => [...prev, ...newAudioClips]);
@@ -6759,6 +6985,57 @@ export default function App() {
             showToast(`Đã xuất sao lưu ${subProjects.length} dự án thành tệp JSON!`);
           }}
           onImportProjectFile={() => tdoCutProjectInputRef.current?.click()}
+          storageStats={storageStats}
+          onSyncProjectToCloud={async (proj) => {
+            const durationSec = proj.clips.reduce(
+              (acc, c) => Math.max(acc, c.startTime + c.duration),
+              0
+            );
+            const now = new Date().toISOString();
+            const payload: StoredProject = {
+              id: proj.id,
+              name: proj.name,
+              createdAt: proj.createdAt || now,
+              updatedAt: now,
+              aspectRatio: proj.aspectRatio || '16:9',
+              durationSec,
+              clips: proj.clips,
+              isDeletedInTrash: Boolean(proj.isDeletedInTrash),
+              version: 1,
+            };
+            await saveProject(payload).catch(() => {});
+            await refreshStorageStats();
+            const pgStatus = await getPostgresDbStatus().catch(() => null);
+            if (!pgStatus?.connected) {
+              return {
+                ok: false,
+                message:
+                  language === 'en'
+                    ? 'Cloud DB offline (saved locally in IndexedDB).'
+                    : 'Chưa kết nối Cloud DB (đã lưu an toàn vào IndexedDB cục bộ).',
+              };
+            }
+            const syncRes = await syncLocalProjectsToPostgres().catch(() => ({
+              uploaded: 0,
+              skipped: 0,
+            }));
+            return {
+              ok: true,
+              message:
+                language === 'en'
+                  ? `Synced "${proj.name}" to Cloud Space (${syncRes.uploaded} uploaded).`
+                  : `Đã đồng bộ "${proj.name}" lên Cloud Space (${syncRes.uploaded} tải lên).`,
+            };
+          }}
+          onAutoCloudBackupChange={(enabled) => {
+            setAutoCloudBackup(enabled);
+            void saveStudioSetting('auto_cloud_backup', enabled);
+            if (enabled) {
+              void syncLocalProjectsToPostgres()
+                .then(() => refreshStorageStats())
+                .catch(() => {});
+            }
+          }}
           onOpenSettings={() => setIsSettingsModalOpen(true)}
           onBackToEditor={() => {
             resetAiDirectorSession();
@@ -6844,6 +7121,10 @@ export default function App() {
             commitClips((prev) => {
               const updated = prev.map((c) => {
                 if (c.id !== targetId) return c;
+                if (key === 'loudnessNormalize' || key === 'normalizeLoudness') {
+                  const nextNorm = Boolean(value);
+                  return { ...c, loudnessNormalize: nextNorm, normalizeLoudness: nextNorm };
+                }
                 return { ...c, [key]: value };
               });
               const target = updated.find((c) => c.id === targetId);
@@ -6867,6 +7148,8 @@ export default function App() {
               return updated;
             }, commitKey || `clip:${targetId}:batch`);
           }}
+          onCommitBatchClips={commitClips}
+          onOpenAiDirector={() => setIsAiDirectorOpen(true)}
           onFlipHorizontal={() => {
             if (currentClip) {
               updateSelectedClipProp('flipH', !currentClip.flipH);
@@ -7030,6 +7313,8 @@ export default function App() {
               totalDurationSec={totalTimelineDuration}
               fps={30}
               isPlaying={isPlaying}
+              playbackRate={monitorSpeed}
+              onPlaybackRateChange={setMonitorSpeed}
               aspectRatio={aspectRatio}
               previewQuality={previewQuality}
               proxyEnabled={proxyEnabled}
@@ -7475,13 +7760,6 @@ export default function App() {
                             setSubCategoryFilter(item.id);
                             if (topLeftCategory === 'text' && item.id === 'srt') {
                               srtInputRef.current?.click();
-                            } else if (topLeftCategory === 'captions') {
-                              if (item.id === 'bilingual') {
-                                setBilingualSubtitles(true);
-                              } else if (item.id === 'filler') {
-                                setRemoveFillerWords(true);
-                              }
-                              return;
                             } else if (topLeftCategory === 'adjust' && item.id === 'hsl') {
                               setInspectorMode('clip');
                               setInspectorTab('adjust');
@@ -7847,6 +8125,9 @@ export default function App() {
                                         duration: s.dur,
                                         mediaType: s.name.endsWith('.wav') ? 'audio' : 'video',
                                         colorHex: s.color,
+                                        mediaUrl: s.mediaUrl,
+                                        thumbnailUrl: s.thumbnailUrl,
+                                        motifConfig: s.motifConfig,
                                       }));
                                     const payload: TimelineDragPayload = {
                                       kind: 'media',
@@ -7854,6 +8135,9 @@ export default function App() {
                                       duration: stock.dur,
                                       mediaType: stock.name.endsWith('.wav') ? 'audio' : 'video',
                                       colorHex: stock.color,
+                                      mediaUrl: stock.mediaUrl,
+                                      thumbnailUrl: stock.thumbnailUrl,
+                                      motifConfig: stock.motifConfig,
                                       batchItems:
                                         batchPayloads.length > 1 ? batchPayloads : undefined,
                                     };
@@ -7884,10 +8168,27 @@ export default function App() {
                                   }`}
                                 >
                                   {isStockSelected && (
-                                    <span className="absolute top-1.5 right-1.5 w-4 h-4 rounded-full bg-[#00CAE0] text-[#071013] font-black text-[10px] flex items-center justify-center shadow">
+                                    <span className="absolute top-1.5 right-1.5 w-4 h-4 rounded-full bg-[#00CAE0] text-[#071013] font-black text-[10px] flex items-center justify-center shadow z-10">
                                       ✓
                                     </span>
                                   )}
+                                  <div className="relative mb-1.5 h-12 w-full rounded overflow-hidden bg-[#14141A] border border-[#2C2C38]">
+                                    <img
+                                      src={stock.thumbnailUrl}
+                                      alt={stock.name}
+                                      className="w-full h-full object-cover"
+                                    />
+                                    {stock.motifConfig && (
+                                      <span className="absolute bottom-1 left-1 px-1 py-0.2 rounded bg-black/75 text-[#00CAE0] text-[8px] font-bold">
+                                        MOTIF
+                                      </span>
+                                    )}
+                                    {stock.mediaKind === 'audio' && (
+                                      <span className="absolute bottom-1 left-1 px-1 py-0.2 rounded bg-black/75 text-emerald-300 text-[8px] font-bold">
+                                        WAV
+                                      </span>
+                                    )}
+                                  </div>
                                   <div className="flex items-center gap-1.5 mb-1">
                                     <span
                                       style={{ backgroundColor: stock.color }}
@@ -8317,7 +8618,7 @@ export default function App() {
                                 ? 'Meme, Tiếng Cười & Phản Ứng Hài'
                                 : subCategoryFilter === 'youtube'
                                 ? 'Âm Thanh YouTube, IG, Facebook'
-                                : `Kho Nhạc Nền & Hiệu Ứng Âm Thanh (${SFX_LIBRARY.length} mẫu)`}
+                                : `Kho Nhạc Nền & Hiệu Ứng Âm Thanh (${HYDRATED_SFX_LIBRARY.length} mẫu)`}
                             </span>
                             <button
                               type="button"
@@ -8328,7 +8629,7 @@ export default function App() {
                             </button>
                           </div>
                           <div className="space-y-1.5 pb-4">
-                            {SFX_LIBRARY.filter((sfx) => {
+                            {HYDRATED_SFX_LIBRARY.filter((sfx) => {
                               if (subCategoryFilter === 'all') return true;
                               return sfx.subCat === subCategoryFilter;
                             }).map((sfx) => {
@@ -8343,12 +8644,13 @@ export default function App() {
                                       ? selectedResourceIds
                                       : [sfx.id];
                                     const batchPayloads: TimelineDragPayload[] =
-                                      SFX_LIBRARY.filter((s) => activeIds.includes(s.id)).map(
+                                      HYDRATED_SFX_LIBRARY.filter((s) => activeIds.includes(s.id)).map(
                                         (s) => ({
                                           kind: 'audio_sfx',
                                           name: s.label,
                                           duration: s.durationSec,
                                           sfxPresetId: s.id,
+                                          mediaUrl: s.mediaUrl,
                                         })
                                       );
                                     const payload: TimelineDragPayload = {
@@ -8356,6 +8658,7 @@ export default function App() {
                                       name: sfx.label,
                                       duration: sfx.durationSec,
                                       sfxPresetId: sfx.id,
+                                      mediaUrl: sfx.mediaUrl,
                                       batchItems:
                                         batchPayloads.length > 1 ? batchPayloads : undefined,
                                     };
@@ -8397,7 +8700,7 @@ export default function App() {
                                       type="button"
                                       onClick={(e) => {
                                         e.stopPropagation();
-                                        webAudioEngine.playSfx(sfx.id, 0.85);
+                                        webAudioEngine.playSfx(sfx.id, 0.85, sfx.mediaUrl);
                                       }}
                                       className="px-2 py-1 text-[10px] bg-[#2E2E3A] hover:bg-[#3A3A48] text-white rounded cursor-pointer"
                                     >
@@ -8413,7 +8716,8 @@ export default function App() {
                                           handleAddSynthesizedSfx(
                                             sfx.id,
                                             sfx.label,
-                                            sfx.durationSec
+                                            sfx.durationSec,
+                                            sfx.mediaUrl
                                           );
                                         }
                                       }}
@@ -10321,6 +10625,8 @@ export default function App() {
                 totalDurationSec={totalTimelineDuration}
                 fps={30}
                 isPlaying={isPlaying}
+                playbackRate={monitorSpeed}
+                onPlaybackRateChange={setMonitorSpeed}
                 aspectRatio={aspectRatio}
                 previewQuality={previewQuality}
                 proxyEnabled={proxyEnabled}
@@ -12227,6 +12533,37 @@ export default function App() {
                                 </div>
                               );
                             })}
+                            <label className="flex items-center justify-between p-2 bg-[#222228] rounded cursor-pointer mt-1">
+                              <span>Bảo vệ tông da tự nhiên (Skin Warmth)</span>
+                              <input
+                                type="checkbox"
+                                checked={Boolean(currentClip.protectSkinTone)}
+                                onChange={(e) => {
+                                  const enabled = e.target.checked;
+                                  commitClips(
+                                    (prev) =>
+                                      prev.map((c) =>
+                                        c.id === currentClip.id
+                                          ? {
+                                              ...c,
+                                              protectSkinTone: enabled,
+                                              warmth: enabled
+                                                ? Math.max(c.warmth ?? 0, 8)
+                                                : (c.warmth ?? 0) === 8
+                                                ? 0
+                                                : c.warmth,
+                                              smoothSkin: enabled
+                                                ? Math.max(c.smoothSkin ?? 0, 25)
+                                                : c.smoothSkin,
+                                            }
+                                          : c
+                                      ),
+                                    `clip:${currentClip.id}:protectSkinTone`
+                                  );
+                                }}
+                                className="accent-[#00CAE0]"
+                              />
+                            </label>
                           </div>
                         )}
                       </>
@@ -12325,10 +12662,23 @@ export default function App() {
                               type="checkbox"
                               checked={Boolean(currentClip.loudnessNormalize || currentClip.normalizeLoudness)}
                               onChange={(e) => {
-                                updateSelectedClipProp('loudnessNormalize', e.target.checked);
-                                if (e.target.checked && !currentClip.loudnessTargetLufs) {
-                                  updateSelectedClipProp('loudnessTargetLufs', -14);
-                                }
+                                const nextChecked = e.target.checked;
+                                commitClips(
+                                  (prev) =>
+                                    prev.map((c) =>
+                                      c.id === currentClip.id
+                                        ? {
+                                            ...c,
+                                            loudnessNormalize: nextChecked,
+                                            normalizeLoudness: nextChecked,
+                                            ...(nextChecked && !c.loudnessTargetLufs
+                                              ? { loudnessTargetLufs: -14 }
+                                              : {}),
+                                          }
+                                        : c
+                                    ),
+                                  `clip:${currentClip.id}:loudnessNormalize`
+                                );
                               }}
                               className="accent-[#00CAE0]"
                             />
@@ -13752,6 +14102,8 @@ export default function App() {
                             whiteTeeth: 50,
                             retouchWhiteTeeth: 50,
                             protectSkinTone: true,
+                            warmth: Math.max(c.warmth ?? 0, 8),
+                            saturation: Math.min(c.saturation ?? 0, 12),
                           }
                         : c
                     )

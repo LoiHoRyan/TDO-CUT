@@ -112,7 +112,7 @@ export const AiDirectorPanel: React.FC<AiDirectorPanelProps> = ({
 
   // Motif state
   const [selectedMotif, setSelectedMotif] = useState<MotifPresetId>('lower_third');
-  const [motifTitle, setMotifTitle] = useState('HỒ PHÚC LỢI');
+  const [motifTitle, setMotifTitle] = useState('TDO CUT STUDIO');
   const [motifSubtitle, setMotifSubtitle] = useState('Creative Director · TDO-CUT');
   const [motifAccent, setMotifAccent] = useState('#00CAE0');
   const [motifDuration, setMotifDuration] = useState(4.5);

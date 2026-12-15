@@ -76,6 +76,7 @@ import {
   exportTimelineToEdl,
   exportSubtitlesToVtt,
   exportMarkersToYouTubeChapters,
+  nudgeClipsByFrames,
   TimelineClip,
 } from './timelineEngine';
 
@@ -2249,6 +2250,16 @@ test('exportMarkersToYouTubeChapters anchors 00:00 and formats multi-hour timest
   assert.ok(out.includes('00:00 Mở đầu (Intro)'));
   assert.ok(out.includes('00:15 Chủ đề chính'));
   assert.ok(out.includes('1:01:05 Tổng kết'));
+});
+
+test('nudgeClipsByFrames moves unlocked overlay clips by exact frame delta and skips locked tracks', () => {
+  const clips = [
+    createDefaultClip({ id: 't1-unlocked', name: 'BGM', trackIndex: 1, startTime: 2.0, duration: 4.0 }),
+    createDefaultClip({ id: 't2-locked', name: 'Locked Sub', trackIndex: 2, startTime: 1.0, duration: 2.0 }),
+  ];
+  const res = nudgeClipsByFrames(clips, ['t1-unlocked', 't2-locked'], 3, 30, { 2: true });
+  assert.ok(Math.abs(res[0].startTime - 2.1) < 1e-4, `3 frames @30fps = +0.1s, got ${res[0].startTime}`);
+  assert.equal(res[1].startTime, 1.0, 'Locked track 2 must stay put');
 });
 
 

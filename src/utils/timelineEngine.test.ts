@@ -2319,6 +2319,30 @@ test('computeClipSoloEffectiveMutedTracks & parseSrtOrVttToTextClips work accura
   assert.equal(clips[1].duration, 2.25);
 });
 
+test('createDefaultClip initializes 3-band EQ, PIP border, and text spacing defaults & keyframe presets clamp safely', () => {
+  const def = createDefaultClip({ id: 'd1', name: 'Sample', trackIndex: 0 });
+  assert.equal(def.eqLowDb, 0);
+  assert.equal(def.eqMidDb, 0);
+  assert.equal(def.eqHighDb, 0);
+  assert.equal(def.cornerRadius, 0);
+  assert.equal(def.borderWidth, 0);
+  assert.equal(def.borderColor, '#FFFFFF');
+  assert.equal(def.letterSpacing, 0);
+  assert.equal(def.lineHeight, 1.25);
+
+  const punch = buildKeyframePresetSequence('punch_zoom', 2.0, 100);
+  assert.equal(punch.length, 3);
+  assert.ok(punch[1].scale > 100);
+
+  const pan = buildKeyframePresetSequence('pan_left_right', 3.0, 100);
+  assert.equal(pan.length, 2);
+  assert.ok(pan[0].posX < 0 && pan[1].posX > 0);
+
+  const bounce = buildKeyframePresetSequence('bounce_pop', 2.5, 100);
+  assert.equal(bounce.length, 3);
+  assert.equal(bounce[0].easing, 'bounce');
+});
+
 
 
 

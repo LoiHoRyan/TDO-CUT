@@ -45,9 +45,11 @@ export const NyPreviewThumb: React.FC<NyPreviewThumbProps> = ({ spec, className 
         <img
           src={NEW_YORK_MORNING_IMG}
           alt="NY preview"
+          loading="lazy"
+          decoding="async"
           draggable={false}
           style={imgStyle}
-          className="w-full h-full object-cover select-none transition-transform duration-300"
+          className="w-full h-full object-cover object-center select-none transition-transform duration-300"
         />
       )}
 

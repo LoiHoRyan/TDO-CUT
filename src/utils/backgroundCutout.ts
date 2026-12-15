@@ -84,8 +84,14 @@ function applyMaskToOffscreen(
   const d = imgData.data;
   for (let i = 0; i < confidence.length; i++) {
     const c = confidence[i];
-    // Smooth alpha feathering around threshold 0.45 -> 0.65
-    const alpha = c <= 0.35 ? 0 : c >= 0.65 ? 255 : Math.round(((c - 0.35) / 0.3) * 255);
+    // Cubic smoothstep alpha feathering around threshold 0.32 -> 0.68 for silky hair/edge transitions
+    let alpha = 0;
+    if (c >= 0.68) {
+      alpha = 255;
+    } else if (c > 0.32) {
+      const t = (c - 0.32) / 0.36;
+      alpha = Math.round(t * t * (3 - 2 * t) * 255);
+    }
     const p = i * 4;
     d[p] = 255;
     d[p + 1] = 255;
@@ -105,7 +111,10 @@ function applyMaskToOffscreen(
   sCtx.drawImage(source, 0, 0, srcW, srcH);
   sCtx.globalCompositeOperation = 'destination-in';
   sCtx.imageSmoothingEnabled = true;
+  sCtx.imageSmoothingQuality = 'high';
+  sCtx.filter = 'blur(1px)';
   sCtx.drawImage(tempMaskCanvas, 0, 0, srcW, srcH);
+  sCtx.filter = 'none';
   sCtx.globalCompositeOperation = 'source-over';
 
   return tempSegCanvas;

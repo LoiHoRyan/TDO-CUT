@@ -13709,6 +13709,7 @@ export default function App() {
         projectName={projectName}
         aspectRatio={aspectRatio}
         clips={clips}
+        markers={markers}
         trackHidden={trackHidden}
         trackMuted={trackMuted}
         globalAdjustments={globalAdjustments}

@@ -20,12 +20,14 @@ import {
   AntiDetectConfig,
   GpuEncoderOption,
   TimelineClip,
+  TimelineMarker,
   GlobalAdjustmentLayer,
   buildFfmpegMatrixCommand,
   exportSubtitlesToSrt,
   exportSubtitlesToVtt,
   exportTimelineToXml,
   exportTimelineToEdl,
+  exportMarkersToYouTubeChapters,
   computeHighQualityExportSpec,
   computeRealisticExportEstimate,
   resolveDefaultProjectTitle,
@@ -1524,6 +1526,7 @@ interface ExportVideoModalProps {
   projectName: string;
   aspectRatio: AspectRatioOption;
   clips: TimelineClip[];
+  markers?: TimelineMarker[];
   antiDetect: AntiDetectConfig;
   onUpdateAntiDetect?: (patch: Partial<AntiDetectConfig>) => void;
   canvasRef: React.RefObject<HTMLCanvasElement | null>;
@@ -1550,6 +1553,7 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
   projectName,
   aspectRatio,
   clips,
+  markers = [],
   antiDetect,
   onUpdateAntiDetect,
   canvasRef,
@@ -2044,6 +2048,16 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
       : 'TDO_CUT_Video'
   ).replace(/\s+/g, '_');
 
+  const downloadSidecarBlob = (filename: string, content: string, mimeType: string) => {
+    const blob = new Blob([content], { type: mimeType });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
   const handleExportSrtDirect = () => {
     let content = '';
     if (captionFormat === 'txt') {
@@ -2059,35 +2073,22 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
     } else {
       content = exportSubtitlesToSrt(clips);
     }
-    const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `${safeFileBaseTitle}.${captionFormat}`;
-    a.click();
-    URL.revokeObjectURL(url);
+    downloadSidecarBlob(`${safeFileBaseTitle}.${captionFormat}`, content, 'text/plain;charset=utf-8');
   };
 
   const handleExportEdlDirect = () => {
     const edlContent = exportTimelineToEdl(clips, safeFileBaseTitle, exportSpec.fps);
-    const blob = new Blob([edlContent], { type: 'text/plain;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `${safeFileBaseTitle}.edl`;
-    a.click();
-    URL.revokeObjectURL(url);
+    downloadSidecarBlob(`${safeFileBaseTitle}.edl`, edlContent, 'text/plain;charset=utf-8');
   };
 
   const handleExportXmlDirect = () => {
     const xmlContent = exportTimelineToXml(clips, safeFileBaseTitle, exportSpec.fps);
-    const blob = new Blob([xmlContent], { type: 'application/xml;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `${safeFileBaseTitle}_Premiere_DaVinci.xml`;
-    a.click();
-    URL.revokeObjectURL(url);
+    downloadSidecarBlob(`${safeFileBaseTitle}_Premiere_DaVinci.xml`, xmlContent, 'application/xml;charset=utf-8');
+  };
+
+  const handleExportChaptersDirect = () => {
+    const chaptersContent = exportMarkersToYouTubeChapters(markers, clips);
+    downloadSidecarBlob(`${safeFileBaseTitle}_youtube_chapters.txt`, chaptersContent, 'text/plain;charset=utf-8');
   };
 
   const handleDownloadCoverPng = async () => {
@@ -5459,13 +5460,29 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
                     <FileText className="w-3.5 h-3.5 text-[#F59E0B]" />
                     <span>{isEn ? 'Export Captions' : 'Xuất Phụ đề (Captions)'}</span>
                   </label>
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex items-center flex-wrap gap-1.5">
+                    <button
+                      type="button"
+                      onClick={handleExportXmlDirect}
+                      title="Xuất project timeline chuẩn XML cho Premiere / DaVinci"
+                      className="px-2 py-0.5 text-[10px] font-semibold bg-[#25252E] hover:bg-[#323240] text-amber-300 rounded cursor-pointer"
+                    >
+                      .XML
+                    </button>
                     <button
                       type="button"
                       onClick={handleExportEdlDirect}
                       className="px-2 py-0.5 text-[10px] font-semibold bg-[#25252E] hover:bg-[#323240] text-emerald-400 rounded cursor-pointer"
                     >
                       .EDL
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleExportChaptersDirect}
+                      title="Tải tệp mô tả YouTube Chapters (.txt)"
+                      className="px-2 py-0.5 text-[10px] font-semibold bg-[#25252E] hover:bg-[#323240] text-sky-300 rounded cursor-pointer"
+                    >
+                      Chapters
                     </button>
                     <button
                       type="button"

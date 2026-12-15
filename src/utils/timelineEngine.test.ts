@@ -75,6 +75,7 @@ import {
   validateTimelineIntegrity,
   exportTimelineToEdl,
   exportSubtitlesToVtt,
+  exportMarkersToYouTubeChapters,
   TimelineClip,
 } from './timelineEngine';
 
@@ -2238,6 +2239,16 @@ test('computeCrossfadeGainsAtSeam endpoints & computeAutoDuckingGainAtTime depth
   });
   const gainAtSpeech = computeAutoDuckingGainAtTime(extremeDuck, 3.5, [extremeDuck, tts]);
   assert.ok(Math.abs(gainAtSpeech - 0.1) < 1e-6, `Clamped max depth 90% => 0.10 gain, got ${gainAtSpeech}`);
+});
+
+test('exportMarkersToYouTubeChapters anchors 00:00 and formats multi-hour timestamps cleanly', () => {
+  const out = exportMarkersToYouTubeChapters([
+    { id: 'm1', timeSec: 15, label: 'Chủ đề chính', color: '#00CAE0' },
+    { id: 'm2', timeSec: 3665, label: 'Tổng kết', color: '#F59E0B' },
+  ]);
+  assert.ok(out.includes('00:00 Mở đầu (Intro)'));
+  assert.ok(out.includes('00:15 Chủ đề chính'));
+  assert.ok(out.includes('1:01:05 Tổng kết'));
 });
 
 

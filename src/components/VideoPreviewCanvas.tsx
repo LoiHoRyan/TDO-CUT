@@ -74,6 +74,31 @@ function getOrCreateFlagCanvasImage(
   return img;
 }
 
+function applySafeMediaPlaybackRate(
+  el: HTMLMediaElement,
+  targetRate: number,
+  preservePitch: boolean
+): void {
+  const safeRate = Math.max(0.25, Math.min(4.0, Number.isFinite(targetRate) ? targetRate : 1));
+  if (Math.abs(el.playbackRate - safeRate) > 0.01) {
+    try {
+      el.playbackRate = safeRate;
+    } catch {
+      // Ignore rate change error before media metadata loads
+    }
+  }
+  try {
+    const ext = el as HTMLMediaElement & {
+      preservesPitch?: boolean;
+      webkitPreservesPitch?: boolean;
+    };
+    if ('preservesPitch' in ext) ext.preservesPitch = preservePitch;
+    if ('webkitPreservesPitch' in ext) ext.webkitPreservesPitch = preservePitch;
+  } catch {
+    // Ignore unsupported pitch-lock error on Safari/iOS
+  }
+}
+
 export type AspectRatioOption =
   | 'original'
   | '16:9'
@@ -646,10 +671,8 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
 
     const voiceFx = activeVideoClip.voiceEffect || activeVideoClip.voiceChanger || 'none';
     const voicePitchMult = voiceFx === 'chipmunk' ? 1.32 : voiceFx === 'deep' ? 0.82 : 1.0;
-    const rate = Math.max(0.25, Math.min(4.0, (curvedBaseSpeed || 1) * voicePitchMult * monitorSpeed));
-    if (Math.abs(vid.playbackRate - rate) > 0.01) {
-      vid.playbackRate = rate;
-    }
+    const rate = (curvedBaseSpeed || 1) * voicePitchMult * monitorSpeed;
+    applySafeMediaPlaybackRate(vid, rate, activeVideoClip.keepPitch !== false && voiceFx === 'none');
 
     const interpolated = interpolateClipAtPlayhead(activeVideoClip, playheadSec);
     let vol = (interpolated.volume ?? 100) / 100;
@@ -698,12 +721,6 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
     const isTrack0Muted = Boolean(effectiveTrackMutedMap[activeVideoClip.trackIndex] ?? videoTrackMuted);
     vid.muted = Boolean(isTrack0Muted || activeVideoClip.muted || vol <= 0.001 || isFrozen);
     vid.volume = Math.max(0, Math.min(1, vol));
-    try {
-      (vid as HTMLMediaElement & { preservesPitch?: boolean }).preservesPitch =
-        activeVideoClip.keepPitch !== false && voiceFx === 'none';
-    } catch {
-      // Ignore preservesPitch unsupported
-    }
     if (isPlaying && !vid.muted) {
       const envPulse = 0.65 + 0.35 * Math.abs(Math.sin(playheadSec * 9.5));
       webAudioEngine.reportExternalAudioLevel(Math.round(Math.min(100, vol * 78 * envPulse)));
@@ -773,10 +790,8 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
     const elapsed = Math.max(0, playheadSec - activeAudioClip.startTime);
     const audioVoiceFx = activeAudioClip.voiceEffect || activeAudioClip.voiceChanger || 'none';
     const audioPitchMult = audioVoiceFx === 'chipmunk' ? 1.32 : audioVoiceFx === 'deep' ? 0.82 : 1.0;
-    const rate = Math.max(0.25, Math.min(4.0, (activeAudioClip.speed || 1) * audioPitchMult * monitorSpeed));
-    if (Math.abs(aud.playbackRate - rate) > 0.01) {
-      aud.playbackRate = rate;
-    }
+    const rate = (activeAudioClip.speed || 1) * audioPitchMult * monitorSpeed;
+    applySafeMediaPlaybackRate(aud, rate, activeAudioClip.keepPitch !== false && audioVoiceFx === 'none');
     const targetTime = activeAudioClip.sourceIn + elapsed * (activeAudioClip.speed || 1);
     const isPrimaryAudioTrackMuted = Boolean(
       effectiveTrackMutedMap[activeAudioClip.trackIndex] ?? audioTrackMuted
@@ -878,13 +893,11 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
       );
       el.muted = Boolean(isClipTrackMuted || clip.muted || clipVol <= 0.001);
       el.volume = Math.max(0, Math.min(1, clipVol));
-      el.playbackRate = Math.max(0.25, Math.min(4.0, speed * voicePitchMult * monitorSpeed));
-      try {
-        (el as HTMLMediaElement & { preservesPitch?: boolean }).preservesPitch =
-          clip.keepPitch !== false && vFx === 'none';
-      } catch {
-        // Ignore preservesPitch unsupported
-      }
+      applySafeMediaPlaybackRate(
+        el,
+        speed * voicePitchMult * monitorSpeed,
+        clip.keepPitch !== false && vFx === 'none'
+      );
       if (Math.abs(el.currentTime - targetTime) > 0.25) {
         try {
           el.currentTime = targetTime;

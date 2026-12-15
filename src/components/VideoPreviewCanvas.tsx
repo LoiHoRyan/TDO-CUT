@@ -30,6 +30,7 @@ import {
   computeLoudnessTargetGain,
   computeAutoDuckingGainAtTime,
   computeCrossfadeGainsAtSeam,
+  computeClipSoloEffectiveMutedTracks,
 } from '../utils/timelineEngine';
 import {
   findActiveAdjustmentLayerClip,
@@ -131,6 +132,8 @@ interface VideoPreviewCanvasProps {
   textTrackHidden?: boolean;
   overlayTrackHidden?: boolean;
   audioTrackMuted?: boolean;
+  trackMutedMap?: Record<number, boolean>;
+  soloTrackIdx?: number | null;
   globalAdjustments?: GlobalAdjustmentLayer;
   blurredPadding916?: boolean;
   antiDetectSpoof?: boolean;
@@ -207,6 +210,8 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
   textTrackHidden = false,
   overlayTrackHidden = false,
   audioTrackMuted = false,
+  trackMutedMap,
+  soloTrackIdx = null,
   globalAdjustments,
   blurredPadding916 = false,
   onTogglePlay,
@@ -338,6 +343,15 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
   });
   const [isSnappedToFrame, setIsSnappedToFrame] = useState(false);
   const snapFlashTimerRef = useRef<number | null>(null);
+
+  const effectiveTrackMutedMap = computeClipSoloEffectiveMutedTracks(
+    {
+      0: Boolean(videoTrackMuted),
+      1: Boolean(audioTrackMuted),
+      ...(trackMutedMap || {}),
+    },
+    soloTrackIdx
+  );
 
   const getOrLoadMediaImage = (url?: string): HTMLImageElement | null => {
     if (!url) return null;
@@ -665,7 +679,8 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
       vol = Math.min(2, vol * computeLoudnessTargetGain(true, activeVideoClip.loudnessTargetLufs));
     }
     if (isFrozen) vol = 0;
-    vid.muted = Boolean(videoTrackMuted || activeVideoClip.muted || vol <= 0.001 || isFrozen);
+    const isTrack0Muted = Boolean(effectiveTrackMutedMap[activeVideoClip.trackIndex] ?? videoTrackMuted);
+    vid.muted = Boolean(isTrack0Muted || activeVideoClip.muted || vol <= 0.001 || isFrozen);
     vid.volume = Math.max(0, Math.min(1, vol));
     try {
       (vid as HTMLMediaElement & { preservesPitch?: boolean }).preservesPitch =
@@ -747,7 +762,10 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
       aud.playbackRate = rate;
     }
     const targetTime = activeAudioClip.sourceIn + elapsed * (activeAudioClip.speed || 1);
-    aud.muted = Boolean(audioTrackMuted || activeAudioClip.muted);
+    const isPrimaryAudioTrackMuted = Boolean(
+      effectiveTrackMutedMap[activeAudioClip.trackIndex] ?? audioTrackMuted
+    );
+    aud.muted = Boolean(isPrimaryAudioTrackMuted || activeAudioClip.muted);
     let vol = (activeAudioClip.volume ?? 100) / 100;
     if (activeAudioClip.fadeIn && activeAudioClip.fadeIn > 0 && elapsed < activeAudioClip.fadeIn) {
       vol *= elapsed / activeAudioClip.fadeIn;
@@ -839,7 +857,10 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
         clipVol = Math.min(2, clipVol * computeLoudnessTargetGain(true, clip.loudnessTargetLufs));
       }
 
-      el.muted = Boolean(audioTrackMuted || clip.muted || clipVol <= 0.001);
+      const isClipTrackMuted = Boolean(
+        effectiveTrackMutedMap[clip.trackIndex] ?? (clip.trackIndex === 1 && audioTrackMuted)
+      );
+      el.muted = Boolean(isClipTrackMuted || clip.muted || clipVol <= 0.001);
       el.volume = Math.max(0, Math.min(1, clipVol));
       el.playbackRate = Math.max(0.25, Math.min(4.0, speed * voicePitchMult));
       try {

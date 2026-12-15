@@ -2307,6 +2307,41 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
             >
               Fit
             </button>
+            <div className="h-3.5 w-px bg-[#2D303A] mx-0.5" />
+            <div
+              data-tdoedit-pill="true"
+              className="flex items-center rounded border border-[#2D303A] overflow-hidden"
+            >
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onShuffleRange();
+                }}
+                title={
+                  language === 'en'
+                    ? 'Quickly shuffle clips on Timeline'
+                    : 'Đảo ngẫu nhiên nhanh các clip trên Timeline'
+                }
+                className="px-1.5 py-0.5 text-[#A1A1AA] hover:text-white border-r border-[#2D303A] cursor-pointer"
+              >
+                <Shuffle className="w-3 h-3" />
+              </button>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setShowEditPilotPopover((v) => !v);
+                }}
+                className={`px-2 py-0.5 text-[10.5px] font-semibold cursor-pointer ${
+                  showEditPilotPopover
+                    ? 'bg-[#00CAE0]/20 text-[#00CAE0]'
+                    : 'text-[#E4E4E7] hover:text-[#00CAE0]'
+                }`}
+              >
+                <span>{language === 'en' ? 'Functions' : 'Chức năng'}</span>
+              </button>
+            </div>
           </div>
         </div>
       </div>
@@ -4220,13 +4255,12 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
         </div>
       )}
 
-      {/* Floating Functions (Chức năng) Pill (Bottom-Right of Timeline — Houses Batch Shuffle, Batch Trim & Layer Manager) */}
-      <div className="absolute bottom-3 right-3 z-40">
-        {showEditPilotPopover && (
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="mb-2 w-72 p-3 bg-[#1E1F28] border border-[#363948] rounded-xl shadow-2xl space-y-3 text-xs text-[#E4E4E7]"
-          >
+      {/* Docked Timeline Automation Popover (Anchored below top-right toolbar button) */}
+      {showEditPilotPopover && (
+        <div
+          onClick={(e) => e.stopPropagation()}
+          className="absolute top-10 right-3 z-40 w-72 p-3 bg-[#1E1F28] border border-[#363948] rounded-xl shadow-2xl space-y-3 text-xs text-[#E4E4E7]"
+        >
             <div className="flex items-center justify-between border-b border-[#2D303E] pb-1.5">
               <span className="font-bold text-[#00CAE0] flex items-center gap-1.5">
                 <span>
@@ -4380,39 +4414,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
               </div>
             )}
           </div>
-        )}
-
-        <div
-          data-tdoedit-pill="true"
-          className="flex items-center bg-[#23252E] border border-[#383B4A] rounded-full shadow-xl overflow-hidden"
-        >
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              onShuffleRange();
-            }}
-            title={
-              language === 'en'
-                ? 'Quickly shuffle clips on Timeline'
-                : 'Đảo ngẫu nhiên nhanh các clip trên Timeline'
-            }
-            className="px-2.5 py-1.5 text-[#A1A1AA] hover:text-white border-r border-[#343746] cursor-pointer"
-          >
-            <Shuffle className="w-3.5 h-3.5" />
-          </button>
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              setShowEditPilotPopover((v) => !v);
-            }}
-            className="px-3 py-1.5 flex items-center text-xs font-semibold text-[#E4E4E7] hover:text-[#00CAE0] cursor-pointer"
-          >
-            <span>{language === 'en' ? 'Functions' : 'Chức năng'}</span>
-          </button>
-        </div>
-      </div>
+      )}
 
     </section>
   );

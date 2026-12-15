@@ -387,9 +387,10 @@ async function createWhisperPipeline(
     }
   };
 
-  // Preserve full fp32 encoder spectrogram fidelity for Mandarin Chinese / Vietnamese tones
+  // Preserve full fp32 encoder spectrogram clarity for base/tiny; use fast q8 (~125MB) for heavy small WASM
+  const useLightQ8Wasm = modelId.includes('whisper-small');
   const precisionDtype: Record<string, 'fp32' | 'q8'> = {
-    encoder_model: 'fp32',
+    encoder_model: useLightQ8Wasm ? 'q8' : 'fp32',
     decoder_model_merged: 'q8',
   };
 
@@ -941,67 +942,85 @@ export async function transcribeAudioSmart(
   const creds = engineMode !== 'local' ? pickCloudSttCredentials() : null;
 
   if (engineMode !== 'local') {
-    try {
-      const CLOUD_CHUNK_SEC = 75; // ~2.4 MB WAV chunk, safely below Vercel 4.5MB limit
-      const chunkSamples = CLOUD_CHUNK_SEC * 16000;
-      const totalChunks = Math.max(1, Math.ceil(audio16k.length / chunkSamples));
-      const allSegs: TranscribedSubtitleSegment[] = [];
-
-      for (let ci = 0; ci < totalChunks; ci++) {
-        const s0 = ci * chunkSamples;
-        const s1 = Math.min(audio16k.length, s0 + chunkSamples);
-        const wavBytes = encodeFloat32MonoToWavBytes(audio16k.subarray(s0, s1), 16000);
-        const pct = Math.min(94, 30 + Math.round(((ci + 0.5) / totalChunks) * 62));
-        onProgress?.(
-          pct,
-          creds
-            ? `Đang chép lời Cloud ${creds.provider.toUpperCase()} (${ci + 1}/${totalChunks})...`
-            : `Đang kiểm tra Cloud STT (${ci + 1}/${totalChunks})...`
-        );
-
-        const resp = await fetch('/api/transcribe', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            ...(creds ? { provider: creds.provider, apiKey: creds.apiKey, model: creds.model } : {}),
-            audioBase64: uint8ToBase64(wavBytes),
-            mimeType: 'audio/wav',
-            language,
-            translateToLang,
-          }),
-          signal: AbortSignal.timeout(30000),
+    let serverHasKey = false;
+    if (!creds) {
+      try {
+        const probeResp = await fetch('/api/transcribe', {
+          method: 'GET',
+          signal: AbortSignal.timeout(3500),
         });
-        const data: any = await resp.json().catch(() => null);
-        if (!resp.ok || !data?.ok || !Array.isArray(data.segments)) {
-          throw new Error(data?.error || `Cloud STT HTTP ${resp.status}`);
-        }
-        const offsetSec = startTimeOffset + s0 / 16000;
-        for (const seg of data.segments) {
-          allSegs.push({
-            text: String(seg.text || '').trim(),
-            ...(typeof seg.translatedText === 'string' && seg.translatedText.trim()
-              ? { translatedText: seg.translatedText.trim() }
-              : {}),
-            startTime: Number((offsetSec + Math.max(0, Number(seg.startTime) || 0)).toFixed(2)),
-            duration: Number(Math.max(0.4, Number(seg.duration) || 1.8).toFixed(2)),
-          });
-        }
+        const probeJson: any = await probeResp.json().catch(() => null);
+        serverHasKey = Boolean(probeResp.ok && probeJson?.hasServerKey);
+      } catch {
+        serverHasKey = false;
       }
+    }
 
-      onProgress?.(97, 'Đang cân câu & đồng bộ mốc thời gian...');
-      const balanced = balanceCaptionSegments(
-        allSegs,
-        bilingual ? { maxWordsPerCue: 12, maxCjkChars: 22 } : undefined
-      );
-      if (balanced.length > 0) {
-        return {
-          segments: balanced,
-          engineUsed: creds ? `Cloud ${creds.provider} (${creds.model})` : 'Cloud STT Server',
-        };
+    if (creds || serverHasKey) {
+      try {
+        const CLOUD_CHUNK_SEC = 35; // ~1.4 MB JSON payload, uploads fast & never hits Vercel timeout/413
+        const chunkSamples = CLOUD_CHUNK_SEC * 16000;
+        const totalChunks = Math.max(1, Math.ceil(audio16k.length / chunkSamples));
+        const allSegs: TranscribedSubtitleSegment[] = [];
+
+        for (let ci = 0; ci < totalChunks; ci++) {
+          const s0 = ci * chunkSamples;
+          const s1 = Math.min(audio16k.length, s0 + chunkSamples);
+          const wavBytes = encodeFloat32MonoToWavBytes(audio16k.subarray(s0, s1), 16000);
+          const pct = Math.min(94, 30 + Math.round(((ci + 0.5) / totalChunks) * 62));
+          onProgress?.(
+            pct,
+            creds
+              ? `Đang chép lời Cloud ${creds.provider.toUpperCase()} (${ci + 1}/${totalChunks})...`
+              : `Đang chép lời Cloud Server (${ci + 1}/${totalChunks})...`
+          );
+
+          const resp = await fetch('/api/transcribe', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              ...(creds ? { provider: creds.provider, apiKey: creds.apiKey, model: creds.model } : {}),
+              audioBase64: uint8ToBase64(wavBytes),
+              mimeType: 'audio/wav',
+              language,
+              translateToLang,
+            }),
+            signal: AbortSignal.timeout(60000),
+          });
+          const data: any = await resp.json().catch(() => null);
+          if (!resp.ok || !data?.ok || !Array.isArray(data.segments)) {
+            throw new Error(data?.error || `Cloud STT HTTP ${resp.status}`);
+          }
+          const offsetSec = startTimeOffset + s0 / 16000;
+          for (const seg of data.segments) {
+            allSegs.push({
+              text: String(seg.text || '').trim(),
+              ...(typeof seg.translatedText === 'string' && seg.translatedText.trim()
+                ? { translatedText: seg.translatedText.trim() }
+                : {}),
+              startTime: Number((offsetSec + Math.max(0, Number(seg.startTime) || 0)).toFixed(2)),
+              duration: Number(Math.max(0.4, Number(seg.duration) || 1.8).toFixed(2)),
+            });
+          }
+        }
+
+        onProgress?.(97, 'Đang cân câu & đồng bộ mốc thời gian...');
+        const balanced = balanceCaptionSegments(
+          allSegs,
+          bilingual ? { maxWordsPerCue: 12, maxCjkChars: 22 } : undefined
+        );
+        if (balanced.length > 0) {
+          return {
+            segments: balanced,
+            engineUsed: creds ? `Cloud ${creds.provider} (${creds.model})` : 'Cloud STT Server',
+          };
+        }
+      } catch (err) {
+        if (engineMode === 'cloud' && creds) throw err;
+        onProgress?.(25, 'Cloud STT gián đoạn — tự động dùng Whisper trình duyệt...');
       }
-    } catch (err) {
-      if (engineMode === 'cloud') throw err;
-      onProgress?.(25, 'Chuyển sang Whisper trình duyệt đồng bộ giọng nói...');
+    } else if (engineMode === 'cloud') {
+      onProgress?.(25, 'Chưa có API Key Cloud → Đang dùng Whisper Offline trình duyệt...');
     }
   }
 

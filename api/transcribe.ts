@@ -22,7 +22,21 @@ function normalizeIso6391(code?: string): string | undefined {
 }
 
 export default async function handler(req: VercelRequest, res: ServerResponse): Promise<void> {
-  if (applyApiCors(req, res, 'POST, OPTIONS')) return;
+  if (applyApiCors(req, res, 'GET, POST, OPTIONS')) return;
+  const envGroq = (process.env.GROQ_API_KEY || '').trim();
+  const envGemini = (process.env.GEMINI_API_KEY || '').trim();
+  const envOpenai = (process.env.OPENAI_API_KEY || '').trim();
+
+  if (req.method === 'GET') {
+    const providers = [
+      ...(envGroq ? ['groq'] : []),
+      ...(envGemini ? ['gemini'] : []),
+      ...(envOpenai ? ['openai'] : []),
+    ];
+    sendJson(res, 200, { ok: true, hasServerKey: providers.length > 0, providers });
+    return;
+  }
+
   if (req.method !== 'POST') {
     sendJson(res, 405, { ok: false, error: 'Method Not Allowed' });
     return;
@@ -31,9 +45,6 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
   try {
     const body = await readJsonBody<TranscribeRequestBody>(req, 8 * 1024 * 1024);
     const requestedProvider = body?.provider ? String(body.provider).toLowerCase() : '';
-    const envGroq = (process.env.GROQ_API_KEY || '').trim();
-    const envGemini = (process.env.GEMINI_API_KEY || '').trim();
-    const envOpenai = (process.env.OPENAI_API_KEY || '').trim();
 
     let provider = requestedProvider || (envGroq ? 'groq' : envGemini ? 'gemini' : envOpenai ? 'openai' : 'groq');
     let apiKey = String(body?.apiKey || '').trim();

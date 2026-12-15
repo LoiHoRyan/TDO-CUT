@@ -161,6 +161,9 @@ export const VISUAL_EFFECT_CATALOG: VisualEffectCatalogEntry[] = [
   { id: 'snowfall', uid: 'fx-snowfall', label: 'Tuyết rơi mùa đông', cat: 'glow', badge: 'Snow', swatch: 'linear-gradient(135deg, #1E293B 0%, #38BDF8 50%, #E0F2FE 100%)' },
   { id: 'sakura_petals', uid: 'fx-sakura-petals', label: 'Hoa anh đào bay', cat: 'glow', badge: 'Sakura', swatch: 'linear-gradient(135deg, #831843 0%, #DB2777 50%, #F472B6 100%)' },
   { id: 'confetti_party', uid: 'fx-confetti-party', label: 'Pháo giấy sinh nhật', cat: 'glow', badge: 'Party', swatch: 'linear-gradient(135deg, #854D0E 0%, #F59E0B 40%, #EC4899 80%)' },
+  { id: 'anamorphic_flare', uid: 'fx-anamorphic-flare', label: 'Loa sáng Anamorphic Cinema', cat: 'glow', badge: 'Flare', swatch: 'linear-gradient(90deg, #020617 0%, #0EA5E9 50%, #020617 100%)' },
+  { id: 'vhs_tracking', uid: 'fx-vhs-tracking', label: 'Vạch nhiễu Băng từ VHS', cat: 'retro', badge: 'Tracking', swatch: 'linear-gradient(180deg, #0F172A 0%, #06B6D4 48%, #EC4899 52%, #0F172A 100%)' },
+  { id: 'film_gate', uid: 'fx-film-gate', label: 'Khung Phim Kodak 35mm', cat: 'retro', badge: '35mm', swatch: 'linear-gradient(135deg, #1C1917 0%, #78350F 50%, #D97706 100%)' },
 ];
 
 export interface TransitionCatalogEntry {
@@ -393,6 +396,24 @@ export function getVisualEffectPreview(id: string): VisualPreviewSpec {
           background:
             'repeating-linear-gradient(0deg, rgba(255,255,255,0.12) 0 1px, transparent 1px 4px)',
         },
+      };
+    case 'anamorphic_flare':
+      return {
+        imgStyle: { filter: 'contrast(1.16) saturate(1.2)' },
+        overlayStyle: {
+          background: 'linear-gradient(90deg, transparent 0%, rgba(56,189,248,0.45) 50%, transparent 100%)',
+          mixBlendMode: 'screen',
+        },
+      };
+    case 'vhs_tracking':
+      return {
+        imgStyle: { filter: 'contrast(1.22) saturate(1.3)' },
+        splitLayout: 'crt',
+      };
+    case 'film_gate':
+      return {
+        imgStyle: { filter: 'sepia(0.18) contrast(1.14) saturate(1.1)' },
+        splitLayout: 'cinema_bars',
       };
     case 'fade_black':
       return {

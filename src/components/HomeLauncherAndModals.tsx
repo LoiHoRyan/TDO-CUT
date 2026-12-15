@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   Plus,
   Video,
@@ -31,6 +31,8 @@ import {
   Image as ImageIcon,
   Download,
   Star,
+  AlertCircle,
+  Loader2,
 } from 'lucide-react';
 import {
   SubProjectItem,
@@ -49,6 +51,8 @@ import {
   clearMediaBlobCache,
   getPostgresDbStatus,
   syncLocalProjectsToPostgres,
+  saveProject,
+  saveStudioSetting,
   type DbStatusResponse,
 } from '../utils/projectDatabase';
 import { renderTemplateSceneDataUrl } from '../utils/templateArtwork';
@@ -194,6 +198,17 @@ interface HomeLauncherViewProps {
   }) => void;
   onBackupProjectsJson?: () => void;
   onImportProjectFile?: () => void;
+  storageStats?: {
+    usageMb: number;
+    quotaMb?: number;
+    usagePercent?: number;
+    mediaBlobCount?: number;
+    estimatedMb?: number;
+  };
+  onSyncProjectToCloud?: (
+    project: SubProjectItem
+  ) => Promise<{ ok: boolean; message?: string }> | void;
+  onAutoCloudBackupChange?: (enabled: boolean) => void;
   language?: AppLanguage;
   onChangeLanguage?: (lang: AppLanguage) => void;
   themeMode?: StudioThemeMode;
@@ -220,6 +235,9 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
   onApplyPosterDesign,
   onBackupProjectsJson,
   onImportProjectFile,
+  storageStats: storageStatsProp,
+  onSyncProjectToCloud,
+  onAutoCloudBackupChange,
   language = 'vi',
   onChangeLanguage: _onChangeLanguage,
   themeMode = 'dark',
@@ -284,8 +302,15 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
   const [posterHeadline, setPosterHeadline] = useState(
     isEn ? 'WATCH TILL THE END 🔥' : 'XEM ĐẾN CUỐI NHÉ 🔥'
   );
+  const [debouncedPosterHeadline, setDebouncedPosterHeadline] = useState(posterHeadline);
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setDebouncedPosterHeadline(posterHeadline);
+    }, 180);
+    return () => window.clearTimeout(timer);
+  }, [posterHeadline]);
   const [posterRatio, setPosterRatio] = useState<'16:9' | '9:16' | '1:1'>('16:9');
-  const [storageStats, setStorageStats] = useState<{
+  const [internalStorageStats, setInternalStorageStats] = useState<{
     usageMb: number;
     quotaMb: number;
     usagePercent: number;
@@ -295,6 +320,10 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
   const [pruneNotice, setPruneNotice] = useState<string | null>(null);
   const [dbStatus, setDbStatus] = useState<DbStatusResponse | null>(null);
   const [syncingDb, setSyncingDb] = useState(false);
+  const [syncingProjectId, setSyncingProjectId] = useState<string | null>(null);
+  const [projectSyncErrors, setProjectSyncErrors] = useState<Record<string, string>>({});
+  const [cloudNotice, setCloudNotice] = useState<{ ok: boolean; text: string } | null>(null);
+  const lastAutoSyncKeyRef = useRef<string>('');
 
   const refreshStorageTelemetry = async () => {
     const [est, idb, pg] = await Promise.all([
@@ -302,7 +331,7 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
       getLocalCacheStats(),
       getPostgresDbStatus().catch(() => null),
     ]);
-    setStorageStats({
+    setInternalStorageStats({
       usageMb: est.usageMb,
       quotaMb: est.quotaMb,
       usagePercent: est.usagePercent,
@@ -313,13 +342,59 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
   };
 
   useEffect(() => {
-    if (navTab === 'spaces') {
-      void refreshStorageTelemetry();
-    }
+    void refreshStorageTelemetry();
   }, [navTab, projects.length]);
+
+  useEffect(() => {
+    if (!openMenuId) return;
+    const handlePointerDown = (e: MouseEvent | TouchEvent) => {
+      const target = e.target;
+      if (target instanceof Element && target.closest('[data-project-menu-root]')) {
+        return;
+      }
+      setOpenMenuId(null);
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setOpenMenuId(null);
+      }
+    };
+    document.addEventListener('mousedown', handlePointerDown);
+    document.addEventListener('touchstart', handlePointerDown);
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown);
+      document.removeEventListener('touchstart', handlePointerDown);
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [openMenuId]);
+
+  const storageStats = useMemo(
+    () => ({
+      usageMb: storageStatsProp?.usageMb ?? internalStorageStats.usageMb,
+      quotaMb: storageStatsProp?.quotaMb ?? internalStorageStats.quotaMb,
+      usagePercent: storageStatsProp?.usagePercent ?? internalStorageStats.usagePercent,
+      mediaBlobCount: storageStatsProp?.mediaBlobCount ?? internalStorageStats.mediaBlobCount,
+      estimatedMb: storageStatsProp?.estimatedMb ?? internalStorageStats.estimatedMb,
+    }),
+    [storageStatsProp, internalStorageStats]
+  );
+
   const [posterGradient, setPosterGradient] = useState(
     'linear-gradient(135deg, #00CAE0 0%, #1E1B4B 60%, #7000FF 100%)'
   );
+  const livePosterUrl = useMemo(() => {
+    if (navTab !== 'ai_design') return '';
+    return renderTemplateSceneDataUrl({
+      id: 'poster-live',
+      gradient: posterGradient,
+      badgeText: 'TDO CUT COVER',
+      aspectRatio: posterRatio,
+      title: debouncedPosterHeadline || 'TDO CUT',
+      subtitle: `${posterRatio} STUDIO EDITION`,
+    });
+  }, [navTab, posterGradient, posterRatio, debouncedPosterHeadline]);
   const [confirmEmptyTrash, setConfirmEmptyTrash] = useState(false);
   const [templateCat, setTemplateCat] = useState<'all' | 'tiktok' | 'youtube' | 'vlog' | 'ads'>('all');
   const trashCount = projects.filter((p) => Boolean(p.isDeletedInTrash)).length;
@@ -335,12 +410,153 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
 
   const activeProjectsList = projects.filter((p) => !p.isDeletedInTrash);
   const activeCloudSyncedCount = activeProjectsList.filter((p) => cloudSyncedIds.includes(p.id)).length;
-  const totalProjectClips = activeProjectsList.reduce((acc, p) => acc + p.clips.length, 0);
+  const projectByteFallbackMb = useMemo(() => {
+    if (activeProjectsList.length === 0) return 0;
+    try {
+      const jsonStr = JSON.stringify(activeProjectsList);
+      const byteLen =
+        typeof TextEncoder !== 'undefined' ? new TextEncoder().encode(jsonStr).length : jsonStr.length;
+      return Number(Math.max(0.01, byteLen / (1024 * 1024)).toFixed(2));
+    } catch {
+      return 0;
+    }
+  }, [activeProjectsList]);
   const cloudUsedMb =
-    activeProjectsList.length === 0
-      ? 0
-      : Math.min(1024, activeProjectsList.length * 12 + totalProjectClips * 4);
-  const cloudUsedPct = Math.min(100, Math.round((cloudUsedMb / 1024) * 100));
+    storageStats.usageMb > 0
+      ? Number(storageStats.usageMb.toFixed(1))
+      : storageStats.estimatedMb > 0
+      ? Number(storageStats.estimatedMb.toFixed(1))
+      : projectByteFallbackMb;
+  const cloudQuotaMb = storageStats.quotaMb > 0 ? storageStats.quotaMb : 1024;
+  const cloudQuotaLabel =
+    cloudQuotaMb >= 1024 ? `${(cloudQuotaMb / 1024).toFixed(1)} GB` : `${Math.round(cloudQuotaMb)} MB`;
+  const cloudUsedPct =
+    storageStats.usagePercent > 0
+      ? Math.min(100, Math.round(storageStats.usagePercent))
+      : Math.min(100, Math.round((cloudUsedMb / Math.max(1, cloudQuotaMb)) * 100));
+
+  useEffect(() => {
+    if (!autoCloudBackup || !dbStatus?.connected || activeProjectsList.length === 0) return;
+    const syncKey = activeProjectsList.map((p) => `${p.id}:${p.clips.length}`).join('|');
+    if (lastAutoSyncKeyRef.current === syncKey) return;
+    lastAutoSyncKeyRef.current = syncKey;
+    let cancelled = false;
+    void syncLocalProjectsToPostgres()
+      .then((res) => {
+        if (cancelled) return;
+        if (res.uploaded > 0 || res.skipped > 0) {
+          setCloudSyncedIds(activeProjectsList.map((p) => p.id));
+          setPruneNotice(
+            isEn
+              ? `Auto-synced ${res.uploaded} project(s) (${res.skipped} up to date).`
+              : `Tự động đồng bộ ${res.uploaded} dự án (${res.skipped} bản đã khớp).`
+          );
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [autoCloudBackup, dbStatus?.connected, activeProjectsList, isEn]);
+
+  const handleSyncSingleProject = async (proj: SubProjectItem) => {
+    if (syncingProjectId === proj.id) return;
+    setSyncingProjectId(proj.id);
+    setProjectSyncErrors((prev) => {
+      const next = { ...prev };
+      delete next[proj.id];
+      return next;
+    });
+
+    try {
+      if (onSyncProjectToCloud) {
+        const customRes = await onSyncProjectToCloud(proj);
+        if (customRes && !customRes.ok) {
+          const msg =
+            customRes.message ||
+            (isEn ? 'Cloud sync failed.' : 'Đồng bộ đám mây thất bại.');
+          setCloudSyncedIds((prev) => prev.filter((id) => id !== proj.id));
+          setProjectSyncErrors((prev) => ({ ...prev, [proj.id]: msg }));
+          setCloudNotice({ ok: false, text: `${proj.name}: ${msg}` });
+          return;
+        }
+        setCloudSyncedIds((prev) => (prev.includes(proj.id) ? prev : [...prev, proj.id]));
+        setCloudNotice({
+          ok: true,
+          text: isEn
+            ? `Synced "${proj.name}" to Cloud Space.`
+            : `Đã tải "${proj.name}" lên Cloud Space.`,
+        });
+        return;
+      }
+
+      const durationSec = proj.clips.reduce(
+        (acc, c) => Math.max(acc, c.startTime + c.duration),
+        0
+      );
+      const now = new Date().toISOString();
+      const payload = {
+        id: proj.id,
+        name: proj.name,
+        createdAt: proj.createdAt || now,
+        updatedAt: now,
+        aspectRatio: proj.aspectRatio || '16:9',
+        durationSec,
+        clips: proj.clips,
+        isDeletedInTrash: Boolean(proj.isDeletedInTrash),
+        version: 1,
+      };
+      await saveProject(payload).catch(() => {});
+
+      const ctrl = new AbortController();
+      const timer = window.setTimeout(() => ctrl.abort(), 5000);
+      try {
+        const res = await fetch('/api/projects', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+          signal: ctrl.signal,
+        });
+        const json: any = await res.json().catch(() => null);
+        if (res.ok && json?.ok !== false) {
+          setCloudSyncedIds((prev) => (prev.includes(proj.id) ? prev : [...prev, proj.id]));
+          setCloudNotice({
+            ok: true,
+            text: isEn
+              ? `Synced "${proj.name}" to Cloud Space.`
+              : `Đã tải "${proj.name}" lên Cloud Space thành công.`,
+          });
+        } else {
+          const errMsg =
+            json?.error ||
+            (res.status === 503 || res.status === 404
+              ? isEn
+                ? 'Cloud DB unconfigured or offline (saved locally in IndexedDB).'
+                : 'Chưa kết nối Cloud DB (đã lưu an toàn vào IndexedDB cục bộ).'
+              : isEn
+              ? `Cloud sync error (HTTP ${res.status}).`
+              : `Lỗi đồng bộ Cloud (HTTP ${res.status}).`);
+          setCloudSyncedIds((prev) => prev.filter((id) => id !== proj.id));
+          setProjectSyncErrors((prev) => ({ ...prev, [proj.id]: errMsg }));
+          setCloudNotice({ ok: false, text: `${proj.name}: ${errMsg}` });
+        }
+      } finally {
+        window.clearTimeout(timer);
+      }
+    } catch (err) {
+      const errMsg =
+        err instanceof Error
+          ? err.message
+          : isEn
+          ? 'Network error during Cloud sync.'
+          : 'Lỗi kết nối khi đồng bộ Cloud.';
+      setCloudSyncedIds((prev) => prev.filter((id) => id !== proj.id));
+      setProjectSyncErrors((prev) => ({ ...prev, [proj.id]: errMsg }));
+      setCloudNotice({ ok: false, text: `${proj.name}: ${errMsg}` });
+    } finally {
+      setSyncingProjectId(null);
+    }
+  };
 
   const handleQuickToolClick = (toolId: HomeQuickToolId) => {
     if (onOpenQuickTool) {
@@ -450,8 +666,10 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
             : 'bg-[#181A22] border-[#272A36]'
         }`}>
           <div className="flex items-center justify-between text-[#9CA3AF]">
-            <span className="font-normal">{isEn ? 'Cloud Storage' : 'Bộ nhớ đám mây'}</span>
-            <span className="font-mono text-[#00CAE0] text-[10.5px]">{cloudUsedMb} MB / 1 GB</span>
+            <span className="font-normal">{isEn ? 'Storage Used' : 'Bộ nhớ đã dùng'}</span>
+            <span className="font-mono text-[#00CAE0] text-[10.5px]">
+              {cloudUsedMb} MB / {cloudQuotaLabel}
+            </span>
           </div>
           <div className={`w-full h-1 rounded-full overflow-hidden ${
             themeMode === 'light' ? 'bg-[#E2E8F0]' : 'bg-[#101218]'
@@ -552,7 +770,9 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
           <div className="space-y-4">
             <div className="flex items-center justify-between">
               <div>
-                <h2 className="text-base font-bold text-white">
+                <h2 className={`text-base font-bold ${
+                  themeMode === 'light' ? 'text-[#0F172A]' : 'text-white'
+                }`}>
                   {isEn
                     ? 'TDO CUT Viral Video Templates'
                     : 'Kho Mẫu Dựng Phim Tự Động (TDO CUT Templates)'}
@@ -609,7 +829,11 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                 <div
                   key={tpl.id}
                   onClick={() => handleApplyTemplate(tpl)}
-                  className="group bg-[#14161E] border border-[#272A36] hover:border-[#00CAE0] rounded-xl overflow-hidden cursor-pointer transition-all flex flex-col justify-between shadow-sm hover:shadow-[#00CAE0]/10"
+                  className={`group border hover:border-[#00CAE0] rounded-xl overflow-hidden cursor-pointer transition-all duration-200 hover:-translate-y-0.5 hover:shadow-md flex flex-col justify-between ${
+                    themeMode === 'light'
+                      ? 'bg-white border-[#CBD5E1] shadow-xs'
+                      : 'bg-[#14161E] border-[#272A36] shadow-sm hover:shadow-[#00CAE0]/10'
+                  }`}
                 >
                   <div
                     data-keep-white-text="true"
@@ -651,7 +875,11 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                       </div>
                     </div>
                   </div>
-                  <div className="p-3 flex items-center justify-between bg-[#181A22] border-t border-white/5">
+                  <div className={`p-3 flex items-center justify-between border-t ${
+                    themeMode === 'light'
+                      ? 'bg-[#F8FAFC] border-[#E2E8F0]'
+                      : 'bg-[#181A22] border-white/5'
+                  }`}>
                     <div className="text-[11px] text-[#9CA3AF]">
                       {isEn ? tpl.categoryEn : tpl.categoryVi} · {tpl.clipsCount} clips · {tpl.durationSec}s
                     </div>
@@ -729,10 +957,18 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                   <input
                     type="checkbox"
                     checked={autoCloudBackup}
-                    onChange={(e) => setAutoCloudBackup(e.target.checked)}
+                    onChange={(e) => {
+                      const nextVal = e.target.checked;
+                      setAutoCloudBackup(nextVal);
+                      onAutoCloudBackupChange?.(nextVal);
+                      void saveStudioSetting('auto_cloud_backup', nextVal);
+                      if (nextVal && dbStatus?.connected) {
+                        lastAutoSyncKeyRef.current = '';
+                      }
+                    }}
                     className="accent-[#00CAE0]"
                   />
-                  <span>{isEn ? 'Auto Local Backup' : 'Tự động sao lưu'}</span>
+                  <span>{isEn ? 'Auto Cloud Sync' : 'Tự động đồng bộ'}</span>
                 </label>
                 <button
                   type="button"
@@ -938,16 +1174,12 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
               </div>
             </div>
 
-            <div className="md:col-span-7 flex items-center justify-center bg-[#0C0D12] border border-[#252834] rounded-xl p-4 md:p-6">
+            <div className={`md:col-span-7 flex items-center justify-center rounded-xl p-4 md:p-6 border ${
+              themeMode === 'light'
+                ? 'bg-[#F8FAFC] border-[#CBD5E1]'
+                : 'bg-[#0C0D12] border-[#252834]'
+            }`}>
               {(() => {
-                const livePosterUrl = renderTemplateSceneDataUrl({
-                  id: 'poster-live',
-                  gradient: posterGradient,
-                  badgeText: 'TDO CUT COVER',
-                  aspectRatio: posterRatio,
-                  title: posterHeadline || 'TDO CUT',
-                  subtitle: `${posterRatio} STUDIO EDITION`,
-                });
                 const sizeClass =
                   posterRatio === '9:16'
                     ? 'w-48 h-72'
@@ -990,7 +1222,7 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
               <button
                 type="button"
                 onClick={onCreateNewProject}
-                className={`col-span-1 md:col-span-7 h-28 md:h-36 rounded-2xl border p-3 md:p-6 flex flex-col items-center justify-center gap-1.5 md:gap-2 shadow-xs transition-all cursor-pointer group ${
+                className={`col-span-1 md:col-span-7 h-28 md:h-36 rounded-2xl border p-3 md:p-6 flex flex-col items-center justify-center gap-1.5 md:gap-2 shadow-xs transition-all duration-200 hover:-translate-y-0.5 hover:shadow-md cursor-pointer group ${
                   themeMode === 'light'
                     ? 'bg-white hover:bg-[#F8FAFC] border-[#CBD5E1] hover:border-[#00CAE0]'
                     : 'bg-[#181A22] hover:bg-[#1E212B] border-[#2B2E3C] hover:border-[#00CAE0]/70'
@@ -1035,7 +1267,7 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                 <button
                   type="button"
                   onClick={onOpenMatrixBatch}
-                  className={`p-3 md:p-4 rounded-xl border flex flex-col justify-between text-left cursor-pointer transition-all group ${
+                  className={`p-3 md:p-4 rounded-xl border flex flex-col justify-between text-left cursor-pointer transition-all duration-200 hover:-translate-y-0.5 hover:shadow-md group ${
                     themeMode === 'light'
                       ? 'bg-white hover:bg-[#F8FAFC] border-[#CBD5E1] hover:border-[#00CAE0]'
                       : 'bg-[#181A22] hover:bg-[#1E212B] border-[#2B2E3C] hover:border-[#00CAE0]/50'
@@ -1062,7 +1294,7 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                     onBackToEditor();
                     onStartRecordScreen();
                   }}
-                  className={`p-3 md:p-4 rounded-xl border flex flex-col justify-between text-left cursor-pointer transition-all group ${
+                  className={`p-3 md:p-4 rounded-xl border flex flex-col justify-between text-left cursor-pointer transition-all duration-200 hover:-translate-y-0.5 hover:shadow-md group ${
                     themeMode === 'light'
                       ? 'bg-white hover:bg-[#F8FAFC] border-[#CBD5E1] hover:border-[#F43F5E]'
                       : 'bg-[#181A22] hover:bg-[#1E212B] border-[#2B2E3C] hover:border-[#F43F5E]/50'
@@ -1141,7 +1373,7 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                       key={tool.id}
                       type="button"
                       onClick={() => handleQuickToolClick(tool.id)}
-                      className={`p-3 md:p-3.5 rounded-xl border text-left space-y-1.5 transition-all cursor-pointer group ${
+                      className={`p-3 md:p-3.5 rounded-xl border text-left space-y-1.5 transition-all duration-200 hover:-translate-y-0.5 hover:shadow-sm cursor-pointer group ${
                         themeMode === 'light'
                           ? 'bg-white hover:bg-[#F8FAFC] border-[#CBD5E1] hover:border-[#00CAE0]'
                           : 'bg-[#181A22] hover:bg-[#1E212B] hover:border-[#00CAE0]/60 border-[#2B2E3C]'
@@ -1301,6 +1533,38 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
             </div>
           </div>
 
+          {cloudNotice && (
+            <div
+              role={cloudNotice.ok ? 'status' : 'alert'}
+              className={`flex items-center justify-between gap-2 px-3 py-2 rounded-lg border text-xs ${
+                cloudNotice.ok
+                  ? themeMode === 'light'
+                    ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                    : 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+                  : themeMode === 'light'
+                  ? 'bg-rose-50 border-rose-200 text-rose-800'
+                  : 'bg-rose-500/10 border-rose-500/30 text-rose-200'
+              }`}
+            >
+              <div className="flex items-center gap-2 min-w-0">
+                {cloudNotice.ok ? (
+                  <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                ) : (
+                  <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                )}
+                <span className="truncate">{cloudNotice.text}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCloudNotice(null)}
+                aria-label="Dismiss cloud status"
+                className="p-0.5 opacity-70 hover:opacity-100 cursor-pointer shrink-0"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+
           {visibleProjects.length === 0 ? (
             <div className={`h-44 rounded-xl border border-dashed flex flex-col items-center justify-center text-xs gap-2 p-6 ${
               themeMode === 'light' ? 'border-[#CBD5E1] text-[#64748B] bg-white' : 'border-[#2B2E3C] text-[#9CA3AF]'
@@ -1341,11 +1605,13 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                   0
                 );
                 const isCloud = cloudSyncedIds.includes(proj.id);
+                const syncError = projectSyncErrors[proj.id];
+                const isSyncingThis = syncingProjectId === proj.id;
 
                 return (
                   <div
                     key={proj.id}
-                    className={`group relative rounded-lg transition-all border ${
+                    className={`group relative rounded-lg transition-all duration-200 hover:-translate-y-0.5 hover:shadow-md border ${
                       openMenuId === proj.id ? 'z-30' : 'z-0'
                     } ${
                       themeMode === 'light'
@@ -1371,14 +1637,33 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                           {proj.aspectRatio}
                         </span>
                         <div className="flex items-center gap-1">
-                          {isCloud && (
-                            <span className={`px-1.5 py-0.5 text-[9px] rounded flex items-center gap-1 ${
-                              themeMode === 'light'
-                                ? 'bg-[#00CAE0]/25 text-[#0F766E] font-medium'
-                                : 'bg-[#00CAE0]/20 text-[#00CAE0]'
-                            }`}>
-                              <Cloud className="w-2.5 h-2.5" /> {isEn ? 'Synced' : 'Đã đồng bộ'}
+                          {isSyncingThis ? (
+                            <span className="px-1.5 py-0.5 text-[9px] rounded flex items-center gap-1 bg-sky-500/20 text-sky-300">
+                              <Loader2 className="w-2.5 h-2.5 animate-spin" />
+                              {isEn ? 'Syncing' : 'Đang tải'}
                             </span>
+                          ) : syncError ? (
+                            <span
+                              title={syncError}
+                              className={`px-1.5 py-0.5 text-[9px] rounded flex items-center gap-1 ${
+                                themeMode === 'light'
+                                  ? 'bg-rose-100 text-rose-700 font-medium'
+                                  : 'bg-rose-500/20 text-rose-300'
+                              }`}
+                            >
+                              <AlertCircle className="w-2.5 h-2.5" />
+                              {isEn ? 'Sync failed' : 'Lỗi Cloud'}
+                            </span>
+                          ) : (
+                            isCloud && (
+                              <span className={`px-1.5 py-0.5 text-[9px] rounded flex items-center gap-1 ${
+                                themeMode === 'light'
+                                  ? 'bg-[#00CAE0]/25 text-[#0F766E] font-medium'
+                                  : 'bg-[#00CAE0]/20 text-[#00CAE0]'
+                              }`}>
+                                <Cloud className="w-2.5 h-2.5" /> {isEn ? 'Synced' : 'Đã đồng bộ'}
+                              </span>
+                            )
                           )}
                           {!proj.isDeletedInTrash && (
                             <button
@@ -1468,12 +1753,14 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                           </button>
                         </div>
                       ) : (
-                        <div className="relative">
+                        <div className="relative" data-project-menu-root>
                           <button
                             type="button"
                             onClick={() =>
                               setOpenMenuId((prev) => (prev === proj.id ? null : proj.id))
                             }
+                            aria-expanded={openMenuId === proj.id}
+                            aria-haspopup="menu"
                             title={isEn ? 'Project options (...)' : 'Tùy chọn dự án (...)'}
                             className={`p-1 rounded cursor-pointer ${
                               themeMode === 'light' ? 'text-[#64748B] hover:text-[#0F172A] hover:bg-[#F1F5F9]' : 'text-[#A1A1AA] hover:text-white hover:bg-[#262936]'
@@ -1482,11 +1769,14 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                             <MoreHorizontal className="w-4 h-4" />
                           </button>
                           {openMenuId === proj.id && (
-                            <div className={`absolute right-0 bottom-8 z-50 w-44 rounded-md shadow-2xl py-1 text-xs border ${
-                              themeMode === 'light'
-                                ? 'bg-white border-[#CBD5E1] text-[#0F172A]'
-                                : 'bg-[#1F222D] border-[#363A4B] text-white'
-                            }`}>
+                            <div
+                              role="menu"
+                              className={`absolute right-0 bottom-8 z-50 w-48 rounded-md shadow-2xl py-1 text-xs border ${
+                                themeMode === 'light'
+                                  ? 'bg-white border-[#CBD5E1] text-[#0F172A]'
+                                  : 'bg-[#1F222D] border-[#363A4B] text-white'
+                              }`}
+                            >
                               <button
                                 type="button"
                                 onClick={() => {
@@ -1516,18 +1806,29 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                               </button>
                               <button
                                 type="button"
+                                disabled={isSyncingThis}
                                 onClick={() => {
-                                  setCloudSyncedIds((prev) =>
-                                    prev.includes(proj.id) ? prev : [...prev, proj.id]
-                                  );
                                   setOpenMenuId(null);
+                                  void handleSyncSingleProject(proj);
                                 }}
-                                className={`w-full px-3 py-1.5 text-left flex items-center gap-2 cursor-pointer ${
+                                className={`w-full px-3 py-1.5 text-left flex items-center gap-2 cursor-pointer disabled:opacity-50 ${
                                   themeMode === 'light' ? 'hover:bg-[#F1F5F9] text-[#0F172A]' : 'hover:bg-[#2B2F3E] text-white'
                                 }`}
                               >
-                                <Cloud className="w-3.5 h-3.5 text-[#38BDF8]" />
-                                <span>{isEn ? 'Upload to Cloud Space' : 'Tải lên đám mây (Space)'}</span>
+                                {isSyncingThis ? (
+                                  <Loader2 className="w-3.5 h-3.5 text-[#38BDF8] animate-spin" />
+                                ) : (
+                                  <Cloud className="w-3.5 h-3.5 text-[#38BDF8]" />
+                                )}
+                                <span>
+                                  {isSyncingThis
+                                    ? isEn
+                                      ? 'Syncing...'
+                                      : 'Đang đồng bộ...'
+                                    : isEn
+                                    ? 'Upload to Cloud Space'
+                                    : 'Tải lên đám mây (Space)'}
+                                </span>
                               </button>
                               <button
                                 type="button"
@@ -1629,14 +1930,17 @@ interface ShortcutsWindowModalProps {
   isOpen: boolean;
   onClose: () => void;
   language?: AppLanguage;
+  themeMode?: StudioThemeMode;
 }
 
 export const ShortcutsWindowModal: React.FC<ShortcutsWindowModalProps> = ({
   isOpen,
   onClose,
   language = 'vi',
+  themeMode = 'dark',
 }) => {
   const isEn = language === 'en';
+  const isLight = themeMode === 'light';
   const [tab, setTab] = useState<'timeline' | 'player' | 'basic' | 'other'>('timeline');
   const [shortcutQuery, setShortcutQuery] = useState('');
 
@@ -1845,11 +2149,30 @@ export const ShortcutsWindowModal: React.FC<ShortcutsWindowModalProps> = ({
       role="dialog"
       aria-modal="true"
       aria-label={isEn ? 'TDO CUT Keyboard Shortcuts' : 'Cửa sổ Phím tắt TDO CUT'}
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4"
     >
-      <div className="w-full max-w-[620px] bg-[#1E1E24] border border-[#32323C] rounded-lg shadow-2xl overflow-hidden text-xs text-[#E4E4E7]">
-        <div className="flex items-center justify-between px-4 py-3 bg-[#25252C] border-b border-[#32323C]">
-          <div className="flex items-center gap-2 font-semibold text-sm text-white">
+      <div
+        className={`w-full max-w-[640px] border rounded-lg shadow-2xl overflow-hidden text-xs ${
+          isLight
+            ? 'bg-white border-[#CBD5E1] text-[#0F172A]'
+            : 'bg-[#1A1B22] border-[#383A48] text-[#F4F4F5]'
+        }`}
+      >
+        <div
+          className={`flex items-center justify-between px-4 py-3 border-b ${
+            isLight
+              ? 'bg-[#F8FAFC] border-[#E2E8F0]'
+              : 'bg-[#23242E] border-[#353744]'
+          }`}
+        >
+          <div
+            className={`flex items-center gap-2 font-semibold text-sm ${
+              isLight ? 'text-[#0F172A]' : 'text-white'
+            }`}
+          >
             <Keyboard className="w-4 h-4 text-[#00CAE0]" />
             <span>
               {isEn ? 'Keyboard Shortcuts (TDO CUT Studio)' : 'Bảng Hệ Thống Phím Tắt (Shortcuts Window)'}
@@ -1858,14 +2181,23 @@ export const ShortcutsWindowModal: React.FC<ShortcutsWindowModalProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="p-1 text-[#A1A1AA] hover:text-white rounded cursor-pointer"
+            aria-label={isEn ? 'Close shortcuts' : 'Đóng bảng phím tắt'}
+            className={`p-1 rounded cursor-pointer transition-colors ${
+              isLight
+                ? 'text-[#64748B] hover:text-[#0F172A] hover:bg-[#E2E8F0]'
+                : 'text-[#CBD5E1] hover:text-white hover:bg-white/10'
+            }`}
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
-        <div className="flex items-center justify-between gap-2 px-4 pt-3 border-b border-[#2B2B34]">
-          <div className="flex items-center gap-2">
+        <div
+          className={`flex flex-wrap items-center justify-between gap-2 px-4 pt-3 border-b ${
+            isLight ? 'border-[#E2E8F0]' : 'border-[#2E303C]'
+          }`}
+        >
+          <div className="flex items-center gap-1.5 overflow-x-auto scrollbar-none">
             {(
               [
                 { id: 'timeline', label: 'Timeline' },
@@ -1878,44 +2210,64 @@ export const ShortcutsWindowModal: React.FC<ShortcutsWindowModalProps> = ({
                 key={t.id}
                 type="button"
                 onClick={() => setTab(t.id)}
-                className={`px-3 py-1.5 font-semibold border-b-2 transition-colors cursor-pointer ${
+                className={`px-3 py-1.5 font-semibold border-b-2 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                   !normalizedQuery && tab === t.id
                     ? 'border-[#00CAE0] text-[#00CAE0]'
-                    : 'border-transparent text-[#9CA3AF] hover:text-white'
+                    : isLight
+                    ? 'border-transparent text-[#64748B] hover:text-[#0F172A]'
+                    : 'border-transparent text-[#CBD5E1] hover:text-white'
                 }`}
               >
                 {t.label}
               </button>
             ))}
           </div>
-          <div className="relative mb-1.5">
-            <Search className="w-3 h-3 text-[#71717A] absolute left-2 top-1/2 -translate-y-1/2" />
+          <div className="relative mb-2 w-full sm:w-auto">
+            <Search className="w-3.5 h-3.5 text-[#94A3B8] absolute left-2.5 top-1/2 -translate-y-1/2" />
             <input
               type="text"
               value={shortcutQuery}
               onChange={(e) => setShortcutQuery(e.target.value)}
               placeholder={isEn ? 'Search hotkey...' : 'Tìm phím tắt...'}
-              className="w-36 pl-6 pr-2 py-1 text-[11px] bg-[#141418] border border-[#2B2B34] rounded text-white focus:outline-none focus:border-[#00CAE0]"
+              className={`w-full sm:w-40 pl-8 pr-2.5 py-1 text-[11px] border rounded focus:outline-none focus:border-[#00CAE0] ${
+                isLight
+                  ? 'bg-[#F8FAFC] border-[#CBD5E1] text-[#0F172A] placeholder-[#64748B]'
+                  : 'bg-[#121318] border-[#383B4A] text-white placeholder-[#94A3B8]'
+              }`}
             />
           </div>
         </div>
 
         <div className="p-4 max-h-[360px] overflow-y-auto space-y-2">
           {displayedShortcuts.length === 0 ? (
-            <div className="text-center py-6 text-[#9CA3AF]">
+            <div className={`text-center py-6 ${isLight ? 'text-[#64748B]' : 'text-[#CBD5E1]'}`}>
               {isEn ? 'No matching shortcuts found.' : 'Không tìm thấy phím tắt phù hợp.'}
             </div>
           ) : (
             displayedShortcuts.map((row, idx) => (
               <div
                 key={idx}
-                className="flex items-center justify-between p-2 bg-[#141418] border border-[#272730] rounded"
+                className={`flex items-center justify-between gap-3 p-2.5 border rounded-md transition-colors ${
+                  isLight
+                    ? 'bg-[#F8FAFC] border-[#E2E8F0] hover:border-[#00CAE0]/60'
+                    : 'bg-[#13141B] border-[#2E313E] hover:border-[#00CAE0]/50'
+                }`}
               >
-                <div>
-                  <div className="font-semibold text-white">{row.name}</div>
-                  <div className="text-[11px] text-[#9CA3AF]">{row.desc}</div>
+                <div className="min-w-0">
+                  <div className={`font-semibold ${isLight ? 'text-[#0F172A]' : 'text-white'}`}>
+                    {row.name}
+                  </div>
+                  <div className={`text-[11px] leading-snug ${isLight ? 'text-[#475569]' : 'text-[#CBD5E1]'}`}>
+                    {row.desc}
+                  </div>
                 </div>
-                <kbd className="px-2.5 py-1 bg-[#25252E] border border-[#3A3A48] rounded font-mono text-[11px] text-[#00CAE0] shrink-0">
+                <kbd
+                  className={`px-2.5 py-1 border rounded font-mono text-[11px] font-semibold shrink-0 ${
+                    isLight
+                      ? 'bg-white border-[#CBD5E1] text-[#0F766E] shadow-2xs'
+                      : 'bg-[#222533] border-[#454A60] text-[#22D3EE]'
+                  }`}
+                >
                   {row.keys}
                 </kbd>
               </div>
@@ -1923,11 +2275,15 @@ export const ShortcutsWindowModal: React.FC<ShortcutsWindowModalProps> = ({
           )}
         </div>
 
-        <div className="flex items-center justify-end px-4 py-2.5 bg-[#25252C] border-t border-[#32323C]">
+        <div
+          className={`flex items-center justify-end px-4 py-2.5 border-t ${
+            isLight ? 'bg-[#F8FAFC] border-[#E2E8F0]' : 'bg-[#23242E] border-[#353744]'
+          }`}
+        >
           <button
             type="button"
             onClick={onClose}
-            className="px-4 py-1.5 font-semibold bg-[#00CAE0] text-[#090D12] rounded cursor-pointer"
+            className="px-4 py-1.5 font-semibold bg-[#00CAE0] hover:bg-[#00D8EE] text-[#090D12] rounded cursor-pointer transition-colors"
           >
             {isEn ? 'Close' : 'Đóng'}
           </button>
@@ -1965,6 +2321,7 @@ export const SystemSettingsModal: React.FC<SystemSettingsModalProps> = ({
   themeMode = 'dark',
   onToggleTheme,
 }) => {
+  const isLight = themeMode === 'light';
   const [tab, setTab] = useState<'project' | 'performance' | 'cache' | 'env'>('project');
   const [hwEncode, setHwEncode] = useState<boolean>(() => {
     try {
@@ -1973,18 +2330,23 @@ export const SystemSettingsModal: React.FC<SystemSettingsModalProps> = ({
     } catch {}
     return true;
   });
-  const [hwDecode, setHwDecode] = useState<boolean>(() => {
-    try {
-      const saved = localStorage.getItem('tdo_cut_perf_settings_v1');
-      if (saved) return JSON.parse(saved).hwDecode !== false;
-    } catch {}
-    return true;
-  });
   useEffect(() => {
     try {
-      localStorage.setItem('tdo_cut_perf_settings_v1', JSON.stringify({ hwEncode, hwDecode }));
+      localStorage.setItem('tdo_cut_perf_settings_v1', JSON.stringify({ hwEncode }));
     } catch {}
-  }, [hwEncode, hwDecode]);
+  }, [hwEncode]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [isOpen, onClose]);
 
   const [cacheStats, setCacheStats] = useState<{ projectCount: number; mediaBlobCount: number; estimatedMb: number }>({
     projectCount: 0,
@@ -2042,11 +2404,30 @@ export const SystemSettingsModal: React.FC<SystemSettingsModalProps> = ({
       role="dialog"
       aria-modal="true"
       aria-label="Cài đặt hệ thống TDO CUT"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4"
     >
-      <div className="w-full max-w-[580px] bg-[#1E1E24] border border-[#32323C] rounded-lg shadow-2xl overflow-hidden text-xs text-[#E4E4E7]">
-        <div className="flex items-center justify-between px-4 py-3 bg-[#25252C] border-b border-[#32323C]">
-          <div className="flex items-center gap-2 font-semibold text-sm text-white">
+      <div
+        className={`w-full max-w-[580px] border rounded-lg shadow-2xl overflow-hidden text-xs ${
+          isLight
+            ? 'bg-white border-[#CBD5E1] text-[#0F172A]'
+            : 'bg-[#1E1E24] border-[#32323C] text-[#E4E4E7]'
+        }`}
+      >
+        <div
+          className={`flex items-center justify-between px-4 py-3 border-b ${
+            isLight
+              ? 'bg-[#F8FAFC] border-[#E2E8F0]'
+              : 'bg-[#25252C] border-[#32323C]'
+          }`}
+        >
+          <div
+            className={`flex items-center gap-2 font-semibold text-sm ${
+              isLight ? 'text-[#0F172A]' : 'text-white'
+            }`}
+          >
             <img
               src="/assets/logo.png"
               alt="TDO CUT"
@@ -2062,13 +2443,22 @@ export const SystemSettingsModal: React.FC<SystemSettingsModalProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="p-1 text-[#A1A1AA] hover:text-white rounded cursor-pointer"
+            aria-label={language === 'en' ? 'Close settings' : 'Đóng cài đặt'}
+            className={`p-1 rounded cursor-pointer transition-colors ${
+              isLight
+                ? 'text-[#64748B] hover:text-[#0F172A] hover:bg-[#E2E8F0]'
+                : 'text-[#A1A1AA] hover:text-white hover:bg-white/10'
+            }`}
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
-        <div className="flex items-center gap-2 px-4 pt-2.5 border-b border-[#2B2B34] overflow-x-auto scrollbar-none flex-nowrap">
+        <div
+          className={`flex items-center gap-2 px-4 pt-2.5 border-b overflow-x-auto scrollbar-none flex-nowrap ${
+            isLight ? 'border-[#E2E8F0]' : 'border-[#2B2B34]'
+          }`}
+        >
           {(
             [
               {
@@ -2102,6 +2492,8 @@ export const SystemSettingsModal: React.FC<SystemSettingsModalProps> = ({
                 className={`flex items-center gap-1.5 px-3 py-1.5 font-semibold border-b-2 transition-colors cursor-pointer shrink-0 whitespace-nowrap ${
                   tab === t.id
                     ? 'border-[#00CAE0] text-[#00CAE0]'
+                    : isLight
+                    ? 'border-transparent text-[#64748B] hover:text-[#0F172A]'
                     : 'border-transparent text-[#9CA3AF] hover:text-white'
                 }`}
               >
@@ -2112,17 +2504,23 @@ export const SystemSettingsModal: React.FC<SystemSettingsModalProps> = ({
           })}
         </div>
 
-        <div className="p-4 space-y-3">
+        <div className="p-4 space-y-3 max-h-[75vh] overflow-y-auto">
           {tab === 'performance' && (
             <>
-              <label className="flex items-center justify-between p-2.5 bg-[#141418] rounded border border-[#2B2B34] cursor-pointer">
+              <label
+                className={`flex items-center justify-between p-2.5 rounded border cursor-pointer ${
+                  isLight
+                    ? 'bg-[#F8FAFC] border-[#CBD5E1]'
+                    : 'bg-[#141418] border-[#2B2B34]'
+                }`}
+              >
                 <div>
-                  <div className="font-semibold text-white">
+                  <div className={`font-semibold ${isLight ? 'text-[#0F172A]' : 'text-white'}`}>
                     {language === 'en'
                       ? 'Hardware Encoding (NVIDIA / AMD / Intel GPU Acceleration)'
                       : 'Hardware Encoding (Tăng tốc xuất video bằng GPU NVIDIA/AMD/Intel)'}
                   </div>
-                  <div className="text-[10px] text-[#9CA3AF]">
+                  <div className={`text-[10px] ${isLight ? 'text-[#64748B]' : 'text-[#9CA3AF]'}`}>
                     {language === 'en'
                       ? 'Accelerate video rendering up to 3x using dedicated hardware encoders'
                       : 'Tăng tốc độ xuất video gấp 3 lần bằng bộ mã hóa phần cứng'}
@@ -2136,35 +2534,20 @@ export const SystemSettingsModal: React.FC<SystemSettingsModalProps> = ({
                 />
               </label>
 
-              <label className="flex items-center justify-between p-2.5 bg-[#141418] rounded border border-[#2B2B34] cursor-pointer">
+              <label
+                className={`flex items-center justify-between p-2.5 rounded border cursor-pointer ${
+                  isLight
+                    ? 'bg-[#F8FAFC] border-[#CBD5E1]'
+                    : 'bg-[#141418] border-[#2B2B34]'
+                }`}
+              >
                 <div>
-                  <div className="font-semibold text-white">
-                    {language === 'en'
-                      ? 'Hardware Decoding (Smooth 4K Timeline Playback)'
-                      : 'Hardware Decoding (Giải mã mượt video 4K trên Timeline)'}
-                  </div>
-                  <div className="text-[10px] text-[#9CA3AF]">
-                    {language === 'en'
-                      ? 'Ensures zero-stutter 60 FPS playhead scrubbing'
-                      : 'Giúp kéo tua thanh Playhead 60 FPS không bị khựng'}
-                  </div>
-                </div>
-                <input
-                  type="checkbox"
-                  checked={hwDecode}
-                  onChange={(e) => setHwDecode(e.target.checked)}
-                  className="accent-[#00CAE0]"
-                />
-              </label>
-
-              <label className="flex items-center justify-between p-2.5 bg-[#141418] rounded border border-[#2B2B34] cursor-pointer">
-                <div>
-                  <div className="font-semibold text-[#00CAE0]">
+                  <div className={`font-semibold ${isLight ? 'text-[#0F766E]' : 'text-[#00CAE0]'}`}>
                     {language === 'en'
                       ? 'Proxy Mode (540P / 720P Lag-Free Long-Form Editing)'
                       : 'Chế độ Proxy (540P / 720P chống giật lag khi dựng phim dài)'}
                   </div>
-                  <div className="text-[10px] text-[#9CA3AF]">
+                  <div className={`text-[10px] ${isLight ? 'text-[#64748B]' : 'text-[#9CA3AF]'}`}>
                     {language === 'en'
                       ? 'Uses lightweight proxies while editing and full 1080P/4K sources on export'
                       : 'Tạo bản sao nhẹ lúc cắt ghép nhưng vẫn xuất file gốc 1080P/4K sắc nét'}
@@ -2183,9 +2566,17 @@ export const SystemSettingsModal: React.FC<SystemSettingsModalProps> = ({
           {tab === 'project' && (
             <div className="space-y-3">
               {/* Language Selector: 1. Tiếng Việt | 2. Tiếng Anh (With Graphic Flag SVG!) */}
-              <div className="p-3 bg-[#141418] border border-[#2B2B34] rounded-md space-y-2">
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-1.5 font-semibold text-white">
+              <div
+                className={`p-3 border rounded-md space-y-2 ${
+                  isLight ? 'bg-[#F8FAFC] border-[#CBD5E1]' : 'bg-[#141418] border-[#2B2B34]'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div
+                    className={`flex items-center gap-1.5 font-semibold ${
+                      isLight ? 'text-[#0F172A]' : 'text-white'
+                    }`}
+                  >
                     <Globe className="w-3.5 h-3.5 text-[#00CAE0]" />
                     <span>
                       {language === 'en'
@@ -2197,7 +2588,11 @@ export const SystemSettingsModal: React.FC<SystemSettingsModalProps> = ({
                     aria-label="Ngôn ngữ giao diện (Language)"
                     value={language}
                     onChange={(e) => onChangeLanguage?.(e.target.value as AppLanguage)}
-                    className="px-2.5 py-1 bg-[#1E1E26] border border-[#32323E] rounded text-[#00CAE0] font-semibold cursor-pointer"
+                    className={`px-2.5 py-1 border rounded font-semibold cursor-pointer ${
+                      isLight
+                        ? 'bg-white border-[#CBD5E1] text-[#0F766E]'
+                        : 'bg-[#1E1E26] border-[#32323E] text-[#00CAE0]'
+                    }`}
                   >
                     <option value="vi">1. Tiếng Việt (Vietnamese)</option>
                     <option value="en">2. English</option>
@@ -2209,7 +2604,11 @@ export const SystemSettingsModal: React.FC<SystemSettingsModalProps> = ({
                     onClick={() => onChangeLanguage?.('vi')}
                     className={`py-1.5 px-3 rounded border font-semibold text-xs flex items-center justify-center gap-2 cursor-pointer transition-colors ${
                       language === 'vi'
-                        ? 'bg-[#00CAE0]/15 border-[#00CAE0] text-[#00CAE0]'
+                        ? isLight
+                          ? 'bg-[#00CAE0]/15 border-[#00CAE0] text-[#0F766E]'
+                          : 'bg-[#00CAE0]/15 border-[#00CAE0] text-[#00CAE0]'
+                        : isLight
+                        ? 'bg-white border-[#CBD5E1] text-[#475569] hover:text-[#0F172A]'
                         : 'bg-[#1C1C24] border-[#2E2E3A] text-[#A1A1AA] hover:text-white'
                     }`}
                   >
@@ -2225,7 +2624,11 @@ export const SystemSettingsModal: React.FC<SystemSettingsModalProps> = ({
                     onClick={() => onChangeLanguage?.('en')}
                     className={`py-1.5 px-3 rounded border font-semibold text-xs flex items-center justify-center gap-2 cursor-pointer transition-colors ${
                       language === 'en'
-                        ? 'bg-[#00CAE0]/15 border-[#00CAE0] text-[#00CAE0]'
+                        ? isLight
+                          ? 'bg-[#00CAE0]/15 border-[#00CAE0] text-[#0F766E]'
+                          : 'bg-[#00CAE0]/15 border-[#00CAE0] text-[#00CAE0]'
+                        : isLight
+                        ? 'bg-white border-[#CBD5E1] text-[#475569] hover:text-[#0F172A]'
                         : 'bg-[#1C1C24] border-[#2E2E3A] text-[#A1A1AA] hover:text-white'
                     }`}
                   >
@@ -2241,7 +2644,11 @@ export const SystemSettingsModal: React.FC<SystemSettingsModalProps> = ({
 
               {/* Theme Mode Switcher: Sáng / Tối */}
               {onToggleTheme && (
-                <div className="flex items-center justify-between p-2.5 bg-[#141418] border border-[#2B2B34] rounded-md">
+                <div
+                  className={`flex items-center justify-between p-2.5 border rounded-md ${
+                    isLight ? 'bg-[#F8FAFC] border-[#CBD5E1]' : 'bg-[#141418] border-[#2B2B34]'
+                  }`}
+                >
                   <div className="flex items-center gap-2">
                     {themeMode === 'light' ? (
                       <Sun className="w-4 h-4 text-[#F59E0B]" />
@@ -2249,12 +2656,12 @@ export const SystemSettingsModal: React.FC<SystemSettingsModalProps> = ({
                       <Moon className="w-4 h-4 text-[#00CAE0]" />
                     )}
                     <div>
-                      <div className="font-semibold text-white">
+                      <div className={`font-semibold ${isLight ? 'text-[#0F172A]' : 'text-white'}`}>
                         {language === 'en'
                           ? 'Studio Theme Mode (Light / Dark)'
                           : 'Chế độ Giao diện Sáng / Tối (Theme Mode)'}
                       </div>
-                      <div className="text-[10px] text-[#9CA3AF]">
+                      <div className={`text-[10px] ${isLight ? 'text-[#64748B]' : 'text-[#9CA3AF]'}`}>
                         {themeMode === 'light'
                           ? language === 'en'
                             ? 'Active: Light Studio Mode'
@@ -2268,7 +2675,11 @@ export const SystemSettingsModal: React.FC<SystemSettingsModalProps> = ({
                   <button
                     type="button"
                     onClick={onToggleTheme}
-                    className="px-3 py-1.5 rounded bg-[#252530] hover:bg-[#30303E] border border-[#383846] text-[#00CAE0] font-semibold cursor-pointer flex items-center gap-1.5"
+                    className={`px-3 py-1.5 rounded border font-semibold cursor-pointer flex items-center gap-1.5 ${
+                      isLight
+                        ? 'bg-white hover:bg-[#F1F5F9] border-[#CBD5E1] text-[#0F766E]'
+                        : 'bg-[#252530] hover:bg-[#30303E] border-[#383846] text-[#00CAE0]'
+                    }`}
                   >
                     {themeMode === 'light' ? (
                       <>
@@ -2286,7 +2697,7 @@ export const SystemSettingsModal: React.FC<SystemSettingsModalProps> = ({
               )}
 
               <div>
-                <label className="block text-[#A1A1AA] mb-1">
+                <label className={`block mb-1 ${isLight ? 'text-[#475569]' : 'text-[#A1A1AA]'}`}>
                   {language === 'en' ? 'Desktop Export Directory (Local Mode):' : 'Thư mục dự án (Local Mode):'}
                 </label>
                 <div className="flex items-center gap-2">
@@ -2297,7 +2708,11 @@ export const SystemSettingsModal: React.FC<SystemSettingsModalProps> = ({
                       setDraftSavePath(e.target.value);
                       setProjectInstallDir(e.target.value);
                     }}
-                    className="flex-1 px-2.5 py-1.5 bg-[#141418] border border-[#2B2B34] rounded font-mono text-[11px] text-[#D4D4D8] focus:border-[#00CAE0]"
+                    className={`flex-1 px-2.5 py-1.5 border rounded font-mono text-[11px] focus:border-[#00CAE0] ${
+                      isLight
+                        ? 'bg-[#F8FAFC] border-[#CBD5E1] text-[#0F172A]'
+                        : 'bg-[#141418] border-[#2B2B34] text-[#D4D4D8]'
+                    }`}
                   />
                   <button
                     type="button"
@@ -2320,18 +2735,22 @@ export const SystemSettingsModal: React.FC<SystemSettingsModalProps> = ({
                       setDraftSavePath(fallback);
                       setProjectInstallDir(fallback);
                     }}
-                    className="px-2.5 py-1.5 bg-[#252832] hover:bg-[#303442] text-[#00CAE0] rounded text-[11px] font-semibold cursor-pointer shrink-0"
+                    className={`px-2.5 py-1.5 rounded text-[11px] font-semibold cursor-pointer shrink-0 border ${
+                      isLight
+                        ? 'bg-[#F1F5F9] hover:bg-[#E2E8F0] border-[#CBD5E1] text-[#0F766E]'
+                        : 'bg-[#252832] hover:bg-[#303442] border-transparent text-[#00CAE0]'
+                    }`}
                   >
                     {language === 'en' ? 'Choose / Reset' : 'Chọn / Mặc định'}
                   </button>
                 </div>
-                <p className="text-[10px] text-[#71717A] mt-1">
+                <p className={`text-[10px] mt-1 ${isLight ? 'text-[#64748B]' : 'text-[#71717A]'}`}>
                   {language === 'en'
                     ? 'On Vercel web mode, projects save in browser IndexedDB and videos download directly.'
                     : 'Khi chạy web trên Vercel, dự án tự lưu trong IndexedDB trình duyệt và video tải xuống trực tiếp.'}
                 </p>
               </div>
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-2">
                 <span>
                   {language === 'en'
                     ? 'Default Still Image Duration on Timeline (sec):'
@@ -2344,13 +2763,21 @@ export const SystemSettingsModal: React.FC<SystemSettingsModalProps> = ({
                   max={30}
                   value={defaultImageDuration}
                   onChange={(e) => onChangeDefaultImageDuration(Number(e.target.value))}
-                  className="w-20 px-2 py-1 bg-[#141418] border border-[#2B2B34] rounded font-mono text-white text-right"
+                  className={`w-20 px-2 py-1 border rounded font-mono text-right ${
+                    isLight
+                      ? 'bg-[#F8FAFC] border-[#CBD5E1] text-[#0F172A]'
+                      : 'bg-[#141418] border-[#2B2B34] text-white'
+                  }`}
                 />
               </div>
 
-              <div className="p-3 bg-[#141418] border border-[#2B2B34] rounded space-y-1.5">
+              <div
+                className={`p-3 border rounded space-y-1.5 ${
+                  isLight ? 'bg-[#F8FAFC] border-[#CBD5E1]' : 'bg-[#141418] border-[#2B2B34]'
+                }`}
+              >
                 <div className="flex items-center justify-between gap-2">
-                  <span className="font-semibold text-white">
+                  <span className={`font-semibold ${isLight ? 'text-[#0F172A]' : 'text-white'}`}>
                     {language === 'en' ? 'PostgreSQL / Neon Persistence' : 'Cơ sở dữ liệu PostgreSQL / Neon'}
                   </span>
                   <button
@@ -2362,12 +2789,16 @@ export const SystemSettingsModal: React.FC<SystemSettingsModalProps> = ({
                       setSysDbStatus(res);
                       setCheckingDb(false);
                     }}
-                    className="px-2 py-0.5 rounded bg-[#252832] hover:bg-[#303442] text-[10px] text-[#00CAE0] font-semibold cursor-pointer"
+                    className={`px-2 py-0.5 rounded text-[10px] font-semibold cursor-pointer border ${
+                      isLight
+                        ? 'bg-white hover:bg-[#F1F5F9] border-[#CBD5E1] text-[#0F766E]'
+                        : 'bg-[#252832] hover:bg-[#303442] border-transparent text-[#00CAE0]'
+                    }`}
                   >
                     {checkingDb ? '...' : language === 'en' ? 'Recheck DB' : 'Kiểm tra lại'}
                   </button>
                 </div>
-                <p className="text-[11px] text-[#A1A1AA]">
+                <p className={`text-[11px] ${isLight ? 'text-[#475569]' : 'text-[#A1A1AA]'}`}>
                   {sysDbStatus?.connected
                     ? `${sysDbStatus.provider === 'neon' ? 'Neon Serverless' : 'PostgreSQL'} · ${sysDbStatus.database || 'postgres'} (${sysDbStatus.host || 'cloud'})`
                     : language === 'en'
@@ -2379,19 +2810,25 @@ export const SystemSettingsModal: React.FC<SystemSettingsModalProps> = ({
           )}
 
           {tab === 'cache' && (
-            <div className="p-3 bg-[#141418] border border-[#2B2B34] rounded space-y-3">
+            <div
+              className={`p-3 border rounded space-y-3 ${
+                isLight ? 'bg-[#F8FAFC] border-[#CBD5E1]' : 'bg-[#141418] border-[#2B2B34]'
+              }`}
+            >
               <div className="flex items-center justify-between">
                 <div>
-                  <div className="font-semibold text-white">
+                  <div className={`font-semibold ${isLight ? 'text-[#0F172A]' : 'text-white'}`}>
                     {language === 'en' ? 'Browser Media Cache (IndexedDB)' : 'Bộ nhớ đệm Media trình duyệt (IndexedDB)'}
                   </div>
-                  <div className="text-[10px] text-[#9CA3AF]">
+                  <div className={`text-[10px] ${isLight ? 'text-[#64748B]' : 'text-[#9CA3AF]'}`}>
                     {language === 'en'
                       ? `${cacheStats.projectCount} saved projects · ${cacheStats.mediaBlobCount} cached media files`
                       : `${cacheStats.projectCount} dự án đã lưu · ${cacheStats.mediaBlobCount} tệp media trong cache`}
                   </div>
                 </div>
-                <span className="font-mono text-sm text-[#00CAE0]">{cacheStats.estimatedMb.toFixed(2)} MB</span>
+                <span className={`font-mono text-sm font-semibold ${isLight ? 'text-[#0F766E]' : 'text-[#00CAE0]'}`}>
+                  {cacheStats.estimatedMb.toFixed(2)} MB
+                </span>
               </div>
               <button
                 type="button"
@@ -2400,7 +2837,11 @@ export const SystemSettingsModal: React.FC<SystemSettingsModalProps> = ({
                   const next = await getLocalCacheStats();
                   setCacheStats(next);
                 }}
-                className="px-3 py-1.5 bg-[#2E1D22] hover:bg-[#3F232B] text-[#F87171] border border-[#F87171]/40 font-semibold rounded cursor-pointer"
+                className={`px-3 py-1.5 border font-semibold rounded cursor-pointer ${
+                  isLight
+                    ? 'bg-rose-50 hover:bg-rose-100 text-rose-700 border-rose-200'
+                    : 'bg-[#2E1D22] hover:bg-[#3F232B] text-[#F87171] border-[#F87171]/40'
+                }`}
               >
                 {cacheStats.estimatedMb === 0
                   ? language === 'en'
@@ -2414,15 +2855,29 @@ export const SystemSettingsModal: React.FC<SystemSettingsModalProps> = ({
           )}
 
           {tab === 'env' && (
-            <div className="p-3 bg-[#141418] border border-[#2B2B34] rounded space-y-3">
-              <div className="text-[#D4D4D8]">
+            <div
+              className={`p-3 border rounded space-y-3 ${
+                isLight ? 'bg-[#F8FAFC] border-[#CBD5E1]' : 'bg-[#141418] border-[#2B2B34]'
+              }`}
+            >
+              <div className={isLight ? 'text-[#334155]' : 'text-[#D4D4D8]'}>
                 {language === 'en'
                   ? 'Probe real browser WebCodecs, WebGL2 GPU, OfflineAudioContext & MediaRecorder capabilities:'
                   : 'Kiểm tra thực tế khả năng WebCodecs, WebGL2 GPU, OfflineAudioContext và MediaRecorder của trình duyệt:'}
               </div>
               {envChecks.ran && (
-                <div className="p-2.5 bg-[#00CAE0]/10 border border-[#00CAE0]/40 rounded space-y-1.5 text-[11px]">
-                  <div className="flex items-center gap-1.5 font-semibold text-[#00CAE0]">
+                <div
+                  className={`p-2.5 border rounded space-y-1.5 text-[11px] ${
+                    isLight
+                      ? 'bg-cyan-50 border-cyan-200'
+                      : 'bg-[#00CAE0]/10 border-[#00CAE0]/40'
+                  }`}
+                >
+                  <div
+                    className={`flex items-center gap-1.5 font-semibold ${
+                      isLight ? 'text-[#0F766E]' : 'text-[#00CAE0]'
+                    }`}
+                  >
                     <CheckCircle2 className="w-4 h-4" />
                     <span>
                       {envChecks.videoEncoder && envChecks.webgl2
@@ -2434,15 +2889,19 @@ export const SystemSettingsModal: React.FC<SystemSettingsModalProps> = ({
                         : 'Đang chạy chế độ tương thích (Fallback)'}
                     </span>
                   </div>
-                  <div className="grid grid-cols-2 gap-1 text-[10.5px] text-[#E4E4E7]">
-                    <span>WebCodecs VideoEncoder: <strong className={envChecks.videoEncoder ? 'text-[#34D399]' : 'text-[#F59E0B]'}>{envChecks.videoEncoder ? 'OK' : 'No (Fallback)'}</strong></span>
-                    <span>WebCodecs AudioEncoder: <strong className={envChecks.audioEncoder ? 'text-[#34D399]' : 'text-[#F59E0B]'}>{envChecks.audioEncoder ? 'OK' : 'No'}</strong></span>
-                    <span>GPU WebGL2 Canvas: <strong className={envChecks.webgl2 ? 'text-[#34D399]' : 'text-[#F59E0B]'}>{envChecks.webgl2 ? 'OK' : '2D Only'}</strong></span>
-                    <span>OfflineAudioContext: <strong className={envChecks.offlineAudio ? 'text-[#34D399]' : 'text-[#F59E0B]'}>{envChecks.offlineAudio ? 'OK' : 'No'}</strong></span>
-                    <span>MediaRecorder API: <strong className={envChecks.mediaRecorder ? 'text-[#34D399]' : 'text-[#F59E0B]'}>{envChecks.mediaRecorder ? 'OK' : 'No'}</strong></span>
+                  <div
+                    className={`grid grid-cols-2 gap-1 text-[10.5px] ${
+                      isLight ? 'text-[#1E293B]' : 'text-[#E4E4E7]'
+                    }`}
+                  >
+                    <span>WebCodecs VideoEncoder: <strong className={envChecks.videoEncoder ? 'text-[#10B981]' : 'text-[#F59E0B]'}>{envChecks.videoEncoder ? 'OK' : 'No (Fallback)'}</strong></span>
+                    <span>WebCodecs AudioEncoder: <strong className={envChecks.audioEncoder ? 'text-[#10B981]' : 'text-[#F59E0B]'}>{envChecks.audioEncoder ? 'OK' : 'No'}</strong></span>
+                    <span>GPU WebGL2 Canvas: <strong className={envChecks.webgl2 ? 'text-[#10B981]' : 'text-[#F59E0B]'}>{envChecks.webgl2 ? 'OK' : '2D Only'}</strong></span>
+                    <span>OfflineAudioContext: <strong className={envChecks.offlineAudio ? 'text-[#10B981]' : 'text-[#F59E0B]'}>{envChecks.offlineAudio ? 'OK' : 'No'}</strong></span>
+                    <span>MediaRecorder API: <strong className={envChecks.mediaRecorder ? 'text-[#10B981]' : 'text-[#F59E0B]'}>{envChecks.mediaRecorder ? 'OK' : 'No'}</strong></span>
                     <span>
                       /api/health Endpoint:{' '}
-                      <strong className={envChecks.apiStatus === 'online' ? 'text-[#34D399]' : 'text-[#A1A1AA]'}>
+                      <strong className={envChecks.apiStatus === 'online' ? 'text-[#10B981]' : 'text-[#94A3B8]'}>
                         {envChecks.apiStatus === 'checking'
                           ? 'Checking...'
                           : envChecks.apiStatus === 'online'
@@ -2494,7 +2953,7 @@ export const SystemSettingsModal: React.FC<SystemSettingsModalProps> = ({
                     apiLatencyMs: apiOnline ? latency : null,
                   }));
                 }}
-                className="px-3.5 py-1.5 bg-[#00CAE0] text-[#090D12] font-semibold rounded cursor-pointer"
+                className="px-3.5 py-1.5 bg-[#00CAE0] hover:bg-[#00D8EE] text-[#090D12] font-semibold rounded cursor-pointer transition-colors"
               >
                 {language === 'en' ? 'Run Real Browser Check' : 'Kiểm tra thiết bị ngay'}
               </button>
@@ -2502,11 +2961,15 @@ export const SystemSettingsModal: React.FC<SystemSettingsModalProps> = ({
           )}
         </div>
 
-        <div className="flex items-center justify-end px-4 py-2.5 bg-[#25252C] border-t border-[#32323C]">
+        <div
+          className={`flex items-center justify-end px-4 py-2.5 border-t ${
+            isLight ? 'bg-[#F8FAFC] border-[#E2E8F0]' : 'bg-[#25252C] border-[#32323C]'
+          }`}
+        >
           <button
             type="button"
             onClick={onClose}
-            className="px-4 py-1.5 font-semibold bg-[#00CAE0] text-[#090D12] rounded cursor-pointer"
+            className="px-4 py-1.5 font-semibold bg-[#00CAE0] hover:bg-[#00D8EE] text-[#090D12] rounded cursor-pointer transition-colors"
           >
             {language === 'en' ? 'Save & Close' : 'Lưu & Đóng'}
           </button>

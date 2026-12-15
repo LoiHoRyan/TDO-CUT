@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
   Bot,
@@ -111,6 +111,7 @@ export const AiDirectorPanel: React.FC<AiDirectorPanelProps> = ({
     provider: 'TDO CUT Protocol',
   });
   const [chatHistory, setChatHistory] = useState<ChatLogItem[]>(() => [initialWelcomeItem()]);
+  const chatEndRef = useRef<HTMLDivElement | null>(null);
   const handleClearChatHistory = () => {
     setChatHistory([initialWelcomeItem()]);
     setPromptInput('');
@@ -196,14 +197,26 @@ export const AiDirectorPanel: React.FC<AiDirectorPanelProps> = ({
   const [imageAspectRatio, setImageAspectRatio] = useState<'9:16' | '16:9' | '1:1'>(normalizedDefaultRatio);
   const [imageStyle, setImageStyle] = useState('Cinematic');
   const [isGeneratingImage, setIsGeneratingImage] = useState(false);
+  const [imageError, setImageError] = useState<string | null>(null);
   const [generatedImages, setGeneratedImages] = useState<
     Array<AiImageGenerationResult & { id: string; prompt: string; ratio: string }>
   >([]);
+
+  useEffect(() => {
+    setImageAspectRatio(normalizedDefaultRatio);
+  }, [normalizedDefaultRatio]);
+
+  useEffect(() => {
+    if (tab === 'agent') {
+      chatEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+    }
+  }, [chatHistory.length, isRunning, tab]);
 
   const handleGenerateAiImage = async () => {
     const clean = imagePrompt.trim();
     if (!clean || isGeneratingImage) return;
     setIsGeneratingImage(true);
+    setImageError(null);
     try {
       const res = await generateAiImage({
         prompt: clean,
@@ -211,12 +224,27 @@ export const AiDirectorPanel: React.FC<AiDirectorPanelProps> = ({
         style: imageStyle,
         vault,
       });
-      if (res.dataUrl) {
+      if (res.ok && res.dataUrl) {
         setGeneratedImages((prev) => [
           { id: `img_${Date.now()}`, prompt: clean, ratio: imageAspectRatio, ...res },
           ...prev.slice(0, 9),
         ]);
+      } else {
+        setImageError(
+          res.note ||
+            (isEn
+              ? 'Image generation returned an empty result. Please check your API key or try a different prompt.'
+              : 'Không tạo được ảnh AI (dữ liệu trả về trống). Vui lòng kiểm tra API key hoặc thử mô tả khác.')
+        );
       }
+    } catch (err) {
+      setImageError(
+        err instanceof Error
+          ? err.message
+          : isEn
+          ? 'Failed to generate image due to an unexpected error.'
+          : 'Lỗi khi tạo ảnh AI. Vui lòng thử lại.'
+      );
     } finally {
       setIsGeneratingImage(false);
     }
@@ -234,48 +262,64 @@ export const AiDirectorPanel: React.FC<AiDirectorPanelProps> = ({
     setChatHistory((prev) => [...prev, { id: `u_${Date.now()}`, role: 'user', text: q }]);
     setIsRunning(true);
 
-    const baseClips = stagedBaselineClips || clips;
-    const workingInput = stagedProposal ? stagedProposal.proposedClips : clips;
-    const result = await runAiDirectorAgent(
-      q,
-      workingInput,
-      tacks,
-      vault,
-      playheadSec,
-      chatHistory.map((m) => ({ role: m.role, text: m.text }))
-    );
+    try {
+      const baseClips = stagedBaselineClips || clips;
+      const workingInput = stagedProposal ? stagedProposal.proposedClips : clips;
+      const result = await runAiDirectorAgent(
+        q,
+        workingInput,
+        tacks,
+        vault,
+        playheadSec,
+        chatHistory.map((m) => ({ role: m.role, text: m.text }))
+      );
 
-    if (result.addedTacks.length > 0) {
-      onChangeTacks([...tacks, ...result.addedTacks]);
-    }
-    const mergedProposal = stagedProposal
-      ? executeAgentToolPlan(
-          baseClips,
-          tacks,
-          [...stagedProposal.toolCalls, ...result.toolCalls],
-          result.replyText,
-          result.providerUsed
-        )
-      : result;
+      if (result.addedTacks.length > 0) {
+        onChangeTacks([...tacks, ...result.addedTacks]);
+      }
+      const mergedProposal = stagedProposal
+        ? executeAgentToolPlan(
+            baseClips,
+            tacks,
+            [...stagedProposal.toolCalls, ...result.toolCalls],
+            result.replyText,
+            result.providerUsed
+          )
+        : result;
 
-    if (mergedProposal.toolCalls.length > 0 || mergedProposal.diff.hasChanges) {
-      onStageProposal(baseClips, mergedProposal);
-    }
-    setChatHistory((prev) => [
-      ...prev,
-      {
-        id: `a_${Date.now()}`,
-        role: 'assistant',
-        text: result.replyText,
-        provider: result.providerUsed,
-        logs: result.logs,
-      },
-    ]);
-    setIsRunning(false);
-    if (mergedProposal.diff.hasChanges) {
-      setTab('diff');
-    } else if (result.addedTacks.length > 0) {
-      setTab('tacks');
+      if (mergedProposal.toolCalls.length > 0 || mergedProposal.diff.hasChanges) {
+        onStageProposal(baseClips, mergedProposal);
+      }
+      setChatHistory((prev) => [
+        ...prev,
+        {
+          id: `a_${Date.now()}`,
+          role: 'assistant',
+          text: result.replyText,
+          provider: result.providerUsed,
+          logs: result.logs,
+        },
+      ]);
+      if (mergedProposal.diff.hasChanges) {
+        setTab('diff');
+      } else if (result.addedTacks.length > 0) {
+        setTab('tacks');
+      }
+    } catch (err) {
+      const errMsg = err instanceof Error ? err.message : String(err);
+      setChatHistory((prev) => [
+        ...prev,
+        {
+          id: `err_${Date.now()}`,
+          role: 'assistant',
+          text: isEn
+            ? `AI Agent encountered an error: ${errMsg}`
+            : `AI Agent gặp lỗi khi xử lý: ${errMsg}`,
+          provider: 'Error Recovery',
+        },
+      ]);
+    } finally {
+      setIsRunning(false);
     }
   };
 
@@ -347,7 +391,7 @@ export const AiDirectorPanel: React.FC<AiDirectorPanelProps> = ({
       </div>
 
       {/* Sub-navigation Tabs */}
-      <div className="grid grid-cols-6 border-b border-[#252834] bg-[#121319] text-[10px]">
+      <div className="flex items-center overflow-x-auto scrollbar-none border-b border-[#252834] bg-[#121319] text-[10px]">
         {(
           [
             { id: 'agent', label: 'Chatbot', icon: Sparkles },
@@ -373,14 +417,14 @@ export const AiDirectorPanel: React.FC<AiDirectorPanelProps> = ({
               key={item.id}
               type="button"
               onClick={() => setTab(item.id)}
-              className={`py-2 px-1 flex flex-col items-center gap-0.5 border-b-2 cursor-pointer transition-colors ${
+              className={`shrink-0 flex-1 min-w-[58px] py-2 px-2 flex flex-col items-center justify-center gap-0.5 border-b-2 cursor-pointer transition-colors whitespace-nowrap ${
                 active
                   ? 'border-[#00CAE0] text-[#00CAE0] bg-[#00CAE0]/10 font-semibold'
                   : 'border-transparent text-[#9CA3AF] hover:text-white'
               }`}
             >
-              <Icon className="w-3.5 h-3.5" />
-              <span className="truncate max-w-full">{item.label}</span>
+              <Icon className="w-3.5 h-3.5 shrink-0" />
+              <span className="whitespace-nowrap">{item.label}</span>
             </button>
           );
         })}
@@ -447,6 +491,13 @@ export const AiDirectorPanel: React.FC<AiDirectorPanelProps> = ({
                 )}
               </div>
             ))}
+            {isRunning && (
+              <div className="p-2.5 rounded-lg border bg-[#1B1D27] border-[#2C2F3E] text-[#9CA3AF] mr-2 flex items-center gap-2">
+                <Loader2 className="w-3.5 h-3.5 animate-spin text-[#00CAE0] shrink-0" />
+                <span>{isEn ? 'AI Agent is thinking...' : 'AI Agent đang phân tích & phản hồi...'}</span>
+              </div>
+            )}
+            <div ref={chatEndRef} />
           </div>
 
           {/* Pending Staged Banner */}
@@ -573,6 +624,26 @@ export const AiDirectorPanel: React.FC<AiDirectorPanelProps> = ({
               <Wand2 className="w-3.5 h-3.5" />
               <span>{isGeneratingImage ? 'Đang vẽ ảnh AI...' : 'Tạo ảnh AI ngay'}</span>
             </button>
+
+            {imageError && (
+              <div
+                role="alert"
+                className="flex items-start justify-between gap-2 rounded-lg border border-rose-500/40 bg-rose-500/10 px-2.5 py-2 text-[11px] text-rose-200"
+              >
+                <div className="flex items-start gap-1.5 min-w-0">
+                  <AlertCircle className="w-3.5 h-3.5 text-rose-400 shrink-0 mt-0.5" />
+                  <span className="break-words leading-snug">{imageError}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setImageError(null)}
+                  aria-label="Dismiss error"
+                  className="text-rose-300 hover:text-white shrink-0 cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
           </div>
 
           {generatedImages.length > 0 && (

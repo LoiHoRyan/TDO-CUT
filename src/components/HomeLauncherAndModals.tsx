@@ -1873,6 +1873,8 @@ export const SystemSettingsModal: React.FC<SystemSettingsModalProps> = ({
     webgl2: boolean;
     offlineAudio: boolean;
     mediaRecorder: boolean;
+    apiStatus: 'idle' | 'checking' | 'online' | 'static';
+    apiLatencyMs: number | null;
   }>({
     ran: false,
     videoEncoder: false,
@@ -1880,6 +1882,8 @@ export const SystemSettingsModal: React.FC<SystemSettingsModalProps> = ({
     webgl2: false,
     offlineAudio: false,
     mediaRecorder: false,
+    apiStatus: 'idle',
+    apiLatencyMs: null,
   });
   const [draftSavePath, setDraftSavePath] = useState(() => getProjectInstallDir());
 
@@ -2251,12 +2255,22 @@ export const SystemSettingsModal: React.FC<SystemSettingsModalProps> = ({
                     <span>GPU WebGL2 Canvas: <strong className={envChecks.webgl2 ? 'text-[#34D399]' : 'text-[#F59E0B]'}>{envChecks.webgl2 ? 'OK' : '2D Only'}</strong></span>
                     <span>OfflineAudioContext: <strong className={envChecks.offlineAudio ? 'text-[#34D399]' : 'text-[#F59E0B]'}>{envChecks.offlineAudio ? 'OK' : 'No'}</strong></span>
                     <span>MediaRecorder API: <strong className={envChecks.mediaRecorder ? 'text-[#34D399]' : 'text-[#F59E0B]'}>{envChecks.mediaRecorder ? 'OK' : 'No'}</strong></span>
+                    <span>
+                      /api/health Endpoint:{' '}
+                      <strong className={envChecks.apiStatus === 'online' ? 'text-[#34D399]' : 'text-[#A1A1AA]'}>
+                        {envChecks.apiStatus === 'checking'
+                          ? 'Checking...'
+                          : envChecks.apiStatus === 'online'
+                          ? `Online (${envChecks.apiLatencyMs ?? 0}ms)`
+                          : 'Static SPA Mode'}
+                      </strong>
+                    </span>
                   </div>
                 </div>
               )}
               <button
                 type="button"
-                onClick={() => {
+                onClick={async () => {
                   const testCvs = document.createElement('canvas');
                   const hasWebgl2 = Boolean(testCvs.getContext('webgl2'));
                   setEnvChecks({
@@ -2266,7 +2280,34 @@ export const SystemSettingsModal: React.FC<SystemSettingsModalProps> = ({
                     webgl2: hasWebgl2,
                     offlineAudio: typeof OfflineAudioContext !== 'undefined',
                     mediaRecorder: typeof MediaRecorder !== 'undefined',
+                    apiStatus: 'checking',
+                    apiLatencyMs: null,
                   });
+                  const t0 = performance.now();
+                  const ctrl = new AbortController();
+                  const timer = window.setTimeout(() => ctrl.abort(), 2500);
+                  let apiOnline = false;
+                  let latency = 0;
+                  try {
+                    const res = await fetch('/api/health', { signal: ctrl.signal });
+                    const ct = res.headers.get('content-type') || '';
+                    if (res.ok && ct.includes('application/json')) {
+                      const json = await res.json();
+                      if (json && json.ok !== false) {
+                        apiOnline = true;
+                        latency = Math.max(1, Math.round(performance.now() - t0));
+                      }
+                    }
+                  } catch {
+                    apiOnline = false;
+                  } finally {
+                    window.clearTimeout(timer);
+                  }
+                  setEnvChecks((prev) => ({
+                    ...prev,
+                    apiStatus: apiOnline ? 'online' : 'static',
+                    apiLatencyMs: apiOnline ? latency : null,
+                  }));
                 }}
                 className="px-3.5 py-1.5 bg-[#00CAE0] text-[#090D12] font-semibold rounded cursor-pointer"
               >

@@ -39,3 +39,20 @@ test('encodeRgbaFramesToGifBytes emits valid GIF89a header, Netscape loop, LZW i
   const blob = encodeRgbaFramesToGifBlob([{ rgba: frame1 }], w, h);
   assert.equal(blob.type, 'image/gif');
 });
+
+test('encodeRgbaFramesToGifBytes handles odd dimensions and zero-delay normalization safely', () => {
+  const w = 7;
+  const h = 5;
+  const rgba = new Uint8ClampedArray(w * h * 4);
+  for (let i = 0; i < w * h; i++) {
+    rgba[i * 4] = (i * 37) % 256;
+    rgba[i * 4 + 1] = (i * 73) % 256;
+    rgba[i * 4 + 2] = (i * 19) % 256;
+    rgba[i * 4 + 3] = 255;
+  }
+  const bytes = encodeRgbaFramesToGifBytes([{ rgba, delayCs: 0 }], w, h, 8);
+  assert.equal(String.fromCharCode(...bytes.slice(0, 6)), 'GIF89a');
+  assert.equal(bytes[6] | (bytes[7] << 8), w);
+  assert.equal(bytes[8] | (bytes[9] << 8), h);
+  assert.equal(bytes[bytes.length - 1], 0x3b);
+});

@@ -147,6 +147,7 @@ interface MultiTrackTimelineProps {
   onDeleteTrackLayer?: (trackIndex: number) => void;
   onCloseGapAtTime?: (trackIndex: number, timeSec: number) => void;
   onCloseAllGapsOnTrack?: (trackIndex: number) => void;
+  onCompactAllTracks?: () => void;
   onCopySelectedClips?: (clipId?: string) => void;
   onCutSelectedClips?: (clipId?: string) => void;
   onPasteClipboardClips?: (targetTimeSec?: number, targetTrackIndex?: number) => void;
@@ -285,6 +286,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
   onDeleteTrackLayer,
   onCloseGapAtTime,
   onCloseAllGapsOnTrack,
+  onCompactAllTracks,
   onCopySelectedClips,
   onCutSelectedClips,
   onPasteClipboardClips,
@@ -3538,6 +3540,23 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
           >
             <span>{language === 'en' ? 'Close All Gaps on Track' : 'Lấp đầy mọi khoảng trống'}</span>
           </button>
+
+          {onCompactAllTracks && (
+            <button
+              type="button"
+              onClick={() => {
+                onCompactAllTracks();
+                setEmptyContextMenu(null);
+              }}
+              className="w-full px-3 py-1.5 text-left hover:bg-[#2B2E3B] flex items-center justify-between cursor-pointer text-[#00CAE0]"
+            >
+              <span>
+                {language === 'en'
+                  ? 'Compact Gaps Across All Tracks'
+                  : 'Dọn khoảng trống toàn bộ rãnh'}
+              </span>
+            </button>
+          )}
 
           <div className="my-1 border-t border-[#2D303E]" />
 

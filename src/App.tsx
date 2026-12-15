@@ -1245,6 +1245,11 @@ export default function App() {
           const resolvedName = resolveDefaultProjectTitle(activeProj.name, language);
           setProjectName(resolvedName);
           setAspectRatio((activeProj.aspectRatio as AspectRatioOption) || '16:9');
+          if (Array.isArray(activeProj.metadata?.tacks)) {
+            setTacks(activeProj.metadata.tacks as TimelineTack[]);
+          } else {
+            setTacks([]);
+          }
           restoreProjectMediaBlobs(activeProj.clips.map((c) => ({ ...c }))).then((restored) => {
             const integrity = repairOverlappingTrackClips(restored);
             setClips(integrity.clips);
@@ -2756,16 +2761,15 @@ export default function App() {
     projectColorSpace,
   ]);
 
-  const activeClipsAtPlayhead = useMemo(
-    () =>
-      clips.filter(
-        (c) =>
-          !c.disabled &&
-          playheadSec >= c.startTime &&
-          playheadSec < c.startTime + c.duration
-      ),
-    [clips, playheadSec]
-  );
+  const activeClipsAtPlayhead = useMemo(() => {
+    const sourceClips = stagedProposal ? stagedProposal.proposedClips : clips;
+    return sourceClips.filter(
+      (c) =>
+        !c.disabled &&
+        playheadSec >= c.startTime &&
+        playheadSec < c.startTime + c.duration
+    );
+  }, [clips, stagedProposal, playheadSec]);
 
   const activeVideoClip = useMemo(() => {
     const primary = clips.find(
@@ -10069,7 +10073,7 @@ export default function App() {
                 activeSubtitleClip={activeSubtitleClip}
                 activeAudioClip={activeAudioClip}
                 activeClipsAtPlayhead={activeClipsAtPlayhead}
-                allClips={clips}
+                allClips={effectiveTimelineClips}
                 videoTrackHidden={trackHidden[0]}
                 videoTrackMuted={effectiveTrackMuted[0]}
                 overlayTrackHidden={trackHidden[3]}

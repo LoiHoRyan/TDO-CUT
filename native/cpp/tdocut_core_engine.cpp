@@ -534,6 +534,36 @@ TDOCUT_API int32_t CoreEngine_ApplyAlphaEdgeFeather(
   return 1;
 }
 
+// Compute FNV-1a 64-bit timeline clip hash for fast O(1) Timeline Diff comparisons.
+TDOCUT_API uint64_t CoreEngine_ComputeClipHash64(
+    const char* clip_id,
+    int32_t track_index,
+    double start_time,
+    double duration,
+    double speed,
+    double volume) {
+  uint64_t hash = 14695981039346656037ULL;
+  auto mixBytes = [&hash](const uint8_t* ptr, size_t len) {
+    for (size_t i = 0; i < len; ++i) {
+      hash ^= static_cast<uint64_t>(ptr[i]);
+      hash *= 1099511628211ULL;
+    }
+  };
+  if (clip_id) {
+    mixBytes(reinterpret_cast<const uint8_t*>(clip_id), std::strlen(clip_id));
+  }
+  const int64_t t_q = static_cast<int64_t>(std::lround(start_time * 1000.0));
+  const int64_t d_q = static_cast<int64_t>(std::lround(duration * 1000.0));
+  const int64_t s_q = static_cast<int64_t>(std::lround(speed * 1000.0));
+  const int64_t v_q = static_cast<int64_t>(std::lround(volume * 100.0));
+  mixBytes(reinterpret_cast<const uint8_t*>(&track_index), sizeof(track_index));
+  mixBytes(reinterpret_cast<const uint8_t*>(&t_q), sizeof(t_q));
+  mixBytes(reinterpret_cast<const uint8_t*>(&d_q), sizeof(d_q));
+  mixBytes(reinterpret_cast<const uint8_t*>(&s_q), sizeof(s_q));
+  mixBytes(reinterpret_cast<const uint8_t*>(&v_q), sizeof(v_q));
+  return hash;
+}
+
 TDOCUT_API void CoreEngine_FreeBuffer(void* ptr) {
   if (ptr) {
     std::free(ptr);

@@ -55,7 +55,7 @@ export const PYTHON_MODULES: PythonSourceModule[] = [
     role: 'QGraphicsView Multi-Track Timeline & Trim Handles',
     linesCount: lineLabel(timelineWidgetSrc),
     description:
-      'Timeline đa tầng viết trên QGraphicsView với con trỏ cắt mép trái/phải trực tiếp trên ClipItem, khóa trục Track, Shuffle đảo cảnh thông minh và Ripple Pack Track 0.',
+      'Timeline đa tầng viết trên QGraphicsView với con trỏ cắt mép trái/phải trực tiếp trên ClipItem, ghim Tack trên thước đo, nhãn Motif/Diff, Shuffle đảo cảnh và Ripple Pack Track 0.',
     code: timelineWidgetSrc,
   },
   {
@@ -64,7 +64,7 @@ export const PYTHON_MODULES: PythonSourceModule[] = [
     role: 'Backend FFmpeg Render & Multi-Track Audio Mix',
     linesCount: lineLabel(ffmpegEngineSrc),
     description:
-      'Engine dựng lệnh FFmpeg thực tế: giữ đúng tỷ lệ (16:9/9:16/1:1/4:3/3:4), đặt -t chuẩn theo tốc độ setpts/atempo, trộn nhiều luồng âm thanh (amix) và đốt phụ đề SRT UTF-8.',
+      'Engine dựng lệnh FFmpeg thực tế: giữ đúng tỷ lệ (16:9/9:16/1:1/4:3/3:4), CFR -vsync cfr, trộn âm thanh -14 LUFS, Motif metrics, FFprobe verify, Timeline Diff và đốt phụ đề SRT UTF-8.',
     code: ffmpegEngineSrc,
   },
   {
@@ -91,7 +91,7 @@ export const PYTHON_MODULES: PythonSourceModule[] = [
     role: 'Tầng 2: C# .NET CLI Host & Self-Test',
     linesCount: lineLabel(csProgramSrc),
     description:
-      'Ứng dụng CLI .NET thực thi kiểm định dự án JSON, chạy FFmpeg dry-run, xuất YouTube Chapters và chạy suite --self-test.',
+      'Ứng dụng CLI .NET hỗ trợ --validate, --ffmpeg-dry, --export-edl, --chapters, --diff, --balance-captions, --ffprobe, --probe-native và --self-test.',
     code: csProgramSrc,
   },
   {

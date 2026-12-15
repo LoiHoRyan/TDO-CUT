@@ -14,7 +14,7 @@ export interface TemplateArtConfig {
   totalScenes?: number;
 }
 
-function parseHexStops(gradient: string): [string, string, string] {
+export function parseHexStops(gradient: string): [string, string, string] {
   const matches = gradient.match(/#[0-9A-Fa-f]{6}/g) || [];
   const c1 = matches[0] || '#00CAE0';
   const c2 = matches[1] || '#1E1B4B';

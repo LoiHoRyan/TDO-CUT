@@ -332,3 +332,21 @@ test('applyPipRoundedCornerClip and drawPipBorderOutline clamp border width and 
   assert.ok(calls.includes('rect:10,20,80,40'));
   assert.ok(calls.includes('stroke'));
 });
+
+test('anamorphic_flare, vhs_tracking and film_gate produce distinct CSS filters and camera transforms', () => {
+  const flareFilter = buildClipCanvasFilterString(makeClip({ visualEffect: 'anamorphic_flare' }));
+  const vhsFilter = buildClipCanvasFilterString(makeClip({ visualEffect: 'vhs_tracking' }));
+  const gateFilter = buildClipCanvasFilterString(makeClip({ visualEffect: 'film_gate' }));
+
+  assert.match(flareFilter, /saturate\(116%\)/);
+  assert.match(vhsFilter, /hue-rotate\(-6deg\)/);
+  assert.match(gateFilter, /sepia\(14%\)/);
+
+  const flareCam = computeVisualEffectCameraTransform('anamorphic_flare', 1.2, 0.5, 4.0, 1920, 1080);
+  const vhsCam = computeVisualEffectCameraTransform('vhs_tracking', 1.2, 0.5, 4.0, 1920, 1080);
+  const gateCam = computeVisualEffectCameraTransform('film_gate', 1.2, 0.5, 4.0, 1920, 1080);
+
+  assert.ok(flareCam.scaleMult > 1.03);
+  assert.ok(Math.abs(vhsCam.offsetX) > 0);
+  assert.ok(gateCam.scaleMult > 1.04);
+});

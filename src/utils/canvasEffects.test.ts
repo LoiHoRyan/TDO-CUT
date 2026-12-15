@@ -15,6 +15,8 @@ import {
   computeSplitCompareClipRect,
   computeStabilizeCropScale,
   clampPipCornerRadius,
+  applyPipRoundedCornerClip,
+  drawPipBorderOutline,
   generateWaveformPeaksFromChannelData,
 } from './canvasEffects.ts';
 import type { GlobalAdjustmentLayer, TimelineClip } from './timelineEngine.ts';
@@ -300,4 +302,33 @@ test('clampPipCornerRadius & generateWaveformPeaksFromChannelData normalize boun
   assert.equal(peaks.length, 8);
   assert.ok(peaks[6] > peaks[1], 'Higher energy tail produces larger peak bar');
   assert.equal(peaks[7], 1, 'Peak bin normalizes cleanly to 1.0');
+});
+
+test('applyPipRoundedCornerClip and drawPipBorderOutline clamp border width and radius cleanly', () => {
+  const calls: string[] = [];
+  const mockCtx = {
+    strokeStyle: '',
+    lineWidth: 0,
+    save: () => calls.push('save'),
+    restore: () => calls.push('restore'),
+    beginPath: () => calls.push('beginPath'),
+    clip: () => calls.push('clip'),
+    stroke: () => calls.push('stroke'),
+    rect: (...args: number[]) => calls.push(`rect:${args.join(',')}`),
+    roundRect: (...args: number[]) => calls.push(`roundRect:${args.join(',')}`),
+  } as unknown as CanvasRenderingContext2D;
+
+  applyPipRoundedCornerClip(mockCtx, 0, 0, 100, 60, 0);
+  assert.equal(calls.length, 0, 'Radius <= 0.5 skips clip path');
+
+  applyPipRoundedCornerClip(mockCtx, 0, 0, 100, 60, 50);
+  assert.ok(calls.includes('roundRect:0,0,100,60,30'), 'Radius clamps to min(w,h)/2 = 30');
+  assert.ok(calls.includes('clip'));
+
+  calls.length = 0;
+  drawPipBorderOutline(mockCtx, 10, 20, 80, 40, 0, 99, '#00CAE0');
+  assert.equal(mockCtx.lineWidth, 24, 'Border width clamps at max 24px');
+  assert.equal(mockCtx.strokeStyle, '#00CAE0');
+  assert.ok(calls.includes('rect:10,20,80,40'));
+  assert.ok(calls.includes('stroke'));
 });

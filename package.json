@@ -9,7 +9,7 @@
     "start": "node server.ts",
     "mcp": "tsx mcp/tdocut_mcp_server.ts",
     "preview": "vite preview",
-    "test": "tsx --test src/utils/timelineEngine.test.ts src/utils/canvasEffects.test.ts src/utils/storageSafety.test.ts src/utils/gifEncoder.test.ts src/utils/whisperAutoCaptions.test.ts src/utils/projectDatabase.test.ts src/utils/soundCueEngine.test.ts src/utils/timelineDiff.test.ts src/utils/motifRenderer.test.ts src/utils/aiAgentEngine.test.ts mcp/tdocut_mcp_server.test.ts src/utils/exportDiagnostics.test.ts",
+    "test": "tsx --test src/utils/timelineEngine.test.ts src/utils/canvasEffects.test.ts src/utils/storageSafety.test.ts src/utils/gifEncoder.test.ts src/utils/whisperAutoCaptions.test.ts src/utils/projectDatabase.test.ts src/utils/soundCueEngine.test.ts src/utils/timelineDiff.test.ts src/utils/motifRenderer.test.ts src/utils/aiAgentEngine.test.ts mcp/tdocut_mcp_server.test.ts src/utils/exportDiagnostics.test.ts src/utils/textStylePresets.test.ts src/utils/templateArtwork.test.ts",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit"
   },

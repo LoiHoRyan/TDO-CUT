@@ -30,8 +30,21 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
 
   try {
     const body = await readJsonBody<TranscribeRequestBody>(req, 8 * 1024 * 1024);
-    const provider = String(body?.provider || 'groq').toLowerCase();
-    const apiKey = String(body?.apiKey || '').trim();
+    const requestedProvider = body?.provider ? String(body.provider).toLowerCase() : '';
+    const envGroq = (process.env.GROQ_API_KEY || '').trim();
+    const envGemini = (process.env.GEMINI_API_KEY || '').trim();
+    const envOpenai = (process.env.OPENAI_API_KEY || '').trim();
+
+    let provider = requestedProvider || (envGroq ? 'groq' : envGemini ? 'gemini' : envOpenai ? 'openai' : 'groq');
+    let apiKey = String(body?.apiKey || '').trim();
+    if (!apiKey) {
+      if (provider === 'groq' && envGroq) apiKey = envGroq;
+      else if (provider === 'gemini' && envGemini) apiKey = envGemini;
+      else if (provider === 'openai' && envOpenai) apiKey = envOpenai;
+      else if (envGroq) { provider = 'groq'; apiKey = envGroq; }
+      else if (envGemini) { provider = 'gemini'; apiKey = envGemini; }
+      else if (envOpenai) { provider = 'openai'; apiKey = envOpenai; }
+    }
     const audioBase64 = String(body?.audioBase64 || '').trim();
     const mimeType = String(body?.mimeType || 'audio/wav');
     const langIso = normalizeIso6391(body?.language);

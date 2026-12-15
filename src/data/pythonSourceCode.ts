@@ -19,13 +19,15 @@ const lineLabel = (src: string) => `${src.split(/\r?\n/).length} lines`;
 
 export const ARCHITECTURE_DIAGRAM = `TDO_CUT_Studio/ (Kiến trúc Lai Đa Ngôn Ngữ — Web SPA + Native Companion)
 ├── native/cpp/                         # [TẦNG 1: C++20 CORE ENGINE — Shared Library ABI]
-│   ├── tdocut_core_engine.cpp          # Histogram Scene-Cut, Chroma Key RGBA, .cube 3D LUT Parser, RMS dBFS
-│   └── CMakeLists.txt                  # Build chuẩn CMake C++20 Shared Library (.dll / .so / .dylib)
+│   ├── tdocut_core_engine.hpp          # Header C ABI đầy đủ (structs + 24 exported extern "C" kernels)
+│   ├── tdocut_core_engine.cpp          # Histogram Scene-Cut, Chroma Key, Color Grade, Box Blur/Sharpen, Full .cube 3D LUT, Stereo Biquad EQ
+│   ├── tdocut_cpp_selftest.cpp         # Bộ kiểm thử C++20 native assertions (LUT trilinear, Stereo EQ, Blur/Sharpen, Color Grade)
+│   └── CMakeLists.txt                  # Build chuẩn CMake C++20 Shared Library (.dll / .so / .dylib) + CTest
 │
 ├── native/csharp/                      # [TẦNG 2: C# .NET P/INVOKE BRIDGE & BATCH VALIDATOR]
 │   ├── TdoCutHost.csproj               # .NET Console/Host Bridge không phụ thuộc ngoài
-│   ├── HybridUiBridge.cs               # Interop ABI khớp 1:1 với C++, Project JSON Validator & FFmpeg Args
-│   └── Program.cs                      # CLI --validate / --ffmpeg-dry / --probe-native
+│   ├── HybridUiBridge.cs               # Interop ABI khớp 1:1 với C++, Project JSON Validator, FCPXML & FFmpeg Args
+│   └── Program.cs                      # CLI --validate / --ffmpeg-dry / --export-fcpxml / --inspect / --probe-native
 │
 ├── src/                                # [WEB NATIVE UI — Vite + React + TypeScript + WebCodecs]
 │   ├── App.tsx                         # Workspace 4 vùng, Undo/Redo History, Color Wheels & Curves
@@ -34,7 +36,8 @@ export const ARCHITECTURE_DIAGRAM = `TDO_CUT_Studio/ (Kiến trúc Lai Đa Ngôn
 │   └── components/ExportVideoModal.tsx # WebCodecs Offline Export + mp4-muxer + OfflineAudioContext
 │
 └── python_src/                         # [TẦNG 3: PYTHON PYQT6 & FFMPEG AUTOMATION SUITE]
-    ├── ffmpeg_engine.py                # Multi-track video/audio amix, setpts, EQ, SRT subtitle burn-in
+    ├── ffmpeg_engine.py                # Multi-track video/audio amix, setpts, atempo chain, EQ, SRT subtitle burn-in
+    ├── studio_cli_bridge.py            # Headless JSON CLI (probe, scene-cut, beat-detect, transcribe, tts, render)
     ├── ui_main_window.py               # PyQt6 QMediaPlayer Workstation + Real AsyncTaskWorker
     ├── timeline_widget.py              # QGraphicsView Multi-track Timeline + Edge Trim Handles
     └── requirements.txt`;
@@ -73,7 +76,7 @@ export const PYTHON_MODULES: PythonSourceModule[] = [
     role: 'Tầng 1: C++20 Core Engine (ABI extern "C")',
     linesCount: lineLabel(cppCoreEngineSrc),
     description:
-      'Thư viện chia sẻ C++20 triển khai phát hiện chuyển cảnh Histogram 64-bin, tách nền Chroma Key RGBA, đọc LUT .cube và tính RMS Audio dBFS.',
+      'Thư viện chia sẻ C++20 triển khai Histogram Scene-Cut, Chroma Key RGBA, Color Grade RGBA, Separable Box Blur & Unsharp Sharpen, Full .cube 3D LUT trilinear interpolation, Stereo/Multichannel 3-Band Biquad EQ, Grain/Feather và RMS Audio dBFS.',
     code: cppCoreEngineSrc,
   },
   {

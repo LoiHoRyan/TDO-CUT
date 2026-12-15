@@ -4160,6 +4160,32 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
               >
                 <span>{language === 'en' ? '⚡ Reset Speed (1.0x)' : '⚡ Khôi phục tốc độ gốc (1.0x)'}</span>
               </button>
+              <div className="px-3 py-1.5 flex items-center justify-between gap-2">
+                <span className="text-[10px] text-[#9CA3AF]">
+                  {language === 'en' ? 'Tag:' : 'Nhãn màu:'}
+                </span>
+                <div className="flex items-center gap-1">
+                  {['#0D9488', '#D97706', '#7C3AED', '#E11D48', '#2563EB', '#475569'].map((swatch) => (
+                    <button
+                      key={swatch}
+                      type="button"
+                      onClick={() => {
+                        onUpdateClipQuickFields(
+                          contextMenu.clip.id,
+                          { colorHex: swatch },
+                          `clip:${contextMenu.clip.id}:color-tag`
+                        );
+                        setContextMenu(null);
+                      }}
+                      style={{ backgroundColor: swatch }}
+                      title={`Đổi màu thẻ clip (${swatch})`}
+                      className={`w-3.5 h-3.5 rounded-full cursor-pointer border ${
+                        contextMenu.clip.colorHex === swatch ? 'border-white scale-115' : 'border-black/40'
+                      }`}
+                    />
+                  ))}
+                </div>
+              </div>
             </>
           )}
         </div>

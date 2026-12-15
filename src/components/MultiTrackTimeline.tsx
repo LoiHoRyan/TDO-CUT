@@ -576,6 +576,36 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
     });
   };
 
+  const renderClipFadeRamps = (clip: TimelineClip, clipWidthPx: number) => {
+    const fadeInPx = Math.min(clipWidthPx * 0.45, Math.max(0, clip.fadeIn || 0) * pixelsPerSecond);
+    const fadeOutPx = Math.min(clipWidthPx * 0.45, Math.max(0, clip.fadeOut || 0) * pixelsPerSecond);
+    if (fadeInPx < 3 && fadeOutPx < 3) return null;
+    return (
+      <>
+        {fadeInPx >= 3 && (
+          <div
+            style={{
+              width: `${fadeInPx}px`,
+              background:
+                'linear-gradient(to bottom right, rgba(0, 0, 0, 0.55) 49%, transparent 51%)',
+            }}
+            className="absolute left-0 top-0 bottom-0 pointer-events-none z-15"
+          />
+        )}
+        {fadeOutPx >= 3 && (
+          <div
+            style={{
+              width: `${fadeOutPx}px`,
+              background:
+                'linear-gradient(to bottom left, rgba(0, 0, 0, 0.55) 49%, transparent 51%)',
+            }}
+            className="absolute right-0 top-0 bottom-0 pointer-events-none z-15"
+          />
+        )}
+      </>
+    );
+  };
+
   const effectiveSelectedIds =
     selectedClipIds.length > 0
       ? selectedClipIds
@@ -2751,7 +2781,9 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
 
                             {/* Audio Clip Dense Vertical Amplitude Waveform Bars (Fixed 3px pitch, never stretches apart) */}
                             {isAudio && (
-                              <div
+                              <>
+                                {renderClipFadeRamps(clip, widthPx)}
+                                <div
                                 data-testid="clip-waveform-bars"
                                 data-clip-volume={clip.muted || isMuted ? 0 : clip.volume ?? 100}
                                 style={
@@ -2779,7 +2811,8 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
                                     }`}
                                   />
                                 ))}
-                              </div>
+                                </div>
+                              </>
                             )}
 
                             {/* PIP Video Clip Mini Audio Amplitude Waveform Strip (Fixed 3px pitch) */}
@@ -3099,6 +3132,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
                             </div>
 
                             {/* Keyframe diamonds ◇ */}
+                            {renderClipFadeRamps(clip, widthPx)}
                             {renderKeyframeDiamonds(clip)}
                           </div>
 

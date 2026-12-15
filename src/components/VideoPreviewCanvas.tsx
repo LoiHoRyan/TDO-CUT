@@ -52,7 +52,113 @@ import {
   applyPipRoundedCornerClip,
   drawPipBorderOutline,
 } from '../utils/canvasEffects';
-import { webAudioEngine } from '../utils/webAudioSynthesizer';
+import { webAudioEngine, connectAudioDspChain } from '../utils/webAudioSynthesizer';
+
+interface MediaElementDspEntry {
+  ctx: AudioContext;
+  source: MediaElementAudioSourceNode;
+  lastKey: string;
+  cleanup?: () => void;
+}
+
+const mediaElementDspNodes = new WeakMap<HTMLMediaElement, MediaElementDspEntry>();
+let sharedPreviewAudioCtx: AudioContext | null = null;
+
+function getSharedPreviewAudioCtx(): AudioContext | null {
+  if (typeof window === 'undefined') return null;
+  if (!sharedPreviewAudioCtx) {
+    const Ctor = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!Ctor) return null;
+    try {
+      sharedPreviewAudioCtx = new Ctor();
+    } catch {
+      return null;
+    }
+  }
+  return sharedPreviewAudioCtx;
+}
+
+function isSameOriginOrLocalMediaUrl(url: string): boolean {
+  if (!url) return false;
+  if (url.startsWith('blob:') || url.startsWith('data:') || url.startsWith('/')) return true;
+  if (typeof window !== 'undefined' && url.startsWith(window.location.origin)) return true;
+  return false;
+}
+
+function syncMediaElementDspChain(
+  el: HTMLMediaElement,
+  clip: TimelineClip | null | undefined,
+  isPlayingNow: boolean
+): void {
+  const eqLow = clip?.eqLowDb ?? 0;
+  const eqMid = clip?.eqMidDb ?? 0;
+  const eqHigh = clip?.eqHighDb ?? 0;
+  const noiseReduction = Boolean(clip?.noiseReduction);
+  const enhanceVoice = Boolean(clip?.enhanceVoice);
+  const vocalIsolation = clip?.vocalIsolation || 'off';
+  const voiceEffect = clip?.voiceEffect || clip?.voiceChanger || 'none';
+  const hasDsp =
+    Math.abs(eqLow) >= 0.25 ||
+    Math.abs(eqMid) >= 0.25 ||
+    Math.abs(eqHigh) >= 0.25 ||
+    noiseReduction ||
+    enhanceVoice ||
+    (vocalIsolation !== 'off' && vocalIsolation !== 'none') ||
+    voiceEffect !== 'none';
+
+  let entry = mediaElementDspNodes.get(el);
+  if (!entry) {
+    if (!hasDsp) return;
+    if (!isSameOriginOrLocalMediaUrl(el.currentSrc || el.src)) return;
+    const ctx = getSharedPreviewAudioCtx();
+    if (!ctx) return;
+    try {
+      const source = ctx.createMediaElementSource(el);
+      source.connect(ctx.destination);
+      entry = { ctx, source, lastKey: 'bypass' };
+      mediaElementDspNodes.set(el, entry);
+    } catch {
+      return;
+    }
+  }
+
+  if (isPlayingNow && entry.ctx.state === 'suspended') {
+    entry.ctx.resume().catch(() => {});
+  }
+
+  const nextKey = `${eqLow}|${eqMid}|${eqHigh}|${noiseReduction}|${enhanceVoice}|${vocalIsolation}|${voiceEffect}|${hasDsp}`;
+  if (entry.lastKey === nextKey) return;
+
+  try {
+    entry.cleanup?.();
+    entry.source.disconnect();
+    if (hasDsp) {
+      const res = connectAudioDspChain(entry.ctx, entry.source, entry.ctx.destination, {
+        eqLowDb: eqLow,
+        eqMidDb: eqMid,
+        eqHighDb: eqHigh,
+        noiseReduction,
+        enhanceVoice,
+        vocalIsolation,
+        voiceEffect,
+      });
+      entry.cleanup = res.cleanup;
+    } else {
+      entry.source.connect(entry.ctx.destination);
+      entry.cleanup = undefined;
+    }
+    entry.lastKey = nextKey;
+  } catch {
+    try {
+      entry.source.disconnect();
+      entry.source.connect(entry.ctx.destination);
+    } catch {
+      // Ignore fallback disconnect errors
+    }
+    entry.cleanup = undefined;
+    entry.lastKey = 'bypass';
+  }
+}
 
 const flagCanvasImageCache: Record<string, HTMLImageElement> = {};
 function getOrCreateFlagCanvasImage(
@@ -725,6 +831,7 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
     const isTrack0Muted = Boolean(effectiveTrackMutedMap[activeVideoClip.trackIndex] ?? videoTrackMuted);
     vid.muted = Boolean(isTrack0Muted || activeVideoClip.muted || vol <= 0.001 || isFrozen);
     vid.volume = Math.max(0, Math.min(1, vol));
+    syncMediaElementDspChain(vid, activeVideoClip, isPlaying && !vid.muted);
     if (isPlaying && !vid.muted) {
       const envPulse = 0.65 + 0.35 * Math.abs(Math.sin(playheadSec * 9.5));
       webAudioEngine.reportExternalAudioLevel(Math.round(Math.min(100, vol * 78 * envPulse)));
@@ -813,6 +920,7 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
     const duckGuides = activeSubtitleClip ? [...activeClipsAtPlayhead, activeSubtitleClip] : activeClipsAtPlayhead;
     vol *= computeAutoDuckingGainAtTime(activeAudioClip, playheadSec, duckGuides);
     aud.volume = Math.max(0, Math.min(1, vol));
+    syncMediaElementDspChain(aud, activeAudioClip, isPlaying && !aud.muted);
     if (isPlaying && !aud.muted && vol > 0.01) {
       const envPulse = 0.65 + 0.35 * Math.abs(Math.cos(playheadSec * 11.2));
       webAudioEngine.reportExternalAudioLevel(Math.round(vol * 82 * envPulse));

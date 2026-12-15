@@ -48,6 +48,7 @@ import {
   pruneOrphanedMediaBlobs,
   clearMediaBlobCache,
 } from '../utils/projectDatabase';
+import { renderTemplateSceneDataUrl } from '../utils/templateArtwork';
 
 export type HomeQuickToolId =
   | 'long_to_shorts'
@@ -598,26 +599,49 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                 <div
                   key={tpl.id}
                   onClick={() => handleApplyTemplate(tpl)}
-                  className="group bg-[#161820] border border-[#272A36] hover:border-[#00CAE0] rounded-xl overflow-hidden cursor-pointer transition-all flex flex-col justify-between"
+                  className="group bg-[#14161E] border border-[#272A36] hover:border-[#00CAE0] rounded-xl overflow-hidden cursor-pointer transition-all flex flex-col justify-between shadow-sm hover:shadow-[#00CAE0]/10"
                 >
                   <div
                     data-keep-white-text="true"
-                    style={{ background: tpl.gradient }}
-                    className="h-32 p-3.5 flex flex-col justify-between relative"
+                    className="h-36 p-3.5 flex flex-col justify-between relative overflow-hidden bg-[#0B0D14]"
                   >
-                    <div className="flex items-center justify-between">
-                      <span className="px-2 py-0.5 text-[10px] font-extrabold bg-black/70 text-[#00CAE0] rounded">
+                    {/* Layered Ambient Backdrop + Architectural Grid */}
+                    <div
+                      style={{ background: tpl.gradient, opacity: 0.42 }}
+                      className="absolute inset-0 transition-transform duration-300 group-hover:scale-105"
+                    />
+                    <div
+                      className="absolute inset-0 opacity-25 pointer-events-none"
+                      style={{
+                        backgroundImage:
+                          'radial-gradient(rgba(255,255,255,0.28) 1px, transparent 1px)',
+                        backgroundSize: '14px 14px',
+                      }}
+                    />
+                    {/* Mock Inner Frame Silhouette matching 9:16 or 16:9 */}
+                    <div
+                      className={`absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 rounded-lg border border-white/25 bg-black/35 backdrop-blur-[1px] pointer-events-none flex flex-col items-center justify-end p-1.5 ${
+                        tpl.aspectRatio === '9:16' ? 'w-14 h-24' : 'w-32 h-20'
+                      }`}
+                    >
+                      <div className="w-full h-1.5 rounded-full bg-[#00CAE0]/70 mb-1" />
+                      <div className="w-3/4 h-1 rounded-full bg-white/60" />
+                    </div>
+                    <div className="relative z-10 flex items-center justify-between">
+                      <span className="px-2 py-0.5 text-[10px] font-bold tracking-wider bg-black/75 border border-[#00CAE0]/40 text-[#00CAE0] rounded-md">
                         {tpl.badgeText}
                       </span>
-                      <span className="px-1.5 py-0.5 text-[10px] font-mono bg-black/60 text-white rounded">
+                      <span className="px-1.5 py-0.5 text-[10px] font-mono bg-black/70 text-white/90 rounded border border-white/10">
                         {tpl.aspectRatio}
                       </span>
                     </div>
-                    <div className="text-xs font-bold text-white drop-shadow">
-                      {isEn ? tpl.titleEn : tpl.titleVi}
+                    <div className="relative z-10 pt-4 bg-gradient-to-t from-black/85 via-black/45 to-transparent -mx-3.5 -mb-3.5 px-3.5 pb-2.5">
+                      <div className="text-[12px] font-semibold text-white leading-snug line-clamp-2">
+                        {isEn ? tpl.titleEn : tpl.titleVi}
+                      </div>
                     </div>
                   </div>
-                  <div className="p-3 flex items-center justify-between bg-[#181A22]">
+                  <div className="p-3 flex items-center justify-between bg-[#181A22] border-t border-white/5">
                     <div className="text-[11px] text-[#9CA3AF]">
                       {isEn ? tpl.categoryEn : tpl.categoryVi} · {tpl.clipsCount} clips · {tpl.durationSec}s
                     </div>
@@ -857,40 +881,19 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                 <button
                   type="button"
                   onClick={() => {
-                    const cw = posterRatio === '9:16' ? 1080 : posterRatio === '1:1' ? 1080 : 1920;
-                    const ch = posterRatio === '9:16' ? 1920 : posterRatio === '1:1' ? 1080 : 1080;
-                    const cvs = document.createElement('canvas');
-                    cvs.width = cw;
-                    cvs.height = ch;
-                    const ctx = cvs.getContext('2d');
-                    if (!ctx) return;
-                    const colors = posterGradient.match(/#[0-9A-Fa-f]{6}/g) || ['#00CAE0', '#1E1B4B', '#7000FF'];
-                    const grad = ctx.createLinearGradient(0, 0, cw, ch);
-                    grad.addColorStop(0, colors[0] || '#00CAE0');
-                    grad.addColorStop(0.55, colors[1] || '#1E1B4B');
-                    grad.addColorStop(1, colors[2] || colors[0] || '#7000FF');
-                    ctx.fillStyle = grad;
-                    ctx.fillRect(0, 0, cw, ch);
-                    const fSize = Math.round(Math.min(cw, ch) * 0.072);
-                    ctx.font = `900 ${fSize}px "Plus Jakarta Sans", sans-serif`;
-                    ctx.textAlign = 'center';
-                    ctx.textBaseline = 'middle';
-                    const textW = Math.min(cw * 0.88, ctx.measureText(posterHeadline).width + fSize * 1.2);
-                    ctx.fillStyle = 'rgba(0,0,0,0.55)';
-                    ctx.beginPath();
-                    ctx.roundRect((cw - textW) / 2, ch / 2 - fSize * 0.9, textW, fSize * 1.8, 18);
-                    ctx.fill();
-                    ctx.fillStyle = '#FFFFFF';
-                    ctx.fillText(posterHeadline, cw / 2, ch / 2, cw * 0.84);
-                    cvs.toBlob((b) => {
-                      if (!b) return;
-                      const u = URL.createObjectURL(b);
-                      const a = document.createElement('a');
-                      a.href = u;
-                      a.download = `TDO_CUT_Poster_${posterRatio.replace(':', 'x')}.png`;
-                      a.click();
-                      setTimeout(() => URL.revokeObjectURL(u), 2000);
-                    }, 'image/png');
+                    const dataUrl = renderTemplateSceneDataUrl({
+                      id: 'poster',
+                      gradient: posterGradient,
+                      badgeText: 'TDO CUT COVER',
+                      aspectRatio: posterRatio,
+                      title: posterHeadline || 'TDO CUT',
+                      subtitle: `${posterRatio} STUDIO EDITION`,
+                    });
+                    if (!dataUrl) return;
+                    const a = document.createElement('a');
+                    a.href = dataUrl;
+                    a.download = `TDO_CUT_Poster_${posterRatio.replace(':', 'x')}.png`;
+                    a.click();
                   }}
                   className="px-3 py-2 bg-[#232532] hover:bg-[#2E3142] text-white border border-[#343848] font-bold text-xs rounded-md flex items-center gap-1 cursor-pointer"
                 >

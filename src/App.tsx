@@ -203,6 +203,12 @@ import {
   StoredProject,
 } from './utils/projectDatabase';
 import { renderTemplateSceneDataUrl } from './utils/templateArtwork';
+import {
+  STUDIO_FONT_CATALOG,
+  TEXT_COLOR_SWATCHES,
+  TEXT_BUBBLE_PRESETS,
+  TEXT_TYPOGRAPHY_STYLES,
+} from './utils/textStylePresets';
 
 const INITIAL_CLIPS: TimelineClip[] = [];
 
@@ -8091,9 +8097,230 @@ export default function App() {
                           className="py-2 px-2 bg-[#25252E] hover:bg-[#30303C] text-white border border-[#383846] font-medium rounded flex items-center justify-center gap-1 cursor-pointer"
                         >
                           <FileText className="w-3.5 h-3.5 text-[#00CAE0]" />
-                          <span>Nhập file .SRT</span>
+                        <span>Nhập file .SRT</span>
                         </button>
                       </div>
+
+                      {/* Inline Font, Color, Style & Speech Bubble Customizer */}
+                      {(() => {
+                        const activeTextClip =
+                          clips.find(
+                            (c) =>
+                              c.id === selectedClipId &&
+                              (c.trackIndex === 2 || Boolean(c.subtitleText))
+                          ) ||
+                          clips.find((c) => c.trackIndex === 2 || Boolean(c.subtitleText));
+
+                        const applyOrCreateTextPatch = (patch: Partial<TimelineClip>, fallbackText?: string) => {
+                          if (activeTextClip) {
+                            commitClips((prev) =>
+                              prev.map((c) =>
+                                c.id === activeTextClip.id ? { ...c, ...patch } : c
+                              )
+                            );
+                            setSelectedClipId(activeTextClip.id);
+                            setSelectedClipIds([activeTextClip.id]);
+                            setInspectorMode('clip');
+                          } else {
+                            const newId = `txt-${Date.now()}`;
+                            commitClips((prev) => [
+                              ...prev,
+                              {
+                                id: newId,
+                                name: fallbackText || 'Văn bản mới',
+                                filePath: '',
+                                trackIndex: 2,
+                                startTime: playheadSec,
+                                duration: 4.0,
+                                sourceIn: 0,
+                                speed: 1,
+                                volume: 0,
+                                flipH: false,
+                                cropRatio: 1,
+                                subtitleText: fallbackText || 'Nhập chữ của bạn...',
+                                fontSize: resolveDefaultTextFontSizeByAspectRatio(aspectRatio),
+                                textColor: '#FFFFFF',
+                                textStrokeColor: '#000000',
+                                textStrokeWidth: 2,
+                                colorHex: '#A45A49',
+                                ...patch,
+                              },
+                            ]);
+                            setSelectedClipId(newId);
+                            setSelectedClipIds([newId]);
+                            setInspectorMode('clip');
+                          }
+                        };
+
+                        return (
+                          <div
+                            data-no-marquee="true"
+                            className="p-2.5 rounded-lg bg-[#1A1B23] border border-[#2D303D] space-y-2.5"
+                          >
+                            <div className="flex items-center justify-between">
+                              <span className="text-[11px] font-bold text-[#00CAE0]">
+                                Tùy chỉnh Phông, Màu &amp; Bong bóng Chữ
+                              </span>
+                              <span className="text-[10px] text-[#71717A] font-mono">
+                                {activeTextClip ? activeTextClip.name.slice(0, 14) : 'Tạo mới khi chọn'}
+                              </span>
+                            </div>
+
+                            {/* Font & Size Row */}
+                            <div className="flex items-center gap-1.5">
+                              <select
+                                aria-label="Chọn phông chữ nhanh"
+                                value={activeTextClip?.fontFamily || STUDIO_FONT_CATALOG[0].cssFamily}
+                                onChange={(e) => applyOrCreateTextPatch({ fontFamily: e.target.value })}
+                                className="flex-1 min-w-0 bg-[#111218] border border-[#303341] rounded px-2 py-1 text-[11px] text-white cursor-pointer"
+                              >
+                                {STUDIO_FONT_CATALOG.map((f) => (
+                                  <option key={f.id} value={f.cssFamily}>
+                                    {f.label} ({f.tag})
+                                  </option>
+                                ))}
+                              </select>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  applyOrCreateTextPatch({
+                                    textBold: !(activeTextClip?.textBold ?? true),
+                                  })
+                                }
+                                className={`px-2 py-1 rounded border text-[11px] font-bold cursor-pointer ${
+                                  activeTextClip?.textBold
+                                    ? 'bg-[#00CAE0]/20 border-[#00CAE0] text-[#00CAE0]'
+                                    : 'bg-[#111218] border-[#303341] text-[#A1A1AA]'
+                                }`}
+                                title="In đậm (Bold)"
+                              >
+                                B
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  applyOrCreateTextPatch({
+                                    textItalic: !activeTextClip?.textItalic,
+                                  })
+                                }
+                                className={`px-2 py-1 rounded border text-[11px] italic font-serif cursor-pointer ${
+                                  activeTextClip?.textItalic
+                                    ? 'bg-[#00CAE0]/20 border-[#00CAE0] text-[#00CAE0]'
+                                    : 'bg-[#111218] border-[#303341] text-[#A1A1AA]'
+                                }`}
+                                title="In nghiêng (Italic)"
+                              >
+                                I
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  applyOrCreateTextPatch({
+                                    textShadow: !(activeTextClip?.textShadow ?? true),
+                                  })
+                                }
+                                className={`px-2 py-1 rounded border text-[10px] font-semibold cursor-pointer ${
+                                  activeTextClip?.textShadow
+                                    ? 'bg-[#00CAE0]/20 border-[#00CAE0] text-[#00CAE0]'
+                                    : 'bg-[#111218] border-[#303341] text-[#A1A1AA]'
+                                }`}
+                                title="Đổ bóng chữ"
+                              >
+                                S
+                              </button>
+                            </div>
+
+                            {/* Color Swatches */}
+                            <div className="flex items-center justify-between gap-1.5">
+                              <span className="text-[10.5px] text-[#9CA3AF] shrink-0">Màu:</span>
+                              <div className="flex items-center gap-1 flex-wrap flex-1">
+                                {TEXT_COLOR_SWATCHES.map((hex) => (
+                                  <button
+                                    key={hex}
+                                    type="button"
+                                    aria-label={`Chọn màu chữ ${hex}`}
+                                    onClick={() => applyOrCreateTextPatch({ textColor: hex })}
+                                    style={{ backgroundColor: hex }}
+                                    className={`w-4 h-4 rounded-full border cursor-pointer transition-transform hover:scale-110 ${
+                                      (activeTextClip?.textColor || '').toUpperCase() === hex
+                                        ? 'border-[#00CAE0] ring-2 ring-[#00CAE0]/40'
+                                        : 'border-white/25'
+                                    }`}
+                                  />
+                                ))}
+                              </div>
+                            </div>
+
+                            {/* Speech Bubbles Grid */}
+                            <div className="space-y-1">
+                              <div className="text-[10.5px] text-[#9CA3AF]">Hiệu ứng Bong bóng (Bubbles):</div>
+                              <div className="grid grid-cols-4 gap-1">
+                                {TEXT_BUBBLE_PRESETS.map((b) => (
+                                  <button
+                                    key={b.id}
+                                    type="button"
+                                    onClick={() =>
+                                      applyOrCreateTextPatch(
+                                        {
+                                          textBgColor: b.textBgColor,
+                                          textColor: b.textColor,
+                                          textStrokeColor: b.textStrokeColor,
+                                          textStrokeWidth: b.textStrokeWidth,
+                                        },
+                                        b.labelVi
+                                      )
+                                    }
+                                    title={b.labelVi}
+                                    style={{
+                                      backgroundColor: b.textBgColor || '#14151C',
+                                      color: b.textColor,
+                                      borderColor:
+                                        (activeTextClip?.textBgColor || '') === b.textBgColor
+                                          ? '#00CAE0'
+                                          : b.previewBorder,
+                                    }}
+                                    className="px-1.5 py-1 rounded border text-[9.5px] font-bold truncate cursor-pointer text-center"
+                                  >
+                                    Aa
+                                  </button>
+                                ))}
+                              </div>
+                            </div>
+
+                            {/* Typography Styles Showcase */}
+                            <div className="space-y-1">
+                              <div className="text-[10.5px] text-[#9CA3AF]">Kiểu chữ nghệ thuật:</div>
+                              <div className="grid grid-cols-2 gap-1.5">
+                                {TEXT_TYPOGRAPHY_STYLES.map((st) => (
+                                  <button
+                                    key={st.id}
+                                    type="button"
+                                    onClick={() => applyOrCreateTextPatch(st.patch, st.sampleText)}
+                                    className="p-1.5 rounded border border-[#2C2F3D] hover:border-[#00CAE0] bg-[#121319] text-center cursor-pointer transition-colors"
+                                  >
+                                    <div
+                                      style={{
+                                        fontFamily: st.patch.fontFamily,
+                                        color: st.patch.textColor,
+                                        backgroundColor: st.patch.textBgColor || 'transparent',
+                                        textShadow: st.patch.textShadowColor
+                                          ? `0 1px 4px ${st.patch.textShadowColor}`
+                                          : undefined,
+                                      }}
+                                      className="text-[11px] font-bold truncate px-1 rounded"
+                                    >
+                                      {st.sampleText}
+                                    </div>
+                                    <div className="text-[9px] text-[#71717A] truncate mt-0.5">
+                                      {st.labelVi}
+                                    </div>
+                                  </button>
+                                ))}
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      })()}
 
                       <div className="flex items-center justify-between">
                         <span className="font-semibold text-white">
@@ -10087,18 +10314,19 @@ export default function App() {
 
                         <div className="flex items-center justify-between gap-2">
                           <span className="text-[#A1A1AA]">Phông chữ:</span>
-                          <select
-                            value={currentClip.fontFamily || 'Inter, sans-serif'}
-                            onChange={(e) =>
-                              updateSelectedClipProp('fontFamily', e.target.value)
-                            }
-                            className="bg-[#222228] border border-[#30303A] rounded px-2 py-1 text-white"
-                          >
-                            <option value="Inter, sans-serif">Inter Modern (Mặc định)</option>
-                            <option value="Georgia, serif">Georgia Serif (Điện ảnh)</option>
-                            <option value="'Courier New', monospace">Courier Mono (Máy chữ)</option>
-                            <option value="Impact, sans-serif">Impact Viral (TikTok)</option>
-                          </select>
+                            <select
+                              value={currentClip.fontFamily || STUDIO_FONT_CATALOG[0].cssFamily}
+                              onChange={(e) =>
+                                updateSelectedClipProp('fontFamily', e.target.value)
+                              }
+                              className="bg-[#222228] border border-[#30303A] rounded px-2 py-1 text-white"
+                            >
+                              {STUDIO_FONT_CATALOG.map((f) => (
+                                <option key={f.id} value={f.cssFamily}>
+                                  {f.label} ({f.tag})
+                                </option>
+                              ))}
+                            </select>
                         </div>
 
                         <div className="flex items-center justify-between gap-1.5">
@@ -10291,25 +10519,42 @@ export default function App() {
                       <div className="space-y-2.5">
                         <div className="font-semibold text-white">Khung nền Bong bóng (Text Bubble)</div>
                         <div className="grid grid-cols-2 gap-1.5">
-                          {[
-                            { label: 'Không nền', bg: '' },
-                            { label: 'Hộp Đen Mờ', bg: 'rgba(0,0,0,0.65)' },
-                            { label: 'Bong bóng Cyan', bg: '#00CAE0' },
-                            { label: 'Bong bóng Đỏ Viral', bg: '#EF4444' },
-                            { label: 'Nhãn Vàng Cinema', bg: '#F59E0B' },
-                            { label: 'Tím Cyberpunk', bg: '#7C3AED' },
-                          ].map((b) => (
+                          {TEXT_BUBBLE_PRESETS.map((b) => (
                             <button
-                              key={b.label}
+                              key={b.id}
                               type="button"
-                              onClick={() => updateSelectedClipProp('textBgColor', b.bg)}
-                              className={`p-2 rounded border text-left cursor-pointer ${
-                                (currentClip.textBgColor || '') === b.bg
+                              onClick={() => {
+                                commitClips((prev) =>
+                                  prev.map((c) =>
+                                    c.id === currentClip.id
+                                      ? {
+                                          ...c,
+                                          textBgColor: b.textBgColor,
+                                          textColor: b.textColor,
+                                          textStrokeColor: b.textStrokeColor,
+                                          textStrokeWidth: b.textStrokeWidth,
+                                        }
+                                      : c
+                                  )
+                                );
+                              }}
+                              className={`p-2 rounded border text-left cursor-pointer flex items-center justify-between gap-1 ${
+                                (currentClip.textBgColor || '') === b.textBgColor
                                   ? 'bg-[#00CAE0]/15 border-[#00CAE0] text-[#00CAE0] font-semibold'
                                   : 'bg-[#222228] border-[#30303A] text-[#D4D4D8]'
                               }`}
                             >
-                              {b.label}
+                              <span className="truncate">{b.labelVi}</span>
+                              <span
+                                style={{
+                                  backgroundColor: b.textBgColor || '#18181B',
+                                  color: b.textColor,
+                                  borderColor: b.previewBorder,
+                                }}
+                                className="px-1.5 py-0.5 rounded text-[10px] font-bold border shrink-0"
+                              >
+                                Aa
+                              </span>
                             </button>
                           ))}
                         </div>

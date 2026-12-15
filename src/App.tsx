@@ -7967,7 +7967,7 @@ export default function App() {
                         <button
                           type="button"
                           onClick={() => audioFolderInputRef.current?.click()}
-                          title="Chọn thư mục SFX trên máy tính (ví dụ D:\FORGOTTEN ISLAND YOUTUBE\sfx)"
+                          title="Chọn thư mục chứa tệp âm thanh SFX trên máy tính (.mp3, .wav, .ogg)"
                           className="py-2 px-1.5 bg-[#25252E] hover:bg-[#30303C] text-[#00CAE0] border border-[#00CAE0]/40 font-semibold rounded flex items-center justify-center gap-1 cursor-pointer text-[11px]"
                         >
                           <Folder className="w-3.5 h-3.5 shrink-0" />

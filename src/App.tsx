@@ -11008,6 +11008,73 @@ export default function App() {
                                   className="accent-[#00CAE0]"
                                 />
                               </label>
+
+                              <label className="flex items-center justify-between py-1 cursor-pointer">
+                                <span className="text-[#A1A1AA]">
+                                  Khử nhấp nháy đèn (Remove Flicker):
+                                </span>
+                                <input
+                                  type="checkbox"
+                                  checked={Boolean(currentClip.removeFlicker)}
+                                  onChange={(e) =>
+                                    updateSelectedClipProp('removeFlicker', e.target.checked)
+                                  }
+                                  className="accent-[#00CAE0]"
+                                />
+                              </label>
+
+                              {currentClip.trackIndex >= 3 && (
+                                <div className="p-2 bg-[#222228] rounded space-y-1.5 border border-[#2D2E38]">
+                                  <span className="text-[10.5px] font-medium text-white block">
+                                    Bo góc &amp; Viền PIP (Overlay)
+                                  </span>
+                                  <div className="flex items-center justify-between gap-2">
+                                    <span className="text-[10px] text-[#A1A1AA] w-16 shrink-0">Bo góc</span>
+                                    <input
+                                      type="range"
+                                      min={0}
+                                      max={200}
+                                      step={2}
+                                      value={currentClip.cornerRadius ?? 0}
+                                      onChange={(e) =>
+                                        updateSelectedClipProp('cornerRadius', Number(e.target.value))
+                                      }
+                                      className="flex-1 min-w-0 accent-[#00CAE0] h-1"
+                                    />
+                                    <span className="text-[10px] font-mono w-10 text-right text-[#D4D4D8]">
+                                      {currentClip.cornerRadius ?? 0}px
+                                    </span>
+                                  </div>
+                                  <div className="flex items-center justify-between gap-2">
+                                    <span className="text-[10px] text-[#A1A1AA] w-16 shrink-0">Độ dày viền</span>
+                                    <input
+                                      type="range"
+                                      min={0}
+                                      max={24}
+                                      step={1}
+                                      value={currentClip.borderWidth ?? 0}
+                                      onChange={(e) =>
+                                        updateSelectedClipProp('borderWidth', Number(e.target.value))
+                                      }
+                                      className="flex-1 min-w-0 accent-[#00CAE0] h-1"
+                                    />
+                                    <span className="text-[10px] font-mono w-10 text-right text-[#D4D4D8]">
+                                      {currentClip.borderWidth ?? 0}px
+                                    </span>
+                                  </div>
+                                  <label className="flex items-center justify-between">
+                                    <span className="text-[10px] text-[#A1A1AA]">Màu viền khung</span>
+                                    <input
+                                      type="color"
+                                      value={currentClip.borderColor || '#FFFFFF'}
+                                      onChange={(e) =>
+                                        updateSelectedClipProp('borderColor', e.target.value)
+                                      }
+                                      className="w-7 h-5 bg-transparent cursor-pointer"
+                                    />
+                                  </label>
+                                </div>
+                              )}
                             </div>
                           </div>
                         )}

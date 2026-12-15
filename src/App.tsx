@@ -130,6 +130,8 @@ import {
   resolveDefaultProjectTitle,
   repairOverlappingTrackClips,
   computeClipSoloEffectiveMutedTracks,
+  nudgeClipsByFrames,
+  compactSequenceRemoveGaps,
 } from './utils/timelineEngine';
 import {
   extractTimelineAudio16kHzMono,
@@ -12225,6 +12227,38 @@ export default function App() {
               trackMuted={trackMuted}
               soloTrackIdx={soloTrackIdx}
               onSoloTrackChange={setSoloTrackIdx}
+              onNudgeSelectedClips={(deltaFrames) => {
+                const targetIds =
+                  selectedClipIds.length > 0
+                    ? selectedClipIds
+                    : selectedClipId
+                    ? [selectedClipId]
+                    : [];
+                if (targetIds.length === 0) return;
+                commitClips((prev) => nudgeClipsByFrames(prev, targetIds, deltaFrames, 30, trackLocks));
+              }}
+              onToggleClipLock={(clipId) => {
+                commitClips((prev) =>
+                  prev.map((c) => (c.id === clipId ? { ...c, locked: !c.locked } : c))
+                );
+              }}
+              onUpdateClipQuickFields={(clipId, patch, commitKey) => {
+                commitClips(
+                  (prev) => prev.map((c) => (c.id === clipId ? { ...c, ...patch } : c)),
+                  commitKey
+                );
+              }}
+              onCompactAllTracks={() => {
+                commitClips((prev) => compactSequenceRemoveGaps(prev, trackLocks));
+                showToast(
+                  language === 'en'
+                    ? 'Compacted gaps across unlocked tracks'
+                    : 'Đã dồn liền khoảng trống trên các rãnh mở khóa'
+                );
+              }}
+              onDeleteMarker={(markerId) => {
+                setMarkers((prev) => prev.filter((m) => m.id !== markerId));
+              }}
               coverDataUrl={coverDataUrl}
               onClearInOutRange={() => {
                 setMarkInSec(null);

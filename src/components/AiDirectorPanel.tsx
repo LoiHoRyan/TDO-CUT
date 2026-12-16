@@ -38,10 +38,13 @@ import {
 } from '../utils/timelineDiff';
 import {
   AI_PROVIDER_CATALOG,
+  GEMINI_3_MODELS,
+  GEMINI_4_MODELS,
   executeAgentToolPlan,
   generateAiImage,
   loadAiVaultConfig,
   maskApiKey,
+  normalizeGeminiModelId,
   runAiDirectorAgent,
   saveAiVaultConfig,
   testAiProviderConnection,
@@ -50,6 +53,29 @@ import {
   type AiProviderId,
   type AiVaultConfig,
 } from '../utils/aiAgentEngine';
+
+const GEMINI_MODEL_LABELS: Record<string, string> = {
+  'gemini-4-hydrogen': 'Gemini 4 Hydrogen — Cân bằng (Mặc định)',
+  'gemini-4-neon': 'Gemini 4 Neon — Tốc độ & Sáng tạo',
+  'gemini-4-carbon': 'Gemini 4 Carbon — Chuyên sâu & Đa tác vụ',
+  'gemini-3.8-flash': 'Gemini 3.8 Flash — Flash mới nhất',
+  'gemini-3.7-flash': 'Gemini 3.7 Flash — Nhanh & Ổn định',
+  'gemini-3.6-flash': 'Gemini 3.6 Flash — Flash 3.6',
+  'gemini-3.5-flash': 'Gemini 3.5 Flash — Tiêu chuẩn',
+  'gemini-3.5-flash-lite': 'Gemini 3.5 Flash Lite — Nhẹ & Tiết kiệm',
+  'gemini-3.1-pro': 'Gemini 3.1 Pro — Suy luận chuyên sâu',
+  'gemini-3.1-flash-lite': 'Gemini 3.1 Flash Lite — Siêu nhẹ',
+};
+
+function isRetiredGeminiOption(modelId: string): boolean {
+  const id = String(modelId || '').trim().replace(/^models\//i, '');
+  return (
+    !id ||
+    /^gemini-(?:2\.0|1\.5|1\.0)-/i.test(id) ||
+    /^gemini-pro$/i.test(id) ||
+    /^gemini-4-argon(?:$|[-_])/i.test(id)
+  );
+}
 
 interface AiDirectorPanelProps {
   isOpen: boolean;
@@ -138,9 +164,7 @@ export const AiDirectorPanel: React.FC<AiDirectorPanelProps> = ({
     const rawStoredModel = vault.models[providerId];
     const currentModel =
       providerId === 'gemini'
-        ? rawStoredModel && !/^gemini-(2\.0|1\.5)-/i.test(rawStoredModel)
-          ? rawStoredModel
-          : meta?.defaultModel
+        ? normalizeGeminiModelId(rawStoredModel) || meta?.defaultModel
         : rawStoredModel || meta?.defaultModel;
     setTestingProvider(providerId);
     setTestResults((prev) => {
@@ -156,22 +180,19 @@ export const AiDirectorPanel: React.FC<AiDirectorPanelProps> = ({
         vault.customBaseUrl
       );
       if (providerId === 'gemini' && Array.isArray(res.discoveredModels) && res.discoveredModels.length > 0) {
-        const cleanDiscovered = res.discoveredModels.filter(
-          (m) => m && !/^gemini-(2\.0|1\.5)-/i.test(m)
-        );
+        const cleanDiscovered = res.discoveredModels.filter((m) => !isRetiredGeminiOption(m));
         if (cleanDiscovered.length > 0) {
           setDiscoveredGeminiModels((prev) => Array.from(new Set([...cleanDiscovered, ...prev])));
         }
       }
-      if (res.ok && res.workingModel && res.workingModel !== vault.models[providerId]) {
-        commitVault({
-          ...vault,
-          models: { ...vault.models, [providerId]: res.workingModel },
-        });
-      }
+      // Never overwrite vault.models[providerId] with a fallback model — keep the user's chosen model sticky.
+      const displayMessage =
+        res.ok && res.workingModel && currentModel && res.workingModel !== currentModel
+          ? `${res.message} — Giữ nguyên lựa chọn "${currentModel}" (model dự phòng "${res.workingModel}" đã phản hồi).`
+          : res.message;
       setTestResults((prev) => ({
         ...prev,
-        [providerId]: { ok: res.ok, message: res.message },
+        [providerId]: { ok: res.ok, message: displayMessage },
       }));
     } finally {
       setTestingProvider(null);
@@ -653,15 +674,28 @@ export const AiDirectorPanel: React.FC<AiDirectorPanelProps> = ({
                   key={img.id}
                   className="p-2 rounded-lg bg-[#1A1C26] border border-[#2B2E3C] space-y-2"
                 >
-                  <div className="flex items-center justify-between text-[10px] text-[#9CA3AF]">
-                    <span className="font-mono text-[#00CAE0]">{img.providerUsed}</span>
-                    <span>{img.ratio}</span>
+                  <div className="flex items-center justify-between gap-1 text-[10px] text-[#9CA3AF]">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <span className="font-mono text-[#00CAE0] truncate">{img.providerUsed}</span>
+                      {img.isOfflineFallback && (
+                        <span className="px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-500/40 text-amber-300 text-[9px] font-semibold shrink-0">
+                          Offline Fallback
+                        </span>
+                      )}
+                    </div>
+                    <span className="shrink-0">{img.ratio}</span>
                   </div>
                   <img
                     src={img.dataUrl}
                     alt={img.prompt}
                     className="w-full max-h-56 object-contain rounded bg-black/50 border border-white/10"
                   />
+                  {img.translatedPrompt &&
+                    img.translatedPrompt.trim().toLowerCase() !== img.prompt.trim().toLowerCase() && (
+                      <div className="text-[10px] text-[#9CA3AF] leading-snug">
+                        <span className="text-[#00CAE0] font-semibold">EN:</span> {img.translatedPrompt}
+                      </div>
+                    )}
                   {img.note && (
                     <div className="text-[10px] text-amber-300 leading-snug">{img.note}</div>
                   )}
@@ -1082,19 +1116,24 @@ export const AiDirectorPanel: React.FC<AiDirectorPanelProps> = ({
             const rawStoredModel = vault.models[p.id];
             const currentModel =
               p.id === 'gemini'
-                ? rawStoredModel && !/^gemini-(2\.0|1\.5)-/i.test(rawStoredModel)
-                  ? rawStoredModel
-                  : p.defaultModel
+                ? normalizeGeminiModelId(rawStoredModel) || p.defaultModel
                 : rawStoredModel || p.defaultModel;
-            const baseOptions =
+            const staticGeminiSet = new Set([...GEMINI_4_MODELS, ...GEMINI_3_MODELS]);
+            const extraLiveGeminiModels =
               p.id === 'gemini'
-                ? Array.from(new Set([...p.models, ...discoveredGeminiModels])).filter(
-                    (m) => m && !/^gemini-(2\.0|1\.5)-/i.test(m)
-                  )
-                : p.models;
-            const modelOptions = baseOptions.includes(currentModel)
-              ? baseOptions
-              : [currentModel, ...baseOptions];
+                ? Array.from(
+                    new Set([
+                      ...(staticGeminiSet.has(currentModel) ? [] : [currentModel]),
+                      ...discoveredGeminiModels,
+                    ])
+                  ).filter((m) => !staticGeminiSet.has(m) && !isRetiredGeminiOption(m))
+                : [];
+            const modelOptions =
+              p.id === 'gemini'
+                ? [...GEMINI_4_MODELS, ...GEMINI_3_MODELS, ...extraLiveGeminiModels]
+                : p.models.includes(currentModel)
+                ? p.models
+                : [currentModel, ...p.models];
             const testResult = testResults[p.id];
             const isTesting = testingProvider === p.id;
             const hasKeyOrLocal = Boolean((vault.keys[p.id] || '').trim()) || p.id === 'custom';
@@ -1144,11 +1183,39 @@ export const AiDirectorPanel: React.FC<AiDirectorPanelProps> = ({
                     }
                     className="flex-1 min-w-0 px-2 py-1 rounded bg-[#0E0F14] border border-[#2E3240] text-[#D4D4D8] text-[11px]"
                   >
-                    {modelOptions.map((m) => (
-                      <option key={m} value={m}>
-                        {m}
-                      </option>
-                    ))}
+                    {p.id === 'gemini' ? (
+                      <>
+                        <optgroup label="Gemini 4 (Mới nhất)">
+                          {GEMINI_4_MODELS.map((m) => (
+                            <option key={m} value={m}>
+                              {GEMINI_MODEL_LABELS[m] || m}
+                            </option>
+                          ))}
+                        </optgroup>
+                        <optgroup label="Gemini 3.x">
+                          {GEMINI_3_MODELS.map((m) => (
+                            <option key={m} value={m}>
+                              {GEMINI_MODEL_LABELS[m] || m}
+                            </option>
+                          ))}
+                        </optgroup>
+                        {extraLiveGeminiModels.length > 0 && (
+                          <optgroup label="Model khác (Live)">
+                            {extraLiveGeminiModels.map((m) => (
+                              <option key={m} value={m}>
+                                {m}
+                              </option>
+                            ))}
+                          </optgroup>
+                        )}
+                      </>
+                    ) : (
+                      modelOptions.map((m) => (
+                        <option key={m} value={m}>
+                          {m}
+                        </option>
+                      ))
+                    )}
                   </select>
                   <button
                     type="button"

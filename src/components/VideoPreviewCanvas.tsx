@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { getCutoutFrameSync } from '../utils/backgroundCutout';
 import { renderMotifToCanvas2D } from '../utils/motifRenderer';
 import {
@@ -32,6 +32,9 @@ import {
   computeAutoDuckingGainAtTime,
   computeCrossfadeGainsAtSeam,
   computeClipSoloEffectiveMutedTracks,
+  isAudioTimelineClip,
+  isAudioTimelineTrackIndex,
+  resolveHoldLastFrameClipAtPlayhead,
 } from '../utils/timelineEngine';
 import {
   findActiveAdjustmentLayerClip,
@@ -351,13 +354,13 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
   proxyEnabled = false,
   selectedClipId,
   selectedClip,
-  activeVideoClip,
+  activeVideoClip: activeVideoClipProp,
   prevVideoClip,
   nextVideoClip,
-  activeSubtitleClip,
+  activeSubtitleClip: activeSubtitleClipProp,
   activeAudioClip,
-  activeOverlayClip,
-  activeClipsAtPlayhead = [],
+  activeOverlayClip: activeOverlayClipProp,
+  activeClipsAtPlayhead: activeClipsAtPlayheadProp = [],
   allClips = [],
   videoTrackHidden = false,
   videoTrackMuted = false,
@@ -396,6 +399,23 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
 }) => {
   const internalCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const canvasRef = canvasRefExternal || internalCanvasRef;
+
+  // Hold the final frame at the end of the timeline ([lastClipEnd - 0.08, lastClipEnd + 0.08])
+  // when no later visual clip exists, preventing a black gap screen when playback finishes.
+  const endHoldResolution = useMemo(() => {
+    if (activeVideoClipProp && activeClipsAtPlayheadProp.length > 0) {
+      return null;
+    }
+    return resolveHoldLastFrameClipAtPlayhead(allClips, playheadSec);
+  }, [activeVideoClipProp, activeClipsAtPlayheadProp.length, allClips, playheadSec]);
+
+  const activeVideoClip = activeVideoClipProp ?? endHoldResolution?.videoClip;
+  const activeOverlayClip = activeOverlayClipProp ?? endHoldResolution?.overlayClip;
+  const activeSubtitleClip = activeSubtitleClipProp ?? endHoldResolution?.subtitleClip;
+  const activeClipsAtPlayhead =
+    activeClipsAtPlayheadProp.length > 0
+      ? activeClipsAtPlayheadProp
+      : endHoldResolution?.activeClips ?? activeClipsAtPlayheadProp;
   const videoElRef = useRef<HTMLVideoElement | null>(null);
   const nextVideoElRef = useRef<HTMLVideoElement | null>(null);
   const pipVideoElRef = useRef<HTMLVideoElement | null>(null);
@@ -827,7 +847,10 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
       if (!pipVid.paused) pipVid.pause();
       return;
     }
-    const pipElapsed = Math.max(0, playheadSec - activeOverlayClip.startTime);
+    const pipElapsed = Math.min(
+      Math.max(0, playheadSec - activeOverlayClip.startTime),
+      Math.max(0, activeOverlayClip.duration - 0.016)
+    );
     const { targetMediaTime: pipTargetTime, instantaneousRate: pipSpd } =
       sampleSourceTimeWithSpeedCurve(activeOverlayClip, pipElapsed);
     applySafeMediaPlaybackRate(
@@ -890,7 +913,10 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
       return;
     }
 
-    const clipElapsed = Math.max(0, playheadSec - activeVideoClip.startTime);
+    const clipElapsed = Math.min(
+      Math.max(0, playheadSec - activeVideoClip.startTime),
+      Math.max(0, activeVideoClip.duration - 0.016)
+    );
     const isFrozen = Boolean(activeVideoClip.isFrozenFrame);
     const { targetMediaTime: rawOffset, instantaneousRate: curvedBaseSpeed } =
       sampleSourceTimeWithSpeedCurve(activeVideoClip, clipElapsed);
@@ -1074,7 +1100,7 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
         !c.disabled &&
         Boolean(c.mediaUrl) &&
         c.id !== activeAudioClip?.id &&
-        (c.trackIndex === 1 ||
+        (isAudioTimelineClip(c) ||
           (c.trackIndex >= 4 && !c.subtitleText && !c.stickerEmoji))
     );
     const activeIds = new Set(secondaryClips.map((c) => c.id));
@@ -1385,7 +1411,10 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
       ctx.fillRect(0, 0, w, h);
 
       if (activeVideoClip && !videoTrackHidden && !activeVideoClip.disabled) {
-      const clipElapsed = Math.max(0, playheadSec - activeVideoClip.startTime);
+      const clipElapsed = Math.min(
+        Math.max(0, playheadSec - activeVideoClip.startTime),
+        Math.max(0, activeVideoClip.duration - 0.016)
+      );
       const interpolated = interpolateClipAtPlayhead(activeVideoClip, playheadSec);
       const track3AdjustClip = findActiveAdjustmentLayerClip(
         allClips || activeClipsAtPlayhead,
@@ -1945,8 +1974,8 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
     overlayBoundsRef.current = null;
     const isRealPipOverlay =
       activeOverlayClip &&
-      activeOverlayClip.trackIndex !== 1 &&
-      activeOverlayClip.trackIndex !== 7 &&
+      !isAudioTimelineClip(activeOverlayClip) &&
+      !isAudioTimelineTrackIndex(activeOverlayClip.trackIndex) &&
       !activeOverlayClip.id.startsWith('tts-aud-') &&
       !/\.(mp3|wav|m4a|aac|ogg|opus)$/i.test(activeOverlayClip.filePath || activeOverlayClip.name || '') &&
       !overlayTrackHidden &&
@@ -4000,7 +4029,10 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
                   desiredVideoRateRef.current.preservePitch
                 );
                 if (activeVideoClip) {
-                  const clipElapsed = Math.max(0, playheadSec - activeVideoClip.startTime);
+                  const clipElapsed = Math.min(
+                    Math.max(0, playheadSec - activeVideoClip.startTime),
+                    Math.max(0, activeVideoClip.duration - 0.016)
+                  );
                   const { targetMediaTime: rawOffset } = sampleSourceTimeWithSpeedCurve(
                     activeVideoClip,
                     clipElapsed

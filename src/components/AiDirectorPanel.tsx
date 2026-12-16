@@ -204,11 +204,21 @@ export const AiDirectorPanel: React.FC<AiDirectorPanelProps> = ({
         }
       }
       if (vaultUpdated) {
-        // Keep vault.models[providerId] sticky; persist verified workingModel & discovered models separately.
-        commitVault({
-          ...vault,
-          workingModels: nextWorkingModels,
-          ...(providerId === 'gemini' ? { discoveredGeminiModels: nextDiscovered } : {}),
+        // Keep latest vault state cleanly via functional update so concurrent UI changes aren't overwritten.
+        setVault((prev) => {
+          const nextWorking = { ...(prev.workingModels || {}), ...(res.ok && res.workingModel ? { [providerId]: res.workingModel } : {}) };
+          const prevDisc = Array.isArray(prev.discoveredGeminiModels) ? prev.discoveredGeminiModels : [];
+          const mergedDisc =
+            providerId === 'gemini'
+              ? Array.from(new Set([...nextDiscovered, ...prevDisc]))
+              : prev.discoveredGeminiModels;
+          const nextVault: AiVaultConfig = {
+            ...prev,
+            workingModels: nextWorking,
+            ...(providerId === 'gemini' ? { discoveredGeminiModels: mergedDisc } : {}),
+          };
+          saveAiVaultConfig(nextVault);
+          return nextVault;
         });
       }
 
@@ -340,13 +350,14 @@ export const AiDirectorPanel: React.FC<AiDirectorPanelProps> = ({
         onChangeTacks([...tacks, ...result.addedTacks]);
       }
       const mergedProposal = stagedProposal
-        ? executeAgentToolPlan(
-            baseClips,
-            tacks,
-            [...stagedProposal.toolCalls, ...result.toolCalls],
-            result.replyText,
-            result.providerUsed
-          )
+        ? {
+            ...result,
+            toolCalls: [...stagedProposal.toolCalls, ...result.toolCalls],
+            logs: [...stagedProposal.logs, ...result.logs],
+            proposedClips: result.proposedClips,
+            addedTacks: [...stagedProposal.addedTacks, ...result.addedTacks],
+            diff: computeTimelineDiff(baseClips, result.proposedClips),
+          }
         : result;
 
       if (mergedProposal.toolCalls.length > 0 || mergedProposal.diff.hasChanges) {
@@ -750,7 +761,15 @@ export const AiDirectorPanel: React.FC<AiDirectorPanelProps> = ({
                     </button>
                     <a
                       href={img.dataUrl}
-                      download={`tdocut-ai-${img.id}.png`}
+                      download={`tdocut-ai-${img.id}.${
+                        /^data:image\/(jpeg|jpg)/i.test(img.dataUrl)
+                          ? 'jpg'
+                          : /^data:image\/webp/i.test(img.dataUrl)
+                          ? 'webp'
+                          : /^data:image\/svg/i.test(img.dataUrl)
+                          ? 'svg'
+                          : 'png'
+                      }`}
                       className="py-1.5 px-2 rounded bg-[#252836] hover:bg-[#313548] text-white font-semibold text-[11px] flex items-center justify-center gap-1"
                     >
                       <Download className="w-3 h-3" />

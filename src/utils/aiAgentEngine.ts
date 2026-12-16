@@ -438,7 +438,7 @@ export function executeTimelineToolCall(
     const property = String(args.property || 'scale') as any;
     const value = Number(args.value ?? 100);
     const next = clips.map((c) =>
-      c.id === clipId ? upsertKeyframePropertyAtTime(c, property, value, relTimeSec) : c
+      c.id === clipId ? upsertKeyframePropertyAtTime(c, property, value, c.startTime + relTimeSec) : c
     );
     return { clips: next, tacks, log: `add_keyframe ${property}=${value} @ +${relTimeSec}s` };
   }
@@ -534,6 +534,7 @@ export function executeAgentToolPlan(
     logs.push(res.log);
   }
 
+  const baselineTackIds = new Set(baselineTacks.map((t) => t.id));
   const diff = computeTimelineDiff(baselineClips, workingClips);
   return {
     replyText,
@@ -541,7 +542,7 @@ export function executeAgentToolPlan(
     toolCalls,
     logs,
     proposedClips: workingClips,
-    addedTacks: workingTacks.slice(baselineTacks.length),
+    addedTacks: workingTacks.filter((t) => !baselineTackIds.has(t.id)),
     diff,
   };
 }
@@ -1042,7 +1043,14 @@ export async function testAiProviderConnection(
   }
 
   const baseUrl = (provider === 'custom' ? customBaseUrl : providerMeta.defaultBaseUrl) || providerMeta.defaultBaseUrl;
-  const shouldUseProxy = provider === 'anthropic' || (typeof window !== 'undefined' && Boolean(cleanKey));
+  const isLocalCustomEndpoint =
+    provider === 'custom' &&
+    /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\]|0\.0\.0\.0|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/i.test(
+      baseUrl.trim()
+    );
+  const shouldUseProxy =
+    provider === 'anthropic' ||
+    (typeof window !== 'undefined' && Boolean(cleanKey) && !isLocalCustomEndpoint);
 
   if (shouldUseProxy) {
     try {
@@ -1069,7 +1077,7 @@ export async function testAiProviderConnection(
       }
       if (!proxyResp.ok) {
         const errMsg = pj?.error || `HTTP ${proxyResp.status}`;
-        if (provider === 'anthropic' || pj !== null) {
+        if (provider === 'anthropic' || (proxyResp.status >= 400 && proxyResp.status < 500 && pj !== null)) {
           return { ok: false, message: errMsg };
         }
       } else if (pj && !pj.ok) {
@@ -1228,8 +1236,11 @@ Current timeline: ${buildTimelineSummaryForPrompt(clips, tacks)}${recentContext 
             const errMsg = `Gemini HTTP ${resp.status}${apiMsg ? `: ${apiMsg}` : ''}`;
             if (!primaryError) primaryError = errMsg;
             lastGeminiError = errMsg;
-            if (resp.status === 404) saw404 = true;
-            if (resp.status === 404 || resp.status === 429 || resp.status === 503) {
+            const isModelNotSupported =
+              resp.status === 404 ||
+              (resp.status === 400 && /model.*not\s*(found|supported)|unknown model|invalid model/i.test(apiMsg));
+            if (isModelNotSupported) saw404 = true;
+            if (isModelNotSupported || resp.status === 429 || resp.status === 503) {
               return null;
             }
             throw new Error(primaryError || lastGeminiError);
@@ -1340,8 +1351,16 @@ Current timeline: ${buildTimelineSummaryForPrompt(clips, tacks)}${recentContext 
       throw new Error(primaryError || lastGeminiError);
     }
 
-    // Use /api/ai-proxy for Anthropic / OpenAI / Groq / OpenRouter (avoids browser CORS issues with Claude)
-    const useProxy = provider === 'anthropic' || (typeof window !== 'undefined' && Boolean(apiKey));
+    const customBase = (provider === 'custom' ? vault.customBaseUrl : providerMeta.defaultBaseUrl) || '';
+    const isLocalCustom =
+      provider === 'custom' &&
+      /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\]|0\.0\.0\.0|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/i.test(
+        customBase.trim()
+      );
+    // Use /api/ai-proxy for Anthropic / public OpenAI / Groq / OpenRouter (skip for local loopback Ollama)
+    const useProxy =
+      provider === 'anthropic' ||
+      (typeof window !== 'undefined' && Boolean(apiKey) && !isLocalCustom);
     if (useProxy) {
       let proxyResp: Response | null = null;
       let pj: any = null;
@@ -1452,7 +1471,8 @@ const VI_VISUAL_GLOSSARY: Array<[RegExp, string]> = [
   [/ánh sáng điện ảnh|điện ảnh/gi, 'cinematic lighting'],
   [/con mèo|chú mèo/gi, 'cute cat'],
   [/con chó|chú chó/gi, 'cute dog'],
-  [/đồng hồ|bầu trời/gi, 'dramatic sky'],
+  [/đồng hồ/gi, 'wristwatch clock'],
+  [/bầu trời/gi, 'dramatic sky'],
 ];
 
 function translateVietnameseGlossaryFallback(prompt: string): string {
@@ -1503,28 +1523,40 @@ async function translateViaConnectedLlm(
     const model = p === 'gemini' ? normalizeGeminiModelId(configuredModel) || meta.defaultModel : configuredModel;
 
     if (typeof window !== 'undefined' && (p !== 'custom' || key)) {
-      try {
-        const proxyResp = await fetch('/api/ai-proxy', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            action: 'chat',
-            provider: p,
-            apiKey: key,
-            model,
-            baseUrl: p === 'custom' ? vault.customBaseUrl : meta.defaultBaseUrl,
-            systemPrompt,
-            userPrompt,
-          }),
-          signal: AbortSignal.timeout(9000),
-        });
-        const pj: any = await proxyResp.json().catch(() => null);
-        const text = String(pj?.text || '').trim().replace(/^["']|["']$/g, '');
-        if (proxyResp.ok && pj?.ok && text && !/[^\x00-\x7F]/.test(text)) {
-          return text;
+      const baseForProxy = p === 'custom' ? vault.customBaseUrl : meta.defaultBaseUrl;
+      const isLocalLoopback =
+        p === 'custom' &&
+        /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\]|0\.0\.0\.0)/i.test((baseForProxy || '').trim());
+      if (!isLocalLoopback) {
+        try {
+          const proxyResp = await fetch('/api/ai-proxy', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              action: 'chat',
+              provider: p,
+              apiKey: key,
+              model,
+              ...(p === 'gemini' && vault.workingModels?.gemini
+                ? { workingModel: normalizeGeminiModelId(vault.workingModels.gemini) }
+                : {}),
+              ...(p === 'gemini' && Array.isArray(vault.discoveredGeminiModels)
+                ? { discoveredModels: vault.discoveredGeminiModels }
+                : {}),
+              baseUrl: baseForProxy,
+              systemPrompt,
+              userPrompt,
+            }),
+            signal: AbortSignal.timeout(15000),
+          });
+          const pj: any = await proxyResp.json().catch(() => null);
+          const text = String(pj?.text || '').trim().replace(/^["']|["']$/g, '');
+          if (proxyResp.ok && pj?.ok && text && !/[^\x00-\x7F]/.test(text)) {
+            return text;
+          }
+        } catch {
+          // Fall through to direct LLM call
         }
-      } catch {
-        // Fall through to direct LLM call
       }
     }
 

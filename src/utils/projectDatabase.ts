@@ -633,6 +633,21 @@ export async function getProjectById(id: string): Promise<StoredProject | null> 
 const savedMediaUrlKeys = new Map<string, string>();
 const restoredBlobUrlCache = new Map<string, string>();
 
+export function invalidateRestoredBlobUrls(revokedUrls: string[]): void {
+  if (revokedUrls.length === 0) return;
+  const revokedSet = new Set(revokedUrls);
+  for (const [key, url] of restoredBlobUrlCache.entries()) {
+    if (revokedSet.has(url)) {
+      restoredBlobUrlCache.delete(key);
+    }
+  }
+  for (const [key, url] of savedMediaUrlKeys.entries()) {
+    if (revokedSet.has(url)) {
+      savedMediaUrlKeys.delete(key);
+    }
+  }
+}
+
 export async function persistProjectMediaBlobs(clips: TimelineClip[]): Promise<TimelineClip[]> {
   if (typeof window === 'undefined' || !window.indexedDB) return clips;
   try {
@@ -852,16 +867,24 @@ export async function duplicateProject(
   const source = await getProjectById(id);
   if (!source) return null;
 
+  const idRemap = new Map<string, string>();
+  const clonedClips = source.clips.map((c, idx) => {
+    const freshId = `clip_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 6)}`;
+    idRemap.set(c.id, freshId);
+    return { ...c, id: freshId };
+  });
+
   const duplicated: StoredProject = {
     ...source,
     id: newId,
     name: `${source.name} (${copyLabel})`,
     createdAt: new Date().toISOString(),
     updatedAt: new Date().toISOString(),
-    clips: source.clips.map((c) => ({
-      ...c,
-      id: `clip_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-    })),
+    clips: clonedClips.map((c) =>
+      c.linkedClipId && idRemap.has(c.linkedClipId)
+        ? { ...c, linkedClipId: idRemap.get(c.linkedClipId) }
+        : c
+    ),
     isDeletedInTrash: false,
   };
 

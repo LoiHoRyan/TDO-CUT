@@ -2690,28 +2690,6 @@ function encodePcmToWavBlob(samples: Float32Array, sampleRate: number): Blob {
   return new Blob([buf], { type: 'audio/wav' });
 }
 
-function buildFallbackSpeechWavBlob(text: string, preset: TtsVoicePreset): { blob: Blob; duration: number } {
-  const sampleRate = 22050;
-  const wordCount = Math.max(1, text.trim().split(/\s+/).length);
-  const duration = Math.max(1.0, Math.min(12.0, (wordCount * 0.42) / preset.rate));
-  const totalSamples = Math.floor(duration * sampleRate);
-  const out = new Float32Array(totalSamples);
-  const baseF0 = preset.gender === 'female' ? 215 * preset.pitch : 125 * preset.pitch;
-
-  for (let i = 0; i < totalSamples; i++) {
-    const t = i / sampleRate;
-    const syllableEnv = Math.max(0, Math.sin((t * 3.8 * preset.rate) * Math.PI));
-    const fadeEdge = Math.min(1, t / 0.05) * Math.min(1, (duration - t) / 0.08);
-    const f0 = baseF0 + Math.sin(t * 6.0) * 14;
-    const wave =
-      0.5 * Math.sin(2 * Math.PI * f0 * t) +
-      0.28 * Math.sin(2 * Math.PI * f0 * 2 * t) +
-      0.14 * Math.sin(2 * Math.PI * f0 * 3 * t);
-    out[i] = wave * syllableEnv * fadeEdge * 0.35;
-  }
-  return { blob: encodePcmToWavBlob(out, sampleRate), duration };
-}
-
 export async function synthesizeCaptionToAudioClip(
   text: string,
   langCode: string,
@@ -2763,14 +2741,12 @@ export async function synthesizeCaptionToAudioClip(
     throw new DOMException('TTS generation cancelled', 'AbortError');
   }
 
-  // 2. Fallback to synthesized WAV Blob if /api/tts unavailable
-  let duration = 1.5;
+  // 2. Fail explicitly instead of inserting synthetic sine-wave audio when /api/tts is unavailable
   if (!audioBlob) {
-    const fb = buildFallbackSpeechWavBlob(clean, preset);
-    audioBlob = fb.blob;
-    duration = fb.duration;
+    throw new Error('Máy chủ giọng đọc (/api/tts) không khả dụng hoặc quá hạn — không thể tạo file TTS thật.');
   }
 
+  let duration = 1.5;
   const waveformPeaks: number[] = [];
   const OfflineCtx =
     window.OfflineAudioContext ||
@@ -2782,7 +2758,7 @@ export async function synthesizeCaptionToAudioClip(
       // Lightweight OfflineAudioContext avoids exhausting Chrome's hardware AudioContext pool
       const decodeCtx = new OfflineCtx(1, 1, 22050);
       const decoded = await decodeCtx.decodeAudioData(ab);
-      duration = Math.max(0.4, decoded.duration / preset.rate);
+      duration = Math.max(0.4, decoded.duration);
       const ch = decoded.getChannelData(0);
       const buckets = 60;
       const step = Math.max(1, Math.floor(ch.length / buckets));
@@ -2810,7 +2786,8 @@ export async function synthesizeCaptionToAudioClip(
     mediaUrl,
     duration: Number(duration.toFixed(2)),
     waveformPeaks: waveformPeaks.length > 0 ? waveformPeaks : [0.3, 0.7, 0.5, 0.8, 0.4, 0.6],
-    speed: preset.rate,
+    // ssmlRate was already baked into the server TTS audio; playbackRate must remain 1.0
+    speed: 1.0,
   };
 }
 

@@ -25,6 +25,7 @@ export interface TimelineDragPayload {
   name: string;
   duration?: number;
   mediaType?: 'video' | 'audio' | 'folder';
+  mediaKind?: 'video' | 'audio' | 'image';
   sfxPresetId?: string;
   mediaUrl?: string;
   thumbnailUrl?: string;
@@ -387,6 +388,7 @@ export interface TimelineClip {
   trackingTargetY?: number;
   // Keyframes (Hình thoi ◇)
   keyframes?: ClipKeyframe[];
+  linkedClipId?: string;
   // Subtitle / Text / Sticker properties
   subtitleText?: string;
   stickerEmoji?: string;
@@ -520,6 +522,8 @@ export interface SubProjectItem {
   id: string;
   name: string;
   createdAt: string;
+  updatedAt?: string;
+  durationSec?: number;
   aspectRatio: '16:9' | '9:16' | '1:1' | '4:3' | '21:9' | string;
   clips: TimelineClip[];
   isDeletedInTrash?: boolean;
@@ -794,15 +798,25 @@ export function splitClipAtPlayhead(
         duration: leftDuration,
       };
 
+      const isVideoPart =
+        clip.mediaKind === 'video' ||
+        (!clip.subtitleText && !clip.stickerEmoji && !isAudioTimelineClip(clip));
+      const nextPartName = clip.name.includes('_Part')
+        ? clip.name
+        : isVideoPart
+        ? `${clip.name.replace(/\.mp4$/i, '')}_Part2.mp4`
+        : `${clip.name}_Part2`;
+      const rightSourceIn =
+        clip.speedCurvePreset && clip.speedCurvePreset !== 'none'
+          ? sampleSourceTimeWithSpeedCurve(clip, leftDuration).targetMediaTime
+          : clip.sourceIn + leftDuration * clip.speed;
       const rightClip: TimelineClip = {
         ...clip,
         id: `${clip.id}_b_${Math.floor(playheadTime * 100)}_${Math.random().toString(36).slice(2, 5)}`,
-        name: clip.name.includes('_Part')
-          ? clip.name
-          : `${clip.name.replace(/\.mp4$/i, '')}_Part2.mp4`,
+        name: nextPartName,
         startTime: Number(playheadTime.toFixed(3)),
         duration: rightDuration,
-        sourceIn: Number((clip.sourceIn + leftDuration * clip.speed).toFixed(3)),
+        sourceIn: Number(rightSourceIn.toFixed(3)),
       };
 
       result.push(leftClip, rightClip);
@@ -1084,8 +1098,7 @@ export function upsertKeyframePropertyAtTime(
   val: number,
   playheadSec: number
 ): TimelineClip {
-  const existing = clip.keyframes;
-  if (!existing || existing.length === 0) return clip;
+  const existing = clip.keyframes && clip.keyframes.length > 0 ? clip.keyframes : [];
   const offset = Number(Math.max(0, Math.min(clip.duration, playheadSec - clip.startTime)).toFixed(2));
   const nearIdx = existing.findIndex((k) => Math.abs((k.timeOffset ?? k.offsetSec ?? 0) - offset) < 0.15);
 
@@ -1557,6 +1570,18 @@ export function resolveNextStackedAudioTrackIndex(occupiedTrackIndices: Iterable
     next += 1;
   }
   return next;
+}
+
+const IMAGE_EXT_REGEX = /\.(png|jpe?g|webp|gif|bmp|svg|avif)(?:[?#].*)?$/i;
+
+/** True when the clip represents a static image (allows arbitrary extension on Timeline). */
+export function isImageMediaClip(clip?: TimelineClip | null): boolean {
+  if (!clip) return false;
+  if (clip.mediaKind === 'image') return true;
+  if (clip.mediaUrl && (clip.mediaUrl.startsWith('data:image') || IMAGE_EXT_REGEX.test(clip.mediaUrl))) {
+    return true;
+  }
+  return IMAGE_EXT_REGEX.test(clip.name || '') || IMAGE_EXT_REGEX.test(clip.filePath || '');
 }
 
 /** True when the clip is an audio clip (audio tracks, dub / TTS clips or .wav / .mp3 sources). */
@@ -2248,9 +2273,10 @@ export function parseSrtToTextClips(srtText: string): TimelineClip[] {
 }
 
 export function exportSubtitlesToSrt(clips: TimelineClip[]): string {
+  const textTrackSet = new Set([2, 6, 8, 9, 10, 11, 12]);
   const subs = clips
-    .filter((c) => c.trackIndex === 2 && !c.stickerEmoji)
-    .sort((a, b) => a.startTime - b.startTime);
+    .filter((c) => !c.disabled && !c.stickerEmoji && (textTrackSet.has(c.trackIndex) || Boolean(c.subtitleText?.trim())))
+    .sort((a, b) => a.startTime - b.startTime || a.trackIndex - b.trackIndex);
 
   const secToSrtTime = (sec: number): string => {
     const clamped = Math.max(0, sec);
@@ -2615,12 +2641,12 @@ export function buildFfmpegMatrixCommand(
   const faststartFlags = '-movflags +faststart -avoid_negative_ts make_zero';
   const encoder = config.gpuEncoder || 'hevc_nvenc';
   if (encoder === 'prores') {
-    return `ffmpeg -y ${inputs} -map 0:v:0 -map 0:a:0? ${vfChain} ${afChain} -vsync cfr -c:v prores -profile:v 3 -pix_fmt yuv422p10le -crf ${crfVal} -preset ${presetVal} -b:v 45M -c:a pcm_s16le -ar 48000 -ac 2 ${durFlag} ${metaFlags} "./Output/TDO_Cut_Variant_${String(variantOrRatio)}.mov"`;
+    return `ffmpeg -y ${inputs} -map 0:v:0 -map 0:a:0? ${vfChain} ${afChain} -fps_mode cfr -c:v prores -profile:v 3 -pix_fmt yuv422p10le -crf ${crfVal} -preset ${presetVal} -b:v 45M -c:a pcm_s16le -ar 48000 -ac 2 ${durFlag} ${metaFlags} "./Output/TDO_Cut_Variant_${String(variantOrRatio)}.mov"`;
   }
   if (encoder === 'hevc_nvenc') {
-    return `ffmpeg -y ${inputs} -map 0:v:0 -map 0:a:0? ${vfChain} ${afChain} -vsync cfr -c:v hevc_nvenc -tag:v hvc1 -crf ${crfVal} -cq ${crfVal} -preset ${presetVal} ${gopFlags} -b:v 28M -pix_fmt yuv420p -c:a aac -b:a 192k -ar 48000 -ac 2 ${faststartFlags} ${durFlag} ${metaFlags} "./Output/TDO_Cut_Variant_${String(variantOrRatio)}.mp4"`;
+    return `ffmpeg -y ${inputs} -map 0:v:0 -map 0:a:0? ${vfChain} ${afChain} -fps_mode cfr -c:v hevc_nvenc -tag:v hvc1 -crf ${crfVal} -cq ${crfVal} -preset ${presetVal} ${gopFlags} -b:v 28M -pix_fmt yuv420p -c:a aac -b:a 192k -ar 48000 -ac 2 ${faststartFlags} ${durFlag} ${metaFlags} "./Output/TDO_Cut_Variant_${String(variantOrRatio)}.mp4"`;
   }
-  return `ffmpeg -y ${inputs} -map 0:v:0 -map 0:a:0? ${vfChain} ${afChain} -vsync cfr -c:v ${encoder} -crf ${crfVal} -preset ${presetVal} ${gopFlags} -b:v 20M -pix_fmt yuv420p -c:a aac -b:a 192k -ar 48000 -ac 2 ${faststartFlags} ${durFlag} ${metaFlags} "./Output/TDO_Cut_Variant_${String(variantOrRatio)}.mp4"`;
+  return `ffmpeg -y ${inputs} -map 0:v:0 -map 0:a:0? ${vfChain} ${afChain} -fps_mode cfr -c:v ${encoder} -crf ${crfVal} -preset ${presetVal} ${gopFlags} -b:v 20M -pix_fmt yuv420p -c:a aac -b:a 192k -ar 48000 -ac 2 ${faststartFlags} ${durFlag} ${metaFlags} "./Output/TDO_Cut_Variant_${String(variantOrRatio)}.mp4"`;
 }
 
 export interface ContainedRect {
@@ -6744,13 +6770,17 @@ export function buildKeyframePresetSequence(
 export function computeClipSoloEffectiveMutedTracks(
   trackMuted: Record<number, boolean>,
   soloTrackIdx: number | null | undefined,
-  trackIndices: number[] = [0, 1, 2, 3, 4, 5, 6, 7]
+  trackIndices: number[] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18]
 ): Record<number, boolean> {
   if (soloTrackIdx === null || soloTrackIdx === undefined) {
     return trackMuted;
   }
   const effective: Record<number, boolean> = { ...trackMuted };
-  for (const idx of trackIndices) {
+  const allIndices = new Set<number>([
+    ...trackIndices,
+    ...Object.keys(trackMuted).map(Number).filter(Number.isFinite),
+  ]);
+  for (const idx of allIndices) {
     effective[idx] = idx === soloTrackIdx ? Boolean(trackMuted[idx]) : true;
   }
   return effective;

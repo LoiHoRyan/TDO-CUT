@@ -892,7 +892,7 @@ test('buildFfmpegMatrixCommand preserves real-time 1.0x duration, audio sync (-m
   assert.ok(cmd.includes('-map 0:v:0 -map 0:a:0?'), 'Must map both video and audio streams');
   assert.ok(cmd.includes('aresample=async=1:first_pts=0'), 'Must maintain audio sync');
   assert.ok(cmd.includes('-c:a aac -b:a 192k'), 'Must encode audio with high compatibility AAC');
-  assert.ok(cmd.includes('-vsync cfr'), 'Must enforce constant frame rate for smooth playback');
+  assert.ok(cmd.includes('-fps_mode cfr'), 'Must enforce constant frame rate for smooth playback');
   assert.ok(cmd.includes('-t 14.50'), 'Must preserve exact 14.50s real-time duration');
 
   const fastCmd = buildFfmpegMatrixCommand(

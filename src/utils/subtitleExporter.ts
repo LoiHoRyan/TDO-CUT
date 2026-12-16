@@ -182,8 +182,11 @@ export function extractBilingualSubtitleCues(
   const primaryCues: SubtitleCue[] = [];
   const translationCues: Array<SubtitleCue & { paired?: boolean }> = [];
 
+  const STACKED_TEXT_TRACKS = new Set([primaryTrackIndex, 8, 9, 10, 11, 12]);
+
   for (const item of items) {
     if (!Number.isFinite(item.startTime)) continue;
+    if ((item as { disabled?: boolean }).disabled) continue;
     const startTime = Math.max(0, item.startTime);
 
     if (isCueObject(item)) {
@@ -242,7 +245,7 @@ export function extractBilingualSubtitleCues(
         trackIndex: translationTrackIndex,
         speaker: item.speaker,
       });
-    } else if (item.trackIndex === primaryTrackIndex) {
+    } else if (STACKED_TEXT_TRACKS.has(item.trackIndex)) {
       primaryCues.push({
         id: item.id,
         startTime,
@@ -250,7 +253,7 @@ export function extractBilingualSubtitleCues(
         duration,
         text,
         translatedText: translated,
-        trackIndex: primaryTrackIndex,
+        trackIndex: item.trackIndex,
         speaker: item.speaker,
       });
     }

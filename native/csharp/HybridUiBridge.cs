@@ -48,8 +48,8 @@ public static class NativeCppCoreInterop
     [DllImport(EngineLib, CallingConvention = CallingConvention.Cdecl)]
     public static extern void CoreEngine_SeekPlayhead(double timeSeconds);
 
-    [DllImport(EngineLib, CallingConvention = CallingConvention.Cdecl, CharSet = CharSet.Ansi)]
-    public static extern int CoreEngine_UpdateClipCrop(string clipId, TdoCropPayload crop);
+    [DllImport(EngineLib, CallingConvention = CallingConvention.Cdecl)]
+    public static extern int CoreEngine_UpdateClipCrop([MarshalAs(UnmanagedType.LPUTF8Str)] string clipId, TdoCropPayload crop);
 
     [DllImport(EngineLib, CallingConvention = CallingConvention.Cdecl)]
     public static extern double CoreEngine_DetectSceneCutHistogram(
@@ -66,8 +66,8 @@ public static class NativeCppCoreInterop
         int targetColor,
         int tolerance);
 
-    [DllImport(EngineLib, CallingConvention = CallingConvention.Cdecl, CharSet = CharSet.Ansi)]
-    public static extern TdoCubeLutSummary CoreEngine_ParseCubeLut(string cubeText);
+    [DllImport(EngineLib, CallingConvention = CallingConvention.Cdecl)]
+    public static extern TdoCubeLutSummary CoreEngine_ParseCubeLut([MarshalAs(UnmanagedType.LPUTF8Str)] string cubeText);
 
     [DllImport(EngineLib, CallingConvention = CallingConvention.Cdecl)]
     public static extern double CoreEngine_ComputeRmsDbfs(float[] pcm, int sampleCount);
@@ -148,12 +148,12 @@ public static class NativeCppCoreInterop
         int height,
         double amount);
 
-    [DllImport(EngineLib, CallingConvention = CallingConvention.Cdecl, CharSet = CharSet.Ansi)]
+    [DllImport(EngineLib, CallingConvention = CallingConvention.Cdecl)]
     public static extern int CoreEngine_ApplyFullCubeLutRgba(
         byte[] rgba,
         int width,
         int height,
-        string cubeText,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string cubeText,
         double intensity);
 
     [DllImport(EngineLib, CallingConvention = CallingConvention.Cdecl)]
@@ -171,9 +171,9 @@ public static class NativeCppCoreInterop
     [DllImport(EngineLib, CallingConvention = CallingConvention.Cdecl)]
     public static extern double CoreEngine_AlignSfxStartToImpact(double impactTimeSec, double peakOffsetSec);
 
-    [DllImport(EngineLib, CallingConvention = CallingConvention.Cdecl, CharSet = CharSet.Ansi)]
+    [DllImport(EngineLib, CallingConvention = CallingConvention.Cdecl)]
     public static extern ulong CoreEngine_ComputeClipHash64(
-        string clipId,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string clipId,
         int trackIndex,
         double startTime,
         double duration,
@@ -406,7 +406,7 @@ public static class FfmpegBatchLauncher
             "-c:v", "libx264",
             "-preset", "medium",
             "-crf", "18",
-            "-vsync", "cfr",
+            "-fps_mode", "cfr",
             "-pix_fmt", "yuv420p",
             "-movflags", "+faststart",
             "-c:a", "aac",
@@ -836,9 +836,18 @@ public static class ManagedEdlExporter
             cursor = Math.Max(cursor, clip.StartTime + clip.Duration);
         }
 
+        if (track2.Count > 0)
+        {
+            resources.Add(new XElement("effect",
+                new XAttribute("id", "e1"),
+                new XAttribute("name", "Basic Title"),
+                new XAttribute("uid", ".../Titles.localized/Bumper:Opener.localized/Basic Title.localized/Basic Title.moti")));
+        }
+
         if (track1.Count > 0 || track2.Count > 0)
         {
             var anchor = spine.Elements().FirstOrDefault();
+            var anchorOffset = 0.0;
             if (anchor is null)
             {
                 var maxEnd = doc.Clips.Select(c => c.StartTime + c.Duration).DefaultIfEmpty(1.0).Max();
@@ -851,10 +860,11 @@ public static class ManagedEdlExporter
 
             foreach (var audioClip in track1)
             {
+                var relOffset = Math.Max(0.0, audioClip.StartTime - anchorOffset);
                 anchor.Add(new XElement("asset-clip",
                     new XAttribute("ref", assetIdByClipId[audioClip.Id]),
                     new XAttribute("lane", "-1"),
-                    new XAttribute("offset", FormatFcpxmlTime(audioClip.StartTime, safeFps)),
+                    new XAttribute("offset", FormatFcpxmlTime(relOffset, safeFps)),
                     new XAttribute("name", string.IsNullOrWhiteSpace(audioClip.Name) ? audioClip.Id : audioClip.Name),
                     new XAttribute("start", FormatFcpxmlTime(audioClip.SourceIn, safeFps)),
                     new XAttribute("duration", FormatFcpxmlTime(audioClip.Duration, safeFps)),
@@ -863,15 +873,26 @@ public static class ManagedEdlExporter
 
             foreach (var subClip in track2)
             {
+                var relOffset = Math.Max(0.0, subClip.StartTime - anchorOffset);
+                var tsId = $"ts_{subClip.Id}";
                 anchor.Add(new XElement("title",
+                    new XAttribute("ref", "e1"),
                     new XAttribute("lane", "1"),
-                    new XAttribute("offset", FormatFcpxmlTime(subClip.StartTime, safeFps)),
+                    new XAttribute("offset", FormatFcpxmlTime(relOffset, safeFps)),
                     new XAttribute("name", string.IsNullOrWhiteSpace(subClip.Name) ? subClip.Id : subClip.Name),
+                    new XAttribute("start", "0s"),
                     new XAttribute("duration", FormatFcpxmlTime(subClip.Duration, safeFps)),
                     new XElement("text",
                         new XElement("text-style",
-                            new XAttribute("ref", "ts1"),
-                            subClip.SubtitleText ?? string.Empty))));
+                            new XAttribute("ref", tsId),
+                            subClip.SubtitleText ?? string.Empty)),
+                    new XElement("text-style-def",
+                        new XAttribute("id", tsId),
+                        new XElement("text-style",
+                            new XAttribute("font", "Helvetica"),
+                            new XAttribute("fontSize", "54"),
+                            new XAttribute("fontColor", "1 1 1 1"),
+                            new XAttribute("alignment", "center")))));
             }
         }
 

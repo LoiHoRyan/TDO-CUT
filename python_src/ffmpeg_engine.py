@@ -528,9 +528,47 @@ class FFmpegRenderEngine:
             tmp_path = Path(tmpdir)
             segment_files: List[Path] = []
             total = len(video_clips)
+            timeline_cursor = 0.0
 
             # 1. Pre-render each Track 0 clip with normalized 30fps CFR + 48kHz stereo PCM/AAC
             for idx, clip in enumerate(video_clips):
+                gap_sec = round(max(0.0, float(clip.start_time) - timeline_cursor), 3)
+                if gap_sec >= 0.02:
+                    gap_out = tmp_path / f"seg_gap_{idx:04d}.mp4"
+                    gap_cmd = [
+                        self.ffmpeg_bin,
+                        "-y",
+                        "-f",
+                        "lavfi",
+                        "-i",
+                        f"color=c=black:s={target_w}x{target_h}:r={fps}:d={gap_sec:.3f}",
+                        "-f",
+                        "lavfi",
+                        "-i",
+                        f"anullsrc=channel_layout=stereo:sample_rate=48000:d={gap_sec:.3f}",
+                        "-shortest",
+                        "-c:v",
+                        vcodec,
+                        "-preset",
+                        preset,
+                        "-crf",
+                        str(crf),
+                        "-pix_fmt",
+                        seg_pix_fmt,
+                        "-c:a",
+                        "aac",
+                        "-ar",
+                        "48000",
+                        "-ac",
+                        "2",
+                        "-b:a",
+                        "192k",
+                        str(gap_out),
+                    ]
+                    subprocess.run(gap_cmd, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                    segment_files.append(gap_out)
+                    timeline_cursor += gap_sec
+                timeline_cursor = max(timeline_cursor, float(clip.start_time) + float(clip.duration))
                 if progress_callback:
                     pct = 10 + int(((idx + 0.5) / max(1, total)) * 55)
                     progress_callback(pct, f"Rendering segment {idx + 1}/{total}: {clip.name}")
@@ -683,6 +721,7 @@ class FFmpegRenderEngine:
             cmd_final: List[str] = [self.ffmpeg_bin, "-y", "-i", str(merged_video)]
             ext_audio_labels: List[str] = []
 
+            use_xfade = len(valid_ext_audio) > 1 and audio_crossfade_sec > 0.01
             for a_idx, aclip in enumerate(valid_ext_audio, start=1):
                 cmd_final.extend(
                     [
@@ -694,7 +733,7 @@ class FFmpegRenderEngine:
                         str(Path(aclip.file_path)),
                     ]
                 )
-                delay_ms = max(0, int(round(aclip.start_time * 1000)))
+                delay_ms = 0 if (use_xfade and a_idx > 1) else max(0, int(round(aclip.start_time * 1000)))
                 a_vol = max(0.0, min(2.0, float(aclip.volume) / 100.0))
                 a_spd = max(0.25, min(4.0, float(aclip.speed or 1.0)))
                 eq_filter = self.build_audio_eq_filter(aclip)
@@ -709,7 +748,9 @@ class FFmpegRenderEngine:
                     ext_parts.append(eq_filter)
                 if fade_filter:
                     ext_parts.append(fade_filter)
-                ext_parts.extend([f"adelay={delay_ms}|{delay_ms}", "aresample=48000"])
+                if delay_ms > 0:
+                    ext_parts.append(f"adelay={delay_ms}|{delay_ms}")
+                ext_parts.append("aresample=48000")
                 lbl = f"[exta{a_idx}]"
                 filter_complex_parts.append(f"[{a_idx}:a]{','.join(ext_parts)}{lbl}")
                 ext_audio_labels.append(lbl)
@@ -1005,7 +1046,7 @@ class FFmpegRenderEngine:
         fps: int = 30,
         bitrate: str = "14M",
         color_space: Optional[str] = None,
-        fps_mode_flag: str = "-vsync",
+        fps_mode_flag: str = "-fps_mode",
     ) -> List[str]:
         """Build constant-frame-rate video encoder flags with optional Rec.709/HLG/HDR10 metadata."""
         if int(fps) <= 0:

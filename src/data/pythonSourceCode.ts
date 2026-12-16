@@ -49,7 +49,7 @@ export const PYTHON_MODULES: PythonSourceModule[] = [
     role: 'Giao diện 4 vùng PyQt6 + QMediaPlayer',
     linesCount: lineLabel(uiMainWindowSrc),
     description:
-      'Tích hợp QMediaPlayer đồng bộ thời gian thực, AsyncTaskWorker gọi FFmpegRenderEngine / PySceneDetect / Faster-Whisper / yt-dlp, và xuất CapCut PC Draft JSON chuẩn source_timerange.',
+      'Tích hợp QMediaPlayer đồng bộ thời gian thực, AsyncTaskWorker gọi FFmpegRenderEngine / PySceneDetect / Faster-Whisper / yt-dlp, và xuất gói bản nháp JSON chuẩn source_timerange.',
     code: uiMainWindowSrc,
   },
   {
@@ -67,7 +67,7 @@ export const PYTHON_MODULES: PythonSourceModule[] = [
     role: 'Backend FFmpeg Render & Multi-Track Audio Mix',
     linesCount: lineLabel(ffmpegEngineSrc),
     description:
-      'Engine dựng lệnh FFmpeg thực tế: giữ đúng tỷ lệ (16:9/9:16/1:1/4:3/3:4), CFR -vsync cfr, trộn âm thanh -14 LUFS, Motif metrics, FFprobe verify, Timeline Diff và đốt phụ đề SRT UTF-8.',
+      'Engine dựng lệnh FFmpeg thực tế: giữ đúng tỷ lệ (16:9/9:16/1:1/4:3/3:4), CFR -fps_mode cfr, trộn âm thanh -14 LUFS, Motif metrics, FFprobe verify, Timeline Diff và đốt phụ đề SRT UTF-8.',
     code: ffmpegEngineSrc,
   },
   {

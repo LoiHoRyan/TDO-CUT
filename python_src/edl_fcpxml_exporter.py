@@ -334,6 +334,18 @@ def export_fcpxml_v1_10(
             },
         )
 
+    asset_max_dur_by_key: Dict[str, float] = {}
+    for c in clips:
+        if c["subtitle_text"] and not c["file_path"]:
+            continue
+        asset_key = c["file_path"] or c["name"] or c["id"]
+        span_dur = max(
+            c["source_duration"],
+            c["source_in"] + c["duration"] * c["speed"],
+            c["duration"],
+        )
+        asset_max_dur_by_key[asset_key] = max(asset_max_dur_by_key.get(asset_key, 0.0), span_dur)
+
     for c in clips:
         if c["subtitle_text"] and not c["file_path"]:
             continue
@@ -344,11 +356,7 @@ def export_fcpxml_v1_10(
         res_counter += 1
         asset_id_by_key[asset_key] = rid
         is_audio_only = c["track_index"] == 1 or c["media_kind"] == "audio"
-        src_dur = max(
-            c["source_duration"],
-            c["source_in"] + c["duration"] * c["speed"],
-            c["duration"],
-        )
+        src_dur = asset_max_dur_by_key.get(asset_key, max(c["duration"], 0.1))
         asset_attrs = {
             "id": rid,
             "name": c["name"],
@@ -482,9 +490,21 @@ def export_fcpxml_v1_10(
                     "duration": seconds_to_rational_time(c["duration"], eff_fps),
                 },
             )
+            ts_id = f"ts_{c['id']}"
             text_el = ET.SubElement(title_el, "text")
-            style_el = ET.SubElement(text_el, "text-style", {"ref": f"ts_{c['id']}"})
+            style_el = ET.SubElement(text_el, "text-style", {"ref": ts_id})
             style_el.text = c["subtitle_text"]
+            def_el = ET.SubElement(title_el, "text-style-def", {"id": ts_id})
+            ET.SubElement(
+                def_el,
+                "text-style",
+                {
+                    "font": "Helvetica",
+                    "fontSize": "54",
+                    "fontColor": "1 1 1 1",
+                    "alignment": "center",
+                },
+            )
         else:
             asset_key = c["file_path"] or c["name"] or c["id"]
             ref_id = asset_id_by_key.get(asset_key)

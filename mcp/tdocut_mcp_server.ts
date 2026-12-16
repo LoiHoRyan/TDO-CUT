@@ -161,6 +161,8 @@ export const TDO_MCP_TOOLS: McpToolDefinition[] = [
         volume: { type: 'number' },
         muted: { type: 'boolean' },
         normalizeLoudness: { type: 'boolean' },
+        fadeIn: { type: 'number' },
+        fadeOut: { type: 'number' },
       },
       required: ['clips', 'clipId'],
     },
@@ -499,6 +501,15 @@ function validateToolArguments(toolDef: McpToolDefinition, rawArgs: unknown): st
     const propSchema = props[key];
     if (propSchema && !matchesSchemaType(val, propSchema)) {
       return `Invalid type for argument '${key}' (expected ${propSchema.type}).`;
+    }
+  }
+
+  if (Array.isArray(rawArgs.clips)) {
+    for (let i = 0; i < rawArgs.clips.length; i++) {
+      const c = rawArgs.clips[i];
+      if (!isPlainObject(c) || typeof c.id !== 'string' || !c.id.trim()) {
+        return `Invalid clip item at clips[${i}]: expected object with string 'id'.`;
+      }
     }
   }
 
@@ -1120,6 +1131,14 @@ export function handleMcpJsonRpcRequest(req: JsonRpcRequest): JsonRpcResponse {
     } else if (toolName === 'build_ffmpeg_verify_cmd') {
       const inputPath = String(args.inputPath);
       const outputPath = String(args.outputPath);
+      const unsafeShellPattern = /["'`$;\r\n|&<>]/;
+      if (unsafeShellPattern.test(inputPath) || unsafeShellPattern.test(outputPath)) {
+        return {
+          jsonrpc: '2.0',
+          id,
+          error: { code: -32602, message: 'Unsafe characters detected in inputPath or outputPath.' },
+        };
+      }
       const crf = typeof args.crf === 'number' ? args.crf : 18;
       if (crf < 0 || crf > 51) {
         return { jsonrpc: '2.0', id, error: { code: -32602, message: `Invalid crf ${crf}; expected [0, 51].` } };
@@ -1245,7 +1264,7 @@ if (isDirectCli) {
     if (!trimmed) return;
     try {
       const req = JSON.parse(trimmed) as JsonRpcRequest;
-      if (req.method === 'notifications/initialized') return;
+      if (req.id === undefined || req.method.startsWith('notifications/')) return;
       const resp = handleMcpJsonRpcRequest(req);
       process.stdout.write(JSON.stringify(resp) + '\n');
     } catch (err: any) {

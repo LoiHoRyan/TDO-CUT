@@ -25,7 +25,7 @@ struct CubicBezierControl {
     double x2 = 0.25;
     double y2 = 1.0;
 
-    [[nodiscard]] constexpr CubicBezierControl clamped() const noexcept {
+    [[nodiscard]] inline CubicBezierControl clamped() const noexcept {
         const auto safe_x = [](double v) noexcept -> double {
             return std::isfinite(v) ? std::clamp(v, 0.0, 1.0) : 0.5;
         };

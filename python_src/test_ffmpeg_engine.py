@@ -172,7 +172,7 @@ class FFmpegEngineTests(unittest.TestCase):
         self.assertIn("-show_streams", FFmpegRenderEngine.build_ffprobe_args("demo.mp4"))
         self.assertIn("r_frame_rate", " ".join(FFmpegRenderEngine.build_verify_output_args("out.mp4")))
         cfr_flags = FFmpegRenderEngine.build_cfr_video_flags("libx264", 30, "14M")
-        self.assertEqual(cfr_flags, ["-c:v", "libx264", "-r", "30", "-vsync", "cfr", "-b:v", "14M", "-pix_fmt", "yuv420p"])
+        self.assertEqual(cfr_flags, ["-c:v", "libx264", "-r", "30", "-fps_mode", "cfr", "-b:v", "14M", "-pix_fmt", "yuv420p"])
 
     def test_clip_clone_motif_and_diff_metadata(self) -> None:
         clip = ClipData(

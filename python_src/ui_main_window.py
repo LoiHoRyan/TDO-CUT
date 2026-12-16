@@ -713,7 +713,7 @@ class TDOCutMainWindow(QMainWindow):
 
         self.btn_matrix_render = QPushButton("🚀 Xuất hàng loạt N phiên bản (Smart Matrix Render)")
         self.btn_matrix_render.setObjectName("accentBtn")
-        self.btn_export_capcut = QPushButton("📦 Xuất sang CapCut PC Draft (draft_content.json)")
+        self.btn_export_capcut = QPushButton("📦 Xuất gói dự án nháp (draft_content.json)")
         self.btn_export_edl = QPushButton("🎬 Xuất Timeline CMX 3600 EDL (.edl)")
         g_anti.addWidget(self.btn_matrix_render, 5, 0, 1, 2)
         g_anti.addWidget(self.btn_export_capcut, 6, 0, 1, 2)
@@ -733,16 +733,40 @@ class TDOCutMainWindow(QMainWindow):
         self.btn_import_media.clicked.connect(self._on_import_media_dialog)
         self.btn_push_to_timeline.clicked.connect(self._on_push_selected_media_to_timeline)
         self.btn_run_ytdlp.clicked.connect(
-            lambda: self._start_async_worker("yt-dlp", {"urls": self.txt_ytdlp_urls.toPlainText()})
+            lambda: self._start_async_worker(
+                "yt-dlp",
+                {
+                    "url": next(
+                        (u.strip() for u in self.txt_ytdlp_urls.toPlainText().splitlines() if u.strip()),
+                        "",
+                    )
+                },
+            )
         )
         self.btn_run_scenedetect.clicked.connect(
             lambda: self._start_async_worker(
-                "PySceneDetect", {"threshold": self.spin_scene_threshold.value()}
+                "PySceneDetect",
+                {
+                    "threshold": self.spin_scene_threshold.value(),
+                    "source_path": (
+                        self.timeline_widget.get_all_clips()[0].file_path
+                        if self.timeline_widget.get_all_clips()
+                        else ""
+                    ),
+                },
             )
         )
         self.btn_run_whisper.clicked.connect(
             lambda: self._start_async_worker(
-                "Faster-Whisper", {"model": self.cmb_whisper_model.currentText()}
+                "Faster-Whisper",
+                {
+                    "model": self.cmb_whisper_model.currentText(),
+                    "source_path": (
+                        self.timeline_widget.get_all_clips()[0].file_path
+                        if self.timeline_widget.get_all_clips()
+                        else ""
+                    ),
+                },
             )
         )
 
@@ -991,8 +1015,7 @@ class TDOCutMainWindow(QMainWindow):
         )
 
     def _on_export_capcut_draft(self) -> None:
-        default_dir = Path.home() / "AppData/Local/CapCut/User Data/Projects/com.lveditor.draft"
-        out_dir = Path("./CapCut_Drafts_Output").resolve()
+        out_dir = Path("./TDO_Drafts_Output").resolve()
         ratio = "9:16" if self.cmb_aspect_ratio.currentIndex() == 1 else "16:9"
         saved_path = export_to_capcut_draft(
             self.timeline_widget.get_all_clips(),
@@ -1002,13 +1025,12 @@ class TDOCutMainWindow(QMainWindow):
         )
         QMessageBox.information(
             self,
-            "Xuất CapCut PC Draft thành công",
-            f"Đã tạo draft_content.json và draft_meta_info.json tại:\n{saved_path}\n\n"
-            f"(Thư mục CapCut mặc định: {default_dir})",
+            "Xuất gói bản nháp thành công",
+            f"Đã tạo draft_content.json và draft_meta_info.json tại:\n{saved_path}",
         )
 
     def _on_export_edl(self) -> None:
-        out_dir = Path("./CapCut_Drafts_Output").resolve()
+        out_dir = Path("./TDO_Drafts_Output").resolve()
         out_dir.mkdir(parents=True, exist_ok=True)
         edl_text = FFmpegRenderEngine.export_timeline_to_edl(
             self.timeline_widget.get_all_clips(),

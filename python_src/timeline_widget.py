@@ -130,7 +130,7 @@ class TimelineTackMarker:
 
 
 # ============================================================================
-# HẰNG SỐ GIAO DIỆN TIMELINE (CHUẨN CAPCUT PC DARK MODE)
+# HẰNG SỐ GIAO DIỆN TIMELINE (STUDIO PC DARK MODE)
 # ============================================================================
 
 HEADER_WIDTH = 145          # Độ rộng cột tên Track bên trái
@@ -424,7 +424,7 @@ class TimelinePlayheadItem(QGraphicsObject):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         playhead_color = QColor("#FF4757")
 
-        # Đầu kim hình ngũ giác chuẩn CapCut
+        # Đầu kim hình ngũ giác Studio NLE
         head_poly = QPolygonF(
             [
                 QPointF(-7, 2),
@@ -484,7 +484,7 @@ class TimelineGraphicsScene(QGraphicsScene):
         self.playhead.total_height = total_h
 
     def drawBackground(self, painter: QPainter, rect: QRectF) -> None:
-        """Vẽ nền tối CapCut, thước đo thời gian (Ruler) và khung 3 Track."""
+        """Vẽ nền tối NLE, thước đo thời gian (Ruler) và khung 3 Track."""
         painter.fillRect(rect, QColor("#111319"))
 
         scene_rect = self.sceneRect()
@@ -806,17 +806,17 @@ class MultiTrackTimelineWidget(QWidget):
         """Nạp sẵn các Clip mẫu trên 3 Track để kiểm thử ngay lập tức."""
         self.clear_all_clips()
         demo_clips = [
-            ClipData("c1", "01_CyberCity_Establishing.mp4", "samples/01_CyberCity_Establishing.mp4", 0, 0.0, 4.0, 0.0, 1.0, 100, False, 1.0, "", "#0F766E"),
-            ClipData("c2", "02_Drone_Highway_Chase.mp4", "samples/02_Drone_Highway_Chase.mp4", 0, 4.0, 5.2, 1.5, 1.0, 100, False, 1.0, "", "#0D9488"),
-            ClipData("c3", "03_Neon_Samurai_CloseUp.mp4", "samples/03_Neon_Samurai_CloseUp.mp4", 0, 9.2, 3.8, 0.0, 1.0, 100, False, 1.0, "", "#0F766E"),
-            ClipData("c4", "04_Rain_Alley_Fight.mp4", "samples/04_Rain_Alley_Fight.mp4", 0, 13.0, 4.5, 2.0, 1.0, 100, False, 1.0, "", "#0D9488"),
-            ClipData("c5", "05_Final_Rooftop_Reveal.mp4", "samples/05_Final_Rooftop_Reveal.mp4", 0, 17.5, 5.0, 0.0, 1.0, 100, False, 1.0, "", "#0F766E"),
+            ClipData("c1", "01_CyberCity_Establishing.mp4", "samples/01_CyberCity_Establishing.mp4", 0, 0.0, 4.0, 0.0, 1.0, 100, False, False, 0.0, 1.0, subtitle_text="", color_hex="#0F766E"),
+            ClipData("c2", "02_Drone_Highway_Chase.mp4", "samples/02_Drone_Highway_Chase.mp4", 0, 4.0, 5.2, 1.5, 1.0, 100, False, False, 0.0, 1.0, subtitle_text="", color_hex="#0D9488"),
+            ClipData("c3", "03_Neon_Samurai_CloseUp.mp4", "samples/03_Neon_Samurai_CloseUp.mp4", 0, 9.2, 3.8, 0.0, 1.0, 100, False, False, 0.0, 1.0, subtitle_text="", color_hex="#0F766E"),
+            ClipData("c4", "04_Rain_Alley_Fight.mp4", "samples/04_Rain_Alley_Fight.mp4", 0, 13.0, 4.5, 2.0, 1.0, 100, False, False, 0.0, 1.0, subtitle_text="", color_hex="#0D9488"),
+            ClipData("c5", "05_Final_Rooftop_Reveal.mp4", "samples/05_Final_Rooftop_Reveal.mp4", 0, 17.5, 5.0, 0.0, 1.0, 100, False, False, 0.0, 1.0, subtitle_text="", color_hex="#0F766E"),
             # Audio Track (Track 1)
-            ClipData("a1", "BGM_DarkSynth_Pulse_128BPM.wav", "samples/BGM_DarkSynth_Pulse_128BPM.wav", 1, 0.0, 22.5, 0.0, 1.0, 85, False, 1.0, "", "#1D4ED8"),
+            ClipData("a1", "BGM_DarkSynth_Pulse_128BPM.wav", "samples/BGM_DarkSynth_Pulse_128BPM.wav", 1, 0.0, 22.5, 0.0, 1.0, 85, False, False, 0.0, 1.0, subtitle_text="", color_hex="#1D4ED8"),
             # Subtitle / Motif Track (Track 2)
-            ClipData("s1", "SRT #01", "", 2, 0.4, 3.4, 0.0, 1.0, 100, False, 1.0, "Trong thế giới hậu kỳ số hóa năm 2089...", "#C2410C"),
-            ClipData("s2", "SRT #02", "", 2, 4.2, 4.8, 0.0, 1.0, 100, False, 1.0, "Mỗi khung hình đều được tái cấu trúc bằng AI.", "#C2410C"),
-            ClipData("s3", "Motif LowerThird", "", 2, 9.4, 3.4, 0.0, 1.0, 100, False, 1.0, "TDO CUT Studio", "#4C1D95", motif_preset="lower_third"),
+            ClipData("s1", "SRT #01", "", 2, 0.4, 3.4, 0.0, 1.0, 100, False, False, 0.0, 1.0, subtitle_text="Trong thế giới hậu kỳ số hóa năm 2089...", color_hex="#C2410C"),
+            ClipData("s2", "SRT #02", "", 2, 4.2, 4.8, 0.0, 1.0, 100, False, False, 0.0, 1.0, subtitle_text="Mỗi khung hình đều được tái cấu trúc bằng AI.", color_hex="#C2410C"),
+            ClipData("s3", "Motif LowerThird", "", 2, 9.4, 3.4, 0.0, 1.0, 100, False, False, 0.0, 1.0, subtitle_text="TDO CUT Studio", color_hex="#4C1D95", motif_preset="lower_third"),
         ]
         for clip in demo_clips:
             self.add_clip(clip, emit_update=False)
@@ -984,6 +984,7 @@ class MultiTrackTimelineWidget(QWidget):
                 break
 
         # Giữ nguyên vị trí các clip đứng trước nhóm đảo, chỉ xếp khít từ anchor_start trở đi
+        target_set = set(target_items)
         leading_items = [it for it in v1_items if it.clip_data.start_time < anchor_start and it not in target_set]
         trailing_items = [it for it in v1_items if it not in target_set and it not in leading_items]
 

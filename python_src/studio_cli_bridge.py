@@ -678,9 +678,15 @@ def _dict_to_clip(item: Dict[str, Any], idx: int) -> ClipData:
         subtitle_text=str(item.get("subtitle_text", item.get("subtitleText", "")) or ""),
         color_hex=str(item.get("color_hex", item.get("colorHex", "#1B7A6E"))),
     )
-    for extra in ("eq_low_db", "eq_mid_db", "eq_high_db", "fade_in", "fade_out"):
-        if extra in item:
-            setattr(clip, extra, float(item[extra]))
+    for snake_k, camel_k in (
+        ("eq_low_db", "eqLowDb"),
+        ("eq_mid_db", "eqMidDb"),
+        ("eq_high_db", "eqHighDb"),
+        ("fade_in", "fadeIn"),
+        ("fade_out", "fadeOut"),
+    ):
+        if snake_k in item or camel_k in item:
+            setattr(clip, snake_k, float(item.get(snake_k, item.get(camel_k, 0.0))))
     if "stabilize_level" in item or "stabilizeLevel" in item:
         setattr(clip, "stabilize_level", str(item.get("stabilize_level", item.get("stabilizeLevel", "none"))))
     return clip

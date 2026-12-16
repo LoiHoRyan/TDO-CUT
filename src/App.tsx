@@ -1214,6 +1214,7 @@ export default function App() {
   const [clips, setClips] = useState<TimelineClip[]>(INITIAL_CLIPS);
   const clipsRef = useRef<TimelineClip[]>(clips);
   clipsRef.current = clips;
+  const dragSessionInitialClipsRef = useRef<TimelineClip[] | null>(null);
   const [markers, setMarkers] = useState<TimelineMarker[]>([]);
   const [clipboardAttrs, setClipboardAttrs] = useState<ClipboardClipAttributes | null>(null);
   const [clipboardClips, setClipboardClips] = useState<TimelineClip[]>([]);
@@ -1222,6 +1223,7 @@ export default function App() {
   const [subCategoryFilter, setSubCategoryFilter] = useState<string>('all');
   const pendingSubCategoryFilterRef = useRef<string | null>(null);
   const pendingReplaceClipIdRef = useRef<string | null>(null);
+  const pendingQuickTimelineImportRef = useRef<boolean>(false);
   const [stickerSearchQuery, setStickerSearchQuery] = useState<string>('');
 
   // Mobile-first responsive detection (< 768px) & bottom drawer tab
@@ -1515,51 +1517,95 @@ export default function App() {
     }
   }, [activeView]);
 
+  // Track indices reserved for stacked layers (V2/V3, A2/A3, T2/T3)
+  const STACKED_OVERLAY_TRACK_INDICES = [3, 4, 5, 15, 16];
+  const STACKED_AUDIO_TRACK_INDICES = [7, 13, 14, 17, 18];
+
+  const resolveDynamicTrackKind = (
+    idx: number,
+    sample?: TimelineClip
+  ): 'text' | 'overlay' | 'audio' | null => {
+    if (idx === 0 || idx === 1 || idx === 2) return null;
+    if (STACKED_AUDIO_TRACK_INDICES.includes(idx)) return 'audio';
+    if (STACKED_OVERLAY_TRACK_INDICES.includes(idx)) return 'overlay';
+    if (idx < 4) return null;
+    if (sample) {
+      if (sample.subtitleText !== undefined && !sample.stickerEmoji) return 'text';
+      if (
+        sample.mediaKind === 'audio' ||
+        (Boolean(sample.waveformPeaks) && !sample.thumbnailUrl && !sample.mediaWidth)
+      ) {
+        return 'audio';
+      }
+      return 'overlay';
+    }
+    return idx >= 6 ? 'text' : 'overlay';
+  };
+
+  const buildDynamicTrackDef = (
+    idx: number,
+    kind: 'text' | 'overlay' | 'audio',
+    existing: TimelineTrackDef[]
+  ): TimelineTrackDef => {
+    const sameKindCount = existing.filter((t) => t.kind === kind).length;
+    let label: string;
+    if (kind === 'text') {
+      label = idx === 6 ? 'Phụ đề Song ngữ' : `Chữ T${sameKindCount + 1}`;
+    } else if (kind === 'audio') {
+      const slotPos = STACKED_AUDIO_TRACK_INDICES.indexOf(idx);
+      const aNum = slotPos >= 0 ? slotPos + 2 : sameKindCount + 1;
+      label = `Âm thanh A${aNum}`;
+    } else {
+      const slotPos = STACKED_OVERLAY_TRACK_INDICES.indexOf(idx);
+      const vNum = slotPos >= 0 ? slotPos + 2 : sameKindCount + 2;
+      label = idx === 3 ? 'Lớp phủ / PIP' : `Lớp video V${vNum}`;
+    }
+    return {
+      id: idx,
+      index: idx,
+      name: label,
+      label,
+      type: kind,
+      kind,
+      heightPx: kind === 'text' ? 26 : kind === 'audio' ? 34 : idx === 3 ? 36 : 28,
+    };
+  };
+
   const ensureTracksForClips = (clipList: TimelineClip[]) => {
     setTimelineTracks((prev) => {
       const next = [...prev];
+      let changed = false;
       const ensureTrack = (def: TimelineTrackDef) => {
         if (!next.some((t) => t.index === def.index)) {
           next.push(def);
+          changed = true;
         }
       };
       for (const base of DEFAULT_TIMELINE_TRACKS) {
         ensureTrack(base);
       }
-      const indices = new Set(clipList.map((c) => c.trackIndex));
-      if (indices.has(6)) {
-        if (!next.some((t) => t.index === 6)) {
+      const sortedIndices = Array.from(new Set(clipList.map((c) => c.trackIndex))).sort(
+        (a, b) => a - b
+      );
+      for (const idx of sortedIndices) {
+        if (idx === 0 || idx === 1 || idx === 2) continue;
+        if (next.some((t) => t.index === idx)) continue;
+        const sample = clipList.find((c) => c.trackIndex === idx);
+        const kind = resolveDynamicTrackKind(idx, sample);
+        if (!kind) continue;
+        const def = buildDynamicTrackDef(idx, kind, next);
+        if (idx === 6) {
           const idx2 = next.findIndex((t) => t.index === 2);
-          const biTrack: TimelineTrackDef = {
-            id: 6,
-            index: 6,
-            name: 'Phụ đề Song ngữ',
-            label: 'Phụ đề Song ngữ',
-            type: 'text',
-            kind: 'text',
-            heightPx: 26,
-          };
-          if (idx2 >= 0) next.splice(idx2 + 1, 0, biTrack);
-          else next.unshift(biTrack);
+          if (idx2 >= 0) next.splice(idx2 + 1, 0, def);
+          else next.unshift(def);
+        } else if (kind === 'audio') {
+          next.push(def);
+        } else {
+          next.unshift(def);
         }
+        changed = true;
       }
-      for (const idx of indices) {
-        if (idx >= 4 && !next.some((t) => t.index === idx)) {
-          const sample = clipList.find((c) => c.trackIndex === idx);
-          const isText = sample?.subtitleText !== undefined && !sample?.stickerEmoji;
-          const isAudio = idx === 7 || Boolean(sample?.waveformPeaks);
-          next.push({
-            id: idx,
-            index: idx,
-            name: isText ? `Chữ T${idx}` : isAudio ? `Âm thanh ${idx}` : `Lớp ${idx}`,
-            label: isText ? `Chữ T${idx}` : isAudio ? `Âm thanh ${idx}` : `Lớp ${idx}`,
-            type: isText ? 'text' : isAudio ? 'audio' : 'overlay',
-            kind: isText ? 'text' : isAudio ? 'audio' : 'overlay',
-            heightPx: isText ? 26 : 28,
-          });
-        }
-      }
-      return next;
+      return changed ? next : prev;
     });
   };
 
@@ -2605,9 +2651,10 @@ export default function App() {
           playheadSecRef.current = 0;
           setPlayheadSec(0);
         } else if (!loopRangeEnabled && next >= maxPlaybackEndSec) {
-          const clampedEnd = Number(maxPlaybackEndSec.toFixed(3));
-          playheadSecRef.current = clampedEnd;
-          setPlayheadSec(clampedEnd);
+          // Hold slightly before the exact end boundary so the preview canvas stays on the last frame
+          const holdEnd = Math.max(0, Number((maxPlaybackEndSec - 0.02).toFixed(3)));
+          playheadSecRef.current = holdEnd;
+          setPlayheadSec(holdEnd);
           isPlayingRef.current = false;
           setIsPlaying(false);
           return;
@@ -3532,16 +3579,20 @@ export default function App() {
     const fileList = e.target.files;
     if (!fileList || fileList.length === 0) return;
 
+    const autoAppendToTimeline = pendingQuickTimelineImportRef.current;
+    pendingQuickTimelineImportRef.current = false;
+
     const rawFiles = Array.from(fileList);
     const sortedFiles = isMobile ? rawFiles : naturalSortByName(rawFiles);
 
     const newMediaItems: MediaCardItem[] = [];
     const newTimelineClips: TimelineClip[] = [];
 
-    let currentVideoEnd = clips
+    const existingClips = clipsRef.current;
+    let currentVideoEnd = existingClips
       .filter((c) => c.trackIndex === 0)
       .reduce((acc, c) => Math.max(acc, c.startTime + c.duration), 0);
-    let currentAudioEnd = clips
+    let currentAudioEnd = existingClips
       .filter((c) => c.trackIndex === 1)
       .reduce((acc, c) => Math.max(acc, c.startTime + c.duration), 0);
 
@@ -3881,6 +3932,14 @@ export default function App() {
         setSelectedClipId(null);
         setPlayheadSec(newTimelineClips[0].startTime);
       }
+    } else if (autoAppendToTimeline && newTimelineClips.length > 0) {
+      commitClips((prev) => {
+        const merged = [...prev, ...newTimelineClips];
+        const vCount = merged.filter((c) => c.trackIndex === 0).length;
+        setRangeEndIndex(Math.max(1, vCount));
+        return snapEnabled ? packTrackClipsContiguously(merged, 0) : merged;
+      });
+      ensureTracksForClips(newTimelineClips);
     }
     showToast(
       firstVideoItem?.nativeAspectRatio
@@ -4998,10 +5057,11 @@ export default function App() {
     );
   };
 
-  // Insert generated TTS audio clip for a single timeline note/caption at its startTime
+  // Insert generated TTS audio clip for a single timeline note/caption at the current playhead
   const handleInsertSingleNoteTtsAudio = async (sub: TimelineClip) => {
     const cleanText = (sub.subtitleText || sub.name || '').trim();
     if (!cleanText) return;
+    const insertStartSec = Number(Math.max(0, playheadSecRef.current).toFixed(2));
     setInsertingAudioNoteId(sub.id);
     try {
       const detected = detectCueTtsLanguage(cleanText);
@@ -5020,30 +5080,21 @@ export default function App() {
         currentClips.some(
           (c) =>
             c.trackIndex === trackIdx &&
-            sub.startTime < c.startTime + c.duration - 0.05 &&
-            sub.startTime + duration > c.startTime + 0.05
+            insertStartSec < c.startTime + c.duration - 0.05 &&
+            insertStartSec + duration > c.startTime + 0.05
         );
 
       let assignedTrack = audioTrackIndices.find((idx) => !hasOverlapOnTrack(idx));
       if (assignedTrack === undefined) {
-        assignedTrack = timelineTracks.some((t) => t.index === 7)
-          ? Math.max(7, ...timelineTracks.map((t) => t.index)) + 1
-          : 7;
+        const existingIndices = new Set(timelineTracks.map((t) => t.index));
+        const nextCandidate = STACKED_AUDIO_TRACK_INDICES.find((idx) => !existingIndices.has(idx));
+        assignedTrack =
+          nextCandidate ??
+          Math.max(18, ...timelineTracks.map((t) => t.index)) + 1;
         const newAudioTrackIndex = assignedTrack;
         setTimelineTracks((prev) => {
           if (prev.some((t) => t.index === newAudioTrackIndex)) return prev;
-          return [
-            ...prev,
-            {
-              id: newAudioTrackIndex,
-              index: newAudioTrackIndex,
-              name: `Giọng đọc AI ${newAudioTrackIndex === 7 ? 2 : newAudioTrackIndex}`,
-              label: `Giọng đọc AI ${newAudioTrackIndex === 7 ? 2 : newAudioTrackIndex}`,
-              type: 'audio' as const,
-              kind: 'audio' as const,
-              heightPx: 34,
-            },
-          ];
+          return [...prev, buildDynamicTrackDef(newAudioTrackIndex, 'audio', prev)];
         });
       }
 
@@ -5054,7 +5105,7 @@ export default function App() {
         filePath: `TTS/${cleanText.slice(0, 20)}.mp3`,
         mediaKind: 'audio',
         trackIndex: assignedTrack,
-        startTime: Number(sub.startTime.toFixed(2)),
+        startTime: insertStartSec,
         duration,
         sourceIn: 0,
         sourceDuration: duration,
@@ -5069,8 +5120,8 @@ export default function App() {
       commitClips((prev) => [...prev, newAudioClip]);
       showToast(
         language === 'en'
-          ? `Added TTS audio clip at ${sub.startTime.toFixed(1)}s!`
-          : `Đã chèn giọng đọc TTS tại ${sub.startTime.toFixed(1)}s trên rãnh Âm thanh!`
+          ? `Added TTS audio clip at ${insertStartSec.toFixed(2)}s!`
+          : `Đã chèn giọng đọc TTS tại ${insertStartSec.toFixed(2)}s trên rãnh Âm thanh!`
       );
     } catch (err) {
       showToast(
@@ -11199,7 +11250,7 @@ export default function App() {
                                         e.stopPropagation();
                                         void handleInsertSingleNoteTtsAudio(sub);
                                       }}
-                                      title="Tạo giọng đọc và chèn vào rãnh Âm thanh tại thời điểm chú thích"
+                                      title="Tạo giọng đọc và chèn vào rãnh Âm thanh tại vị trí thanh timeline đang đứng"
                                       className="flex-1 px-2 py-1 text-[10px] font-semibold rounded border border-[#00CAE0]/40 bg-[#00CAE0]/15 text-[#00CAE0] hover:bg-[#00CAE0] hover:text-black disabled:opacity-50 cursor-pointer flex items-center justify-center gap-1 transition-colors"
                                     >
                                       {isInsertingAudio ? (
@@ -14807,15 +14858,47 @@ export default function App() {
               }}
               onDragSessionStart={() => {
                 pushUndoSnapshot();
+                dragSessionInitialClipsRef.current = clipsRef.current;
               }}
               onPreviewClipsDuringDrag={(nextClips) => {
+                clipsRef.current = nextClips;
                 setClips(nextClips);
+                ensureTracksForClips(nextClips);
               }}
               onDragSessionEnd={() => {
-                if (snapEnabled) {
-                  const packed = packTrackClipsContiguously(clipsRef.current, 0);
+                const initialClips = dragSessionInitialClipsRef.current;
+                dragSessionInitialClipsRef.current = null;
+                const latestClips = clipsRef.current;
+                let draggedTrack0 = false;
+                if (initialClips) {
+                  const initialById = new Map(initialClips.map((c) => [c.id, c]));
+                  const initialT0Count = initialClips.filter((c) => c.trackIndex === 0).length;
+                  const latestT0Count = latestClips.filter((c) => c.trackIndex === 0).length;
+                  if (initialT0Count !== latestT0Count) {
+                    draggedTrack0 = true;
+                  } else {
+                    for (const c of latestClips) {
+                      const prevClip = initialById.get(c.id);
+                      if (
+                        prevClip &&
+                        (prevClip.trackIndex === 0 || c.trackIndex === 0) &&
+                        (prevClip.trackIndex !== c.trackIndex ||
+                          Math.abs(prevClip.startTime - c.startTime) > 0.001 ||
+                          Math.abs(prevClip.duration - c.duration) > 0.001)
+                      ) {
+                        draggedTrack0 = true;
+                        break;
+                      }
+                    }
+                  }
+                }
+                if (snapEnabled && draggedTrack0) {
+                  const packed = packTrackClipsContiguously(latestClips, 0);
                   clipsRef.current = packed;
                   setClips(packed);
+                  ensureTracksForClips(packed);
+                } else {
+                  ensureTracksForClips(latestClips);
                 }
               }}
               onSplitAtPlayhead={() => {
@@ -14863,29 +14946,46 @@ export default function App() {
                 const anchorIsTextClip =
                   anchorTrackDef?.kind === 'text' ||
                   (anchorNow.subtitleText !== undefined && !anchorNow.stickerEmoji);
-                // Dynamically create a stacked text layer when a text clip is dragged onto a new text track index
-                if (
+                const anchorIsAudioClip =
+                  !anchorIsTextClip &&
+                  (anchorTrackDef?.kind === 'audio' ||
+                    anchorNow.mediaKind === 'audio' ||
+                    anchorNow.trackIndex === 1 ||
+                    STACKED_AUDIO_TRACK_INDICES.includes(anchorNow.trackIndex));
+                const anchorIsVideoOrOverlayClip = !anchorIsTextClip && !anchorIsAudioClip;
+
+                const isDynamicTextTarget =
                   newTrackIndex !== undefined &&
                   anchorIsTextClip &&
                   newTrackIndex >= 6 &&
+                  !STACKED_OVERLAY_TRACK_INDICES.includes(newTrackIndex) &&
+                  !STACKED_AUDIO_TRACK_INDICES.includes(newTrackIndex);
+                const isDynamicOverlayTarget =
+                  newTrackIndex !== undefined &&
+                  anchorIsVideoOrOverlayClip &&
+                  STACKED_OVERLAY_TRACK_INDICES.includes(newTrackIndex);
+                const isDynamicAudioTarget =
+                  newTrackIndex !== undefined &&
+                  anchorIsAudioClip &&
+                  STACKED_AUDIO_TRACK_INDICES.includes(newTrackIndex);
+
+                // Dynamically register stacked Text (T2/T3), Video/Overlay (V2/V3), or Audio (A2/A3) layers
+                if (
+                  newTrackIndex !== undefined &&
                   !timelineTracks.some((t) => t.index === newTrackIndex) &&
-                  !trackLocks[newTrackIndex]
+                  !trackLocks[newTrackIndex] &&
+                  (isDynamicTextTarget || isDynamicOverlayTarget || isDynamicAudioTarget)
                 ) {
-                  const newTextTrackIndex = newTrackIndex;
+                  const dynamicKind: 'text' | 'overlay' | 'audio' = isDynamicAudioTarget
+                    ? 'audio'
+                    : isDynamicOverlayTarget
+                    ? 'overlay'
+                    : 'text';
+                  const targetIdx = newTrackIndex;
                   setTimelineTracks((prev) => {
-                    if (prev.some((t) => t.index === newTextTrackIndex)) return prev;
-                    return [
-                      {
-                        id: newTextTrackIndex,
-                        index: newTextTrackIndex,
-                        name: `Chữ T${newTextTrackIndex}`,
-                        label: `Chữ T${newTextTrackIndex}`,
-                        type: 'text',
-                        kind: 'text',
-                        heightPx: 26,
-                      },
-                      ...prev,
-                    ];
+                    if (prev.some((t) => t.index === targetIdx)) return prev;
+                    const newDef = buildDynamicTrackDef(targetIdx, dynamicKind, prev);
+                    return dynamicKind === 'audio' ? [...prev, newDef] : [newDef, ...prev];
                   });
                 }
                 commitClips((prev) => {
@@ -14895,18 +14995,31 @@ export default function App() {
                   const targetTrackIsKnown =
                     newTrackIndex !== undefined &&
                     timelineTracks.some((t) => t.index === newTrackIndex);
-                  const targetKind =
+                  const inferredTargetKind =
                     newTrackIndex !== undefined
                       ? timelineTracks.find((t) => t.index === newTrackIndex)?.kind ??
-                        (anchorIsTextClip && newTrackIndex >= 6 ? 'text' : undefined)
+                        (isDynamicAudioTarget
+                          ? 'audio'
+                          : isDynamicOverlayTarget
+                          ? 'overlay'
+                          : isDynamicTextTarget
+                          ? 'text'
+                          : undefined)
                       : anchorTrackDef?.kind;
                   const sameKind =
-                    Boolean(anchorTrackDef?.kind) && targetKind === anchorTrackDef?.kind;
-                  const textToText = anchorIsTextClip && targetKind === 'text';
+                    Boolean(anchorTrackDef?.kind) && inferredTargetKind === anchorTrackDef?.kind;
+                  const textToText = anchorIsTextClip && inferredTargetKind === 'text';
+                  const audioToAudio = anchorIsAudioClip && inferredTargetKind === 'audio';
+                  const videoOverlayCompatible =
+                    anchorIsVideoOrOverlayClip &&
+                    (inferredTargetKind === 'video' || inferredTargetKind === 'overlay');
                   const canMoveTrack =
                     newTrackIndex !== undefined &&
-                    (targetTrackIsKnown || (anchorIsTextClip && newTrackIndex >= 6)) &&
-                    (sameKind || textToText);
+                    (targetTrackIsKnown ||
+                      isDynamicTextTarget ||
+                      isDynamicOverlayTarget ||
+                      isDynamicAudioTarget) &&
+                    (sameKind || textToText || audioToAudio || videoOverlayCompatible);
                   const deltaTrack = canMoveTrack ? newTrackIndex! - anchor.trackIndex : 0;
 
                   const activeIds =
@@ -15174,53 +15287,20 @@ export default function App() {
               onCaptureCover={handleCaptureCover}
               onAddOverlayClip={handleAddOverlayClip}
               onAddQuickClip={() => {
-                const track0Clips = clipsRef.current.filter((c) => c.trackIndex === 0);
-                const endV = track0Clips.reduce(
-                  (acc, c) => Math.max(acc, c.startTime + c.duration),
-                  0
-                );
-                const sceneIdx = track0Clips.length + 1;
-                const cw = aspectRatio === '9:16' ? 360 : aspectRatio === '1:1' ? 480 : 640;
-                const ch = aspectRatio === '9:16' ? 640 : aspectRatio === '1:1' ? 480 : 360;
-                const cvs = document.createElement('canvas');
-                cvs.width = cw;
-                cvs.height = ch;
-                const ctx = cvs.getContext('2d');
-                if (ctx) {
-                  const grad = ctx.createLinearGradient(0, 0, cw, ch);
-                  grad.addColorStop(0, '#0F172A');
-                  grad.addColorStop(0.55, '#1E293B');
-                  grad.addColorStop(1, '#0284C7');
-                  ctx.fillStyle = grad;
-                  ctx.fillRect(0, 0, cw, ch);
-                  ctx.fillStyle = 'rgba(255,255,255,0.9)';
-                  ctx.font = 'bold 28px sans-serif';
-                  ctx.textAlign = 'center';
-                  ctx.textBaseline = 'middle';
-                  ctx.fillText(`SCENE ${sceneIdx}`, cw / 2, ch / 2);
-                }
-                const slateUrl = cvs.toDataURL('image/png');
-                commitClips((prev) => [
-                  ...prev,
-                  {
-                    id: `v-quick-${Date.now()}`,
-                    name: `Scene_${sceneIdx}.png`,
-                    filePath: slateUrl,
-                    mediaUrl: slateUrl,
-                    thumbnailUrl: slateUrl,
-                    trackIndex: 0,
-                    startTime: Number(endV.toFixed(2)),
-                    duration: 4.0,
-                    sourceDuration: 4.0,
-                    sourceIn: 0,
-                    speed: 1.0,
-                    volume: 0,
-                    flipH: false,
-                    cropRatio: 1.0,
-                    scale: 100,
-                    colorHex: '#0284C7',
+                pendingReplaceClipIdRef.current = null;
+                pendingQuickTimelineImportRef.current = true;
+                setTopLeftCategory('media');
+                setSidebarFolder('all');
+                window.addEventListener(
+                  'focus',
+                  () => {
+                    window.setTimeout(() => {
+                      pendingQuickTimelineImportRef.current = false;
+                    }, 800);
                   },
-                ]);
+                  { once: true }
+                );
+                mediaInputRef.current?.click();
               }}
               isRecordingVoiceover={isRecordingVoiceover}
               onStartVoiceover={handleToggleVoiceoverRecording}

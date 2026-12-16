@@ -426,6 +426,8 @@ export interface TimelineClip {
   isSample?: boolean;
   isCompoundClip?: boolean;
   groupId?: string;
+  /** Id of the media pool card this clip was created from (kept on split / derived copies). */
+  mediaCardId?: string;
   disabled?: boolean;
   // Motif (Code-as-Video frame-accurate dynamic overlay)
   motifConfig?: MotifConfig;
@@ -1496,6 +1498,97 @@ export interface TimelineInsertionSlot {
   insertIndex: number;
 }
 
+/** Optional map of `trackIndex -> track kind` so drag rules follow the real track definitions. */
+export type TimelineTrackKindMap = Record<number, TimelineTrackType | undefined>;
+
+/** Track indices handed out (in order) for stacked / layered text rows. */
+export const STACKED_TEXT_TRACK_CANDIDATES: readonly number[] = [6, 8, 9, 10, 11, 12];
+
+/**
+ * Picks the next free text layer index for stacking simultaneous captions.
+ * Walks `6, 8, 9, 10, 11, 12` and then keeps counting up, skipping any index that is already
+ * occupied (by a track definition or by clips).
+ */
+export function resolveNextStackedTextTrackIndex(occupiedTrackIndices: Iterable<number>): number {
+  const occupied = new Set<number>(occupiedTrackIndices);
+  for (const candidate of STACKED_TEXT_TRACK_CANDIDATES) {
+    if (!occupied.has(candidate)) return candidate;
+  }
+  let next = STACKED_TEXT_TRACK_CANDIDATES[STACKED_TEXT_TRACK_CANDIDATES.length - 1] + 1;
+  while (occupied.has(next)) next += 1;
+  return next;
+}
+
+/** True when the clip is an audio clip (audio tracks, dub / TTS clips or .wav / .mp3 sources). */
+export function isAudioTimelineClip(clip: TimelineClip, trackKinds?: TimelineTrackKindMap): boolean {
+  return Boolean(
+    trackKinds?.[clip.trackIndex] === 'audio' ||
+      clip.trackIndex === 1 ||
+      clip.trackIndex === 7 ||
+      clip.mediaKind === 'audio' ||
+      clip.name?.startsWith('TTS:') ||
+      clip.filePath?.toLowerCase().endsWith('.wav') ||
+      clip.filePath?.toLowerCase().endsWith('.mp3')
+  );
+}
+
+/** True when the clip is a text / subtitle / sticker clip. */
+export function isTextLikeTimelineClip(clip: TimelineClip, trackKinds?: TimelineTrackKindMap): boolean {
+  return Boolean(
+    clip.subtitleText ||
+      clip.stickerEmoji ||
+      clip.stickerType ||
+      clip.trackIndex === 2 ||
+      clip.trackIndex === 6 ||
+      trackKinds?.[clip.trackIndex] === 'text'
+  );
+}
+
+/**
+ * Whether `targetTrack` is a text row. When the track kind is known it wins; otherwise the
+ * conventional text rows (`2`, `6` and every stacked layer `>= 8`) are used.
+ */
+export function isTextTimelineTrackIndex(targetTrack: number, trackKinds?: TimelineTrackKindMap): boolean {
+  const kind = trackKinds?.[targetTrack];
+  if (kind) return kind === 'text';
+  return targetTrack === 2 || targetTrack === 6 || targetTrack >= 8;
+}
+
+/**
+ * Which vertical track moves are legal for a dragged clip:
+ * - audio clips move across audio tracks only (`1`, `7`, or any track whose kind is `audio`)
+ * - text / subtitle clips move freely across ALL text rows (`2`, `6`, `8`, `9`, ...)
+ *   and stickers may additionally sit on an overlay row
+ * - video / image / overlay clips move between the main track and overlay rows
+ * Staying on the clip's own track is always allowed.
+ */
+export function isTimelineDragTrackCompatible(
+  clip: TimelineClip,
+  targetTrack: number,
+  trackKinds?: TimelineTrackKindMap
+): boolean {
+  if (targetTrack === clip.trackIndex) return true;
+  const targetKind = trackKinds?.[targetTrack];
+
+  if (isAudioTimelineClip(clip, trackKinds)) {
+    return targetKind === 'audio' || targetTrack === 1 || targetTrack === 7;
+  }
+
+  if (isTextLikeTimelineClip(clip, trackKinds)) {
+    if (isTextTimelineTrackIndex(targetTrack, trackKinds)) return true;
+    const isPlainText = Boolean(clip.subtitleText);
+    return !isPlainText && (targetKind === 'overlay' || targetTrack === 3);
+  }
+
+  if (clip.trackIndex === 4) return targetTrack === 4;
+  if (clip.trackIndex === 5) return targetTrack === 5;
+
+  if (targetKind) {
+    return targetKind === 'video' || targetKind === 'overlay' || targetKind === 'effect';
+  }
+  return targetTrack === 0 || targetTrack === 3;
+}
+
 /**
  * CapCut PC Floating 2D Drag & Magnetic Insertion Slot Engine:
  * - Non-dragged clips on Track 0 (Main Video Track) are always packed contiguously from 00:00
@@ -1513,7 +1606,8 @@ export function computeCapCutDragInsertionPreview(
   targetTrackIndex: number,
   tentativeStartSec: number,
   snapMainTrack: boolean = true,
-  lockedTracks: Record<number, boolean> = {}
+  lockedTracks: Record<number, boolean> = {},
+  trackKinds?: TimelineTrackKindMap
 ): {
   previewClips: TimelineClip[];
   slot: TimelineInsertionSlot | null;
@@ -1530,47 +1624,30 @@ export function computeCapCutDragInsertionPreview(
   const minDragOrigStart = Math.min(...draggedClips.map((c) => c.startTime));
   const maxDragOrigEnd = Math.max(...draggedClips.map((c) => c.startTime + c.duration));
   const dragSpanSec = Number(Math.max(0.1, maxDragOrigEnd - minDragOrigStart).toFixed(3));
-  const isTrackCompatible = (clip: TimelineClip, targetTrack: number): boolean => {
-    const isAudio =
-      clip.trackIndex === 1 ||
-      clip.trackIndex === 7 ||
-      clip.mediaKind === 'audio' ||
-      clip.name?.startsWith('TTS:') ||
-      clip.filePath?.toLowerCase().endsWith('.wav') ||
-      clip.filePath?.toLowerCase().endsWith('.mp3');
-    if (isAudio) return targetTrack === 1 || targetTrack === 7;
-
-    const isTextOrSticker =
-      clip.trackIndex === 2 ||
-      clip.trackIndex === 6 ||
-      Boolean(clip.subtitleText) ||
-      Boolean(clip.stickerEmoji);
-    if (isTextOrSticker) return targetTrack === 2 || targetTrack === 6;
-
-    if (clip.trackIndex === 4) return targetTrack === 4;
-    if (clip.trackIndex === 5) return targetTrack === 5;
-
-    // Video / Image / Overlay clips only belong on Main Video (0) or Overlay/PIP (3)
-    return targetTrack === 0 || targetTrack === 3;
-  };
-
   const anchorClip = draggedClips[0];
+  // A selection that spans several tracks (e.g. text + audio) moves horizontally and keeps each clip on its own track.
+  const singleSourceTrack = draggedClips.every((c) => c.trackIndex === anchorClip.trackIndex);
   const safeTargetTrack =
-    lockedTracks[targetTrackIndex] || !isTrackCompatible(anchorClip, targetTrackIndex)
+    !singleSourceTrack ||
+    lockedTracks[targetTrackIndex] ||
+    !isTimelineDragTrackCompatible(anchorClip, targetTrackIndex, trackKinds)
       ? anchorClip.trackIndex
       : targetTrackIndex;
   const clampedHoverStart = Math.max(0, Number(tentativeStartSec.toFixed(3)));
 
-  // Step 1: Separate static (non-dragged) clips and always pack Track 0 static clips contiguously if snapMainTrack is true
+  // Step 1: Separate static (non-dragged) clips. Track 0 static clips are packed contiguously (snapMainTrack)
+  // ONLY when the drag touches Track 0 (a clip leaves it or lands on it) — dragging text / audio never moves Track 0.
   const staticClips = initialClips.filter((c) => !dragIdSet.has(c.id));
   const staticTrack0Raw = staticClips
     .filter((c) => c.trackIndex === 0)
     .sort((a, b) => a.startTime - b.startTime);
+  const dragTouchesTrack0 = safeTargetTrack === 0 || draggedClips.some((c) => c.trackIndex === 0);
+  const packTrack0 = snapMainTrack && dragTouchesTrack0;
 
   const staticTrack0Packed: TimelineClip[] = [];
   let cursor0 = 0;
   for (const c of staticTrack0Raw) {
-    if (snapMainTrack) {
+    if (packTrack0) {
       const nextC = { ...c, startTime: Number(cursor0.toFixed(3)) };
       staticTrack0Packed.push(nextC);
       cursor0 = Number((cursor0 + c.duration).toFixed(3));
@@ -1581,7 +1658,7 @@ export function computeCapCutDragInsertionPreview(
   }
 
   // Case A: Hovering over Main Video Track (Track 0) with magnetic snap enabled
-  if (safeTargetTrack === 0 && snapMainTrack) {
+  if (safeTargetTrack === 0 && snapMainTrack && singleSourceTrack) {
     // Determine insertion index among staticTrack0Packed based on where tentativeStartSec falls
     let insertIndex = staticTrack0Packed.length;
     for (let i = 0; i < staticTrack0Packed.length; i++) {
@@ -1653,7 +1730,9 @@ export function computeCapCutDragInsertionPreview(
   let effectiveStartSec = clampedHoverStart;
   let insertIndex = staticOnTarget.filter((s) => s.startTime + s.duration <= clampedHoverStart).length;
 
-  if (hasOverlap) {
+  // Only Track 0 parts ("né chỗ") neighbouring clips. Text / audio / overlay rows are free layers:
+  // the dragged clip lands exactly where dropped and NEVER pushes other clips.
+  if (hasOverlap && safeTargetTrack === 0) {
     const leftClips: TimelineClip[] = [];
     const rightClips: TimelineClip[] = [];
     for (const s of staticOnTarget) {
@@ -1685,7 +1764,7 @@ export function computeCapCutDragInsertionPreview(
 
   const placedDragged = draggedClips.map((c) => ({
     ...c,
-    trackIndex: safeTargetTrack,
+    trackIndex: singleSourceTrack ? safeTargetTrack : c.trackIndex,
     startTime: Number((effectiveStartSec + (c.startTime - minDragOrigStart)).toFixed(3)),
   }));
 
@@ -1717,8 +1796,9 @@ export function computeCapCutDragInsertionPreview(
 /**
  * Move one or multiple selected clips horizontally (deltaTimeSec) and/or vertically
  * across tracks (deltaTrackIndex), preserving relative spacing when hitting 0.0s,
- * respecting locked tracks, and dynamically parting ("né chỗ") non-selected clips
- * when a clip is dragged between two clips or onto an existing clip on the target track.
+ * respecting locked tracks. Only Track 0 (Main Video) parts ("né chỗ") neighbouring clips; every
+ * other track (text, subtitles, audio, overlay layers) is a free layer where the selected clips move
+ * to any `startTime >= 0` WITHOUT ever rippling / pushing other clips on that or any other track.
  */
 export function moveSelectedClipsByDelta(
   clips: TimelineClip[],
@@ -1824,6 +1904,8 @@ export function moveSelectedClipsByDelta(
       // Dragged into open timeline space — keep exact free position without shifting other clips
       continue;
     }
+    // Secondary tracks (text / subtitle / audio / overlay layers) are free layers: never ripple neighbours.
+    if (tIdx !== 0) continue;
 
     // Determine original start time of the dragged selection to detect drag direction
     const origSelectedOnSource = clips.filter((c) => baseIdSet.has(c.id));
@@ -3782,12 +3864,54 @@ export function deleteMediaCardsAndLinkedClips<
 
   // 1. Identify directly targeted media cards
   const directlyDeletedCards = mediaCards.filter((m) => idSet.has(m.id));
+  const deletedCardIds = new Set<string>(directlyDeletedCards.map((m) => m.id));
   const deletedMediaUrls = new Set<string>();
+  const deletedFilePaths = new Set<string>();
   const deletedCardNames = new Set<string>();
+  const deletedCardBaseNames = new Set<string>();
   for (const card of directlyDeletedCards) {
     if (card.mediaUrl) deletedMediaUrls.add(card.mediaUrl);
-    if (card.name) deletedCardNames.add(card.name);
+    const cardFilePath = (card as { filePath?: unknown }).filePath;
+    if (typeof cardFilePath === 'string' && cardFilePath) deletedFilePaths.add(cardFilePath);
+    if (card.name) {
+      deletedCardNames.add(card.name);
+      const base = card.name.replace(/\.[^./\\]+$/, '');
+      if (base) deletedCardBaseNames.add(base);
+    }
   }
+  const existingCardIds = new Set<string>(mediaCards.map((m) => m.id));
+  const otherLiveCardUrls = new Set<string>(
+    mediaCards
+      .filter((m) => !deletedCardIds.has(m.id) && m.mediaUrl)
+      .map((m) => m.mediaUrl as string)
+  );
+
+  /**
+   * A clip belongs to a deleted media card when it references it by card id, media url, file path,
+   * exact name, split variant name ("Name (2).mp4" / "Name_Part2.mp4") or the extracted audio name.
+   * Clips that explicitly point at ANOTHER live media card are never touched by name matching.
+   */
+  const isClipOfDeletedCard = (c: TimelineClip): boolean => {
+    if (deletedCardIds.size === 0) return false;
+    if (c.mediaCardId && deletedCardIds.has(c.mediaCardId)) return true;
+    if (c.mediaUrl && deletedMediaUrls.has(c.mediaUrl)) return true;
+    if (c.filePath && (deletedFilePaths.has(c.filePath) || deletedMediaUrls.has(c.filePath))) return true;
+    const ownedByOtherLiveCard = Boolean(
+      c.mediaCardId && !deletedCardIds.has(c.mediaCardId) && existingCardIds.has(c.mediaCardId)
+    );
+    if (ownedByOtherLiveCard || !c.name) return false;
+    if (deletedCardNames.has(c.name)) {
+      // Same name is a match unless the clip is bound to a different, still-registered import (its blob url)
+      return !(c.mediaUrl && otherLiveCardUrls.has(c.mediaUrl));
+    }
+    for (const cardName of deletedCardNames) {
+      if (c.name.startsWith(`${cardName} (`)) return true;
+    }
+    for (const base of deletedCardBaseNames) {
+      if (c.name.startsWith(`${base}_Part`) || c.name === `[Audio] ${base}.wav`) return true;
+    }
+    return false;
+  };
 
   // 2. Identify directly targeted clips
   const directlyDeletedClips = clips.filter((c) => idSet.has(c.id));
@@ -3799,12 +3923,31 @@ export function deleteMediaCardsAndLinkedClips<
   }
 
   // 3. Filter clips: remove clips whose id is in idSet OR whose source media card was deleted
-  const rawRemainingClips = clips.filter((c) => {
-    if (idSet.has(c.id)) return false;
-    if (c.mediaUrl && deletedMediaUrls.has(c.mediaUrl)) return false;
-    if (!c.mediaUrl && c.name && deletedCardNames.has(c.name)) return false;
-    return true;
-  });
+  const cardOwnedClipIds = new Set<string>(
+    clips.filter((c) => isClipOfDeletedCard(c)).map((c) => c.id)
+  );
+  // Linked audio / text clips grouped with a removed media clip go away with it (no orphaned captions or sound)
+  if (cardOwnedClipIds.size > 0) {
+    const linkedGroupIds = new Set<string>(
+      clips
+        .filter((c) => cardOwnedClipIds.has(c.id) && c.groupId)
+        .map((c) => c.groupId as string)
+    );
+    if (linkedGroupIds.size > 0) {
+      for (const c of clips) {
+        if (!c.groupId || !linkedGroupIds.has(c.groupId) || cardOwnedClipIds.has(c.id)) continue;
+        const isLinkedAudioOrText =
+          isAudioTimelineClip(c) || isTextLikeTimelineClip(c) || c.trackIndex !== 0;
+        const ownedByOtherLiveCard = Boolean(
+          c.mediaCardId && !deletedCardIds.has(c.mediaCardId) && existingCardIds.has(c.mediaCardId)
+        );
+        if (isLinkedAudioOrText && !ownedByOtherLiveCard) cardOwnedClipIds.add(c.id);
+      }
+    }
+  }
+  const rawRemainingClips = clips.filter(
+    (c) => !idSet.has(c.id) && !cardOwnedClipIds.has(c.id)
+  );
 
   const finalClips = snapEnabled
     ? packTrackClipsContiguously(rawRemainingClips, 0)
@@ -3814,11 +3957,20 @@ export function deleteMediaCardsAndLinkedClips<
   // and all timeline clips using that card's mediaUrl/name were just deleted
   const remainingClipUrls = new Set(finalClips.map((c) => c.mediaUrl).filter(Boolean));
   const remainingClipNames = new Set(finalClips.map((c) => c.name).filter(Boolean));
+  const remainingClipCardIds = new Set(
+    finalClips.map((c) => c.mediaCardId).filter((v): v is string => Boolean(v))
+  );
+  const clipCardIdsToRemove = new Set(
+    directlyDeletedClips.map((c) => c.mediaCardId).filter((v): v is string => Boolean(v))
+  );
 
   const finalMediaCards = mediaCards
     .filter((m) => {
       if (idSet.has(m.id)) return false;
       if (removeCardWhenClipDeleted && directlyDeletedClips.length > 0) {
+        if (clipCardIdsToRemove.has(m.id) && !remainingClipCardIds.has(m.id)) {
+          return false;
+        }
         if (
           m.mediaUrl &&
           clipMediaUrlsToRemove.has(m.mediaUrl) &&
@@ -3840,6 +3992,7 @@ export function deleteMediaCardsAndLinkedClips<
     .map((m) => {
       const stillUsed =
         (m.mediaUrl && remainingClipUrls.has(m.mediaUrl)) ||
+        remainingClipCardIds.has(m.id) ||
         remainingClipNames.has(m.name);
       return m.added !== stillUsed ? { ...m, added: Boolean(stillUsed) } : m;
     });
@@ -6653,11 +6806,14 @@ export function resolveVisibleTimelineTracks(
     isFloatingDragActive?: boolean;
     dragHoverTrackId?: number | null;
     externalDropTrackId?: number | null;
+    /** Text rows (e.g. freshly stacked layers while dragging) that must stay visible even without clips. */
+    ensureTextTrackIds?: number[];
   }
 ): TimelineTrackDef[] {
   const isFloatingDragActive = Boolean(options?.isFloatingDragActive);
   const dragHoverTrackId = options?.dragHoverTrackId ?? null;
   const externalDropTrackId = options?.externalDropTrackId ?? null;
+  const ensureTextTrackIds = options?.ensureTextTrackIds ?? [];
 
   // Deduplicate incoming tracks while preserving order
   const merged: TimelineTrackDef[] = [];
@@ -6702,6 +6858,16 @@ export function resolveVisibleTimelineTracks(
       } else {
         merged.unshift(synth);
       }
+    } else if (synth.kind === 'text') {
+      // Stacked text layers (8, 9, 10, ...) render ABOVE the existing text rows
+      const topTextPos = merged.findIndex((t) => t.kind === 'text');
+      if (topTextPos >= 0) {
+        merged.splice(topTextPos, 0, synth);
+      } else if (mainPos >= 0) {
+        merged.splice(mainPos, 0, synth);
+      } else {
+        merged.unshift(synth);
+      }
     } else if (mainPos >= 0) {
       merged.splice(mainPos, 0, synth);
     } else {
@@ -6710,12 +6876,34 @@ export function resolveVisibleTimelineTracks(
   }
 
   const clipTrackSet = new Set(clipTrackIndices);
+
+  // Keep requested stacked text rows alive (e.g. the new layer created while dragging a caption upward)
+  for (const textId of ensureTextTrackIds) {
+    if (seenIndices.has(textId)) continue;
+    seenIndices.add(textId);
+    const stacked: TimelineTrackDef = {
+      id: textId,
+      index: textId,
+      name: `Văn bản ${textId}`,
+      label: `Văn bản ${textId}`,
+      type: 'text',
+      kind: 'text',
+      heightPx: 28,
+    };
+    const topTextPos = merged.findIndex((t) => t.kind === 'text');
+    const mainPos = merged.findIndex((t) => t.index === 0);
+    if (topTextPos >= 0) merged.splice(topTextPos, 0, stacked);
+    else if (mainPos >= 0) merged.splice(mainPos, 0, stacked);
+    else merged.unshift(stacked);
+  }
+  const ensureTextSet = new Set(ensureTextTrackIds);
   const hasTrack6Visible =
     seenIndices.has(6) && (clipTrackSet.has(6) || tracks.some((t) => t.index === 6));
 
   return merged.filter((tr) => {
     if (tr.index === 0) return true;
     if (tr.index >= 4) return true;
+    if (ensureTextSet.has(tr.index)) return true;
     if (clipTrackSet.has(tr.index)) return true;
     if (tr.index === 2 && hasTrack6Visible) return true;
     if (

@@ -1666,12 +1666,18 @@ async function fetchGeminiGenerateContentWithCascade(options: {
     return null;
   };
 
-  // 1. Try selected model first (fast probe timeout if unverified, full timeout if verified)
-  const primaryTimeout = verifiedSet.has(primary)
+  // 1. Try selected model first — never truncate multimodal inlineData audio calls down to short ping probeMs
+  const hasInlineAudioPayload = JSON.stringify(options.body).includes('inlineData');
+  const effectiveFallbackTimeout = hasInlineAudioPayload
+    ? Math.max(25000, Math.round(options.timeoutMs * 0.75))
+    : probeMs;
+  const primaryTimeout = hasInlineAudioPayload
+    ? Math.max(35000, options.timeoutMs)
+    : verifiedSet.has(primary)
     ? options.timeoutMs
     : verifiedSet.size > 0
     ? probeMs
-    : Math.min(options.timeoutMs, Math.max(probeMs, options.timeoutMs >= 30000 ? 12000 : probeMs));
+    : Math.min(options.timeoutMs, Math.max(probeMs, options.timeoutMs >= 30000 ? 15000 : probeMs));
   const primaryHit = await tryModels([primary], primaryTimeout);
   if (primaryHit) return primaryHit;
 
@@ -1695,9 +1701,9 @@ async function fetchGeminiGenerateContentWithCascade(options: {
     }
   }
 
-  // 4. Static cascade fallback with fast probe timeout (6000ms)
+  // 4. Static cascade fallback (uses audio-safe timeout for multimodal inlineData payloads, fast probeMs for text)
   const remainingStatic = staticModels.filter((m) => !tried.has(m));
-  const staticHit = await tryModels(remainingStatic, probeMs);
+  const staticHit = await tryModels(remainingStatic, effectiveFallbackTimeout);
   if (staticHit) return staticHit;
 
   throw new Error(
@@ -1901,7 +1907,7 @@ export async function transcribeAudioSmart(
 
       for (const cred of candidateCreds) {
         try {
-          const CLOUD_CHUNK_SEC = cred?.provider === 'gemini' ? 25 : 35;
+          const CLOUD_CHUNK_SEC = cred?.provider === 'gemini' ? 16 : 35;
           const chunkSamples = CLOUD_CHUNK_SEC * 16000;
           const totalChunks = Math.max(1, Math.ceil(audio16k.length / chunkSamples));
           const allSegs: TranscribedSubtitleSegment[] = [];
@@ -1947,7 +1953,7 @@ export async function transcribeAudioSmart(
                     language,
                     translateToLang,
                   }),
-                  signal: AbortSignal.timeout(60000),
+                  signal: AbortSignal.timeout(cred?.provider === 'gemini' ? 22000 : 55000),
                 });
                 const data: any = await resp.json().catch(() => null);
                 if (resp.ok && data?.ok && Array.isArray(data.segments)) {

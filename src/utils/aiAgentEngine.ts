@@ -164,6 +164,13 @@ export const GEMINI_MODEL_CATALOG_INFO: Record<string, GeminiModelCatalogInfo> =
     category: 'image',
     requiresBillingOnFreeTier: true,
   },
+  'gemini-4-live': {
+    id: 'gemini-4-live',
+    label: 'Gemini 4 Live / Flash Live (WebSocket Live API)',
+    role: 'Stream âm thanh/webcam 2 chiều qua WebSocket BidiGenerateContent — không dùng cho REST generateContent chat/phụ đề.',
+    freeTierQuota: 'Live API hiển thị Unlimited lượt trên AI Studio (giới hạn TPM 20K–65K), cần kết nối WebSocket + Backend Ephemeral Token.',
+    category: 'fast',
+  },
 };
 
 export function formatGeminiDiagnosticMessage(modelId: string, status: number, apiMessage: string): string {

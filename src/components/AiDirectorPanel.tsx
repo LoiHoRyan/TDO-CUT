@@ -99,6 +99,7 @@ interface AiDirectorPanelProps {
   onRevertStaged: () => void;
   onUpdateStagedProposal?: (updatedProposal: AgentProposalResult) => void;
   language?: 'vi' | 'en';
+  themeMode?: 'dark' | 'light';
 }
 
 interface ChatLogItem {
@@ -127,8 +128,10 @@ export const AiDirectorPanel: React.FC<AiDirectorPanelProps> = ({
   onRevertStaged,
   onUpdateStagedProposal,
   language = 'vi',
+  themeMode = 'dark',
 }) => {
   const isEn = language === 'en';
+  const isLight = themeMode === 'light';
   const [tab, setTab] = useState<'agent' | 'image' | 'diff' | 'tacks' | 'motif' | 'keys'>('agent');
   const [promptInput, setPromptInput] = useState('');
   const [isRunning, setIsRunning] = useState(false);
@@ -548,7 +551,11 @@ export const AiDirectorPanel: React.FC<AiDirectorPanelProps> = ({
                 key={m.id}
                 className={`p-2.5 rounded-lg border ${
                   m.role === 'user'
-                    ? 'bg-[#00CAE0]/15 border-[#00CAE0]/30 text-white ml-6'
+                    ? isLight
+                      ? 'bg-[#ECFEFF] border-[#67E8F9] text-[#0F172A] ml-6'
+                      : 'bg-[#00CAE0]/15 border-[#00CAE0]/30 text-white ml-6'
+                    : isLight
+                    ? 'bg-[#F8FAFC] border-[#CBD5E1] text-[#0F172A] mr-2'
                     : 'bg-[#1B1D27] border-[#2C2F3E] text-[#E4E4E7] mr-2'
                 }`}
               >
@@ -557,7 +564,9 @@ export const AiDirectorPanel: React.FC<AiDirectorPanelProps> = ({
                 )}
                 <div className="leading-relaxed whitespace-pre-wrap">{m.text}</div>
                 {m.logs && m.logs.length > 0 && (
-                  <div className="mt-2 pt-1.5 border-t border-white/10 space-y-0.5 font-mono text-[10px] text-emerald-300">
+                  <div className={`mt-2 pt-1.5 border-t space-y-0.5 font-mono text-[10px] ${
+                    isLight ? 'border-[#E2E8F0] text-emerald-700' : 'border-white/10 text-emerald-300'
+                  }`}>
                     {m.logs.map((l, idx) => (
                       <div key={idx}>• {l}</div>
                     ))}
@@ -1336,7 +1345,11 @@ export const AiDirectorPanel: React.FC<AiDirectorPanelProps> = ({
                   </button>
                 </div>
                 {p.id === 'gemini' && (
-                  <div className="rounded bg-[#0E1017] border border-[#232736] px-2 py-1.5 text-[10px] space-y-0.5 leading-snug">
+                  <div className={`rounded border px-2 py-1.5 text-[10px] space-y-0.5 leading-snug ${
+                    isLight
+                      ? 'bg-[#F8FAFC] border-[#CBD5E1] text-[#0F172A]'
+                      : 'bg-[#0E1017] border-[#232736] text-[#CBD5E1]'
+                  }`}>
                     <div className="flex items-center justify-between gap-1">
                       <span className="font-semibold text-[#00CAE0]">
                         {GEMINI_MODEL_CATALOG_INFO[currentModel]?.label || currentModel}
@@ -1344,9 +1357,15 @@ export const AiDirectorPanel: React.FC<AiDirectorPanelProps> = ({
                       <span
                         className={`px-1.5 py-0.2 rounded text-[9px] font-mono ${
                           GEMINI_MODEL_CATALOG_INFO[currentModel]?.requiresBillingOnFreeTier
-                            ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
+                            ? isLight
+                              ? 'bg-amber-100 text-amber-800 border border-amber-300'
+                              : 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
                             : GEMINI_MODEL_CATALOG_INFO[currentModel]?.category === 'lite'
-                            ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
+                            ? isLight
+                              ? 'bg-emerald-100 text-emerald-800 border border-emerald-300'
+                              : 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
+                            : isLight
+                            ? 'bg-sky-100 text-sky-800 border border-sky-300'
                             : 'bg-sky-500/15 text-sky-300 border border-sky-500/30'
                         }`}
                       >
@@ -1357,12 +1376,12 @@ export const AiDirectorPanel: React.FC<AiDirectorPanelProps> = ({
                           : '20 RPD Free'}
                       </span>
                     </div>
-                    <p className="text-[#CBD5E1]">
-                      <span className="text-[#94A3B8]">Chức năng:</span>{' '}
+                    <p className={isLight ? 'text-[#334155]' : 'text-[#CBD5E1]'}>
+                      <span className={isLight ? 'text-[#64748B]' : 'text-[#94A3B8]'}>Chức năng:</span>{' '}
                       {GEMINI_MODEL_CATALOG_INFO[currentModel]?.role ||
                         'Model Gemini trực tiếp từ Google AI Studio cho Chat, Dựng video & Phụ đề.'}
                     </p>
-                    <p className="text-[#94A3B8]">
+                    <p className={isLight ? 'text-[#64748B]' : 'text-[#94A3B8]'}>
                       {GEMINI_MODEL_CATALOG_INFO[currentModel]?.freeTierQuota ||
                         'Hạn mức phụ thuộc gói AI Studio của API Key (429 = hết lượt/cần Billing; 404 = key chưa mở model; 503 = Google tạm quá tải).'}
                     </p>
@@ -1372,7 +1391,11 @@ export const AiDirectorPanel: React.FC<AiDirectorPanelProps> = ({
                   <div
                     className={`flex items-center justify-between gap-2 flex-wrap text-[10.5px] leading-snug rounded px-2 py-1 border ${
                       bannerOk
-                        ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+                        ? isLight
+                          ? 'bg-emerald-50 border-emerald-300 text-emerald-800'
+                          : 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+                        : isLight
+                        ? 'bg-rose-50 border-rose-300 text-rose-800'
                         : 'bg-rose-500/10 border-rose-500/30 text-rose-300'
                     }`}
                   >
@@ -1428,10 +1451,31 @@ export const AiDirectorPanel: React.FC<AiDirectorPanelProps> = ({
             <span>Lưu API Keys Cục Bộ</span>
           </button>
           {keySaveNotice && (
-            <div className="text-[11px] text-emerald-400 text-center font-medium">
+            <div className="text-[11px] text-emerald-500 text-center font-medium">
               {keySaveNotice}
             </div>
           )}
+
+          <div
+            className={`p-2.5 rounded-lg border text-[10px] leading-relaxed space-y-1 ${
+              isLight
+                ? 'bg-[#F8FAFC] border-[#CBD5E1] text-[#334155]'
+                : 'bg-[#11131C] border-[#252836] text-[#CBD5E1]'
+            }`}
+          >
+            <div className="font-semibold text-[#00CAE0]">
+              Lưu ý REST API vs Live API &amp; Bảo mật Key
+            </div>
+            <p>
+              • <strong>1 Key dùng chung dự án:</strong> Gọi được các model REST (`3.1 Flash Lite` 500 RPD, `3.5 Flash Lite`, `4 Hydrogen`, `2.5 Flash`) nếu hạn mức &gt; 0.
+            </p>
+            <p>
+              • <strong>Model Live API (`Gemini 4 Live`, `3 Flash Live`, `Native Audio`):</strong> Dùng WebSocket 2 chiều cho mic/webcam thời gian thực, không chạy được bằng REST `generateContent` cho chat/phụ đề hàng loạt.
+            </p>
+            <p>
+              • <strong>Bảo mật Web:</strong> Key tự nhập chỉ lưu cục bộ trên trình duyệt của bạn (`localStorage`). Nếu deploy dùng chung cho nhiều người, hãy cấu hình key trên biến môi trường Backend (`/api/ai-proxy`, `/api/transcribe`), không gắn cứng vào mã JS/HTML frontend.
+            </p>
+          </div>
         </div>
       )}
     </aside>

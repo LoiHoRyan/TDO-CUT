@@ -16,10 +16,24 @@ import {
   Volume2,
   X,
   Film,
+  Crop,
+  RotateCcw,
 } from 'lucide-react';
 import {
   PreviewMode,
   SourcePreviewMedia,
+  ViewportZoomPreset,
+  ViewportTransformState,
+  DEFAULT_VIEWPORT_TRANSFORM,
+  setViewportZoomPreset,
+  zoomViewportAroundCursor,
+  clampViewportPanOffset,
+  computeTightLayerBoundingBox,
+  InteractiveCropAspectPreset,
+  InteractiveCropDragHandle,
+  InteractiveCropRect,
+  applyInteractiveCropDrag,
+  applyInteractiveCropPreset,
   computeSafeVideoSeekTarget,
   createScrubSeekController,
   selectVideoDrawableCandidate,
@@ -351,6 +365,19 @@ interface VideoPreviewCanvasProps {
   previewMode?: PreviewMode;
   sourcePreviewMedia?: SourcePreviewMedia | null;
   onExitSourcePreview?: () => void;
+  themeMode?: 'dark' | 'light';
+  isCropMode?: boolean;
+  onToggleCropMode?: (next?: boolean) => void;
+  onUpdateClipCrop?: (
+    clipId: string,
+    crop: {
+      cropLeft: number;
+      cropTop: number;
+      cropRight: number;
+      cropBottom: number;
+      cropAspectPreset?: InteractiveCropAspectPreset;
+    }
+  ) => void;
 }
 
 export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
@@ -414,6 +441,10 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
   previewMode = 'TIMELINE',
   sourcePreviewMedia = null,
   onExitSourcePreview,
+  themeMode = 'dark',
+  isCropMode: isCropModeProp,
+  onToggleCropMode,
+  onUpdateClipCrop,
 }) => {
   const internalCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const canvasRef = canvasRefExternal || internalCanvasRef;
@@ -585,7 +616,40 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
   const scopeSampleCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const scopeBarElsRef = useRef<Array<HTMLDivElement | null>>([]);
   const scopeIreLabelRef = useRef<HTMLSpanElement | null>(null);
-  const [playerZoom, setPlayerZoom] = useState<'fit' | '50' | '100' | '200' | '300' | '400' | '500'>('fit');
+  const [viewportState, setViewportState] = useState<ViewportTransformState>(DEFAULT_VIEWPORT_TRANSFORM);
+  const [isSpacePanHeld, setIsSpacePanHeld] = useState(false);
+  const isSpacePanHeldRef = useRef(false);
+  const [isPanningViewport, setIsPanningViewport] = useState(false);
+  const viewportPanDragRef = useRef<{
+    startX: number;
+    startY: number;
+    origOffsetX: number;
+    origOffsetY: number;
+  } | null>(null);
+  const [internalCropMode, setInternalCropMode] = useState(false);
+  const effectiveCropMode = typeof isCropModeProp === 'boolean' ? isCropModeProp : internalCropMode;
+  const toggleCropMode = (next?: boolean) => {
+    const targetVal = typeof next === 'boolean' ? next : !effectiveCropMode;
+    if (onToggleCropMode) {
+      onToggleCropMode(targetVal);
+    } else {
+      setInternalCropMode(targetVal);
+    }
+  };
+  const [cropAspectPreset, setCropAspectPreset] = useState<InteractiveCropAspectPreset>('free');
+  const [liveCropRect, setLiveCropRect] = useState<InteractiveCropRect | null>(null);
+  const [cropDragState, setCropDragState] = useState<{
+    clipId: string;
+    handle: InteractiveCropDragHandle;
+    startX: number;
+    startY: number;
+    startCrop: InteractiveCropRect;
+    layerBoxWidthPx: number;
+    layerBoxHeightPx: number;
+    layerWidthPx: number;
+    layerHeightPx: number;
+    aspectPreset: InteractiveCropAspectPreset;
+  } | null>(null);
   const [showCanvasBoundingBox, setShowCanvasBoundingBox] = useState(false);
   const [draggingCanvasObj, setDraggingCanvasObj] = useState<{
     clipId: string;
@@ -1606,12 +1670,59 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
   };
 
   const { width: canvasW, height: canvasH } = getCanvasDimensions();
-  const availW = Math.max(120, stageSize.w - (isMobile || hideTopBar ? 0 : 16));
-  const availH = Math.max(90, stageSize.h - (isMobile || hideTopBar ? 0 : 16));
+  const stagePadPx = isMobile || hideTopBar ? 0 : 40;
+  const availW = Math.max(120, stageSize.w - stagePadPx);
+  const availH = Math.max(90, stageSize.h - stagePadPx);
   const containedStageRect = computeObjectFitContainRect(availW, availH, canvasW, canvasH);
   const useWideStageFill = false;
   const fittedBoxW = Math.max(64, containedStageRect.width);
   const fittedBoxH = Math.max(36, containedStageRect.height);
+  const viewScale = viewportState.preset === 'fit' ? 1 : viewportState.viewScale;
+  const viewOffsetX = viewportState.preset === 'fit' ? 0 : viewportState.viewOffsetX;
+  const viewOffsetY = viewportState.preset === 'fit' ? 0 : viewportState.viewOffsetY;
+
+  useEffect(() => {
+    if (viewportState.preset === 'fit' && (viewportState.viewOffsetX !== 0 || viewportState.viewOffsetY !== 0 || viewportState.viewScale !== 1)) {
+      setViewportState(DEFAULT_VIEWPORT_TRANSFORM);
+    }
+  }, [stageSize.w, stageSize.h, canvasW, canvasH, viewportState.preset, viewportState.viewOffsetX, viewportState.viewOffsetY, viewportState.viewScale]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const isEditingText =
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.isContentEditable);
+      if (isEditingText) return;
+      if (e.code === 'Space') {
+        isSpacePanHeldRef.current = true;
+        setIsSpacePanHeld(true);
+      } else if ((e.key === 'Escape' || e.key === 'Enter') && effectiveCropMode) {
+        e.preventDefault();
+        toggleCropMode(false);
+      }
+    };
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.code === 'Space') {
+        isSpacePanHeldRef.current = false;
+        setIsSpacePanHeld(false);
+      }
+    };
+    const onWindowBlur = () => {
+      isSpacePanHeldRef.current = false;
+      setIsSpacePanHeld(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', onWindowBlur);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', onWindowBlur);
+    };
+  }, [effectiveCropMode]);
 
   // Render real-time frame onto <canvas> at full native / export pixel density
   useEffect(() => {
@@ -2032,7 +2143,8 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
       const drawW = containedMedia.width;
       const drawH = containedMedia.height;
 
-      if (cLeftPct > 0 || cTopPct > 0 || cRightPct > 0 || cBottomPct > 0) {
+      const isCroppingActiveVideo = effectiveCropMode && activeVideoClip.id === getActiveSelectedCanvasClip()?.id;
+      if (!isCroppingActiveVideo && (cLeftPct > 0 || cTopPct > 0 || cRightPct > 0 || cBottomPct > 0)) {
         const cropX = -drawW / 2 + (cLeftPct / 100) * drawW;
         const cropY = -drawH / 2 + (cTopPct / 100) * drawH;
         const cropW = Math.max(16, drawW * (1 - (cLeftPct + cRightPct) / 100));
@@ -3156,6 +3268,7 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
     canvasW,
     canvasH,
     exportDimensionsOverride,
+    effectiveCropMode,
     fps,
     isPlaying,
     videoFrameReadyTick,
@@ -3522,6 +3635,21 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
 
   // Direct Canvas Mouse Dragging: Hit-test Text/Subtitle, Sticker, Overlay PIP, or Main Video to select, move, resize, or rotate
   const handleCanvasMouseDown = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    if (e.button === 1 || (e.button === 0 && isSpacePanHeldRef.current)) {
+      e.preventDefault();
+      e.stopPropagation();
+      viewportPanDragRef.current = {
+        startX: e.clientX,
+        startY: e.clientY,
+        origOffsetX: viewOffsetX,
+        origOffsetY: viewOffsetY,
+      };
+      setIsPanningViewport(true);
+      return;
+    }
+    if (effectiveCropMode) {
+      return;
+    }
     const canvas = canvasRef.current;
     if (canvas) {
       const rect = canvas.getBoundingClientRect();
@@ -3734,8 +3862,9 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
 
   const handleStageMouseMove = (e: React.MouseEvent<HTMLDivElement>) => {
     if (!draggingCanvasObj) return;
-    const dx = e.clientX - draggingCanvasObj.startX;
-    const dy = e.clientY - draggingCanvasObj.startY;
+    const zoomDiv = Math.max(0.25, viewScale);
+    const dx = (e.clientX - draggingCanvasObj.startX) / zoomDiv;
+    const dy = (e.clientY - draggingCanvasObj.startY) / zoomDiv;
 
     if (draggingCanvasObj.mode === 'rotate') {
       const nextRot = Math.max(
@@ -3872,42 +4001,171 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
     };
   }, [draggingCanvasObj]);
 
-  // Non-passive wheel event listener on canvas stage for smooth zoom with magnetic 100% snap
+  // Viewport Pan drag listener (Middle Mouse or Space + Drag)
+  useEffect(() => {
+    if (!isPanningViewport) return;
+    const onMove = (e: MouseEvent) => {
+      const drag = viewportPanDragRef.current;
+      if (!drag) return;
+      const dx = e.clientX - drag.startX;
+      const dy = e.clientY - drag.startY;
+      setViewportState((prev) => {
+        const clamped = clampViewportPanOffset(
+          drag.origOffsetX + dx,
+          drag.origOffsetY + dy,
+          fittedBoxW,
+          fittedBoxH,
+          stageSize.w,
+          stageSize.h,
+          prev.viewScale
+        );
+        return {
+          ...prev,
+          preset: prev.preset === 'fit' ? '100' : prev.preset,
+          viewOffsetX: clamped.viewOffsetX,
+          viewOffsetY: clamped.viewOffsetY,
+        };
+      });
+    };
+    const onUp = () => {
+      viewportPanDragRef.current = null;
+      setIsPanningViewport(false);
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+    return () => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+    };
+  }, [isPanningViewport, fittedBoxW, fittedBoxH, stageSize.w, stageSize.h]);
+
+  // Interactive Crop drag listener (8 handles + interior move)
+  useEffect(() => {
+    if (!cropDragState) return;
+    const applyCrop = (clientX: number, clientY: number) => {
+      const zoomDiv = Math.max(0.25, viewScale);
+      const dxPx = (clientX - cropDragState.startX) / zoomDiv;
+      const dyPx = (clientY - cropDragState.startY) / zoomDiv;
+      const next = applyInteractiveCropDrag({
+        startCrop: cropDragState.startCrop,
+        handle: cropDragState.handle,
+        deltaFracX: dxPx / Math.max(24, cropDragState.layerBoxWidthPx),
+        deltaFracY: dyPx / Math.max(24, cropDragState.layerBoxHeightPx),
+        aspectPreset: cropDragState.aspectPreset,
+        layerWidthPx: cropDragState.layerWidthPx,
+        layerHeightPx: cropDragState.layerHeightPx,
+      });
+      setLiveCropRect(next);
+      onUpdateClipCrop?.(cropDragState.clipId, {
+        ...next,
+        cropAspectPreset: cropDragState.aspectPreset,
+      });
+    };
+    const onMove = (e: MouseEvent) => applyCrop(e.clientX, e.clientY);
+    const onTouchMove = (e: TouchEvent) => {
+      if (e.touches.length === 0) return;
+      if (e.cancelable) e.preventDefault();
+      applyCrop(e.touches[0].clientX, e.touches[0].clientY);
+    };
+    const onUp = () => {
+      setCropDragState(null);
+      setLiveCropRect(null);
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+    window.addEventListener('touchmove', onTouchMove, { passive: false });
+    window.addEventListener('touchend', onUp);
+    return () => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+      window.removeEventListener('touchmove', onTouchMove);
+      window.removeEventListener('touchend', onUp);
+    };
+  }, [cropDragState, viewScale, onUpdateClipCrop]);
+
+  // Viewport Zoom (Ctrl/Cmd + Wheel around cursor) & 2-finger trackpad Pan (plus Alt+Wheel for layer scale)
   useEffect(() => {
     const stageEl = stageRef.current;
     if (!stageEl) return;
     const handleNativeWheel = (e: WheelEvent) => {
-      const targetClip = getActiveSelectedCanvasClip();
-      if (!targetClip) return;
-      e.preventDefault();
-      const curScale = targetClip.scale ?? 100;
-      const step = e.deltaY < 0 ? 5 : -5;
-      const rawNextScale = Math.max(10, Math.min(500, curScale + step));
-      const snapped = snapPreviewScaleToFrame(
-        rawNextScale,
-        targetClip.posX || 0,
-        targetClip.posY || 0,
-        8,
-        24
-      );
-      setShowCanvasBoundingBox(true);
-      triggerSnapFrameFeedback(snapped.snappedScale);
-      applyClipTransform(
-        targetClip.id,
-        snapped.posX,
-        snapped.posY,
-        snapped.scale,
-        targetClip.rotation
-      );
+      if (e.ctrlKey || e.metaKey) {
+        e.preventDefault();
+        const rect = stageEl.getBoundingClientRect();
+        const cx = e.clientX - (rect.left + rect.width / 2);
+        const cy = e.clientY - (rect.top + rect.height / 2);
+        const factor = e.deltaY < 0 ? 1.15 : 1 / 1.15;
+        setViewportState((prev) =>
+          zoomViewportAroundCursor({
+            current: prev,
+            nextScale: prev.viewScale * factor,
+            cursorOffsetFromCenterX: cx,
+            cursorOffsetFromCenterY: cy,
+            frameWidthPx: fittedBoxW,
+            frameHeightPx: fittedBoxH,
+            stageWidthPx: rect.width,
+            stageHeightPx: rect.height,
+          })
+        );
+        return;
+      }
+
+      if (e.altKey) {
+        const targetClip = getActiveSelectedCanvasClip();
+        if (!targetClip) return;
+        e.preventDefault();
+        const curScale = targetClip.scale ?? 100;
+        const step = e.deltaY < 0 ? 5 : -5;
+        const rawNextScale = Math.max(10, Math.min(500, curScale + step));
+        const snapped = snapPreviewScaleToFrame(
+          rawNextScale,
+          targetClip.posX || 0,
+          targetClip.posY || 0,
+          8,
+          24
+        );
+        setShowCanvasBoundingBox(true);
+        triggerSnapFrameFeedback(snapped.snappedScale);
+        applyClipTransform(
+          targetClip.id,
+          snapped.posX,
+          snapped.posY,
+          snapped.scale,
+          targetClip.rotation
+        );
+        return;
+      }
+
+      if (viewportState.viewScale > 1.01 || Math.abs(e.deltaX) > 2) {
+        e.preventDefault();
+        const rect = stageEl.getBoundingClientRect();
+        setViewportState((prev) => {
+          const clamped = clampViewportPanOffset(
+            prev.viewOffsetX - e.deltaX,
+            prev.viewOffsetY - e.deltaY,
+            fittedBoxW,
+            fittedBoxH,
+            rect.width,
+            rect.height,
+            prev.viewScale
+          );
+          return {
+            ...prev,
+            preset: prev.preset === 'fit' ? '100' : prev.preset,
+            viewOffsetX: clamped.viewOffsetX,
+            viewOffsetY: clamped.viewOffsetY,
+          };
+        });
+      }
     };
     stageEl.addEventListener('wheel', handleNativeWheel, { passive: false });
     return () => {
       stageEl.removeEventListener('wheel', handleNativeWheel);
     };
-  }, [selectedClipId, selectedClip, activeVideoClip, activeSubtitleClip, activeOverlayClip, activeClipsAtPlayhead]);
+  }, [fittedBoxW, fittedBoxH, viewportState.viewScale, selectedClipId, selectedClip, activeVideoClip, activeSubtitleClip, activeOverlayClip, activeClipsAtPlayhead]);
 
-  // Mouse wheel directly on Canvas zooms/resizes the active clip smoothly with magnetic 100% auto-snap
+  // Mouse wheel directly on Canvas (only when Alt is held; normal wheel falls through to Viewport Zoom/Pan)
   const handleCanvasWheel = (e: React.WheelEvent<HTMLDivElement>) => {
+    if (!e.altKey || e.ctrlKey || e.metaKey) return;
     const targetClip = getActiveSelectedCanvasClip();
     if (!targetClip) return;
     e.preventDefault();
@@ -3935,15 +4193,22 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
   const qualityLabel =
     previewQuality === 'full' ? 'Đầy đủ' : previewQuality === 'half' ? '1/2' : '1/4';
 
+  const isLightMode = themeMode === 'light' && !isMobile && !hideTopBar;
   const activeCanvasTarget = getActiveSelectedCanvasClip();
+  const cropTargetClip =
+    activeCanvasTarget && !activeCanvasTarget.subtitleText && !activeCanvasTarget.stickerEmoji && activeCanvasTarget.trackIndex !== 2 && activeCanvasTarget.trackIndex !== 6
+      ? activeCanvasTarget
+      : activeVideoClip;
 
   return (
     <section
       ref={previewContainerRef}
       aria-label="Màn hình Xem Trước (Player)"
-      className={`flex flex-col w-full h-full overflow-hidden select-none ${
+      className={`flex flex-col w-full h-full overflow-hidden select-none transition-colors ${
         isMobile || hideTopBar
           ? 'bg-black border-0 rounded-none'
+          : isLightMode
+          ? 'bg-[#FFFFFF] border border-[#CBD5E1] rounded'
           : 'bg-[#18181C] border border-[#2B2B30] rounded'
       }`}
     >
@@ -3954,16 +4219,45 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
         preload="auto"
       />
 
-      {/* Top Player Header Bar + ≡ Hamburger Menu (Desktop only, hidden on mobile for edge-to-edge canvas) */}
+      {/* Top Player Header Bar + Quick Crop + ≡ Hamburger Menu (Desktop only) */}
       {!hideTopBar && !isMobile && (
         <div
           ref={playerMenuContainerRef}
-          className="flex items-center justify-between px-3 h-7 border-b border-[#2B2B30] shrink-0 relative"
+          className={`flex items-center justify-between px-3 h-7 border-b shrink-0 relative ${
+            isLightMode
+              ? 'bg-[#FFFFFF] border-[#E2E8F0] text-[#0F172A]'
+              : 'bg-[#18181C] border-[#2B2B30] text-[#D4D4D8]'
+          }`}
         >
-          <span className="text-[11px] font-medium text-[#D4D4D8] truncate">
+          <span className={`text-[11px] font-medium truncate ${isLightMode ? 'text-[#334155]' : 'text-[#D4D4D8]'}`}>
             Trình phát-Dòng thời gian 01
           </span>
           <div className="flex items-center gap-2">
+            {cropTargetClip && previewMode !== 'SOURCE' && (
+              <button
+                type="button"
+                data-testid="preview-interactive-crop-toggle"
+                onClick={() => {
+                  const entering = !effectiveCropMode;
+                  if (entering) {
+                    setCropAspectPreset((cropTargetClip.cropAspectPreset as InteractiveCropAspectPreset) || 'free');
+                    setShowCanvasBoundingBox(false);
+                  }
+                  toggleCropMode(entering);
+                }}
+                title="Cắt khung hình trực tiếp trên Preview Canvas"
+                className={`flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium border cursor-pointer transition-colors ${
+                  effectiveCropMode
+                    ? 'bg-[#00CAE0] text-[#071013] border-[#00CAE0]'
+                    : isLightMode
+                    ? 'bg-[#F8FAFC] hover:bg-[#E2E8F0] border-[#CBD5E1] text-[#334155]'
+                    : 'bg-[#22242B] hover:bg-[#2C2F39] border-[#343844] text-[#D4D4D8]'
+                }`}
+              >
+                <Crop className="w-3 h-3" />
+                <span>{effectiveCropMode ? 'Đang cắt' : 'Cắt khung'}</span>
+              </button>
+            )}
             <span className="w-2 h-2 rounded-full bg-[#00CAE0]" />
             <button
               type="button"
@@ -3972,7 +4266,9 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
               aria-expanded={showPlayerMenu}
               aria-label={language === 'en' ? 'Player options menu' : 'Mở menu tùy chọn màn hình Player'}
               title="Menu Màn hình Player (≡)"
-              className="p-1 text-[#A1A1AA] hover:text-white rounded cursor-pointer"
+              className={`p-1 rounded cursor-pointer ${
+                isLightMode ? 'text-[#64748B] hover:text-[#0F172A]' : 'text-[#A1A1AA] hover:text-white'
+              }`}
             >
               <Menu className="w-3.5 h-3.5" />
             </button>
@@ -4066,11 +4362,24 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
         </div>
       )}
 
-      {/* Main Canvas Stage with Direct Mouse Drag, Wheel Resize, and Right-Click Context Menu */}
+      {/* Main Canvas Stage with Viewport Zoom/Pan, Direct Object Drag, and Right-Click Context Menu */}
       <div
         ref={stageRef}
+        data-testid="preview-viewport-stage"
         onMouseDown={(e) => {
           if (e.button !== 2) setCanvasContextMenu(null);
+          if (e.button === 1 || (e.button === 0 && isSpacePanHeldRef.current)) {
+            e.preventDefault();
+            e.stopPropagation();
+            viewportPanDragRef.current = {
+              startX: e.clientX,
+              startY: e.clientY,
+              origOffsetX: viewOffsetX,
+              origOffsetY: viewOffsetY,
+            };
+            setIsPanningViewport(true);
+            return;
+          }
           if (e.target === e.currentTarget) setShowCanvasBoundingBox(false);
         }}
         onContextMenu={(e) => {
@@ -4083,20 +4392,19 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
         }}
         onMouseMove={handleStageMouseMove}
         onMouseUp={handleCanvasMouseUp}
-        onWheel={(e) => {
-          if (!e.ctrlKey && !e.altKey) return;
-          e.preventDefault();
-          const steps = ['50', 'fit', '100', '200', '300', '400', '500'] as const;
-          const idx = steps.indexOf(playerZoom);
-          const nextIdx =
-            e.deltaY < 0
-              ? Math.min(steps.length - 1, Math.max(0, idx) + 1)
-              : Math.max(0, Math.max(0, idx) - 1);
-          setPlayerZoom(steps[nextIdx]);
+        style={{
+          cursor: isPanningViewport
+            ? 'grabbing'
+            : isSpacePanHeld
+            ? 'grab'
+            : undefined,
         }}
-        data-keep-dark="true"
-        className={`relative flex-1 w-full h-full overflow-hidden min-h-0 min-w-0 group ${
-          isMobile || hideTopBar ? 'bg-black' : 'bg-[#0D0E12]'
+        className={`relative flex-1 w-full h-full overflow-hidden min-h-0 min-w-0 group transition-colors ${
+          isMobile || hideTopBar
+            ? 'bg-black'
+            : isLightMode
+            ? 'bg-[#F1F5F9]'
+            : 'bg-[#111318]'
         }`}
       >
         {/* Right-Click Context Menu on Video Canvas */}
@@ -4257,15 +4565,16 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
             {shuttleHudText}
           </div>
         )}
-        {playerZoom !== 'fit' && !isMobile && (
+        {(viewportState.preset !== 'fit' || Math.abs(viewOffsetX) > 2 || Math.abs(viewOffsetY) > 2) && !isMobile && (
           <button
             type="button"
-            onClick={() => setPlayerZoom('fit')}
+            data-testid="preview-zoom-reset-btn"
+            onClick={() => setViewportState(DEFAULT_VIEWPORT_TRANSFORM)}
             aria-label={language === 'en' ? 'Reset preview zoom to Fit' : 'Đặt lại thu phóng về vừa khung'}
             title="Nhấn để trả về vừa khung (Fit)"
-            className="absolute top-3 right-3 z-30 px-2 py-1 rounded bg-black/80 hover:bg-[#00CAE0]/20 border border-[#00CAE0]/50 text-[10px] font-mono text-[#00CAE0] cursor-pointer shadow-md"
+            className="absolute top-3 right-3 z-30 flex items-center gap-1 px-2 py-1 rounded bg-black/80 hover:bg-[#00CAE0]/20 border border-[#00CAE0]/50 text-[10px] font-mono text-[#00CAE0] cursor-pointer shadow-md"
           >
-            Zoom {playerZoom}% · Fit ↺
+            <span>{Math.round(viewScale * 100)}% · Fit ↺</span>
           </button>
         )}
         {showScopes && (
@@ -4293,40 +4602,40 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
           </div>
         )}
 
-        {/* Absolute inset container decouples fittedBoxW/H from stageRef's flex layout so resizing/restoring never stretches or locks */}
+        {/* Absolute inset container decouples fittedBoxW/H from stageRef's flex layout with generous breathing padding */}
         <div
           onMouseDown={(e) => {
+            if (e.button === 1 || (e.button === 0 && isSpacePanHeldRef.current)) return;
             if (e.target === e.currentTarget) setShowCanvasBoundingBox(false);
           }}
-          className={`absolute flex items-center justify-center overflow-visible ${
-            isMobile || hideTopBar ? 'inset-0' : 'inset-2'
+          className={`absolute flex items-center justify-center overflow-hidden ${
+            isMobile || hideTopBar ? 'inset-0' : 'inset-4'
           }`}
         >
           <div
             ref={canvasFrameRef}
+            data-testid="preview-composition-frame"
+            onWheel={handleCanvasWheel}
             style={{
               width: `${fittedBoxW}px`,
               height: `${fittedBoxH}px`,
               aspectRatio: useWideStageFill ? undefined : `${canvasW} / ${canvasH}`,
-              transform:
-                playerZoom === '500'
-                  ? 'scale(5)'
-                  : playerZoom === '400'
-                  ? 'scale(4)'
-                  : playerZoom === '300'
-                  ? 'scale(3)'
-                  : playerZoom === '200'
-                  ? 'scale(2)'
-                  : playerZoom === '100'
-                  ? 'scale(1)'
-                  : playerZoom === '50'
-                  ? 'scale(0.5)'
-                  : 'scale(1)',
+              transform: `translate3d(${viewOffsetX}px, ${viewOffsetY}px, 0) scale(${viewScale})`,
+              transformOrigin: 'center center',
+              backgroundColor: '#000000',
+              boxShadow:
+                isMobile || hideTopBar
+                  ? undefined
+                  : isLightMode
+                  ? '0 10px 28px rgba(15, 23, 42, 0.16)'
+                  : '0 12px 34px rgba(0, 0, 0, 0.55)',
             }}
-            className={`relative flex items-center justify-center transition-transform ${
+            className={`relative flex items-center justify-center bg-black ${
               isMobile || hideTopBar
                 ? 'border-0 rounded-none shadow-none'
-                : 'shadow-lg rounded-md border border-[#27272D]'
+                : isLightMode
+                ? 'rounded-sm border border-[#CBD5E1]'
+                : 'rounded-sm border border-[#2A2E37]'
             }`}
           >
             {/* Real Hardware Video Element - mounted in active viewport so GPU decodes at native rate without blackout */}
@@ -4579,9 +4888,9 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
               className="w-full h-full block cursor-move select-none"
             />
 
-          {/* Cyan Magnetic Snap Selection Frame & Corner + Edge Resize Handles */}
-          {showCanvasBoundingBox && selectedClipId && activeCanvasTarget && (() => {
-            const isTextOrSticker = Boolean(activeCanvasTarget.subtitleText || activeCanvasTarget.trackIndex === 2 || activeCanvasTarget.stickerEmoji);
+          {/* Cyan Magnetic Snap Selection Frame & Corner + Edge Resize Handles (tightly wraps visible layer) */}
+          {!effectiveCropMode && showCanvasBoundingBox && selectedClipId && activeCanvasTarget && previewMode !== 'SOURCE' && (() => {
+            const isTextOrSticker = Boolean(activeCanvasTarget.subtitleText || activeCanvasTarget.trackIndex === 2 || activeCanvasTarget.trackIndex === 6 || activeCanvasTarget.stickerEmoji);
             const bBoxScale = (liveDragTransform?.clipId === activeCanvasTarget.id ? liveDragTransform.scale : activeCanvasTarget.scale) ?? 100;
             const bBoxPosX = (liveDragTransform?.clipId === activeCanvasTarget.id ? liveDragTransform.posX : activeCanvasTarget.posX) || 0;
             const bBoxPosY = (liveDragTransform?.clipId === activeCanvasTarget.id ? liveDragTransform.posY : activeCanvasTarget.posY) || 0;
@@ -4599,6 +4908,7 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
 
               return (
                 <div
+                  data-testid="canvas-selection-bbox"
                   style={{
                     position: 'absolute',
                     left: bLeft,
@@ -4611,7 +4921,6 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
                   }}
                   className="border-2 border-[#00CAE0] rounded-md shadow-sm z-20"
                 >
-                  {/* 4 Corner Round Handles for Text (Requirement 1: 8px-10px slim circles like CapCut) */}
                   <div
                     onMouseDown={(e) => handleStartResizeHandle(e, 'nw')}
                     onTouchStart={(e) => handleStartResizeHandle(e, 'nw')}
@@ -4640,17 +4949,92 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
               );
             }
 
-            const transX = bBoxPosX * (fittedBoxW / 1920);
-            const transY = bBoxPosY * (fittedBoxH / 1080);
-            const scaleFactor = bBoxScale / 100;
+            const ovBox =
+              overlayBoundsRef.current && overlayBoundsRef.current.clipId === activeCanvasTarget.id
+                ? overlayBoundsRef.current
+                : null;
+            if (ovBox) {
+              return (
+                <div
+                  data-testid="canvas-selection-bbox"
+                  style={{
+                    position: 'absolute',
+                    left: `${ovBox.x * 100}%`,
+                    top: `${ovBox.y * 100}%`,
+                    width: `${Math.max(0.04, ovBox.w) * 100}%`,
+                    height: `${Math.max(0.04, ovBox.h) * 100}%`,
+                    transform: bBoxRot ? `rotate(${bBoxRot}deg)` : undefined,
+                    transformOrigin: 'center center',
+                  }}
+                  className="pointer-events-none border-2 border-[#00CAE0] shadow-sm z-20"
+                >
+                  <div
+                    onMouseDown={(e) => handleStartResizeHandle(e, 'nw')}
+                    onTouchStart={(e) => handleStartResizeHandle(e, 'nw')}
+                    className="pointer-events-auto absolute -top-2 -left-2 w-3.5 h-3.5 rounded-full bg-white border-2 border-[#00CAE0] shadow-md cursor-nwse-resize touch-none"
+                  />
+                  <div
+                    onMouseDown={(e) => handleStartResizeHandle(e, 'ne')}
+                    onTouchStart={(e) => handleStartResizeHandle(e, 'ne')}
+                    className="pointer-events-auto absolute -top-2 -right-2 w-3.5 h-3.5 rounded-full bg-white border-2 border-[#00CAE0] shadow-md cursor-nesw-resize touch-none"
+                  />
+                  <div
+                    onMouseDown={(e) => handleStartResizeHandle(e, 'sw')}
+                    onTouchStart={(e) => handleStartResizeHandle(e, 'sw')}
+                    className="pointer-events-auto absolute -bottom-2 -left-2 w-3.5 h-3.5 rounded-full bg-white border-2 border-[#00CAE0] shadow-md cursor-nesw-resize touch-none"
+                  />
+                  <div
+                    onMouseDown={(e) => handleStartResizeHandle(e, 'se')}
+                    onTouchStart={(e) => handleStartResizeHandle(e, 'se')}
+                    className="pointer-events-auto absolute -bottom-2 -right-2 w-3.5 h-3.5 rounded-full bg-white border-2 border-[#00CAE0] shadow-md cursor-nwse-resize touch-none"
+                  />
+                </div>
+              );
+            }
+
+            const activeMediaW =
+              activeCanvasTarget.mediaWidth ||
+              (activeCanvasTarget.id === activeVideoClip?.id && videoElRef.current?.videoWidth) ||
+              canvasW;
+            const activeMediaH =
+              activeCanvasTarget.mediaHeight ||
+              (activeCanvasTarget.id === activeVideoClip?.id && videoElRef.current?.videoHeight) ||
+              canvasH;
+            const tightBox = computeTightLayerBoundingBox({
+              canvasWidth: canvasW,
+              canvasHeight: canvasH,
+              mediaWidth: activeMediaW,
+              mediaHeight: activeMediaH,
+              posX: bBoxPosX,
+              posY: bBoxPosY,
+              scale: bBoxScale,
+              scaleX: activeCanvasTarget.scaleX,
+              scaleY: activeCanvasTarget.scaleY,
+              uniformScale: activeCanvasTarget.uniformScale,
+              rotation: bBoxRot,
+              cropRotateDeg: activeCanvasTarget.cropRotateDeg,
+              flipH: activeCanvasTarget.flipH,
+              flipV: activeCanvasTarget.flipV,
+              cropLeft: activeCanvasTarget.cropLeft,
+              cropTop: activeCanvasTarget.cropTop,
+              cropRight: activeCanvasTarget.cropRight,
+              cropBottom: activeCanvasTarget.cropBottom,
+              stabilizeScaleMult: computeStabilizeCropScale(activeCanvasTarget.stabilizeLevel),
+            });
 
             return (
               <div
+                data-testid="canvas-selection-bbox"
                 style={{
-                  transform: `translate(${transX}px, ${transY}px) scale(${scaleFactor}) rotate(${bBoxRot}deg)`,
+                  position: 'absolute',
+                  left: `${tightBox.centerXFrac * 100}%`,
+                  top: `${tightBox.centerYFrac * 100}%`,
+                  width: `${tightBox.widthFrac * 100}%`,
+                  height: `${tightBox.heightFrac * 100}%`,
+                  transform: `translate(-50%, -50%) rotate(${tightBox.rotationDeg}deg)`,
                   transformOrigin: 'center center',
                 }}
-                className={`absolute inset-0 pointer-events-none transition-all ${
+                className={`pointer-events-none z-20 ${
                   isSnappedToFrame
                     ? 'border-2 border-[#00CAE0] shadow-[inset_0_0_18px_rgba(0,229,204,0.45),0_0_16px_rgba(0,229,204,0.65)]'
                     : 'border-2 border-[#00CAE0] shadow-sm'
@@ -4707,6 +5091,105 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
                   title="Kéo cạnh phải để thu phóng video"
                   className="pointer-events-auto absolute top-1/2 -right-1.5 -translate-y-1/2 w-2 h-6 rounded-full bg-white border border-[#00CAE0] shadow-sm cursor-ew-resize hover:scale-125 transition-transform touch-none"
                 />
+              </div>
+            );
+          })()}
+
+          {/* Interactive 8-Handle Non-Destructive Crop Grid directly inside Preview Canvas */}
+          {effectiveCropMode && cropTargetClip && previewMode !== 'SOURCE' && (() => {
+            const layerW = cropTargetClip.mediaWidth || (cropTargetClip.id === activeVideoClip?.id && videoElRef.current?.videoWidth) || canvasW;
+            const layerH = cropTargetClip.mediaHeight || (cropTargetClip.id === activeVideoClip?.id && videoElRef.current?.videoHeight) || canvasH;
+            const uncroppedBox = computeTightLayerBoundingBox({
+              canvasWidth: canvasW,
+              canvasHeight: canvasH,
+              mediaWidth: layerW,
+              mediaHeight: layerH,
+              posX: cropTargetClip.posX || 0,
+              posY: cropTargetClip.posY || 0,
+              scale: cropTargetClip.scale ?? 100,
+              scaleX: cropTargetClip.scaleX,
+              scaleY: cropTargetClip.scaleY,
+              uniformScale: cropTargetClip.uniformScale,
+              rotation: cropTargetClip.rotation || 0,
+              cropRotateDeg: cropTargetClip.cropRotateDeg || 0,
+              cropLeft: 0,
+              cropTop: 0,
+              cropRight: 0,
+              cropBottom: 0,
+              stabilizeScaleMult: computeStabilizeCropScale(cropTargetClip.stabilizeLevel),
+            });
+            const cRect: InteractiveCropRect = liveCropRect || {
+              cropLeft: cropTargetClip.cropLeft ?? 0,
+              cropTop: cropTargetClip.cropTop ?? 0,
+              cropRight: cropTargetClip.cropRight ?? 0,
+              cropBottom: cropTargetClip.cropBottom ?? 0,
+            };
+            const layerBoxWidthPx = Math.max(24, uncroppedBox.uncroppedWidthFrac * fittedBoxW);
+            const layerBoxHeightPx = Math.max(24, uncroppedBox.uncroppedHeightFrac * fittedBoxH);
+            const startCropHandleDrag = (e: React.MouseEvent | React.TouchEvent, handle: InteractiveCropDragHandle) => {
+              e.stopPropagation();
+              if ('cancelable' in e && e.cancelable) e.preventDefault();
+              onCanvasDragStart?.();
+              const clientX = 'touches' in e && e.touches.length > 0 ? e.touches[0].clientX : (e as React.MouseEvent).clientX;
+              const clientY = 'touches' in e && e.touches.length > 0 ? e.touches[0].clientY : (e as React.MouseEvent).clientY;
+              setCropDragState({
+                clipId: cropTargetClip.id,
+                handle,
+                startX: clientX,
+                startY: clientY,
+                startCrop: { ...cRect },
+                layerBoxWidthPx,
+                layerBoxHeightPx,
+                layerWidthPx: layerW,
+                layerHeightPx: layerH,
+                aspectPreset: cropAspectPreset,
+              });
+            };
+
+            return (
+              <div
+                data-testid="canvas-interactive-crop-overlay"
+                style={{
+                  position: 'absolute',
+                  left: `${uncroppedBox.uncroppedCenterXFrac * 100}%`,
+                  top: `${uncroppedBox.uncroppedCenterYFrac * 100}%`,
+                  width: `${uncroppedBox.uncroppedWidthFrac * 100}%`,
+                  height: `${uncroppedBox.uncroppedHeightFrac * 100}%`,
+                  transform: `translate(-50%, -50%) rotate(${uncroppedBox.rotationDeg}deg)`,
+                  transformOrigin: 'center center',
+                }}
+                className="z-30 overflow-hidden"
+              >
+                <div style={{ top: 0, left: 0, right: 0, height: `${cRect.cropTop}%` }} className="absolute bg-black/65 pointer-events-none" />
+                <div style={{ bottom: 0, left: 0, right: 0, height: `${cRect.cropBottom}%` }} className="absolute bg-black/65 pointer-events-none" />
+                <div style={{ top: `${cRect.cropTop}%`, bottom: `${cRect.cropBottom}%`, left: 0, width: `${cRect.cropLeft}%` }} className="absolute bg-black/65 pointer-events-none" />
+                <div style={{ top: `${cRect.cropTop}%`, bottom: `${cRect.cropBottom}%`, right: 0, width: `${cRect.cropRight}%` }} className="absolute bg-black/65 pointer-events-none" />
+
+                <div
+                  style={{
+                    left: `${cRect.cropLeft}%`,
+                    top: `${cRect.cropTop}%`,
+                    right: `${cRect.cropRight}%`,
+                    bottom: `${cRect.cropBottom}%`,
+                  }}
+                  onMouseDown={(e) => startCropHandleDrag(e, 'move')}
+                  onTouchStart={(e) => startCropHandleDrag(e, 'move')}
+                  className="absolute border-2 border-[#00CAE0] cursor-move touch-none"
+                >
+                  <div className="absolute inset-0 pointer-events-none grid grid-cols-3 grid-rows-3">
+                    {Array.from({ length: 9 }).map((_, idx) => (
+                      <div key={idx} className="border border-white/25" />
+                    ))}
+                  </div>
+                  <div onMouseDown={(e) => startCropHandleDrag(e, 'nw')} onTouchStart={(e) => startCropHandleDrag(e, 'nw')} className="absolute -top-2 -left-2 w-4 h-4 rounded-sm bg-white border-2 border-[#00CAE0] shadow cursor-nwse-resize touch-none" />
+                  <div onMouseDown={(e) => startCropHandleDrag(e, 'ne')} onTouchStart={(e) => startCropHandleDrag(e, 'ne')} className="absolute -top-2 -right-2 w-4 h-4 rounded-sm bg-white border-2 border-[#00CAE0] shadow cursor-nesw-resize touch-none" />
+                  <div onMouseDown={(e) => startCropHandleDrag(e, 'sw')} onTouchStart={(e) => startCropHandleDrag(e, 'sw')} className="absolute -bottom-2 -left-2 w-4 h-4 rounded-sm bg-white border-2 border-[#00CAE0] shadow cursor-nesw-resize touch-none" />
+                  <div onMouseDown={(e) => startCropHandleDrag(e, 'se')} onTouchStart={(e) => startCropHandleDrag(e, 'se')} className="absolute -bottom-2 -right-2 w-4 h-4 rounded-sm bg-white border-2 border-[#00CAE0] shadow cursor-nwse-resize touch-none" />
+                  <div onMouseDown={(e) => startCropHandleDrag(e, 'n')} onTouchStart={(e) => startCropHandleDrag(e, 'n')} className="absolute -top-1.5 left-1/2 -translate-x-1/2 w-7 h-2 rounded-full bg-white border border-[#00CAE0] shadow cursor-ns-resize touch-none" />
+                  <div onMouseDown={(e) => startCropHandleDrag(e, 's')} onTouchStart={(e) => startCropHandleDrag(e, 's')} className="absolute -bottom-1.5 left-1/2 -translate-x-1/2 w-7 h-2 rounded-full bg-white border border-[#00CAE0] shadow cursor-ns-resize touch-none" />
+                  <div onMouseDown={(e) => startCropHandleDrag(e, 'w')} onTouchStart={(e) => startCropHandleDrag(e, 'w')} className="absolute top-1/2 -left-1.5 -translate-y-1/2 w-2 h-7 rounded-full bg-white border border-[#00CAE0] shadow cursor-ew-resize touch-none" />
+                  <div onMouseDown={(e) => startCropHandleDrag(e, 'e')} onTouchStart={(e) => startCropHandleDrag(e, 'e')} className="absolute top-1/2 -right-1.5 -translate-y-1/2 w-2 h-7 rounded-full bg-white border border-[#00CAE0] shadow cursor-ew-resize touch-none" />
+                </div>
               </div>
             );
           })()}
@@ -4954,6 +5437,63 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
             )}
           </div>
         )}
+
+      {/* Floating Interactive Crop Ratio Bar inside Preview Stage */}
+      {effectiveCropMode && cropTargetClip && previewMode !== 'SOURCE' && (
+        <div
+          data-testid="preview-crop-toolbar"
+          className="absolute bottom-2 left-1/2 -translate-x-1/2 z-40 flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-[#14171F]/95 border border-[#00CAE0]/50 shadow-2xl backdrop-blur-md text-[11px] text-white whitespace-nowrap"
+        >
+          {(['free', '16:9', '9:16', '1:1'] as const).map((preset) => (
+            <button
+              key={preset}
+              type="button"
+              onClick={() => {
+                setCropAspectPreset(preset);
+                const layerW = cropTargetClip.mediaWidth || (cropTargetClip.id === activeVideoClip?.id && videoElRef.current?.videoWidth) || canvasW;
+                const layerH = cropTargetClip.mediaHeight || (cropTargetClip.id === activeVideoClip?.id && videoElRef.current?.videoHeight) || canvasH;
+                const next = applyInteractiveCropPreset(preset, layerW, layerH);
+                onCanvasDragStart?.();
+                onUpdateClipCrop?.(cropTargetClip.id, { ...next, cropAspectPreset: preset });
+              }}
+              className={`px-2 py-0.5 rounded-full font-medium cursor-pointer transition-colors ${
+                cropAspectPreset === preset
+                  ? 'bg-[#00CAE0] text-[#071013] font-semibold'
+                  : 'text-[#CBD5E1] hover:bg-white/10'
+              }`}
+            >
+              {preset === 'free' ? 'Tự do' : preset}
+            </button>
+          ))}
+          <span className="w-px h-3.5 bg-white/20 mx-0.5" />
+          <button
+            type="button"
+            onClick={() => {
+              setCropAspectPreset('free');
+              onCanvasDragStart?.();
+              onUpdateClipCrop?.(cropTargetClip.id, {
+                cropLeft: 0,
+                cropTop: 0,
+                cropRight: 0,
+                cropBottom: 0,
+                cropAspectPreset: 'free',
+              });
+            }}
+            title="Đặt lại cắt khung"
+            className="flex items-center gap-1 px-2 py-0.5 rounded-full text-amber-300 hover:bg-amber-400/15 cursor-pointer"
+          >
+            <RotateCcw className="w-3 h-3" />
+            <span>Đặt lại</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => toggleCropMode(false)}
+            className="px-2.5 py-0.5 rounded-full bg-emerald-500 hover:bg-emerald-400 text-[#05140E] font-bold cursor-pointer"
+          >
+            Xong
+          </button>
+        </div>
+      )}
       </div>
 
       {/* Bottom Transport & Timecode Bar */}
@@ -4961,7 +5501,11 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
         <div
           role="region"
           aria-label={language === 'en' ? 'Preview Transport Controls' : 'Điều khiển phát và tỷ lệ màn hình'}
-          className="flex items-center justify-between px-3 h-10 bg-[#15161A] border-t border-[#24262C] shrink-0 relative select-none"
+          className={`flex items-center justify-between px-3 h-10 border-t shrink-0 relative select-none ${
+            isLightMode
+              ? 'bg-[#FFFFFF] border-[#E2E8F0] text-[#0F172A]'
+              : 'bg-[#15161A] border-[#24262C] text-[#E4E4EA]'
+          }`}
         >
         {/* Left: Double-click Editable Timecode */}
         <div className="flex items-center gap-1.5 font-mono text-xs tracking-tight whitespace-nowrap">
@@ -5020,8 +5564,8 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
               {formatTimecode(playheadSec, fps)}
             </span>
           )}
-          <span className="text-[#6B7280]">/</span>
-          <span className="text-[#A1A1AA]">
+          <span className={isLightMode ? 'text-[#94A3B8]' : 'text-[#6B7280]'}>/</span>
+          <span className={isLightMode ? 'text-[#64748B]' : 'text-[#A1A1AA]'}>
             {formatTimecode(totalDurationSec, fps)}
           </span>
         </div>
@@ -5036,7 +5580,11 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
             }}
             aria-label={language === 'en' ? 'Step backward 1 frame (Left / J)' : 'Lùi 1 khung hình (Phím Trái / J)'}
             title="Lùi 1 khung hình (Phím Trái / J)"
-            className="p-1.5 text-[#A1A1AA] hover:text-white hover:bg-[#252830] rounded transition-colors cursor-pointer"
+            className={`p-1.5 rounded transition-colors cursor-pointer ${
+              isLightMode
+                ? 'text-[#64748B] hover:text-[#0F172A] hover:bg-[#F1F5F9]'
+                : 'text-[#A1A1AA] hover:text-white hover:bg-[#252830]'
+            }`}
           >
             <SkipBack className="w-3.5 h-3.5" />
           </button>
@@ -5057,6 +5605,8 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
             className={`p-2 rounded-full transition-all cursor-pointer shadow-xs ${
               isPlaying
                 ? 'bg-[#00CAE0] text-black hover:bg-[#00D8EE]'
+                : isLightMode
+                ? 'bg-[#F1F5F9] text-[#0F172A] hover:bg-[#E2E8F0] hover:text-[#0284C7] border border-[#CBD5E1]'
                 : 'bg-[#22242B] text-white hover:bg-[#2A2D36] hover:text-[#00CAE0] border border-[#323642]'
             }`}
           >
@@ -5074,7 +5624,11 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
             }}
             aria-label={language === 'en' ? 'Step forward 1 frame (Right / L)' : 'Tiến 1 khung hình (Phím Phải / L)'}
             title="Tiến 1 khung hình (Phím Phải / L)"
-            className="p-1.5 text-[#A1A1AA] hover:text-white hover:bg-[#252830] rounded transition-colors cursor-pointer"
+            className={`p-1.5 rounded transition-colors cursor-pointer ${
+              isLightMode
+                ? 'text-[#64748B] hover:text-[#0F172A] hover:bg-[#F1F5F9]'
+                : 'text-[#A1A1AA] hover:text-white hover:bg-[#252830]'
+            }`}
           >
             <SkipForward className="w-3.5 h-3.5" />
           </button>
@@ -5102,6 +5656,8 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
             className={`px-1.5 py-0.5 text-[10px] font-mono font-semibold rounded border cursor-pointer transition-colors ${
               Math.abs(monitorSpeed - 1) > 0.01
                 ? 'bg-[#00CAE0]/20 border-[#00CAE0] text-[#00CAE0]'
+                : isLightMode
+                ? 'bg-[#F8FAFC] border-[#CBD5E1] text-[#334155] hover:text-[#0F172A]'
                 : 'bg-[#1C1D22] border-[#2A2C34] text-[#A1A1AA] hover:text-white'
             }`}
           >
@@ -5111,6 +5667,7 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
           <div ref={zoomMenuContainerRef} className="relative">
             <button
               type="button"
+              data-testid="preview-zoom-menu-btn"
               onClick={() => {
                 setShowZoomMenu((v) => !v);
                 setShowQualityMenu(false);
@@ -5120,33 +5677,47 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
               aria-expanded={showZoomMenu}
               aria-label={
                 language === 'en'
-                  ? `Preview zoom (${playerZoom === 'fit' ? 'Fit' : `${playerZoom}%`})`
-                  : `Thu phóng màn hình xem trước (${playerZoom === 'fit' ? 'Vừa khung' : `${playerZoom}%`})`
+                  ? `Preview zoom (${viewportState.preset === 'fit' ? 'Fit' : `${Math.round(viewScale * 100)}%`})`
+                  : `Thu phóng màn hình xem trước (${viewportState.preset === 'fit' ? 'Vừa khung' : `${Math.round(viewScale * 100)}%`})`
               }
-              title="Phóng to màn hình xem trước (Fit / 50% - 500%)"
-              className="flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-[#D1D5DB] hover:text-white bg-[#1C1D22] border border-[#2A2C34] hover:border-[#383C48] rounded cursor-pointer transition-all"
+              title="Thu phóng góc nhìn Preview (Ctrl + Lăn chuột · Space + Kéo để trượt)"
+              className={`flex items-center gap-1 px-2 py-1 text-[11px] font-medium border rounded cursor-pointer transition-all ${
+                isLightMode
+                  ? 'text-[#334155] hover:text-[#0F172A] bg-[#F8FAFC] border-[#CBD5E1] hover:border-[#94A3B8]'
+                  : 'text-[#D1D5DB] hover:text-white bg-[#1C1D22] border-[#2A2C34] hover:border-[#383C48]'
+              }`}
             >
               <ZoomIn className="w-3 h-3 text-[#00CAE0]" />
-              <span>{playerZoom === 'fit' ? 'Fit' : `${playerZoom}%`}</span>
+              <span>{viewportState.preset === 'fit' ? 'Fit' : `${Math.round(viewScale * 100)}%`}</span>
             </button>
             {showZoomMenu && (
               <div
                 role="menu"
                 aria-label={language === 'en' ? 'Preview Zoom Presets' : 'Tỷ lệ thu phóng màn hình Player'}
-                className="absolute bottom-8 right-0 z-30 bg-[#181920] border border-[#2D303B] rounded-lg shadow-xl py-1 min-w-[115px]"
+                className={`absolute bottom-8 right-0 z-30 border rounded-lg shadow-xl py-1 min-w-[130px] ${
+                  isLightMode
+                    ? 'bg-white border-[#CBD5E1] text-[#0F172A]'
+                    : 'bg-[#181920] border-[#2D303B] text-[#D1D5DB]'
+                }`}
               >
-                {(['fit', '50', '100', '200', '300', '400', '500'] as const).map((z) => (
+                {(['fit', '50', '100', '200', '400'] as ViewportZoomPreset[]).map((z) => (
                   <button
                     key={z}
                     type="button"
                     role="menuitemradio"
-                    aria-checked={playerZoom === z}
+                    aria-checked={viewportState.preset === z}
                     onClick={() => {
-                      setPlayerZoom(z);
+                      setViewportState(setViewportZoomPreset(z));
                       setShowZoomMenu(false);
                     }}
-                    className={`w-full text-left px-3 py-1.5 text-xs hover:bg-[#222530] cursor-pointer ${
-                      playerZoom === z ? 'text-[#00CAE0] font-semibold' : 'text-[#D1D5DB]'
+                    className={`w-full text-left px-3 py-1.5 text-xs cursor-pointer ${
+                      isLightMode ? 'hover:bg-[#F1F5F9]' : 'hover:bg-[#222530]'
+                    } ${
+                      viewportState.preset === z
+                        ? 'text-[#00CAE0] font-semibold'
+                        : isLightMode
+                        ? 'text-[#334155]'
+                        : 'text-[#D1D5DB]'
                     }`}
                   >
                     {z === 'fit' ? 'Fit (Vừa khung)' : `${z}%`}
@@ -5169,7 +5740,11 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
               aria-expanded={showQualityMenu}
               aria-label={language === 'en' ? `Preview quality (${qualityLabel})` : `Chất lượng xem trước (${qualityLabel})`}
               title="Chất lượng xem trước"
-              className="px-1.5 py-0.5 text-[10px] font-medium text-[#D4D4D8] hover:text-white bg-[#242429] border border-[#383840] rounded whitespace-nowrap cursor-pointer"
+              className={`px-1.5 py-0.5 text-[10px] font-medium border rounded whitespace-nowrap cursor-pointer ${
+                isLightMode
+                  ? 'text-[#334155] hover:text-[#0F172A] bg-[#F8FAFC] border-[#CBD5E1]'
+                  : 'text-[#D4D4D8] hover:text-white bg-[#242429] border-[#383840]'
+              }`}
             >
               {qualityLabel}
             </button>
@@ -5177,7 +5752,11 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
               <div
                 role="menu"
                 aria-label={language === 'en' ? 'Preview Quality Options' : 'Tùy chọn chất lượng xem trước'}
-                className="absolute bottom-7 right-0 z-30 bg-[#1F1F26] border border-[#383842] rounded shadow-xl py-1 min-w-[115px]"
+                className={`absolute bottom-7 right-0 z-30 border rounded shadow-xl py-1 min-w-[115px] ${
+                  isLightMode
+                    ? 'bg-white border-[#CBD5E1] text-[#0F172A]'
+                    : 'bg-[#1F1F26] border-[#383842] text-[#D4D4D8]'
+                }`}
               >
                 {(
                   [
@@ -5195,9 +5774,13 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
                       onPreviewQualityChange?.(opt.id);
                       setShowQualityMenu(false);
                     }}
-                    className={`w-full text-left px-2.5 py-1 text-[11px] hover:bg-[#2C2C35] cursor-pointer ${
+                    className={`w-full text-left px-2.5 py-1 text-[11px] cursor-pointer ${
+                      isLightMode ? 'hover:bg-[#F1F5F9]' : 'hover:bg-[#2C2C35]'
+                    } ${
                       previewQuality === opt.id
                         ? 'text-[#00CAE0] font-semibold'
+                        : isLightMode
+                        ? 'text-[#334155]'
                         : 'text-[#D4D4D8]'
                     }`}
                   >
@@ -5208,7 +5791,7 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
             )}
           </div>
 
-          {/* Expanded 11-Format Cinema & Social Aspect Ratio Selector (Defaults to 'Tỉ lệ' -> 'Tỉ lệ gốc') */}
+          {/* Expanded 11-Format Cinema & Social Aspect Ratio Selector */}
           <div ref={ratioMenuContainerRef} className="relative">
             <button
               type="button"
@@ -5222,7 +5805,11 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
               aria-expanded={showRatioMenu}
               aria-label={language === 'en' ? `Aspect ratio (${aspectRatio})` : `Tỉ lệ khung hình (${aspectRatio === 'original' ? 'Gốc' : aspectRatio})`}
               title="Tỉ lệ khung hình (Mặc định: Tỉ lệ gốc độc lập từng video)"
-              className="flex items-center gap-1 px-1.5 py-0.5 text-[10px] font-medium text-[#D4D4D8] hover:text-white bg-[#242429] border border-[#383840] rounded cursor-pointer whitespace-nowrap"
+              className={`flex items-center gap-1 px-1.5 py-0.5 text-[10px] font-medium border rounded cursor-pointer whitespace-nowrap ${
+                isLightMode
+                  ? 'text-[#334155] hover:text-[#0F172A] bg-[#F8FAFC] border-[#CBD5E1]'
+                  : 'text-[#D4D4D8] hover:text-white bg-[#242429] border-[#383840]'
+              }`}
             >
               <RectangleHorizontal className="w-3 h-3 text-[#00CAE0]" />
               <span>
@@ -5238,9 +5825,15 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
                 role="menu"
                 aria-label={language === 'en' ? 'Aspect Ratio Presets' : 'Chọn tỉ lệ khung hình'}
                 data-testid="canvas-aspect-ratio-menu"
-                className="absolute bottom-7 right-0 z-40 bg-[#1F1F26] border border-[#383842] rounded-md shadow-2xl py-1 min-w-[240px] max-h-64 overflow-y-auto"
+                className={`absolute bottom-7 right-0 z-40 border rounded-md shadow-2xl py-1 min-w-[240px] max-h-64 overflow-y-auto ${
+                  isLightMode
+                    ? 'bg-white border-[#CBD5E1] text-[#0F172A]'
+                    : 'bg-[#1F1F26] border-[#383842] text-[#D4D4D8]'
+                }`}
               >
-                <div className="px-2.5 py-1 text-[9px] font-bold uppercase text-[#9CA3AF] border-b border-[#2C2C35]">
+                <div className={`px-2.5 py-1 text-[9px] font-bold uppercase border-b ${
+                  isLightMode ? 'text-[#64748B] border-[#E2E8F0]' : 'text-[#9CA3AF] border-[#2C2C35]'
+                }`}>
                   Tỉ lệ khung hình (Aspect Ratio)
                 </div>
                 {ASPECT_RATIO_PRESETS.map((preset) => (
@@ -5254,14 +5847,20 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
                       onAspectRatioChange(preset.id);
                       setShowRatioMenu(false);
                     }}
-                    className={`w-full flex items-center justify-between px-2.5 py-1.5 text-[11px] hover:bg-[#2C2C35] cursor-pointer ${
+                    className={`w-full flex items-center justify-between px-2.5 py-1.5 text-[11px] cursor-pointer ${
+                      isLightMode ? 'hover:bg-[#F1F5F9]' : 'hover:bg-[#2C2C35]'
+                    } ${
                       aspectRatio === preset.id
                         ? 'text-[#00CAE0] font-semibold bg-[#00CAE0]/10'
+                        : isLightMode
+                        ? 'text-[#334155]'
                         : 'text-[#D4D4D8]'
                     }`}
                   >
                     <span>{preset.label}</span>
-                    <span className="text-[9px] font-mono px-1 py-0.2 rounded bg-[#2B2B36] text-[#A1A1AA]">
+                    <span className={`text-[9px] font-mono px-1 py-0.2 rounded ${
+                      isLightMode ? 'bg-[#E2E8F0] text-[#475569]' : 'bg-[#2B2B36] text-[#A1A1AA]'
+                    }`}>
                       {preset.badge}
                     </span>
                   </button>
@@ -5275,7 +5874,9 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
             onClick={handleFullscreen}
             aria-label={language === 'en' ? 'Toggle Fullscreen Preview (Ctrl+F)' : 'Phóng to toàn màn hình (Ctrl+F)'}
             title="Phóng to toàn màn hình (Ctrl+F)"
-            className="p-1 text-[#A1A1AA] hover:text-white rounded cursor-pointer"
+            className={`p-1 rounded cursor-pointer ${
+              isLightMode ? 'text-[#64748B] hover:text-[#0F172A]' : 'text-[#A1A1AA] hover:text-white'
+            }`}
           >
             <Maximize2 className="w-3.5 h-3.5" />
           </button>

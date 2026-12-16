@@ -7,6 +7,12 @@ import {
   exitSourcePreviewSession,
   selectVideoDrawableCandidate,
   orderItemsBySelectionSequence,
+  DEFAULT_VIEWPORT_TRANSFORM,
+  setViewportZoomPreset,
+  zoomViewportAroundCursor,
+  computeTightLayerBoundingBox,
+  applyInteractiveCropDrag,
+  applyInteractiveCropPreset,
 } from './previewScrubEngine';
 
 test('computeSafeVideoSeekTarget clamps near end-of-video to avoid EOF decoder stall', () => {
@@ -129,4 +135,93 @@ test('orderItemsBySelectionSequence preserves 1->2->3 click order across grid it
     orderItemsBySelectionSequence(['v2', 'missing', 'v2', 'v1'], grid).map((c) => c.id),
     ['v2', 'v1']
   );
+});
+
+test('zoomViewportAroundCursor preserves cursor anchor and setViewportZoomPreset resets Fit cleanly', () => {
+  const initial = DEFAULT_VIEWPORT_TRANSFORM;
+  const zoomed = zoomViewportAroundCursor({
+    current: initial,
+    nextScale: 2,
+    cursorOffsetFromCenterX: 100,
+    cursorOffsetFromCenterY: -50,
+    frameWidthPx: 640,
+    frameHeightPx: 360,
+    stageWidthPx: 800,
+    stageHeightPx: 450,
+  });
+  assert.equal(zoomed.viewScale, 2);
+  // P - (P - 0) * 2 = -P -> (-100, +50) keeps point (100, -50) directly under the cursor
+  assert.equal(zoomed.viewOffsetX, -100);
+  assert.equal(zoomed.viewOffsetY, 50);
+
+  const reset = setViewportZoomPreset('fit');
+  assert.equal(reset.viewScale, 1);
+  assert.equal(reset.viewOffsetX, 0);
+  assert.equal(reset.viewOffsetY, 0);
+  assert.equal(reset.preset, 'fit');
+});
+
+test('computeTightLayerBoundingBox wraps 9:16 portrait video strictly inside 16:9 canvas + crop shift', () => {
+  const portraitInWide = computeTightLayerBoundingBox({
+    canvasWidth: 1920,
+    canvasHeight: 1080,
+    mediaWidth: 1080,
+    mediaHeight: 1920,
+  });
+  // Uncropped 9:16 inside 16:9 fills full height (1.0) and (9/16)/(16/9) = 0.3164 width
+  assert.ok(Math.abs(portraitInWide.heightFrac - 1.0) < 0.001);
+  assert.ok(Math.abs(portraitInWide.widthFrac - 0.3164) < 0.002);
+  assert.equal(portraitInWide.centerXFrac, 0.5);
+  assert.equal(portraitInWide.centerYFrac, 0.5);
+
+  const cropped = computeTightLayerBoundingBox({
+    canvasWidth: 1920,
+    canvasHeight: 1080,
+    mediaWidth: 1920,
+    mediaHeight: 1080,
+    cropLeft: 20,
+    cropRight: 0,
+    cropTop: 10,
+    cropBottom: 10,
+  });
+  assert.ok(Math.abs(cropped.widthFrac - 0.8) < 0.001);
+  assert.ok(Math.abs(cropped.heightFrac - 0.8) < 0.001);
+  // Center shifts right by +10% because 20% left was cut
+  assert.ok(Math.abs(cropped.centerXFrac - 0.6) < 0.001);
+  assert.ok(Math.abs(cropped.centerYFrac - 0.5) < 0.001);
+});
+
+test('applyInteractiveCropDrag & applyInteractiveCropPreset support free, locked ratio, and interior pan', () => {
+  const locked = applyInteractiveCropPreset('1:1', 1920, 1080);
+  // Keep height = 1080 -> width = 1080 -> 1080/1920 = 56.25% -> pad each side ~21.9%
+  assert.ok(locked.cropLeft > 21 && locked.cropLeft < 22.5);
+  assert.equal(locked.cropLeft, locked.cropRight);
+  assert.equal(locked.cropTop, 0);
+
+  // Moving interior shifts left/right without changing cropped span
+  const moved = applyInteractiveCropDrag({
+    startCrop: locked,
+    handle: 'move',
+    deltaFracX: 0.1,
+    deltaFracY: 0,
+    aspectPreset: '1:1',
+    layerWidthPx: 1920,
+    layerHeightPx: 1080,
+  });
+  assert.ok(moved.cropLeft > locked.cropLeft);
+  assert.ok(moved.cropRight < locked.cropRight);
+  assert.ok(Math.abs((100 - moved.cropLeft - moved.cropRight) - (100 - locked.cropLeft - locked.cropRight)) < 0.25);
+
+  // Corner drag with 16:9 lock preserves 16:9 ratio on 1920x1080 layer
+  const dragged = applyInteractiveCropDrag({
+    startCrop: { cropLeft: 0, cropTop: 0, cropRight: 0, cropBottom: 0 },
+    handle: 'se',
+    deltaFracX: -0.25,
+    deltaFracY: -0.25,
+    aspectPreset: '16:9',
+    layerWidthPx: 1920,
+    layerHeightPx: 1080,
+  });
+  assert.ok(Math.abs(dragged.cropRight - 25) < 0.2);
+  assert.ok(Math.abs(dragged.cropBottom - 25) < 0.2);
 });

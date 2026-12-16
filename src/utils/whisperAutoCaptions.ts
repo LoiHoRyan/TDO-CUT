@@ -1049,6 +1049,42 @@ export function balanceCaptionSegments(
   return finalizeBalancedSegments(grouped, options);
 }
 
+/**
+ * Clamps generated subtitle segments so no cue starts at or overflows past the active
+ * audio/video timeline boundary (`maxEndSec`), preventing a trailing tail past EOF.
+ */
+export function clampSubtitleSegmentsToTimelineEnd(
+  segments: TranscribedSubtitleSegment[],
+  maxEndSec: number,
+  minClipDurationSec: number = 0.15
+): TranscribedSubtitleSegment[] {
+  if (!Number.isFinite(maxEndSec) || maxEndSec <= 0) {
+    return segments;
+  }
+  const safeMaxEnd = Number(Math.max(0, maxEndSec).toFixed(3));
+  const clamped: TranscribedSubtitleSegment[] = [];
+  for (const seg of segments) {
+    const start = Number(Math.max(0, seg.startTime).toFixed(3));
+    if (start >= safeMaxEnd - 0.05) {
+      continue;
+    }
+    const maxAllowedDur = Number(Math.max(0, safeMaxEnd - start).toFixed(3));
+    if (maxAllowedDur < minClipDurationSec && seg.duration >= minClipDurationSec) {
+      // Short remnant at very edge: still allow >= 0.08s only if at least 0.08s exists
+      if (maxAllowedDur < 0.08) continue;
+    }
+    const rawDur = Number(Math.max(0.08, seg.duration).toFixed(3));
+    const boundedDur = Number(Math.min(rawDur, maxAllowedDur).toFixed(3));
+    if (boundedDur <= 0.05) continue;
+    clamped.push({
+      ...seg,
+      startTime: start,
+      duration: boundedDur,
+    });
+  }
+  return clamped;
+}
+
 async function balanceAndTranslateCaptionSegments(
   rawSegments: TranscribedSubtitleSegment[],
   options: {
@@ -1980,10 +2016,12 @@ export async function transcribeAudioSmart(
             maxCjkChars: bilingual ? 22 : 16,
             onProgress,
           });
-          const finalSegs =
+          const rawFinalSegs =
             balanced.length > 0
               ? balanced
               : allSegs.filter((s) => Boolean(s.text && s.text.trim()));
+          const maxAudioEndSec = Number((startTimeOffset + audio16k.length / 16000).toFixed(3));
+          const finalSegs = clampSubtitleSegmentsToTimelineEnd(rawFinalSegs, maxAudioEndSec);
           if (finalSegs.length > 0) {
             return {
               segments: finalSegs,

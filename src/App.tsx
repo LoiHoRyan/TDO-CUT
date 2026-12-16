@@ -1531,6 +1531,7 @@ export default function App() {
   const [stagedProposal, setStagedProposal] = useState<AgentProposalResult | null>(null);
   const [isSceneCutModalOpen, setIsSceneCutModalOpen] = useState<boolean>(false);
   const [cropModalClipId, setCropModalClipId] = useState<string | null>(null);
+  const [isPreviewCropMode, setIsPreviewCropMode] = useState<boolean>(false);
   const [isRecordingMedia, setIsRecordingMedia] = useState<boolean>(false);
   const activeRecorderRef = useRef<MediaRecorder | null>(null);
   const [isRecordingVoiceover, setIsRecordingVoiceover] = useState<boolean>(false);
@@ -3086,6 +3087,7 @@ export default function App() {
           /* toast removed */
         }
       } else if (e.code === 'Space') {
+        if (e.repeat) return;
         e.preventDefault();
         if (previewMode === 'SOURCE') exitSourcePreview();
         handleTogglePlay();
@@ -4479,6 +4481,16 @@ export default function App() {
           setCaptionProgressText(msg);
         }
       );
+      const maxTargetClipEndSec = targetClips.reduce(
+        (acc, clip) => Math.max(acc, clip.startTime + clip.duration),
+        0
+      );
+      const totalAudibleEndSec = Number(
+        Math.min(
+          maxTargetClipEndSec > 0 ? maxTargetClipEndSec : Number.POSITIVE_INFINITY,
+          startTimeOffset + audio.length / 16000
+        ).toFixed(3)
+      );
 
       const srcLangBase = (captionLanguage || 'auto').toLowerCase().split('-')[0];
       let targetBilingualCode = bilingualTargetLang || (srcLangBase === 'vi' ? 'en' : 'vi');
@@ -4610,6 +4622,15 @@ export default function App() {
       for (let idx = 0; idx < cleanedEntries.length; idx++) {
         const { seg } = cleanedEntries[idx];
         const cleanedText = cleanedEntries[idx].cleanedText;
+        const clampedStart = Number(Math.max(0, seg.startTime).toFixed(3));
+        if (totalAudibleEndSec > 0 && clampedStart >= totalAudibleEndSec - 0.05) {
+          continue;
+        }
+        const rawEnd = clampedStart + Math.max(0.08, seg.duration);
+        const clampedEnd =
+          totalAudibleEndSec > 0 ? Math.min(rawEnd, totalAudibleEndSec) : rawEnd;
+        const clampedDuration = Number(Math.max(0.08, clampedEnd - clampedStart).toFixed(3));
+        if (clampedDuration <= 0.05) continue;
 
         // Track 2: Original text (positioned upper on screen when bilingual is active)
         generated.push({
@@ -4617,8 +4638,8 @@ export default function App() {
           name: cleanedText,
           filePath: '',
           trackIndex: 2,
-          startTime: seg.startTime,
-          duration: seg.duration,
+          startTime: clampedStart,
+          duration: clampedDuration,
           sourceIn: 0,
           speed: 1.0,
           volume: 100,
@@ -4643,16 +4664,18 @@ export default function App() {
               : cleanedText;
           if (
             lastTrack6Clip &&
-            seg.startTime - (lastTrack6Clip.startTime + lastTrack6Clip.duration) <= 1.5 &&
+            clampedStart - (lastTrack6Clip.startTime + lastTrack6Clip.duration) <= 1.5 &&
             normalizeSubForHygiene(lastTrack6Clip.subtitleText || '') ===
               normalizeSubForHygiene(translated)
           ) {
-            const mergedEnd = Math.max(
+            const rawMergedEnd = Math.max(
               lastTrack6Clip.startTime + lastTrack6Clip.duration,
-              seg.startTime + seg.duration
+              clampedStart + clampedDuration
             );
+            const boundedMergedEnd =
+              totalAudibleEndSec > 0 ? Math.min(rawMergedEnd, totalAudibleEndSec) : rawMergedEnd;
             lastTrack6Clip.duration = Number(
-              Math.max(0.1, mergedEnd - lastTrack6Clip.startTime).toFixed(3)
+              Math.max(0.08, boundedMergedEnd - lastTrack6Clip.startTime).toFixed(3)
             );
           } else {
             const track6Clip = {
@@ -4660,8 +4683,8 @@ export default function App() {
               name: translated,
               filePath: '',
               trackIndex: BILINGUAL_TRACK_IDX,
-              startTime: seg.startTime,
-              duration: seg.duration,
+              startTime: clampedStart,
+              duration: clampedDuration,
               sourceIn: 0,
               speed: 1.0,
               volume: 100,
@@ -8328,10 +8351,11 @@ export default function App() {
             );
           }}
           onOpenCropModal={() => {
-            if (selectedClipId) {
-              setCropModalClipId(selectedClipId);
-            } else if (currentClip) {
-              setCropModalClipId(currentClip.id);
+            const targetId = selectedClipId || currentClip?.id || activeVideoClip?.id;
+            if (targetId) {
+              setSelectedClipId(targetId);
+              setSelectedClipIds([targetId]);
+              setIsPreviewCropMode((prev) => !prev);
             }
           }}
           onToggleTrackMute={(trackIdx) => {
@@ -8376,6 +8400,29 @@ export default function App() {
               isMobile={true}
               hideTopBar={true}
               hideBottomControls={true}
+              themeMode={themeMode}
+              isCropMode={isPreviewCropMode}
+              onToggleCropMode={(next) =>
+                setIsPreviewCropMode((prev) => (typeof next === 'boolean' ? next : !prev))
+              }
+              onUpdateClipCrop={(clipId, crop) => {
+                commitClips(
+                  (prev) =>
+                    prev.map((c) =>
+                      c.id === clipId
+                        ? {
+                            ...c,
+                            cropLeft: crop.cropLeft,
+                            cropTop: crop.cropTop,
+                            cropRight: crop.cropRight,
+                            cropBottom: crop.cropBottom,
+                            ...(crop.cropAspectPreset ? { cropAspectPreset: crop.cropAspectPreset } : {}),
+                          }
+                        : c
+                    ),
+                  `canvas-crop:${clipId}`
+                );
+              }}
               playheadSec={playheadSec}
               totalDurationSec={totalTimelineDuration}
               fps={30}
@@ -11933,6 +11980,31 @@ export default function App() {
             {/* ZONE 2: CENTER REAL-TIME VIDEO PREVIEW PLAYER (5 cols) */}
             <div className="w-full h-[32vh] min-h-[190px] max-h-[290px] md:h-full md:max-h-none md:col-span-5 min-h-0 overflow-hidden shrink-0">
               <VideoPreviewCanvas
+                themeMode={themeMode}
+                isCropMode={isPreviewCropMode}
+                onToggleCropMode={(next) =>
+                  setIsPreviewCropMode((prev) => (typeof next === 'boolean' ? next : !prev))
+                }
+                onUpdateClipCrop={(clipId, crop) => {
+                  commitClips(
+                    (prev) =>
+                      prev.map((c) =>
+                        c.id === clipId
+                          ? {
+                              ...c,
+                              cropLeft: crop.cropLeft,
+                              cropTop: crop.cropTop,
+                              cropRight: crop.cropRight,
+                              cropBottom: crop.cropBottom,
+                              ...(crop.cropAspectPreset
+                                ? { cropAspectPreset: crop.cropAspectPreset }
+                                : {}),
+                            }
+                          : c
+                      ),
+                    `canvas-crop:${clipId}`
+                  );
+                }}
                 playheadSec={playheadSec}
                 totalDurationSec={totalTimelineDuration}
                 fps={30}
@@ -15592,7 +15664,7 @@ export default function App() {
                   if (!targetId) return;
                   setSelectedClipId(targetId);
                   setSelectedClipIds([targetId]);
-                  setCropModalClipId(targetId);
+                  setIsPreviewCropMode((prev) => !prev);
                 } else if (action === 'filler_words') {
                   handleGenerateAutoCaptions();
                 } else if (action === 'noise_reduction') {
@@ -16486,7 +16558,7 @@ export default function App() {
         }}
       />
 
-      {/* CAPCUT PC CROP MODAL (Cắt xén khung hình video) */}
+      {/* Interactive Frame Crop Modal fallback */}
       <CapCutCropModal
         clip={cropModalClip}
         onClose={() => setCropModalClipId(null)}

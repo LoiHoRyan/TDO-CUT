@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   WHISPER_243_LANGUAGES,
   TTS_VOICE_PRESETS,
+  clampSubtitleSegmentsToTimelineEnd,
   balanceCaptionSegments,
   wrapSubtitleLinesByMaxChars,
   searchAndReplaceSubtitles,
@@ -1054,4 +1055,19 @@ test('transcribeAudioSmart & translateSubtitlesBatch fast-jump on first 404 and 
   assert.equal(trUrls.filter((u) => u.includes(':generateContent')).length, 2);
   assert.ok(!trUrls.some((u) => u.includes('/v1beta/models?key=')));
   assert.ok(!trUrls.some((u) => u.includes('gemini-4-neon') || u.includes('gemini-3.8-flash')));
+});
+
+test('clampSubtitleSegmentsToTimelineEnd clamps trailing cue to video/audio end without tail overflow', () => {
+  const raw = [
+    { startTime: 0.2, duration: 2.4, text: 'Câu một.' },
+    { startTime: 8.6, duration: 2.1, text: 'Câu cuối hơi tràn ra ngoài.' },
+    { startTime: 10.05, duration: 0.8, text: 'Hư vô sau kết thúc' },
+  ];
+  const clamped = clampSubtitleSegmentsToTimelineEnd(raw, 10.0);
+  assert.equal(clamped.length, 2);
+  assert.equal(clamped[0].startTime, 0.2);
+  assert.equal(clamped[0].duration, 2.4);
+  assert.equal(clamped[1].startTime, 8.6);
+  assert.equal(clamped[1].duration, 1.4);
+  assert.ok(clamped[1].startTime + clamped[1].duration <= 10.0);
 });

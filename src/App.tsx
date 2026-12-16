@@ -83,6 +83,7 @@ import {
   shuffleVideoClipsInRange,
   batchTrimClips,
   packTrackClipsContiguously,
+  isImageMediaClip,
   generateCapCutDraftJson,
   buildFfmpegMatrixCommand,
   extractAudioFromVideoClip,
@@ -177,7 +178,7 @@ import {
   CINEMATIC_LUT_LOOKS,
   generateWaveformPeaksFromChannelData,
 } from './utils/canvasEffects';
-import { revokeDetachedBlobUrls } from './utils/objectUrlRegistry';
+import { registerObjectUrl, revokeDetachedBlobUrls } from './utils/objectUrlRegistry';
 import { warmUpBackgroundSegmenter } from './utils/backgroundCutout';
 import { MultiTrackTimeline } from './components/MultiTrackTimeline';
 import { MobileWorkstation } from './components/MobileWorkstation';
@@ -205,6 +206,7 @@ import {
 import { PythonCodeExplorer } from './components/PythonCodeExplorer';
 import { AiDirectorPanel } from './components/AiDirectorPanel';
 import type { AgentProposalResult } from './utils/aiAgentEngine';
+import { computeTimelineDiff } from './utils/timelineDiff';
 import {
   SFX_LIBRARY,
   SfxPresetId,
@@ -220,6 +222,7 @@ import {
   duplicateProject as duplicateDbProject,
   ensureInitialProjects,
   restoreProjectMediaBlobs,
+  invalidateRestoredBlobUrls,
   getLocalCacheStats,
   getBrowserStorageEstimate,
   getPostgresDbStatus,
@@ -1361,6 +1364,8 @@ export default function App() {
   const [previewMode, setPreviewMode] = useState<PreviewMode>('TIMELINE');
   const [sourcePreviewMedia, setSourcePreviewMedia] = useState<SourcePreviewMedia | null>(null);
   const isDraggingMediaCardRef = useRef<boolean>(false);
+  const singleClickPreviewTimerRef = useRef<number | null>(null);
+  const lastResourceAnchorIdRef = useRef<string | null>(null);
   const exitSourcePreview = () => {
     const next = exitSourcePreviewSession();
     setPreviewMode(next.mode);
@@ -1372,9 +1377,9 @@ export default function App() {
       const target = e.target as HTMLElement | null;
       if (!target) return;
       if (
-        target.closest('[data-resource-id]') ||
         target.closest('[data-source-preview-stage]') ||
-        target.closest('[data-keep-source-preview]')
+        target.closest('[data-keep-source-preview]') ||
+        target.closest('[data-media-preview-card="true"]')
       ) {
         return;
       }
@@ -1939,12 +1944,16 @@ export default function App() {
           const rawDur = item.duration ?? defaultImageDuration;
           const dur = resolveMediaClipDuration(rawDur, defaultImageDuration);
           const trackToUse = item.mediaType === 'audio' ? 1 : targetTrackIndex;
+          const isImageBatch =
+            item.mediaKind === 'image' ||
+            Boolean(item.mediaUrl?.startsWith('data:image')) ||
+            /\.(png|jpe?g|webp|gif|bmp|svg|avif)(?:[?#].*)?$/i.test(item.name || '');
           const inferredKind =
             item.mediaType === 'audio'
               ? 'audio'
-              : item.mediaUrl?.startsWith('data:image')
+              : isImageBatch
               ? 'image'
-              : undefined;
+              : item.mediaKind;
           const itemMediaCardId = (item as TimelineDragPayload & { mediaCardId?: string }).mediaCardId;
           batchIds.push(newId);
           batchClips.push({
@@ -1956,7 +1965,7 @@ export default function App() {
             trackIndex: trackToUse,
             startTime: Number(cursorSec.toFixed(2)),
             duration: dur,
-            sourceDuration: dur,
+            sourceDuration: isImageBatch ? undefined : dur,
             sourceIn: 0,
             speed: 1.0,
             volume: 100,
@@ -1970,6 +1979,7 @@ export default function App() {
             mediaWidth: item.mediaWidth,
             mediaHeight: item.mediaHeight,
             nativeAspectRatio: item.nativeAspectRatio,
+            waveformPeaks: (item as TimelineDragPayload & { waveformPeaks?: number[] }).waveformPeaks,
           } as TimelineClip);
           cursorSec += dur;
         } else if (item.kind === 'audio_sfx') {
@@ -1983,7 +1993,7 @@ export default function App() {
           batchClips.push({
             id: newId,
             name: `SFX_${item.name}.wav`,
-            filePath: `C:/Audio/SFX_${item.name}.wav`,
+            filePath: `audio/SFX_${item.name}.wav`,
             trackIndex: targetTrackIndex === 0 ? 1 : targetTrackIndex,
             startTime: Number(cursorSec.toFixed(2)),
             duration: dur,
@@ -2079,24 +2089,28 @@ export default function App() {
           : targetTrackIndex === 0 || targetTrackIndex === 3 || targetTrackIndex >= 4
           ? targetTrackIndex
           : 0;
+      const isImageDrop =
+        payload.mediaKind === 'image' ||
+        Boolean(payload.mediaUrl?.startsWith('data:image')) ||
+        /\.(png|jpe?g|webp|gif|bmp|svg|avif)(?:[?#].*)?$/i.test(payload.name || '');
       const inferredKind =
         payload.mediaType === 'audio'
           ? 'audio'
-          : payload.mediaUrl?.startsWith('data:image')
+          : isImageDrop
           ? 'image'
-          : undefined;
+          : payload.mediaKind;
 
       const payloadMediaCardId = (payload as TimelineDragPayload & { mediaCardId?: string }).mediaCardId;
       const newClip: TimelineClip = {
         id: newId,
         name: payload.name,
-        filePath: `C:/Media/${payload.name}`,
+        filePath: `media/${payload.name}`,
         mediaKind: inferredKind,
         mediaCardId: payloadMediaCardId,
         trackIndex: trackToUse,
         startTime: startSec,
         duration: dur,
-        sourceDuration: dur,
+        sourceDuration: isImageDrop ? undefined : dur,
         sourceIn: 0,
         speed: 1.0,
         volume: 100,
@@ -2110,6 +2124,7 @@ export default function App() {
         mediaWidth: payload.mediaWidth,
         mediaHeight: payload.mediaHeight,
         nativeAspectRatio: payload.nativeAspectRatio,
+        waveformPeaks: (payload as TimelineDragPayload & { waveformPeaks?: number[] }).waveformPeaks,
       } as TimelineClip;
       commitClips((prev) => {
         const updated = [...prev, newClip];
@@ -2788,6 +2803,16 @@ export default function App() {
       ...remainingMediaCards.map((m) => m.mediaUrl),
       ...remainingClips.map((c) => c.mediaUrl),
     ];
+    const retainedSet = new Set(retainedUrls.filter((u): u is string => Boolean(u)));
+    const revokedList = candidateUrls.filter(
+      (u): u is string => Boolean(u && u.startsWith('blob:') && !retainedSet.has(u))
+    );
+    if (previewMode === 'SOURCE' && (!sourcePreviewMedia?.mediaUrl || revokedList.includes(sourcePreviewMedia.mediaUrl))) {
+      exitSourcePreview();
+    }
+    if (revokedList.length > 0) {
+      invalidateRestoredBlobUrls(revokedList);
+    }
     revokeDetachedBlobUrls(candidateUrls, retainedUrls);
 
     const remainingClipCardIds = new Set(
@@ -2867,6 +2892,7 @@ export default function App() {
 
       if ((e.ctrlKey || e.metaKey) && e.code === 'KeyN') {
         e.preventDefault();
+        exitSourcePreview();
         const newId = `project_${Date.now()}`;
         const newName = generateUniqueProjectName(
           subProjects.map((p) => p.name),
@@ -2890,6 +2916,7 @@ export default function App() {
         setClips([]);
         setMediaCards([]);
         setMarkers([]);
+        setTacks([]);
         setHistoryPast([]);
         setHistoryFuture([]);
         setSelectedClipId(null);
@@ -3060,6 +3087,7 @@ export default function App() {
         }
       } else if (e.code === 'Space') {
         e.preventDefault();
+        if (previewMode === 'SOURCE') exitSourcePreview();
         handleTogglePlay();
       } else if (e.code === 'KeyB' && (e.ctrlKey || e.metaKey) && e.shiftKey) {
         e.preventDefault();
@@ -3067,7 +3095,9 @@ export default function App() {
         showToast('Đã tách tất cả các rãnh tại Playhead (Ctrl+Shift+B)!');
       } else if (e.code === 'KeyB' && (e.ctrlKey || e.metaKey)) {
         e.preventDefault();
-        commitClips((prev) => splitClipAtPlayhead(prev, playheadSec, selectedClipId));
+        const targetsForSplit =
+          selectedClipIds.length > 0 ? selectedClipIds : selectedClipId;
+        commitClips((prev) => splitClipAtPlayhead(prev, playheadSec, targetsForSplit));
         /* toast removed */
       } else if (e.shiftKey && e.code === 'KeyB') {
         e.preventDefault();
@@ -3087,6 +3117,7 @@ export default function App() {
         setPlayheadSec((s) => Math.max(0, Number((s - 1).toFixed(2))));
       } else if (!e.ctrlKey && !e.metaKey && !e.altKey && e.code === 'KeyK') {
         e.preventDefault();
+        if (previewMode === 'SOURCE') exitSourcePreview();
         handleTogglePlay();
       } else if (!e.ctrlKey && !e.metaKey && !e.altKey && e.code === 'KeyL') {
         e.preventDefault();
@@ -3873,11 +3904,13 @@ export default function App() {
         newTimelineClips.push({
           id: clipId,
           name: file.name,
-          filePath: `C:/Imports/${file.name}`,
+          filePath: `imports/${file.name}`,
           mediaCardId: cardId,
+          mediaKind: 'audio',
           trackIndex: 1,
           startTime: Number(currentAudioEnd.toFixed(2)),
           duration: durRounded,
+          sourceDuration: durRounded,
           sourceIn: 0,
           speed: 1.0,
           volume: 100,
@@ -3893,12 +3926,13 @@ export default function App() {
         newTimelineClips.push({
           id: clipId,
           name: file.name,
-          filePath: `C:/Imports/${file.name}`,
+          filePath: `imports/${file.name}`,
           mediaCardId: cardId,
+          mediaKind: isImage ? 'image' : undefined,
           trackIndex: 0,
           startTime: Number(currentVideoEnd.toFixed(2)),
           duration: durRounded,
-          sourceDuration: durRounded,
+          sourceDuration: isImage ? undefined : durRounded,
           sourceIn: 0,
           speed: 1.0,
           volume: 100,
@@ -3924,10 +3958,10 @@ export default function App() {
     }
 
     const firstVideoItem = newMediaItems.find((m) => m.type === 'video' && m.nativeAspectRatio);
-    // Requirement 5: The first video on Track 0 sets the project's aspect ratio; subsequent imports do not alter it
-    const hasExistingTrack0Video = clips.some((c) => c.trackIndex === 0 && !c.disabled);
-    if (!hasExistingTrack0Video && firstVideoItem?.nativeAspectRatio) {
-      setAspectRatio(firstVideoItem.nativeAspectRatio as AspectRatioOption);
+    // Keep 'original' aspect ratio dynamically resolved by first Track 0 video unless user selects a fixed preset
+    const hasExistingTrack0Video = clipsRef.current.some((c) => c.trackIndex === 0 && !c.disabled);
+    if (!hasExistingTrack0Video && firstVideoItem?.nativeAspectRatio && aspectRatio !== 'original') {
+      // Only lock aspect ratio automatically if already following an explicit preset; 'original' preserves native ratio per project
     }
 
     setMediaCards((prev) => [...newMediaItems, ...prev]);
@@ -4030,13 +4064,22 @@ export default function App() {
 
     for (let i = 0; i < sortedFiles.length; i++) {
       const file = sortedFiles[i];
-      const objectUrl = URL.createObjectURL(file);
+      const objectUrl = registerObjectUrl(URL.createObjectURL(file)) || URL.createObjectURL(file);
       const isImage =
         file.type.startsWith('image/') || /\.(png|jpe?g|webp|gif|bmp|svg)$/i.test(file.name);
 
       const meta = await new Promise<{ duration: number; thumb?: string }>((resolve) => {
+        let settled = false;
+        const done = (val: { duration: number; thumb?: string }) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(metaTimer);
+          resolve(val);
+        };
+        const metaTimer = window.setTimeout(() => done({ duration: 5.0 }), 4000);
+
         if (isImage) {
-          resolve({ duration: defaultImageDuration, thumb: objectUrl });
+          done({ duration: defaultImageDuration, thumb: objectUrl });
         } else {
           const vid = document.createElement('video');
           vid.preload = 'metadata';
@@ -4053,15 +4096,15 @@ export default function App() {
               c.height = 90;
               const ctx = c.getContext('2d');
               if (ctx) ctx.drawImage(vid, 0, 0, c.width, c.height);
-              resolve({
+              done({
                 duration: Number.isFinite(vid.duration) && vid.duration > 0 ? vid.duration : 5.0,
                 thumb: c.toDataURL('image/jpeg', 0.7),
               });
             } catch {
-              resolve({ duration: 5.0 });
+              done({ duration: 5.0 });
             }
           };
-          vid.onerror = () => resolve({ duration: 5.0 });
+          vid.onerror = () => done({ duration: 5.0 });
         }
       });
 
@@ -4087,8 +4130,9 @@ export default function App() {
       newOverlayClips.push({
         id: clipId,
         name: file.name,
-        filePath: `C:/Imports/${file.name}`,
+        filePath: `imports/${file.name}`,
         mediaCardId: ovCardId,
+        mediaKind: isImage ? 'image' : undefined,
         trackIndex: 3,
         startTime: Number(startCursor.toFixed(2)),
         duration: durRounded,
@@ -4197,7 +4241,7 @@ export default function App() {
             {
               id: `v-rec-${Date.now()}`,
               name,
-              filePath: `C:/Captures/${name}`,
+              filePath: `captures/${name}`,
               trackIndex: 0,
               startTime: endV,
               duration: dur,
@@ -4225,6 +4269,7 @@ export default function App() {
 
   // Clear all sample data / Create blank project
   const handleClearAllSampleData = () => {
+    exitSourcePreview();
     resetAiDirectorSession();
     commitClips([]);
     setTimelineTracks(DEFAULT_TIMELINE_TRACKS);
@@ -4235,6 +4280,7 @@ export default function App() {
     setSelectedClipIds([]);
     setSelectedResourceIds([]);
     setMarkers([]);
+    setTacks([]);
     setPlayheadSec(0);
     setRangeStartIndex(1);
     setRangeEndIndex(1);
@@ -4249,6 +4295,10 @@ export default function App() {
   // Push media card to timeline
   const handlePushCardToTimeline = (card: MediaCardItem) => {
     const isAudio = card.type === 'audio';
+    const isImage =
+      card.mediaKind === 'image' ||
+      Boolean(card.mediaUrl?.startsWith('data:image')) ||
+      /\.(png|jpe?g|webp|gif|bmp|svg|avif)(?:[?#].*)?$/i.test(card.name || '');
     const targetTrack = isAudio ? 1 : 0;
     const maxEnd = clips
       .filter((c) => c.trackIndex === targetTrack)
@@ -4262,12 +4312,13 @@ export default function App() {
         {
           id: newId,
           name: card.name,
-          filePath: `C:/Media/${card.name}`,
+          filePath: `media/${card.name}`,
           mediaCardId: card.id,
+          mediaKind: isImage ? 'image' : isAudio ? 'audio' : card.mediaKind,
           trackIndex: targetTrack as 0 | 1,
           startTime: Number(maxEnd.toFixed(2)),
           duration: clipDur,
-          sourceDuration: clipDur,
+          sourceDuration: isImage ? undefined : clipDur,
           sourceIn: 0,
           speed: 1.0,
           volume: 100,
@@ -4291,6 +4342,7 @@ export default function App() {
         : next;
     });
     setSelectedClipId(newId);
+    setSelectedClipIds([newId]);
     setMediaCards((prev) => prev.map((m) => (m.id === card.id ? { ...m, added: true } : m)));
     /* toast removed */
   };
@@ -4433,12 +4485,14 @@ export default function App() {
       const tgtLangBase = targetBilingualCode.toLowerCase().split('-')[0];
       if (srcLangBase !== 'auto' && tgtLangBase === srcLangBase) {
         targetBilingualCode = srcLangBase === 'vi' ? 'en' : 'vi';
+      } else if (srcLangBase === 'auto' && tgtLangBase === 'en' && language === 'vi') {
+        targetBilingualCode = 'vi';
       }
       const { segments, engineUsed, cloudError } = await transcribeAudioSmart(audio, startTimeOffset, {
         language: captionLanguage,
         isMobile,
         engineMode: captionEngineMode,
-        whisperModelSize: 'base',
+        whisperModelSize: 'auto',
         bilingual: effectiveBilingual,
         translateToLang: effectiveBilingual ? targetBilingualCode : undefined,
         onProgress: (pct, msg) => {
@@ -4688,6 +4742,7 @@ export default function App() {
           (c) =>
             !(
               (c.trackIndex === 2 || c.trackIndex === BILINGUAL_TRACK_IDX) &&
+              (c.id.startsWith('cap-') || c.id.startsWith('sub-') || c.id.startsWith('bi-')) &&
               !c.stickerEmoji &&
               (!c.stickerType || c.stickerType === 'none')
             )
@@ -4754,8 +4809,12 @@ export default function App() {
     setIsGeneratingTts(true);
     try {
       const createdAudioClips: TimelineClip[] = [];
-      let track1End = -1;
-      let needsSecondAudioTrack = false;
+      const candidateAudioTracks = [1, 7, ...STACKED_AUDIO_TRACK_INDICES];
+      const existingNonTtsSpans = clips
+        .filter((c) => !c.disabled && !c.id.startsWith('tts-aud-'))
+        .map((c) => ({ trackIndex: c.trackIndex, start: c.startTime, end: c.startTime + c.duration }));
+      const trackBusyEndMap = new Map<number, number>();
+      const usedExtraTracks = new Set<number>();
 
       for (let i = 0; i < selectedSubClips.length; i++) {
         if (abortController.signal.aborted) break;
@@ -4769,21 +4828,31 @@ export default function App() {
         );
         if (abortController.signal.aborted) break;
 
-        let assignedTrack = 1;
-        if (sub.startTime < track1End - 0.05) {
-          assignedTrack = 7;
-          needsSecondAudioTrack = true;
-        } else {
-          track1End = sub.startTime + duration;
+        let assignedTrack = candidateAudioTracks.find((trIdx) => {
+          const busyEnd = trackBusyEndMap.get(trIdx) ?? -1;
+          if (sub.startTime < busyEnd - 0.05) return false;
+          return !existingNonTtsSpans.some(
+            (s) =>
+              s.trackIndex === trIdx &&
+              sub.startTime < s.end - 0.05 &&
+              sub.startTime + duration > s.start + 0.05
+          );
+        });
+        if (assignedTrack === undefined) {
+          assignedTrack = candidateAudioTracks[candidateAudioTracks.length - 1];
         }
+        trackBusyEndMap.set(assignedTrack, Math.max(trackBusyEndMap.get(assignedTrack) ?? 0, sub.startTime + duration));
+        if (assignedTrack !== 1) usedExtraTracks.add(assignedTrack);
 
         createdAudioClips.push({
           id: `tts-aud-${Date.now()}-${i}`,
           name: `TTS: ${text.slice(0, 24)}`,
-          filePath: `TTS/${text.slice(0, 20)}.mp3`,
+          filePath: `tts/${text.slice(0, 20)}.mp3`,
+          mediaKind: 'audio',
           trackIndex: assignedTrack,
           startTime: sub.startTime,
           duration,
+          sourceDuration: duration,
           sourceIn: 0,
           speed,
           volume: 100,
@@ -4795,8 +4864,15 @@ export default function App() {
         });
       }
 
+      const oldTtsUrls = clips
+        .filter((c) => c.id.startsWith('tts-aud-') && c.mediaUrl)
+        .map((c) => c.mediaUrl);
+
       if (abortController.signal.aborted) {
         if (createdAudioClips.length > 0) {
+          if (usedExtraTracks.size > 0) ensureTracksForClips(createdAudioClips);
+          const newUrls = createdAudioClips.map((c) => c.mediaUrl);
+          revokeDetachedBlobUrls(oldTtsUrls, newUrls);
           commitClips((prev) => [
             ...prev.filter((c) => !c.id.startsWith('tts-aud-')),
             ...createdAudioClips,
@@ -4806,23 +4882,11 @@ export default function App() {
         return;
       }
 
-      if (needsSecondAudioTrack) {
-        setTimelineTracks((prev) => {
-          if (prev.some((t) => t.index === 7)) return prev;
-          return [
-            ...prev,
-            {
-              id: 7,
-              index: 7,
-              name: 'Giọng đọc AI 2',
-              label: 'Giọng đọc AI 2',
-              type: 'audio' as const,
-              kind: 'audio' as const,
-              heightPx: 34,
-            },
-          ];
-        });
+      if (usedExtraTracks.size > 0) {
+        ensureTracksForClips(createdAudioClips);
       }
+      const nextTtsUrls = createdAudioClips.map((c) => c.mediaUrl);
+      revokeDetachedBlobUrls(oldTtsUrls, nextTtsUrls);
 
       commitClips((prev) => [
         ...prev.filter((c) => !c.id.startsWith('tts-aud-')),
@@ -5212,16 +5276,20 @@ export default function App() {
       prev.map((c) => {
         if (c.id !== clipId) return c;
         const speed = c.speed && c.speed > 0 ? c.speed : 1.0;
-        const effectiveSourceDur =
-          c.sourceDuration && c.sourceDuration > 0
-            ? c.sourceDuration
-            : (c.trackIndex === 0 ? c.duration : Infinity);
+        const isStillImage = isImageMediaClip(c);
+        const effectiveSourceDur = isStillImage
+          ? Infinity
+          : c.sourceDuration && c.sourceDuration > 0
+          ? c.sourceDuration
+          : c.trackIndex === 0
+          ? c.duration
+          : Infinity;
         const maxTimelineDur = Math.max(0.4, (effectiveSourceDur - (c.sourceIn || 0)) / speed);
 
         if (edge === 'left') {
           const maxDelta = c.duration - 0.4;
           const minLeftDelta =
-            c.sourceDuration && c.sourceDuration > 0
+            !isStillImage && c.sourceDuration && c.sourceDuration > 0
               ? -(c.sourceIn || 0) / speed
               : -Infinity;
           const clamped = Math.max(-c.startTime, minLeftDelta, Math.min(maxDelta, deltaSec));
@@ -5489,7 +5557,7 @@ export default function App() {
           {
             id: `vo-${Date.now()}`,
             name,
-            filePath: `C:/Audio/${name}`,
+            filePath: `audio/${name}`,
             trackIndex: 1,
             mediaKind: 'audio',
             startTime: insertAtSec,
@@ -5647,7 +5715,7 @@ export default function App() {
       const clipObj: TimelineClip = {
         id: `scene-${Date.now()}-${idx + 1}`,
         name: `${sourceName}_Scene_${String(idx + 1).padStart(2, '0')}.mp4`,
-        filePath: baseClip?.filePath || `C:/Scenes/${sourceName}_Scene_${String(idx + 1).padStart(2, '0')}.mp4`,
+        filePath: baseClip?.filePath || `scenes/${sourceName}_Scene_${String(idx + 1).padStart(2, '0')}.mp4`,
         trackIndex: 0,
         startTime: Number(cursor.toFixed(2)),
         duration: seg.dur,
@@ -6064,18 +6132,20 @@ export default function App() {
         videoCursor += clipDur;
       }
 
+      const isImageCard =
+        card.mediaKind === 'image' ||
+        Boolean(card.mediaUrl?.startsWith('data:image')) ||
+        /\.(png|jpe?g|webp|gif|bmp|svg|avif)(?:[?#].*)?$/i.test(card.name || '');
       newClips.push({
         id: newId,
         name: card.name,
-        filePath: `C:/Media/${card.name}`,
+        filePath: `media/${card.name}`,
         mediaCardId: card.id,
-        mediaKind:
-          card.mediaKind ??
-          (isAudio ? 'audio' : card.mediaUrl?.startsWith('data:image') ? 'image' : undefined),
+        mediaKind: isImageCard ? 'image' : isAudio ? 'audio' : card.mediaKind,
         trackIndex: trackToUse,
         startTime: Number(startSec.toFixed(2)),
         duration: clipDur,
-        sourceDuration: clipDur,
+        sourceDuration: isImageCard ? undefined : clipDur,
         sourceIn: 0,
         speed: 1.0,
         volume: 100,
@@ -6130,7 +6200,7 @@ export default function App() {
         sidebarFolder === 'brand' ||
         sidebarFolder === 'cloud'
       ) {
-        const matchedStock = STOCK_LIBRARY_ITEMS.filter((s) => idSet.has(s.id));
+        const matchedStock = orderItemsBySelectionSequence(idsToPush, STOCK_LIBRARY_ITEMS);
         const asMediaCards: MediaCardItem[] = matchedStock.map((s) => ({
           id: s.id,
           name: s.name,
@@ -6169,7 +6239,7 @@ export default function App() {
     }
 
     if (topLeftCategory === 'audio') {
-      const matchedSfx = HYDRATED_SFX_LIBRARY.filter((s) => idSet.has(s.id));
+      const matchedSfx = orderItemsBySelectionSequence(idsToPush, HYDRATED_SFX_LIBRARY);
       if (matchedSfx.length === 0) return;
       webAudioEngine.playSfx(matchedSfx[0].id, 0.75, matchedSfx[0].mediaUrl);
       let cursor =
@@ -6187,11 +6257,12 @@ export default function App() {
         return {
           id,
           name: `SFX_${sfx.label}.wav`,
-          filePath: `C:/Audio/SFX_${sfx.label}.wav`,
+          filePath: `audio/SFX_${sfx.label}.wav`,
           mediaKind: 'audio',
           trackIndex: targetTrackIdx && targetTrackIdx !== 0 ? targetTrackIdx : 1,
           startTime: start,
           duration: sfx.durationSec,
+          sourceDuration: sfx.durationSec,
           sourceIn: 0,
           speed: 1.0,
           volume: 110,
@@ -6209,7 +6280,7 @@ export default function App() {
     }
 
     if (topLeftCategory === 'text') {
-      const matchedTpls = TEXT_TEMPLATE_ITEMS.filter((t) => idSet.has(t.id));
+      const matchedTpls = orderItemsBySelectionSequence(idsToPush, TEXT_TEMPLATE_ITEMS);
       if (matchedTpls.length === 0) return;
       let cursor = dropStartTimeSec !== undefined ? dropStartTimeSec : playheadSec;
       const newIds: string[] = [];
@@ -6248,11 +6319,17 @@ export default function App() {
       topLeftCategory === 'stickers' ||
       idsToPush.some((id) => id.startsWith('stk-'))
     ) {
-      const matchedStks = STICKER_CATALOG_ITEMS.filter(
-        (s) =>
-          (idSet.has(s.uid) || idSet.has(s.id) || idSet.has(`stk-${s.id}`)) &&
-          s.id !== 'none'
+      const normalizedStkIds = idsToPush.map((id) => (id.startsWith('stk-') ? id.slice(4) : id));
+      const stkSet = new Set([...idsToPush, ...normalizedStkIds]);
+      const matchedOrdered = orderItemsBySelectionSequence(
+        normalizedStkIds,
+        STICKER_CATALOG_ITEMS.map((s) => ({ ...s, id: s.id }))
       );
+      const matchedStks = (
+        matchedOrdered.length > 0
+          ? matchedOrdered
+          : STICKER_CATALOG_ITEMS.filter((s) => stkSet.has(s.uid) || stkSet.has(s.id))
+      ).filter((s) => s.id !== 'none');
       if (matchedStks.length === 0) return;
       const baseStart = Number((dropStartTimeSec !== undefined ? dropStartTimeSec : playheadSec).toFixed(2));
       let cursor = baseStart;
@@ -6811,6 +6888,7 @@ export default function App() {
                 <button
                   type="button"
                   onClick={async () => {
+                    exitSourcePreview();
                     const newId = `project_${Date.now()}`;
                     const newName = generateUniqueProjectName(
                       subProjects.map((p) => p.name),
@@ -6834,6 +6912,7 @@ export default function App() {
                     setClips([]);
                     setMediaCards([]);
                     setMarkers([]);
+                    setTacks([]);
                     setHistoryPast([]);
                     setHistoryFuture([]);
                     setSelectedClipId(null);
@@ -7169,6 +7248,7 @@ export default function App() {
                         )
                       );
                     }
+                    exitSourcePreview();
                     resetAiDirectorSession();
                     setActiveView('home');
                     setIsTopMenuOpen(false);
@@ -7387,6 +7467,7 @@ export default function App() {
           projects={subProjects}
           activeProjectName={projectName}
           onCreateNewProject={async () => {
+            exitSourcePreview();
             const newId = `project_${Date.now()}`;
             const newName = generateUniqueProjectName(
               subProjects.map((p) => p.name),
@@ -7409,6 +7490,8 @@ export default function App() {
             setAspectRatio('16:9');
             setClips([]);
             setMediaCards([]);
+            setMarkers([]);
+            setTacks([]);
             setHistoryPast([]);
             setHistoryFuture([]);
             setSelectedClipId(null);
@@ -7433,6 +7516,7 @@ export default function App() {
             );
           }}
           onOpenProject={async (sub) => {
+            exitSourcePreview();
             resetAiDirectorSession();
             setActiveProjectId(sub.id);
             let restored = sub.clips.map((c) => ({ ...c }));
@@ -7451,6 +7535,9 @@ export default function App() {
             setTimelineTracks(DEFAULT_TIMELINE_TRACKS);
             ensureTracksForClips(integrity.clips);
             setMediaCards([]);
+            setMarkers([]);
+            const subTacks = (sub as SubProjectItem & { metadata?: { tacks?: TimelineTack[] } }).metadata?.tacks;
+            setTacks(Array.isArray(subTacks) ? subTacks : []);
             setHistoryPast([]);
             setHistoryFuture([]);
             setSelectedClipId(null);
@@ -7478,6 +7565,15 @@ export default function App() {
             setSubProjects((prev) =>
               prev.map((s) => (s.id === id ? { ...s, isDeletedInTrash: true } : s))
             );
+            if (id === activeProjectId) {
+              exitSourcePreview();
+              setActiveProjectId('');
+              setClips([]);
+              setMediaCards([]);
+              setMarkers([]);
+              setTacks([]);
+              setProjectName('');
+            }
             showToast(
               language === 'en'
                 ? 'Moved project to Trash (30-day retention)!'
@@ -7498,6 +7594,15 @@ export default function App() {
           onPermanentDeleteProject={async (id) => {
             await deleteProjectPermanently(id);
             setSubProjects((prev) => prev.filter((s) => s.id !== id));
+            if (id === activeProjectId) {
+              exitSourcePreview();
+              setActiveProjectId('');
+              setClips([]);
+              setMediaCards([]);
+              setMarkers([]);
+              setTacks([]);
+              setProjectName('');
+            }
             showToast(
               language === 'en'
                 ? 'Permanently deleted project from database!'
@@ -7506,10 +7611,20 @@ export default function App() {
           }}
           onEmptyTrash={async () => {
             const trashList = subProjects.filter((s) => s.isDeletedInTrash);
+            const trashIds = new Set(trashList.map((s) => s.id));
             for (const item of trashList) {
               await deleteProjectPermanently(item.id).catch(() => {});
             }
             setSubProjects((prev) => prev.filter((s) => !s.isDeletedInTrash));
+            if (activeProjectId && trashIds.has(activeProjectId)) {
+              exitSourcePreview();
+              setActiveProjectId('');
+              setClips([]);
+              setMediaCards([]);
+              setMarkers([]);
+              setTacks([]);
+              setProjectName('');
+            }
             showToast(
               language === 'en'
                 ? 'Emptied Trash completely!'
@@ -7693,34 +7808,80 @@ export default function App() {
             }
           }}
           onUseTemplatePreset={(tpl: HomeTemplatePreset) => {
-            const tplName = tpl.name || (language === 'en' ? tpl.titleEn : tpl.titleVi);
-            setProjectName(tplName);
-            setAspectRatio(tpl.aspectRatio);
+            exitSourcePreview();
+            const rawTplName = tpl.name || (language === 'en' ? tpl.titleEn : tpl.titleVi);
+            const tplName = generateUniqueProjectName(
+              subProjects.map((p) => p.name),
+              rawTplName,
+              language
+            );
             const totalTplDur = Math.max(3, tpl.durationSec || 12);
             const slotsCount = Math.max(1, Math.min(12, tpl.clipsCount || 4));
             const perClipDur = Number((totalTplDur / slotsCount).toFixed(2));
             const baseTs = Date.now();
-            commitClips((prev) => {
-              const hasMainClips = prev.some((c) => c.trackIndex === 0);
-              const styledPrev = prev.map((c) =>
-                c.trackIndex === 0
-                  ? {
-                      ...c,
-                      visualEffect: tpl.effect,
-                      filterPreset: tpl.filter,
-                      transitionType: tpl.transition,
-                      transitionDuration: 0.6,
-                    }
-                  : c
-              );
-              const starterTitle: TimelineClip = {
-                id: `tpl-txt-${baseTs}`,
-                name: `Mẫu: ${tplName}`,
-                subtitleText: tplName,
-                filePath: '',
-                trackIndex: 2,
-                startTime: 0,
-                duration: Math.min(totalTplDur, Math.max(3.0, Number((totalTplDur * 0.45).toFixed(2)))),
+            const newProjId = `project_tpl_${baseTs}`;
+            const starterTitle: TimelineClip = {
+              id: `tpl-txt-${baseTs}`,
+              name: `Mẫu: ${rawTplName}`,
+              subtitleText: rawTplName,
+              filePath: '',
+              trackIndex: 2,
+              startTime: 0,
+              duration: Math.min(totalTplDur, Math.max(3.0, Number((totalTplDur * 0.45).toFixed(2)))),
+              sourceIn: 0,
+              speed: 1.0,
+              volume: 0,
+              flipH: false,
+              cropRatio: 1.0,
+              scale: 100,
+              colorHex: '#00CAE0',
+              textColor: '#FFFFFF',
+              fontSize: resolveDefaultTextFontSizeByAspectRatio(tpl.aspectRatio),
+              textStrokeWidth: 3,
+              textStrokeColor: '#000000',
+              animIn: 'zoom_in',
+              visualEffect: tpl.effect,
+              filterPreset: tpl.filter,
+            };
+            const starterAdj: TimelineClip = {
+              id: `tpl-adj-${baseTs}`,
+              name: `Adjustment: ${tpl.filter}`,
+              filePath: '',
+              trackIndex: 3,
+              startTime: 0,
+              duration: totalTplDur,
+              sourceIn: 0,
+              speed: 1.0,
+              volume: 0,
+              flipH: false,
+              cropRatio: 1.0,
+              scale: 100,
+              colorHex: '#0EA5E9',
+              filterPreset: tpl.filter,
+              visualEffect: tpl.effect,
+            };
+            const templateScenes: TimelineClip[] = Array.from({ length: slotsCount }).map((_, idx) => {
+              const startT = Number((idx * perClipDur).toFixed(2));
+              const cardUrl = renderTemplateSceneDataUrl({
+                id: tpl.id,
+                gradient: tpl.gradient,
+                badgeText: tpl.badgeText,
+                aspectRatio: tpl.aspectRatio,
+                title: rawTplName,
+                subtitle: `${tpl.categoryEn} · ${perClipDur.toFixed(1)}s`,
+                sceneIndex: idx,
+                totalScenes: slotsCount,
+              });
+              return {
+                id: `tpl-scene-${baseTs}-${idx}`,
+                name: `${tpl.badgeText} Scene ${idx + 1}`,
+                filePath: cardUrl,
+                mediaKind: 'image',
+                mediaUrl: cardUrl,
+                thumbnailUrl: cardUrl,
+                trackIndex: 0,
+                startTime: startT,
+                duration: perClipDur,
                 sourceIn: 0,
                 speed: 1.0,
                 volume: 0,
@@ -7728,82 +7889,57 @@ export default function App() {
                 cropRatio: 1.0,
                 scale: 100,
                 colorHex: '#00CAE0',
-                textColor: '#FFFFFF',
-                fontSize: resolveDefaultTextFontSizeByAspectRatio(tpl.aspectRatio),
-                textStrokeWidth: 3,
-                textStrokeColor: '#000000',
-                animIn: 'zoom_in',
                 visualEffect: tpl.effect,
                 filterPreset: tpl.filter,
+                transitionType: idx > 0 ? tpl.transition : 'none',
+                transitionDuration: 0.6,
               };
-              const starterAdj: TimelineClip = {
-                id: `tpl-adj-${baseTs}`,
-                name: `Adjustment: ${tpl.filter}`,
-                filePath: '',
-                trackIndex: 3,
-                startTime: 0,
-                duration: totalTplDur,
-                sourceIn: 0,
-                speed: 1.0,
-                volume: 0,
-                flipH: false,
-                cropRatio: 1.0,
-                scale: 100,
-                colorHex: '#0EA5E9',
-                filterPreset: tpl.filter,
-                visualEffect: tpl.effect,
-              };
-              if (hasMainClips) {
-                return [starterAdj, starterTitle, ...styledPrev];
-              }
-              const templateScenes: TimelineClip[] = Array.from({ length: slotsCount }).map((_, idx) => {
-                const startT = Number((idx * perClipDur).toFixed(2));
-                const cardUrl = renderTemplateSceneDataUrl({
-                  id: tpl.id,
-                  gradient: tpl.gradient,
-                  badgeText: tpl.badgeText,
-                  aspectRatio: tpl.aspectRatio,
-                  title: tplName,
-                  subtitle: `${tpl.categoryEn} · ${(perClipDur).toFixed(1)}s`,
-                  sceneIndex: idx,
-                  totalScenes: slotsCount,
-                });
-                return {
-                  id: `tpl-scene-${baseTs}-${idx}`,
-                  name: `${tpl.badgeText} Scene ${idx + 1}`,
-                  filePath: cardUrl,
-                  mediaUrl: cardUrl,
-                  thumbnailUrl: cardUrl,
-                  trackIndex: 0,
-                  startTime: startT,
-                  duration: perClipDur,
-                  sourceIn: 0,
-                  sourceDuration: perClipDur,
-                  speed: 1.0,
-                  volume: 0,
-                  flipH: false,
-                  cropRatio: 1.0,
-                  scale: 100,
-                  colorHex: '#00CAE0',
-                  visualEffect: tpl.effect,
-                  filterPreset: tpl.filter,
-                  transitionType: idx > 0 ? tpl.transition : 'none',
-                  transitionDuration: 0.6,
-                };
-              });
-              return [...templateScenes, starterAdj, starterTitle];
             });
+            const tplClips = [...templateScenes, starterAdj, starterTitle];
+            const newProj: StoredProject = {
+              id: newProjId,
+              name: tplName,
+              createdAt: new Date().toISOString(),
+              updatedAt: new Date().toISOString(),
+              aspectRatio: tpl.aspectRatio,
+              durationSec: computeActiveTimelineDurationSec(tplClips),
+              clips: tplClips,
+              version: 1,
+            };
+            setActiveProjectId(newProjId);
+            setProjectName(tplName);
+            setAspectRatio(tpl.aspectRatio);
+            setClips(tplClips);
+            setTimelineTracks(DEFAULT_TIMELINE_TRACKS);
+            ensureTracksForClips(tplClips);
+            setMediaCards([]);
+            setMarkers([]);
+            setTacks([]);
+            setHistoryPast([]);
+            setHistoryFuture([]);
+            setSelectedClipId(starterTitle.id);
+            setSelectedClipIds([starterTitle.id]);
+            setSelectedResourceIds([]);
+            setPlayheadSec(0);
+            setSubProjects((prev) => [newProj, ...prev]);
+            saveProject(newProj).then(() => refreshStorageStats()).catch(() => {});
             resetAiDirectorSession();
             setActiveView('workstation');
             showToast(
               language === 'en'
-                ? `Applied template "${tplName}" (${slotsCount} scenes · ${totalTplDur}s · ${tpl.aspectRatio})!`
-                : `Đã nạp mẫu "${tplName}" (${slotsCount} cảnh · ${totalTplDur}s · ${tpl.aspectRatio}) vào Timeline!`
+                ? `Created template project "${tplName}" (${slotsCount} scenes · ${totalTplDur}s · ${tpl.aspectRatio})!`
+                : `Đã tạo dự án mẫu "${tplName}" (${slotsCount} cảnh · ${totalTplDur}s · ${tpl.aspectRatio})!`
             );
           }}
           onApplyPosterDesign={(poster) => {
-            setProjectName(poster.headline || 'Poster AI');
-            setAspectRatio(poster.ratio);
+            exitSourcePreview();
+            const nowTs = Date.now();
+            const posterProjName = generateUniqueProjectName(
+              subProjects.map((p) => p.name),
+              poster.headline || 'Poster AI',
+              language
+            );
+            const newProjId = `project_poster_${nowTs}`;
             const backdropUrl = renderTemplateSceneDataUrl({
               id: 'poster',
               gradient: poster.gradient,
@@ -7812,18 +7948,17 @@ export default function App() {
               title: poster.headline || 'TDO CUT',
               subtitle: `${poster.ratio} STUDIO COVER`,
             });
-            const nowTs = Date.now();
             const backdropClip: TimelineClip = {
               id: `poster-bg-${nowTs}`,
               name: `Poster BG (${poster.ratio})`,
               filePath: backdropUrl,
+              mediaKind: 'image',
               mediaUrl: backdropUrl,
               thumbnailUrl: backdropUrl,
               trackIndex: 0,
               startTime: 0,
               duration: 5.0,
               sourceIn: 0,
-              sourceDuration: 5.0,
               speed: 1.0,
               volume: 0,
               flipH: false,
@@ -7854,17 +7989,37 @@ export default function App() {
               textShadow: true,
               animIn: 'bounce_combo',
             };
-            commitClips((prev) => {
-              const hasMain = prev.some((c) => c.trackIndex === 0);
-              const nextBackdrop = hasMain ? { ...backdropClip, trackIndex: 3, name: `Poster Layer (${poster.ratio})` } : backdropClip;
-              return [...prev, nextBackdrop, posterClip];
-            });
+            const posterClips = [backdropClip, posterClip];
+            const newProj: StoredProject = {
+              id: newProjId,
+              name: posterProjName,
+              createdAt: new Date().toISOString(),
+              updatedAt: new Date().toISOString(),
+              aspectRatio: poster.ratio,
+              durationSec: 5.0,
+              clips: posterClips,
+              version: 1,
+            };
+            setActiveProjectId(newProjId);
+            setProjectName(posterProjName);
+            setAspectRatio(poster.ratio);
+            setClips(posterClips);
+            setTimelineTracks(DEFAULT_TIMELINE_TRACKS);
+            setMediaCards([]);
+            setMarkers([]);
+            setTacks([]);
+            setHistoryPast([]);
+            setHistoryFuture([]);
             setSelectedClipId(posterClip.id);
             setSelectedClipIds([posterClip.id]);
+            setSelectedResourceIds([]);
+            setPlayheadSec(0);
             setInspectorMode('clip');
+            setSubProjects((prev) => [newProj, ...prev]);
+            saveProject(newProj).then(() => refreshStorageStats()).catch(() => {});
             resetAiDirectorSession();
             setActiveView('workstation');
-            showToast(`Đã tạo thiết kế Poster "${poster.headline}" (${poster.ratio}) kèm nền gradient lên Timeline!`);
+            showToast(`Đã tạo dự án Poster "${posterProjName}" (${poster.ratio}) kèm nền gradient lên Timeline!`);
           }}
           onBackupProjectsJson={() => {
             const backupPayload = {
@@ -7887,10 +8042,7 @@ export default function App() {
           onImportProjectFile={() => tdoCutProjectInputRef.current?.click()}
           storageStats={storageStats}
           onSyncProjectToCloud={async (proj) => {
-            const durationSec = proj.clips.reduce(
-              (acc, c) => Math.max(acc, c.startTime + c.duration),
-              0
-            );
+            const durationSec = computeActiveTimelineDurationSec(proj.clips);
             const now = new Date().toISOString();
             const payload: StoredProject = {
               id: proj.id,
@@ -7975,7 +8127,7 @@ export default function App() {
         </main>
       ) : isMobile ? (
         <MobileWorkstation
-          clips={clips}
+          clips={effectiveTimelineClips}
           timelineTracks={timelineTracks}
           playheadSec={playheadSec}
           totalTimelineDuration={totalTimelineDuration}
@@ -8090,20 +8242,35 @@ export default function App() {
             setThemeMode(nextTheme);
           }}
           onExitToHome={() => {
+            exitSourcePreview();
             const targetId = activeProjectId || (clips.length > 0 ? `proj-${Date.now()}` : '');
             if (targetId) {
               if (!activeProjectId) setActiveProjectId(targetId);
-              const dur = clips.reduce((acc, c) => Math.max(acc, c.startTime + c.duration), 0);
-              saveProject({
+              const resolvedName = projectName.trim()
+                ? projectName.trim()
+                : generateUniqueProjectName(subProjects.map((p) => p.name), undefined, language);
+              const dur = totalTimelineDuration;
+              const snapProj: StoredProject = {
                 id: targetId,
-                name: projectName.trim() || 'Dự án 1',
+                name: resolvedName,
                 createdAt: new Date().toISOString(),
                 updatedAt: new Date().toISOString(),
                 aspectRatio,
                 durationSec: dur,
                 clips,
+                metadata: { tacks },
                 version: 1,
-              }).catch(() => {});
+              };
+              saveProject(snapProj).then(() => refreshStorageStats()).catch(() => {});
+              setSubProjects((prev) =>
+                prev.some((p) => p.id === targetId)
+                  ? prev.map((p) =>
+                      p.id === targetId
+                        ? { ...p, name: resolvedName, aspectRatio, clips, durationSec: dur }
+                        : p
+                    )
+                  : [snapProj, ...prev]
+              );
             }
             resetAiDirectorSession();
             setActiveView('home');
@@ -8234,11 +8401,19 @@ export default function App() {
               textTrackHidden={trackHidden[2]}
               audioTrackMuted={effectiveTrackMuted[1]}
               trackMutedMap={effectiveTrackMuted}
+              trackHiddenMap={trackHidden}
               soloTrackIdx={soloTrackIdx}
               globalAdjustments={globalAdjustments}
               blurredPadding916={blurredPadding916}
               antiDetectSpoof={antiDetect.spoofIphoneMeta}
-              onTogglePlay={handleTogglePlay}
+              previewMode={previewMode}
+              sourcePreviewMedia={sourcePreviewMedia}
+              onExitSourcePreview={exitSourcePreview}
+              onCanvasDragStart={() => pushUndoSnapshot(undefined, 'mobile-canvas-transform')}
+              onTogglePlay={() => {
+                if (previewMode === 'SOURCE') exitSourcePreview();
+                handleTogglePlay();
+              }}
               onAspectRatioChange={setAspectRatio}
               onOpenTextEditor={helpers?.openTextEditor}
               onDetectedClipDimensions={(clipId, width, height, detectedRatio) => {
@@ -8254,12 +8429,6 @@ export default function App() {
                       : c
                   )
                 );
-                if (aspectRatio === 'original') {
-                  const firstT0 = clips.find((c) => c.trackIndex === 0 && !c.disabled);
-                  if (!firstT0 || firstT0.id === clipId) {
-                    setAspectRatio(detectedRatio);
-                  }
-                }
               }}
               onStepFrame={(delta) =>
                 setPlayheadSec((s) => Math.max(0, s + delta / 30))
@@ -9170,6 +9339,7 @@ export default function App() {
                                   <div
                                     key={card.id}
                                     data-resource-id={card.id}
+                                    data-media-preview-card={card.type !== 'folder' ? 'true' : undefined}
                                     draggable={card.type !== 'folder'}
                                     onDragStart={(e) => {
                                       isDraggingMediaCardRef.current = true;
@@ -9195,11 +9365,13 @@ export default function App() {
                                             name: c.name,
                                             duration: c.duration,
                                             mediaType: c.type === 'audio' ? 'audio' : 'video',
+                                            mediaKind: c.mediaKind,
                                             mediaUrl: c.mediaUrl,
                                             thumbnailUrl: c.thumbnailUrl,
                                             mediaWidth: c.mediaWidth,
                                             mediaHeight: c.mediaHeight,
                                             nativeAspectRatio: c.nativeAspectRatio,
+                                            waveformPeaks: c.waveformPeaks,
                                             colorHex: '#0D9488',
                                             mediaCardId: c.id,
                                           }) as TimelineDragPayload
@@ -9209,15 +9381,18 @@ export default function App() {
                                         name: card.name,
                                         duration: card.duration,
                                         mediaType: card.type === 'audio' ? 'audio' : 'video',
+                                        mediaKind: card.mediaKind,
                                         mediaUrl: card.mediaUrl,
                                         thumbnailUrl: card.thumbnailUrl,
                                         mediaWidth: card.mediaWidth,
                                         mediaHeight: card.mediaHeight,
                                         nativeAspectRatio: card.nativeAspectRatio,
+                                        waveformPeaks: card.waveformPeaks,
+                                        mediaCardId: card.id,
                                         colorHex: '#0D9488',
                                         batchItems:
                                           batchPayloads.length > 1 ? batchPayloads : undefined,
-                                      };
+                                      } as TimelineDragPayload;
                                       writeTimelineDragPayload(e, payload);
                                     }}
                                     onDragEnd={() => {
@@ -9228,8 +9403,31 @@ export default function App() {
                                     onClick={(e) => {
                                       e.stopPropagation();
                                       if (isDraggingMediaCardRef.current) return;
+                                      if (singleClickPreviewTimerRef.current !== null) {
+                                        clearTimeout(singleClickPreviewTimerRef.current);
+                                        singleClickPreviewTimerRef.current = null;
+                                      }
                                       setActiveZoneFocus('resource_pool');
+                                      if (e.shiftKey && lastResourceAnchorIdRef.current) {
+                                        const anchorIdx = filteredMediaCards.findIndex(
+                                          (m) => m.id === lastResourceAnchorIdRef.current
+                                        );
+                                        const currIdx = filteredMediaCards.findIndex((m) => m.id === card.id);
+                                        if (anchorIdx >= 0 && currIdx >= 0) {
+                                          const step = anchorIdx <= currIdx ? 1 : -1;
+                                          const rangeIds: string[] = [];
+                                          for (let idx = anchorIdx; ; idx += step) {
+                                            rangeIds.push(filteredMediaCards[idx].id);
+                                            if (idx === currIdx) break;
+                                          }
+                                          setSelectedResourceIds((prev) =>
+                                            Array.from(new Set([...prev, ...rangeIds]))
+                                          );
+                                          return;
+                                        }
+                                      }
                                       if (e.ctrlKey || e.metaKey || e.shiftKey) {
+                                        lastResourceAnchorIdRef.current = card.id;
                                         setSelectedResourceIds((prev) =>
                                           prev.includes(card.id)
                                             ? prev.filter((id) => id !== card.id)
@@ -9237,28 +9435,44 @@ export default function App() {
                                         );
                                         return;
                                       }
-                                      setSelectedResourceIds([card.id]);
-                                      if (card.type !== 'folder') {
-                                        setIsPlaying(false);
-                                        const session = enterSourcePreviewSession(
-                                          {
-                                            id: card.id,
-                                            name: card.name,
-                                            type: card.type,
-                                            mediaUrl: card.mediaUrl,
-                                            thumbnailUrl: card.thumbnailUrl,
-                                            gradient: card.gradient,
-                                            duration: card.duration,
-                                            mediaWidth: card.mediaWidth,
-                                            mediaHeight: card.mediaHeight,
-                                          },
-                                          Date.now()
-                                        );
-                                        setSourcePreviewMedia(session.media);
-                                        setPreviewMode(session.mode);
+                                      lastResourceAnchorIdRef.current = card.id;
+                                      const startSourcePreview = () => {
+                                        setSelectedResourceIds([card.id]);
+                                        if (card.type !== 'folder') {
+                                          setIsPlaying(false);
+                                          const session = enterSourcePreviewSession(
+                                            {
+                                              id: card.id,
+                                              name: card.name,
+                                              type: card.type,
+                                              mediaUrl: card.mediaUrl,
+                                              thumbnailUrl: card.thumbnailUrl,
+                                              gradient: card.gradient,
+                                              duration: card.duration,
+                                              mediaWidth: card.mediaWidth,
+                                              mediaHeight: card.mediaHeight,
+                                            },
+                                            Date.now()
+                                          );
+                                          setSourcePreviewMedia(session.media);
+                                          setPreviewMode(session.mode);
+                                        }
+                                      };
+                                      // Preserve multi-select when user double-clicks a selected card without Ctrl
+                                      if (isCardSelected && selectedResourceIds.length > 1) {
+                                        singleClickPreviewTimerRef.current = window.setTimeout(() => {
+                                          singleClickPreviewTimerRef.current = null;
+                                          startSourcePreview();
+                                        }, 210);
+                                        return;
                                       }
+                                      startSourcePreview();
                                     }}
                                     onDoubleClick={() => {
+                                      if (singleClickPreviewTimerRef.current !== null) {
+                                        clearTimeout(singleClickPreviewTimerRef.current);
+                                        singleClickPreviewTimerRef.current = null;
+                                      }
                                       if (isCardSelected && selectedResourceIds.length > 1) {
                                         const cardsToPush = orderItemsBySelectionSequence(
                                           selectedResourceIds,
@@ -11744,6 +11958,7 @@ export default function App() {
                 textTrackHidden={trackHidden[2]}
                 audioTrackMuted={effectiveTrackMuted[1]}
                 trackMutedMap={effectiveTrackMuted}
+                trackHiddenMap={trackHidden}
                 soloTrackIdx={soloTrackIdx}
                 globalAdjustments={globalAdjustments}
                 blurredPadding916={blurredPadding916}
@@ -11789,12 +12004,6 @@ export default function App() {
                         : c
                     )
                   );
-                  if (aspectRatio === 'original') {
-                    const firstT0 = clips.find((c) => c.trackIndex === 0 && !c.disabled);
-                    if (!firstT0 || firstT0.id === clipId) {
-                      setAspectRatio(detectedRatio);
-                    }
-                  }
                 }}
                 onPreviewQualityChange={setPreviewQuality}
                 onJumpToTimecode={(sec) => {
@@ -12544,14 +12753,48 @@ export default function App() {
                     {textSubTab === 'tts' && (
                       <div className="space-y-2.5">
                         <div className="font-semibold text-white">Chuyển Văn Bản Thành Giọng Nói (TTS)</div>
+                        <div className="grid grid-cols-2 gap-1.5">
+                          <select
+                            value={ttsLang}
+                            onChange={(e) => setTtsLang(e.target.value)}
+                            className="bg-[#18181B] border border-[#32323A] rounded px-2 py-1 text-[11px] text-white"
+                          >
+                            <option value="vi">Tiếng Việt</option>
+                            <option value="en">English</option>
+                            <option value="zh">中文</option>
+                            <option value="ja">日本語</option>
+                            <option value="ko">한국어</option>
+                          </select>
+                          <select
+                            value={ttsPresetId}
+                            onChange={(e) => setTtsPresetId(e.target.value)}
+                            className="bg-[#18181B] border border-[#32323A] rounded px-2 py-1 text-[11px] text-white"
+                          >
+                            {TTS_VOICE_PRESETS.map((p) => (
+                              <option key={p.id} value={p.id}>
+                                {p.label}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
                         <button
                           type="button"
                           onClick={() =>
                             handleSpeakSubtitleTts(currentClip.subtitleText || currentClip.name)
                           }
-                          className="w-full py-2 px-3 bg-[#00CAE0] text-[#090D12] font-bold rounded cursor-pointer"
+                          className="w-full py-1.5 px-3 bg-[#26262C] hover:bg-[#32323A] text-white font-semibold rounded cursor-pointer"
                         >
-                          🔊 Đọc Phụ đề (Text-to-Speech)
+                          🔊 Nghe thử (Preview)
+                        </button>
+                        <button
+                          type="button"
+                          disabled={insertingAudioNoteId === currentClip.id}
+                          onClick={() => handleInsertSingleNoteTtsAudio(currentClip)}
+                          className="w-full py-2 px-3 bg-[#00CAE0] hover:bg-[#00D8EE] disabled:opacity-50 text-[#090D12] font-bold rounded cursor-pointer"
+                        >
+                          {insertingAudioNoteId === currentClip.id
+                            ? '⏳ Đang tạo file giọng đọc...'
+                            : '+ Tạo giọng đọc & Chèn vào Timeline'}
                         </button>
                       </div>
                     )}
@@ -15057,7 +15300,8 @@ export default function App() {
                 }
               }}
               onSplitAtPlayhead={() => {
-                commitClips((prev) => splitClipAtPlayhead(prev, playheadSec, selectedClipId));
+                const splitTarget = selectedClipIds.length > 0 ? selectedClipIds : selectedClipId;
+                commitClips((prev) => splitClipAtPlayhead(prev, playheadSec, splitTarget));
                 /* toast removed */
               }}
               onSplitAtExactTime={(clipId, timeSec) => {
@@ -16074,46 +16318,40 @@ export default function App() {
               duration: 5.0,
               timeLabel: '00:05',
               type: 'video' as const,
+              mediaKind: 'image' as const,
               added: true,
               gradient: 'linear-gradient(135deg, #00CAE0 0%, #0F172A 100%)',
               mediaUrl: dataUrl,
               thumbnailUrl: dataUrl,
             };
-            const hasMainVideo = clips.some((c) => c.trackIndex === 0);
+            const hasMainVideo = effectiveTimelineClips.some((c) => c.trackIndex === 0);
             const targetTrackIdx = hasMainVideo ? 3 : 0;
             const clipId = `ai-img-${nowId}`;
             const newClip = createDefaultClip({
               id: clipId,
               name: cleanName,
+              mediaKind: 'image',
               trackIndex: targetTrackIdx,
               startTime: Number(playheadSec.toFixed(2)),
               duration: 5.0,
-              sourceDuration: 60.0,
+              sourceDuration: undefined,
               mediaUrl: dataUrl,
               thumbnailUrl: dataUrl,
               scale: 100,
               colorHex: targetTrackIdx === 3 ? '#EC4899' : '#00CAE0',
             });
             setMediaCards((prev) => [newMedia, ...prev]);
-            if (targetTrackIdx === 3) {
-              setTimelineTracks((prev) =>
-                prev.some((t) => t.index === 3)
-                  ? prev
-                  : [
-                      {
-                        id: 3,
-                        index: 3,
-                        name: 'Lớp phủ / PIP',
-                        label: 'Lớp phủ / PIP',
-                        type: 'overlay',
-                        kind: 'overlay',
-                        heightPx: 26,
-                      },
-                      ...prev,
-                    ]
-              );
-            }
+            ensureTracksForClips([newClip]);
             commitClips((prev) => [...prev, newClip], 'ai:insert-image');
+            if (stagedProposal) {
+              const base = stagedBaselineClips || clips;
+              const nextProposed = [...stagedProposal.proposedClips, newClip];
+              setStagedProposal({
+                ...stagedProposal,
+                proposedClips: nextProposed,
+                diff: computeTimelineDiff(base, nextProposed),
+              });
+            }
             setSelectedClipId(clipId);
             setSelectedClipIds([clipId]);
             setInspectorMode('clip');
@@ -16122,6 +16360,7 @@ export default function App() {
           onCommitTimelineClips={(nextClips, commitKey) => {
             setStagedBaselineClips(null);
             setStagedProposal(null);
+            ensureTracksForClips(nextClips);
             commitClips(nextClips, commitKey);
           }}
           stagedBaselineClips={stagedBaselineClips}
@@ -16129,10 +16368,12 @@ export default function App() {
           onStageProposal={(baseline, proposal) => {
             setStagedBaselineClips(baseline);
             setStagedProposal(proposal);
+            ensureTracksForClips(proposal.proposedClips);
           }}
           onUpdateStagedProposal={(updated) => setStagedProposal(updated)}
           onApproveStaged={() => {
             if (stagedProposal) {
+              ensureTracksForClips(stagedProposal.proposedClips);
               commitClips(stagedProposal.proposedClips, 'ai:approve-diff');
               showToast('Đã Approve Timeline Diff từ AI Agent!');
             }
@@ -16162,7 +16403,7 @@ export default function App() {
         clips={clips}
         markers={markers}
         trackHidden={trackHidden}
-        trackMuted={trackMuted}
+        trackMuted={effectiveTrackMuted}
         globalAdjustments={globalAdjustments}
         blurredPadding916={blurredPadding916}
         initialResolution={mobileExportRes}

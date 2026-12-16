@@ -65,6 +65,7 @@ import {
   StudioThemeMode,
   AppLanguage,
   formatTimecode,
+  isAudioTimelineClip,
   packTrackClipsContiguously,
   WORLD_FLAG_STICKERS,
   FACE_ICON_STICKERS,
@@ -371,9 +372,33 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
     [clips]
   );
 
-  // Audio clips (Track 1 + Track 7 TTS)
+  // Audio clips (Track 1 + stacked TTS/audio tracks 7, 13, 14, 17, 18)
   const audioClips = useMemo(
-    () => clips.filter((c) => c.trackIndex === 1 || c.trackIndex === 7).sort((a, b) => a.startTime - b.startTime),
+    () =>
+      clips
+        .filter((c) => c.trackIndex === 1 || c.trackIndex === 7 || isAudioTimelineClip(c))
+        .sort((a, b) => a.startTime - b.startTime),
+    [clips]
+  );
+
+  // Overlay / PIP / Motif clips (Tracks 3, 4, 5, 15, 16)
+  const overlayMediaClips = useMemo(
+    () =>
+      clips
+        .filter(
+          (c) =>
+            (c.trackIndex === 3 ||
+              c.trackIndex === 4 ||
+              c.trackIndex === 5 ||
+              c.trackIndex === 15 ||
+              c.trackIndex === 16) &&
+            !c.subtitleText &&
+            !c.stickerEmoji &&
+            !isAudioTimelineClip(c) &&
+            !c.name?.startsWith('Adjustment') &&
+            (Boolean(c.motifConfig) || Boolean(c.mediaUrl) || Boolean(c.thumbnailUrl))
+        )
+        .sort((a, b) => a.trackIndex - b.trackIndex || a.startTime - b.startTime),
     [clips]
   );
 
@@ -397,9 +422,18 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
     return lanes;
   }, [audioClips]);
 
-  // Text clips (Track 2)
+  // Text clips (Tracks 2, 6, 8..12)
   const textClips = useMemo(
-    () => clips.filter((c) => c.trackIndex === 2 || Boolean(c.subtitleText)).sort((a, b) => a.startTime - b.startTime),
+    () =>
+      clips
+        .filter(
+          (c) =>
+            c.trackIndex === 2 ||
+            c.trackIndex === 6 ||
+            (c.trackIndex >= 8 && c.trackIndex <= 12) ||
+            Boolean(c.subtitleText)
+        )
+        .sort((a, b) => a.startTime - b.startTime),
     [clips]
   );
 
@@ -423,18 +457,31 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
     return lanes;
   }, [textClips]);
 
-  // Sticker clips (pure sticker items, excluding Track 3 PIP media overlays & Adjustment layers)
+  // Sticker clips (pure sticker items, excluding PIP overlays, FX & Adjustment layers)
   const stickerClips = useMemo(
     () =>
       clips
         .filter(
           (c) =>
             Boolean(c.stickerEmoji) ||
-            (c.trackIndex === 3 && !c.mediaUrl && !c.thumbnailUrl && !c.name?.startsWith('Adjustment'))
+            (c.trackIndex === 3 &&
+              !c.mediaUrl &&
+              !c.thumbnailUrl &&
+              !c.motifConfig &&
+              !c.visualEffect &&
+              !c.filterPreset &&
+              !c.name?.startsWith('Adjustment') &&
+              !c.name?.startsWith('FX:'))
         )
         .sort((a, b) => a.startTime - b.startTime),
     [clips]
   );
+
+  const suppressTextClickRef = useRef(false);
+  const formatMobileClock = (sec: number): string => {
+    const formatted = formatTimecode(sec);
+    return sec >= 3600 || totalTimelineDuration >= 3600 ? formatted : formatted.slice(3, 8);
+  };
 
   // Modal to choose media from phone / Google library
   const [showAddMediaModal, setShowAddMediaModal] = useState(false);
@@ -489,7 +536,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
           <div className={`w-[1px] ${isMajor ? 'h-2 bg-white/40' : 'h-1 bg-white/20'}`} />
           {isMajor && (
             <span className="text-[7.5px] font-mono text-[#94A3B8] -ml-3 mt-0.5 leading-none">
-              {formatTimecode(sec).slice(3, 8)}
+              {formatMobileClock(sec)}
             </span>
           )}
         </div>
@@ -1004,12 +1051,14 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
       const onWindowEnd = () => {
         window.removeEventListener('touchmove', onWindowTouchMove);
         window.removeEventListener('touchend', onWindowEnd);
+        window.removeEventListener('touchcancel', onWindowEnd);
         window.removeEventListener('pointermove', onWindowPointerMove);
         window.removeEventListener('pointerup', onWindowEnd);
         handleReorderEnd();
       };
       window.addEventListener('touchmove', onWindowTouchMove, { passive: false });
       window.addEventListener('touchend', onWindowEnd);
+      window.addEventListener('touchcancel', onWindowEnd);
       window.addEventListener('pointermove', onWindowPointerMove);
       window.addEventListener('pointerup', onWindowEnd);
     }, 180);
@@ -1233,6 +1282,9 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
       if (ev.cancelable) ev.preventDefault();
       isDraggingTimeline.current = false;
       curFingerDx = curX - startX;
+      if (Math.abs(curFingerDx) > 4) {
+        suppressTextClickRef.current = true;
+      }
       const totalDx = curFingerDx + accumulatedScrollDeltaPx;
       const deltaSec = totalDx / pxPerSec;
       let newStart = Math.max(0, origStartTime + deltaSec);
@@ -1299,6 +1351,9 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
 
     const onMouseMove = (ev: MouseEvent) => {
       curMouseDx = ev.clientX - startX;
+      if (Math.abs(curMouseDx) > 4) {
+        suppressTextClickRef.current = true;
+      }
       const totalDx = curMouseDx + accumulatedScrollDeltaPx;
       const deltaSec = totalDx / pxPerSec;
       let newStart = Math.max(0, origStartTime + deltaSec);
@@ -1576,6 +1631,9 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
       if (ev.cancelable) ev.preventDefault();
       isDraggingTimeline.current = false;
       curFingerDx = curX - startX;
+      if (Math.abs(curFingerDx) > 4) {
+        suppressTextClickRef.current = true;
+      }
       const totalDx = curFingerDx + accumulatedScrollDeltaPx;
       const deltaSec = totalDx / pxPerSec;
       let newStart = Math.max(0, origStartTime + deltaSec);
@@ -1641,6 +1699,9 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
 
     const onMouseMove = (ev: MouseEvent) => {
       curMouseDx = ev.clientX - startX;
+      if (Math.abs(curMouseDx) > 4) {
+        suppressTextClickRef.current = true;
+      }
       const totalDx = curMouseDx + accumulatedScrollDeltaPx;
       const deltaSec = totalDx / pxPerSec;
       let newStart = Math.max(0, origStartTime + deltaSec);
@@ -2366,10 +2427,10 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
             className="font-mono text-[11px] sm:text-xs font-semibold cursor-pointer active:scale-95 transition-colors whitespace-nowrap"
           >
             <span className={isLight ? 'text-[#0F172A]' : 'text-white/90'}>
-              {formatTimecode(playheadSec).slice(3, 8)}
+              {formatMobileClock(playheadSec)}
             </span>
             <span className="text-[#64748B] text-[10px] ml-1 hidden min-[375px]:inline">
-              / {formatTimecode(totalTimelineDuration).slice(3, 8)}
+              / {formatMobileClock(totalTimelineDuration)}
             </span>
           </button>
         </div>
@@ -2821,6 +2882,35 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
               )}
             </div>
 
+            {/* OPTIONAL OVERLAY / PIP / MOTIF LANE (Tracks 3, 4, 5, 15, 16) */}
+            {overlayMediaClips.length > 0 && (
+              <div className="h-7 relative flex items-center">
+                {overlayMediaClips.map((clip) => {
+                  const clipLeft = halfWidth + clip.startTime * pxPerSec;
+                  const clipWidth = Math.max(36, clip.duration * pxPerSec);
+                  const isSelected = selectedClipId === clip.id;
+                  return (
+                    <div
+                      key={clip.id}
+                      style={{ left: `${clipLeft}px`, width: `${clipWidth}px` }}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onSelectClip(clip.id);
+                      }}
+                      className={`absolute h-7 rounded-[3px] border px-1.5 flex items-center gap-1 text-[9px] font-bold truncate cursor-pointer select-none ${
+                        isSelected
+                          ? 'bg-[#7C3AED] text-white border-white ring-2 ring-[#7C3AED]/60 z-20'
+                          : 'bg-[#5B21B6]/35 text-[#DDD6FE] border-[#7C3AED]'
+                      }`}
+                    >
+                      <Layers className="w-3 h-3 shrink-0" />
+                      <span className="truncate">{clip.motifConfig ? `Motif: ${clip.motifConfig.title}` : clip.name}</span>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
             {/* ROW 2: TRACK 1 (AUDIO TRACK - Multi-lane stacking & drag reposition & trim handles) */}
             <div
               style={{ height: `${Math.max(34, audioLanes.length * 30 + 4)}px` }}
@@ -3003,6 +3093,10 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                         onMouseDown={(e) => handleTextDragMouseDown(clip, e)}
                         onClick={(e) => {
                           e.stopPropagation();
+                          if (suppressTextClickRef.current) {
+                            suppressTextClickRef.current = false;
+                            return;
+                          }
                           if (isSelected) {
                             setTextEditTab('text');
                             setActiveDrawer('text_edit');
@@ -5625,11 +5719,19 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                             key={preset.id}
                             type="button"
                             onClick={() => {
-                              onUpdateClipProp('speedCurve', preset.id, currentClip.id);
+                              if (onBatchUpdateClipProps) {
+                                onBatchUpdateClipProps(
+                                  { speedCurvePreset: preset.id, speedCurve: preset.id },
+                                  currentClip.id
+                                );
+                              } else {
+                                onUpdateClipProp('speedCurvePreset', preset.id, currentClip.id);
+                                onUpdateClipProp('speedCurve', preset.id, currentClip.id);
+                              }
                               triggerHapticFeedback(10);
                             }}
                             className={`py-1.5 px-2 rounded-lg text-[11px] font-semibold border cursor-pointer ${
-                              (currentClip.speedCurve || 'none') === preset.id
+                              (currentClip.speedCurvePreset || currentClip.speedCurve || 'none') === preset.id
                                 ? 'bg-[#00CAE0]/20 border-[#00CAE0] text-[#00CAE0]'
                                 : isLight
                                 ? 'bg-slate-50 border-slate-200 text-slate-700'
@@ -5833,20 +5935,20 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                 max={200}
                 step={5}
                 value={currentClip.volume ?? 100}
-                onChange={(e) => onUpdateClipProp('volume', Number(e.target.value))}
+                onChange={(e) => onUpdateClipProp('volume', Number(e.target.value), currentClip.id)}
                 className="w-full accent-[#00CAE0] h-2 cursor-pointer"
               />
               <div className="flex items-center justify-between gap-3 pt-2">
                 <button
                   type="button"
-                  onClick={() => onUpdateClipProp('volume', 0)}
+                  onClick={() => onUpdateClipProp('volume', 0, currentClip.id)}
                   className="flex-1 py-2 rounded-xl bg-rose-500/15 text-rose-500 font-bold text-xs"
                 >
                   Tắt tiếng (0%)
                 </button>
                 <button
                   type="button"
-                  onClick={() => onUpdateClipProp('volume', 100)}
+                  onClick={() => onUpdateClipProp('volume', 100, currentClip.id)}
                   className={`flex-1 py-2 rounded-xl font-bold text-xs cursor-pointer ${
                     isLight ? 'bg-slate-100 text-[#0F172A] hover:bg-slate-200' : 'bg-white/10 text-white hover:bg-white/20'
                   }`}
@@ -5855,7 +5957,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                 </button>
                 <button
                   type="button"
-                  onClick={() => onUpdateClipProp('volume', 200)}
+                  onClick={() => onUpdateClipProp('volume', 200, currentClip.id)}
                   className={`flex-1 py-2 rounded-xl font-bold text-xs cursor-pointer ${
                     isLight ? 'bg-[#00CAE0]/25 text-[#0F766E]' : 'bg-[#00CAE0]/20 text-[#00CAE0]'
                   }`}
@@ -5874,11 +5976,11 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                     type="button"
                     onClick={() => {
                       if (onBatchUpdateClipProps) {
-                        onBatchUpdateClipProps({ eqLowDb: 0, eqMidDb: 0, eqHighDb: 0 });
+                        onBatchUpdateClipProps({ eqLowDb: 0, eqMidDb: 0, eqHighDb: 0 }, currentClip.id);
                       } else {
-                        onUpdateClipProp('eqLowDb', 0);
-                        onUpdateClipProp('eqMidDb', 0);
-                        onUpdateClipProp('eqHighDb', 0);
+                        onUpdateClipProp('eqLowDb', 0, currentClip.id);
+                        onUpdateClipProp('eqMidDb', 0, currentClip.id);
+                        onUpdateClipProp('eqHighDb', 0, currentClip.id);
                       }
                     }}
                     className="text-[10px] text-[#00CAE0] font-semibold cursor-pointer"
@@ -5898,15 +6000,18 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                         type="button"
                         onClick={() => {
                           if (onBatchUpdateClipProps) {
-                            onBatchUpdateClipProps({
-                              eqLowDb: preset.lowDb,
-                              eqMidDb: preset.midDb,
-                              eqHighDb: preset.highDb,
-                            });
+                            onBatchUpdateClipProps(
+                              {
+                                eqLowDb: preset.lowDb,
+                                eqMidDb: preset.midDb,
+                                eqHighDb: preset.highDb,
+                              },
+                              currentClip.id
+                            );
                           } else {
-                            onUpdateClipProp('eqLowDb', preset.lowDb);
-                            onUpdateClipProp('eqMidDb', preset.midDb);
-                            onUpdateClipProp('eqHighDb', preset.highDb);
+                            onUpdateClipProp('eqLowDb', preset.lowDb, currentClip.id);
+                            onUpdateClipProp('eqMidDb', preset.midDb, currentClip.id);
+                            onUpdateClipProp('eqHighDb', preset.highDb, currentClip.id);
                           }
                         }}
                         className={`px-2 py-1 rounded-lg text-[10px] font-semibold border cursor-pointer ${
@@ -5939,7 +6044,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                         max={12}
                         step={0.5}
                         value={val}
-                        onChange={(e) => onUpdateClipProp(band.key, Number(e.target.value))}
+                        onChange={(e) => onUpdateClipProp(band.key, Number(e.target.value), currentClip.id)}
                         className="flex-1 accent-[#00CAE0] h-1.5"
                       />
                       <span className="text-[10px] font-mono w-11 text-right">
@@ -5953,10 +6058,29 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                   <input
                     type="checkbox"
                     checked={Boolean(currentClip.audioDucking)}
-                    onChange={(e) => onUpdateClipProp('audioDucking', e.target.checked)}
+                    onChange={(e) => onUpdateClipProp('audioDucking', e.target.checked, currentClip.id)}
                     className="accent-[#00CAE0]"
                   />
                 </label>
+                {currentClip.audioDucking && (
+                  <div className="flex items-center gap-2">
+                    <span className="text-[10.5px] text-[#94A3B8] w-20 shrink-0">Mức giảm nền</span>
+                    <input
+                      type="range"
+                      min={15}
+                      max={85}
+                      step={5}
+                      value={currentClip.duckingDepthPercent ?? 60}
+                      onChange={(e) =>
+                        onUpdateClipProp('duckingDepthPercent', Number(e.target.value), currentClip.id)
+                      }
+                      className="flex-1 accent-[#00CAE0] h-1.5"
+                    />
+                    <span className="text-[10px] font-mono w-9 text-right">
+                      -{currentClip.duckingDepthPercent ?? 60}%
+                    </span>
+                  </div>
+                )}
               </div>
             </div>
           </div>
@@ -6018,7 +6142,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                   fx.id === 'none' ||
                   (effectCategory === 'camera' ? fx.cat === 'all' : fx.cat === effectCategory)
               ).map((fx) => {
-                const targetClip = currentClip || videoClips[0];
+                const targetClip = activeAdjustmentClip || videoClips[0];
                 const isSelectedFx = (targetClip?.visualEffect || 'none') === fx.id;
                 return (
                   <button

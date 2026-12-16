@@ -281,8 +281,25 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
         if (Array.isArray(parsed?.syncedIds)) return parsed.syncedIds;
       }
     } catch {}
-    return projects.slice(0, 1).map((p) => p.id);
+    return [];
   });
+  const [hasPrunedTelemetryOverride, setHasPrunedTelemetryOverride] = useState(false);
+  useEffect(() => {
+    setHasPrunedTelemetryOverride(false);
+  }, [storageStatsProp?.usageMb, storageStatsProp?.mediaBlobCount, storageStatsProp?.estimatedMb]);
+
+  const formatCardDate = (iso?: string): string => {
+    if (!iso) return '';
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return iso;
+    return d.toLocaleString(isEn ? 'en-US' : 'vi-VN', {
+      day: '2-digit',
+      month: '2-digit',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+  };
   const [autoCloudBackup, setAutoCloudBackup] = useState<boolean>(() => {
     try {
       const saved = localStorage.getItem('tdo_cut_cloud_spaces_v1');
@@ -376,13 +393,23 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
 
   const storageStats = useMemo(
     () => ({
-      usageMb: storageStatsProp?.usageMb ?? internalStorageStats.usageMb,
-      quotaMb: storageStatsProp?.quotaMb ?? internalStorageStats.quotaMb,
-      usagePercent: storageStatsProp?.usagePercent ?? internalStorageStats.usagePercent,
-      mediaBlobCount: storageStatsProp?.mediaBlobCount ?? internalStorageStats.mediaBlobCount,
-      estimatedMb: storageStatsProp?.estimatedMb ?? internalStorageStats.estimatedMb,
+      usageMb: hasPrunedTelemetryOverride
+        ? internalStorageStats.usageMb
+        : storageStatsProp?.usageMb ?? internalStorageStats.usageMb,
+      quotaMb: hasPrunedTelemetryOverride
+        ? internalStorageStats.quotaMb
+        : storageStatsProp?.quotaMb ?? internalStorageStats.quotaMb,
+      usagePercent: hasPrunedTelemetryOverride
+        ? internalStorageStats.usagePercent
+        : storageStatsProp?.usagePercent ?? internalStorageStats.usagePercent,
+      mediaBlobCount: hasPrunedTelemetryOverride
+        ? internalStorageStats.mediaBlobCount
+        : storageStatsProp?.mediaBlobCount ?? internalStorageStats.mediaBlobCount,
+      estimatedMb: hasPrunedTelemetryOverride
+        ? internalStorageStats.estimatedMb
+        : storageStatsProp?.estimatedMb ?? internalStorageStats.estimatedMb,
     }),
-    [storageStatsProp, internalStorageStats]
+    [storageStatsProp, internalStorageStats, hasPrunedTelemetryOverride]
   );
 
   const [posterGradient, setPosterGradient] = useState(
@@ -502,10 +529,7 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
         return;
       }
 
-      const durationSec = proj.clips.reduce(
-        (acc, c) => Math.max(acc, c.startTime + c.duration),
-        0
-      );
+      const durationSec = computeActiveTimelineDurationSec(proj.clips);
       const now = new Date().toISOString();
       const payload = {
         id: proj.id,
@@ -1024,9 +1048,18 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                 </label>
                 <button
                   type="button"
-                  onClick={() => {
-                    setCloudSyncedIds(activeProjectsList.map((p) => p.id));
+                  onClick={async () => {
                     onBackupProjectsJson?.();
+                    if (activeProjectsList.length > 0) {
+                      try {
+                        const res = await syncLocalProjectsToPostgres();
+                        if (res.uploaded > 0) {
+                          setCloudSyncedIds(activeProjectsList.map((p) => p.id));
+                        }
+                      } catch {
+                        // Local JSON downloaded; cloud DB unavailable so do not mark synced
+                      }
+                    }
                   }}
                   className="flex items-center gap-1.5 px-3 py-1.5 bg-[#00CAE0] text-[#090D12] font-bold text-xs rounded-md cursor-pointer"
                 >
@@ -1058,6 +1091,7 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                   onClick={async () => {
                     const res = await pruneOrphanedMediaBlobs();
                     await refreshStorageTelemetry();
+                    setHasPrunedTelemetryOverride(true);
                     setPruneNotice(
                       res.removedCount > 0
                         ? isEn
@@ -1861,7 +1895,7 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                             {proj.name}
                           </div>
                         )}
-                        <div className={`text-[10px] ${themeMode === 'light' ? 'text-[#64748B]' : 'text-[#8E929F]'}`}>{proj.createdAt}</div>
+                        <div className={`text-[10px] ${themeMode === 'light' ? 'text-[#64748B]' : 'text-[#8E929F]'}`}>{formatCardDate(proj.createdAt)}</div>
                       </div>
 
                       {proj.isDeletedInTrash ? (

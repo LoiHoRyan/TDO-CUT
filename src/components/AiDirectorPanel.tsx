@@ -65,6 +65,9 @@ const GEMINI_MODEL_LABELS: Record<string, string> = {
   'gemini-3.5-flash-lite': 'Gemini 3.5 Flash Lite — Nhẹ & Tiết kiệm',
   'gemini-3.1-pro': 'Gemini 3.1 Pro — Suy luận chuyên sâu',
   'gemini-3.1-flash-lite': 'Gemini 3.1 Flash Lite — Siêu nhẹ',
+  'gemini-2.5-flash': 'Gemini 2.5 Flash — Nhanh & Ổn định',
+  'gemini-2.5-flash-lite': 'Gemini 2.5 Flash Lite — Siêu nhẹ',
+  'gemini-2.5-pro': 'Gemini 2.5 Pro — Suy luận chuyên sâu',
 };
 
 function isRetiredGeminiOption(modelId: string): boolean {
@@ -147,9 +150,8 @@ export const AiDirectorPanel: React.FC<AiDirectorPanelProps> = ({
   const [vault, setVault] = useState<AiVaultConfig>(() => loadAiVaultConfig());
   const [keySaveNotice, setKeySaveNotice] = useState<string | null>(null);
   const [testingProvider, setTestingProvider] = useState<AiProviderId | null>(null);
-  const [discoveredGeminiModels, setDiscoveredGeminiModels] = useState<string[]>([]);
   const [testResults, setTestResults] = useState<
-    Partial<Record<AiProviderId, { ok: boolean; message: string }>>
+    Partial<Record<AiProviderId, { ok: boolean; message: string; workingModel?: string }>>
   >({});
 
   const commitVault = (next: AiVaultConfig) => {
@@ -179,20 +181,48 @@ export const AiDirectorPanel: React.FC<AiDirectorPanelProps> = ({
         currentModel,
         vault.customBaseUrl
       );
-      if (providerId === 'gemini' && Array.isArray(res.discoveredModels) && res.discoveredModels.length > 0) {
-        const cleanDiscovered = res.discoveredModels.filter((m) => !isRetiredGeminiOption(m));
-        if (cleanDiscovered.length > 0) {
-          setDiscoveredGeminiModels((prev) => Array.from(new Set([...cleanDiscovered, ...prev])));
+      const nextWorkingModels: Partial<Record<AiProviderId, string>> = {
+        ...(vault.workingModels || {}),
+      };
+      let nextDiscovered = Array.isArray(vault.discoveredGeminiModels)
+        ? [...vault.discoveredGeminiModels]
+        : [];
+      let vaultUpdated = false;
+
+      if (res.ok && res.workingModel) {
+        nextWorkingModels[providerId] = res.workingModel;
+        vaultUpdated = true;
+      }
+      if (providerId === 'gemini') {
+        const incoming = [
+          ...(Array.isArray(res.discoveredModels) ? res.discoveredModels : []),
+          ...(res.ok && res.workingModel ? [res.workingModel] : []),
+        ].filter((m) => Boolean(m) && !isRetiredGeminiOption(m));
+        if (incoming.length > 0) {
+          nextDiscovered = Array.from(new Set([...incoming, ...nextDiscovered]));
+          vaultUpdated = true;
         }
       }
-      // Never overwrite vault.models[providerId] with a fallback model — keep the user's chosen model sticky.
-      const displayMessage =
-        res.ok && res.workingModel && currentModel && res.workingModel !== currentModel
-          ? `${res.message} — Giữ nguyên lựa chọn "${currentModel}" (model dự phòng "${res.workingModel}" đã phản hồi).`
-          : res.message;
+      if (vaultUpdated) {
+        // Keep vault.models[providerId] sticky; persist verified workingModel & discovered models separately.
+        commitVault({
+          ...vault,
+          workingModels: nextWorkingModels,
+          ...(providerId === 'gemini' ? { discoveredGeminiModels: nextDiscovered } : {}),
+        });
+      }
+
+      const resolvedModel = res.workingModel || currentModel;
+      const displayMessage = res.ok
+        ? `✓ Hoạt động: ${resolvedModel}`
+        : res.message;
       setTestResults((prev) => ({
         ...prev,
-        [providerId]: { ok: res.ok, message: displayMessage },
+        [providerId]: {
+          ok: res.ok,
+          message: displayMessage,
+          ...(res.ok && resolvedModel ? { workingModel: resolvedModel } : {}),
+        },
       }));
     } finally {
       setTestingProvider(null);
@@ -294,6 +324,17 @@ export const AiDirectorPanel: React.FC<AiDirectorPanelProps> = ({
         playheadSec,
         chatHistory.map((m) => ({ role: m.role, text: m.text }))
       );
+      const refreshedVault = loadAiVaultConfig();
+      if (
+        refreshedVault.workingModels?.gemini !== vault.workingModels?.gemini ||
+        (refreshedVault.discoveredGeminiModels?.length || 0) !== (vault.discoveredGeminiModels?.length || 0)
+      ) {
+        setVault((prev) => ({
+          ...prev,
+          workingModels: { ...(prev.workingModels || {}), ...(refreshedVault.workingModels || {}) },
+          discoveredGeminiModels: refreshedVault.discoveredGeminiModels || prev.discoveredGeminiModels || [],
+        }));
+      }
 
       if (result.addedTacks.length > 0) {
         onChangeTacks([...tacks, ...result.addedTacks]);
@@ -1118,25 +1159,52 @@ export const AiDirectorPanel: React.FC<AiDirectorPanelProps> = ({
               p.id === 'gemini'
                 ? normalizeGeminiModelId(rawStoredModel) || p.defaultModel
                 : rawStoredModel || p.defaultModel;
-            const staticGeminiSet = new Set([...GEMINI_4_MODELS, ...GEMINI_3_MODELS]);
-            const extraLiveGeminiModels =
+            const verifiedGeminiModels =
               p.id === 'gemini'
                 ? Array.from(
                     new Set([
-                      ...(staticGeminiSet.has(currentModel) ? [] : [currentModel]),
-                      ...discoveredGeminiModels,
+                      ...(vault.workingModels?.gemini
+                        ? [normalizeGeminiModelId(vault.workingModels.gemini)]
+                        : []),
+                      ...((vault.discoveredGeminiModels || []).map((m) => normalizeGeminiModelId(m))),
                     ])
-                  ).filter((m) => !staticGeminiSet.has(m) && !isRetiredGeminiOption(m))
+                  ).filter((m) => Boolean(m) && !isRetiredGeminiOption(m))
+                : [];
+            const verifiedGeminiSet = new Set(verifiedGeminiModels);
+            const remainingGemini4 =
+              p.id === 'gemini' ? GEMINI_4_MODELS.filter((m) => !verifiedGeminiSet.has(m)) : [];
+            const remainingGemini3 =
+              p.id === 'gemini' ? GEMINI_3_MODELS.filter((m) => !verifiedGeminiSet.has(m)) : [];
+            const allListedGeminiSet = new Set([
+              ...verifiedGeminiModels,
+              ...remainingGemini4,
+              ...remainingGemini3,
+            ]);
+            const extraCurrentGemini =
+              p.id === 'gemini' && currentModel && !allListedGeminiSet.has(currentModel) && !isRetiredGeminiOption(currentModel)
+                ? [currentModel]
                 : [];
             const modelOptions =
               p.id === 'gemini'
-                ? [...GEMINI_4_MODELS, ...GEMINI_3_MODELS, ...extraLiveGeminiModels]
+                ? [...verifiedGeminiModels, ...remainingGemini4, ...remainingGemini3, ...extraCurrentGemini]
                 : p.models.includes(currentModel)
                 ? p.models
                 : [currentModel, ...p.models];
             const testResult = testResults[p.id];
+            const savedWorkingModel = vault.workingModels?.[p.id];
             const isTesting = testingProvider === p.id;
             const hasKeyOrLocal = Boolean((vault.keys[p.id] || '').trim()) || p.id === 'custom';
+            const bannerOk = testResult ? testResult.ok : Boolean(hasKeyOrLocal && savedWorkingModel);
+            const bannerWorkingModel = testResult?.ok
+              ? testResult.workingModel
+              : hasKeyOrLocal
+              ? savedWorkingModel
+              : undefined;
+            const bannerMessage = testResult
+              ? testResult.message
+              : bannerWorkingModel
+              ? `✓ Đã xác minh: ${bannerWorkingModel}`
+              : '';
             return (
               <div
                 key={p.id}
@@ -1154,13 +1222,14 @@ export const AiDirectorPanel: React.FC<AiDirectorPanelProps> = ({
                   type="password"
                   value={vault.keys[p.id] || ''}
                   onChange={(e) => {
+                    const nextWorking = { ...(vault.workingModels || {}) };
+                    delete nextWorking[p.id];
                     commitVault({
                       ...vault,
                       keys: { ...vault.keys, [p.id]: e.target.value },
+                      workingModels: nextWorking,
+                      ...(p.id === 'gemini' ? { discoveredGeminiModels: [] } : {}),
                     });
-                    if (p.id === 'gemini' && discoveredGeminiModels.length > 0) {
-                      setDiscoveredGeminiModels([]);
-                    }
                     if (testResult) {
                       setTestResults((prev) => {
                         const next = { ...prev };
@@ -1185,25 +1254,38 @@ export const AiDirectorPanel: React.FC<AiDirectorPanelProps> = ({
                   >
                     {p.id === 'gemini' ? (
                       <>
-                        <optgroup label="Gemini 4 (Mới nhất)">
-                          {GEMINI_4_MODELS.map((m) => (
-                            <option key={m} value={m}>
-                              {GEMINI_MODEL_LABELS[m] || m}
-                            </option>
-                          ))}
-                        </optgroup>
-                        <optgroup label="Gemini 3.x">
-                          {GEMINI_3_MODELS.map((m) => (
-                            <option key={m} value={m}>
-                              {GEMINI_MODEL_LABELS[m] || m}
-                            </option>
-                          ))}
-                        </optgroup>
-                        {extraLiveGeminiModels.length > 0 && (
-                          <optgroup label="Model khác (Live)">
-                            {extraLiveGeminiModels.map((m) => (
+                        {verifiedGeminiModels.length > 0 && (
+                          <optgroup label="✓ Đã xác minh trên Key của bạn">
+                            {verifiedGeminiModels.map((m) => (
                               <option key={m} value={m}>
-                                {m}
+                                ✓ {GEMINI_MODEL_LABELS[m] || m}
+                              </option>
+                            ))}
+                          </optgroup>
+                        )}
+                        {remainingGemini4.length > 0 && (
+                          <optgroup label="Gemini 4 (Mới nhất)">
+                            {remainingGemini4.map((m) => (
+                              <option key={m} value={m}>
+                                {GEMINI_MODEL_LABELS[m] || m}
+                              </option>
+                            ))}
+                          </optgroup>
+                        )}
+                        {remainingGemini3.length > 0 && (
+                          <optgroup label="Gemini 3.x">
+                            {remainingGemini3.map((m) => (
+                              <option key={m} value={m}>
+                                {GEMINI_MODEL_LABELS[m] || m}
+                              </option>
+                            ))}
+                          </optgroup>
+                        )}
+                        {extraCurrentGemini.length > 0 && (
+                          <optgroup label="Model khác">
+                            {extraCurrentGemini.map((m) => (
+                              <option key={m} value={m}>
+                                {GEMINI_MODEL_LABELS[m] || m}
                               </option>
                             ))}
                           </optgroup>
@@ -1233,20 +1315,36 @@ export const AiDirectorPanel: React.FC<AiDirectorPanelProps> = ({
                     )}
                   </button>
                 </div>
-                {testResult && (
+                {bannerMessage && (
                   <div
-                    className={`flex items-start gap-1.5 text-[10.5px] leading-snug rounded px-2 py-1 border ${
-                      testResult.ok
+                    className={`flex items-center justify-between gap-2 flex-wrap text-[10.5px] leading-snug rounded px-2 py-1 border ${
+                      bannerOk
                         ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
                         : 'bg-rose-500/10 border-rose-500/30 text-rose-300'
                     }`}
                   >
-                    {testResult.ok ? (
-                      <CheckCircle2 className="w-3.5 h-3.5 shrink-0 mt-0.5 text-emerald-400" />
-                    ) : (
-                      <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-rose-400" />
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      {bannerOk ? (
+                        <CheckCircle2 className="w-3.5 h-3.5 shrink-0 text-emerald-400" />
+                      ) : (
+                        <AlertCircle className="w-3.5 h-3.5 shrink-0 text-rose-400" />
+                      )}
+                      <span className="break-words">{bannerMessage}</span>
+                    </div>
+                    {bannerOk && bannerWorkingModel && bannerWorkingModel !== currentModel && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          commitVault({
+                            ...vault,
+                            models: { ...vault.models, [p.id]: bannerWorkingModel },
+                          })
+                        }
+                        className="shrink-0 px-2 py-0.5 rounded-full bg-emerald-500/20 hover:bg-emerald-500/35 border border-emerald-400/50 text-emerald-200 font-semibold text-[10px] cursor-pointer transition-colors"
+                      >
+                        Dùng {bannerWorkingModel}
+                      </button>
                     )}
-                    <span className="break-words">{testResult.message}</span>
                   </div>
                 )}
                 {p.id === 'custom' && (

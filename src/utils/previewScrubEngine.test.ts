@@ -13,6 +13,8 @@ import {
   computeTightLayerBoundingBox,
   applyInteractiveCropDrag,
   applyInteractiveCropPreset,
+  computeViewportScrollbarMetrics,
+  scrollbarThumbDeltaToOffset,
 } from './previewScrubEngine';
 
 test('computeSafeVideoSeekTarget clamps near end-of-video to avoid EOF decoder stall', () => {
@@ -224,4 +226,40 @@ test('applyInteractiveCropDrag & applyInteractiveCropPreset support free, locked
   });
   assert.ok(Math.abs(dragged.cropRight - 25) < 0.2);
   assert.ok(Math.abs(dragged.cropBottom - 25) < 0.2);
+});
+
+test('computeViewportScrollbarMetrics and scrollbarThumbDeltaToOffset map pan bar drags accurately', () => {
+  const fitScrollbars = computeViewportScrollbarMetrics({
+    frameWidthPx: 640,
+    frameHeightPx: 360,
+    stageWidthPx: 720,
+    stageHeightPx: 420,
+    viewScale: 1,
+    viewOffsetX: 0,
+    viewOffsetY: 0,
+  });
+  assert.equal(fitScrollbars.horizontal.visible, false);
+  assert.equal(fitScrollbars.vertical.visible, false);
+
+  const zoomedScrollbars = computeViewportScrollbarMetrics({
+    frameWidthPx: 640,
+    frameHeightPx: 360,
+    stageWidthPx: 720,
+    stageHeightPx: 420,
+    viewScale: 2,
+    viewOffsetX: 0,
+    viewOffsetY: 0,
+  });
+  assert.equal(zoomedScrollbars.horizontal.visible, true);
+  assert.equal(zoomedScrollbars.vertical.visible, true);
+
+  // Dragging horizontal scrollbar thumb right moves viewOffsetX negative (panning to right edge)
+  const pannedX = scrollbarThumbDeltaToOffset({
+    startOffsetPx: 0,
+    deltaTrackPx: 100,
+    trackLengthPx: 500,
+    thumbRatio: zoomedScrollbars.horizontal.thumbRatio,
+    maxOffsetPx: zoomedScrollbars.horizontal.maxOffsetPx,
+  });
+  assert.ok(pannedX < 0);
 });

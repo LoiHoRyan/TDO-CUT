@@ -3928,8 +3928,13 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
                             onDrop={(e) => handleDropOnTrack(e, tIdx, clip.id)}
                             onMouseDown={(e) => startClipDragOrSelect(e, clip, isLocked)}
                             onDoubleClick={(e) => startClipDoubleClickPickup(e, clip, isLocked)}
-                            style={{ left: `${leftPx}px`, width: `${widthPx}px` }}
-                            className={`group absolute top-0.5 bottom-0.5 rounded-xs px-2 flex items-center overflow-hidden select-none ${
+                            style={{
+                              left: `${leftPx}px`,
+                              width: `${widthPx}px`,
+                              paddingLeft: widthPx >= 24 ? '6px' : widthPx >= 10 ? '2px' : '0px',
+                              paddingRight: widthPx >= 24 ? '6px' : widthPx >= 10 ? '2px' : '0px',
+                            }}
+                            className={`group absolute top-0.5 bottom-0.5 rounded-xs flex items-center overflow-hidden select-none ${
                               isBeingFloated ? 'opacity-0 pointer-events-none' : ''
                             } ${
                               toolMode === 'razor'

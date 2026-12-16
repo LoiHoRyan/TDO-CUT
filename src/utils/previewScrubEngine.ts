@@ -606,3 +606,68 @@ export function applyInteractiveCropPreset(
   const padTB = Number(Math.max(0, Math.min(42, ((1 - keepH) / 2) * 100)).toFixed(1));
   return { cropLeft: 0, cropTop: padTB, cropRight: 0, cropBottom: padTB };
 }
+
+export interface ViewportScrollbarAxisMetrics {
+  visible: boolean;
+  thumbRatio: number;
+  thumbStartRatio: number;
+  maxOffsetPx: number;
+}
+
+export interface ViewportScrollbarMetrics {
+  horizontal: ViewportScrollbarAxisMetrics;
+  vertical: ViewportScrollbarAxisMetrics;
+}
+
+export function computeViewportScrollbarMetrics(opts: {
+  frameWidthPx: number;
+  frameHeightPx: number;
+  stageWidthPx: number;
+  stageHeightPx: number;
+  viewScale: number;
+  viewOffsetX: number;
+  viewOffsetY: number;
+}): ViewportScrollbarMetrics {
+  const scaledW = Math.max(1, opts.frameWidthPx * opts.viewScale);
+  const scaledH = Math.max(1, opts.frameHeightPx * opts.viewScale);
+  const safeStageW = Math.max(1, opts.stageWidthPx);
+  const safeStageH = Math.max(1, opts.stageHeightPx);
+
+  const computeAxis = (scaledSize: number, stageSize: number, currentOffset: number): ViewportScrollbarAxisMetrics => {
+    const isZoomedOrOverflowing = opts.viewScale > 1.02 || scaledSize > stageSize * 0.96 || Math.abs(currentOffset) > 2;
+    const maxOffsetPx = Math.max(80, scaledSize * 0.5 + stageSize * 0.35);
+    if (!isZoomedOrOverflowing) {
+      return { visible: false, thumbRatio: 1, thumbStartRatio: 0, maxOffsetPx };
+    }
+    const totalScrollSpan = scaledSize + maxOffsetPx;
+    const thumbRatio = Number(Math.max(0.14, Math.min(0.85, stageSize / Math.max(stageSize + 40, totalScrollSpan))).toFixed(4));
+    const maxStart = Math.max(0.01, 1 - thumbRatio);
+    // Moving thumb right (progress -> 1) shifts viewOffset negatively to reveal the right side of the zoomed canvas
+    const normalizedProgress = Math.max(0, Math.min(1, (-currentOffset + maxOffsetPx) / (2 * maxOffsetPx)));
+    const thumbStartRatio = Number((normalizedProgress * maxStart).toFixed(4));
+    return {
+      visible: true,
+      thumbRatio,
+      thumbStartRatio,
+      maxOffsetPx: Number(maxOffsetPx.toFixed(2)),
+    };
+  };
+
+  return {
+    horizontal: computeAxis(scaledW, safeStageW, opts.viewOffsetX),
+    vertical: computeAxis(scaledH, safeStageH, opts.viewOffsetY),
+  };
+}
+
+export function scrollbarThumbDeltaToOffset(opts: {
+  startOffsetPx: number;
+  deltaTrackPx: number;
+  trackLengthPx: number;
+  thumbRatio: number;
+  maxOffsetPx: number;
+}): number {
+  const scrollableTrackPx = Math.max(12, opts.trackLengthPx * (1 - opts.thumbRatio));
+  const deltaRatio = opts.deltaTrackPx / scrollableTrackPx;
+  const nextOffset = opts.startOffsetPx - deltaRatio * (2 * opts.maxOffsetPx);
+  return Number(Math.max(-opts.maxOffsetPx, Math.min(opts.maxOffsetPx, nextOffset)).toFixed(2));
+}

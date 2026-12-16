@@ -1310,7 +1310,11 @@ export default function App() {
           setActiveProjectId(activeProj.id);
           const resolvedName = resolveDefaultProjectTitle(activeProj.name, language);
           setProjectName(resolvedName);
-          setAspectRatio((activeProj.aspectRatio as AspectRatioOption) || '16:9');
+          setAspectRatio(
+            (activeProj.clips?.length ?? 0) === 0 && activeProj.aspectRatio === '16:9'
+              ? 'original'
+              : ((activeProj.aspectRatio as AspectRatioOption) || 'original')
+          );
           if (Array.isArray(activeProj.metadata?.tacks)) {
             setTacks(activeProj.metadata.tacks as TimelineTack[]);
           } else {
@@ -2905,7 +2909,7 @@ export default function App() {
           name: newName,
           createdAt: new Date().toISOString(),
           updatedAt: new Date().toISOString(),
-          aspectRatio: '16:9',
+          aspectRatio: 'original',
           durationSec: 0,
           clips: [],
           version: 1,
@@ -2913,7 +2917,7 @@ export default function App() {
         saveProject(newProj).then(() => refreshStorageStats()).catch(() => {});
         setActiveProjectId(newId);
         setProjectName(newName);
-        setAspectRatio('16:9');
+        setAspectRatio('original');
         setClips([]);
         setMediaCards([]);
         setMarkers([]);
@@ -3963,7 +3967,8 @@ export default function App() {
     // Keep 'original' aspect ratio dynamically resolved by first Track 0 video unless user selects a fixed preset
     const hasExistingTrack0Video = clipsRef.current.some((c) => c.trackIndex === 0 && !c.disabled);
     if (!hasExistingTrack0Video && firstVideoItem?.nativeAspectRatio && aspectRatio !== 'original') {
-      // Only lock aspect ratio automatically if already following an explicit preset; 'original' preserves native ratio per project
+      // Auto-sync new/empty project frame to the first added video's native aspect ratio
+      setAspectRatio('original');
     }
 
     setMediaCards((prev) => [...newMediaItems, ...prev]);
@@ -6187,6 +6192,11 @@ export default function App() {
       } as TimelineClip);
     });
 
+    const hadTrack0Before = clips.some((c) => c.trackIndex === 0 && !c.disabled);
+    const firstPushedVisual = newClips.find((c) => c.trackIndex === 0);
+    if (!hadTrack0Before && firstPushedVisual && !aspectRatio) {
+      setAspectRatio('original');
+    }
     commitClips((prev) => {
       const next = [...prev, ...newClips];
       const vCount = next.filter((c) => c.trackIndex === 0).length;
@@ -6923,7 +6933,7 @@ export default function App() {
                       name: newName,
                       createdAt: new Date().toISOString(),
                       updatedAt: new Date().toISOString(),
-                      aspectRatio: '16:9',
+                      aspectRatio: 'original',
                       durationSec: 0,
                       clips: [],
                       version: 1,
@@ -6931,7 +6941,7 @@ export default function App() {
                     saveProject(newProj).then(() => refreshStorageStats()).catch(() => {});
                     setActiveProjectId(newId);
                     setProjectName(newName);
-                    setAspectRatio('16:9');
+                    setAspectRatio('original');
                     setClips([]);
                     setMediaCards([]);
                     setMarkers([]);
@@ -7443,13 +7453,21 @@ export default function App() {
             title="Mở AI Agent điều khiển Timeline, Tacks, Timeline Diff, Motif & API Key"
             className={`flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold rounded border transition-all cursor-pointer ${
               isAiDirectorOpen || stagedProposal?.diff?.hasChanges
-                ? 'bg-[#7C3AED]/20 border-[#A78BFA] text-[#DDD6FE]'
+                ? themeMode === 'light'
+                  ? 'bg-[#7C3AED] border-[#6D28D9] text-white shadow-xs'
+                  : 'bg-[#7C3AED]/20 border-[#A78BFA] text-[#DDD6FE]'
                 : themeMode === 'light'
                 ? 'bg-[#F1F5F9] hover:bg-[#E2E8F0] text-[#0F172A] border-[#CBD5E1]'
                 : 'bg-[#1E2028] hover:bg-[#262832] text-[#E4E4E7] border-[#2E313C]'
             }`}
           >
-            <Bot className="w-3.5 h-3.5 text-[#00CAE0]" />
+            <Bot
+              className={`w-3.5 h-3.5 ${
+                (isAiDirectorOpen || stagedProposal?.diff?.hasChanges) && themeMode === 'light'
+                  ? 'text-white'
+                  : 'text-[#00CAE0]'
+              }`}
+            />
             <span className="hidden sm:inline">AI Agent &amp; Motif</span>
             {(stagedProposal?.diff?.entries?.length || tacks.filter((t) => t.status === 'pending').length) > 0 && (
               <span className="px-1 py-0.2 rounded-full bg-amber-400 text-black font-mono text-[9.5px] font-bold">
@@ -7502,7 +7520,7 @@ export default function App() {
               name: newName,
               createdAt: new Date().toISOString(),
               updatedAt: new Date().toISOString(),
-              aspectRatio: '16:9',
+              aspectRatio: 'original',
               durationSec: 0,
               clips: [],
               version: 1,
@@ -7510,7 +7528,7 @@ export default function App() {
             saveProject(newProj).then(() => refreshStorageStats()).catch(() => {});
             setActiveProjectId(newId);
             setProjectName(newName);
-            setAspectRatio('16:9');
+            setAspectRatio('original');
             setClips([]);
             setMediaCards([]);
             setMarkers([]);
@@ -7575,7 +7593,11 @@ export default function App() {
             setTextSubTab('basic');
             setPlayheadSec(0);
             setProjectName(sub.name);
-            setAspectRatio((sub.aspectRatio as AspectRatioOption) || '16:9');
+            setAspectRatio(
+              (sub.clips?.length ?? 0) === 0 && sub.aspectRatio === '16:9'
+                ? 'original'
+                : ((sub.aspectRatio as AspectRatioOption) || 'original')
+            );
             setActiveView('workstation');
             showToast(
               language === 'en'
@@ -16381,6 +16403,7 @@ export default function App() {
           onChangeTacks={setTacks}
           onJumpToTime={(sec) => setPlayheadSec(sec)}
           projectAspectRatio={aspectRatio}
+          themeMode={themeMode}
           onInsertGeneratedImage={(dataUrl, label) => {
             const cleanName = `${label.replace(/[^\w\s-]/g, '').trim() || 'AI_Image'}.png`;
             const nowId = Date.now();

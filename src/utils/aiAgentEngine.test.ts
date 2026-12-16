@@ -571,7 +571,141 @@ test('api/ai-proxy redirects gemini-4-argon -> gemini-4-carbon and supports full
     assert.equal(oaiOut.status, 200);
     assert.equal(oaiOut.json.ok, true);
     assert.equal(oaiOut.json.model, 'gpt-image-1');
+
+    // 4. Gemini chat in api/ai-proxy jumps IMMEDIATELY on first 404 to discoverServerGeminiModels without probing dead preview IDs
+    const fastProxyUrls: string[] = [];
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = String(input);
+      fastProxyUrls.push(url);
+      if (url.includes('/v1beta/models?key=')) {
+        return new Response(
+          JSON.stringify({
+            models: [
+              { name: 'models/gemini-2.5-flash', supportedGenerationMethods: ['generateContent'] },
+              { name: 'models/gemini-2.5-flash-lite', supportedGenerationMethods: ['generateContent'] },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url.includes('/models/gemini-2.5-flash:generateContent')) {
+        return new Response(
+          JSON.stringify({ candidates: [{ content: { parts: [{ text: 'Fast proxy 2.5 OK' }] } }] }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response(JSON.stringify({ error: { message: 'Model not found' } }), { status: 404 });
+    }) as typeof fetch;
+
+    const fastProxyOut = await invokeProxy({
+      action: 'chat',
+      provider: 'gemini',
+      apiKey: 'AQ.FastProxyKey',
+      model: 'gemini-4-hydrogen',
+      userPrompt: 'Hi',
+    });
+    assert.equal(fastProxyOut.status, 200);
+    assert.equal(fastProxyOut.json.ok, true);
+    assert.equal(fastProxyOut.json.model, 'gemini-2.5-flash');
+    assert.deepEqual(fastProxyOut.json.discoveredModels, ['gemini-2.5-flash', 'gemini-2.5-flash-lite']);
+    const proxyGenCalls = fastProxyUrls.filter((u) => u.includes(':generateContent'));
+    assert.equal(proxyGenCalls.length, 2, `Expected fast jump (2 generateContent calls), got ${proxyGenCalls.length}`);
+    assert.ok(!fastProxyUrls.some((u) => u.includes('gemini-4-neon') || u.includes('gemini-3.8-flash')));
   } finally {
     globalThis.fetch = origFetch;
+  }
+});
+
+test('fast-connect persists workingModels + discoveredGeminiModels and skips dead preview cascade on first 404', async () => {
+  const origFetch = globalThis.fetch;
+  const origDesc = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  const store = new Map<string, string>();
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    value: {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => store.set(k, String(v)),
+      removeItem: (k: string) => store.delete(k),
+    },
+  });
+
+  const pingUrls: string[] = [];
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = String(input);
+    pingUrls.push(url);
+    if (url.includes('/v1beta/models?key=AQ.FastPublicKey')) {
+      return new Response(
+        JSON.stringify({
+          models: [
+            { name: 'models/gemini-2.5-flash-image', supportedGenerationMethods: ['generateContent'] },
+            { name: 'models/gemini-2.5-flash', supportedGenerationMethods: ['generateContent'] },
+            { name: 'models/gemini-2.5-flash-lite', supportedGenerationMethods: ['generateContent'] },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (url.includes('/models/gemini-2.5-flash:generateContent')) {
+      return new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              content: {
+                parts: [{ text: JSON.stringify({ replyText: 'Phản hồi nhanh 2.5 Flash', toolCalls: [] }) }],
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    return new Response(JSON.stringify({ error: { message: 'Model not found' } }), {
+      status: 404,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  }) as typeof fetch;
+
+  try {
+    saveAiVaultConfig({
+      activeProvider: 'gemini',
+      keys: { gemini: 'AQ.FastPublicKey' },
+      models: { gemini: 'gemini-4-hydrogen' },
+    });
+
+    const testRes = await testAiProviderConnection('gemini', 'AQ.FastPublicKey', 'gemini-4-hydrogen');
+    assert.equal(testRes.ok, true);
+    assert.equal(testRes.workingModel, 'gemini-2.5-flash');
+    assert.equal(testRes.message, '✓ Hoạt động: gemini-2.5-flash');
+    assert.deepEqual(testRes.discoveredModels, ['gemini-2.5-flash', 'gemini-2.5-flash-lite']);
+
+    // Only 2 generateContent calls (gemini-4-hydrogen 404 -> immediate jump to gemini-2.5-flash)
+    const testGenCalls = pingUrls.filter((u) => u.includes(':generateContent'));
+    assert.equal(testGenCalls.length, 2, `Expected 2 generateContent probes, got ${testGenCalls.length}`);
+    assert.ok(!pingUrls.some((u) => u.includes('gemini-4-neon') || u.includes('gemini-3.8-flash')));
+
+    // Persisted vault stores workingModels.gemini & discoveredGeminiModels while keeping user's models.gemini sticky
+    const persisted = loadAiVaultConfig();
+    assert.equal(persisted.models.gemini, 'gemini-4-hydrogen');
+    assert.equal(persisted.workingModels?.gemini, 'gemini-2.5-flash');
+    assert.deepEqual(persisted.discoveredGeminiModels, ['gemini-2.5-flash', 'gemini-2.5-flash-lite']);
+
+    // Subsequent runAiDirectorAgent uses persisted workingModels.gemini immediately on first 404
+    const beforeAgentCount = pingUrls.length;
+    const clips = [createDefaultClip({ id: 'v1', name: 'Intro', trackIndex: 0, startTime: 0, duration: 5 })];
+    const agentRes = await runAiDirectorAgent('Xin chào', clips, [], persisted, 0);
+    assert.equal(agentRes.providerUsed, 'Gemini (gemini-2.5-flash)');
+    assert.equal(agentRes.replyText, 'Phản hồi nhanh 2.5 Flash');
+
+    const agentUrls = pingUrls.slice(beforeAgentCount);
+    const agentGenCalls = agentUrls.filter((u) => u.includes(':generateContent'));
+    assert.equal(agentGenCalls.length, 2, `Expected 2 agent calls (selected -> workingModel), got ${agentGenCalls.length}`);
+    assert.ok(!agentUrls.some((u) => u.includes('gemini-4-neon') || u.includes('gemini-3.8-flash')));
+  } finally {
+    globalThis.fetch = origFetch;
+    if (origDesc) {
+      Object.defineProperty(globalThis, 'localStorage', origDesc);
+    } else {
+      delete (globalThis as any).localStorage;
+    }
   }
 });

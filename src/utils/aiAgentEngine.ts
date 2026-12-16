@@ -139,10 +139,24 @@ export const AI_PROVIDER_CATALOG: AiProviderMeta[] = [
   },
 ];
 
+function isRetiredGeminiModel(raw?: string): boolean {
+  const id = String(raw || '')
+    .trim()
+    .replace(/^models\//i, '');
+  return (
+    !id ||
+    /^gemini-(?:2\.0|1\.5|1\.0)-/i.test(id) ||
+    /^gemini-pro$/i.test(id) ||
+    /^gemini-4-argon(?:$|[-_])/i.test(id)
+  );
+}
+
 export interface AiVaultConfig {
   activeProvider: AiProviderId;
   keys: Partial<Record<AiProviderId, string>>;
   models: Partial<Record<AiProviderId, string>>;
+  workingModels?: Partial<Record<AiProviderId, string>>;
+  discoveredGeminiModels?: string[];
   customBaseUrl?: string;
 }
 
@@ -153,6 +167,8 @@ export function loadAiVaultConfig(): AiVaultConfig {
     activeProvider: 'gemini',
     keys: {},
     models: {},
+    workingModels: {},
+    discoveredGeminiModels: [],
     customBaseUrl: 'http://localhost:11434/v1',
   };
   try {
@@ -165,10 +181,33 @@ export function loadAiVaultConfig(): AiVaultConfig {
     if (typeof rawModels.gemini === 'string' && rawModels.gemini.trim()) {
       rawModels.gemini = normalizeGeminiModelId(rawModels.gemini) || 'gemini-4-hydrogen';
     }
+    const rawWorkingModels: Partial<Record<AiProviderId, string>> =
+      parsed?.workingModels && typeof parsed.workingModels === 'object'
+        ? { ...parsed.workingModels }
+        : {};
+    if (typeof rawWorkingModels.gemini === 'string' && rawWorkingModels.gemini.trim()) {
+      const cleanWorking = rawWorkingModels.gemini.trim().replace(/^models\//i, '');
+      if (isRetiredGeminiModel(cleanWorking)) {
+        delete rawWorkingModels.gemini;
+      } else {
+        rawWorkingModels.gemini = normalizeGeminiModelId(cleanWorking) || undefined;
+      }
+    }
+    const rawDiscovered: string[] = Array.isArray(parsed?.discoveredGeminiModels)
+      ? Array.from(
+          new Set<string>(
+            parsed.discoveredGeminiModels
+              .map((m: unknown) => String(m || '').trim().replace(/^models\//i, ''))
+              .filter((m: string) => Boolean(m) && !isRetiredGeminiModel(m))
+          )
+        )
+      : [];
     return {
       activeProvider: parsed?.activeProvider || 'gemini',
       keys: parsed?.keys && typeof parsed.keys === 'object' ? parsed.keys : {},
       models: rawModels,
+      workingModels: rawWorkingModels,
+      discoveredGeminiModels: rawDiscovered,
       customBaseUrl:
         typeof parsed?.customBaseUrl === 'string' && parsed.customBaseUrl.trim()
           ? parsed.customBaseUrl.trim()
@@ -183,6 +222,65 @@ export function saveAiVaultConfig(cfg: AiVaultConfig): void {
   try {
     if (typeof localStorage === 'undefined') return;
     localStorage.setItem(VAULT_STORAGE_KEY, JSON.stringify(cfg));
+  } catch {
+    // ignore storage limits
+  }
+}
+
+/**
+ * Persists a verified working Gemini model and/or live-discovered Gemini model list
+ * into the stored vault ONLY when the stored Gemini API key matches `apiKey`.
+ * Never overwrites the user's sticky `vault.models.gemini` choice.
+ */
+export function persistGeminiRuntimeDiscovery(
+  apiKey: string,
+  workingModel?: string,
+  discoveredModels?: string[]
+): void {
+  const cleanKey = (apiKey || '').trim();
+  if (!cleanKey) return;
+  try {
+    if (typeof localStorage === 'undefined') return;
+    const current = loadAiVaultConfig();
+    if ((current.keys?.gemini || '').trim() !== cleanKey) return;
+
+    let changed = false;
+    const nextWorking: Partial<Record<AiProviderId, string>> = { ...(current.workingModels || {}) };
+    const rawWorking = String(workingModel || '')
+      .trim()
+      .replace(/^models\//i, '');
+    if (rawWorking && !isRetiredGeminiModel(rawWorking)) {
+      const normalized = normalizeGeminiModelId(rawWorking);
+      if (normalized && nextWorking.gemini !== normalized) {
+        nextWorking.gemini = normalized;
+        changed = true;
+      }
+    }
+
+    let nextDiscovered = Array.isArray(current.discoveredGeminiModels)
+      ? [...current.discoveredGeminiModels]
+      : [];
+    if (Array.isArray(discoveredModels) && discoveredModels.length > 0) {
+      const cleaned = Array.from(
+        new Set<string>(
+          discoveredModels
+            .map((m) => String(m || '').trim().replace(/^models\//i, ''))
+            .filter((m) => Boolean(m) && !isRetiredGeminiModel(m))
+        )
+      );
+      if (cleaned.length > 0 && JSON.stringify(cleaned) !== JSON.stringify(nextDiscovered)) {
+        nextDiscovered = cleaned;
+        changed = true;
+      }
+    }
+
+    if (changed) {
+      saveAiVaultConfig({
+        ...current,
+        workingModels: nextWorking,
+        discoveredGeminiModels: nextDiscovered,
+      });
+    }
   } catch {
     // ignore storage limits
   }
@@ -729,7 +827,7 @@ export async function discoverLiveGeminiModels(apiKey: string): Promise<string[]
       `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(cleanKey)}`,
       {
         method: 'GET',
-        signal: AbortSignal.timeout(8000),
+        signal: AbortSignal.timeout(4000),
       }
     );
     if (!resp.ok) return [];
@@ -742,9 +840,10 @@ export async function discoverLiveGeminiModels(apiKey: string): Promise<string[]
         if (!methods.includes('generateContent')) return false;
         const id = String(m?.name || '').trim().replace(/^models\//i, '');
         if (!id) return false;
-        if (/embedding|imagen|veo|tts|aqa|bison|gecko/i.test(id)) return false;
-        if (/^gemini-4-argon(?:$|[-_])/i.test(id)) return false;
-        if (/^gemini-(?:2\.0|1\.5|1\.0)-/i.test(id) || /^gemini-pro$/i.test(id)) return false;
+        if (/embedding|imagen|veo|tts|aqa|bison|gecko|image-generation|native-audio|lyria|-image(?:$|[-_])/i.test(id)) {
+          return false;
+        }
+        if (isRetiredGeminiModel(id)) return false;
         return true;
       })
       .map((m: any) => String(m.name).trim().replace(/^models\//i, ''));
@@ -752,7 +851,10 @@ export async function discoverLiveGeminiModels(apiKey: string): Promise<string[]
     const sorted = Array.from(new Set<string>(names)).sort(
       (a, b) => scoreDiscoveredGeminiModel(b) - scoreDiscoveredGeminiModel(a)
     );
-    if (sorted.length > 0) geminiLiveModelsCache.set(cleanKey, sorted);
+    if (sorted.length > 0) {
+      geminiLiveModelsCache.set(cleanKey, sorted);
+      persistGeminiRuntimeDiscovery(cleanKey, undefined, sorted);
+    }
     return sorted;
   } catch {
     return [];
@@ -779,10 +881,22 @@ export async function testAiProviderConnection(
 
   if (provider === 'gemini') {
     const startModel = normalizeGeminiModelId(requestedModel) || 'gemini-4-hydrogen';
-    const candidates = Array.from(new Set([startModel, ...GEMINI_MODEL_CASCADE]));
+    const storedVault = loadAiVaultConfig();
+    const vaultKeyMatches = (storedVault.keys?.gemini || '').trim() === cleanKey;
+    const knownWorking = vaultKeyMatches ? normalizeGeminiModelId(storedVault.workingModels?.gemini) : '';
+    const vaultDiscovered =
+      vaultKeyMatches && Array.isArray(storedVault.discoveredGeminiModels)
+        ? storedVault.discoveredGeminiModels.filter((m) => Boolean(m) && !isRetiredGeminiModel(m))
+        : [];
+
     let primaryError = '';
     let lastError = 'Không thể kết nối Gemini API';
-    let saw404 = false;
+    let consecutiveTimeouts = 0;
+    const startedAt = Date.now();
+    const tried = new Set<string>();
+
+    // Discover real models supported by this API key in parallel (fast 4000ms timeout)
+    const discoveryPromise = discoverLiveGeminiModels(cleanKey);
 
     const tryGeminiPing = async (candidateModel: string) => {
       const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
@@ -795,71 +909,95 @@ export async function testAiProviderConnection(
           contents: [{ role: 'user', parts: [{ text: 'Ping. Reply OK.' }] }],
           generationConfig: { maxOutputTokens: 8, temperature: 0 },
         }),
-        signal: AbortSignal.timeout(15000),
+        signal: AbortSignal.timeout(4500),
       });
       const data: any = await resp.json().catch(() => null);
       return { resp, data };
     };
 
-    for (let i = 0; i < candidates.length; i++) {
-      const candidateModel = candidates[i];
+    const probeCandidate = async (
+      candidateModel: string
+    ): Promise<{ hit?: AiConnectionTestResult; fatal?: AiConnectionTestResult }> => {
+      if (!candidateModel || tried.has(candidateModel)) return {};
+      tried.add(candidateModel);
       try {
         const { resp, data } = await tryGeminiPing(candidateModel);
+        consecutiveTimeouts = 0;
         if (resp.ok) {
+          const discoveredModels = await discoveryPromise;
+          const mergedDiscovered = Array.from(
+            new Set([
+              ...(discoveredModels.length > 0 ? discoveredModels : vaultDiscovered),
+              candidateModel,
+            ])
+          ).filter((m) => Boolean(m) && !isRetiredGeminiModel(m));
+          persistGeminiRuntimeDiscovery(cleanKey, candidateModel, mergedDiscovered);
           return {
-            ok: true,
-            workingModel: candidateModel,
-            message: `OK (${candidateModel})`,
+            hit: {
+              ok: true,
+              workingModel: candidateModel,
+              ...(discoveredModels.length > 0 ? { discoveredModels } : {}),
+              message: `✓ Hoạt động: ${candidateModel}`,
+            },
           };
         }
         const apiMsg = data?.error?.message || '';
         const errMsg = `Gemini HTTP ${resp.status}${apiMsg ? `: ${apiMsg}` : ''}`;
         if (!primaryError) primaryError = errMsg;
         lastError = errMsg;
-        if (resp.status === 404) saw404 = true;
         if (resp.status === 404 || resp.status === 429 || resp.status === 503) {
-          continue;
+          return {};
         }
-        return { ok: false, message: primaryError || lastError };
+        const discoveredModels = await discoveryPromise;
+        if (discoveredModels.length > 0) {
+          persistGeminiRuntimeDiscovery(cleanKey, undefined, discoveredModels);
+        }
+        return {
+          fatal: {
+            ok: false,
+            ...(discoveredModels.length > 0 ? { discoveredModels } : {}),
+            message: primaryError || lastError,
+          },
+        };
       } catch (err: any) {
         const netMsg = err?.message || 'Lỗi mạng khi gọi Gemini API';
         if (!primaryError) primaryError = netMsg;
         lastError = netMsg;
-      }
-    }
-
-    if (saw404) {
-      const discoveredModels = await discoverLiveGeminiModels(cleanKey);
-      const rescueCandidates = discoveredModels.filter((m) => !candidates.includes(m)).slice(0, 4);
-      for (const rescueModel of rescueCandidates) {
-        try {
-          const { resp, data } = await tryGeminiPing(rescueModel);
-          if (resp.ok) {
-            return {
-              ok: true,
-              workingModel: rescueModel,
-              discoveredModels,
-              message: `OK (${rescueModel})`,
-            };
-          }
-          const apiMsg = data?.error?.message || '';
-          const errMsg = `Gemini HTTP ${resp.status}${apiMsg ? `: ${apiMsg}` : ''}`;
-          if (!primaryError) primaryError = errMsg;
-          lastError = errMsg;
-          if (resp.status !== 404 && resp.status !== 429 && resp.status !== 503) {
-            return {
-              ok: false,
-              discoveredModels,
-              message: primaryError || lastError,
-            };
-          }
-        } catch (err: any) {
-          lastError = err?.message || lastError;
+        if (/timed out|abort|timeout/i.test(netMsg)) {
+          consecutiveTimeouts++;
         }
+        return {};
       }
+    };
+
+    // 1. Try selected model first (fast 4500ms timeout)
+    const primaryAttempt = await probeCandidate(startModel);
+    if (primaryAttempt.hit) return primaryAttempt.hit;
+    if (primaryAttempt.fatal) return primaryAttempt.fatal;
+
+    // 2. Immediately prioritize live-discovered models & previously verified working model before static preview IDs
+    const discoveredModels = await discoveryPromise;
+    if (discoveredModels.length > 0) {
+      persistGeminiRuntimeDiscovery(cleanKey, undefined, discoveredModels);
     }
 
-    // Server-side proxy rescue when browser direct connection to Google stalls/times out
+    const fastFallbackQueue = Array.from(
+      new Set([
+        ...(knownWorking ? [knownWorking] : []),
+        ...discoveredModels.slice(0, 4),
+        ...vaultDiscovered.slice(0, 4),
+        ...GEMINI_MODEL_CASCADE,
+      ])
+    ).filter((m) => Boolean(m) && !tried.has(m));
+
+    for (const candidateModel of fastFallbackQueue) {
+      if (consecutiveTimeouts >= 2 || Date.now() - startedAt > 16000) break;
+      const attempt = await probeCandidate(candidateModel);
+      if (attempt.hit) return attempt.hit;
+      if (attempt.fatal) return attempt.fatal;
+    }
+
+    // 3. Server-side proxy rescue when browser direct connection to Google stalls/times out
     if (typeof window !== 'undefined') {
       try {
         const proxyResp = await fetch('/api/ai-proxy', {
@@ -869,18 +1007,25 @@ export async function testAiProviderConnection(
             provider: 'gemini',
             apiKey: cleanKey,
             model: startModel,
+            ...(knownWorking ? { workingModel: knownWorking } : {}),
+            ...(discoveredModels.length > 0 ? { discoveredModels } : {}),
             systemPrompt: 'Reply OK only.',
             userPrompt: 'Ping',
           }),
-          signal: AbortSignal.timeout(25000),
+          signal: AbortSignal.timeout(18000),
         });
         const pj: any = await proxyResp.json().catch(() => null);
         if (proxyResp.ok && pj?.ok) {
+          const resolvedModel = pj.model || startModel;
+          const resolvedDiscovered = Array.isArray(pj.discoveredModels)
+            ? pj.discoveredModels
+            : discoveredModels;
+          persistGeminiRuntimeDiscovery(cleanKey, resolvedModel, resolvedDiscovered);
           return {
             ok: true,
-            workingModel: pj.model || startModel,
-            discoveredModels: pj.discoveredModels,
-            message: `OK (${pj.model || startModel})`,
+            workingModel: resolvedModel,
+            ...(resolvedDiscovered.length > 0 ? { discoveredModels: resolvedDiscovered } : {}),
+            message: `✓ Hoạt động: ${resolvedModel}`,
           };
         }
         if (pj?.error && !primaryError) primaryError = pj.error;
@@ -889,7 +1034,11 @@ export async function testAiProviderConnection(
       }
     }
 
-    return { ok: false, message: primaryError || lastError };
+    return {
+      ok: false,
+      ...(discoveredModels.length > 0 ? { discoveredModels } : {}),
+      message: primaryError || lastError,
+    };
   }
 
   const baseUrl = (provider === 'custom' ? customBaseUrl : providerMeta.defaultBaseUrl) || providerMeta.defaultBaseUrl;
@@ -1018,13 +1167,37 @@ Current timeline: ${buildTimelineSummaryForPrompt(clips, tacks)}${recentContext 
 
   try {
     if (provider === 'gemini') {
-      const cachedLive = geminiLiveModelsCache.get(apiKey) || [];
-      const candidates = Array.from(new Set([...cachedLive.slice(0, 2), model, ...GEMINI_MODEL_CASCADE]));
+      const storedVault = loadAiVaultConfig();
+      const storedMatchesKey = (storedVault.keys?.gemini || '').trim() === apiKey;
+      const workingModelHint = normalizeGeminiModelId(
+        vault.workingModels?.gemini || (storedMatchesKey ? storedVault.workingModels?.gemini : '')
+      );
+      const vaultDiscovered = Array.from(
+        new Set([
+          ...(Array.isArray(vault.discoveredGeminiModels) ? vault.discoveredGeminiModels : []),
+          ...(storedMatchesKey && Array.isArray(storedVault.discoveredGeminiModels)
+            ? storedVault.discoveredGeminiModels
+            : []),
+          ...(geminiLiveModelsCache.get(apiKey) || []),
+        ])
+      )
+        .map((m) => normalizeGeminiModelId(m))
+        .filter((m) => Boolean(m) && !isRetiredGeminiModel(m));
+
+      const verifiedSet = new Set<string>([
+        ...(workingModelHint ? [workingModelHint] : []),
+        ...vaultDiscovered,
+      ]);
+
       let primaryError = '';
       let lastGeminiError = 'Gemini API error';
       let saw404 = false;
+      let consecutiveTimeouts = 0;
+      const tried = new Set<string>();
+      const startedAt = Date.now();
+      let liveDiscoveredModels: string[] = [...vaultDiscovered];
 
-      const callGeminiAgent = async (candidateModel: string) => {
+      const callGeminiAgent = async (candidateModel: string, timeoutMs: number) => {
         const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
           candidateModel
         )}:generateContent?key=${encodeURIComponent(apiKey)}`;
@@ -1035,16 +1208,21 @@ Current timeline: ${buildTimelineSummaryForPrompt(clips, tacks)}${recentContext 
             contents: [{ role: 'user', parts: [{ text: `${systemInstruction}\n\nUser request: ${prompt}` }] }],
             generationConfig: { temperature: 0.3, responseMimeType: 'application/json' },
           }),
-          signal: AbortSignal.timeout(18000),
+          signal: AbortSignal.timeout(timeoutMs),
         });
         const data: any = await resp.json().catch(() => null);
         return { resp, data };
       };
 
-      for (let i = 0; i < candidates.length; i++) {
-        const candidateModel = candidates[i];
+      const attemptCandidate = async (
+        candidateModel: string,
+        timeoutMs: number
+      ): Promise<AgentProposalResult | null> => {
+        if (!candidateModel || tried.has(candidateModel)) return null;
+        tried.add(candidateModel);
         try {
-          const { resp, data } = await callGeminiAgent(candidateModel);
+          const { resp, data } = await callGeminiAgent(candidateModel, timeoutMs);
+          consecutiveTimeouts = 0;
           if (!resp.ok) {
             const apiMsg = data?.error?.message || '';
             const errMsg = `Gemini HTTP ${resp.status}${apiMsg ? `: ${apiMsg}` : ''}`;
@@ -1052,42 +1230,75 @@ Current timeline: ${buildTimelineSummaryForPrompt(clips, tacks)}${recentContext 
             lastGeminiError = errMsg;
             if (resp.status === 404) saw404 = true;
             if (resp.status === 404 || resp.status === 429 || resp.status === 503) {
-              continue;
+              return null;
             }
             throw new Error(primaryError || lastGeminiError);
           }
           const rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
           const parsed = parseJsonToolResponse(rawText);
+          persistGeminiRuntimeDiscovery(
+            apiKey,
+            candidateModel,
+            liveDiscoveredModels.length > 0 ? liveDiscoveredModels : [candidateModel]
+          );
           return executeAgentToolPlan(clips, tacks, parsed.toolCalls, parsed.replyText, `Gemini (${candidateModel})`);
         } catch (attemptErr: any) {
           const msg = attemptErr?.message || 'Gemini timeout';
           if (!primaryError) primaryError = msg;
           lastGeminiError = msg;
-          // On network timeout or CORS error from browser, try server proxy immediately instead of spinning more timeouts
-          if (/timed out|abort|failed to fetch|network/i.test(msg)) {
-            break;
+          if (/Gemini HTTP/i.test(msg)) {
+            throw attemptErr;
+          }
+          if (/timed out|abort|timeout/i.test(msg)) {
+            consecutiveTimeouts++;
+            return null;
+          }
+          // Network/CORS failure -> jump directly to proxy
+          consecutiveTimeouts = 99;
+          return null;
+        }
+      };
+
+      // 1. Try selected model first (fast 6000ms probe timeout if unverified, 18000ms if verified)
+      const primaryHit = await attemptCandidate(model, verifiedSet.has(model) ? 18000 : 6000);
+      if (primaryHit) return primaryHit;
+
+      // 2. Immediately jump to verified workingModel & known discovered models before touching dead preview IDs
+      const priorityQueue = Array.from(
+        new Set([
+          ...(workingModelHint ? [workingModelHint] : []),
+          ...vaultDiscovered.slice(0, 4),
+        ])
+      ).filter((m) => Boolean(m) && !tried.has(m));
+
+      for (const m of priorityQueue) {
+        if (consecutiveTimeouts >= 2 || Date.now() - startedAt > 20000) break;
+        const hit = await attemptCandidate(m, 16000);
+        if (hit) return hit;
+      }
+
+      // 3. On first 404/timeout without a working hit, immediately discover real key-supported models (4000ms timeout)
+      if ((saw404 || consecutiveTimeouts > 0) && consecutiveTimeouts < 99 && Date.now() - startedAt < 20000) {
+        const discovered = await discoverLiveGeminiModels(apiKey);
+        if (discovered.length > 0) {
+          liveDiscoveredModels = Array.from(new Set([...discovered, ...liveDiscoveredModels]));
+          persistGeminiRuntimeDiscovery(apiKey, undefined, liveDiscoveredModels);
+          for (const rescueModel of discovered.filter((m) => !tried.has(m)).slice(0, 3)) {
+            if (consecutiveTimeouts >= 2 || Date.now() - startedAt > 20000) break;
+            const hit = await attemptCandidate(rescueModel, 14000);
+            if (hit) return hit;
           }
         }
       }
 
-      if (saw404) {
-        const discoveredModels = await discoverLiveGeminiModels(apiKey);
-        const rescueCandidates = discoveredModels.filter((m) => !candidates.includes(m)).slice(0, 3);
-        for (const rescueModel of rescueCandidates) {
-          try {
-            const { resp, data } = await callGeminiAgent(rescueModel);
-            if (resp.ok) {
-              const rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
-              const parsed = parseJsonToolResponse(rawText);
-              return executeAgentToolPlan(clips, tacks, parsed.toolCalls, parsed.replyText, `Gemini (${rescueModel})`);
-            }
-          } catch {
-            // Fall through to proxy
-          }
-        }
+      // 4. Static cascade fallback with fast 6000ms per-probe timeout
+      for (const fallbackModel of GEMINI_MODEL_CASCADE) {
+        if (consecutiveTimeouts >= 2 || Date.now() - startedAt > 20000) break;
+        const hit = await attemptCandidate(fallbackModel, 6000);
+        if (hit) return hit;
       }
 
-      // Server-side edge proxy rescue when browser direct call stalls or times out
+      // 5. Server-side edge proxy rescue when browser direct call stalls or times out
       if (typeof window !== 'undefined') {
         try {
           const proxyResp = await fetch('/api/ai-proxy', {
@@ -1097,20 +1308,27 @@ Current timeline: ${buildTimelineSummaryForPrompt(clips, tacks)}${recentContext 
               provider: 'gemini',
               apiKey,
               model,
+              ...(workingModelHint ? { workingModel: workingModelHint } : {}),
+              ...(liveDiscoveredModels.length > 0 ? { discoveredModels: liveDiscoveredModels } : {}),
               systemPrompt: systemInstruction,
               userPrompt: prompt,
             }),
-            signal: AbortSignal.timeout(30000),
+            signal: AbortSignal.timeout(24000),
           });
           const pj: any = await proxyResp.json().catch(() => null);
           if (proxyResp.ok && pj?.ok && pj.text) {
             const parsed = parseJsonToolResponse(pj.text);
+            const resolvedModel = pj.model || model;
+            const resolvedDiscovered = Array.isArray(pj.discoveredModels)
+              ? pj.discoveredModels
+              : liveDiscoveredModels;
+            persistGeminiRuntimeDiscovery(apiKey, resolvedModel, resolvedDiscovered);
             return executeAgentToolPlan(
               clips,
               tacks,
               parsed.toolCalls,
               parsed.replyText,
-              `Gemini (${pj.model || model})`
+              `Gemini (${resolvedModel})`
             );
           }
           if (pj?.error && !primaryError) primaryError = pj.error;
@@ -1311,7 +1529,19 @@ async function translateViaConnectedLlm(
     }
 
     if (p === 'gemini' && key) {
-      for (const gm of Array.from(new Set([model, ...GEMINI_MODEL_CASCADE.slice(0, 3)]))) {
+      const workingHint = normalizeGeminiModelId(vault.workingModels?.gemini);
+      const discoveredHints = Array.isArray(vault.discoveredGeminiModels)
+        ? vault.discoveredGeminiModels.slice(0, 2)
+        : [];
+      for (const gm of Array.from(
+        new Set([
+          model,
+          ...(workingHint ? [workingHint] : []),
+          ...discoveredHints,
+          'gemini-2.5-flash',
+          ...GEMINI_MODEL_CASCADE.slice(0, 2),
+        ])
+      )) {
         try {
           const resp = await fetch(
             `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
@@ -1324,7 +1554,7 @@ async function translateViaConnectedLlm(
                 contents: [{ role: 'user', parts: [{ text: `${systemPrompt}\n\n${userPrompt}` }] }],
                 generationConfig: { temperature: 0.2, maxOutputTokens: 120 },
               }),
-              signal: AbortSignal.timeout(8000),
+              signal: AbortSignal.timeout(5000),
             }
           );
           const data: any = await resp.json().catch(() => null);

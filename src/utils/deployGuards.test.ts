@@ -171,3 +171,186 @@ test('verifyRequiredDbFiles detects missing migration files', () => {
     assert.ok(res.errors.some((e) => e.includes('002_snapshots_indexes.sql')));
   });
 });
+
+test('db/migrations 001, 002, and 003 exist and enforce idempotent DDL (IF NOT EXISTS)', () => {
+  const migrations = [
+    {
+      relPath: 'db/migrations/001_init.sql',
+      requiredPatterns: [
+        /CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+projects\b/i,
+        /CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+app_settings\b/i,
+        /CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+project_snapshots\b/i,
+        /ADD\s+COLUMN\s+IF\s+NOT\s+EXISTS\s+metadata\b/i,
+        /CREATE\s+INDEX\s+IF\s+NOT\s+EXISTS\s+idx_projects_updated_at\b/i,
+      ],
+    },
+    {
+      relPath: 'db/migrations/002_snapshots_indexes.sql',
+      requiredPatterns: [
+        /ADD\s+COLUMN\s+IF\s+NOT\s+EXISTS\s+version\b/i,
+        /CREATE\s+INDEX\s+IF\s+NOT\s+EXISTS\s+idx_project_snapshots_pid_version\b/i,
+        /CREATE\s+INDEX\s+IF\s+NOT\s+EXISTS\s+idx_projects_clips_gin\b/i,
+      ],
+    },
+    {
+      relPath: 'db/migrations/003_audit_and_assets.sql',
+      requiredPatterns: [
+        /CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+project_assets\b/i,
+        /CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+project_audit_logs\b/i,
+        /CREATE\s+INDEX\s+IF\s+NOT\s+EXISTS\s+idx_project_assets_pid_created\b/i,
+        /CREATE\s+INDEX\s+IF\s+NOT\s+EXISTS\s+idx_project_audit_logs_pid_created\b/i,
+      ],
+    },
+  ];
+
+  for (const mig of migrations) {
+    const absPath = path.join(ROOT, mig.relPath);
+    assert.equal(fs.existsSync(absPath), true, `Missing migration file: ${mig.relPath}`);
+    const sql = fs.readFileSync(absPath, 'utf8');
+    assert.ok(sql.trim().length > 0, `Migration file is empty: ${mig.relPath}`);
+
+    for (const pattern of mig.requiredPatterns) {
+      assert.match(sql, pattern, `${mig.relPath} missing idempotent DDL pattern ${pattern}`);
+    }
+
+    // Ensure every CREATE TABLE / CREATE INDEX / ADD COLUMN uses IF NOT EXISTS
+    const bareCreateTable = /\bCREATE\s+TABLE\s+(?!IF\s+NOT\s+EXISTS\b)/i;
+    const bareCreateIndex = /\bCREATE\s+(?:UNIQUE\s+)?INDEX\s+(?!IF\s+NOT\s+EXISTS\b)/i;
+    const bareAddColumn = /\bADD\s+COLUMN\s+(?!IF\s+NOT\s+EXISTS\b)/i;
+    assert.doesNotMatch(sql, bareCreateTable, `${mig.relPath} has non-idempotent CREATE TABLE`);
+    assert.doesNotMatch(sql, bareCreateIndex, `${mig.relPath} has non-idempotent CREATE INDEX`);
+    assert.doesNotMatch(sql, bareAddColumn, `${mig.relPath} has non-idempotent ADD COLUMN`);
+  }
+});
+
+test('Wave 7 native C++ headers, C# files, and Python tools exist with zero hardcoded local OS paths or third-party strings', () => {
+  const expectedCppHeaders = [
+    'tdocut_audio_dsp.hpp',
+    'tdocut_chroma_key.hpp',
+    'tdocut_color_spaces.hpp',
+    'tdocut_core_engine.hpp',
+    'tdocut_keyframe_math.hpp',
+    'tdocut_lut_loader.hpp',
+    'tdocut_timecode.hpp',
+    'tdocut_transition_blend.hpp',
+    'tdocut_waveform_peaks.hpp',
+  ];
+
+  const expectedCsharpFiles = [
+    'HybridUiBridge.cs',
+    'MediaProbeParser.cs',
+    'Program.cs',
+    'ProjectBatchPlanner.cs',
+    'RenderPresetCatalog.cs',
+    'SubtitleSerializer.cs',
+    'TimecodeCalculator.cs',
+    'TimelineAuditReport.cs',
+  ];
+
+  const expectedPythonTools = [
+    'audio_loudness.py',
+    'edl_fcpxml_exporter.py',
+    'ffmpeg_engine.py',
+    'project_validator.py',
+    'proxy_generator.py',
+    'studio_cli_bridge.py',
+    'subtitle_aligner.py',
+    'thumbnail_strip.py',
+    'waveform_peaks.py',
+    'test_ffmpeg_engine.py',
+    'test_native_extras.py',
+    'test_studio_tools.py',
+  ];
+
+  const cppDir = path.join(ROOT, 'native', 'cpp');
+  const csharpDir = path.join(ROOT, 'native', 'csharp');
+  const pythonDir = path.join(ROOT, 'python_src');
+
+  for (const name of expectedCppHeaders) {
+    assert.equal(fs.existsSync(path.join(cppDir, name)), true, `Missing C++ header: native/cpp/${name}`);
+  }
+  for (const name of expectedCsharpFiles) {
+    assert.equal(fs.existsSync(path.join(csharpDir, name)), true, `Missing C# file: native/csharp/${name}`);
+  }
+  for (const name of expectedPythonTools) {
+    assert.equal(fs.existsSync(path.join(pythonDir, name)), true, `Missing Python tool: python_src/${name}`);
+  }
+
+  const discoveredCppHeaders = fs
+    .readdirSync(cppDir)
+    .filter((f) => f.startsWith('tdocut_') && f.endsWith('.hpp'))
+    .map((f) => path.join(cppDir, f));
+  const discoveredCsharpFiles = fs
+    .readdirSync(csharpDir)
+    .filter((f) => f.endsWith('.cs'))
+    .map((f) => path.join(csharpDir, f));
+  const discoveredPythonTools = expectedPythonTools.map((f) => path.join(pythonDir, f));
+
+  const winUsersRegex = new RegExp(['[A-Za-z]:', 'Users'].join('\\\\+'), 'i');
+  const winDriveDRegex = new RegExp('(?:^|[\\s\'"`(=r])D:[\\\\/]+', 'i');
+  const unixHomeRegex = /(?:^|[\s'"`(=])(\/Users\/[A-Za-z0-9._-]+\/|\/home\/[A-Za-z0-9._-]+\/)/;
+  const thirdPartyTerms = [
+    'Y2FwY3V0',
+    'cHJlbWllcmU=',
+    'ZGF2aW5jaQ==',
+    'ZGVzY3JpcHQ=',
+    'cnVud2F5',
+    'b3BlbmFp',
+    'YW50aHJvcGlj',
+    'Y2xhdWRl',
+  ].map((b64) => Buffer.from(b64, 'base64').toString('utf8'));
+  const thirdPartyRegex = new RegExp(`\\b(${thirdPartyTerms.join('|')})\\b`, 'i');
+
+  const filesToScan = [...discoveredCppHeaders, ...discoveredCsharpFiles, ...discoveredPythonTools];
+  for (const filePath of filesToScan) {
+    const relPath = path.relative(ROOT, filePath).replace(/\\/g, '/');
+    const lines = fs.readFileSync(filePath, 'utf8').split(/\r?\n/);
+
+    for (let idx = 0; idx < lines.length; idx += 1) {
+      const line = lines[idx];
+      // test_ffmpeg_engine.py tests filtergraph escaping against an artificial synthetic string
+      const isSyntheticEscapeFixture =
+        relPath === 'python_src/test_ffmpeg_engine.py' && line.includes('escape_filtergraph_value');
+
+      if (!isSyntheticEscapeFixture) {
+        assert.doesNotMatch(line, winUsersRegex, `Hardcoded Windows Users path in ${relPath}:${idx + 1}`);
+        assert.doesNotMatch(line, winDriveDRegex, `Hardcoded D: drive path in ${relPath}:${idx + 1}`);
+        assert.doesNotMatch(line, unixHomeRegex, `Hardcoded Unix home path in ${relPath}:${idx + 1}`);
+      }
+      assert.doesNotMatch(line, thirdPartyRegex, `Unexpected third-party term in ${relPath}:${idx + 1}`);
+    }
+  }
+});
+
+test('.env.example documents DATABASE_URL and core environment keys without live secrets', () => {
+  const envExamplePath = path.join(ROOT, '.env.example');
+  assert.equal(fs.existsSync(envExamplePath), true, 'Missing .env.example at repository root');
+
+  const envContent = fs.readFileSync(envExamplePath, 'utf8');
+  const requiredKeys = [
+    'DATABASE_URL',
+    'POSTGRES_URL',
+    'PGHOST',
+    'PGPORT',
+    'PGUSER',
+    'PGPASSWORD',
+    'PGDATABASE',
+    'PGSSL',
+    'PORT',
+    'ALLOWED_ORIGIN',
+  ];
+
+  for (const key of requiredKeys) {
+    assert.match(envContent, new RegExp(`^#?\\s*${key}=`, 'm'), `.env.example must document ${key}`);
+  }
+
+  assert.match(envContent, /^DATABASE_URL=postgresql:\/\/postgres:postgres@localhost:5432\/tdocut_db$/m);
+
+  // Ensure no live secret tokens were accidentally committed into .env.example
+  const liveGoogleKey = new RegExp(`\\b${'AIza'}[0-9A-Za-z_-]{30,}\\b`);
+  const liveOpenAiKey = new RegExp(`\\b${'sk-proj-'}[A-Za-z0-9_-]{20,}\\b`);
+  const liveGroqKey = new RegExp(`\\b${'gsk_'}[A-Za-z0-9]{20,}\\b`);
+  assert.doesNotMatch(envContent, liveGoogleKey);
+  assert.doesNotMatch(envContent, liveOpenAiKey);
+  assert.doesNotMatch(envContent, liveGroqKey);
+});

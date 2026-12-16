@@ -2266,6 +2266,19 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
     onClose();
   };
 
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        handleModalClose();
+      }
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  });
+
   if (!isOpen) return null;
 
   const effectiveCoverUrl = localCapturedCoverUrl || coverDataUrl;
@@ -5249,6 +5262,22 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
         role="dialog"
         aria-modal="true"
         aria-label={isEn ? 'Mobile Export Window' : 'Xuất video'}
+        onClick={(e) => {
+          if (e.target === e.currentTarget && !isRendering) handleModalClose();
+        }}
+        onKeyDown={(e) => {
+          if (e.key !== 'Enter' || isRendering) return;
+          const target = e.target as HTMLElement | null;
+          if (
+            target &&
+            (['INPUT', 'TEXTAREA', 'SELECT', 'BUTTON', 'A'].includes(target.tagName) ||
+              target.isContentEditable)
+          ) {
+            return;
+          }
+          e.preventDefault();
+          handleStartRealVideoExport();
+        }}
         className="fixed inset-0 z-50 flex flex-col justify-end sm:justify-center items-center bg-black/85 backdrop-blur-sm p-0 sm:p-4 text-xs text-[#E4E4E7]"
       >
         <div className="w-full max-w-[480px] bg-[#18181E] border-t sm:border border-[#2C2C36] rounded-t-2xl sm:rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[92vh] sm:max-h-[85vh]">
@@ -5301,6 +5330,7 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
               <div className="flex-1 min-w-0 space-y-1">
                 <input
                   type="text"
+                  aria-label={isEn ? 'Export project name' : 'Tên tệp xuất video'}
                   value={title}
                   placeholder={isEn ? 'Enter project name' : 'Nhập tên dự án'}
                   onChange={(e) => setTitle(e.target.value)}
@@ -5338,10 +5368,19 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
                     { label: 'Reels 1080p', res: '1080p', f: '30fps', bm: 'higher', fmt: 'mp4', cd: 'h264' },
                     { label: 'Nhẹ <25MB', res: '720p', f: '30fps', bm: 'lower', fmt: 'mp4', cd: 'h264' },
                   ] as const
-                ).map((preset) => (
+                ).map((preset) => {
+                  const isActivePreset =
+                    resolution === preset.res &&
+                    fps === preset.f &&
+                    bitrateMode === preset.bm &&
+                    format === preset.fmt;
+                  return (
                   <button
                     key={`mob-${preset.label}`}
                     type="button"
+                    aria-pressed={isActivePreset}
+                    aria-label={isEn ? `Apply preset ${preset.label}` : `Chọn cấu hình nhanh ${preset.label}`}
+                    title={isEn ? `Apply preset ${preset.label}` : `Áp dụng nhanh ${preset.label}`}
                     onClick={() => {
                       setExportVideoChecked(true);
                       setResolution(preset.res);
@@ -5351,16 +5390,31 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
                       setCodec(preset.cd);
                     }}
                     className={`px-2 py-1 rounded-md text-[10px] font-semibold border cursor-pointer ${
-                      resolution === preset.res && fps === preset.f && bitrateMode === preset.bm && format === preset.fmt
+                      isActivePreset
                         ? 'bg-[#00CAE0]/20 border-[#00CAE0] text-[#00CAE0]'
                         : 'bg-[#202028] border-[#2C2C36] text-[#D4D4D8]'
                     }`}
                   >
                     {preset.label}
                   </button>
-                ))}
+                  );
+                })}
               </div>
             </div>
+
+            {clips.length === 0 && (
+              <div
+                role="status"
+                className="p-2.5 rounded-lg bg-amber-500/15 border border-amber-500/40 flex items-center gap-2 text-[11px] text-amber-200"
+              >
+                <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
+                <span>
+                  {isEn
+                    ? 'No clips on Timeline yet — import video or images before exporting.'
+                    : 'Chưa có clip nào trên Timeline — hãy thêm video hoặc ảnh trước khi xuất.'}
+                </span>
+              </div>
+            )}
 
             {/* Resolution Segmented Control */}
             <div className="space-y-1.5">
@@ -5374,6 +5428,8 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
                     <button
                       key={r}
                       type="button"
+                      aria-pressed={active}
+                      aria-label={isEn ? `Resolution ${r}` : `Độ phân giải ${r}`}
                       onClick={() => setResolution(r)}
                       className={`py-2 text-xs font-bold rounded-lg transition-all border ${
                         active
@@ -5396,6 +5452,7 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
                   <button
                     type="button"
                     onClick={() => setResolution('1080p')}
+                    aria-label={isEn ? 'Switch resolution to 1080p' : 'Chuyển độ phân giải về 1080P'}
                     className="px-2 py-0.5 rounded bg-amber-400 text-black font-bold shrink-0 cursor-pointer"
                   >
                     1080P
@@ -5416,6 +5473,8 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
                     <button
                       key={f}
                       type="button"
+                      aria-pressed={active}
+                      aria-label={isEn ? `Frame rate ${f}` : `Tốc độ khung hình ${f}`}
                       onClick={() => setFps(f)}
                       className={`py-2 text-xs font-bold rounded-lg transition-all border ${
                         active
@@ -5446,6 +5505,8 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
                     <button
                       key={b.id}
                       type="button"
+                      aria-pressed={active}
+                      aria-label={isEn ? `Quality ${b.label}` : `Chất lượng ${b.label}`}
                       onClick={() => setBitrateMode(b.id as 'lower' | 'recommended' | 'higher')}
                       className={`py-2 text-xs font-bold rounded-lg transition-all border ${
                         active
@@ -5472,6 +5533,8 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
                     <button
                       key={fmt}
                       type="button"
+                      aria-pressed={active}
+                      aria-label={isEn ? `Container format ${fmt.toUpperCase()}` : `Định dạng tệp ${fmt.toUpperCase()}`}
                       onClick={() => setFormat(fmt)}
                       className={`py-2 text-xs font-bold rounded-lg transition-all border ${
                         active
@@ -5591,6 +5654,8 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
               <button
                 type="button"
                 onClick={handleCancelExport}
+                aria-label={isEn ? 'Cancel video export' : 'Hủy quá trình xuất video'}
+                title={isEn ? 'Cancel Export' : 'Hủy xuất video'}
                 className="w-full py-3 bg-[#EF4444] hover:bg-[#DC2626] active:scale-[0.98] text-white font-bold text-sm rounded-xl flex items-center justify-center gap-2 transition cursor-pointer"
               >
                 <Ban className="w-4 h-4" />
@@ -5600,6 +5665,8 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
               <button
                 type="button"
                 onClick={handleStartRealVideoExport}
+                aria-label={isEn ? 'Start exporting video' : 'Bắt đầu xuất video ngay'}
+                title={isEn ? 'Export Video Now' : 'Xuất video ngay'}
                 className="w-full py-3 bg-[#00CAE0] hover:bg-[#00c4ae] active:scale-[0.98] text-black font-extrabold text-sm rounded-xl flex items-center justify-center gap-2 shadow-lg shadow-[#00CAE0]/25 transition cursor-pointer"
               >
                 <Download className="w-4 h-4" />
@@ -5617,6 +5684,22 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
       role="dialog"
       aria-modal="true"
       aria-label={isEn ? 'TDO CUT Export Window' : 'Cửa sổ Xuất Video TDO CUT'}
+      onClick={(e) => {
+        if (e.target === e.currentTarget && !isRendering) handleModalClose();
+      }}
+      onKeyDown={(e) => {
+        if (e.key !== 'Enter' || isRendering) return;
+        const target = e.target as HTMLElement | null;
+        if (
+          target &&
+          (['INPUT', 'TEXTAREA', 'SELECT', 'BUTTON', 'A'].includes(target.tagName) ||
+            target.isContentEditable)
+        ) {
+          return;
+        }
+        e.preventDefault();
+        handleStartRealVideoExport();
+      }}
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4"
     >
       <div className="w-full max-w-[880px] bg-[#1E1E24] border border-[#32323C] rounded-xl shadow-2xl overflow-hidden text-xs text-[#E4E4E7] flex flex-col max-h-[90vh]">
@@ -5634,6 +5717,7 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
             type="button"
             onClick={handleModalClose}
             aria-label={isEn ? 'Close export modal' : 'Đóng hộp thoại xuất'}
+            title={isEn ? 'Close (Esc)' : 'Đóng (Esc)'}
             className="p-1 text-[#A1A1AA] hover:text-white rounded cursor-pointer"
           >
             <X className="w-4 h-4" />
@@ -5654,6 +5738,8 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
                     <button
                       type="button"
                       onClick={handleResetCoverFrame}
+                      aria-label={isEn ? 'Reset captured cover frame' : 'Đặt lại ảnh bìa mặc định'}
+                      title={isEn ? 'Reset cover frame' : 'Đặt lại ảnh bìa'}
                       className="px-2 py-1 text-[10px] font-medium bg-[#25252E] hover:bg-[#32323E] text-[#A1A1AA] hover:text-white border border-[#383846] rounded cursor-pointer"
                     >
                       {isEn ? 'Reset' : 'Đặt lại'}
@@ -5662,6 +5748,8 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
                   <button
                     type="button"
                     onClick={handleCaptureCoverFrame}
+                    aria-label={isEn ? 'Capture current frame as cover' : 'Chụp khung hình hiện tại làm ảnh bìa'}
+                    title={isEn ? 'Capture current video frame' : 'Chụp khung hình hiện tại làm ảnh bìa'}
                     className="flex items-center gap-1 px-2 py-1 text-[10px] font-semibold bg-[#25252E] hover:bg-[#32323E] text-[#00CAE0] border border-[#383846] rounded cursor-pointer"
                   >
                     <ImageIcon className="w-3 h-3" />
@@ -5725,15 +5813,16 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
                     onChange={(e) => setCoverTemplateColor(e.target.value)}
                     className="w-8 h-7 bg-[#1E1E26] border border-[#32323C] rounded cursor-pointer"
                   />
-                  <button
-                    type="button"
-                    onClick={handleDownloadCoverPng}
-                    title={isEn ? 'Download Cover PNG' : 'Tải ảnh bìa PNG'}
-                    className="px-2 py-1.5 bg-[#25252E] hover:bg-[#32323E] text-[#00CAE0] border border-[#383846] rounded text-[10px] font-semibold flex items-center gap-1 cursor-pointer shrink-0"
-                  >
-                    <Download className="w-3 h-3" />
-                    <span>PNG</span>
-                  </button>
+                    <button
+                      type="button"
+                      onClick={handleDownloadCoverPng}
+                      aria-label={isEn ? 'Download cover image as PNG' : 'Tải xuống ảnh bìa định dạng PNG'}
+                      title={isEn ? 'Download Cover PNG' : 'Tải ảnh bìa PNG'}
+                      className="px-2 py-1.5 bg-[#25252E] hover:bg-[#32323E] text-[#00CAE0] border border-[#383846] rounded text-[10px] font-semibold flex items-center gap-1 cursor-pointer shrink-0"
+                    >
+                      <Download className="w-3 h-3" />
+                      <span>PNG</span>
+                    </button>
                 </div>
               </div>
             </div>
@@ -5785,6 +5874,19 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
 
           {/* RIGHT COLUMN (7 cols): Detailed Export Settings */}
           <div className="col-span-7 p-4 overflow-y-auto space-y-3.5">
+            {clips.length === 0 && (
+              <div
+                role="status"
+                className="p-2.5 rounded-lg bg-amber-500/15 border border-amber-500/40 flex items-center gap-2 text-[11px] text-amber-200"
+              >
+                <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
+                <span>
+                  {isEn
+                    ? 'No clips on Timeline yet — import video or images before exporting.'
+                    : 'Chưa có clip nào trên Timeline — hãy thêm video hoặc ảnh trước khi xuất.'}
+                </span>
+              </div>
+            )}
             {/* Name & Export To */}
             <div className="space-y-2 pb-3 border-b border-[#2B2B34]">
               <div className="grid grid-cols-3 items-center gap-2">
@@ -5818,6 +5920,7 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
                       <button
                         type="button"
                         onClick={handlePickSaveFileLocation}
+                        aria-label={isEn ? 'Choose save file location' : 'Chọn vị trí lưu tệp video'}
                         className="px-2.5 py-1.5 bg-[#25252E] hover:bg-[#32323E] text-[#00CAE0] border border-[#383846] rounded text-[11px] font-semibold cursor-pointer shrink-0"
                       >
                         {pickedSaveFileName
@@ -5833,6 +5936,7 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
                       <button
                         type="button"
                         onClick={handleClearPickedSaveFile}
+                        aria-label={isEn ? 'Reset save destination to Browser Downloads' : 'Đặt lại nơi lưu về thư mục Downloads mặc định'}
                         title={isEn ? 'Reset to Browser Downloads' : 'Quay lại Downloads mặc định'}
                         className="px-2 py-1.5 bg-[#25252E] hover:bg-[#32323E] text-[#A1A1AA] hover:text-white border border-[#383846] rounded text-[11px] cursor-pointer shrink-0"
                       >
@@ -5869,10 +5973,19 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
                     { label: 'Reels 9:16 HQ', res: '1080p', f: '30fps', bm: 'higher', fmt: 'mp4', cd: 'h264' },
                     { label: 'Nhẹ <25MB', res: '720p', f: '30fps', bm: 'lower', fmt: 'mp4', cd: 'h264' },
                   ] as const
-                ).map((preset) => (
+                ).map((preset) => {
+                  const isActivePreset =
+                    resolution === preset.res &&
+                    fps === preset.f &&
+                    bitrateMode === preset.bm &&
+                    format === preset.fmt;
+                  return (
                   <button
                     key={preset.label}
                     type="button"
+                    aria-pressed={isActivePreset}
+                    aria-label={isEn ? `Apply export preset ${preset.label}` : `Chọn mẫu cấu hình ${preset.label}`}
+                    title={isEn ? `Apply preset ${preset.label}` : `Áp dụng nhanh ${preset.label}`}
                     onClick={() => {
                       setExportVideoChecked(true);
                       setResolution(preset.res);
@@ -5882,14 +5995,15 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
                       setCodec(preset.cd);
                     }}
                     className={`px-2 py-1 rounded text-[10.5px] font-semibold border cursor-pointer transition-colors ${
-                      resolution === preset.res && fps === preset.f && bitrateMode === preset.bm && format === preset.fmt
+                      isActivePreset
                         ? 'bg-[#00CAE0]/20 border-[#00CAE0] text-[#00CAE0]'
                         : 'bg-[#141418] border-[#32323C] text-[#D4D4D8] hover:border-[#00CAE0]/60'
                     }`}
                   >
                     {preset.label}
                   </button>
-                ))}
+                  );
+                })}
               </div>
             </div>
 
@@ -6208,7 +6322,8 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
                     <button
                       type="button"
                       onClick={handleExportXmlDirect}
-                      title="Xuất project timeline chuẩn XML cho Premiere / DaVinci"
+                      aria-label={isEn ? 'Export timeline XML' : 'Xuất tệp timeline định dạng XML'}
+                      title={isEn ? 'Export Timeline XML interchange file' : 'Xuất project timeline chuẩn XML'}
                       className="px-2 py-0.5 text-[10px] font-semibold bg-[#25252E] hover:bg-[#323240] text-amber-300 rounded cursor-pointer"
                     >
                       .XML
@@ -6216,6 +6331,8 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
                     <button
                       type="button"
                       onClick={handleExportEdlDirect}
+                      aria-label={isEn ? 'Export timeline EDL' : 'Xuất danh sách cắt EDL'}
+                      title={isEn ? 'Export Edit Decision List (.edl)' : 'Xuất tệp danh sách cắt chuẩn .EDL'}
                       className="px-2 py-0.5 text-[10px] font-semibold bg-[#25252E] hover:bg-[#323240] text-emerald-400 rounded cursor-pointer"
                     >
                       .EDL
@@ -6223,7 +6340,8 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
                     <button
                       type="button"
                       onClick={handleExportChaptersDirect}
-                      title="Tải tệp mô tả YouTube Chapters (.txt)"
+                      aria-label={isEn ? 'Download video chapters (.txt)' : 'Tải tệp mô tả Chapters (.txt)'}
+                      title={isEn ? 'Download Video Chapters (.txt)' : 'Tải tệp mô tả YouTube Chapters (.txt)'}
                       className="px-2 py-0.5 text-[10px] font-semibold bg-[#25252E] hover:bg-[#323240] text-sky-300 rounded cursor-pointer"
                     >
                       Chapters
@@ -6231,6 +6349,8 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
                     <button
                       type="button"
                       onClick={handleExportSrtDirect}
+                      aria-label={isEn ? `Download captions .${captionFormat}` : `Tải tệp phụ đề .${captionFormat}`}
+                      title={isEn ? `Download captions .${captionFormat}` : `Tải ngay tệp phụ đề .${captionFormat.toUpperCase()}`}
                       className="px-2 py-0.5 text-[10px] font-semibold bg-[#25252E] hover:bg-[#323240] text-[#00CAE0] rounded cursor-pointer"
                     >
                       {isEn ? `Download .${captionFormat.toUpperCase()}` : `Tải .${captionFormat.toUpperCase()} ngay`}
@@ -6239,6 +6359,7 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
                 </div>
                 {exportCaptionChecked && (
                   <select
+                    aria-label={isEn ? 'Subtitle export format' : 'Định dạng xuất phụ đề'}
                     value={captionFormat}
                     onChange={(e) => setCaptionFormat(e.target.value as 'srt' | 'vtt' | 'txt')}
                     className="w-full px-2 py-1 bg-[#1E1E26] border border-[#32323C] rounded text-white text-[11px]"
@@ -6380,6 +6501,8 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
               <button
                 type="button"
                 onClick={handleCancelExport}
+                aria-label={isEn ? 'Cancel ongoing video export' : 'Hủy quá trình xuất video đang chạy'}
+                title={isEn ? 'Cancel Export' : 'Hủy xuất video'}
                 className="flex items-center gap-1.5 px-4 py-1.5 font-bold bg-[#EF4444] hover:bg-[#DC2626] text-white rounded transition-colors cursor-pointer"
               >
                 <Ban className="w-3.5 h-3.5" />
@@ -6390,6 +6513,8 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
               type="button"
               disabled={isRendering}
               onClick={handleStartRealVideoExport}
+              aria-label={isRendering ? (isEn ? 'Exporting video in progress' : 'Đang xuất video') : (isEn ? 'Start exporting video' : 'Bắt đầu xuất video')}
+              title={isEn ? 'Export Video (Enter)' : 'Xuất Video (Enter)'}
               className="flex items-center gap-1.5 px-5 py-1.5 font-bold bg-[#00CAE0] hover:bg-[#00D8EE] disabled:opacity-50 text-[#090D12] rounded transition-colors cursor-pointer"
             >
               {isRendering ? (
@@ -6454,13 +6579,55 @@ export const MatrixBatchGeneratorModal: React.FC<MatrixBatchGeneratorModalProps>
     setStartOrder((prevStart) => Math.max(1, Math.min(prevStart, safeMaxClips)));
   }, [safeMaxClips, isOpen]);
 
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [isOpen, onClose]);
+
   if (!isOpen) return null;
+
+  const handleConfirmBatch = () => {
+    onGenerateBatchVariants({
+      startOrder,
+      endOrder,
+      targetDurationSec,
+      enableSubClipSlicing,
+      minSliceSec,
+      maxSliceSec,
+      variantCount,
+    });
+    onClose();
+  };
 
   return (
     <div
       role="dialog"
       aria-modal="true"
       aria-label="Chế độ Sản Xuất Hàng Loạt (Matrix Batch Generator)"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+      onKeyDown={(e) => {
+        if (e.key !== 'Enter') return;
+        const target = e.target as HTMLElement | null;
+        if (
+          target &&
+          (['INPUT', 'TEXTAREA', 'SELECT', 'BUTTON', 'A'].includes(target.tagName) ||
+            target.isContentEditable)
+        ) {
+          return;
+        }
+        e.preventDefault();
+        handleConfirmBatch();
+      }}
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4"
     >
       <div className="w-full max-w-[540px] bg-[#1E1E24] border border-[#32323C] rounded-lg shadow-2xl overflow-hidden text-xs text-[#E4E4E7]">
@@ -6472,6 +6639,8 @@ export const MatrixBatchGeneratorModal: React.FC<MatrixBatchGeneratorModalProps>
           <button
             type="button"
             onClick={onClose}
+            aria-label="Đóng cửa sổ sản xuất hàng loạt"
+            title="Đóng (Esc)"
             className="p-1 text-[#A1A1AA] hover:text-white rounded cursor-pointer"
           >
             <X className="w-4 h-4" />
@@ -6482,8 +6651,9 @@ export const MatrixBatchGeneratorModal: React.FC<MatrixBatchGeneratorModalProps>
           {/* Range X..Y */}
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <label className="block text-[#A1A1AA] mb-1">Từ Clip số (X):</label>
+              <label htmlFor="matrix-start-order" className="block text-[#A1A1AA] mb-1">Từ Clip số (X):</label>
               <input
+                id="matrix-start-order"
                 type="number"
                 min={1}
                 max={Math.max(1, maxClipCount)}
@@ -6493,8 +6663,9 @@ export const MatrixBatchGeneratorModal: React.FC<MatrixBatchGeneratorModalProps>
               />
             </div>
             <div>
-              <label className="block text-[#A1A1AA] mb-1">Đến Clip số (Y):</label>
+              <label htmlFor="matrix-end-order" className="block text-[#A1A1AA] mb-1">Đến Clip số (Y):</label>
               <input
+                id="matrix-end-order"
                 type="number"
                 min={1}
                 max={Math.max(1, maxClipCount)}
@@ -6507,11 +6678,12 @@ export const MatrixBatchGeneratorModal: React.FC<MatrixBatchGeneratorModalProps>
 
           {/* Target Duration */}
           <div>
-            <label className="block text-[#A1A1AA] mb-1">
+            <label htmlFor="matrix-target-duration" className="block text-[#A1A1AA] mb-1">
               Thời lượng video đầu ra mong muốn (giây):
             </label>
             <div className="flex items-center gap-2">
               <input
+                id="matrix-target-duration"
                 type="number"
                 min={5}
                 max={7200}
@@ -6523,6 +6695,8 @@ export const MatrixBatchGeneratorModal: React.FC<MatrixBatchGeneratorModalProps>
                 <button
                   key={preset}
                   type="button"
+                  aria-pressed={targetDurationSec === preset}
+                  aria-label={`Chọn thời lượng ${preset} giây`}
                   onClick={() => setTargetDurationSec(preset)}
                   className={`px-2.5 py-1 rounded border text-[11px] font-mono cursor-pointer ${
                     targetDurationSec === preset
@@ -6595,6 +6769,8 @@ export const MatrixBatchGeneratorModal: React.FC<MatrixBatchGeneratorModalProps>
                 <button
                   key={n}
                   type="button"
+                  aria-pressed={variantCount === n}
+                  aria-label={`Tạo ${n} biến thể`}
                   onClick={() => setVariantCount(n)}
                   className={`px-2.5 py-1 rounded border text-[11px] font-mono cursor-pointer ${
                     variantCount === n
@@ -6613,24 +6789,15 @@ export const MatrixBatchGeneratorModal: React.FC<MatrixBatchGeneratorModalProps>
           <button
             type="button"
             onClick={onClose}
+            aria-label="Hủy sản xuất hàng loạt"
             className="px-3 py-1.5 bg-[#30303A] hover:bg-[#3B3B48] text-white rounded cursor-pointer"
           >
             Hủy
           </button>
           <button
             type="button"
-            onClick={() => {
-              onGenerateBatchVariants({
-                startOrder,
-                endOrder,
-                targetDurationSec,
-                enableSubClipSlicing,
-                minSliceSec,
-                maxSliceSec,
-                variantCount,
-              });
-              onClose();
-            }}
+            onClick={handleConfirmBatch}
+            aria-label="Chạy trộn và đưa vào danh sách xuất hàng loạt"
             className="flex items-center gap-1.5 px-4 py-1.5 font-semibold bg-[#00CAE0] hover:bg-[#00D8EE] text-[#090D12] rounded cursor-pointer"
           >
             <Layers className="w-3.5 h-3.5" />
@@ -6670,13 +6837,54 @@ export const AiSceneCutModal: React.FC<AiSceneCutModalProps> = ({
   const [minSec, setMinSec] = useState(2.0);
   const [maxSec, setMaxSec] = useState(4.5);
 
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [isOpen, onClose]);
+
   if (!isOpen) return null;
+
+  const handleConfirmSceneSplit = () => {
+    onRunSceneSplit({
+      mode,
+      sensitivity,
+      intervalSec,
+      randomRange,
+      minSec,
+      maxSec,
+    });
+    onClose();
+  };
 
   return (
     <div
       role="dialog"
       aria-modal="true"
       aria-label="Công cụ cắt clip bằng AI (Auto Scene Split)"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+      onKeyDown={(e) => {
+        if (e.key !== 'Enter') return;
+        const target = e.target as HTMLElement | null;
+        if (
+          target &&
+          (['INPUT', 'TEXTAREA', 'SELECT', 'BUTTON', 'A'].includes(target.tagName) ||
+            target.isContentEditable)
+        ) {
+          return;
+        }
+        e.preventDefault();
+        handleConfirmSceneSplit();
+      }}
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4"
     >
       <div className="w-full max-w-[480px] bg-[#1E1E24] border border-[#32323C] rounded-lg shadow-2xl overflow-hidden text-xs text-[#E4E4E7]">
@@ -6688,6 +6896,8 @@ export const AiSceneCutModal: React.FC<AiSceneCutModalProps> = ({
           <button
             type="button"
             onClick={onClose}
+            aria-label="Đóng công cụ tách cảnh"
+            title="Đóng (Esc)"
             className="p-1 text-[#A1A1AA] hover:text-white rounded cursor-pointer"
           >
             <X className="w-4 h-4" />
@@ -6698,6 +6908,7 @@ export const AiSceneCutModal: React.FC<AiSceneCutModalProps> = ({
           <div className="grid grid-cols-2 gap-2">
             <button
               type="button"
+              aria-pressed={mode === 'auto_scene'}
               onClick={() => setMode('auto_scene')}
               className={`p-2.5 rounded border text-left transition-colors cursor-pointer ${
                 mode === 'auto_scene'
@@ -6715,6 +6926,7 @@ export const AiSceneCutModal: React.FC<AiSceneCutModalProps> = ({
 
             <button
               type="button"
+              aria-pressed={mode === 'fixed_interval'}
               onClick={() => setMode('fixed_interval')}
               className={`p-2.5 rounded border text-left transition-colors cursor-pointer ${
                 mode === 'fixed_interval'
@@ -6739,6 +6951,7 @@ export const AiSceneCutModal: React.FC<AiSceneCutModalProps> = ({
               </div>
               <input
                 type="range"
+                aria-label="Ngưỡng nhạy phát hiện chuyển cảnh"
                 min={10}
                 max={80}
                 value={sensitivity}
@@ -6807,23 +7020,15 @@ export const AiSceneCutModal: React.FC<AiSceneCutModalProps> = ({
           <button
             type="button"
             onClick={onClose}
+            aria-label="Hủy tách cảnh"
             className="px-3 py-1.5 bg-[#30303A] hover:bg-[#3B3B48] text-white rounded cursor-pointer"
           >
             Hủy
           </button>
           <button
             type="button"
-            onClick={() => {
-              onRunSceneSplit({
-                mode,
-                sensitivity,
-                intervalSec,
-                randomRange,
-                minSec,
-                maxSec,
-              });
-              onClose();
-            }}
+            onClick={handleConfirmSceneSplit}
+            aria-label="Tách cảnh và đẩy xuống Timeline"
             className="flex items-center gap-1.5 px-4 py-1.5 font-semibold bg-[#00CAE0] hover:bg-[#00D8EE] text-[#090D12] rounded cursor-pointer"
           >
             <Scissors className="w-3.5 h-3.5" />

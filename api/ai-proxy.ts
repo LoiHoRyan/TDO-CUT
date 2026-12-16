@@ -18,7 +18,7 @@ interface AiProxyBody {
 }
 
 const DEFAULT_PROVIDER_MODELS: Record<string, string> = {
-  gemini: 'gemini-3.8-flash',
+  gemini: 'gemini-4-hydrogen',
   groq: 'llama-3.3-70b-versatile',
   openrouter: 'google/gemini-2.5-flash',
   openai: 'gpt-4o-mini',
@@ -26,23 +26,69 @@ const DEFAULT_PROVIDER_MODELS: Record<string, string> = {
 };
 
 const GEMINI_MODEL_CASCADE = [
+  'gemini-4-hydrogen',
+  'gemini-4-neon',
+  'gemini-4-carbon',
   'gemini-3.8-flash',
+  'gemini-3.7-flash',
+  'gemini-3.6-flash',
+  'gemini-3.5-flash',
   'gemini-3.5-flash-lite',
-  'gemini-3.8-pro',
+  'gemini-3.1-pro',
+  'gemini-3.1-flash-lite',
   'gemini-2.5-flash',
 ];
 
 const GEMINI_IMAGE_MODELS = [
   'gemini-2.5-flash-image',
-  'gemini-3.8-flash',
-  'gemini-3.5-flash-lite',
+  'gemini-2.0-flash-exp-image-generation',
+];
+
+const IMAGEN_PREDICT_MODELS = [
+  'imagen-3.0-generate-002',
+  'imagen-3.0-fast-generate-001',
 ];
 
 function normalizeIncomingGeminiModel(rawModel: string): string {
   const clean = rawModel.trim().replace(/^models\//i, '');
-  if (!clean) return 'gemini-3.8-flash';
-  if (/^gemini-(2\.0|1\.5)-/i.test(clean) || /^gemini-2\.5-flash/i.test(clean)) {
-    return 'gemini-3.8-flash';
+  if (!clean) return 'gemini-4-hydrogen';
+  if (/^gemini-4-argon(?:$|[-_])/i.test(clean)) {
+    return 'gemini-4-carbon';
+  }
+  if (/^gemini-(?:2\.0|1\.5|1\.0)-/i.test(clean) || /^gemini-pro$/i.test(clean)) {
+    return 'gemini-4-hydrogen';
+  }
+  return clean;
+}
+
+function isAuthError(status: number, message: string): boolean {
+  if (status === 401 || status === 403) return true;
+  return /api[_ ]?key|invalid.*key|incorrect.*key|unauthorized|permission[_ ]denied|authentication/i.test(
+    message
+  );
+}
+
+async function translatePromptToEnglishServer(rawPrompt: string): Promise<string> {
+  const clean = rawPrompt.trim();
+  if (!clean || !/[^\x00-\x7F]/.test(clean)) return clean;
+  try {
+    const resp = await fetch(
+      `https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=en&dt=t&q=${encodeURIComponent(
+        clean
+      )}`,
+      { signal: AbortSignal.timeout(5000) }
+    );
+    if (!resp.ok) return clean;
+    const data: any = await resp.json().catch(() => null);
+    if (Array.isArray(data?.[0])) {
+      const joined = data[0]
+        .map((part: any) => (Array.isArray(part) ? part[0] || '' : ''))
+        .join('')
+        .trim();
+      if (joined) return joined;
+    }
+  } catch {
+    // Keep original if GTX unreachable
   }
   return clean;
 }
@@ -64,12 +110,38 @@ async function discoverServerGeminiModels(apiKey: string): Promise<string[]> {
       .filter((m: any) => {
         const methods = Array.isArray(m?.supportedGenerationMethods) ? m.supportedGenerationMethods : [];
         const id = String(m?.name || '').trim().replace(/^models\//i, '');
-        return methods.includes('generateContent') && id && !/embedding|veo|tts|aqa|bison|gecko/i.test(id);
+        return (
+          methods.includes('generateContent') &&
+          id &&
+          !/embedding|imagen|veo|tts|aqa|bison|gecko/i.test(id) &&
+          !/^gemini-4-argon(?:$|[-_])/i.test(id) &&
+          !/^gemini-(?:2\.0|1\.5|1\.0)-/i.test(id)
+        );
       })
       .map((m: any) => String(m.name).trim().replace(/^models\//i, ''));
     return ids.sort((a: string, b: string) => {
       const score = (id: string) =>
-        (/3\.8/.test(id) ? 100 : /3\.5/.test(id) ? 80 : /3/.test(id) ? 60 : 20) + (/flash/i.test(id) ? 10 : 0);
+        (/4-hydrogen/i.test(id)
+          ? 155
+          : /4-neon/i.test(id)
+          ? 150
+          : /4-carbon/i.test(id)
+          ? 145
+          : /^gemini-4/i.test(id)
+          ? 140
+          : /3\.8/.test(id)
+          ? 120
+          : /3\.7/.test(id)
+          ? 116
+          : /3\.6/.test(id)
+          ? 113
+          : /3\.5/.test(id)
+          ? 110
+          : /3\.1/.test(id)
+          ? 105
+          : /3/.test(id)
+          ? 100
+          : 20) + (/flash/i.test(id) ? 10 : 0);
       return score(b) - score(a);
     });
   } catch {
@@ -101,11 +173,23 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
 
     if (action === 'image') {
       const ratio = body?.imageAspectRatio || '9:16';
+      const englishPrompt = await translatePromptToEnglishServer(userPrompt);
       const styleNote = body?.imageStyle ? `Style: ${body.imageStyle}. ` : '';
-      const fullPrompt = `${styleNote}${userPrompt}. Clean high-resolution artwork suited for ${ratio} aspect ratio.`;
+      const fullPrompt = `${styleNote}${englishPrompt}. High-resolution visual artwork suited for ${ratio} aspect ratio.`;
 
       if (provider === 'gemini') {
-        for (const imgModel of GEMINI_IMAGE_MODELS) {
+        const customImgModels = /image|imagen/i.test(rawModel) ? [rawModel] : [];
+        const genModels = Array.from(
+          new Set([...customImgModels.filter((m) => !/imagen/i.test(m)), ...GEMINI_IMAGE_MODELS])
+        );
+        const predictModels = Array.from(
+          new Set([...customImgModels.filter((m) => /imagen/i.test(m)), ...IMAGEN_PREDICT_MODELS])
+        );
+
+        let lastStatus = 400;
+        let lastError = '';
+
+        for (const imgModel of genModels) {
           try {
             const upstream = await fetch(
               `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
@@ -133,73 +217,133 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
               });
               return;
             }
-          } catch {
-            // Try next Gemini image model
-          }
-        }
-        try {
-          const imagenResp = await fetch(
-            `https://generativelanguage.googleapis.com/v1beta/models/imagen-3.0-generate-002:predict?key=${encodeURIComponent(
-              apiKey
-            )}`,
-            {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
-              body: JSON.stringify({
-                instances: [{ prompt: fullPrompt }],
-                parameters: { sampleCount: 1, aspectRatio: ratio },
-              }),
-              signal: AbortSignal.timeout(25000),
+            const errMsg = json?.error?.message || `Gemini HTTP ${upstream.status}`;
+            lastStatus = upstream.status || lastStatus;
+            lastError = errMsg;
+            if (isAuthError(upstream.status, errMsg)) {
+              sendJson(res, upstream.status, { ok: false, error: errMsg });
+              return;
             }
-          );
-          const ij: any = await imagenResp.json().catch(() => null);
-          const b64 = ij?.predictions?.[0]?.bytesBase64Encoded;
-          if (imagenResp.ok && b64) {
-            sendJson(res, 200, {
-              ok: true,
-              imageBase64: b64,
-              mimeType: ij?.predictions?.[0]?.mimeType || 'image/png',
-              model: 'imagen-3.0-generate-002',
-            });
-            return;
+          } catch (err: any) {
+            if (!lastError && err?.message) lastError = err.message;
           }
-          sendJson(res, imagenResp.status || 400, {
-            ok: false,
-            error: ij?.error?.message || 'Gemini image generation unavailable on this API tier.',
-          });
-          return;
-        } catch (err: any) {
-          sendJson(res, 502, { ok: false, error: err?.message || 'Gemini image request failed' });
-          return;
         }
+
+        for (const imagenModel of predictModels) {
+          try {
+            const imagenResp = await fetch(
+              `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
+                imagenModel
+              )}:predict?key=${encodeURIComponent(apiKey)}`,
+              {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
+                body: JSON.stringify({
+                  instances: [{ prompt: fullPrompt }],
+                  parameters: { sampleCount: 1, aspectRatio: ratio },
+                }),
+                signal: AbortSignal.timeout(25000),
+              }
+            );
+            const ij: any = await imagenResp.json().catch(() => null);
+            const b64 = ij?.predictions?.[0]?.bytesBase64Encoded;
+            if (imagenResp.ok && b64) {
+              sendJson(res, 200, {
+                ok: true,
+                imageBase64: b64,
+                mimeType: ij?.predictions?.[0]?.mimeType || 'image/png',
+                model: imagenModel,
+              });
+              return;
+            }
+            const errMsg = ij?.error?.message || `Imagen HTTP ${imagenResp.status}`;
+            lastStatus = imagenResp.status || lastStatus;
+            lastError = errMsg;
+            if (isAuthError(imagenResp.status, errMsg)) {
+              sendJson(res, imagenResp.status, { ok: false, error: errMsg });
+              return;
+            }
+          } catch (err: any) {
+            if (!lastError && err?.message) lastError = err.message;
+          }
+        }
+
+        sendJson(res, lastStatus || 400, {
+          ok: false,
+          error: lastError || 'Gemini / Imagen image generation unavailable on this API tier.',
+        });
+        return;
       }
 
       if (provider === 'openai') {
-        const size = ratio === '9:16' ? '1024x1792' : ratio === '16:9' ? '1792x1024' : '1024x1024';
-        const oaiResp = await fetch('https://api.openai.com/v1/images/generations', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${apiKey}`,
+        const openaiAttempts: Array<{ model: string; size: string; includeResponseFormat: boolean }> = [
+          {
+            model: 'gpt-image-1',
+            size: ratio === '9:16' ? '1024x1536' : ratio === '16:9' ? '1536x1024' : '1024x1024',
+            includeResponseFormat: false,
           },
-          body: JSON.stringify({
+          {
             model: 'dall-e-3',
-            prompt: fullPrompt,
-            n: 1,
-            size,
-            response_format: 'b64_json',
-          }),
-          signal: AbortSignal.timeout(28000),
-        });
-        const oj: any = await oaiResp.json().catch(() => null);
-        const b64 = oj?.data?.[0]?.b64_json;
-        if (oaiResp.ok && b64) {
-          sendJson(res, 200, { ok: true, imageBase64: b64, mimeType: 'image/png', model: 'dall-e-3' });
-          return;
+            size: ratio === '9:16' ? '1024x1792' : ratio === '16:9' ? '1792x1024' : '1024x1024',
+            includeResponseFormat: true,
+          },
+        ];
+
+        let lastStatus = 400;
+        let lastError = '';
+
+        for (const cfg of openaiAttempts) {
+          try {
+            const oaiResp = await fetch('https://api.openai.com/v1/images/generations', {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${apiKey}`,
+              },
+              body: JSON.stringify({
+                model: cfg.model,
+                prompt: fullPrompt,
+                n: 1,
+                size: cfg.size,
+                ...(cfg.includeResponseFormat ? { response_format: 'b64_json' } : {}),
+              }),
+              signal: AbortSignal.timeout(28000),
+            });
+            const oj: any = await oaiResp.json().catch(() => null);
+            const b64 = oj?.data?.[0]?.b64_json;
+            if (oaiResp.ok && b64) {
+              sendJson(res, 200, { ok: true, imageBase64: b64, mimeType: 'image/png', model: cfg.model });
+              return;
+            }
+            const imgUrl = oj?.data?.[0]?.url;
+            if (oaiResp.ok && imgUrl) {
+              const dl = await fetch(imgUrl, { signal: AbortSignal.timeout(15000) });
+              if (dl.ok) {
+                const ab = await dl.arrayBuffer();
+                sendJson(res, 200, {
+                  ok: true,
+                  imageBase64: Buffer.from(ab).toString('base64'),
+                  mimeType: dl.headers.get('content-type') || 'image/png',
+                  model: cfg.model,
+                });
+                return;
+              }
+            }
+            const errMsg = oj?.error?.message || `OpenAI Image HTTP ${oaiResp.status}`;
+            lastStatus = oaiResp.status || lastStatus;
+            lastError = errMsg;
+            if (oaiResp.status === 401) {
+              sendJson(res, 401, { ok: false, error: errMsg });
+              return;
+            }
+          } catch (err: any) {
+            if (!lastError && err?.message) lastError = err.message;
+          }
         }
-        sendJson(res, oaiResp.status || 400, {
+
+        sendJson(res, lastStatus || 400, {
           ok: false,
-          error: oj?.error?.message || `OpenAI Image HTTP ${oaiResp.status}`,
+          error: lastError || 'OpenAI Image generation failed',
         });
         return;
       }

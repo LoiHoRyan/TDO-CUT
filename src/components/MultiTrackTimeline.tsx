@@ -69,11 +69,18 @@ import {
   formatTimecode,
   exportMarkersToYouTubeChapters,
   TimelineTrackKindMap,
+  STACKED_TEXT_TRACK_CANDIDATES,
+  STACKED_VIDEO_TRACK_CANDIDATES,
+  STACKED_AUDIO_TRACK_CANDIDATES,
   isAudioTimelineClip,
+  isAudioTimelineTrackIndex,
   isTextLikeTimelineClip,
   isTextTimelineTrackIndex,
+  isVideoTimelineTrackIndex,
   isTimelineDragTrackCompatible,
   resolveNextStackedTextTrackIndex,
+  resolveNextStackedVideoTrackIndex,
+  resolveNextStackedAudioTrackIndex,
 } from '../utils/timelineEngine';
 import { webAudioEngine } from '../utils/webAudioSynthesizer';
 
@@ -560,12 +567,17 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
   const [insertionSlot, setInsertionSlot] = useState<TimelineInsertionSlot | null>(null);
   const [dragPreviewClips, setDragPreviewClips] = useState<TimelineClip[] | null>(null);
   const pendingTimelineDragClipsRef = useRef<TimelineClip[] | null>(null);
+  const pendingDragSessionEndRef = useRef(false);
+  const onDragSessionEndRef = useRef(onDragSessionEnd);
+  onDragSessionEndRef.current = onDragSessionEnd;
   const timelineDragRafRef = useRef<number | null>(null);
   const clips = dragPreviewClips ?? incomingClips;
   const [dragOffsetSec, setDragOffsetSec] = useState(0);
   const [dragHoverTrackId, setDragHoverTrackId] = useState<number | null>(null);
-  // Stacked text layers created on the fly while dragging a caption upward (kept visible until the drop)
+  // Stacked text / video / audio layers created on the fly while dragging (kept visible until drop)
   const [dragStackedTextTrackIds, setDragStackedTextTrackIds] = useState<number[]>([]);
+  const [dragStackedVideoTrackIds, setDragStackedVideoTrackIds] = useState<number[]>([]);
+  const [dragStackedAudioTrackIds, setDragStackedAudioTrackIds] = useState<number[]>([]);
   const [dragOverSeamKey, setDragOverSeamKey] = useState<string | null>(null);
   const [snapGuideTimeSec, setSnapGuideTimeSec] = useState<number | null>(null);
   const [snapGuideLabel, setSnapGuideLabel] = useState<string | null>(null);
@@ -757,6 +769,8 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
         dragHoverTrackId,
         externalDropTrackId: externalDropIndicator?.trackId ?? null,
         ensureTextTrackIds: dragStackedTextTrackIds,
+        ensureVideoTrackIds: dragStackedVideoTrackIds,
+        ensureAudioTrackIds: dragStackedAudioTrackIds,
       }),
     [
       tracks,
@@ -765,6 +779,8 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
       dragHoverTrackId,
       externalDropIndicator?.trackId,
       dragStackedTextTrackIds,
+      dragStackedVideoTrackIds,
+      dragStackedAudioTrackIds,
     ]
   );
 
@@ -880,7 +896,8 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
   // any text row (2, 6, 8, 9, ...) is reachable, and dragging above the topmost text row stacks a NEW layer.
   const resolveTextDragTrackAtClientY = (
     clientY: number,
-    activeSelectedIds: string[]
+    activeSelectedIds: string[],
+    sourceClips: TimelineClip[]
   ): { trackId: number; isNewLayer: boolean } => {
     const rows = visibleTracks
       .map((tr) => {
@@ -891,8 +908,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
     const textRows = rows.filter((r) => isTextTimelineTrackIndex(r.index, trackKindMap));
     const occupied = [
       ...visibleTracks.map((t) => t.index),
-      ...tracks.map((t) => t.index),
-      ...clips.map((c) => c.trackIndex),
+      ...sourceClips.map((c) => c.trackIndex),
       ...dragStackedTextTrackIds,
     ];
     if (textRows.length === 0) {
@@ -908,7 +924,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
     );
     if (clientY < topText.rect.top - 2 && !overOtherRow) {
       const draggedIds = new Set(activeSelectedIds);
-      const topHasOtherClips = clips.some(
+      const topHasOtherClips = sourceClips.some(
         (c) => c.trackIndex === topText.index && !draggedIds.has(c.id)
       );
       // Reuse the top row while it only holds the dragged clip, otherwise stack the next text layer
@@ -928,6 +944,158 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
       }
     }
     return { trackId: nearest.index, isNewLayer: false };
+  };
+
+  // Resolves the video/overlay row targeted while dragging a video or image clip vertically:
+  // Track 0 (V1) and all overlay rows (V2=3, V3=4, V4=5, ...) are reachable; dragging UP above V1
+  // or above the topmost occupied V# row stacks the next free video layer cleanly.
+  const resolveVideoDragTrackAtClientY = (
+    clientY: number,
+    activeSelectedIds: string[],
+    sourceClips: TimelineClip[],
+    anchorInitialTrack: number,
+    startClientY: number
+  ): { trackId: number; isNewLayer: boolean } => {
+    const rows = visibleTracks
+      .map((tr) => {
+        const el = trackRowRefs.current[tr.index];
+        return el ? { index: tr.index, rect: el.getBoundingClientRect() } : null;
+      })
+      .filter((r): r is { index: number; rect: DOMRect } => r !== null);
+    const videoRows = rows.filter((r) => isVideoTimelineTrackIndex(r.index, trackKindMap));
+    const mainRow = videoRows.find((r) => r.index === 0);
+    const overlayRows = videoRows.filter((r) => r.index !== 0);
+    const occupied = [
+      ...visibleTracks.map((t) => t.index),
+      ...sourceClips.map((c) => c.trackIndex),
+      ...dragStackedVideoTrackIds,
+    ];
+
+    if (mainRow) {
+      const stayedNearMain =
+        clientY >= mainRow.rect.top - 4 &&
+        clientY <= mainRow.rect.bottom + 8 &&
+        (anchorInitialTrack !== 0 || startClientY - clientY <= 28);
+      if (stayedNearMain) {
+        return { trackId: 0, isNewLayer: false };
+      }
+      if (clientY > mainRow.rect.bottom + 8) {
+        return { trackId: 0, isNewLayer: false };
+      }
+    }
+
+    const insideOverlay = overlayRows.find(
+      (r) => clientY >= r.rect.top - 2 && clientY <= r.rect.bottom + 2
+    );
+    if (insideOverlay) {
+      return { trackId: insideOverlay.index, isNewLayer: false };
+    }
+
+    // Dragged UP above V1 when no overlay row is visible yet -> open V2 (3) immediately
+    if (overlayRows.length === 0) {
+      if (!mainRow || clientY < mainRow.rect.top - 4) {
+        return { trackId: resolveNextStackedVideoTrackIndex(occupied), isNewLayer: true };
+      }
+      return { trackId: 0, isNewLayer: false };
+    }
+
+    const topOverlay = overlayRows.reduce((best, r) => (r.rect.top < best.rect.top ? r : best));
+    if (clientY < topOverlay.rect.top - 2) {
+      const draggedIds = new Set(activeSelectedIds);
+      const topHasOtherClips = sourceClips.some(
+        (c) => c.trackIndex === topOverlay.index && !draggedIds.has(c.id)
+      );
+      if (!topHasOtherClips) {
+        return { trackId: topOverlay.index, isNewLayer: false };
+      }
+      return { trackId: resolveNextStackedVideoTrackIndex(occupied), isNewLayer: true };
+    }
+
+    // Cursor is between V1 and the overlay rows (e.g. passing across a text row): target closest overlay row
+    if (mainRow && clientY < mainRow.rect.top - 4) {
+      const bottomOverlay = overlayRows.reduce((best, r) =>
+        r.rect.bottom > best.rect.bottom ? r : best
+      );
+      return { trackId: bottomOverlay.index, isNewLayer: false };
+    }
+
+    let nearest = videoRows[0];
+    let nearestDist = Infinity;
+    for (const r of videoRows) {
+      const dist = clientY < r.rect.top ? r.rect.top - clientY : clientY - r.rect.bottom;
+      if (dist < nearestDist) {
+        nearestDist = dist;
+        nearest = r;
+      }
+    }
+    return { trackId: nearest ? nearest.index : anchorInitialTrack, isNewLayer: false };
+  };
+
+  // Resolves the audio row targeted while dragging an audio clip vertically:
+  // A1 (1) and all stacked audio rows (A2=7, A3=13, A4=14, ...) are reachable; dragging DOWN below
+  // A1 or below the bottommost A# row stacks the next free audio layer cleanly.
+  const resolveAudioDragTrackAtClientY = (
+    clientY: number,
+    activeSelectedIds: string[],
+    sourceClips: TimelineClip[],
+    anchorInitialTrack: number
+  ): { trackId: number; isNewLayer: boolean } => {
+    const rows = visibleTracks
+      .map((tr) => {
+        const el = trackRowRefs.current[tr.index];
+        return el ? { index: tr.index, rect: el.getBoundingClientRect() } : null;
+      })
+      .filter((r): r is { index: number; rect: DOMRect } => r !== null);
+    const audioRows = rows.filter((r) => isAudioTimelineTrackIndex(r.index, trackKindMap));
+    const occupied = [
+      ...visibleTracks.map((t) => t.index),
+      ...sourceClips.map((c) => c.trackIndex),
+      ...dragStackedAudioTrackIds,
+    ];
+    if (audioRows.length === 0) {
+      return {
+        trackId: occupied.includes(1) ? resolveNextStackedAudioTrackIndex(occupied) : 1,
+        isNewLayer: true,
+      };
+    }
+
+    const inside = audioRows.find((r) => clientY >= r.rect.top - 2 && clientY <= r.rect.bottom + 2);
+    if (inside) {
+      return { trackId: inside.index, isNewLayer: false };
+    }
+
+    const bottomAudio = audioRows.reduce((best, r) =>
+      r.rect.bottom > best.rect.bottom ? r : best
+    );
+    if (clientY > bottomAudio.rect.bottom + 2) {
+      const draggedIds = new Set(activeSelectedIds);
+      const bottomHasOtherClips = sourceClips.some(
+        (c) => c.trackIndex === bottomAudio.index && !draggedIds.has(c.id)
+      );
+      if (bottomHasOtherClips) {
+        return { trackId: resolveNextStackedAudioTrackIndex(occupied), isNewLayer: true };
+      }
+      // Allow moving even a solo A1 clip down into A2 (7), without spawning infinite empty layers beyond it
+      if (
+        bottomAudio.index === 1 &&
+        clientY > bottomAudio.rect.bottom + 14 &&
+        dragStackedAudioTrackIds.length === 0
+      ) {
+        return { trackId: resolveNextStackedAudioTrackIndex(occupied), isNewLayer: true };
+      }
+      return { trackId: bottomAudio.index, isNewLayer: false };
+    }
+
+    let nearest = audioRows[0];
+    let nearestDist = Infinity;
+    for (const r of audioRows) {
+      const dist = clientY < r.rect.top ? r.rect.top - clientY : clientY - r.rect.bottom;
+      if (dist < nearestDist) {
+        nearestDist = dist;
+        nearest = r;
+      }
+    }
+    return { trackId: nearest ? nearest.index : anchorInitialTrack, isNewLayer: false };
   };
 
   // Compute covered track indices strictly using container-local Y coordinates [minLocalY, maxLocalY]
@@ -1074,32 +1242,59 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
     const rawHoveredTrackId = getTrackIdAtClientY(clientY) ?? session.anchorInitialTrack;
     const anchorOrig = session.initialClips.find((c) => c.id === session.anchorClipId);
     let hoveredTrackId = rawHoveredTrackId;
+    let effectiveTrackKindMap = trackKindMap;
     if (anchorOrig) {
+      const isAudioAnchor = isAudioTimelineClip(anchorOrig, trackKindMap);
       const isTextAnchor =
-        !isAudioTimelineClip(anchorOrig, trackKindMap) &&
-        isTextLikeTimelineClip(anchorOrig, trackKindMap);
+        !isAudioAnchor && isTextLikeTimelineClip(anchorOrig, trackKindMap);
       if (isTextAnchor) {
         // Stickers may rest on an overlay row; everything else flows across the text rows
         const keepsRawRow =
           !isTextTimelineTrackIndex(rawHoveredTrackId, trackKindMap) &&
           isTimelineDragTrackCompatible(anchorOrig, rawHoveredTrackId, trackKindMap);
         if (!keepsRawRow) {
-          const textTarget = resolveTextDragTrackAtClientY(clientY, session.activeSelectedIds);
+          const textTarget = resolveTextDragTrackAtClientY(
+            clientY,
+            session.activeSelectedIds,
+            session.initialClips
+          );
           hoveredTrackId = textTarget.trackId;
           if (textTarget.isNewLayer) {
+            effectiveTrackKindMap = { ...trackKindMap, [textTarget.trackId]: 'text' };
             setDragStackedTextTrackIds((prev) =>
               prev.includes(textTarget.trackId) ? prev : [...prev, textTarget.trackId]
             );
           }
         }
-      } else if (!isTimelineDragTrackCompatible(anchorOrig, rawHoveredTrackId, trackKindMap)) {
-        const mainEl = trackRowRefs.current[0];
-        const liftedAboveMain =
-          Boolean(mainEl) && clientY < (mainEl as HTMLDivElement).getBoundingClientRect().top;
-        hoveredTrackId =
-          liftedAboveMain && isTimelineDragTrackCompatible(anchorOrig, 3, trackKindMap)
-            ? 3
-            : session.anchorInitialTrack;
+      } else if (isAudioAnchor) {
+        const audioTarget = resolveAudioDragTrackAtClientY(
+          clientY,
+          session.activeSelectedIds,
+          session.initialClips,
+          session.anchorInitialTrack
+        );
+        hoveredTrackId = audioTarget.trackId;
+        if (audioTarget.isNewLayer) {
+          effectiveTrackKindMap = { ...trackKindMap, [audioTarget.trackId]: 'audio' };
+          setDragStackedAudioTrackIds((prev) =>
+            prev.includes(audioTarget.trackId) ? prev : [...prev, audioTarget.trackId]
+          );
+        }
+      } else {
+        const videoTarget = resolveVideoDragTrackAtClientY(
+          clientY,
+          session.activeSelectedIds,
+          session.initialClips,
+          session.anchorInitialTrack,
+          session.startClientY
+        );
+        hoveredTrackId = videoTarget.trackId;
+        if (videoTarget.isNewLayer) {
+          effectiveTrackKindMap = { ...trackKindMap, [videoTarget.trackId]: 'overlay' };
+          setDragStackedVideoTrackIds((prev) =>
+            prev.includes(videoTarget.trackId) ? prev : [...prev, videoTarget.trackId]
+          );
+        }
       }
     }
     setDragHoverTrackId(hoveredTrackId);
@@ -1137,7 +1332,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
         tentativeStartSec,
         snapEnabled,
         trackLocks,
-        trackKindMap
+        effectiveTrackKindMap
       );
       setInsertionSlot(slot);
       setSnapGuideTimeSec(
@@ -1294,16 +1489,27 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
     }
   };
 
+  useEffect(() => {
+    if (!pendingDragSessionEndRef.current) return;
+    if (isFloatingDragActive || dragPreviewClips !== null) return;
+    pendingDragSessionEndRef.current = false;
+    onDragSessionEndRef.current?.();
+  }, [incomingClips, isFloatingDragActive, dragPreviewClips]);
+
   const handlePointerUpTimeline = () => {
     const activeSession = dragSessionRef.current;
     const activeMarquee = marqueeBoxRef.current;
-    const hadActualDrag = Boolean(activeSession?.hasMovedThreshold || resizingState);
+    const hadClipDrag = Boolean(activeSession?.hasMovedThreshold);
+    const hadResize = Boolean(resizingState);
+    const hadActualDrag = hadClipDrag || hadResize;
     if (timelineDragRafRef.current !== null) {
       window.cancelAnimationFrame(timelineDragRafRef.current);
       timelineDragRafRef.current = null;
     }
+    let committedViaPreview = false;
     if (hadActualDrag && pendingTimelineDragClipsRef.current && onPreviewClipsDuringDrag) {
       onPreviewClipsDuringDrag(pendingTimelineDragClipsRef.current);
+      committedViaPreview = true;
     }
     if (
       activeMarquee &&
@@ -1318,8 +1524,14 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
     }
     pendingTimelineDragClipsRef.current = null;
     setDragPreviewClips(null);
-    if (hadActualDrag || resizingState) {
-      onDragSessionEnd?.();
+    if (hadActualDrag) {
+      if (committedViaPreview) {
+        // Defer onDragSessionEnd until after parent commits the new clips from onPreviewClipsDuringDrag
+        // so parent refs reflect the dropped clip positions instead of snapping back to stale pre-drag state.
+        pendingDragSessionEndRef.current = true;
+      } else {
+        onDragSessionEnd?.();
+      }
     }
     dragSessionRef.current = null;
     marqueeBoxRef.current = null;
@@ -1330,6 +1542,8 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
     setInsertionSlot(null);
     setDragHoverTrackId(null);
     setDragStackedTextTrackIds([]);
+    setDragStackedVideoTrackIds([]);
+    setDragStackedAudioTrackIds([]);
     setSnapGuideTimeSec(null);
     setSnapGuideLabel(null);
     setResizingState(null);
@@ -3119,21 +3333,28 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
               const trackClips = clips
                 .filter((c) => c.trackIndex === tIdx)
                 .sort((a, b) => a.startTime - b.startTime);
+              const videoStackIdx = STACKED_VIDEO_TRACK_CANDIDATES.indexOf(tIdx);
+              const audioStackIdx = STACKED_AUDIO_TRACK_CANDIDATES.indexOf(tIdx);
+              const textStackIdx = STACKED_TEXT_TRACK_CANDIDATES.indexOf(tIdx);
               const trackShortBadge =
-                tIdx === 0
+                tIdx === 0 || track.kind === 'video'
                   ? 'V1'
-                  : tIdx === 2
-                  ? 'T1'
-                  : tIdx === 6
-                  ? 'T2'
-                  : tIdx === 1
-                  ? 'A1'
-                  : tIdx === 7
-                  ? 'A2'
                   : track.kind === 'text'
-                  ? 'TI'
+                  ? tIdx === 2
+                    ? 'T1'
+                    : textStackIdx >= 0
+                    ? `T${textStackIdx + 2}`
+                    : `T${tIdx}`
                   : track.kind === 'audio'
-                  ? '♫'
+                  ? tIdx === 1
+                    ? 'A1'
+                    : audioStackIdx >= 0
+                    ? `A${audioStackIdx + 2}`
+                    : `A${tIdx}`
+                  : track.kind === 'overlay' || videoStackIdx >= 0
+                  ? videoStackIdx >= 0
+                    ? `V${videoStackIdx + 2}`
+                    : `V${tIdx}`
                   : '▣';
 
               return (

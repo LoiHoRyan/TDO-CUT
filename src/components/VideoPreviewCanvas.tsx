@@ -298,6 +298,7 @@ interface VideoPreviewCanvasProps {
   overlayTrackHidden?: boolean;
   audioTrackMuted?: boolean;
   trackMutedMap?: Record<number, boolean>;
+  trackHiddenMap?: Record<number, boolean>;
   soloTrackIdx?: number | null;
   globalAdjustments?: GlobalAdjustmentLayer;
   blurredPadding916?: boolean;
@@ -381,6 +382,7 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
   overlayTrackHidden = false,
   audioTrackMuted = false,
   trackMutedMap,
+  trackHiddenMap,
   soloTrackIdx = null,
   globalAdjustments,
   blurredPadding916 = false,
@@ -625,13 +627,26 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
   const [isSnappedToFrame, setIsSnappedToFrame] = useState(false);
   const snapFlashTimerRef = useRef<number | null>(null);
 
+  const allActiveTrackIndices = useMemo(
+    () =>
+      Array.from(
+        new Set([
+          0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18,
+          ...(allClips || []).map((c) => c.trackIndex),
+          ...Object.keys(trackMutedMap || {}).map(Number).filter(Number.isFinite),
+        ])
+      ),
+    [allClips, trackMutedMap]
+  );
+
   const effectiveTrackMutedMap = computeClipSoloEffectiveMutedTracks(
     {
       0: Boolean(videoTrackMuted),
       1: Boolean(audioTrackMuted),
       ...(trackMutedMap || {}),
     },
-    soloTrackIdx
+    soloTrackIdx,
+    allActiveTrackIndices
   );
 
   const getOrLoadMediaImage = (
@@ -955,7 +970,19 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
             !c.disabled &&
             targetPlayhead >= c.startTime - 0.005 &&
             targetPlayhead <= c.startTime + c.duration + 0.08
-        ) || activeVideoClip;
+        ) ||
+        (allClips || []).find(
+          (c) =>
+            (c.trackIndex === 3 || c.trackIndex === 4 || c.trackIndex === 5 || c.trackIndex === 15 || c.trackIndex === 16) &&
+            !c.disabled &&
+            Boolean(c.mediaUrl) &&
+            !c.subtitleText &&
+            !c.stickerEmoji &&
+            !isAudioTimelineClip(c) &&
+            targetPlayhead >= c.startTime - 0.005 &&
+            targetPlayhead <= c.startTime + c.duration + 0.08
+        ) ||
+        activeVideoClip;
 
       if (!vid || !candidateClip?.mediaUrl || isImageMediaClip(candidateClip)) return;
       if (vid.readyState < 1) return;
@@ -1008,6 +1035,10 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
         try {
           sVid.pause();
           sVid.currentTime = 0;
+          if (sVid.hasAttribute('src')) {
+            sVid.removeAttribute('src');
+            sVid.load();
+          }
         } catch {
           // Ignore
         }
@@ -1016,6 +1047,10 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
         try {
           sAud.pause();
           sAud.currentTime = 0;
+          if (sAud.hasAttribute('src')) {
+            sAud.removeAttribute('src');
+            sAud.load();
+          }
         } catch {
           // Ignore
         }
@@ -1308,17 +1343,47 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
     }
   }, [playheadSec, isPlaying, activeAudioClip, activeSubtitleClip, audioTrackMuted, loadedAudioUrl, monitorSpeed, trackMutedMap, soloTrackIdx]);
 
-  // Multi-Track Secondary Audio Pool: plays all simultaneous audio/TTS tracks (e.g. background music + Track 7 TTS) in sync
+  // Multi-Track Secondary Audio Pool: plays all simultaneous audio/TTS tracks (e.g. background music + Track 7/13+ TTS) in sync
   const extraAudioPoolRef = useRef<Map<string, HTMLAudioElement>>(new Map());
   useEffect(() => {
+    return () => {
+      extraAudioPoolRef.current.forEach((el) => {
+        try {
+          el.pause();
+          const dsp = mediaElementDspNodes.get(el);
+          dsp?.cleanup?.();
+          mediaElementDspNodes.delete(el);
+          el.removeAttribute('src');
+          el.load();
+        } catch {
+          // Ignore
+        }
+      });
+      extraAudioPoolRef.current.clear();
+    };
+  }, []);
+
+  useEffect(() => {
     const pool = extraAudioPoolRef.current;
+    const isSourceActive = previewMode === 'SOURCE' && Boolean(sourcePreviewMedia);
+    if (isSourceActive) {
+      pool.forEach((el) => {
+        try {
+          if (!el.paused) el.pause();
+        } catch {
+          // Ignore
+        }
+      });
+      return;
+    }
+
     const secondaryClips = activeClipsAtPlayhead.filter(
       (c) =>
         !c.disabled &&
         Boolean(c.mediaUrl) &&
         c.id !== activeAudioClip?.id &&
-        (isAudioTimelineClip(c) ||
-          (c.trackIndex >= 4 && !c.subtitleText && !c.stickerEmoji))
+        c.id !== activeVideoClip?.id &&
+        (isAudioTimelineClip(c) || (c.trackIndex >= 3 && c.trackIndex !== 4 && !c.subtitleText && !c.stickerEmoji && !isImageMediaClip(c)))
     );
     const activeIds = new Set(secondaryClips.map((c) => c.id));
 
@@ -1326,6 +1391,9 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
       if (!activeIds.has(id)) {
         try {
           el.pause();
+          const dsp = mediaElementDspNodes.get(el);
+          dsp?.cleanup?.();
+          mediaElementDspNodes.delete(el);
           el.removeAttribute('src');
         } catch {
           // Ignore
@@ -1335,11 +1403,31 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
     });
 
     const speechClips = activeClipsAtPlayhead.filter(
-      (sp) => Boolean(sp.subtitleText) || sp.trackIndex === 7 || sp.name?.startsWith('TTS:')
+      (sp) =>
+        !sp.disabled &&
+        (Boolean(sp.subtitleText) ||
+          sp.trackIndex === 2 ||
+          sp.trackIndex === 6 ||
+          (sp.trackIndex >= 8 && sp.trackIndex <= 12) ||
+          sp.trackIndex === 7 ||
+          sp.trackIndex === 13 ||
+          sp.trackIndex === 14 ||
+          sp.trackIndex === 17 ||
+          sp.trackIndex === 18 ||
+          sp.name?.startsWith('TTS:'))
     );
 
     secondaryClips.forEach((clip) => {
       let el = pool.get(clip.id);
+      if (el && clip.mediaUrl && el.getAttribute('src') !== clip.mediaUrl) {
+        try {
+          el.pause();
+          el.src = clip.mediaUrl;
+          el.load();
+        } catch {
+          // Ignore
+        }
+      }
       if (!el && clip.mediaUrl) {
         el = new Audio(clip.mediaUrl);
         el.preload = 'auto';
@@ -1379,6 +1467,7 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
         speed * voicePitchMult * monitorSpeed,
         clip.keepPitch !== false && vFx === 'none'
       );
+      syncMediaElementDspChain(el, clip, isPlaying && !el.muted);
       if (!el.seeking && Math.abs(el.currentTime - targetTime) > 0.25) {
         try {
           el.currentTime = targetTime;
@@ -1396,7 +1485,7 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
         el.pause();
       }
     });
-  }, [playheadSec, isPlaying, activeClipsAtPlayhead, activeAudioClip?.id, audioTrackMuted, monitorSpeed, trackMutedMap, soloTrackIdx]);
+  }, [playheadSec, isPlaying, previewMode, sourcePreviewMedia, activeClipsAtPlayhead, activeAudioClip?.id, activeVideoClip?.id, audioTrackMuted, monitorSpeed, trackMutedMap, soloTrackIdx, effectiveTrackMutedMap]);
 
   useEffect(() => {
     const pool = extraAudioPoolRef.current;
@@ -2354,26 +2443,35 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
     subtitleBoundsRef.current = null;
     canvasItemsBoundsRef.current = [];
 
-    if (!textTrackHidden) {
-      const textAndStickerClipsToDraw: TimelineClip[] = [];
-      const seenIds = new Set<string>();
+    const textAndStickerClipsToDraw: TimelineClip[] = [];
+    const seenIds = new Set<string>();
 
-      // 0. Render Motif (Code-as-Video frame-accurate overlays)
-      activeClipsAtPlayhead.forEach((mc) => {
-        if (mc.disabled || !mc.motifConfig) return;
-        renderMotifToCanvas2D(ctx, w, h, mc, playheadSec);
-      });
+    // 0. Render Motif (Code-as-Video frame-accurate overlays, honoring per-track hidden state)
+    activeClipsAtPlayhead.forEach((mc) => {
+      if (mc.disabled || !mc.motifConfig) return;
+      if (trackHiddenMap?.[mc.trackIndex]) return;
+      renderMotifToCanvas2D(ctx, w, h, mc, playheadSec);
+    });
 
-      // 1. All active text/sticker clips from activeClipsAtPlayhead
-      activeClipsAtPlayhead.forEach((c) => {
-        if (c.disabled) return;
-        if (c.trackIndex === 2 || Boolean(c.subtitleText) || Boolean(c.stickerEmoji)) {
-          // If it's a Track 0 video clip that also has a stickerEmoji attached directly, we'll handle its sticker next
-          if (c.trackIndex === 0 && !c.subtitleText) return;
-          seenIds.add(c.id);
-          textAndStickerClipsToDraw.push(c);
-        }
-      });
+    // 1. All active text/sticker clips from activeClipsAtPlayhead (respecting per-track hidden state)
+    activeClipsAtPlayhead.forEach((c) => {
+      if (c.disabled) return;
+      const isTextOrSticker =
+        c.trackIndex === 2 ||
+        c.trackIndex === 6 ||
+        (c.trackIndex >= 8 && c.trackIndex <= 12) ||
+        Boolean(c.subtitleText) ||
+        Boolean(c.stickerEmoji);
+      if (!isTextOrSticker) return;
+      const isHiddenForTrack =
+        trackHiddenMap?.[c.trackIndex] ?? (c.trackIndex === 2 ? Boolean(textTrackHidden) : false);
+      if (isHiddenForTrack) return;
+      if (c.trackIndex === 0 && !c.subtitleText) return;
+      seenIds.add(c.id);
+      textAndStickerClipsToDraw.push(c);
+    });
+
+    if (textAndStickerClipsToDraw.length > 0 || (activeSubtitleClip && !textTrackHidden) || activeVideoClip?.stickerEmoji) {
 
       // 2. Fallback if activeSubtitleClip was passed separately
       if (
@@ -4462,7 +4560,8 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
                   (target.subtitleText ||
                     target.stickerEmoji ||
                     target.trackIndex === 2 ||
-                    target.trackIndex === 6)
+                    target.trackIndex === 6 ||
+                    (target.trackIndex >= 8 && target.trackIndex <= 12))
                 ) {
                   onSelectClipFromCanvas?.(target.id);
                   onOpenTextEditor?.(target.id);

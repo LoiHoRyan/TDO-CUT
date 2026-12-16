@@ -57,6 +57,9 @@ import {
   computeObjectFitContainRect,
   sampleSourceTimeWithSpeedCurve,
   computeAutoDuckingGainAtTime,
+  computeActiveTimelineDurationSec,
+  isAudioTimelineClip,
+  isImageMediaClip,
   AppLanguage,
 } from '../utils/timelineEngine';
 import {
@@ -506,8 +509,8 @@ class Mp4DemuxVideoDecoder {
       }
     }
 
-    // Feed with reorder slack window so trailing B-frames in DTS order whose CTS precedes targetUs are decoded
-    const reorderWindowUs = isReverseSeek ? 0 : 120_000;
+    // Feed with reorder slack window so deeper H.264/HEVC B-frame GOPs decode in full before CTS cutoff
+    const reorderWindowUs = isReverseSeek ? 0 : 450_000;
 
     try {
       while (this.nextFeedDtsIdx < this.samples.length) {
@@ -2333,10 +2336,7 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
     clips
   );
 
-  const totalDuration =
-    activeV1Clips.length > 0
-      ? activeV1Clips.reduce((acc, c) => acc + c.duration, 0)
-      : clips.reduce((acc, c) => Math.max(acc, c.startTime + c.duration), 5);
+  const totalDuration = computeActiveTimelineDurationSec(clips);
 
   const exportSpec = computeHighQualityExportSpec(
     resolution,
@@ -2684,16 +2684,36 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
     }
 
     const v1ClipsForAudio = trackMuted[0] ? [] : activeV1Clips;
+    const v1AudioIdSet = new Set(activeV1Clips.map((c) => c.id));
     const extraAudioForMix = clips.filter(
       (c) =>
         !c.disabled &&
         Boolean(c.mediaUrl) &&
+        !v1AudioIdSet.has(c.id) &&
         !trackMuted[c.trackIndex] &&
         (c.trackIndex === 1 ||
-          (c.trackIndex >= 4 && !c.subtitleText && !c.stickerEmoji))
+          isAudioTimelineClip(c) ||
+          (!trackHidden[c.trackIndex] &&
+            c.trackIndex >= 3 &&
+            c.trackIndex !== 4 &&
+            !c.subtitleText &&
+            !c.stickerEmoji &&
+            !isImageMediaClip(c) &&
+            !c.name.startsWith('Adjustment:')))
     );
     const speechClipsForDucking = clips.filter(
-      (c) => !c.disabled && (c.trackIndex === 2 || c.trackIndex === 7 || c.name?.startsWith('TTS:'))
+      (c) =>
+        !c.disabled &&
+        (Boolean(c.subtitleText) ||
+          c.trackIndex === 2 ||
+          c.trackIndex === 6 ||
+          (c.trackIndex >= 8 && c.trackIndex <= 12) ||
+          c.trackIndex === 7 ||
+          c.trackIndex === 13 ||
+          c.trackIndex === 14 ||
+          c.trackIndex === 17 ||
+          c.trackIndex === 18 ||
+          c.name?.startsWith('TTS:'))
     );
 
     let exportedAudioFileName: string | null = null;
@@ -2807,6 +2827,7 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
 
         const outName = `${safeFileBaseTitle}_${resolution}_${exportSpec.fps}fps.mp4`;
         const outUrl = URL.createObjectURL(sourceBlob);
+        activeObjectUrlsRef.current.add(outUrl);
         const actualMb = Math.max(0.05, sourceBlob.size / (1024 * 1024)).toFixed(2);
         const nativeW = primaryClip.mediaWidth || targetExportW;
         const nativeH = primaryClip.mediaHeight || targetExportH;
@@ -2938,11 +2959,15 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
             (c) =>
               !c.disabled &&
               Boolean(c.mediaUrl) &&
+              !v1IdSet.has(c.id) &&
               (c.trackIndex === 1 ||
-                (!v1IdSet.has(c.id) &&
-                  c.trackIndex >= 4 &&
+                isAudioTimelineClip(c) ||
+                (c.trackIndex >= 3 &&
+                  c.trackIndex !== 4 &&
                   !c.subtitleText &&
-                  !c.stickerEmoji))
+                  !c.stickerEmoji &&
+                  !isImageMediaClip(c) &&
+                  !c.name.startsWith('Adjustment:')))
           );
           for (const aClip of activeAudioClips) {
             if (abortExportRef.current) break;
@@ -2955,6 +2980,9 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
               sourceIn: aClip.sourceIn || 0,
               volume: aClip.volume ?? 100,
               muted: Boolean(aClip.muted),
+              eqLowDb: aClip.eqLowDb || 0,
+              eqMidDb: aClip.eqMidDb || 0,
+              eqHighDb: aClip.eqHighDb || 0,
             });
           }
 
@@ -3240,6 +3268,10 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
     const cleanupPreloadedMedia = () => {
       preloadedVideos.forEach((entry) => {
         try {
+          if (entry.activeFrame) {
+            entry.activeFrame.close();
+            entry.activeFrame = null;
+          }
           if (entry.activeBitmap) {
             entry.activeBitmap.close();
             entry.activeBitmap = null;
@@ -3280,16 +3312,19 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
     try {
       setProgress(10);
 
+      const v1PreloadIdSet = new Set(activeV1Clips.map((c) => c.id));
       const activePipClips = clips
         .filter(
           (c) =>
             !c.disabled &&
+            !v1PreloadIdSet.has(c.id) &&
             !trackHidden[c.trackIndex] &&
             c.trackIndex >= 3 &&
             Boolean(c.mediaUrl) &&
             !c.subtitleText &&
             !c.stickerEmoji &&
             !c.name.startsWith('Adjustment:') &&
+            !isAudioTimelineClip(c) &&
             !/\.(mp3|wav|m4a|aac|ogg|opus)$/i.test(c.filePath || c.name || '')
         )
         .sort((a, b) => a.trackIndex - b.trackIndex);
@@ -3395,11 +3430,15 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
         (c) =>
           !c.disabled &&
           Boolean(c.mediaUrl) &&
+          !v1IdSet.has(c.id) &&
           (c.trackIndex === 1 ||
-            (!v1IdSet.has(c.id) &&
-              c.trackIndex >= 4 &&
+            isAudioTimelineClip(c) ||
+            (c.trackIndex >= 3 &&
+              c.trackIndex !== 4 &&
               !c.subtitleText &&
-              !c.stickerEmoji))
+              !c.stickerEmoji &&
+              !isImageMediaClip(c) &&
+              !c.name.startsWith('Adjustment:')))
       );
 
       for (const aClip of activeAudioClips) {
@@ -3496,29 +3535,27 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
         expCtx.fillStyle = '#000000';
         expCtx.fillRect(0, 0, w, h);
 
-        // Find active Track 3 Effect, Filter, and Adjustment layers at timelineSec
-        const overlayEffectClip = !trackHidden[3]
-          ? clips.find(
-              (c) =>
-                !c.disabled &&
-                c.trackIndex >= 3 &&
-                timelineSec >= c.startTime &&
-                timelineSec <= c.startTime + c.duration &&
-                c.visualEffect &&
-                c.visualEffect !== 'none'
-            )
-          : undefined;
-        const overlayFilterClip = !trackHidden[3]
-          ? clips.find(
-              (c) =>
-                !c.disabled &&
-                c.trackIndex >= 3 &&
-                timelineSec >= c.startTime &&
-                timelineSec <= c.startTime + c.duration &&
-                c.filterPreset &&
-                c.filterPreset !== 'none'
-            )
-          : undefined;
+        // Find active Track 3+ Effect, Filter, and Adjustment layers at timelineSec (honoring per-track hidden)
+        const overlayEffectClip = clips.find(
+          (c) =>
+            !c.disabled &&
+            !trackHidden[c.trackIndex] &&
+            c.trackIndex >= 3 &&
+            timelineSec >= c.startTime &&
+            timelineSec <= c.startTime + c.duration &&
+            c.visualEffect &&
+            c.visualEffect !== 'none'
+        );
+        const overlayFilterClip = clips.find(
+          (c) =>
+            !c.disabled &&
+            !trackHidden[c.trackIndex] &&
+            c.trackIndex >= 3 &&
+            timelineSec >= c.startTime &&
+            timelineSec <= c.startTime + c.duration &&
+            c.filterPreset &&
+            c.filterPreset !== 'none'
+        );
         const track3AdjustClip = findActiveAdjustmentLayerClip(clips, timelineSec, trackHidden);
 
         // Find active video clip and preceding clip at timelineSec
@@ -3757,13 +3794,12 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
             const posYOffset = (((interp.posY ?? activeClip.posY) || 0) / 1080) * h + transOffsetY;
             expCtx.translate(w / 2 + posXOffset, h / 2 + posYOffset);
 
-            const totalRotDeg =
+            const userRotDeg =
               ((interp.rotation ?? activeClip.rotation) || 0) +
               (activeClip.cropRotateDeg || 0) +
-              extraRot +
               animRotDeg;
-            if (totalRotDeg !== 0) {
-              expCtx.rotate((totalRotDeg * Math.PI) / 180);
+            if (userRotDeg !== 0) {
+              expCtx.rotate((userRotDeg * Math.PI) / 180);
             }
 
             const rawScale =
@@ -3778,18 +3814,23 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
               (activeClip.flipV ? -1 : 1);
             expCtx.scale(scaleXFactor, scaleYFactor);
 
+            // Apply spatial crop in displayed orientation before tkhd matrix rotation so 90/270deg phone footage crops on exact visible edges
             const cLeftPct = Math.max(0, Math.min(85, activeClip.cropLeft || 0));
             const cTopPct = Math.max(0, Math.min(85, activeClip.cropTop || 0));
             const cRightPct = Math.max(0, Math.min(85, activeClip.cropRight || 0));
             const cBottomPct = Math.max(0, Math.min(85, activeClip.cropBottom || 0));
             if (cLeftPct > 0 || cTopPct > 0 || cRightPct > 0 || cBottomPct > 0) {
-              const cropX = -drawRawW / 2 + (cLeftPct / 100) * drawRawW;
-              const cropY = -drawRawH / 2 + (cTopPct / 100) * drawRawH;
-              const cropW = Math.max(16, drawRawW * (1 - (cLeftPct + cRightPct) / 100));
-              const cropH = Math.max(16, drawRawH * (1 - (cTopPct + cBottomPct) / 100));
+              const cropX = -fitW / 2 + (cLeftPct / 100) * fitW;
+              const cropY = -fitH / 2 + (cTopPct / 100) * fitH;
+              const cropW = Math.max(16, fitW * (1 - (cLeftPct + cRightPct) / 100));
+              const cropH = Math.max(16, fitH * (1 - (cTopPct + cBottomPct) / 100));
               expCtx.beginPath();
               expCtx.rect(cropX, cropY, cropW, cropH);
               expCtx.clip();
+            }
+
+            if (extraRot !== 0) {
+              expCtx.rotate((extraRot * Math.PI) / 180);
             }
 
             const rawSrc = (activeClip.autoCutout && entry?.activeCutoutCanvas) ? entry.activeCutoutCanvas : drawable;
@@ -4004,10 +4045,15 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
           renderMotifToCanvas2D(expCtx, w, h, mc, timelineSec);
         }
 
-        // Draw active text, subtitle, world flag, and sticker overlays at full targetExportW x targetExportH (skip if Track 2 hidden)
-        if (!trackHidden[2]) {
+        // Draw active text, subtitle, world flag, and sticker overlays respecting per-track visibility
+        {
           const activeOvs = renderedOverlays
-            .filter((ov) => timelineSec >= ov.clip.startTime && timelineSec < ov.clip.startTime + ov.clip.duration)
+            .filter(
+              (ov) =>
+                !trackHidden[ov.clip.trackIndex] &&
+                timelineSec >= ov.clip.startTime &&
+                timelineSec < ov.clip.startTime + ov.clip.duration
+            )
             .sort((a, b) => a.y - b.y);
           const subLaneBoxes: Array<{ id: string; desiredCenterY: number; halfH: number }> = [];
           for (const ov of activeOvs) {
@@ -4186,6 +4232,37 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
         );
       }
 
+      // Re-rasterize overlay sprites if encoder fallback downscaled exportCanvas (prevents 4K text sprites misaligning on 1080p)
+      if (
+        (activeEncodeW !== renderExportW || activeEncodeH !== renderExportH) &&
+        overlayClips.length > 0
+      ) {
+        renderedOverlays.length = 0;
+        for (const ovClip of overlayClips) {
+          if (abortExportRef.current) break;
+          const sprite = await renderOverlayClipToSpriteData(ovClip, activeEncodeW, activeEncodeH);
+          if (sprite) {
+            const img = await new Promise<HTMLImageElement | null>((resolve) => {
+              const i = new Image();
+              i.onload = () => resolve(i);
+              i.onerror = () => resolve(null);
+              i.src = sprite.pngBase64;
+            });
+            if (img) {
+              renderedOverlays.push({
+                clip: ovClip,
+                img,
+                x: sprite.x,
+                y: sprite.y,
+                frameWidth: sprite.frameWidth,
+                frameHeight: sprite.frameHeight,
+                frameCount: sprite.frameCount,
+              });
+            }
+          }
+        }
+      }
+
       // Check whether project has audio clips or audible video
       const hasTimelineAudio =
         activeV1Clips.some((c) => !c.muted && ((c.volume ?? 100) > 0)) ||
@@ -4227,7 +4304,18 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
             ...activeAudioClips.filter((c) => !trackMuted[c.trackIndex]),
           ];
           const speechClipsForMix = clips.filter(
-            (c) => !c.disabled && (c.trackIndex === 2 || c.trackIndex === 7 || c.name?.startsWith('TTS:'))
+            (c) =>
+              !c.disabled &&
+              (Boolean(c.subtitleText) ||
+                c.trackIndex === 2 ||
+                c.trackIndex === 6 ||
+                (c.trackIndex >= 8 && c.trackIndex <= 12) ||
+                c.trackIndex === 7 ||
+                c.trackIndex === 13 ||
+                c.trackIndex === 14 ||
+                c.trackIndex === 17 ||
+                c.trackIndex === 18 ||
+                c.name?.startsWith('TTS:'))
           );
           const audioSampleRate = supportedAudioConfig?.sampleRate || 48000;
           const renderedAudioBuffer = hasTimelineAudio
@@ -4408,7 +4496,11 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
               const pipEntry = preloadedVideos.get(activePip.id);
               if (pipEntry && !pipEntry.img) {
                 const pipOffset = Math.max(0, t - activePip.startTime);
-                const { targetMediaTime: pTime } = sampleSourceTimeWithSpeedCurve(activePip, pipOffset);
+                const { targetMediaTime: rawPTime } = sampleSourceTimeWithSpeedCurve(activePip, pipOffset);
+                const pTime =
+                  pipEntry.el.duration && !isNaN(pipEntry.el.duration) && pipEntry.el.duration > 0
+                    ? Math.min(pipEntry.el.duration, rawPTime)
+                    : rawPTime;
                 let gotPip = false;
                 if (pipEntry.mp4Decoder) {
                   try {
@@ -4703,12 +4795,7 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
               const gifEntry = gifClip ? preloadedVideos.get(gifClip.id) : undefined;
               if (gifClip && gifEntry) {
                 const clipOffset = Math.max(0, tSec - gifClip.startTime);
-                const spd = Math.max(0.25, Math.min(4.0, gifClip.speed || 1.0));
-                const rawMediaTime = gifClip.isFrozenFrame
-                  ? Math.max(0, gifClip.sourceIn || 0)
-                  : gifClip.reversed
-                  ? Math.max(0, (gifClip.sourceIn || 0) + Math.max(0, gifClip.duration - clipOffset) * spd)
-                  : Math.max(0, (gifClip.sourceIn || 0) + clipOffset * spd);
+                const { targetMediaTime: rawMediaTime } = sampleSourceTimeWithSpeedCurve(gifClip, clipOffset);
                 const clampedTime =
                   gifEntry.el.duration && !isNaN(gifEntry.el.duration) && gifEntry.el.duration > 0
                     ? Math.min(gifEntry.el.duration, rawMediaTime)
@@ -5052,11 +5139,28 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
               if (isAudioActive) {
                 const clipOffset = Math.max(0, elapsedSec - aClip.startTime);
                 const spd = Math.max(0.25, Math.min(4.0, aClip.speed || 1.0));
-                const targetMediaTime = (aClip.sourceIn || 0) + clipOffset * spd;
+                const targetMediaTime = aClip.reversed
+                  ? Math.max(0, (aClip.sourceIn || 0) + Math.max(0, aClip.duration - clipOffset) * spd)
+                  : (aClip.sourceIn || 0) + clipOffset * spd;
+                if (Math.abs(el.playbackRate - spd) > 0.01) {
+                  try {
+                    el.playbackRate = spd;
+                  } catch {
+                    // Ignore
+                  }
+                }
                 if (gainNode && exportAudioCtx) {
-                  const targetGain = aClip.muted
-                    ? 0
-                    : Math.max(0, Math.min(2, (aClip.volume ?? 100) / 100));
+                  let targetGain =
+                    aClip.muted || trackMuted[aClip.trackIndex]
+                      ? 0
+                      : Math.max(0, Math.min(2, (aClip.volume ?? 100) / 100));
+                  if (aClip.fadeIn && aClip.fadeIn > 0 && clipOffset < aClip.fadeIn) {
+                    targetGain *= clipOffset / aClip.fadeIn;
+                  }
+                  const remAud = aClip.duration - clipOffset;
+                  if (aClip.fadeOut && aClip.fadeOut > 0 && remAud < aClip.fadeOut) {
+                    targetGain *= Math.max(0, remAud / aClip.fadeOut);
+                  }
                   gainNode.gain.setValueAtTime(targetGain, exportAudioCtx.currentTime);
                 }
                 if (Math.abs(el.currentTime - targetMediaTime) > 0.75 && !el.seeking) {
@@ -5252,7 +5356,7 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
         : `#!/usr/bin/env bash\n# TDO CUT — Studio FFmpeg Export Script (${antiDetect.gpuEncoder} / -crf ${crfValue} -preset slow)\n# Project: ${title}\n\n`;
 
     const fullScript = `${header}${cmdBody}\n`;
-    downloadSidecarBlob(`${title.replace(/\s+/g, '_')}_TDOCut_FFmpeg.${scriptOs}`, fullScript);
+    downloadSidecarBlob(`${safeFileBaseTitle}_TDOCut_FFmpeg.${scriptOs}`, fullScript);
   };
 
   // Dedicated Mobile Export Bottom Sheet (Matching CapCut Mobile aesthetics)

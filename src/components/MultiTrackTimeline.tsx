@@ -611,6 +611,8 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
     origStartTime: number;
     origDuration: number;
   } | null>(null);
+  const resizeLastEndRef = useRef<number | null>(null);
+  const resizeLastStartRef = useRef<number | null>(null);
 
   const [showEditPilotPopover, setShowEditPilotPopover] = useState(false);
   const [minTrimSec, setMinTrimSec] = useState(2.0);
@@ -1480,10 +1482,14 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
 
         if (resizingState.edge === 'right') {
           const speed = targetClip.speed && targetClip.speed > 0 ? targetClip.speed : 1.0;
-          const effectiveSourceDur =
-            targetClip.sourceDuration && targetClip.sourceDuration > 0
-              ? targetClip.sourceDuration
-              : (targetClip.trackIndex === 0 ? resizingState.origDuration : Infinity);
+          const isStillImage = targetClip.mediaKind === 'image';
+          const effectiveSourceDur = isStillImage
+            ? Infinity
+            : targetClip.sourceDuration && targetClip.sourceDuration > 0
+            ? targetClip.sourceDuration
+            : targetClip.trackIndex === 0
+            ? resizingState.origDuration
+            : Infinity;
           const maxAllowedDur = Math.max(0.4, (effectiveSourceDur - (targetClip.sourceIn || 0)) / speed);
           const maxAllowedEnd = resizingState.origStartTime + maxAllowedDur;
 
@@ -1508,16 +1514,18 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
               snappedAt = snapRes.snapTimeSec;
             }
           }
-          const currentEnd = targetClip.startTime + targetClip.duration;
-          const stepDeltaSec = Number((desiredEnd - currentEnd).toFixed(3));
+          const prevTrackedEnd = resizeLastEndRef.current ?? (resizingState.origStartTime + resizingState.origDuration);
+          const stepDeltaSec = Number((desiredEnd - prevTrackedEnd).toFixed(3));
           setSnapGuideTimeSec(snappedAt);
           if (Math.abs(stepDeltaSec) >= 0.005) {
+            resizeLastEndRef.current = desiredEnd;
             onResizeClipEdge(resizingState.clipId, 'right', stepDeltaSec);
           }
         } else {
           const speed = targetClip.speed && targetClip.speed > 0 ? targetClip.speed : 1.0;
+          const isStillImage = targetClip.mediaKind === 'image';
           const minAllowedStart =
-            targetClip.sourceDuration && targetClip.sourceDuration > 0
+            !isStillImage && targetClip.sourceDuration && targetClip.sourceDuration > 0
               ? Math.max(0, resizingState.origStartTime - (targetClip.sourceIn || 0) / speed)
               : 0;
           const origEnd = resizingState.origStartTime + resizingState.origDuration;
@@ -1536,9 +1544,11 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
               snappedAt = snapRes.snapTimeSec;
             }
           }
-          const stepDeltaSec = Number((desiredStart - targetClip.startTime).toFixed(3));
+          const prevTrackedStart = resizeLastStartRef.current ?? resizingState.origStartTime;
+          const stepDeltaSec = Number((desiredStart - prevTrackedStart).toFixed(3));
           setSnapGuideTimeSec(snappedAt);
           if (Math.abs(stepDeltaSec) >= 0.005) {
+            resizeLastStartRef.current = desiredStart;
             onResizeClipEdge(resizingState.clipId, 'left', stepDeltaSec);
           }
         }
@@ -1627,6 +1637,8 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
     setDragStackedAudioTrackIds([]);
     setSnapGuideTimeSec(null);
     setSnapGuideLabel(null);
+    resizeLastEndRef.current = null;
+    resizeLastStartRef.current = null;
     setResizingState(null);
     setMarqueeBox(null);
   };

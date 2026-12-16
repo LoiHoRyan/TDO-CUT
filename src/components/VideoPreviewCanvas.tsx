@@ -7,6 +7,7 @@ import {
   SkipBack,
   SkipForward,
   Maximize2,
+  Minimize2,
   Menu,
   RectangleHorizontal,
   Camera,
@@ -558,6 +559,65 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
   const [sourceCurrentSec, setSourceCurrentSec] = useState(0);
   const [sourceDurationSec, setSourceDurationSec] = useState(0);
   const [isSourcePlaying, setIsSourcePlaying] = useState(false);
+  const [isPreviewFullscreen, setIsPreviewFullscreen] = useState(false);
+  const [fsControlsVisible, setFsControlsVisible] = useState(true);
+  const fsControlsVisibleRef = useRef(true);
+  fsControlsVisibleRef.current = fsControlsVisible;
+  const fsHideTimerRef = useRef<number | null>(null);
+  const viewportPresetRef = useRef<ViewportTransformState['preset']>('fit');
+
+  const clearFsHideTimer = () => {
+    if (fsHideTimerRef.current !== null) {
+      window.clearTimeout(fsHideTimerRef.current);
+      fsHideTimerRef.current = null;
+    }
+  };
+
+  const wakeFullscreenControls = (playingOverride?: boolean) => {
+    setFsControlsVisible(true);
+    clearFsHideTimer();
+    const activePlay = playingOverride !== undefined ? playingOverride : isPlaying;
+    if (isPreviewFullscreen && activePlay) {
+      fsHideTimerRef.current = window.setTimeout(() => {
+        setFsControlsVisible(false);
+      }, 3500);
+    }
+  };
+
+  useEffect(() => {
+    const onFsChange = () => {
+      const el = previewContainerRef.current;
+      const fsEl = document.fullscreenElement;
+      const active = Boolean(
+        fsEl && el && (fsEl === el || el.contains(fsEl) || fsEl === document.documentElement)
+      );
+      setIsPreviewFullscreen(active);
+      if (!active) {
+        clearFsHideTimer();
+        setFsControlsVisible(true);
+      }
+    };
+    onFsChange();
+    document.addEventListener('fullscreenchange', onFsChange);
+    return () => {
+      document.removeEventListener('fullscreenchange', onFsChange);
+      clearFsHideTimer();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!isPreviewFullscreen || !isPlaying) {
+      clearFsHideTimer();
+      setFsControlsVisible(true);
+      return;
+    }
+    setFsControlsVisible(true);
+    clearFsHideTimer();
+    fsHideTimerRef.current = window.setTimeout(() => {
+      setFsControlsVisible(false);
+    }, 3500);
+    return () => clearFsHideTimer();
+  }, [isPreviewFullscreen, isPlaying]);
   const [isEditingTimecode, setIsEditingTimecode] = useState(false);
   const [timecodeInputVal, setTimecodeInputVal] = useState('');
 
@@ -1680,6 +1740,7 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
   const viewScale = viewportState.preset === 'fit' ? 1 : viewportState.viewScale;
   const viewOffsetX = viewportState.preset === 'fit' ? 0 : viewportState.viewOffsetX;
   const viewOffsetY = viewportState.preset === 'fit' ? 0 : viewportState.viewOffsetY;
+  viewportPresetRef.current = viewportState.preset;
 
   useEffect(() => {
     if (viewportState.preset === 'fit' && (viewportState.viewOffsetX !== 0 || viewportState.viewOffsetY !== 0 || viewportState.viewScale !== 1)) {
@@ -1698,7 +1759,9 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
       if (isEditingText) return;
       if (e.code === 'Space') {
         isSpacePanHeldRef.current = true;
-        setIsSpacePanHeld(true);
+        if (viewportPresetRef.current !== 'fit') {
+          setIsSpacePanHeld(true);
+        }
       } else if ((e.key === 'Escape' || e.key === 'Enter') && effectiveCropMode) {
         e.preventDefault();
         toggleCropMode(false);
@@ -3257,6 +3320,8 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
     videoTrackHidden,
     textTrackHidden,
     overlayTrackHidden,
+    trackHiddenMap,
+    allClips,
     globalAdjustments,
     blurredPadding916,
     showCenterCrosshair,
@@ -4204,8 +4269,23 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
     <section
       ref={previewContainerRef}
       aria-label="Màn hình Xem Trước (Player)"
-      className={`flex flex-col w-full h-full overflow-hidden select-none transition-colors ${
-        isMobile || hideTopBar
+      onMouseMove={() => {
+        if (isPreviewFullscreen && isPlaying) {
+          wakeFullscreenControls(true);
+        }
+      }}
+      onPointerDownCapture={(e) => {
+        if (isPreviewFullscreen && isPlaying) {
+          if (!fsControlsVisibleRef.current) {
+            wakeFullscreenControls(true);
+            e.stopPropagation();
+            return;
+          }
+          wakeFullscreenControls(true);
+        }
+      }}
+      className={`relative flex flex-col w-full h-full overflow-hidden select-none transition-colors ${
+        isMobile || hideTopBar || isPreviewFullscreen
           ? 'bg-black border-0 rounded-none'
           : isLightMode
           ? 'bg-[#FFFFFF] border border-[#CBD5E1] rounded'
@@ -4223,10 +4303,16 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
       {!hideTopBar && !isMobile && (
         <div
           ref={playerMenuContainerRef}
-          className={`flex items-center justify-between px-3 h-7 border-b shrink-0 relative ${
-            isLightMode
-              ? 'bg-[#FFFFFF] border-[#E2E8F0] text-[#0F172A]'
-              : 'bg-[#18181C] border-[#2B2B30] text-[#D4D4D8]'
+          className={`flex items-center justify-between px-3 h-7 border-b shrink-0 transition-opacity duration-200 ${
+            isPreviewFullscreen
+              ? `absolute top-0 left-0 right-0 z-40 bg-[#15161A]/90 backdrop-blur-md border-[#2B2B30]/80 text-[#E4E4EA] ${
+                  fsControlsVisible ? 'opacity-100' : 'opacity-0 pointer-events-none'
+                }`
+              : `relative ${
+                  isLightMode
+                    ? 'bg-[#FFFFFF] border-[#E2E8F0] text-[#0F172A]'
+                    : 'bg-[#18181C] border-[#2B2B30] text-[#D4D4D8]'
+                }`
           }`}
         >
           <span className={`text-[11px] font-medium truncate ${isLightMode ? 'text-[#334155]' : 'text-[#D4D4D8]'}`}>
@@ -5496,49 +5582,54 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
       )}
       </div>
 
-      {/* Preview Video Seek Scrubber Bar (always lets users scrub video timestamps smoothly inside Preview/Zoom/Fullscreen) */}
-      {!hideBottomControls && previewMode !== 'SOURCE' && totalDurationSec > 0 && (
-        <div
-          className={`px-3 pt-1 pb-0.5 flex items-center gap-2 border-t shrink-0 select-none ${
-            isLightMode
-              ? 'bg-[#FFFFFF] border-[#E2E8F0]'
-              : 'bg-[#15161A] border-[#24262C]'
-          }`}
-        >
-          <input
-            type="range"
-            data-testid="preview-video-scrubber"
-            aria-label={language === 'en' ? 'Scrub preview playback position' : 'Kéo tua thời lượng video trên Preview'}
-            min={0}
-            max={Math.max(0.1, totalDurationSec)}
-            step={0.01}
-            value={Math.min(Math.max(0, playheadSec), Math.max(0.1, totalDurationSec))}
-            onChange={(e) => seekPlayheadTo(Number(e.target.value))}
-            style={{
-              background: `linear-gradient(to right, #00CAE0 ${
-                totalDurationSec > 0 ? Math.min(100, Math.max(0, (playheadSec / totalDurationSec) * 100)) : 0
-              }%, ${isLightMode ? '#CBD5E1' : '#2C303A'} ${
-                totalDurationSec > 0 ? Math.min(100, Math.max(0, (playheadSec / totalDurationSec) * 100)) : 0
-              }%)`,
-            }}
-            className="w-full h-1.5 rounded-full appearance-none cursor-pointer accent-[#00CAE0]"
-          />
-        </div>
-      )}
-
-      {/* Bottom Transport & Timecode Bar */}
+      {/* Bottom Controls: Clean classic bar outside Fullscreen; scrubber + auto-hide overlay inside Fullscreen */}
       {!hideBottomControls && (
         <div
-          role="region"
-          aria-label={language === 'en' ? 'Preview Transport Controls' : 'Điều khiển phát và tỷ lệ màn hình'}
-          className={`flex items-center justify-between px-3 h-10 shrink-0 relative select-none ${
-            totalDurationSec > 0 && previewMode !== 'SOURCE' ? '' : 'border-t '
-          }${
-            isLightMode
-              ? 'bg-[#FFFFFF] border-[#E2E8F0] text-[#0F172A]'
-              : 'bg-[#15161A] border-[#24262C] text-[#E4E4EA]'
-          }`}
+          className={
+            isPreviewFullscreen
+              ? `absolute bottom-0 left-0 right-0 z-40 shrink-0 transition-opacity duration-200 bg-[#121318]/92 backdrop-blur-md border-t border-[#24262C] text-[#E4E4EA] ${
+                  fsControlsVisible ? 'opacity-100' : 'opacity-0 pointer-events-none'
+                }`
+              : 'shrink-0'
+          }
         >
+          {isPreviewFullscreen && previewMode !== 'SOURCE' && totalDurationSec > 0 && (
+            <div className="px-3 pt-1.5 pb-0.5 flex items-center gap-2 select-none">
+              <input
+                type="range"
+                data-testid="preview-video-scrubber"
+                aria-label={language === 'en' ? 'Scrub preview playback position' : 'Kéo tua thời lượng video trên Preview'}
+                min={0}
+                max={Math.max(0.1, totalDurationSec)}
+                step={0.01}
+                value={Math.min(Math.max(0, playheadSec), Math.max(0.1, totalDurationSec))}
+                onChange={(e) => {
+                  seekPlayheadTo(Number(e.target.value));
+                  wakeFullscreenControls();
+                }}
+                style={{
+                  background: `linear-gradient(to right, #00CAE0 ${
+                    totalDurationSec > 0 ? Math.min(100, Math.max(0, (playheadSec / totalDurationSec) * 100)) : 0
+                  }%, #2C303A ${
+                    totalDurationSec > 0 ? Math.min(100, Math.max(0, (playheadSec / totalDurationSec) * 100)) : 0
+                  }%)`,
+                }}
+                className="w-full h-1.5 rounded-full appearance-none cursor-pointer accent-[#00CAE0]"
+              />
+            </div>
+          )}
+
+          <div
+            role="region"
+            aria-label={language === 'en' ? 'Preview Transport Controls' : 'Điều khiển phát và tỷ lệ màn hình'}
+            className={`flex items-center justify-between px-3 h-10 shrink-0 relative select-none ${
+              isPreviewFullscreen
+                ? 'bg-transparent text-[#E4E4EA]'
+                : isLightMode
+                ? 'border-t bg-[#FFFFFF] border-[#E2E8F0] text-[#0F172A]'
+                : 'border-t bg-[#15161A] border-[#24262C] text-[#E4E4EA]'
+            }`}
+          >
         {/* Left: Double-click Editable Timecode */}
         <div className="flex items-center gap-1.5 font-mono text-xs tracking-tight whitespace-nowrap">
           {isEditingTimecode ? (
@@ -5606,7 +5697,8 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
         <div className="flex items-center justify-center gap-1.5">
           <button
             type="button"
-            onClick={() => {
+            onClick={(e) => {
+              e.currentTarget.blur();
               onStepFrame(-1);
               flashShuttleHud('« -1 Frame');
             }}
@@ -5622,7 +5714,10 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
           </button>
           <button
             type="button"
-            onClick={onTogglePlay}
+            onClick={(e) => {
+              e.currentTarget.blur();
+              onTogglePlay();
+            }}
             aria-pressed={isPlaying}
             aria-label={
               isPlaying
@@ -5650,7 +5745,8 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
           </button>
           <button
             type="button"
-            onClick={() => {
+            onClick={(e) => {
+              e.currentTarget.blur();
               onStepFrame(1);
               flashShuttleHud('+1 Frame »');
             }}
@@ -5903,17 +5999,29 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
 
           <button
             type="button"
-            onClick={handleFullscreen}
-            aria-label={language === 'en' ? 'Toggle Fullscreen Preview (Ctrl+F)' : 'Phóng to toàn màn hình (Ctrl+F)'}
-            title="Phóng to toàn màn hình (Ctrl+F)"
+            onClick={(e) => {
+              e.currentTarget.blur();
+              handleFullscreen();
+            }}
+            aria-label={
+              isPreviewFullscreen
+                ? language === 'en'
+                  ? 'Exit Fullscreen Preview'
+                  : 'Thu nhỏ khỏi toàn màn hình'
+                : language === 'en'
+                ? 'Toggle Fullscreen Preview (Ctrl+F)'
+                : 'Phóng to toàn màn hình (Ctrl+F)'
+            }
+            title={isPreviewFullscreen ? 'Thu nhỏ (Esc / Ctrl+F)' : 'Phóng to toàn màn hình (Ctrl+F)'}
             className={`p-1 rounded cursor-pointer ${
-              isLightMode ? 'text-[#64748B] hover:text-[#0F172A]' : 'text-[#A1A1AA] hover:text-white'
+              isLightMode && !isPreviewFullscreen ? 'text-[#64748B] hover:text-[#0F172A]' : 'text-[#A1A1AA] hover:text-white'
             }`}
           >
-            <Maximize2 className="w-3.5 h-3.5" />
+            {isPreviewFullscreen ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
           </button>
         </div>
-      </div>
+          </div>
+        </div>
       )}
     </section>
   );

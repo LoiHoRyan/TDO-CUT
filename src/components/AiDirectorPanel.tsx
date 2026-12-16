@@ -235,7 +235,9 @@ export const AiDirectorPanel: React.FC<AiDirectorPanelProps> = ({
 
       const resolvedModel = res.workingModel || currentModel;
       const displayMessage = res.ok
-        ? `✓ Hoạt động: ${resolvedModel}`
+        ? resolvedModel !== currentModel
+          ? res.message
+          : `✓ Hoạt động: ${resolvedModel}`
         : res.message;
       setTestResults((prev) => ({
         ...prev,
@@ -575,7 +577,10 @@ export const AiDirectorPanel: React.FC<AiDirectorPanelProps> = ({
                     isLight ? 'border-[#E2E8F0] text-emerald-700' : 'border-white/10 text-emerald-300'
                   }`}>
                     {m.logs.map((l, idx) => (
-                      <div key={idx}>• {l}</div>
+                      <div key={idx} className="flex items-start gap-1.5">
+                        <span className="shrink-0">-</span>
+                        <span>{l}</span>
+                      </div>
                     ))}
                   </div>
                 )}
@@ -1484,7 +1489,7 @@ export const AiDirectorPanel: React.FC<AiDirectorPanelProps> = ({
           )}
 
           <div
-            className={`p-2.5 rounded-lg border text-[10px] leading-relaxed space-y-1 ${
+            className={`p-2.5 rounded-lg border text-[10px] leading-relaxed space-y-1.5 ${
               isLight
                 ? 'bg-[#F8FAFC] border-[#CBD5E1] text-[#334155]'
                 : 'bg-[#11131C] border-[#252836] text-[#CBD5E1]'
@@ -1493,12 +1498,18 @@ export const AiDirectorPanel: React.FC<AiDirectorPanelProps> = ({
             <div className="font-semibold text-[#00CAE0]">
               Ghi chú kết nối
             </div>
-            <p>
-              • REST (`3.1 Flash Lite`, `4 Hydrogen`, `2.5 Flash`) dùng cho chat và phụ đề theo đoạn; Live API dùng WebSocket cho luồng âm thanh `Unlimited`.
-            </p>
-            <p>
-              • Key tự nhập lưu cục bộ trên trình duyệt (`localStorage`). Khi cấu hình `GEMINI_API_KEY` trên backend, `/api/ai-proxy` sẽ cấp token ngắn hạn thay vì gửi key xuống client.
-            </p>
+            <div className="flex items-start gap-2">
+              <span className="shrink-0 text-[#00CAE0] font-semibold">-</span>
+              <span>
+                REST (3.1 Flash Lite, 4 Hydrogen, 2.5 Flash) dùng cho chat và phụ đề theo đoạn; Live API dùng WebSocket cho luồng âm thanh Unlimited.
+              </span>
+            </div>
+            <div className="flex items-start gap-2">
+              <span className="shrink-0 text-[#00CAE0] font-semibold">-</span>
+              <span>
+                Key tự nhập lưu cục bộ trên trình duyệt (localStorage). Khi cấu hình GEMINI_API_KEY trên backend, /api/ai-proxy sẽ cấp token ngắn hạn thay vì gửi key xuống client.
+              </span>
+            </div>
           </div>
         </div>
       )}

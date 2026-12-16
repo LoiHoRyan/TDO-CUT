@@ -10,6 +10,7 @@ export interface TimelineTrackDef {
   type: TimelineTrackType;
   kind: TimelineTrackType;
   heightPx: number;
+  userCreated?: boolean;
 }
 
 export const DEFAULT_TIMELINE_TRACKS: TimelineTrackDef[] = [
@@ -7044,11 +7045,14 @@ export function resolveVisibleTimelineTracks(
   const ensureVideoSet = new Set(ensureVideoTrackIds);
   const ensureAudioSet = new Set(ensureAudioTrackIds);
   const hasTrack6Visible =
-    seenIndices.has(6) && (clipTrackSet.has(6) || tracks.some((t) => t.index === 6));
+    seenIndices.has(6) &&
+    (clipTrackSet.has(6) ||
+      ensureTextSet.has(6) ||
+      dragHoverTrackId === 6 ||
+      externalDropTrackId === 6);
 
   return merged.filter((tr) => {
     if (tr.index === 0) return true;
-    if (tr.index >= 4) return true;
     if (ensureTextSet.has(tr.index)) return true;
     if (ensureVideoSet.has(tr.index)) return true;
     if (ensureAudioSet.has(tr.index)) return true;
@@ -7059,6 +7063,10 @@ export function resolveVisibleTimelineTracks(
     }
     if (externalDropTrackId === tr.index) {
       return true;
+    }
+    if (tr.index >= 4) {
+      // Collapse auto-created subtitle/stacked tracks (6, 7..18) when empty so deleted text/audio doesn't leave phantom lanes
+      return Boolean(tr.userCreated) || (tr.index !== 6 && !(tr.index >= 7 && tr.index <= 18));
     }
     return false;
   });

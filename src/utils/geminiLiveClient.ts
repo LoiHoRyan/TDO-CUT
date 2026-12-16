@@ -123,6 +123,7 @@ export interface ParsedBidiServerEvent {
   setupComplete: boolean;
   textDelta: string;
   transcriptionDelta: string;
+  generationComplete: boolean;
   turnComplete: boolean;
   errorMessage?: string;
 }
@@ -133,17 +134,30 @@ export function parseBidiServerMessage(rawData: unknown): ParsedBidiServerEvent 
     try {
       obj = JSON.parse(rawData);
     } catch {
-      return { setupComplete: false, textDelta: '', transcriptionDelta: '', turnComplete: false };
+      return {
+        setupComplete: false,
+        textDelta: '',
+        transcriptionDelta: '',
+        generationComplete: false,
+        turnComplete: false,
+      };
     }
   }
   if (!obj || typeof obj !== 'object') {
-    return { setupComplete: false, textDelta: '', transcriptionDelta: '', turnComplete: false };
+    return {
+      setupComplete: false,
+      textDelta: '',
+      transcriptionDelta: '',
+      generationComplete: false,
+      turnComplete: false,
+    };
   }
   if (obj.error?.message) {
     return {
       setupComplete: false,
       textDelta: '',
       transcriptionDelta: '',
+      generationComplete: true,
       turnComplete: true,
       errorMessage: String(obj.error.message),
     };
@@ -157,11 +171,13 @@ export function parseBidiServerMessage(rawData: unknown): ParsedBidiServerEvent 
     .join('');
   const outTx = typeof sc.outputTranscription?.text === 'string' ? sc.outputTranscription.text : '';
   const inTx = typeof sc.inputTranscription?.text === 'string' ? sc.inputTranscription.text : '';
-  const turnComplete = Boolean(sc.turnComplete || sc.generationComplete);
+  const generationComplete = Boolean(sc.generationComplete);
+  const turnComplete = Boolean(sc.turnComplete);
   return {
     setupComplete,
     textDelta,
     transcriptionDelta: outTx || inTx,
+    generationComplete,
     turnComplete,
   };
 }
@@ -300,6 +316,14 @@ export async function runGeminiLiveTurn(opts: {
     let textBuffer = '';
     let txBuffer = '';
     let ws: LiveWebSocketLike | null = null;
+    let graceTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const clearGraceTimer = () => {
+      if (graceTimer !== null) {
+        clearTimeout(graceTimer);
+        graceTimer = null;
+      }
+    };
 
     const onAbort = () => {
       finish({ ok: false, text: '', model: opts.model, error: 'CANCELLED_BY_USER' });
@@ -312,6 +336,7 @@ export async function runGeminiLiveTurn(opts: {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      clearGraceTimer();
       if (opts.signal) {
         opts.signal.removeEventListener('abort', onAbort);
       }
@@ -383,18 +408,41 @@ export async function runGeminiLiveTurn(opts: {
           finish({ ok: false, text: '', model: opts.model, error: parsed.errorMessage });
           return;
         }
-        if (parsed.textDelta) textBuffer += parsed.textDelta;
-        if (parsed.transcriptionDelta) txBuffer += parsed.transcriptionDelta;
+        if (parsed.textDelta) {
+          textBuffer += parsed.textDelta;
+          clearGraceTimer();
+        }
+        if (parsed.transcriptionDelta) {
+          txBuffer += parsed.transcriptionDelta;
+          clearGraceTimer();
+        }
         if (parsed.setupComplete) {
           sendUserInput();
         }
+        const bufferedOut = (textBuffer.trim() || txBuffer.trim());
         if (parsed.turnComplete) {
-          const finalOut = (textBuffer || txBuffer).trim();
-          if (finalOut) {
-            finish({ ok: true, text: finalOut, model: opts.model });
+          if (bufferedOut) {
+            finish({ ok: true, text: bufferedOut, model: opts.model });
           } else {
-            finish({ ok: false, text: '', model: opts.model, error: 'Live API trả về phản hồi rỗng.' });
+            // Native-audio sessions sometimes emit an empty turn boundary right before trailing outputTranscription frames arrive
+            clearGraceTimer();
+            graceTimer = setTimeout(() => {
+              const delayedOut = (textBuffer.trim() || txBuffer.trim());
+              if (delayedOut) {
+                finish({ ok: true, text: delayedOut, model: opts.model });
+              } else {
+                finish({ ok: false, text: '', model: opts.model, error: 'Live API trả về phản hồi rỗng.' });
+              }
+            }, 350);
           }
+        } else if (parsed.generationComplete && bufferedOut) {
+          clearGraceTimer();
+          graceTimer = setTimeout(() => {
+            const delayedOut = (textBuffer.trim() || txBuffer.trim());
+            if (delayedOut) {
+              finish({ ok: true, text: delayedOut, model: opts.model });
+            }
+          }, 450);
         }
       })();
     };

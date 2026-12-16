@@ -1074,7 +1074,7 @@ export async function testAiProviderConnection(
     const startedAt = Date.now();
     const tried = new Set<string>();
 
-    // 0. If user selected a Gemini Live API model, test via real WebSocket BidiGenerateContent protocol
+    // 0. If user selected a Gemini Live API model, stay strictly within Live WebSocket Unlimited cascade (never downgrade to quota-limited REST)
     if (isGeminiLiveModel(startModel)) {
       const liveAttempt = await runGeminiLiveWithCascade({
         apiKey: cleanKey,
@@ -1082,8 +1082,8 @@ export async function testAiProviderConnection(
         userPrompt: 'Ping. Reply OK only.',
         timeoutMs: 12000,
       });
+      const liveDisc = await discoverLiveBidiModels(cleanKey);
       if (liveAttempt.ok) {
-        const liveDisc = await discoverLiveBidiModels(cleanKey);
         persistGeminiRuntimeDiscovery(
           cleanKey,
           liveAttempt.model,
@@ -1095,11 +1095,15 @@ export async function testAiProviderConnection(
           ...(liveDisc.length > 0 ? { discoveredModels: liveDisc } : {}),
           message:
             liveAttempt.model !== startModel
-              ? `⚠️ ${startModel} không phản hồi -> Live WebSocket đang chạy qua: ${liveAttempt.model} (Unlimited RPD)`
+              ? `✓ Đang chạy Live Unlimited qua ${liveAttempt.model} (tự định tuyến từ ${startModel})`
               : `✓ Live WebSocket hoạt động: ${liveAttempt.model} (Unlimited RPD/RPM)`,
         };
       }
-      primaryError = liveAttempt.error || primaryError;
+      return {
+        ok: false,
+        ...(liveDisc.length > 0 ? { discoveredModels: liveDisc } : {}),
+        message: liveAttempt.error || 'Không thể kết nối Gemini Live API WebSocket.',
+      };
     }
 
     // Discover real models supported by this API key in parallel (fast 4000ms timeout)
@@ -1388,14 +1392,27 @@ Current timeline: ${buildTimelineSummaryForPrompt(clips, tacks)}${recentContext 
   try {
     if (provider === 'gemini') {
       if (isGeminiLiveModel(model)) {
+        const storedForLive = loadAiVaultConfig();
+        const storedLiveWorking =
+          (storedForLive.keys?.gemini || '').trim() === apiKey &&
+          storedForLive.workingModels?.gemini &&
+          isGeminiLiveModel(storedForLive.workingModels.gemini)
+            ? storedForLive.workingModels.gemini
+            : '';
+        const livePrimary =
+          storedLiveWorking &&
+          (!storedForLive.discoveredGeminiModels?.length || !storedForLive.discoveredGeminiModels.includes(model))
+            ? storedLiveWorking
+            : model;
         const liveRes = await runGeminiLiveWithCascade({
           apiKey,
-          primaryModel: model,
+          primaryModel: livePrimary,
           systemInstruction,
           userPrompt: prompt,
           timeoutMs: 24000,
         });
         if (liveRes.ok && liveRes.text) {
+          persistGeminiRuntimeDiscovery(apiKey, liveRes.model, [liveRes.model]);
           const parsedLive = parseJsonToolResponse(liveRes.text);
           return executeAgentToolPlan(
             clips,
@@ -1405,6 +1422,15 @@ Current timeline: ${buildTimelineSummaryForPrompt(clips, tacks)}${recentContext 
             `Gemini Live WS (${liveRes.model})`
           );
         }
+        return executeAgentToolPlan(
+          clips,
+          tacks,
+          [],
+          `Lỗi Gemini Live API (${liveRes.model || livePrimary}): ${
+            liveRes.error || 'WebSocket chưa phản hồi'
+          }. Chế độ Unlimited không tự chuyển về model REST có giới hạn RPD.`,
+          `Gemini Live WS · Lỗi (${liveRes.model || livePrimary})`
+        );
       }
 
       const storedVault = loadAiVaultConfig();

@@ -2448,6 +2448,26 @@ test('resolveVisibleTimelineTracks auto-synthesizes Track 2 & Track 6 subtitle t
     externalDropTrackId: 3,
   });
   assert.ok(hoverOverlay.some((t) => t.index === 3));
+
+  // Once all text clips are deleted from Track 2 & Track 6 (auto-synthesized), both text rows collapse
+  const tracksWithEmptyAutoText = [
+    ...DEFAULT_TIMELINE_TRACKS,
+    { id: 6, index: 6, name: 'Phụ đề Song ngữ', label: 'Phụ đề Song ngữ', type: 'text' as const, kind: 'text' as const, heightPx: 26 },
+  ];
+  const collapsedAfterDelete = resolveVisibleTimelineTracks(tracksWithEmptyAutoText, [
+    createDefaultClip({ id: 'v1', name: 'Main.mp4', trackIndex: 0, startTime: 0, duration: 10 }),
+  ]);
+  assert.deepEqual(collapsedAfterDelete.map((t) => t.index), [0]);
+
+  // Manually added empty layer (userCreated: true) stays visible
+  const withUserLayer = [
+    ...tracksWithEmptyAutoText,
+    { id: 9, index: 9, name: 'Văn bản #9', label: 'Văn bản #9', type: 'text' as const, kind: 'text' as const, heightPx: 26, userCreated: true },
+  ];
+  const keptUserLayer = resolveVisibleTimelineTracks(withUserLayer, [
+    createDefaultClip({ id: 'v1', name: 'Main.mp4', trackIndex: 0, startTime: 0, duration: 10 }),
+  ]);
+  assert.ok(keptUserLayer.some((t) => t.index === 9));
 });
 
 test('Timeline layer height scaling, collapse/expand, logarithmic zoom slider, and Fit calculation work accurately', () => {

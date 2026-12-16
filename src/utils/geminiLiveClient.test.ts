@@ -118,3 +118,52 @@ test('parseBidiServerMessage & runGeminiLiveTurn stream WebSocket setup, PCM chu
   assert.ok(sentPayloads.some((p) => p.realtimeInput?.audioStreamEnd === true));
   assert.ok(sentPayloads.some((p) => p.clientContent?.turnComplete === true));
 });
+
+test('runGeminiLiveTurn waits cleanly past generationComplete until delayed outputTranscription + turnComplete', async () => {
+  const fakeFactory = (): LiveWebSocketLike => {
+    const sock: LiveWebSocketLike = {
+      readyState: 1,
+      onopen: null,
+      onmessage: null,
+      onerror: null,
+      onclose: null,
+      send(raw: string) {
+        const msg = JSON.parse(raw);
+        if (msg.setup) {
+          queueMicrotask(() => {
+            sock.onmessage?.({ data: JSON.stringify({ setupComplete: {} }) });
+          });
+        } else if (msg.clientContent?.turnComplete) {
+          queueMicrotask(() => {
+            // Native audio sends generationComplete BEFORE trailing outputTranscription arrives
+            sock.onmessage?.({ data: JSON.stringify({ serverContent: { generationComplete: true } }) });
+            setTimeout(() => {
+              sock.onmessage?.({
+                data: JSON.stringify({
+                  serverContent: {
+                    outputTranscription: { text: 'Phản hồi Live OK' },
+                    turnComplete: true,
+                  },
+                }),
+              });
+            }, 15);
+          });
+        }
+      },
+      close() {
+        sock.readyState = 3;
+      },
+    };
+    queueMicrotask(() => sock.onopen?.({}));
+    return sock;
+  };
+
+  const res = await runGeminiLiveTurn({
+    apiKey: 'AQ.FakeLiveKey',
+    model: 'gemini-2.5-flash-native-audio-preview-12-2025',
+    userPrompt: 'Ping',
+    webSocketFactory: fakeFactory,
+  });
+  assert.equal(res.ok, true);
+  assert.equal(res.text, 'Phản hồi Live OK');
+});

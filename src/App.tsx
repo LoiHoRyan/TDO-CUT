@@ -1860,6 +1860,13 @@ export default function App() {
     const next = typeof updater === 'function' ? updater(prevClips) : updater;
     clipsRef.current = next;
     setClips(next);
+    const activeTrackIndices = new Set(next.map((c) => c.trackIndex));
+    setTimelineTracks((prevTracks) => {
+      const pruned = prevTracks.filter(
+        (tr) => tr.index < 6 || Boolean(tr.userCreated) || activeTrackIndices.has(tr.index)
+      );
+      return pruned.length === prevTracks.length ? prevTracks : pruned;
+    });
   };
 
   // Add a new Layer/Track to Timeline (Recorded in Undo History so Ctrl+Z undoes it)
@@ -1881,6 +1888,7 @@ export default function App() {
       type: kind,
       kind,
       heightPx: 26,
+      userCreated: true,
     };
     setTimelineTracks((prev) =>
       kind === 'audio' ? [...prev, newTrack] : [newTrack, ...prev]
@@ -2830,6 +2838,10 @@ export default function App() {
     );
 
     setMediaCards(syncedMediaCards);
+    if (stagedProposal) {
+      setStagedProposal(null);
+      setStagedBaselineClips(null);
+    }
     commitClips(remainingClips);
 
     if (remainingClips.length === 0) {
@@ -2863,37 +2875,66 @@ export default function App() {
     }
   };
 
-  // Global Keyboard Shortcuts (CapCut PC Standard)
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      const targetEl = e.target as HTMLElement | null;
-      const tag = targetEl?.tagName?.toLowerCase();
-      const inputType = (targetEl as HTMLInputElement | null)?.type?.toLowerCase();
-      const isTextTypingInput =
-        tag === 'textarea' ||
-        (tag === 'input' &&
-          (inputType === 'text' || inputType === 'search' || inputType === 'url'));
+  // Global Keyboard Shortcuts (NLE PC Standard) — bound once in capture phase via ref so 30fps playback never drops Spacebar
+  const globalKeyDownHandlerRef = useRef<((e: KeyboardEvent) => void) | null>(null);
+  globalKeyDownHandlerRef.current = (e: KeyboardEvent) => {
+    const targetEl = e.target as HTMLElement | null;
+    const tag = targetEl?.tagName?.toLowerCase();
+    const inputType = (targetEl as HTMLInputElement | null)?.type?.toLowerCase();
+    const isTextTypingInput =
+      Boolean(targetEl?.isContentEditable) ||
+      tag === 'textarea' ||
+      (tag === 'input' &&
+        (inputType === 'text' ||
+          inputType === 'search' ||
+          inputType === 'url' ||
+          inputType === 'password' ||
+          inputType === 'email' ||
+          inputType === 'number'));
 
-      // Always allow Ctrl+Z / Ctrl+Y / Ctrl+Shift+Z to undo/redo technical parameter changes even when a slider, number spinbutton, checkbox, or select dropdown has focus!
-      if (!isTextTypingInput) {
-        if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.code === 'KeyZ') {
-          e.preventDefault();
-          handleRedo();
-          return;
-        }
-        if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.code === 'KeyZ') {
-          e.preventDefault();
-          handleUndo();
-          return;
-        }
-        if ((e.ctrlKey || e.metaKey) && e.code === 'KeyY') {
-          e.preventDefault();
-          handleRedo();
-          return;
-        }
+    if (
+      e.code === 'Space' &&
+      !e.ctrlKey &&
+      !e.metaKey &&
+      !e.altKey &&
+      !isTextTypingInput &&
+      tag !== 'select' &&
+      inputType !== 'checkbox' &&
+      inputType !== 'radio'
+    ) {
+      if (e.repeat) return;
+      e.preventDefault();
+      if (
+        targetEl &&
+        (tag === 'button' || inputType === 'range' || targetEl.getAttribute('role') === 'button')
+      ) {
+        targetEl.blur?.();
       }
+      if (previewMode === 'SOURCE') exitSourcePreview();
+      handleTogglePlay();
+      return;
+    }
 
-      if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
+    // Always allow Ctrl+Z / Ctrl+Y / Ctrl+Shift+Z to undo/redo technical parameter changes even when a slider, number spinbutton, checkbox, or select dropdown has focus!
+    if (!isTextTypingInput) {
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.code === 'KeyZ') {
+        e.preventDefault();
+        handleRedo();
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.code === 'KeyZ') {
+        e.preventDefault();
+        handleUndo();
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.code === 'KeyY') {
+        e.preventDefault();
+        handleRedo();
+        return;
+      }
+    }
+
+    if (tag === 'input' || tag === 'textarea' || tag === 'select' || targetEl?.isContentEditable) return;
 
       if ((e.ctrlKey || e.metaKey) && e.code === 'KeyN') {
         e.preventDefault();
@@ -3195,34 +3236,15 @@ export default function App() {
         e.preventDefault();
         setIsShortcutsModalOpen((s) => !s);
       }
+  };
+
+  useEffect(() => {
+    const onGlobalKeyDown = (e: KeyboardEvent) => {
+      globalKeyDownHandlerRef.current?.(e);
     };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [
-    playheadSec,
-    selectedClipId,
-    selectedClipIds,
-    selectedResourceIds,
-    mediaCards,
-    clips,
-    timelineTracks,
-    trackLocks,
-    trackHidden,
-    trackMuted,
-    aspectRatio,
-    snapEnabled,
-    clipboardClips,
-    markers.length,
-    historyPast,
-    historyFuture,
-    activeZoneFocus,
-    topLeftCategory,
-    sidebarFolder,
-    globalAdjustments,
-    antiDetect,
-    blurredPadding916,
-    projectColorSpace,
-  ]);
+    window.addEventListener('keydown', onGlobalKeyDown, true);
+    return () => window.removeEventListener('keydown', onGlobalKeyDown, true);
+  }, []);
 
   const activeClipsAtPlayhead = useMemo(() => {
     const sourceClips = stagedProposal ? stagedProposal.proposedClips : clips;
@@ -3310,7 +3332,7 @@ export default function App() {
 
   const activeSubtitleClip = useMemo(
     () =>
-      clips.find(
+      effectiveTimelineClips.find(
         (c) =>
           !c.disabled &&
           (Boolean(c.subtitleText) ||
@@ -3320,7 +3342,7 @@ export default function App() {
           playheadSec >= c.startTime &&
           playheadSec < c.startTime + c.duration
       ),
-    [clips, playheadSec]
+    [effectiveTimelineClips, playheadSec]
   );
 
   const activeAudioClip = useMemo(
@@ -12458,7 +12480,10 @@ export default function App() {
                       {sequenceDiagnostics.warnings.length > 0 && (
                         <ul className="space-y-0.5 pt-1 border-t border-[#262630] text-[10px] text-amber-400">
                           {sequenceDiagnostics.warnings.map((w) => (
-                            <li key={w}>• {w}</li>
+                            <li key={w} className="flex items-start gap-1.5">
+                              <span className="shrink-0">-</span>
+                              <span>{w}</span>
+                            </li>
                           ))}
                         </ul>
                       )}

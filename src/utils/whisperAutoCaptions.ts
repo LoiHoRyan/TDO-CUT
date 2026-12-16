@@ -1870,8 +1870,9 @@ async function transcribeChunkWithGeminiLive(
   const targetLangHint = translateToLang
     ? `Also include "translatedText" translated accurately into natural ${translateToLang} matching full conversational context.`
     : '';
-  const promptText = [
-    'Transcribe EVERY spoken word verbatim in the streamed 16kHz PCM audio with accurate timestamps starting at 0.0.',
+  const systemText = [
+    'You are an accurate speech-to-text transcriber.',
+    'Transcribe EVERY spoken word verbatim from the streamed 16kHz PCM audio with accurate timestamps starting at 0.0.',
     langIso
       ? `The primary spoken language ISO code is "${langIso}". Do not omit fast speech or sentences.`
       : '',
@@ -1886,7 +1887,8 @@ async function transcribeChunkWithGeminiLive(
   const liveRes = await runGeminiLiveWithCascade({
     apiKey,
     primaryModel: isGeminiLiveModel(primaryModel) ? primaryModel : GEMINI_LIVE_MODELS[0],
-    userPrompt: promptText,
+    systemInstruction: systemText,
+    userPrompt: 'Transcribe the streamed audio clip and output the JSON array.',
     pcm16kChunk,
     timeoutMs: 32000,
     signal,
@@ -1894,7 +1896,18 @@ async function transcribeChunkWithGeminiLive(
   if (!liveRes.ok) {
     throw new Error(liveRes.error || 'Gemini Live WebSocket STT failed');
   }
-  const segments = parseGeminiSegmentsJson(liveRes.text || '[]');
+  const parsedSegs = parseGeminiSegmentsJson(liveRes.text || '[]');
+  const chunkDurSec = Number(Math.max(1.0, pcm16kChunk.length / 16000).toFixed(2));
+  const cleanLiveText = String(liveRes.text || '')
+    .replace(/```[\s\S]*?```/g, '')
+    .replace(/^[\[\{\s]+|[\]\}\s]+$/g, '')
+    .trim();
+  const segments =
+    parsedSegs.length > 0
+      ? parsedSegs
+      : cleanLiveText && !/^(ok|ready|received|understood)[.!]?$/i.test(cleanLiveText)
+      ? [{ text: cleanLiveText, startTime: 0, duration: chunkDurSec }]
+      : [];
   return { segments, model: liveRes.model };
 }
 
@@ -2003,10 +2016,22 @@ export async function transcribeAudioSmart(
             !vaultSnapshot.discoveredGeminiModels.includes(cred.model)
               ? normalizeGeminiCaptionModelId(vaultSnapshot.workingModels.gemini)
               : '';
+          const verifiedLiveModel =
+            cred?.provider === 'gemini' &&
+            vaultSnapshot &&
+            (vaultSnapshot.keys?.gemini || '').trim() === cred.apiKey &&
+            vaultSnapshot.workingModels?.gemini &&
+            isGeminiLiveModel(vaultSnapshot.workingModels.gemini)
+              ? vaultSnapshot.workingModels.gemini
+              : '';
           let activeModel = isExplicitLiveMode
             ? isGeminiLiveModel(cred?.model)
-              ? String(cred?.model || '')
-              : GEMINI_LIVE_MODELS[0]
+              ? verifiedLiveModel &&
+                (!vaultSnapshot?.discoveredGeminiModels?.length ||
+                  !vaultSnapshot.discoveredGeminiModels.includes(cred?.model || ''))
+                ? verifiedLiveModel
+                : String(cred?.model || '')
+              : verifiedLiveModel || GEMINI_LIVE_MODELS[0]
             : verifiedWorkingGemini || cred?.model || '';
           let preferDirectGemini = false;
 
@@ -2172,7 +2197,10 @@ export async function transcribeAudioSmart(
       if (signal?.aborted) throw new Error('CANCELLED_BY_USER');
       if (failedReasons.length > 0) {
         cloudError = failedReasons.join(' | ');
-        if ((engineMode === 'cloud' || engineMode === 'live') && creds) {
+        const strictLiveModel = Boolean(
+          creds?.provider === 'gemini' && isGeminiLiveModel(creds.model)
+        );
+        if ((engineMode === 'cloud' || engineMode === 'live' || strictLiveModel) && creds) {
           throw new Error(cloudError);
         }
         onProgress?.(25, `Cloud lỗi (${cloudError}) — chuyển Whisper trình duyệt...`);

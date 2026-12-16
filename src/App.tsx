@@ -91,6 +91,7 @@ import {
   upsertKeyframePropertyAtTime,
   computeSpeedCurveClipDuration,
   KeyframeableClipProperty,
+  ClipKeyframe,
   generateAutoBeatsForAudioClip,
   exportTimelineToXml,
   exportTimelineToEdl,
@@ -230,6 +231,20 @@ import {
   TEXT_BUBBLE_PRESETS,
   TEXT_TYPOGRAPHY_STYLES,
 } from './utils/textStylePresets';
+import {
+  serializeSubtitlesToSrt,
+  serializeBilingualAss,
+} from './utils/subtitleExporter';
+import {
+  generateKenBurnsKeyframes,
+  generateHandheldShakeKeyframes,
+  type KeyframePoint,
+} from './utils/keyframePresets';
+import {
+  FILM_LUT_PRESETS,
+  buildNamedCubeLut,
+  type FilmLutPresetId,
+} from './utils/lutPresets';
 
 const KNOWN_LOCAL_SFX_ASSETS = new Set(
   SFX_LIBRARY.map((s) => s.assetUrl).filter(
@@ -3188,6 +3203,236 @@ export default function App() {
       prev.map((c) => (c.id === currentClip.id ? addOrToggleKeyframeAtTime(c, playheadSec) : c))
     );
     /* toast removed */
+  };
+
+  type Wave4MotionPresetId =
+    | 'kb_zoom_in'
+    | 'kb_zoom_out'
+    | 'kb_drift'
+    | 'shake_subtle'
+    | 'shake_action';
+
+  const WAVE4_MOTION_PRESETS: ReadonlyArray<{
+    id: Wave4MotionPresetId;
+    label: string;
+    labelEn: string;
+    title: string;
+  }> = [
+    {
+      id: 'kb_zoom_in',
+      label: 'Ken Burns Zoom Vào',
+      labelEn: 'Ken Burns Push-In',
+      title: 'Tạo keyframe Ken Burns zoom-in mượt trên clip',
+    },
+    {
+      id: 'kb_zoom_out',
+      label: 'Ken Burns Zoom Ra',
+      labelEn: 'Ken Burns Pull-Out',
+      title: 'Tạo keyframe Ken Burns zoom-out mượt trên clip',
+    },
+    {
+      id: 'kb_drift',
+      label: 'Ken Burns Trôi Chéo',
+      labelEn: 'Ken Burns Drift',
+      title: 'Tạo keyframe pan + zoom chéo điện ảnh',
+    },
+    {
+      id: 'shake_subtle',
+      label: 'Rung Cầm Tay Nhẹ',
+      labelEn: 'Handheld Subtle',
+      title: 'Tạo keyframe rung máy cầm tay tự nhiên (micro-jitter)',
+    },
+    {
+      id: 'shake_action',
+      label: 'Rung Hành Động',
+      labelEn: 'Handheld Action',
+      title: 'Tạo keyframe rung máy cầm tay mạnh cho cảnh hành động',
+    },
+  ];
+
+  const mapEasingToClipKeyframeEasing = (
+    easing: KeyframePoint['easing']
+  ): ClipKeyframe['easing'] => {
+    if (easing === 'linear') return 'linear';
+    if (easing === 'ease_in' || easing === 'ease-in') return 'ease_in';
+    if (easing === 'ease_out' || easing === 'ease-out') return 'ease_out';
+    if (typeof easing === 'object' && easing.type === 'spring') return 'bounce';
+    return 's_curve';
+  };
+
+  const handleApplyMotionKeyframePreset = (presetId: Wave4MotionPresetId) => {
+    if (!currentClip) return;
+    if (currentClip.mediaKind === 'audio' || currentClip.trackIndex === 1) {
+      showToast(
+        language === 'en'
+          ? 'Select a video or image clip to apply motion keyframes.'
+          : 'Vui lòng chọn clip video hoặc ảnh để áp dụng keyframe chuyển động.'
+      );
+      return;
+    }
+    const baseScale = currentClip.scale ?? 100;
+    const baseOpacity = currentClip.opacity ?? 100;
+    const baseVolume = currentClip.volume ?? 100;
+    const dur = Math.max(0.2, currentClip.duration || 3);
+
+    let generated: KeyframePoint[];
+    switch (presetId) {
+      case 'kb_zoom_in':
+        generated = generateKenBurnsKeyframes({
+          durationSec: dur,
+          direction: 'zoom-in',
+          startScale: baseScale,
+          endScale: Math.round(baseScale * 1.16),
+          baseOpacity,
+          baseVolume,
+        });
+        break;
+      case 'kb_zoom_out':
+        generated = generateKenBurnsKeyframes({
+          durationSec: dur,
+          direction: 'zoom-out',
+          startScale: Math.round(baseScale * 1.18),
+          endScale: baseScale,
+          baseOpacity,
+          baseVolume,
+        });
+        break;
+      case 'kb_drift':
+        generated = generateKenBurnsKeyframes({
+          durationSec: dur,
+          direction: 'diagonal-drift',
+          startScale: Math.round(baseScale * 1.05),
+          endScale: Math.round(baseScale * 1.18),
+          baseOpacity,
+          baseVolume,
+        });
+        break;
+      case 'shake_subtle':
+        generated = generateHandheldShakeKeyframes({
+          durationSec: dur,
+          frequencyHz: 2.5,
+          amplitudePx: 6,
+          rotationAmplitudeDeg: 0.7,
+          scalePulsePct: 1.0,
+          baseScale: Math.max(103, baseScale),
+          baseOpacity,
+          baseVolume,
+          seed: 101,
+        });
+        break;
+      case 'shake_action':
+        generated = generateHandheldShakeKeyframes({
+          durationSec: dur,
+          frequencyHz: 6.5,
+          amplitudePx: 14,
+          rotationAmplitudeDeg: 2.0,
+          scalePulsePct: 2.2,
+          baseScale: Math.max(106, baseScale),
+          baseOpacity,
+          baseVolume,
+          seed: 707,
+        });
+        break;
+    }
+
+    const mappedKfs: ClipKeyframe[] = generated.map((pt, idx) => ({
+      id: pt.id ? `${presetId}_${pt.id}` : `${presetId}_${idx}_${Math.round(pt.timeOffset * 1000)}`,
+      timeOffset: pt.timeOffset,
+      offsetSec: pt.timeOffset,
+      scale: pt.scale,
+      posX: pt.posX,
+      posY: pt.posY,
+      rotation: pt.rotation,
+      opacity: pt.opacity,
+      volume: pt.volume,
+      easing: mapEasingToClipKeyframeEasing(pt.easing),
+    }));
+
+    commitClips(
+      (prev) =>
+        prev.map((c) => (c.id === currentClip.id ? { ...c, keyframes: mappedKfs } : c)),
+      `clip:${currentClip.id}:motion-kf:${presetId}`
+    );
+    const meta = WAVE4_MOTION_PRESETS.find((p) => p.id === presetId);
+    const presetLabel = language === 'en' ? meta?.labelEn ?? presetId : meta?.label ?? presetId;
+    showToast(
+      language === 'en'
+        ? `Applied ${mappedKfs.length} keyframes (${presetLabel})`
+        : `Đã áp dụng ${mappedKfs.length} keyframe (${presetLabel})`
+    );
+  };
+
+  const renderWave4KeyframePresetsStrip = (compactHeading: string) => {
+    if (!currentClip || currentClip.mediaKind === 'audio' || currentClip.trackIndex === 1) {
+      return null;
+    }
+    return (
+      <div className="pt-2 border-t border-[#2B2B30] space-y-1.5">
+        <div className="flex items-center justify-between">
+          <span className="text-[10.5px] font-semibold text-[#D4D4D8]">{compactHeading}</span>
+          {(currentClip.keyframes?.length ?? 0) > 0 && (
+            <button
+              type="button"
+              onClick={() =>
+                commitClips(
+                  (prev) =>
+                    prev.map((c) => (c.id === currentClip.id ? { ...c, keyframes: [] } : c)),
+                  `clip:${currentClip.id}:kf-clear`
+                )
+              }
+              className="text-[10px] text-rose-400 hover:underline cursor-pointer"
+            >
+              {language === 'en'
+                ? `Clear ${currentClip.keyframes?.length} KF`
+                : `Xóa ${currentClip.keyframes?.length} KF`}
+            </button>
+          )}
+        </div>
+        <div className="flex flex-wrap gap-1">
+          {WAVE4_MOTION_PRESETS.map((preset) => (
+            <button
+              key={preset.id}
+              type="button"
+              title={preset.title}
+              onClick={() => handleApplyMotionKeyframePreset(preset.id)}
+              className="px-2 py-1 rounded border border-[#30303A] bg-[#222228] hover:border-[#00CAE0] hover:text-[#00CAE0] text-[10px] text-[#D4D4D8] cursor-pointer transition-colors"
+            >
+              ◆ {language === 'en' ? preset.labelEn : preset.label}
+            </button>
+          ))}
+        </div>
+      </div>
+    );
+  };
+
+  const handleApplyFilmLutPreset = (presetId: FilmLutPresetId) => {
+    if (!currentClip) return;
+    const preset = FILM_LUT_PRESETS[presetId];
+    const cubeText = buildNamedCubeLut(presetId, 9);
+    const parsed = parseCubeLutToAdjustment(cubeText);
+    const tagId = `3d_${presetId}`;
+    commitClips(
+      (prev) =>
+        prev.map((c) =>
+          c.id === currentClip.id
+            ? {
+                ...c,
+                lutLookId: tagId,
+                brightness: parsed.brightness,
+                contrast: parsed.contrast,
+                saturation: parsed.saturation,
+                warmth: parsed.warmth,
+                tint: parsed.tint,
+              }
+            : c
+        ),
+      `clip:${currentClip.id}:3d-lut:${presetId}`
+    );
+    showToast(
+      language === 'en'
+        ? `Applied 3D Film LUT: ${preset.name}`
+        : `Đã áp dụng 3D Film LUT: ${preset.name}`
+    );
   };
 
   // Real File Upload Handler with Natural Sort & Real Video Metadata + Thumbnail Extraction
@@ -6172,6 +6417,74 @@ export default function App() {
                 >
                   <FileText className="w-3.5 h-3.5 text-[#00CAE0]" />
                   <span>{language === 'en' ? 'Export Subtitles (.VTT)' : 'Xuất phụ đề (.VTT)'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const srt = serializeSubtitlesToSrt(clips);
+                    setIsTopMenuOpen(false);
+                    if (!srt.trim()) {
+                      showToast(
+                        language === 'en'
+                          ? 'No subtitle clips found on Track 2/6 to export .SRT.'
+                          : 'Chưa có phụ đề nào trên Track 2/6 để xuất .SRT!'
+                      );
+                      return;
+                    }
+                    downloadTextSidecarFile(
+                      `${projectName.replace(/\s+/g, '_')}_subtitles.srt`,
+                      srt,
+                      'text/plain;charset=utf-8'
+                    );
+                    showToast(
+                      language === 'en'
+                        ? 'Exported UTF-8 SubRip subtitles (.srt)!'
+                        : 'Đã xuất phụ đề SubRip (.srt) chuẩn UTF-8!'
+                    );
+                  }}
+                  className="w-full px-3 py-1.5 text-left hover:bg-[#00CAE0]/15 hover:text-[#00CAE0] flex items-center gap-1.5 cursor-pointer"
+                >
+                  <FileText className="w-3.5 h-3.5 text-[#00CAE0]" />
+                  <span>{language === 'en' ? 'Export Subtitles (.SRT)' : 'Xuất phụ đề (.SRT)'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const hasSubtitles = clips.some(
+                      (c) =>
+                        !c.stickerEmoji &&
+                        Boolean(c.subtitleText?.trim()) &&
+                        (c.trackIndex === 2 || c.trackIndex === 6)
+                    );
+                    setIsTopMenuOpen(false);
+                    if (!hasSubtitles) {
+                      showToast(
+                        language === 'en'
+                          ? 'No subtitle clips found on Track 2/6 to export .ASS.'
+                          : 'Chưa có phụ đề nào trên Track 2/6 để xuất .ASS!'
+                      );
+                      return;
+                    }
+                    const ass = serializeBilingualAss(clips, { title: projectName });
+                    downloadTextSidecarFile(
+                      `${projectName.replace(/\s+/g, '_')}_bilingual.ass`,
+                      ass,
+                      'text/plain;charset=utf-8'
+                    );
+                    showToast(
+                      language === 'en'
+                        ? 'Exported Bilingual SubStation Alpha (.ass)!'
+                        : 'Đã xuất phụ đề song ngữ SubStation Alpha (.ass)!'
+                    );
+                  }}
+                  className="w-full px-3 py-1.5 text-left hover:bg-[#00CAE0]/15 hover:text-[#00CAE0] flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Subtitles className="w-3.5 h-3.5 text-[#10B981]" />
+                  <span>
+                    {language === 'en'
+                      ? 'Export Bilingual Subtitles (.ASS)'
+                      : 'Xuất phụ đề song ngữ (.ASS)'}
+                  </span>
                 </button>
                 <button
                   type="button"
@@ -12136,6 +12449,12 @@ export default function App() {
                               </div>
                             </div>
 
+                            {renderWave4KeyframePresetsStrip(
+                              language === 'en'
+                                ? 'Quick Camera Keyframes (1-Click)'
+                                : 'Keyframe Chuyển Động Nhanh (1-Click)'
+                            )}
+
                             {/* CapCut PC Advanced Video Basic Options: Stabilize, Relight, Motion Blur */}
                             <div className="pt-2 border-t border-[#2B2B30] space-y-1.5">
                               <div className="flex items-center justify-between">
@@ -13165,6 +13484,11 @@ export default function App() {
                               </button>
                             ))}
                           </div>
+                          {renderWave4KeyframePresetsStrip(
+                            language === 'en'
+                              ? 'Ken Burns & Handheld Shake (1-Click)'
+                              : 'Ken Burns & Rung Máy Cầm Tay (1-Click)'
+                          )}
                         </div>
                       </div>
                     )}
@@ -13266,6 +13590,44 @@ export default function App() {
                                         className="w-2 h-2 rounded-full shrink-0"
                                       />
                                       <span className="truncate">{look.label}</span>
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            </div>
+                            <div className="p-2 rounded bg-[#181920] border border-[#27272F] space-y-1.5">
+                              <div className="flex items-center justify-between text-[10px] text-[#A1A1AA]">
+                                <span>
+                                  {language === 'en'
+                                    ? '3D Film LUTs (.cube Presets)'
+                                    : '3D Film LUT (.cube Presets)'}
+                                </span>
+                                <span className="text-[9px] text-[#71717A]">Rec.709</span>
+                              </div>
+                              <div className="flex flex-wrap gap-1">
+                                {(
+                                  Object.values(FILM_LUT_PRESETS) as Array<
+                                    (typeof FILM_LUT_PRESETS)[FilmLutPresetId]
+                                  >
+                                ).map((preset) => {
+                                  const active = currentClip.lutLookId === `3d_${preset.id}`;
+                                  return (
+                                    <button
+                                      key={preset.id}
+                                      type="button"
+                                      title={`${preset.category}: ${preset.description}`}
+                                      onClick={() => handleApplyFilmLutPreset(preset.id)}
+                                      className={`px-2 py-1 rounded text-[9.5px] font-medium border flex items-center gap-1 cursor-pointer transition-colors ${
+                                        active
+                                          ? 'bg-[#00CAE0]/20 border-[#00CAE0] text-white'
+                                          : 'bg-[#22222A] border-[#30303B] text-[#D4D4D8] hover:border-[#00CAE0]'
+                                      }`}
+                                    >
+                                      <span
+                                        style={{ backgroundColor: preset.swatchHex }}
+                                        className="w-2 h-2 rounded-full shrink-0"
+                                      />
+                                      <span>{preset.name}</span>
                                     </button>
                                   );
                                 })}

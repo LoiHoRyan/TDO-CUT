@@ -20,7 +20,17 @@ test('MCP initialize, ping, tools/list, resources/list, resources/read & prompts
 
   const listRes = handleMcpJsonRpcRequest({ jsonrpc: '2.0', id: 3, method: 'tools/list' });
   assert.equal(listRes.result?.tools?.length, TDO_MCP_TOOLS.length);
-  for (const name of ['add_motif', 'build_ffmpeg_verify_cmd', 'export_edl', 'export_srt', 'export_chapters', 'auto_beat_cut']) {
+  for (const name of [
+    'add_motif',
+    'build_ffmpeg_verify_cmd',
+    'export_edl',
+    'export_srt',
+    'export_chapters',
+    'auto_beat_cut',
+    'timeline_audit',
+    'batch_rename_tracks',
+    'preset_catalog',
+  ]) {
     assert.ok(TDO_MCP_TOOLS.some((t) => t.name === name), `missing tool ${name}`);
   }
 
@@ -258,4 +268,116 @@ test('MCP tools/call executes add_motif, split_clip, add_tack, compute_timeline_
     params: { name: 'non_existent_tool', arguments: {} },
   });
   assert.equal(unknownRes.error?.code, -32602);
+});
+
+test('MCP tools/call executes timeline_audit, batch_rename_tracks, and preset_catalog with strict validation', () => {
+  const clips = [
+    createDefaultClip({ id: 'v1', name: 'cam_a.mp4', trackIndex: 0, startTime: 0, duration: 4 }),
+    createDefaultClip({ id: 'v2', name: 'cam_b.mp4', trackIndex: 0, startTime: 4, duration: 4 }),
+    createDefaultClip({
+      id: 'c1',
+      name: 'Sub 1',
+      trackIndex: 2,
+      startTime: 0.5,
+      duration: 2.5,
+      subtitleText: 'Xin chào\nHello',
+    }),
+    createDefaultClip({
+      id: 'c2',
+      name: 'Sub 2',
+      trackIndex: 2,
+      startTime: 3.5,
+      duration: 2.0,
+      subtitleText: 'Single line only',
+    }),
+  ];
+
+  // 1. timeline_audit catches missing bilingual line when requireBilingual=true and passes when false
+  const auditRelaxed = handleMcpJsonRpcRequest({
+    jsonrpc: '2.0',
+    id: 30,
+    method: 'tools/call',
+    params: { name: 'timeline_audit', arguments: { clips, aspectRatio: '16:9', requireBilingual: false } },
+  });
+  assert.equal(auditRelaxed.result?.structuredContent?.exportReady, true);
+  assert.equal(auditRelaxed.result?.structuredContent?.captionAudit?.bilingualCount, 1);
+  assert.equal(auditRelaxed.result?.structuredContent?.captionAudit?.monolingualCount, 1);
+
+  const auditStrict = handleMcpJsonRpcRequest({
+    jsonrpc: '2.0',
+    id: 31,
+    method: 'tools/call',
+    params: { name: 'timeline_audit', arguments: { clips, aspectRatio: '9:16', requireBilingual: true } },
+  });
+  assert.equal(auditStrict.result?.structuredContent?.exportReady, false);
+  assert.deepEqual(auditStrict.result?.structuredContent?.captionAudit?.missingBilingualIds, ['c2']);
+
+  const auditBadRatio = handleMcpJsonRpcRequest({
+    jsonrpc: '2.0',
+    id: 32,
+    method: 'tools/call',
+    params: { name: 'timeline_audit', arguments: { clips, aspectRatio: '21:9' } },
+  });
+  assert.equal(auditBadRatio.error?.code, -32602);
+
+  // 2. batch_rename_tracks renames Track 0 clips chronologically preserving extension and produces diff
+  const renameRes = handleMcpJsonRpcRequest({
+    jsonrpc: '2.0',
+    id: 33,
+    method: 'tools/call',
+    params: {
+      name: 'batch_rename_tracks',
+      arguments: {
+        clips,
+        trackIndices: [0],
+        prefix: 'Scene',
+        startIndex: 1,
+        zeroPad: 2,
+        preserveExtension: true,
+        includeTrackTag: true,
+      },
+    },
+  });
+  assert.equal(renameRes.result?.structuredContent?.renamedCount, 2);
+  assert.equal(renameRes.result?.structuredContent?.clips?.[0]?.name, 'Scene_T0_01.mp4');
+  assert.equal(renameRes.result?.structuredContent?.clips?.[1]?.name, 'Scene_T0_02.mp4');
+  assert.equal(renameRes.result?.structuredContent?.clips?.[2]?.name, 'Sub 1');
+  assert.equal(renameRes.result?.structuredContent?.diff?.hasChanges, true);
+
+  const renameEmptyPrefix = handleMcpJsonRpcRequest({
+    jsonrpc: '2.0',
+    id: 34,
+    method: 'tools/call',
+    params: { name: 'batch_rename_tracks', arguments: { clips, prefix: '   ' } },
+  });
+  assert.equal(renameEmptyPrefix.error?.code, -32602);
+
+  // 3. preset_catalog queries built-in studio presets and rejects unknown categories
+  const catalogAll = handleMcpJsonRpcRequest({
+    jsonrpc: '2.0',
+    id: 35,
+    method: 'tools/call',
+    params: { name: 'preset_catalog', arguments: { category: 'all' } },
+  });
+  assert.ok((catalogAll.result?.structuredContent?.counts?.motifs || 0) >= 6);
+  assert.ok((catalogAll.result?.structuredContent?.counts?.export || 0) >= 4);
+  assert.ok((catalogAll.result?.structuredContent?.counts?.luts || 0) >= 5);
+  assert.ok((catalogAll.result?.structuredContent?.counts?.tracks || 0) >= 4);
+
+  const catalogSearch = handleMcpJsonRpcRequest({
+    jsonrpc: '2.0',
+    id: 36,
+    method: 'tools/call',
+    params: { name: 'preset_catalog', arguments: { category: 'luts', query: 'kodak' } },
+  });
+  assert.equal(catalogSearch.result?.structuredContent?.counts?.luts, 1);
+  assert.equal(catalogSearch.result?.structuredContent?.items?.luts?.[0]?.id, 'kodak_2383');
+
+  const catalogBadCat = handleMcpJsonRpcRequest({
+    jsonrpc: '2.0',
+    id: 37,
+    method: 'tools/call',
+    params: { name: 'preset_catalog', arguments: { category: 'nonexistent' } },
+  });
+  assert.equal(catalogBadCat.error?.code, -32602);
 });

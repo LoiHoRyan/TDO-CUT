@@ -23,6 +23,8 @@ import {
 import { computeTimelineDiff } from '../src/utils/timelineDiff';
 import { executeTimelineToolCall, type TimelineToolName } from '../src/utils/aiAgentEngine';
 import { MOTIF_PRESET_CATALOG } from '../src/utils/motifRenderer';
+import { EXPORT_PLATFORM_PRESETS } from '../src/utils/exportPresets';
+import { FILM_LUT_PRESET_LIST } from '../src/utils/lutPresets';
 
 export interface McpToolDefinition {
   name: string;
@@ -262,6 +264,48 @@ export const TDO_MCP_TOOLS: McpToolDefinition[] = [
         trackIndex: { type: 'number' },
       },
       required: ['clips'],
+    },
+  },
+  {
+    name: 'timeline_audit',
+    description: 'Audit clip bounds, track overlaps, Track 0 continuity gaps, bilingual caption parity, and export readiness.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        clips: { type: 'array' },
+        aspectRatio: { type: 'string' },
+        requireBilingual: { type: 'boolean' },
+        maxDurationSec: { type: 'number' },
+      },
+      required: ['clips'],
+    },
+  },
+  {
+    name: 'batch_rename_tracks',
+    description: 'Deterministically rename clips across selected tracks using sequential numbering and return a timeline diff.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        clips: { type: 'array' },
+        trackIndices: { type: 'array', items: { type: 'number' } },
+        prefix: { type: 'string' },
+        startIndex: { type: 'number' },
+        zeroPad: { type: 'number' },
+        preserveExtension: { type: 'boolean' },
+        includeTrackTag: { type: 'boolean' },
+      },
+      required: ['clips', 'prefix'],
+    },
+  },
+  {
+    name: 'preset_catalog',
+    description: 'Query built-in studio presets across motifs, export profiles, color LUTs, FFmpeg profiles, and default tracks.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        category: { type: 'string' },
+        query: { type: 'string' },
+      },
     },
   },
 ];
@@ -560,6 +604,364 @@ function runAutoBeatCut(
   };
 }
 
+const VALID_AUDIT_ASPECT_RATIOS = new Set(['16:9', '9:16', '1:1', '4:3', '3:4']);
+const VALID_PRESET_CATEGORIES = new Set(['all', 'motifs', 'export', 'luts', 'ffmpeg', 'tracks']);
+
+const FFMPEG_STUDIO_PRESETS = {
+  aspectRatios: {
+    '16:9': [1920, 1080],
+    '9:16': [1080, 1920],
+    '1:1': [1080, 1080],
+    '4:3': [1440, 1080],
+    '3:4': [1080, 1440],
+  },
+  colorSpaces: {
+    rec709: { primaries: 'bt709', trc: 'bt709', matrix: 'bt709', pixFmt: 'yuv420p' },
+    hlg: { primaries: 'bt2020', trc: 'arib-std-b67', matrix: 'bt2020nc', pixFmt: 'yuv420p10le' },
+    hdr10: { primaries: 'bt2020', trc: 'smpte2084', matrix: 'bt2020nc', pixFmt: 'yuv420p10le' },
+  },
+  loudnessTargetsLufs: [-14, -16, -23],
+};
+
+function hasBilingualLines(subtitleText: string): boolean {
+  const clean = subtitleText.replace(/\r\n/g, '\n').trim();
+  if (!clean) return false;
+  if (clean.includes('||')) {
+    const parts = clean.split('||').map((p) => p.trim()).filter(Boolean);
+    return parts.length >= 2;
+  }
+  const lines = clean.split('\n').map((ln) => ln.trim()).filter(Boolean);
+  return lines.length >= 2;
+}
+
+function runTimelineAudit(
+  clips: TimelineClip[],
+  args: Record<string, any>
+): { error?: string; result?: Record<string, any> } {
+  const aspectRatio = typeof args.aspectRatio === 'string' && args.aspectRatio.trim() ? args.aspectRatio.trim() : '16:9';
+  if (!VALID_AUDIT_ASPECT_RATIOS.has(aspectRatio)) {
+    return { error: `Unsupported aspectRatio '${aspectRatio}'; expected 16:9, 9:16, 1:1, 4:3, or 3:4.` };
+  }
+  const requireBilingual = Boolean(args.requireBilingual);
+  const maxDurationSec = args.maxDurationSec !== undefined ? Number(args.maxDurationSec) : null;
+  if (maxDurationSec !== null && (!Number.isFinite(maxDurationSec) || maxDurationSec <= 0)) {
+    return { error: `Invalid maxDurationSec ${args.maxDurationSec}; expected a finite number > 0.` };
+  }
+
+  const activeClips = clips.filter((c) => !c.disabled);
+  const diagnostics = computeSequenceDiagnostics(activeClips);
+  const integrity = validateTimelineIntegrity(activeClips);
+
+  const trackCounts: Record<string, number> = {};
+  const byTrack = new Map<number, TimelineClip[]>();
+  for (const clip of activeClips) {
+    const key = String(clip.trackIndex);
+    trackCounts[key] = (trackCounts[key] || 0) + 1;
+    const arr = byTrack.get(clip.trackIndex) || [];
+    arr.push(clip);
+    byTrack.set(clip.trackIndex, arr);
+  }
+
+  const issues: Array<{ severity: 'error' | 'warning'; code: string; message: string; clipId?: string; trackIndex?: number }> = [];
+  const overlaps: Array<{ trackIndex: number; firstClipId: string; secondClipId: string; overlapSec: number }> = [];
+  const gapsOnTrack0: Array<{ afterClipId: string | null; startTime: number; endTime: number; durationSec: number }> = [];
+
+  if (diagnostics.videoTrack0Count === 0) {
+    issues.push({
+      severity: 'error',
+      code: 'NO_TRACK0_CLIPS',
+      message: 'Timeline has no active clips on primary Track 0.',
+      trackIndex: 0,
+    });
+  }
+
+  for (const [trackIdx, list] of byTrack.entries()) {
+    if (trackIdx !== 0 && trackIdx !== 2) continue;
+    const sorted = [...list].sort((a, b) => a.startTime - b.startTime);
+    for (let i = 0; i < sorted.length - 1; i += 1) {
+      const cur = sorted[i];
+      const nxt = sorted[i + 1];
+      const curEnd = cur.startTime + cur.duration;
+      const overlap = curEnd - nxt.startTime;
+      if (overlap > 0.02) {
+        const rounded = Number(overlap.toFixed(3));
+        overlaps.push({
+          trackIndex: trackIdx,
+          firstClipId: cur.id,
+          secondClipId: nxt.id,
+          overlapSec: rounded,
+        });
+        issues.push({
+          severity: trackIdx === 0 ? 'error' : 'warning',
+          code: trackIdx === 0 ? 'TRACK0_OVERLAP' : 'SUBTITLE_OVERLAP',
+          message: `Track ${trackIdx} clips '${cur.id}' and '${nxt.id}' overlap by ${rounded}s.`,
+          clipId: nxt.id,
+          trackIndex: trackIdx,
+        });
+      } else if (trackIdx === 0 && nxt.startTime - curEnd > 0.05) {
+        const gapSec = Number((nxt.startTime - curEnd).toFixed(3));
+        gapsOnTrack0.push({
+          afterClipId: cur.id,
+          startTime: Number(curEnd.toFixed(3)),
+          endTime: Number(nxt.startTime.toFixed(3)),
+          durationSec: gapSec,
+        });
+        issues.push({
+          severity: 'warning',
+          code: 'TRACK0_GAP',
+          message: `Track 0 has a ${gapSec}s gap between '${cur.id}' and '${nxt.id}'.`,
+          clipId: nxt.id,
+          trackIndex: 0,
+        });
+      }
+    }
+  }
+
+  const captionClips = (byTrack.get(2) || []).filter((c) => !c.stickerEmoji);
+  let bilingualCount = 0;
+  let monolingualCount = 0;
+  const emptyCaptionIds: string[] = [];
+  const shortCaptionIds: string[] = [];
+  const missingBilingualIds: string[] = [];
+
+  for (const cap of captionClips) {
+    const text = String(cap.subtitleText || '').trim();
+    if (!text) {
+      emptyCaptionIds.push(cap.id);
+      issues.push({
+        severity: 'warning',
+        code: 'EMPTY_CAPTION',
+        message: `Caption clip '${cap.id}' has empty subtitleText.`,
+        clipId: cap.id,
+        trackIndex: 2,
+      });
+      continue;
+    }
+    if (cap.duration < 0.4) {
+      shortCaptionIds.push(cap.id);
+      issues.push({
+        severity: 'warning',
+        code: 'CAPTION_TOO_SHORT',
+        message: `Caption clip '${cap.id}' duration (${cap.duration.toFixed(2)}s) is under 0.40s.`,
+        clipId: cap.id,
+        trackIndex: 2,
+      });
+    }
+    if (hasBilingualLines(text)) {
+      bilingualCount += 1;
+    } else {
+      monolingualCount += 1;
+      missingBilingualIds.push(cap.id);
+    }
+  }
+
+  if (requireBilingual) {
+    if (captionClips.length === 0) {
+      issues.push({
+        severity: 'error',
+        code: 'BILINGUAL_CAPTIONS_MISSING',
+        message: 'Bilingual captions are required, but Track 2 has no caption clips.',
+        trackIndex: 2,
+      });
+    } else if (missingBilingualIds.length > 0) {
+      for (const cid of missingBilingualIds) {
+        issues.push({
+          severity: 'error',
+          code: 'BILINGUAL_PARITY_MISSING',
+          message: `Caption '${cid}' is missing a secondary translation line.`,
+          clipId: cid,
+          trackIndex: 2,
+        });
+      }
+    }
+  }
+
+  if (maxDurationSec !== null && diagnostics.totalDurationSec > maxDurationSec) {
+    issues.push({
+      severity: 'error',
+      code: 'DURATION_LIMIT_EXCEEDED',
+      message: `Sequence duration ${diagnostics.totalDurationSec}s exceeds maxDurationSec=${maxDurationSec}s.`,
+    });
+  }
+
+  const errorCount = issues.filter((i) => i.severity === 'error').length;
+  const warningCount = issues.filter((i) => i.severity === 'warning').length;
+
+  return {
+    result: {
+      exportReady: errorCount === 0 && integrity.valid,
+      aspectRatio,
+      errorCount,
+      warningCount,
+      diagnostics,
+      integrity,
+      trackCounts,
+      overlaps,
+      gapsOnTrack0,
+      captionAudit: {
+        total: captionClips.length,
+        bilingualCount,
+        monolingualCount,
+        emptyCaptionIds,
+        shortCaptionIds,
+        missingBilingualIds,
+      },
+      issues,
+    },
+  };
+}
+
+function runBatchRenameTracks(
+  clips: TimelineClip[],
+  args: Record<string, any>
+): { error?: string; result?: Record<string, any> } {
+  const rawPrefix = String(args.prefix).trim();
+  if (/[\x00\r\n]/.test(rawPrefix)) {
+    return { error: 'prefix contains disallowed control characters.' };
+  }
+
+  let trackSet: Set<number> | null = null;
+  if (args.trackIndices !== undefined) {
+    const arr = args.trackIndices as number[];
+    for (const t of arr) {
+      if (!Number.isInteger(t) || t < 0 || t > 7) {
+        return { error: `Invalid track index ${t} in trackIndices; expected integers in [0, 7].` };
+      }
+    }
+    trackSet = new Set(arr);
+  }
+
+  const startIndex = args.startIndex !== undefined ? Number(args.startIndex) : 1;
+  if (!Number.isInteger(startIndex) || startIndex < 0) {
+    return { error: `Invalid startIndex ${args.startIndex}; expected integer >= 0.` };
+  }
+
+  const zeroPad = args.zeroPad !== undefined ? Number(args.zeroPad) : 2;
+  if (!Number.isInteger(zeroPad) || zeroPad < 1 || zeroPad > 6) {
+    return { error: `Invalid zeroPad ${args.zeroPad}; expected integer in [1, 6].` };
+  }
+
+  const preserveExtension = args.preserveExtension !== undefined ? Boolean(args.preserveExtension) : true;
+  const includeTrackTag = Boolean(args.includeTrackTag);
+
+  const targets = clips
+    .filter((c) => trackSet === null || trackSet.has(c.trackIndex))
+    .sort((a, b) => a.trackIndex - b.trackIndex || a.startTime - b.startTime || a.id.localeCompare(b.id));
+
+  const newNamesById = new Map<string, string>();
+  const renames: Array<{ clipId: string; trackIndex: number; oldName: string; newName: string }> = [];
+
+  targets.forEach((clip, idx) => {
+    const seqNum = String(startIndex + idx).padStart(zeroPad, '0');
+    const extMatch = preserveExtension ? /\.([A-Za-z0-9]{1,8})$/.exec(clip.name || '') : null;
+    const ext = extMatch ? `.${extMatch[1]}` : '';
+    const trackTag = includeTrackTag ? `_T${clip.trackIndex}` : '';
+    const nextName = `${rawPrefix}${trackTag}_${seqNum}${ext}`;
+    newNamesById.set(clip.id, nextName);
+    if (nextName !== clip.name) {
+      renames.push({
+        clipId: clip.id,
+        trackIndex: clip.trackIndex,
+        oldName: clip.name,
+        newName: nextName,
+      });
+    }
+  });
+
+  const nextClips = clips.map((c) =>
+    newNamesById.has(c.id) ? { ...c, name: newNamesById.get(c.id)! } : { ...c }
+  );
+
+  const totalSpan = Number(
+    clips.reduce((acc, c) => Math.max(acc, (c.startTime || 0) + (c.duration || 0)), 0).toFixed(2)
+  );
+  const clipById = new Map(nextClips.map((c) => [c.id, c]));
+
+  return {
+    result: {
+      clips: nextClips,
+      matchedCount: targets.length,
+      renamedCount: renames.length,
+      renames,
+      diff: {
+        hasChanges: renames.length > 0,
+        addedCount: 0,
+        removedCount: 0,
+        modifiedCount: renames.length,
+        totalDurationBefore: totalSpan,
+        totalDurationAfter: totalSpan,
+        entries: renames.map((r) => {
+          const updated = clipById.get(r.clipId);
+          return {
+            kind: 'modified',
+            clipId: r.clipId,
+            clipName: r.newName,
+            trackIndex: r.trackIndex,
+            startTime: updated?.startTime ?? 0,
+            duration: updated?.duration ?? 0,
+            changedFields: [{ field: 'name', before: r.oldName, after: r.newName }],
+            summary: `~ ${r.oldName} -> ${r.newName}`,
+          };
+        }),
+      },
+    },
+  };
+}
+
+function runPresetCatalog(args: Record<string, any>): { error?: string; result?: Record<string, any> } {
+  const category =
+    typeof args.category === 'string' && args.category.trim() ? args.category.trim().toLowerCase() : 'all';
+  if (!VALID_PRESET_CATEGORIES.has(category)) {
+    return {
+      error: `Unknown preset category '${category}'; expected one of all, motifs, export, luts, ffmpeg, tracks.`,
+    };
+  }
+  const query = typeof args.query === 'string' ? args.query.trim().toLowerCase() : '';
+  const matchesQuery = (item: unknown): boolean => {
+    if (!query) return true;
+    return JSON.stringify(item).toLowerCase().includes(query);
+  };
+
+  const items: Record<string, any> = {};
+  const counts: Record<string, number> = {};
+
+  if (category === 'all' || category === 'motifs') {
+    const filtered = MOTIF_PRESET_CATALOG.filter(matchesQuery);
+    items.motifs = filtered;
+    counts.motifs = filtered.length;
+  }
+  if (category === 'all' || category === 'export') {
+    const filtered = EXPORT_PLATFORM_PRESETS.filter(matchesQuery);
+    items.export = filtered;
+    counts.export = filtered.length;
+  }
+  if (category === 'all' || category === 'luts') {
+    const filtered = FILM_LUT_PRESET_LIST.filter(matchesQuery);
+    items.luts = filtered;
+    counts.luts = filtered.length;
+  }
+  if (category === 'all' || category === 'tracks') {
+    const filtered = DEFAULT_TIMELINE_TRACKS.filter(matchesQuery);
+    items.tracks = filtered;
+    counts.tracks = filtered.length;
+  }
+  if (category === 'all' || category === 'ffmpeg') {
+    items.ffmpeg = FFMPEG_STUDIO_PRESETS;
+    counts.ffmpeg =
+      Object.keys(FFMPEG_STUDIO_PRESETS.aspectRatios).length +
+      Object.keys(FFMPEG_STUDIO_PRESETS.colorSpaces).length;
+  }
+
+  return {
+    result: {
+      category,
+      query,
+      counts,
+      items,
+    },
+  };
+}
+
 export function handleMcpJsonRpcRequest(req: JsonRpcRequest): JsonRpcResponse {
   const id = req.id ?? null;
 
@@ -787,6 +1189,24 @@ export function handleMcpJsonRpcRequest(req: JsonRpcRequest): JsonRpcResponse {
         return { jsonrpc: '2.0', id, error: { code: -32602, message: beatRes.error } };
       }
       payload = beatRes.result;
+    } else if (toolName === 'timeline_audit') {
+      const auditRes = runTimelineAudit(clips, args);
+      if (auditRes.error) {
+        return { jsonrpc: '2.0', id, error: { code: -32602, message: auditRes.error } };
+      }
+      payload = auditRes.result;
+    } else if (toolName === 'batch_rename_tracks') {
+      const renameRes = runBatchRenameTracks(clips, args);
+      if (renameRes.error) {
+        return { jsonrpc: '2.0', id, error: { code: -32602, message: renameRes.error } };
+      }
+      payload = renameRes.result;
+    } else if (toolName === 'preset_catalog') {
+      const catalogRes = runPresetCatalog(args);
+      if (catalogRes.error) {
+        return { jsonrpc: '2.0', id, error: { code: -32602, message: catalogRes.error } };
+      }
+      payload = catalogRes.result;
     } else {
       const mutRes = executeTimelineToolCall(clips, tacks, {
         tool: toolName as TimelineToolName,

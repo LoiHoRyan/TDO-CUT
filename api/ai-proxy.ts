@@ -10,6 +10,8 @@ interface AiProxyBody {
   provider?: string;
   apiKey?: string;
   model?: string;
+  workingModel?: string;
+  discoveredModels?: string[];
   baseUrl?: string;
   systemPrompt?: string;
   userPrompt?: string;
@@ -100,7 +102,7 @@ async function discoverServerGeminiModels(apiKey: string): Promise<string[]> {
       {
         method: 'GET',
         headers: { 'x-goog-api-key': apiKey },
-        signal: AbortSignal.timeout(8000),
+        signal: AbortSignal.timeout(4000),
       }
     );
     if (!resp.ok) return [];
@@ -113,9 +115,10 @@ async function discoverServerGeminiModels(apiKey: string): Promise<string[]> {
         return (
           methods.includes('generateContent') &&
           id &&
-          !/embedding|imagen|veo|tts|aqa|bison|gecko/i.test(id) &&
+          !/embedding|imagen|veo|tts|aqa|bison|gecko|image-generation|native-audio|lyria|-image(?:$|[-_])/i.test(id) &&
           !/^gemini-4-argon(?:$|[-_])/i.test(id) &&
-          !/^gemini-(?:2\.0|1\.5|1\.0)-/i.test(id)
+          !/^gemini-(?:2\.0|1\.5|1\.0)-/i.test(id) &&
+          !/^gemini-pro$/i.test(id)
         );
       })
       .map((m: any) => String(m.name).trim().replace(/^models\//i, ''));
@@ -141,7 +144,9 @@ async function discoverServerGeminiModels(apiKey: string): Promise<string[]> {
           ? 105
           : /3/.test(id)
           ? 100
-          : 20) + (/flash/i.test(id) ? 10 : 0);
+          : /2\.5/.test(id)
+          ? 60
+          : 20) + (/flash/i.test(id) ? 50 : 0) + (!/lite/i.test(id) ? 10 : 0);
       return score(b) - score(a);
     });
   } catch {
@@ -354,12 +359,27 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
 
     if (provider === 'gemini') {
       const startModel = normalizeIncomingGeminiModel(rawModel);
-      const candidates = Array.from(new Set([startModel, ...GEMINI_MODEL_CASCADE]));
+      const hintWorking = body?.workingModel ? normalizeIncomingGeminiModel(String(body.workingModel)) : '';
+      const hintDiscovered = Array.isArray(body?.discoveredModels)
+        ? body.discoveredModels
+            .map((m) => normalizeIncomingGeminiModel(String(m || '')))
+            .filter(Boolean)
+        : [];
+      const startedAt = Date.now();
+      const TOTAL_BUDGET_MS = 22000;
+      const tried = new Set<string>();
+      let discovered: string[] = [...hintDiscovered];
       let primaryStatus = 500;
       let primaryError = '';
       let saw404 = false;
+      let consecutiveTimeouts = 0;
 
-      const tryGeminiCall = async (candidateModel: string) => {
+      const remainingTimeout = (preferredMs: number): number => {
+        const left = TOTAL_BUDGET_MS - (Date.now() - startedAt);
+        return Math.max(2500, Math.min(preferredMs, left));
+      };
+
+      const tryGeminiCall = async (candidateModel: string, timeoutMs: number) => {
         const upstream = await fetch(
           `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
             candidateModel
@@ -383,54 +403,91 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
               ],
               generationConfig: { temperature: 0.25 },
             }),
-            signal: AbortSignal.timeout(24000),
+            signal: AbortSignal.timeout(remainingTimeout(timeoutMs)),
           }
         );
         const json: any = await upstream.json().catch(() => null);
         return { upstream, json };
       };
 
-      for (let i = 0; i < candidates.length; i++) {
-        const candidateModel = candidates[i];
+      const attemptModel = async (
+        candidateModel: string,
+        timeoutMs: number
+      ): Promise<'sent' | 'fatal' | 'continue'> => {
+        if (!candidateModel || tried.has(candidateModel)) return 'continue';
+        if (Date.now() - startedAt > TOTAL_BUDGET_MS || consecutiveTimeouts >= 2) return 'fatal';
+        tried.add(candidateModel);
         try {
-          const { upstream, json } = await tryGeminiCall(candidateModel);
+          const { upstream, json } = await tryGeminiCall(candidateModel, timeoutMs);
+          consecutiveTimeouts = 0;
           if (upstream.ok) {
             const text = json?.candidates?.[0]?.content?.parts?.[0]?.text || '';
-            sendJson(res, 200, { ok: true, text, model: candidateModel });
-            return;
+            sendJson(res, 200, {
+              ok: true,
+              text,
+              model: candidateModel,
+              ...(discovered.length > 0 ? { discoveredModels: discovered } : {}),
+            });
+            return 'sent';
           }
           const errMsg = json?.error?.message || `Gemini HTTP ${upstream.status}`;
           if (!primaryError) {
             primaryStatus = upstream.status;
             primaryError = errMsg;
           }
+          if (isAuthError(upstream.status, errMsg)) {
+            sendJson(res, upstream.status, { ok: false, error: errMsg });
+            return 'sent';
+          }
           if (upstream.status === 404) saw404 = true;
-          if ((upstream.status === 404 || upstream.status === 429 || upstream.status === 503) && i < candidates.length - 1) {
-            continue;
+          if (upstream.status === 404 || upstream.status === 429 || upstream.status === 503) {
+            return 'continue';
           }
-          if (!saw404) {
-            sendJson(res, primaryStatus || upstream.status, { ok: false, error: primaryError || errMsg });
-            return;
-          }
+          sendJson(res, primaryStatus || upstream.status, { ok: false, error: primaryError || errMsg });
+          return 'sent';
         } catch (netErr: any) {
-          if (!primaryError) primaryError = netErr?.message || 'Gemini network error';
+          const msg = netErr?.message || 'Gemini network error';
+          if (!primaryError) primaryError = msg;
+          if (/timed out|abort|timeout/i.test(msg)) {
+            consecutiveTimeouts++;
+          }
+          return 'continue';
+        }
+      };
+
+      // 1. Try requested model first (fast 5000ms probe timeout for unverified models, 12000ms if known working)
+      const isVerifiedStart = startModel === hintWorking || hintDiscovered.includes(startModel);
+      const firstStatus = await attemptModel(startModel, isVerifiedStart ? 12000 : 5000);
+      if (firstStatus === 'sent') return;
+
+      // 2. Immediately try hinted workingModel & hinted discoveredModels before touching dead preview IDs
+      const priorityHints = Array.from(
+        new Set([...(hintWorking ? [hintWorking] : []), ...hintDiscovered.slice(0, 3)])
+      ).filter((m) => Boolean(m) && !tried.has(m));
+      for (const m of priorityHints) {
+        const st = await attemptModel(m, 10000);
+        if (st === 'sent') return;
+        if (st === 'fatal') break;
+      }
+
+      // 3. On first 404/timeout, immediately jump to live GET /v1beta/models discovery (4000ms timeout)
+      if ((saw404 || consecutiveTimeouts > 0) && Date.now() - startedAt < TOTAL_BUDGET_MS) {
+        const liveDiscovered = await discoverServerGeminiModels(apiKey);
+        if (liveDiscovered.length > 0) {
+          discovered = Array.from(new Set([...liveDiscovered, ...discovered]));
+          for (const rescueModel of liveDiscovered.filter((m) => !tried.has(m)).slice(0, 3)) {
+            const st = await attemptModel(rescueModel, 8000);
+            if (st === 'sent') return;
+            if (st === 'fatal') break;
+          }
         }
       }
 
-      if (saw404) {
-        const discovered = await discoverServerGeminiModels(apiKey);
-        for (const rescueModel of discovered.filter((m) => !candidates.includes(m)).slice(0, 3)) {
-          try {
-            const { upstream, json } = await tryGeminiCall(rescueModel);
-            if (upstream.ok) {
-              const text = json?.candidates?.[0]?.content?.parts?.[0]?.text || '';
-              sendJson(res, 200, { ok: true, text, model: rescueModel, discoveredModels: discovered });
-              return;
-            }
-          } catch {
-            // Continue rescue
-          }
-        }
+      // 4. Static cascade fallback with fast 5000ms per-candidate timeout
+      for (const fallbackModel of GEMINI_MODEL_CASCADE) {
+        const st = await attemptModel(fallbackModel, 5000);
+        if (st === 'sent') return;
+        if (st === 'fatal') break;
       }
 
       sendJson(res, primaryStatus || 502, {

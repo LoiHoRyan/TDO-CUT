@@ -88,7 +88,15 @@ import {
   computeCapCutDragInsertionPreview,
   isTimelineDragTrackCompatible,
   isTextLikeTimelineClip,
+  isAudioTimelineClip,
+  isAudioTimelineTrackIndex,
+  isVideoTimelineTrackIndex,
+  STACKED_VIDEO_TRACK_CANDIDATES,
+  STACKED_AUDIO_TRACK_CANDIDATES,
   resolveNextStackedTextTrackIndex,
+  resolveNextStackedVideoTrackIndex,
+  resolveNextStackedAudioTrackIndex,
+  resolveHoldLastFrameClipAtPlayhead,
   MIN_TRACK_HEIGHT_SCALE,
   MAX_TRACK_HEIGHT_SCALE,
   COLLAPSED_TRACK_HEIGHT_PX,
@@ -2684,4 +2692,159 @@ test('deleteMediaCardsAndLinkedClips removes every split, derived, linked and sa
   assert.ok(!second.remainingClips.some((c) => c.id === 'k-second-import'));
   assert.ok(second.remainingClips.some((c) => c.id === 'c-id'));
   assert.deepEqual(second.remainingMediaCards.map((m) => m.id), ['m1', 'm2']);
+});
+
+test('multi-layer video stacking (0 -> 3 -> 4) moves freely on V2/V3 without rippling siblings', () => {
+  assert.deepEqual([...STACKED_VIDEO_TRACK_CANDIDATES], [3, 4, 5, 15, 16]);
+  assert.equal(resolveNextStackedVideoTrackIndex([0]), 3);
+  assert.equal(resolveNextStackedVideoTrackIndex([0, 3]), 4);
+  assert.equal(resolveNextStackedVideoTrackIndex([0, 3, 4]), 5);
+  assert.equal(resolveNextStackedVideoTrackIndex([0, 3, 4, 5]), 15);
+  assert.equal(resolveNextStackedVideoTrackIndex([0, 3, 4, 5, 15]), 16);
+  assert.equal(resolveNextStackedVideoTrackIndex([0, 3, 4, 5, 15, 16]), 19);
+
+  const clips: TimelineClip[] = [
+    createDefaultClip({ id: 'v1', name: 'Main1.mp4', trackIndex: 0, startTime: 0, duration: 6, mediaUrl: 'blob:v1' }),
+    createDefaultClip({ id: 'v2', name: 'Main2.mp4', trackIndex: 0, startTime: 6, duration: 5, mediaUrl: 'blob:v2' }),
+    createDefaultClip({ id: 'ov1', name: 'OverlayA.mp4', trackIndex: 3, startTime: 2, duration: 4, mediaUrl: 'blob:ov1' }),
+    createDefaultClip({ id: 'ov2', name: 'OverlayB.mp4', trackIndex: 3, startTime: 8, duration: 3, mediaUrl: 'blob:ov2' }),
+  ];
+
+  const v2Clip = clips.find((c) => c.id === 'v2')!;
+  for (const target of [0, 3, 4, 5, 15, 16]) {
+    assert.equal(isVideoTimelineTrackIndex(target), true);
+    assert.equal(isTimelineDragTrackCompatible(v2Clip, target), true);
+  }
+  assert.equal(isTimelineDragTrackCompatible(v2Clip, 1), false);
+  assert.equal(isTimelineDragTrackCompatible(v2Clip, 7), false);
+  assert.equal(isTimelineDragTrackCompatible(v2Clip, 13), false);
+  assert.equal(isTimelineDragTrackCompatible(v2Clip, 2), false);
+
+  // Step 1: Move v2 from Track 0 -> Track 3 (V2) at 3.5s (overlapping ov1 at 2..6s): ov1/ov2 MUST NOT ripple
+  const toV2 = computeCapCutDragInsertionPreview(clips, ['v2'], 3, 3.5, true);
+  const v2OnV2 = toV2.previewClips.find((c) => c.id === 'v2')!;
+  assert.equal(v2OnV2.trackIndex, 3);
+  assert.equal(v2OnV2.startTime, 3.5);
+  assert.equal(toV2.previewClips.find((c) => c.id === 'ov1')!.startTime, 2);
+  assert.equal(toV2.previewClips.find((c) => c.id === 'ov2')!.startTime, 8);
+  assert.equal(toV2.previewClips.find((c) => c.id === 'v1')!.startTime, 0);
+
+  // Step 2: Move v2 freely horizontally on V2 (3 -> 3) right on top of ov1/ov2 without rippling anything
+  const movedOnV2 = moveSelectedClipsByDelta(toV2.previewClips, ['v2'], 5.0, 0);
+  assert.equal(movedOnV2.find((c) => c.id === 'v2')!.trackIndex, 3);
+  assert.equal(movedOnV2.find((c) => c.id === 'v2')!.startTime, 8.5);
+  assert.equal(movedOnV2.find((c) => c.id === 'ov1')!.startTime, 2);
+  assert.equal(movedOnV2.find((c) => c.id === 'ov2')!.startTime, 8);
+
+  // Step 3: Stack v2 upward from V2 (3) -> V3 (4) at 1.25s without rippling siblings or Track 0
+  const toV3 = computeCapCutDragInsertionPreview(movedOnV2, ['v2'], 4, 1.25, true);
+  assert.equal(toV3.previewClips.find((c) => c.id === 'v2')!.trackIndex, 4);
+  assert.equal(toV3.previewClips.find((c) => c.id === 'v2')!.startTime, 1.25);
+  assert.equal(toV3.previewClips.find((c) => c.id === 'ov1')!.startTime, 2);
+  assert.equal(toV3.previewClips.find((c) => c.id === 'ov2')!.startTime, 8);
+  assert.equal(toV3.previewClips.find((c) => c.id === 'v1')!.startTime, 0);
+
+  // Moving back down from V3 (4) -> V2 (3) and V1 (0) is allowed too
+  const v2OnV3 = toV3.previewClips.find((c) => c.id === 'v2')!;
+  assert.equal(isTimelineDragTrackCompatible(v2OnV3, 3), true);
+  assert.equal(isTimelineDragTrackCompatible(v2OnV3, 0), true);
+
+  // Visible tracks place V3 (4) above V2 (3) above V1 (0), and ensureVideoTrackIds keeps preview layers alive
+  const visible = resolveVisibleTimelineTracks(DEFAULT_TIMELINE_TRACKS, toV3.previewClips, {
+    ensureVideoTrackIds: [5],
+  });
+  const order = visible.map((t) => t.index);
+  assert.equal(visible.find((t) => t.index === 4)?.kind, 'overlay');
+  assert.equal(visible.find((t) => t.index === 5)?.kind, 'overlay');
+  assert.ok(order.indexOf(5) < order.indexOf(4), 'V4 (5) renders above V3 (4)');
+  assert.ok(order.indexOf(4) < order.indexOf(3), 'V3 (4) renders above V2 (3)');
+  assert.ok(order.indexOf(3) < order.indexOf(0), 'V2 (3) renders above V1 (0)');
+});
+
+test('multi-layer audio stacking (1 -> 7 -> 13) moves freely at any startTime >= 0 without rippling', () => {
+  assert.deepEqual([...STACKED_AUDIO_TRACK_CANDIDATES], [7, 13, 14, 17, 18]);
+  assert.equal(resolveNextStackedAudioTrackIndex([0, 1]), 7);
+  assert.equal(resolveNextStackedAudioTrackIndex([0, 1, 7]), 13);
+  assert.equal(resolveNextStackedAudioTrackIndex([0, 1, 7, 13]), 14);
+  assert.equal(resolveNextStackedAudioTrackIndex([0, 1, 7, 13, 14]), 17);
+  assert.equal(resolveNextStackedAudioTrackIndex([0, 1, 7, 13, 14, 17]), 18);
+  assert.equal(resolveNextStackedAudioTrackIndex([0, 1, 7, 13, 14, 17, 18]), 19);
+
+  const clips: TimelineClip[] = [
+    // Deliberate Track 0 gap to verify dragging audio NEVER mutates Track 0
+    createDefaultClip({ id: 'v1', name: 'A.mp4', trackIndex: 0, startTime: 0, duration: 5 }),
+    createDefaultClip({ id: 'v2', name: 'B.mp4', trackIndex: 0, startTime: 9, duration: 4 }),
+    createDefaultClip({ id: 'a1', name: 'BGM.mp3', trackIndex: 1, startTime: 0, duration: 6, mediaKind: 'audio' }),
+    createDefaultClip({ id: 'a2', name: 'Voice.wav', trackIndex: 1, startTime: 6, duration: 4, mediaKind: 'audio' }),
+    createDefaultClip({ id: 'a3', name: 'SFX.wav', trackIndex: 7, startTime: 2, duration: 3, mediaKind: 'audio' }),
+  ];
+  const track0Before = clips.filter((c) => c.trackIndex === 0);
+
+  const a2 = clips.find((c) => c.id === 'a2')!;
+  assert.equal(isAudioTimelineClip(a2), true);
+  for (const target of [1, 7, 13, 14, 17, 18]) {
+    assert.equal(isAudioTimelineTrackIndex(target), true);
+    assert.equal(isTimelineDragTrackCompatible(a2, target), true);
+  }
+  assert.equal(isTimelineDragTrackCompatible(a2, 0), false);
+  assert.equal(isTimelineDragTrackCompatible(a2, 3), false);
+  assert.equal(isTimelineDragTrackCompatible(a2, 2), false);
+
+  // Step 1: Move a2 from A1 (1) -> A2 (7) at 2.5s (overlapping a3 at 2..5s): a3 & a1 MUST NOT ripple
+  const toA2 = computeCapCutDragInsertionPreview(clips, ['a2'], 7, 2.5, true);
+  assert.equal(toA2.previewClips.find((c) => c.id === 'a2')!.trackIndex, 7);
+  assert.equal(toA2.previewClips.find((c) => c.id === 'a2')!.startTime, 2.5);
+  assert.equal(toA2.previewClips.find((c) => c.id === 'a1')!.startTime, 0);
+  assert.equal(toA2.previewClips.find((c) => c.id === 'a3')!.startTime, 2);
+  assert.deepEqual(toA2.previewClips.filter((c) => c.trackIndex === 0), track0Before);
+
+  // Step 2: Move a2 from A2 (7) -> A3 (13) at 0s (and verify clamping negative start to 0)
+  const toA3 = computeCapCutDragInsertionPreview(toA2.previewClips, ['a2'], 13, -5, true);
+  assert.equal(toA3.previewClips.find((c) => c.id === 'a2')!.trackIndex, 13);
+  assert.equal(toA3.previewClips.find((c) => c.id === 'a2')!.startTime, 0);
+  assert.equal(toA3.previewClips.find((c) => c.id === 'a3')!.startTime, 2);
+  assert.deepEqual(toA3.previewClips.filter((c) => c.trackIndex === 0), track0Before);
+
+  // Step 3: Delta mover moves freely on A3 (13) to 14.75s without rippling any sibling
+  const deltaMoved = moveSelectedClipsByDelta(toA3.previewClips, ['a2'], 14.75, 0);
+  assert.equal(deltaMoved.find((c) => c.id === 'a2')!.trackIndex, 13);
+  assert.equal(deltaMoved.find((c) => c.id === 'a2')!.startTime, 14.75);
+  assert.equal(deltaMoved.find((c) => c.id === 'a1')!.startTime, 0);
+  assert.equal(deltaMoved.find((c) => c.id === 'a3')!.startTime, 2);
+  assert.deepEqual(deltaMoved.filter((c) => c.trackIndex === 0), track0Before);
+
+  // Visible tracks place A1 (1) -> A2 (7) -> A3 (13) -> A4 (14) below V1 (0)
+  const visible = resolveVisibleTimelineTracks(DEFAULT_TIMELINE_TRACKS, deltaMoved, {
+    ensureAudioTrackIds: [14],
+  });
+  const order = visible.map((t) => t.index);
+  assert.equal(visible.find((t) => t.index === 13)?.kind, 'audio');
+  assert.equal(visible.find((t) => t.index === 14)?.kind, 'audio');
+  assert.ok(order.indexOf(0) < order.indexOf(1), 'A1 (1) renders below V1 (0)');
+  assert.ok(order.indexOf(1) < order.indexOf(7), 'A2 (7) renders below A1 (1)');
+  assert.ok(order.indexOf(7) < order.indexOf(13), 'A3 (13) renders below A2 (7)');
+  assert.ok(order.indexOf(13) < order.indexOf(14), 'A4 (14) renders below A3 (13)');
+});
+
+test('resolveHoldLastFrameClipAtPlayhead holds final frame at timeline end boundary and preserves mid-timeline gaps', () => {
+  assert.equal(resolveHoldLastFrameClipAtPlayhead([], 0).videoClip, undefined);
+
+  const clips: TimelineClip[] = [
+    createDefaultClip({ id: 'v1', name: 'Part1.mp4', trackIndex: 0, startTime: 0, duration: 5, mediaUrl: 'blob:p1' }),
+    createDefaultClip({ id: 'v2', name: 'Part2.mp4', trackIndex: 0, startTime: 8, duration: 4, mediaUrl: 'blob:p2' }),
+    createDefaultClip({ id: 'subEnd', name: 'Outro', trackIndex: 2, startTime: 10, duration: 2, subtitleText: 'End' }),
+  ];
+
+  // Mid-timeline gap at 5.0s (v2 exists later at 8..12s) -> must NOT hold v1
+  assert.equal(resolveHoldLastFrameClipAtPlayhead(clips, 5.0).videoClip, undefined);
+
+  // Exact end of final clip (12.0s) and within +-0.08s tolerance -> holds v2 and outro subtitle
+  for (const t of [11.93, 12.0, 12.07]) {
+    const held = resolveHoldLastFrameClipAtPlayhead(clips, t);
+    assert.equal(held.videoClip?.id, 'v2', `expected v2 held at ${t}s`);
+    assert.equal(held.subtitleClip?.id, 'subEnd', `expected subEnd held at ${t}s`);
+  }
+
+  // Far past the end -> no clip held
+  assert.equal(resolveHoldLastFrameClipAtPlayhead(clips, 12.5).videoClip, undefined);
 });

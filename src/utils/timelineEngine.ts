@@ -1504,6 +1504,16 @@ export type TimelineTrackKindMap = Record<number, TimelineTrackType | undefined>
 /** Track indices handed out (in order) for stacked / layered text rows. */
 export const STACKED_TEXT_TRACK_CANDIDATES: readonly number[] = [6, 8, 9, 10, 11, 12];
 
+/** Track indices handed out (in order) for stacked / layered video & overlay rows (V2, V3, V4, ...). */
+export const STACKED_VIDEO_TRACK_CANDIDATES: readonly number[] = [3, 4, 5, 15, 16];
+
+/** Track indices handed out (in order) for stacked / layered audio rows (A2, A3, A4, ...). */
+export const STACKED_AUDIO_TRACK_CANDIDATES: readonly number[] = [7, 13, 14, 17, 18];
+
+const STACKED_TEXT_TRACK_SET = new Set<number>([2, ...STACKED_TEXT_TRACK_CANDIDATES]);
+const STACKED_VIDEO_TRACK_SET = new Set<number>([0, ...STACKED_VIDEO_TRACK_CANDIDATES]);
+const STACKED_AUDIO_TRACK_SET = new Set<number>([1, ...STACKED_AUDIO_TRACK_CANDIDATES]);
+
 /**
  * Picks the next free text layer index for stacking simultaneous captions.
  * Walks `6, 8, 9, 10, 11, 12` and then keeps counting up, skipping any index that is already
@@ -1519,12 +1529,50 @@ export function resolveNextStackedTextTrackIndex(occupiedTrackIndices: Iterable<
   return next;
 }
 
+/**
+ * Picks the next free stacked video / overlay layer index (`3, 4, 5, 15, 16`, then counting up).
+ */
+export function resolveNextStackedVideoTrackIndex(occupiedTrackIndices: Iterable<number>): number {
+  const occupied = new Set<number>(occupiedTrackIndices);
+  for (const candidate of STACKED_VIDEO_TRACK_CANDIDATES) {
+    if (!occupied.has(candidate)) return candidate;
+  }
+  let next = STACKED_VIDEO_TRACK_CANDIDATES[STACKED_VIDEO_TRACK_CANDIDATES.length - 1] + 1;
+  while (occupied.has(next) || STACKED_AUDIO_TRACK_SET.has(next) || STACKED_TEXT_TRACK_SET.has(next)) {
+    next += 1;
+  }
+  return next;
+}
+
+/**
+ * Picks the next free stacked audio layer index (`7, 13, 14, 17, 18`, then counting up).
+ */
+export function resolveNextStackedAudioTrackIndex(occupiedTrackIndices: Iterable<number>): number {
+  const occupied = new Set<number>(occupiedTrackIndices);
+  for (const candidate of STACKED_AUDIO_TRACK_CANDIDATES) {
+    if (!occupied.has(candidate)) return candidate;
+  }
+  let next = STACKED_AUDIO_TRACK_CANDIDATES[STACKED_AUDIO_TRACK_CANDIDATES.length - 1] + 1;
+  while (occupied.has(next) || STACKED_VIDEO_TRACK_SET.has(next) || STACKED_TEXT_TRACK_SET.has(next)) {
+    next += 1;
+  }
+  return next;
+}
+
 /** True when the clip is an audio clip (audio tracks, dub / TTS clips or .wav / .mp3 sources). */
 export function isAudioTimelineClip(clip: TimelineClip, trackKinds?: TimelineTrackKindMap): boolean {
+  const kind = trackKinds?.[clip.trackIndex];
+  if (kind) {
+    if (kind === 'audio') return true;
+    return Boolean(
+      clip.mediaKind === 'audio' ||
+        clip.name?.startsWith('TTS:') ||
+        clip.filePath?.toLowerCase().endsWith('.wav') ||
+        clip.filePath?.toLowerCase().endsWith('.mp3')
+    );
+  }
   return Boolean(
-    trackKinds?.[clip.trackIndex] === 'audio' ||
-      clip.trackIndex === 1 ||
-      clip.trackIndex === 7 ||
+    STACKED_AUDIO_TRACK_SET.has(clip.trackIndex) ||
       clip.mediaKind === 'audio' ||
       clip.name?.startsWith('TTS:') ||
       clip.filePath?.toLowerCase().endsWith('.wav') ||
@@ -1534,32 +1582,53 @@ export function isAudioTimelineClip(clip: TimelineClip, trackKinds?: TimelineTra
 
 /** True when the clip is a text / subtitle / sticker clip. */
 export function isTextLikeTimelineClip(clip: TimelineClip, trackKinds?: TimelineTrackKindMap): boolean {
+  const kind = trackKinds?.[clip.trackIndex];
+  if (kind) {
+    if (kind === 'text') return true;
+    if (kind === 'audio') return false;
+  }
   return Boolean(
     clip.subtitleText ||
       clip.stickerEmoji ||
       clip.stickerType ||
-      clip.trackIndex === 2 ||
-      clip.trackIndex === 6 ||
-      trackKinds?.[clip.trackIndex] === 'text'
+      STACKED_TEXT_TRACK_SET.has(clip.trackIndex)
   );
 }
 
 /**
  * Whether `targetTrack` is a text row. When the track kind is known it wins; otherwise the
- * conventional text rows (`2`, `6` and every stacked layer `>= 8`) are used.
+ * conventional text rows (`2, 6, 8, 9, 10, 11, 12`) are used.
  */
 export function isTextTimelineTrackIndex(targetTrack: number, trackKinds?: TimelineTrackKindMap): boolean {
   const kind = trackKinds?.[targetTrack];
   if (kind) return kind === 'text';
-  return targetTrack === 2 || targetTrack === 6 || targetTrack >= 8;
+  return STACKED_TEXT_TRACK_SET.has(targetTrack);
+}
+
+/**
+ * Whether `targetTrack` is an audio row (`1, 7, 13, 14, 17, 18` or `kind === 'audio'`).
+ */
+export function isAudioTimelineTrackIndex(targetTrack: number, trackKinds?: TimelineTrackKindMap): boolean {
+  const kind = trackKinds?.[targetTrack];
+  if (kind) return kind === 'audio';
+  return STACKED_AUDIO_TRACK_SET.has(targetTrack);
+}
+
+/**
+ * Whether `targetTrack` is a video / overlay row (`0, 3, 4, 5, 15, 16` or `kind === 'video' | 'overlay'`).
+ */
+export function isVideoTimelineTrackIndex(targetTrack: number, trackKinds?: TimelineTrackKindMap): boolean {
+  const kind = trackKinds?.[targetTrack];
+  if (kind) return kind === 'video' || kind === 'overlay';
+  return STACKED_VIDEO_TRACK_SET.has(targetTrack);
 }
 
 /**
  * Which vertical track moves are legal for a dragged clip:
- * - audio clips move across audio tracks only (`1`, `7`, or any track whose kind is `audio`)
- * - text / subtitle clips move freely across ALL text rows (`2`, `6`, `8`, `9`, ...)
+ * - audio clips move freely across ALL audio tracks (`1, 7, 13, 14, 17, 18`, or any track whose kind is `audio`)
+ * - text / subtitle clips move freely across ALL text rows (`2, 6, 8, 9, 10, 11, 12`, or `kind === 'text'`)
  *   and stickers may additionally sit on an overlay row
- * - video / image / overlay clips move between the main track and overlay rows
+ * - video / image / overlay clips move freely across Track 0 (`video`) and ALL overlay rows (`3, 4, 5, 15, 16`)
  * Staying on the clip's own track is always allowed.
  */
 export function isTimelineDragTrackCompatible(
@@ -1571,22 +1640,22 @@ export function isTimelineDragTrackCompatible(
   const targetKind = trackKinds?.[targetTrack];
 
   if (isAudioTimelineClip(clip, trackKinds)) {
-    return targetKind === 'audio' || targetTrack === 1 || targetTrack === 7;
+    return isAudioTimelineTrackIndex(targetTrack, trackKinds);
   }
 
   if (isTextLikeTimelineClip(clip, trackKinds)) {
     if (isTextTimelineTrackIndex(targetTrack, trackKinds)) return true;
     const isPlainText = Boolean(clip.subtitleText);
-    return !isPlainText && (targetKind === 'overlay' || targetTrack === 3);
+    return (
+      !isPlainText &&
+      (targetKind === 'overlay' || STACKED_VIDEO_TRACK_CANDIDATES.includes(targetTrack))
+    );
   }
-
-  if (clip.trackIndex === 4) return targetTrack === 4;
-  if (clip.trackIndex === 5) return targetTrack === 5;
 
   if (targetKind) {
     return targetKind === 'video' || targetKind === 'overlay' || targetKind === 'effect';
   }
-  return targetTrack === 0 || targetTrack === 3;
+  return STACKED_VIDEO_TRACK_SET.has(targetTrack);
 }
 
 /**
@@ -1805,7 +1874,7 @@ export function moveSelectedClipsByDelta(
   selectedIds: string[],
   deltaTimeSec: number,
   deltaTrackIndex: number = 0,
-  validTrackIndices: number[] = [0, 1, 2, 3],
+  validTrackIndices: number[] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18],
   lockedTracks: Record<number, boolean> = {},
   audioLinked: boolean = false
 ): TimelineClip[] {
@@ -6733,7 +6802,11 @@ export function parseTimelineDragPayloadFromTransfer(
   return null;
 }
 
-function createCanonicalTrackDef(trackIndex: number, trackClips: TimelineClip[]): TimelineTrackDef {
+function createCanonicalTrackDef(
+  trackIndex: number,
+  trackClips: TimelineClip[],
+  forcedKind?: 'video' | 'overlay' | 'audio' | 'text'
+): TimelineTrackDef {
   if (trackIndex === 0) {
     return { id: 0, index: 0, name: 'Video chính', label: 'Video chính', type: 'video', kind: 'video', heightPx: 62 };
   }
@@ -6761,33 +6834,40 @@ function createCanonicalTrackDef(trackIndex: number, trackClips: TimelineClip[])
       c.filePath?.toLowerCase().endsWith('.wav') ||
       c.filePath?.toLowerCase().endsWith('.mp3')
   );
-  if (hasText) {
+  const videoCandPos = STACKED_VIDEO_TRACK_CANDIDATES.indexOf(trackIndex);
+  const audioCandPos = STACKED_AUDIO_TRACK_CANDIDATES.indexOf(trackIndex);
+  const textCandPos = STACKED_TEXT_TRACK_CANDIDATES.indexOf(trackIndex);
+
+  if (forcedKind === 'text' || (!forcedKind && (hasText || textCandPos >= 0))) {
+    const layerNum = textCandPos >= 0 ? textCandPos + 2 : trackIndex;
     return {
       id: trackIndex,
       index: trackIndex,
-      name: `Văn bản ${trackIndex}`,
-      label: `Văn bản ${trackIndex}`,
+      name: `Văn bản T${layerNum}`,
+      label: `Văn bản T${layerNum}`,
       type: 'text',
       kind: 'text',
       heightPx: 28,
     };
   }
-  if (hasAudio) {
+  if (forcedKind === 'audio' || (!forcedKind && (hasAudio || audioCandPos >= 0))) {
+    const layerNum = audioCandPos >= 0 ? audioCandPos + 2 : trackIndex;
     return {
       id: trackIndex,
       index: trackIndex,
-      name: `Âm thanh ${trackIndex}`,
-      label: `Âm thanh ${trackIndex}`,
+      name: `Âm thanh A${layerNum}`,
+      label: `Âm thanh A${layerNum}`,
       type: 'audio',
       kind: 'audio',
       heightPx: 36,
     };
   }
+  const layerNum = videoCandPos >= 0 ? videoCandPos + 2 : trackIndex;
   return {
     id: trackIndex,
     index: trackIndex,
-    name: `Lớp phủ ${trackIndex}`,
-    label: `Lớp phủ ${trackIndex}`,
+    name: `Video V${layerNum}`,
+    label: `Video V${layerNum}`,
     type: 'overlay',
     kind: 'overlay',
     heightPx: 36,
@@ -6796,8 +6876,8 @@ function createCanonicalTrackDef(trackIndex: number, trackClips: TimelineClip[])
 
 /**
  * Resolves all visible timeline tracks and auto-synthesizes any missing TrackDef
- * for clips on Track 2 (primary subtitles), Track 6 (bilingual subtitles), Track 7 (dub audio),
- * or custom layers so newly added subtitle/overlay/audio clips NEVER become invisible.
+ * for clips on primary/stacked video (`V2/V3+`), text (`T1/T2/T3+`), and audio (`A1/A2/A3+`)
+ * layers so newly stacked or dragged clips NEVER become invisible.
  */
 export function resolveVisibleTimelineTracks(
   tracks: TimelineTrackDef[],
@@ -6808,12 +6888,18 @@ export function resolveVisibleTimelineTracks(
     externalDropTrackId?: number | null;
     /** Text rows (e.g. freshly stacked layers while dragging) that must stay visible even without clips. */
     ensureTextTrackIds?: number[];
+    /** Video / overlay rows (`3, 4, 5, 15, 16...`) that must stay visible while dragging. */
+    ensureVideoTrackIds?: number[];
+    /** Audio rows (`1, 7, 13, 14, 17, 18...`) that must stay visible while dragging. */
+    ensureAudioTrackIds?: number[];
   }
 ): TimelineTrackDef[] {
   const isFloatingDragActive = Boolean(options?.isFloatingDragActive);
   const dragHoverTrackId = options?.dragHoverTrackId ?? null;
   const externalDropTrackId = options?.externalDropTrackId ?? null;
   const ensureTextTrackIds = options?.ensureTextTrackIds ?? [];
+  const ensureVideoTrackIds = options?.ensureVideoTrackIds ?? [];
+  const ensureAudioTrackIds = options?.ensureAudioTrackIds ?? [];
 
   // Deduplicate incoming tracks while preserving order
   const merged: TimelineTrackDef[] = [];
@@ -6831,19 +6917,11 @@ export function resolveVisibleTimelineTracks(
     merged.push(createCanonicalTrackDef(0, clips.filter((c) => c.trackIndex === 0)));
   }
 
-  // Auto-synthesize missing track definitions for any clip trackIndex (e.g. Track 2, Track 6, Track 7, etc.)
-  const clipTrackIndices = Array.from(new Set(clips.map((c) => c.trackIndex))).sort((a, b) => a - b);
-  for (const tIdx of clipTrackIndices) {
-    if (seenIndices.has(tIdx)) continue;
-    seenIndices.add(tIdx);
-    const synth = createCanonicalTrackDef(
-      tIdx,
-      clips.filter((c) => c.trackIndex === tIdx)
-    );
+  const insertSynthesizedTrack = (synth: TimelineTrackDef) => {
     const mainPos = merged.findIndex((t) => t.index === 0);
     if (synth.kind === 'audio') {
       merged.push(synth);
-    } else if (tIdx === 6) {
+    } else if (synth.index === 6) {
       const idx2 = merged.findIndex((t) => t.index === 2);
       if (idx2 >= 0) {
         merged.splice(idx2 + 1, 0, synth);
@@ -6852,7 +6930,7 @@ export function resolveVisibleTimelineTracks(
       } else {
         merged.unshift(synth);
       }
-    } else if (tIdx === 2) {
+    } else if (synth.index === 2) {
       if (mainPos >= 0) {
         merged.splice(mainPos, 0, synth);
       } else {
@@ -6868,35 +6946,61 @@ export function resolveVisibleTimelineTracks(
       } else {
         merged.unshift(synth);
       }
+    } else if (synth.kind === 'overlay') {
+      // Stacked video/overlay layers (V2=3, V3=4, V4=5, ...) stack upward above existing overlay rows & above V1
+      const topOverlayPos = merged.findIndex((t) => t.kind === 'overlay' || t.index === 3);
+      if (topOverlayPos >= 0) {
+        merged.splice(topOverlayPos, 0, synth);
+      } else if (mainPos >= 0) {
+        merged.splice(mainPos, 0, synth);
+      } else {
+        merged.unshift(synth);
+      }
     } else if (mainPos >= 0) {
       merged.splice(mainPos, 0, synth);
     } else {
       merged.unshift(synth);
     }
+  };
+
+  // Auto-synthesize missing track definitions for any clip trackIndex (e.g. V3=4, T2=6, A2=7, A3=13, etc.)
+  const clipTrackIndices = Array.from(new Set(clips.map((c) => c.trackIndex))).sort((a, b) => a - b);
+  for (const tIdx of clipTrackIndices) {
+    if (seenIndices.has(tIdx)) continue;
+    seenIndices.add(tIdx);
+    const synth = createCanonicalTrackDef(
+      tIdx,
+      clips.filter((c) => c.trackIndex === tIdx)
+    );
+    insertSynthesizedTrack(synth);
   }
 
   const clipTrackSet = new Set(clipTrackIndices);
 
-  // Keep requested stacked text rows alive (e.g. the new layer created while dragging a caption upward)
+  // Keep requested stacked text rows alive while dragging
   for (const textId of ensureTextTrackIds) {
     if (seenIndices.has(textId)) continue;
     seenIndices.add(textId);
-    const stacked: TimelineTrackDef = {
-      id: textId,
-      index: textId,
-      name: `Văn bản ${textId}`,
-      label: `Văn bản ${textId}`,
-      type: 'text',
-      kind: 'text',
-      heightPx: 28,
-    };
-    const topTextPos = merged.findIndex((t) => t.kind === 'text');
-    const mainPos = merged.findIndex((t) => t.index === 0);
-    if (topTextPos >= 0) merged.splice(topTextPos, 0, stacked);
-    else if (mainPos >= 0) merged.splice(mainPos, 0, stacked);
-    else merged.unshift(stacked);
+    insertSynthesizedTrack(createCanonicalTrackDef(textId, [], 'text'));
   }
+
+  // Keep requested stacked video / overlay rows alive while dragging
+  for (const videoId of ensureVideoTrackIds) {
+    if (seenIndices.has(videoId)) continue;
+    seenIndices.add(videoId);
+    insertSynthesizedTrack(createCanonicalTrackDef(videoId, [], 'overlay'));
+  }
+
+  // Keep requested stacked audio rows alive while dragging
+  for (const audioId of ensureAudioTrackIds) {
+    if (seenIndices.has(audioId)) continue;
+    seenIndices.add(audioId);
+    insertSynthesizedTrack(createCanonicalTrackDef(audioId, [], 'audio'));
+  }
+
   const ensureTextSet = new Set(ensureTextTrackIds);
+  const ensureVideoSet = new Set(ensureVideoTrackIds);
+  const ensureAudioSet = new Set(ensureAudioTrackIds);
   const hasTrack6Visible =
     seenIndices.has(6) && (clipTrackSet.has(6) || tracks.some((t) => t.index === 6));
 
@@ -6904,23 +7008,142 @@ export function resolveVisibleTimelineTracks(
     if (tr.index === 0) return true;
     if (tr.index >= 4) return true;
     if (ensureTextSet.has(tr.index)) return true;
+    if (ensureVideoSet.has(tr.index)) return true;
+    if (ensureAudioSet.has(tr.index)) return true;
     if (clipTrackSet.has(tr.index)) return true;
     if (tr.index === 2 && hasTrack6Visible) return true;
-    if (
-      isFloatingDragActive &&
-      dragHoverTrackId === tr.index &&
-      (tr.index === 3 || tr.index === 2 || tr.index === 1)
-    ) {
+    if (isFloatingDragActive && dragHoverTrackId === tr.index) {
       return true;
     }
-    if (
-      externalDropTrackId === tr.index &&
-      (tr.index === 3 || tr.index === 2 || tr.index === 1)
-    ) {
+    if (externalDropTrackId === tr.index) {
       return true;
     }
     return false;
   });
+}
+
+/** Tolerance (in seconds) at the final timeline boundary for holding the last frame instead of rendering a blank screen. */
+export const TIMELINE_END_HOLD_EPSILON_SEC = 0.08;
+
+/**
+ * Resolves the final visual clip when the playhead rests at the end of the timeline
+ * (`[lastClipEnd - 0.08, lastClipEnd + 0.08]` with no later visual clip), so the preview
+ * canvas holds and displays the final video frame instead of showing an empty gap screen.
+ */
+export function resolveHoldLastFrameClipAtPlayhead(
+  allClips: TimelineClip[],
+  playheadSec: number,
+  epsilonSec: number = TIMELINE_END_HOLD_EPSILON_SEC
+): {
+  videoClip?: TimelineClip;
+  overlayClip?: TimelineClip;
+  subtitleClip?: TimelineClip;
+  activeClips: TimelineClip[];
+} {
+  const enabled = (allClips || []).filter((c) => !c.disabled && c.duration > 0);
+  if (enabled.length === 0) {
+    return { activeClips: [] };
+  }
+
+  const primaryVisuals = enabled.filter((c) => c.trackIndex === 0);
+  const fallbackVisuals = enabled.filter(
+    (c) =>
+      c.trackIndex !== 0 &&
+      !isAudioTimelineClip(c) &&
+      Boolean(c.mediaUrl) &&
+      !c.subtitleText &&
+      !c.stickerEmoji
+  );
+  const allVisuals = [...primaryVisuals, ...fallbackVisuals];
+
+  const pickAtFinalEnd = (list: TimelineClip[], requiredMaxEnd: number): TimelineClip | undefined => {
+    if (list.length === 0) return undefined;
+    const candidates = list.filter((c) => {
+      const endSec = c.startTime + c.duration;
+      return (
+        c.startTime <= playheadSec + epsilonSec &&
+        Math.abs(endSec - requiredMaxEnd) <= epsilonSec &&
+        playheadSec >= endSec - epsilonSec &&
+        playheadSec <= endSec + epsilonSec
+      );
+    });
+    if (candidates.length === 0) return undefined;
+    candidates.sort((a, b) => {
+      const endDiff = b.startTime + b.duration - (a.startTime + a.duration);
+      if (Math.abs(endDiff) > 0.0005) return endDiff;
+      return b.startTime - a.startTime;
+    });
+    return candidates[0];
+  };
+
+  let videoClip: TimelineClip | undefined;
+  if (allVisuals.length > 0) {
+    const maxVisualEnd = allVisuals.reduce(
+      (acc, c) => Math.max(acc, c.startTime + c.duration),
+      0
+    );
+    if (
+      maxVisualEnd > 0 &&
+      playheadSec >= maxVisualEnd - epsilonSec &&
+      playheadSec <= maxVisualEnd + epsilonSec
+    ) {
+      videoClip =
+        pickAtFinalEnd(primaryVisuals, maxVisualEnd) ??
+        pickAtFinalEnd(fallbackVisuals, maxVisualEnd);
+    }
+  }
+
+  const maxTimelineEnd = enabled.reduce(
+    (acc, c) => Math.max(acc, c.startTime + c.duration),
+    0
+  );
+  const isAtOverallEnd =
+    maxTimelineEnd > 0 &&
+    playheadSec >= maxTimelineEnd - epsilonSec &&
+    playheadSec <= maxTimelineEnd + epsilonSec;
+
+  const activeClips = isAtOverallEnd
+    ? enabled.filter((c) => {
+        const endSec = c.startTime + c.duration;
+        return (
+          c.startTime <= playheadSec + epsilonSec &&
+          playheadSec >= endSec - epsilonSec &&
+          playheadSec <= endSec + epsilonSec &&
+          Math.abs(endSec - maxTimelineEnd) <= epsilonSec
+        );
+      })
+    : videoClip
+    ? [videoClip]
+    : [];
+
+  const overlayCandidates = activeClips.filter(
+    (c) =>
+      c.id !== videoClip?.id &&
+      !isAudioTimelineClip(c) &&
+      !isTextLikeTimelineClip(c) &&
+      c.trackIndex !== 0 &&
+      !c.subtitleText &&
+      !c.stickerEmoji &&
+      !(
+        !c.mediaUrl &&
+        ((c.visualEffect && c.visualEffect !== 'none') ||
+          (c.filterPreset && c.filterPreset !== 'none') ||
+          c.name.startsWith('Adjustment:') ||
+          c.name.startsWith('FX:') ||
+          c.name.startsWith('LUT:'))
+      )
+  );
+  const overlayClip = overlayCandidates[0];
+
+  const subtitleClip = activeClips.find(
+    (c) =>
+      Boolean(c.subtitleText) ||
+      (isTextTimelineTrackIndex(c.trackIndex) &&
+        !c.stickerEmoji &&
+        (!c.stickerType || c.stickerType === 'none'))
+  );
+
+  return { videoClip, overlayClip, subtitleClip, activeClips };
 }
 
 export const MIN_TRACK_HEIGHT_SCALE = 0.75;

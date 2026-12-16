@@ -1,19 +1,13 @@
 # ============================================================================
-# TDO-CUT Studio — Production Multi-Stage Dockerfile (App + FFmpeg + Postgres)
+# TDO-CUT Studio — Production Multi-Stage Dockerfile (App + FFmpeg + Non-Root)
 # ============================================================================
 FROM node:22-bookworm-slim AS base
-
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    ffmpeg \
-    ca-certificates \
-    curl \
-  && rm -rf /var/lib/apt/lists/*
-
 WORKDIR /app
 
 FROM base AS deps
 COPY package.json package-lock.json ./
-RUN npm ci --legacy-peer-deps
+RUN npm ci --legacy-peer-deps --ignore-scripts \
+  && npm cache clean --force
 
 FROM base AS builder
 COPY --from=deps /app/node_modules ./node_modules
@@ -24,13 +18,27 @@ FROM base AS runner
 ENV NODE_ENV=production
 ENV PORT=3000
 
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ffmpeg \
+    ca-certificates \
+    curl \
+  && rm -rf /var/lib/apt/lists/* \
+  && groupadd --system --gid 10001 tdocut \
+  && useradd --system --uid 10001 --gid tdocut --home-dir /app --shell /usr/sbin/nologin tdocut
+
 COPY --from=deps /app/node_modules ./node_modules
 COPY --from=builder /app/dist ./dist
 COPY --from=builder /app/package.json ./package.json
 COPY --from=builder /app/server.ts ./server.ts
 COPY --from=builder /app/src/server ./src/server
 COPY --from=builder /app/src/db ./src/db
+COPY --from=builder /app/db ./db
 COPY --from=builder /app/api ./api
+
+RUN mkdir -p /app/projects \
+  && chown -R tdocut:tdocut /app
+
+USER tdocut
 
 EXPOSE 3000
 

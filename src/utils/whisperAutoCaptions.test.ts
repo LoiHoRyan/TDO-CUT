@@ -1071,3 +1071,85 @@ test('clampSubtitleSegmentsToTimelineEnd clamps trailing cue to video/audio end 
   assert.equal(clamped[1].duration, 1.4);
   assert.ok(clamped[1].startTime + clamped[1].duration <= 10.0);
 });
+
+test('Auto & Cloud REST caption modes use accurate 3.1-flash-lite REST even when Live model is selected in Vault', async () => {
+  const origFetch = globalThis.fetch;
+  const origDesc = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  const store = new Map<string, string>();
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    value: {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => store.set(k, String(v)),
+      removeItem: (k: string) => store.delete(k),
+      clear: () => store.clear(),
+    },
+  });
+  clearTranslationCache();
+  store.set(
+    'tdo_cut_ai_vault_v1',
+    JSON.stringify({
+      activeProvider: 'gemini',
+      keys: { gemini: 'AQ.AutoAccurateKey' },
+      models: { gemini: 'gemini-4-live' },
+      workingModels: { gemini: 'gemini-2.5-flash-native-audio-preview-12-2025' },
+    })
+  );
+
+  const hitUrls: string[] = [];
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = String(input);
+    hitUrls.push(url);
+    if (url.includes('/api/transcribe')) {
+      return new Response(JSON.stringify({ error: 'Offline' }), { status: 404 });
+    }
+    if (url.includes('models/gemini-3.1-flash-lite:generateContent')) {
+      return new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              content: {
+                parts: [
+                  {
+                    text: JSON.stringify([
+                      {
+                        startTime: 0.1,
+                        duration: 1.8,
+                        text: '妈妈买什么',
+                        translatedText: 'Mẹ mua gì thế ạ',
+                      },
+                    ]),
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    return new Response(JSON.stringify({ error: { message: 'Not found' } }), { status: 404 });
+  }) as typeof fetch;
+
+  try {
+    const pcm = new Float32Array(16000);
+    for (let i = 0; i < pcm.length; i++) pcm[i] = Math.sin(i * 0.1) * 0.3;
+    const res = await transcribeAudioSmart(pcm, 0, {
+      language: 'zh',
+      engineMode: 'auto',
+      bilingual: true,
+      translateToLang: 'vi',
+    });
+    assert.equal(res.segments.length, 1);
+    assert.equal(res.segments[0].text, '妈妈买什么');
+    assert.equal(res.segments[0].translatedText, 'Mẹ mua gì thế ạ');
+    assert.ok(hitUrls.some((u) => u.includes('models/gemini-3.1-flash-lite:generateContent')));
+  } finally {
+    globalThis.fetch = origFetch;
+    if (origDesc) {
+      Object.defineProperty(globalThis, 'localStorage', origDesc);
+    } else {
+      delete (globalThis as any).localStorage;
+    }
+  }
+});

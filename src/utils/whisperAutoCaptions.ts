@@ -1912,13 +1912,13 @@ async function transcribeChunkWithGeminiLive(
     ? `Also include "translatedText" translated accurately into natural ${translateToLang} matching full conversational context.`
     : '';
   const systemText = [
-    'You are an accurate speech-to-text transcriber.',
-    'Transcribe EVERY spoken word verbatim from the streamed 16kHz PCM audio with accurate timestamps starting at 0.0.',
+    'CRITICAL: You are a silent verbatim speech-to-text subtitle engine. NEVER reply conversationally, NEVER chat, and NEVER comment on the audio.',
+    'Transcribe EVERY spoken word verbatim from the streamed 16kHz PCM audio with exact timestamps starting at 0.0.',
     langIso
       ? `The primary spoken language ISO code is "${langIso}". Do not omit fast speech or sentences.`
       : '',
     targetLangHint,
-    'Return ONLY a raw JSON array (no markdown fences) where every element has: {"startTime": number, "duration": number, "text": string' +
+    'Output ONLY a valid raw JSON array (no markdown fences) where every element has: {"startTime": number, "duration": number, "text": string' +
       (translateToLang ? ', "translatedText": string' : '') +
       '}.',
   ]
@@ -1929,7 +1929,7 @@ async function transcribeChunkWithGeminiLive(
     apiKey,
     primaryModel: isGeminiLiveModel(primaryModel) ? primaryModel : GEMINI_LIVE_MODELS[0],
     systemInstruction: systemText,
-    userPrompt: 'Transcribe the streamed audio clip verbatim now.',
+    userPrompt: 'Return ONLY the JSON array of verbatim spoken subtitles. Do not converse.',
     pcm16kChunk,
     timeoutMs: 32000,
     signal,
@@ -1942,14 +1942,14 @@ async function transcribeChunkWithGeminiLive(
   if (parsedFromMain.length > 0) {
     return { segments: parsedFromMain, model: liveRes.model };
   }
+  // Never turn conversational outputTranscription chatter into subtitles; use only server-side inputAudioTranscription ASR when JSON wasn't emitted
   if (liveRes.inputTranscription && liveRes.inputTranscription.trim()) {
     const asrSegs = splitPlainTranscriptIntoTimedSegments(liveRes.inputTranscription, chunkDurSec);
     if (asrSegs.length > 0) {
       return { segments: asrSegs, model: liveRes.model };
     }
   }
-  const fallbackTextSegs = splitPlainTranscriptIntoTimedSegments(liveRes.text || '', chunkDurSec);
-  return { segments: fallbackTextSegs, model: liveRes.model };
+  return { segments: [], model: liveRes.model };
 }
 
 async function transcribeChunkWithGeminiDirect(
@@ -2039,10 +2039,9 @@ export async function transcribeAudioSmart(
 
       for (const cred of candidateCreds) {
         try {
-          // Cloud REST button explicitly targets REST generateContent; Live API button & Auto+Live model use Live WebSocket
-          const isExplicitLiveMode =
-            engineMode === 'live' ||
-            (engineMode !== 'cloud' && cred?.provider === 'gemini' && isGeminiLiveModel(cred.model));
+          // Only use conversational Live WebSocket when user explicitly chose the Live API tab;
+          // Auto & Cloud REST prefer deterministic Speech-to-JSON REST (3.1 Flash Lite / working REST) for high transcription/translation accuracy, rescuing to Live on 429/timeout.
+          const isExplicitLiveMode = engineMode === 'live';
           const CLOUD_CHUNK_SEC = isExplicitLiveMode ? 14 : cred?.provider === 'gemini' ? 16 : 35;
           const chunkSamples = CLOUD_CHUNK_SEC * 16000;
           const totalChunks = Math.max(1, Math.ceil(audio16k.length / chunkSamples));
@@ -2054,7 +2053,9 @@ export async function transcribeAudioSmart(
           const workingRestFallback =
             vaultSnapshot?.workingModels?.gemini && !isGeminiLiveModel(vaultSnapshot.workingModels.gemini)
               ? normalizeGeminiCaptionModelId(vaultSnapshot.workingModels.gemini)
-              : discoveredRestModels[0] || DEFAULT_GEMINI_CAPTION_MODEL;
+              : discoveredRestModels.includes('gemini-3.1-flash-lite')
+              ? 'gemini-3.1-flash-lite'
+              : discoveredRestModels[0] || 'gemini-3.1-flash-lite';
           const verifiedWorkingGemini =
             cred?.provider === 'gemini' &&
             vaultSnapshot &&
@@ -2196,11 +2197,11 @@ export async function transcribeAudioSmart(
                 } catch (restErr) {
                   if (signal?.aborted) throw new Error('CANCELLED_BY_USER');
                   const restMsg = restErr instanceof Error ? restErr.message : String(restErr);
-                  if (/429|timed out|timeout|limit/i.test(restMsg) && typeof WebSocket !== 'undefined') {
+                  if (engineMode !== 'cloud' && /429|timed out|timeout|limit/i.test(restMsg) && typeof WebSocket !== 'undefined') {
                     const liveRescue = await transcribeChunkWithGeminiLive(
                       pcmSlice,
                       cred.apiKey,
-                      GEMINI_LIVE_MODELS[0],
+                      verifiedLiveModel || GEMINI_LIVE_MODELS[0],
                       language,
                       translateToLang,
                       signal
@@ -2762,10 +2763,15 @@ export async function translateSubtitlesBatch(
               }
             }
           }
-          if (!translatedArr && !isGeminiLiveModel(activeGeminiModel)) {
+          if (!translatedArr) {
+            const restTranslatePrimary = isGeminiLiveModel(activeGeminiModel)
+              ? vault.workingModels?.gemini && !isGeminiLiveModel(vault.workingModels.gemini)
+                ? normalizeGeminiCaptionModelId(vault.workingModels.gemini)
+                : 'gemini-3.1-flash-lite'
+              : activeGeminiModel;
             const { model: gm, json: gj } = await fetchGeminiGenerateContentWithCascade({
               apiKey: effectiveKey,
-              primaryModel: activeGeminiModel,
+              primaryModel: restTranslatePrimary,
               timeoutMs: 20000,
               probeTimeoutMs: 6000,
               body: {

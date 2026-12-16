@@ -45,6 +45,7 @@ import {
   translateViToEnText,
   computeActiveTimelineDurationSec,
   formatHumanDuration,
+  generateUniqueProjectName,
   resolveMediaClipDuration,
   canUseDirectStreamCopyForExport,
   patchMediaRecorderBufferDuration,
@@ -2868,4 +2869,18 @@ test('computeActiveTimelineDurationSec excludes disabled clips and formatHumanDu
   assert.equal(formatHumanDuration(3665, 'vi'), '1 tiếng 1 phút 5 giây');
   assert.equal(formatHumanDuration(3600, 'en'), '1h');
   assert.equal(formatHumanDuration(135, 'en'), '2m 15s');
+});
+
+test('generateUniqueProjectName avoids duplicates across active and deleted projects', () => {
+  assert.equal(generateUniqueProjectName([], undefined, 'vi'), 'Dự án 1');
+  assert.equal(generateUniqueProjectName(['Dự án 1'], undefined, 'vi'), 'Dự án 2');
+  // Even when "Dự án 1" was deleted leaving only "Dự án 2", it picks "Dự án 1" rather than colliding with "Dự án 2"
+  assert.equal(generateUniqueProjectName(['Dự án 2'], undefined, 'vi'), 'Dự án 1');
+  assert.equal(generateUniqueProjectName(['Dự án 1', 'dự án 2', 'Dự án 3'], undefined, 'vi'), 'Dự án 4');
+  assert.equal(generateUniqueProjectName(['Project 1'], undefined, 'en'), 'Project 2');
+
+  // Rename / duplicate collision handling
+  assert.equal(generateUniqueProjectName(['Vlog A', 'Vlog B'], 'Vlog A', 'vi'), 'Vlog A (2)');
+  assert.equal(generateUniqueProjectName(['Vlog A', 'Vlog A (2)'], 'Vlog A', 'vi'), 'Vlog A (3)');
+  assert.equal(generateUniqueProjectName(['Vlog A'], 'Vlog C', 'vi'), 'Vlog C');
 });

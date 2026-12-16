@@ -108,6 +108,7 @@ import {
   resolveZoneSelectAll,
   computeActiveTimelineDurationSec,
   formatHumanDuration,
+  generateUniqueProjectName,
   resolveMediaClipDuration,
   resolveTransitionTargetClip,
   shouldCoalesceUndoCommit,
@@ -1678,13 +1679,28 @@ export default function App() {
         setAutoSaveTimeStr(
           new Date().toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' })
         );
-        setSubProjects((prev) =>
-          prev.map((p) =>
-            p.id === activeProjectId
-              ? { ...p, name: projectName, aspectRatio, clips }
-              : p
-          )
-        );
+        setSubProjects((prev) => {
+          const exists = prev.some((p) => p.id === activeProjectId);
+          if (exists) {
+            return prev.map((p) =>
+              p.id === activeProjectId
+                ? { ...p, name: projectName, aspectRatio, clips, durationSec: dur }
+                : p
+            );
+          }
+          return [
+            {
+              id: activeProjectId,
+              name: projectName,
+              createdAt: new Date().toISOString(),
+              updatedAt: new Date().toISOString(),
+              aspectRatio,
+              durationSec: dur,
+              clips,
+            },
+            ...prev,
+          ];
+        });
         void refreshStorageStats();
         if (autoCloudBackupRef.current) {
           void syncLocalProjectsToPostgres().catch(() => {});
@@ -2808,8 +2824,11 @@ export default function App() {
       if ((e.ctrlKey || e.metaKey) && e.code === 'KeyN') {
         e.preventDefault();
         const newId = `project_${Date.now()}`;
-        const nextIdx = subProjects.length + 1;
-        const newName = language === 'en' ? `Project ${nextIdx}` : `Dự án ${nextIdx}`;
+        const newName = generateUniqueProjectName(
+          subProjects.map((p) => p.name),
+          undefined,
+          language
+        );
         const newProj: StoredProject = {
           id: newId,
           name: newName,
@@ -2820,7 +2839,8 @@ export default function App() {
           clips: [],
           version: 1,
         };
-        saveProject(newProj).catch(() => {});
+        saveProject(newProj).then(() => refreshStorageStats()).catch(() => {});
+        setSubProjects((prev) => [newProj, ...prev]);
         setActiveProjectId(newId);
         setProjectName(newName);
         setAspectRatio('16:9');
@@ -6756,8 +6776,11 @@ export default function App() {
                   type="button"
                   onClick={async () => {
                     const newId = `project_${Date.now()}`;
-                    const nextIdx = subProjects.length + 1;
-                    const newName = language === 'en' ? `Project ${nextIdx}` : `Dự án ${nextIdx}`;
+                    const newName = generateUniqueProjectName(
+                      subProjects.map((p) => p.name),
+                      undefined,
+                      language
+                    );
                     const newProj: StoredProject = {
                       id: newId,
                       name: newName,
@@ -6768,7 +6791,8 @@ export default function App() {
                       clips: [],
                       version: 1,
                     };
-                    saveProject(newProj).catch(() => {});
+                    saveProject(newProj).then(() => refreshStorageStats()).catch(() => {});
+                    setSubProjects((prev) => [newProj, ...prev]);
                     setActiveProjectId(newId);
                     setProjectName(newName);
                     setAspectRatio('16:9');
@@ -7307,8 +7331,11 @@ export default function App() {
           activeProjectName={projectName}
           onCreateNewProject={async () => {
             const newId = `project_${Date.now()}`;
-            const nextIdx = subProjects.length + 1;
-            const newName = language === 'en' ? `Project ${nextIdx}` : `Dự án ${nextIdx}`;
+            const newName = generateUniqueProjectName(
+              subProjects.map((p) => p.name),
+              undefined,
+              language
+            );
             const newProj: StoredProject = {
               id: newId,
               name: newName,
@@ -7319,7 +7346,8 @@ export default function App() {
               clips: [],
               version: 1,
             };
-            saveProject(newProj).catch(() => {});
+            saveProject(newProj).then(() => refreshStorageStats()).catch(() => {});
+            setSubProjects((prev) => [newProj, ...prev]);
             setActiveProjectId(newId);
             setProjectName(newName);
             setAspectRatio('16:9');
@@ -7435,34 +7463,50 @@ export default function App() {
           onDuplicateProject={async (id) => {
             const copy = await duplicateDbProject(id, language === 'en' ? 'Copy' : 'Bản sao');
             if (!copy) return;
-            setSubProjects((prev) => [copy, ...prev]);
+            const uniqueCopyName = generateUniqueProjectName(
+              subProjects.map((p) => p.name),
+              copy.name,
+              language
+            );
+            const finalCopy = uniqueCopyName !== copy.name ? { ...copy, name: uniqueCopyName } : copy;
+            if (uniqueCopyName !== copy.name) {
+              await saveProject(finalCopy).catch(() => {});
+            }
+            setSubProjects((prev) => [finalCopy, ...prev]);
+            void refreshStorageStats();
             showToast(
               language === 'en'
-                ? `Duplicated project "${copy.name}"!`
-                : `Đã nhân bản dự án "${copy.name}"!`
+                ? `Duplicated project "${finalCopy.name}"!`
+                : `Đã nhân bản dự án "${finalCopy.name}"!`
             );
           }}
           onRenameProject={async (id, newName) => {
+            const uniqueName = generateUniqueProjectName(
+              subProjects.filter((s) => s.id !== id).map((s) => s.name),
+              newName,
+              language
+            );
             const target = subProjects.find((s) => s.id === id);
             if (target) {
               await saveProject({
                 ...target,
-                name: newName,
+                name: uniqueName,
                 updatedAt: new Date().toISOString(),
-                durationSec: target.clips.reduce((acc, c) => Math.max(acc, c.startTime + c.duration), 0),
+                durationSec: computeActiveTimelineDurationSec(target.clips),
                 version: 1,
               });
             }
             setSubProjects((prev) =>
-              prev.map((s) => (s.id === id ? { ...s, name: newName } : s))
+              prev.map((s) => (s.id === id ? { ...s, name: uniqueName } : s))
             );
             if (activeProjectId === id) {
-              setProjectName(newName);
+              setProjectName(uniqueName);
             }
+            void refreshStorageStats();
             showToast(
               language === 'en'
-                ? `Renamed project to "${newName}"!`
-                : `Đã đổi tên dự án thành "${newName}"!`
+                ? `Renamed project to "${uniqueName}"!`
+                : `Đã đổi tên dự án thành "${uniqueName}"!`
             );
           }}
           onStartRecordScreen={() => {

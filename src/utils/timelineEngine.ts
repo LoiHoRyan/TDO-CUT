@@ -7312,5 +7312,36 @@ export function formatHumanDuration(
   return parts.join(' ');
 }
 
+/**
+ * Generates a unique project name that never collides (case-insensitive) with existing project names.
+ */
+export function generateUniqueProjectName(
+  existingNames: string[],
+  preferredName?: string,
+  language: 'vi' | 'en' = 'vi'
+): string {
+  const taken = new Set(
+    existingNames.map((n) => String(n || '').trim().toLowerCase()).filter(Boolean)
+  );
+  const trimmedPreferred = String(preferredName || '').trim();
+  if (!trimmedPreferred) {
+    const prefix = language === 'en' ? 'Project' : 'Dự án';
+    let idx = 1;
+    while (taken.has(`${prefix} ${idx}`.toLowerCase())) {
+      idx++;
+    }
+    return `${prefix} ${idx}`;
+  }
+  if (!taken.has(trimmedPreferred.toLowerCase())) {
+    return trimmedPreferred;
+  }
+  const base = trimmedPreferred.replace(/\s*\(\d+\)$/, '').trim() || trimmedPreferred;
+  let suffix = 2;
+  while (taken.has(`${base} (${suffix})`.toLowerCase())) {
+    suffix++;
+  }
+  return `${base} (${suffix})`;
+}
+
 
 

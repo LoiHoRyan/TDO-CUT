@@ -420,24 +420,32 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
       const jsonStr = JSON.stringify(activeProjectsList);
       const byteLen =
         typeof TextEncoder !== 'undefined' ? new TextEncoder().encode(jsonStr).length : jsonStr.length;
-      return Number(Math.max(0.01, byteLen / (1024 * 1024)).toFixed(2));
+      return Number(Math.max(0.001, byteLen / (1024 * 1024)).toFixed(3));
     } catch {
       return 0;
     }
   }, [activeProjectsList]);
-  const cloudUsedMb =
-    storageStats.usageMb > 0
-      ? Number(storageStats.usageMb.toFixed(1))
-      : storageStats.estimatedMb > 0
-      ? Number(storageStats.estimatedMb.toFixed(1))
+  const hasRealMediaBlobs = (storageStats.mediaBlobCount ?? 0) > 0;
+  const studioUsedMb =
+    hasRealMediaBlobs || (storageStats.estimatedMb ?? 0) > 0
+      ? Number((storageStats.estimatedMb ?? 0).toFixed(3))
       : projectByteFallbackMb;
+  const formatStorageSize = (mb: number) => {
+    if (!Number.isFinite(mb) || mb <= 0) return '0 KB';
+    if (mb < 1) return `${Math.max(1, Math.round(mb * 1024))} KB`;
+    if (mb < 1024) return `${mb.toFixed(1)} MB`;
+    return `${(mb / 1024).toFixed(2)} GB`;
+  };
+  const cloudUsedLabel = formatStorageSize(studioUsedMb);
   const cloudQuotaMb = storageStats.quotaMb > 0 ? storageStats.quotaMb : 1024;
   const cloudQuotaLabel =
     cloudQuotaMb >= 1024 ? `${(cloudQuotaMb / 1024).toFixed(1)} GB` : `${Math.round(cloudQuotaMb)} MB`;
   const cloudUsedPct =
-    storageStats.usagePercent > 0
-      ? Math.min(100, Math.round(storageStats.usagePercent))
-      : Math.min(100, Math.round((cloudUsedMb / Math.max(1, cloudQuotaMb)) * 100));
+    studioUsedMb <= 0
+      ? 0
+      : Math.min(100, Math.max(1, Math.round((studioUsedMb / Math.max(1, cloudQuotaMb)) * 100)));
+  const originBrowserUsedLabel =
+    storageStats.usageMb > 0 ? formatStorageSize(storageStats.usageMb) : cloudUsedLabel;
 
   useEffect(() => {
     if (!autoCloudBackup || !dbStatus?.connected || activeProjectsList.length === 0) return;
@@ -686,7 +694,13 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
         </div>
 
         {/* Cloud Space Quota Footer */}
-        <div className={`p-3 rounded-xl space-y-2 text-[11px] border ${
+        <div
+          title={
+            isEn
+              ? `TDO CUT Projects & Media: ${cloudUsedLabel} (${storageStats.mediaBlobCount ?? 0} cached media files) · Browser origin cache: ${originBrowserUsedLabel} / ${cloudQuotaLabel}`
+              : `Dữ liệu dự án & media TDO CUT: ${cloudUsedLabel} (${storageStats.mediaBlobCount ?? 0} tệp media) · Cache trình duyệt: ${originBrowserUsedLabel} / ${cloudQuotaLabel}`
+          }
+          className={`p-3 rounded-xl space-y-2 text-[11px] border ${
           themeMode === 'light'
             ? 'bg-[#F8FAFC] border-[#E2E8F0]'
             : 'bg-[#181A22] border-[#272A36]'
@@ -694,7 +708,7 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
           <div className={`flex items-center justify-between ${themeMode === 'light' ? 'text-[#475569]' : 'text-[#9CA3AF]'}`}>
             <span className="font-normal">{isEn ? 'Storage Used' : 'Bộ nhớ đã dùng'}</span>
             <span className={`font-mono text-[10.5px] ${themeMode === 'light' ? 'text-[#0E7490] font-semibold' : 'text-[#00CAE0]'}`}>
-              {cloudUsedMb} MB / {cloudQuotaLabel}
+              {cloudUsedLabel} / {cloudQuotaLabel}
             </span>
           </div>
           <div className={`w-full h-1 rounded-full overflow-hidden ${
@@ -949,8 +963,8 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                   <Cloud className="w-4 h-4 text-[#00CAE0]" />
                   <span>
                     {isEn
-                      ? `TDO CUT Cloud & Local Vault (${activeCloudSyncedCount}/${activeProjectsList.length} Synced · ${cloudUsedMb} MB)`
-                      : `Không Gian Lưu Trữ TDO CUT (${activeCloudSyncedCount}/${activeProjectsList.length} đã sao lưu · ${cloudUsedMb} MB)`}
+                      ? `TDO CUT Cloud & Local Vault (${activeCloudSyncedCount}/${activeProjectsList.length} Synced · ${cloudUsedLabel})`
+                      : `Không Gian Lưu Trữ TDO CUT (${activeCloudSyncedCount}/${activeProjectsList.length} đã sao lưu · ${cloudUsedLabel})`}
                   </span>
                 </div>
                 <p className={`text-xs ${themeMode === 'light' ? 'text-[#64748B]' : 'text-[#9CA3AF]'}`}>

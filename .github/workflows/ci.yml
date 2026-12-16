@@ -10,7 +10,8 @@ env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
 
 jobs:
-  web-and-python:
+  web-and-deploy:
+    name: Web, Tests, Build & Deploy Guards
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -29,14 +30,51 @@ jobs:
       - name: Run Web, MCP & E2E unit suites
         run: npm test
 
+      - name: Run deploy guard tests
+        run: npx tsx --test src/utils/deployGuards.test.ts
+
       - name: Build Vite SPA bundle
         run: npm run build
+
+      - name: Verify Vercel deploy, secrets & DB schema guards
+        run: node scripts/verify-deploy.mjs
+
+  python-engine:
+    name: Python FFmpeg & Audio/Subtitle Engine
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
 
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
 
-      - name: Compile and test Python FFmpeg engine
+      - name: Install FFmpeg runtime
         run: |
-          python -m py_compile python_src/ffmpeg_engine.py python_src/timeline_widget.py python_src/ui_main_window.py python_src/test_ffmpeg_engine.py
-          python -m unittest discover -s python_src -v
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg
+
+      - name: Byte-compile Python sources
+        run: python -m compileall -q python_src
+
+      - name: Run Python unittest suite
+        run: python -m unittest discover -s python_src -p "test_*.py" -v
+
+  native-csharp:
+    name: Native C# Host Bridge
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '11.0.x'
+
+      - name: Build C# TdoCutHost
+        run: dotnet build native/csharp/TdoCutHost.csproj --no-incremental
+
+      - name: Run dotnet test
+        run: dotnet test native/csharp/TdoCutHost.csproj --no-build
+
+      - name: Run TdoCutHost self-test
+        run: dotnet run --project native/csharp/TdoCutHost.csproj --no-build -- --self-test

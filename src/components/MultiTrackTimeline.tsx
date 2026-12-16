@@ -619,6 +619,41 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
     y: number;
   } | null>(null);
 
+  useEffect(() => {
+    const hasOpenMenu =
+      isToolDropdownOpen ||
+      isSmartToolsOpen ||
+      showMarkersPopover ||
+      showEditPilotPopover ||
+      Boolean(contextMenu) ||
+      Boolean(emptyContextMenu) ||
+      Boolean(activeKeyframeMenu);
+    if (!hasOpenMenu) return;
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        setIsToolDropdownOpen(false);
+        setIsSmartToolsOpen(false);
+        setShowMarkersPopover(false);
+        setShowEditPilotPopover(false);
+        setContextMenu(null);
+        setEmptyContextMenu(null);
+        setActiveKeyframeMenu(null);
+      }
+    };
+    window.addEventListener('keydown', handleEsc, true);
+    return () => window.removeEventListener('keydown', handleEsc, true);
+  }, [
+    isToolDropdownOpen,
+    isSmartToolsOpen,
+    showMarkersPopover,
+    showEditPilotPopover,
+    contextMenu,
+    emptyContextMenu,
+    activeKeyframeMenu,
+  ]);
+
   const handleJumpMarker = (direction: 'prev' | 'next') => {
     if (!markers || markers.length === 0) return;
     const sorted = [...markers].sort((a, b) => a.timeSec - b.timeSec);
@@ -1676,11 +1711,15 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
   return (
     <section
       ref={timelineSectionRef}
-      aria-label="Multi-Track Timeline"
+      aria-label={language === 'en' ? 'Multi-Track Timeline' : 'Dòng thời gian đa tầng'}
       onClick={() => {
         setContextMenu(null);
         setEmptyContextMenu(null);
         setActiveKeyframeMenu(null);
+        setIsToolDropdownOpen(false);
+        setIsSmartToolsOpen(false);
+        setShowMarkersPopover(false);
+        setShowEditPilotPopover(false);
       }}
       onMouseMove={handlePointerMoveTimeline}
       onMouseUp={() => {
@@ -1697,18 +1736,38 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
       {/* Professional Studio Toolbar */}
       <div
         data-track-toolbar="true"
+        role="toolbar"
+        aria-label={language === 'en' ? 'Timeline Editing Toolbar' : 'Thanh công cụ chỉnh sửa Timeline'}
+        onKeyDown={(e) => {
+          if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+          const active = document.activeElement as HTMLElement | null;
+          if (!active || active.tagName === 'INPUT' || active.tagName === 'TEXTAREA') return;
+          const buttons = Array.from(
+            e.currentTarget.querySelectorAll<HTMLButtonElement>('button:not(:disabled)')
+          );
+          const idx = buttons.indexOf(active as HTMLButtonElement);
+          if (idx === -1 || buttons.length === 0) return;
+          e.preventDefault();
+          e.stopPropagation();
+          const nextIdx =
+            e.key === 'ArrowRight'
+              ? (idx + 1) % buttons.length
+              : (idx - 1 + buttons.length) % buttons.length;
+          buttons[nextIdx]?.focus();
+        }}
         className={`flex items-center justify-between gap-2 px-3 h-9 border-b shrink-0 select-none ${
           isLight
             ? 'bg-[#FFFFFF] border-[#E2E8F0] text-[#0F172A]'
             : 'bg-[#15161A] border-[#24262C] text-[#D1D5DB]'
         }`}
       >
-        {/* Left: Tools, Operations, and Smart Actions (CapCut PC Exact Layout) */}
+        {/* Left: Tools, Operations, and Smart Actions */}
         <div className="flex items-center gap-1 overflow-x-auto no-scrollbar py-0.5">
           {/* 1. Quick Add (+) */}
           <button
             type="button"
             onClick={onAddQuickClip}
+            aria-label={language === 'en' ? 'Add or Import Media' : 'Thêm tệp phương tiện vào Timeline'}
             title={language === 'en' ? 'Add / Import Media (+)' : 'Thêm tệp phương tiện (+)'}
             className={`p-1.5 rounded transition-colors cursor-pointer shrink-0 ${tbBtnClass}`}
           >
@@ -1718,10 +1777,26 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
           <div className={`h-4 w-px mx-0.5 shrink-0 ${tbDividerClass}`} />
 
           {/* 2. Selection Tool / Razor Blade Tool Dropdown */}
-          <div className="relative shrink-0">
+          <div className="relative shrink-0" onClick={(e) => e.stopPropagation()}>
             <button
               type="button"
-              onClick={() => setIsToolDropdownOpen((v) => !v)}
+              onClick={() => {
+                setIsToolDropdownOpen((v) => !v);
+                setIsSmartToolsOpen(false);
+                setShowMarkersPopover(false);
+                setShowEditPilotPopover(false);
+              }}
+              aria-haspopup="menu"
+              aria-expanded={isToolDropdownOpen}
+              aria-label={
+                toolMode === 'select'
+                  ? language === 'en'
+                    ? 'Selection Tool (A)'
+                    : 'Công cụ Chọn (Phím A)'
+                  : language === 'en'
+                  ? 'Razor Blade Cut Mode (B)'
+                  : 'Dao cắt Clip (Phím B)'
+              }
               title={
                 toolMode === 'select'
                   ? language === 'en'
@@ -1746,6 +1821,8 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
             </button>
             {isToolDropdownOpen && (
               <div
+                role="menu"
+                aria-label={language === 'en' ? 'Timeline Pointer Tools' : 'Chọn công cụ con trỏ'}
                 onMouseDown={(e) => e.stopPropagation()}
                 className={`absolute left-0 top-full mt-1.5 z-50 w-36 rounded shadow-2xl py-1 text-xs backdrop-blur-md border ${
                   isLight
@@ -1755,6 +1832,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
               >
                 <button
                   type="button"
+                  role="menuitem"
                   onClick={() => {
                     onToolModeChange?.('select');
                     setIsToolDropdownOpen(false);
@@ -1772,6 +1850,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
                 </button>
                 <button
                   type="button"
+                  role="menuitem"
                   onClick={() => {
                     onToolModeChange?.('razor');
                     setIsToolDropdownOpen(false);
@@ -1799,6 +1878,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
               type="button"
               onClick={onUndo}
               disabled={!canUndo}
+              aria-label={language === 'en' ? 'Undo (Ctrl+Z)' : 'Hoàn tác (Ctrl+Z)'}
               title={language === 'en' ? 'Undo (Ctrl+Z)' : 'Hoàn tác (Ctrl+Z)'}
               className={`p-1.5 rounded transition-colors cursor-pointer ${
                 canUndo ? tbBtnClass : isLight ? 'text-[#CBD5E1] cursor-not-allowed' : 'text-[#4B5563] cursor-not-allowed'
@@ -1810,6 +1890,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
               type="button"
               onClick={onRedo}
               disabled={!canRedo}
+              aria-label={language === 'en' ? 'Redo (Ctrl+Shift+Z)' : 'Làm lại (Ctrl+Shift+Z)'}
               title={language === 'en' ? 'Redo (Ctrl+Shift+Z)' : 'Làm lại (Ctrl+Shift+Z)'}
               className={`p-1.5 rounded transition-colors cursor-pointer ${
                 canRedo ? tbBtnClass : isLight ? 'text-[#CBD5E1] cursor-not-allowed' : 'text-[#4B5563] cursor-not-allowed'
@@ -1823,6 +1904,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
           <button
             type="button"
             onClick={onSplitAtPlayhead}
+            aria-label={language === 'en' ? 'Split at Playhead (Ctrl+B)' : 'Tách đôi clip tại Playhead (Ctrl+B)'}
             title={language === 'en' ? 'Split at Playhead (Ctrl+B)' : 'Tách đôi clip tại Playhead (Ctrl+B)'}
             className={`p-1.5 rounded transition-colors cursor-pointer shrink-0 ${tbBtnClass}`}
           >
@@ -1836,6 +1918,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
           <button
             type="button"
             onClick={onTrimStartToPlayhead}
+            aria-label={language === 'en' ? 'Trim Start to Playhead (Q)' : 'Xóa clip bên trái vạch Playhead (Phím Q)'}
             title={language === 'en' ? 'Delete Left / Trim Start to Playhead (Q)' : 'Xóa clip bên trái vạch Playhead (Phím Q)'}
             className={`p-1.5 rounded transition-colors cursor-pointer shrink-0 ${tbBtnClass}`}
           >
@@ -1849,6 +1932,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
           <button
             type="button"
             onClick={onTrimEndToPlayhead}
+            aria-label={language === 'en' ? 'Trim End to Playhead (W)' : 'Xóa clip bên phải vạch Playhead (Phím W)'}
             title={language === 'en' ? 'Delete Right / Trim End to Playhead (W)' : 'Xóa clip bên phải vạch Playhead (Phím W)'}
             className={`p-1.5 rounded transition-colors cursor-pointer shrink-0 ${tbBtnClass}`}
           >
@@ -1862,12 +1946,13 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
           <button
             type="button"
             onClick={() => onDeleteSelected()}
+            aria-label={language === 'en' ? 'Delete Selected Clip (Del)' : 'Xóa clip đang chọn (Phím Delete)'}
             title={language === 'en' ? 'Delete Selected Clip (Del / Backspace)' : 'Xóa clip đang chọn (Phím Delete)'}
             className={`p-1.5 rounded transition-colors cursor-pointer shrink-0 ${
               selectedClipId || selectedClipIds.length > 0
                 ? 'text-rose-500 hover:bg-rose-500/20'
                 : isLight
-                ? 'text-[#94A3B8] hover:text-rose-500 hover:bg-rose-50'
+                ? 'text-[#64748B] hover:text-rose-500 hover:bg-rose-50'
                 : 'text-[#9CA3AF] hover:text-rose-400 hover:bg-rose-500/10'
             }`}
           >
@@ -1880,6 +1965,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
               type="button"
               disabled={markers.length === 0}
               onClick={() => handleJumpMarker('prev')}
+              aria-label={language === 'en' ? 'Previous Marker ([)' : 'Nhảy về dấu mốc trước ([)'}
               title={language === 'en' ? 'Previous Marker ([)' : 'Nhảy về Dấu mốc trước (Phím [)'}
               className={`px-1 py-1 rounded text-[10px] font-mono font-bold transition-colors disabled:opacity-35 cursor-pointer ${tbSubBtnClass}`}
             >
@@ -1888,6 +1974,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
             <button
               type="button"
               onClick={onAddMarker}
+              aria-label={language === 'en' ? 'Add Marker (M)' : 'Cắm cờ đánh dấu nhịp (M)'}
               title={language === 'en' ? 'Add Marker (M)' : 'Cắm cờ đánh dấu nhịp (Phím M)'}
               className={`p-1.5 hover:text-amber-500 rounded transition-colors cursor-pointer shrink-0 ${tbSubBtnClass}`}
             >
@@ -1899,19 +1986,30 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
               type="button"
               disabled={markers.length === 0}
               onClick={() => handleJumpMarker('next')}
+              aria-label={language === 'en' ? 'Next Marker (])' : 'Nhảy tới dấu mốc kế tiếp (])'}
               title={language === 'en' ? 'Next Marker (])' : 'Nhảy tới Dấu mốc kế tiếp (Phím ])'}
               className={`px-1 py-1 rounded text-[10px] font-mono font-bold transition-colors disabled:opacity-35 cursor-pointer ${tbSubBtnClass}`}
             >
               ]
             </button>
-            <div className="relative">
+            <div className="relative" onClick={(e) => e.stopPropagation()}>
               <button
                 type="button"
-                onClick={() => setShowMarkersPopover((p) => !p)}
+                onClick={() => {
+                  setShowMarkersPopover((p) => !p);
+                  setIsToolDropdownOpen(false);
+                  setIsSmartToolsOpen(false);
+                  setShowEditPilotPopover(false);
+                }}
+                aria-haspopup="dialog"
+                aria-expanded={showMarkersPopover}
+                aria-label={language === 'en' ? `Markers and Chapters (${markers.length})` : `Danh sách dấu mốc và chương (${markers.length})`}
                 title={language === 'en' ? 'Markers & YouTube Chapters' : 'Danh sách Dấu mốc & Chương YouTube'}
                 className={`px-1.5 py-0.5 rounded text-[9.5px] font-mono font-semibold border cursor-pointer ${
                   showMarkersPopover
-                    ? 'bg-amber-400/20 border-amber-400 text-amber-300'
+                    ? isLight
+                      ? 'bg-amber-100 border-amber-500 text-amber-800'
+                      : 'bg-amber-400/20 border-amber-400 text-amber-300'
                     : isLight
                     ? 'border-[#CBD5E1] text-[#475569] hover:text-[#0F172A]'
                     : 'border-[#2E303A] text-[#9CA3AF] hover:text-white'
@@ -1920,9 +2018,20 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
                 Ch({markers.length})
               </button>
               {showMarkersPopover && (
-                <div className="absolute top-7 left-0 z-50 w-64 p-2.5 bg-[#1C1E26] border border-[#343846] rounded-md shadow-2xl text-[11px] text-[#E4E4E7] space-y-2">
-                  <div className="flex items-center justify-between border-b border-[#2B2F3C] pb-1.5">
-                    <span className="font-bold text-amber-300">
+                <div
+                  role="dialog"
+                  aria-label={language === 'en' ? 'Markers & Chapters' : 'Dấu mốc & Chương YouTube'}
+                  onMouseDown={(e) => e.stopPropagation()}
+                  className={`absolute top-7 left-0 z-50 w-64 p-2.5 border rounded-md shadow-2xl text-[11px] space-y-2 ${
+                    isLight
+                      ? 'bg-white border-[#CBD5E1] text-[#0F172A]'
+                      : 'bg-[#1C1E26] border-[#343846] text-[#E4E4E7]'
+                  }`}
+                >
+                  <div className={`flex items-center justify-between border-b pb-1.5 ${
+                    isLight ? 'border-[#E2E8F0]' : 'border-[#2B2F3C]'
+                  }`}>
+                    <span className={`font-bold ${isLight ? 'text-amber-700' : 'text-amber-300'}`}>
                       {language === 'en' ? 'Markers & Chapters' : 'Dấu mốc & Chương YouTube'}
                     </span>
                     <button
@@ -1933,6 +2042,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
                         setChaptersCopied(true);
                         window.setTimeout(() => setChaptersCopied(false), 1800);
                       }}
+                      aria-label={language === 'en' ? 'Copy Chapters to Clipboard' : 'Sao chép danh sách Chapters'}
                       className="px-2 py-0.5 rounded bg-[#00CAE0] text-[#071013] font-bold text-[9.5px] cursor-pointer"
                     >
                       {chaptersCopied ? 'Copied ✓' : language === 'en' ? 'Copy Chapters' : 'Chép Chapters'}
@@ -1940,8 +2050,8 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
                   </div>
                   <div className="max-h-40 overflow-y-auto space-y-1">
                     {markers.length === 0 ? (
-                      <div className="text-[10px] text-[#71717A] py-2 text-center">
-                        {language === 'en' ? 'Press M to add a timeline marker' : 'Nhấn phím M hoặc nút Cờ để gắn mốc'}
+                      <div className={`text-[10px] py-2 text-center ${isLight ? 'text-[#64748B]' : 'text-[#71717A]'}`}>
+                        {language === 'en' ? 'Press M to add a timeline marker' : 'Chưa có dấu mốc — Nhấn phím M hoặc nút Cờ để gắn mốc'}
                       </div>
                     ) : (
                       [...markers]
@@ -1949,7 +2059,9 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
                         .map((m) => (
                           <div
                             key={m.id}
-                            className="flex items-center justify-between gap-1.5 px-1.5 py-1 rounded bg-[#14161D] hover:bg-[#232633]"
+                            className={`flex items-center justify-between gap-1.5 px-1.5 py-1 rounded ${
+                              isLight ? 'bg-[#F8FAFC] hover:bg-[#F1F5F9]' : 'bg-[#14161D] hover:bg-[#232633]'
+                            }`}
                           >
                             <button
                               type="button"
@@ -1960,17 +2072,18 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
                               className="flex items-center gap-1.5 min-w-0 flex-1 text-left cursor-pointer"
                             >
                               <span style={{ backgroundColor: m.color }} className="w-2 h-2 rounded-full shrink-0" />
-                              <span className="font-mono text-[10px] text-[#00CAE0] shrink-0">
+                              <span className={`font-mono text-[10px] shrink-0 ${isLight ? 'text-[#0E7490] font-semibold' : 'text-[#00CAE0]'}`}>
                                 {formatTimecode(m.timeSec, 30).slice(3, 8)}
                               </span>
-                              <span className="truncate text-white">{m.label}</span>
+                              <span className={`truncate ${isLight ? 'text-[#0F172A]' : 'text-white'}`}>{m.label}</span>
                             </button>
                             {onDeleteMarker && (
                               <button
                                 type="button"
                                 onClick={() => onDeleteMarker(m.id)}
-                                title="Xóa dấu mốc"
-                                className="text-[#71717A] hover:text-rose-400 px-1 cursor-pointer"
+                                aria-label={language === 'en' ? `Delete marker ${m.label}` : `Xóa dấu mốc ${m.label}`}
+                                title={language === 'en' ? 'Delete marker' : 'Xóa dấu mốc'}
+                                className={`hover:text-rose-500 px-1 cursor-pointer ${isLight ? 'text-[#64748B]' : 'text-[#71717A]'}`}
                               >
                                 ×
                               </button>
@@ -1988,6 +2101,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
           <button
             type="button"
             onClick={() => onQuickAiAction?.('crop')}
+            aria-label={language === 'en' ? 'Crop & Zoom' : 'Cắt khung hình và thu phóng'}
             title={language === 'en' ? 'Crop & Zoom' : 'Cắt khung hình & Thu phóng (Crop)'}
             className={`p-1.5 hover:text-[#00C7B7] rounded transition-colors cursor-pointer shrink-0 ${tbSubBtnClass}`}
           >
@@ -1998,6 +2112,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
           <button
             type="button"
             onClick={onQuickFlipSelected}
+            aria-label={language === 'en' ? 'Mirror / Horizontal Flip' : 'Lật gương ngang Clip'}
             title={language === 'en' ? 'Mirror / Horizontal Flip' : 'Lật gương ngang Clip'}
             className={`p-1.5 hover:text-[#00C7B7] rounded transition-colors cursor-pointer shrink-0 ${tbSubBtnClass}`}
           >
@@ -2010,10 +2125,11 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
 
           <div className={`h-4 w-px mx-0.5 shrink-0 ${tbDividerClass}`} />
 
-          {/* 11. CapCut AI Smart Tools Direct Buttons */}
+          {/* 11. Smart Editing Direct Buttons */}
           <button
             type="button"
             onClick={() => (onOpenSceneSplitModal ? onOpenSceneSplitModal() : onOpenAiSceneSplit?.())}
+            aria-label={language === 'en' ? 'Auto Scene Cut' : 'Tách cảnh tự động'}
             title={language === 'en' ? 'Auto Scene Cut AI' : 'Tách cảnh tự động AI'}
             className={`p-1.5 hover:text-[#00C7B7] rounded transition-colors cursor-pointer shrink-0 ${tbSubBtnClass}`}
           >
@@ -2029,6 +2145,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
           <button
             type="button"
             onClick={() => onQuickAiAction?.('auto_cutout')}
+            aria-label={language === 'en' ? 'Smart Cutout' : 'Tách nền thông minh'}
             title={language === 'en' ? 'AI Smart Cutout' : 'Tách nền thông minh AI'}
             className={`p-1.5 hover:text-[#00C7B7] rounded transition-colors cursor-pointer shrink-0 ${tbSubBtnClass}`}
           >
@@ -2044,6 +2161,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
           <button
             type="button"
             onClick={() => onQuickAiAction?.('retouch')}
+            aria-label={language === 'en' ? 'Magic Retouch' : 'Bút làm đẹp & Phục hồi'}
             title={language === 'en' ? 'AI Magic Retouch' : 'Bút làm đẹp & Phục hồi AI'}
             className={`p-1.5 hover:text-[#00C7B7] rounded transition-colors cursor-pointer shrink-0 ${tbSubBtnClass}`}
           >
@@ -2057,6 +2175,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
           <button
             type="button"
             onClick={() => onQuickAiAction?.('canvas')}
+            aria-label={language === 'en' ? 'Canvas & Aspect Format' : 'Định dạng khung hình Canvas'}
             title={language === 'en' ? 'Canvas & Aspect Format' : 'Định dạng khung hình Canvas'}
             className={`p-1.5 hover:text-[#00C7B7] rounded transition-colors cursor-pointer shrink-0 ${tbSubBtnClass}`}
           >
@@ -2069,6 +2188,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
           <button
             type="button"
             onClick={() => onQuickAiAction?.('enhance')}
+            aria-label={language === 'en' ? 'Face Retouch' : 'Làm mịn da mặt'}
             title={language === 'en' ? 'Face Retouch' : 'Làm mịn da mặt'}
             className={`p-1.5 hover:text-[#00C7B7] rounded transition-colors cursor-pointer shrink-0 ${tbSubBtnClass}`}
           >
@@ -2082,6 +2202,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
           <button
             type="button"
             onClick={() => onQuickAiAction?.('hd_upscale')}
+            aria-label={language === 'en' ? 'HD Upscale 4K' : 'Nâng cấp độ nét siêu phân giải HD'}
             title={language === 'en' ? 'HD Upscale 4K' : 'Nâng cấp độ nét siêu phân giải HD'}
             className={`p-1 hover:text-[#00C7B7] rounded transition-colors cursor-pointer shrink-0 ${tbSubBtnClass}`}
           >
@@ -2093,6 +2214,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
           <button
             type="button"
             onClick={() => onQuickAiAction?.('noise_reduction')}
+            aria-label={language === 'en' ? 'Video Noise Reduction' : 'Khử nhiễu video'}
             title={language === 'en' ? 'Video Noise Reduction' : 'Khử nhiễu video'}
             className={`p-1.5 hover:text-[#00C7B7] rounded transition-colors cursor-pointer shrink-0 ${tbSubBtnClass}`}
           >
@@ -2107,17 +2229,26 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
           <button
             type="button"
             onClick={() => (onRemoveDeadAirSilence ? onRemoveDeadAirSilence() : onQuickAiAction?.('voice_clean'))}
+            aria-label={language === 'en' ? 'Voice Noise Reduction & Strip Silence' : 'Lọc tạp âm và cắt khoảng lặng'}
             title={language === 'en' ? 'Voice Noise Reduction & Strip Silence' : 'Lọc tạp âm & Cắt khoảng lặng'}
             className={`p-1.5 hover:text-emerald-500 rounded transition-colors cursor-pointer shrink-0 ${tbSubBtnClass}`}
           >
             <Activity className="w-4 h-4" />
           </button>
 
-          {/* More AI Tools chevron (Image 1 & 2) */}
-          <div className="relative shrink-0">
+          {/* More Smart Tools chevron */}
+          <div className="relative shrink-0" onClick={(e) => e.stopPropagation()}>
             <button
               type="button"
-              onClick={() => setIsSmartToolsOpen((v) => !v)}
+              onClick={() => {
+                setIsSmartToolsOpen((v) => !v);
+                setIsToolDropdownOpen(false);
+                setShowMarkersPopover(false);
+                setShowEditPilotPopover(false);
+              }}
+              aria-haspopup="menu"
+              aria-expanded={isSmartToolsOpen}
+              aria-label={language === 'en' ? 'More Smart Editing Tools' : 'Xem thêm công cụ chỉnh sửa'}
               title={language === 'en' ? 'More AI & Smart Editing Tools' : 'Xem toàn bộ công cụ AI & Tiện ích'}
               className={`p-1.5 rounded transition-colors cursor-pointer ${
                 isSmartToolsOpen
@@ -2130,6 +2261,8 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
 
             {isSmartToolsOpen && (
               <div
+                role="menu"
+                aria-label={language === 'en' ? 'Smart Editing Tools Menu' : 'Menu công cụ tiện ích'}
                 onMouseDown={(e) => e.stopPropagation()}
                 className={`absolute left-0 top-full mt-1.5 z-50 w-64 rounded-lg shadow-2xl py-1 text-xs backdrop-blur-md border divide-y ${
                   isLight
@@ -2140,6 +2273,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
                 <div className="py-1">
                   <button
                     type="button"
+                    role="menuitem"
                     onClick={() => {
                       setIsSmartToolsOpen(false);
                       onOpenSceneSplitModal ? onOpenSceneSplitModal() : onOpenAiSceneSplit?.();
@@ -2158,6 +2292,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
                   {onRemoveDeadAirSilence && (
                     <button
                       type="button"
+                      role="menuitem"
                       onClick={() => {
                         setIsSmartToolsOpen(false);
                         onRemoveDeadAirSilence();
@@ -2177,6 +2312,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
                   {onSyncClipsToBeats && (
                     <button
                       type="button"
+                      role="menuitem"
                       onClick={() => {
                         setIsSmartToolsOpen(false);
                         onSyncClipsToBeats();
@@ -2197,6 +2333,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
                 <div className="py-1">
                   <button
                     type="button"
+                    role="menuitem"
                     onClick={() => {
                       setIsSmartToolsOpen(false);
                       onQuickAiAction?.('auto_cutout');
@@ -2214,6 +2351,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
 
                   <button
                     type="button"
+                    role="menuitem"
                     onClick={() => {
                       setIsSmartToolsOpen(false);
                       onQuickAiAction?.('noise_reduction');
@@ -2231,6 +2369,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
 
                   <button
                     type="button"
+                    role="menuitem"
                     onClick={() => {
                       setIsSmartToolsOpen(false);
                       onQuickAiAction?.('retouch');
@@ -2251,6 +2390,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
                   <div className="py-1">
                     <button
                       type="button"
+                      role="menuitem"
                       data-testid="concat-close-all-gaps-btn"
                       onClick={() => {
                         setIsSmartToolsOpen(false);
@@ -2281,6 +2421,8 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
             <button
               type="button"
               onClick={onSetMarkIn}
+              aria-pressed={markInSec !== null}
+              aria-label={language === 'en' ? 'Set In Point (I)' : 'Đặt điểm vào In (Phím I)'}
               title={language === 'en' ? 'Set In Point (Shortcut: I)' : 'Đặt điểm vào In (Phím I)'}
               className={`px-1.5 py-0.5 rounded text-[10px] font-mono font-bold cursor-pointer transition-colors ${
                 markInSec !== null
@@ -2295,6 +2437,8 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
             <button
               type="button"
               onClick={onSetMarkOut}
+              aria-pressed={markOutSec !== null}
+              aria-label={language === 'en' ? 'Set Out Point (O)' : 'Đặt điểm ra Out (Phím O)'}
               title={language === 'en' ? 'Set Out Point (Shortcut: O)' : 'Đặt điểm ra Out (Phím O)'}
               className={`px-1.5 py-0.5 rounded text-[10px] font-mono font-bold cursor-pointer transition-colors ${
                 markOutSec !== null
@@ -2312,6 +2456,8 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
                 <button
                   type="button"
                   onClick={onToggleLoopRange}
+                  aria-pressed={loopRangeEnabled}
+                  aria-label={language === 'en' ? 'Loop playback between In and Out points' : 'Phát lặp trong vùng In-Out'}
                   title={language === 'en' ? 'Loop playback between In/Out' : 'Phát lặp trong vùng [In-Out]'}
                   className={`px-1.5 py-0.5 rounded text-[10px] font-semibold cursor-pointer ${
                     loopRangeEnabled
@@ -2326,6 +2472,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
                 <button
                   type="button"
                   onClick={() => onRippleTrimRange?.('ripple_delete_inside')}
+                  aria-label={language === 'en' ? 'Ripple delete In to Out range' : 'Xóa vùng In-Out và khép khoảng trống'}
                   title={language === 'en' ? 'Delete [In..Out] and close gap' : 'Xóa vùng [In..Out] và khép khoảng trống'}
                   className="px-1.5 py-0.5 rounded text-rose-500 hover:bg-rose-500/20 text-[10px] font-semibold cursor-pointer"
                 >
@@ -2334,9 +2481,10 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
                 <button
                   type="button"
                   onClick={onClearMarkInOut}
+                  aria-label={language === 'en' ? 'Clear In and Out markers' : 'Xóa đánh dấu In/Out'}
                   title={language === 'en' ? 'Clear In/Out markers' : 'Xóa đánh dấu In/Out'}
                   className={`px-1 py-0.5 text-[10px] cursor-pointer ${
-                    isLight ? 'text-[#94A3B8] hover:text-[#0F172A]' : 'text-[#6B7280] hover:text-white'
+                    isLight ? 'text-[#64748B] hover:text-[#0F172A]' : 'text-[#6B7280] hover:text-white'
                   }`}
                 >
                   ✕
@@ -2346,7 +2494,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
           </div>
         </div>
 
-        {/* Right Timeline Controls (Multi-select status, Mic, Magnet P, Snap N, Link, Pre-render, dB Meter, Zoom) */}
+        {/* Right Timeline Controls (Multi-select status, Mic, Magnet P, Snap N, Link, dB Meter, Zoom) */}
         <div className="flex items-center gap-1.5 shrink-0">
           {effectiveSelectedIds.length > 1 && (
             <span className="px-2 py-0.5 rounded bg-[#00CAE0]/15 border border-[#00CAE0]/30 text-[10px] font-semibold text-[#00CAE0]">
@@ -2358,6 +2506,16 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
             <button
               type="button"
               onClick={onStartVoiceover}
+              aria-pressed={isRecordingVoiceover}
+              aria-label={
+                isRecordingVoiceover
+                  ? language === 'en'
+                    ? 'Stop Voiceover Recording'
+                    : 'Dừng thu âm lồng tiếng'
+                  : language === 'en'
+                  ? 'Record Voiceover'
+                  : 'Thu âm lồng tiếng trực tiếp'
+              }
               title={
                 isRecordingVoiceover
                   ? language === 'en'
@@ -2370,7 +2528,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
               className={`p-1.5 rounded cursor-pointer transition-colors ${
                 isRecordingVoiceover
                   ? 'bg-red-500/20 text-red-400 animate-pulse ring-1 ring-red-500/50'
-                  : 'text-[#9CA3AF] hover:text-white hover:bg-[#252830]'
+                  : tbSubBtnClass
               }`}
             >
               <Mic className="w-3.5 h-3.5" />
@@ -2381,6 +2539,8 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
           <button
             type="button"
             onClick={onToggleSnap}
+            aria-pressed={snapEnabled}
+            aria-label={language === 'en' ? 'Main track magnet (P)' : 'Bật/tắt nam châm trục chính (P)'}
             title={language === 'en' ? 'Main track magnet (Ripple Auto-snap - P)' : 'Nam châm trục chính (Tự động khít cảnh - Phím P)'}
             className={`px-1.5 py-1 rounded border text-[11px] font-mono flex items-center gap-1 transition-all cursor-pointer ${
               snapEnabled
@@ -2397,6 +2557,8 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
           <button
             type="button"
             onClick={onToggleAutoSnapEdge}
+            aria-pressed={autoSnapEdge}
+            aria-label={language === 'en' ? 'Auto-snapping clip edges (N)' : 'Bật/tắt bắt dính mép clip (N)'}
             title={language === 'en' ? 'Auto-snapping clip edges (N)' : 'Tự động bắt dính mép clip (Phím N)'}
             className={`px-2 py-0.5 rounded border text-[11px] font-mono font-bold transition-all cursor-pointer ${
               autoSnapEdge
@@ -2413,6 +2575,8 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
           <button
             type="button"
             onClick={onToggleAudioLink}
+            aria-pressed={audioLinked}
+            aria-label={audioLinked ? (language === 'en' ? 'Unlink Video and Audio (Ctrl+G)' : 'Tắt liên kết Video và Audio (Ctrl+G)') : (language === 'en' ? 'Link Video and Audio (Ctrl+G)' : 'Liên kết Video và Audio (Ctrl+G)')}
             title={audioLinked ? (language === 'en' ? 'Linked Selection (Ctrl+G)' : 'Đang liên kết Video & Audio (Ctrl+G)') : (language === 'en' ? 'Unlinked Selection (Ctrl+G)' : 'Đã tháo liên kết (Ctrl+G)')}
             className={`p-1.5 rounded border transition-all cursor-pointer ${
               audioLinked
@@ -2427,7 +2591,12 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
 
           {/* Live Decibel Audio Meter */}
           <div
-            title="Thước đo âm lượng Decibel (-60dB .. 0dB)"
+            role="meter"
+            aria-label={language === 'en' ? 'Audio output decibel meter' : 'Thước đo mức âm lượng đầu ra'}
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuenow={Math.round(Math.max(audioMeter.leftPct, audioMeter.rightPct))}
+            title={language === 'en' ? 'Decibel Audio Meter (-60dB .. 0dB)' : 'Thước đo âm lượng Decibel (-60dB .. 0dB)'}
             className={`flex items-center gap-0.5 px-1.5 py-1 border rounded h-6 ${
               isLight
                 ? 'bg-[#F1F5F9] border-[#CBD5E1]'
@@ -2454,7 +2623,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
 
           <div className={`h-4 w-px mx-0.5 ${tbDividerClass}`} />
 
-          {/* Layer Height Zoom Controls ("phóng to thu nhỏ layer") */}
+          {/* Layer Height Zoom Controls */}
           <div
             data-testid="layer-height-controls"
             className={`flex items-center gap-0.5 border rounded px-1 py-0.5 ${
@@ -2467,6 +2636,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
               type="button"
               onClick={() => adjustGlobalTrackHeightScale('out')}
               disabled={trackHeightScale <= MIN_TRACK_HEIGHT_SCALE && Object.keys(customTrackHeights).length === 0}
+              aria-label={language === 'en' ? 'Shrink layer height' : 'Thu nhỏ chiều cao tầng'}
               title={
                 language === 'en'
                   ? 'Shrink Layer Height (Alt+Shift+Wheel)'
@@ -2481,6 +2651,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
             <button
               type="button"
               onClick={resetAllTrackHeights}
+              aria-label={language === 'en' ? 'Reset layer height to 100%' : 'Đặt lại chiều cao tầng về 100%'}
               title={
                 language === 'en'
                   ? 'Reset Layer Height to 100% & expand all tracks'
@@ -2502,6 +2673,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
               type="button"
               onClick={() => adjustGlobalTrackHeightScale('in')}
               disabled={trackHeightScale >= MAX_TRACK_HEIGHT_SCALE && Object.keys(customTrackHeights).length === 0}
+              aria-label={language === 'en' ? 'Expand layer height' : 'Phóng to chiều cao tầng'}
               title={
                 language === 'en'
                   ? 'Expand Layer Height (Alt+Shift+Wheel)'
@@ -2524,6 +2696,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
             <button
               type="button"
               onClick={() => applyTimelineZoomWithAnchor(stepTimelineZoom(latestPpsRef.current, 'out'))}
+              aria-label={language === 'en' ? 'Zoom Out Timeline' : 'Thu nhỏ Timeline'}
               title={language === 'en' ? 'Zoom Out (Ctrl + -)' : 'Thu nhỏ Timeline (Ctrl + -)'}
               className={`p-1 cursor-pointer transition-colors ${
                 isLight ? 'text-[#64748B] hover:text-[#0F172A]' : 'text-[#9CA3AF] hover:text-white'
@@ -2541,13 +2714,19 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
                 const sliderPct = Number(e.target.value);
                 applyTimelineZoomWithAnchor(sliderPercentToTimelineZoom(sliderPct));
               }}
-              title={`Thu phóng Timeline (${Math.round(pixelsPerSecond)} px/s)`}
-              aria-label="Thanh phóng to thu nhỏ Timeline"
+              title={
+                language === 'en'
+                  ? `Timeline Zoom (${Math.round(pixelsPerSecond)} px/s)`
+                  : `Thu phóng Timeline (${Math.round(pixelsPerSecond)} px/s)`
+              }
+              aria-label={language === 'en' ? 'Timeline zoom slider' : 'Thanh phóng to thu nhỏ Timeline'}
+              aria-valuetext={`${Math.round(pixelsPerSecond)} px/s`}
               className="w-24 sm:w-32 accent-[#00CAE0] cursor-pointer h-1.5"
             />
             <button
               type="button"
               onClick={() => applyTimelineZoomWithAnchor(stepTimelineZoom(latestPpsRef.current, 'in'))}
+              aria-label={language === 'en' ? 'Zoom In Timeline' : 'Phóng to Timeline'}
               title={language === 'en' ? 'Zoom In (Ctrl + =)' : 'Phóng to Timeline (Ctrl + =)'}
               className={`p-1 cursor-pointer transition-colors ${
                 isLight ? 'text-[#64748B] hover:text-[#0F172A]' : 'text-[#9CA3AF] hover:text-white'
@@ -2558,19 +2737,22 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
             <button
               type="button"
               onClick={handleZoomToFit}
+              aria-label={language === 'en' ? 'Zoom to Fit Timeline (Shift+Z)' : 'Thu phóng vừa khung Timeline (Shift+Z)'}
               title={language === 'en' ? 'Zoom to Fit Timeline (Shift+Z)' : 'Thu phóng vừa khung nhìn (Shift+Z)'}
               className={`px-1.5 py-0.5 text-[9.5px] font-mono font-semibold rounded cursor-pointer transition-colors ${
                 isLight
-                  ? 'text-[#475569] hover:text-[#00C7B7] hover:bg-[#E2E8F0]'
+                  ? 'text-[#475569] hover:text-[#0F766E] hover:bg-[#E2E8F0]'
                   : 'text-[#9CA3AF] hover:text-[#00CAE0] hover:bg-[#252830]'
               }`}
             >
               Fit
             </button>
-            <div className="h-3.5 w-px bg-[#2D303A] mx-0.5" />
+            <div className={`h-3.5 w-px mx-0.5 ${tbDividerClass}`} />
             <div
               data-tdoedit-pill="true"
-              className="flex items-center rounded border border-[#2D303A] overflow-hidden"
+              className={`flex items-center rounded border overflow-hidden ${
+                isLight ? 'border-[#CBD5E1] bg-white' : 'border-[#2D303A]'
+              }`}
             >
               <button
                 type="button"
@@ -2578,12 +2760,17 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
                   e.stopPropagation();
                   onShuffleRange();
                 }}
+                aria-label={language === 'en' ? 'Shuffle clips on Timeline' : 'Đảo ngẫu nhiên nhanh các clip trên Timeline'}
                 title={
                   language === 'en'
                     ? 'Quickly shuffle clips on Timeline'
                     : 'Đảo ngẫu nhiên nhanh các clip trên Timeline'
                 }
-                className="px-1.5 py-0.5 text-[#A1A1AA] hover:text-white border-r border-[#2D303A] cursor-pointer"
+                className={`px-1.5 py-0.5 border-r cursor-pointer ${
+                  isLight
+                    ? 'text-[#475569] hover:text-[#0F172A] hover:bg-[#F1F5F9] border-[#CBD5E1]'
+                    : 'text-[#A1A1AA] hover:text-white border-[#2D303A]'
+                }`}
               >
                 <Shuffle className="w-3 h-3" />
               </button>
@@ -2592,10 +2779,21 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
                 onClick={(e) => {
                   e.stopPropagation();
                   setShowEditPilotPopover((v) => !v);
+                  setIsToolDropdownOpen(false);
+                  setIsSmartToolsOpen(false);
+                  setShowMarkersPopover(false);
                 }}
+                aria-haspopup="dialog"
+                aria-expanded={showEditPilotPopover}
+                aria-label={language === 'en' ? 'Timeline automation functions' : 'Mở bảng chức năng tự động hóa Timeline'}
+                title={language === 'en' ? 'Timeline Automation Functions' : 'Chức năng tự động hóa Timeline'}
                 className={`px-2 py-0.5 text-[10.5px] font-semibold cursor-pointer ${
                   showEditPilotPopover
-                    ? 'bg-[#00CAE0]/20 text-[#00CAE0]'
+                    ? isLight
+                      ? 'bg-[#00CAE0]/20 text-[#0F766E]'
+                      : 'bg-[#00CAE0]/20 text-[#00CAE0]'
+                    : isLight
+                    ? 'text-[#0F172A] hover:text-[#0F766E] hover:bg-[#F1F5F9]'
                     : 'text-[#E4E4E7] hover:text-[#00CAE0]'
                 }`}
               >
@@ -2895,11 +3093,21 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
                         : 'bg-[#16161A] border-[#24242C] text-[#71717A]'
                     }`}
                   >
-                    <div className="flex items-center gap-0.5 text-[#71717A] min-w-0">
+                    <div className={`flex items-center gap-0.5 min-w-0 ${isLight ? 'text-[#475569]' : 'text-[#71717A]'}`}>
                       {/* Track Type Badge (Click to toggle layer collapse/expand) */}
                       <button
                         type="button"
                         onClick={() => toggleTrackCollapsed(tIdx)}
+                        aria-expanded={!isCollapsed}
+                        aria-label={
+                          isCollapsed
+                            ? language === 'en'
+                              ? `Expand track ${track.label}`
+                              : `Mở rộng tầng ${track.label}`
+                            : language === 'en'
+                            ? `Collapse track ${track.label}`
+                            : `Thu gọn tầng ${track.label}`
+                        }
                         title={
                           isCollapsed
                             ? `Mở rộng tầng ${track.label}`
@@ -2909,7 +3117,11 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
                           isCollapsed
                             ? 'text-[#00CAE0] bg-[#00CAE0]/15'
                             : tIdx === 6
-                            ? 'text-amber-300 hover:text-white'
+                            ? isLight
+                              ? 'text-amber-700 hover:text-[#0F172A]'
+                              : 'text-amber-300 hover:text-white'
+                            : isLight
+                            ? 'text-[#475569] hover:text-[#0F172A]'
                             : 'text-[#9CA3AF] hover:text-white'
                         }`}
                       >
@@ -2919,8 +3131,18 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
                       <button
                         type="button"
                         onClick={() => onToggleTrackLock(tIdx)}
+                        aria-pressed={isLocked}
+                        aria-label={
+                          isLocked
+                            ? language === 'en'
+                              ? `Unlock track ${track.label}`
+                              : `Mở khóa tầng ${track.label}`
+                            : language === 'en'
+                            ? `Lock track ${track.label}`
+                            : `Khóa tầng ${track.label}`
+                        }
                         title={isLocked ? `Mở khóa ${track.label}` : `Khóa ${track.label}`}
-                        className="hover:text-white cursor-pointer p-0.5"
+                        className={`cursor-pointer p-0.5 ${isLight ? 'hover:text-[#0F172A]' : 'hover:text-white'}`}
                       >
                         {isLocked ? (
                           <Lock className="w-2.5 h-2.5 text-[#00CAE0]" />
@@ -2933,8 +3155,18 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
                         <button
                           type="button"
                           onClick={() => onToggleTrackHidden(tIdx)}
+                          aria-pressed={isHidden}
+                          aria-label={
+                            isHidden
+                              ? language === 'en'
+                                ? `Show track ${track.label}`
+                                : `Hiện tầng ${track.label}`
+                              : language === 'en'
+                              ? `Hide track ${track.label}`
+                              : `Ẩn tầng ${track.label}`
+                          }
                           title={isHidden ? `Hiện ${track.label}` : `Ẩn ${track.label}`}
-                          className="hover:text-white cursor-pointer p-0.5"
+                          className={`cursor-pointer p-0.5 ${isLight ? 'hover:text-[#0F172A]' : 'hover:text-white'}`}
                         >
                           {isHidden ? (
                             <EyeOff className="w-2.5 h-2.5 text-[#F87171]" />
@@ -2951,8 +3183,18 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
                           <button
                             type="button"
                             onClick={() => onToggleTrackMuted(tIdx)}
+                            aria-pressed={isMuted}
+                            aria-label={
+                              isMuted
+                                ? language === 'en'
+                                  ? `Unmute track ${track.label}`
+                                  : `Bật tiếng tầng ${track.label}`
+                                : language === 'en'
+                                ? `Mute track ${track.label}`
+                                : `Tắt tiếng tầng ${track.label}`
+                            }
                             title={isMuted ? `Bật tiếng ${track.label}` : `Tắt tiếng ${track.label}`}
-                            className="hover:text-white cursor-pointer p-0.5"
+                            className={`cursor-pointer p-0.5 ${isLight ? 'hover:text-[#0F172A]' : 'hover:text-white'}`}
                           >
                             {isMuted ? (
                               <VolumeX className="w-2.5 h-2.5 text-[#F87171]" />
@@ -2963,10 +3205,22 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
                           <button
                             type="button"
                             onClick={() => setSoloTrackIdx(soloTrackIdx === tIdx ? null : tIdx)}
+                            aria-pressed={soloTrackIdx === tIdx}
+                            aria-label={
+                              soloTrackIdx === tIdx
+                                ? language === 'en'
+                                  ? `Unsolo track ${track.label}`
+                                  : `Tắt chế độ Solo tầng ${track.label}`
+                                : language === 'en'
+                                ? `Solo track ${track.label}`
+                                : `Bật chế độ Solo tầng ${track.label}`
+                            }
                             title={`Solo ${track.label} (Tập trung tầng này)`}
                             className={`px-1 rounded text-[8.5px] font-bold cursor-pointer ${
                               soloTrackIdx === tIdx
                                 ? 'bg-amber-400 text-[#090B10]'
+                                : isLight
+                                ? 'text-[#64748B] hover:text-[#0F172A]'
                                 : 'text-[#71717A] hover:text-white'
                             }`}
                           >
@@ -2982,6 +3236,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
                             type="button"
                             disabled={rowPosition === 0}
                             onClick={() => onMoveTrackOrder(tIdx, 'up')}
+                            aria-label={language === 'en' ? `Move track ${track.label} up` : `Di chuyển tầng ${track.label} lên trên`}
                             title="Di chuyển tầng Timeline này lên trên"
                             className="hover:text-[#00CAE0] disabled:opacity-25 cursor-pointer"
                           >
@@ -2991,6 +3246,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
                             type="button"
                             disabled={rowPosition === visibleTracks.length - 1}
                             onClick={() => onMoveTrackOrder(tIdx, 'down')}
+                            aria-label={language === 'en' ? `Move track ${track.label} down` : `Di chuyển tầng ${track.label} xuống dưới`}
                             title="Di chuyển tầng Timeline này xuống dưới"
                             className="hover:text-[#00CAE0] disabled:opacity-25 cursor-pointer"
                           >
@@ -3000,6 +3256,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
                             <button
                               type="button"
                               onClick={() => onDeleteTrackLayer(tIdx)}
+                              aria-label={language === 'en' ? `Delete track ${track.label}` : `Xóa tầng ${track.label}`}
                               title={`Xóa tầng ${track.label} (Có thể Ctrl+Z hoàn tác)`}
                               className="hover:text-[#F87171] text-[#71717A] ml-0.5 cursor-pointer"
                             >
@@ -3015,6 +3272,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
                       <button
                         type="button"
                         onClick={onCaptureCover}
+                        aria-label={language === 'en' ? 'Capture current frame as project cover' : 'Chụp khung hình hiện tại làm ảnh bìa dự án'}
                         title="Chụp khung hình hiện tại làm Ảnh bìa dự án & Tải về (.PNG)"
                         style={
                           coverDataUrl
@@ -3046,6 +3304,13 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
 
                     {/* Bottom Track Height Drag-Resize Handle */}
                     <div
+                      role="separator"
+                      aria-orientation="horizontal"
+                      aria-label={
+                        language === 'en'
+                          ? `Resize ${track.label} track height`
+                          : `Điều chỉnh chiều cao tầng ${track.label}`
+                      }
                       onMouseDown={(e) => {
                         e.stopPropagation();
                         e.preventDefault();
@@ -3066,18 +3331,21 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
 
                   {/* Track Lane Body */}
                   <div className={`relative flex-1 h-full ${isSoloDimmed ? 'opacity-40' : ''}`}>
-                    {/* Show diagonal hatch when track is Locked, Hidden, or when dragging a clip over the Overlay drop zone (CapCut PC style) */}
+                    {/* Show diagonal hatch when track is Locked, Hidden, or when dragging a clip over the Overlay drop zone */}
                     {(isLocked || isHidden || (isOverlayTrack && isFloatingDragActive)) && (
                       <div
                         style={{
-                          backgroundImage:
-                            'repeating-linear-gradient(-45deg, rgba(255,255,255,0.065) 0px, rgba(255,255,255,0.065) 4px, rgba(0,0,0,0.16) 4px, rgba(0,0,0,0.16) 9px)',
+                          backgroundImage: isLight
+                            ? 'repeating-linear-gradient(-45deg, rgba(15,23,42,0.06) 0px, rgba(15,23,42,0.06) 4px, rgba(15,23,42,0.02) 4px, rgba(15,23,42,0.02) 9px)'
+                            : 'repeating-linear-gradient(-45deg, rgba(255,255,255,0.065) 0px, rgba(255,255,255,0.065) 4px, rgba(0,0,0,0.16) 4px, rgba(0,0,0,0.16) 9px)',
                         }}
-                        className="absolute inset-y-0.5 left-0 right-0 pointer-events-none border-y border-white/[0.05]"
+                        className={`absolute inset-y-0.5 left-0 right-0 pointer-events-none border-y ${
+                          isLight ? 'border-slate-300/60' : 'border-white/[0.05]'
+                        }`}
                       />
                     )}
 
-                    {/* CapCut PC Dark Gray Insertion Slot Placeholder ("chỗ vừa với đoạn như vậy") when dragging */}
+                    {/* Insertion Slot Placeholder when dragging */}
                     {isFloatingDragActive &&
                       insertionSlot &&
                       insertionSlot.trackIndex === tIdx && (
@@ -3090,7 +3358,11 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
                             left: `${insertionSlot.startTime * pixelsPerSecond}px`,
                             width: `${Math.max(12, insertionSlot.duration * pixelsPerSecond)}px`,
                           }}
-                          className="absolute top-0.5 bottom-0.5 rounded-xs bg-[#2B2C35]/90 border border-[#525568] shadow-inner pointer-events-none z-20 transition-[left,width] duration-150 ease-out"
+                          className={`absolute top-0.5 bottom-0.5 rounded-xs border shadow-inner pointer-events-none z-20 transition-[left,width] duration-150 ease-out ${
+                            isLight
+                              ? 'bg-[#E2E8F0]/90 border-[#94A3B8]'
+                              : 'bg-[#2B2C35]/90 border-[#525568]'
+                          }`}
                         />
                       )}
 
@@ -3098,15 +3370,25 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
                     {isMainVideo && trackClips.length === 0 && (
                       <div
                         data-testid="base-timeline-origin-slot"
-                        className="absolute inset-y-1.5 left-0 w-[440px] max-w-[90%] rounded border border-dashed border-[#00CAE0]/45 bg-[#00CAE0]/[0.05] flex items-center gap-2.5 px-3 pointer-events-none select-none"
+                        className={`absolute inset-y-1.5 left-0 w-[480px] max-w-[92%] rounded border border-dashed flex items-center gap-2.5 px-3 pointer-events-none select-none ${
+                          isLight
+                            ? 'border-[#0891B2]/50 bg-[#ECFEFF]/80 text-[#0F172A]'
+                            : 'border-[#00CAE0]/45 bg-[#00CAE0]/[0.06] text-[#E4E4E7]'
+                        }`}
                       >
-                        <span className="px-1.5 py-0.5 rounded bg-[#00CAE0]/20 border border-[#00CAE0]/50 font-mono text-[10px] font-bold text-[#00CAE0] shrink-0">
-                          Mốc gốc 00:00
+                        <span className={`px-1.5 py-0.5 rounded border font-mono text-[10px] font-bold shrink-0 ${
+                          isLight
+                            ? 'bg-[#0891B2]/15 border-[#0891B2]/40 text-[#0E7490]'
+                            : 'bg-[#00CAE0]/20 border-[#00CAE0]/50 text-[#00CAE0]'
+                        }`}>
+                          {language === 'en' ? 'Origin 00:00' : 'Mốc gốc 00:00'}
                         </span>
-                        <span className="text-[11px] text-[#A1A1AA] truncate">
+                        <span className={`text-[11px] truncate ${
+                          isLight ? 'text-[#475569]' : 'text-[#D4D4D8]'
+                        }`}>
                           {language === 'en'
-                            ? 'Base Timeline Track 01 — Drag & drop video/audio here or click "+ Import"'
-                            : 'Mốc thời gian gốc (Track 01) — Kéo thả video/ảnh vào đây hoặc bấm "+ Nhập"'}
+                            ? 'Empty Track 01 — Drag & drop video, image, or audio here, or click "+ Import"'
+                            : 'Chưa có clip — Kéo thả video, ảnh hoặc âm thanh vào đây, hoặc bấm "+ Nhập"'}
                         </span>
                       </div>
                     )}
@@ -3191,6 +3473,15 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
                             key={clip.id}
                             data-clip-item="true"
                             data-clip-id={clip.id}
+                            tabIndex={0}
+                            aria-selected={isSelected}
+                            aria-label={`${clip.subtitleText || clip.name} (${clip.duration.toFixed(1)}s)`}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                e.preventDefault();
+                                onSelectClip(clip.id);
+                              }
+                            }}
                             onContextMenu={(e) => openClipContextMenu(e, clip)}
                             onDragEnter={(e) => {
                               e.preventDefault();
@@ -3442,6 +3733,15 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
                           key={clip.id}
                           data-clip-item="true"
                           data-clip-id={clip.id}
+                          tabIndex={0}
+                          aria-selected={isSelected}
+                          aria-label={`${clip.name} (${clip.duration.toFixed(1)}s)`}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              onSelectClip(clip.id);
+                            }
+                          }}
                           onContextMenu={(e) => openClipContextMenu(e, clip)}
                           onDragEnter={(e) => {
                             e.preventDefault();
@@ -3712,6 +4012,11 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
                                 e.stopPropagation();
                                 onCloseGapAtTime?.(tIdx, prevEndSec + 0.02);
                               }}
+                              aria-label={
+                                language === 'en'
+                                  ? `Close ${gapSec.toFixed(2)}s gap`
+                                  : `Khép khoảng trống ${gapSec.toFixed(2)} giây`
+                              }
                               title={
                                 language === 'en'
                                   ? `Gap ${gapSec.toFixed(2)}s — Click to close gap & concat clips`
@@ -3808,6 +4113,15 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
                                   );
                                 }
                               }}
+                              aria-label={
+                                hasTr
+                                  ? language === 'en'
+                                    ? `Edit transition ${clip.transitionType}`
+                                    : `Chỉnh sửa chuyển cảnh ${clip.transitionType}`
+                                  : language === 'en'
+                                  ? 'Add transition between clips'
+                                  : 'Thêm hiệu ứng chuyển cảnh giữa 2 clip'
+                              }
                               title={
                                 hasTr
                                   ? `Chuyển cảnh nối clip: ${clip.transitionType} (${clip.transitionDuration ?? 0.6}s) — Bấm để đổi hiệu ứng hoặc kéo thả trực tiếp vào đây`
@@ -3892,16 +4206,27 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
             style={{
               left: `${TRACK_HEADER_WIDTH + playheadSec * pixelsPerSecond}px`,
             }}
-            className="absolute top-0 bottom-0 z-30 w-0.5 bg-white pointer-events-none"
+            className={`absolute top-0 bottom-0 z-30 w-0.5 pointer-events-none ${
+              isLight ? 'bg-[#0F172A]' : 'bg-white'
+            }`}
           >
             <div
               data-playhead-cap="true"
+              role="slider"
+              aria-label={language === 'en' ? 'Timeline Playhead' : 'Đầu đọc thời gian (Playhead)'}
+              aria-valuemin={0}
+              aria-valuemax={Math.round(timelineTotalSec)}
+              aria-valuenow={Number(playheadSec.toFixed(2))}
               onMouseDown={(e) => {
                 if (e.button !== 0) return;
                 e.stopPropagation();
                 setDraggingPlayhead(true);
               }}
-              className="sticky top-0 -ml-1.5 w-3.5 h-3.5 bg-white border border-black/40 rounded-t-xs shadow pointer-events-auto cursor-ew-resize"
+              className={`sticky top-0 -ml-1.5 w-3.5 h-3.5 border rounded-t-xs shadow pointer-events-auto cursor-ew-resize ${
+                isLight
+                  ? 'bg-[#00CAE0] border-[#0F172A]/70'
+                  : 'bg-white border-black/40'
+              }`}
             />
           </div>
         </div>
@@ -3992,12 +4317,18 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
           );
         })()}
 
-      {/* TDO CUT Right-Click Context Menu on Empty Timeline / Track Gap */}
+      {/* Right-Click Context Menu on Empty Timeline / Track Gap */}
       {emptyContextMenu && (
         <div
+          role="menu"
+          aria-label={language === 'en' ? 'Timeline Track Context Menu' : 'Menu ngữ cảnh rãnh Timeline'}
           style={{ left: `${emptyContextMenu.x}px`, top: `${emptyContextMenu.y}px` }}
           onClick={(e) => e.stopPropagation()}
-          className="fixed z-50 w-60 bg-[#1E1F26] border border-[#343746] rounded-lg shadow-2xl py-1.5 text-xs text-[#E4E4E7]"
+          className={`fixed z-50 w-60 border rounded-lg shadow-2xl py-1.5 text-xs ${
+            isLight
+              ? 'bg-white border-[#CBD5E1] text-[#0F172A]'
+              : 'bg-[#1E1F26] border-[#343746] text-[#E4E4E7]'
+          }`}
         >
           <button
             type="button"
@@ -4140,11 +4471,19 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
       {/* Keyframe Easing Popover */}
       {activeKeyframeMenu && (
         <div
+          role="menu"
+          aria-label={language === 'en' ? 'Keyframe Easing Options' : 'Tùy chọn đồ thị Keyframe'}
           style={{ left: `${activeKeyframeMenu.x}px`, top: `${activeKeyframeMenu.y}px` }}
           onClick={(e) => e.stopPropagation()}
-          className="fixed z-50 w-48 bg-[#1E1F26] border border-[#363948] rounded-lg shadow-2xl py-1.5 text-xs text-[#E4E4E7]"
+          className={`fixed z-50 w-48 border rounded-lg shadow-2xl py-1.5 text-xs ${
+            isLight
+              ? 'bg-white border-[#CBD5E1] text-[#0F172A]'
+              : 'bg-[#1E1F26] border-[#363948] text-[#E4E4E7]'
+          }`}
         >
-          <div className="px-3 py-1 text-[10px] font-bold uppercase tracking-wider text-[#00CAE0] border-b border-[#2D303E]">
+          <div className={`px-3 py-1 text-[10px] font-bold uppercase tracking-wider border-b ${
+            isLight ? 'text-[#0E7490] border-[#E2E8F0]' : 'text-[#00CAE0] border-[#2D303E]'
+          }`}>
             {language === 'en' ? 'Keyframe Easing' : 'Đồ thị Keyframe (Easing)'}
           </div>
           {(
@@ -4159,12 +4498,19 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
             <button
               key={opt.id}
               type="button"
+              role="menuitem"
               onClick={() => {
                 onSetKeyframeEasing?.(activeKeyframeMenu.clipId, opt.id, activeKeyframeMenu.kfId);
                 setActiveKeyframeMenu(null);
               }}
-              className={`w-full px-3 py-1.5 text-left hover:bg-[#2B2F3E] flex items-center justify-between cursor-pointer ${
-                activeKeyframeMenu.easing === opt.id ? 'text-[#00CAE0] font-bold bg-[#00CAE0]/10' : ''
+              className={`w-full px-3 py-1.5 text-left flex items-center justify-between cursor-pointer ${
+                isLight ? 'hover:bg-[#F1F5F9]' : 'hover:bg-[#2B2F3E]'
+              } ${
+                activeKeyframeMenu.easing === opt.id
+                  ? isLight
+                    ? 'text-[#0E7490] font-bold bg-[#00CAE0]/15'
+                    : 'text-[#00CAE0] font-bold bg-[#00CAE0]/10'
+                  : ''
               }`}
             >
               <span>{opt.label}</span>
@@ -4173,14 +4519,17 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
           ))}
           {onDeleteKeyframe && (
             <>
-              <div className="my-1 border-t border-[#2D303E]" />
+              <div className={`my-1 border-t ${isLight ? 'border-[#E2E8F0]' : 'border-[#2D303E]'}`} />
               <button
                 type="button"
+                role="menuitem"
                 onClick={() => {
                   onDeleteKeyframe(activeKeyframeMenu.clipId, activeKeyframeMenu.kfId);
                   setActiveKeyframeMenu(null);
                 }}
-                className="w-full px-3 py-1.5 text-left hover:bg-[#2E1D22] text-[#F87171] font-medium cursor-pointer"
+                className={`w-full px-3 py-1.5 text-left font-medium cursor-pointer ${
+                  isLight ? 'hover:bg-rose-50 text-rose-600' : 'hover:bg-[#2E1D22] text-[#F87171]'
+                }`}
               >
                 {language === 'en' ? 'Delete Keyframe' : 'Xóa Keyframe này'}
               </button>
@@ -4192,6 +4541,8 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
       {/* TDO CUT Full Right-Click Context Menu on Clip */}
       {contextMenu && (
         <div
+          role="menu"
+          aria-label={language === 'en' ? 'Clip Context Menu' : 'Menu ngữ cảnh Clip'}
           style={{ left: `${contextMenu.x}px`, top: `${contextMenu.y}px` }}
           onClick={(e) => e.stopPropagation()}
           className="fixed z-50 w-64 max-h-[84vh] overflow-y-auto bg-[#1E1F26] border border-[#363948] rounded-lg shadow-2xl py-1.5 text-xs text-[#E4E4E7]"
@@ -4659,6 +5010,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
                         setContextMenu(null);
                       }}
                       style={{ backgroundColor: swatch }}
+                      aria-label={language === 'en' ? `Set clip color tag ${swatch}` : `Đổi màu thẻ clip ${swatch}`}
                       title={`Đổi màu thẻ clip (${swatch})`}
                       className={`w-3.5 h-3.5 rounded-full cursor-pointer border ${
                         contextMenu.clip.colorHex === swatch ? 'border-white scale-115' : 'border-black/40'
@@ -4675,11 +5027,21 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
       {/* Docked Timeline Automation Popover (Anchored below top-right toolbar button) */}
       {showEditPilotPopover && (
         <div
+          role="dialog"
+          aria-label={language === 'en' ? 'Timeline Automation Functions' : 'Bảng chức năng tự động hóa Timeline'}
           onClick={(e) => e.stopPropagation()}
-          className="absolute top-10 right-3 z-50 w-72 p-3 bg-[#1E1F28] border border-[#363948] rounded-xl shadow-2xl space-y-3 text-xs text-[#E4E4E7]"
+          className={`absolute top-10 right-3 z-50 w-72 p-3 border rounded-xl shadow-2xl space-y-3 text-xs ${
+            isLight
+              ? 'bg-white border-[#CBD5E1] text-[#0F172A]'
+              : 'bg-[#1E1F28] border-[#363948] text-[#E4E4E7]'
+          }`}
         >
-            <div className="flex items-center justify-between border-b border-[#2D303E] pb-1.5">
-              <span className="font-bold text-[#00CAE0] flex items-center gap-1.5">
+            <div className={`flex items-center justify-between border-b pb-1.5 ${
+              isLight ? 'border-[#E2E8F0]' : 'border-[#2D303E]'
+            }`}>
+              <span className={`font-bold flex items-center gap-1.5 ${
+                isLight ? 'text-[#0E7490]' : 'text-[#00CAE0]'
+              }`}>
                 <span>
                   {language === 'en'
                     ? 'Functions — Timeline Automation'
@@ -4689,7 +5051,11 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
               <button
                 type="button"
                 onClick={() => setShowEditPilotPopover(false)}
-                className="text-[#9CA3AF] hover:text-white cursor-pointer"
+                aria-label={language === 'en' ? 'Close functions popover' : 'Đóng bảng chức năng'}
+                title={language === 'en' ? 'Close' : 'Đóng'}
+                className={`cursor-pointer p-0.5 rounded ${
+                  isLight ? 'text-[#64748B] hover:text-[#0F172A] hover:bg-[#F1F5F9]' : 'text-[#9CA3AF] hover:text-white'
+                }`}
               >
                 ✕
               </button>
@@ -4697,13 +5063,13 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
 
             {/* Smart Batch Shuffle X..Y */}
             <div className="space-y-1.5">
-              <div className="text-[11px] font-semibold text-white">
+              <div className={`text-[11px] font-semibold ${isLight ? 'text-[#0F172A]' : 'text-white'}`}>
                 {language === 'en'
                   ? '1. Shuffle Clips X..Y & Match Target Duration'
                   : '1. Đảo ngẫu nhiên Clip X..Y & Khớp thời lượng đích'}
               </div>
               <div className="flex items-center gap-1.5">
-                <span className="text-[10px] text-[#9CA3AF]">
+                <span className={`text-[10px] ${isLight ? 'text-[#475569]' : 'text-[#9CA3AF]'}`}>
                   {language === 'en' ? 'From' : 'Từ'}
                 </span>
                 <input
@@ -4713,9 +5079,11 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
                   value={rangeStartIndex}
                   onChange={(e) => onRangeStartChange(Math.max(1, Number(e.target.value)))}
                   aria-label={language === 'en' ? 'From clip X' : 'Từ clip X'}
-                  className="w-11 px-1 py-0.5 text-[11px] font-mono text-center bg-[#121215] text-white border border-[#32323A] rounded"
+                  className={`w-11 px-1 py-0.5 text-[11px] font-mono text-center border rounded ${
+                    isLight ? 'bg-[#F8FAFC] text-[#0F172A] border-[#CBD5E1]' : 'bg-[#121215] text-white border-[#32323A]'
+                  }`}
                 />
-                <span className="text-[10px] text-[#71717A]">
+                <span className={`text-[10px] ${isLight ? 'text-[#64748B]' : 'text-[#71717A]'}`}>
                   {language === 'en' ? 'to' : 'đến'}
                 </span>
                 <input
@@ -4725,9 +5093,11 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
                   value={rangeEndIndex}
                   onChange={(e) => onRangeEndChange(Math.max(1, Number(e.target.value)))}
                   aria-label={language === 'en' ? 'To clip Y' : 'Đến clip Y'}
-                  className="w-11 px-1 py-0.5 text-[11px] font-mono text-center bg-[#121215] text-white border border-[#32323A] rounded"
+                  className={`w-11 px-1 py-0.5 text-[11px] font-mono text-center border rounded ${
+                    isLight ? 'bg-[#F8FAFC] text-[#0F172A] border-[#CBD5E1]' : 'bg-[#121215] text-white border-[#32323A]'
+                  }`}
                 />
-                <span className="text-[10px] text-[#9CA3AF] ml-1">
+                <span className={`text-[10px] ml-1 ${isLight ? 'text-[#475569]' : 'text-[#9CA3AF]'}`}>
                   {language === 'en' ? 'Target(s):' : 'Đích(s):'}
                 </span>
                 <input
@@ -4738,7 +5108,9 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
                   value={targetDurationSec}
                   onChange={(e) => onTargetDurationChange(Math.max(0, Number(e.target.value)))}
                   aria-label={language === 'en' ? 'Target duration (sec)' : 'Thời lượng đích (giây)'}
-                  className="w-12 px-1 py-0.5 text-[11px] font-mono text-center bg-[#121215] text-[#00CAE0] border border-[#32323A] rounded"
+                  className={`w-12 px-1 py-0.5 text-[11px] font-mono text-center border rounded ${
+                    isLight ? 'bg-[#F8FAFC] text-[#0E7490] border-[#CBD5E1]' : 'bg-[#121215] text-[#00CAE0] border-[#32323A]'
+                  }`}
                 />
               </div>
               <button
@@ -4756,8 +5128,8 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
             </div>
 
             {/* Batch Trim */}
-            <div className="pt-2 border-t border-[#2D303E] space-y-1.5">
-              <div className="text-[11px] font-semibold text-white">
+            <div className={`pt-2 border-t space-y-1.5 ${isLight ? 'border-[#E2E8F0]' : 'border-[#2D303E]'}`}>
+              <div className={`text-[11px] font-semibold ${isLight ? 'text-[#0F172A]' : 'text-white'}`}>
                 {language === 'en'
                   ? '2. Batch Trim (Keep Middle of Clip)'
                   : '2. Cắt hàng loạt (Lấy phần giữa clip)'}
@@ -4768,7 +5140,10 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
                     key={sec}
                     type="button"
                     onClick={() => onBatchTrim(sec)}
-                    className="py-1 text-[10px] font-mono bg-[#2A2A32] hover:bg-[#00CAE0] hover:text-black text-[#E4E4E7] rounded cursor-pointer"
+                    aria-label={language === 'en' ? `Batch trim to ${sec} seconds` : `Cắt hàng loạt ${sec} giây`}
+                    className={`py-1 text-[10px] font-mono hover:bg-[#00CAE0] hover:text-black rounded cursor-pointer ${
+                      isLight ? 'bg-[#F1F5F9] text-[#0F172A]' : 'bg-[#2A2A32] text-[#E4E4E7]'
+                    }`}
                   >
                     {sec}s
                   </button>
@@ -4782,9 +5157,12 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
                   max={30}
                   value={minTrimSec}
                   onChange={(e) => setMinTrimSec(Number(e.target.value))}
-                  className="w-14 px-1.5 py-0.5 text-[11px] font-mono bg-[#121216] text-white border border-[#32323A] rounded"
+                  aria-label={language === 'en' ? 'Minimum random trim duration (sec)' : 'Thời lượng cắt ngẫu nhiên tối thiểu (giây)'}
+                  className={`w-14 px-1.5 py-0.5 text-[11px] font-mono border rounded ${
+                    isLight ? 'bg-[#F8FAFC] text-[#0F172A] border-[#CBD5E1]' : 'bg-[#121216] text-white border-[#32323A]'
+                  }`}
                 />
-                <span className="text-xs text-[#71717A]">→</span>
+                <span className={`text-xs ${isLight ? 'text-[#64748B]' : 'text-[#71717A]'}`}>→</span>
                 <input
                   type="number"
                   step={0.5}
@@ -4792,12 +5170,17 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
                   max={60}
                   value={maxTrimSec}
                   onChange={(e) => setMaxTrimSec(Number(e.target.value))}
-                  className="w-14 px-1.5 py-0.5 text-[11px] font-mono bg-[#121216] text-white border border-[#32323A] rounded"
+                  aria-label={language === 'en' ? 'Maximum random trim duration (sec)' : 'Thời lượng cắt ngẫu nhiên tối đa (giây)'}
+                  className={`w-14 px-1.5 py-0.5 text-[11px] font-mono border rounded ${
+                    isLight ? 'bg-[#F8FAFC] text-[#0F172A] border-[#CBD5E1]' : 'bg-[#121216] text-white border-[#32323A]'
+                  }`}
                 />
                 <button
                   type="button"
                   onClick={() => onBatchTrim([minTrimSec, Math.max(minTrimSec, maxTrimSec)])}
-                  className="flex-1 py-0.5 text-[10px] font-semibold bg-[#2A2B36] hover:bg-[#00CAE0] hover:text-black text-[#00CAE0] border border-[#00CAE0]/40 rounded cursor-pointer"
+                  className={`flex-1 py-0.5 text-[10px] font-semibold hover:bg-[#00CAE0] hover:text-black border border-[#00CAE0]/40 rounded cursor-pointer ${
+                    isLight ? 'bg-[#ECFEFF] text-[#0E7490]' : 'bg-[#2A2B36] text-[#00CAE0]'
+                  }`}
                 >
                   {language === 'en' ? 'Random' : 'Ngẫu nhiên'}
                 </button>
@@ -4806,25 +5189,31 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
 
             {/* Add Layer */}
             {onAddTrackLayer && (
-              <div className="pt-2 border-t border-[#2D303E] grid grid-cols-3 gap-1">
+              <div className={`pt-2 border-t grid grid-cols-3 gap-1 ${isLight ? 'border-[#E2E8F0]' : 'border-[#2D303E]'}`}>
                 <button
                   type="button"
                   onClick={() => onAddTrackLayer('overlay')}
-                  className="py-1 text-[10px] bg-[#252630] hover:bg-[#00CAE0] hover:text-black rounded cursor-pointer"
+                  className={`py-1 text-[10px] hover:bg-[#00CAE0] hover:text-black rounded cursor-pointer ${
+                    isLight ? 'bg-[#F1F5F9] text-[#0F172A]' : 'bg-[#252630]'
+                  }`}
                 >
                   {language === 'en' ? '+ PIP Layer' : '+ Layer PIP'}
                 </button>
                 <button
                   type="button"
                   onClick={() => onAddTrackLayer('text')}
-                  className="py-1 text-[10px] bg-[#252630] hover:bg-[#00CAE0] hover:text-black rounded cursor-pointer"
+                  className={`py-1 text-[10px] hover:bg-[#00CAE0] hover:text-black rounded cursor-pointer ${
+                    isLight ? 'bg-[#F1F5F9] text-[#0F172A]' : 'bg-[#252630]'
+                  }`}
                 >
                   {language === 'en' ? '+ Text Layer' : '+ Layer Chữ'}
                 </button>
                 <button
                   type="button"
                   onClick={() => onAddTrackLayer('audio')}
-                  className="py-1 text-[10px] bg-[#252630] hover:bg-[#00CAE0] hover:text-black rounded cursor-pointer"
+                  className={`py-1 text-[10px] hover:bg-[#00CAE0] hover:text-black rounded cursor-pointer ${
+                    isLight ? 'bg-[#F1F5F9] text-[#0F172A]' : 'bg-[#252630]'
+                  }`}
                 >
                   {language === 'en' ? '+ Audio Layer' : '+ Layer Nhạc'}
                 </button>

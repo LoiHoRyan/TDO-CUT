@@ -85,6 +85,10 @@ import {
   DEFAULT_TIMELINE_TRACKS,
   parseTimelineDragPayloadFromTransfer,
   resolveVisibleTimelineTracks,
+  computeCapCutDragInsertionPreview,
+  isTimelineDragTrackCompatible,
+  isTextLikeTimelineClip,
+  resolveNextStackedTextTrackIndex,
   MIN_TRACK_HEIGHT_SCALE,
   MAX_TRACK_HEIGHT_SCALE,
   COLLAPSED_TRACK_HEIGHT_PX,
@@ -2477,3 +2481,207 @@ test('Timeline layer height scaling, collapse/expand, logarithmic zoom slider, a
 
 
 
+
+test('moving one text clip across or near other text clips NEVER shifts neighbouring text, audio or Track 0 clips', () => {
+  const clips: TimelineClip[] = [
+    createDefaultClip({ id: 'v1', name: 'A.mp4', trackIndex: 0, startTime: 0, duration: 10 }),
+    createDefaultClip({ id: 'v2', name: 'B.mp4', trackIndex: 0, startTime: 10, duration: 10 }),
+    createDefaultClip({ id: 't1', name: 'Text 1', trackIndex: 2, startTime: 0, duration: 3, subtitleText: 'Một' }),
+    createDefaultClip({ id: 't2', name: 'Text 2', trackIndex: 2, startTime: 3, duration: 3, subtitleText: 'Hai' }),
+    createDefaultClip({ id: 't3', name: 'Text 3', trackIndex: 2, startTime: 6, duration: 3, subtitleText: 'Ba' }),
+    createDefaultClip({ id: 'a1', name: 'BGM', trackIndex: 1, startTime: 0, duration: 4, mediaKind: 'audio' }),
+    createDefaultClip({ id: 'a2', name: 'SFX', trackIndex: 1, startTime: 4, duration: 4, mediaKind: 'audio' }),
+  ];
+  const valid = [0, 1, 2, 3, 6, 7, 8];
+  const startOf = (list: TimelineClip[], id: string) => list.find((c) => c.id === id)!.startTime;
+
+  // Drag t2 right so it overlaps t3: t3 / t1 keep their exact start times
+  const overlapRight = moveSelectedClipsByDelta(clips, ['t2'], 1.5, 0, valid);
+  assert.equal(startOf(overlapRight, 't2'), 4.5);
+  assert.equal(startOf(overlapRight, 't1'), 0);
+  assert.equal(startOf(overlapRight, 't3'), 6);
+
+  // Drag t3 left across the middle of t2 and t1: nothing is parted or pushed
+  const overlapLeft = moveSelectedClipsByDelta(clips, ['t3'], -5, 0, valid);
+  assert.equal(startOf(overlapLeft, 't3'), 1);
+  assert.equal(startOf(overlapLeft, 't1'), 0);
+  assert.equal(startOf(overlapLeft, 't2'), 3);
+
+  // Drag t1 far right into open space and clamp negative moves at 0
+  assert.equal(startOf(moveSelectedClipsByDelta(clips, ['t1'], 40, 0, valid), 't1'), 40);
+  assert.equal(startOf(moveSelectedClipsByDelta(clips, ['t3'], -100, 0, valid), 't3'), 0);
+
+  // Audio clips on Track 1 are free layers too
+  const audioMoved = moveSelectedClipsByDelta(clips, ['a2'], -3, 0, valid);
+  assert.equal(startOf(audioMoved, 'a2'), 1);
+  assert.equal(startOf(audioMoved, 'a1'), 0);
+
+  // Nothing except the selected clip changed, and Track 0 is byte-for-byte identical
+  for (const out of [overlapRight, overlapLeft, audioMoved]) {
+    assert.deepEqual(
+      out.filter((c) => c.trackIndex === 0),
+      clips.filter((c) => c.trackIndex === 0)
+    );
+  }
+  const changed = overlapRight.filter((c, i) => JSON.stringify(c) !== JSON.stringify(clips[i])).map((c) => c.id);
+  assert.deepEqual(changed, ['t2']);
+
+  // The drag preview builder agrees: dropping on top of t3 / between t1 and t2 never pushes neighbours
+  for (const hover of [5.5, 3.0, 0.5, 8.9]) {
+    const preview = computeCapCutDragInsertionPreview(clips, ['t2'], 2, hover, true);
+    assert.equal(startOf(preview.previewClips, 't2'), hover);
+    assert.equal(startOf(preview.previewClips, 't1'), 0);
+    assert.equal(startOf(preview.previewClips, 't3'), 6);
+    assert.equal(preview.slot?.startTime, hover);
+    assert.equal(preview.slot?.trackIndex, 2);
+    assert.deepEqual(
+      preview.previewClips.filter((c) => c.trackIndex === 0),
+      clips.filter((c) => c.trackIndex === 0)
+    );
+  }
+});
+
+test('moving a text clip vertically onto another text track (2 -> 6 / 2 -> 8) updates trackIndex without snapping back or rippling Track 0', () => {
+  const clips: TimelineClip[] = [
+    // Track 0 deliberately has a gap: dragging text must NOT close it
+    createDefaultClip({ id: 'v1', name: 'A.mp4', trackIndex: 0, startTime: 0, duration: 5 }),
+    createDefaultClip({ id: 'v2', name: 'B.mp4', trackIndex: 0, startTime: 8, duration: 4 }),
+    createDefaultClip({ id: 't1', name: 'Title', trackIndex: 2, startTime: 1, duration: 3, subtitleText: 'Tiêu đề' }),
+    createDefaultClip({ id: 's6', name: 'Sub EN', trackIndex: 6, startTime: 1, duration: 3, subtitleText: 'Hello' }),
+    createDefaultClip({ id: 'a1', name: 'Dub', trackIndex: 7, startTime: 1, duration: 3, mediaKind: 'audio' }),
+  ];
+  const valid = [0, 1, 2, 3, 6, 7, 8];
+  const track0Before = clips.filter((c) => c.trackIndex === 0);
+
+  // Engine delta mover: 2 -> 6 (+4) lands on top of s6 without pushing it
+  const to6 = moveSelectedClipsByDelta(clips, ['t1'], 0, 4, valid);
+  assert.equal(to6.find((c) => c.id === 't1')!.trackIndex, 6);
+  assert.equal(to6.find((c) => c.id === 't1')!.startTime, 1);
+  assert.equal(to6.find((c) => c.id === 's6')!.startTime, 1);
+  assert.deepEqual(to6.filter((c) => c.trackIndex === 0), track0Before);
+
+  // 2 -> 8 (+6) onto a stacked text layer
+  const to8 = moveSelectedClipsByDelta(clips, ['t1'], 2, 6, valid);
+  assert.equal(to8.find((c) => c.id === 't1')!.trackIndex, 8);
+  assert.equal(to8.find((c) => c.id === 't1')!.startTime, 3);
+  assert.deepEqual(to8.filter((c) => c.trackIndex === 0), track0Before);
+
+  // Drag preview builder: target 6 and 8 are accepted for text and do not snap back to track 2
+  for (const target of [6, 8, 9]) {
+    const preview = computeCapCutDragInsertionPreview(clips, ['t1'], target, 2.0, true);
+    const moved = preview.previewClips.find((c) => c.id === 't1')!;
+    assert.equal(moved.trackIndex, target, `text clip must preview on track ${target}`);
+    assert.equal(moved.startTime, 2);
+    assert.equal(preview.slot?.trackIndex, target);
+    assert.equal(preview.previewClips.find((c) => c.id === 's6')!.startTime, 1);
+    assert.deepEqual(preview.previewClips.filter((c) => c.trackIndex === 0), track0Before);
+  }
+
+  // Stacked layers can hold simultaneous texts: same time range on 8 and 2 coexist untouched
+  const stacked = computeCapCutDragInsertionPreview(clips, ['s6'], 8, 1.0, true).previewClips;
+  assert.equal(stacked.find((c) => c.id === 's6')!.trackIndex, 8);
+  assert.equal(stacked.find((c) => c.id === 't1')!.trackIndex, 2);
+  assert.equal(stacked.find((c) => c.id === 't1')!.startTime, 1);
+
+  // Text can never be dropped on the main video row, audio rows keep to audio rows
+  assert.equal(computeCapCutDragInsertionPreview(clips, ['t1'], 0, 2, true).previewClips.find((c) => c.id === 't1')!.trackIndex, 2);
+  assert.equal(computeCapCutDragInsertionPreview(clips, ['a1'], 2, 2, true).previewClips.find((c) => c.id === 'a1')!.trackIndex, 7);
+  assert.equal(computeCapCutDragInsertionPreview(clips, ['a1'], 1, 2, true).previewClips.find((c) => c.id === 'a1')!.trackIndex, 1);
+
+  // Real track kinds win over index conventions (custom text layer 4, audio layer 8)
+  const kinds = { 4: 'text', 8: 'audio' } as const;
+  const t1 = clips.find((c) => c.id === 't1')!;
+  assert.equal(isTimelineDragTrackCompatible(t1, 4, kinds), true);
+  assert.equal(isTimelineDragTrackCompatible(t1, 8, kinds), false);
+  assert.equal(isTimelineDragTrackCompatible(t1, 12), true);
+  assert.equal(isTextLikeTimelineClip(t1), true);
+
+  // A mixed text + audio selection moves horizontally and keeps each clip on its own track
+  const mixed = computeCapCutDragInsertionPreview(clips, ['t1', 'a1'], 2, 4.0, true);
+  assert.equal(mixed.previewClips.find((c) => c.id === 't1')!.trackIndex, 2);
+  assert.equal(mixed.previewClips.find((c) => c.id === 'a1')!.trackIndex, 7);
+  assert.deepEqual(mixed.previewClips.filter((c) => c.trackIndex === 0), track0Before);
+});
+
+test('stacked text layers resolve the next free index and stay visible above the existing text rows', () => {
+  assert.equal(resolveNextStackedTextTrackIndex([0, 2]), 6);
+  assert.equal(resolveNextStackedTextTrackIndex([0, 2, 6]), 8);
+  assert.equal(resolveNextStackedTextTrackIndex([0, 2, 6, 8, 9]), 10);
+  assert.equal(resolveNextStackedTextTrackIndex([0, 2, 6, 8, 9, 10, 11, 12]), 13);
+
+  const clips: TimelineClip[] = [
+    createDefaultClip({ id: 'v1', name: 'A.mp4', trackIndex: 0, startTime: 0, duration: 10 }),
+    createDefaultClip({ id: 't1', name: 'T', trackIndex: 2, startTime: 0, duration: 2, subtitleText: 'A' }),
+    createDefaultClip({ id: 't8', name: 'T8', trackIndex: 8, startTime: 0, duration: 2, subtitleText: 'B' }),
+  ];
+  const visible = resolveVisibleTimelineTracks(DEFAULT_TIMELINE_TRACKS, clips);
+  const order = visible.map((t) => t.index);
+  assert.equal(visible.find((t) => t.index === 8)?.kind, 'text');
+  assert.ok(order.indexOf(8) < order.indexOf(2), 'stacked text layer 8 renders above text row 2');
+  assert.ok(order.indexOf(2) < order.indexOf(0), 'text rows stay above the main track');
+
+  // A freshly stacked (still empty) layer is kept alive while dragging
+  const withEnsured = resolveVisibleTimelineTracks(DEFAULT_TIMELINE_TRACKS, clips, { ensureTextTrackIds: [9] });
+  assert.equal(withEnsured.find((t) => t.index === 9)?.kind, 'text');
+  assert.ok(withEnsured.map((t) => t.index).indexOf(9) < withEnsured.map((t) => t.index).indexOf(0));
+});
+
+test('deleteMediaCardsAndLinkedClips removes every split, derived, linked and same-source clip of a deleted media card', () => {
+  const mediaCards = [
+    { id: 'm1', name: 'Intro.mp4', mediaUrl: 'blob:http://localhost/intro', filePath: '/projects/source/intro-source.mp4', added: true },
+    { id: 'm2', name: 'Other.mp4', mediaUrl: 'blob:http://localhost/other', added: true },
+    { id: 'm3', name: 'Intro.mp4', mediaUrl: 'blob:http://localhost/intro-second-import', added: true },
+  ];
+  const clips: TimelineClip[] = [
+    // by mediaCardId
+    createDefaultClip({ id: 'c-id', name: 'Renamed in timeline', trackIndex: 0, startTime: 0, duration: 4, mediaCardId: 'm1', groupId: 'g1' }),
+    // by mediaUrl
+    createDefaultClip({ id: 'c-url', name: 'Totally different label', trackIndex: 0, startTime: 4, duration: 4, mediaUrl: 'blob:http://localhost/intro' }),
+    // by filePath
+    createDefaultClip({ id: 'c-path', name: 'Path clip', trackIndex: 3, startTime: 1, duration: 2, filePath: '/projects/source/intro-source.mp4' }),
+    // by exact name (no url)
+    createDefaultClip({ id: 'c-name', name: 'Intro.mp4', trackIndex: 0, startTime: 8, duration: 2 }),
+    // split variant prefixes
+    createDefaultClip({ id: 'c-split', name: 'Intro.mp4 (2)', trackIndex: 0, startTime: 10, duration: 2 }),
+    createDefaultClip({ id: 'c-split2', name: 'Intro.mp4 (3)', trackIndex: 0, startTime: 12, duration: 2, mediaUrl: 'blob:http://localhost/intro' }),
+    createDefaultClip({ id: 'c-part', name: 'Intro_Part2.mp4', trackIndex: 0, startTime: 14, duration: 2 }),
+    // derived extracted audio
+    createDefaultClip({ id: 'c-audio-derived', name: '[Audio] Intro.wav', trackIndex: 1, startTime: 0, duration: 4, mediaKind: 'audio' }),
+    // linked by groupId (audio + caption of the removed clip)
+    createDefaultClip({ id: 'c-linked-audio', name: 'Narration.wav', trackIndex: 1, startTime: 0, duration: 4, mediaKind: 'audio', groupId: 'g1' }),
+    createDefaultClip({ id: 'c-linked-text', name: 'Caption', trackIndex: 2, startTime: 0, duration: 4, subtitleText: 'Xin chào', groupId: 'g1' }),
+    // clips that MUST survive
+    createDefaultClip({ id: 'k-other', name: 'Other.mp4', trackIndex: 0, startTime: 16, duration: 4, mediaUrl: 'blob:http://localhost/other', mediaCardId: 'm2' }),
+    createDefaultClip({ id: 'k-second-import', name: 'Intro.mp4', trackIndex: 0, startTime: 20, duration: 3, mediaUrl: 'blob:http://localhost/intro-second-import', mediaCardId: 'm3' }),
+    createDefaultClip({ id: 'k-caption', name: 'Free caption', trackIndex: 2, startTime: 5, duration: 2, subtitleText: 'Giữ lại' }),
+    createDefaultClip({ id: 'k-group-other', name: 'Other VO.wav', trackIndex: 1, startTime: 16, duration: 4, mediaKind: 'audio', groupId: 'g2', mediaCardId: 'm2' }),
+  ];
+
+  const res = deleteMediaCardsAndLinkedClips(mediaCards, clips, ['m1'], false, true);
+  const remainingIds = res.remainingClips.map((c) => c.id).sort();
+  assert.deepEqual(remainingIds, ['k-caption', 'k-group-other', 'k-other', 'k-second-import']);
+  assert.equal(res.deletedClipCount, 10);
+  assert.equal(res.deletedCardCount, 1);
+  assert.deepEqual(res.remainingMediaCards.map((m) => m.id), ['m2', 'm3']);
+
+  // ZERO orphaned references to the deleted media
+  for (const c of res.remainingClips) {
+    assert.notEqual(c.mediaCardId, 'm1');
+    assert.notEqual(c.mediaUrl, 'blob:http://localhost/intro');
+    assert.notEqual(c.filePath, '/projects/source/intro-source.mp4');
+    assert.ok(!c.name.startsWith('Intro.mp4 ('));
+  }
+
+  // Deleting with Track 0 snapping repacks the survivors contiguously from 0s
+  const snapped = deleteMediaCardsAndLinkedClips(mediaCards, clips, ['m1'], true, true);
+  const t0 = snapped.remainingClips.filter((c) => c.trackIndex === 0).sort((a, b) => a.startTime - b.startTime);
+  assert.deepEqual(t0.map((c) => c.id), ['k-other', 'k-second-import']);
+  assert.equal(t0[0].startTime, 0);
+  assert.equal(t0[1].startTime, 4);
+
+  // Deleting the second import only removes the clips that belong to it
+  const second = deleteMediaCardsAndLinkedClips(mediaCards, clips, ['m3'], false, true);
+  assert.ok(!second.remainingClips.some((c) => c.id === 'k-second-import'));
+  assert.ok(second.remainingClips.some((c) => c.id === 'c-id'));
+  assert.deepEqual(second.remainingMediaCards.map((m) => m.id), ['m1', 'm2']);
+});

@@ -2840,7 +2840,6 @@ export default function App() {
           version: 1,
         };
         saveProject(newProj).then(() => refreshStorageStats()).catch(() => {});
-        setSubProjects((prev) => [newProj, ...prev]);
         setActiveProjectId(newId);
         setProjectName(newName);
         setAspectRatio('16:9');
@@ -2855,7 +2854,7 @@ export default function App() {
         setPlayheadSec(0);
         setTimelineTracks(DEFAULT_TIMELINE_TRACKS);
         resetAiDirectorSession();
-        setSubProjects((prev) => [newProj, ...prev]);
+        setSubProjects((prev) => [newProj, ...prev.filter((p) => p.id !== newProj.id)]);
         setActiveView('workstation');
         showToast(
           language === 'en'
@@ -6792,7 +6791,6 @@ export default function App() {
                       version: 1,
                     };
                     saveProject(newProj).then(() => refreshStorageStats()).catch(() => {});
-                    setSubProjects((prev) => [newProj, ...prev]);
                     setActiveProjectId(newId);
                     setProjectName(newName);
                     setAspectRatio('16:9');
@@ -6807,7 +6805,7 @@ export default function App() {
                     setPlayheadSec(0);
                     setTimelineTracks(DEFAULT_TIMELINE_TRACKS);
                     resetAiDirectorSession();
-                    setSubProjects((prev) => [newProj, ...prev]);
+                    setSubProjects((prev) => [newProj, ...prev.filter((p) => p.id !== newProj.id)]);
                     setActiveView('workstation');
                     setIsTopMenuOpen(false);
                     showToast(
@@ -7347,7 +7345,6 @@ export default function App() {
               version: 1,
             };
             saveProject(newProj).then(() => refreshStorageStats()).catch(() => {});
-            setSubProjects((prev) => [newProj, ...prev]);
             setActiveProjectId(newId);
             setProjectName(newName);
             setAspectRatio('16:9');
@@ -7368,7 +7365,7 @@ export default function App() {
             setPlayheadSec(0);
             setTimelineTracks(DEFAULT_TIMELINE_TRACKS);
             resetAiDirectorSession();
-            setSubProjects((prev) => [newProj, ...prev]);
+            setSubProjects((prev) => [newProj, ...prev.filter((p) => p.id !== newProj.id)]);
             setActiveView('workstation');
             showToast(
               language === 'en'

@@ -152,6 +152,7 @@ import {
   SourcePreviewMedia,
   enterSourcePreviewSession,
   exitSourcePreviewSession,
+  orderItemsBySelectionSequence,
 } from './utils/previewScrubEngine';
 import {
   extractTimelineAudio16kHzMono,
@@ -3315,10 +3316,13 @@ export default function App() {
     overlayInputRef.current?.click();
   };
 
-  const totalTimelineDuration = useMemo(
-    () => clips.reduce((acc, c) => Math.max(acc, c.startTime + c.duration), 0),
-    [clips]
-  );
+  const totalTimelineDuration = useMemo(() => {
+    const activeDur = computeActiveTimelineDurationSec(clips);
+    if (activeDur > 0 || clips.length === 0) return activeDur;
+    return Number(
+      clips.reduce((acc, c) => Math.max(acc, (c.startTime || 0) + (c.duration || 0)), 0).toFixed(2)
+    );
+  }, [clips]);
 
   const updateSelectedClipProp = <K extends keyof TimelineClip>(
     prop: K,
@@ -6117,7 +6121,7 @@ export default function App() {
 
     if (topLeftCategory === 'media') {
       if (sidebarFolder === 'all') {
-        const matchedCards = filteredMediaCards.filter((c) => idSet.has(c.id));
+        const matchedCards = orderItemsBySelectionSequence(idsToPush, filteredMediaCards);
         handlePushMultipleCardsToTimeline(matchedCards, targetTrackIdx, dropStartTimeSec);
         return;
       }
@@ -6421,18 +6425,8 @@ export default function App() {
     const clickedId = itemEl?.getAttribute('data-resource-id') || null;
 
     if ((e.ctrlKey || e.metaKey || e.shiftKey) && clickedId) {
-      setSelectedResourceIds((prev) => {
-        const exists = prev.includes(clickedId);
-        const next = exists ? prev.filter((id) => id !== clickedId) : [...prev, clickedId];
-        if (
-          (topLeftCategory === 'media' && sidebarFolder === 'timeline') ||
-          topLeftCategory === 'captions'
-        ) {
-          setSelectedClipIds(next);
-          setSelectedClipId(next[0] ?? null);
-        }
-        return next;
-      });
+      // Handled once by the card's own onClick so Ctrl+Click doesn't double-toggle on mousedown + click
+      resourceDragSessionRef.current = null;
       return;
     }
 
@@ -7153,6 +7147,28 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => {
+                    if (activeProjectId && projectName.trim()) {
+                      const currentDur = totalTimelineDuration;
+                      const snapshot: StoredProject = {
+                        id: activeProjectId,
+                        name: projectName,
+                        createdAt: new Date().toISOString(),
+                        updatedAt: new Date().toISOString(),
+                        aspectRatio,
+                        durationSec: currentDur,
+                        clips,
+                        metadata: { tacks },
+                        version: 1,
+                      };
+                      void saveProject(snapshot).then(() => refreshStorageStats()).catch(() => {});
+                      setSubProjects((prev) =>
+                        prev.map((p) =>
+                          p.id === activeProjectId
+                            ? { ...p, name: projectName, aspectRatio, clips, durationSec: currentDur }
+                            : p
+                        )
+                      );
+                    }
                     resetAiDirectorSession();
                     setActiveView('home');
                     setIsTopMenuOpen(false);
@@ -9166,22 +9182,27 @@ export default function App() {
                                         isCardSelected && selectedResourceIds.length > 0
                                           ? selectedResourceIds
                                           : [card.id];
-                                      const selectedCards = filteredMediaCards.filter(
-                                        (c) => c.type !== 'folder' && activeIds.includes(c.id)
-                                      );
+                                      const orderedCards = orderItemsBySelectionSequence(
+                                        activeIds,
+                                        filteredMediaCards
+                                      ).filter((c) => c.type !== 'folder');
+                                      const selectedCards =
+                                        orderedCards.length > 0 ? orderedCards : [card];
                                       const batchPayloads: TimelineDragPayload[] = selectedCards.map(
-                                        (c) => ({
-                                          kind: 'media',
-                                          name: c.name,
-                                          duration: c.duration,
-                                          mediaType: c.type === 'audio' ? 'audio' : 'video',
-                                          mediaUrl: c.mediaUrl,
-                                          thumbnailUrl: c.thumbnailUrl,
-                                          mediaWidth: c.mediaWidth,
-                                          mediaHeight: c.mediaHeight,
-                                          nativeAspectRatio: c.nativeAspectRatio,
-                                          colorHex: '#0D9488',
-                                        })
+                                        (c) =>
+                                          ({
+                                            kind: 'media',
+                                            name: c.name,
+                                            duration: c.duration,
+                                            mediaType: c.type === 'audio' ? 'audio' : 'video',
+                                            mediaUrl: c.mediaUrl,
+                                            thumbnailUrl: c.thumbnailUrl,
+                                            mediaWidth: c.mediaWidth,
+                                            mediaHeight: c.mediaHeight,
+                                            nativeAspectRatio: c.nativeAspectRatio,
+                                            colorHex: '#0D9488',
+                                            mediaCardId: c.id,
+                                          }) as TimelineDragPayload
                                       );
                                       const payload: TimelineDragPayload = {
                                         kind: 'media',
@@ -9239,8 +9260,9 @@ export default function App() {
                                     }}
                                     onDoubleClick={() => {
                                       if (isCardSelected && selectedResourceIds.length > 1) {
-                                        const cardsToPush = filteredMediaCards.filter((c) =>
-                                          selectedResourceIds.includes(c.id)
+                                        const cardsToPush = orderItemsBySelectionSequence(
+                                          selectedResourceIds,
+                                          filteredMediaCards
                                         );
                                         handlePushMultipleCardsToTimeline(cardsToPush);
                                       } else {
@@ -9277,9 +9299,9 @@ export default function App() {
                                       {isCardSelected && (
                                         <span
                                           data-testid={`selected-badge-${card.id}`}
-                                          className="absolute bottom-1 left-1 w-4 h-4 rounded-full bg-[#00CAE0] text-[#071013] font-black text-[10px] flex items-center justify-center shadow pointer-events-none"
+                                          className="absolute bottom-1 left-1 min-w-4 h-4 px-1 rounded-full bg-[#00CAE0] text-[#071013] font-black text-[10px] flex items-center justify-center shadow pointer-events-none z-10"
                                         >
-                                          ✓
+                                          {Math.max(1, selectedResourceIds.indexOf(card.id) + 1)}
                                         </span>
                                       )}
                                       {card.type !== 'folder' && (
@@ -9296,7 +9318,7 @@ export default function App() {
                                           handleDeleteMediaCardsAndClips([card.id], true);
                                         }}
                                         title="Xóa tệp này khỏi Kho phương tiện & Timeline"
-                                        className="opacity-0 group-hover:opacity-100 absolute bottom-1 left-1 w-4 h-4 rounded-full bg-black/80 hover:bg-[#EF4444] text-white flex items-center justify-center text-[10px] transition-opacity cursor-pointer z-10"
+                                        className="opacity-0 group-hover:opacity-100 absolute bottom-1 right-7 w-4 h-4 rounded-full bg-black/80 hover:bg-[#EF4444] text-white flex items-center justify-center text-[10px] transition-opacity cursor-pointer z-10"
                                       >
                                         ×
                                       </button>
@@ -9306,8 +9328,9 @@ export default function App() {
                                         onClick={(e) => {
                                           e.stopPropagation();
                                           if (isCardSelected && selectedResourceIds.length > 1) {
-                                            const cardsToPush = filteredMediaCards.filter((c) =>
-                                              selectedResourceIds.includes(c.id)
+                                            const cardsToPush = orderItemsBySelectionSequence(
+                                              selectedResourceIds,
+                                              filteredMediaCards
                                             );
                                             handlePushMultipleCardsToTimeline(cardsToPush);
                                           } else {
@@ -12051,12 +12074,13 @@ export default function App() {
                         <span>PIP/Overlay: {sequenceDiagnostics.overlayClipCount}</span>
                         <span
                           title={
-                            sequenceDiagnostics.totalDurationSec > sequenceDiagnostics.videoDurationSec + 0.5
-                              ? `Video: ${formatHumanDuration(sequenceDiagnostics.videoDurationSec, language)} · Tổng timeline: ${formatHumanDuration(sequenceDiagnostics.totalDurationSec, language)}`
+                            sequenceDiagnostics.videoDurationSec > 0 &&
+                            Math.abs(totalTimelineDuration - sequenceDiagnostics.videoDurationSec) > 0.2
+                              ? `Timeline: ${formatHumanDuration(totalTimelineDuration, language)} · Video chính: ${formatHumanDuration(sequenceDiagnostics.videoDurationSec, language)}`
                               : undefined
                           }
                         >
-                          Thời lượng: {formatHumanDuration(sequenceDiagnostics.videoDurationSec, language)}
+                          Thời lượng: {formatHumanDuration(totalTimelineDuration, language)}
                         </span>
                         <span>Tắt tiếng: {sequenceDiagnostics.mutedClipCount}</span>
                         <span>Đã vô hiệu: {sequenceDiagnostics.disabledClipCount}</span>

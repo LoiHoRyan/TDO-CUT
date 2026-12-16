@@ -148,6 +148,12 @@ import {
   MotifConfig,
 } from './utils/timelineEngine';
 import {
+  PreviewMode,
+  SourcePreviewMedia,
+  enterSourcePreviewSession,
+  exitSourcePreviewSession,
+} from './utils/previewScrubEngine';
+import {
   extractTimelineAudio16kHzMono,
   transcribeAudioSmart,
   translateSubtitlesBatch,
@@ -1351,6 +1357,43 @@ export default function App() {
 
   const [playheadSec, setPlayheadSec] = useState<number>(0.0);
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
+  const [previewMode, setPreviewMode] = useState<PreviewMode>('TIMELINE');
+  const [sourcePreviewMedia, setSourcePreviewMedia] = useState<SourcePreviewMedia | null>(null);
+  const isDraggingMediaCardRef = useRef<boolean>(false);
+  const exitSourcePreview = () => {
+    const next = exitSourcePreviewSession();
+    setPreviewMode(next.mode);
+    setSourcePreviewMedia(next.media);
+  };
+  useEffect(() => {
+    if (previewMode !== 'SOURCE') return;
+    const handleOutsideClick = (e: MouseEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (!target) return;
+      if (
+        target.closest('[data-resource-id]') ||
+        target.closest('[data-source-preview-stage]') ||
+        target.closest('[data-keep-source-preview]')
+      ) {
+        return;
+      }
+      exitSourcePreview();
+      if (!target.closest('[data-no-marquee="true"]')) {
+        setSelectedResourceIds([]);
+      }
+    };
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        exitSourcePreview();
+      }
+    };
+    document.addEventListener('mousedown', handleOutsideClick, true);
+    window.addEventListener('keydown', handleEsc, true);
+    return () => {
+      document.removeEventListener('mousedown', handleOutsideClick, true);
+      window.removeEventListener('keydown', handleEsc, true);
+    };
+  }, [previewMode]);
   const [monitorSpeed, setMonitorSpeed] = useState<number>(1);
   const monitorSpeedRef = useRef<number>(1);
   monitorSpeedRef.current = monitorSpeed;
@@ -9113,8 +9156,10 @@ export default function App() {
                                     data-resource-id={card.id}
                                     draggable={card.type !== 'folder'}
                                     onDragStart={(e) => {
+                                      isDraggingMediaCardRef.current = true;
                                       if (card.type === 'folder') {
                                         e.preventDefault();
+                                        isDraggingMediaCardRef.current = false;
                                         return;
                                       }
                                       const activeIds =
@@ -9154,7 +9199,14 @@ export default function App() {
                                       };
                                       writeTimelineDragPayload(e, payload);
                                     }}
+                                    onDragEnd={() => {
+                                      setTimeout(() => {
+                                        isDraggingMediaCardRef.current = false;
+                                      }, 60);
+                                    }}
                                     onClick={(e) => {
+                                      e.stopPropagation();
+                                      if (isDraggingMediaCardRef.current) return;
                                       setActiveZoneFocus('resource_pool');
                                       if (e.ctrlKey || e.metaKey || e.shiftKey) {
                                         setSelectedResourceIds((prev) =>
@@ -9162,8 +9214,27 @@ export default function App() {
                                             ? prev.filter((id) => id !== card.id)
                                             : [...prev, card.id]
                                         );
-                                      } else {
-                                        setSelectedResourceIds([card.id]);
+                                        return;
+                                      }
+                                      setSelectedResourceIds([card.id]);
+                                      if (card.type !== 'folder') {
+                                        setIsPlaying(false);
+                                        const session = enterSourcePreviewSession(
+                                          {
+                                            id: card.id,
+                                            name: card.name,
+                                            type: card.type,
+                                            mediaUrl: card.mediaUrl,
+                                            thumbnailUrl: card.thumbnailUrl,
+                                            gradient: card.gradient,
+                                            duration: card.duration,
+                                            mediaWidth: card.mediaWidth,
+                                            mediaHeight: card.mediaHeight,
+                                          },
+                                          Date.now()
+                                        );
+                                        setSourcePreviewMedia(session.media);
+                                        setPreviewMode(session.mode);
                                       }
                                     }}
                                     onDoubleClick={() => {
@@ -11654,7 +11725,13 @@ export default function App() {
                 globalAdjustments={globalAdjustments}
                 blurredPadding916={blurredPadding916}
                 antiDetectSpoof={antiDetect.spoofIphoneMeta}
-                onTogglePlay={handleTogglePlay}
+                previewMode={previewMode}
+                sourcePreviewMedia={sourcePreviewMedia}
+                onExitSourcePreview={exitSourcePreview}
+                onTogglePlay={() => {
+                  if (previewMode === 'SOURCE') exitSourcePreview();
+                  handleTogglePlay();
+                }}
                 onOpenTextEditor={(clipId) => {
                   setSelectedClipId(clipId);
                   setSelectedClipIds([clipId]);
@@ -14819,6 +14896,9 @@ export default function App() {
             onMouseDownCapture={() => {
               setActiveZoneFocus('timeline');
               setSelectedResourceIds([]);
+              if (previewMode === 'SOURCE') {
+                exitSourcePreview();
+              }
             }}
             className="flex-1 md:flex-[40] min-h-0 overflow-hidden"
           >

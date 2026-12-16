@@ -419,7 +419,180 @@ switch (args[0])
             Console.Error.WriteLine("Self-test failed: FFprobe args mismatch.");
             return 1;
         }
-        Console.WriteLine("TdoCutHost self-test OK (Validator + EDL + FCPXML + Inspect + Stabilize + Volume + Atempo + Stereo + Progress + PInvoke + Diff + ClauseBalancer + FFprobe).");
+
+        // 1) Verify TimecodeCalculator (NDF, 29.97 DF, rounding, duration formatting)
+        var ndf1800 = TimecodeCalculator.FramesToTimecode(1800, TimecodeRate.Fps30);
+        if (ndf1800.ToString() != "00:01:00:00" || TimecodeCalculator.TimecodeToFrames(ndf1800) != 1800)
+        {
+            Console.Error.WriteLine("Self-test failed: NDF 30fps timecode mismatch.");
+            return 1;
+        }
+        var df1799 = TimecodeCalculator.FramesToTimecode(1799, TimecodeRate.Fps2997Drop);
+        var df1800 = TimecodeCalculator.FramesToTimecode(1800, TimecodeRate.Fps2997Drop);
+        var df17982 = TimecodeCalculator.FramesToTimecode(17982, TimecodeRate.Fps2997Drop);
+        if (df1799.ToString() != "00:00:59;29" ||
+            df1800.ToString() != "00:01:00;02" ||
+            df17982.ToString() != "00:10:00;00" ||
+            TimecodeCalculator.TimecodeToFrames(df1800) != 1800 ||
+            TimecodeCalculator.TimecodeToFrames(df17982) != 17982)
+        {
+            Console.Error.WriteLine("Self-test failed: 29.97 DF timecode mismatch.");
+            return 1;
+        }
+        if (TimecodeCalculator.TryParseTimecode("00:01:00;00", TimecodeRate.Fps2997Drop, out _, out _))
+        {
+            Console.Error.WriteLine("Self-test failed: invalid dropped frame 00:01:00;00 should be rejected.");
+            return 1;
+        }
+        if (TimecodeCalculator.RoundSecondsToFrames(1.01, TimecodeRate.Fps30, TimecodeRoundingMode.Floor) != 30 ||
+            TimecodeCalculator.RoundSecondsToFrames(1.01, TimecodeRate.Fps30, TimecodeRoundingMode.Ceiling) != 31 ||
+            TimecodeCalculator.FormatDuration(3661.25, TimecodeDurationStyle.ClockWithMs) != "01:01:01.250")
+        {
+            Console.Error.WriteLine("Self-test failed: TimecodeCalculator rounding or duration format mismatch.");
+            return 1;
+        }
+
+        // 2) Verify SubtitleSerializer (SRT, WebVTT, bilingual ASS, validation & overlap sanitization)
+        var rawCues = new[]
+        {
+            new SubtitleCue(1, 0.0, 2.5, "Xin chao cac ban", "Hello everyone", "Host"),
+            new SubtitleCue(2, 2.0, 4.0, "Hom nay chung ta dung video", "Today we edit video", "Host")
+        };
+        var preIssues = SubtitleSerializer.ValidateCues(rawCues);
+        if (!preIssues.Any(i => i.Code == "TIMELINE_OVERLAP"))
+        {
+            Console.Error.WriteLine("Self-test failed: SubtitleSerializer did not detect cue overlap.");
+            return 1;
+        }
+        var sanitizedCues = SubtitleSerializer.SanitizeCues(rawCues);
+        if (SubtitleSerializer.ValidateCues(sanitizedCues).Count != 0 || sanitizedCues[0].EndTimeSec > sanitizedCues[1].StartTimeSec)
+        {
+            Console.Error.WriteLine("Self-test failed: SubtitleSerializer overlap sanitization failed.");
+            return 1;
+        }
+        var srtText = SubtitleSerializer.SerializeSrt(sanitizedCues, sanitize: false);
+        var srtParsed = SubtitleSerializer.ParseSrt(srtText);
+        var vttText = SubtitleSerializer.SerializeWebVtt(sanitizedCues, sanitize: false);
+        var vttParsed = SubtitleSerializer.ParseWebVtt(vttText);
+        var assText = SubtitleSerializer.SerializeAssBilingual(sanitizedCues, sanitize: false);
+        var assParsed = SubtitleSerializer.ParseAss(assText);
+        if (srtParsed.Count != 2 || srtParsed[0].SecondaryText != "Hello everyone" ||
+            vttParsed.Count != 2 || vttParsed[1].PrimaryText != "Hom nay chung ta dung video" ||
+            assParsed.Count != 2 || assParsed[0].SecondaryText != "Hello everyone" || assParsed[0].Speaker != "Host")
+        {
+            Console.Error.WriteLine("Self-test failed: SubtitleSerializer round-trip mismatch.");
+            return 1;
+        }
+
+        // 3) Verify MediaProbeParser (ffprobe JSON, rational FPS, pixel format, rotation matrix, HDR metadata)
+        var rationalOk = MediaProbeParser.ParseRational("30000/1001");
+        var rationalBad = MediaProbeParser.ParseRational("0/0");
+        if (!rationalOk.IsValid || rationalOk.Numerator != 30000 || rationalOk.Denominator != 1001 ||
+            Math.Abs(rationalOk.Value - 29.97002997) > 1e-6 || rationalBad.IsValid)
+        {
+            Console.Error.WriteLine("Self-test failed: MediaProbeParser rational FPS parse mismatch.");
+            return 1;
+        }
+        var sampleProbeJson = """
+            {
+              "format": { "format_name": "mov,mp4,m4a,3gp,3g2,mj2", "format_long_name": "QuickTime / MOV", "duration": "12.500", "size": "15728640", "bit_rate": "10066329" },
+              "streams": [
+                {
+                  "index": 0, "codec_type": "video", "codec_name": "hevc", "profile": "Main 10",
+                  "width": 3840, "height": 2160, "pix_fmt": "yuv420p10le",
+                  "r_frame_rate": "30000/1001", "avg_frame_rate": "30000/1001",
+                  "color_space": "bt2020nc", "color_transfer": "smpte2084", "color_primaries": "bt2020", "color_range": "tv",
+                  "side_data_list": [
+                    { "side_data_type": "Display Matrix", "rotation": -90 },
+                    { "side_data_type": "Content light level metadata", "max_content": 1000, "max_average": 400 }
+                  ]
+                },
+                {
+                  "index": 1, "codec_type": "audio", "codec_name": "aac",
+                  "sample_rate": "48000", "channels": 2, "channel_layout": "stereo", "sample_fmt": "fltp",
+                  "tags": { "language": "vi" }, "disposition": { "default": 1 }
+                }
+              ]
+            }
+            """;
+        var probed = MediaProbeParser.ParseFfprobeJson(sampleProbeJson);
+        if (probed.PrimaryVideo is null || probed.PrimaryAudio is null ||
+            probed.PrimaryVideo.Rotation.AngleDegrees != 270 ||
+            !probed.PrimaryVideo.Rotation.IsRotated90Or270 ||
+            probed.PrimaryVideo.DisplayWidth != 2160 ||
+            probed.PrimaryVideo.DisplayHeight != 3840 ||
+            !probed.PrimaryVideo.Hdr.IsHdr ||
+            probed.PrimaryVideo.Hdr.Format != "HDR10" ||
+            probed.PrimaryVideo.Hdr.BitDepth != 10 ||
+            probed.PrimaryVideo.Hdr.MaxContentLightLevel != 1000 ||
+            probed.PrimaryAudio.SampleRateHz != 48000 ||
+            probed.PrimaryAudio.Language != "vi")
+        {
+            Console.Error.WriteLine("Self-test failed: MediaProbeParser stream/rotation/HDR mismatch.");
+            return 1;
+        }
+
+        // 4) Verify RenderPresetCatalog (5 platform presets + validation + FFmpeg args)
+        var allPresets = RenderPresetCatalog.GetAllPresets();
+        if (allPresets.Count < 5 || allPresets.Any(p => !RenderPresetCatalog.ValidatePreset(p).IsValid))
+        {
+            Console.Error.WriteLine("Self-test failed: RenderPresetCatalog built-in presets validation failed.");
+            return 1;
+        }
+        var proResPreset = RenderPresetCatalog.GetByPlatform(DeliveryPlatform.ArchiveProRes);
+        var invalidProRes = proResPreset with { Container = "mp4", GopSizeFrames = 30 };
+        var invalidPresetCheck = RenderPresetCatalog.ValidatePreset(invalidProRes);
+        if (invalidPresetCheck.IsValid || !invalidPresetCheck.Issues.Any(i => i.Code == "CONTAINER_CODEC_MISMATCH"))
+        {
+            Console.Error.WriteLine("Self-test failed: RenderPresetCatalog failed to flag invalid ProRes container.");
+            return 1;
+        }
+        var tiktokArgs = RenderPresetCatalog.BuildFfmpegArgs(
+            RenderPresetCatalog.GetByPlatform(DeliveryPlatform.TikTokShortsVertical),
+            "in.mp4",
+            "tiktok.mp4");
+        if (!tiktokArgs.Contains("+faststart") || !tiktokArgs.Contains("libx264"))
+        {
+            Console.Error.WriteLine("Self-test failed: RenderPresetCatalog FFmpeg args mismatch.");
+            return 1;
+        }
+
+        // 5) Verify TimelineAuditReport (Track 0 gaps/overlaps, out-of-range trims, muted primary dialog, JSON summary)
+        var auditProject = new TdoProjectDocument
+        {
+            Id = "audit1",
+            Name = "AuditSample",
+            AspectRatio = "16:9",
+            Clips = new List<TdoClipRecord>
+            {
+                new() { Id = "c1", Name = "Intro.mp4", FilePath = "C:/media/intro.mp4", TrackIndex = 0, StartTime = 0.0, Duration = 2.0, SourceIn = 0.0, Speed = 1.0, Volume = 0 },
+                new() { Id = "c2", Name = "Body.mp4", FilePath = "C:/media/body.mp4", TrackIndex = 0, StartTime = 3.5, Duration = 3.0, SourceIn = 8.0, Speed = 1.0, Volume = 100 },
+                new() { Id = "c3", Name = "Outro.mp4", FilePath = "C:/media/outro.mp4", TrackIndex = 0, StartTime = 5.5, Duration = 2.0, SourceIn = 0.0, Speed = 1.0, Volume = 100 }
+            }
+        };
+        var sourceDurations = new Dictionary<string, double>
+        {
+            ["C:/media/intro.mp4"] = 10.0,
+            ["C:/media/body.mp4"] = 10.0,
+            ["C:/media/outro.mp4"] = 10.0
+        };
+        var auditSummary = TimelineAuditReport.Audit(auditProject, sourceDurations);
+        var auditJson = TimelineAuditReport.SerializeSummaryJson(auditSummary);
+        using (var auditDoc = JsonDocument.Parse(auditJson))
+        {
+            var root = auditDoc.RootElement;
+            if (root.GetProperty("status").GetString() != "fail" ||
+                root.GetProperty("track0GapCount").GetInt32() != 1 ||
+                root.GetProperty("track0OverlapCount").GetInt32() != 1 ||
+                root.GetProperty("outOfRangeTrimCount").GetInt32() != 1 ||
+                root.GetProperty("mutedPrimaryDialogCount").GetInt32() != 1)
+            {
+                Console.Error.WriteLine("Self-test failed: TimelineAuditReport JSON summary mismatch.");
+                return 1;
+            }
+        }
+
+        Console.WriteLine("TdoCutHost self-test OK (Validator + EDL + FCPXML + Inspect + Stabilize + Volume + Atempo + Stereo + Progress + PInvoke + Diff + ClauseBalancer + FFprobe + Timecode + Subtitle + MediaProbe + RenderPreset + TimelineAudit).");
         return 0;
     }
 

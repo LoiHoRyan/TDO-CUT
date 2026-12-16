@@ -4,7 +4,13 @@
 #include <iostream>
 #include <vector>
 
+#include "tdocut_chroma_key.hpp"
+#include "tdocut_color_spaces.hpp"
 #include "tdocut_core_engine.hpp"
+#include "tdocut_keyframe_math.hpp"
+#include "tdocut_timecode.hpp"
+#include "tdocut_transition_blend.hpp"
+#include "tdocut_waveform_peaks.hpp"
 
 #define TDO_CHECK(cond)                                                          \
   do {                                                                           \
@@ -133,6 +139,200 @@ int main() {
   const uint64_t h1 = CoreEngine_ComputeClipHash64("c1", 0, 0.0, 4.0, 1.0, 100.0);
   const uint64_t h2 = CoreEngine_ComputeClipHash64("c1", 0, 0.0, 4.5, 1.0, 100.0);
   TDO_CHECK(h1 != h2);
+
+  // 1) Timecode SMPTE (24/25/29.97 DF/30/50/60) & sample alignment
+  {
+    using namespace tdocut::timecode;
+    TDO_CHECK(format_timecode(0, TimecodeRate::Fps24) == "00:00:00:00");
+    TDO_CHECK(format_timecode(25, TimecodeRate::Fps25) == "00:00:01:00");
+    TDO_CHECK(format_timecode(60, TimecodeRate::Fps60) == "00:00:01:00");
+    TDO_CHECK(format_timecode(1799, TimecodeRate::Fps29_97_DF) == "00:00:59;29");
+    TDO_CHECK(format_timecode(1800, TimecodeRate::Fps29_97_DF) == "00:01:00;02");
+    TDO_CHECK(format_timecode(17981, TimecodeRate::Fps29_97_DF) == "00:09:59;29");
+    TDO_CHECK(format_timecode(17982, TimecodeRate::Fps29_97_DF) == "00:10:00;00");
+
+    const auto parsedDf = parse_timecode("00:01:00;02", TimecodeRate::Fps29_97_DF);
+    TDO_CHECK(parsedDf.has_value());
+    TDO_CHECK(smpte_to_frame(*parsedDf, TimecodeRate::Fps29_97_DF) == 1800);
+    TDO_CHECK(!parse_timecode("00:01:00;00", TimecodeRate::Fps29_97_DF).has_value());
+
+    const int64_t us24 = frames_to_microseconds(24, TimecodeRate::Fps24);
+    TDO_CHECK(us24 == 1'000'000LL);
+    TDO_CHECK(microseconds_to_frames(us24, TimecodeRate::Fps24) == 24);
+    TDO_CHECK(std::abs(frames_to_seconds(50, TimecodeRate::Fps50) - 1.0) < 1e-9);
+    TDO_CHECK(seconds_to_frames(2.0, TimecodeRate::Fps30) == 60);
+    TDO_CHECK(samples_in_video_frame(0, TimecodeRate::Fps24, 48000) == 2000);
+    const int64_t dfSamples = samples_in_video_frame(0, TimecodeRate::Fps29_97_DF, 48000);
+    TDO_CHECK(dfSamples == 1601 || dfSamples == 1602);
+    TDO_CHECK(snap_sample_to_frame_boundary(2010, TimecodeRate::Fps24, 48000) == 2000);
+  }
+
+  // 2) Keyframe math (CubicBezier, Hermite, Spring, EaseInOut, KeyframeTrack)
+  {
+    using namespace tdocut::keyframe;
+    const CubicBezierControl clampedBezier = CubicBezierControl{-0.4, 0.2, 1.5, 0.8}.clamped();
+    TDO_CHECK(clampedBezier.x1 == 0.0 && clampedBezier.x2 == 1.0);
+    TDO_CHECK(std::abs(eval_cubic_bezier(0.5, CubicBezierControl{0.25, 0.25, 0.75, 0.75}) - 0.5) < 1e-5);
+    TDO_CHECK(std::abs(eval_ease_in_out(0.5) - 0.5) < 1e-9);
+    TDO_CHECK(eval_ease_in_out(0.25) < 0.25 && eval_ease_in_out(0.75) > 0.75);
+    TDO_CHECK(std::abs(eval_hermite(10.0, 0.0, 20.0, 0.0, 0.5) - 15.0) < 1e-9);
+    TDO_CHECK(eval_spring_eased(0.0, 1.0, SpringParams{}) == 0.0);
+    TDO_CHECK(eval_spring_eased(1.0, 1.0, SpringParams{}) == 1.0);
+    TDO_CHECK(eval_spring_response(0.25, SpringParams{220.0, 10.0, 1.0, 0.0}) > 0.5);
+
+    KeyframeTrack track;
+    track.insert_or_assign(Keyframe{2.0, 100.0, InterpMode::EaseInOut});
+    track.insert_or_assign(Keyframe{0.0, 0.0, InterpMode::CubicBezier, CubicBezierControl{0.42, 0.0, 0.58, 1.0}});
+    track.insert_or_assign(Keyframe{4.0, 200.0, InterpMode::Spring});
+    TDO_CHECK(track.size() == 3);
+    TDO_CHECK(std::abs(track.evaluate(-1.0) - 0.0) < 1e-9);
+    TDO_CHECK(std::abs(track.evaluate(1.0) - 50.0) < 1e-4);
+    TDO_CHECK(track.evaluate_clamped(3.0, 0.0, 150.0) <= 150.0);
+  }
+
+  // 3) Pixel transition blend kernels (RGBA8 & float32)
+  {
+    using namespace tdocut::transition;
+    constexpr int kW = 8;
+    constexpr int kH = 4;
+    std::vector<uint8_t> srcA(kW * kH * 4, 0);
+    std::vector<uint8_t> srcB(kW * kH * 4, 0);
+    std::vector<uint8_t> dst(kW * kH * 4, 0);
+    for (std::size_t i = 0; i < srcA.size(); i += 4) {
+      srcA[i] = 20;
+      srcA[i + 1] = 40;
+      srcA[i + 2] = 60;
+      srcA[i + 3] = 255;
+      srcB[i] = 220;
+      srcB[i + 1] = 200;
+      srcB[i + 2] = 180;
+      srcB[i + 3] = 255;
+    }
+
+    TransitionParams tp{};
+    tp.kind = TransitionKind::Crossfade;
+    tp.progress = 0.5;
+    TDO_CHECK(apply_transition_rgba8(srcA.data(), srcB.data(), dst.data(), kW, kH, tp));
+    TDO_CHECK(dst[0] == 120 && dst[1] == 120 && dst[2] == 120);
+
+    tp.kind = TransitionKind::AdditiveFlash;
+    tp.flash_intensity = 0.5;
+    TDO_CHECK(apply_transition_rgba8(srcA.data(), srcB.data(), dst.data(), kW, kH, tp));
+    TDO_CHECK(dst[0] > 180);
+
+    tp.kind = TransitionKind::WipeHorizontal;
+    tp.softness = 0.05;
+    TDO_CHECK(apply_transition_rgba8(srcA.data(), srcB.data(), dst.data(), kW, kH, tp));
+    TDO_CHECK(dst[0] > 200 && dst[(kW - 1) * 4] < 40);
+
+    tp.kind = TransitionKind::RadialIris;
+    TDO_CHECK(apply_transition_rgba8(srcA.data(), srcB.data(), dst.data(), kW, kH, tp));
+    TDO_CHECK(dst[(2 * kW + 4) * 4] > dst[0]);
+
+    tp.kind = TransitionKind::ZoomBlurMix;
+    std::vector<float> fA(kW * kH * 4, 0.2F);
+    std::vector<float> fB(kW * kH * 4, 0.8F);
+    std::vector<float> fDst(kW * kH * 4, 0.0F);
+    TDO_CHECK(apply_transition_f32(fA.data(), fB.data(), fDst.data(), kW, kH, tp));
+    TDO_CHECK(std::abs(fDst[0] - 0.5F) < 1e-4F);
+  }
+
+  // 4) YCbCr chroma key, matte feathering & spill suppression
+  {
+    using namespace tdocut::chroma;
+    const YCbCrSample greenKey = rgb_u8_to_ycbcr_rec709(0, 255, 0);
+    const YCbCrSample greenSample = rgb_u8_to_ycbcr_rec709(25, 220, 30);
+    const YCbCrSample skinSample = rgb_u8_to_ycbcr_rec709(210, 155, 130);
+    TDO_CHECK(eval_chroma_distance(greenSample, greenKey) < eval_chroma_distance(skinSample, greenKey));
+    TDO_CHECK(eval_matte_alpha(0.10, 0.20, 0.10) == 0.0);
+    TDO_CHECK(eval_matte_alpha(0.35, 0.20, 0.10) == 1.0);
+
+    double sr = 0.3, sg = 0.85, sb = 0.3;
+    suppress_spill_rgb(sr, sg, sb, KeyScreenColor::Green, 1.0);
+    TDO_CHECK(std::abs(sg - 0.3) < 1e-6);
+
+    std::vector<uint8_t> ckBuf(4 * 4 * 4, 0);
+    for (int y = 0; y < 4; ++y) {
+      for (int x = 0; x < 4; ++x) {
+        const std::size_t off = static_cast<std::size_t>(y * 4 + x) * 4;
+        if (x < 2) {
+          ckBuf[off] = 15;
+          ckBuf[off + 1] = 230;
+          ckBuf[off + 2] = 20;
+        } else {
+          ckBuf[off] = 200;
+          ckBuf[off + 1] = 140;
+          ckBuf[off + 2] = 120;
+        }
+        ckBuf[off + 3] = 255;
+      }
+    }
+    ChromaKeyConfig cfg{};
+    cfg.screen = KeyScreenColor::Green;
+    TDO_CHECK(apply_chroma_key_rgba(ckBuf.data(), 4, 4, cfg));
+    TDO_CHECK(ckBuf[3] == 0);
+    TDO_CHECK(ckBuf[(0 * 4 + 3) * 4 + 3] == 255);
+  }
+
+  // 5) Color spaces (sRGB/Rec.709/Rec.2020), lift/gamma/gain & highlight roll-off
+  {
+    using namespace tdocut::color;
+    const double srgbLin = srgb_to_linear(0.5);
+    TDO_CHECK(std::abs(linear_to_srgb(srgbLin) - 0.5) < 1e-9);
+    const double r709Lin = rec709_to_linear(0.5);
+    TDO_CHECK(std::abs(linear_to_rec709(r709Lin) - 0.5) < 1e-9);
+    const double r2020Lin = rec2020_to_linear(0.5);
+    TDO_CHECK(std::abs(linear_to_rec2020(r2020Lin) - 0.5) < 1e-9);
+
+    const Rgb3 c709{0.4, 0.25, 0.1};
+    const Rgb3 back709 = rec2020_linear_to_rec709_linear(rec709_linear_to_rec2020_linear(c709));
+    TDO_CHECK(std::abs(back709.r - c709.r) < 1e-4 && std::abs(back709.b - c709.b) < 1e-4);
+
+    TDO_CHECK(std::abs(apply_highlight_rolloff(0.5, 0.75, 1.0) - 0.5) < 1e-9);
+    TDO_CHECK(apply_highlight_rolloff(4.0, 0.75, 1.0) < 1.0);
+
+    LiftGammaGain lgg{};
+    lgg.lift = {0.05, 0.0, 0.0};
+    lgg.gamma = {1.0, 1.2, 1.0};
+    lgg.gain = {1.1, 1.0, 0.9};
+    const Rgb3 graded = apply_lift_gamma_gain(Rgb3{0.5, 0.5, 0.5}, lgg);
+    TDO_CHECK(graded.r > graded.b);
+
+    std::vector<uint8_t> gradePixels{128, 128, 128, 255};
+    TDO_CHECK(apply_grade_rgba8(gradePixels.data(), 1, lgg));
+    TDO_CHECK(gradePixels[0] > gradePixels[2]);
+  }
+
+  // 6) Waveform peak downsampler, dBFS, silence & transient detectors
+  {
+    using namespace tdocut::waveform;
+    TDO_CHECK(std::abs(linear_to_dbfs(0.5) - (-6.0205999)) < 1e-3);
+    TDO_CHECK(linear_to_dbfs(0.0) == kSilenceDbfs);
+    TDO_CHECK(std::abs(dbfs_to_linear(-6.0205999) - 0.5) < 1e-4);
+
+    // 1.0 second @ 8000 Hz mono: 0.5s silence, then impulse transient at 0.5s, then steady tone
+    constexpr double kSr = 8000.0;
+    std::vector<float> audio(8000, 0.0F);
+    for (std::size_t i = 4000; i < 4064; ++i) {
+      audio[i] = 0.9F;
+    }
+    for (std::size_t i = 4064; i < 8000; ++i) {
+      audio[i] = 0.25F * std::sin(2.0F * 3.14159265F * 440.0F * static_cast<float>(i) / 8000.0F);
+    }
+
+    const auto bins = downsample_peaks(audio.data(), audio.size(), 1, 8, 0);
+    TDO_CHECK(bins.size() == 8);
+    TDO_CHECK(bins[0].peak_abs < 1e-6F);
+    TDO_CHECK(std::abs(bins[4].max_val - 0.9F) < 1e-4F);
+
+    const auto silences = detect_silence_segments(audio.data(), audio.size(), 1, kSr);
+    TDO_CHECK(silences.size() == 1);
+    TDO_CHECK(silences[0].start_frame == 0 && silences[0].end_sec >= 0.45);
+
+    const auto transients = detect_transients(audio.data(), audio.size(), 1, kSr);
+    TDO_CHECK(!transients.empty());
+    TDO_CHECK(transients[0].frame_index >= 3950 && transients[0].frame_index <= 4100);
+  }
 
   std::cout << "tdocut_cpp_selftest passed all assertions.\n";
   return 0;

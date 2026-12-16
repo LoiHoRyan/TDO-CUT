@@ -8,6 +8,14 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 add_library(tdocut_core_engine SHARED
   tdocut_core_engine.cpp
   tdocut_core_engine.hpp
+  tdocut_audio_dsp.hpp
+  tdocut_lut_loader.hpp
+  tdocut_timecode.hpp
+  tdocut_keyframe_math.hpp
+  tdocut_transition_blend.hpp
+  tdocut_chroma_key.hpp
+  tdocut_color_spaces.hpp
+  tdocut_waveform_peaks.hpp
 )
 
 target_include_directories(tdocut_core_engine PUBLIC
@@ -18,6 +26,14 @@ add_executable(tdocut_cpp_selftest
   tdocut_cpp_selftest.cpp
   tdocut_core_engine.cpp
   tdocut_core_engine.hpp
+  tdocut_audio_dsp.hpp
+  tdocut_lut_loader.hpp
+  tdocut_timecode.hpp
+  tdocut_keyframe_math.hpp
+  tdocut_transition_blend.hpp
+  tdocut_chroma_key.hpp
+  tdocut_color_spaces.hpp
+  tdocut_waveform_peaks.hpp
 )
 
 target_include_directories(tdocut_cpp_selftest PRIVATE

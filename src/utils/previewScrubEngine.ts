@@ -183,3 +183,29 @@ export function selectVideoDrawableCandidate(opts: {
   if (opts.hasFallbackThumb) return 'fallback_thumb';
   return 'none';
 }
+
+/**
+ * Resolves selected items strictly in the user's click order (`1 -> 2 -> 3...`),
+ * rather than re-sorting by source grid position.
+ */
+export function orderItemsBySelectionSequence<T extends { id: string }>(
+  orderedIds: string[],
+  items: T[]
+): T[] {
+  if (!orderedIds.length || !items.length) return [];
+  const byId = new Map<string, T>();
+  for (const item of items) {
+    byId.set(item.id, item);
+  }
+  const seen = new Set<string>();
+  const ordered: T[] = [];
+  for (const id of orderedIds) {
+    if (seen.has(id)) continue;
+    const match = byId.get(id);
+    if (match) {
+      seen.add(id);
+      ordered.push(match);
+    }
+  }
+  return ordered;
+}

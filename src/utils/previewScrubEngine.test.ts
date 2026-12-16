@@ -6,6 +6,7 @@ import {
   enterSourcePreviewSession,
   exitSourcePreviewSession,
   selectVideoDrawableCandidate,
+  orderItemsBySelectionSequence,
 } from './previewScrubEngine';
 
 test('computeSafeVideoSeekTarget clamps near end-of-video to avoid EOF decoder stall', () => {
@@ -110,4 +111,22 @@ test('enterSourcePreviewSession and exitSourcePreviewSession handle replay nonce
   );
   assert.equal(replayClick.mode, 'SOURCE');
   assert.equal(replayClick.media?.triggerNonce, 2050);
+});
+
+test('orderItemsBySelectionSequence preserves 1->2->3 click order across grid items', () => {
+  const grid = [
+    { id: 'v1', name: 'Clip 1' },
+    { id: 'v2', name: 'Clip 2' },
+    { id: 'v3', name: 'Clip 3' },
+  ];
+  const ordered = orderItemsBySelectionSequence(['v3', 'v1', 'v2'], grid);
+  assert.deepEqual(
+    ordered.map((c) => c.id),
+    ['v3', 'v1', 'v2']
+  );
+  // Ignores stale/missing IDs and deduplicates
+  assert.deepEqual(
+    orderItemsBySelectionSequence(['v2', 'missing', 'v2', 'v1'], grid).map((c) => c.id),
+    ['v2', 'v1']
+  );
 });

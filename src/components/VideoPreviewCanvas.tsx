@@ -478,14 +478,17 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
     preservePitch: true,
   });
   const prevPlayheadSecRef = useRef<number>(playheadSec);
+  const [isEditingTimecode, setIsEditingTimecode] = useState(false);
+  const [timecodeInputVal, setTimecodeInputVal] = useState('');
 
   useEffect(() => {
-    if (!showZoomMenu && !showQualityMenu && !showRatioMenu && !showPlayerMenu) return;
+    if (!showZoomMenu && !showQualityMenu && !showRatioMenu && !showPlayerMenu && !canvasContextMenu && !isEditingTimecode) return;
     const closeAllPopovers = () => {
       setShowZoomMenu(false);
       setShowQualityMenu(false);
       setShowRatioMenu(false);
       setShowPlayerMenu(false);
+      setCanvasContextMenu(null);
     };
     const handlePointerDown = (e: MouseEvent | TouchEvent) => {
       const target = e.target as Node | null;
@@ -500,18 +503,21 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
     };
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
         closeAllPopovers();
+        setIsEditingTimecode(false);
       }
     };
     document.addEventListener('mousedown', handlePointerDown, true);
     document.addEventListener('touchstart', handlePointerDown, true);
-    window.addEventListener('keydown', handleKeyDown);
+    window.addEventListener('keydown', handleKeyDown, true);
     return () => {
       document.removeEventListener('mousedown', handlePointerDown, true);
       document.removeEventListener('touchstart', handlePointerDown, true);
-      window.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('keydown', handleKeyDown, true);
     };
-  }, [showZoomMenu, showQualityMenu, showRatioMenu, showPlayerMenu]);
+  }, [showZoomMenu, showQualityMenu, showRatioMenu, showPlayerMenu, canvasContextMenu, isEditingTimecode]);
   const [shuttleHudText, setShuttleHudText] = useState<string | null>(null);
   const shuttleHudTimerRef = useRef<number | null>(null);
   const flashShuttleHud = (label: string) => {
@@ -659,10 +665,6 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
       window.removeEventListener('touchstart', handleOutsidePointer, true);
     };
   }, [showCanvasBoundingBox]);
-
-  // Timecode Inline Input State (Page 44)
-  const [isEditingTimecode, setIsEditingTimecode] = useState(false);
-  const [timecodeInputVal, setTimecodeInputVal] = useState('');
 
   // Observe stage container size to lock exact aspect ratio without stretching on maximize/fullscreen
   useEffect(() => {
@@ -1891,16 +1893,34 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
     } else {
       ctx.fillStyle = '#090B10';
       ctx.fillRect(0, 0, w, h);
-      ctx.fillStyle = '#52525B';
-      ctx.font = `500 ${Math.max(12, Math.round(16 * dpiScale))}px "Plus Jakarta Sans", sans-serif`;
-      ctx.textAlign = 'center';
-      ctx.fillText(
-        language === 'en'
-          ? 'TDO CUT — Import media or drag items onto the Timeline'
-          : 'TDO CUT — Nhập video hoặc bấm + trên thẻ Media để đưa xuống Timeline',
-        w / 2,
-        h / 2
-      );
+      if (!exportDimensionsOverride) {
+        const hasAnyClips = (allClips || []).length > 0;
+        ctx.fillStyle = '#A1A1AA';
+        ctx.font = `600 ${Math.max(12, Math.round(16 * dpiScale))}px "Plus Jakarta Sans", sans-serif`;
+        ctx.textAlign = 'center';
+        ctx.fillText(
+          hasAnyClips
+            ? language === 'en'
+              ? 'Timeline Gap — Move Playhead to Preview'
+              : 'Khoảng trống trên dòng thời gian'
+            : language === 'en'
+            ? 'TDO CUT — No Clips Yet. Import or Drag Media to Timeline'
+            : 'TDO CUT — Chưa có clip. Nhập video hoặc bấm + để đưa xuống Timeline',
+          w / 2,
+          hasAnyClips ? h / 2 : h / 2 - Math.round(10 * dpiScale)
+        );
+        if (!hasAnyClips) {
+          ctx.fillStyle = '#71717A';
+          ctx.font = `500 ${Math.max(10, Math.round(12 * dpiScale))}px "Plus Jakarta Sans", sans-serif`;
+          ctx.fillText(
+            language === 'en'
+              ? 'Supports MP4, MOV, WebM, Images & Audio'
+              : 'Hỗ trợ kéo thả video, hình ảnh và tệp âm thanh',
+            w / 2,
+            h / 2 + Math.round(14 * dpiScale)
+          );
+        }
+      }
       }
 
       // Save rendered video background into offscreen cache so dragging Text/PIP is instantaneous
@@ -3595,18 +3615,26 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
             <button
               type="button"
               onClick={() => setShowPlayerMenu((v) => !v)}
+              aria-haspopup="menu"
+              aria-expanded={showPlayerMenu}
+              aria-label={language === 'en' ? 'Player options menu' : 'Mở menu tùy chọn màn hình Player'}
               title="Menu Màn hình Player (≡)"
-              className="p-1 text-[#8E8E93] hover:text-white rounded cursor-pointer"
+              className="p-1 text-[#A1A1AA] hover:text-white rounded cursor-pointer"
             >
               <Menu className="w-3.5 h-3.5" />
             </button>
           </div>
 
-          {/* CapCut PC Player ≡ Dropdown Menu */}
+          {/* Player Dropdown Menu */}
           {showPlayerMenu && (
-            <div className="absolute top-7 right-2 z-40 w-60 bg-[#1F212A] border border-[#363948] rounded-md shadow-2xl py-1 text-xs text-[#E4E4E7]">
+            <div
+              role="menu"
+              aria-label={language === 'en' ? 'Player Display Options' : 'Tùy chọn hiển thị Player'}
+              className="absolute top-7 right-2 z-40 w-60 bg-[#1F212A] border border-[#363948] rounded-md shadow-2xl py-1 text-xs text-[#E4E4E7]"
+            >
               <button
                 type="button"
+                role="menuitem"
                 onClick={() => {
                   handleCaptureStillFrame();
                   setShowPlayerMenu(false);
@@ -3618,6 +3646,8 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
               </button>
               <button
                 type="button"
+                role="menuitemcheckbox"
+                aria-checked={showScopes}
                 onClick={() => {
                   setShowScopes((s) => !s);
                   setShowPlayerMenu(false);
@@ -3632,6 +3662,8 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
               </button>
               <button
                 type="button"
+                role="menuitemcheckbox"
+                aria-checked={showSafeArea}
                 onClick={() => {
                   setShowSafeArea((s) => !s);
                   setShowPlayerMenu(false);
@@ -3646,6 +3678,8 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
               </button>
               <button
                 type="button"
+                role="menuitemcheckbox"
+                aria-checked={showGridOverlay}
                 onClick={() => {
                   setShowGridOverlay((g) => !g);
                   setShowPlayerMenu(false);
@@ -3660,6 +3694,8 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
               </button>
               <button
                 type="button"
+                role="menuitemcheckbox"
+                aria-checked={showBeforeAfterSplit}
                 onClick={() => {
                   setShowBeforeAfterSplit((b) => !b);
                   setShowPlayerMenu(false);
@@ -3713,6 +3749,8 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
         {/* Right-Click Context Menu on Video Canvas */}
         {canvasContextMenu && (
           <div
+            role="menu"
+            aria-label={language === 'en' ? 'Preview Canvas Context Menu' : 'Menu ngữ cảnh khung xem trước'}
             onMouseDown={(e) => e.stopPropagation()}
             style={{ left: `${canvasContextMenu.x}px`, top: `${canvasContextMenu.y}px` }}
             className="absolute z-50 w-56 bg-[#1C1D24]/95 backdrop-blur-md border border-[#383A48] rounded-md shadow-2xl py-1 text-[11px] text-[#E4E4E7]"
@@ -3870,6 +3908,7 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
           <button
             type="button"
             onClick={() => setPlayerZoom('fit')}
+            aria-label={language === 'en' ? 'Reset preview zoom to Fit' : 'Đặt lại thu phóng về vừa khung'}
             title="Nhấn để trả về vừa khung (Fit)"
             className="absolute top-3 right-3 z-30 px-2 py-1 rounded bg-black/80 hover:bg-[#00CAE0]/20 border border-[#00CAE0]/50 text-[10px] font-mono text-[#00CAE0] cursor-pointer shadow-md"
           >
@@ -4339,13 +4378,18 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
 
       {/* Bottom Transport & Timecode Bar */}
       {!hideBottomControls && (
-        <div className="flex items-center justify-between px-3 h-10 bg-[#15161A] border-t border-[#24262C] shrink-0 relative select-none">
+        <div
+          role="region"
+          aria-label={language === 'en' ? 'Preview Transport Controls' : 'Điều khiển phát và tỷ lệ màn hình'}
+          className="flex items-center justify-between px-3 h-10 bg-[#15161A] border-t border-[#24262C] shrink-0 relative select-none"
+        >
         {/* Left: Double-click Editable Timecode */}
         <div className="flex items-center gap-1.5 font-mono text-xs tracking-tight whitespace-nowrap">
           {isEditingTimecode ? (
             <input
               type="text"
               autoFocus
+              aria-label={language === 'en' ? 'Jump to timecode (HH:MM:SS:FF)' : 'Nhập mốc thời gian nhảy tới (HH:MM:SS:FF)'}
               value={timecodeInputVal}
               onChange={(e) => setTimecodeInputVal(e.target.value)}
               placeholder="HH:MM:SS:FF"
@@ -4356,8 +4400,14 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
               }}
               onKeyDown={(e) => {
                 if (e.key === 'Enter') {
+                  e.preventDefault();
+                  e.stopPropagation();
                   const parsed = parseTimecodeInput(timecodeInputVal, fps);
                   if (parsed !== null) seekPlayheadTo(parsed);
+                  setIsEditingTimecode(false);
+                } else if (e.key === 'Escape') {
+                  e.preventDefault();
+                  e.stopPropagation();
                   setIsEditingTimecode(false);
                 }
               }}
@@ -4365,18 +4415,33 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
             />
           ) : (
             <span
+              tabIndex={0}
+              role="button"
+              aria-label={
+                language === 'en'
+                  ? `Current timecode ${formatTimecode(playheadSec, fps)}, double click or press Enter to edit`
+                  : `Thời gian hiện tại ${formatTimecode(playheadSec, fps)}, nhấp đúp hoặc nhấn Enter để nhập mốc thời gian`
+              }
               onDoubleClick={() => {
                 setTimecodeInputVal(formatTimecode(playheadSec, fps));
                 setIsEditingTimecode(true);
               }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setTimecodeInputVal(formatTimecode(playheadSec, fps));
+                  setIsEditingTimecode(true);
+                }
+              }}
               title="Nhấp đúp để gõ số giây / Timecode nhảy đến vị trí bất kỳ"
-              className="text-[#00CAE0] font-semibold cursor-pointer hover:underline"
+              className="text-[#00CAE0] font-semibold cursor-pointer hover:underline focus:outline-none focus:ring-1 focus:ring-[#00CAE0] rounded px-0.5"
             >
               {formatTimecode(playheadSec, fps)}
             </span>
           )}
-          <span className="text-[#4B5563]">/</span>
-          <span className="text-[#9CA3AF]">
+          <span className="text-[#6B7280]">/</span>
+          <span className="text-[#A1A1AA]">
             {formatTimecode(totalDurationSec, fps)}
           </span>
         </div>
@@ -4389,14 +4454,25 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
               onStepFrame(-1);
               flashShuttleHud('« -1 Frame');
             }}
+            aria-label={language === 'en' ? 'Step backward 1 frame (Left / J)' : 'Lùi 1 khung hình (Phím Trái / J)'}
             title="Lùi 1 khung hình (Phím Trái / J)"
-            className="p-1.5 text-[#9CA3AF] hover:text-white hover:bg-[#252830] rounded transition-colors cursor-pointer"
+            className="p-1.5 text-[#A1A1AA] hover:text-white hover:bg-[#252830] rounded transition-colors cursor-pointer"
           >
             <SkipBack className="w-3.5 h-3.5" />
           </button>
           <button
             type="button"
             onClick={onTogglePlay}
+            aria-pressed={isPlaying}
+            aria-label={
+              isPlaying
+                ? language === 'en'
+                  ? 'Pause Preview (Space / K)'
+                  : 'Tạm dừng phát (Space / K)'
+                : language === 'en'
+                ? 'Play Preview (Space / K)'
+                : 'Phát xem trước (Space / K)'
+            }
             title={isPlaying ? 'Tạm dừng (Space / K)' : 'Phát (Space / K)'}
             className={`p-2 rounded-full transition-all cursor-pointer shadow-xs ${
               isPlaying
@@ -4416,8 +4492,9 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
               onStepFrame(1);
               flashShuttleHud('+1 Frame »');
             }}
+            aria-label={language === 'en' ? 'Step forward 1 frame (Right / L)' : 'Tiến 1 khung hình (Phím Phải / L)'}
             title="Tiến 1 khung hình (Phím Phải / L)"
-            className="p-1.5 text-[#9CA3AF] hover:text-white hover:bg-[#252830] rounded transition-colors cursor-pointer"
+            className="p-1.5 text-[#A1A1AA] hover:text-white hover:bg-[#252830] rounded transition-colors cursor-pointer"
           >
             <SkipForward className="w-3.5 h-3.5" />
           </button>
@@ -4436,11 +4513,16 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
               onPlaybackRateChange?.(next);
               flashShuttleHud(`Monitor ${next}x`);
             }}
+            aria-label={
+              language === 'en'
+                ? `Preview playback speed ${monitorSpeed}x`
+                : `Tốc độ xem thử trên Player hiện tại ${monitorSpeed}x`
+            }
             title="Tốc độ xem thử trên Player (0.5x / 1x / 1.5x / 2x - không làm đổi dữ liệu clip)"
             className={`px-1.5 py-0.5 text-[10px] font-mono font-semibold rounded border cursor-pointer transition-colors ${
               Math.abs(monitorSpeed - 1) > 0.01
                 ? 'bg-[#00CAE0]/20 border-[#00CAE0] text-[#00CAE0]'
-                : 'bg-[#1C1D22] border-[#2A2C34] text-[#9CA3AF] hover:text-white'
+                : 'bg-[#1C1D22] border-[#2A2C34] text-[#A1A1AA] hover:text-white'
             }`}
           >
             {monitorSpeed}x
@@ -4454,6 +4536,13 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
                 setShowQualityMenu(false);
                 setShowRatioMenu(false);
               }}
+              aria-haspopup="menu"
+              aria-expanded={showZoomMenu}
+              aria-label={
+                language === 'en'
+                  ? `Preview zoom (${playerZoom === 'fit' ? 'Fit' : `${playerZoom}%`})`
+                  : `Thu phóng màn hình xem trước (${playerZoom === 'fit' ? 'Vừa khung' : `${playerZoom}%`})`
+              }
               title="Phóng to màn hình xem trước (Fit / 50% - 500%)"
               className="flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-[#D1D5DB] hover:text-white bg-[#1C1D22] border border-[#2A2C34] hover:border-[#383C48] rounded cursor-pointer transition-all"
             >
@@ -4461,11 +4550,17 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
               <span>{playerZoom === 'fit' ? 'Fit' : `${playerZoom}%`}</span>
             </button>
             {showZoomMenu && (
-              <div className="absolute bottom-8 right-0 z-30 bg-[#181920] border border-[#2D303B] rounded-lg shadow-xl py-1 min-w-[100px]">
+              <div
+                role="menu"
+                aria-label={language === 'en' ? 'Preview Zoom Presets' : 'Tỷ lệ thu phóng màn hình Player'}
+                className="absolute bottom-8 right-0 z-30 bg-[#181920] border border-[#2D303B] rounded-lg shadow-xl py-1 min-w-[115px]"
+              >
                 {(['fit', '50', '100', '200', '300', '400', '500'] as const).map((z) => (
                   <button
                     key={z}
                     type="button"
+                    role="menuitemradio"
+                    aria-checked={playerZoom === z}
                     onClick={() => {
                       setPlayerZoom(z);
                       setShowZoomMenu(false);
@@ -4490,13 +4585,20 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
                 setShowRatioMenu(false);
                 setShowZoomMenu(false);
               }}
+              aria-haspopup="menu"
+              aria-expanded={showQualityMenu}
+              aria-label={language === 'en' ? `Preview quality (${qualityLabel})` : `Chất lượng xem trước (${qualityLabel})`}
               title="Chất lượng xem trước"
               className="px-1.5 py-0.5 text-[10px] font-medium text-[#D4D4D8] hover:text-white bg-[#242429] border border-[#383840] rounded whitespace-nowrap cursor-pointer"
             >
               {qualityLabel}
             </button>
             {showQualityMenu && (
-              <div className="absolute bottom-7 right-0 z-30 bg-[#1F1F26] border border-[#383842] rounded shadow-xl py-1 min-w-[100px]">
+              <div
+                role="menu"
+                aria-label={language === 'en' ? 'Preview Quality Options' : 'Tùy chọn chất lượng xem trước'}
+                className="absolute bottom-7 right-0 z-30 bg-[#1F1F26] border border-[#383842] rounded shadow-xl py-1 min-w-[115px]"
+              >
                 {(
                   [
                     { id: 'full', label: 'Đầy đủ (High)' },
@@ -4507,6 +4609,8 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
                   <button
                     key={opt.id}
                     type="button"
+                    role="menuitemradio"
+                    aria-checked={previewQuality === opt.id}
                     onClick={() => {
                       onPreviewQualityChange?.(opt.id);
                       setShowQualityMenu(false);
@@ -4534,6 +4638,9 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
                 setShowQualityMenu(false);
                 setShowZoomMenu(false);
               }}
+              aria-haspopup="menu"
+              aria-expanded={showRatioMenu}
+              aria-label={language === 'en' ? `Aspect ratio (${aspectRatio})` : `Tỉ lệ khung hình (${aspectRatio === 'original' ? 'Gốc' : aspectRatio})`}
               title="Tỉ lệ khung hình (Mặc định: Tỉ lệ gốc độc lập từng video)"
               className="flex items-center gap-1 px-1.5 py-0.5 text-[10px] font-medium text-[#D4D4D8] hover:text-white bg-[#242429] border border-[#383840] rounded cursor-pointer whitespace-nowrap"
             >
@@ -4548,16 +4655,20 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
             </button>
             {showRatioMenu && (
               <div
+                role="menu"
+                aria-label={language === 'en' ? 'Aspect Ratio Presets' : 'Chọn tỉ lệ khung hình'}
                 data-testid="canvas-aspect-ratio-menu"
                 className="absolute bottom-7 right-0 z-40 bg-[#1F1F26] border border-[#383842] rounded-md shadow-2xl py-1 min-w-[240px] max-h-64 overflow-y-auto"
               >
-                <div className="px-2.5 py-1 text-[9px] font-bold uppercase text-[#71717A] border-b border-[#2C2C35]">
+                <div className="px-2.5 py-1 text-[9px] font-bold uppercase text-[#9CA3AF] border-b border-[#2C2C35]">
                   Tỉ lệ khung hình (Aspect Ratio)
                 </div>
                 {ASPECT_RATIO_PRESETS.map((preset) => (
                   <button
                     key={preset.id}
                     type="button"
+                    role="menuitemradio"
+                    aria-checked={aspectRatio === preset.id}
                     data-testid={`ratio-option-${preset.id}`}
                     onClick={() => {
                       onAspectRatioChange(preset.id);
@@ -4582,6 +4693,7 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
           <button
             type="button"
             onClick={handleFullscreen}
+            aria-label={language === 'en' ? 'Toggle Fullscreen Preview (Ctrl+F)' : 'Phóng to toàn màn hình (Ctrl+F)'}
             title="Phóng to toàn màn hình (Ctrl+F)"
             className="p-1 text-[#A1A1AA] hover:text-white rounded cursor-pointer"
           >

@@ -18,7 +18,6 @@ import {
   Film,
   Crop,
   RotateCcw,
-  Hand,
 } from 'lucide-react';
 import {
   PreviewMode,
@@ -35,8 +34,6 @@ import {
   InteractiveCropRect,
   applyInteractiveCropDrag,
   applyInteractiveCropPreset,
-  computeViewportScrollbarMetrics,
-  scrollbarThumbDeltaToOffset,
   computeSafeVideoSeekTarget,
   createScrubSeekController,
   selectVideoDrawableCandidate,
@@ -622,7 +619,6 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
   const [viewportState, setViewportState] = useState<ViewportTransformState>(DEFAULT_VIEWPORT_TRANSFORM);
   const [isSpacePanHeld, setIsSpacePanHeld] = useState(false);
   const isSpacePanHeldRef = useRef(false);
-  const [isPanToolActive, setIsPanToolActive] = useState(false);
   const [isPanningViewport, setIsPanningViewport] = useState(false);
   const viewportPanDragRef = useRef<{
     startX: number;
@@ -630,16 +626,6 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
     origOffsetX: number;
     origOffsetY: number;
   } | null>(null);
-  const [scrollbarDrag, setScrollbarDrag] = useState<{
-    axis: 'horizontal' | 'vertical';
-    startPointerPx: number;
-    startOffsetPx: number;
-    trackLengthPx: number;
-    thumbRatio: number;
-    maxOffsetPx: number;
-  } | null>(null);
-  const horizTrackRef = useRef<HTMLDivElement | null>(null);
-  const vertTrackRef = useRef<HTMLDivElement | null>(null);
   const [internalCropMode, setInternalCropMode] = useState(false);
   const effectiveCropMode = typeof isCropModeProp === 'boolean' ? isCropModeProp : internalCropMode;
   const toggleCropMode = (next?: boolean) => {
@@ -3649,7 +3635,7 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
 
   // Direct Canvas Mouse Dragging: Hit-test Text/Subtitle, Sticker, Overlay PIP, or Main Video to select, move, resize, or rotate
   const handleCanvasMouseDown = (e: React.MouseEvent<HTMLCanvasElement>) => {
-    if (e.button === 1 || (e.button === 0 && (isSpacePanHeldRef.current || isPanToolActive))) {
+    if (e.button === 1 || (e.button === 0 && isSpacePanHeldRef.current)) {
       e.preventDefault();
       e.stopPropagation();
       viewportPanDragRef.current = {
@@ -4053,60 +4039,6 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
     };
   }, [isPanningViewport, fittedBoxW, fittedBoxH, stageSize.w, stageSize.h]);
 
-  // Scrollbar drag listener for zoomed Preview Horizontal & Vertical pan bars
-  useEffect(() => {
-    if (!scrollbarDrag) return;
-    const onMove = (e: MouseEvent) => {
-      const pointerPx = scrollbarDrag.axis === 'horizontal' ? e.clientX : e.clientY;
-      const deltaPx = pointerPx - scrollbarDrag.startPointerPx;
-      const nextOffset = scrollbarThumbDeltaToOffset({
-        startOffsetPx: scrollbarDrag.startOffsetPx,
-        deltaTrackPx: deltaPx,
-        trackLengthPx: scrollbarDrag.trackLengthPx,
-        thumbRatio: scrollbarDrag.thumbRatio,
-        maxOffsetPx: scrollbarDrag.maxOffsetPx,
-      });
-      setViewportState((prev) => ({
-        ...prev,
-        preset: prev.preset === 'fit' ? '100' : prev.preset,
-        ...(scrollbarDrag.axis === 'horizontal'
-          ? { viewOffsetX: nextOffset }
-          : { viewOffsetY: nextOffset }),
-      }));
-    };
-    const onTouchMove = (e: TouchEvent) => {
-      if (e.touches.length === 0) return;
-      if (e.cancelable) e.preventDefault();
-      const pointerPx = scrollbarDrag.axis === 'horizontal' ? e.touches[0].clientX : e.touches[0].clientY;
-      const deltaPx = pointerPx - scrollbarDrag.startPointerPx;
-      const nextOffset = scrollbarThumbDeltaToOffset({
-        startOffsetPx: scrollbarDrag.startOffsetPx,
-        deltaTrackPx: deltaPx,
-        trackLengthPx: scrollbarDrag.trackLengthPx,
-        thumbRatio: scrollbarDrag.thumbRatio,
-        maxOffsetPx: scrollbarDrag.maxOffsetPx,
-      });
-      setViewportState((prev) => ({
-        ...prev,
-        preset: prev.preset === 'fit' ? '100' : prev.preset,
-        ...(scrollbarDrag.axis === 'horizontal'
-          ? { viewOffsetX: nextOffset }
-          : { viewOffsetY: nextOffset }),
-      }));
-    };
-    const onUp = () => setScrollbarDrag(null);
-    window.addEventListener('mousemove', onMove);
-    window.addEventListener('mouseup', onUp);
-    window.addEventListener('touchmove', onTouchMove, { passive: false });
-    window.addEventListener('touchend', onUp);
-    return () => {
-      window.removeEventListener('mousemove', onMove);
-      window.removeEventListener('mouseup', onUp);
-      window.removeEventListener('touchmove', onTouchMove);
-      window.removeEventListener('touchend', onUp);
-    };
-  }, [scrollbarDrag]);
-
   // Interactive Crop drag listener (8 handles + interior move)
   useEffect(() => {
     if (!cropDragState) return;
@@ -4262,15 +4194,6 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
     previewQuality === 'full' ? 'Đầy đủ' : previewQuality === 'half' ? '1/2' : '1/4';
 
   const isLightMode = themeMode === 'light' && !isMobile && !hideTopBar;
-  const viewportScrollbars = computeViewportScrollbarMetrics({
-    frameWidthPx: fittedBoxW,
-    frameHeightPx: fittedBoxH,
-    stageWidthPx: stageSize.w,
-    stageHeightPx: stageSize.h,
-    viewScale,
-    viewOffsetX,
-    viewOffsetY,
-  });
   const activeCanvasTarget = getActiveSelectedCanvasClip();
   const cropTargetClip =
     activeCanvasTarget && !activeCanvasTarget.subtitleText && !activeCanvasTarget.stickerEmoji && activeCanvasTarget.trackIndex !== 2 && activeCanvasTarget.trackIndex !== 6
@@ -4310,24 +4233,6 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
             Trình phát-Dòng thời gian 01
           </span>
           <div className="flex items-center gap-2">
-            {previewMode !== 'SOURCE' && (
-              <button
-                type="button"
-                data-testid="preview-pan-tool-toggle"
-                onClick={() => setIsPanToolActive((v) => !v)}
-                title="Bật chế độ kéo di chuyển góc nhìn vùng Preview (hoặc giữ Phím Cách / Chuột giữa)"
-                className={`flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium border cursor-pointer transition-colors ${
-                  isPanToolActive
-                    ? 'bg-[#00CAE0] text-[#071013] border-[#00CAE0]'
-                    : isLightMode
-                    ? 'bg-[#F8FAFC] hover:bg-[#E2E8F0] border-[#CBD5E1] text-[#334155]'
-                    : 'bg-[#22242B] hover:bg-[#2C2F39] border-[#343844] text-[#D4D4D8]'
-                }`}
-              >
-                <Hand className="w-3 h-3" />
-                <span>{language === 'en' ? 'Pan' : 'Trượt vùng'}</span>
-              </button>
-            )}
             {cropTargetClip && previewMode !== 'SOURCE' && (
               <button
                 type="button"
@@ -4463,7 +4368,7 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
         data-testid="preview-viewport-stage"
         onMouseDown={(e) => {
           if (e.button !== 2) setCanvasContextMenu(null);
-          if (e.button === 1 || (e.button === 0 && (isSpacePanHeldRef.current || isPanToolActive))) {
+          if (e.button === 1 || (e.button === 0 && isSpacePanHeldRef.current)) {
             e.preventDefault();
             e.stopPropagation();
             viewportPanDragRef.current = {
@@ -4490,7 +4395,7 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
         style={{
           cursor: isPanningViewport
             ? 'grabbing'
-            : isSpacePanHeld || isPanToolActive
+            : isSpacePanHeld
             ? 'grab'
             : undefined,
         }}
@@ -5589,130 +5494,46 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
           </button>
         </div>
       )}
-
-      {/* Draggable Horizontal & Vertical Viewport Scrollbars when zoomed/overflowed */}
-      {!isMobile && viewportScrollbars.horizontal.visible && (
-        <div
-          ref={horizTrackRef}
-          data-testid="preview-pan-h-bar"
-          onMouseDown={(e) => {
-            if (e.target !== e.currentTarget) return;
-            const rect = e.currentTarget.getBoundingClientRect();
-            const clickRatio = Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width)));
-            const targetOffset = (0.5 - clickRatio) * 2 * viewportScrollbars.horizontal.maxOffsetPx;
-            setViewportState((prev) => ({
-              ...prev,
-              preset: prev.preset === 'fit' ? '100' : prev.preset,
-              viewOffsetX: Number(Math.max(-viewportScrollbars.horizontal.maxOffsetPx, Math.min(viewportScrollbars.horizontal.maxOffsetPx, targetOffset)).toFixed(2)),
-            }));
-          }}
-          className={`absolute bottom-1 left-3 right-5 h-2.5 rounded-full z-30 border ${
-            isLightMode
-              ? 'bg-[#CBD5E1]/70 border-[#94A3B8]/50'
-              : 'bg-black/50 border-white/15'
-          }`}
-        >
-          <div
-            onMouseDown={(e) => {
-              e.stopPropagation();
-              e.preventDefault();
-              const trackLen = horizTrackRef.current?.getBoundingClientRect().width || Math.max(120, stageSize.w - 32);
-              setScrollbarDrag({
-                axis: 'horizontal',
-                startPointerPx: e.clientX,
-                startOffsetPx: viewOffsetX,
-                trackLengthPx: trackLen,
-                thumbRatio: viewportScrollbars.horizontal.thumbRatio,
-                maxOffsetPx: viewportScrollbars.horizontal.maxOffsetPx,
-              });
-            }}
-            onTouchStart={(e) => {
-              if (e.touches.length === 0) return;
-              e.stopPropagation();
-              const trackLen = horizTrackRef.current?.getBoundingClientRect().width || Math.max(120, stageSize.w - 32);
-              setScrollbarDrag({
-                axis: 'horizontal',
-                startPointerPx: e.touches[0].clientX,
-                startOffsetPx: viewOffsetX,
-                trackLengthPx: trackLen,
-                thumbRatio: viewportScrollbars.horizontal.thumbRatio,
-                maxOffsetPx: viewportScrollbars.horizontal.maxOffsetPx,
-              });
-            }}
-            style={{
-              left: `${viewportScrollbars.horizontal.thumbStartRatio * 100}%`,
-              width: `${viewportScrollbars.horizontal.thumbRatio * 100}%`,
-            }}
-            title="Kéo thanh ngang để di chuyển vùng Preview"
-            className="absolute top-0 bottom-0 rounded-full bg-[#00CAE0]/85 hover:bg-[#00CAE0] cursor-grab active:cursor-grabbing shadow-xs touch-none"
-          />
-        </div>
-      )}
-      {!isMobile && viewportScrollbars.vertical.visible && (
-        <div
-          ref={vertTrackRef}
-          data-testid="preview-pan-v-bar"
-          onMouseDown={(e) => {
-            if (e.target !== e.currentTarget) return;
-            const rect = e.currentTarget.getBoundingClientRect();
-            const clickRatio = Math.max(0, Math.min(1, (e.clientY - rect.top) / Math.max(1, rect.height)));
-            const targetOffset = (0.5 - clickRatio) * 2 * viewportScrollbars.vertical.maxOffsetPx;
-            setViewportState((prev) => ({
-              ...prev,
-              preset: prev.preset === 'fit' ? '100' : prev.preset,
-              viewOffsetY: Number(Math.max(-viewportScrollbars.vertical.maxOffsetPx, Math.min(viewportScrollbars.vertical.maxOffsetPx, targetOffset)).toFixed(2)),
-            }));
-          }}
-          className={`absolute right-1 top-3 bottom-5 w-2.5 rounded-full z-30 border ${
-            isLightMode
-              ? 'bg-[#CBD5E1]/70 border-[#94A3B8]/50'
-              : 'bg-black/50 border-white/15'
-          }`}
-        >
-          <div
-            onMouseDown={(e) => {
-              e.stopPropagation();
-              e.preventDefault();
-              const trackLen = vertTrackRef.current?.getBoundingClientRect().height || Math.max(100, stageSize.h - 32);
-              setScrollbarDrag({
-                axis: 'vertical',
-                startPointerPx: e.clientY,
-                startOffsetPx: viewOffsetY,
-                trackLengthPx: trackLen,
-                thumbRatio: viewportScrollbars.vertical.thumbRatio,
-                maxOffsetPx: viewportScrollbars.vertical.maxOffsetPx,
-              });
-            }}
-            onTouchStart={(e) => {
-              if (e.touches.length === 0) return;
-              e.stopPropagation();
-              const trackLen = vertTrackRef.current?.getBoundingClientRect().height || Math.max(100, stageSize.h - 32);
-              setScrollbarDrag({
-                axis: 'vertical',
-                startPointerPx: e.touches[0].clientY,
-                startOffsetPx: viewOffsetY,
-                trackLengthPx: trackLen,
-                thumbRatio: viewportScrollbars.vertical.thumbRatio,
-                maxOffsetPx: viewportScrollbars.vertical.maxOffsetPx,
-              });
-            }}
-            style={{
-              top: `${viewportScrollbars.vertical.thumbStartRatio * 100}%`,
-              height: `${viewportScrollbars.vertical.thumbRatio * 100}%`,
-            }}
-            title="Kéo thanh dọc để di chuyển vùng Preview"
-            className="absolute left-0 right-0 rounded-full bg-[#00CAE0]/85 hover:bg-[#00CAE0] cursor-grab active:cursor-grabbing shadow-xs touch-none"
-          />
-        </div>
-      )}
       </div>
+
+      {/* Preview Video Seek Scrubber Bar (always lets users scrub video timestamps smoothly inside Preview/Zoom/Fullscreen) */}
+      {!hideBottomControls && previewMode !== 'SOURCE' && totalDurationSec > 0 && (
+        <div
+          className={`px-3 pt-1 pb-0.5 flex items-center gap-2 border-t shrink-0 select-none ${
+            isLightMode
+              ? 'bg-[#FFFFFF] border-[#E2E8F0]'
+              : 'bg-[#15161A] border-[#24262C]'
+          }`}
+        >
+          <input
+            type="range"
+            data-testid="preview-video-scrubber"
+            aria-label={language === 'en' ? 'Scrub preview playback position' : 'Kéo tua thời lượng video trên Preview'}
+            min={0}
+            max={Math.max(0.1, totalDurationSec)}
+            step={0.01}
+            value={Math.min(Math.max(0, playheadSec), Math.max(0.1, totalDurationSec))}
+            onChange={(e) => seekPlayheadTo(Number(e.target.value))}
+            style={{
+              background: `linear-gradient(to right, #00CAE0 ${
+                totalDurationSec > 0 ? Math.min(100, Math.max(0, (playheadSec / totalDurationSec) * 100)) : 0
+              }%, ${isLightMode ? '#CBD5E1' : '#2C303A'} ${
+                totalDurationSec > 0 ? Math.min(100, Math.max(0, (playheadSec / totalDurationSec) * 100)) : 0
+              }%)`,
+            }}
+            className="w-full h-1.5 rounded-full appearance-none cursor-pointer accent-[#00CAE0]"
+          />
+        </div>
+      )}
 
       {/* Bottom Transport & Timecode Bar */}
       {!hideBottomControls && (
         <div
           role="region"
           aria-label={language === 'en' ? 'Preview Transport Controls' : 'Điều khiển phát và tỷ lệ màn hình'}
-          className={`flex items-center justify-between px-3 h-10 border-t shrink-0 relative select-none ${
+          className={`flex items-center justify-between px-3 h-10 shrink-0 relative select-none ${
+            totalDurationSec > 0 && previewMode !== 'SOURCE' ? '' : 'border-t '
+          }${
             isLightMode
               ? 'bg-[#FFFFFF] border-[#E2E8F0] text-[#0F172A]'
               : 'bg-[#15161A] border-[#24262C] text-[#E4E4EA]'

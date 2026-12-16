@@ -55,7 +55,7 @@ export function buildBidiSetupMessage(opts: {
       temperature: 0.2,
     },
   };
-  if (opts.enableAudioTranscription || modalities.includes('AUDIO')) {
+  if (modalities.includes('AUDIO')) {
     setup.outputAudioTranscription = {};
     setup.inputAudioTranscription = {};
   }
@@ -104,7 +104,7 @@ export function buildBidiRealtimePcmMessage(
 
 export function buildBidiClientContentMessage(
   text: string,
-  endOfTurn: boolean = true
+  turnComplete: boolean = true
 ): Record<string, unknown> {
   return {
     clientContent: {
@@ -114,7 +114,7 @@ export function buildBidiClientContentMessage(
           parts: [{ text }],
         },
       ],
-      endOfTurn,
+      turnComplete,
     },
   };
 }
@@ -268,8 +268,12 @@ export async function runGeminiLiveTurn(opts: {
   pcm16kChunk?: Float32Array;
   responseModalities?: Array<'TEXT' | 'AUDIO'>;
   timeoutMs?: number;
+  signal?: AbortSignal;
   webSocketFactory?: LiveWebSocketFactory;
 }): Promise<{ ok: boolean; text: string; model: string; error?: string }> {
+  if (opts.signal?.aborted) {
+    return { ok: false, text: '', model: opts.model, error: 'CANCELLED_BY_USER' };
+  }
   const WsCtor =
     opts.webSocketFactory ||
     (typeof WebSocket !== 'undefined' ? (url: string) => new WebSocket(url) as unknown as LiveWebSocketLike : null);
@@ -297,10 +301,20 @@ export async function runGeminiLiveTurn(opts: {
     let txBuffer = '';
     let ws: LiveWebSocketLike | null = null;
 
+    const onAbort = () => {
+      finish({ ok: false, text: '', model: opts.model, error: 'CANCELLED_BY_USER' });
+    };
+    if (opts.signal) {
+      opts.signal.addEventListener('abort', onAbort, { once: true });
+    }
+
     const finish = (res: { ok: boolean; text: string; model: string; error?: string }) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      if (opts.signal) {
+        opts.signal.removeEventListener('abort', onAbort);
+      }
       try {
         if (ws && ws.readyState === 1) ws.close(1000, 'done');
       } catch {
@@ -419,10 +433,17 @@ export async function runGeminiLiveWithCascade(opts: {
   userPrompt: string;
   pcm16kChunk?: Float32Array;
   timeoutMs?: number;
+  signal?: AbortSignal;
   webSocketFactory?: LiveWebSocketFactory;
 }): Promise<{ ok: boolean; text: string; model: string; error?: string }> {
+  if (opts.signal?.aborted) {
+    return { ok: false, text: '', model: opts.primaryModel || GEMINI_LIVE_MODELS[0], error: 'CANCELLED_BY_USER' };
+  }
   const cleanKey = String(opts.apiKey || '').trim();
   const ephemeralToken = await fetchLiveEphemeralToken(cleanKey || undefined);
+  if (opts.signal?.aborted) {
+    return { ok: false, text: '', model: opts.primaryModel || GEMINI_LIVE_MODELS[0], error: 'CANCELLED_BY_USER' };
+  }
   if (!cleanKey && !ephemeralToken) {
     return { ok: false, text: '', model: opts.primaryModel || GEMINI_LIVE_MODELS[0], error: 'Chưa có Gemini API Key hoặc Ephemeral Token.' };
   }
@@ -439,6 +460,9 @@ export async function runGeminiLiveWithCascade(opts: {
 
   let lastError = 'Không thể kết nối Gemini Live WebSocket.';
   for (const candidate of candidates) {
+    if (opts.signal?.aborted) {
+      return { ok: false, text: '', model: candidate, error: 'CANCELLED_BY_USER' };
+    }
     const isNativeAudio = /native-audio/i.test(candidate);
     const attempt = await runGeminiLiveTurn({
       apiKey: cleanKey,
@@ -449,8 +473,12 @@ export async function runGeminiLiveWithCascade(opts: {
       pcm16kChunk: opts.pcm16kChunk,
       responseModalities: isNativeAudio ? ['AUDIO'] : ['TEXT'],
       timeoutMs: opts.timeoutMs,
+      signal: opts.signal,
       webSocketFactory: opts.webSocketFactory,
     });
+    if (opts.signal?.aborted) {
+      return { ok: false, text: '', model: candidate, error: 'CANCELLED_BY_USER' };
+    }
     if (attempt.ok && attempt.text) {
       return attempt;
     }
@@ -465,6 +493,7 @@ export async function runGeminiLiveWithCascade(opts: {
         pcm16kChunk: opts.pcm16kChunk,
         responseModalities: ['AUDIO'],
         timeoutMs: opts.timeoutMs,
+        signal: opts.signal,
         webSocketFactory: opts.webSocketFactory,
       });
       if (audioModalityAttempt.ok && audioModalityAttempt.text) {

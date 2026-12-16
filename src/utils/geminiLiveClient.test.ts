@@ -48,7 +48,8 @@ test('geminiLiveClient protocol builders handle BYOK key, Ephemeral Token URL, P
   assert.equal(mediaMsg.realtimeInput.mediaChunks[0].mimeType, 'audio/pcm;rate=16000');
 
   const clientMsg = buildBidiClientContentMessage('Hello Live', true) as any;
-  assert.equal(clientMsg.clientContent.endOfTurn, true);
+  assert.equal(clientMsg.clientContent.turnComplete, true);
+  assert.equal(clientMsg.clientContent.endOfTurn, undefined);
   assert.equal(clientMsg.clientContent.turns[0].parts[0].text, 'Hello Live');
 });
 
@@ -80,7 +81,7 @@ test('parseBidiServerMessage & runGeminiLiveTurn stream WebSocket setup, PCM chu
           queueMicrotask(() => {
             sock.onmessage?.({ data: JSON.stringify({ setupComplete: {} }) });
           });
-        } else if (msg.clientContent?.endOfTurn) {
+        } else if (msg.clientContent?.turnComplete) {
           queueMicrotask(() => {
             sock.onmessage?.({
               data: JSON.stringify({
@@ -115,5 +116,5 @@ test('parseBidiServerMessage & runGeminiLiveTurn stream WebSocket setup, PCM chu
   assert.ok(sentPayloads.some((p) => p.setup));
   assert.ok(sentPayloads.some((p) => p.realtimeInput?.mediaChunks?.[0]?.mimeType === 'audio/pcm;rate=16000'));
   assert.ok(sentPayloads.some((p) => p.realtimeInput?.audioStreamEnd === true));
-  assert.ok(sentPayloads.some((p) => p.clientContent?.endOfTurn === true));
+  assert.ok(sentPayloads.some((p) => p.clientContent?.turnComplete === true));
 });

@@ -207,7 +207,29 @@ export interface WhisperTranscribeOptions {
   engineMode?: 'auto' | 'cloud' | 'live' | 'local';
   bilingual?: boolean;
   translateToLang?: string;
+  signal?: AbortSignal;
   onProgress?: (pct: number, message: string) => void;
+}
+
+function createCombinedAbortSignal(timeoutMs: number, external?: AbortSignal): { signal: AbortSignal; cleanup: () => void } {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(new Error(`Request timed out (${timeoutMs}ms)`)), timeoutMs);
+  const onExt = () => ctrl.abort(new Error('CANCELLED_BY_USER'));
+  if (external) {
+    if (external.aborted) {
+      clearTimeout(timer);
+      ctrl.abort(new Error('CANCELLED_BY_USER'));
+    } else {
+      external.addEventListener('abort', onExt, { once: true });
+    }
+  }
+  return {
+    signal: ctrl.signal,
+    cleanup: () => {
+      clearTimeout(timer);
+      external?.removeEventListener('abort', onExt);
+    },
+  };
 }
 
 let cachedPipelinePromise: Promise<any> | null = null;
@@ -1589,6 +1611,7 @@ async function fetchGeminiGenerateContentWithCascade(options: {
   body: Record<string, unknown>;
   timeoutMs: number;
   probeTimeoutMs?: number;
+  signal?: AbortSignal;
 }): Promise<{ model: string; json: any }> {
   const vault = loadAiVaultConfig();
   const vaultMatchesKey = (vault.keys?.gemini || '').trim() === options.apiKey.trim();
@@ -1617,9 +1640,11 @@ async function fetchGeminiGenerateContentWithCascade(options: {
     reqTimeoutMs: number
   ): Promise<{ model: string; json: any } | null> => {
     for (const modelId of candidateModels) {
+      if (options.signal?.aborted) throw new Error('CANCELLED_BY_USER');
       if (!modelId || tried.has(modelId)) continue;
       if (consecutiveTimeouts >= 2) break;
       tried.add(modelId);
+      const combined = createCombinedAbortSignal(reqTimeoutMs, options.signal);
       try {
         const resp = await fetch(
           `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
@@ -1629,7 +1654,7 @@ async function fetchGeminiGenerateContentWithCascade(options: {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(options.body),
-            signal: AbortSignal.timeout(reqTimeoutMs),
+            signal: combined.signal,
           }
         );
 
@@ -1654,6 +1679,7 @@ async function fetchGeminiGenerateContentWithCascade(options: {
         );
         return { model: modelId, json };
       } catch (err: any) {
+        if (options.signal?.aborted) throw new Error('CANCELLED_BY_USER');
         const msg = err?.message || 'Gemini timeout';
         if (err instanceof Error && msg.startsWith(`${modelId}:`)) {
           throw err;
@@ -1666,6 +1692,8 @@ async function fetchGeminiGenerateContentWithCascade(options: {
           continue;
         }
         throw err;
+      } finally {
+        combined.cleanup();
       }
     }
     return null;
@@ -1833,7 +1861,8 @@ async function transcribeChunkWithGeminiLive(
   apiKey: string,
   primaryModel: string,
   language?: string,
-  translateToLang?: string
+  translateToLang?: string,
+  signal?: AbortSignal
 ): Promise<{ segments: TranscribedSubtitleSegment[]; model: string }> {
   const primaryLang =
     language && language !== 'auto' ? language.toLowerCase().split('-')[0].trim() : '';
@@ -1860,6 +1889,7 @@ async function transcribeChunkWithGeminiLive(
     userPrompt: promptText,
     pcm16kChunk,
     timeoutMs: 32000,
+    signal,
   });
   if (!liveRes.ok) {
     throw new Error(liveRes.error || 'Gemini Live WebSocket STT failed');
@@ -1874,7 +1904,8 @@ async function transcribeChunkWithGeminiDirect(
   apiKey: string,
   primaryModel: string,
   language?: string,
-  translateToLang?: string
+  translateToLang?: string,
+  signal?: AbortSignal
 ): Promise<{ segments: TranscribedSubtitleSegment[]; model: string }> {
   const primaryLang =
     language && language !== 'auto' ? language.toLowerCase().split('-')[0].trim() : '';
@@ -1899,6 +1930,7 @@ async function transcribeChunkWithGeminiDirect(
     apiKey,
     primaryModel,
     timeoutMs: 45000,
+    signal,
     body: {
       contents: [
         {
@@ -1924,7 +1956,8 @@ export async function transcribeAudioSmart(
   startTimeOffset: number,
   options: WhisperTranscribeOptions = {}
 ): Promise<{ segments: TranscribedSubtitleSegment[]; engineUsed: string; cloudError?: string }> {
-  const { language = 'auto', engineMode = 'auto', bilingual = false, translateToLang, onProgress } = options;
+  const { language = 'auto', engineMode = 'auto', bilingual = false, translateToLang, signal, onProgress } = options;
+  if (signal?.aborted) throw new Error('CANCELLED_BY_USER');
   const allCreds = engineMode !== 'local' ? pickAllCloudSttCredentials() : [];
   const creds = allCreds[0] ?? null;
   let cloudError: string | undefined;
@@ -1978,6 +2011,7 @@ export async function transcribeAudioSmart(
           let preferDirectGemini = false;
 
           for (let ci = 0; ci < totalChunks; ci++) {
+            if (signal?.aborted) throw new Error('CANCELLED_BY_USER');
             const s0 = ci * chunkSamples;
             const s1 = Math.min(audio16k.length, s0 + chunkSamples);
             const pcmSlice = audio16k.subarray(s0, s1);
@@ -1985,7 +2019,7 @@ export async function transcribeAudioSmart(
             onProgress?.(
               pct,
               isExplicitLiveMode
-                ? `Đang chép lời Gemini Live WebSocket (${ci + 1}/${totalChunks})...`
+                ? `Đang chép lời Gemini Live (${ci + 1}/${totalChunks})...`
                 : cred
                 ? `Đang chép lời Cloud ${cred.provider.toUpperCase()} (${ci + 1}/${totalChunks})...`
                 : `Đang chép lời Cloud Server (${ci + 1}/${totalChunks})...`
@@ -1998,7 +2032,8 @@ export async function transcribeAudioSmart(
                 cred.apiKey,
                 activeModel,
                 language,
-                translateToLang
+                translateToLang,
+                signal
               );
               chunkRawSegments = liveRes.segments;
               activeModel = liveRes.model;
@@ -2006,6 +2041,7 @@ export async function transcribeAudioSmart(
               const wavBytes = encodeFloat32MonoToWavBytes(pcmSlice, 16000);
               const wavBase64 = uint8ToBase64(wavBytes);
               if (!preferDirectGemini) {
+                const routeCombined = createCombinedAbortSignal(cred?.provider === 'gemini' ? 22000 : 55000, signal);
                 try {
                   const resp = await fetch('/api/transcribe', {
                     method: 'POST',
@@ -2019,7 +2055,7 @@ export async function transcribeAudioSmart(
                       language,
                       translateToLang,
                     }),
-                    signal: AbortSignal.timeout(cred?.provider === 'gemini' ? 22000 : 55000),
+                    signal: routeCombined.signal,
                   });
                   const data: any = await resp.json().catch(() => null);
                   if (resp.ok && data?.ok && Array.isArray(data.segments)) {
@@ -2044,11 +2080,14 @@ export async function transcribeAudioSmart(
                     throw new Error(data?.error || `Cloud STT HTTP ${resp.status}`);
                   }
                 } catch (routeErr) {
+                  if (signal?.aborted) throw new Error('CANCELLED_BY_USER');
                   if (cred?.provider === 'gemini') {
                     preferDirectGemini = true;
                   } else {
                     throw routeErr;
                   }
+                } finally {
+                  routeCombined.cleanup();
                 }
               }
 
@@ -2060,12 +2099,13 @@ export async function transcribeAudioSmart(
                     cred.apiKey,
                     activeModel || cred.model,
                     language,
-                    translateToLang
+                    translateToLang,
+                    signal
                   );
                   chunkRawSegments = directRes.segments;
                   activeModel = directRes.model;
                 } catch (restErr) {
-                  // If REST hits 429 or timeout, automatically rescue via Unlimited Live API WebSocket
+                  if (signal?.aborted) throw new Error('CANCELLED_BY_USER');
                   const restMsg = restErr instanceof Error ? restErr.message : String(restErr);
                   if (/429|timed out|timeout|limit/i.test(restMsg) && typeof WebSocket !== 'undefined') {
                     const liveRescue = await transcribeChunkWithGeminiLive(
@@ -2073,7 +2113,8 @@ export async function transcribeAudioSmart(
                       cred.apiKey,
                       GEMINI_LIVE_MODELS[0],
                       language,
-                      translateToLang
+                      translateToLang,
+                      signal
                     );
                     chunkRawSegments = liveRescue.segments;
                     activeModel = liveRescue.model;
@@ -2122,23 +2163,26 @@ export async function transcribeAudioSmart(
           }
           failedReasons.push(`${cred ? cred.provider.toUpperCase() : 'Server'}: empty transcript`);
         } catch (err) {
+          if (signal?.aborted) throw new Error('CANCELLED_BY_USER');
           const msg = err instanceof Error ? err.message : String(err);
           failedReasons.push(`${cred ? cred.provider.toUpperCase() : 'Server'}: ${msg}`);
         }
       }
 
+      if (signal?.aborted) throw new Error('CANCELLED_BY_USER');
       if (failedReasons.length > 0) {
         cloudError = failedReasons.join(' | ');
-        if (engineMode === 'cloud' && creds) {
+        if ((engineMode === 'cloud' || engineMode === 'live') && creds) {
           throw new Error(cloudError);
         }
-        onProgress?.(25, `Cloud STT lỗi (${cloudError}) — chuyển sang Whisper trình duyệt...`);
+        onProgress?.(25, `Cloud lỗi (${cloudError}) — chuyển Whisper trình duyệt...`);
       }
-    } else if (engineMode === 'cloud') {
-      onProgress?.(25, 'Chưa có API Key Cloud → Đang dùng Whisper Offline trình duyệt...');
+    } else if (engineMode === 'cloud' || engineMode === 'live') {
+      onProgress?.(25, 'Chưa có API Key → dùng Whisper Offline...');
     }
   }
 
+  if (signal?.aborted) throw new Error('CANCELLED_BY_USER');
   const localSegments = await transcribeAudioWithWhisper(audio16k, startTimeOffset, options);
   return {
     segments: localSegments,

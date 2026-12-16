@@ -161,6 +161,7 @@ export interface MobileWorkstationProps {
   onDuplicateClip?: (clipId: string) => void;
   onToggleClipOverlay?: (clipId: string) => void;
   onGenerateAutoCaptions?: () => void;
+  onStopAutoCaptions?: () => void;
   isGeneratingCaptions?: boolean;
   captionProgressPct?: number;
   captionProgressText?: string;
@@ -268,6 +269,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
   onToggleClipOverlay,
   onAddOverlayMedia,
   onGenerateAutoCaptions,
+  onStopAutoCaptions,
   isGeneratingCaptions = false,
   captionProgressPct = 0,
   captionProgressText = '',
@@ -2899,8 +2901,8 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                       }}
                       className={`absolute h-7 rounded-[3px] border px-1.5 flex items-center gap-1 text-[9px] font-bold truncate cursor-pointer select-none ${
                         isSelected
-                          ? 'bg-[#7C3AED] text-white border-white ring-2 ring-[#7C3AED]/60 z-20'
-                          : 'bg-[#5B21B6]/35 text-[#DDD6FE] border-[#7C3AED]'
+                          ? 'bg-[#00CAE0] text-[#071013] border-white ring-2 ring-[#00CAE0]/60 z-20'
+                          : 'bg-[#00CAE0]/20 text-[#00CAE0] border-[#00CAE0]'
                       }`}
                     >
                       <Layers className="w-3 h-3 shrink-0" />
@@ -3201,10 +3203,10 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                       }}
                       className={`absolute h-7 rounded-[3px] border flex items-center gap-1 text-[9px] font-bold cursor-grab active:cursor-grabbing select-none touch-pan-x ${
                         isLongPressed
-                          ? 'bg-[#A855F7] text-white border-[#00CAE0] ring-2 ring-[#00CAE0]/80 shadow-[0_0_16px_rgba(168,85,247,0.75)] z-30'
+                          ? 'bg-[#00CAE0] text-[#071013] border-white ring-2 ring-[#00CAE0]/80 shadow-[0_0_16px_rgba(0,202,224,0.65)] z-30'
                           : isSelected
-                          ? 'bg-[#A855F7] text-white border-white ring-2 ring-[#A855F7]/60 z-20'
-                          : 'bg-[#7E22CE]/30 text-[#C084FC] border-[#A855F7] hover:bg-[#7E22CE]/45'
+                          ? 'bg-[#00CAE0] text-[#071013] border-white ring-2 ring-[#00CAE0]/60 z-20'
+                          : 'bg-[#00CAE0]/20 text-[#00CAE0] border-[#00CAE0]/70 hover:bg-[#00CAE0]/30'
                       }`}
                     >
                       {isSelected && (
@@ -4472,7 +4474,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                   { id: 'meme', label: '😂 Meme & Tiếng cười' },
                   { id: 'youtube', label: '▶️ YouTube / IG / FB' },
                   { id: 'bgm', label: '🎵 Nhạc nền BGM' },
-                  { id: 'sfx', label: '⚡ Hiệu ứng SFX' },
+                  { id: 'sfx', label: 'Hiệu ứng SFX' },
                 ] as const
               ).map((cat) => (
                 <button
@@ -4689,15 +4691,15 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                 </button>
               )}
 
-              {/* Motif Code-as-Video Frame-Accurate Overlays */}
+              {/* Motif Frame-Accurate Overlays */}
               <div className={`p-3 rounded-xl border space-y-2 ${
-                isLight ? 'bg-violet-50 border-violet-200' : 'bg-[#7C3AED]/10 border-[#A78BFA]/30'
+                isLight ? 'bg-[#ECFEFF] border-[#A5F3FC]' : 'bg-[#00CAE0]/10 border-[#00CAE0]/30'
               }`}>
                 <div className={`flex items-center justify-between gap-2 text-xs font-bold ${
-                  isLight ? 'text-violet-900' : 'text-[#DDD6FE]'
+                  isLight ? 'text-[#0E7490]' : 'text-[#00CAE0]'
                 }`}>
                   <span className="truncate">Motif (Đồ họa động chuẩn từng Frame)</span>
-                  <span className={`text-[9.5px] font-mono shrink-0 ${isLight ? 'text-violet-700' : 'text-[#A78BFA]'}`}>Code-as-Video</span>
+                  <span className={`text-[9.5px] font-mono shrink-0 ${isLight ? 'text-[#0891B2]' : 'text-[#00CAE0]'}`}>Code-as-Video</span>
                 </div>
                 <div className="grid grid-cols-2 gap-1.5">
                   {MOTIF_PRESET_CATALOG.map((m) => (
@@ -4725,8 +4727,8 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                         setActiveDrawer(null);
                         triggerMobileToast(`Đã thêm Motif "${m.labelVi}"!`);
                       }}
-                      className={`p-2 rounded-lg border hover:border-[#A78BFA] text-left cursor-pointer min-w-0 ${
-                        isLight ? 'bg-white border-violet-200 text-[#0F172A]' : 'bg-[#161722] border-white/10 text-white'
+                      className={`p-2 rounded-lg border hover:border-[#00CAE0] text-left cursor-pointer min-w-0 ${
+                        isLight ? 'bg-white border-[#CBD5E1] text-[#0F172A]' : 'bg-[#161722] border-white/10 text-white'
                       }`}
                     >
                       <div className="text-[11px] font-bold truncate">{m.labelVi}</div>
@@ -4803,14 +4805,25 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                       {captionErrorText}
                     </div>
                   )}
-                  <button
-                    type="button"
-                    disabled={isGeneratingCaptions}
-                    onClick={onGenerateAutoCaptions}
-                    className="w-full py-2 px-3 rounded-lg bg-[#00CAE0] disabled:opacity-50 text-[#090D12] font-bold text-xs cursor-pointer tabular-nums"
-                  >
-                    {isGeneratingCaptions ? `Đang nhận diện (${captionProgressPct}%)` : 'Tạo phụ đề tự động'}
-                  </button>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={isGeneratingCaptions}
+                      onClick={onGenerateAutoCaptions}
+                      className="flex-1 py-2 px-3 rounded-lg bg-[#00CAE0] disabled:opacity-50 text-[#090D12] font-bold text-xs cursor-pointer tabular-nums"
+                    >
+                      {isGeneratingCaptions ? `Đang nhận diện (${captionProgressPct}%)` : 'Tạo phụ đề tự động'}
+                    </button>
+                    {isGeneratingCaptions && onStopAutoCaptions && (
+                      <button
+                        type="button"
+                        onClick={onStopAutoCaptions}
+                        className="py-2 px-3 rounded-lg bg-rose-500 hover:bg-rose-600 text-white font-bold text-xs cursor-pointer shrink-0"
+                      >
+                        Dừng
+                      </button>
+                    )}
+                  </div>
                   {clips.some((c) => Boolean(c.subtitleText?.trim())) && (
                     <div className="grid grid-cols-2 gap-1.5 pt-1">
                       <button

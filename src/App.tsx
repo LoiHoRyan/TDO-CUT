@@ -4459,6 +4459,12 @@ export default function App() {
     // are captured even if an image, text clip, or muted clip is currently selected.
     const targetClips = clipsRef.current.length > 0 ? clipsRef.current : clips;
 
+    if (captionAbortRef.current) {
+      captionAbortRef.current.abort();
+    }
+    const captionCtrl = new AbortController();
+    captionAbortRef.current = captionCtrl;
+
     setCaptionErrorText('');
     setIsGeneratingCaptions(true);
     setCaptionProgressPct(5);
@@ -4486,6 +4492,9 @@ export default function App() {
           setCaptionProgressText(msg);
         }
       );
+      if (captionCtrl.signal.aborted) {
+        return;
+      }
       const maxTargetClipEndSec = targetClips.reduce(
         (acc, clip) => Math.max(acc, clip.startTime + clip.duration),
         0
@@ -4512,11 +4521,15 @@ export default function App() {
         whisperModelSize: 'auto',
         bilingual: effectiveBilingual,
         translateToLang: effectiveBilingual ? targetBilingualCode : undefined,
+        signal: captionCtrl.signal,
         onProgress: (pct, msg) => {
           setCaptionProgressPct(pct);
           setCaptionProgressText(msg);
         },
       });
+      if (captionCtrl.signal.aborted) {
+        return;
+      }
 
       if (cloudError) {
         const cloudWarn =
@@ -4787,6 +4800,10 @@ export default function App() {
       );
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
+      if (/CANCELLED_BY_USER|AbortError/i.test(msg) || captionCtrl.signal.aborted) {
+        showToast(language === 'en' ? 'Auto-captions stopped.' : 'Đã dừng tạo phụ đề.');
+        return;
+      }
       setCaptionErrorText(
         language === 'en' ? `Auto-caption error: ${msg}` : `Lỗi nhận diện phụ đề: ${msg}`
       );
@@ -4794,10 +4811,25 @@ export default function App() {
         language === 'en' ? `Auto-caption error: ${msg}` : `Lỗi nhận diện phụ đề: ${msg}`
       );
     } finally {
+      if (captionAbortRef.current === captionCtrl) {
+        captionAbortRef.current = null;
+      }
       setIsGeneratingCaptions(false);
       setCaptionProgressPct(0);
       setCaptionProgressText('');
     }
+  };
+
+  const captionAbortRef = useRef<AbortController | null>(null);
+
+  const handleStopAutoCaptions = () => {
+    if (captionAbortRef.current) {
+      captionAbortRef.current.abort();
+      captionAbortRef.current = null;
+    }
+    setIsGeneratingCaptions(false);
+    setCaptionProgressPct(0);
+    setCaptionProgressText('');
   };
 
   const batchTtsAbortRef = useRef<AbortController | null>(null);
@@ -7454,8 +7486,8 @@ export default function App() {
             className={`flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold rounded border transition-all cursor-pointer ${
               isAiDirectorOpen || stagedProposal?.diff?.hasChanges
                 ? themeMode === 'light'
-                  ? 'bg-[#7C3AED] border-[#6D28D9] text-white shadow-xs'
-                  : 'bg-[#7C3AED]/20 border-[#A78BFA] text-[#DDD6FE]'
+                  ? 'bg-[#00CAE0] border-[#00B4CC] text-[#071013] shadow-xs'
+                  : 'bg-[#00CAE0]/20 border-[#00CAE0] text-[#00CAE0]'
                 : themeMode === 'light'
                 ? 'bg-[#F1F5F9] hover:bg-[#E2E8F0] text-[#0F172A] border-[#CBD5E1]'
                 : 'bg-[#1E2028] hover:bg-[#262832] text-[#E4E4E7] border-[#2E313C]'
@@ -7464,7 +7496,7 @@ export default function App() {
             <Bot
               className={`w-3.5 h-3.5 ${
                 (isAiDirectorOpen || stagedProposal?.diff?.hasChanges) && themeMode === 'light'
-                  ? 'text-white'
+                  ? 'text-[#071013]'
                   : 'text-[#00CAE0]'
               }`}
             />
@@ -8388,6 +8420,7 @@ export default function App() {
           }}
           onCaptureCover={handleCaptureCover}
           onGenerateAutoCaptions={() => handleGenerateAutoCaptions('all')}
+          onStopAutoCaptions={handleStopAutoCaptions}
           isGeneratingCaptions={isGeneratingCaptions}
           captionProgressPct={captionProgressPct}
           captionProgressText={captionProgressText}
@@ -11146,7 +11179,7 @@ export default function App() {
                               { id: 'auto' as const, label: 'Tự động' },
                               { id: 'local' as const, label: 'Whisper Base' },
                               { id: 'cloud' as const, label: 'Cloud REST' },
-                              { id: 'live' as const, label: 'Live API ⚡' },
+                              { id: 'live' as const, label: 'Live API' },
                             ].map((mode) => (
                               <button
                                 key={mode.id}
@@ -11167,15 +11200,15 @@ export default function App() {
                             if (captionEngineMode === 'local') {
                               return (
                                 <div className="text-[10px] text-[#00CAE0] leading-snug">
-                                  Whisper Base Offline (cắt chuẩn 25s) — ổn định, không cần API Key.
+                                  Whisper Offline — không cần API Key.
                                 </div>
                               );
                             }
                             if (captionEngineMode === 'live') {
                               return activeCloud && activeCloud.provider === 'gemini' ? (
                                 <div className="flex items-center justify-between gap-2">
-                                  <span className="text-purple-400 leading-snug">
-                                    ⚡ Gemini Live WebSocket (Unlimited RPD/RPM) — truyền PCM trực tiếp không lo 20 RPD!
+                                  <span className="text-[#00CAE0] leading-snug">
+                                    Live WebSocket — không giới hạn lượt ngày.
                                   </span>
                                   <button
                                     type="button"
@@ -11189,16 +11222,16 @@ export default function App() {
                                 <button
                                   type="button"
                                   onClick={() => setIsAiDirectorOpen(true)}
-                                  className="text-[10px] text-purple-400 hover:underline text-left cursor-pointer"
+                                  className="text-[10px] text-[#00CAE0] hover:underline text-left cursor-pointer"
                                 >
-                                  Gắn API Key Gemini để dùng Live API WebSocket (Unlimited RPD/RPM miễn phí) →
+                                  Gắn API Key Gemini để dùng Live WebSocket →
                                 </button>
                               );
                             }
                             return activeCloud ? (
                               <div className="flex items-center justify-between gap-2">
-                                <span className="text-emerald-400 leading-snug">
-                                  Đang dùng Cloud AI ({activeCloud.provider.toUpperCase()}) — tự cứu Live WebSocket / Whisper Base nếu lỗi.
+                                <span className="text-[#00CAE0] leading-snug">
+                                  Đang dùng {activeCloud.provider.toUpperCase()} — tự chuyển nếu lỗi.
                                 </span>
                                 <button
                                   type="button"
@@ -11211,14 +11244,14 @@ export default function App() {
                             ) : (
                               <div className="space-y-1">
                                 <div className="text-[10px] text-[#A1A1AA]">
-                                  Mặc định: Whisper Base (Offline) + dịch song ngữ theo câu.
+                                  Whisper Offline · tự dịch theo câu.
                                 </div>
                                 <button
                                   type="button"
                                   onClick={() => setIsAiDirectorOpen(true)}
                                   className="text-[10px] text-[#00CAE0] hover:underline text-left cursor-pointer"
                                 >
-                                  Gắn API Key Groq / Gemini (miễn phí) để nhận diện &amp; dịch chuẩn 99% →
+                                  Gắn API Key Groq / Gemini →
                                 </button>
                               </div>
                             );
@@ -11277,14 +11310,23 @@ export default function App() {
                           </div>
                         </div>
                         <div className="grid grid-cols-2 gap-1.5 pt-1">
-                          <button
-                            type="button"
-                            disabled={isGeneratingCaptions}
-                            onClick={() => handleGenerateAutoCaptions()}
-                            className="py-1.5 px-2 bg-[#00CAE0] disabled:opacity-50 text-[#090D12] font-bold rounded cursor-pointer hover:bg-[#00D8EE] transition-colors tabular-nums"
-                          >
-                            {isGeneratingCaptions ? `Đang chạy (${captionProgressPct}%)` : 'Tạo Phụ đề tự động'}
-                          </button>
+                          {isGeneratingCaptions ? (
+                            <button
+                              type="button"
+                              onClick={handleStopAutoCaptions}
+                              className="py-1.5 px-2 bg-rose-500 hover:bg-rose-600 text-white font-bold rounded cursor-pointer transition-colors tabular-nums"
+                            >
+                              Dừng ({captionProgressPct}%)
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => handleGenerateAutoCaptions()}
+                              className="py-1.5 px-2 bg-[#00CAE0] text-[#090D12] font-bold rounded cursor-pointer hover:bg-[#00D8EE] transition-colors"
+                            >
+                              Tạo Phụ đề tự động
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={() => srtInputRef.current?.click()}

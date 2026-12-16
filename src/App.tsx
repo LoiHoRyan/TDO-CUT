@@ -51,6 +51,7 @@ import {
   Info,
   Play,
   Pause,
+  Square,
   X,
   Bot,
 } from 'lucide-react';
@@ -1027,6 +1028,14 @@ export default function App() {
   const uiText = useMemo(() => getStudioTranslations(language), [language]);
   const [captionFindText, setCaptionFindText] = useState<string>('');
   const [captionReplaceText, setCaptionReplaceText] = useState<string>('');
+  const [speakingNoteClipId, setSpeakingNoteClipId] = useState<string | null>(null);
+  const [loadingNoteClipId, setLoadingNoteClipId] = useState<string | null>(null);
+  const [insertingAudioNoteId, setInsertingAudioNoteId] = useState<string | null>(null);
+  const [noteFilterTab, setNoteFilterTab] = useState<'all' | 'primary' | 'bilingual'>('all');
+  const [noteSearchQuery, setNoteSearchQuery] = useState<string>('');
+  const ttsPreviewAudioRef = useRef<HTMLAudioElement | null>(null);
+  const ttsPreviewBlobUrlRef = useRef<string | null>(null);
+  const ttsSpeakSeqRef = useRef<number>(0);
 
   useEffect(() => {
     try {
@@ -1537,16 +1546,16 @@ export default function App() {
       for (const idx of indices) {
         if (idx >= 4 && !next.some((t) => t.index === idx)) {
           const sample = clipList.find((c) => c.trackIndex === idx);
-          const isText = Boolean(sample?.subtitleText);
+          const isText = sample?.subtitleText !== undefined && !sample?.stickerEmoji;
           const isAudio = idx === 7 || Boolean(sample?.waveformPeaks);
           next.push({
             id: idx,
             index: idx,
-            name: isText ? `Phụ đề ${idx}` : isAudio ? `Âm thanh ${idx}` : `Lớp ${idx}`,
-            label: isText ? `Phụ đề ${idx}` : isAudio ? `Âm thanh ${idx}` : `Lớp ${idx}`,
+            name: isText ? `Chữ T${idx}` : isAudio ? `Âm thanh ${idx}` : `Lớp ${idx}`,
+            label: isText ? `Chữ T${idx}` : isAudio ? `Âm thanh ${idx}` : `Lớp ${idx}`,
             type: isText ? 'text' : isAudio ? 'audio' : 'overlay',
             kind: isText ? 'text' : isAudio ? 'audio' : 'overlay',
-            heightPx: 28,
+            heightPx: isText ? 26 : 28,
           });
         }
       }
@@ -1828,12 +1837,14 @@ export default function App() {
               : item.mediaUrl?.startsWith('data:image')
               ? 'image'
               : undefined;
+          const itemMediaCardId = (item as TimelineDragPayload & { mediaCardId?: string }).mediaCardId;
           batchIds.push(newId);
           batchClips.push({
             id: newId,
             name: item.name,
             filePath: `media://${item.name}`,
             mediaKind: inferredKind,
+            mediaCardId: itemMediaCardId,
             trackIndex: trackToUse,
             startTime: Number(cursorSec.toFixed(2)),
             duration: dur,
@@ -1851,7 +1862,7 @@ export default function App() {
             mediaWidth: item.mediaWidth,
             mediaHeight: item.mediaHeight,
             nativeAspectRatio: item.nativeAspectRatio,
-          });
+          } as TimelineClip);
           cursorSec += dur;
         } else if (item.kind === 'audio_sfx') {
           const sfxItem = HYDRATED_SFX_LIBRARY.find((s) => s.id === item.sfxPresetId);
@@ -1967,11 +1978,13 @@ export default function App() {
           ? 'image'
           : undefined;
 
+      const payloadMediaCardId = (payload as TimelineDragPayload & { mediaCardId?: string }).mediaCardId;
       const newClip: TimelineClip = {
         id: newId,
         name: payload.name,
         filePath: `C:/Media/${payload.name}`,
         mediaKind: inferredKind,
+        mediaCardId: payloadMediaCardId,
         trackIndex: trackToUse,
         startTime: startSec,
         duration: dur,
@@ -1989,7 +2002,7 @@ export default function App() {
         mediaWidth: payload.mediaWidth,
         mediaHeight: payload.mediaHeight,
         nativeAspectRatio: payload.nativeAspectRatio,
-      };
+      } as TimelineClip;
       commitClips((prev) => {
         const updated = [...prev, newClip];
         return snapEnabled && trackToUse === 0
@@ -2061,6 +2074,23 @@ export default function App() {
     if (payload.kind === 'text') {
       const newId = `drop-txt-${Date.now()}`;
       const trackToUse = targetTrackIndex === 0 || targetTrackIndex === 1 ? 2 : targetTrackIndex;
+      if (trackToUse >= 6) {
+        setTimelineTracks((prev) => {
+          if (prev.some((t) => t.index === trackToUse)) return prev;
+          return [
+            {
+              id: trackToUse,
+              index: trackToUse,
+              name: `Chữ T${trackToUse}`,
+              label: `Chữ T${trackToUse}`,
+              type: 'text',
+              kind: 'text',
+              heightPx: 26,
+            },
+            ...prev,
+          ];
+        });
+      }
       commitClips((prev) => [
         ...prev,
         {
@@ -2518,6 +2548,27 @@ export default function App() {
     return activeEnd > 0.2 ? Number(activeEnd.toFixed(3)) : 15;
   }, [clips]);
 
+  const playheadSecRef = useRef<number>(playheadSec);
+  playheadSecRef.current = playheadSec;
+  const maxPlaybackEndSecRef = useRef<number>(maxPlaybackEndSec);
+  maxPlaybackEndSecRef.current = maxPlaybackEndSec;
+  const isPlayingRef = useRef<boolean>(isPlaying);
+  isPlayingRef.current = isPlaying;
+
+  const handleTogglePlay = () => {
+    if (isPlayingRef.current) {
+      isPlayingRef.current = false;
+      setIsPlaying(false);
+    } else {
+      if (playheadSecRef.current >= maxPlaybackEndSecRef.current - 0.05) {
+        playheadSecRef.current = 0;
+        setPlayheadSec(0);
+      }
+      isPlayingRef.current = true;
+      setIsPlaying(true);
+    }
+  };
+
   useEffect(() => {
     if (!isPlaying) return;
     let rafId = 0;
@@ -2535,20 +2586,36 @@ export default function App() {
         const deltaSec = scaledAccumMs / 1000;
         rawAccumMs = 0;
         scaledAccumMs = 0;
-        setPlayheadSec((prev) => {
-          const next = prev + deltaSec;
-          if (
-            loopRangeEnabled &&
-            markInSec !== null &&
-            markOutSec !== null &&
-            markOutSec > markInSec + 0.1
-          ) {
-            if (next >= markOutSec || next < markInSec) {
-              return Number(markInSec.toFixed(3));
-            }
-          }
-          return next > maxPlaybackEndSec ? 0 : Number(next.toFixed(3));
-        });
+        const current = playheadSecRef.current;
+        const next = current + deltaSec;
+        const hasMarkLoop =
+          loopRangeEnabled &&
+          markInSec !== null &&
+          markOutSec !== null &&
+          markOutSec > markInSec + 0.1;
+
+        if (hasMarkLoop) {
+          const looped =
+            next >= markOutSec || next < markInSec
+              ? Number(markInSec.toFixed(3))
+              : Number(next.toFixed(3));
+          playheadSecRef.current = looped;
+          setPlayheadSec(looped);
+        } else if (loopRangeEnabled && next >= maxPlaybackEndSec) {
+          playheadSecRef.current = 0;
+          setPlayheadSec(0);
+        } else if (!loopRangeEnabled && next >= maxPlaybackEndSec) {
+          const clampedEnd = Number(maxPlaybackEndSec.toFixed(3));
+          playheadSecRef.current = clampedEnd;
+          setPlayheadSec(clampedEnd);
+          isPlayingRef.current = false;
+          setIsPlaying(false);
+          return;
+        } else {
+          const clampedNext = Number(next.toFixed(3));
+          playheadSecRef.current = clampedNext;
+          setPlayheadSec(clampedNext);
+        }
       }
       rafId = window.requestAnimationFrame(tick);
     };
@@ -2573,6 +2640,22 @@ export default function App() {
     const uniqueIds = Array.from(new Set(combinedIds.filter(Boolean)));
     if (uniqueIds.length === 0) return;
 
+    const currentClips = clipsRef.current;
+    const uniqueIdSet = new Set(uniqueIds);
+    const directlyDeletedCardIds = new Set(
+      mediaCards.filter((m) => uniqueIdSet.has(m.id)).map((m) => m.id)
+    );
+    const extraCardLinkedClipIds =
+      directlyDeletedCardIds.size > 0
+        ? currentClips
+            .filter((c) => {
+              const cid = (c as TimelineClip & { mediaCardId?: string }).mediaCardId;
+              return Boolean(cid && directlyDeletedCardIds.has(cid));
+            })
+            .map((c) => c.id)
+        : [];
+    const expandedTargetIds = Array.from(new Set([...uniqueIds, ...extraCardLinkedClipIds]));
+
     const {
       remainingMediaCards,
       remainingClips,
@@ -2580,8 +2663,8 @@ export default function App() {
       deletedClipCount,
     } = deleteMediaCardsAndLinkedClips(
       mediaCards,
-      clips,
-      uniqueIds,
+      currentClips,
+      expandedTargetIds,
       snapEnabled,
       removeCardWhenClipDeleted
     );
@@ -2590,7 +2673,7 @@ export default function App() {
 
     const candidateUrls = [
       ...mediaCards.map((m) => m.mediaUrl),
-      ...clips.map((c) => c.mediaUrl),
+      ...currentClips.map((c) => c.mediaUrl),
     ];
     const retainedUrls = [
       ...remainingMediaCards.map((m) => m.mediaUrl),
@@ -2598,7 +2681,16 @@ export default function App() {
     ];
     revokeDetachedBlobUrls(candidateUrls, retainedUrls);
 
-    setMediaCards(remainingMediaCards);
+    const remainingClipCardIds = new Set(
+      remainingClips
+        .map((c) => (c as TimelineClip & { mediaCardId?: string }).mediaCardId)
+        .filter((v): v is string => Boolean(v))
+    );
+    const syncedMediaCards = remainingMediaCards.map((m) =>
+      remainingClipCardIds.has(m.id) && !m.added ? { ...m, added: true } : m
+    );
+
+    setMediaCards(syncedMediaCards);
     commitClips(remainingClips);
 
     if (remainingClips.length === 0) {
@@ -2856,7 +2948,7 @@ export default function App() {
         }
       } else if (e.code === 'Space') {
         e.preventDefault();
-        setIsPlaying((p) => !p);
+        handleTogglePlay();
       } else if (e.code === 'KeyB' && (e.ctrlKey || e.metaKey) && e.shiftKey) {
         e.preventDefault();
         commitClips((prev) => splitClipAtPlayhead(prev, playheadSec, null));
@@ -2883,7 +2975,7 @@ export default function App() {
         setPlayheadSec((s) => Math.max(0, Number((s - 1).toFixed(2))));
       } else if (!e.ctrlKey && !e.metaKey && !e.altKey && e.code === 'KeyK') {
         e.preventDefault();
-        setIsPlaying((p) => !p);
+        handleTogglePlay();
       } else if (!e.ctrlKey && !e.metaKey && !e.altKey && e.code === 'KeyL') {
         e.preventDefault();
         setIsPlaying(false);
@@ -3663,6 +3755,7 @@ export default function App() {
           id: clipId,
           name: file.name,
           filePath: `C:/Imports/${file.name}`,
+          mediaCardId: cardId,
           trackIndex: 1,
           startTime: Number(currentAudioEnd.toFixed(2)),
           duration: durRounded,
@@ -3675,13 +3768,14 @@ export default function App() {
           mediaUrl: objectUrl,
           fileSizeBytes: file.size,
           waveformPeaks: extractedPeaks,
-        });
+        } as TimelineClip);
         currentAudioEnd += durRounded;
       } else {
         newTimelineClips.push({
           id: clipId,
           name: file.name,
           filePath: `C:/Imports/${file.name}`,
+          mediaCardId: cardId,
           trackIndex: 0,
           startTime: Number(currentVideoEnd.toFixed(2)),
           duration: durRounded,
@@ -3705,7 +3799,7 @@ export default function App() {
           nativeAspectRatio: detectedAspect,
           fileSizeBytes: file.size,
           waveformPeaks: extractedPeaks,
-        });
+        } as TimelineClip);
         currentVideoEnd += durRounded;
       }
     }
@@ -3848,8 +3942,9 @@ export default function App() {
       const mm = String(Math.floor(durRounded / 60)).padStart(2, '0');
       const ss = String(Math.floor(durRounded % 60)).padStart(2, '0');
 
+      const ovCardId = `media-ov-${Date.now()}-${i}`;
       newMediaItems.push({
-        id: `media-ov-${Date.now()}-${i}`,
+        id: ovCardId,
         name: file.name,
         duration: durRounded,
         timeLabel: `${mm}:${ss}`,
@@ -3866,6 +3961,7 @@ export default function App() {
         id: clipId,
         name: file.name,
         filePath: `C:/Imports/${file.name}`,
+        mediaCardId: ovCardId,
         trackIndex: 3,
         startTime: Number(startCursor.toFixed(2)),
         duration: durRounded,
@@ -3884,7 +3980,7 @@ export default function App() {
         mediaUrl: objectUrl,
         thumbnailUrl: meta.thumb,
         fileSizeBytes: file.size,
-      });
+      } as TimelineClip);
       startCursor += durRounded;
     }
 
@@ -4040,6 +4136,7 @@ export default function App() {
           id: newId,
           name: card.name,
           filePath: `C:/Media/${card.name}`,
+          mediaCardId: card.id,
           trackIndex: targetTrack as 0 | 1,
           startTime: Number(maxEnd.toFixed(2)),
           duration: clipDur,
@@ -4058,7 +4155,7 @@ export default function App() {
           nativeAspectRatio: card.nativeAspectRatio,
           fileSizeBytes: card.fileSizeBytes,
           waveformPeaks: card.waveformPeaks,
-        },
+        } as TimelineClip,
       ];
       const vCount = next.filter((c) => c.trackIndex === 0).length;
       setRangeEndIndex(Math.max(1, vCount));
@@ -4619,9 +4716,51 @@ export default function App() {
     }
   };
 
-    // Text-to-Speech (TTS) via Web Speech API + Audio Sfx Marker
-  const handleSpeakSubtitleTts = (textToSpeak: string) => {
-    if (!textToSpeak.trim()) return;
+  const stopSubtitleTtsPreview = () => {
+    ttsSpeakSeqRef.current += 1;
+    if (ttsPreviewAudioRef.current) {
+      try {
+        ttsPreviewAudioRef.current.pause();
+        ttsPreviewAudioRef.current.src = '';
+      } catch {
+        // Ignore audio element cleanup errors
+      }
+      ttsPreviewAudioRef.current = null;
+    }
+    if (ttsPreviewBlobUrlRef.current) {
+      URL.revokeObjectURL(ttsPreviewBlobUrlRef.current);
+      ttsPreviewBlobUrlRef.current = null;
+    }
+    try {
+      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+        window.speechSynthesis.cancel();
+      }
+    } catch {
+      // Ignore Web Speech cancellation errors
+    }
+    setLoadingNoteClipId(null);
+    setSpeakingNoteClipId(null);
+  };
+
+  useEffect(() => {
+    return () => {
+      stopSubtitleTtsPreview();
+    };
+  }, []);
+
+  const detectCueTtsLanguage = (text: string): { bcp47: string; shortLang: string } => {
+    if (/[\u3040-\u309F\u30A0-\u30FF\u31F0-\u31FF]/.test(text)) {
+      return { bcp47: 'ja-JP', shortLang: 'ja' };
+    }
+    if (/[\uAC00-\uD7AF\u1100-\u11FF\u3130-\u318F]/.test(text)) {
+      return { bcp47: 'ko-KR', shortLang: 'ko' };
+    }
+    if (/[\u4E00-\u9FFF\u3400-\u4DBF]/.test(text)) {
+      return { bcp47: 'zh-CN', shortLang: 'zh' };
+    }
+    if (/[\u0102\u0103\u00C2\u00E2\u0110\u0111\u00CA\u00EA\u00D4\u00F4\u01A0\u01A1\u01AF\u01B0\u1EA0-\u1EF9]/i.test(text)) {
+      return { bcp47: 'vi-VN', shortLang: 'vi' };
+    }
     const bcp47Map: Record<string, string> = {
       vi: 'vi-VN',
       en: 'en-US',
@@ -4631,23 +4770,317 @@ export default function App() {
       fr: 'fr-FR',
       es: 'es-ES',
       de: 'de-DE',
+      th: 'th-TH',
+      id: 'id-ID',
     };
-    const baseLang = (ttsLang || 'vi').split('-')[0].toLowerCase();
+    const rawLang = (ttsLang || '').trim();
+    const baseLang = rawLang.split('-')[0].toLowerCase();
+    if (!rawLang || baseLang === 'auto') {
+      return { bcp47: 'en-US', shortLang: 'en' };
+    }
+    return {
+      bcp47: rawLang.includes('-') ? rawLang : bcp47Map[baseLang] || 'en-US',
+      shortLang: baseLang || 'en',
+    };
+  };
+
+  const waitForSpeechVoices = async (): Promise<SpeechSynthesisVoice[]> => {
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return [];
+    const existing = window.speechSynthesis.getVoices();
+    if (existing.length > 0) return existing;
+    return new Promise<SpeechSynthesisVoice[]>((resolve) => {
+      let settled = false;
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        window.speechSynthesis.removeEventListener?.('voiceschanged', finish);
+        window.clearTimeout(timer);
+        resolve(window.speechSynthesis.getVoices());
+      };
+      const timer = window.setTimeout(finish, 850);
+      window.speechSynthesis.addEventListener?.('voiceschanged', finish, { once: true });
+    });
+  };
+
+  const speakViaBrowserSpeechSynthesis = async (
+    cleanText: string,
+    bcp47: string,
+    shortLang: string,
+    preset: (typeof TTS_VOICE_PRESETS)[number],
+    targetKey: string,
+    seqId: number
+  ) => {
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
+      setLoadingNoteClipId(null);
+      setSpeakingNoteClipId(null);
+      showToast(
+        language === 'en'
+          ? 'This browser does not support Web Speech synthesis and /api/tts is unavailable.'
+          : 'Trình duyệt không hỗ trợ đọc giọng nói và dịch vụ /api/tts chưa sẵn sàng.'
+      );
+      return;
+    }
+
+    const voices = await waitForSpeechVoices();
+    if (ttsSpeakSeqRef.current !== seqId) return;
+
+    if (voices.length === 0) {
+      setLoadingNoteClipId(null);
+      setSpeakingNoteClipId(null);
+      showToast(
+        language === 'en'
+          ? 'No speech voices installed in this browser. Install OS TTS voices or connect /api/tts.'
+          : 'Trình duyệt chưa có giọng đọc (Speech Voices). Hãy cài giọng đọc hệ thống hoặc kết nối /api/tts.'
+      );
+      return;
+    }
+
+    const lowerBcp = bcp47.toLowerCase();
+    const exactLangVoices = voices.filter((v) => v.lang.toLowerCase() === lowerBcp);
+    const prefixLangVoices =
+      exactLangVoices.length > 0
+        ? exactLangVoices
+        : voices.filter((v) => v.lang.toLowerCase().startsWith(shortLang));
+    const pool = prefixLangVoices.length > 0 ? prefixLangVoices : voices;
+    const genderMatch = pool.find((v) => {
+      const n = v.name.toLowerCase();
+      return preset.gender === 'female'
+        ? n.includes('female') ||
+            n.includes('nu') ||
+            n.includes('hoaimy') ||
+            n.includes('xiaoxiao') ||
+            n.includes('nanami') ||
+            n.includes('sunhi') ||
+            n.includes('aria') ||
+            n.includes('zira') ||
+            n.includes('samantha') ||
+            n.includes('linh') ||
+            n.includes('mai')
+        : n.includes('male') ||
+            n.includes('nam') ||
+            n.includes('namminh') ||
+            n.includes('yunxi') ||
+            n.includes('keita') ||
+            n.includes('injoon') ||
+            n.includes('guy') ||
+            n.includes('david') ||
+            n.includes('alex');
+    });
+    const chosenVoice = genderMatch || pool[0];
+
     try {
-      if ('speechSynthesis' in window) {
-        window.speechSynthesis.cancel();
-        const utter = new SpeechSynthesisUtterance(textToSpeak);
-        utter.lang = bcp47Map[baseLang] || ttsLang || 'vi-VN';
-        const preset = TTS_VOICE_PRESETS.find((p) => p.id === ttsPresetId);
-        utter.rate = preset ? preset.rate : 1.05;
-        utter.pitch = preset ? preset.pitch : 1.0;
-        window.speechSynthesis.speak(utter);
+      window.speechSynthesis.cancel();
+      const utter = new SpeechSynthesisUtterance(cleanText);
+      utter.lang = chosenVoice?.lang || bcp47;
+      if (chosenVoice) utter.voice = chosenVoice;
+      utter.rate = preset ? preset.rate : 1.05;
+      utter.pitch = preset ? preset.pitch : 1.0;
+      utter.onstart = () => {
+        if (ttsSpeakSeqRef.current === seqId) {
+          setLoadingNoteClipId(null);
+          setSpeakingNoteClipId(targetKey);
+        }
+      };
+      utter.onend = () => {
+        if (ttsSpeakSeqRef.current === seqId) {
+          setLoadingNoteClipId(null);
+          setSpeakingNoteClipId(null);
+        }
+      };
+      utter.onerror = () => {
+        if (ttsSpeakSeqRef.current === seqId) {
+          setLoadingNoteClipId(null);
+          setSpeakingNoteClipId(null);
+        }
+      };
+      setLoadingNoteClipId(null);
+      setSpeakingNoteClipId(targetKey);
+      window.speechSynthesis.speak(utter);
+    } catch {
+      if (ttsSpeakSeqRef.current === seqId) {
+        setLoadingNoteClipId(null);
+        setSpeakingNoteClipId(null);
+        showToast(
+          language === 'en'
+            ? 'Unable to start browser speech playback.'
+            : 'Không thể phát giọng đọc trên trình duyệt.'
+        );
+      }
+    }
+  };
+
+  // Text-to-Speech (TTS): Neural /api/tts first -> HTMLAudioElement -> Web Speech API fallback
+  const handleSpeakSubtitleTts = async (textToSpeak: string, clipId?: string) => {
+    const cleanText = textToSpeak.trim();
+    const targetKey = clipId || '__inline_tts__';
+    if (speakingNoteClipId === targetKey || loadingNoteClipId === targetKey) {
+      stopSubtitleTtsPreview();
+      return;
+    }
+    if (!cleanText) return;
+
+    stopSubtitleTtsPreview();
+    const seqId = ttsSpeakSeqRef.current;
+    const detected = detectCueTtsLanguage(cleanText);
+    const preset = TTS_VOICE_PRESETS.find((p) => p.id === ttsPresetId) || TTS_VOICE_PRESETS[0];
+
+    setLoadingNoteClipId(targetKey);
+
+    let neuralBlob: Blob | null = null;
+    try {
+      const ctrl = new AbortController();
+      const timer = window.setTimeout(() => ctrl.abort(), 4500);
+      const resp = await fetch('/api/tts', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          text: cleanText,
+          lang: detected.shortLang,
+          gender: preset.gender,
+          rate: preset.ssmlRate || '+0%',
+          pitch: preset.ssmlPitch || '+0Hz',
+          style: preset.style || 'warm',
+        }),
+        signal: ctrl.signal,
+      });
+      window.clearTimeout(timer);
+      if (resp.ok && (resp.headers.get('content-type') || '').includes('audio')) {
+        const b = await resp.blob();
+        if (b.size > 200) neuralBlob = b;
       }
     } catch {
-      // Fallback to WebAudio tone
+      // Fallback to browser SpeechSynthesis
     }
-    webAudioEngine.playSfx('ding', 0.4);
-    /* toast removed */
+
+    if (ttsSpeakSeqRef.current !== seqId) return;
+
+    if (neuralBlob) {
+      const blobUrl = URL.createObjectURL(neuralBlob);
+      ttsPreviewBlobUrlRef.current = blobUrl;
+      const audio = new Audio(blobUrl);
+      ttsPreviewAudioRef.current = audio;
+      audio.onended = () => {
+        if (ttsSpeakSeqRef.current === seqId) {
+          stopSubtitleTtsPreview();
+        }
+      };
+      audio.onerror = () => {
+        if (ttsSpeakSeqRef.current === seqId) {
+          stopSubtitleTtsPreview();
+          void speakViaBrowserSpeechSynthesis(
+            cleanText,
+            detected.bcp47,
+            detected.shortLang,
+            preset,
+            targetKey,
+            seqId
+          );
+        }
+      };
+      try {
+        setLoadingNoteClipId(null);
+        setSpeakingNoteClipId(targetKey);
+        await audio.play();
+        return;
+      } catch {
+        if (ttsSpeakSeqRef.current !== seqId) return;
+        stopSubtitleTtsPreview();
+      }
+    }
+
+    await speakViaBrowserSpeechSynthesis(
+      cleanText,
+      detected.bcp47,
+      detected.shortLang,
+      preset,
+      targetKey,
+      seqId
+    );
+  };
+
+  // Insert generated TTS audio clip for a single timeline note/caption at its startTime
+  const handleInsertSingleNoteTtsAudio = async (sub: TimelineClip) => {
+    const cleanText = (sub.subtitleText || sub.name || '').trim();
+    if (!cleanText) return;
+    setInsertingAudioNoteId(sub.id);
+    try {
+      const detected = detectCueTtsLanguage(cleanText);
+      const { mediaUrl, duration, waveformPeaks, speed } = await synthesizeCaptionToAudioClip(
+        cleanText,
+        detected.shortLang,
+        ttsPresetId
+      );
+
+      const currentClips = clipsRef.current;
+      const audioTrackIndices = timelineTracks
+        .filter((t) => t.kind === 'audio')
+        .map((t) => t.index)
+        .sort((a, b) => a - b);
+      const hasOverlapOnTrack = (trackIdx: number) =>
+        currentClips.some(
+          (c) =>
+            c.trackIndex === trackIdx &&
+            sub.startTime < c.startTime + c.duration - 0.05 &&
+            sub.startTime + duration > c.startTime + 0.05
+        );
+
+      let assignedTrack = audioTrackIndices.find((idx) => !hasOverlapOnTrack(idx));
+      if (assignedTrack === undefined) {
+        assignedTrack = timelineTracks.some((t) => t.index === 7)
+          ? Math.max(7, ...timelineTracks.map((t) => t.index)) + 1
+          : 7;
+        const newAudioTrackIndex = assignedTrack;
+        setTimelineTracks((prev) => {
+          if (prev.some((t) => t.index === newAudioTrackIndex)) return prev;
+          return [
+            ...prev,
+            {
+              id: newAudioTrackIndex,
+              index: newAudioTrackIndex,
+              name: `Giọng đọc AI ${newAudioTrackIndex === 7 ? 2 : newAudioTrackIndex}`,
+              label: `Giọng đọc AI ${newAudioTrackIndex === 7 ? 2 : newAudioTrackIndex}`,
+              type: 'audio' as const,
+              kind: 'audio' as const,
+              heightPx: 34,
+            },
+          ];
+        });
+      }
+
+      const newClipId = `tts-note-aud-${Date.now()}`;
+      const newAudioClip: TimelineClip = {
+        id: newClipId,
+        name: `TTS: ${cleanText.slice(0, 24)}`,
+        filePath: `TTS/${cleanText.slice(0, 20)}.mp3`,
+        mediaKind: 'audio',
+        trackIndex: assignedTrack,
+        startTime: Number(sub.startTime.toFixed(2)),
+        duration,
+        sourceIn: 0,
+        sourceDuration: duration,
+        speed,
+        volume: 100,
+        flipH: false,
+        cropRatio: 1.0,
+        colorHex: '#1E4D5C',
+        mediaUrl,
+        waveformPeaks,
+      };
+      commitClips((prev) => [...prev, newAudioClip]);
+      showToast(
+        language === 'en'
+          ? `Added TTS audio clip at ${sub.startTime.toFixed(1)}s!`
+          : `Đã chèn giọng đọc TTS tại ${sub.startTime.toFixed(1)}s trên rãnh Âm thanh!`
+      );
+    } catch (err) {
+      showToast(
+        language === 'en'
+          ? `TTS insert error: ${err instanceof Error ? err.message : String(err)}`
+          : `Lỗi tạo audio TTS: ${err instanceof Error ? err.message : String(err)}`
+      );
+    } finally {
+      setInsertingAudioNoteId((curr) => (curr === sub.id ? null : curr));
+    }
   };
 
   // Resize clip left/right edge by dragging handles (Strictly capped by original source media duration)
@@ -5516,6 +5949,7 @@ export default function App() {
         id: newId,
         name: card.name,
         filePath: `C:/Media/${card.name}`,
+        mediaCardId: card.id,
         mediaKind:
           card.mediaKind ??
           (isAudio ? 'audio' : card.mediaUrl?.startsWith('data:image') ? 'image' : undefined),
@@ -5538,7 +5972,7 @@ export default function App() {
         nativeAspectRatio: card.nativeAspectRatio,
         fileSizeBytes: card.fileSizeBytes,
         waveformPeaks: card.waveformPeaks,
-      });
+      } as TimelineClip);
     });
 
     commitClips((prev) => {
@@ -6349,7 +6783,7 @@ export default function App() {
                   className="w-full px-3 py-1.5 text-left hover:bg-[#00CAE0]/15 hover:text-[#00CAE0] flex items-center justify-between cursor-pointer"
                 >
                   <span className="flex items-center gap-1.5">
-                    <FolderOpen className="w-3.5 h-3.5 text-[#F59E0B]" />
+                    <FolderOpen className="w-3.5 h-3.5 text-[#00CAE0]" />
                     <span>{uiText.loadProjectJson}</span>
                   </span>
                 </button>
@@ -6479,7 +6913,7 @@ export default function App() {
                   }}
                   className="w-full px-3 py-1.5 text-left hover:bg-[#00CAE0]/15 hover:text-[#00CAE0] flex items-center gap-1.5 cursor-pointer"
                 >
-                  <Subtitles className="w-3.5 h-3.5 text-[#10B981]" />
+                  <Subtitles className="w-3.5 h-3.5 text-[#00CAE0]" />
                   <span>
                     {language === 'en'
                       ? 'Export Bilingual Subtitles (.ASS)'
@@ -6496,7 +6930,7 @@ export default function App() {
                   }}
                   className="w-full px-3 py-1.5 text-left hover:bg-[#00CAE0]/15 hover:text-[#00CAE0] flex items-center gap-1.5 cursor-pointer"
                 >
-                  <FileText className="w-3.5 h-3.5 text-[#F59E0B]" />
+                  <FileText className="w-3.5 h-3.5 text-[#00CAE0]" />
                   <span>{language === 'en' ? 'Copy YouTube Chapters' : 'Sao chép YouTube Chapters'}</span>
                 </button>
 
@@ -7410,7 +7844,7 @@ export default function App() {
             setActiveZoneFocus('timeline');
             setPlayheadSec(sec);
           }}
-          onTogglePlay={() => setIsPlaying((p) => !p)}
+          onTogglePlay={handleTogglePlay}
           onStepFrame={(delta) =>
             setPlayheadSec((s) => Math.max(0, s + delta / 30))
           }
@@ -7651,7 +8085,7 @@ export default function App() {
               globalAdjustments={globalAdjustments}
               blurredPadding916={blurredPadding916}
               antiDetectSpoof={antiDetect.spoofIphoneMeta}
-              onTogglePlay={() => setIsPlaying((p) => !p)}
+              onTogglePlay={handleTogglePlay}
               onAspectRatioChange={setAspectRatio}
               onOpenTextEditor={helpers?.openTextEditor}
               onDetectedClipDimensions={(clipId, width, height, detectedRatio) => {
@@ -10559,66 +10993,229 @@ export default function App() {
                         </div>
                       </div>
 
-                      <div className="space-y-1.5">
-                        <div className="flex items-center justify-between">
-                          <span className="text-[11px] font-semibold text-white">
-                            Danh sách Chú thích trên Timeline (
-                            {clips.filter((c) => c.trackIndex === 2 || Boolean(c.subtitleText)).length})
-                          </span>
-                          <button
-                            type="button"
-                            onClick={handleSelectAllCurrentResources}
-                            className="text-[10px] text-[#00CAE0] hover:underline cursor-pointer"
-                          >
-                            Chọn tất cả
-                          </button>
-                        </div>
-                        {clips
-                          .filter((c) => c.trackIndex === 2 || Boolean(c.subtitleText))
-                          .map((sub) => {
-                            const isSubSelected =
-                              selectedResourceIds.includes(sub.id) ||
-                              selectedClipIds.includes(sub.id) ||
-                              selectedClipId === sub.id;
-                            return (
-                              <div
-                                key={sub.id}
-                                data-resource-id={sub.id}
-                                onClick={() => {
-                                  setSelectedClipId(sub.id);
-                                  setSelectedClipIds([sub.id]);
-                                  setSelectedResourceIds([sub.id]);
-                                  setPlayheadSec(sub.startTime);
-                                  setInspectorMode('clip');
-                                }}
-                                className={`p-2 rounded border flex items-center justify-between gap-2 cursor-pointer ${
-                                  isSubSelected
-                                    ? 'bg-[#00CAE0]/15 border-[#00CAE0] text-white'
-                                    : 'bg-[#22222A] border-[#30303C] text-[#D4D4D8] hover:border-[#00CAE0]/50'
-                                }`}
+                      {(() => {
+                        const allNoteClips = clips
+                          .filter(
+                            (c) =>
+                              !c.stickerEmoji &&
+                              (c.trackIndex === 2 ||
+                                c.trackIndex === 6 ||
+                                Boolean(c.subtitleText))
+                          )
+                          .sort((a, b) => a.startTime - b.startTime);
+                        const primaryNotes = allNoteClips.filter((c) => c.trackIndex !== 6);
+                        const bilingualNotes = allNoteClips.filter((c) => c.trackIndex === 6);
+                        const normalizedQuery = noteSearchQuery.trim().toLowerCase();
+                        const visibleNotes = (
+                          noteFilterTab === 'primary'
+                            ? primaryNotes
+                            : noteFilterTab === 'bilingual'
+                            ? bilingualNotes
+                            : allNoteClips
+                        ).filter((c) =>
+                          normalizedQuery
+                            ? (c.subtitleText || c.name || '').toLowerCase().includes(normalizedQuery)
+                            : true
+                        );
+                        const noteTabs = [
+                          { id: 'all' as const, label: 'Tất cả', count: allNoteClips.length },
+                          { id: 'primary' as const, label: 'Chữ / Gốc (T1)', count: primaryNotes.length },
+                          { id: 'bilingual' as const, label: 'Dịch song ngữ (T2)', count: bilingualNotes.length },
+                        ];
+                        return (
+                          <div data-no-marquee="true" className="space-y-1.5">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-[11px] font-semibold text-white flex items-center gap-1.5">
+                                Quản lý Chú thích &amp; Ghi chú Timeline
+                                <span className="px-1.5 py-0.5 rounded-full bg-[#00CAE0]/20 text-[#00CAE0] text-[10px] font-bold tabular-nums">
+                                  {visibleNotes.length}/{allNoteClips.length}
+                                </span>
+                              </span>
+                              <button
+                                type="button"
+                                onClick={handleSelectAllCurrentResources}
+                                className="text-[10px] text-[#00CAE0] hover:underline cursor-pointer shrink-0"
                               >
-                                <div className="min-w-0">
-                                  <div className="font-medium leading-snug line-clamp-2">
-                                    {sub.subtitleText || sub.name}
+                                Chọn tất cả
+                              </button>
+                            </div>
+                            <div className="grid grid-cols-3 gap-1 text-[10px]">
+                              {noteTabs.map((tab) => (
+                                <button
+                                  key={tab.id}
+                                  type="button"
+                                  onClick={() => setNoteFilterTab(tab.id)}
+                                  className={`py-1 px-1 rounded border font-semibold truncate cursor-pointer transition-colors ${
+                                    noteFilterTab === tab.id
+                                      ? 'bg-[#00CAE0]/20 border-[#00CAE0] text-[#00CAE0]'
+                                      : 'bg-[#141418] border-[#32323C] text-[#A1A1AA] hover:text-white'
+                                  }`}
+                                >
+                                  {tab.label} ({tab.count})
+                                </button>
+                              ))}
+                            </div>
+                            <input
+                              type="text"
+                              value={noteSearchQuery}
+                              onChange={(e) => setNoteSearchQuery(e.target.value)}
+                              placeholder="Tìm trong chú thích..."
+                              className="w-full px-2 py-1 bg-[#141418] border border-[#32323C] rounded text-white text-[11px] outline-none focus:border-[#00CAE0]"
+                            />
+                            {visibleNotes.length === 0 && (
+                              <div className="p-3 text-center text-[11px] text-[#71717A] border border-dashed border-[#32323C] rounded">
+                                Chưa có chú thích nào phù hợp.
+                              </div>
+                            )}
+                            {visibleNotes.map((sub) => {
+                              const isSubSelected =
+                                selectedResourceIds.includes(sub.id) ||
+                                selectedClipIds.includes(sub.id) ||
+                                selectedClipId === sub.id;
+                              const isSpeaking = speakingNoteClipId === sub.id;
+                              const isLoadingTts = loadingNoteClipId === sub.id;
+                              const isInsertingAudio = insertingAudioNoteId === sub.id;
+                              const trackBadge =
+                                sub.trackIndex === 2
+                                  ? 'T1'
+                                  : sub.trackIndex === 6
+                                  ? 'T2'
+                                  : `T${sub.trackIndex}`;
+                              const noteText = sub.subtitleText ?? sub.name;
+                              return (
+                                <div
+                                  key={sub.id}
+                                  data-resource-id={sub.id}
+                                  onClick={() => {
+                                    setSelectedClipId(sub.id);
+                                    setSelectedClipIds([sub.id]);
+                                    setSelectedResourceIds([sub.id]);
+                                    setInspectorMode('clip');
+                                  }}
+                                  className={`p-2 rounded border space-y-1.5 cursor-pointer ${
+                                    isSubSelected
+                                      ? 'bg-[#00CAE0]/15 border-[#00CAE0] text-white'
+                                      : 'bg-[#22222A] border-[#30303C] text-[#D4D4D8] hover:border-[#00CAE0]/50'
+                                  }`}
+                                >
+                                  <div className="flex items-center justify-between gap-1.5">
+                                    <div className="flex items-center gap-1.5 min-w-0">
+                                      <span
+                                        className={`px-1.5 py-0.5 rounded text-[9.5px] font-black shrink-0 ${
+                                          sub.trackIndex === 6
+                                            ? 'bg-[#00CAE0]/25 text-[#00CAE0]'
+                                            : 'bg-[#2D2D38] text-white'
+                                        }`}
+                                      >
+                                        {trackBadge}
+                                      </span>
+                                      <button
+                                        type="button"
+                                        title="Nhảy Playhead tới chú thích này"
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          setSelectedClipId(sub.id);
+                                          setSelectedClipIds([sub.id]);
+                                          setSelectedResourceIds([sub.id]);
+                                          setPlayheadSec(Number(sub.startTime.toFixed(2)));
+                                          setInspectorMode('clip');
+                                        }}
+                                        className="text-[10px] font-mono text-[#00CAE0] hover:underline cursor-pointer tabular-nums truncate"
+                                      >
+                                        {sub.startTime.toFixed(1)}s - {(sub.startTime + sub.duration).toFixed(1)}s
+                                      </button>
+                                    </div>
+                                    <button
+                                      type="button"
+                                      title="Xóa chú thích này khỏi Timeline"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        if (speakingNoteClipId === sub.id || loadingNoteClipId === sub.id) {
+                                          stopSubtitleTtsPreview();
+                                        }
+                                        handleDeleteMediaCardsAndClips([sub.id]);
+                                      }}
+                                      className="w-4 h-4 rounded-full bg-black/60 hover:bg-[#EF4444] text-white flex items-center justify-center text-[11px] leading-none cursor-pointer shrink-0"
+                                    >
+                                      ×
+                                    </button>
                                   </div>
-                                  <div className="text-[10px] font-mono text-[#9CA3AF]">
-                                    {sub.startTime.toFixed(1)}s - {(sub.startTime + sub.duration).toFixed(1)}s
+                                  <input
+                                    type="text"
+                                    value={noteText}
+                                    onClick={(e) => e.stopPropagation()}
+                                    onFocus={() => {
+                                      setSelectedClipId(sub.id);
+                                      setSelectedClipIds([sub.id]);
+                                    }}
+                                    onChange={(e) => {
+                                      const val = e.target.value;
+                                      commitClips(
+                                        (prev) =>
+                                          prev.map((c) =>
+                                            c.id === sub.id
+                                              ? { ...c, subtitleText: val, name: val || 'Sub' }
+                                              : c
+                                          ),
+                                        `note:${sub.id}:text`
+                                      );
+                                    }}
+                                    className="w-full px-2 py-1 bg-[#141418] border border-[#32323C] rounded text-white text-[11px] outline-none focus:border-[#00CAE0]"
+                                  />
+                                  <div className="flex items-center gap-1.5">
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        void handleSpeakSubtitleTts(noteText, sub.id);
+                                      }}
+                                      className={`flex-1 px-2 py-1 text-[10px] font-semibold rounded border cursor-pointer flex items-center justify-center gap-1 transition-colors ${
+                                        isSpeaking || isLoadingTts
+                                          ? 'bg-[#EF4444]/20 border-[#EF4444]/60 text-[#FCA5A5]'
+                                          : 'bg-[#2D2D38] border-[#3A3A48] hover:bg-[#00CAE0] hover:text-black'
+                                      }`}
+                                    >
+                                      {isLoadingTts ? (
+                                        <>
+                                          <RotateCw className="w-3 h-3 animate-spin" />
+                                          <span>Đang tải...</span>
+                                        </>
+                                      ) : isSpeaking ? (
+                                        <>
+                                          <Square className="w-3 h-3 fill-current" />
+                                          <span>Dừng</span>
+                                        </>
+                                      ) : (
+                                        <>
+                                          <Volume2 className="w-3 h-3" />
+                                          <span>Nghe</span>
+                                        </>
+                                      )}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={isInsertingAudio}
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        void handleInsertSingleNoteTtsAudio(sub);
+                                      }}
+                                      title="Tạo giọng đọc và chèn vào rãnh Âm thanh tại thời điểm chú thích"
+                                      className="flex-1 px-2 py-1 text-[10px] font-semibold rounded border border-[#00CAE0]/40 bg-[#00CAE0]/15 text-[#00CAE0] hover:bg-[#00CAE0] hover:text-black disabled:opacity-50 cursor-pointer flex items-center justify-center gap-1 transition-colors"
+                                    >
+                                      {isInsertingAudio ? (
+                                        <RotateCw className="w-3 h-3 animate-spin" />
+                                      ) : (
+                                        <Plus className="w-3 h-3" />
+                                      )}
+                                      <span>{isInsertingAudio ? 'Đang tạo...' : 'Audio'}</span>
+                                    </button>
                                   </div>
                                 </div>
-                                <button
-                                  type="button"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    handleSpeakSubtitleTts(sub.subtitleText || sub.name);
-                                  }}
-                                  className="px-2 py-0.5 text-[10px] bg-[#2D2D38] hover:bg-[#00CAE0] hover:text-black rounded cursor-pointer shrink-0"
-                                >
-                                  🔊 TTS
-                                </button>
-                              </div>
-                            );
-                          })}
-                      </div>
+                              );
+                            })}
+                          </div>
+                        );
+                      })()}
                     </div>
                   )}
 
@@ -10963,7 +11560,7 @@ export default function App() {
                 globalAdjustments={globalAdjustments}
                 blurredPadding916={blurredPadding916}
                 antiDetectSpoof={antiDetect.spoofIphoneMeta}
-                onTogglePlay={() => setIsPlaying((p) => !p)}
+                onTogglePlay={handleTogglePlay}
                 onOpenTextEditor={(clipId) => {
                   setSelectedClipId(clipId);
                   setSelectedClipIds([clipId]);
@@ -14038,7 +14635,7 @@ export default function App() {
               </button>
               <button
                 type="button"
-                onClick={() => setIsPlaying((p) => !p)}
+                onClick={handleTogglePlay}
                 title={isPlaying ? 'Tạm dừng (Play/Pause)' : 'Phát (Play/Pause)'}
                 className="p-1.5 px-2.5 rounded-full bg-[#00CAE0] text-[#071013] font-bold flex items-center gap-1 cursor-pointer shadow-xs active:scale-95 transition-transform"
               >
@@ -14260,20 +14857,56 @@ export default function App() {
               onRangeEndChange={setRangeEndIndex}
               onTargetDurationChange={setTargetDurationSec}
               onMoveClipStart={(clipId, newStartSec, newTrackIndex) => {
+                const anchorNow = clipsRef.current.find((c) => c.id === clipId);
+                if (!anchorNow) return;
+                const anchorTrackDef = timelineTracks.find((t) => t.index === anchorNow.trackIndex);
+                const anchorIsTextClip =
+                  anchorTrackDef?.kind === 'text' ||
+                  (anchorNow.subtitleText !== undefined && !anchorNow.stickerEmoji);
+                // Dynamically create a stacked text layer when a text clip is dragged onto a new text track index
+                if (
+                  newTrackIndex !== undefined &&
+                  anchorIsTextClip &&
+                  newTrackIndex >= 6 &&
+                  !timelineTracks.some((t) => t.index === newTrackIndex) &&
+                  !trackLocks[newTrackIndex]
+                ) {
+                  const newTextTrackIndex = newTrackIndex;
+                  setTimelineTracks((prev) => {
+                    if (prev.some((t) => t.index === newTextTrackIndex)) return prev;
+                    return [
+                      {
+                        id: newTextTrackIndex,
+                        index: newTextTrackIndex,
+                        name: `Chữ T${newTextTrackIndex}`,
+                        label: `Chữ T${newTextTrackIndex}`,
+                        type: 'text',
+                        kind: 'text',
+                        heightPx: 26,
+                      },
+                      ...prev,
+                    ];
+                  });
+                }
                 commitClips((prev) => {
                   const anchor = prev.find((c) => c.id === clipId);
                   if (!anchor) return prev;
                   const deltaTime = newStartSec - anchor.startTime;
-                  const anchorKind = timelineTracks.find((t) => t.index === anchor.trackIndex)?.kind;
+                  const targetTrackIsKnown =
+                    newTrackIndex !== undefined &&
+                    timelineTracks.some((t) => t.index === newTrackIndex);
                   const targetKind =
                     newTrackIndex !== undefined
-                      ? timelineTracks.find((t) => t.index === newTrackIndex)?.kind
-                      : anchorKind;
+                      ? timelineTracks.find((t) => t.index === newTrackIndex)?.kind ??
+                        (anchorIsTextClip && newTrackIndex >= 6 ? 'text' : undefined)
+                      : anchorTrackDef?.kind;
+                  const sameKind =
+                    Boolean(anchorTrackDef?.kind) && targetKind === anchorTrackDef?.kind;
+                  const textToText = anchorIsTextClip && targetKind === 'text';
                   const canMoveTrack =
                     newTrackIndex !== undefined &&
-                    anchorKind &&
-                    targetKind &&
-                    anchorKind === targetKind;
+                    (targetTrackIsKnown || (anchorIsTextClip && newTrackIndex >= 6)) &&
+                    (sameKind || textToText);
                   const deltaTrack = canMoveTrack ? newTrackIndex! - anchor.trackIndex : 0;
 
                   const activeIds =
@@ -14281,16 +14914,33 @@ export default function App() {
                       ? selectedClipIds
                       : [clipId];
 
+                  const validTrackIndices = timelineTracks.map((t) => t.index);
+                  if (
+                    canMoveTrack &&
+                    newTrackIndex !== undefined &&
+                    !validTrackIndices.includes(newTrackIndex)
+                  ) {
+                    validTrackIndices.push(newTrackIndex);
+                  }
+
                   const moved = moveSelectedClipsByDelta(
                     prev,
                     activeIds,
                     deltaTime,
                     deltaTrack,
-                    timelineTracks.map((t) => t.index),
+                    validTrackIndices,
                     trackLocks,
                     audioLinked
                   );
-                  return snapEnabled ? packTrackClipsContiguously(moved, 0) : moved;
+
+                  // Pack the main video track ONLY when a Track 0 clip was involved in this move
+                  const touchesMainTrack =
+                    anchor.trackIndex === 0 ||
+                    newTrackIndex === 0 ||
+                    activeIds.some((id) => prev.find((c) => c.id === id)?.trackIndex === 0);
+                  return snapEnabled && touchesMainTrack
+                    ? packTrackClipsContiguously(moved, 0)
+                    : moved;
                 });
               }}
               onDropResourceOnTimeline={handleDropResourceOnTimeline}

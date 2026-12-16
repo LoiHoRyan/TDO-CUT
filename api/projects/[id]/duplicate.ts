@@ -1,4 +1,11 @@
-import { applyApiCors, extractRouteId, readJsonBody, sendJson, type VercelRequest } from '../../_lib/http';
+import {
+  applyApiCors,
+  extractRouteId,
+  handleApiError,
+  readJsonBody,
+  sendJson,
+  type VercelRequest,
+} from '../../_lib/http';
 import { duplicateProjectInDb } from '../../../src/server/db';
 import type { ServerResponse } from 'http';
 
@@ -20,7 +27,8 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
   }
 
   try {
-    const body = await readJsonBody<{ newId?: string; copyLabel?: string }>(req);
+    const body = await readJsonBody<{ newId?: string; copyLabel?: string }>(req, 12 * 1024 * 1024, res);
+    if (res.writableEnded) return;
     const newId = body?.newId || `project_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
     const copyLabel = body?.copyLabel || 'Bản sao';
     const duplicated = await duplicateProjectInDb(id, newId, copyLabel);
@@ -29,7 +37,7 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
       return;
     }
     sendJson(res, 200, { ok: true, data: duplicated, engine: 'postgresql' });
-  } catch (err: any) {
-    sendJson(res, 500, { ok: false, error: err?.message || 'Failed to duplicate project' });
+  } catch (err: unknown) {
+    handleApiError(res, err, 500, 'Failed to duplicate project');
   }
 }

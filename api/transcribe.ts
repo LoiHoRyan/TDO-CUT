@@ -1,4 +1,4 @@
-import { applyApiCors, readJsonBody, sendJson, type VercelRequest } from './_lib/http';
+import { applyApiCors, handleApiError, readJsonBody, sendJson, type VercelRequest } from './_lib/http';
 import type { ServerResponse } from 'http';
 
 export const config = {
@@ -43,7 +43,8 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
   }
 
   try {
-    const body = await readJsonBody<TranscribeRequestBody>(req, 8 * 1024 * 1024);
+    const body = await readJsonBody<TranscribeRequestBody>(req, 8 * 1024 * 1024, res);
+    if (res.writableEnded) return;
     const requestedProvider = body?.provider ? String(body.provider).toLowerCase() : '';
 
     let provider = requestedProvider || (envGroq ? 'groq' : envGemini ? 'gemini' : envOpenai ? 'openai' : 'groq');
@@ -83,12 +84,11 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
         .trim()
         .replace(/^models\//i, '');
       const initialModel =
-        requestedModel &&
-        !/^gemini-(2\.0|1\.5)-/i.test(requestedModel) &&
-        !/^gemini-2\.5-flash/i.test(requestedModel)
+        requestedModel && !/^gemini-(2\.0|1\.5)-/i.test(requestedModel)
           ? requestedModel
           : 'gemini-3.8-flash';
       const candidates = Array.from(new Set([initialModel, ...GEMINI_TRANSCRIBE_CASCADE]));
+      const cascadeDeadline = Date.now() + 25_000;
       let primaryStatus = 500;
       let primaryError = '';
 
@@ -107,7 +107,16 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
         .join('\n');
 
       for (let i = 0; i < candidates.length; i++) {
+        const remainingMs = cascadeDeadline - Date.now();
+        if (remainingMs < 1500) {
+          sendJson(res, primaryStatus || 504, {
+            ok: false,
+            error: primaryError || 'Transcription timed out before cascade completed',
+          });
+          return;
+        }
         const modelId = candidates[i];
+        const perModelTimeout = Math.max(4000, Math.min(remainingMs, i === 0 ? 15000 : 8000));
         const upstream = await fetch(
           `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
             modelId
@@ -133,7 +142,7 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
                 responseMimeType: 'application/json',
               },
             }),
-            signal: AbortSignal.timeout(28000),
+            signal: AbortSignal.timeout(perModelTimeout),
           }
         );
 
@@ -157,12 +166,27 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
           return;
         }
 
-        const rawText: string = json?.candidates?.[0]?.content?.parts?.[0]?.text || '[]';
+        const respParts = Array.isArray(json?.candidates?.[0]?.content?.parts)
+          ? (json.candidates[0].content.parts as Array<{ text?: string; thought?: boolean }>)
+          : [];
+        const rawText: string =
+          respParts
+            .filter((p) => !p?.thought && typeof p?.text === 'string' && p.text.trim())
+            .map((p) => p.text!)
+            .join('\n') ||
+          respParts.find((p) => typeof p?.text === 'string')?.text ||
+          '[]';
         const cleanedJson = rawText.replace(/```json|```/gi, '').trim();
         let parsedSegments: any[] = [];
         try {
           const parsed = JSON.parse(cleanedJson);
-          parsedSegments = Array.isArray(parsed) ? parsed : [];
+          if (Array.isArray(parsed)) {
+            parsedSegments = parsed;
+          } else if (parsed && typeof parsed === 'object') {
+            const candidateArr =
+              parsed.segments ?? parsed.cues ?? parsed.captions ?? parsed.subtitles ?? parsed.results;
+            parsedSegments = Array.isArray(candidateArr) ? candidateArr : [];
+          }
         } catch {
           parsedSegments = [];
         }
@@ -239,7 +263,7 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
         : [];
 
     sendJson(res, 200, { ok: true, provider, model: chosenModel, segments });
-  } catch (err: any) {
-    sendJson(res, 500, { ok: false, error: err?.message || 'Transcription proxy failure' });
+  } catch (err: unknown) {
+    handleApiError(res, err, 500, 'Transcription proxy failure');
   }
 }

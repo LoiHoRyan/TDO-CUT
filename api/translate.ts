@@ -1,4 +1,4 @@
-import { applyApiCors, readJsonBody, sendJson, type VercelRequest } from './_lib/http';
+import { applyApiCors, handleApiError, readJsonBody, sendJson, type VercelRequest } from './_lib/http';
 import type { ServerResponse } from 'http';
 
 export const config = {
@@ -249,7 +249,8 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
   }
 
   try {
-    const body = await readJsonBody<TranslateBody>(req, 1024 * 1024);
+    const body = await readJsonBody<TranslateBody>(req, 1024 * 1024, res);
+    if (res.writableEnded) return;
     const rawLines = Array.isArray(body?.lines)
       ? body.lines.map((l) => normalizeCjkSpacing(String(l || '')))
       : [];
@@ -283,7 +284,7 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
     }
 
     sendJson(res, 200, { ok: true, translated, engine: 'sentence-gtx' });
-  } catch (err: any) {
-    sendJson(res, 500, { ok: false, error: err?.message || 'Translation failed' });
+  } catch (err: unknown) {
+    handleApiError(res, err, 500, 'Translation failed');
   }
 }

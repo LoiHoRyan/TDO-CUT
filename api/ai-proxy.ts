@@ -1,4 +1,4 @@
-import { applyApiCors, readJsonBody, sendJson, type VercelRequest } from './_lib/http';
+import { applyApiCors, handleApiError, readJsonBody, sendJson, validateExternalBaseUrl, type VercelRequest } from './_lib/http';
 import type { ServerResponse } from 'http';
 
 export const config = {
@@ -162,7 +162,8 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
   }
 
   try {
-    const body = await readJsonBody<AiProxyBody>(req);
+    const body = await readJsonBody<AiProxyBody>(req, 12 * 1024 * 1024, res);
+    if (res.writableEnded) return;
     const action = body?.action === 'image' ? 'image' : 'chat';
     const provider = String(body?.provider || 'openai').toLowerCase();
     const apiKey = String(body?.apiKey || '').trim();
@@ -528,12 +529,13 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
       return;
     }
 
+    const customBase = body?.baseUrl ? validateExternalBaseUrl(String(body.baseUrl)) : 'https://api.openai.com/v1';
     const base =
       provider === 'groq'
         ? 'https://api.groq.com/openai/v1'
         : provider === 'openrouter'
         ? 'https://openrouter.ai/api/v1'
-        : body?.baseUrl || 'https://api.openai.com/v1';
+        : customBase;
 
     const upstream = await fetch(`${base.replace(/\/$/, '')}/chat/completions`, {
       method: 'POST',
@@ -562,7 +564,13 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
     }
     const text = json?.choices?.[0]?.message?.content || '';
     sendJson(res, 200, { ok: true, text, model });
-  } catch (err: any) {
-    sendJson(res, 500, { ok: false, error: err?.message || 'AI proxy error' });
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : 'AI proxy error';
+    const isValidationErr = /Custom API baseUrl|Invalid custom API/i.test(msg);
+    if (isValidationErr) {
+      sendJson(res, 400, { ok: false, error: msg });
+      return;
+    }
+    handleApiError(res, err, 500, 'AI proxy error');
   }
 }

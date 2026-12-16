@@ -418,8 +418,10 @@ function startListening(
     server.on('error', onError);
     server.on('listening', onListening);
 
-    tryFreePort(port);
-    tryFreePort(24678);
+    if (process.env.NODE_ENV !== 'production') {
+      tryFreePort(port);
+      tryFreePort(24678);
+    }
     server.listen(port, host);
   });
 }
@@ -600,7 +602,7 @@ async function startServer() {
     }
   });
 
-  app.put('/api/settings', async (req: express.Request, res: express.Response) => {
+  const handleSaveSetting = async (req: express.Request, res: express.Response) => {
     try {
       const key = typeof req.body?.key === 'string' ? req.body.key.trim() : '';
       if (!key) {
@@ -612,7 +614,9 @@ async function startServer() {
     } catch (err: any) {
       sendDbRouteError(res, err, 500);
     }
-  });
+  };
+  app.put('/api/settings', handleSaveSetting);
+  app.post('/api/settings', handleSaveSetting);
 
   app.all('/api/tts', async (req: express.Request, res: express.Response) => {
     await ttsHandler(req, res);
@@ -665,13 +669,12 @@ async function startServer() {
 
   let ffmpegAvailableCache: boolean | null = null;
   app.get('/api/app-info', (_req: express.Request, res: express.Response) => {
-    const cwd = process.cwd().replace(/\\/g, '/');
     res.json({
       appName: 'TDO CUT',
       version: '1.0.0',
-      workspaceDir: cwd,
-      projectsDir: `${cwd}/projects`,
-      exportsDir: `${cwd}/exports`,
+      workspaceDir: '.',
+      projectsDir: 'projects',
+      exportsDir: 'exports',
     });
   });
 
@@ -873,10 +876,23 @@ async function startServer() {
 
         for (let i = 0; i < meta.mediaFiles.length; i++) {
           const mf = meta.mediaFiles[i];
+          const byteOffset = Number(mf?.byteOffset);
+          const byteLength = Number(mf?.byteLength);
+          if (
+            !Number.isFinite(byteOffset) ||
+            !Number.isFinite(byteLength) ||
+            byteOffset < 0 ||
+            byteLength <= 0 ||
+            binaryStartOffset + byteOffset >= bodyBuf.length
+          ) {
+            res.status(400).json({ error: `Invalid media file byte range at index ${i}` });
+            await cleanupFiles(allTempFiles);
+            return;
+          }
           const cleanExt = (mf.ext || 'mp4').replace(/[^a-z0-9]/gi, '') || 'mp4';
           const filePath = path.join(tmpDir, `tdocut_${jobId}_in_${i}.${cleanExt}`);
-          const start = binaryStartOffset + mf.byteOffset;
-          const end = Math.min(bodyBuf.length, start + mf.byteLength);
+          const start = binaryStartOffset + byteOffset;
+          const end = Math.min(bodyBuf.length, start + byteLength);
           await fs.writeFile(filePath, bodyBuf.subarray(start, end));
           inputTempFiles.push(filePath);
           allTempFiles.push(filePath);
@@ -893,6 +909,14 @@ async function startServer() {
           res.status(400).json({ error: 'No video segments provided' });
           await cleanupFiles(allTempFiles);
           return;
+        }
+        for (let si = 0; si < vSegs.length; si++) {
+          const mIdx = Number(vSegs[si]?.mediaIndex);
+          if (!Number.isInteger(mIdx) || mIdx < 0 || mIdx >= mediaPaths.length) {
+            res.status(400).json({ error: `Invalid video segment mediaIndex at ${si}` });
+            await cleanupFiles(allTempFiles);
+            return;
+          }
         }
 
         let safeW = reqW;
@@ -967,7 +991,9 @@ async function startServer() {
 
         const totalTargetDur = Math.max(
           0.5,
-          vSegs.reduce((acc, s) => acc + Math.max(0.1, s.duration || 0), 0)
+          Number(meta.totalDurationSec) > 0
+            ? Number(meta.totalDurationSec)
+            : vSegs.reduce((acc, s) => acc + Math.max(0.1, s.duration || 0), 0)
         );
         const mimeType =
           outExt === 'webm'
@@ -981,7 +1007,7 @@ async function startServer() {
         jobState.resolution = `${safeW}×${safeH}`;
         jobState.mimeType = mimeType;
 
-        // Compute CapCut-grade Studio HD target bitrate & VBV ceiling (in kbps)
+        // Compute Studio HD target bitrate & VBV ceiling (in kbps)
         const pixelCount = safeW * safeH;
         const baseKbps =
           pixelCount >= 3840 * 2000

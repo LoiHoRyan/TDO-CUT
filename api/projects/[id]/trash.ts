@@ -1,4 +1,11 @@
-import { applyApiCors, extractRouteId, readJsonBody, sendJson, type VercelRequest } from '../../_lib/http';
+import {
+  applyApiCors,
+  extractRouteId,
+  handleApiError,
+  readJsonBody,
+  sendJson,
+  type VercelRequest,
+} from '../../_lib/http';
 import { setProjectTrashStatusInDb } from '../../../src/server/db';
 import type { ServerResponse } from 'http';
 
@@ -20,10 +27,11 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
   }
 
   try {
-    const body = await readJsonBody<{ isDeletedInTrash?: boolean }>(req);
+    const body = await readJsonBody<{ isDeletedInTrash?: boolean }>(req, 12 * 1024 * 1024, res);
+    if (res.writableEnded) return;
     await setProjectTrashStatusInDb(id, Boolean(body?.isDeletedInTrash));
     sendJson(res, 200, { ok: true, message: 'Project trash status updated in PostgreSQL' });
-  } catch (err: any) {
-    sendJson(res, 500, { ok: false, error: err?.message || 'Failed to update trash status' });
+  } catch (err: unknown) {
+    handleApiError(res, err, 500, 'Failed to update trash status');
   }
 }

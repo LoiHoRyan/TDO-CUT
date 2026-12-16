@@ -173,6 +173,9 @@ CREATE TABLE IF NOT EXISTS projects (
 ALTER TABLE projects ADD COLUMN IF NOT EXISTS metadata JSONB NOT NULL DEFAULT '{}'::jsonb;
 CREATE INDEX IF NOT EXISTS idx_projects_updated_at ON projects (updated_at DESC);
 CREATE INDEX IF NOT EXISTS idx_projects_is_deleted ON projects (is_deleted_in_trash);
+CREATE INDEX IF NOT EXISTS idx_projects_active_updated_at ON projects (updated_at DESC) WHERE is_deleted_in_trash = FALSE;
+CREATE INDEX IF NOT EXISTS idx_projects_clips_gin ON projects USING GIN (clips);
+CREATE INDEX IF NOT EXISTS idx_projects_metadata_gin ON projects USING GIN (metadata);
 CREATE TABLE IF NOT EXISTS app_settings (
   key VARCHAR(128) PRIMARY KEY,
   value JSONB NOT NULL DEFAULT '{}'::jsonb,
@@ -184,9 +187,45 @@ CREATE TABLE IF NOT EXISTS project_snapshots (
   label VARCHAR(255) NOT NULL DEFAULT 'Checkpoint',
   source VARCHAR(64) NOT NULL DEFAULT 'manual',
   clips JSONB NOT NULL DEFAULT '[]'::jsonb,
+  version INT NOT NULL DEFAULT 1,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+ALTER TABLE project_snapshots ADD COLUMN IF NOT EXISTS version INT NOT NULL DEFAULT 1;
 CREATE INDEX IF NOT EXISTS idx_project_snapshots_pid ON project_snapshots (project_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_project_snapshots_pid_version ON project_snapshots (project_id, version DESC);
+CREATE INDEX IF NOT EXISTS idx_project_snapshots_clips_gin ON project_snapshots USING GIN (clips);
+CREATE TABLE IF NOT EXISTS project_assets (
+  id VARCHAR(255) PRIMARY KEY,
+  project_id VARCHAR(255) NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  asset_kind VARCHAR(32) NOT NULL DEFAULT 'video',
+  name VARCHAR(255) NOT NULL,
+  storage_key TEXT NOT NULL,
+  mime_type VARCHAR(128) NOT NULL DEFAULT 'application/octet-stream',
+  byte_size BIGINT NOT NULL DEFAULT 0,
+  duration_sec NUMERIC(10, 3) NOT NULL DEFAULT 0,
+  width INT,
+  height INT,
+  checksum_sha256 CHAR(64),
+  proxy_status VARCHAR(32) NOT NULL DEFAULT 'none',
+  metadata JSONB NOT NULL DEFAULT '{}'::jsonb,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  CONSTRAINT uq_project_assets_project_storage UNIQUE (project_id, storage_key)
+);
+CREATE TABLE IF NOT EXISTS project_audit_logs (
+  id VARCHAR(255) PRIMARY KEY,
+  project_id VARCHAR(255) NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  actor VARCHAR(128) NOT NULL DEFAULT 'studio_user',
+  action VARCHAR(64) NOT NULL,
+  entity_type VARCHAR(64) NOT NULL DEFAULT 'timeline',
+  entity_id VARCHAR(255),
+  severity VARCHAR(16) NOT NULL DEFAULT 'info',
+  snapshot_version INT,
+  details JSONB NOT NULL DEFAULT '{}'::jsonb,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_project_assets_pid_created ON project_assets (project_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_project_audit_logs_pid_created ON project_audit_logs (project_id, created_at DESC);
 `;
 
 /**

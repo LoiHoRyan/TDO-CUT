@@ -1,4 +1,4 @@
-import { applyApiCors, readJsonBody, sendJson, type VercelRequest } from './_lib/http';
+import { applyApiCors, handleApiError, readJsonBody, sendJson, type VercelRequest } from './_lib/http';
 import { getAllSettingsFromDb, getSettingFromDb, upsertSettingToDb } from '../src/server/db';
 import type { ServerResponse } from 'http';
 
@@ -19,15 +19,16 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
         const settings = await getAllSettingsFromDb();
         sendJson(res, 200, { ok: true, data: settings });
       }
-    } catch (err: any) {
-      sendJson(res, 503, { ok: false, error: err?.message || 'Settings unavailable' });
+    } catch (err: unknown) {
+      handleApiError(res, err, 503, 'Settings unavailable');
     }
     return;
   }
 
   if (req.method === 'PUT' || req.method === 'POST') {
     try {
-      const body = await readJsonBody<{ key?: string; value?: any }>(req);
+      const body = await readJsonBody<{ key?: string; value?: any }>(req, 12 * 1024 * 1024, res);
+      if (res.writableEnded) return;
       const key = body?.key?.trim();
       if (!key) {
         sendJson(res, 400, { ok: false, error: 'Missing setting key' });
@@ -35,8 +36,8 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
       }
       await upsertSettingToDb(key, body?.value ?? {});
       sendJson(res, 200, { ok: true, key });
-    } catch (err: any) {
-      sendJson(res, 500, { ok: false, error: err?.message || 'Failed to save setting' });
+    } catch (err: unknown) {
+      handleApiError(res, err, 500, 'Failed to save setting');
     }
     return;
   }

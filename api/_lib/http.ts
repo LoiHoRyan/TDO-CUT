@@ -42,6 +42,56 @@ export function sendJson(res: ServerResponse, statusCode: number, payload: unkno
   res.end(JSON.stringify(payload));
 }
 
+export function validateExternalBaseUrl(rawUrl: string): string {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl.trim());
+  } catch {
+    throw new Error('Invalid custom API baseUrl format');
+  }
+  if (parsed.protocol !== 'https:') {
+    throw new Error('Custom API baseUrl must use HTTPS');
+  }
+  if (parsed.username || parsed.password) {
+    throw new Error('Custom API baseUrl must not include credentials');
+  }
+  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  if (
+    !host ||
+    host === 'localhost' ||
+    host.endsWith('.localhost') ||
+    host.endsWith('.local') ||
+    host.endsWith('.internal') ||
+    host === 'metadata.google.internal' ||
+    host === '0.0.0.0' ||
+    host === '::' ||
+    host === '::1' ||
+    /^fe[89ab][0-9a-f]:/i.test(host) ||
+    /^f[cd][0-9a-f]{2}:/i.test(host) ||
+    /^::ffff:(?:127\.|10\.|192\.168\.|169\.254\.|172\.(?:1[6-9]|2\d|3[01])\.|0\.)/i.test(host)
+  ) {
+    throw new Error('Custom API baseUrl cannot target private, loopback, or metadata hosts');
+  }
+  const ipv4Match = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (ipv4Match) {
+    const a = Number(ipv4Match[1]);
+    const b = Number(ipv4Match[2]);
+    if (
+      a === 0 ||
+      a === 10 ||
+      a === 127 ||
+      (a === 100 && b >= 64 && b <= 127) ||
+      (a === 169 && b === 254) ||
+      (a === 172 && b >= 16 && b <= 31) ||
+      (a === 192 && b === 168) ||
+      a >= 224
+    ) {
+      throw new Error('Custom API baseUrl cannot target reserved or private IP ranges');
+    }
+  }
+  return parsed.toString().replace(/\/$/, '');
+}
+
 export function resolveApiErrorStatus(err: unknown, fallbackStatus: number = 500): number {
   if (err instanceof PayloadTooLargeError) return 413;
   const anyErr = err as { statusCode?: number; code?: string; name?: string } | null;

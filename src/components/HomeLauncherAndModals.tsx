@@ -346,7 +346,7 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
   }, [navTab, projects.length]);
 
   useEffect(() => {
-    if (!openMenuId) return;
+    if (!openMenuId && !renamingId) return;
     const handlePointerDown = (e: MouseEvent | TouchEvent) => {
       const target = e.target;
       if (target instanceof Element && target.closest('[data-project-menu-root]')) {
@@ -357,18 +357,20 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
+        e.stopPropagation();
         setOpenMenuId(null);
+        setRenamingId(null);
       }
     };
     document.addEventListener('mousedown', handlePointerDown);
     document.addEventListener('touchstart', handlePointerDown);
-    window.addEventListener('keydown', handleKeyDown);
+    window.addEventListener('keydown', handleKeyDown, true);
     return () => {
       document.removeEventListener('mousedown', handlePointerDown);
       document.removeEventListener('touchstart', handlePointerDown);
-      window.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('keydown', handleKeyDown, true);
     };
-  }, [openMenuId]);
+  }, [openMenuId, renamingId]);
 
   const storageStats = useMemo(
     () => ({
@@ -605,7 +607,7 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                 <div className={`text-xs font-semibold tracking-tight truncate ${
                   themeMode === 'light' ? 'text-[#0F172A]' : 'text-white'
                 }`}>TDO-CUT Studio</div>
-                <div className="text-[10px] text-[#9CA3AF]">Desktop Edition</div>
+                <div className={`text-[10px] ${themeMode === 'light' ? 'text-[#475569]' : 'text-[#9CA3AF]'}`}>Desktop Edition</div>
               </div>
             </div>
             <div className={`w-full py-1.5 px-2 rounded-lg text-[10.5px] flex items-center justify-center gap-1.5 border ${
@@ -621,7 +623,23 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
           </div>
 
           {/* Navigation Links */}
-          <nav className="space-y-1 text-xs">
+          <nav
+            aria-label={isEn ? 'Launcher Navigation' : 'Điều hướng trang chủ'}
+            onKeyDown={(e) => {
+              if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
+              const btns = Array.from(e.currentTarget.querySelectorAll<HTMLButtonElement>('button'));
+              const idx = btns.indexOf(document.activeElement as HTMLButtonElement);
+              if (idx === -1 || btns.length === 0) return;
+              e.preventDefault();
+              e.stopPropagation();
+              const nextIdx =
+                e.key === 'ArrowDown'
+                  ? (idx + 1) % btns.length
+                  : (idx - 1 + btns.length) % btns.length;
+              btns[nextIdx]?.focus();
+            }}
+            className="space-y-1 text-xs"
+          >
             {(
               [
                 { id: 'home', label: isEn ? 'Home' : 'Trang chủ', icon: LayoutGrid },
@@ -637,10 +655,14 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                 <button
                   key={item.id}
                   type="button"
+                  aria-current={active ? 'page' : undefined}
+                  aria-label={item.label}
                   onClick={() => setNavTab(item.id)}
                   className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-lg transition-colors cursor-pointer ${
                     active
-                      ? 'bg-[#00CAE0]/15 text-[#00CAE0] font-medium border border-[#00CAE0]/30'
+                      ? themeMode === 'light'
+                        ? 'bg-[#00CAE0]/15 text-[#0E7490] font-semibold border border-[#00CAE0]/40'
+                        : 'bg-[#00CAE0]/15 text-[#00CAE0] font-medium border border-[#00CAE0]/30'
                       : themeMode === 'light'
                       ? 'text-[#475569] hover:text-[#0F172A] hover:bg-[#F1F5F9]'
                       : 'text-[#A1A1AA] hover:text-white hover:bg-[#1E2028]'
@@ -649,7 +671,9 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                   <Icon className="w-4 h-4 shrink-0" />
                   <span className="truncate flex-1 text-left">{item.label}</span>
                   {item.id === 'trash' && trashCount > 0 && (
-                    <span className="px-1.5 py-0.2 rounded-full bg-rose-500/20 text-rose-400 font-mono text-[10px] font-bold">
+                    <span className={`px-1.5 py-0.2 rounded-full font-mono text-[10px] font-bold ${
+                      themeMode === 'light' ? 'bg-rose-100 text-rose-700' : 'bg-rose-500/20 text-rose-400'
+                    }`}>
                       {trashCount}
                     </span>
                   )}
@@ -665,9 +689,9 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
             ? 'bg-[#F8FAFC] border-[#E2E8F0]'
             : 'bg-[#181A22] border-[#272A36]'
         }`}>
-          <div className="flex items-center justify-between text-[#9CA3AF]">
+          <div className={`flex items-center justify-between ${themeMode === 'light' ? 'text-[#475569]' : 'text-[#9CA3AF]'}`}>
             <span className="font-normal">{isEn ? 'Storage Used' : 'Bộ nhớ đã dùng'}</span>
-            <span className="font-mono text-[#00CAE0] text-[10.5px]">
+            <span className={`font-mono text-[10.5px] ${themeMode === 'light' ? 'text-[#0E7490] font-semibold' : 'text-[#00CAE0]'}`}>
               {cloudUsedMb} MB / {cloudQuotaLabel}
             </span>
           </div>
@@ -710,7 +734,9 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
               }`}>
                 {isEn ? 'Projects' : 'Dự án'}
               </h1>
-              <p className="text-xs text-[#9CA3AF] leading-normal font-normal truncate sm:whitespace-normal">
+              <p className={`text-xs leading-normal font-normal truncate sm:whitespace-normal ${
+                themeMode === 'light' ? 'text-[#475569]' : 'text-[#9CA3AF]'
+              }`}>
                 {isEn
                   ? 'Start a new project or manage recent video edits'
                   : 'Khởi tạo dự án mới hoặc quản lý các bản dựng gần đây'}
@@ -722,6 +748,8 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
               <button
                 type="button"
                 onClick={onToggleTheme}
+                aria-pressed={themeMode === 'light'}
+                aria-label={isEn ? 'Switch Dark or Light Theme' : 'Chuyển đổi giao diện Sáng / Tối'}
                 title={isEn ? 'Switch Dark / Light Theme' : 'Chuyển đổi Giao diện Tối / Sáng'}
                 className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border cursor-pointer transition-colors ${
                   themeMode === 'light'
@@ -745,18 +773,22 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
             <button
               type="button"
               onClick={onOpenSettings}
+              aria-label={isEn ? 'Open System Settings' : 'Mở cài đặt hệ thống'}
+              title={isEn ? 'System Settings' : 'Cài đặt hệ thống'}
               className={`flex items-center gap-1.5 px-3 py-1.5 text-xs rounded-lg border cursor-pointer transition-colors ${
                 themeMode === 'light'
                   ? 'bg-white hover:bg-[#F1F5F9] text-[#0F172A] border-[#CBD5E1]'
                   : 'bg-[#181A22] hover:bg-[#20232E] text-[#D1D5DB] hover:text-white border-[#2B2E3C]'
               }`}
             >
-              <Settings className="w-3.5 h-3.5 text-[#9CA3AF]" />
+              <Settings className={`w-3.5 h-3.5 ${themeMode === 'light' ? 'text-[#475569]' : 'text-[#9CA3AF]'}`} />
               <span>{isEn ? 'Settings' : 'Cài đặt'}</span>
             </button>
             <button
               type="button"
               onClick={activeProjectsList.length > 0 ? onBackToEditor : onCreateNewProject}
+              aria-label={isEn ? 'Open Video Editor' : 'Mở trình dựng video'}
+              title={isEn ? 'Open Video Editor' : 'Mở trình dựng video'}
               className="flex-1 sm:flex-initial flex items-center justify-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold bg-[#00CAE0] hover:bg-[#00D8EE] text-[#090D12] rounded-lg cursor-pointer transition-colors shadow-xs"
             >
               <Play className="w-3.5 h-3.5 fill-current" />
@@ -777,7 +809,7 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                     ? 'TDO CUT Viral Video Templates'
                     : 'Kho Mẫu Dựng Phim Tự Động (TDO CUT Templates)'}
                 </h2>
-                <p className="text-xs text-[#9CA3AF]">
+                <p className={themeMode === 'light' ? 'text-xs text-[#475569]' : 'text-xs text-[#9CA3AF]'}>
                   {isEn
                     ? 'Click any template to open a pre-configured multi-track timeline with transitions, stickers & captions.'
                     : 'Nhấp chọn mẫu bất kỳ để nạp ngay bố cục đa tầng kèm chuyển cảnh, nhãn dán và phụ đề tự động.'}
@@ -880,7 +912,7 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                       ? 'bg-[#F8FAFC] border-[#E2E8F0]'
                       : 'bg-[#181A22] border-white/5'
                   }`}>
-                    <div className="text-[11px] text-[#9CA3AF]">
+                    <div className={`text-[11px] ${themeMode === 'light' ? 'text-[#475569]' : 'text-[#9CA3AF]'}`}>
                       {isEn ? tpl.categoryEn : tpl.categoryVi} · {tpl.clipsCount} clips · {tpl.durationSec}s
                     </div>
                     <button
@@ -945,7 +977,11 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                           : `Đã đồng bộ ${res.uploaded} dự án lên PostgreSQL (${res.skipped} bản đã khớp).`
                       );
                     }}
-                    className="flex items-center gap-1.5 px-3 py-1.5 bg-[#10B981]/20 hover:bg-[#10B981]/30 border border-[#10B981]/40 text-emerald-300 font-bold text-xs rounded-md cursor-pointer"
+                    className={`flex items-center gap-1.5 px-3 py-1.5 border font-bold text-xs rounded-md cursor-pointer ${
+                      themeMode === 'light'
+                        ? 'bg-emerald-50 hover:bg-emerald-100 border-emerald-300 text-emerald-800'
+                        : 'bg-[#10B981]/20 hover:bg-[#10B981]/30 border-[#10B981]/40 text-emerald-300'
+                    }`}
                   >
                     <Globe className="w-3.5 h-3.5" />
                     <span>{syncingDb ? (isEn ? 'Syncing...' : 'Đang đồng bộ...') : (isEn ? 'Push to Neon DB' : 'Đồng bộ Neon DB')}</span>
@@ -1076,7 +1112,7 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                 />
               </div>
               <div className="space-y-1.5">
-                <label className="block text-xs text-[#A1A1AA]">
+                <label className={`block text-xs ${themeMode === 'light' ? 'text-[#475569]' : 'text-[#A1A1AA]'}`}>
                   {isEn ? 'Aspect Ratio:' : 'Tỷ lệ khung hình:'}
                 </label>
                 <div className="grid grid-cols-3 gap-2">
@@ -1084,10 +1120,16 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                     <button
                       key={r}
                       type="button"
+                      aria-pressed={posterRatio === r}
+                      aria-label={isEn ? `Poster aspect ratio ${r}` : `Tỷ lệ ảnh bìa ${r}`}
                       onClick={() => setPosterRatio(r)}
                       className={`py-1.5 rounded text-xs font-mono font-bold border cursor-pointer ${
                         posterRatio === r
-                          ? 'bg-[#00CAE0]/20 border-[#00CAE0] text-[#00CAE0]'
+                          ? themeMode === 'light'
+                            ? 'bg-[#00CAE0]/20 border-[#00CAE0] text-[#0E7490]'
+                            : 'bg-[#00CAE0]/20 border-[#00CAE0] text-[#00CAE0]'
+                          : themeMode === 'light'
+                          ? 'bg-[#F8FAFC] border-[#CBD5E1] text-[#475569] hover:text-[#0F172A]'
                           : 'bg-[#101218] border-[#2E3240] text-[#A1A1AA]'
                       }`}
                     >
@@ -1097,7 +1139,7 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                 </div>
               </div>
               <div className="space-y-1.5">
-                <label className="block text-xs text-[#A1A1AA]">
+                <label className={`block text-xs ${themeMode === 'light' ? 'text-[#475569]' : 'text-[#A1A1AA]'}`}>
                   {isEn ? 'Color Theme:' : 'Phối màu nền:'}
                 </label>
                 <div className="grid grid-cols-3 gap-2">
@@ -1236,7 +1278,9 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                 }`}>
                   {isEn ? 'New Project' : 'Video mới'}
                 </span>
-                <span className="hidden md:inline text-xs text-[#9CA3AF] font-normal leading-normal text-center">
+                <span className={`hidden md:inline text-xs font-normal leading-normal text-center ${
+                  themeMode === 'light' ? 'text-[#475569]' : 'text-[#9CA3AF]'
+                }`}>
                   {isEn
                     ? 'Start creating with a clean multi-track timeline'
                     : 'Khởi tạo dòng thời gian trống để dựng video'}
@@ -1280,7 +1324,7 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                     }`}>
                       {isEn ? 'Matrix Variations' : 'Ma trận biến thể'}
                     </div>
-                    <div className="text-[11px] text-[#9CA3AF] leading-snug">
+                    <div className={`text-[11px] leading-snug ${themeMode === 'light' ? 'text-[#475569]' : 'text-[#9CA3AF]'}`}>
                       {isEn
                         ? 'Auto-generate multiple video variants'
                         : 'Tạo nhiều biến thể video tự động'}
@@ -1307,7 +1351,7 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                     }`}>
                       {isEn ? 'Screen Recorder' : 'Ghi màn hình'}
                     </div>
-                    <div className="text-[11px] text-[#9CA3AF] leading-snug">
+                    <div className={`text-[11px] leading-snug ${themeMode === 'light' ? 'text-[#475569]' : 'text-[#9CA3AF]'}`}>
                       {isEn
                         ? 'Record display and microphone audio'
                         : 'Ghi màn hình kèm âm thanh micro'}
@@ -1319,7 +1363,9 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
 
             {/* Quick Tools Strip */}
             <div className="space-y-2.5">
-              <div className="text-[11px] font-semibold text-[#71717A] uppercase tracking-wider">
+              <div className={`text-[11px] font-semibold uppercase tracking-wider ${
+                themeMode === 'light' ? 'text-[#475569]' : 'text-[#9CA3AF]'
+              }`}>
                 {isEn ? 'Quick Tools' : 'Công cụ nhanh'}
               </div>
               <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-2 md:gap-3">
@@ -1383,7 +1429,7 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                       <div className={`text-xs font-semibold transition-colors ${
                         themeMode === 'light' ? 'text-[#0F172A] group-hover:text-[#00A89A]' : 'text-white group-hover:text-[#00CAE0]'
                       }`}>{tool.title}</div>
-                      <div className="text-[11px] text-[#9CA3AF] line-clamp-1">{tool.desc}</div>
+                      <div className={`text-[11px] line-clamp-1 ${themeMode === 'light' ? 'text-[#475569]' : 'text-[#9CA3AF]'}`}>{tool.desc}</div>
                     </button>
                   );
                 })}
@@ -1437,7 +1483,11 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                         <button
                           type="button"
                           onClick={() => setConfirmEmptyTrash(false)}
-                          className="px-2 py-1 text-xs font-medium bg-[#272A36] text-[#D4D4D8] rounded-lg cursor-pointer"
+                          className={`px-2 py-1 text-xs font-medium rounded-lg cursor-pointer ${
+                            themeMode === 'light'
+                              ? 'bg-[#E2E8F0] hover:bg-[#CBD5E1] text-[#0F172A]'
+                              : 'bg-[#272A36] text-[#D4D4D8]'
+                          }`}
                         >
                           {isEn ? 'Cancel' : 'Hủy'}
                         </button>
@@ -1463,12 +1513,13 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                 <Search className="w-3.5 h-3.5 text-[#71717A] absolute left-2.5 top-1/2 -translate-y-1/2" />
                 <input
                   type="text"
+                  aria-label={isEn ? 'Search projects' : 'Tìm kiếm dự án'}
                   value={searchText}
                   onChange={(e) => setSearchText(e.target.value)}
                   placeholder={isEn ? 'Search projects...' : 'Tìm kiếm dự án...'}
                   className={`w-full sm:w-48 pl-8 pr-3 py-1.5 text-xs rounded-lg transition-colors border focus:outline-hidden focus:border-[#00CAE0] ${
                     themeMode === 'light'
-                      ? 'bg-white border-[#CBD5E1] text-[#0F172A] placeholder-[#94A3B8]'
+                      ? 'bg-white border-[#CBD5E1] text-[#0F172A] placeholder-[#64748B]'
                       : 'bg-[#181A22] border-[#2E3140] text-white placeholder-[#71717A]'
                   }`}
                 />
@@ -1477,6 +1528,7 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                 <button
                   type="button"
                   onClick={onImportProjectFile}
+                  aria-label={isEn ? 'Import project JSON file' : 'Nhập tệp dự án .tdocut.json'}
                   title={isEn ? 'Import .tdocut.json project' : 'Mở tệp dự án .tdocut.json'}
                   className={`flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-lg border cursor-pointer transition-colors whitespace-nowrap ${
                     themeMode === 'light'
@@ -1492,6 +1544,8 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                 <button
                   type="button"
                   onClick={() => setFavoritesOnly((prev) => !prev)}
+                  aria-pressed={favoritesOnly}
+                  aria-label={isEn ? 'Filter favorite projects only' : 'Chỉ hiển thị dự án yêu thích'}
                   title={isEn ? 'Favorites Only' : 'Chỉ hiện dự án yêu thích'}
                   className={`p-1.5 rounded-lg border cursor-pointer transition-colors ${
                     favoritesOnly
@@ -1507,9 +1561,14 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
               <button
                 type="button"
                 onClick={() => setViewMode('grid')}
+                aria-pressed={viewMode === 'grid'}
+                aria-label={isEn ? 'Grid view' : 'Hiển thị dạng lưới'}
+                title={isEn ? 'Grid view' : 'Chế độ xem lưới'}
                 className={`p-1.5 rounded-lg border cursor-pointer transition-colors ${
                   viewMode === 'grid'
-                    ? 'bg-[#00CAE0]/15 text-[#00CAE0] border-[#00CAE0]/40'
+                    ? themeMode === 'light'
+                      ? 'bg-[#00CAE0]/15 text-[#0E7490] border-[#00CAE0]/40'
+                      : 'bg-[#00CAE0]/15 text-[#00CAE0] border-[#00CAE0]/40'
                     : themeMode === 'light'
                     ? 'bg-white text-[#64748B] border-[#CBD5E1]'
                     : 'bg-[#181A22] text-[#71717A] border-[#2B2E3C]'
@@ -1520,9 +1579,14 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
               <button
                 type="button"
                 onClick={() => setViewMode('list')}
+                aria-pressed={viewMode === 'list'}
+                aria-label={isEn ? 'List view' : 'Hiển thị dạng danh sách'}
+                title={isEn ? 'List view' : 'Chế độ xem danh sách'}
                 className={`p-1.5 rounded-lg border cursor-pointer transition-colors ${
                   viewMode === 'list'
-                    ? 'bg-[#00CAE0]/15 text-[#00CAE0] border-[#00CAE0]/40'
+                    ? themeMode === 'light'
+                      ? 'bg-[#00CAE0]/15 text-[#0E7490] border-[#00CAE0]/40'
+                      : 'bg-[#00CAE0]/15 text-[#00CAE0] border-[#00CAE0]/40'
                     : themeMode === 'light'
                     ? 'bg-white text-[#64748B] border-[#CBD5E1]'
                     : 'bg-[#181A22] text-[#71717A] border-[#2B2E3C]'
@@ -1566,30 +1630,44 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
           )}
 
           {visibleProjects.length === 0 ? (
-            <div className={`h-44 rounded-xl border border-dashed flex flex-col items-center justify-center text-xs gap-2 p-6 ${
-              themeMode === 'light' ? 'border-[#CBD5E1] text-[#64748B] bg-white' : 'border-[#2B2E3C] text-[#9CA3AF]'
+            <div className={`h-44 rounded-xl border border-dashed flex flex-col items-center justify-center text-xs gap-2 p-6 text-center ${
+              themeMode === 'light' ? 'border-[#CBD5E1] text-[#475569] bg-white' : 'border-[#2B2E3C] text-[#9CA3AF]'
             }`}>
-              <Folder className="w-8 h-8 text-[#52525B] stroke-[1.5]" />
+              <Folder className={`w-8 h-8 stroke-[1.5] ${themeMode === 'light' ? 'text-[#94A3B8]' : 'text-[#52525B]'}`} />
               <span className={`font-medium ${themeMode === 'light' ? 'text-[#0F172A]' : 'text-white/90'}`}>
                 {navTab === 'trash'
                   ? isEn
                     ? 'Trash is empty.'
-                    : 'Thùng rác trống.'
+                    : 'Thùng rác đang trống.'
                   : searchText.trim()
                   ? isEn
                     ? 'No projects match your search.'
                     : 'Không tìm thấy dự án phù hợp.'
+                  : favoritesOnly
+                  ? isEn
+                    ? 'No favorite projects yet.'
+                    : 'Chưa có dự án yêu thích nào.'
                   : isEn
                   ? 'No projects yet.'
                   : 'Chưa có dự án nào.'}
               </span>
-              {navTab !== 'trash' && !searchText.trim() && (
-                <span className="text-[11px] text-[#71717A]">
-                  {isEn
-                    ? 'Click "+ New Project" above to start your first video.'
-                    : 'Bấm "+ Dự án mới" ở trên để bắt đầu dựng video đầu tiên.'}
-                </span>
-              )}
+              <span className={`text-[11px] max-w-md ${themeMode === 'light' ? 'text-[#64748B]' : 'text-[#9CA3AF]'}`}>
+                {navTab === 'trash'
+                  ? isEn
+                    ? 'Deleted projects stay here for 30 days before permanent removal.'
+                    : 'Các dự án đã xóa được lưu giữ 30 ngày tại đây trước khi xóa vĩnh viễn.'
+                  : searchText.trim()
+                  ? isEn
+                    ? 'Try a different keyword or clear the search filter.'
+                    : 'Thử từ khóa khác hoặc xóa bộ lọc tìm kiếm để xem tất cả dự án.'
+                  : favoritesOnly
+                  ? isEn
+                    ? 'Click the star icon on any project card to pin it to favorites.'
+                    : 'Nhấn biểu tượng ngôi sao ★ trên thẻ dự án để đánh dấu yêu thích.'
+                  : isEn
+                  ? 'Click "New Project" above or import a .tdocut.json file to get started.'
+                  : 'Bấm "Video mới" ở trên hoặc nhập tệp .tdocut.json để bắt đầu dựng phim.'}
+              </span>
             </div>
           ) : (
             <div
@@ -1621,7 +1699,23 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                   >
                     {/* Project Cover Thumbnail */}
                     <div
+                      role={proj.isDeletedInTrash ? undefined : 'button'}
+                      tabIndex={proj.isDeletedInTrash ? undefined : 0}
+                      aria-label={
+                        proj.isDeletedInTrash
+                          ? proj.name
+                          : isEn
+                          ? `Open project ${proj.name}`
+                          : `Mở dự án ${proj.name}`
+                      }
                       onClick={() => !proj.isDeletedInTrash && onOpenProject(proj)}
+                      onKeyDown={(e) => {
+                        if (proj.isDeletedInTrash) return;
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          onOpenProject(proj);
+                        }
+                      }}
                       className={`h-24 sm:h-28 p-2.5 sm:p-3 rounded-t-lg overflow-hidden flex flex-col justify-between cursor-pointer transition-colors ${
                         themeMode === 'light'
                           ? 'bg-gradient-to-br from-[#E0F2FE] via-[#F0FDFA] to-[#CCFBF1] text-[#0F172A] border-b border-[#CBD5E1]'
@@ -1638,7 +1732,11 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                         </span>
                         <div className="flex items-center gap-1">
                           {isSyncingThis ? (
-                            <span className="px-1.5 py-0.5 text-[9px] rounded flex items-center gap-1 bg-sky-500/20 text-sky-300">
+                            <span className={`px-1.5 py-0.5 text-[9px] rounded flex items-center gap-1 ${
+                              themeMode === 'light'
+                                ? 'bg-sky-100 text-sky-800 font-medium'
+                                : 'bg-sky-500/20 text-sky-300'
+                            }`}>
                               <Loader2 className="w-2.5 h-2.5 animate-spin" />
                               {isEn ? 'Syncing' : 'Đang tải'}
                             </span>
@@ -1668,6 +1766,16 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                           {!proj.isDeletedInTrash && (
                             <button
                               type="button"
+                              aria-pressed={favoriteProjectIds.includes(proj.id)}
+                              aria-label={
+                                favoriteProjectIds.includes(proj.id)
+                                  ? isEn
+                                    ? `Remove ${proj.name} from favorites`
+                                    : `Bỏ yêu thích dự án ${proj.name}`
+                                  : isEn
+                                  ? `Add ${proj.name} to favorites`
+                                  : `Đánh dấu yêu thích dự án ${proj.name}`
+                              }
                               onClick={(e) => {
                                 e.stopPropagation();
                                 toggleFavoriteProject(proj.id);
@@ -1703,6 +1811,7 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                           <input
                             type="text"
                             autoFocus
+                            aria-label={isEn ? `Rename project ${proj.name}` : `Đổi tên dự án ${proj.name}`}
                             value={renameVal}
                             onChange={(e) => setRenameVal(e.target.value)}
                             onBlur={() => {
@@ -1711,7 +1820,12 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                             }}
                             onKeyDown={(e) => {
                               if (e.key === 'Enter') {
+                                e.preventDefault();
                                 if (renameVal.trim()) onRenameProject(proj.id, renameVal.trim());
+                                setRenamingId(null);
+                              } else if (e.key === 'Escape') {
+                                e.preventDefault();
+                                e.stopPropagation();
                                 setRenamingId(null);
                               }
                             }}
@@ -1731,7 +1845,7 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                             {proj.name}
                           </div>
                         )}
-                        <div className="text-[10px] text-[#8E929F]">{proj.createdAt}</div>
+                        <div className={`text-[10px] ${themeMode === 'light' ? 'text-[#64748B]' : 'text-[#8E929F]'}`}>{proj.createdAt}</div>
                       </div>
 
                       {proj.isDeletedInTrash ? (
@@ -1739,6 +1853,7 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                           <button
                             type="button"
                             onClick={() => onRestoreProject(proj.id)}
+                            aria-label={isEn ? `Restore project ${proj.name}` : `Khôi phục dự án ${proj.name}`}
                             className="px-2 py-1 text-[10px] font-semibold bg-[#00CAE0] text-black rounded cursor-pointer hover:bg-[#00D8EE] transition-colors"
                           >
                             {isEn ? 'Restore' : 'Khôi phục'}
@@ -1746,6 +1861,7 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                           <button
                             type="button"
                             onClick={() => onPermanentDeleteProject?.(proj.id)}
+                            aria-label={isEn ? `Permanently delete ${proj.name}` : `Xóa vĩnh viễn ${proj.name}`}
                             title={isEn ? 'Permanently Delete' : 'Xóa vĩnh viễn'}
                             className="p-1 text-[#EF4444] hover:bg-[#EF4444]/15 rounded cursor-pointer transition-colors"
                           >
@@ -1761,6 +1877,7 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                             }
                             aria-expanded={openMenuId === proj.id}
                             aria-haspopup="menu"
+                            aria-label={isEn ? `Project options for ${proj.name}` : `Tùy chọn dự án ${proj.name}`}
                             title={isEn ? 'Project options (...)' : 'Tùy chọn dự án (...)'}
                             className={`p-1 rounded cursor-pointer ${
                               themeMode === 'light' ? 'text-[#64748B] hover:text-[#0F172A] hover:bg-[#F1F5F9]' : 'text-[#A1A1AA] hover:text-white hover:bg-[#262936]'
@@ -1771,6 +1888,7 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                           {openMenuId === proj.id && (
                             <div
                               role="menu"
+                              aria-label={isEn ? `Actions for ${proj.name}` : `Thao tác dự án ${proj.name}`}
                               className={`absolute right-0 bottom-8 z-50 w-48 rounded-md shadow-2xl py-1 text-xs border ${
                                 themeMode === 'light'
                                   ? 'bg-white border-[#CBD5E1] text-[#0F172A]'
@@ -1779,6 +1897,7 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                             >
                               <button
                                 type="button"
+                                role="menuitem"
                                 onClick={() => {
                                   setRenamingId(proj.id);
                                   setRenameVal(proj.name);
@@ -1793,6 +1912,7 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                               </button>
                               <button
                                 type="button"
+                                role="menuitem"
                                 onClick={() => {
                                   onDuplicateProject(proj.id);
                                   setOpenMenuId(null);
@@ -1806,6 +1926,7 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                               </button>
                               <button
                                 type="button"
+                                role="menuitem"
                                 disabled={isSyncingThis}
                                 onClick={() => {
                                   setOpenMenuId(null);
@@ -1832,6 +1953,7 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                               </button>
                               <button
                                 type="button"
+                                role="menuitem"
                                 onClick={() => {
                                   const json = serializeTdoCutProject(
                                     proj.name,
@@ -1856,6 +1978,7 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                               </button>
                               <button
                                 type="button"
+                                role="menuitem"
                                 onClick={() => {
                                   onDeleteProject(proj.id);
                                   setOpenMenuId(null);
@@ -1883,7 +2006,20 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
 
       {/* Mobile Fixed Bottom Navigation Bar (Permanently fixed at bottom of screen, never scrolls away) */}
         <nav
-          aria-label="Thanh điều hướng trang chủ"
+          aria-label={isEn ? 'Mobile Launcher Navigation' : 'Thanh điều hướng trang chủ'}
+          onKeyDown={(e) => {
+            if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+            const btns = Array.from(e.currentTarget.querySelectorAll<HTMLButtonElement>('button'));
+            const idx = btns.indexOf(document.activeElement as HTMLButtonElement);
+            if (idx === -1 || btns.length === 0) return;
+            e.preventDefault();
+            e.stopPropagation();
+            const nextIdx =
+              e.key === 'ArrowRight'
+                ? (idx + 1) % btns.length
+                : (idx - 1 + btns.length) % btns.length;
+            btns[nextIdx]?.focus();
+          }}
           className={`md:hidden shrink-0 z-50 flex items-center justify-around px-2 pt-2 pb-[max(0.75rem,env(safe-area-inset-bottom))] border-t select-none backdrop-blur-xl ${
             themeMode === 'light'
               ? 'bg-white/95 border-[#E2E8F0] text-[#0F172A] shadow-[0_-4px_16px_rgba(0,0,0,0.06)]'
@@ -1905,10 +2041,16 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
               <button
                 key={item.id}
                 type="button"
+                aria-current={active ? 'page' : undefined}
+                aria-label={item.label}
                 onClick={() => setNavTab(item.id)}
                 className={`flex flex-col items-center justify-center px-2 py-1 rounded-lg cursor-pointer transition-colors active:scale-95 ${
                   active
-                    ? 'text-[#00CAE0] font-bold'
+                    ? themeMode === 'light'
+                      ? 'text-[#0E7490] font-bold'
+                      : 'text-[#00CAE0] font-bold'
+                    : themeMode === 'light'
+                    ? 'text-[#475569] hover:text-[#0F172A]'
                     : 'text-[#94A3B8] hover:text-current'
                 }`}
               >
@@ -1949,11 +2091,12 @@ export const ShortcutsWindowModal: React.FC<ShortcutsWindowModalProps> = ({
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
+        e.stopPropagation();
         onClose();
       }
     };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
   }, [isOpen, onClose]);
 
   if (!isOpen) return null;
@@ -2197,7 +2340,24 @@ export const ShortcutsWindowModal: React.FC<ShortcutsWindowModalProps> = ({
             isLight ? 'border-[#E2E8F0]' : 'border-[#2E303C]'
           }`}
         >
-          <div className="flex items-center gap-1.5 overflow-x-auto scrollbar-none">
+          <div
+            role="tablist"
+            aria-label={isEn ? 'Shortcut categories' : 'Nhóm phím tắt'}
+            onKeyDown={(e) => {
+              if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+              const tabs = Array.from(e.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]'));
+              const idx = tabs.indexOf(document.activeElement as HTMLButtonElement);
+              if (idx === -1 || tabs.length === 0) return;
+              e.preventDefault();
+              e.stopPropagation();
+              const nextIdx =
+                e.key === 'ArrowRight'
+                  ? (idx + 1) % tabs.length
+                  : (idx - 1 + tabs.length) % tabs.length;
+              tabs[nextIdx]?.focus();
+            }}
+            className="flex items-center gap-1.5 overflow-x-auto scrollbar-none"
+          >
             {(
               [
                 { id: 'timeline', label: 'Timeline' },
@@ -2209,10 +2369,14 @@ export const ShortcutsWindowModal: React.FC<ShortcutsWindowModalProps> = ({
               <button
                 key={t.id}
                 type="button"
+                role="tab"
+                aria-selected={!normalizedQuery && tab === t.id}
                 onClick={() => setTab(t.id)}
                 className={`px-3 py-1.5 font-semibold border-b-2 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                   !normalizedQuery && tab === t.id
-                    ? 'border-[#00CAE0] text-[#00CAE0]'
+                    ? isLight
+                      ? 'border-[#0891B2] text-[#0E7490]'
+                      : 'border-[#00CAE0] text-[#00CAE0]'
                     : isLight
                     ? 'border-transparent text-[#64748B] hover:text-[#0F172A]'
                     : 'border-transparent text-[#CBD5E1] hover:text-white'
@@ -2226,6 +2390,7 @@ export const ShortcutsWindowModal: React.FC<ShortcutsWindowModalProps> = ({
             <Search className="w-3.5 h-3.5 text-[#94A3B8] absolute left-2.5 top-1/2 -translate-y-1/2" />
             <input
               type="text"
+              aria-label={isEn ? 'Search keyboard shortcuts' : 'Tìm kiếm phím tắt'}
               value={shortcutQuery}
               onChange={(e) => setShortcutQuery(e.target.value)}
               placeholder={isEn ? 'Search hotkey...' : 'Tìm phím tắt...'}
@@ -2341,11 +2506,12 @@ export const SystemSettingsModal: React.FC<SystemSettingsModalProps> = ({
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
+        e.stopPropagation();
         onClose();
       }
     };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
   }, [isOpen, onClose]);
 
   const [cacheStats, setCacheStats] = useState<{ projectCount: number; mediaBlobCount: number; estimatedMb: number }>({
@@ -2403,9 +2569,22 @@ export const SystemSettingsModal: React.FC<SystemSettingsModalProps> = ({
     <div
       role="dialog"
       aria-modal="true"
-      aria-label="Cài đặt hệ thống TDO CUT"
+      aria-label={language === 'en' ? 'TDO CUT System Settings' : 'Cài đặt hệ thống TDO CUT'}
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
+      }}
+      onKeyDown={(e) => {
+        if (e.key !== 'Enter') return;
+        const target = e.target as HTMLElement | null;
+        if (
+          target &&
+          (['INPUT', 'TEXTAREA', 'SELECT', 'BUTTON', 'A'].includes(target.tagName) ||
+            target.isContentEditable)
+        ) {
+          return;
+        }
+        e.preventDefault();
+        onClose();
       }}
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4"
     >
@@ -2455,6 +2634,21 @@ export const SystemSettingsModal: React.FC<SystemSettingsModalProps> = ({
         </div>
 
         <div
+          role="tablist"
+          aria-label={language === 'en' ? 'Settings tabs' : 'Thẻ cài đặt hệ thống'}
+          onKeyDown={(e) => {
+            if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+            const tabs = Array.from(e.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]'));
+            const idx = tabs.indexOf(document.activeElement as HTMLButtonElement);
+            if (idx === -1 || tabs.length === 0) return;
+            e.preventDefault();
+            e.stopPropagation();
+            const nextIdx =
+              e.key === 'ArrowRight'
+                ? (idx + 1) % tabs.length
+                : (idx - 1 + tabs.length) % tabs.length;
+            tabs[nextIdx]?.focus();
+          }}
           className={`flex items-center gap-2 px-4 pt-2.5 border-b overflow-x-auto scrollbar-none flex-nowrap ${
             isLight ? 'border-[#E2E8F0]' : 'border-[#2B2B34]'
           }`}
@@ -2488,10 +2682,14 @@ export const SystemSettingsModal: React.FC<SystemSettingsModalProps> = ({
               <button
                 key={t.id}
                 type="button"
+                role="tab"
+                aria-selected={tab === t.id}
                 onClick={() => setTab(t.id)}
                 className={`flex items-center gap-1.5 px-3 py-1.5 font-semibold border-b-2 transition-colors cursor-pointer shrink-0 whitespace-nowrap ${
                   tab === t.id
-                    ? 'border-[#00CAE0] text-[#00CAE0]'
+                    ? isLight
+                      ? 'border-[#0891B2] text-[#0E7490]'
+                      : 'border-[#00CAE0] text-[#00CAE0]'
                     : isLight
                     ? 'border-transparent text-[#64748B] hover:text-[#0F172A]'
                     : 'border-transparent text-[#9CA3AF] hover:text-white'
@@ -2703,6 +2901,7 @@ export const SystemSettingsModal: React.FC<SystemSettingsModalProps> = ({
                 <div className="flex items-center gap-2">
                   <input
                     type="text"
+                    aria-label={language === 'en' ? 'Desktop export directory' : 'Thư mục dự án cục bộ'}
                     value={draftSavePath}
                     onChange={(e) => {
                       setDraftSavePath(e.target.value);
@@ -2758,6 +2957,7 @@ export const SystemSettingsModal: React.FC<SystemSettingsModalProps> = ({
                 </span>
                 <input
                   type="number"
+                  aria-label={language === 'en' ? 'Default still image duration in seconds' : 'Thời lượng mặc định ảnh tĩnh (giây)'}
                   step={0.5}
                   min={0.5}
                   max={30}

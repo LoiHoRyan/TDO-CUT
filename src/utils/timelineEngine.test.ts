@@ -2884,3 +2884,21 @@ test('generateUniqueProjectName avoids duplicates across active and deleted proj
   assert.equal(generateUniqueProjectName(['Vlog A', 'Vlog A (2)'], 'Vlog A', 'vi'), 'Vlog A (3)');
   assert.equal(generateUniqueProjectName(['Vlog A'], 'Vlog C', 'vi'), 'Vlog C');
 });
+
+test('computeSequenceDiagnostics separates videoDurationSec from long BGM tails and counts stacked V/A/T layers', () => {
+  const clips: TimelineClip[] = [
+    createDefaultClip({ id: 'v1', name: 'Main.mp4', trackIndex: 0, startTime: 0, duration: 28.5, mediaUrl: 'blob:m' }),
+    createDefaultClip({ id: 'v2', name: 'Overlay.mp4', trackIndex: 3, startTime: 2, duration: 5, mediaUrl: 'blob:o' }),
+    createDefaultClip({ id: 'a1', name: 'BGM.mp3', trackIndex: 1, startTime: 0, duration: 90 }),
+    createDefaultClip({ id: 'a2', name: 'SFX.mp3', trackIndex: 7, startTime: 4, duration: 1.5 }),
+    createDefaultClip({ id: 't1', name: 'Sub 1', trackIndex: 2, startTime: 1, duration: 3, subtitleText: 'Hi' }),
+    createDefaultClip({ id: 't2', name: 'Sub 2', trackIndex: 6, startTime: 1, duration: 3, subtitleText: 'Xin chào' }),
+  ];
+  const diag = computeSequenceDiagnostics(clips);
+  assert.equal(diag.videoTrack0Count, 1);
+  assert.equal(diag.overlayClipCount, 1);
+  assert.equal(diag.audioClipCount, 2);
+  assert.equal(diag.captionClipCount, 2);
+  assert.equal(diag.videoDurationSec, 28.5);
+  assert.equal(diag.totalDurationSec, 90);
+});

@@ -814,8 +814,11 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
     return Math.max(0, Number((xInTrack / pixelsPerSecond).toFixed(3)));
   };
 
+  const scrubRafRef = useRef<number | null>(null);
+  const pendingScrubRef = useRef<{ clientX: number; enableSnap: boolean } | null>(null);
+
   // Strict playhead scrub mapping: clamps cursor inside track zone (>= TRACK_HEADER_WIDTH) & auto-scrolls when scrubbing into edges
-  const scrubPlayheadToClientX = (clientX: number, enableSnap: boolean) => {
+  const applyScrubPlayheadNow = (clientX: number, enableSnap: boolean) => {
     const container = scrollContainerRef.current;
     if (!container) {
       onPlayheadChange(clientXToSeconds(clientX));
@@ -847,6 +850,28 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
       }
     }
     onPlayheadChange(targetSec);
+  };
+
+  const scrubPlayheadToClientX = (clientX: number, enableSnap: boolean, immediate: boolean = false) => {
+    if (immediate || typeof window === 'undefined' || typeof window.requestAnimationFrame !== 'function') {
+      if (scrubRafRef.current !== null) {
+        window.cancelAnimationFrame(scrubRafRef.current);
+        scrubRafRef.current = null;
+      }
+      pendingScrubRef.current = null;
+      applyScrubPlayheadNow(clientX, enableSnap);
+      return;
+    }
+    pendingScrubRef.current = { clientX, enableSnap };
+    if (scrubRafRef.current !== null) return;
+    scrubRafRef.current = window.requestAnimationFrame(() => {
+      scrubRafRef.current = null;
+      const latest = pendingScrubRef.current;
+      pendingScrubRef.current = null;
+      if (latest) {
+        applyScrubPlayheadNow(latest.clientX, latest.enableSnap);
+      }
+    });
   };
 
   const getTrackIdAtClientY = (clientY: number): number | undefined => {
@@ -1504,6 +1529,15 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
   }, [incomingClips, isFloatingDragActive, dragPreviewClips]);
 
   const handlePointerUpTimeline = () => {
+    if (scrubRafRef.current !== null) {
+      window.cancelAnimationFrame(scrubRafRef.current);
+      scrubRafRef.current = null;
+    }
+    if (pendingScrubRef.current) {
+      const latestScrub = pendingScrubRef.current;
+      pendingScrubRef.current = null;
+      applyScrubPlayheadNow(latestScrub.clientX, latestScrub.enableSnap);
+    }
     const activeSession = dragSessionRef.current;
     const activeMarquee = marqueeBoxRef.current;
     const hadClipDrag = Boolean(activeSession?.hasMovedThreshold);

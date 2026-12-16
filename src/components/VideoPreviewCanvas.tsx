@@ -498,6 +498,7 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
     preservePitch: true,
   });
   const prevPlayheadSecRef = useRef<number>(playheadSec);
+  const pendingVideoSeekRef = useRef<number | null>(null);
   const [isEditingTimecode, setIsEditingTimecode] = useState(false);
   const [timecodeInputVal, setTimecodeInputVal] = useState('');
 
@@ -1005,13 +1006,21 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
         }
       }
     } else {
-      // When paused, scrubbing, or frozen frame, perform precise seek
-      if (!vid.seeking && Math.abs(vid.currentTime - targetOffset) > 0.04) {
-        try {
-          vid.currentTime = Math.max(0.001, targetOffset);
-        } catch {
-          // Ignore seek before metadata ready
+      // When paused, scrubbing, or frozen frame, coalesce seek so the active decoder never stalls on rapid mousemoves
+      const safeTarget = Math.max(0.001, targetOffset);
+      if (Math.abs(vid.currentTime - safeTarget) > 0.04) {
+        if (!vid.seeking) {
+          pendingVideoSeekRef.current = null;
+          try {
+            vid.currentTime = safeTarget;
+          } catch {
+            // Ignore seek before metadata ready
+          }
+        } else {
+          pendingVideoSeekRef.current = safeTarget;
         }
+      } else {
+        pendingVideoSeekRef.current = null;
       }
     }
 
@@ -4086,7 +4095,24 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
               }}
               onCanPlay={() => setVideoFrameReadyTick((t) => t + 1)}
               onCanPlayThrough={() => setVideoFrameReadyTick((t) => t + 1)}
-              onSeeked={() => setVideoFrameReadyTick((t) => t + 1)}
+              onSeeked={(e) => {
+                const pendingTarget = pendingVideoSeekRef.current;
+                if (
+                  pendingTarget !== null &&
+                  !isPlaying &&
+                  Math.abs(e.currentTarget.currentTime - pendingTarget) > 0.04
+                ) {
+                  pendingVideoSeekRef.current = null;
+                  try {
+                    e.currentTarget.currentTime = pendingTarget;
+                    return;
+                  } catch {
+                    // Fall through to redraw current frame
+                  }
+                }
+                pendingVideoSeekRef.current = null;
+                setVideoFrameReadyTick((t) => t + 1);
+              }}
               onTimeUpdate={() => setVideoFrameReadyTick((t) => t + 1)}
               onPlaying={(e) => {
                 applySafeMediaPlaybackRate(
@@ -4127,7 +4153,24 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
               }}
               onLoadedData={() => setVideoFrameReadyTick((t) => t + 1)}
               onCanPlay={() => setVideoFrameReadyTick((t) => t + 1)}
-              onSeeked={() => setVideoFrameReadyTick((t) => t + 1)}
+              onSeeked={(e) => {
+                const pendingTarget = pendingVideoSeekRef.current;
+                if (
+                  pendingTarget !== null &&
+                  !isPlaying &&
+                  Math.abs(e.currentTarget.currentTime - pendingTarget) > 0.04
+                ) {
+                  pendingVideoSeekRef.current = null;
+                  try {
+                    e.currentTarget.currentTime = pendingTarget;
+                    return;
+                  } catch {
+                    // Fall through to redraw current frame
+                  }
+                }
+                pendingVideoSeekRef.current = null;
+                setVideoFrameReadyTick((t) => t + 1);
+              }}
               onTimeUpdate={() => setVideoFrameReadyTick((t) => t + 1)}
             />
 
@@ -4148,7 +4191,24 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
               playsInline={true}
               preload="auto"
               onLoadedData={() => setVideoFrameReadyTick((t) => t + 1)}
-              onSeeked={() => setVideoFrameReadyTick((t) => t + 1)}
+              onSeeked={(e) => {
+                const pendingTarget = pendingVideoSeekRef.current;
+                if (
+                  pendingTarget !== null &&
+                  !isPlaying &&
+                  Math.abs(e.currentTarget.currentTime - pendingTarget) > 0.04
+                ) {
+                  pendingVideoSeekRef.current = null;
+                  try {
+                    e.currentTarget.currentTime = pendingTarget;
+                    return;
+                  } catch {
+                    // Fall through to redraw current frame
+                  }
+                }
+                pendingVideoSeekRef.current = null;
+                setVideoFrameReadyTick((t) => t + 1);
+              }}
               onTimeUpdate={() => setVideoFrameReadyTick((t) => t + 1)}
             />
 

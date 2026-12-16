@@ -6512,6 +6512,7 @@ export interface SequenceDiagnostics {
   mutedClipCount: number;
   disabledClipCount: number;
   missingMediaCount: number;
+  videoDurationSec: number;
   totalDurationSec: number;
   warnings: string[];
 }
@@ -6527,11 +6528,16 @@ export function computeSequenceDiagnostics(clips: TimelineClip[]): SequenceDiagn
   let mutedClipCount = 0;
   let disabledClipCount = 0;
   let missingMediaCount = 0;
+  let videoDurationSec = 0;
   let totalDurationSec = 0;
 
   for (const clip of clips) {
+    const clipEnd = Math.max(0, (clip.startTime || 0) + (clip.duration || 0));
     if (!clip.disabled) {
-      totalDurationSec = Math.max(totalDurationSec, clip.startTime + clip.duration);
+      totalDurationSec = Math.max(totalDurationSec, clipEnd);
+      if (clip.trackIndex === 0) {
+        videoDurationSec = Math.max(videoDurationSec, clipEnd);
+      }
     }
     if (clip.muted) mutedClipCount++;
     if (clip.disabled) disabledClipCount++;
@@ -6540,14 +6546,17 @@ export function computeSequenceDiagnostics(clips: TimelineClip[]): SequenceDiagn
       if (!clip.mediaUrl && !clip.thumbnailDataUrl && !clip.thumbnailUrl && !clip.subtitleText) {
         missingMediaCount++;
       }
-    } else if (clip.trackIndex === 1) {
+    } else if (isAudioTimelineTrackIndex(clip.trackIndex) || isAudioTimelineClip(clip)) {
       audioClipCount++;
-    } else if (clip.trackIndex === 2 || Boolean(clip.subtitleText)) {
+    } else if (isTextTimelineTrackIndex(clip.trackIndex) || isTextLikeTimelineClip(clip)) {
       captionClipCount++;
     } else {
       overlayClipCount++;
     }
   }
+
+  const resolvedVideoDurationSec =
+    videoDurationSec > 0 ? Number(videoDurationSec.toFixed(2)) : Number(totalDurationSec.toFixed(2));
 
   const warnings: string[] = [];
   if (videoTrack0Count === 0) warnings.push('Chưa có video nào trên rãnh chính (Track 0).');
@@ -6565,6 +6574,7 @@ export function computeSequenceDiagnostics(clips: TimelineClip[]): SequenceDiagn
     mutedClipCount,
     disabledClipCount,
     missingMediaCount,
+    videoDurationSec: resolvedVideoDurationSec,
     totalDurationSec: Number(totalDurationSec.toFixed(2)),
     warnings,
   };

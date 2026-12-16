@@ -11942,8 +11942,8 @@ export default function App() {
                     <div className="grid grid-cols-3 gap-2">
                       <span className={themeMode === 'light' ? 'text-[#64748B]' : 'text-[#71717A]'}>Số clip Timeline:</span>
                       <span className="col-span-2 font-mono text-[#00CAE0]">
-                        {videoClipsCount} video · {clips.filter((c) => c.trackIndex === 1).length}{' '}
-                        audio · {clips.filter((c) => c.trackIndex === 2).length} text
+                        {sequenceDiagnostics.videoTrack0Count + sequenceDiagnostics.overlayClipCount} video ·{' '}
+                        {sequenceDiagnostics.audioClipCount} audio · {sequenceDiagnostics.captionClipCount} text
                       </span>
                     </div>
                     <div className="grid grid-cols-3 gap-2">
@@ -11972,7 +11972,15 @@ export default function App() {
                       </div>
                       <div className="grid grid-cols-2 gap-1 text-[10px] font-mono text-[#9CA3AF]">
                         <span>PIP/Overlay: {sequenceDiagnostics.overlayClipCount}</span>
-                        <span>Thời lượng: {formatHumanDuration(sequenceDiagnostics.totalDurationSec, language)}</span>
+                        <span
+                          title={
+                            sequenceDiagnostics.totalDurationSec > sequenceDiagnostics.videoDurationSec + 0.5
+                              ? `Video: ${formatHumanDuration(sequenceDiagnostics.videoDurationSec, language)} · Tổng timeline: ${formatHumanDuration(sequenceDiagnostics.totalDurationSec, language)}`
+                              : undefined
+                          }
+                        >
+                          Thời lượng: {formatHumanDuration(sequenceDiagnostics.videoDurationSec, language)}
+                        </span>
                         <span>Tắt tiếng: {sequenceDiagnostics.mutedClipCount}</span>
                         <span>Đã vô hiệu: {sequenceDiagnostics.disabledClipCount}</span>
                       </div>

@@ -550,7 +550,7 @@ test('sliceAudioFixed25s preserves soft speech and bright speech without VAD dro
   assert.equal(slices[1].endSample, 60 * sr);
 });
 
-test('pickCloudSttCredentials migrates gemini-2.0-flash & gemini-2.5-flash -> gemini-3.8-flash & preserves translatedText across balanceCaptionSegments', () => {
+test('pickCloudSttCredentials redirects gemini-4-argon -> gemini-4-carbon, migrates legacy 2.0 -> gemini-4-hydrogen, and preserves Gemini 4 / 3.x models', () => {
   const prevStorage = (globalThis as any).localStorage;
   const store = new Map<string, string>();
   (globalThis as any).localStorage = {
@@ -570,7 +570,7 @@ test('pickCloudSttCredentials migrates gemini-2.0-flash & gemini-2.5-flash -> ge
     const primary = pickCloudSttCredentials();
     assert.ok(primary);
     assert.equal(primary.provider, 'gemini');
-    assert.equal(primary.model, 'gemini-3.8-flash');
+    assert.equal(primary.model, 'gemini-4-hydrogen');
 
     const all = pickAllCloudSttCredentials();
     assert.equal(all.length, 2);
@@ -578,27 +578,36 @@ test('pickCloudSttCredentials migrates gemini-2.0-flash & gemini-2.5-flash -> ge
     assert.equal(all[1].provider, 'groq');
     assert.equal(all[1].model, 'whisper-large-v3-turbo');
 
-    // Legacy gemini-2.5-flash also migrates -> gemini-3.8-flash
+    // Retired gemini-4-argon redirects -> gemini-4-carbon
     store.set(
       'tdo_cut_ai_vault_v1',
       JSON.stringify({
         activeProvider: 'gemini',
         keys: { gemini: 'AIzaTestKey' },
-        models: { gemini: 'gemini-2.5-flash' },
+        models: { gemini: 'gemini-4-argon' },
       })
     );
-    assert.equal(pickCloudSttCredentials()?.model, 'gemini-3.8-flash');
+    assert.equal(pickCloudSttCredentials()?.model, 'gemini-4-carbon');
 
-    // Also respects explicit non-retired Gemini model
-    store.set(
-      'tdo_cut_ai_vault_v1',
-      JSON.stringify({
-        activeProvider: 'gemini',
-        keys: { gemini: 'AIzaTestKey' },
-        models: { gemini: 'gemini-3.5-flash-lite' },
-      })
-    );
-    assert.equal(pickCloudSttCredentials()?.model, 'gemini-3.5-flash-lite');
+    // Preserves explicit Gemini 4 and Gemini 3.x models sticky
+    for (const model of [
+      'gemini-4-neon',
+      'gemini-4-carbon',
+      'gemini-4-hydrogen',
+      'gemini-3.8-flash',
+      'gemini-3.5-flash-lite',
+      'gemini-3.1-pro',
+    ]) {
+      store.set(
+        'tdo_cut_ai_vault_v1',
+        JSON.stringify({
+          activeProvider: 'gemini',
+          keys: { gemini: 'AIzaTestKey' },
+          models: { gemini: model },
+        })
+      );
+      assert.equal(pickCloudSttCredentials()?.model, model);
+    }
   } finally {
     (globalThis as any).localStorage = prevStorage;
   }
@@ -633,7 +642,7 @@ test('transcribeAudioSmart & translateSubtitlesBatch cascade Gemini models on 40
     clearTranslationCache();
   });
 
-  // 1. /api/transcribe returns 404 -> direct browser Gemini 3.8-flash -> 404 -> cascade to gemini-3.5-flash-lite
+  // 1. /api/transcribe returns 404 -> direct browser Gemini 4-hydrogen -> 404 -> cascade to gemini-3.5-flash-lite
   store.set(
     'tdo_cut_ai_vault_v1',
     JSON.stringify({
@@ -648,9 +657,6 @@ test('transcribeAudioSmart & translateSubtitlesBatch cascade Gemini models on 40
     calledUrls.push(url);
     if (url === '/api/transcribe') {
       return new Response(JSON.stringify({ ok: false, error: 'Not Found' }), { status: 404 });
-    }
-    if (url.includes('models/gemini-3.8-flash:generateContent')) {
-      return new Response(JSON.stringify({ error: { message: 'Model not found' } }), { status: 404 });
     }
     if (url.includes('models/gemini-3.5-flash-lite:generateContent')) {
       return new Response(
@@ -672,6 +678,9 @@ test('transcribeAudioSmart & translateSubtitlesBatch cascade Gemini models on 40
         { status: 200, headers: { 'Content-Type': 'application/json' } }
       );
     }
+    if (url.includes(':generateContent')) {
+      return new Response(JSON.stringify({ error: { message: 'Model not found' } }), { status: 404 });
+    }
     throw new Error(`Unexpected fetch URL: ${url}`);
   }) as typeof fetch;
 
@@ -687,8 +696,10 @@ test('transcribeAudioSmart & translateSubtitlesBatch cascade Gemini models on 40
   assert.equal(res.segments[0].text, 'Xin chào mọi người');
   assert.equal(res.segments[0].translatedText, 'Hello everyone');
   assert.ok(res.engineUsed.includes('gemini-3.5-flash-lite'));
+  assert.ok(calledUrls.some((u) => u.includes('models/gemini-4-hydrogen:generateContent')));
   assert.ok(calledUrls.some((u) => u.includes('models/gemini-3.8-flash:generateContent')));
   assert.ok(!calledUrls.some((u) => u.includes('gemini-2.0-flash')));
+  assert.ok(!calledUrls.some((u) => u.includes('gemini-4-argon')));
 
   // 2. translateSubtitlesBatch cascades Gemini 404 -> Groq vault fallback before /api/translate
   clearTranslationCache();
@@ -821,12 +832,20 @@ test('transcribeAudioSmart & translateSubtitlesBatch cascade Gemini models on 40
   assert.ok(translateRescueUrls.some((u) => u.includes('models/gemini-3.9-pro:generateContent')));
 
   // Also test primary error preservation when all cascade + live models fail (e.g. primary 429, fallback 404)
+  store.set(
+    'tdo_cut_ai_vault_v1',
+    JSON.stringify({
+      activeProvider: 'gemini',
+      keys: { gemini: 'AQ.TestLiveKey' },
+      models: { gemini: 'gemini-4-hydrogen' },
+    })
+  );
   globalThis.fetch = (async (input: any) => {
     const url = String(input);
     if (url === '/api/transcribe') {
       return new Response(JSON.stringify({ ok: false, error: 'Not Found' }), { status: 404 });
     }
-    if (url.includes('models/gemini-3.8-flash:generateContent')) {
+    if (url.includes('models/gemini-4-hydrogen:generateContent')) {
       return new Response(JSON.stringify({ error: { message: 'Quota exceeded primary' } }), { status: 429 });
     }
     return new Response(JSON.stringify({ error: { message: 'Fallback model not found' } }), { status: 404 });
@@ -838,7 +857,7 @@ test('transcribeAudioSmart & translateSubtitlesBatch cascade Gemini models on 40
         language: 'en',
         engineMode: 'cloud',
       }),
-    /gemini-3\.8-flash: Quota exceeded primary/
+    /gemini-4-hydrogen: Quota exceeded primary/
   );
 });
 

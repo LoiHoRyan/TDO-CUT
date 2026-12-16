@@ -1145,29 +1145,46 @@ export interface CloudSttCredential {
   model: string;
 }
 
-const DEFAULT_GEMINI_CAPTION_MODEL = 'gemini-3.8-flash';
+const DEFAULT_GEMINI_CAPTION_MODEL = 'gemini-4-hydrogen';
 const GEMINI_STT_CASCADE = [
+  'gemini-4-hydrogen',
+  'gemini-4-neon',
+  'gemini-4-carbon',
   'gemini-3.8-flash',
+  'gemini-3.7-flash',
+  'gemini-3.6-flash',
+  'gemini-3.5-flash',
   'gemini-3.5-flash-lite',
-  'gemini-3.8-pro',
-  'gemini-3-flash-preview',
+  'gemini-3.1-pro',
+  'gemini-3.1-flash-lite',
   'gemini-2.5-flash',
   'gemini-2.5-flash-lite',
 ];
 
 function isRetiredGeminiModelId(modelId: string): boolean {
   const id = String(modelId || '').trim().replace(/^models\//i, '');
-  return /^gemini-(?:2\.0|1\.5|1\.0)-/i.test(id) || /^gemini-pro$/i.test(id);
+  return (
+    /^gemini-(?:2\.0|1\.5|1\.0)-/i.test(id) ||
+    /^gemini-pro$/i.test(id) ||
+    /^gemini-4-argon(?:$|[-_])/i.test(id)
+  );
 }
 
 function normalizeGeminiCaptionModelId(raw?: string): string {
   const cleaned = String(raw || '').trim().replace(/^models\//i, '');
   if (!cleaned) return '';
-  if (isRetiredGeminiModelId(cleaned) || /^gemini-2\.5-flash$/i.test(cleaned)) {
+  if (/^gemini-4-argon(?:$|[-_])/i.test(cleaned)) {
+    return 'gemini-4-carbon';
+  }
+  if (/^gemini-(?:2\.0|1\.5|1\.0)-/i.test(cleaned) || /^gemini-pro$/i.test(cleaned)) {
     return DEFAULT_GEMINI_CAPTION_MODEL;
   }
   const upstream = normalizeGeminiModelId(cleaned);
-  if (!upstream || isRetiredGeminiModelId(upstream) || /^gemini-2\.5-flash$/i.test(upstream)) {
+  if (!upstream) return DEFAULT_GEMINI_CAPTION_MODEL;
+  if (/^gemini-4-argon(?:$|[-_])/i.test(upstream)) {
+    return 'gemini-4-carbon';
+  }
+  if (/^gemini-(?:2\.0|1\.5|1\.0)-/i.test(upstream) || /^gemini-pro$/i.test(upstream)) {
     return DEFAULT_GEMINI_CAPTION_MODEL;
   }
   return upstream;
@@ -1493,9 +1510,15 @@ async function discoverLiveGeminiCaptionModels(apiKey: string): Promise<string[]
 
     const scoreModel = (id: string): number => {
       let score = 0;
-      if (/gemini-4/i.test(id)) score += 0;
+      if (/^gemini-4-hydrogen/i.test(id)) score += 0;
+      else if (/^gemini-4-neon/i.test(id)) score += 2;
+      else if (/^gemini-4-carbon/i.test(id)) score += 4;
+      else if (/gemini-4/i.test(id)) score += 6;
       else if (/gemini-3\.8/i.test(id)) score += 10;
+      else if (/gemini-3\.7/i.test(id)) score += 14;
+      else if (/gemini-3\.6/i.test(id)) score += 17;
       else if (/gemini-3\.5/i.test(id)) score += 20;
+      else if (/gemini-3\.1/i.test(id)) score += 25;
       else if (/gemini-3/i.test(id)) score += 30;
       else if (/gemini-2\.5/i.test(id)) score += 40;
       else score += 50;

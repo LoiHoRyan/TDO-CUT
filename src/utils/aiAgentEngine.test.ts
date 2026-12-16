@@ -1,8 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import type { ServerResponse } from 'node:http';
+import aiProxyHandler from '../../api/ai-proxy.ts';
+import type { VercelRequest } from '../../api/_lib/http.ts';
 import { createDefaultClip } from './timelineEngine.ts';
 import {
   AI_PROVIDER_CATALOG,
+  GEMINI_3_MODELS,
+  GEMINI_4_MODELS,
   GEMINI_MODEL_CASCADE,
   discoverLiveGeminiModels,
   executeAgentToolPlan,
@@ -11,7 +16,9 @@ import {
   maskApiKey,
   normalizeGeminiModelId,
   planTimelineEditsOffline,
+  prepareEnglishImagePrompt,
   runAiDirectorAgent,
+  saveAiVaultConfig,
   testAiProviderConnection,
 } from './aiAgentEngine.ts';
 
@@ -50,7 +57,7 @@ test('planTimelineEditsOffline produces valid tool calls for natural Vietnamese 
   assert.ok(chat.replyText.includes('TDO CUT'));
 });
 
-test('generateAiImage generates clean offline studio artwork DataURL across aspect ratios', async () => {
+test('generateAiImage generates honest prompt-matched offline artwork when no cloud key is active', async () => {
   const res = await generateAiImage({
     prompt: 'Sunset cyber studio banner',
     aspectRatio: '16:9',
@@ -58,37 +65,161 @@ test('generateAiImage generates clean offline studio artwork DataURL across aspe
     vault: { activeProvider: 'gemini', keys: {}, models: {} },
   });
   assert.equal(res.ok, true);
+  assert.equal(res.isOfflineFallback, true);
   assert.ok(res.dataUrl.startsWith('data:image/'));
   assert.ok(res.providerUsed.includes('TDO CUT'));
+  const decodedSvg = decodeURIComponent(res.dataUrl);
+  assert.match(decodedSvg, /OFFLINE STUDIO PREVIEW/i);
+  assert.match(decodedSvg, /SUNSET/i);
 });
 
-test('AI_PROVIDER_CATALOG & maskApiKey expose providers without leaking keys', () => {
+test('generateAiImage translates Vietnamese prompts, calls Imagen/Gemini/OpenAI endpoints, and surfaces API key errors honestly', async () => {
+  const origFetch = globalThis.fetch;
+
+  try {
+    // 1. Vietnamese prompt translated via GTX -> Gemini 2.5 Flash Image 404 -> Imagen 3.0 predict succeeds
+    const calls1: Array<{ url: string; body?: string }> = [];
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      calls1.push({ url, body: typeof init?.body === 'string' ? init.body : undefined });
+      if (url.includes('translate.googleapis.com/translate_a/single')) {
+        return new Response(JSON.stringify([[['A cute boy in a warm cozy kitchen', 'Cậu bé dễ thương trong phòng bếp ấm áp']]]), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.includes(':generateContent') && !url.includes('image')) {
+        return new Response(JSON.stringify({ error: { message: 'Skip chat translation' } }), { status: 404 });
+      }
+      if (url.includes('gemini-2.5-flash-image:generateContent') || url.includes('gemini-2.0-flash-exp-image-generation:generateContent')) {
+        return new Response(JSON.stringify({ error: { message: 'Not available on tier' } }), { status: 404 });
+      }
+      if (url.includes('imagen-3.0-generate-002:predict')) {
+        return new Response(
+          JSON.stringify({ predictions: [{ bytesBase64Encoded: 'aW1hZ2VuM2J5dGVz', mimeType: 'image/png' }] }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response(JSON.stringify({ error: { message: 'Unexpected URL' } }), { status: 500 });
+    }) as typeof fetch;
+
+    const imagenRes = await generateAiImage({
+      prompt: 'Cậu bé dễ thương trong phòng bếp ấm áp',
+      aspectRatio: '9:16',
+      style: 'Cinematic',
+      vault: { activeProvider: 'gemini', keys: { gemini: 'AIzaValidImagenKey' }, models: { gemini: 'gemini-4-hydrogen' } },
+    });
+    assert.equal(imagenRes.ok, true);
+    assert.equal(imagenRes.isOfflineFallback, false);
+    assert.equal(imagenRes.providerUsed, 'Gemini (imagen-3.0-generate-002)');
+    assert.equal(imagenRes.translatedPrompt, 'A cute boy in a warm cozy kitchen');
+    assert.equal(imagenRes.dataUrl, 'data:image/png;base64,aW1hZ2VuM2J5dGVz');
+    const imagenCall = calls1.find((c) => c.url.includes('imagen-3.0-generate-002:predict'));
+    assert.ok(imagenCall?.body?.includes('A cute boy in a warm cozy kitchen'));
+
+    // 2. Crisp English prompt skips translation and OpenAI falls back from gpt-image-1 -> dall-e-3
+    const englishPrep = await prepareEnglishImagePrompt('Neon Tokyo street in rain', 'Cinematic', {
+      activeProvider: 'openai',
+      keys: {},
+      models: {},
+    });
+    assert.equal(englishPrep.usedTranslation, false);
+    assert.equal(englishPrep.englishPrompt, 'Neon Tokyo street in rain');
+
+    const openaiModelsTried: string[] = [];
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes('api.openai.com/v1/images/generations')) {
+        const payload = JSON.parse(String(init?.body || '{}'));
+        openaiModelsTried.push(payload.model);
+        if (payload.model === 'gpt-image-1') {
+          return new Response(JSON.stringify({ error: { message: 'Organization must be verified for gpt-image-1' } }), {
+            status: 400,
+          });
+        }
+        if (payload.model === 'dall-e-3') {
+          return new Response(JSON.stringify({ data: [{ b64_json: 'ZGFsbGUz' }] }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+      }
+      return new Response(JSON.stringify({ error: { message: 'Unexpected URL' } }), { status: 500 });
+    }) as typeof fetch;
+
+    const oaiRes = await generateAiImage({
+      prompt: 'Neon Tokyo street in rain',
+      aspectRatio: '16:9',
+      style: 'Cinematic',
+      vault: { activeProvider: 'openai', keys: { openai: 'sk-test-valid' }, models: {} },
+    });
+    assert.equal(oaiRes.ok, true);
+    assert.equal(oaiRes.isOfflineFallback, false);
+    assert.equal(oaiRes.providerUsed, 'OPENAI (dall-e-3)');
+    assert.deepEqual(openaiModelsTried, ['gpt-image-1', 'dall-e-3']);
+
+    // 3. Invalid active API key MUST surface clear error (ok: false), NOT return fake geometric circles as success
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ error: { message: 'API key not valid. Please pass a valid API key.' } }), {
+        status: 403,
+        headers: { 'Content-Type': 'application/json' },
+      })) as typeof fetch;
+
+    const badKeyRes = await generateAiImage({
+      prompt: 'Mountain sunrise',
+      aspectRatio: '1:1',
+      style: 'Realistic',
+      vault: { activeProvider: 'gemini', keys: { gemini: 'AIzaInvalidKey' }, models: { gemini: 'gemini-4-neon' } },
+    });
+    assert.equal(badKeyRes.ok, false);
+    assert.equal(badKeyRes.dataUrl, '');
+    assert.equal(badKeyRes.isOfflineFallback, false);
+    assert.match(badKeyRes.note || '', /API key not valid/i);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test('AI_PROVIDER_CATALOG & maskApiKey expose full Gemini 4 + 3.x catalog without leaking keys', () => {
   const geminiMeta = AI_PROVIDER_CATALOG.find((p) => p.id === 'gemini');
   assert.ok(geminiMeta);
-  assert.equal(geminiMeta.defaultModel, 'gemini-3.8-flash');
+  assert.equal(geminiMeta.defaultModel, 'gemini-4-hydrogen');
   assert.equal(geminiMeta.placeholderKey, 'AQ.... / AIzaSy...');
-  assert.deepEqual(geminiMeta.models, [
+  assert.deepEqual(GEMINI_4_MODELS, ['gemini-4-hydrogen', 'gemini-4-neon', 'gemini-4-carbon']);
+  assert.deepEqual(GEMINI_3_MODELS, [
     'gemini-3.8-flash',
+    'gemini-3.7-flash',
+    'gemini-3.6-flash',
+    'gemini-3.5-flash',
     'gemini-3.5-flash-lite',
-    'gemini-3.8-pro',
-    'gemini-2.5-flash',
+    'gemini-3.1-pro',
+    'gemini-3.1-flash-lite',
   ]);
-  assert.deepEqual(GEMINI_MODEL_CASCADE, [
+  assert.deepEqual(geminiMeta.models, [...GEMINI_4_MODELS, ...GEMINI_3_MODELS]);
+  for (const requiredModel of [
+    'gemini-4-neon',
+    'gemini-4-carbon',
+    'gemini-4-hydrogen',
     'gemini-3.8-flash',
+    'gemini-3.7-flash',
+    'gemini-3.6-flash',
+    'gemini-3.5-flash',
     'gemini-3.5-flash-lite',
-    'gemini-3.8-pro',
-    'gemini-3-flash-preview',
-    'gemini-2.5-flash',
-    'gemini-2.5-flash-lite',
-  ]);
+    'gemini-3.1-pro',
+    'gemini-3.1-flash-lite',
+  ]) {
+    assert.ok(GEMINI_MODEL_CASCADE.includes(requiredModel), `Cascade missing ${requiredModel}`);
+    assert.ok(geminiMeta.models.includes(requiredModel), `Catalog missing ${requiredModel}`);
+  }
   assert.ok(!GEMINI_MODEL_CASCADE.includes('gemini-2.0-flash'));
+  assert.ok(!GEMINI_MODEL_CASCADE.includes('gemini-4-argon'));
   assert.ok(AI_PROVIDER_CATALOG.some((p) => p.id === 'anthropic'));
   assert.ok(AI_PROVIDER_CATALOG.some((p) => p.id === 'openai'));
   assert.equal(maskApiKey('AIzaSy1234567890XYZ'), 'AIza••••0XYZ');
   assert.equal(maskApiKey(''), 'Chưa gắn key');
 });
 
-test('loadAiVaultConfig strips models/ prefix and migrates retired Gemini models to gemini-3.8-flash', () => {
+test('loadAiVaultConfig & normalizeGeminiModelId redirect gemini-4-argon -> gemini-4-carbon, legacy 1.5/2.0 -> gemini-4-hydrogen, and preserve all Gemini 4 / 3.x models sticky', () => {
   const store = new Map<string, string>();
   const origDesc = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
   Object.defineProperty(globalThis, 'localStorage', {
@@ -105,38 +236,57 @@ test('loadAiVaultConfig strips models/ prefix and migrates retired Gemini models
   });
 
   try {
+    // Retired gemini-4-argon redirects -> gemini-4-carbon
+    for (const argon of ['gemini-4-argon', 'models/gemini-4-argon']) {
+      assert.equal(normalizeGeminiModelId(argon), 'gemini-4-carbon');
+      saveAiVaultConfig({
+        activeProvider: 'gemini',
+        keys: { gemini: 'AQ.TestKey123' },
+        models: { gemini: argon },
+      });
+      assert.equal(loadAiVaultConfig().models.gemini, 'gemini-4-carbon');
+    }
+
+    // Legacy 1.5 / 2.0 migrate -> gemini-4-hydrogen
     for (const retired of [
       'gemini-2.0-flash',
       'gemini-2.0-flash-lite',
       'gemini-1.5-pro',
       'models/gemini-2.0-flash',
-      'gemini-2.5-flash',
-      'models/gemini-2.5-flash-lite',
     ]) {
-      assert.equal(normalizeGeminiModelId(retired), 'gemini-3.8-flash');
-      store.set(
-        'tdo_cut_ai_vault_v1',
-        JSON.stringify({
-          activeProvider: 'gemini',
-          keys: { gemini: 'AQ.TestKey123' },
-          models: { gemini: retired },
-        })
-      );
-      const cfg = loadAiVaultConfig();
-      assert.equal(cfg.models.gemini, 'gemini-3.8-flash', `Expected migration for ${retired}`);
-    }
-
-    store.set(
-      'tdo_cut_ai_vault_v1',
-      JSON.stringify({
+      assert.equal(normalizeGeminiModelId(retired), 'gemini-4-hydrogen');
+      saveAiVaultConfig({
         activeProvider: 'gemini',
         keys: { gemini: 'AQ.TestKey123' },
-        models: { gemini: 'models/gemini-2.5-pro' },
-      })
-    );
-    const strippedCfg = loadAiVaultConfig();
-    assert.equal(strippedCfg.models.gemini, 'gemini-2.5-pro');
-    assert.equal(normalizeGeminiModelId('models/gemini-3.8-pro'), 'gemini-3.8-pro');
+        models: { gemini: retired },
+      });
+      const cfg = loadAiVaultConfig();
+      assert.equal(cfg.models.gemini, 'gemini-4-hydrogen', `Expected migration for ${retired}`);
+    }
+
+    // Every Gemini 4 and Gemini 3.x model stays sticky as-is
+    for (const stickyModel of [
+      'gemini-4-neon',
+      'gemini-4-carbon',
+      'gemini-4-hydrogen',
+      'gemini-3.8-flash',
+      'gemini-3.7-flash',
+      'gemini-3.6-flash',
+      'gemini-3.5-flash',
+      'gemini-3.5-flash-lite',
+      'gemini-3.1-pro',
+      'gemini-3.1-flash-lite',
+      'gemini-2.5-pro',
+    ]) {
+      assert.equal(normalizeGeminiModelId(stickyModel), stickyModel);
+      assert.equal(normalizeGeminiModelId(`models/${stickyModel}`), stickyModel);
+      saveAiVaultConfig({
+        activeProvider: 'gemini',
+        keys: { gemini: 'AQ.TestKey123' },
+        models: { gemini: stickyModel },
+      });
+      assert.equal(loadAiVaultConfig().models.gemini, stickyModel, `Expected sticky preservation for ${stickyModel}`);
+    }
   } finally {
     if (origDesc) {
       Object.defineProperty(globalThis, 'localStorage', origDesc);
@@ -146,19 +296,23 @@ test('loadAiVaultConfig strips models/ prefix and migrates retired Gemini models
   }
 });
 
-test('runAiDirectorAgent and testAiProviderConnection cascade Gemini models on HTTP 404', async () => {
+test('runAiDirectorAgent and testAiProviderConnection cascade Gemini models on HTTP 404 without overwriting sticky model in vault', async () => {
   const origFetch = globalThis.fetch;
+  const origDesc = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  const store = new Map<string, string>();
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    value: {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => store.set(k, String(v)),
+      removeItem: (k: string) => store.delete(k),
+    },
+  });
   const calledUrls: string[] = [];
 
   globalThis.fetch = (async (input: RequestInfo | URL) => {
     const url = String(input);
     calledUrls.push(url);
-    if (url.includes('/models/gemini-3.8-flash:generateContent')) {
-      return new Response(JSON.stringify({ error: { message: 'models/gemini-3.8-flash is not found' } }), {
-        status: 404,
-        headers: { 'Content-Type': 'application/json' },
-      });
-    }
     if (url.includes('/models/gemini-3.5-flash-lite:generateContent')) {
       return new Response(
         JSON.stringify({
@@ -173,31 +327,51 @@ test('runAiDirectorAgent and testAiProviderConnection cascade Gemini models on H
         { status: 200, headers: { 'Content-Type': 'application/json' } }
       );
     }
+    if (url.includes(':generateContent')) {
+      return new Response(JSON.stringify({ error: { message: 'Model not found' } }), {
+        status: 404,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
     return new Response(JSON.stringify({ error: { message: 'Unexpected URL' } }), { status: 500 });
   }) as typeof fetch;
 
   try {
-    const testRes = await testAiProviderConnection('gemini', 'AQ.FakeKey', 'gemini-3.8-flash');
+    saveAiVaultConfig({
+      activeProvider: 'gemini',
+      keys: { gemini: 'AQ.FakeKey' },
+      models: { gemini: 'gemini-4-neon' },
+    });
+
+    const testRes = await testAiProviderConnection('gemini', 'AQ.FakeKey', 'gemini-4-neon');
     assert.equal(testRes.ok, true);
     assert.equal(testRes.workingModel, 'gemini-3.5-flash-lite');
+    // Vault selection MUST remain sticky on gemini-4-neon (never overwritten to fallback)
+    assert.equal(loadAiVaultConfig().models.gemini, 'gemini-4-neon');
 
     const clips = [createDefaultClip({ id: 'v1', name: 'Intro', trackIndex: 0, startTime: 0, duration: 5 })];
     const agentRes = await runAiDirectorAgent(
       'Review clip',
       clips,
       [],
-      { activeProvider: 'gemini', keys: { gemini: 'AQ.FakeKey' }, models: { gemini: 'gemini-3.8-flash' } },
+      { activeProvider: 'gemini', keys: { gemini: 'AQ.FakeKey' }, models: { gemini: 'gemini-4-neon' } },
       0
     );
     assert.equal(agentRes.providerUsed, 'Gemini (gemini-3.5-flash-lite)');
     assert.equal(agentRes.replyText, 'OK cascade');
-    assert.ok(calledUrls.some((u) => u.includes('gemini-3.8-flash:generateContent')));
+    assert.equal(loadAiVaultConfig().models.gemini, 'gemini-4-neon');
+    assert.ok(calledUrls.some((u) => u.includes('gemini-4-neon:generateContent')));
     assert.ok(calledUrls.some((u) => u.includes('gemini-3.5-flash-lite:generateContent')));
 
     const emptyRes = await testAiProviderConnection('gemini', '');
     assert.equal(emptyRes.ok, false);
   } finally {
     globalThis.fetch = origFetch;
+    if (origDesc) {
+      Object.defineProperty(globalThis, 'localStorage', origDesc);
+    } else {
+      delete (globalThis as any).localStorage;
+    }
   }
 });
 
@@ -285,6 +459,118 @@ test('discoverLiveGeminiModels rescues testAiProviderConnection & runAiDirectorA
     assert.equal(failRes.ok, false);
     assert.match(failRes.message, /Primary 3\.8-flash 404/);
     assert.ok(!/2\.0-flash/.test(failRes.message));
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test('api/ai-proxy redirects gemini-4-argon -> gemini-4-carbon and supports full Imagen/Gemini/OpenAI image endpoints', async () => {
+  const origFetch = globalThis.fetch;
+
+  const invokeProxy = async (body: Record<string, unknown>) => {
+    const chunks: Buffer[] = [];
+    const resObj = {
+      statusCode: 200,
+      setHeader: () => {},
+      end: (chunk?: unknown) => {
+        if (chunk !== undefined && chunk !== null) {
+          chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk)));
+        }
+      },
+    };
+    const reqObj = {
+      method: 'POST',
+      url: '/api/ai-proxy',
+      headers: {},
+      body,
+    } as unknown as VercelRequest;
+    await aiProxyHandler(reqObj, resObj as unknown as ServerResponse);
+    return { status: resObj.statusCode, json: JSON.parse(Buffer.concat(chunks).toString('utf8')) };
+  };
+
+  try {
+    // 1. Retired gemini-4-argon chat redirects -> gemini-4-carbon
+    const chatUrls: string[] = [];
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = String(input);
+      chatUrls.push(url);
+      if (url.includes('/models/gemini-4-carbon:generateContent')) {
+        return new Response(
+          JSON.stringify({ candidates: [{ content: { parts: [{ text: 'Carbon OK' }] } }] }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response(JSON.stringify({ error: { message: 'Unexpected URL' } }), { status: 404 });
+    }) as typeof fetch;
+
+    const chatOut = await invokeProxy({
+      action: 'chat',
+      provider: 'gemini',
+      apiKey: 'AIzaProxyTest',
+      model: 'gemini-4-argon',
+      userPrompt: 'Hello',
+    });
+    assert.equal(chatOut.status, 200);
+    assert.equal(chatOut.json.ok, true);
+    assert.equal(chatOut.json.model, 'gemini-4-carbon');
+    assert.ok(!chatUrls.some((u) => u.includes('gemini-4-argon')));
+
+    // 2. Gemini image cascades through 2.5-flash-image, 2.0-flash-exp-image-generation, imagen-3.0-generate-002 -> imagen-3.0-fast-generate-001
+    const imgUrls: string[] = [];
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = String(input);
+      imgUrls.push(url);
+      if (url.includes('imagen-3.0-fast-generate-001:predict')) {
+        return new Response(
+          JSON.stringify({ predictions: [{ bytesBase64Encoded: 'ZmFzdEltYWdlbg==', mimeType: 'image/png' }] }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response(JSON.stringify({ error: { message: 'Not available' } }), { status: 404 });
+    }) as typeof fetch;
+
+    const imgOut = await invokeProxy({
+      action: 'image',
+      provider: 'gemini',
+      apiKey: 'AIzaProxyImg',
+      userPrompt: 'Cyberpunk mountain studio',
+      imageAspectRatio: '16:9',
+      imageStyle: 'Cinematic',
+    });
+    assert.equal(imgOut.status, 200);
+    assert.equal(imgOut.json.ok, true);
+    assert.equal(imgOut.json.model, 'imagen-3.0-fast-generate-001');
+    assert.ok(imgUrls.some((u) => u.includes('gemini-2.5-flash-image:generateContent')));
+    assert.ok(imgUrls.some((u) => u.includes('gemini-2.0-flash-exp-image-generation:generateContent')));
+    assert.ok(imgUrls.some((u) => u.includes('imagen-3.0-generate-002:predict')));
+    assert.ok(imgUrls.some((u) => u.includes('imagen-3.0-fast-generate-001:predict')));
+
+    // 3. OpenAI image supports gpt-image-1 directly
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes('api.openai.com/v1/images/generations')) {
+        const payload = JSON.parse(String(init?.body || '{}'));
+        assert.equal(payload.model, 'gpt-image-1');
+        assert.equal(payload.size, '1024x1536');
+        return new Response(JSON.stringify({ data: [{ b64_json: 'Z3B0SW1hZ2Ux' }] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response(JSON.stringify({ error: { message: 'Unexpected URL' } }), { status: 500 });
+    }) as typeof fetch;
+
+    const oaiOut = await invokeProxy({
+      action: 'image',
+      provider: 'openai',
+      apiKey: 'sk-proxy-test',
+      userPrompt: 'Golden hour forest cabin',
+      imageAspectRatio: '9:16',
+      imageStyle: 'Realistic',
+    });
+    assert.equal(oaiOut.status, 200);
+    assert.equal(oaiOut.json.ok, true);
+    assert.equal(oaiOut.json.model, 'gpt-image-1');
   } finally {
     globalThis.fetch = origFetch;
   }

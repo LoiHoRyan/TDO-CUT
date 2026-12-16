@@ -36,11 +36,25 @@ export interface AiProviderMeta {
   docsHint: string;
 }
 
-export const GEMINI_MODEL_CASCADE: string[] = [
+export const GEMINI_4_MODELS: string[] = [
+  'gemini-4-hydrogen',
+  'gemini-4-neon',
+  'gemini-4-carbon',
+];
+
+export const GEMINI_3_MODELS: string[] = [
   'gemini-3.8-flash',
+  'gemini-3.7-flash',
+  'gemini-3.6-flash',
+  'gemini-3.5-flash',
   'gemini-3.5-flash-lite',
-  'gemini-3.8-pro',
-  'gemini-3-flash-preview',
+  'gemini-3.1-pro',
+  'gemini-3.1-flash-lite',
+];
+
+export const GEMINI_MODEL_CASCADE: string[] = [
+  ...GEMINI_4_MODELS,
+  ...GEMINI_3_MODELS,
   'gemini-2.5-flash',
   'gemini-2.5-flash-lite',
 ];
@@ -50,12 +64,16 @@ export function normalizeGeminiModelId(raw?: string): string {
     .trim()
     .replace(/^models\//i, '');
   if (!stripped) return '';
+  if (/^gemini-4-argon(?:$|[-_])/i.test(stripped)) {
+    return 'gemini-4-carbon';
+  }
   if (
     /^gemini-2\.0-/i.test(stripped) ||
     /^gemini-1\.5-/i.test(stripped) ||
-    /^gemini-2\.5-flash/i.test(stripped)
+    /^gemini-1\.0-/i.test(stripped) ||
+    /^gemini-pro$/i.test(stripped)
   ) {
-    return 'gemini-3.8-flash';
+    return 'gemini-4-hydrogen';
   }
   return stripped;
 }
@@ -64,8 +82,8 @@ export const AI_PROVIDER_CATALOG: AiProviderMeta[] = [
   {
     id: 'gemini',
     label: 'Google Gemini (Free / Pro)',
-    defaultModel: 'gemini-3.8-flash',
-    models: ['gemini-3.8-flash', 'gemini-3.5-flash-lite', 'gemini-3.8-pro', 'gemini-2.5-flash'],
+    defaultModel: 'gemini-4-hydrogen',
+    models: [...GEMINI_4_MODELS, ...GEMINI_3_MODELS],
     placeholderKey: 'AQ.... / AIzaSy...',
     defaultBaseUrl: 'https://generativelanguage.googleapis.com/v1beta',
     docsHint: 'aistudio.google.com/apikey',
@@ -145,7 +163,7 @@ export function loadAiVaultConfig(): AiVaultConfig {
     const rawModels: Partial<Record<AiProviderId, string>> =
       parsed?.models && typeof parsed.models === 'object' ? { ...parsed.models } : {};
     if (typeof rawModels.gemini === 'string' && rawModels.gemini.trim()) {
-      rawModels.gemini = normalizeGeminiModelId(rawModels.gemini) || 'gemini-3.8-flash';
+      rawModels.gemini = normalizeGeminiModelId(rawModels.gemini) || 'gemini-4-hydrogen';
     }
     return {
       activeProvider: parsed?.activeProvider || 'gemini',
@@ -676,8 +694,15 @@ export interface AiConnectionTestResult {
 
 function scoreDiscoveredGeminiModel(modelId: string): number {
   let score = 0;
-  if (/^gemini-3\.8/i.test(modelId)) score += 120;
+  if (/^gemini-4-hydrogen/i.test(modelId)) score += 155;
+  else if (/^gemini-4-neon/i.test(modelId)) score += 150;
+  else if (/^gemini-4-carbon/i.test(modelId)) score += 145;
+  else if (/^gemini-4/i.test(modelId)) score += 140;
+  else if (/^gemini-3\.8/i.test(modelId)) score += 120;
+  else if (/^gemini-3\.7/i.test(modelId)) score += 116;
+  else if (/^gemini-3\.6/i.test(modelId)) score += 113;
   else if (/^gemini-3\.5/i.test(modelId)) score += 110;
+  else if (/^gemini-3\.1/i.test(modelId)) score += 105;
   else if (/^gemini-3/i.test(modelId)) score += 100;
   else if (/^gemini-2\.5/i.test(modelId)) score += 60;
   else if (/^gemini-/i.test(modelId)) score += 20;
@@ -692,7 +717,7 @@ const geminiLiveModelsCache = new Map<string, string[]>();
 
 /**
  * Discovers active Gemini models supporting generateContent for the given API key
- * via GET /v1beta/models, preferring Gemini 3.x and Flash variants.
+ * via GET /v1beta/models, preferring Gemini 4, Gemini 3.x, and Flash variants.
  */
 export async function discoverLiveGeminiModels(apiKey: string): Promise<string[]> {
   const cleanKey = (apiKey || '').trim();
@@ -718,6 +743,8 @@ export async function discoverLiveGeminiModels(apiKey: string): Promise<string[]
         const id = String(m?.name || '').trim().replace(/^models\//i, '');
         if (!id) return false;
         if (/embedding|imagen|veo|tts|aqa|bison|gecko/i.test(id)) return false;
+        if (/^gemini-4-argon(?:$|[-_])/i.test(id)) return false;
+        if (/^gemini-(?:2\.0|1\.5|1\.0)-/i.test(id) || /^gemini-pro$/i.test(id)) return false;
         return true;
       })
       .map((m: any) => String(m.name).trim().replace(/^models\//i, ''));
@@ -751,7 +778,7 @@ export async function testAiProviderConnection(
   const requestedModel = (model || providerMeta.defaultModel).trim().replace(/^models\//i, '');
 
   if (provider === 'gemini') {
-    const startModel = normalizeGeminiModelId(requestedModel) || 'gemini-3.8-flash';
+    const startModel = normalizeGeminiModelId(requestedModel) || 'gemini-4-hydrogen';
     const candidates = Array.from(new Set([startModel, ...GEMINI_MODEL_CASCADE]));
     let primaryError = '';
     let lastError = 'Không thể kết nối Gemini API';
@@ -1185,25 +1212,275 @@ export interface AiImageGenerationResult {
   dataUrl: string;
   providerUsed: string;
   note?: string;
+  translatedPrompt?: string;
+  isOfflineFallback?: boolean;
 }
 
-function renderLocalStudioArtworkDataUrl(
+const VI_VISUAL_GLOSSARY: Array<[RegExp, string]> = [
+  [/cậu bé|bé trai/gi, 'cute young boy'],
+  [/cô bé|bé gái/gi, 'cute young girl'],
+  [/cô gái|thiếu nữ/gi, 'young woman'],
+  [/chàng trai|thanh niên/gi, 'young man'],
+  [/phòng bếp|nhà bếp|gian bếp/gi, 'cozy kitchen interior'],
+  [/ấm áp/gi, 'warm cozy lighting'],
+  [/dễ thương/gi, 'adorable charming'],
+  [/hoàng hôn/gi, 'golden sunset'],
+  [/bình minh/gi, 'sunrise morning glow'],
+  [/bãi biển|biển cả|đại dương/gi, 'scenic ocean beach'],
+  [/núi non|ngọn núi/gi, 'majestic mountains'],
+  [/rừng cây|khu rừng/gi, 'lush forest'],
+  [/thành phố|đô thị/gi, 'vibrant city skyline'],
+  [/ban đêm|đêm khuya/gi, 'night scene'],
+  [/ánh sáng điện ảnh|điện ảnh/gi, 'cinematic lighting'],
+  [/con mèo|chú mèo/gi, 'cute cat'],
+  [/con chó|chú chó/gi, 'cute dog'],
+  [/đồng hồ|bầu trời/gi, 'dramatic sky'],
+];
+
+function translateVietnameseGlossaryFallback(prompt: string): string {
+  let text = prompt;
+  let matched = false;
+  for (const [re, en] of VI_VISUAL_GLOSSARY) {
+    if (re.test(text)) {
+      text = text.replace(re, en);
+      matched = true;
+    }
+  }
+  return matched ? text.replace(/\s+/g, ' ').trim() : prompt;
+}
+
+function isAuthOrKeyError(status: number, message: string): boolean {
+  if (status === 401 || status === 403) return true;
+  return /api[_ ]?key|invalid.*key|incorrect.*key|unauthorized|permission[_ ]denied|authentication/i.test(
+    message
+  );
+}
+
+async function translateViaConnectedLlm(
+  prompt: string,
+  style: string,
+  vault: AiVaultConfig
+): Promise<string> {
+  const ordered: AiProviderId[] = [
+    ...(vault.activeProvider ? [vault.activeProvider] : []),
+    'gemini',
+    'openai',
+    'groq',
+    'openrouter',
+    'anthropic',
+    'custom',
+  ];
+  const seen = new Set<AiProviderId>();
+  const systemPrompt =
+    'Translate and enrich the user image description into one crisp, vivid English visual prompt (max 55 words) suitable for AI image generation. Preserve every concrete subject, pose, setting, lighting, and mood. Output ONLY the English prompt text without quotes or explanations.';
+  const userPrompt = `Style: ${style}\nDescription: ${prompt}`;
+
+  for (const p of ordered) {
+    if (seen.has(p)) continue;
+    seen.add(p);
+    const key = (vault.keys?.[p] || '').trim();
+    if (!key && p !== 'custom') continue;
+    const meta = AI_PROVIDER_CATALOG.find((item) => item.id === p) || AI_PROVIDER_CATALOG[0];
+    const configuredModel = (vault.models?.[p] || meta.defaultModel).trim();
+    const model = p === 'gemini' ? normalizeGeminiModelId(configuredModel) || meta.defaultModel : configuredModel;
+
+    if (typeof window !== 'undefined' && (p !== 'custom' || key)) {
+      try {
+        const proxyResp = await fetch('/api/ai-proxy', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'chat',
+            provider: p,
+            apiKey: key,
+            model,
+            baseUrl: p === 'custom' ? vault.customBaseUrl : meta.defaultBaseUrl,
+            systemPrompt,
+            userPrompt,
+          }),
+          signal: AbortSignal.timeout(9000),
+        });
+        const pj: any = await proxyResp.json().catch(() => null);
+        const text = String(pj?.text || '').trim().replace(/^["']|["']$/g, '');
+        if (proxyResp.ok && pj?.ok && text && !/[^\x00-\x7F]/.test(text)) {
+          return text;
+        }
+      } catch {
+        // Fall through to direct LLM call
+      }
+    }
+
+    if (p === 'gemini' && key) {
+      for (const gm of Array.from(new Set([model, ...GEMINI_MODEL_CASCADE.slice(0, 3)]))) {
+        try {
+          const resp = await fetch(
+            `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
+              gm
+            )}:generateContent?key=${encodeURIComponent(key)}`,
+            {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                contents: [{ role: 'user', parts: [{ text: `${systemPrompt}\n\n${userPrompt}` }] }],
+                generationConfig: { temperature: 0.2, maxOutputTokens: 120 },
+              }),
+              signal: AbortSignal.timeout(8000),
+            }
+          );
+          const data: any = await resp.json().catch(() => null);
+          const text = String(data?.candidates?.[0]?.content?.parts?.[0]?.text || '')
+            .trim()
+            .replace(/^["']|["']$/g, '');
+          if (resp.ok && text) return text;
+          if (isAuthOrKeyError(resp.status, data?.error?.message || '')) break;
+        } catch {
+          // Try next model
+        }
+      }
+    } else if (p !== 'anthropic') {
+      const base = (p === 'custom' ? vault.customBaseUrl : meta.defaultBaseUrl) || '';
+      if (!base) continue;
+      try {
+        const resp = await fetch(`${base.replace(/\/$/, '')}/chat/completions`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(key ? { Authorization: `Bearer ${key}` } : {}),
+          },
+          body: JSON.stringify({
+            model,
+            temperature: 0.2,
+            max_tokens: 120,
+            messages: [
+              { role: 'system', content: systemPrompt },
+              { role: 'user', content: userPrompt },
+            ],
+          }),
+          signal: AbortSignal.timeout(8000),
+        });
+        const dj: any = await resp.json().catch(() => null);
+        const text = String(dj?.choices?.[0]?.message?.content || '')
+          .trim()
+          .replace(/^["']|["']$/g, '');
+        if (resp.ok && text) return text;
+      } catch {
+        // Try next provider
+      }
+    }
+  }
+  return '';
+}
+
+async function translateViaPublicGtx(prompt: string): Promise<string> {
+  try {
+    const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=en&dt=t&q=${encodeURIComponent(
+      prompt
+    )}`;
+    const resp = await fetch(url, { signal: AbortSignal.timeout(6000) });
+    if (!resp.ok) return '';
+    const data: any = await resp.json().catch(() => null);
+    if (Array.isArray(data?.[0])) {
+      const joined = data[0]
+        .map((part: any) => (Array.isArray(part) ? part[0] || '' : ''))
+        .join('')
+        .trim();
+      if (joined) return joined;
+    }
+  } catch {
+    // Ignore translation network error
+  }
+  return '';
+}
+
+export async function prepareEnglishImagePrompt(
+  prompt: string,
+  style: string,
+  vault: AiVaultConfig
+): Promise<{ englishPrompt: string; translatedPrompt: string; usedTranslation: boolean }> {
+  const clean = prompt.trim();
+  const hasNonAscii = /[^\x00-\x7F]/.test(clean);
+  if (!hasNonAscii) {
+    return { englishPrompt: clean, translatedPrompt: clean, usedTranslation: false };
+  }
+
+  const llmTranslated = await translateViaConnectedLlm(clean, style, vault);
+  if (llmTranslated) {
+    return { englishPrompt: llmTranslated, translatedPrompt: llmTranslated, usedTranslation: true };
+  }
+
+  const gtxTranslated = await translateViaPublicGtx(clean);
+  if (gtxTranslated) {
+    return { englishPrompt: gtxTranslated, translatedPrompt: gtxTranslated, usedTranslation: true };
+  }
+
+  const glossaryText = translateVietnameseGlossaryFallback(clean);
+  return {
+    englishPrompt: glossaryText,
+    translatedPrompt: glossaryText,
+    usedTranslation: glossaryText !== clean,
+  };
+}
+
+type SceneMotif = 'sunset' | 'ocean' | 'forest' | 'city' | 'indoor' | 'portrait' | 'studio';
+
+function detectImageSceneMotif(combinedPrompt: string): SceneMotif {
+  const lower = combinedPrompt.toLowerCase();
+  if (/(ocean|sea|beach|wave|biển|sóng|bãi biển)/.test(lower)) return 'ocean';
+  if (/(sunset|sunrise|dawn|dusk|hoàng hôn|bình minh|mặt trời)/.test(lower)) return 'sunset';
+  if (/(forest|tree|mountain|nature|jungle|rừng|núi|cây|thiên nhiên)/.test(lower)) return 'forest';
+  if (/(kitchen|room|home|cozy|cafe|food|bếp|phòng|nhà|ấm áp|cà phê)/.test(lower)) return 'indoor';
+  if (/(city|cyber|neon|night|skyline|thành phố|đêm|đèn|futuristic)/.test(lower)) return 'city';
+  if (/(boy|girl|person|man|woman|child|cat|dog|portrait|cậu bé|cô gái|mèo|chó)/.test(lower)) {
+    return 'portrait';
+  }
+  return 'studio';
+}
+
+function getMotifColors(motif: SceneMotif): { bg1: string; bg2: string; accent: string; horizon: string } {
+  switch (motif) {
+    case 'sunset':
+      return { bg1: '#231336', bg2: '#9a3412', accent: '#fbbf24', horizon: '#ea580c' };
+    case 'ocean':
+      return { bg1: '#082f49', bg2: '#0e7490', accent: '#38bdf8', horizon: '#0284c7' };
+    case 'forest':
+      return { bg1: '#052e16', bg2: '#14532d', accent: '#4ade80', horizon: '#166534' };
+    case 'indoor':
+      return { bg1: '#27170d', bg2: '#78350f', accent: '#f59e0b', horizon: '#92400e' };
+    case 'city':
+      return { bg1: '#090d1f', bg2: '#1e1b4b', accent: '#00cae0', horizon: '#312e81' };
+    case 'portrait':
+      return { bg1: '#181826', bg2: '#312e59', accent: '#a78bfa', horizon: '#4c1d95' };
+    default:
+      return { bg1: '#0f172a', bg2: '#1e293b', accent: '#00cae0', horizon: '#334155' };
+  }
+}
+
+export function renderLocalStudioArtworkDataUrl(
   prompt: string,
   aspectRatio: '9:16' | '16:9' | '1:1',
-  style: string
+  style: string,
+  translatedPrompt?: string
 ): string {
   const width = aspectRatio === '9:16' ? 720 : aspectRatio === '16:9' ? 1280 : 960;
   const height = aspectRatio === '9:16' ? 1280 : aspectRatio === '16:9' ? 720 : 960;
-
-  let hash = 0;
-  for (let i = 0; i < prompt.length; i++) {
-    hash = (hash * 31 + prompt.charCodeAt(i)) >>> 0;
-  }
-  const hueA = hash % 360;
-  const hueB = (hueA + 58) % 360;
+  const subject = (translatedPrompt && translatedPrompt.trim()) || prompt.trim();
+  const motif = detectImageSceneMotif(`${prompt} ${subject}`);
+  const palette = getMotifColors(motif);
 
   if (typeof document === 'undefined') {
-    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="hsl(${hueA},65%,18%)"/><stop offset="100%" stop-color="hsl(${hueB},70%,32%)"/></linearGradient></defs><rect width="100%" height="100%" fill="url(#g)"/><text x="50%" y="50%" fill="#ffffff" font-family="sans-serif" font-size="34" font-weight="bold" text-anchor="middle">${prompt.slice(0, 40).replace(/[<>&]/g, '')}</text></svg>`;
+    const safeTitle = prompt.slice(0, 42).replace(/[<>&"]/g, '');
+    const safeEn = subject !== prompt ? subject.slice(0, 48).replace(/[<>&"]/g, '') : '';
+    const horizonY = Math.round(height * 0.62);
+    const motifSvg =
+      motif === 'sunset' || motif === 'ocean'
+        ? `<circle cx="${Math.round(width * 0.5)}" cy="${horizonY - 40}" r="${Math.round(Math.min(width, height) * 0.14)}" fill="${palette.accent}" opacity="0.75"/><rect x="0" y="${horizonY}" width="${width}" height="${height - horizonY}" fill="${palette.horizon}" opacity="0.65"/>`
+        : motif === 'forest'
+        ? `<polygon points="0,${height} ${Math.round(width * 0.28)},${horizonY - 90} ${Math.round(width * 0.6)},${height}" fill="${palette.horizon}" opacity="0.85"/><polygon points="${Math.round(width * 0.35)},${height} ${Math.round(width * 0.72)},${horizonY - 120} ${width},${height}" fill="${palette.bg2}" opacity="0.9"/>`
+        : motif === 'city'
+        ? `<rect x="${Math.round(width * 0.12)}" y="${horizonY - 110}" width="${Math.round(width * 0.14)}" height="${height - horizonY + 110}" fill="#0f172a" opacity="0.85"/><rect x="${Math.round(width * 0.32)}" y="${horizonY - 170}" width="${Math.round(width * 0.16)}" height="${height - horizonY + 170}" fill="#1e293b" opacity="0.9"/><rect x="${Math.round(width * 0.54)}" y="${horizonY - 130}" width="${Math.round(width * 0.18)}" height="${height - horizonY + 130}" fill="#0f172a" opacity="0.85"/>`
+        : `<rect x="${Math.round(width * 0.15)}" y="${Math.round(height * 0.2)}" width="${Math.round(width * 0.7)}" height="${Math.round(height * 0.45)}" rx="18" fill="none" stroke="${palette.accent}" stroke-width="3" opacity="0.45"/>`;
+
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}"><defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="${palette.bg1}"/><stop offset="100%" stop-color="${palette.bg2}"/></linearGradient></defs><rect width="100%" height="100%" fill="url(#g)"/>${motifSvg}<rect x="40" y="${height - 210}" width="${width - 80}" height="150" rx="14" fill="rgba(0,0,0,0.55)" stroke="${palette.accent}" stroke-width="2"/><text x="64" y="${height - 160}" fill="${palette.accent}" font-family="sans-serif" font-size="22" font-weight="bold">OFFLINE STUDIO PREVIEW · ${style.toUpperCase()} (${motif.toUpperCase()})</text><text x="64" y="${height - 115}" fill="#ffffff" font-family="sans-serif" font-size="28" font-weight="bold">${safeTitle}</text>${safeEn ? `<text x="64" y="${height - 78}" fill="#cbd5e1" font-family="sans-serif" font-size="18">${safeEn}</text>` : ''}</svg>`;
     return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
   }
 
@@ -1213,46 +1490,109 @@ function renderLocalStudioArtworkDataUrl(
   const ctx = canvas.getContext('2d');
   if (!ctx) return '';
 
-  const grad = ctx.createLinearGradient(0, 0, width, height);
-  grad.addColorStop(0, `hsl(${hueA}, 62%, 14%)`);
-  grad.addColorStop(0.55, `hsl(${(hueA + 28) % 360}, 68%, 24%)`);
-  grad.addColorStop(1, `hsl(${hueB}, 72%, 18%)`);
+  const grad = ctx.createLinearGradient(0, 0, 0, height);
+  grad.addColorStop(0, palette.bg1);
+  grad.addColorStop(1, palette.bg2);
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, width, height);
 
-  for (let i = 0; i < 6; i++) {
-    const cx = ((hash >> (i * 4)) % 100) * 0.01 * width;
-    const cy = ((hash >> ((i * 5) % 24)) % 100) * 0.01 * height;
-    const r = Math.min(width, height) * (0.18 + (i % 3) * 0.12);
-    const orb = ctx.createRadialGradient(cx, cy, r * 0.05, cx, cy, r);
-    orb.addColorStop(0, `hsla(${(hueB + i * 35) % 360}, 85%, 62%, 0.42)`);
-    orb.addColorStop(1, 'rgba(0,0,0,0)');
-    ctx.fillStyle = orb;
+  const horizonY = height * 0.6;
+  if (motif === 'sunset' || motif === 'ocean') {
+    const sunGrad = ctx.createRadialGradient(width * 0.5, horizonY - 30, 10, width * 0.5, horizonY - 30, width * 0.25);
+    sunGrad.addColorStop(0, palette.accent);
+    sunGrad.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = sunGrad;
+    ctx.fillRect(0, 0, width, height);
+    ctx.fillStyle = palette.horizon;
+    ctx.globalAlpha = 0.6;
+    ctx.fillRect(0, horizonY, width, height - horizonY);
+    ctx.globalAlpha = 1;
+  } else if (motif === 'forest') {
+    ctx.fillStyle = palette.horizon;
     ctx.beginPath();
-    ctx.arc(cx, cy, r, 0, Math.PI * 2);
+    ctx.moveTo(0, height);
+    ctx.lineTo(width * 0.3, horizonY - 100);
+    ctx.lineTo(width * 0.65, height);
+    ctx.closePath();
     ctx.fill();
+    ctx.fillStyle = palette.bg1;
+    ctx.beginPath();
+    ctx.moveTo(width * 0.35, height);
+    ctx.lineTo(width * 0.74, horizonY - 130);
+    ctx.lineTo(width, height);
+    ctx.closePath();
+    ctx.fill();
+  } else if (motif === 'city') {
+    const towers = [0.1, 0.24, 0.38, 0.54, 0.7, 0.82];
+    towers.forEach((tx, idx) => {
+      const tw = width * 0.1;
+      const th = height * (0.25 + (idx % 3) * 0.1);
+      ctx.fillStyle = idx % 2 === 0 ? '#0b1120' : '#172554';
+      ctx.fillRect(width * tx, horizonY - th + height * 0.15, tw, th + height * 0.25);
+    });
+  } else if (motif === 'indoor') {
+    ctx.fillStyle = 'rgba(245, 158, 11, 0.22)';
+    ctx.fillRect(width * 0.18, height * 0.14, width * 0.28, height * 0.32);
+    ctx.strokeStyle = palette.accent;
+    ctx.lineWidth = 3;
+    ctx.strokeRect(width * 0.18, height * 0.14, width * 0.28, height * 0.32);
+  } else if (motif === 'portrait') {
+    ctx.fillStyle = 'rgba(255,255,255,0.1)';
+    ctx.beginPath();
+    ctx.arc(width * 0.5, height * 0.34, Math.min(width, height) * 0.11, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.ellipse(width * 0.5, height * 0.58, Math.min(width, height) * 0.18, Math.min(width, height) * 0.14, 0, Math.PI, 0);
+    ctx.fill();
+  } else {
+    ctx.strokeStyle = palette.accent;
+    ctx.globalAlpha = 0.35;
+    ctx.lineWidth = 2;
+    ctx.strokeRect(width * 0.12, height * 0.14, width * 0.76, height * 0.52);
+    ctx.globalAlpha = 1;
   }
 
-  ctx.fillStyle = 'rgba(0,0,0,0.34)';
-  ctx.fillRect(40, height - 220, width - 80, 160);
-  ctx.strokeStyle = 'rgba(0,202,224,0.65)';
-  ctx.lineWidth = 3;
-  ctx.strokeRect(40, height - 220, width - 80, 160);
+  ctx.fillStyle = 'rgba(0,0,0,0.62)';
+  ctx.fillRect(36, height - 220, width - 72, 168);
+  ctx.strokeStyle = palette.accent;
+  ctx.lineWidth = 2.5;
+  ctx.strokeRect(36, height - 220, width - 72, 168);
 
-  ctx.fillStyle = '#00CAE0';
-  ctx.font = 'bold 24px sans-serif';
-  ctx.fillText(`TDO CUT AI STUDIO · ${style.toUpperCase()}`, 70, height - 170);
+  ctx.fillStyle = palette.accent;
+  ctx.font = 'bold 20px sans-serif';
+  ctx.fillText(`OFFLINE STUDIO PREVIEW · ${style.toUpperCase()} (${motif.toUpperCase()})`, 60, height - 174);
 
   ctx.fillStyle = '#FFFFFF';
-  ctx.font = 'bold 34px sans-serif';
-  ctx.fillText(prompt.slice(0, 44), 70, height - 115);
+  ctx.font = 'bold 28px sans-serif';
+  ctx.fillText(prompt.slice(0, 42), 60, height - 124);
+
+  if (subject && subject.toLowerCase() !== prompt.toLowerCase()) {
+    ctx.fillStyle = '#CBD5E1';
+    ctx.font = '18px sans-serif';
+    ctx.fillText(`EN: ${subject.slice(0, 52)}`, 60, height - 82);
+  }
 
   return canvas.toDataURL('image/png');
 }
 
+async function fetchImageUrlAsDataUrl(url: string): Promise<string> {
+  const resp = await fetch(url, { signal: AbortSignal.timeout(15000) });
+  if (!resp.ok) return '';
+  const mime = resp.headers.get('content-type') || 'image/png';
+  const buf = await resp.arrayBuffer();
+  const bytes = new Uint8Array(buf);
+  let binary = '';
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(i, Math.min(bytes.length, i + chunk)));
+  }
+  return `data:${mime};base64,${btoa(binary)}`;
+}
+
 /**
- * Generates an AI image using configured Gemini/OpenAI keys via /api/ai-proxy,
- * direct Gemini fallback, Pollinations public endpoint, or local high-res Studio Canvas fallback.
+ * Generates an AI image using configured Gemini/Imagen/OpenAI keys via /api/ai-proxy,
+ * direct cloud endpoints, Pollinations public endpoint (with translated English prompt),
+ * or honest offline Studio Artwork fallback when no cloud key is active.
  */
 export async function generateAiImage(options: {
   prompt: string;
@@ -1265,6 +1605,9 @@ export async function generateAiImage(options: {
   const style = options.style || 'Cinematic';
   const vault = options.vault;
 
+  const { englishPrompt, translatedPrompt } = await prepareEnglishImagePrompt(cleanPrompt, style, vault);
+  const fullVisualPrompt = `${englishPrompt}, ${style} style, detailed composition, ${aspectRatio} aspect ratio.`;
+
   const preferredOrder: AiProviderId[] = [
     ...(vault.activeProvider === 'gemini' || vault.activeProvider === 'openai'
       ? [vault.activeProvider]
@@ -1273,11 +1616,16 @@ export async function generateAiImage(options: {
     'openai',
   ];
   const uniqueProviders = Array.from(new Set(preferredOrder));
+  const configuredImageProviders = uniqueProviders.filter((p) => Boolean((vault.keys?.[p] || '').trim()));
+  const hasCloudImageKey = configuredImageProviders.length > 0;
 
   let cloudNote = '';
-  for (const p of uniqueProviders) {
+  let lastFailedProvider = '';
+
+  for (const p of configuredImageProviders) {
     const key = (vault.keys?.[p] || '').trim();
-    if (!key) continue;
+    lastFailedProvider = p.toUpperCase();
+    let skipDirectOnAuthError = false;
 
     if (typeof window !== 'undefined') {
       try {
@@ -1289,7 +1637,7 @@ export async function generateAiImage(options: {
             provider: p,
             apiKey: key,
             model: vault.models?.[p],
-            userPrompt: cleanPrompt,
+            userPrompt: englishPrompt,
             imageAspectRatio: aspectRatio,
             imageStyle: style,
           }),
@@ -1301,17 +1649,42 @@ export async function generateAiImage(options: {
             ok: true,
             dataUrl: `data:${j.mimeType || 'image/png'};base64,${j.imageBase64}`,
             providerUsed: `${p.toUpperCase()} (${j.model || 'Image'})`,
+            translatedPrompt,
+            isOfflineFallback: false,
           };
         }
-        if (j?.error) cloudNote = j.error;
-      } catch {
-        // Fall through to direct browser attempt
+        const proxyErr = j?.error || (resp.status >= 400 && resp.status !== 404 ? `HTTP ${resp.status}` : '');
+        if (proxyErr) cloudNote = proxyErr;
+        if (isAuthOrKeyError(resp.status, proxyErr)) {
+          skipDirectOnAuthError = true;
+        }
+      } catch (err: any) {
+        if (!cloudNote && err?.message) cloudNote = err.message;
       }
     }
 
+    if (skipDirectOnAuthError) continue;
+
     if (p === 'gemini') {
-      const stylePrompt = `${style} style: ${cleanPrompt}. Aspect ratio ${aspectRatio}.`;
-      for (const m of ['gemini-2.5-flash-image', 'gemini-3.8-flash']) {
+      const configuredGeminiModel = String(vault.models?.gemini || '').trim();
+      const customImageModel = /image|imagen/i.test(configuredGeminiModel) ? [configuredGeminiModel] : [];
+      const geminiGenerateContentModels = Array.from(
+        new Set([
+          ...customImageModel.filter((m) => !/imagen/i.test(m)),
+          'gemini-2.5-flash-image',
+          'gemini-2.0-flash-exp-image-generation',
+        ])
+      );
+      const imagenPredictModels = Array.from(
+        new Set([
+          ...customImageModel.filter((m) => /imagen/i.test(m)),
+          'imagen-3.0-generate-002',
+          'imagen-3.0-fast-generate-001',
+        ])
+      );
+
+      let geminiKeyInvalid = false;
+      for (const m of geminiGenerateContentModels) {
         try {
           const resp = await fetch(
             `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
@@ -1321,10 +1694,10 @@ export async function generateAiImage(options: {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({
-                contents: [{ role: 'user', parts: [{ text: stylePrompt }] }],
+                contents: [{ role: 'user', parts: [{ text: fullVisualPrompt }] }],
                 generationConfig: { responseModalities: ['IMAGE', 'TEXT'] },
               }),
-              signal: AbortSignal.timeout(20000),
+              signal: AbortSignal.timeout(22000),
             }
           );
           const data: any = await resp.json().catch(() => null);
@@ -1335,51 +1708,194 @@ export async function generateAiImage(options: {
               ok: true,
               dataUrl: `data:${imgPart.inlineData.mimeType || 'image/png'};base64,${imgPart.inlineData.data}`,
               providerUsed: `Gemini (${m})`,
+              translatedPrompt,
+              isOfflineFallback: false,
             };
           }
-          if (data?.error?.message) cloudNote = data.error.message;
-        } catch {
-          // Try next
+          const msg = data?.error?.message || `Gemini Image HTTP ${resp.status}`;
+          cloudNote = msg;
+          if (isAuthOrKeyError(resp.status, msg)) {
+            geminiKeyInvalid = true;
+            break;
+          }
+        } catch (err: any) {
+          cloudNote = err?.message || cloudNote;
+        }
+      }
+
+      if (!geminiKeyInvalid) {
+        for (const im of imagenPredictModels) {
+          try {
+            const resp = await fetch(
+              `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
+                im
+              )}:predict?key=${encodeURIComponent(key)}`,
+              {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  instances: [{ prompt: fullVisualPrompt }],
+                  parameters: { sampleCount: 1, aspectRatio },
+                }),
+                signal: AbortSignal.timeout(25000),
+              }
+            );
+            const data: any = await resp.json().catch(() => null);
+            const b64 = data?.predictions?.[0]?.bytesBase64Encoded;
+            if (resp.ok && b64) {
+              return {
+                ok: true,
+                dataUrl: `data:${data?.predictions?.[0]?.mimeType || 'image/png'};base64,${b64}`,
+                providerUsed: `Gemini (${im})`,
+                translatedPrompt,
+                isOfflineFallback: false,
+              };
+            }
+            const msg = data?.error?.message || `Imagen HTTP ${resp.status}`;
+            cloudNote = msg;
+            if (isAuthOrKeyError(resp.status, msg)) break;
+          } catch (err: any) {
+            cloudNote = err?.message || cloudNote;
+          }
+        }
+      }
+    }
+
+    if (p === 'openai') {
+      const openaiAttempts: Array<{ model: string; size: string; includeResponseFormat: boolean }> = [
+        {
+          model: 'gpt-image-1',
+          size: aspectRatio === '9:16' ? '1024x1536' : aspectRatio === '16:9' ? '1536x1024' : '1024x1024',
+          includeResponseFormat: false,
+        },
+        {
+          model: 'dall-e-3',
+          size: aspectRatio === '9:16' ? '1024x1792' : aspectRatio === '16:9' ? '1792x1024' : '1024x1024',
+          includeResponseFormat: true,
+        },
+      ];
+      for (const cfg of openaiAttempts) {
+        try {
+          const resp = await fetch('https://api.openai.com/v1/images/generations', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${key}`,
+            },
+            body: JSON.stringify({
+              model: cfg.model,
+              prompt: fullVisualPrompt,
+              n: 1,
+              size: cfg.size,
+              ...(cfg.includeResponseFormat ? { response_format: 'b64_json' } : {}),
+            }),
+            signal: AbortSignal.timeout(25000),
+          });
+          const oj: any = await resp.json().catch(() => null);
+          const b64 = oj?.data?.[0]?.b64_json;
+          if (resp.ok && b64) {
+            return {
+              ok: true,
+              dataUrl: `data:image/png;base64,${b64}`,
+              providerUsed: `OPENAI (${cfg.model})`,
+              translatedPrompt,
+              isOfflineFallback: false,
+            };
+          }
+          const imgUrl = oj?.data?.[0]?.url;
+          if (resp.ok && imgUrl) {
+            const dataUrl = await fetchImageUrlAsDataUrl(imgUrl).catch(() => '');
+            if (dataUrl) {
+              return {
+                ok: true,
+                dataUrl,
+                providerUsed: `OPENAI (${cfg.model})`,
+                translatedPrompt,
+                isOfflineFallback: false,
+              };
+            }
+          }
+          const msg = oj?.error?.message || `OpenAI Image HTTP ${resp.status}`;
+          cloudNote = msg;
+          if (isAuthOrKeyError(resp.status, msg)) break;
+        } catch (err: any) {
+          cloudNote = err?.message || cloudNote;
         }
       }
     }
   }
 
-  // Try free Pollinations AI endpoint when in browser without paid image quota
-  if (typeof window !== 'undefined' && typeof FileReader !== 'undefined') {
+  // If the user explicitly configured a Gemini/OpenAI API key and cloud image endpoints failed,
+  // surface a clear diagnostic error instead of silently returning fake geometric circles.
+  if (hasCloudImageKey) {
+    return {
+      ok: false,
+      dataUrl: '',
+      providerUsed: lastFailedProvider || 'Cloud AI Image',
+      note: cloudNote
+        ? `Không tạo được ảnh qua ${lastFailedProvider || 'Cloud AI'}: ${cloudNote}. Vui lòng kiểm tra API Key hoặc hạn mức Image API.`
+        : `Không thể kết nối dịch vụ tạo ảnh ${lastFailedProvider || 'Cloud AI'}. Vui lòng kiểm tra kết nối mạng hoặc API Key.`,
+      translatedPrompt,
+      isOfflineFallback: false,
+    };
+  }
+
+  // Try free Pollinations AI endpoint with the translated English prompt when running in browser without a key
+  if (typeof window !== 'undefined') {
     const w = aspectRatio === '9:16' ? 768 : aspectRatio === '16:9' ? 1280 : 1024;
     const h = aspectRatio === '9:16' ? 1344 : aspectRatio === '16:9' ? 720 : 1024;
     try {
       const polUrl = `https://image.pollinations.ai/prompt/${encodeURIComponent(
-        `${style}, ${cleanPrompt}`
+        `${style} style, ${englishPrompt}`
       )}?width=${w}&height=${h}&nologo=true&seed=${Date.now() % 100000}`;
-      const pResp = await fetch(polUrl, { signal: AbortSignal.timeout(15000) });
+      const pResp = await fetch(polUrl, { signal: AbortSignal.timeout(18000) });
       if (pResp.ok && (pResp.headers.get('content-type') || '').startsWith('image/')) {
-        const blob = await pResp.blob();
-        const dataUrl = await new Promise<string>((resolve, reject) => {
-          const reader = new FileReader();
-          reader.onload = () => resolve(String(reader.result || ''));
-          reader.onerror = () => reject(new Error('FileReader error'));
-          reader.readAsDataURL(blob);
-        });
+        const dataUrl =
+          typeof FileReader !== 'undefined'
+            ? await new Promise<string>((resolve, reject) => {
+                pResp
+                  .blob()
+                  .then((blob) => {
+                    const reader = new FileReader();
+                    reader.onload = () => resolve(String(reader.result || ''));
+                    reader.onerror = () => reject(new Error('FileReader error'));
+                    reader.readAsDataURL(blob);
+                  })
+                  .catch(reject);
+              })
+            : await (async () => {
+                const ab = await pResp.arrayBuffer();
+                const bytes = new Uint8Array(ab);
+                let bin = '';
+                for (let i = 0; i < bytes.length; i += 0x8000) {
+                  bin += String.fromCharCode(...bytes.subarray(i, Math.min(bytes.length, i + 0x8000)));
+                }
+                return `data:${pResp.headers.get('content-type') || 'image/png'};base64,${btoa(bin)}`;
+              })();
         if (dataUrl.startsWith('data:image/')) {
           return {
             ok: true,
             dataUrl,
             providerUsed: 'Pollinations Free AI',
-            ...(cloudNote ? { note: `Cloud key fallback: ${cloudNote}` } : {}),
+            translatedPrompt,
+            isOfflineFallback: false,
           };
         }
       }
     } catch {
-      // Offline fallback below
+      // Fall through to honest offline Studio Canvas preview
     }
   }
 
   return {
     ok: true,
-    dataUrl: renderLocalStudioArtworkDataUrl(cleanPrompt, aspectRatio, style),
-    providerUsed: 'TDO CUT Studio Canvas',
-    note: cloudNote || 'Offline Studio Artwork preview',
+    dataUrl: renderLocalStudioArtworkDataUrl(cleanPrompt, aspectRatio, style, translatedPrompt),
+    providerUsed: 'TDO CUT Studio Canvas (Offline)',
+    isOfflineFallback: true,
+    translatedPrompt,
+    note:
+      typeof window !== 'undefined'
+        ? 'Dịch vụ tạo ảnh miễn phí tạm thời không phản hồi — đang hiển thị khung minh họa Offline khớp chủ đề. Gắn Gemini hoặc OpenAI API Key để tạo ảnh AI thật.'
+        : 'Offline Studio Artwork preview (no Cloud AI key)',
   };
 }

@@ -6,7 +6,7 @@ export const config = {
 };
 
 interface AiProxyBody {
-  action?: 'chat' | 'image';
+  action?: 'chat' | 'image' | 'ephemeral_token';
   provider?: string;
   apiKey?: string;
   model?: string;
@@ -167,13 +167,61 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
   try {
     const body = await readJsonBody<AiProxyBody>(req, 12 * 1024 * 1024, res);
     if (res.writableEnded) return;
-    const action = body?.action === 'image' ? 'image' : 'chat';
-    const provider = String(body?.provider || 'openai').toLowerCase();
-    const apiKey = String(body?.apiKey || '').trim();
+    const action =
+      body?.action === 'image'
+        ? 'image'
+        : body?.action === 'ephemeral_token'
+        ? 'ephemeral_token'
+        : 'chat';
+    const provider = String(body?.provider || (action === 'ephemeral_token' ? 'gemini' : 'openai')).toLowerCase();
+    const serverEnvKey = provider === 'gemini' ? String(process.env.GEMINI_API_KEY || '').trim() : '';
+    const apiKey = String(body?.apiKey || serverEnvKey || '').trim();
     const rawModel = String(body?.model || '').trim().replace(/^models\//i, '');
     const model = rawModel || DEFAULT_PROVIDER_MODELS[provider] || 'gpt-4o-mini';
     const systemPrompt = String(body?.systemPrompt || '');
     const userPrompt = String(body?.userPrompt || '');
+
+    if (action === 'ephemeral_token') {
+      if (!apiKey) {
+        sendJson(res, 400, { ok: false, error: 'Missing apiKey or server GEMINI_API_KEY for ephemeral token' });
+        return;
+      }
+      const expireTime = new Date(Date.now() + 15 * 60 * 1000).toISOString();
+      const newSessionExpireTime = new Date(Date.now() + 2 * 60 * 1000).toISOString();
+      for (const apiVer of ['v1beta', 'v1alpha']) {
+        try {
+          const tokenResp = await fetch(
+            `https://generativelanguage.googleapis.com/${apiVer}/auth_tokens?key=${encodeURIComponent(apiKey)}`,
+            {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
+              body: JSON.stringify({
+                uses: 1,
+                expireTime,
+                newSessionExpireTime,
+              }),
+              signal: AbortSignal.timeout(7000),
+            }
+          );
+          const tj: any = await tokenResp.json().catch(() => null);
+          if (tokenResp.ok && tj?.name) {
+            sendJson(res, 200, { ok: true, token: tj.name, expireTime: tj.expireTime || expireTime });
+            return;
+          }
+          if (tokenResp.status !== 404) {
+            sendJson(res, tokenResp.status, {
+              ok: false,
+              error: tj?.error?.message || `Auth token HTTP ${tokenResp.status}`,
+            });
+            return;
+          }
+        } catch {
+          // Try fallback version
+        }
+      }
+      sendJson(res, 404, { ok: false, error: 'Ephemeral auth_tokens endpoint unavailable on this key' });
+      return;
+    }
 
     if (!apiKey || !userPrompt) {
       sendJson(res, 400, { ok: false, error: 'Missing apiKey or userPrompt' });

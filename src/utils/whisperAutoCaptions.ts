@@ -11,6 +11,11 @@ import {
   persistGeminiRuntimeDiscovery,
   type AiProviderId,
 } from './aiAgentEngine';
+import {
+  GEMINI_LIVE_MODELS,
+  isGeminiLiveModel,
+  runGeminiLiveWithCascade,
+} from './geminiLiveClient';
 
 export interface TranscribedSubtitleSegment {
   text: string;
@@ -199,7 +204,7 @@ export interface WhisperTranscribeOptions {
   isMobile?: boolean;
   accuracyMode?: 'fast' | 'accurate';
   whisperModelSize?: 'auto' | 'tiny' | 'base' | 'small';
-  engineMode?: 'auto' | 'cloud' | 'local';
+  engineMode?: 'auto' | 'cloud' | 'live' | 'local';
   bilingual?: boolean;
   translateToLang?: string;
   onProgress?: (pct: number, message: string) => void;
@@ -1823,6 +1828,46 @@ export function parseGeminiSegmentsJson(rawText: string): TranscribedSubtitleSeg
   return out;
 }
 
+async function transcribeChunkWithGeminiLive(
+  pcm16kChunk: Float32Array,
+  apiKey: string,
+  primaryModel: string,
+  language?: string,
+  translateToLang?: string
+): Promise<{ segments: TranscribedSubtitleSegment[]; model: string }> {
+  const primaryLang =
+    language && language !== 'auto' ? language.toLowerCase().split('-')[0].trim() : '';
+  const langIso = primaryLang.length === 2 ? primaryLang : '';
+  const targetLangHint = translateToLang
+    ? `Also include "translatedText" translated accurately into natural ${translateToLang} matching full conversational context.`
+    : '';
+  const promptText = [
+    'Transcribe EVERY spoken word verbatim in the streamed 16kHz PCM audio with accurate timestamps starting at 0.0.',
+    langIso
+      ? `The primary spoken language ISO code is "${langIso}". Do not omit fast speech or sentences.`
+      : '',
+    targetLangHint,
+    'Return ONLY a raw JSON array (no markdown fences) where every element has: {"startTime": number, "duration": number, "text": string' +
+      (translateToLang ? ', "translatedText": string' : '') +
+      '}.',
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  const liveRes = await runGeminiLiveWithCascade({
+    apiKey,
+    primaryModel: isGeminiLiveModel(primaryModel) ? primaryModel : GEMINI_LIVE_MODELS[0],
+    userPrompt: promptText,
+    pcm16kChunk,
+    timeoutMs: 32000,
+  });
+  if (!liveRes.ok) {
+    throw new Error(liveRes.error || 'Gemini Live WebSocket STT failed');
+  }
+  const segments = parseGeminiSegmentsJson(liveRes.text || '[]');
+  return { segments, model: liveRes.model };
+}
+
 async function transcribeChunkWithGeminiDirect(
   audioBase64: string,
   mimeType: string,
@@ -1907,7 +1952,10 @@ export async function transcribeAudioSmart(
 
       for (const cred of candidateCreds) {
         try {
-          const CLOUD_CHUNK_SEC = cred?.provider === 'gemini' ? 16 : 35;
+          const isExplicitLiveMode =
+            engineMode === 'live' ||
+            (cred?.provider === 'gemini' && isGeminiLiveModel(cred.model));
+          const CLOUD_CHUNK_SEC = isExplicitLiveMode ? 14 : cred?.provider === 'gemini' ? 16 : 35;
           const chunkSamples = CLOUD_CHUNK_SEC * 16000;
           const totalChunks = Math.max(1, Math.ceil(audio16k.length / chunkSamples));
           const allSegs: TranscribedSubtitleSegment[] = [];
@@ -1922,82 +1970,118 @@ export async function transcribeAudioSmart(
             !vaultSnapshot.discoveredGeminiModels.includes(cred.model)
               ? normalizeGeminiCaptionModelId(vaultSnapshot.workingModels.gemini)
               : '';
-          let activeModel = verifiedWorkingGemini || cred?.model || '';
+          let activeModel = isExplicitLiveMode
+            ? isGeminiLiveModel(cred?.model)
+              ? String(cred?.model || '')
+              : GEMINI_LIVE_MODELS[0]
+            : verifiedWorkingGemini || cred?.model || '';
           let preferDirectGemini = false;
 
           for (let ci = 0; ci < totalChunks; ci++) {
             const s0 = ci * chunkSamples;
             const s1 = Math.min(audio16k.length, s0 + chunkSamples);
-            const wavBytes = encodeFloat32MonoToWavBytes(audio16k.subarray(s0, s1), 16000);
-            const wavBase64 = uint8ToBase64(wavBytes);
+            const pcmSlice = audio16k.subarray(s0, s1);
             const pct = Math.min(94, 30 + Math.round(((ci + 0.5) / totalChunks) * 62));
             onProgress?.(
               pct,
-              cred
+              isExplicitLiveMode
+                ? `Đang chép lời Gemini Live WebSocket (${ci + 1}/${totalChunks})...`
+                : cred
                 ? `Đang chép lời Cloud ${cred.provider.toUpperCase()} (${ci + 1}/${totalChunks})...`
                 : `Đang chép lời Cloud Server (${ci + 1}/${totalChunks})...`
             );
 
             let chunkRawSegments: any[] | null = null;
-            if (!preferDirectGemini) {
-              try {
-                const resp = await fetch('/api/transcribe', {
-                  method: 'POST',
-                  headers: { 'Content-Type': 'application/json' },
-                  body: JSON.stringify({
-                    ...(cred
-                      ? { provider: cred.provider, apiKey: cred.apiKey, model: activeModel || cred.model }
-                      : {}),
-                    audioBase64: wavBase64,
-                    mimeType: 'audio/wav',
-                    language,
-                    translateToLang,
-                  }),
-                  signal: AbortSignal.timeout(cred?.provider === 'gemini' ? 22000 : 55000),
-                });
-                const data: any = await resp.json().catch(() => null);
-                if (resp.ok && data?.ok && Array.isArray(data.segments)) {
-                  if (data.segments.length === 0 && cred?.provider === 'gemini') {
-                    // Proxy may have failed to unwrap thinking parts or object-wrapped JSON — retry direct
-                    preferDirectGemini = true;
-                  } else {
-                    chunkRawSegments = data.segments;
-                    if (data.model) activeModel = String(data.model);
-                  }
-                } else if (
-                  cred?.provider === 'gemini' &&
-                  (resp.status === 404 ||
-                    resp.status === 413 ||
-                    resp.status === 500 ||
-                    resp.status === 502 ||
-                    resp.status === 503 ||
-                    resp.status === 504 ||
-                    !data)
-                ) {
-                  preferDirectGemini = true;
-                } else {
-                  throw new Error(data?.error || `Cloud STT HTTP ${resp.status}`);
-                }
-              } catch (routeErr) {
-                if (cred?.provider === 'gemini') {
-                  preferDirectGemini = true;
-                } else {
-                  throw routeErr;
-                }
-              }
-            }
-
-            if (preferDirectGemini && cred?.provider === 'gemini') {
-              const directRes = await transcribeChunkWithGeminiDirect(
-                wavBase64,
-                'audio/wav',
+            if (isExplicitLiveMode && cred?.provider === 'gemini') {
+              const liveRes = await transcribeChunkWithGeminiLive(
+                pcmSlice,
                 cred.apiKey,
-                activeModel || cred.model,
+                activeModel,
                 language,
                 translateToLang
               );
-              chunkRawSegments = directRes.segments;
-              activeModel = directRes.model;
+              chunkRawSegments = liveRes.segments;
+              activeModel = liveRes.model;
+            } else {
+              const wavBytes = encodeFloat32MonoToWavBytes(pcmSlice, 16000);
+              const wavBase64 = uint8ToBase64(wavBytes);
+              if (!preferDirectGemini) {
+                try {
+                  const resp = await fetch('/api/transcribe', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                      ...(cred
+                        ? { provider: cred.provider, apiKey: cred.apiKey, model: activeModel || cred.model }
+                        : {}),
+                      audioBase64: wavBase64,
+                      mimeType: 'audio/wav',
+                      language,
+                      translateToLang,
+                    }),
+                    signal: AbortSignal.timeout(cred?.provider === 'gemini' ? 22000 : 55000),
+                  });
+                  const data: any = await resp.json().catch(() => null);
+                  if (resp.ok && data?.ok && Array.isArray(data.segments)) {
+                    if (data.segments.length === 0 && cred?.provider === 'gemini') {
+                      preferDirectGemini = true;
+                    } else {
+                      chunkRawSegments = data.segments;
+                      if (data.model) activeModel = String(data.model);
+                    }
+                  } else if (
+                    cred?.provider === 'gemini' &&
+                    (resp.status === 404 ||
+                      resp.status === 413 ||
+                      resp.status === 500 ||
+                      resp.status === 502 ||
+                      resp.status === 503 ||
+                      resp.status === 504 ||
+                      !data)
+                  ) {
+                    preferDirectGemini = true;
+                  } else {
+                    throw new Error(data?.error || `Cloud STT HTTP ${resp.status}`);
+                  }
+                } catch (routeErr) {
+                  if (cred?.provider === 'gemini') {
+                    preferDirectGemini = true;
+                  } else {
+                    throw routeErr;
+                  }
+                }
+              }
+
+              if (preferDirectGemini && cred?.provider === 'gemini') {
+                try {
+                  const directRes = await transcribeChunkWithGeminiDirect(
+                    wavBase64,
+                    'audio/wav',
+                    cred.apiKey,
+                    activeModel || cred.model,
+                    language,
+                    translateToLang
+                  );
+                  chunkRawSegments = directRes.segments;
+                  activeModel = directRes.model;
+                } catch (restErr) {
+                  // If REST hits 429 or timeout, automatically rescue via Unlimited Live API WebSocket
+                  const restMsg = restErr instanceof Error ? restErr.message : String(restErr);
+                  if (/429|timed out|timeout|limit/i.test(restMsg) && typeof WebSocket !== 'undefined') {
+                    const liveRescue = await transcribeChunkWithGeminiLive(
+                      pcmSlice,
+                      cred.apiKey,
+                      GEMINI_LIVE_MODELS[0],
+                      language,
+                      translateToLang
+                    );
+                    chunkRawSegments = liveRescue.segments;
+                    activeModel = liveRescue.model;
+                  } else {
+                    throw restErr;
+                  }
+                }
+              }
             }
 
             const offsetSec = startTimeOffset + s0 / 16000;

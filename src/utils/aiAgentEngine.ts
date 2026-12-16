@@ -17,6 +17,14 @@ import {
 } from './timelineEngine';
 import { MOTIF_PRESET_CATALOG } from './motifRenderer';
 import { computeTimelineDiff, type TimelineDiffSummary } from './timelineDiff';
+import {
+  GEMINI_LIVE_MODELS,
+  isGeminiLiveModel,
+  runGeminiLiveWithCascade,
+  discoverLiveBidiModels,
+} from './geminiLiveClient';
+
+export { GEMINI_LIVE_MODELS, isGeminiLiveModel, runGeminiLiveWithCascade, discoverLiveBidiModels };
 
 export type AiProviderId =
   | 'gemini'
@@ -64,7 +72,7 @@ export interface GeminiModelCatalogInfo {
   label: string;
   role: string;
   freeTierQuota: string;
-  category: 'balanced' | 'reasoning' | 'fast' | 'lite' | 'image';
+  category: 'balanced' | 'reasoning' | 'fast' | 'lite' | 'image' | 'live';
   requiresBillingOnFreeTier?: boolean;
 }
 
@@ -166,10 +174,45 @@ export const GEMINI_MODEL_CATALOG_INFO: Record<string, GeminiModelCatalogInfo> =
   },
   'gemini-4-live': {
     id: 'gemini-4-live',
-    label: 'Gemini 4 Live / Flash Live (WebSocket Live API)',
-    role: 'Stream âm thanh/webcam 2 chiều qua WebSocket BidiGenerateContent — không dùng cho REST generateContent chat/phụ đề.',
-    freeTierQuota: 'Live API hiển thị Unlimited lượt trên AI Studio (giới hạn TPM 20K–65K), cần kết nối WebSocket + Backend Ephemeral Token.',
-    category: 'fast',
+    label: 'Gemini 4 Live — WebSocket (Unlimited RPD/RPM)',
+    role: 'Chạy qua WebSocket 2 chiều BidiGenerateContent cho Chat AI & Tạo phụ đề Live PCM miễn phí không giới hạn số lượt ngày.',
+    freeTierQuota: 'Live API: 0 / Unlimited RPD · 65K TPM · Kết nối WebSocket trực tiếp hoặc qua Ephemeral Token.',
+    category: 'live',
+  },
+  'gemini-3.8-live': {
+    id: 'gemini-3.8-live',
+    label: 'Gemini 3.8 Live — WebSocket (Unlimited RPD/RPM)',
+    role: 'Stream WebSocket 2 chiều thế hệ 3.8 cho nhận diện giọng nói & trợ lý dựng video.',
+    freeTierQuota: 'Live API: Unlimited RPD · 65K TPM.',
+    category: 'live',
+  },
+  'gemini-3-flash-live': {
+    id: 'gemini-3-flash-live',
+    label: 'Gemini 3 Flash Live — WebSocket (Unlimited RPD/RPM)',
+    role: 'Phiên bản Live API Flash tốc độ cao qua WebSocket 2 chiều.',
+    freeTierQuota: 'Live API: Unlimited RPD · 65K TPM.',
+    category: 'live',
+  },
+  'gemini-transcribe-live-1': {
+    id: 'gemini-transcribe-live-1',
+    label: 'Gemini Transcribe Live 1 — Chép lời WebSocket',
+    role: 'Chuyên biệt nhận diện giọng nói PCM 16kHz qua WebSocket BidiGenerateContent.',
+    freeTierQuota: 'Live API: Unlimited RPD · 50K TPM.',
+    category: 'live',
+  },
+  'gemini-4-live-translate': {
+    id: 'gemini-4-live-translate',
+    label: 'Gemini 4 Live Translate — Dịch Live WebSocket',
+    role: 'Nhận diện & dịch thuật song ngữ theo luồng audio WebSocket.',
+    freeTierQuota: 'Live API: Unlimited RPD · 20K TPM.',
+    category: 'live',
+  },
+  'gemini-2.5-flash-native-audio-preview-12-2025': {
+    id: 'gemini-2.5-flash-native-audio-preview-12-2025',
+    label: 'Gemini 2.5 Flash Native Audio Dialog (Unlimited)',
+    role: 'Native Audio WebSocket dialog (1M TPM) hỗ trợ nhận diện & phản hồi âm thanh trực tiếp.',
+    freeTierQuota: 'Live API: Unlimited RPD · 1M TPM.',
+    category: 'live',
   },
 };
 
@@ -1031,6 +1074,34 @@ export async function testAiProviderConnection(
     const startedAt = Date.now();
     const tried = new Set<string>();
 
+    // 0. If user selected a Gemini Live API model, test via real WebSocket BidiGenerateContent protocol
+    if (isGeminiLiveModel(startModel)) {
+      const liveAttempt = await runGeminiLiveWithCascade({
+        apiKey: cleanKey,
+        primaryModel: startModel,
+        userPrompt: 'Ping. Reply OK only.',
+        timeoutMs: 12000,
+      });
+      if (liveAttempt.ok) {
+        const liveDisc = await discoverLiveBidiModels(cleanKey);
+        persistGeminiRuntimeDiscovery(
+          cleanKey,
+          liveAttempt.model,
+          Array.from(new Set([liveAttempt.model, ...liveDisc, ...vaultDiscovered]))
+        );
+        return {
+          ok: true,
+          workingModel: liveAttempt.model,
+          ...(liveDisc.length > 0 ? { discoveredModels: liveDisc } : {}),
+          message:
+            liveAttempt.model !== startModel
+              ? `⚠️ ${startModel} không phản hồi -> Live WebSocket đang chạy qua: ${liveAttempt.model} (Unlimited RPD)`
+              : `✓ Live WebSocket hoạt động: ${liveAttempt.model} (Unlimited RPD/RPM)`,
+        };
+      }
+      primaryError = liveAttempt.error || primaryError;
+    }
+
     // Discover real models supported by this API key in parallel (fast 4000ms timeout)
     const discoveryPromise = discoverLiveGeminiModels(cleanKey);
 
@@ -1316,6 +1387,26 @@ Current timeline: ${buildTimelineSummaryForPrompt(clips, tacks)}${recentContext 
 
   try {
     if (provider === 'gemini') {
+      if (isGeminiLiveModel(model)) {
+        const liveRes = await runGeminiLiveWithCascade({
+          apiKey,
+          primaryModel: model,
+          systemInstruction,
+          userPrompt: prompt,
+          timeoutMs: 24000,
+        });
+        if (liveRes.ok && liveRes.text) {
+          const parsedLive = parseJsonToolResponse(liveRes.text);
+          return executeAgentToolPlan(
+            clips,
+            tacks,
+            parsedLive.toolCalls,
+            parsedLive.replyText,
+            `Gemini Live WS (${liveRes.model})`
+          );
+        }
+      }
+
       const storedVault = loadAiVaultConfig();
       const storedMatchesKey = (storedVault.keys?.gemini || '').trim() === apiKey;
       const workingModelHint = normalizeGeminiModelId(

@@ -1553,7 +1553,7 @@ export default function App() {
   const [ttsPresetId, setTtsPresetId] = useState<string>('female_soft');
   const [removeFillerWords, setRemoveFillerWords] = useState<boolean>(false);
   const [captionLanguage, setCaptionLanguage] = useState<string>('auto');
-  const [captionEngineMode, setCaptionEngineMode] = useState<'auto' | 'local' | 'cloud'>('auto');
+  const [captionEngineMode, setCaptionEngineMode] = useState<'auto' | 'local' | 'cloud' | 'live'>('auto');
   const [isGeneratingCaptions, setIsGeneratingCaptions] = useState<boolean>(false);
   const [captionProgressText, setCaptionProgressText] = useState<string>('');
   const [captionProgressPct, setCaptionProgressPct] = useState<number>(0);
@@ -11141,11 +11141,12 @@ export default function App() {
                           <span>Lọc từ thừa</span>
                         </label>
                         <div className="p-2 rounded bg-[#141418] border border-[#2B2D3A] space-y-1.5 text-[10.5px]">
-                          <div className="grid grid-cols-3 gap-1 text-[9.5px]">
+                          <div className="grid grid-cols-2 sm:grid-cols-4 gap-1 text-[9.5px]">
                             {[
                               { id: 'auto' as const, label: 'Tự động' },
                               { id: 'local' as const, label: 'Whisper Base' },
-                              { id: 'cloud' as const, label: 'Cloud AI' },
+                              { id: 'cloud' as const, label: 'Cloud REST' },
+                              { id: 'live' as const, label: 'Live API ⚡' },
                             ].map((mode) => (
                               <button
                                 key={mode.id}
@@ -11170,10 +11171,34 @@ export default function App() {
                                 </div>
                               );
                             }
+                            if (captionEngineMode === 'live') {
+                              return activeCloud && activeCloud.provider === 'gemini' ? (
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="text-purple-400 leading-snug">
+                                    ⚡ Gemini Live WebSocket (Unlimited RPD/RPM) — truyền PCM trực tiếp không lo 20 RPD!
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() => setIsAiDirectorOpen(true)}
+                                    className="shrink-0 text-[10px] text-[#00CAE0] hover:underline cursor-pointer"
+                                  >
+                                    Đổi Model
+                                  </button>
+                                </div>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => setIsAiDirectorOpen(true)}
+                                  className="text-[10px] text-purple-400 hover:underline text-left cursor-pointer"
+                                >
+                                  Gắn API Key Gemini để dùng Live API WebSocket (Unlimited RPD/RPM miễn phí) →
+                                </button>
+                              );
+                            }
                             return activeCloud ? (
                               <div className="flex items-center justify-between gap-2">
                                 <span className="text-emerald-400 leading-snug">
-                                  Đang dùng Cloud AI ({activeCloud.provider.toUpperCase()}) — tự chuyển Whisper Base nếu lỗi.
+                                  Đang dùng Cloud AI ({activeCloud.provider.toUpperCase()}) — tự cứu Live WebSocket / Whisper Base nếu lỗi.
                                 </span>
                                 <button
                                   type="button"

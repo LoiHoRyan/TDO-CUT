@@ -40,6 +40,7 @@ import {
   AI_PROVIDER_CATALOG,
   GEMINI_3_MODELS,
   GEMINI_4_MODELS,
+  GEMINI_LIVE_MODELS,
   GEMINI_MODEL_CATALOG_INFO,
   executeAgentToolPlan,
   generateAiImage,
@@ -69,6 +70,12 @@ const GEMINI_MODEL_LABELS: Record<string, string> = {
   'gemini-2.5-flash': 'Gemini 2.5 Flash — Nhanh & Ổn định',
   'gemini-2.5-flash-lite': 'Gemini 2.5 Flash Lite — Siêu nhẹ',
   'gemini-2.5-pro': 'Gemini 2.5 Pro — Suy luận chuyên sâu',
+  'gemini-4-live': '⚡ Gemini 4 Live — WebSocket (Unlimited RPD/RPM)',
+  'gemini-3.8-live': '⚡ Gemini 3.8 Live — WebSocket (Unlimited RPD/RPM)',
+  'gemini-3-flash-live': '⚡ Gemini 3 Flash Live — WebSocket (Unlimited)',
+  'gemini-transcribe-live-1': '⚡ Gemini Transcribe Live 1 — Chép lời WebSocket',
+  'gemini-4-live-translate': '⚡ Gemini 4 Live Translate — Dịch WebSocket',
+  'gemini-2.5-flash-native-audio-preview-12-2025': '⚡ Gemini 2.5 Native Audio Dialog (Unlimited)',
 };
 
 function isRetiredGeminiOption(modelId: string): boolean {
@@ -1204,10 +1211,13 @@ export const AiDirectorPanel: React.FC<AiDirectorPanelProps> = ({
               p.id === 'gemini' ? GEMINI_4_MODELS.filter((m) => !verifiedGeminiSet.has(m)) : [];
             const remainingGemini3 =
               p.id === 'gemini' ? GEMINI_3_MODELS.filter((m) => !verifiedGeminiSet.has(m)) : [];
+            const remainingGeminiLive =
+              p.id === 'gemini' ? GEMINI_LIVE_MODELS.filter((m) => !verifiedGeminiSet.has(m)) : [];
             const allListedGeminiSet = new Set([
               ...verifiedGeminiModels,
               ...remainingGemini4,
               ...remainingGemini3,
+              ...remainingGeminiLive,
             ]);
             const extraCurrentGemini =
               p.id === 'gemini' && currentModel && !allListedGeminiSet.has(currentModel) && !isRetiredGeminiOption(currentModel)
@@ -1310,6 +1320,15 @@ export const AiDirectorPanel: React.FC<AiDirectorPanelProps> = ({
                             ))}
                           </optgroup>
                         )}
+                        {remainingGeminiLive.length > 0 && (
+                          <optgroup label="⚡ Live API (WebSocket · Unlimited RPD/RPM)">
+                            {remainingGeminiLive.map((m) => (
+                              <option key={m} value={m}>
+                                {GEMINI_MODEL_LABELS[m] || m}
+                              </option>
+                            ))}
+                          </optgroup>
+                        )}
                         {extraCurrentGemini.length > 0 && (
                           <optgroup label="Model khác">
                             {extraCurrentGemini.map((m) => (
@@ -1360,6 +1379,10 @@ export const AiDirectorPanel: React.FC<AiDirectorPanelProps> = ({
                             ? isLight
                               ? 'bg-amber-100 text-amber-800 border border-amber-300'
                               : 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
+                            : GEMINI_MODEL_CATALOG_INFO[currentModel]?.category === 'live'
+                            ? isLight
+                              ? 'bg-purple-100 text-purple-800 border border-purple-300'
+                              : 'bg-purple-500/20 text-purple-300 border border-purple-500/40'
                             : GEMINI_MODEL_CATALOG_INFO[currentModel]?.category === 'lite'
                             ? isLight
                               ? 'bg-emerald-100 text-emerald-800 border border-emerald-300'
@@ -1371,6 +1394,8 @@ export const AiDirectorPanel: React.FC<AiDirectorPanelProps> = ({
                       >
                         {GEMINI_MODEL_CATALOG_INFO[currentModel]?.requiresBillingOnFreeTier
                           ? 'Free: 0/0 · Cần Billing'
+                          : GEMINI_MODEL_CATALOG_INFO[currentModel]?.category === 'live'
+                          ? '⚡ Live WS · Unlimited'
                           : GEMINI_MODEL_CATALOG_INFO[currentModel]?.category === 'lite'
                           ? '500 RPD · Khuyên dùng Free'
                           : '20 RPD Free'}
@@ -1464,16 +1489,16 @@ export const AiDirectorPanel: React.FC<AiDirectorPanelProps> = ({
             }`}
           >
             <div className="font-semibold text-[#00CAE0]">
-              Lưu ý REST API vs Live API &amp; Bảo mật Key
+              Đã tích hợp Gemini Live API (WebSocket) &amp; Bảo mật Key
             </div>
             <p>
-              • <strong>1 Key dùng chung dự án:</strong> Gọi được các model REST (`3.1 Flash Lite` 500 RPD, `3.5 Flash Lite`, `4 Hydrogen`, `2.5 Flash`) nếu hạn mức &gt; 0.
+              • <strong>1 Key dùng chung dự án:</strong> Gọi được cả REST (`3.1 Flash Lite` 500 RPD, `4 Hydrogen`, `2.5 Flash`) và nhóm **Live API (Unlimited RPD/RPM)** (`Gemini 4 Live`, `3 Flash Live`, `Transcribe Live`).
             </p>
             <p>
-              • <strong>Model Live API (`Gemini 4 Live`, `3 Flash Live`, `Native Audio`):</strong> Dùng WebSocket 2 chiều cho mic/webcam thời gian thực, không chạy được bằng REST `generateContent` cho chat/phụ đề hàng loạt.
+              • <strong>Live API WebSocket đã hoạt động sẵn:</strong> Chọn bất kỳ model ⚡ Live API nào (hoặc chế độ <strong>Live API</strong> ở tab Phụ đề), hệ thống tự mở WebSocket `BidiGenerateContent` truyền audio PCM 16kHz / chat 2 chiều và tự dùng khi REST bị 429/timeout.
             </p>
             <p>
-              • <strong>Bảo mật Web:</strong> Key tự nhập chỉ lưu cục bộ trên trình duyệt của bạn (`localStorage`). Nếu deploy dùng chung cho nhiều người, hãy cấu hình key trên biến môi trường Backend (`/api/ai-proxy`, `/api/transcribe`), không gắn cứng vào mã JS/HTML frontend.
+              • <strong>Bảo mật Web &amp; Ephemeral Token:</strong> Key tự nhập chỉ lưu cục bộ `localStorage` của bạn; khi có biến môi trường `GEMINI_API_KEY` trên backend, `/api/ai-proxy` cấp Ephemeral Token ngắn hạn (`BidiGenerateContentConstrained`) để không lộ key gốc ra trình duyệt.
             </p>
           </div>
         </div>

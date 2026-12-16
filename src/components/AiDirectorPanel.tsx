@@ -40,6 +40,7 @@ import {
   AI_PROVIDER_CATALOG,
   GEMINI_3_MODELS,
   GEMINI_4_MODELS,
+  GEMINI_MODEL_CATALOG_INFO,
   executeAgentToolPlan,
   generateAiImage,
   loadAiVaultConfig,
@@ -1334,6 +1335,39 @@ export const AiDirectorPanel: React.FC<AiDirectorPanelProps> = ({
                     )}
                   </button>
                 </div>
+                {p.id === 'gemini' && (
+                  <div className="rounded bg-[#0E1017] border border-[#232736] px-2 py-1.5 text-[10px] space-y-0.5 leading-snug">
+                    <div className="flex items-center justify-between gap-1">
+                      <span className="font-semibold text-[#00CAE0]">
+                        {GEMINI_MODEL_CATALOG_INFO[currentModel]?.label || currentModel}
+                      </span>
+                      <span
+                        className={`px-1.5 py-0.2 rounded text-[9px] font-mono ${
+                          GEMINI_MODEL_CATALOG_INFO[currentModel]?.requiresBillingOnFreeTier
+                            ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
+                            : GEMINI_MODEL_CATALOG_INFO[currentModel]?.category === 'lite'
+                            ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
+                            : 'bg-sky-500/15 text-sky-300 border border-sky-500/30'
+                        }`}
+                      >
+                        {GEMINI_MODEL_CATALOG_INFO[currentModel]?.requiresBillingOnFreeTier
+                          ? 'Free: 0/0 · Cần Billing'
+                          : GEMINI_MODEL_CATALOG_INFO[currentModel]?.category === 'lite'
+                          ? '500 RPD · Khuyên dùng Free'
+                          : '20 RPD Free'}
+                      </span>
+                    </div>
+                    <p className="text-[#CBD5E1]">
+                      <span className="text-[#94A3B8]">Chức năng:</span>{' '}
+                      {GEMINI_MODEL_CATALOG_INFO[currentModel]?.role ||
+                        'Model Gemini trực tiếp từ Google AI Studio cho Chat, Dựng video & Phụ đề.'}
+                    </p>
+                    <p className="text-[#94A3B8]">
+                      {GEMINI_MODEL_CATALOG_INFO[currentModel]?.freeTierQuota ||
+                        'Hạn mức phụ thuộc gói AI Studio của API Key (429 = hết lượt/cần Billing; 404 = key chưa mở model; 503 = Google tạm quá tải).'}
+                    </p>
+                  </div>
+                )}
                 {bannerMessage && (
                   <div
                     className={`flex items-center justify-between gap-2 flex-wrap text-[10.5px] leading-snug rounded px-2 py-1 border ${

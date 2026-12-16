@@ -59,6 +59,134 @@ export const GEMINI_MODEL_CASCADE: string[] = [
   'gemini-2.5-flash-lite',
 ];
 
+export interface GeminiModelCatalogInfo {
+  id: string;
+  label: string;
+  role: string;
+  freeTierQuota: string;
+  category: 'balanced' | 'reasoning' | 'fast' | 'lite' | 'image';
+  requiresBillingOnFreeTier?: boolean;
+}
+
+export const GEMINI_MODEL_CATALOG_INFO: Record<string, GeminiModelCatalogInfo> = {
+  'gemini-4-hydrogen': {
+    id: 'gemini-4-hydrogen',
+    label: 'Gemini 4 Hydrogen — Cân bằng (Mặc định)',
+    role: 'Chatbot AI Director, viết kịch bản, dịch phụ đề & cắt dựng thông minh hàng ngày.',
+    freeTierQuota: 'Free Tier: 5 RPM · 250K TPM · 20 RPD (tự fallback sang 3.1 Flash Lite nếu hết 20 lượt/ngày)',
+    category: 'balanced',
+  },
+  'gemini-4-neon': {
+    id: 'gemini-4-neon',
+    label: 'Gemini 4 Neon — Tốc độ & Lập trình phức tạp',
+    role: 'Tác vụ suy luận nhanh, tạo code Motif HTML/SVG phức tạp & điều phối nhiều rãnh timeline.',
+    freeTierQuota: 'Free Tier: 0/0 (Cần bật Billing; nếu dùng Free Key hệ thống tự fallback sang model còn hạn mức)',
+    category: 'reasoning',
+    requiresBillingOnFreeTier: true,
+  },
+  'gemini-4-carbon': {
+    id: 'gemini-4-carbon',
+    label: 'Gemini 4 Carbon — Suy luận sâu & Kiến trúc',
+    role: 'Phân tích kịch bản dài, kiến trúc video nhiều cảnh & chỉnh màu/tách cảnh chuyên sâu.',
+    freeTierQuota: 'Free Tier: 0/0 (Cần bật Billing; nếu dùng Free Key hệ thống tự fallback sang model còn hạn mức)',
+    category: 'reasoning',
+    requiresBillingOnFreeTier: true,
+  },
+  'gemini-3.8-flash': {
+    id: 'gemini-3.8-flash',
+    label: 'Gemini 3.8 Flash — Flash tốc độ cao',
+    role: 'Chat nhanh, nhận diện ngữ cảnh phụ đề & tạo prompt hình ảnh.',
+    freeTierQuota: 'Free Tier: 5 RPM · 250K TPM · 20 RPD (nhanh chạm 20 lượt/ngày -> dễ gặp HTTP 429)',
+    category: 'fast',
+  },
+  'gemini-3.7-flash': {
+    id: 'gemini-3.7-flash',
+    label: 'Gemini 3.7 Flash — Nhanh & Ổn định',
+    role: 'Xử lý tác vụ dựng video & dịch thuật tốc độ cao.',
+    freeTierQuota: 'Free Tier giới hạn RPD thấp — tự fallback khi vượt hạn mức',
+    category: 'fast',
+  },
+  'gemini-3.6-flash': {
+    id: 'gemini-3.6-flash',
+    label: 'Gemini 3.6 Flash — Flash 3.6',
+    role: 'Chat trợ lý dựng phim & tóm tắt lời thoại.',
+    freeTierQuota: 'Free Tier: 5 RPM · 250K TPM · 20 RPD',
+    category: 'fast',
+  },
+  'gemini-3.5-flash': {
+    id: 'gemini-3.5-flash',
+    label: 'Gemini 3.5 Flash — Tiêu chuẩn',
+    role: 'Xử lý văn bản & phụ đề phổ thông.',
+    freeTierQuota: 'Free Tier: giới hạn lượt/ngày chuẩn Flash',
+    category: 'fast',
+  },
+  'gemini-3.5-flash-lite': {
+    id: 'gemini-3.5-flash-lite',
+    label: 'Gemini 3.5 Flash Lite — Siêu nhẹ (500 RPD)',
+    role: 'Nhận diện giọng nói & dịch phụ đề song ngữ số lượng lớn với chi phí/hạn mức rộng.',
+    freeTierQuota: 'Free Tier: 15 RPM · 250K TPM · 500 RPD (Rất ổn định cho Key miễn phí)',
+    category: 'lite',
+  },
+  'gemini-3.1-pro': {
+    id: 'gemini-3.1-pro',
+    label: 'Gemini 3.1 Pro — Suy luận chuyên sâu',
+    role: 'Suy luận chuyên sâu, biên tập kịch bản dài & phân tích chi tiết.',
+    freeTierQuota: 'Free Tier: 0/0 (Cần bật Billing; Key miễn phí sẽ báo 429 hoặc chuyển fallback)',
+    category: 'reasoning',
+    requiresBillingOnFreeTier: true,
+  },
+  'gemini-3.1-flash-lite': {
+    id: 'gemini-3.1-flash-lite',
+    label: 'Gemini 3.1 Flash Lite — Hạn mức cao nhất Free Tier (500 RPD)',
+    role: 'Khuyên dùng trên Key Free Tier: dịch phụ đề song ngữ rất chuẩn, chat mượt 500 lượt/ngày.',
+    freeTierQuota: 'Free Tier: 15 RPM · 250K TPM · 500 RPD (Khuyên dùng cho tài khoản Free)',
+    category: 'lite',
+  },
+  'gemini-2.5-flash': {
+    id: 'gemini-2.5-flash',
+    label: 'Gemini 2.5 Flash — Đa phương thức ổn định',
+    role: 'Phân tích âm thanh/video & chat ổn định trên nhiều vùng máy chủ.',
+    freeTierQuota: 'Free Tier hỗ trợ giới hạn tiêu chuẩn',
+    category: 'fast',
+  },
+  'gemini-2.5-flash-lite': {
+    id: 'gemini-2.5-flash-lite',
+    label: 'Gemini 2.5 Flash Lite — Siêu nhẹ dự phòng',
+    role: 'Model dự phòng tốc độ cao khi các bản mới hết lượt.',
+    freeTierQuota: 'Free Tier: 10 RPM · 250K TPM · 20 RPD',
+    category: 'lite',
+  },
+  'gemini-3.1-flash-image-preview': {
+    id: 'gemini-3.1-flash-image-preview',
+    label: 'Nano Banana 2 (Gemini 3.1 Flash Image)',
+    role: 'Tạo ảnh AI chuyên dụng (Text-to-Image / Image Out).',
+    freeTierQuota: 'Free Tier AI Studio hiện tại: 0/0 (Cần Billing; tự dùng Pollinations AI miễn phí nếu 0/0)',
+    category: 'image',
+    requiresBillingOnFreeTier: true,
+  },
+};
+
+export function formatGeminiDiagnosticMessage(modelId: string, status: number, apiMessage: string): string {
+  const cleanMsg = String(apiMessage || '').trim();
+  const detailSuffix = cleanMsg ? ` (${cleanMsg})` : '';
+  if (status === 401 || status === 403 || /api[_ ]?key|invalid.*key|permission[_ ]denied/i.test(cleanMsg)) {
+    return `API Key không hợp lệ hoặc bị từ chối (${status})${detailSuffix}`;
+  }
+  if (status === 429) {
+    if (/limit:\s*0|free[_ ]?tier.*0|billing|quota.*exceeded/i.test(cleanMsg) || /4-neon|4-carbon|3\.1-pro|image/i.test(modelId)) {
+      return `HTTP 429: ${modelId} hết hạn mức hoặc Free Tier = 0/0 (cần bật Billing trên AI Studio)${detailSuffix}`;
+    }
+    return `HTTP 429: ${modelId} đã chạm giới hạn RPM/RPD hôm nay (vd: 20 lượt/ngày)${detailSuffix}`;
+  }
+  if (status === 404) {
+    return `HTTP 404: ${modelId} chưa được mở cho API Key hoặc endpoint này${detailSuffix}`;
+  }
+  if (status === 503) {
+    return `HTTP 503: Máy chủ Google tạm quá tải cho ${modelId}${detailSuffix}`;
+  }
+  return `HTTP ${status}${cleanMsg ? `: ${cleanMsg}` : ''}`;
+}
+
 export function normalizeGeminiModelId(raw?: string): string {
   const stripped = String(raw || '')
     .trim()
@@ -938,12 +1066,15 @@ export async function testAiProviderConnection(
               ok: true,
               workingModel: candidateModel,
               ...(discoveredModels.length > 0 ? { discoveredModels } : {}),
-              message: `✓ Hoạt động: ${candidateModel}`,
+              message:
+                primaryError && candidateModel !== startModel
+                  ? `⚠️ ${startModel} lỗi (${primaryError}) -> Đang chạy dự phòng qua: ${candidateModel}`
+                  : `✓ Hoạt động tốt: ${candidateModel}`,
             },
           };
         }
         const apiMsg = data?.error?.message || '';
-        const errMsg = `Gemini HTTP ${resp.status}${apiMsg ? `: ${apiMsg}` : ''}`;
+        const errMsg = formatGeminiDiagnosticMessage(candidateModel, resp.status, apiMsg);
         if (!primaryError) primaryError = errMsg;
         lastError = errMsg;
         if (resp.status === 404 || resp.status === 429 || resp.status === 503) {
@@ -1026,7 +1157,10 @@ export async function testAiProviderConnection(
             ok: true,
             workingModel: resolvedModel,
             ...(resolvedDiscovered.length > 0 ? { discoveredModels: resolvedDiscovered } : {}),
-            message: `✓ Hoạt động: ${resolvedModel}`,
+            message:
+              primaryError && resolvedModel !== startModel
+                ? `⚠️ ${startModel} lỗi (${primaryError}) -> Đang chạy dự phòng qua: ${resolvedModel}`
+                : `✓ Hoạt động tốt: ${resolvedModel}`,
           };
         }
         if (pj?.error && !primaryError) primaryError = pj.error;
@@ -1883,6 +2017,8 @@ export async function generateAiImage(options: {
 
   let cloudNote = '';
   let lastFailedProvider = '';
+  let hadInvalidCloudAuth = false;
+  let quotaOrTierBlocked = false;
 
   for (const p of configuredImageProviders) {
     const key = (vault.keys?.[p] || '').trim();
@@ -1917,8 +2053,12 @@ export async function generateAiImage(options: {
         }
         const proxyErr = j?.error || (resp.status >= 400 && resp.status !== 404 ? `HTTP ${resp.status}` : '');
         if (proxyErr) cloudNote = proxyErr;
+        if (resp.status === 429 || resp.status === 404 || /quota|limit:\s*0|billing/i.test(proxyErr)) {
+          quotaOrTierBlocked = true;
+        }
         if (isAuthOrKeyError(resp.status, proxyErr)) {
           skipDirectOnAuthError = true;
+          hadInvalidCloudAuth = true;
         }
       } catch (err: any) {
         if (!cloudNote && err?.message) cloudNote = err.message;
@@ -1933,6 +2073,9 @@ export async function generateAiImage(options: {
       const geminiGenerateContentModels = Array.from(
         new Set([
           ...customImageModel.filter((m) => !/imagen/i.test(m)),
+          'gemini-3.1-flash-image-preview',
+          'gemini-3.1-flash-lite-image-preview',
+          'gemini-3-pro-image-preview',
           'gemini-2.5-flash-image',
           'gemini-2.0-flash-exp-image-generation',
         ])
@@ -1976,8 +2119,12 @@ export async function generateAiImage(options: {
           }
           const msg = data?.error?.message || `Gemini Image HTTP ${resp.status}`;
           cloudNote = msg;
+          if (resp.status === 429 || resp.status === 404 || /quota|limit:\s*0|billing/i.test(msg)) {
+            quotaOrTierBlocked = true;
+          }
           if (isAuthOrKeyError(resp.status, msg)) {
             geminiKeyInvalid = true;
+            hadInvalidCloudAuth = true;
             break;
           }
         } catch (err: any) {
@@ -2015,7 +2162,13 @@ export async function generateAiImage(options: {
             }
             const msg = data?.error?.message || `Imagen HTTP ${resp.status}`;
             cloudNote = msg;
-            if (isAuthOrKeyError(resp.status, msg)) break;
+            if (resp.status === 429 || resp.status === 404 || /quota|limit:\s*0|billing/i.test(msg)) {
+              quotaOrTierBlocked = true;
+            }
+            if (isAuthOrKeyError(resp.status, msg)) {
+              hadInvalidCloudAuth = true;
+              break;
+            }
           } catch (err: any) {
             cloudNote = err?.message || cloudNote;
           }
@@ -2087,22 +2240,21 @@ export async function generateAiImage(options: {
     }
   }
 
-  // If the user explicitly configured a Gemini/OpenAI API key and cloud image endpoints failed,
-  // surface a clear diagnostic error instead of silently returning fake geometric circles.
-  if (hasCloudImageKey) {
+  // If API Key was invalid (401/403), fail loudly so the user knows the key itself is bad.
+  if (hasCloudImageKey && hadInvalidCloudAuth && !quotaOrTierBlocked) {
     return {
       ok: false,
       dataUrl: '',
       providerUsed: lastFailedProvider || 'Cloud AI Image',
       note: cloudNote
-        ? `Không tạo được ảnh qua ${lastFailedProvider || 'Cloud AI'}: ${cloudNote}. Vui lòng kiểm tra API Key hoặc hạn mức Image API.`
-        : `Không thể kết nối dịch vụ tạo ảnh ${lastFailedProvider || 'Cloud AI'}. Vui lòng kiểm tra kết nối mạng hoặc API Key.`,
+        ? `Không tạo được ảnh qua ${lastFailedProvider || 'Cloud AI'}: ${cloudNote}. Vui lòng kiểm tra API Key.`
+        : `API Key ${lastFailedProvider || 'Cloud AI'} không hợp lệ hoặc thiếu quyền Image API.`,
       translatedPrompt,
       isOfflineFallback: false,
     };
   }
 
-  // Try free Pollinations AI endpoint with the translated English prompt when running in browser without a key
+  // Try free Pollinations AI endpoint in browser (both when no key is configured AND when Free-Tier Gemini Image quota is 0/0)
   if (typeof window !== 'undefined') {
     const w = aspectRatio === '9:16' ? 768 : aspectRatio === '16:9' ? 1280 : 1024;
     const h = aspectRatio === '9:16' ? 1344 : aspectRatio === '16:9' ? 720 : 1024;
@@ -2141,12 +2293,30 @@ export async function generateAiImage(options: {
             providerUsed: 'Pollinations Free AI',
             translatedPrompt,
             isOfflineFallback: false,
+            ...(hasCloudImageKey
+              ? {
+                  note: `${lastFailedProvider} Free Tier hiện có hạn mức Tạo ảnh = 0/0 (Nano Banana/Imagen yêu cầu gắn Billing trên AI Studio). Đã tự động chuyển sang tạo ảnh miễn phí qua Pollinations AI.`,
+                }
+              : {}),
           };
         }
       }
     } catch {
-      // Fall through to honest offline Studio Canvas preview
+      // Fall through
     }
+  }
+
+  if (hasCloudImageKey) {
+    return {
+      ok: false,
+      dataUrl: '',
+      providerUsed: lastFailedProvider || 'Cloud AI Image',
+      note: cloudNote
+        ? `Không tạo được ảnh qua ${lastFailedProvider || 'Cloud AI'}: ${cloudNote}. (Lưu ý: các model tạo ảnh Nano Banana / Imagen trên Gemini Free Tier thường có hạn mức 0/0, cần gắn Billing hoặc thử lại sau).`
+        : `Không thể kết nối dịch vụ tạo ảnh ${lastFailedProvider || 'Cloud AI'}. Vui lòng kiểm tra kết nối mạng hoặc hạn mức Image API.`,
+      translatedPrompt,
+      isOfflineFallback: false,
+    };
   }
 
   return {

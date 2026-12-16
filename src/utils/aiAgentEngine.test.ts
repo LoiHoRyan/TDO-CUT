@@ -175,6 +175,43 @@ test('generateAiImage translates Vietnamese prompts, calls Imagen/Gemini/OpenAI 
     assert.equal(badKeyRes.dataUrl, '');
     assert.equal(badKeyRes.isOfflineFallback, false);
     assert.match(badKeyRes.note || '', /API key not valid/i);
+
+    // 4. In browser with a valid Free-Tier Gemini key whose Image API returns 429 limit=0,
+    // generateAiImage falls back to Pollinations Free AI with clear diagnostic note explaining Free-Tier 0/0 limit
+    const origWinDesc = Object.getOwnPropertyDescriptor(globalThis, 'window');
+    Object.defineProperty(globalThis, 'window', { configurable: true, value: {} });
+    try {
+      globalThis.fetch = (async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url === '/api/ai-proxy' || url.includes('generativelanguage.googleapis.com')) {
+          return new Response(
+            JSON.stringify({ error: { message: 'Quota exceeded: limit: 0 on free tier, set up billing.' } }),
+            { status: 429, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
+        if (url.includes('image.pollinations.ai')) {
+          return new Response(new Uint8Array([137, 80, 78, 71]), {
+            status: 200,
+            headers: { 'Content-Type': 'image/png' },
+          });
+        }
+        return new Response('Not Found', { status: 404 });
+      }) as typeof fetch;
+
+      const freeTierImgRes = await generateAiImage({
+        prompt: 'Cyberpunk skyline at night',
+        aspectRatio: '16:9',
+        style: 'Cinematic',
+        vault: { activeProvider: 'gemini', keys: { gemini: 'AIzaFreeTierKey' }, models: { gemini: 'gemini-4-hydrogen' } },
+      });
+      assert.equal(freeTierImgRes.ok, true);
+      assert.equal(freeTierImgRes.providerUsed, 'Pollinations Free AI');
+      assert.ok(freeTierImgRes.dataUrl.startsWith('data:image/png;base64,'));
+      assert.match(freeTierImgRes.note || '', /0\/0|Billing/i);
+    } finally {
+      if (origWinDesc) Object.defineProperty(globalThis, 'window', origWinDesc);
+      else delete (globalThis as any).window;
+    }
   } finally {
     globalThis.fetch = origFetch;
   }
@@ -675,7 +712,7 @@ test('fast-connect persists workingModels + discoveredGeminiModels and skips dea
     const testRes = await testAiProviderConnection('gemini', 'AQ.FastPublicKey', 'gemini-4-hydrogen');
     assert.equal(testRes.ok, true);
     assert.equal(testRes.workingModel, 'gemini-2.5-flash');
-    assert.equal(testRes.message, '✓ Hoạt động: gemini-2.5-flash');
+    assert.match(testRes.message, /gemini-4-hydrogen.*gemini-2\.5-flash/);
     assert.deepEqual(testRes.discoveredModels, ['gemini-2.5-flash', 'gemini-2.5-flash-lite']);
 
     // Only 2 generateContent calls (gemini-4-hydrogen 404 -> immediate jump to gemini-2.5-flash)

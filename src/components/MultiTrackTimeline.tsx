@@ -647,7 +647,8 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
       showEditPilotPopover ||
       Boolean(contextMenu) ||
       Boolean(emptyContextMenu) ||
-      Boolean(activeKeyframeMenu);
+      Boolean(activeKeyframeMenu) ||
+      toolMode === 'razor';
     if (!hasOpenMenu) return;
     const handleEsc = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
@@ -660,6 +661,10 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
         setContextMenu(null);
         setEmptyContextMenu(null);
         setActiveKeyframeMenu(null);
+        if (toolMode === 'razor') {
+          setRazorHoverSec(null);
+          onToolModeChange?.('select');
+        }
       }
     };
     window.addEventListener('keydown', handleEsc, true);
@@ -672,6 +677,8 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
     contextMenu,
     emptyContextMenu,
     activeKeyframeMenu,
+    toolMode,
+    onToolModeChange,
   ]);
 
   const handleJumpMarker = (direction: 'prev' | 'next') => {
@@ -2088,8 +2095,50 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
 
           <div className={`h-4 w-px mx-0.5 shrink-0 ${tbDividerClass}`} />
 
-          {/* 2. Selection Tool / Razor Blade Tool Dropdown */}
-          <div className="relative shrink-0" onClick={(e) => e.stopPropagation()}>
+          {/* 2. Selection Tool / Razor Blade Toggle + Dropdown */}
+          <div className="relative flex items-center shrink-0" onClick={(e) => e.stopPropagation()}>
+            <button
+              type="button"
+              onClick={() => {
+                const nextMode = toolMode === 'razor' ? 'select' : 'razor';
+                onToolModeChange?.(nextMode);
+                if (nextMode === 'select') setRazorHoverSec(null);
+                setIsToolDropdownOpen(false);
+                setIsSmartToolsOpen(false);
+                setShowMarkersPopover(false);
+                setShowEditPilotPopover(false);
+              }}
+              aria-pressed={toolMode === 'razor'}
+              aria-label={
+                toolMode === 'select'
+                  ? language === 'en'
+                    ? 'Enable Razor Blade Cut Mode (B)'
+                    : 'Bật Dao cắt Clip (Phím B)'
+                  : language === 'en'
+                  ? 'Turn Off Razor Blade Cut Mode (A / Esc)'
+                  : 'Tắt Dao cắt Clip để quay về Chọn (Phím A / Esc)'
+              }
+              title={
+                toolMode === 'select'
+                  ? language === 'en'
+                    ? 'Click to enable Razor Cut (B)'
+                    : 'Bấm để bật Dao cắt (Phím B)'
+                  : language === 'en'
+                  ? 'Razor Cut Active — Click to turn off (A / Esc)'
+                  : 'Đang bật Dao cắt — Bấm để tắt (Phím A / Esc)'
+              }
+              className={`flex items-center justify-center p-1.5 rounded-l transition-colors cursor-pointer ${
+                toolMode === 'razor'
+                  ? 'bg-[#00CAE0]/20 text-[#00CAE0] ring-1 ring-[#00CAE0]/50'
+                  : tbBtnClass
+              }`}
+            >
+              {toolMode === 'select' ? (
+                <MousePointer className="w-4 h-4" />
+              ) : (
+                <Scissors className="w-4 h-4 text-[#00CAE0]" />
+              )}
+            </button>
             <button
               type="button"
               onClick={() => {
@@ -2100,35 +2149,14 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
               }}
               aria-haspopup="menu"
               aria-expanded={isToolDropdownOpen}
-              aria-label={
-                toolMode === 'select'
-                  ? language === 'en'
-                    ? 'Selection Tool (A)'
-                    : 'Công cụ Chọn (Phím A)'
-                  : language === 'en'
-                  ? 'Razor Blade Cut Mode (B)'
-                  : 'Dao cắt Clip (Phím B)'
-              }
-              title={
-                toolMode === 'select'
-                  ? language === 'en'
-                    ? 'Selection Tool (A)'
-                    : 'Công cụ Chọn (Phím A)'
-                  : language === 'en'
-                  ? 'Razor Blade Cut Mode (B)'
-                  : 'Dao cắt Clip (Phím B)'
-              }
-              className={`flex items-center gap-0.5 p-1 rounded transition-colors cursor-pointer ${
+              aria-label={language === 'en' ? 'Choose pointer tool' : 'Chọn công cụ con trỏ'}
+              title={language === 'en' ? 'Choose pointer tool (A / B)' : 'Chọn công cụ con trỏ (A / B)'}
+              className={`flex items-center justify-center px-0.5 py-1.5 rounded-r transition-colors cursor-pointer ${
                 toolMode === 'razor'
-                  ? 'bg-[#00CAE0]/20 text-[#00CAE0]'
+                  ? 'bg-[#00CAE0]/15 text-[#00CAE0]'
                   : tbBtnClass
               }`}
             >
-              {toolMode === 'select' ? (
-                <MousePointer className="w-4 h-4 text-[#00CAE0]" />
-              ) : (
-                <Scissors className="w-4 h-4 text-[#00CAE0]" />
-              )}
               <ChevronDown className="w-2.5 h-2.5 text-[#9CA3AF]" />
             </button>
             {isToolDropdownOpen && (

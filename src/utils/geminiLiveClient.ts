@@ -123,6 +123,8 @@ export interface ParsedBidiServerEvent {
   setupComplete: boolean;
   textDelta: string;
   transcriptionDelta: string;
+  inputTranscriptionDelta: string;
+  outputTranscriptionDelta: string;
   generationComplete: boolean;
   turnComplete: boolean;
   errorMessage?: string;
@@ -138,6 +140,8 @@ export function parseBidiServerMessage(rawData: unknown): ParsedBidiServerEvent 
         setupComplete: false,
         textDelta: '',
         transcriptionDelta: '',
+        inputTranscriptionDelta: '',
+        outputTranscriptionDelta: '',
         generationComplete: false,
         turnComplete: false,
       };
@@ -148,6 +152,8 @@ export function parseBidiServerMessage(rawData: unknown): ParsedBidiServerEvent 
       setupComplete: false,
       textDelta: '',
       transcriptionDelta: '',
+      inputTranscriptionDelta: '',
+      outputTranscriptionDelta: '',
       generationComplete: false,
       turnComplete: false,
     };
@@ -157,6 +163,8 @@ export function parseBidiServerMessage(rawData: unknown): ParsedBidiServerEvent 
       setupComplete: false,
       textDelta: '',
       transcriptionDelta: '',
+      inputTranscriptionDelta: '',
+      outputTranscriptionDelta: '',
       generationComplete: true,
       turnComplete: true,
       errorMessage: String(obj.error.message),
@@ -177,6 +185,8 @@ export function parseBidiServerMessage(rawData: unknown): ParsedBidiServerEvent 
     setupComplete,
     textDelta,
     transcriptionDelta: outTx || inTx,
+    inputTranscriptionDelta: inTx,
+    outputTranscriptionDelta: outTx,
     generationComplete,
     turnComplete,
   };
@@ -275,6 +285,15 @@ async function decodeWsPayloadText(data: unknown): Promise<string> {
   return String(data ?? '');
 }
 
+export interface LiveTurnResult {
+  ok: boolean;
+  text: string;
+  model: string;
+  inputTranscription?: string;
+  outputTranscription?: string;
+  error?: string;
+}
+
 export async function runGeminiLiveTurn(opts: {
   apiKey?: string;
   accessToken?: string;
@@ -286,7 +305,7 @@ export async function runGeminiLiveTurn(opts: {
   timeoutMs?: number;
   signal?: AbortSignal;
   webSocketFactory?: LiveWebSocketFactory;
-}): Promise<{ ok: boolean; text: string; model: string; error?: string }> {
+}): Promise<LiveTurnResult> {
   if (opts.signal?.aborted) {
     return { ok: false, text: '', model: opts.model, error: 'CANCELLED_BY_USER' };
   }
@@ -313,15 +332,25 @@ export async function runGeminiLiveTurn(opts: {
     let settled = false;
     let setupSent = false;
     let promptSent = false;
+    let nudgeSent = false;
     let textBuffer = '';
-    let txBuffer = '';
+    let outTxBuffer = '';
+    let inTxBuffer = '';
     let ws: LiveWebSocketLike | null = null;
     let graceTimer: ReturnType<typeof setTimeout> | null = null;
+    let nudgeTimer: ReturnType<typeof setTimeout> | null = null;
 
     const clearGraceTimer = () => {
       if (graceTimer !== null) {
         clearTimeout(graceTimer);
         graceTimer = null;
+      }
+    };
+
+    const clearNudgeTimer = () => {
+      if (nudgeTimer !== null) {
+        clearTimeout(nudgeTimer);
+        nudgeTimer = null;
       }
     };
 
@@ -332,11 +361,14 @@ export async function runGeminiLiveTurn(opts: {
       opts.signal.addEventListener('abort', onAbort, { once: true });
     }
 
-    const finish = (res: { ok: boolean; text: string; model: string; error?: string }) => {
+    const collectBestText = () => (textBuffer.trim() || outTxBuffer.trim() || inTxBuffer.trim());
+
+    const finish = (res: LiveTurnResult) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
       clearGraceTimer();
+      clearNudgeTimer();
       if (opts.signal) {
         opts.signal.removeEventListener('abort', onAbort);
       }
@@ -345,11 +377,15 @@ export async function runGeminiLiveTurn(opts: {
       } catch {
         // Ignore close cleanup errors
       }
-      resolve(res);
+      resolve({
+        ...res,
+        ...(inTxBuffer.trim() ? { inputTranscription: inTxBuffer.trim() } : {}),
+        ...(outTxBuffer.trim() ? { outputTranscription: outTxBuffer.trim() } : {}),
+      });
     };
 
     const timer = setTimeout(() => {
-      const accumulated = (textBuffer || txBuffer).trim();
+      const accumulated = collectBestText();
       if (accumulated) {
         finish({ ok: true, text: accumulated, model: opts.model });
       } else {
@@ -374,16 +410,40 @@ export async function runGeminiLiveTurn(opts: {
       return;
     }
 
-    const sendUserInput = () => {
+    const sendUserInput = async () => {
       if (promptSent || !ws) return;
       promptSent = true;
       if (opts.pcm16kChunk && opts.pcm16kChunk.length > 0) {
         const CHUNK_SAMPLES = 8000; // 0.5s 16kHz PCM slice per WebSocket frame
+        const paceMs = opts.webSocketFactory ? 0 : 12;
         for (let i = 0; i < opts.pcm16kChunk.length; i += CHUNK_SAMPLES) {
+          if (settled || !ws || ws.readyState !== 1) return;
           const slice = opts.pcm16kChunk.subarray(i, Math.min(opts.pcm16kChunk.length, i + CHUNK_SAMPLES));
           ws.send(JSON.stringify(buildBidiRealtimePcmMessage(float32ToInt16PcmBase64(slice), 16000)));
+          if (paceMs > 0 && i + CHUNK_SAMPLES < opts.pcm16kChunk.length) {
+            await new Promise((r) => setTimeout(r, paceMs));
+          }
         }
+        if (settled || !ws || ws.readyState !== 1) return;
         ws.send(JSON.stringify({ realtimeInput: { audioStreamEnd: true } }));
+        if (paceMs > 0) {
+          await new Promise((r) => setTimeout(r, 60));
+        }
+        if (settled || !ws || ws.readyState !== 1) return;
+        // Avoid immediate barge-in right behind audioStreamEnd on live sockets; nudge after 2s if response stays silent
+        if (opts.webSocketFactory) {
+          ws.send(JSON.stringify(buildBidiClientContentMessage(opts.userPrompt, true)));
+        } else {
+          clearNudgeTimer();
+          nudgeTimer = setTimeout(() => {
+            if (settled || nudgeSent || !ws || ws.readyState !== 1) return;
+            if (!textBuffer.trim() && !outTxBuffer.trim()) {
+              nudgeSent = true;
+              ws.send(JSON.stringify(buildBidiClientContentMessage(opts.userPrompt, true)));
+            }
+          }, 2000);
+        }
+        return;
       }
       ws.send(JSON.stringify(buildBidiClientContentMessage(opts.userPrompt, true)));
     };
@@ -411,38 +471,46 @@ export async function runGeminiLiveTurn(opts: {
         if (parsed.textDelta) {
           textBuffer += parsed.textDelta;
           clearGraceTimer();
+          clearNudgeTimer();
         }
-        if (parsed.transcriptionDelta) {
-          txBuffer += parsed.transcriptionDelta;
+        if (parsed.outputTranscriptionDelta) {
+          outTxBuffer += parsed.outputTranscriptionDelta;
+          clearGraceTimer();
+          clearNudgeTimer();
+        }
+        if (parsed.inputTranscriptionDelta) {
+          inTxBuffer += parsed.inputTranscriptionDelta;
           clearGraceTimer();
         }
         if (parsed.setupComplete) {
-          sendUserInput();
+          void sendUserInput();
         }
-        const bufferedOut = (textBuffer.trim() || txBuffer.trim());
+        const primaryModelOut = textBuffer.trim() || outTxBuffer.trim();
         if (parsed.turnComplete) {
-          if (bufferedOut) {
-            finish({ ok: true, text: bufferedOut, model: opts.model });
-          } else {
-            // Native-audio sessions sometimes emit an empty turn boundary right before trailing outputTranscription frames arrive
+          if (primaryModelOut) {
+            finish({ ok: true, text: primaryModelOut, model: opts.model });
+          } else if (inTxBuffer.trim()) {
+            // Audio ASR transcript arrived; allow 1.4s for optional spoken outputTranscription, else resolve with inputTranscription
             clearGraceTimer();
             graceTimer = setTimeout(() => {
-              const delayedOut = (textBuffer.trim() || txBuffer.trim());
-              if (delayedOut) {
-                finish({ ok: true, text: delayedOut, model: opts.model });
-              } else {
-                finish({ ok: false, text: '', model: opts.model, error: 'Live API trả về phản hồi rỗng.' });
+              const best = collectBestText();
+              if (best) {
+                finish({ ok: true, text: best, model: opts.model });
               }
-            }, 350);
+            }, 1400);
+          } else if (!nudgeSent && opts.pcm16kChunk && opts.userPrompt && ws && ws.readyState === 1) {
+            nudgeSent = true;
+            clearNudgeTimer();
+            ws.send(JSON.stringify(buildBidiClientContentMessage(opts.userPrompt, true)));
           }
-        } else if (parsed.generationComplete && bufferedOut) {
+        } else if (parsed.generationComplete && (primaryModelOut || inTxBuffer.trim())) {
           clearGraceTimer();
           graceTimer = setTimeout(() => {
-            const delayedOut = (textBuffer.trim() || txBuffer.trim());
-            if (delayedOut) {
-              finish({ ok: true, text: delayedOut, model: opts.model });
+            const best = collectBestText();
+            if (best) {
+              finish({ ok: true, text: best, model: opts.model });
             }
-          }, 450);
+          }, 600);
         }
       })();
     };
@@ -457,7 +525,7 @@ export async function runGeminiLiveTurn(opts: {
     };
 
     ws.onclose = (ev) => {
-      const accumulated = (textBuffer || txBuffer).trim();
+      const accumulated = collectBestText();
       if (accumulated) {
         finish({ ok: true, text: accumulated, model: opts.model });
         return;
@@ -483,7 +551,7 @@ export async function runGeminiLiveWithCascade(opts: {
   timeoutMs?: number;
   signal?: AbortSignal;
   webSocketFactory?: LiveWebSocketFactory;
-}): Promise<{ ok: boolean; text: string; model: string; error?: string }> {
+}): Promise<LiveTurnResult> {
   if (opts.signal?.aborted) {
     return { ok: false, text: '', model: opts.primaryModel || GEMINI_LIVE_MODELS[0], error: 'CANCELLED_BY_USER' };
   }

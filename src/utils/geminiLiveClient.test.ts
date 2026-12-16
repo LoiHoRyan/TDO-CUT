@@ -167,3 +167,58 @@ test('runGeminiLiveTurn waits cleanly past generationComplete until delayed outp
   assert.equal(res.ok, true);
   assert.equal(res.text, 'Phản hồi Live OK');
 });
+
+test('runGeminiLiveTurn ignores premature empty VAD turnComplete & preserves inputTranscription fallback', async () => {
+  const fakeFactory = (): LiveWebSocketLike => {
+    let seenAudioEnd = false;
+    const sock: LiveWebSocketLike = {
+      readyState: 1,
+      onopen: null,
+      onmessage: null,
+      onerror: null,
+      onclose: null,
+      send(raw: string) {
+        const msg = JSON.parse(raw);
+        if (msg.setup) {
+          queueMicrotask(() => {
+            sock.onmessage?.({ data: JSON.stringify({ setupComplete: {} }) });
+          });
+        } else if (msg.realtimeInput?.audioStreamEnd && !seenAudioEnd) {
+          seenAudioEnd = true;
+          queueMicrotask(() => {
+            // Simulate empty VAD turnComplete first before real ASR & model output arrive
+            sock.onmessage?.({ data: JSON.stringify({ serverContent: { turnComplete: true } }) });
+            setTimeout(() => {
+              sock.onmessage?.({
+                data: JSON.stringify({
+                  serverContent: {
+                    inputTranscription: { text: 'Mẹ mua gì thế ạ' },
+                    outputTranscription: { text: '[{"startTime":0,"duration":2,"text":"Mẹ mua gì thế ạ"}]' },
+                    turnComplete: true,
+                  },
+                }),
+              });
+            }, 30);
+          });
+        }
+      },
+      close() {
+        sock.readyState = 3;
+      },
+    };
+    queueMicrotask(() => sock.onopen?.({}));
+    return sock;
+  };
+
+  const pcm = new Float32Array(3200);
+  const res = await runGeminiLiveTurn({
+    apiKey: 'AQ.FakeLiveKey',
+    model: 'gemini-2.5-flash-native-audio-preview-12-2025',
+    userPrompt: 'Transcribe audio',
+    pcm16kChunk: pcm,
+    webSocketFactory: fakeFactory,
+  });
+  assert.equal(res.ok, true);
+  assert.equal(res.inputTranscription, 'Mẹ mua gì thế ạ');
+  assert.match(res.outputTranscription || '', /Mẹ mua gì thế ạ/);
+});

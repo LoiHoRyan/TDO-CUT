@@ -1856,6 +1856,38 @@ export function parseGeminiSegmentsJson(rawText: string): TranscribedSubtitleSeg
   return out;
 }
 
+function splitPlainTranscriptIntoTimedSegments(
+  rawTranscript: string,
+  chunkDurSec: number
+): TranscribedSubtitleSegment[] {
+  const clean = String(rawTranscript || '')
+    .replace(/```[\s\S]*?```/g, '')
+    .replace(/^[\[\{\s]+|[\]\}\s]+$/g, '')
+    .trim();
+  if (!clean || /^(ok|ready|received|understood|listening)[.!]?$/i.test(clean)) {
+    return [];
+  }
+  const clauses = clean
+    .split(/(?<=[。！？!?\.])\s*|\n+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const parts = clauses.length > 0 ? clauses : [clean];
+  const totalChars = Math.max(1, parts.reduce((acc, p) => acc + p.length, 0));
+  const out: TranscribedSubtitleSegment[] = [];
+  let cursor = 0;
+  for (const part of parts) {
+    const share = (part.length / totalChars) * chunkDurSec;
+    const dur = Number(Math.max(0.5, share).toFixed(2));
+    out.push({
+      text: part,
+      startTime: Number(cursor.toFixed(2)),
+      duration: dur,
+    });
+    cursor += dur;
+  }
+  return out;
+}
+
 async function transcribeChunkWithGeminiLive(
   pcm16kChunk: Float32Array,
   apiKey: string,
@@ -1864,6 +1896,15 @@ async function transcribeChunkWithGeminiLive(
   translateToLang?: string,
   signal?: AbortSignal
 ): Promise<{ segments: TranscribedSubtitleSegment[]; model: string }> {
+  let peak = 0;
+  for (let i = 0; i < pcm16kChunk.length; i++) {
+    const a = Math.abs(pcm16kChunk[i] || 0);
+    if (a > peak) peak = a;
+  }
+  if (peak < 0.0025) {
+    return { segments: [], model: primaryModel };
+  }
+
   const primaryLang =
     language && language !== 'auto' ? language.toLowerCase().split('-')[0].trim() : '';
   const langIso = primaryLang.length === 2 ? primaryLang : '';
@@ -1888,7 +1929,7 @@ async function transcribeChunkWithGeminiLive(
     apiKey,
     primaryModel: isGeminiLiveModel(primaryModel) ? primaryModel : GEMINI_LIVE_MODELS[0],
     systemInstruction: systemText,
-    userPrompt: 'Transcribe the streamed audio clip and output the JSON array.',
+    userPrompt: 'Transcribe the streamed audio clip verbatim now.',
     pcm16kChunk,
     timeoutMs: 32000,
     signal,
@@ -1896,19 +1937,19 @@ async function transcribeChunkWithGeminiLive(
   if (!liveRes.ok) {
     throw new Error(liveRes.error || 'Gemini Live WebSocket STT failed');
   }
-  const parsedSegs = parseGeminiSegmentsJson(liveRes.text || '[]');
   const chunkDurSec = Number(Math.max(1.0, pcm16kChunk.length / 16000).toFixed(2));
-  const cleanLiveText = String(liveRes.text || '')
-    .replace(/```[\s\S]*?```/g, '')
-    .replace(/^[\[\{\s]+|[\]\}\s]+$/g, '')
-    .trim();
-  const segments =
-    parsedSegs.length > 0
-      ? parsedSegs
-      : cleanLiveText && !/^(ok|ready|received|understood)[.!]?$/i.test(cleanLiveText)
-      ? [{ text: cleanLiveText, startTime: 0, duration: chunkDurSec }]
-      : [];
-  return { segments, model: liveRes.model };
+  const parsedFromMain = parseGeminiSegmentsJson(liveRes.text || liveRes.outputTranscription || '[]');
+  if (parsedFromMain.length > 0) {
+    return { segments: parsedFromMain, model: liveRes.model };
+  }
+  if (liveRes.inputTranscription && liveRes.inputTranscription.trim()) {
+    const asrSegs = splitPlainTranscriptIntoTimedSegments(liveRes.inputTranscription, chunkDurSec);
+    if (asrSegs.length > 0) {
+      return { segments: asrSegs, model: liveRes.model };
+    }
+  }
+  const fallbackTextSegs = splitPlainTranscriptIntoTimedSegments(liveRes.text || '', chunkDurSec);
+  return { segments: fallbackTextSegs, model: liveRes.model };
 }
 
 async function transcribeChunkWithGeminiDirect(
@@ -1998,19 +2039,28 @@ export async function transcribeAudioSmart(
 
       for (const cred of candidateCreds) {
         try {
+          // Cloud REST button explicitly targets REST generateContent; Live API button & Auto+Live model use Live WebSocket
           const isExplicitLiveMode =
             engineMode === 'live' ||
-            (cred?.provider === 'gemini' && isGeminiLiveModel(cred.model));
+            (engineMode !== 'cloud' && cred?.provider === 'gemini' && isGeminiLiveModel(cred.model));
           const CLOUD_CHUNK_SEC = isExplicitLiveMode ? 14 : cred?.provider === 'gemini' ? 16 : 35;
           const chunkSamples = CLOUD_CHUNK_SEC * 16000;
           const totalChunks = Math.max(1, Math.ceil(audio16k.length / chunkSamples));
           const allSegs: TranscribedSubtitleSegment[] = [];
           const vaultSnapshot = cred?.provider === 'gemini' ? loadAiVaultConfig() : null;
+          const discoveredRestModels = Array.isArray(vaultSnapshot?.discoveredGeminiModels)
+            ? vaultSnapshot.discoveredGeminiModels.filter((m) => Boolean(m) && !isGeminiLiveModel(m))
+            : [];
+          const workingRestFallback =
+            vaultSnapshot?.workingModels?.gemini && !isGeminiLiveModel(vaultSnapshot.workingModels.gemini)
+              ? normalizeGeminiCaptionModelId(vaultSnapshot.workingModels.gemini)
+              : discoveredRestModels[0] || DEFAULT_GEMINI_CAPTION_MODEL;
           const verifiedWorkingGemini =
             cred?.provider === 'gemini' &&
             vaultSnapshot &&
             (vaultSnapshot.keys?.gemini || '').trim() === cred.apiKey &&
             vaultSnapshot.workingModels?.gemini &&
+            !isGeminiLiveModel(vaultSnapshot.workingModels.gemini) &&
             Array.isArray(vaultSnapshot.discoveredGeminiModels) &&
             vaultSnapshot.discoveredGeminiModels.length > 0 &&
             !vaultSnapshot.discoveredGeminiModels.includes(cred.model)
@@ -2032,8 +2082,11 @@ export async function transcribeAudioSmart(
                 ? verifiedLiveModel
                 : String(cred?.model || '')
               : verifiedLiveModel || GEMINI_LIVE_MODELS[0]
+            : cred?.provider === 'gemini' && isGeminiLiveModel(cred.model)
+            ? workingRestFallback
             : verifiedWorkingGemini || cred?.model || '';
           let preferDirectGemini = false;
+          let lastNonFatalLiveError = '';
 
           for (let ci = 0; ci < totalChunks; ci++) {
             if (signal?.aborted) throw new Error('CANCELLED_BY_USER');
@@ -2052,16 +2105,27 @@ export async function transcribeAudioSmart(
 
             let chunkRawSegments: any[] | null = null;
             if (isExplicitLiveMode && cred?.provider === 'gemini') {
-              const liveRes = await transcribeChunkWithGeminiLive(
-                pcmSlice,
-                cred.apiKey,
-                activeModel,
-                language,
-                translateToLang,
-                signal
-              );
-              chunkRawSegments = liveRes.segments;
-              activeModel = liveRes.model;
+              try {
+                const liveRes = await transcribeChunkWithGeminiLive(
+                  pcmSlice,
+                  cred.apiKey,
+                  activeModel,
+                  language,
+                  translateToLang,
+                  signal
+                );
+                chunkRawSegments = liveRes.segments;
+                activeModel = liveRes.model;
+              } catch (liveChunkErr) {
+                if (signal?.aborted) throw new Error('CANCELLED_BY_USER');
+                const errMsg = liveChunkErr instanceof Error ? liveChunkErr.message : String(liveChunkErr);
+                if (/api[_ ]?key|invalid.*key|permission|401|403/i.test(errMsg)) {
+                  throw liveChunkErr;
+                }
+                // Don't abort remaining chunks when 1 silent/ambiguous audio slice returns empty
+                lastNonFatalLiveError = errMsg;
+                chunkRawSegments = [];
+              }
             } else {
               const wavBytes = encodeFloat32MonoToWavBytes(pcmSlice, 16000);
               const wavBase64 = uint8ToBase64(wavBytes);
@@ -2186,7 +2250,11 @@ export async function transcribeAudioSmart(
                 : 'Cloud STT Server',
             };
           }
-          failedReasons.push(`${cred ? cred.provider.toUpperCase() : 'Server'}: empty transcript`);
+          failedReasons.push(
+            lastNonFatalLiveError
+              ? `${cred ? cred.provider.toUpperCase() : 'Server'}: ${lastNonFatalLiveError}`
+              : `${cred ? cred.provider.toUpperCase() : 'Server'}: empty transcript`
+          );
         } catch (err) {
           if (signal?.aborted) throw new Error('CANCELLED_BY_USER');
           const msg = err instanceof Error ? err.message : String(err);
@@ -2671,23 +2739,48 @@ export async function translateSubtitlesBatch(
         let translatedArr: string[] | null = null;
 
         if (llmProvider === 'gemini') {
-          const { model: gm, json: gj } = await fetchGeminiGenerateContentWithCascade({
-            apiKey: effectiveKey,
-            primaryModel: activeGeminiModel,
-            timeoutMs: 20000,
-            probeTimeoutMs: 6000,
-            body: {
-              contents: [{ role: 'user', parts: [{ text: `${systemPrompt}\n\n${numbered}` }] }],
-              generationConfig: { temperature: 0.15, responseMimeType: 'application/json' },
-            },
-          });
-          const raw = (extractGeminiResponseText(gj) || '[]')
-            .replace(/```json|```/gi, '')
-            .trim();
-          const parsed = JSON.parse(raw);
-          if (Array.isArray(parsed) && parsed.length === slice.length) {
-            translatedArr = parsed.map((x: any) => String(x || '').trim());
-            activeGeminiModel = gm;
+          if (isGeminiLiveModel(activeGeminiModel)) {
+            const liveTx = await runGeminiLiveWithCascade({
+              apiKey: effectiveKey,
+              primaryModel: activeGeminiModel,
+              systemInstruction: systemPrompt,
+              userPrompt: numbered,
+              timeoutMs: 18000,
+            });
+            if (liveTx.ok && liveTx.text) {
+              const jsonMatch = liveTx.text.match(/\[[\s\S]*\]/);
+              if (jsonMatch) {
+                try {
+                  const parsed = JSON.parse(jsonMatch[0]);
+                  if (Array.isArray(parsed) && parsed.length === slice.length) {
+                    translatedArr = parsed.map((x: any) => String(x || '').trim());
+                    activeGeminiModel = liveTx.model;
+                  }
+                } catch {
+                  // Fall through cleanly if Live response was conversational rather than JSON
+                }
+              }
+            }
+          }
+          if (!translatedArr && !isGeminiLiveModel(activeGeminiModel)) {
+            const { model: gm, json: gj } = await fetchGeminiGenerateContentWithCascade({
+              apiKey: effectiveKey,
+              primaryModel: activeGeminiModel,
+              timeoutMs: 20000,
+              probeTimeoutMs: 6000,
+              body: {
+                contents: [{ role: 'user', parts: [{ text: `${systemPrompt}\n\n${numbered}` }] }],
+                generationConfig: { temperature: 0.15, responseMimeType: 'application/json' },
+              },
+            });
+            const raw = (extractGeminiResponseText(gj) || '[]')
+              .replace(/```json|```/gi, '')
+              .trim();
+            const parsed = JSON.parse(raw);
+            if (Array.isArray(parsed) && parsed.length === slice.length) {
+              translatedArr = parsed.map((x: any) => String(x || '').trim());
+              activeGeminiModel = gm;
+            }
           }
         } else {
           const pResp = await fetch('/api/ai-proxy', {

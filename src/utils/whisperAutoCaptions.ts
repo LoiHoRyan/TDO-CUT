@@ -877,12 +877,19 @@ function splitTranslatedTextProportionally(translatedText: string, weights: numb
 
 function finalizeBalancedSegments(
   grouped: TranscribedSubtitleSegment[],
-  options: { maxWordsPerCue?: number; minWordsPerCue?: number; bridgeGapSec?: number; maxCjkChars?: number } = {}
+  options: {
+    maxWordsPerCue?: number;
+    minWordsPerCue?: number;
+    bridgeGapSec?: number;
+    maxCjkChars?: number;
+    preserveCueBoundaries?: boolean;
+  } = {}
 ): TranscribedSubtitleSegment[] {
   const maxWords = Math.max(4, options.maxWordsPerCue ?? 9);
   const minWords = Math.max(2, options.minWordsPerCue ?? 3);
   const maxCjk = Math.max(10, options.maxCjkChars ?? 16);
   const bridgeGap = Math.max(0, options.bridgeGapSec ?? 0.14);
+  const preserveBoundaries = Boolean(options.preserveCueBoundaries);
 
   const clauseConjunctions = new Set([
     'và', 'nhưng', 'vì', 'nên', 'mà', 'thì', 'khi', 'nếu', 'hoặc', 'rồi', 'sau', 'để',
@@ -1001,7 +1008,8 @@ function finalizeBalancedSegments(
   const canMergePair = (a: TranscribedSubtitleSegment, b: TranscribedSubtitleSegment, forceOrphan: boolean): boolean => {
     if (a.translatedText || b.translatedText) return false;
     const gap = b.startTime - (a.startTime + a.duration);
-    if (gap > 0.8) return false;
+    // When preserving Cloud STT phrase onsets, never pull future words backward across a spoken pause (> 0.05s)
+    if (gap > (preserveBoundaries ? 0.05 : 0.8)) return false;
     const cjk = containsCjk(a.text) || containsCjk(b.text);
     const combinedCore = countCoreChars(a.text) + countCoreChars(b.text);
     if (cjk) {
@@ -1067,12 +1075,20 @@ function finalizeBalancedSegments(
 
 export function balanceCaptionSegments(
   rawSegments: TranscribedSubtitleSegment[],
-  options: { maxWordsPerCue?: number; minWordsPerCue?: number; bridgeGapSec?: number; maxCjkChars?: number } = {}
+  options: {
+    maxWordsPerCue?: number;
+    minWordsPerCue?: number;
+    bridgeGapSec?: number;
+    maxCjkChars?: number;
+    preserveCueBoundaries?: boolean;
+  } = {}
 ): TranscribedSubtitleSegment[] {
   const maxWords = Math.max(4, options.maxWordsPerCue ?? 9);
   const maxCjk = Math.max(10, options.maxCjkChars ?? 16);
   const deduped = dedupeBoundarySegments(rawSegments);
-  const grouped = mergeContinuousThoughts(deduped, maxWords, maxCjk);
+  const grouped = options.preserveCueBoundaries
+    ? deduped.map((s) => ({ ...s, text: normalizeCjkSpacing(s.text || '') }))
+    : mergeContinuousThoughts(deduped, maxWords, maxCjk);
   return finalizeBalancedSegments(grouped, options);
 }
 
@@ -1122,13 +1138,16 @@ async function balanceAndTranslateCaptionSegments(
     minWordsPerCue?: number;
     bridgeGapSec?: number;
     maxCjkChars?: number;
+    preserveCueBoundaries?: boolean;
     onProgress?: (pct: number, message: string) => void;
   } = {}
 ): Promise<TranscribedSubtitleSegment[]> {
   const maxWords = Math.max(4, options.maxWordsPerCue ?? 9);
   const maxCjk = Math.max(10, options.maxCjkChars ?? 16);
   const deduped = dedupeBoundarySegments(rawSegments);
-  const grouped = mergeContinuousThoughts(deduped, maxWords, maxCjk);
+  const grouped = options.preserveCueBoundaries
+    ? deduped.map((s) => ({ ...s, text: normalizeCjkSpacing(s.text || '') }))
+    : mergeContinuousThoughts(deduped, maxWords, maxCjk);
 
   if (options.bilingual && options.translateToLang && grouped.length > 0) {
     const missingIdxs: number[] = [];
@@ -1968,7 +1987,9 @@ async function transcribeChunkWithGeminiDirect(
     ? `Also include "translatedText" translated accurately into natural ${translateToLang} matching full conversational context.`
     : '';
   const promptText = [
-    'Transcribe EVERY spoken word verbatim in the attached audio clip with accurate timestamps.',
+    'Transcribe EVERY spoken word verbatim in the attached audio clip with exact phrase timestamps.',
+    'Align "startTime" strictly to the exact moment the first syllable of each phrase begins (never include leading silence and never pull words from the next spoken sentence earlier).',
+    'Split into a new cue at every natural pause (>= 0.25s) or sentence boundary so characters never show text before they speak it.',
     langIso
       ? `The primary spoken language ISO code is "${langIso}". Do not omit fast speech or sentences.`
       : '',
@@ -2235,6 +2256,8 @@ export async function transcribeAudioSmart(
             sourceLang: language,
             maxWordsPerCue: bilingual ? 12 : 9,
             maxCjkChars: bilingual ? 22 : 16,
+            bridgeGapSec: 0,
+            preserveCueBoundaries: true,
             onProgress,
           });
           const rawFinalSegs =

@@ -1153,3 +1153,20 @@ test('Auto & Cloud REST caption modes use accurate 3.1-flash-lite REST even when
     }
   }
 });
+
+test('balanceCaptionSegments with preserveCueBoundaries keeps future words out of earlier paused cues', () => {
+  const cues = [
+    { startTime: 0.5, duration: 0.7, text: '妈妈' },
+    { startTime: 1.9, duration: 1.1, text: '买什么？' },
+  ];
+  const preserved = balanceCaptionSegments(cues, {
+    preserveCueBoundaries: true,
+    bridgeGapSec: 0,
+    maxCjkChars: 16,
+  });
+  assert.equal(preserved.length, 2);
+  assert.equal(preserved[0].text, '妈妈');
+  assert.equal(preserved[0].startTime, 0.5);
+  assert.equal(preserved[1].text, '买什么？');
+  assert.equal(preserved[1].startTime, 1.9);
+});

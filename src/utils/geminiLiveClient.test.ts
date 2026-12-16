@@ -32,7 +32,13 @@ test('geminiLiveClient protocol builders handle BYOK key, Ephemeral Token URL, P
     systemInstruction: 'Be concise.',
   }) as any;
   assert.equal(textSetup.setup.model, 'models/gemini-4-live');
-  assert.deepEqual(textSetup.setup.generationConfig.responseModalities, ['TEXT']);
+  assert.deepEqual(textSetup.setup.generationConfig.responseModalities, ['AUDIO']);
+  assert.ok(textSetup.setup.outputAudioTranscription);
+
+  const transcribeSetup = buildBidiSetupMessage({
+    model: 'gemini-transcribe-live-1',
+  }) as any;
+  assert.deepEqual(transcribeSetup.setup.generationConfig.responseModalities, ['TEXT']);
 
   const nativeAudioSetup = buildBidiSetupMessage({
     model: 'gemini-2.5-flash-native-audio-preview-12-2025',

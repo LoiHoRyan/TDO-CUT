@@ -40,14 +40,23 @@ export function buildGeminiLiveWebSocketUrl(opts: {
   )}`;
 }
 
+export function requiresAudioLiveModality(rawModel?: string): boolean {
+  const clean = String(rawModel || '').trim().replace(/^models\//i, '');
+  if (!clean) return true;
+  if (/native-audio|gemini-4-live|gemini-3\.8-live|gemini-3-flash-live|live-translate/i.test(clean)) {
+    return true;
+  }
+  return !/transcribe/i.test(clean) && isGeminiLiveModel(clean);
+}
+
 export function buildBidiSetupMessage(opts: {
   model: string;
   systemInstruction?: string;
   responseModalities?: Array<'TEXT' | 'AUDIO'>;
   enableAudioTranscription?: boolean;
 }): Record<string, unknown> {
-  const isNativeAudioOnly = /native-audio/i.test(opts.model);
-  const modalities = opts.responseModalities || (isNativeAudioOnly ? ['AUDIO'] : ['TEXT']);
+  const prefersAudio = requiresAudioLiveModality(opts.model);
+  const modalities = opts.responseModalities || (prefersAudio ? ['AUDIO'] : ['TEXT']);
   const setup: Record<string, unknown> = {
     model: normalizeLiveModelPath(opts.model),
     generationConfig: {
@@ -579,7 +588,8 @@ export async function runGeminiLiveWithCascade(opts: {
     if (opts.signal?.aborted) {
       return { ok: false, text: '', model: candidate, error: 'CANCELLED_BY_USER' };
     }
-    const isNativeAudio = /native-audio/i.test(candidate);
+    const prefersAudio = requiresAudioLiveModality(candidate);
+    const primaryModality: Array<'TEXT' | 'AUDIO'> = prefersAudio ? ['AUDIO'] : ['TEXT'];
     const attempt = await runGeminiLiveTurn({
       apiKey: cleanKey,
       accessToken: ephemeralToken || undefined,
@@ -587,7 +597,7 @@ export async function runGeminiLiveWithCascade(opts: {
       systemInstruction: opts.systemInstruction,
       userPrompt: opts.userPrompt,
       pcm16kChunk: opts.pcm16kChunk,
-      responseModalities: isNativeAudio ? ['AUDIO'] : ['TEXT'],
+      responseModalities: primaryModality,
       timeoutMs: opts.timeoutMs,
       signal: opts.signal,
       webSocketFactory: opts.webSocketFactory,
@@ -598,22 +608,26 @@ export async function runGeminiLiveWithCascade(opts: {
     if (attempt.ok && attempt.text) {
       return attempt;
     }
-    // If TEXT modality was rejected by a live model, retry once with AUDIO + transcription
-    if (!isNativeAudio && /modality|audio|unsupported|invalid argument/i.test(attempt.error || '')) {
-      const audioModalityAttempt = await runGeminiLiveTurn({
+    // Retry the exact same model with the alternate modality on non-404/non-auth rejection before falling back to lower models
+    const isHardMissingOrAuth = /not\s*found|unknown model|404|invalid.*api[_ ]?key|unauthorized|permission/i.test(
+      attempt.error || ''
+    );
+    if (!isHardMissingOrAuth) {
+      const altModality: Array<'TEXT' | 'AUDIO'> = prefersAudio ? ['TEXT'] : ['AUDIO'];
+      const altAttempt = await runGeminiLiveTurn({
         apiKey: cleanKey,
         accessToken: ephemeralToken || undefined,
         model: candidate,
         systemInstruction: opts.systemInstruction,
         userPrompt: opts.userPrompt,
         pcm16kChunk: opts.pcm16kChunk,
-        responseModalities: ['AUDIO'],
+        responseModalities: altModality,
         timeoutMs: opts.timeoutMs,
         signal: opts.signal,
         webSocketFactory: opts.webSocketFactory,
       });
-      if (audioModalityAttempt.ok && audioModalityAttempt.text) {
-        return audioModalityAttempt;
+      if (altAttempt.ok && altAttempt.text) {
+        return altAttempt;
       }
     }
     if (attempt.error) lastError = `${candidate}: ${attempt.error}`;

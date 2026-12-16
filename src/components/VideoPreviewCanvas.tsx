@@ -13,7 +13,17 @@ import {
   Activity,
   Grid,
   ZoomIn,
+  Volume2,
+  X,
+  Film,
 } from 'lucide-react';
+import {
+  PreviewMode,
+  SourcePreviewMedia,
+  computeSafeVideoSeekTarget,
+  createScrubSeekController,
+  selectVideoDrawableCandidate,
+} from '../utils/previewScrubEngine';
 import {
   TimelineClip,
   GlobalAdjustmentLayer,
@@ -337,6 +347,9 @@ interface VideoPreviewCanvasProps {
   language?: 'vi' | 'en';
   canvasRefExternal?: React.RefObject<HTMLCanvasElement | null>;
   exportDimensionsOverride?: { width: number; height: number } | null;
+  previewMode?: PreviewMode;
+  sourcePreviewMedia?: SourcePreviewMedia | null;
+  onExitSourcePreview?: () => void;
 }
 
 export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
@@ -396,6 +409,9 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
   language = 'vi',
   canvasRefExternal,
   exportDimensionsOverride = null,
+  previewMode = 'TIMELINE',
+  sourcePreviewMedia = null,
+  onExitSourcePreview,
 }) => {
   const internalCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const canvasRef = canvasRefExternal || internalCanvasRef;
@@ -498,7 +514,17 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
     preservePitch: true,
   });
   const prevPlayheadSecRef = useRef<number>(playheadSec);
-  const pendingVideoSeekRef = useRef<number | null>(null);
+  const mainScrubControllerRef = useRef(createScrubSeekController(140, 0.02));
+  const pendingNextVideoSeekRef = useRef<number | null>(null);
+  const pendingPipVideoSeekRef = useRef<number | null>(null);
+  const activeScrubUntilMsRef = useRef<number>(0);
+  const scrubPumpRafRef = useRef<number | null>(null);
+  const latestScrubSecRef = useRef<number>(playheadSec);
+  const sourceVideoElRef = useRef<HTMLVideoElement | null>(null);
+  const sourceAudioElRef = useRef<HTMLAudioElement | null>(null);
+  const [sourceCurrentSec, setSourceCurrentSec] = useState(0);
+  const [sourceDurationSec, setSourceDurationSec] = useState(0);
+  const [isSourcePlaying, setIsSourcePlaying] = useState(false);
   const [isEditingTimecode, setIsEditingTimecode] = useState(false);
   const [timecodeInputVal, setTimecodeInputVal] = useState('');
 
@@ -894,8 +920,185 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
     }
   }, [activeVideoClip, onDetectedClipDimensions]);
 
+  // Direct decoupled scrubbing listener: dispatches latest video seek immediately on pointermove
+  // without waiting for full App.tsx React state commits, cancelling stale queued timestamps.
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const isSourceActive = previewMode === 'SOURCE' && Boolean(sourcePreviewMedia);
+
+    const startScrubPump = () => {
+      activeScrubUntilMsRef.current = performance.now() + 260;
+      if (scrubPumpRafRef.current !== null) return;
+      const stepPump = () => {
+        if (performance.now() > activeScrubUntilMsRef.current) {
+          scrubPumpRafRef.current = null;
+          return;
+        }
+        setVideoFrameReadyTick((t) => (t + 1) % 1000000);
+        scrubPumpRafRef.current = window.requestAnimationFrame(stepPump);
+      };
+      scrubPumpRafRef.current = window.requestAnimationFrame(stepPump);
+    };
+
+    const handleScrubEvent = (ev: Event) => {
+      if (isPlaying || isSourceActive) return;
+      const customEv = ev as CustomEvent<{ timeSec?: number; isScrubbing?: boolean }>;
+      const targetPlayhead = customEv.detail?.timeSec;
+      if (typeof targetPlayhead !== 'number' || !Number.isFinite(targetPlayhead)) return;
+      latestScrubSecRef.current = targetPlayhead;
+
+      const vid = videoElRef.current;
+      const candidateClip =
+        (allClips || []).find(
+          (c) =>
+            c.trackIndex === 0 &&
+            !c.disabled &&
+            targetPlayhead >= c.startTime - 0.005 &&
+            targetPlayhead <= c.startTime + c.duration + 0.08
+        ) || activeVideoClip;
+
+      if (!vid || !candidateClip?.mediaUrl || isImageMediaClip(candidateClip)) return;
+      if (vid.readyState < 1) return;
+
+      const clipElapsed = Math.min(
+        Math.max(0, targetPlayhead - candidateClip.startTime),
+        Math.max(0, candidateClip.duration - 0.01)
+      );
+      const { targetMediaTime: rawOffset } = sampleSourceTimeWithSpeedCurve(candidateClip, clipElapsed);
+      const safeTarget = computeSafeVideoSeekTarget(rawOffset, vid.duration, 0.01);
+      const nowMs = performance.now();
+      const decision = mainScrubControllerRef.current.requestSeek(
+        safeTarget,
+        vid.seeking,
+        nowMs,
+        vid.currentTime
+      );
+      if (decision.shouldSeekNow && decision.seekTargetSec !== null) {
+        try {
+          vid.currentTime = decision.seekTargetSec;
+        } catch {
+          // Ignore seek errors before metadata stabilizes
+        }
+      }
+      if (customEv.detail?.isScrubbing) {
+        startScrubPump();
+      } else {
+        setVideoFrameReadyTick((t) => (t + 1) % 1000000);
+      }
+    };
+
+    window.addEventListener('tdocut:scrub-playhead', handleScrubEvent);
+    return () => {
+      window.removeEventListener('tdocut:scrub-playhead', handleScrubEvent);
+      if (scrubPumpRafRef.current !== null) {
+        window.cancelAnimationFrame(scrubPumpRafRef.current);
+        scrubPumpRafRef.current = null;
+      }
+    };
+  }, [isPlaying, previewMode, sourcePreviewMedia, allClips, activeVideoClip]);
+
+  // Manage SOURCE Preview playback session (resets currentTime = 0 & autoplays on every selection nonce)
+  useEffect(() => {
+    const sVid = sourceVideoElRef.current;
+    const sAud = sourceAudioElRef.current;
+    const isSourceActive = previewMode === 'SOURCE' && Boolean(sourcePreviewMedia);
+
+    if (!isSourceActive || !sourcePreviewMedia) {
+      if (sVid) {
+        try {
+          sVid.pause();
+          sVid.currentTime = 0;
+        } catch {
+          // Ignore
+        }
+      }
+      if (sAud) {
+        try {
+          sAud.pause();
+          sAud.currentTime = 0;
+        } catch {
+          // Ignore
+        }
+      }
+      setIsSourcePlaying(false);
+      setSourceCurrentSec(0);
+      return;
+    }
+
+    try {
+      videoElRef.current?.pause();
+      audioElRef.current?.pause();
+      pipVideoElRef.current?.pause();
+    } catch {
+      // Ignore
+    }
+
+    setSourceCurrentSec(0);
+    setSourceDurationSec(Math.max(0.1, sourcePreviewMedia.duration || 0));
+
+    if (sourcePreviewMedia.type === 'image') {
+      setIsSourcePlaying(false);
+      return;
+    }
+
+    const mediaUrl = sourcePreviewMedia.mediaUrl || '';
+    if (sourcePreviewMedia.type === 'audio' && sAud) {
+      if (mediaUrl) {
+        if (sAud.src !== mediaUrl) {
+          sAud.src = mediaUrl;
+          sAud.load();
+        }
+        try {
+          sAud.currentTime = 0;
+        } catch {
+          // Ignore before metadata
+        }
+        const p = sAud.play();
+        setIsSourcePlaying(true);
+        if (p) {
+          p.catch(() => {
+            setIsSourcePlaying(false);
+          });
+        }
+      } else {
+        setIsSourcePlaying(false);
+      }
+      return;
+    }
+
+    if (sourcePreviewMedia.type === 'video' && sVid) {
+      if (mediaUrl) {
+        if (sVid.src !== mediaUrl) {
+          sVid.src = mediaUrl;
+          sVid.load();
+        }
+        try {
+          sVid.currentTime = 0;
+        } catch {
+          // Ignore before metadata
+        }
+        sVid.muted = false;
+        const p = sVid.play();
+        setIsSourcePlaying(true);
+        if (p) {
+          p.catch(() => {
+            try {
+              sVid.muted = true;
+              sVid.play().catch(() => setIsSourcePlaying(false));
+            } catch {
+              setIsSourcePlaying(false);
+            }
+          });
+        }
+      } else {
+        setIsSourcePlaying(false);
+      }
+    }
+  }, [previewMode, sourcePreviewMedia?.id, sourcePreviewMedia?.triggerNonce, sourcePreviewMedia?.mediaUrl]);
+
   // Continuous 60-FPS video frame repaint while playing a real video clip
   useEffect(() => {
+    if (previewMode === 'SOURCE') return;
     if ((!isPlaying && !exportDimensionsOverride) || !activeVideoClip?.mediaUrl) return;
     let rafId = 0;
     const loop = () => {
@@ -904,11 +1107,15 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
     };
     rafId = window.requestAnimationFrame(loop);
     return () => window.cancelAnimationFrame(rafId);
-  }, [isPlaying, exportDimensionsOverride, activeVideoClip?.mediaUrl]);
+  }, [isPlaying, exportDimensionsOverride, activeVideoClip?.mediaUrl, previewMode]);
 
   // Sync hidden <video> time, speed, and audio volume
   useEffect(() => {
     const vid = videoElRef.current;
+    if (previewMode === 'SOURCE') {
+      if (vid && !vid.paused) vid.pause();
+      return;
+    }
     if (!vid || !activeVideoClip?.mediaUrl || isImageMediaClip(activeVideoClip)) {
       prevPlayheadSecRef.current = playheadSec;
       return;
@@ -916,7 +1123,7 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
 
     const clipElapsed = Math.min(
       Math.max(0, playheadSec - activeVideoClip.startTime),
-      Math.max(0, activeVideoClip.duration - 0.016)
+      Math.max(0, activeVideoClip.duration - 0.01)
     );
     const isFrozen = Boolean(activeVideoClip.isFrozenFrame);
     const { targetMediaTime: rawOffset, instantaneousRate: curvedBaseSpeed } =
@@ -985,10 +1192,7 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
       webAudioEngine.reportExternalAudioLevel(Math.round(Math.min(100, vol * 78 * envPulse)));
     }
 
-    const targetOffset =
-      Number.isFinite(vid.duration) && vid.duration > 0
-        ? Math.max(0, Math.min(rawOffset, Math.max(0, vid.duration - 0.04)))
-        : Math.max(0, rawOffset);
+    const targetOffset = computeSafeVideoSeekTarget(rawOffset, vid.duration, 0.01);
 
     const playheadJump = Math.abs(playheadSec - prevPlayheadSecRef.current);
     prevPlayheadSecRef.current = playheadSec;
@@ -999,28 +1203,28 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
       // During continuous RAF playback, guard against seek-snap stutters; only snap immediately on user scrub jumps.
       const driftTolerance = isDiscontinuousSeek ? 0.12 : Math.max(2.0, effectiveRate * 1.25);
       if (!vid.seeking && Math.abs(vid.currentTime - targetOffset) > driftTolerance) {
+        mainScrubControllerRef.current.clear();
         try {
-          vid.currentTime = Math.max(0.001, targetOffset);
+          vid.currentTime = targetOffset;
         } catch {
           // Ignore seek before metadata ready
         }
       }
     } else {
-      // When paused, scrubbing, or frozen frame, coalesce seek so the active decoder never stalls on rapid mousemoves
-      const safeTarget = Math.max(0.001, targetOffset);
-      if (Math.abs(vid.currentTime - safeTarget) > 0.04) {
-        if (!vid.seeking) {
-          pendingVideoSeekRef.current = null;
-          try {
-            vid.currentTime = safeTarget;
-          } catch {
-            // Ignore seek before metadata ready
-          }
-        } else {
-          pendingVideoSeekRef.current = safeTarget;
+      // When paused, scrubbing, or frozen frame, route through ScrubSeekController to cancel stale queued seeks
+      const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      const decision = mainScrubControllerRef.current.requestSeek(
+        targetOffset,
+        vid.seeking,
+        nowMs,
+        vid.currentTime
+      );
+      if (decision.shouldSeekNow && decision.seekTargetSec !== null) {
+        try {
+          vid.currentTime = decision.seekTargetSec;
+        } catch {
+          // Ignore seek before metadata ready
         }
-      } else {
-        pendingVideoSeekRef.current = null;
       }
     }
 
@@ -1037,7 +1241,7 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
     } else if ((!isPlaying && !isExportPlaying || activeVideoClip.reversed || isFrozen) && !vid.paused) {
       vid.pause();
     }
-  }, [playheadSec, isPlaying, activeVideoClip, videoTrackMuted, monitorSpeed, trackMutedMap, soloTrackIdx]);
+  }, [playheadSec, isPlaying, previewMode, activeVideoClip, videoTrackMuted, monitorSpeed, trackMutedMap, soloTrackIdx]);
 
   // Ambient animation loop removed: stickers and flags are clean and static for maximum performance
 
@@ -1045,6 +1249,10 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
   useEffect(() => {
     const aud = audioElRef.current;
     if (!aud) return;
+    if (previewMode === 'SOURCE') {
+      if (!aud.paused) aud.pause();
+      return;
+    }
     const url = activeAudioClip?.mediaUrl || '';
     if (url !== loadedAudioUrl) {
       setLoadedAudioUrl(url);
@@ -1512,15 +1720,24 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
             (isMainV1ImageClip ? activeVideoClip.mediaUrl : undefined)
         );
 
+      const candidateKind = selectVideoDrawableCandidate({
+        isImageClip: isMainV1ImageClip,
+        hasReadyLiveVideo: Boolean(activeVidSource && activeVidSource.readyState >= 2),
+        hasCachedFrame: Boolean(cachedVideoFrame),
+        hasMetadataVideo: Boolean(
+          activeVidSource && activeVidSource.readyState >= 1 && activeVidSource.videoWidth > 0
+        ),
+        hasFallbackThumb: Boolean(fallbackThumbImg),
+      });
       const drawableMediaSource: CanvasImageSource | null =
-        activeVidSource && activeVidSource.readyState >= 2
+        candidateKind === 'live_video' && activeVidSource
           ? activeVidSource
-          : fallbackThumbImg
-          ? fallbackThumbImg
-          : cachedVideoFrame
+          : candidateKind === 'cached_frame' && cachedVideoFrame
           ? cachedVideoFrame
-          : activeVidSource && activeVidSource.readyState >= 1
+          : candidateKind === 'metadata_video' && activeVidSource
           ? activeVidSource
+          : candidateKind === 'fallback_thumb' && fallbackThumbImg
+          ? fallbackThumbImg
           : null;
 
       const drawableMediaWidth =
@@ -4096,22 +4313,39 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
               onCanPlay={() => setVideoFrameReadyTick((t) => t + 1)}
               onCanPlayThrough={() => setVideoFrameReadyTick((t) => t + 1)}
               onSeeked={(e) => {
-                const pendingTarget = pendingVideoSeekRef.current;
+                const vidEl = e.currentTarget;
                 if (
-                  pendingTarget !== null &&
-                  !isPlaying &&
-                  Math.abs(e.currentTarget.currentTime - pendingTarget) > 0.04
+                  vidEl.readyState >= 2 &&
+                  vidEl.videoWidth > 0 &&
+                  activeVideoClip?.mediaUrl
                 ) {
-                  pendingVideoSeekRef.current = null;
                   try {
-                    e.currentTarget.currentTime = pendingTarget;
-                    return;
+                    if (!lastValidVideoFrameCanvasRef.current) {
+                      lastValidVideoFrameCanvasRef.current = document.createElement('canvas');
+                    }
+                    const cc = lastValidVideoFrameCanvasRef.current;
+                    if (cc.width !== vidEl.videoWidth || cc.height !== vidEl.videoHeight) {
+                      cc.width = vidEl.videoWidth;
+                      cc.height = vidEl.videoHeight;
+                    }
+                    const cCtx = cc.getContext('2d');
+                    if (cCtx) {
+                      cCtx.drawImage(vidEl, 0, 0, cc.width, cc.height);
+                      lastValidVideoUrlRef.current = activeVideoClip.mediaUrl;
+                    }
                   } catch {
-                    // Fall through to redraw current frame
+                    // Ignore transient GPU upload error
                   }
                 }
-                pendingVideoSeekRef.current = null;
-                setVideoFrameReadyTick((t) => t + 1);
+                const nextDecision = mainScrubControllerRef.current.onSeekSettled(vidEl.currentTime);
+                setVideoFrameReadyTick((t) => (t + 1) % 1000000);
+                if (nextDecision.shouldSeekNow && nextDecision.seekTargetSec !== null && !isPlaying) {
+                  try {
+                    vidEl.currentTime = nextDecision.seekTargetSec;
+                  } catch {
+                    // Ignore seek before ready
+                  }
+                }
               }}
               onTimeUpdate={() => setVideoFrameReadyTick((t) => t + 1)}
               onPlaying={(e) => {
@@ -4154,13 +4388,13 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
               onLoadedData={() => setVideoFrameReadyTick((t) => t + 1)}
               onCanPlay={() => setVideoFrameReadyTick((t) => t + 1)}
               onSeeked={(e) => {
-                const pendingTarget = pendingVideoSeekRef.current;
+                const pendingTarget = pendingNextVideoSeekRef.current;
                 if (
                   pendingTarget !== null &&
                   !isPlaying &&
                   Math.abs(e.currentTarget.currentTime - pendingTarget) > 0.04
                 ) {
-                  pendingVideoSeekRef.current = null;
+                  pendingNextVideoSeekRef.current = null;
                   try {
                     e.currentTarget.currentTime = pendingTarget;
                     return;
@@ -4168,8 +4402,8 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
                     // Fall through to redraw current frame
                   }
                 }
-                pendingVideoSeekRef.current = null;
-                setVideoFrameReadyTick((t) => t + 1);
+                pendingNextVideoSeekRef.current = null;
+                setVideoFrameReadyTick((t) => (t + 1) % 1000000);
               }}
               onTimeUpdate={() => setVideoFrameReadyTick((t) => t + 1)}
             />
@@ -4192,13 +4426,13 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
               preload="auto"
               onLoadedData={() => setVideoFrameReadyTick((t) => t + 1)}
               onSeeked={(e) => {
-                const pendingTarget = pendingVideoSeekRef.current;
+                const pendingTarget = pendingPipVideoSeekRef.current;
                 if (
                   pendingTarget !== null &&
                   !isPlaying &&
                   Math.abs(e.currentTarget.currentTime - pendingTarget) > 0.04
                 ) {
-                  pendingVideoSeekRef.current = null;
+                  pendingPipVideoSeekRef.current = null;
                   try {
                     e.currentTarget.currentTime = pendingTarget;
                     return;
@@ -4206,8 +4440,8 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
                     // Fall through to redraw current frame
                   }
                 }
-                pendingVideoSeekRef.current = null;
-                setVideoFrameReadyTick((t) => t + 1);
+                pendingPipVideoSeekRef.current = null;
+                setVideoFrameReadyTick((t) => (t + 1) % 1000000);
               }}
               onTimeUpdate={() => setVideoFrameReadyTick((t) => t + 1)}
             />
@@ -4466,6 +4700,161 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
           )}
           </div>
         </div>
+        {/* Dedicated SOURCE PREVIEW overlay when inspecting a Media Bin item before placing it on Timeline */}
+        {previewMode === 'SOURCE' && sourcePreviewMedia && (
+          <div
+            data-source-preview-stage="true"
+            data-keep-source-preview="true"
+            className="absolute inset-0 z-40 bg-[#080A0F]/98 flex flex-col justify-between p-2.5 select-none"
+          >
+            <div className="flex items-center justify-between gap-2 z-10">
+              <div className="flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-[#00CAE0]/15 border border-[#00CAE0]/50 text-[#00CAE0] text-[10px] font-semibold truncate max-w-[72%]">
+                <Film className="w-3 h-3 shrink-0" />
+                <span className="uppercase tracking-wide font-bold">SOURCE</span>
+                <span className="text-white/90 truncate">{sourcePreviewMedia.name}</span>
+              </div>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onExitSourcePreview?.();
+                }}
+                className="px-2 py-0.5 rounded bg-[#1B1E28] hover:bg-[#00CAE0] text-[#E4E4E7] hover:text-[#071013] border border-[#2D3242] text-[10px] font-semibold flex items-center gap-1 cursor-pointer transition-colors"
+              >
+                <X className="w-3 h-3" />
+                <span>{language === 'en' ? 'Back to Timeline' : 'Về Timeline'}</span>
+              </button>
+            </div>
+
+            <div className="relative flex-1 min-h-0 my-1.5 flex items-center justify-center rounded-md overflow-hidden bg-black/75 border border-[#222632]">
+              {sourcePreviewMedia.type === 'video' && sourcePreviewMedia.mediaUrl ? (
+                <video
+                  ref={sourceVideoElRef}
+                  data-source-preview-video="true"
+                  src={sourcePreviewMedia.mediaUrl}
+                  playsInline={true}
+                  preload="auto"
+                  onLoadedMetadata={(e) => {
+                    const dur = e.currentTarget.duration;
+                    if (Number.isFinite(dur) && dur > 0) setSourceDurationSec(dur);
+                    try {
+                      e.currentTarget.currentTime = 0;
+                    } catch {
+                      // Ignore
+                    }
+                  }}
+                  onTimeUpdate={(e) => setSourceCurrentSec(e.currentTarget.currentTime)}
+                  onPlay={() => setIsSourcePlaying(true)}
+                  onPause={() => setIsSourcePlaying(false)}
+                  onEnded={() => setIsSourcePlaying(false)}
+                  className="max-w-full max-h-full object-contain"
+                />
+              ) : sourcePreviewMedia.type === 'image' && (sourcePreviewMedia.mediaUrl || sourcePreviewMedia.thumbnailUrl) ? (
+                <img
+                  src={sourcePreviewMedia.mediaUrl || sourcePreviewMedia.thumbnailUrl}
+                  alt={sourcePreviewMedia.name}
+                  className="max-w-full max-h-full object-contain"
+                />
+              ) : sourcePreviewMedia.type === 'audio' ? (
+                <div className="flex flex-col items-center justify-center gap-2.5 px-4 text-center">
+                  <div className="w-12 h-12 rounded-full bg-[#00CAE0]/15 border border-[#00CAE0]/50 flex items-center justify-center text-[#00CAE0]">
+                    <Volume2 className="w-6 h-6" />
+                  </div>
+                  <div className="text-xs font-semibold text-white max-w-xs truncate">
+                    {sourcePreviewMedia.name}
+                  </div>
+                  <div className="flex items-end gap-1 h-7">
+                    {Array.from({ length: 16 }).map((_, idx) => (
+                      <div
+                        key={idx}
+                        style={{
+                          height: `${25 + ((idx * 37 + (isSourcePlaying ? Math.round(sourceCurrentSec * 12) : 0)) % 75)}%`,
+                        }}
+                        className="w-1 rounded-full bg-[#00CAE0]/80 transition-all duration-100"
+                      />
+                    ))}
+                  </div>
+                </div>
+              ) : (
+                <div
+                  style={{ background: sourcePreviewMedia.gradient || 'linear-gradient(135deg,#0F172A,#0E7490)' }}
+                  className="w-full h-full flex flex-col items-center justify-center p-4 text-center"
+                >
+                  <Film className="w-8 h-8 text-[#00CAE0] mb-1.5" />
+                  <span className="text-xs font-bold text-white">{sourcePreviewMedia.name}</span>
+                  <span className="text-[10px] text-white/75 mt-0.5">
+                    {language === 'en' ? 'Sample placeholder — import a local file to play video' : 'Mục mẫu — hãy nhập tệp từ máy để phát video thật'}
+                  </span>
+                </div>
+              )}
+
+              <audio
+                ref={sourceAudioElRef}
+                data-source-preview-audio="true"
+                onLoadedMetadata={(e) => {
+                  const dur = e.currentTarget.duration;
+                  if (Number.isFinite(dur) && dur > 0) setSourceDurationSec(dur);
+                }}
+                onTimeUpdate={(e) => setSourceCurrentSec(e.currentTarget.currentTime)}
+                onPlay={() => setIsSourcePlaying(true)}
+                onPause={() => setIsSourcePlaying(false)}
+                onEnded={() => setIsSourcePlaying(false)}
+                className="hidden"
+              />
+            </div>
+
+            {sourcePreviewMedia.type !== 'image' && sourcePreviewMedia.mediaUrl && (
+              <div className="flex items-center gap-2 px-1 z-10">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const el = sourcePreviewMedia.type === 'audio' ? sourceAudioElRef.current : sourceVideoElRef.current;
+                    if (!el) return;
+                    if (el.paused) {
+                      if (sourceDurationSec > 0 && el.currentTime >= sourceDurationSec - 0.05) {
+                        el.currentTime = 0;
+                      }
+                      el.play().catch(() => {});
+                    } else {
+                      el.pause();
+                    }
+                  }}
+                  aria-label={isSourcePlaying ? 'Tạm dừng xem trước nguồn' : 'Phát xem trước nguồn'}
+                  className="w-7 h-7 rounded-full bg-[#00CAE0] hover:bg-[#00D8EE] text-[#071013] flex items-center justify-center shrink-0 cursor-pointer"
+                >
+                  {isSourcePlaying ? <Pause className="w-3.5 h-3.5 fill-current" /> : <Play className="w-3.5 h-3.5 fill-current ml-0.5" />}
+                </button>
+                <span className="text-[10px] font-mono text-[#00CAE0] shrink-0">
+                  {formatTimecode(sourceCurrentSec, fps)}
+                </span>
+                <input
+                  type="range"
+                  aria-label="Thanh tua xem trước nguồn"
+                  min={0}
+                  max={Math.max(0.1, sourceDurationSec || sourcePreviewMedia.duration || 1)}
+                  step={0.05}
+                  value={Math.min(Math.max(0, sourceCurrentSec), Math.max(0.1, sourceDurationSec || sourcePreviewMedia.duration || 1))}
+                  onChange={(e) => {
+                    const nextT = Number(e.target.value);
+                    const el = sourcePreviewMedia.type === 'audio' ? sourceAudioElRef.current : sourceVideoElRef.current;
+                    if (el) {
+                      try {
+                        el.currentTime = nextT;
+                      } catch {
+                        // Ignore
+                      }
+                    }
+                    setSourceCurrentSec(nextT);
+                  }}
+                  className="flex-1 min-w-0 accent-[#00CAE0] cursor-pointer"
+                />
+                <span className="text-[10px] font-mono text-[#9CA3AF] shrink-0">
+                  {formatTimecode(sourceDurationSec || sourcePreviewMedia.duration || 0, fps)}
+                </span>
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Bottom Transport & Timecode Bar */}

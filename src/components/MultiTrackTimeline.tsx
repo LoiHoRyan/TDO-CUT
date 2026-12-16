@@ -383,6 +383,8 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
   const tbDividerClass = isLight ? 'bg-[#CBD5E1]' : 'bg-[#2E313A]';
   const timelineSectionRef = useRef<HTMLElement | null>(null);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const playheadLineElRef = useRef<HTMLDivElement | null>(null);
+  const lastReactScrubSyncMsRef = useRef<number>(0);
   const trackRowRefs = useRef<Record<number, HTMLDivElement | null>>({});
   const lastClipClickRef = useRef<{ clipId: string; ts: number }>({
     clipId: '',
@@ -817,11 +819,22 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
   const scrubRafRef = useRef<number | null>(null);
   const pendingScrubRef = useRef<{ clientX: number; enableSnap: boolean } | null>(null);
 
-  // Strict playhead scrub mapping: clamps cursor inside track zone (>= TRACK_HEADER_WIDTH) & auto-scrolls when scrubbing into edges
-  const applyScrubPlayheadNow = (clientX: number, enableSnap: boolean) => {
+  // Decoupled playhead scrub mapping:
+  // 1) Moves UI playhead DOM line directly with zero React latency
+  // 2) Emits 'tdocut:scrub-playhead' for instant VideoPreviewCanvas frame decoding
+  // 3) Throttles full App.tsx React state commits to ~30fps while dragging, flushing immediately on release
+  const applyScrubPlayheadNow = (clientX: number, enableSnap: boolean, flushReact: boolean = false) => {
     const container = scrollContainerRef.current;
     if (!container) {
-      onPlayheadChange(clientXToSeconds(clientX));
+      const targetSec = clientXToSeconds(clientX);
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(
+          new CustomEvent('tdocut:scrub-playhead', {
+            detail: { timeSec: targetSec, isScrubbing: !flushReact },
+          })
+        );
+      }
+      onPlayheadChange(targetSec);
       return;
     }
     const rect = container.getBoundingClientRect();
@@ -849,7 +862,21 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
         setSnapGuideLabel(null);
       }
     }
-    onPlayheadChange(targetSec);
+    if (playheadLineElRef.current) {
+      playheadLineElRef.current.style.left = `${TRACK_HEADER_WIDTH + targetSec * pixelsPerSecond}px`;
+    }
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(
+        new CustomEvent('tdocut:scrub-playhead', {
+          detail: { timeSec: targetSec, isScrubbing: !flushReact },
+        })
+      );
+    }
+    const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    if (flushReact || nowMs - lastReactScrubSyncMsRef.current >= 32) {
+      lastReactScrubSyncMsRef.current = nowMs;
+      onPlayheadChange(targetSec);
+    }
   };
 
   const scrubPlayheadToClientX = (clientX: number, enableSnap: boolean, immediate: boolean = false) => {
@@ -859,7 +886,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
         scrubRafRef.current = null;
       }
       pendingScrubRef.current = null;
-      applyScrubPlayheadNow(clientX, enableSnap);
+      applyScrubPlayheadNow(clientX, enableSnap, immediate);
       return;
     }
     pendingScrubRef.current = { clientX, enableSnap };
@@ -869,7 +896,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
       const latest = pendingScrubRef.current;
       pendingScrubRef.current = null;
       if (latest) {
-        applyScrubPlayheadNow(latest.clientX, latest.enableSnap);
+        applyScrubPlayheadNow(latest.clientX, latest.enableSnap, false);
       }
     });
   };
@@ -1536,7 +1563,20 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
     if (pendingScrubRef.current) {
       const latestScrub = pendingScrubRef.current;
       pendingScrubRef.current = null;
-      applyScrubPlayheadNow(latestScrub.clientX, latestScrub.enableSnap);
+      applyScrubPlayheadNow(latestScrub.clientX, latestScrub.enableSnap, true);
+    } else if (draggingPlayhead && playheadLineElRef.current) {
+      const curPx = parseFloat(playheadLineElRef.current.style.left || '');
+      if (Number.isFinite(curPx)) {
+        const finalSec = Math.max(0, Number(((curPx - TRACK_HEADER_WIDTH) / pixelsPerSecond).toFixed(3)));
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(
+            new CustomEvent('tdocut:scrub-playhead', {
+              detail: { timeSec: finalSec, isScrubbing: false },
+            })
+          );
+        }
+        onPlayheadChange(finalSec);
+      }
     }
     const activeSession = dragSessionRef.current;
     const activeMarquee = marqueeBoxRef.current;
@@ -4583,6 +4623,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
 
           {/* Vertical Playhead Line (z-30: strictly ABOVE selected clips z-20 & ruler z-[25], BELOW sticky left track header z-40 & sticky ruler corner z-[45]) */}
           <div
+            ref={playheadLineElRef}
             data-playhead-line="true"
             style={{
               left: `${TRACK_HEADER_WIDTH + playheadSec * pixelsPerSecond}px`,

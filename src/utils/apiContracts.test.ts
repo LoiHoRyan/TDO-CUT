@@ -349,3 +349,33 @@ test('api/projects/[id].ts supports ?snapshots=1 GET/POST and api/health.ts expo
     assert.equal(nonSnapPostMock.res.statusCode, 405);
   });
 });
+
+test('Migration 003 defines idempotent project_assets & project_audit_logs DDL with constraints and indexes', () => {
+  const mig003Path = path.join(ROOT, 'db/migrations/003_audit_and_assets.sql');
+  assert.ok(fs.existsSync(mig003Path), 'Missing db/migrations/003_audit_and_assets.sql');
+  const sql = fs.readFileSync(mig003Path, 'utf8');
+
+  // Verify idempotent table & index creation (no bare non-idempotent CREATE TABLE / CREATE INDEX)
+  const createTableMatches = sql.match(/CREATE\s+TABLE\b/gi) || [];
+  const idempotentTableMatches = sql.match(/CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\b/gi) || [];
+  assert.equal(createTableMatches.length, 2);
+  assert.equal(idempotentTableMatches.length, 2);
+
+  const createIndexMatches = sql.match(/CREATE\s+(?:UNIQUE\s+)?INDEX\b/gi) || [];
+  const idempotentIndexMatches = sql.match(/CREATE\s+(?:UNIQUE\s+)?INDEX\s+IF\s+NOT\s+EXISTS\b/gi) || [];
+  assert.ok(createIndexMatches.length >= 6, 'Expected at least 6 indexes in migration 003');
+  assert.equal(createIndexMatches.length, idempotentIndexMatches.length);
+
+  // Tables, foreign keys, constraints, and GIN indexes
+  assert.match(sql, /CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+project_assets\b/i);
+  assert.match(sql, /CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+project_audit_logs\b/i);
+  assert.match(sql, /project_id\s+VARCHAR\(255\)\s+NOT\s+NULL\s+REFERENCES\s+projects\(id\)\s+ON\s+DELETE\s+CASCADE/i);
+  assert.match(sql, /CHECK\s*\(\s*asset_kind\s+IN\s*\(/i);
+  assert.match(sql, /CHECK\s*\(\s*byte_size\s*>=\s*0\s*\)/i);
+  assert.match(sql, /CHECK\s*\(\s*duration_sec\s*>=\s*0\s*\)/i);
+  assert.match(sql, /CHECK\s*\(\s*proxy_status\s+IN\s*\(/i);
+  assert.match(sql, /CONSTRAINT\s+uq_project_assets_project_storage\s+UNIQUE\s*\(\s*project_id\s*,\s*storage_key\s*\)/i);
+  assert.match(sql, /CHECK\s*\(\s*severity\s+IN\s*\(\s*'info'\s*,\s*'warn'\s*,\s*'error'\s*\)\s*\)/i);
+  assert.match(sql, /ON\s+project_assets\s+USING\s+GIN\s*\(\s*metadata\s*\)/i);
+  assert.match(sql, /ON\s+project_audit_logs\s+USING\s+GIN\s*\(\s*details\s*\)/i);
+});

@@ -951,3 +951,107 @@ test('Gemini thinking-part extraction, wrapped JSON unwrapping & empty-proxy dir
   assert.equal(res.segments[0].text, 'Chào mừng trở lại');
   assert.equal(res.segments[0].translatedText, 'Welcome back');
 });
+
+test('transcribeAudioSmart & translateSubtitlesBatch fast-jump on first 404 and persist workingModels.gemini', async (t) => {
+  const prevStorage = (globalThis as any).localStorage;
+  const prevFetch = globalThis.fetch;
+  const store = new Map<string, string>();
+  (globalThis as any).localStorage = {
+    getItem: (k: string) => store.get(k) ?? null,
+    setItem: (k: string, v: string) => store.set(k, String(v)),
+    removeItem: (k: string) => store.delete(k),
+  };
+  t.after(() => {
+    (globalThis as any).localStorage = prevStorage;
+    globalThis.fetch = prevFetch;
+    clearTranslationCache();
+  });
+
+  // 1. Fresh key with gemini-4-hydrogen (404) -> immediate live discovery -> gemini-2.5-flash succeeds in 2 generateContent calls
+  store.set(
+    'tdo_cut_ai_vault_v1',
+    JSON.stringify({
+      activeProvider: 'gemini',
+      keys: { gemini: 'AQ.FastCaptionKey' },
+      models: { gemini: 'gemini-4-hydrogen' },
+    })
+  );
+
+  const sttUrls: string[] = [];
+  globalThis.fetch = (async (input: any) => {
+    const url = String(input);
+    sttUrls.push(url);
+    if (url === '/api/transcribe') {
+      return new Response(JSON.stringify({ ok: false, error: 'Not Found' }), { status: 404 });
+    }
+    if (url.includes('/v1beta/models?key=AQ.FastCaptionKey')) {
+      return new Response(
+        JSON.stringify({
+          models: [
+            { name: 'models/gemini-2.5-flash', supportedGenerationMethods: ['generateContent'] },
+            { name: 'models/gemini-2.5-flash-lite', supportedGenerationMethods: ['generateContent'] },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (url.includes('models/gemini-2.5-flash:generateContent')) {
+      return new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              content: {
+                parts: [{ text: JSON.stringify([{ startTime: 0.1, duration: 2.0, text: 'Phụ đề siêu nhanh' }]) }],
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    return new Response(JSON.stringify({ error: { message: 'Model not found' } }), { status: 404 });
+  }) as typeof fetch;
+
+  const pcm = new Float32Array(16000 * 2);
+  for (let i = 0; i < pcm.length; i++) pcm[i] = 0.12 * Math.sin(i * 0.05);
+  const sttRes = await transcribeAudioSmart(pcm, 0, {
+    language: 'vi',
+    engineMode: 'cloud',
+    bilingual: false,
+  });
+  assert.equal(sttRes.segments[0].text, 'Phụ đề siêu nhanh');
+  assert.ok(sttRes.engineUsed.includes('gemini-2.5-flash'));
+
+  const sttGenCalls = sttUrls.filter((u) => u.includes(':generateContent'));
+  assert.equal(sttGenCalls.length, 2, `Expected fast jump (2 generateContent calls), got ${sttGenCalls.length}`);
+  assert.ok(!sttUrls.some((u) => u.includes('gemini-4-neon') || u.includes('gemini-3.8-flash')));
+
+  // Vault now has workingModels.gemini === 'gemini-2.5-flash' while keeping models.gemini sticky
+  const persistedRaw = JSON.parse(store.get('tdo_cut_ai_vault_v1') || '{}');
+  assert.equal(persistedRaw.models.gemini, 'gemini-4-hydrogen');
+  assert.equal(persistedRaw.workingModels.gemini, 'gemini-2.5-flash');
+  assert.deepEqual(persistedRaw.discoveredGeminiModels, ['gemini-2.5-flash', 'gemini-2.5-flash-lite']);
+
+  // 2. Subsequent translateSubtitlesBatch jumps straight from gemini-4-hydrogen (404) -> persisted workingModels.gemini (200) without re-fetching /v1beta/models
+  clearTranslationCache();
+  const trUrls: string[] = [];
+  globalThis.fetch = (async (input: any) => {
+    const url = String(input);
+    trUrls.push(url);
+    if (url.includes('models/gemini-2.5-flash:generateContent')) {
+      return new Response(
+        JSON.stringify({
+          candidates: [{ content: { parts: [{ text: JSON.stringify(['Super fast captions']) }] } }],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    return new Response(JSON.stringify({ error: { message: 'Model not found' } }), { status: 404 });
+  }) as typeof fetch;
+
+  const trOut = await translateSubtitlesBatch(['Phụ đề siêu nhanh'], 'en', 'vi');
+  assert.deepEqual(trOut, ['Super fast captions']);
+  assert.equal(trUrls.filter((u) => u.includes(':generateContent')).length, 2);
+  assert.ok(!trUrls.some((u) => u.includes('/v1beta/models?key=')));
+  assert.ok(!trUrls.some((u) => u.includes('gemini-4-neon') || u.includes('gemini-3.8-flash')));
+});

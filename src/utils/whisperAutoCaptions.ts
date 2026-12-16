@@ -8,6 +8,7 @@ import {
   GEMINI_MODEL_CASCADE,
   loadAiVaultConfig,
   normalizeGeminiModelId,
+  persistGeminiRuntimeDiscovery,
   type AiProviderId,
 } from './aiAgentEngine';
 
@@ -1486,7 +1487,7 @@ async function discoverLiveGeminiCaptionModels(apiKey: string): Promise<string[]
       `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(apiKey)}`,
       {
         method: 'GET',
-        signal: AbortSignal.timeout(10000),
+        signal: AbortSignal.timeout(4000),
       }
     );
     if (!resp.ok) return [];
@@ -1501,7 +1502,7 @@ async function discoverLiveGeminiCaptionModels(apiKey: string): Promise<string[]
       const id = String(item?.name || '').trim().replace(/^models\//i, '');
       if (!id || !/^gemini/i.test(id)) continue;
       if (!/(flash|pro)/i.test(id)) continue;
-      if (/embedding|embed|imagen|tts|aqa|image-generation|veo|lyria|native-audio/i.test(id)) {
+      if (/embedding|embed|imagen|tts|aqa|image-generation|veo|lyria|native-audio|-image(?:$|[-_])/i.test(id)) {
         continue;
       }
       if (isRetiredGeminiModelId(id)) continue;
@@ -1531,7 +1532,11 @@ async function discoverLiveGeminiCaptionModels(apiKey: string): Promise<string[]
       return score;
     };
 
-    return Array.from(new Set(candidates)).sort((a, b) => scoreModel(a) - scoreModel(b));
+    const sorted = Array.from(new Set(candidates)).sort((a, b) => scoreModel(a) - scoreModel(b));
+    if (sorted.length > 0) {
+      persistGeminiRuntimeDiscovery(apiKey, undefined, sorted);
+    }
+    return sorted;
   } catch {
     return [];
   }
@@ -1542,58 +1547,122 @@ async function fetchGeminiGenerateContentWithCascade(options: {
   primaryModel?: string;
   body: Record<string, unknown>;
   timeoutMs: number;
+  probeTimeoutMs?: number;
 }): Promise<{ model: string; json: any }> {
+  const vault = loadAiVaultConfig();
+  const vaultMatchesKey = (vault.keys?.gemini || '').trim() === options.apiKey.trim();
+  const knownWorking = vaultMatchesKey ? normalizeGeminiCaptionModelId(vault.workingModels?.gemini) : '';
+  const vaultDiscovered =
+    vaultMatchesKey && Array.isArray(vault.discoveredGeminiModels)
+      ? vault.discoveredGeminiModels
+          .map((m) => normalizeGeminiCaptionModelId(m))
+          .filter((m) => Boolean(m) && !isRetiredGeminiModelId(m))
+      : [];
+  const verifiedSet = new Set<string>([knownWorking, ...vaultDiscovered].filter(Boolean));
+
+  const primary = normalizeGeminiCaptionModelId(options.primaryModel) || DEFAULT_GEMINI_CAPTION_MODEL;
   const staticModels = buildGeminiModelTryList(options.primaryModel);
+  const probeMs = options.probeTimeoutMs ?? 6000;
+
   const tried = new Set<string>();
   let primaryError: string | null = null;
   let lastError = 'Gemini request failed';
   let saw404 = false;
+  let consecutiveTimeouts = 0;
+  let liveDiscoveredModels: string[] = [...vaultDiscovered];
 
   const tryModels = async (
-    candidateModels: string[]
+    candidateModels: string[],
+    reqTimeoutMs: number
   ): Promise<{ model: string; json: any } | null> => {
     for (const modelId of candidateModels) {
       if (!modelId || tried.has(modelId)) continue;
+      if (consecutiveTimeouts >= 2) break;
       tried.add(modelId);
-      const resp = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
-          modelId
-        )}:generateContent?key=${encodeURIComponent(options.apiKey)}`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(options.body),
-          signal: AbortSignal.timeout(options.timeoutMs),
-        }
-      );
+      try {
+        const resp = await fetch(
+          `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
+            modelId
+          )}:generateContent?key=${encodeURIComponent(options.apiKey)}`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(options.body),
+            signal: AbortSignal.timeout(reqTimeoutMs),
+          }
+        );
 
-      const json: any = await resp.json().catch(() => null);
-      if (!resp.ok) {
-        const msg = json?.error?.message || `Gemini HTTP ${resp.status}`;
+        const json: any = await resp.json().catch(() => null);
+        consecutiveTimeouts = 0;
+        if (!resp.ok) {
+          const msg = json?.error?.message || `Gemini HTTP ${resp.status}`;
+          const errText = `${modelId}: ${msg}`;
+          if (!primaryError) primaryError = errText;
+          lastError = errText;
+          if (resp.status === 404) saw404 = true;
+          if (resp.status === 404 || resp.status === 429 || resp.status === 503) {
+            continue;
+          }
+          throw new Error(primaryError || lastError);
+        }
+
+        persistGeminiRuntimeDiscovery(
+          options.apiKey,
+          modelId,
+          liveDiscoveredModels.length > 0 ? liveDiscoveredModels : [modelId]
+        );
+        return { model: modelId, json };
+      } catch (err: any) {
+        const msg = err?.message || 'Gemini timeout';
+        if (err instanceof Error && msg.startsWith(`${modelId}:`)) {
+          throw err;
+        }
         const errText = `${modelId}: ${msg}`;
         if (!primaryError) primaryError = errText;
         lastError = errText;
-        if (resp.status === 404) saw404 = true;
-        if (resp.status === 404 || resp.status === 429 || resp.status === 503) {
+        if (/timed out|abort|timeout/i.test(msg)) {
+          consecutiveTimeouts++;
           continue;
         }
-        throw new Error(primaryError || lastError);
+        throw err;
       }
-
-      return { model: modelId, json };
     }
     return null;
   };
 
-  const staticHit = await tryModels(staticModels);
-  if (staticHit) return staticHit;
+  // 1. Try selected model first (fast probe timeout if unverified, full timeout if verified)
+  const primaryTimeout = verifiedSet.has(primary)
+    ? options.timeoutMs
+    : verifiedSet.size > 0
+    ? probeMs
+    : Math.min(options.timeoutMs, Math.max(probeMs, options.timeoutMs >= 30000 ? 12000 : probeMs));
+  const primaryHit = await tryModels([primary], primaryTimeout);
+  if (primaryHit) return primaryHit;
 
-  if (saw404) {
-    const liveModels = await discoverLiveGeminiCaptionModels(options.apiKey);
-    const rescueModels = liveModels.filter((m) => !tried.has(m));
-    const rescueHit = await tryModels(rescueModels);
-    if (rescueHit) return rescueHit;
+  // 2. Immediately jump to persisted workingModels.gemini & vault-discovered models before dead preview IDs
+  const priorityVerified = Array.from(
+    new Set([...(knownWorking ? [knownWorking] : []), ...vaultDiscovered.slice(0, 4)])
+  ).filter((m) => Boolean(m) && !tried.has(m));
+  if (priorityVerified.length > 0) {
+    const verifiedHit = await tryModels(priorityVerified, options.timeoutMs);
+    if (verifiedHit) return verifiedHit;
   }
+
+  // 3. On 404/timeout, immediately discover real key-supported models (4000ms) instead of probing 7+ dead preview IDs
+  if ((saw404 || consecutiveTimeouts > 0) && consecutiveTimeouts < 2) {
+    const liveModels = await discoverLiveGeminiCaptionModels(options.apiKey);
+    if (liveModels.length > 0) {
+      liveDiscoveredModels = Array.from(new Set([...liveModels, ...liveDiscoveredModels]));
+      const rescueModels = liveModels.filter((m) => !tried.has(m)).slice(0, 4);
+      const rescueHit = await tryModels(rescueModels, options.timeoutMs);
+      if (rescueHit) return rescueHit;
+    }
+  }
+
+  // 4. Static cascade fallback with fast probe timeout (6000ms)
+  const remainingStatic = staticModels.filter((m) => !tried.has(m));
+  const staticHit = await tryModels(remainingStatic, probeMs);
+  if (staticHit) return staticHit;
 
   throw new Error(
     primaryError && lastError && primaryError !== lastError
@@ -1800,7 +1869,18 @@ export async function transcribeAudioSmart(
           const chunkSamples = CLOUD_CHUNK_SEC * 16000;
           const totalChunks = Math.max(1, Math.ceil(audio16k.length / chunkSamples));
           const allSegs: TranscribedSubtitleSegment[] = [];
-          let activeModel = cred?.model || '';
+          const vaultSnapshot = cred?.provider === 'gemini' ? loadAiVaultConfig() : null;
+          const verifiedWorkingGemini =
+            cred?.provider === 'gemini' &&
+            vaultSnapshot &&
+            (vaultSnapshot.keys?.gemini || '').trim() === cred.apiKey &&
+            vaultSnapshot.workingModels?.gemini &&
+            Array.isArray(vaultSnapshot.discoveredGeminiModels) &&
+            vaultSnapshot.discoveredGeminiModels.length > 0 &&
+            !vaultSnapshot.discoveredGeminiModels.includes(cred.model)
+              ? normalizeGeminiCaptionModelId(vaultSnapshot.workingModels.gemini)
+              : '';
+          let activeModel = verifiedWorkingGemini || cred?.model || '';
           let preferDirectGemini = false;
 
           for (let ci = 0; ci < totalChunks; ci++) {
@@ -2395,6 +2475,7 @@ export async function translateSubtitlesBatch(
             apiKey: effectiveKey,
             primaryModel: activeGeminiModel,
             timeoutMs: 20000,
+            probeTimeoutMs: 6000,
             body: {
               contents: [{ role: 'user', parts: [{ text: `${systemPrompt}\n\n${numbered}` }] }],
               generationConfig: { temperature: 0.15, responseMimeType: 'application/json' },

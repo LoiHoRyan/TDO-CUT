@@ -6530,7 +6530,9 @@ export function computeSequenceDiagnostics(clips: TimelineClip[]): SequenceDiagn
   let totalDurationSec = 0;
 
   for (const clip of clips) {
-    totalDurationSec = Math.max(totalDurationSec, clip.startTime + clip.duration);
+    if (!clip.disabled) {
+      totalDurationSec = Math.max(totalDurationSec, clip.startTime + clip.duration);
+    }
     if (clip.muted) mutedClipCount++;
     if (clip.disabled) disabledClipCount++;
     if (clip.trackIndex === 0) {
@@ -7247,6 +7249,67 @@ export function computeFitTimelineZoomPps(
   if (totalDur <= 0.1) return 28;
   const safeAvail = Math.max(120, availableWidthPx - 24);
   return clampTimelineZoom(safeAvail / (totalDur * 1.04));
+}
+
+/**
+ * Computes active timeline duration in seconds (ignoring disabled clips).
+ * Falls back to `fallbackDurationSec` when `clips` is empty (e.g. summary-only project records).
+ */
+export function computeActiveTimelineDurationSec(
+  clips: Array<Pick<TimelineClip, 'startTime' | 'duration' | 'disabled'>>,
+  fallbackDurationSec: number = 0
+): number {
+  if (!clips || clips.length === 0) {
+    return Number.isFinite(fallbackDurationSec) ? Math.max(0, Number(fallbackDurationSec.toFixed(2))) : 0;
+  }
+  const maxEnd = clips.reduce((acc, c) => {
+    if (c.disabled) return acc;
+    return Math.max(acc, (c.startTime || 0) + (c.duration || 0));
+  }, 0);
+  return Number(Math.max(0, maxEnd).toFixed(2));
+}
+
+/**
+ * Formats duration into human-friendly units:
+ * - < 60s: seconds (`32 giây` / `32.5 giây`)
+ * - 60s..3599s: minutes & seconds (`2 phút 15 giây`, `5 phút`)
+ * - >= 3600s: hours, minutes & seconds (`1 tiếng`, `1 tiếng 5 phút`)
+ */
+export function formatHumanDuration(
+  totalSec: number,
+  language: 'vi' | 'en' = 'vi'
+): string {
+  const isEn = language === 'en';
+  if (!Number.isFinite(totalSec) || totalSec <= 0) {
+    return isEn ? '0s' : '0 giây';
+  }
+  if (totalSec < 60) {
+    const cleanSec = Number(totalSec.toFixed(1));
+    const display = Number.isInteger(cleanSec) ? String(cleanSec) : cleanSec.toFixed(1);
+    return isEn ? `${display}s` : `${display} giây`;
+  }
+  const rounded = Math.round(totalSec);
+  if (rounded < 3600) {
+    const mins = Math.floor(rounded / 60);
+    const secs = rounded % 60;
+    if (isEn) {
+      return secs > 0 ? `${mins}m ${secs}s` : `${mins}m`;
+    }
+    return secs > 0 ? `${mins} phút ${secs} giây` : `${mins} phút`;
+  }
+  const hours = Math.floor(rounded / 3600);
+  const mins = Math.floor((rounded % 3600) / 60);
+  const secs = rounded % 60;
+  if (isEn) {
+    const parts = [`${hours}h`];
+    if (mins > 0) parts.push(`${mins}m`);
+    if (secs > 0) parts.push(`${secs}s`);
+    return parts.join(' ');
+  }
+  const parts = [`${hours} tiếng`];
+  if (mins > 0) parts.push(`${mins} phút`);
+  if (secs > 0) parts.push(`${secs} giây`);
+  return parts.join(' ');
 }
 
 

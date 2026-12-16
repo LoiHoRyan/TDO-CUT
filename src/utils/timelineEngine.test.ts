@@ -43,6 +43,8 @@ import {
   parseTdoCutProject,
   getStudioTranslations,
   translateViToEnText,
+  computeActiveTimelineDurationSec,
+  formatHumanDuration,
   resolveMediaClipDuration,
   canUseDirectStreamCopyForExport,
   patchMediaRecorderBufferDuration,
@@ -2847,4 +2849,23 @@ test('resolveHoldLastFrameClipAtPlayhead holds final frame at timeline end bound
 
   // Far past the end -> no clip held
   assert.equal(resolveHoldLastFrameClipAtPlayhead(clips, 12.5).videoClip, undefined);
+});
+
+test('computeActiveTimelineDurationSec excludes disabled clips and formatHumanDuration formats sec/min/hour cleanly', () => {
+  const clips: TimelineClip[] = [
+    createDefaultClip({ id: 'a1', name: 'Active', trackIndex: 0, startTime: 0, duration: 45 }),
+    createDefaultClip({ id: 'd1', name: 'DisabledTail', trackIndex: 0, startTime: 45, duration: 120, disabled: true }),
+  ];
+  assert.equal(computeActiveTimelineDurationSec(clips), 45);
+  assert.equal(computeActiveTimelineDurationSec([], 185), 185);
+
+  assert.equal(formatHumanDuration(0, 'vi'), '0 giây');
+  assert.equal(formatHumanDuration(42, 'vi'), '42 giây');
+  assert.equal(formatHumanDuration(32.5, 'vi'), '32.5 giây');
+  assert.equal(formatHumanDuration(60, 'vi'), '1 phút');
+  assert.equal(formatHumanDuration(135, 'vi'), '2 phút 15 giây');
+  assert.equal(formatHumanDuration(3600, 'vi'), '1 tiếng');
+  assert.equal(formatHumanDuration(3665, 'vi'), '1 tiếng 1 phút 5 giây');
+  assert.equal(formatHumanDuration(3600, 'en'), '1h');
+  assert.equal(formatHumanDuration(135, 'en'), '2m 15s');
 });

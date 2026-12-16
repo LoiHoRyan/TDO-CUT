@@ -43,6 +43,8 @@ import {
   getProjectInstallDir,
   setProjectInstallDir,
   serializeTdoCutProject,
+  computeActiveTimelineDurationSec,
+  formatHumanDuration,
 } from '../utils/timelineEngine';
 import {
   getLocalCacheStats,
@@ -913,7 +915,7 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                       : 'bg-[#181A22] border-white/5'
                   }`}>
                     <div className={`text-[11px] ${themeMode === 'light' ? 'text-[#475569]' : 'text-[#9CA3AF]'}`}>
-                      {isEn ? tpl.categoryEn : tpl.categoryVi} · {tpl.clipsCount} clips · {tpl.durationSec}s
+                      {isEn ? tpl.categoryEn : tpl.categoryVi} · {tpl.clipsCount} clips · {formatHumanDuration(tpl.durationSec, language)}
                     </div>
                     <button
                       type="button"
@@ -1678,9 +1680,9 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
               }
             >
               {visibleProjects.map((proj) => {
-                const dur = proj.clips.reduce(
-                  (acc, c) => Math.max(acc, c.startTime + c.duration),
-                  0
+                const dur = computeActiveTimelineDurationSec(
+                  proj.clips,
+                  (proj as { durationSec?: number }).durationSec ?? 0
                 );
                 const isCloud = cloudSyncedIds.includes(proj.id);
                 const syncError = projectSyncErrors[proj.id];
@@ -1797,8 +1799,8 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                       <div className={`flex items-center justify-between text-[11px] font-mono ${
                         themeMode === 'light' ? 'text-[#334155] font-semibold' : 'text-white/90'
                       }`}>
-                        <span>{proj.clips.filter((c) => c.trackIndex === 0).length} clips</span>
-                        <span>{dur.toFixed(1)}s</span>
+                        <span>{proj.clips.filter((c) => c.trackIndex === 0 && !c.disabled).length} clips</span>
+                        <span>{formatHumanDuration(dur, language)}</span>
                       </div>
                     </div>
 

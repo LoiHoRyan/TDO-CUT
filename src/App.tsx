@@ -106,6 +106,8 @@ import {
   getResourceItemsInMarqueeRect,
   stepTimelineZoom,
   resolveZoneSelectAll,
+  computeActiveTimelineDurationSec,
+  formatHumanDuration,
   resolveMediaClipDuration,
   resolveTransitionTargetClip,
   shouldCoalesceUndoCommit,
@@ -1661,7 +1663,7 @@ export default function App() {
   useEffect(() => {
     if (!activeProjectId || !projectName.trim()) return;
     const timer = setTimeout(() => {
-      const dur = clips.reduce((acc, c) => Math.max(acc, c.startTime + c.duration), 0);
+      const dur = computeActiveTimelineDurationSec(clips);
       saveProject({
         id: activeProjectId,
         name: projectName,
@@ -11929,7 +11931,7 @@ export default function App() {
                       </div>
                       <div className="grid grid-cols-2 gap-1 text-[10px] font-mono text-[#9CA3AF]">
                         <span>PIP/Overlay: {sequenceDiagnostics.overlayClipCount}</span>
-                        <span>Thời lượng: {sequenceDiagnostics.totalDurationSec}s</span>
+                        <span>Thời lượng: {formatHumanDuration(sequenceDiagnostics.totalDurationSec, language)}</span>
                         <span>Tắt tiếng: {sequenceDiagnostics.mutedClipCount}</span>
                         <span>Đã vô hiệu: {sequenceDiagnostics.disabledClipCount}</span>
                       </div>

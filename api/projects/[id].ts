@@ -8,6 +8,8 @@ import {
 } from '../_lib/http';
 import {
   deleteProjectFromDb,
+  getProjectAssetsFromDb,
+  getProjectAuditLogsFromDb,
   getProjectByIdFromDb,
   getProjectSnapshotsFromDb,
   saveProjectSnapshotInDb,
@@ -18,8 +20,8 @@ export const config = {
   maxDuration: 15,
 };
 
-function isSnapshotsQuery(req: VercelRequest, urlObj: URL): boolean {
-  const raw = req.query?.snapshots ?? urlObj.searchParams.get('snapshots');
+function isQueryFlag(req: VercelRequest, urlObj: URL, key: string): boolean {
+  const raw = req.query?.[key] ?? urlObj.searchParams.get(key);
   const val = Array.isArray(raw) ? raw[0] : raw;
   return val === '1' || val === 'true';
 }
@@ -34,7 +36,38 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
   }
 
   const urlObj = new URL(req.url || '/', 'http://localhost');
-  if (isSnapshotsQuery(req, urlObj)) {
+  if (isQueryFlag(req, urlObj, 'assets')) {
+    if (req.method === 'GET') {
+      try {
+        const data = await getProjectAssetsFromDb(id);
+        sendJson(res, 200, { ok: true, data, engine: 'postgresql' });
+      } catch (err: unknown) {
+        handleApiError(res, err, 503, 'Database unavailable');
+      }
+      return;
+    }
+    sendJson(res, 405, { ok: false, error: 'Method Not Allowed' });
+    return;
+  }
+
+  if (isQueryFlag(req, urlObj, 'audit')) {
+    if (req.method === 'GET') {
+      try {
+        const rawLimit = req.query?.limit ?? urlObj.searchParams.get('limit');
+        const parsedLimit = Number(Array.isArray(rawLimit) ? rawLimit[0] : rawLimit);
+        const limit = Number.isFinite(parsedLimit) && parsedLimit > 0 ? parsedLimit : 30;
+        const data = await getProjectAuditLogsFromDb(id, limit);
+        sendJson(res, 200, { ok: true, data, engine: 'postgresql' });
+      } catch (err: unknown) {
+        handleApiError(res, err, 503, 'Database unavailable');
+      }
+      return;
+    }
+    sendJson(res, 405, { ok: false, error: 'Method Not Allowed' });
+    return;
+  }
+
+  if (isQueryFlag(req, urlObj, 'snapshots')) {
     if (req.method === 'GET') {
       try {
         const rawLimit = req.query?.limit ?? urlObj.searchParams.get('limit');

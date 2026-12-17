@@ -36,6 +36,36 @@ export interface DbSnapshotRecord {
   createdAt: string;
 }
 
+export interface DbProjectAssetRecord {
+  id: string;
+  projectId: string;
+  assetKind: 'video' | 'audio' | 'image' | 'subtitle' | 'proxy' | 'thumbnail_strip' | 'waveform' | 'lut' | 'other';
+  name: string;
+  storageKey: string;
+  mimeType: string;
+  byteSize: number;
+  durationSec: number;
+  width?: number;
+  height?: number;
+  proxyStatus: 'none' | 'pending' | 'ready' | 'failed';
+  metadata?: Record<string, any>;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface DbAuditLogRecord {
+  id: string;
+  projectId: string;
+  actor: string;
+  action: string;
+  entityType: string;
+  entityId?: string;
+  severity: 'info' | 'warn' | 'error';
+  snapshotVersion?: number;
+  details?: Record<string, any>;
+  createdAt: string;
+}
+
 export interface PostgresStatus {
   connected: boolean;
   configured: boolean;
@@ -381,11 +411,33 @@ function mapProjectRow(r: any): DbProjectRecord {
 }
 
 /**
- * Retrieve All Projects from PostgreSQL
+ * Retrieve Projects from PostgreSQL (optionally scoped by cross-device workspace sync code)
  */
-export async function getAllProjectsFromDb(): Promise<DbProjectRecord[]> {
+export async function getAllProjectsFromDb(workspaceId?: string): Promise<DbProjectRecord[]> {
   const p = await ensureDbReady();
-  const res = await p.query(`
+  const cleanWs = typeof workspaceId === 'string' ? workspaceId.trim() : '';
+  const res = cleanWs
+    ? await p.query(
+        `
+    SELECT
+      id,
+      name,
+      created_at AS "createdAt",
+      updated_at AS "updatedAt",
+      aspect_ratio AS "aspectRatio",
+      duration_sec::float AS "durationSec",
+      clips,
+      metadata,
+      thumbnail_url AS "thumbnailUrl",
+      is_deleted_in_trash AS "isDeletedInTrash",
+      version
+    FROM projects
+    WHERE COALESCE(metadata->>'workspaceId', '') IN ($1, '')
+    ORDER BY updated_at DESC;
+  `,
+        [cleanWs]
+      )
+    : await p.query(`
     SELECT
       id,
       name,
@@ -486,7 +538,17 @@ export async function upsertProjectToDb(proj: DbProjectRecord): Promise<number> 
     ]
   );
 
-  return Number(res.rows[0]?.version ?? initialVersion);
+  const nextVersion = Number(res.rows[0]?.version ?? initialVersion);
+  void syncProjectAssetsFromProjectInDb(proj).catch(() => {});
+  void logProjectAuditInDb({
+    projectId: proj.id,
+    action: 'save',
+    entityType: 'project',
+    entityId: proj.id,
+    snapshotVersion: nextVersion,
+    details: { name: proj.name, clipCount: Array.isArray(proj.clips) ? proj.clips.length : 0 },
+  }).catch(() => {});
+  return nextVersion;
 }
 
 /**
@@ -506,6 +568,12 @@ export async function setProjectTrashStatusInDb(id: string, isDeleted: boolean):
     'UPDATE projects SET is_deleted_in_trash = $2, updated_at = NOW() WHERE id = $1',
     [id, isDeleted]
   );
+  void logProjectAuditInDb({
+    projectId: id,
+    action: isDeleted ? 'trash' : 'restore',
+    entityType: 'project',
+    entityId: id,
+  }).catch(() => {});
 }
 
 /**
@@ -587,6 +655,13 @@ export async function saveProjectSnapshotInDb(snapshot: Omit<DbSnapshotRecord, '
   `,
     [snapshot.id, snapshot.projectId, snapshot.label, snapshot.source, JSON.stringify(snapshot.clips || [])]
   );
+  void logProjectAuditInDb({
+    projectId: snapshot.projectId,
+    action: 'snapshot',
+    entityType: 'snapshot',
+    entityId: snapshot.id,
+    details: { label: snapshot.label, source: snapshot.source },
+  }).catch(() => {});
 }
 
 export async function getProjectSnapshotsFromDb(projectId: string, limit: number = 20): Promise<DbSnapshotRecord[]> {
@@ -613,6 +688,217 @@ export async function getProjectSnapshotsFromDb(projectId: string, limit: number
     label: String(r.label),
     source: String(r.source),
     clips: typeof r.clips === 'string' ? JSON.parse(r.clips) : r.clips || [],
+    createdAt: new Date(r.createdAt).toISOString(),
+  }));
+}
+
+function inferDbAssetKind(clip: any): DbProjectAssetRecord['assetKind'] {
+  if (clip?.subtitleText !== undefined) return 'subtitle';
+  if (clip?.mediaKind === 'audio' || clip?.trackIndex === 1 || clip?.trackIndex === 7) return 'audio';
+  if (clip?.mediaKind === 'image') return 'image';
+  return 'video';
+}
+
+export async function syncProjectAssetsFromProjectInDb(proj: DbProjectRecord): Promise<void> {
+  const p = await ensureDbReady();
+  const clips = Array.isArray(proj.clips) ? proj.clips : [];
+  const seenKeys = new Set<string>();
+  const assetEntries: Array<{
+    id: string;
+    assetKind: DbProjectAssetRecord['assetKind'];
+    name: string;
+    storageKey: string;
+    mimeType: string;
+    byteSize: number;
+    durationSec: number;
+    width: number | null;
+    height: number | null;
+    proxyStatus: DbProjectAssetRecord['proxyStatus'];
+    metadata: Record<string, any>;
+  }> = [];
+
+  for (const c of clips) {
+    if (!c || typeof c !== 'object') continue;
+    const rawKey = String(c.mediaStorageKey || c.filePath || c.mediaUrl || '').trim();
+    if (!rawKey) continue;
+    if (seenKeys.has(rawKey)) continue;
+    seenKeys.add(rawKey);
+    const kind = inferDbAssetKind(c);
+    const portableUrl =
+      typeof c?.metadata?.portableDataUrl === 'string' && c.metadata.portableDataUrl.startsWith('data:')
+        ? c.metadata.portableDataUrl
+        : undefined;
+    assetEntries.push({
+      id: `asset_${proj.id}_${rawKey.replace(/[^a-zA-Z0-9_-]/g, '_').slice(-48)}`,
+      assetKind: kind,
+      name: String(c.name || rawKey).trim() || 'media',
+      storageKey: rawKey,
+      mimeType: String(
+        c?.metadata?.mimeType ||
+          (kind === 'audio' ? 'audio/mpeg' : kind === 'image' ? 'image/png' : 'video/mp4')
+      ),
+      byteSize: Math.max(0, Math.floor(Number(c?.metadata?.byteSize ?? c?.fileSizeBytes ?? 0) || 0)),
+      durationSec: Math.max(0, Number(c.sourceDuration || c.duration || 0) || 0),
+      width: Number(c.mediaWidth) > 0 ? Math.floor(Number(c.mediaWidth)) : null,
+      height: Number(c.mediaHeight) > 0 ? Math.floor(Number(c.mediaHeight)) : null,
+      proxyStatus: portableUrl ? 'ready' : 'none',
+      metadata: {
+        ...(portableUrl ? { portableDataUrl: portableUrl } : {}),
+        trackIndex: c.trackIndex,
+      },
+    });
+  }
+
+  for (const entry of assetEntries) {
+    await p.query(
+      `
+      INSERT INTO project_assets (
+        id, project_id, asset_kind, name, storage_key, mime_type,
+        byte_size, duration_sec, width, height, proxy_status, metadata, updated_at
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::jsonb, NOW())
+      ON CONFLICT (project_id, storage_key) DO UPDATE SET
+        name = EXCLUDED.name,
+        mime_type = EXCLUDED.mime_type,
+        byte_size = GREATEST(project_assets.byte_size, EXCLUDED.byte_size),
+        duration_sec = EXCLUDED.duration_sec,
+        width = COALESCE(EXCLUDED.width, project_assets.width),
+        height = COALESCE(EXCLUDED.height, project_assets.height),
+        proxy_status = CASE WHEN EXCLUDED.proxy_status = 'ready' THEN 'ready' ELSE project_assets.proxy_status END,
+        metadata = project_assets.metadata || EXCLUDED.metadata,
+        updated_at = NOW();
+      `,
+      [
+        entry.id,
+        proj.id,
+        entry.assetKind,
+        entry.name.slice(0, 255),
+        entry.storageKey,
+        entry.mimeType.slice(0, 128),
+        entry.byteSize,
+        entry.durationSec,
+        entry.width,
+        entry.height,
+        entry.proxyStatus,
+        JSON.stringify(entry.metadata),
+      ]
+    );
+  }
+
+  if (seenKeys.size > 0) {
+    await p.query(
+      `DELETE FROM project_assets WHERE project_id = $1 AND NOT (storage_key = ANY($2::text[]))`,
+      [proj.id, Array.from(seenKeys)]
+    );
+  }
+}
+
+export async function getProjectAssetsFromDb(projectId: string): Promise<DbProjectAssetRecord[]> {
+  const p = await ensureDbReady();
+  const res = await p.query(
+    `
+    SELECT
+      id,
+      project_id AS "projectId",
+      asset_kind AS "assetKind",
+      name,
+      storage_key AS "storageKey",
+      mime_type AS "mimeType",
+      byte_size::float AS "byteSize",
+      duration_sec::float AS "durationSec",
+      width,
+      height,
+      proxy_status AS "proxyStatus",
+      metadata,
+      created_at AS "createdAt",
+      updated_at AS "updatedAt"
+    FROM project_assets
+    WHERE project_id = $1
+    ORDER BY created_at DESC;
+  `,
+    [projectId]
+  );
+  return res.rows.map((r) => ({
+    id: String(r.id),
+    projectId: String(r.projectId),
+    assetKind: r.assetKind,
+    name: String(r.name),
+    storageKey: String(r.storageKey),
+    mimeType: String(r.mimeType),
+    byteSize: Number(r.byteSize || 0),
+    durationSec: Number(r.durationSec || 0),
+    width: r.width ? Number(r.width) : undefined,
+    height: r.height ? Number(r.height) : undefined,
+    proxyStatus: r.proxyStatus,
+    metadata: typeof r.metadata === 'string' ? JSON.parse(r.metadata) : r.metadata || {},
+    createdAt: new Date(r.createdAt).toISOString(),
+    updatedAt: new Date(r.updatedAt).toISOString(),
+  }));
+}
+
+export async function logProjectAuditInDb(entry: {
+  projectId: string;
+  actor?: string;
+  action: string;
+  entityType?: string;
+  entityId?: string;
+  severity?: 'info' | 'warn' | 'error';
+  snapshotVersion?: number;
+  details?: Record<string, any>;
+}): Promise<void> {
+  const p = await ensureDbReady();
+  const id = `audit_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+  await p.query(
+    `
+    INSERT INTO project_audit_logs (
+      id, project_id, actor, action, entity_type, entity_id, severity, snapshot_version, details
+    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb);
+  `,
+    [
+      id,
+      entry.projectId,
+      String(entry.actor || 'studio_user').slice(0, 128),
+      String(entry.action || 'update').slice(0, 64),
+      String(entry.entityType || 'timeline').slice(0, 64),
+      entry.entityId ? String(entry.entityId).slice(0, 255) : null,
+      entry.severity || 'info',
+      entry.snapshotVersion ?? null,
+      JSON.stringify(entry.details || {}),
+    ]
+  );
+}
+
+export async function getProjectAuditLogsFromDb(projectId: string, limit: number = 30): Promise<DbAuditLogRecord[]> {
+  const p = await ensureDbReady();
+  const res = await p.query(
+    `
+    SELECT
+      id,
+      project_id AS "projectId",
+      actor,
+      action,
+      entity_type AS "entityType",
+      entity_id AS "entityId",
+      severity,
+      snapshot_version AS "snapshotVersion",
+      details,
+      created_at AS "createdAt"
+    FROM project_audit_logs
+    WHERE project_id = $1
+    ORDER BY created_at DESC
+    LIMIT $2;
+  `,
+    [projectId, Math.max(1, Math.min(100, limit))]
+  );
+  return res.rows.map((r) => ({
+    id: String(r.id),
+    projectId: String(r.projectId),
+    actor: String(r.actor),
+    action: String(r.action),
+    entityType: String(r.entityType),
+    entityId: r.entityId ? String(r.entityId) : undefined,
+    severity: r.severity,
+    snapshotVersion: r.snapshotVersion ? Number(r.snapshotVersion) : undefined,
+    details: typeof r.details === 'string' ? JSON.parse(r.details) : r.details || {},
     createdAt: new Date(r.createdAt).toISOString(),
   }));
 }

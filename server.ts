@@ -23,6 +23,8 @@ import {
   upsertSettingToDb,
   saveProjectSnapshotInDb,
   getProjectSnapshotsFromDb,
+  getProjectAssetsFromDb,
+  getProjectAuditLogsFromDb,
 } from './src/server/db';
 import ttsHandler from './api/tts';
 import aiProxyHandler from './api/ai-proxy';
@@ -483,18 +485,34 @@ async function startServer() {
   });
 
   // GET All Projects from PostgreSQL
-  app.get('/api/projects', async (_req: express.Request, res: express.Response) => {
+  app.get('/api/projects', async (req: express.Request, res: express.Response) => {
     try {
-      const projects = await getAllProjectsFromDb();
+      const rawWs =
+        typeof req.query?.workspaceId === 'string'
+          ? req.query.workspaceId
+          : typeof req.headers?.['x-tdocut-workspace'] === 'string'
+          ? req.headers['x-tdocut-workspace']
+          : '';
+      const projects = await getAllProjectsFromDb(rawWs.trim() || undefined);
       res.json({ ok: true, data: projects, engine: 'postgresql' });
     } catch (err: any) {
       sendDbRouteError(res, err, 503);
     }
   });
 
-  // GET Single Project by ID (also supports ?snapshots=1 parity with Vercel)
+  // GET Single Project by ID (supports ?snapshots=1, ?assets=1, ?audit=1 parity with Vercel)
   app.get('/api/projects/:id', async (req: express.Request, res: express.Response) => {
     try {
+      if (req.query.assets === '1' || req.query.assets === 'true') {
+        const data = await getProjectAssetsFromDb(req.params.id);
+        return res.json({ ok: true, data, engine: 'postgresql' });
+      }
+      if (req.query.audit === '1' || req.query.audit === 'true') {
+        const parsedLimit = Number(req.query.limit);
+        const limit = Number.isFinite(parsedLimit) && parsedLimit > 0 ? parsedLimit : 30;
+        const data = await getProjectAuditLogsFromDb(req.params.id, limit);
+        return res.json({ ok: true, data, engine: 'postgresql' });
+      }
       if (req.query.snapshots === '1' || req.query.snapshots === 'true') {
         const parsedLimit = Number(req.query.limit);
         const limit = Number.isFinite(parsedLimit) && parsedLimit > 0 ? parsedLimit : 20;

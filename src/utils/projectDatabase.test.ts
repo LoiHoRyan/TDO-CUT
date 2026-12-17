@@ -3,9 +3,15 @@ import assert from 'node:assert/strict';
 import { createDefaultClip } from './timelineEngine.ts';
 import {
   getBrowserStorageEstimate,
+  getWorkspaceSyncId,
+  setWorkspaceSyncId,
+  inspectMissingProjectMedia,
+  relinkProjectMediaFiles,
   parseProjectBackup,
   sanitizeProjectForLocalStorageFallback,
   serializeProjectBackup,
+  syncLocalProjectsToPostgres,
+  resetPostgresAvailability,
   type StoredProject,
 } from './projectDatabase.ts';
 
@@ -136,6 +142,112 @@ test('getBrowserStorageEstimate safely computes usageMb and handles missing/fail
       Object.defineProperty(globalThis, 'navigator', origDesc);
     } else {
       delete (globalThis as Record<string, unknown>).navigator;
+    }
+  }
+});
+
+test('workspace sync ID sanitizes input and inspectMissingProjectMedia detects heavy orphaned blobs', async () => {
+  const store = new Map<string, string>();
+  const origDesc = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    value: {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        store.set(k, v);
+      },
+      removeItem: (k: string) => store.delete(k),
+    },
+  });
+
+  try {
+    const clean = setWorkspaceSyncId('  team workspace@2026!!  ');
+    assert.equal(clean, 'teamworkspace2026');
+    assert.equal(getWorkspaceSyncId(), 'teamworkspace2026');
+
+    const clips = [
+      createDefaultClip({
+        id: 'c_heavy_missing',
+        name: 'camera_4k.mp4',
+        trackIndex: 0,
+        startTime: 0,
+        duration: 8,
+        mediaUrl: 'blob:https://example.com/1234',
+        mediaStorageKey: 'media_blob_1',
+      }),
+      createDefaultClip({
+        id: 'c_portable_ok',
+        name: 'overlay.png',
+        trackIndex: 3,
+        startTime: 0,
+        duration: 4,
+        mediaUrl: 'data:image/png;base64,AAAA',
+      }),
+    ];
+
+    const missing = inspectMissingProjectMedia(clips);
+    assert.equal(missing.length, 1);
+    assert.equal(missing[0].clipId, 'c_heavy_missing');
+
+    const origCreateUrl = URL.createObjectURL;
+    URL.createObjectURL = () => 'blob:mock-relinked-url';
+    try {
+      const res = await relinkProjectMediaFiles(clips, [
+        { name: 'camera_4k.mp4', size: 1024, type: 'video/mp4' } as File,
+      ]);
+      assert.equal(res.relinkedCount, 1);
+      assert.equal(res.clips[0].mediaUrl, 'blob:mock-relinked-url');
+    } finally {
+      URL.createObjectURL = origCreateUrl;
+    }
+
+    // Verify truthful sync counters when backend connects cleanly but POST /api/projects fails
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.includes('/api/db/status')) {
+        return new Response(
+          JSON.stringify({ ok: true, connected: true, engine: 'postgresql', provider: 'neon' }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url.includes('/api/projects') && (!init?.method || init.method === 'GET')) {
+        return new Response(
+          JSON.stringify({ ok: true, data: [] }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response(JSON.stringify({ ok: false }), { status: 500 });
+    }) as typeof fetch;
+    try {
+      resetPostgresAvailability();
+      store.set(
+        'tdo_cut_projects_backup_v1',
+        JSON.stringify([
+          {
+            id: 'p_sync_fail',
+            name: 'Fail Check',
+            createdAt: '2026-12-16T00:00:00.000Z',
+            updatedAt: '2026-12-16T00:00:00.000Z',
+            aspectRatio: '9:16',
+            durationSec: 2,
+            clips: [],
+            version: 1,
+          },
+        ])
+      );
+      const syncRes = await syncLocalProjectsToPostgres();
+      assert.equal(syncRes.uploaded, 0);
+      assert.equal(syncRes.failed, 1);
+    } finally {
+      globalThis.fetch = origFetch;
+      resetPostgresAvailability();
+    }
+  } finally {
+    if (origDesc) {
+      Object.defineProperty(globalThis, 'localStorage', origDesc);
+    } else {
+      delete (globalThis as Record<string, unknown>).localStorage;
     }
   }
 });

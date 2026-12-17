@@ -11,7 +11,14 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
 
   if (req.method === 'GET') {
     try {
-      const projects = await getAllProjectsFromDb();
+      const urlObj = new URL(req.url || '/', 'http://localhost');
+      const headerWs = req.headers?.['x-tdocut-workspace'];
+      const rawWs =
+        req.query?.workspaceId ??
+        urlObj.searchParams.get('workspaceId') ??
+        (Array.isArray(headerWs) ? headerWs[0] : headerWs);
+      const workspaceId = typeof rawWs === 'string' ? rawWs.trim() : undefined;
+      const projects = await getAllProjectsFromDb(workspaceId || undefined);
       sendJson(res, 200, { ok: true, data: projects, engine: 'postgresql' });
     } catch (err: unknown) {
       handleApiError(res, err, 503, 'Database unavailable');

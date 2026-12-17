@@ -47,10 +47,47 @@ const DB_VERSION = 2;
 const MEDIA_STORE_NAME = 'media_blobs';
 const STORE_NAME = 'projects';
 const FALLBACK_KEY = 'tdo_cut_projects_backup_v1';
+const WORKSPACE_SYNC_KEY = 'tdo_cut_workspace_sync_id';
+const MAX_PORTABLE_ASSET_BYTES = 1.5 * 1024 * 1024; // 1.5 MB inline cross-device sync threshold
 
 let dbInstance: IDBDatabase | null = null;
 let postgresApiUnavailable = false;
+let postgresUnavailableAtMs = 0;
 let localServerBackendState: 'unknown' | 'available' | 'unavailable' = 'unknown';
+
+export function resetPostgresAvailability(): void {
+  postgresApiUnavailable = false;
+  postgresUnavailableAtMs = 0;
+}
+
+export function getWorkspaceSyncId(): string {
+  try {
+    if (typeof localStorage === 'undefined') return '';
+    const existing = (localStorage.getItem(WORKSPACE_SYNC_KEY) || '').trim();
+    if (existing) return existing;
+    const generated = `ws_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+    localStorage.setItem(WORKSPACE_SYNC_KEY, generated);
+    return generated;
+  } catch {
+    return '';
+  }
+}
+
+export function setWorkspaceSyncId(nextId: string): string {
+  const clean = String(nextId || '')
+    .trim()
+    .replace(/[^a-zA-Z0-9_-]/g, '')
+    .slice(0, 64);
+  if (!clean) return getWorkspaceSyncId();
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(WORKSPACE_SYNC_KEY, clean);
+    }
+  } catch {
+    // Ignore storage error
+  }
+  return clean;
+}
 
 export function isStaticBrowserDeployment(): boolean {
   if (localServerBackendState === 'available') return false;
@@ -248,24 +285,40 @@ export async function clearMediaBlobCache(): Promise<void> {
 async function fetchApiWithTimeout(
   url: string,
   options: RequestInit = {},
-  timeoutMs: number = 1200
+  timeoutMs: number = 2500,
+  bypassCooldown: boolean = false
 ): Promise<Response | null> {
-  if (postgresApiUnavailable) return null;
+  if (postgresApiUnavailable && !bypassCooldown) {
+    // Cooldown auto-expires after 20s so transient offline blips never brick Cloud DB permanently
+    if (Date.now() - postgresUnavailableAtMs < 20000) {
+      return null;
+    }
+    postgresApiUnavailable = false;
+  }
   const ctrl = new AbortController();
-  const timer = window.setTimeout(() => ctrl.abort(), timeoutMs);
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
   try {
-    const res = await fetch(url, { ...options, signal: ctrl.signal });
+    const wsId = getWorkspaceSyncId();
+    const mergedHeaders = new Headers(options.headers || {});
+    if (wsId && !mergedHeaders.has('x-tdocut-workspace')) {
+      mergedHeaders.set('x-tdocut-workspace', wsId);
+    }
+    const res = await fetch(url, { ...options, headers: mergedHeaders, signal: ctrl.signal });
     const ct = res.headers.get('content-type') || '';
     if (res.status === 404 || res.status === 405 || res.status === 501 || !ct.includes('application/json')) {
       postgresApiUnavailable = true;
+      postgresUnavailableAtMs = Date.now();
       return null;
     }
+    postgresApiUnavailable = false;
+    postgresUnavailableAtMs = 0;
     return res;
   } catch {
     postgresApiUnavailable = true;
+    postgresUnavailableAtMs = Date.now();
     return null;
   } finally {
-    window.clearTimeout(timer);
+    clearTimeout(timer);
   }
 }
 
@@ -364,6 +417,11 @@ export function sanitizeProjectForLocalStorageFallback(project: StoredProject): 
       if (next.thumbnailDataUrl && next.thumbnailDataUrl.startsWith('data:') && next.thumbnailDataUrl.length > 2048) {
         next.thumbnailDataUrl = undefined;
       }
+      const nextAny = next as TimelineClip & { metadata?: Record<string, any> };
+      if (nextAny.metadata && typeof nextAny.metadata.portableDataUrl === 'string') {
+        const { portableDataUrl: _omit, ...restMeta } = nextAny.metadata;
+        nextAny.metadata = restMeta;
+      }
       return next;
     }),
   };
@@ -442,12 +500,13 @@ async function deleteFromIndexedDb(id: string): Promise<void> {
  * Check PostgreSQL Server Database Connection Status
  */
 export async function getPostgresDbStatus(): Promise<DbStatusResponse> {
+  resetPostgresAvailability();
   try {
-    const res = await fetchApiWithTimeout('/api/db/status', {}, 3500);
+    const res = await fetchApiWithTimeout('/api/db/status', {}, 4000, true);
     if (res && res.ok) {
       const json = (await res.json()) as DbStatusResponse;
       if (json.connected) {
-        postgresApiUnavailable = false;
+        resetPostgresAvailability();
       }
       return json;
     }
@@ -463,15 +522,21 @@ export async function getPostgresDbStatus(): Promise<DbStatusResponse> {
   };
 }
 
-export async function syncLocalProjectsToPostgres(): Promise<{ uploaded: number; skipped: number }> {
+export async function syncLocalProjectsToPostgres(): Promise<{
+  uploaded: number;
+  skipped: number;
+  failed: number;
+}> {
   try {
     const status = await getPostgresDbStatus();
-    if (!status.connected) return { uploaded: 0, skipped: 0 };
+    if (!status.connected) return { uploaded: 0, skipped: 0, failed: 0 };
+    const wsId = getWorkspaceSyncId();
+    const projectsUrl = wsId ? `/api/projects?workspaceId=${encodeURIComponent(wsId)}` : '/api/projects';
     const [localList, remoteRes] = await Promise.all([
       getIndexedDbProjects(),
-      fetchApiWithTimeout('/api/projects', {}, 4000),
+      fetchApiWithTimeout(projectsUrl, {}, 5000, true),
     ]);
-    if (!remoteRes || !remoteRes.ok) return { uploaded: 0, skipped: localList.length };
+    if (!remoteRes || !remoteRes.ok) return { uploaded: 0, skipped: 0, failed: localList.length };
     const remoteJson = await remoteRes.json();
     const remoteMap = new Map<string, StoredProject>();
     if (remoteJson?.ok && Array.isArray(remoteJson.data)) {
@@ -481,25 +546,40 @@ export async function syncLocalProjectsToPostgres(): Promise<{ uploaded: number;
     }
     let uploaded = 0;
     let skipped = 0;
+    let failed = 0;
     for (const localProj of localList) {
       const remoteProj = remoteMap.get(localProj.id);
       const localTs = new Date(localProj.updatedAt || 0).getTime();
       const remoteTs = remoteProj ? new Date(remoteProj.updatedAt || 0).getTime() : 0;
       if (!remoteProj || localTs > remoteTs) {
-        const res = await fetchApiWithTimeout('/api/projects', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(sanitizeProjectForLocalStorageFallback(localProj)),
-        }, 4000);
+        const persistedClips = await persistProjectMediaBlobs(localProj.clips);
+        const payload: StoredProject = {
+          ...localProj,
+          clips: persistedClips,
+          metadata: {
+            ...(localProj.metadata || {}),
+            ...(wsId && !localProj.metadata?.workspaceId ? { workspaceId: wsId } : {}),
+          },
+        };
+        const res = await fetchApiWithTimeout(
+          '/api/projects',
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload),
+          },
+          6000,
+          true
+        );
         if (res && res.ok) uploaded++;
-        else skipped++;
+        else failed++;
       } else {
         skipped++;
       }
     }
-    return { uploaded, skipped };
+    return { uploaded, skipped, failed };
   } catch {
-    return { uploaded: 0, skipped: 0 };
+    return { uploaded: 0, skipped: 0, failed: 1 };
   }
 }
 
@@ -582,24 +662,39 @@ export async function loadStudioSetting<T = any>(key: string): Promise<T | null>
  * Load all projects (PostgreSQL primary -> IndexedDB cache fallback)
  */
 export async function getAllProjects(): Promise<StoredProject[]> {
+  const localList = await getIndexedDbProjects();
+  const localById = new Map(localList.map((p) => [p.id, p]));
   try {
-    const res = await fetchApiWithTimeout('/api/projects');
+    const wsId = getWorkspaceSyncId();
+    const url = wsId ? `/api/projects?workspaceId=${encodeURIComponent(wsId)}` : '/api/projects';
+    const res = await fetchApiWithTimeout(url, {}, 3500);
     if (res && res.ok) {
       const json = await res.json();
       if (json.ok && Array.isArray(json.data)) {
-        const list = validateStoredProjectList(json.data);
-        // Keep local cache up to date
-        for (const proj of list) {
-          saveToIndexedDb(proj).catch(() => {});
+        const remoteList = validateStoredProjectList(json.data);
+        const mergedMap = new Map<string, StoredProject>();
+        for (const lp of localList) {
+          mergedMap.set(lp.id, lp);
         }
-        return list;
+        for (const remoteProj of remoteList) {
+          const localMatch = localById.get(remoteProj.id);
+          const remoteTs = new Date(remoteProj.updatedAt || 0).getTime();
+          const localTs = localMatch ? new Date(localMatch.updatedAt || 0).getTime() : 0;
+          if (!localMatch || remoteTs >= localTs) {
+            mergedMap.set(remoteProj.id, remoteProj);
+            saveToIndexedDb(remoteProj).catch(() => {});
+          }
+        }
+        return Array.from(mergedMap.values()).sort(
+          (a, b) => new Date(b.updatedAt || 0).getTime() - new Date(a.updatedAt || 0).getTime()
+        );
       }
     }
   } catch {
     // API offline, fall through to cache
   }
 
-  return getIndexedDbProjects();
+  return localList;
 }
 
 /**
@@ -648,37 +743,81 @@ export function invalidateRestoredBlobUrls(revokedUrls: string[]): void {
   }
 }
 
+function blobToDataUrl(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(reader.error || new Error('FileReader failed'));
+    reader.readAsDataURL(blob);
+  });
+}
+
 export async function persistProjectMediaBlobs(clips: TimelineClip[]): Promise<TimelineClip[]> {
   if (typeof window === 'undefined' || !window.indexedDB) return clips;
   try {
     const db = await getDB();
     const updated: TimelineClip[] = [];
     for (const c of clips) {
+      const anyClip = c as TimelineClip & { metadata?: Record<string, any> };
       if (c.mediaUrl && c.mediaUrl.startsWith('blob:')) {
         const key = c.mediaStorageKey || `media_${c.id}`;
         let storedSuccessfully = savedMediaUrlKeys.get(key) === c.mediaUrl;
-        if (!storedSuccessfully) {
+        let fetchedBlob: Blob | null = null;
+        if (!storedSuccessfully || !anyClip.metadata?.portableDataUrl) {
           try {
             const resp = await fetch(c.mediaUrl);
-            const blob = await resp.blob();
-            storedSuccessfully = await runIdbTransactionSafely<IDBValidKey>({
-              db,
-              storeName: MEDIA_STORE_NAME,
-              mode: 'readwrite',
-              onInvalidState: resetDbOnInvalidState,
-              execute: (store) => store.put({ key, blob }),
-            })
-              .then(() => true)
-              .catch(() => false);
-            if (storedSuccessfully) {
-              savedMediaUrlKeys.set(key, c.mediaUrl);
-              restoredBlobUrlCache.set(key, c.mediaUrl);
+            fetchedBlob = await resp.blob();
+            if (!storedSuccessfully) {
+              storedSuccessfully = await runIdbTransactionSafely<IDBValidKey>({
+                db,
+                storeName: MEDIA_STORE_NAME,
+                mode: 'readwrite',
+                onInvalidState: resetDbOnInvalidState,
+                execute: (store) => store.put({ key, blob: fetchedBlob }),
+              })
+                .then(() => true)
+                .catch(() => false);
+              if (storedSuccessfully) {
+                savedMediaUrlKeys.set(key, c.mediaUrl);
+                restoredBlobUrlCache.set(key, c.mediaUrl);
+              }
             }
           } catch {
             storedSuccessfully = false;
           }
         }
-        updated.push(storedSuccessfully ? { ...c, mediaStorageKey: key } : c);
+        let nextMeta = anyClip.metadata ? { ...anyClip.metadata } : undefined;
+        if (fetchedBlob) {
+          nextMeta = {
+            ...(nextMeta || {}),
+            byteSize: fetchedBlob.size,
+            mimeType: fetchedBlob.type || nextMeta?.mimeType || 'application/octet-stream',
+          };
+          if (fetchedBlob.size > 0 && fetchedBlob.size <= MAX_PORTABLE_ASSET_BYTES && !nextMeta.portableDataUrl) {
+            try {
+              nextMeta.portableDataUrl = await blobToDataUrl(fetchedBlob);
+            } catch {
+              // Ignore portable encoding failure
+            }
+          }
+        }
+        updated.push(
+          storedSuccessfully || nextMeta
+            ? {
+                ...c,
+                ...(storedSuccessfully ? { mediaStorageKey: key } : {}),
+                ...(nextMeta ? { metadata: nextMeta } : {}),
+              }
+            : c
+        );
+      } else if (c.mediaUrl && c.mediaUrl.startsWith('data:') && c.mediaUrl.length <= MAX_PORTABLE_ASSET_BYTES * 1.4) {
+        updated.push({
+          ...c,
+          metadata: {
+            ...(anyClip.metadata || {}),
+            portableDataUrl: anyClip.metadata?.portableDataUrl || c.mediaUrl,
+          },
+        });
       } else {
         updated.push(c);
       }
@@ -695,31 +834,49 @@ export async function restoreProjectMediaBlobs(clips: TimelineClip[]): Promise<T
     const db = await getDB();
     const restored: TimelineClip[] = [];
     for (const c of clips) {
-      const anyClip = c as TimelineClip & { mediaStorageKey?: string };
-      if (anyClip.mediaStorageKey) {
-        let freshUrl = restoredBlobUrlCache.get(anyClip.mediaStorageKey);
-        if (!freshUrl) {
-          try {
-            const record = await runIdbTransactionSafely<{ key: string; blob: Blob } | undefined>({
-              db,
-              storeName: MEDIA_STORE_NAME,
-              mode: 'readonly',
-              onInvalidState: resetDbOnInvalidState,
-              execute: (store) => store.get(anyClip.mediaStorageKey!),
-            }).catch(() => undefined);
-            if (record?.blob) {
-              freshUrl = URL.createObjectURL(record.blob);
-              restoredBlobUrlCache.set(anyClip.mediaStorageKey, freshUrl);
-              savedMediaUrlKeys.set(anyClip.mediaStorageKey, freshUrl);
-            }
-          } catch {
-            // Ignore restore error
+      const anyClip = c as TimelineClip & { mediaStorageKey?: string; metadata?: Record<string, any> };
+      const storageKey = anyClip.mediaStorageKey || `media_${c.id}`;
+      let freshUrl = restoredBlobUrlCache.get(storageKey);
+      if (!freshUrl && anyClip.mediaStorageKey) {
+        try {
+          const record = await runIdbTransactionSafely<{ key: string; blob: Blob } | undefined>({
+            db,
+            storeName: MEDIA_STORE_NAME,
+            mode: 'readonly',
+            onInvalidState: resetDbOnInvalidState,
+            execute: (store) => store.get(anyClip.mediaStorageKey!),
+          }).catch(() => undefined);
+          if (record?.blob) {
+            freshUrl = URL.createObjectURL(record.blob);
+            restoredBlobUrlCache.set(anyClip.mediaStorageKey, freshUrl);
+            savedMediaUrlKeys.set(anyClip.mediaStorageKey, freshUrl);
           }
+        } catch {
+          // Ignore restore error
         }
-        if (freshUrl) {
-          restored.push({ ...c, mediaUrl: freshUrl });
-          continue;
+      }
+      // Cross-device hydration: restore portable Data URL synced through Neon PostgreSQL into local IndexedDB
+      if (!freshUrl && typeof anyClip.metadata?.portableDataUrl === 'string' && anyClip.metadata.portableDataUrl.startsWith('data:')) {
+        try {
+          const resp = await fetch(anyClip.metadata.portableDataUrl);
+          const blob = await resp.blob();
+          await runIdbTransactionSafely<IDBValidKey>({
+            db,
+            storeName: MEDIA_STORE_NAME,
+            mode: 'readwrite',
+            onInvalidState: resetDbOnInvalidState,
+            execute: (store) => store.put({ key: storageKey, blob }),
+          }).catch(() => undefined);
+          freshUrl = URL.createObjectURL(blob);
+          restoredBlobUrlCache.set(storageKey, freshUrl);
+          savedMediaUrlKeys.set(storageKey, freshUrl);
+        } catch {
+          freshUrl = anyClip.metadata.portableDataUrl;
         }
+      }
+      if (freshUrl) {
+        restored.push({ ...c, mediaStorageKey: storageKey, mediaUrl: freshUrl });
+        continue;
       }
       restored.push(c);
     }
@@ -729,24 +886,176 @@ export async function restoreProjectMediaBlobs(clips: TimelineClip[]): Promise<T
   }
 }
 
+export interface MissingProjectMediaInfo {
+  clipId: string;
+  name: string;
+  byteSize?: number;
+  mediaKind?: string;
+}
+
+/**
+ * Inspect clips opened from another device whose heavy binary blobs (>1.5 MB) need re-linking on this machine.
+ */
+export function inspectMissingProjectMedia(clips: TimelineClip[]): MissingProjectMediaInfo[] {
+  const missing: MissingProjectMediaInfo[] = [];
+  for (const c of clips) {
+    if (c.subtitleText !== undefined || c.motifConfig) continue;
+    const anyClip = c as TimelineClip & { metadata?: Record<string, any> };
+    const url = String(c.mediaUrl || '').trim();
+    const hasUsableUrl =
+      url.startsWith('data:') ||
+      url.startsWith('http://') ||
+      url.startsWith('https://') ||
+      (url.startsWith('blob:') && restoredBlobUrlCache.has(anyClip.mediaStorageKey || `media_${c.id}`));
+    if (!hasUsableUrl && (anyClip.mediaStorageKey || c.filePath || url.startsWith('blob:'))) {
+      missing.push({
+        clipId: c.id,
+        name: c.name,
+        byteSize: typeof anyClip.metadata?.byteSize === 'number' ? anyClip.metadata.byteSize : undefined,
+        mediaKind: c.mediaKind,
+      });
+    }
+  }
+  return missing;
+}
+
+/**
+ * Re-link user-picked local files onto restored cross-device clips matching filename or byte size.
+ */
+export async function relinkProjectMediaFiles(
+  clips: TimelineClip[],
+  files: FileList | File[]
+): Promise<{ clips: TimelineClip[]; relinkedCount: number }> {
+  const fileArr = Array.from(files || []);
+  if (fileArr.length === 0) return { clips, relinkedCount: 0 };
+
+  let db: IDBDatabase | null = null;
+  try {
+    if (typeof window !== 'undefined' && window.indexedDB) {
+      db = await getDB();
+    }
+  } catch {
+    db = null;
+  }
+
+  let relinkedCount = 0;
+  const nextClips: TimelineClip[] = [];
+  const fileUrlMap = new Map<File, string>();
+
+  for (const c of clips) {
+    const anyClip = c as TimelineClip & { metadata?: Record<string, any> };
+    const cleanClipName = String(c.name || '').toLowerCase().trim();
+    const expectedSize = Number(anyClip.metadata?.byteSize || 0);
+
+    const matchedFile =
+      fileArr.find((f) => f.name.toLowerCase().trim() === cleanClipName) ||
+      (expectedSize > 0 ? fileArr.find((f) => f.size === expectedSize) : undefined) ||
+      fileArr.find((f) => {
+        const stem = f.name.replace(/\.[^/.]+$/, '').toLowerCase().trim();
+        return stem && cleanClipName.includes(stem);
+      });
+
+    if (matchedFile && c.subtitleText === undefined && !c.motifConfig) {
+      let blobUrl = fileUrlMap.get(matchedFile);
+      if (!blobUrl) {
+        blobUrl = URL.createObjectURL(matchedFile);
+        fileUrlMap.set(matchedFile, blobUrl);
+      }
+      const storageKey = anyClip.mediaStorageKey || `media_${c.id}`;
+      if (db) {
+        await runIdbTransactionSafely<IDBValidKey>({
+          db,
+          storeName: MEDIA_STORE_NAME,
+          mode: 'readwrite',
+          onInvalidState: resetDbOnInvalidState,
+          execute: (store) => store.put({ key: storageKey, blob: matchedFile }),
+        }).catch(() => undefined);
+      }
+      restoredBlobUrlCache.set(storageKey, blobUrl);
+      savedMediaUrlKeys.set(storageKey, blobUrl);
+      relinkedCount++;
+      nextClips.push({
+        ...c,
+        mediaStorageKey: storageKey,
+        mediaUrl: blobUrl,
+        metadata: {
+          ...(anyClip.metadata || {}),
+          byteSize: matchedFile.size,
+          mimeType: matchedFile.type || anyClip.metadata?.mimeType || 'video/mp4',
+        },
+      });
+    } else {
+      nextClips.push(c);
+    }
+  }
+
+  return { clips: nextClips, relinkedCount };
+}
+
 export async function saveProject(project: StoredProject): Promise<void> {
   project.updatedAt = new Date().toISOString();
+  const wsId = getWorkspaceSyncId();
   const persistedClips = await persistProjectMediaBlobs(project.clips);
-  const projectToSave: StoredProject = { ...project, clips: persistedClips };
+  const projectToSave: StoredProject = {
+    ...project,
+    clips: persistedClips,
+    metadata: {
+      ...(project.metadata || {}),
+      ...(wsId && !project.metadata?.workspaceId ? { workspaceId: wsId } : {}),
+    },
+  };
 
   // 1. Always update local cache immediately for zero latency
   await saveToIndexedDb(projectToSave);
 
   // 2. Persist to PostgreSQL Database
   try {
-    await fetchApiWithTimeout('/api/projects', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(projectToSave),
-    });
+    await fetchApiWithTimeout(
+      '/api/projects',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(projectToSave),
+      },
+      5000,
+      true
+    );
   } catch (err) {
     console.warn('[PostgreSQL Save Warning]: Could not persist to PostgreSQL directly:', err);
   }
+}
+
+export async function getProjectSnapshotsFromCloud(projectId: string, limit: number = 20): Promise<any[]> {
+  const res = await fetchApiWithTimeout(
+    `/api/projects/${encodeURIComponent(projectId)}?snapshots=1&limit=${limit}`,
+    {},
+    3500
+  );
+  if (!res || !res.ok) return [];
+  const json = await res.json().catch(() => null);
+  return json?.ok && Array.isArray(json.data) ? json.data : [];
+}
+
+export async function getProjectSyncedAssets(projectId: string): Promise<any[]> {
+  const res = await fetchApiWithTimeout(
+    `/api/projects/${encodeURIComponent(projectId)}?assets=1`,
+    {},
+    3500
+  );
+  if (!res || !res.ok) return [];
+  const json = await res.json().catch(() => null);
+  return json?.ok && Array.isArray(json.data) ? json.data : [];
+}
+
+export async function getProjectAuditHistory(projectId: string, limit: number = 30): Promise<any[]> {
+  const res = await fetchApiWithTimeout(
+    `/api/projects/${encodeURIComponent(projectId)}?audit=1&limit=${limit}`,
+    {},
+    3500
+  );
+  if (!res || !res.ok) return [];
+  const json = await res.json().catch(() => null);
+  return json?.ok && Array.isArray(json.data) ? json.data : [];
 }
 
 /**

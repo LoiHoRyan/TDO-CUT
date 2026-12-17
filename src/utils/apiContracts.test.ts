@@ -379,3 +379,28 @@ test('Migration 003 defines idempotent project_assets & project_audit_logs DDL w
   assert.match(sql, /ON\s+project_assets\s+USING\s+GIN\s*\(\s*metadata\s*\)/i);
   assert.match(sql, /ON\s+project_audit_logs\s+USING\s+GIN\s*\(\s*details\s*\)/i);
 });
+
+test('api/projects/[id].ts supports ?assets=1 and ?audit=1 and db.ts queries workspace, assets & audit tables', async () => {
+  await withClearedDbEnv(async () => {
+    const assetsMock = createMockRes();
+    await projectByIdHandler(
+      { method: 'GET', url: '/api/projects/proj_abc?assets=1', headers: {} } as unknown as VercelRequest,
+      assetsMock.res
+    );
+    assert.equal(assetsMock.res.statusCode, 503);
+    assert.equal(assetsMock.getJson().code, 'DB_NOT_CONFIGURED');
+
+    const auditMock = createMockRes();
+    await projectByIdHandler(
+      { method: 'GET', url: '/api/projects/proj_abc?audit=1', headers: {} } as unknown as VercelRequest,
+      auditMock.res
+    );
+    assert.equal(auditMock.res.statusCode, 503);
+    assert.equal(auditMock.getJson().code, 'DB_NOT_CONFIGURED');
+  });
+
+  const dbSrc = fs.readFileSync(path.join(ROOT, 'src/server/db.ts'), 'utf8');
+  assert.match(dbSrc, /project_assets/);
+  assert.match(dbSrc, /project_audit_logs/);
+  assert.match(dbSrc, /workspaceId/);
+});

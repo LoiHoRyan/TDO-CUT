@@ -11575,7 +11575,7 @@ export default function App() {
                             <span className={`truncate font-medium h-4 leading-4 ${isGeneratingCaptions ? 'text-[#00CAE0]' : 'text-[#71717A]'}`}>
                               {isGeneratingCaptions
                                 ? captionProgressText || 'Đang phân tích giọng nói...'
-                                : 'Sẵn sàng nhận diện Whisper (cân câu 4-7 từ)'}
+                                : 'Sẵn sàng tạo phụ đề (tách câu 4-7 từ)'}
                             </span>
                             <span className="font-mono tabular-nums text-right w-10 shrink-0 text-[#00CAE0]">
                               {isGeneratingCaptions ? `${captionProgressPct}%` : '100%'}
@@ -11594,7 +11594,7 @@ export default function App() {
                               { min: 1, label: '1. Âm 16k' },
                               { min: 22, label: '2. Mô hình' },
                               { min: 75, label: '3. Nhận diện' },
-                              { min: 97, label: '4. Cân câu' },
+                              { min: 97, label: '4. Khớp nhịp' },
                             ].map((st) => {
                               const active = isGeneratingCaptions && captionProgressPct >= st.min;
                               return (

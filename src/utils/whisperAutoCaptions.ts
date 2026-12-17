@@ -1106,6 +1106,163 @@ export function balanceCaptionSegments(
 }
 
 /**
+ * Aligns subtitle cue timestamps to real vocal onset/offset energy in the 16kHz audio
+ * so captions never appear early in silence or vanish before the speaker finishes a word.
+ */
+export function alignSubtitleSegmentsToAudioEnergy(
+  segments: TranscribedSubtitleSegment[],
+  audio16k: Float32Array,
+  startTimeOffset: number = 0,
+  sampleRate: number = 16000
+): TranscribedSubtitleSegment[] {
+  if (!segments || segments.length === 0 || !audio16k || audio16k.length < sampleRate * 0.5) {
+    return segments;
+  }
+
+  const frameDurSec = 0.02; // 20ms resolution
+  const hopSamples = Math.max(80, Math.round(frameDurSec * sampleRate));
+  const frameCount = Math.floor(audio16k.length / hopSamples);
+  if (frameCount < 10) return segments;
+
+  const rms = new Float32Array(frameCount);
+  for (let f = 0; f < frameCount; f++) {
+    const start = f * hopSamples;
+    const end = Math.min(audio16k.length, start + hopSamples);
+    let sumSq = 0;
+    for (let s = start; s < end; s += 2) {
+      const v = audio16k[s];
+      sumSq += v * v;
+    }
+    rms[f] = Math.sqrt(sumSq / Math.max(1, Math.ceil((end - start) / 2)));
+  }
+
+  // Compute percentile contrast so flat synthetic tones/steady BGM never trigger false trims
+  const sortedRms = Array.from(rms).sort((a, b) => a - b);
+  const p15 = sortedRms[Math.floor(sortedRms.length * 0.15)] ?? 0;
+  const p90 = sortedRms[Math.floor(sortedRms.length * 0.90)] ?? 0;
+  if (p90 < 0.005 || p90 / Math.max(1e-5, p15) < 1.35) {
+    return segments;
+  }
+
+  const voiceThresh = Math.max(0.008, p15 + (p90 - p15) * 0.2);
+  const smoothRms = new Float32Array(frameCount);
+  for (let f = 0; f < frameCount; f++) {
+    smoothRms[f] = Math.max(rms[f], f + 1 < frameCount ? rms[f + 1] : 0);
+  }
+  const isActive = (f: number) => f >= 0 && f < frameCount && smoothRms[f] >= voiceThresh;
+  const isQuiet = (f: number) => f >= 0 && f < frameCount && rms[f] < voiceThresh;
+
+  const totalRelEnd = audio16k.length / sampleRate;
+  const alignedStarts = new Array<number>(segments.length);
+  const alignedEnds = new Array<number>(segments.length);
+
+  // Pass 1: Snap cue starts forward off leading silence & onto the actual speech onset
+  for (let i = 0; i < segments.length; i++) {
+    const seg = segments[i];
+    const relStart = Math.max(0, seg.startTime - startTimeOffset);
+    const origDur = Math.max(0.35, seg.duration);
+    const minFromPrev = i > 0 ? alignedStarts[i - 1] + 0.25 : 0;
+    const baseStart = Math.max(minFromPrev, relStart);
+    const fBase = Math.max(0, Math.min(frameCount - 1, Math.floor(baseStart / frameDurSec)));
+    const maxFwdFrames = Math.min(
+      Math.round(0.9 / frameDurSec),
+      Math.max(4, Math.round((origDur * 0.65) / frameDurSec))
+    );
+
+    let chosenStart = baseStart;
+    if (!isActive(fBase)) {
+      // Cue starts during silence before speaker opens mouth -> push start to first active vocal frame
+      const limitF = Math.min(frameCount - 2, fBase + maxFwdFrames);
+      for (let f = fBase + 1; f <= limitF; f++) {
+        if (isActive(f) && (f + 1 >= frameCount || isActive(f + 1))) {
+          chosenStart = Math.max(minFromPrev, f * frameDurSec - 0.02);
+          break;
+        }
+      }
+    } else if (i > 0) {
+      // If cue stamped right onto previous sentence's trailing syllable before a pause valley, move to the pause's voice onset
+      const valleyScanEnd = Math.min(frameCount - 2, fBase + Math.round(0.45 / frameDurSec));
+      let seenQuiet = false;
+      for (let f = fBase + 1; f <= valleyScanEnd; f++) {
+        if (!seenQuiet && isQuiet(f)) {
+          seenQuiet = true;
+        } else if (seenQuiet && isActive(f) && (f + 1 >= frameCount || isActive(f + 1))) {
+          chosenStart = Math.max(minFromPrev, f * frameDurSec - 0.02);
+          break;
+        }
+      }
+    } else {
+      // Cue starts slightly mid-phoneme: allow tiny 120ms lookback to avoid clipping first syllable
+      const backLimit = Math.max(0, fBase - 6);
+      let earliestActive = fBase;
+      for (let f = fBase - 1; f >= backLimit; f--) {
+        if (isActive(f)) {
+          earliestActive = f;
+        } else {
+          break;
+        }
+      }
+      if (earliestActive < fBase) {
+        chosenStart = Math.max(0, earliestActive * frameDurSec - 0.02);
+      }
+    }
+
+    alignedStarts[i] = Number(Math.max(0, chosenStart).toFixed(2));
+  }
+
+  // Pass 2: Keep each cue visible until the speaker finishes talking (never vanish mid-word)
+  for (let i = 0; i < segments.length; i++) {
+    const seg = segments[i];
+    const relStart = alignedStarts[i];
+    const rawRelEnd = Math.max(relStart + 0.35, seg.startTime - startTimeOffset + seg.duration);
+    const hardMaxEnd =
+      i + 1 < segments.length
+        ? Math.max(relStart + 0.3, alignedStarts[i + 1] - 0.02)
+        : totalRelEnd;
+
+    let fEnd = Math.max(
+      0,
+      Math.min(frameCount - 1, Math.round(Math.min(rawRelEnd, hardMaxEnd) / frameDurSec))
+    );
+    const fMax = Math.max(
+      fEnd,
+      Math.min(
+        frameCount - 1,
+        Math.floor(Math.min(hardMaxEnd, rawRelEnd + 0.95) / frameDurSec)
+      )
+    );
+
+    // If voice is STILL active near cue end, extend forward until >= 60ms real pause
+    if (isActive(Math.max(0, fEnd - 1)) || isActive(fEnd)) {
+      let quietStreak = 0;
+      let lastVoiceFrame = fEnd;
+      for (let f = fEnd + 1; f <= fMax; f++) {
+        if (isActive(f)) {
+          quietStreak = 0;
+          lastVoiceFrame = f;
+        } else {
+          quietStreak += 1;
+          if (quietStreak >= 3) break;
+        }
+      }
+      fEnd = Math.min(fMax, lastVoiceFrame + 2);
+    }
+
+    const alignedEnd = Math.min(
+      hardMaxEnd,
+      Math.max(relStart + 0.3, Number(((fEnd + 1) * frameDurSec).toFixed(2)))
+    );
+    alignedEnds[i] = alignedEnd;
+  }
+
+  return segments.map((seg, i) => ({
+    ...seg,
+    startTime: Number((startTimeOffset + alignedStarts[i]).toFixed(2)),
+    duration: Number(Math.max(0.25, alignedEnds[i] - alignedStarts[i]).toFixed(2)),
+  }));
+}
+
+/**
  * Clamps generated subtitle segments so no cue starts at or overflows past the active
  * audio/video timeline boundary (`maxEndSec`), preventing a trailing tail past EOF.
  */
@@ -2398,7 +2555,7 @@ export async function transcribeAudioSmart(
             }
           }
 
-          onProgress?.(97, 'Đang cân câu & đồng bộ mốc thời gian...');
+          onProgress?.(97, 'Đang tách câu & khớp nhịp giọng nói...');
           const balanced = await balanceAndTranslateCaptionSegments(allSegs, {
             bilingual,
             translateToLang,
@@ -2415,8 +2572,14 @@ export async function transcribeAudioSmart(
             balanced.length > 0
               ? balanced
               : allSegs.filter((s) => Boolean(s.text && s.text.trim()));
+          const alignedSegs = alignSubtitleSegmentsToAudioEnergy(
+            rawFinalSegs,
+            audio16k,
+            startTimeOffset,
+            16000
+          );
           const maxAudioEndSec = Number((startTimeOffset + audio16k.length / 16000).toFixed(3));
-          const finalSegs = clampSubtitleSegmentsToTimelineEnd(rawFinalSegs, maxAudioEndSec);
+          const finalSegs = clampSubtitleSegmentsToTimelineEnd(alignedSegs, maxAudioEndSec);
           if (finalSegs.length > 0) {
             return {
               segments: finalSegs,
@@ -2765,7 +2928,7 @@ export async function transcribeAudioWithWhisper(
   if (signal?.aborted) {
     throw new Error('CANCELLED_BY_USER');
   }
-  emitProgress(97, 'Đang tối ưu ngắt câu & đồng bộ lời nói...');
+  emitProgress(97, 'Đang tách câu & khớp nhịp giọng nói...');
   const balanced = await balanceAndTranslateCaptionSegments(segments, {
     bilingual,
     translateToLang,
@@ -2775,8 +2938,10 @@ export async function transcribeAudioWithWhisper(
     signal,
     onProgress: emitProgress,
   });
+  const baseSegs = balanced.length > 0 ? balanced : segments;
+  const alignedSegs = alignSubtitleSegmentsToAudioEnergy(baseSegs, audio16k, startTimeOffset, 16000);
   emitProgress(99, 'Đang đồng bộ phụ đề lên Timeline...');
-  return balanced.length > 0 ? balanced : segments;
+  return alignedSegs;
 }
 
 export function toGoogleTranslateCode(code?: string): string {

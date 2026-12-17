@@ -30,6 +30,7 @@ import {
   detectTtsActiveSpeechBounds,
   computeDubbingClipTiming,
   sliceAudioAtNaturalPauses,
+  alignSubtitleSegmentsToAudioEnergy,
 } from './whisperAutoCaptions.ts';
 import { createDefaultClip } from './timelineEngine.ts';
 
@@ -1364,4 +1365,41 @@ test('transcribeAudioSmart harmonizes bilingual pronouns sequentially across mul
       delete (globalThis as any).localStorage;
     }
   }
+});
+
+test('alignSubtitleSegmentsToAudioEnergy snaps early starts to vocal onset and extends mid-word cutoffs', () => {
+  const sr = 16000;
+  const totalSec = 6;
+  const pcm = new Float32Array(sr * totalSec);
+  // Real speech bursts:
+  // Utterance 1: 1.50s .. 3.10s (noise floor 0.002 elsewhere)
+  // Utterance 2: 3.60s .. 4.90s
+  for (let i = 0; i < pcm.length; i++) {
+    pcm[i] = Math.sin(i * 0.4) * 0.002;
+  }
+  for (let i = Math.floor(1.5 * sr); i < Math.floor(3.1 * sr); i++) {
+    pcm[i] = Math.sin(i * 0.14) * 0.42;
+  }
+  for (let i = Math.floor(3.6 * sr); i < Math.floor(4.9 * sr); i++) {
+    pcm[i] = Math.sin(i * 0.17) * 0.45;
+  }
+
+  // Cue 1 drifts early (1.00s) and cuts off too early (2.40s while speaker talks until 3.10s)
+  // Cue 2 drifts slightly early (3.25s) while speaker actually starts at 3.60s
+  const aligned = alignSubtitleSegmentsToAudioEnergy(
+    [
+      { startTime: 1.0, duration: 1.4, text: 'Câu thứ nhất nói hơi dài' },
+      { startTime: 3.25, duration: 1.5, text: 'Câu thứ hai tiếp theo' },
+    ],
+    pcm,
+    0,
+    sr
+  );
+
+  assert.equal(aligned.length, 2);
+  assert.ok(aligned[0].startTime >= 1.44 && aligned[0].startTime <= 1.52, `Expected start snapped to ~1.48s, got ${aligned[0].startTime}`);
+  const cue0End = aligned[0].startTime + aligned[0].duration;
+  assert.ok(cue0End >= 3.05, `Expected cue 1 extended through 3.10s speech end, got ${cue0End}`);
+  assert.ok(aligned[1].startTime >= 3.54 && aligned[1].startTime <= 3.62, `Expected cue 2 snapped to ~3.58s, got ${aligned[1].startTime}`);
+  assert.ok(cue0End <= aligned[1].startTime, 'Adjacent cues must remain strictly non-overlapping');
 });

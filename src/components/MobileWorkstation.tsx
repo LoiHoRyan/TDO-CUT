@@ -4977,7 +4977,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                       <span className={`truncate ${isGeneratingCaptions ? accentLabelCls : 'text-[#64748B]'}`}>
                         {isGeneratingCaptions
                           ? captionProgressText || 'Đang nhận diện giọng nói...'
-                          : 'Whisper AI cân câu mượt · Chưa chạy'}
+                          : 'Tách câu & khớp nhịp tự động · Sẵn sàng'}
                       </span>
                       <span className={`font-mono tabular-nums shrink-0 ${accentLabelCls}`}>
                         {isGeneratingCaptions ? `${captionProgressPct}%` : '—'}

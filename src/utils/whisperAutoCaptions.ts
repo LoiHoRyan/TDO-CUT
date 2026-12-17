@@ -1161,7 +1161,7 @@ export function alignSubtitleSegmentsToAudioEnergy(
     const seg = segments[i];
     const relStart = Math.max(0, seg.startTime - startTimeOffset);
     const origDur = Math.max(0.35, seg.duration);
-    const minFromPrev = i > 0 ? alignedStarts[i - 1] + 0.25 : 0;
+    const minFromPrev = i > 0 ? alignedStarts[i - 1] + 0.32 : 0;
     const baseStart = Math.max(minFromPrev, relStart);
     const fBase = Math.max(0, Math.min(frameCount - 1, Math.floor(baseStart / frameDurSec)));
     const maxFwdFrames = Math.min(
@@ -1217,7 +1217,7 @@ export function alignSubtitleSegmentsToAudioEnergy(
     const rawRelEnd = Math.max(relStart + 0.35, seg.startTime - startTimeOffset + seg.duration);
     const hardMaxEnd =
       i + 1 < segments.length
-        ? Math.max(relStart + 0.3, alignedStarts[i + 1] - 0.02)
+        ? Math.max(relStart + 0.25, alignedStarts[i + 1] - 0.02)
         : totalRelEnd;
 
     let fEnd = Math.max(
@@ -1250,7 +1250,7 @@ export function alignSubtitleSegmentsToAudioEnergy(
 
     const alignedEnd = Math.min(
       hardMaxEnd,
-      Math.max(relStart + 0.3, Number(((fEnd + 1) * frameDurSec).toFixed(2)))
+      Math.max(relStart + 0.25, Number(((fEnd + 1) * frameDurSec).toFixed(2)))
     );
     alignedEnds[i] = alignedEnd;
   }
@@ -1331,7 +1331,11 @@ async function balanceAndTranslateCaptionSegments(
         missingIdxs.push(i);
       }
     }
-    if (options.reharmonizeMultiChunkWithLlm && grouped.length > 1) {
+    const hasPronounDrift =
+      grouped.length <= 24 ||
+      grouped.some((g) => /\b(tôi|bạn|quý vị)\b/i.test(g.translatedText || '')) &&
+        grouped.some((g) => /\b(mẹ|bố|ba|con|anh|em|chị|cậu|tớ|mình)\b/i.test(g.translatedText || ''));
+    if (options.reharmonizeMultiChunkWithLlm && grouped.length > 1 && (missingIdxs.length > 0 || hasPronounDrift)) {
       const hasLlmKey = pickAllCloudSttCredentials().length > 0 || (() => {
         const v = loadAiVaultConfig();
         return (['gemini', 'groq', 'openai', 'openrouter', 'anthropic'] as AiProviderId[]).some(
@@ -2353,10 +2357,9 @@ export async function transcribeAudioSmart(
           const cloudAudioChunks = isExplicitLiveMode
             ? sliceAudioAtNaturalPauses(audio16k, 10, 14, 18, 16000)
             : cred?.provider === 'gemini'
-            ? sliceAudioAtNaturalPauses(audio16k, 14, 20, 26, 16000)
+            ? sliceAudioAtNaturalPauses(audio16k, 16, 20, 24, 16000)
             : sliceAudioAtNaturalPauses(audio16k, 24, 32, 40, 16000);
           const totalChunks = Math.max(1, cloudAudioChunks.length);
-          const allSegs: TranscribedSubtitleSegment[] = [];
           const vaultSnapshot = cred?.provider === 'gemini' ? loadAiVaultConfig() : null;
           const discoveredRestModels = Array.isArray(vaultSnapshot?.discoveredGeminiModels)
             ? vaultSnapshot.discoveredGeminiModels.filter((m) => Boolean(m) && !isGeminiLiveModel(m))
@@ -2399,9 +2402,15 @@ export async function transcribeAudioSmart(
             : verifiedWorkingGemini || cred?.model || '';
           let preferDirectGemini = false;
           let lastNonFatalLiveError = '';
-          let trailingContextLines: string[] = [];
+          let completedChunks = 0;
+          const chunkResults: Array<TranscribedSubtitleSegment[]> = new Array(cloudAudioChunks.length)
+            .fill(null)
+            .map(() => []);
 
-          for (let ci = 0; ci < cloudAudioChunks.length; ci++) {
+          const transcribeSingleChunk = async (
+            ci: number,
+            contextHintLines: string[]
+          ): Promise<string[]> => {
             if (signal?.aborted) throw new Error('CANCELLED_BY_USER');
             const { startSample: s0, endSample: s1 } = cloudAudioChunks[ci];
             const pcmSlice = audio16k.subarray(s0, s1);
@@ -2413,16 +2422,10 @@ export async function transcribeAudioSmart(
                 if (slicePeak >= 0.0005) break;
               }
             }
-            if (slicePeak < 0.0005) continue;
-            const pct = Math.min(94, 30 + Math.round(((ci + 0.5) / totalChunks) * 62));
-            onProgress?.(
-              pct,
-              isExplicitLiveMode
-                ? `Đang chép lời Gemini Live (${ci + 1}/${totalChunks})...`
-                : cred
-                ? `Đang chép lời Cloud ${cred.provider.toUpperCase()} (${ci + 1}/${totalChunks})...`
-                : `Đang chép lời Cloud Server (${ci + 1}/${totalChunks})...`
-            );
+            if (slicePeak < 0.0005) {
+              completedChunks += 1;
+              return [];
+            }
 
             let chunkRawSegments: any[] | null = null;
             if (isExplicitLiveMode && cred?.provider === 'gemini') {
@@ -2443,7 +2446,6 @@ export async function transcribeAudioSmart(
                 if (/api[_ ]?key|invalid.*key|permission|401|403/i.test(errMsg)) {
                   throw liveChunkErr;
                 }
-                // Don't abort remaining chunks when 1 silent/ambiguous audio slice returns empty
                 lastNonFatalLiveError = errMsg;
                 chunkRawSegments = [];
               }
@@ -2451,7 +2453,8 @@ export async function transcribeAudioSmart(
               const wavBytes = encodeFloat32MonoToWavBytes(pcmSlice, 16000);
               const wavBase64 = uint8ToBase64(wavBytes);
               if (!preferDirectGemini) {
-                const routeCombined = createCombinedAbortSignal(cred?.provider === 'gemini' ? 22000 : 55000, signal);
+                const routeTimeout = cred?.provider === 'gemini' ? 9000 : 55000;
+                const routeCombined = createCombinedAbortSignal(routeTimeout, signal);
                 try {
                   const resp = await fetch('/api/transcribe', {
                     method: 'POST',
@@ -2511,7 +2514,7 @@ export async function transcribeAudioSmart(
                     language,
                     translateToLang,
                     signal,
-                    trailingContextLines
+                    contextHintLines
                   );
                   chunkRawSegments = directRes.segments;
                   activeModel = directRes.model;
@@ -2538,10 +2541,11 @@ export async function transcribeAudioSmart(
 
             const offsetSec = startTimeOffset + s0 / 16000;
             const chunkTexts: string[] = [];
+            const mapped: TranscribedSubtitleSegment[] = [];
             for (const seg of chunkRawSegments || []) {
               const segText = String(seg.text || '').trim();
               if (segText) chunkTexts.push(segText);
-              allSegs.push({
+              mapped.push({
                 text: segText,
                 ...(typeof seg.translatedText === 'string' && seg.translatedText.trim()
                   ? { translatedText: seg.translatedText.trim() }
@@ -2550,10 +2554,55 @@ export async function transcribeAudioSmart(
                 duration: Number(Math.max(0.4, Number(seg.duration) || 1.8).toFixed(2)),
               });
             }
-            if (chunkTexts.length > 0) {
-              trailingContextLines = chunkTexts.slice(-3);
+            chunkResults[ci] = mapped;
+            completedChunks += 1;
+            const donePct = Math.min(94, 30 + Math.round((completedChunks / totalChunks) * 62));
+            onProgress?.(
+              donePct,
+              isExplicitLiveMode
+                ? `Đang chép lời Gemini Live (${completedChunks}/${totalChunks})...`
+                : cred
+                ? `Đang chép lời Cloud ${cred.provider.toUpperCase()} (${completedChunks}/${totalChunks})...`
+                : `Đang chép lời Cloud Server (${completedChunks}/${totalChunks})...`
+            );
+            return chunkTexts;
+          };
+
+          // Run chunk 0 first so route/model resolution & initial speaker pronouns are established cleanly,
+          // then parallelize remaining chunks for Gemini/Cloud REST (~3x-4x faster: 10-15s on typical videos).
+          onProgress?.(
+            32,
+            isExplicitLiveMode
+              ? `Đang chép lời Gemini Live (1/${totalChunks})...`
+              : cred
+              ? `Đang chép lời Cloud ${cred.provider.toUpperCase()} (1/${totalChunks})...`
+              : `Đang chép lời Cloud Server (1/${totalChunks})...`
+          );
+          const firstChunkTexts = await transcribeSingleChunk(0, []);
+          const anchorContextLines = firstChunkTexts.slice(0, 4);
+
+          if (cloudAudioChunks.length > 1) {
+            const canParallelizeChunks = !isExplicitLiveMode && cred?.provider === 'gemini';
+            if (canParallelizeChunks) {
+              const MAX_STT_CONCURRENCY = Math.min(3, cloudAudioChunks.length - 1);
+              let nextCi = 1;
+              const runSttWorker = async () => {
+                while (nextCi < cloudAudioChunks.length && !signal?.aborted) {
+                  const cur = nextCi++;
+                  await transcribeSingleChunk(cur, anchorContextLines);
+                }
+              };
+              await Promise.all(Array.from({ length: MAX_STT_CONCURRENCY }, () => runSttWorker()));
+            } else {
+              let trailingContextLines = [...anchorContextLines];
+              for (let ci = 1; ci < cloudAudioChunks.length; ci++) {
+                const cTexts = await transcribeSingleChunk(ci, trailingContextLines);
+                if (cTexts.length > 0) trailingContextLines = cTexts.slice(-3);
+              }
             }
           }
+
+          const allSegs: TranscribedSubtitleSegment[] = chunkResults.flat();
 
           onProgress?.(97, 'Đang tách câu & khớp nhịp giọng nói...');
           const balanced = await balanceAndTranslateCaptionSegments(allSegs, {

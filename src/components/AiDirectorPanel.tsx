@@ -265,6 +265,38 @@ export const AiDirectorPanel: React.FC<AiDirectorPanelProps> = ({
   const [motifDuration, setMotifDuration] = useState(4.5);
 
   // AI Image Studio state
+const AI_IMAGE_HISTORY_STORAGE_KEY = 'tdocut_ai_image_history_v1';
+
+type StoredGeneratedImage = AiImageGenerationResult & { id: string; prompt: string; ratio: string };
+
+function loadStoredAiImages(): StoredGeneratedImage[] {
+  if (typeof window === 'undefined' || typeof localStorage === 'undefined') return [];
+  try {
+    const raw = localStorage.getItem(AI_IMAGE_HISTORY_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (item: any) => item && typeof item.id === 'string' && typeof item.dataUrl === 'string'
+    );
+  } catch {
+    return [];
+  }
+}
+
+function saveStoredAiImages(items: StoredGeneratedImage[]): void {
+  if (typeof window === 'undefined' || typeof localStorage === 'undefined') return;
+  try {
+    if (items.length === 0) {
+      localStorage.removeItem(AI_IMAGE_HISTORY_STORAGE_KEY);
+      return;
+    }
+    localStorage.setItem(AI_IMAGE_HISTORY_STORAGE_KEY, JSON.stringify(items.slice(0, 8)));
+  } catch {
+    // Ignore localStorage quota exceeded for large base64 images
+  }
+}
+
   const normalizedDefaultRatio: '9:16' | '16:9' | '1:1' =
     projectAspectRatio === '16:9' || projectAspectRatio === '1:1' ? projectAspectRatio : '9:16';
   const [imagePrompt, setImagePrompt] = useState('');
@@ -272,9 +304,15 @@ export const AiDirectorPanel: React.FC<AiDirectorPanelProps> = ({
   const [imageStyle, setImageStyle] = useState('Cinematic');
   const [isGeneratingImage, setIsGeneratingImage] = useState(false);
   const [imageError, setImageError] = useState<string | null>(null);
-  const [generatedImages, setGeneratedImages] = useState<
-    Array<AiImageGenerationResult & { id: string; prompt: string; ratio: string }>
-  >([]);
+  const [generatedImages, setGeneratedImages] = useState<StoredGeneratedImage[]>(() => loadStoredAiImages());
+
+  const updateGeneratedImages = (updater: (prev: StoredGeneratedImage[]) => StoredGeneratedImage[]) => {
+    setGeneratedImages((prev) => {
+      const next = updater(prev);
+      saveStoredAiImages(next);
+      return next;
+    });
+  };
 
   useEffect(() => {
     setImageAspectRatio(normalizedDefaultRatio);
@@ -299,9 +337,9 @@ export const AiDirectorPanel: React.FC<AiDirectorPanelProps> = ({
         vault,
       });
       if (res.ok && res.dataUrl) {
-        setGeneratedImages((prev) => [
+        updateGeneratedImages((prev) => [
           { id: `img_${Date.now()}`, prompt: clean, ratio: imageAspectRatio, ...res },
-          ...prev.slice(0, 9),
+          ...prev.slice(0, 7),
         ]);
       } else {
         setImageError(
@@ -560,9 +598,9 @@ export const AiDirectorPanel: React.FC<AiDirectorPanelProps> = ({
             <div className="flex flex-wrap gap-1">
               {[
                 'Xin chào, bạn có thể làm gì?',
-                'Gợi ý 3 hook mở đầu thu hút',
-                'Thêm Lower Third & Hook đầu video',
-                'Cắt đôi clip tại playhead & review',
+                'Cắt đôi clip tại playhead & zoom nhẹ',
+                'Tăng tốc 1.25x & chỉnh màu điện ảnh',
+                'Thêm bảng tên Lower Third giới thiệu',
               ].map((chip) => (
                 <button
                   key={chip}
@@ -797,6 +835,24 @@ export const AiDirectorPanel: React.FC<AiDirectorPanelProps> = ({
 
           {generatedImages.length > 0 && (
             <div className="space-y-2.5">
+              <div className="flex items-center justify-between gap-2 px-0.5">
+                <span className={`text-[10.5px] font-semibold ${isLight ? 'text-[#475569]' : 'text-[#9CA3AF]'}`}>
+                  {isEn ? `Generated History (${generatedImages.length})` : `Lịch sử tạo ảnh (${generatedImages.length})`}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => updateGeneratedImages(() => [])}
+                  title={isEn ? 'Clear AI image history' : 'Xóa toàn bộ lịch sử tạo ảnh AI'}
+                  className={`px-2 py-0.5 rounded border text-[10px] flex items-center gap-1 cursor-pointer transition-colors ${
+                    isLight
+                      ? 'bg-white hover:bg-rose-50 hover:text-rose-700 border-[#CBD5E1] text-[#64748B]'
+                      : 'bg-[#222534] hover:bg-rose-500/20 hover:text-rose-300 border-[#303448] text-[#9CA3AF]'
+                  }`}
+                >
+                  <Trash2 className="w-3 h-3" />
+                  <span>{isEn ? 'Clear history' : 'Xóa lịch sử'}</span>
+                </button>
+              </div>
               {generatedImages.map((img) => (
                 <div
                   key={img.id}
@@ -819,7 +875,22 @@ export const AiDirectorPanel: React.FC<AiDirectorPanelProps> = ({
                         </span>
                       )}
                     </div>
-                    <span className="shrink-0">{img.ratio}</span>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <span>{img.ratio}</span>
+                      <button
+                        type="button"
+                        onClick={() => updateGeneratedImages((prev) => prev.filter((item) => item.id !== img.id))}
+                        aria-label={isEn ? 'Delete image from history' : 'Xóa ảnh khỏi lịch sử'}
+                        title={isEn ? 'Remove this image' : 'Xóa ảnh này khỏi lịch sử'}
+                        className={`p-0.5 rounded cursor-pointer transition-colors ${
+                          isLight
+                            ? 'text-[#64748B] hover:text-rose-700 hover:bg-rose-50'
+                            : 'text-[#9CA3AF] hover:text-rose-300 hover:bg-rose-500/15'
+                        }`}
+                      >
+                        <Trash2 className="w-3 h-3" />
+                      </button>
+                    </div>
                   </div>
                   <img
                     src={img.dataUrl}

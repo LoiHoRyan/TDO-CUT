@@ -746,3 +746,26 @@ test('fast-connect persists workingModels + discoveredGeminiModels and skips dea
     }
   }
 });
+
+test('planTimelineEditsOffline and executeAgentToolPlan apply real video edits without injecting dummy text clips', () => {
+  const clips = [
+    createDefaultClip({ id: 'v1', name: 'Main.mp4', trackIndex: 0, startTime: 0, duration: 10 }),
+  ];
+
+  // Speed + color grading command -> mutates speed/duration/filter/adjustments on v1, never adds add_text
+  const speedColorPlan = planTimelineEditsOffline('Tăng tốc 1.5x & chỉnh màu điện ảnh', clips, 2);
+  assert.ok(speedColorPlan.toolCalls.some((c) => c.tool === 'set_speed'));
+  assert.ok(speedColorPlan.toolCalls.some((c) => c.tool === 'set_adjustments'));
+  assert.ok(!speedColorPlan.toolCalls.some((c) => c.tool === 'add_text'));
+
+  const executed = executeAgentToolPlan(clips, [], speedColorPlan.toolCalls, speedColorPlan.replyText, 'Local');
+  const editedV1 = executed.proposedClips.find((c) => c.id === 'v1')!;
+  assert.equal(editedV1.speed, 1.5);
+  assert.ok(editedV1.duration < 7, `Expected scaled duration ~6.67s, got ${editedV1.duration}`);
+  assert.equal(editedV1.filterPreset, 'cinematic');
+  assert.equal(executed.proposedClips.filter((c) => Boolean(c.subtitleText)).length, 0);
+
+  // Generic video edit request with empty timeline -> returns helpful reply with 0 dummy text clips
+  const emptyPlan = planTimelineEditsOffline('Sửa video giúp tôi', [], 0);
+  assert.equal(emptyPlan.toolCalls.length, 0);
+});

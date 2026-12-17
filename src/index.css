@@ -17,6 +17,24 @@
     font-family: var(--font-mono);
     font-variant-numeric: tabular-nums;
   }
+  button,
+  [role="button"],
+  select,
+  summary {
+    -webkit-tap-highlight-color: transparent;
+  }
+  button:focus:not(:focus-visible),
+  [role="button"]:focus:not(:focus-visible),
+  select:focus:not(:focus-visible),
+  summary:focus:not(:focus-visible) {
+    outline: none !important;
+  }
+  button:focus-visible,
+  [role="button"]:focus-visible,
+  select:focus-visible {
+    outline: 1.5px solid rgba(0, 202, 224, 0.7);
+    outline-offset: 1px;
+  }
 }
 
 .tabular-nums {

@@ -2,6 +2,10 @@ import React, { useEffect, useRef, useState } from 'react';
 import { getCutoutFrameAsync } from '../utils/backgroundCutout';
 import { timeStretchChannelKeepPitch } from '../utils/audioMastering';
 import { renderMotifToCanvas2D } from '../utils/motifRenderer';
+import {
+  formatCanvasFontDeclaration,
+  needsCanvasFauxItalic,
+} from '../utils/textStylePresets';
 import { isStaticBrowserDeployment } from '../utils/projectDatabase';
 import {
   buildFrameEncodeTiming,
@@ -1510,7 +1514,11 @@ async function renderOverlayClipToSpriteData(
       baseLocalH = customFlagText ? flagH * 2.1 : flagH * 1.45;
       if (customFlagText && mCtx) {
         const capFontPx = Math.max(13, Math.round(emojiSize * 0.32));
-        mCtx.font = `800 ${capFontPx}px "${itemClip.fontFamily || 'Plus Jakarta Sans'}", sans-serif`;
+        mCtx.font = formatCanvasFontDeclaration({
+          fontFamily: itemClip.fontFamily,
+          fontSizePx: capFontPx,
+          weightOverride: '800',
+        });
         const capW = mCtx.measureText(customFlagText).width + capFontPx * 1.5;
         baseLocalW = Math.max(baseLocalW, capW * 1.2);
       }
@@ -1525,7 +1533,11 @@ async function renderOverlayClipToSpriteData(
           : badgeDef.badgeSubText || '';
       const mainFontPx = Math.max(16, Math.round(emojiSize * 0.42));
       const subFontPx = Math.max(11, Math.round(emojiSize * 0.24));
-      mCtx.font = `900 ${mainFontPx}px "${itemClip.fontFamily || 'Plus Jakarta Sans'}", sans-serif`;
+      mCtx.font = formatCanvasFontDeclaration({
+        fontFamily: itemClip.fontFamily,
+        fontSizePx: mainFontPx,
+        weightOverride: '900',
+      });
       const mainW = mCtx.measureText(mainTextToDraw || ' ').width;
       const subW = subTextToDraw ? subFontPx * subTextToDraw.length * 0.62 : 0;
       const pillW = Math.max(mainW, subW) + mainFontPx * 2.2;
@@ -1586,7 +1598,11 @@ async function renderOverlayClipToSpriteData(
         const customFlagText = (itemClip.stickerText || '').trim();
         if (customFlagText) {
           const capFontPx = Math.max(13, Math.round(emojiSize * 0.32));
-          ctx.font = `800 ${capFontPx}px "${itemClip.fontFamily || 'Plus Jakarta Sans'}", sans-serif`;
+          ctx.font = formatCanvasFontDeclaration({
+            fontFamily: itemClip.fontFamily,
+            fontSizePx: capFontPx,
+            weightOverride: '800',
+          });
           const capW = ctx.measureText(customFlagText).width + capFontPx * 1.2;
           const capH = capFontPx * 1.45;
           const capY = flagH / 2 + capH * 0.62;
@@ -1613,7 +1629,11 @@ async function renderOverlayClipToSpriteData(
             : badgeDef.badgeSubText || '';
         const mainFontPx = Math.max(16, Math.round(emojiSize * 0.42));
         const subFontPx = Math.max(11, Math.round(emojiSize * 0.24));
-        ctx.font = `900 ${mainFontPx}px "${itemClip.fontFamily || 'Plus Jakarta Sans'}", sans-serif`;
+        ctx.font = formatCanvasFontDeclaration({
+          fontFamily: itemClip.fontFamily,
+          fontSizePx: mainFontPx,
+          weightOverride: '900',
+        });
         const mainW = ctx.measureText(mainTextToDraw || ' ').width;
         const subW = subTextToDraw ? subFontPx * subTextToDraw.length * 0.62 : 0;
         const pillW = Math.max(mainW, subW) + mainFontPx * 2.2;
@@ -1636,12 +1656,20 @@ async function renderOverlayClipToSpriteData(
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
         ctx.fillStyle = itemClip.textColor || '#FFFFFF';
-        ctx.font = `900 ${mainFontPx}px "${itemClip.fontFamily || 'Plus Jakarta Sans'}", sans-serif`;
+        ctx.font = formatCanvasFontDeclaration({
+          fontFamily: itemClip.fontFamily,
+          fontSizePx: mainFontPx,
+          weightOverride: '900',
+        });
         ctx.fillText(mainTextToDraw, 0, subTextToDraw ? -pillH * 0.16 : 0);
 
         if (subTextToDraw) {
           ctx.fillStyle = badgeDef.badgeAccent || '#FDE047';
-          ctx.font = `800 ${subFontPx}px "${itemClip.fontFamily || 'Plus Jakarta Sans'}", sans-serif`;
+          ctx.font = formatCanvasFontDeclaration({
+            fontFamily: itemClip.fontFamily,
+            fontSizePx: subFontPx,
+            weightOverride: '800',
+          });
           ctx.fillText(subTextToDraw, 0, pillH * 0.24);
         }
       } else {
@@ -1672,17 +1700,18 @@ async function renderOverlayClipToSpriteData(
   const fontSize = Math.max(16, Math.round(((itemClip.fontSize ?? 28) / 540) * h));
   const maxSafeTextW = Math.max(160, Math.round(w * 0.82));
 
-  const fontWeightStr = itemClip.textBold === false ? '500' : '800';
-  const fontStyleStr = itemClip.textItalic ? 'italic ' : '';
-  const fontFamilyStr = `"${itemClip.fontFamily || 'Plus Jakarta Sans'}", sans-serif`;
-
   // Multi-line auto-wrap helper for text overlays
   const rawParas = text.split('\n');
   const measureCanvas = document.createElement('canvas');
   const mCtx = measureCanvas.getContext('2d');
   const letterSpacingPx = (itemClip.letterSpacing ?? 0) * dpiScale;
   if (mCtx) {
-    mCtx.font = `${fontStyleStr}${fontWeightStr} ${fontSize}px ${fontFamilyStr}`;
+    mCtx.font = formatCanvasFontDeclaration({
+      fontFamily: itemClip.fontFamily,
+      fontSizePx: fontSize,
+      bold: itemClip.textBold,
+      italic: itemClip.textItalic,
+    });
     if (letterSpacingPx !== 0 && 'letterSpacing' in mCtx) {
       (mCtx as unknown as { letterSpacing: string }).letterSpacing = `${letterSpacingPx}px`;
     }
@@ -1736,7 +1765,12 @@ async function renderOverlayClipToSpriteData(
   if (maxLineW > maxSafeTextW && maxLineW > 0) {
     effectiveFontSize = Math.max(13, Math.round(fontSize * (maxSafeTextW / maxLineW)));
     if (mCtx) {
-      mCtx.font = `${fontStyleStr}${fontWeightStr} ${effectiveFontSize}px ${fontFamilyStr}`;
+      mCtx.font = formatCanvasFontDeclaration({
+        fontFamily: itemClip.fontFamily,
+        fontSizePx: effectiveFontSize,
+        bold: itemClip.textBold,
+        italic: itemClip.textItalic,
+      });
     }
     maxLineW = 0;
     activeLines.forEach((l) => {
@@ -1773,7 +1807,12 @@ async function renderOverlayClipToSpriteData(
   }
   ctx.scale(scaleXFactor, scaleYFactor);
 
-  ctx.font = `${fontStyleStr}${fontWeightStr} ${effectiveFontSize}px ${fontFamilyStr}`;
+  ctx.font = formatCanvasFontDeclaration({
+    fontFamily: itemClip.fontFamily,
+    fontSizePx: effectiveFontSize,
+    bold: itemClip.textBold,
+    italic: itemClip.textItalic,
+  });
   if (letterSpacingPx !== 0 && 'letterSpacing' in ctx) {
     (ctx as unknown as { letterSpacing: string }).letterSpacing = `${letterSpacingPx}px`;
   }
@@ -1812,6 +1851,10 @@ async function renderOverlayClipToSpriteData(
     ctx.shadowBlur = Math.max(4, effectiveFontSize * 0.22);
     ctx.shadowOffsetX = Math.max(1, effectiveFontSize * 0.05);
     ctx.shadowOffsetY = Math.max(2, effectiveFontSize * 0.08);
+  }
+
+  if (itemClip.textItalic && needsCanvasFauxItalic(itemClip.fontFamily)) {
+    ctx.transform(1, 0, -0.2, 1, 0, 0);
   }
 
   const startY = -totalTextH / 2 + lineHeight * 0.5;

@@ -2,6 +2,11 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { getCutoutFrameSync } from '../utils/backgroundCutout';
 import { renderMotifToCanvas2D } from '../utils/motifRenderer';
 import {
+  formatCanvasFontDeclaration,
+  needsCanvasFauxItalic,
+  ensureStudioFontsLoaded,
+} from '../utils/textStylePresets';
+import {
   Play,
   Pause,
   SkipBack,
@@ -744,6 +749,20 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
   const lastValidVideoUrlRef = useRef<string>('');
   const mediaThumbImageCacheRef = useRef<Record<string, HTMLImageElement>>({});
   const [videoFrameReadyTick, setVideoFrameReadyTick] = useState(0);
+  const [fontLoadTick, setFontLoadTick] = useState(0);
+
+  useEffect(() => {
+    void ensureStudioFontsLoaded().then(() => {
+      setFontLoadTick((t) => (t + 1) % 100000);
+    });
+    const fontsApi = typeof document !== 'undefined' ? document.fonts : undefined;
+    if (!fontsApi || !fontsApi.addEventListener) return;
+    const onFontsLoaded = () => setFontLoadTick((t) => (t + 1) % 100000);
+    fontsApi.addEventListener('loadingdone', onFontsLoaded);
+    return () => {
+      fontsApi.removeEventListener('loadingdone', onFontsLoaded);
+    };
+  }, []);
   const [showCenterCrosshair, setShowCenterCrosshair] = useState<{ x: boolean; y: boolean }>({
     x: false,
     y: false,
@@ -2627,12 +2646,6 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
         );
       }
 
-      if (showCanvasBoundingBox && selectedClipId === activeOverlayClip.id && !isHighResExport) {
-        ctx.filter = 'none';
-        ctx.strokeStyle = '#00CAE0';
-        ctx.lineWidth = 3 * dpiScale;
-        ctx.strokeRect(-ovW / 2, -ovH / 2, ovW, ovH);
-      }
       ctx.restore();
     }
 
@@ -2718,9 +2731,12 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
 
         const rawTxt = itemClip.subtitleText || itemClip.stickerText || itemClip.name || '';
         const mFont = Math.max(14, Math.round(((itemClip.fontSize || 28) / 450) * h));
-        const mWeight = itemClip.textBold === false ? '600' : '800';
-        const mStyle = itemClip.textItalic ? 'italic' : 'normal';
-        ctx.font = `${mStyle} ${mWeight} ${mFont}px "${itemClip.fontFamily || 'Plus Jakarta Sans'}", sans-serif`;
+        ctx.font = formatCanvasFontDeclaration({
+          fontFamily: itemClip.fontFamily,
+          fontSizePx: mFont,
+          bold: itemClip.textBold,
+          italic: itemClip.textItalic,
+        });
         const mMaxW = Math.max(120, w * 0.82);
         let lineCount = 0;
         let maxMeasuredW = 0;
@@ -2901,7 +2917,12 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
             const customFlagText = (itemClip.stickerText || '').trim();
             if (customFlagText) {
               const capFontPx = Math.max(13, Math.round(emojiSize * 0.32));
-              ctx.font = `800 ${capFontPx}px "${itemClip.fontFamily || 'Plus Jakarta Sans'}", sans-serif`;
+              ctx.font = formatCanvasFontDeclaration({
+                fontFamily: itemClip.fontFamily,
+                fontSizePx: capFontPx,
+                bold: true,
+                weightOverride: '800',
+              });
               const capW = ctx.measureText(customFlagText).width + capFontPx * 1.2;
               const capH = capFontPx * 1.45;
               const capY = flagH / 2 + capH * 0.62;
@@ -2931,7 +2952,11 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
                 : badgeDef.badgeSubText || '';
             const mainFontPx = Math.max(16, Math.round(emojiSize * 0.42));
             const subFontPx = Math.max(11, Math.round(emojiSize * 0.24));
-            ctx.font = `900 ${mainFontPx}px "${itemClip.fontFamily || 'Plus Jakarta Sans'}", sans-serif`;
+            ctx.font = formatCanvasFontDeclaration({
+              fontFamily: itemClip.fontFamily,
+              fontSizePx: mainFontPx,
+              weightOverride: '900',
+            });
             const mainW = ctx.measureText(mainTextToDraw || ' ').width;
             const subW = subTextToDraw ? subFontPx * subTextToDraw.length * 0.62 : 0;
             const pillW = Math.max(mainW, subW) + mainFontPx * 2.2;
@@ -2959,7 +2984,11 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
             ctx.textAlign = 'center';
             ctx.textBaseline = 'middle';
             ctx.fillStyle = itemClip.textColor || '#FFFFFF';
-            ctx.font = `900 ${mainFontPx}px "${itemClip.fontFamily || 'Plus Jakarta Sans'}", sans-serif`;
+            ctx.font = formatCanvasFontDeclaration({
+              fontFamily: itemClip.fontFamily,
+              fontSizePx: mainFontPx,
+              weightOverride: '900',
+            });
             ctx.fillText(
               mainTextToDraw,
               0,
@@ -2968,7 +2997,11 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
 
             if (subTextToDraw) {
               ctx.fillStyle = badgeDef.badgeAccent || '#FDE047';
-              ctx.font = `800 ${subFontPx}px "${itemClip.fontFamily || 'Plus Jakarta Sans'}", sans-serif`;
+              ctx.font = formatCanvasFontDeclaration({
+                fontFamily: itemClip.fontFamily,
+                fontSizePx: subFontPx,
+                weightOverride: '800',
+              });
               ctx.fillText(subTextToDraw, 0, pillH * 0.24);
             }
           } else {
@@ -2984,7 +3017,11 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
             if (customEmojiText) {
               ctx.shadowBlur = 0;
               const capFontPx = Math.max(14, Math.round(emojiSize * 0.34));
-              ctx.font = `800 ${capFontPx}px "${itemClip.fontFamily || 'Plus Jakarta Sans'}", sans-serif`;
+              ctx.font = formatCanvasFontDeclaration({
+                fontFamily: itemClip.fontFamily,
+                fontSizePx: capFontPx,
+                weightOverride: '800',
+              });
               const capW = ctx.measureText(customEmojiText).width + capFontPx * 1.25;
               const capH = capFontPx * 1.5;
               const capY = emojiSize * 0.64;
@@ -3005,35 +3042,6 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
             }
           }
 
-          if (showCanvasBoundingBox && selectedClipId === itemClip.id && !isHighResExport) {
-            ctx.shadowBlur = 0;
-            ctx.strokeStyle = '#00CAE0';
-            ctx.lineWidth = Math.max(2, 2.5 * dpiScale);
-            ctx.strokeRect(-hitBoxW / 2, -hitBoxH / 2, hitBoxW, hitBoxH);
-            const corners = [
-              [-hitBoxW / 2, -hitBoxH / 2],
-              [hitBoxW / 2, -hitBoxH / 2],
-              [-hitBoxW / 2, hitBoxH / 2],
-              [hitBoxW / 2, hitBoxH / 2],
-            ];
-            ctx.fillStyle = '#FFFFFF';
-            for (const [cx, cy] of corners) {
-              ctx.beginPath();
-              ctx.arc(cx, cy, 5 * dpiScale, 0, Math.PI * 2);
-              ctx.fill();
-              ctx.stroke();
-            }
-            // Top Rotation Handle Stem
-            ctx.beginPath();
-            ctx.moveTo(0, -hitBoxH / 2);
-            ctx.lineTo(0, -hitBoxH / 2 - 14 * dpiScale);
-            ctx.stroke();
-            ctx.fillStyle = '#00CAE0';
-            ctx.beginPath();
-            ctx.arc(0, -hitBoxH / 2 - 14 * dpiScale, 5.5 * dpiScale, 0, Math.PI * 2);
-            ctx.fill();
-          }
-
           const boxW = hitBoxW * textScale;
           const boxH = hitBoxH * textScale;
           const boundEntry = {
@@ -3049,15 +3057,19 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
           canvasItemsBoundsRef.current.push(boundEntry);
           subtitleBoundsRef.current = boundEntry;
         } else {
+          if (itemClip.fontFamily) {
+            void ensureStudioFontsLoaded([itemClip.fontFamily]);
+          }
           const fontSize = Math.max(
             14,
             Math.round(((itemClip.fontSize || 28) / 450) * h)
           );
-          const weight = itemClip.textBold === false ? '600' : '800';
-          const style = itemClip.textItalic ? 'italic' : 'normal';
-          ctx.font = `${style} ${weight} ${fontSize}px "${
-            itemClip.fontFamily || 'Plus Jakarta Sans'
-          }", sans-serif`;
+          ctx.font = formatCanvasFontDeclaration({
+            fontFamily: itemClip.fontFamily,
+            fontSizePx: fontSize,
+            bold: itemClip.textBold,
+            italic: itemClip.textItalic,
+          });
           ctx.textAlign = 'center';
           ctx.lineJoin = 'round';
           ctx.miterLimit = 2;
@@ -3116,9 +3128,12 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
           if (maxLineW > maxSafeTextW && maxLineW > 0) {
             const scaleDown = maxSafeTextW / maxLineW;
             activeFontSize = Math.max(12, Math.round(activeFontSize * scaleDown));
-            ctx.font = `${style} ${weight} ${activeFontSize}px "${
-              itemClip.fontFamily || 'Plus Jakarta Sans'
-            }", sans-serif`;
+            ctx.font = formatCanvasFontDeclaration({
+              fontFamily: itemClip.fontFamily,
+              fontSizePx: activeFontSize,
+              bold: itemClip.textBold,
+              italic: itemClip.textItalic,
+            });
             maxLineW = Math.max(...activeLines.map((l) => ctx.measureText(l).width));
           }
 
@@ -3165,6 +3180,12 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
           ctx.fillStyle = itemClip.textColor || '#FFFFFF';
 
           const curveDeg = itemClip.textCurveDeg || 0;
+          const useFauxItalicSkew =
+            Boolean(itemClip.textItalic) && needsCanvasFauxItalic(itemClip.fontFamily);
+          ctx.save();
+          if (useFauxItalicSkew) {
+            ctx.transform(1, 0, -0.2, 1, 0, 0);
+          }
           if (Math.abs(curveDeg) >= 3 && textStr.length > 1 && activeLines.length === 1) {
             const chars = Array.from(textStr);
             const totalAngleRad = (curveDeg * Math.PI) / 180;
@@ -3198,45 +3219,10 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
               }
             });
           }
+          ctx.restore();
 
-          if (showCanvasBoundingBox && selectedClipId === itemClip.id && !isHighResExport) {
-            ctx.shadowBlur = 0;
-            ctx.strokeStyle = '#00CAE0';
-            ctx.lineWidth = 2 * dpiScale;
-            ctx.strokeRect(
-              -boxW / 2,
-              -boxH / 2,
-              boxW,
-              boxH
-            );
-            // Top rotation handle stem + knob matching hit-test bounds
-            const rotStemTop = -boxH / 2 - 20 * dpiScale;
-            ctx.beginPath();
-            ctx.moveTo(0, -boxH / 2);
-            ctx.lineTo(0, rotStemTop);
-            ctx.stroke();
-            ctx.fillStyle = '#00CAE0';
-            ctx.beginPath();
-            ctx.arc(0, rotStemTop, 4.5 * dpiScale, 0, Math.PI * 2);
-            ctx.fill();
-
-            const corners = [
-              [-boxW / 2, -boxH / 2],
-              [boxW / 2, -boxH / 2],
-              [-boxW / 2, boxH / 2],
-              [boxW / 2, boxH / 2],
-            ];
-            ctx.fillStyle = '#FFFFFF';
-            for (const [cx, cy] of corners) {
-              ctx.beginPath();
-              ctx.arc(cx, cy, 4.5 * dpiScale, 0, Math.PI * 2);
-              ctx.fill();
-              ctx.stroke();
-            }
-          }
-
-          const totalBoxW = (boxW + 8 * dpiScale) * textScale;
-          const totalBoxH = (boxH + 8 * dpiScale) * textScale;
+          const totalBoxW = boxW * textScale;
+          const totalBoxH = boxH * textScale;
           const boundEntry = {
             clipId: itemClip.id,
             x: (tx - totalBoxW / 2) / w,
@@ -3352,6 +3338,7 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
     showBeforeAfterSplit,
     splitComparePercent,
     liveDragTransform,
+    fontLoadTick,
     canvasW,
     canvasH,
     exportDimensionsOverride,
@@ -5023,7 +5010,8 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
               ? canvasItemsBoundsRef.current.find((b) => b.clipId === activeCanvasTarget.id)
               : null;
 
-            if (isTextOrSticker && bound) {
+            if (isTextOrSticker) {
+              if (!bound) return null;
               const bLeft = `${Math.max(0, Math.min(1, bound.x)) * 100}%`;
               const bTop = `${Math.max(0, Math.min(1, bound.y)) * 100}%`;
               const bWidth = `${Math.max(0.04, Math.min(1, bound.w)) * 100}%`;
@@ -5042,8 +5030,12 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
                     transform: bBoxRot ? `rotate(${bBoxRot}deg)` : undefined,
                     transformOrigin: 'center center',
                   }}
-                  className="border-2 border-[#00CAE0] rounded-md shadow-sm z-20"
+                  className="border-[1.5px] border-[#00CAE0] z-20"
                 >
+                  {/* Single clean top rotation stem */}
+                  <div className="absolute -top-4 left-1/2 -translate-x-1/2 w-[1.5px] h-4 bg-[#00CAE0] pointer-events-none">
+                    <div className="w-2.5 h-2.5 rounded-full bg-[#00CAE0] -translate-x-[4px] -translate-y-1.5 shadow-sm" />
+                  </div>
                   <div
                     onMouseDown={(e) => handleStartResizeHandle(e, 'nw')}
                     onTouchStart={(e) => handleStartResizeHandle(e, 'nw')}

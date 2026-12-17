@@ -75,6 +75,7 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
 
     if (provider === 'gemini') {
       const GEMINI_TRANSCRIBE_CASCADE = [
+        'gemini-3.1-flash-lite',
         'gemini-3.8-flash',
         'gemini-3.5-flash-lite',
         'gemini-3.8-pro',
@@ -86,18 +87,19 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
       const initialModel =
         requestedModel && !/^gemini-(2\.0|1\.5)-/i.test(requestedModel)
           ? requestedModel
-          : 'gemini-3.8-flash';
+          : 'gemini-3.1-flash-lite';
       const candidates = Array.from(new Set([initialModel, ...GEMINI_TRANSCRIBE_CASCADE]));
       const cascadeDeadline = Date.now() + 25_000;
       let primaryStatus = 500;
       let primaryError = '';
 
       const targetLangHint = translateToLang
-        ? `Also include "translatedText" translated into natural colloquial spoken ${translateToLang} matching speaker roles and consistent pronouns across the whole clip (never literal word-by-word translation).`
+        ? `Also include "translatedText" translated into natural colloquial spoken ${translateToLang} matching exact speaker roles and keeping family/social pronouns 100% consistent across every cue (e.g. con/bố/mẹ, anh/em, cháu/chú — never literal word-by-word translation or abrupt switch to tôi/bạn).`
         : '';
       const promptText = [
-        'Transcribe EVERY spoken word verbatim in the attached audio clip with accurate timestamps.',
-        langIso ? `The primary spoken language ISO code is "${langIso}". Do not omit fast speech or sentences.` : '',
+        'Transcribe EVERY spoken word verbatim strictly as actually pronounced in the attached audio clip with accurate timestamps.',
+        'Do NOT invent, paraphrase, or skip quiet/fast remarks or short phrases. Align "startTime" cleanly to vocal onset and split at natural pauses (>= 0.25s).',
+        langIso ? `The primary spoken language ISO code is "${langIso}". Do not omit fast speech, child voices, numbers, or short sentences.` : '',
         targetLangHint,
         'Return ONLY a raw JSON array (no markdown fences) where every element has: {"startTime": number, "duration": number, "text": string' +
           (translateToLang ? ', "translatedText": string' : '') +

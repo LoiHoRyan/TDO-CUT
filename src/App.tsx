@@ -244,6 +244,7 @@ import {
   TEXT_COLOR_SWATCHES,
   TEXT_BUBBLE_PRESETS,
   TEXT_TYPOGRAPHY_STYLES,
+  ensureStudioFontsLoaded,
 } from './utils/textStylePresets';
 import {
   serializeSubtitlesToSrt,
@@ -2241,7 +2242,13 @@ export default function App() {
             payload.fontSize || resolveDefaultTextFontSizeByAspectRatio(aspectRatio),
           textColor: payload.textColor || '#FFFFFF',
           textStrokeColor: payload.textStrokeColor || '#000000',
-          fontFamily: payload.fontFamily || 'Plus Jakarta Sans',
+          ...(payload.textStrokeWidth !== undefined ? { textStrokeWidth: payload.textStrokeWidth } : {}),
+          fontFamily: payload.fontFamily || '"Plus Jakarta Sans", sans-serif',
+          ...(payload.textBold !== undefined ? { textBold: payload.textBold } : { textBold: true }),
+          ...(payload.textItalic !== undefined ? { textItalic: payload.textItalic } : {}),
+          ...(payload.textShadow !== undefined ? { textShadow: payload.textShadow } : {}),
+          ...(payload.textShadowColor ? { textShadowColor: payload.textShadowColor } : {}),
+          ...(payload.textBgColor ? { textBgColor: payload.textBgColor } : {}),
           colorHex: '#A45A49',
         },
       ]);
@@ -3218,11 +3225,29 @@ export default function App() {
   };
 
   useEffect(() => {
+    void ensureStudioFontsLoaded();
     const onGlobalKeyDown = (e: KeyboardEvent) => {
       globalKeyDownHandlerRef.current?.(e);
     };
+    const onPointerClickBlurButton = (e: Event) => {
+      const target = e.target as HTMLElement | null;
+      const btn = target?.closest?.('button, [role="button"], summary') as HTMLElement | null;
+      if (!btn) return;
+      requestAnimationFrame(() => {
+        if (
+          document.activeElement instanceof HTMLElement &&
+          (document.activeElement === btn || btn.contains(document.activeElement))
+        ) {
+          document.activeElement.blur();
+        }
+      });
+    };
     window.addEventListener('keydown', onGlobalKeyDown, true);
-    return () => window.removeEventListener('keydown', onGlobalKeyDown, true);
+    window.addEventListener('mouseup', onPointerClickBlurButton, true);
+    return () => {
+      window.removeEventListener('keydown', onGlobalKeyDown, true);
+      window.removeEventListener('mouseup', onPointerClickBlurButton, true);
+    };
   }, []);
 
   const activeClipsAtPlayhead = useMemo(() => {
@@ -6059,29 +6084,46 @@ export default function App() {
     });
   }, [stockArtRatio]);
 
-  const TEXT_TEMPLATE_ITEMS = useMemo(
+  const TEXT_TEMPLATE_ITEMS = useMemo<
+    Array<{
+      id: string;
+      label: string;
+      text: string;
+      subCat: 'templates' | 'bubbles' | 'effects';
+      color: string;
+      stroke: string;
+      badge: string;
+      fontFamily?: string;
+      fontSize?: number;
+      textBold?: boolean;
+      textItalic?: boolean;
+      textStrokeWidth?: number;
+      textShadowColor?: string;
+      textBgColor?: string;
+    }>
+  >(
     () => [
       // Mẫu chữ Viral (templates)
-      { id: 'tpl-0', label: 'Tiêu đề Viral TikTok', text: 'BÍ MẬT ĐẰNG SAU...', subCat: 'templates', color: '#FFFFFF', stroke: '#000000', badge: 'Viral' },
-      { id: 'tpl-1', label: 'Phụ đề Vàng Điện Ảnh', text: 'PHỤ ĐỀ ĐIỆN ẢNH', subCat: 'templates', color: '#FACC15', stroke: '#000000', badge: 'Cinema' },
-      { id: 'tpl-2', label: 'Nút Đăng Ký Kênh', text: 'ĐĂNG KÝ & BẬT CHUÔNG 🔔', subCat: 'templates', color: '#FF3B5C', stroke: '#FFFFFF', badge: 'CTA' },
-      { id: 'tpl-3', label: 'Bản Quyền Kênh', text: '© TDO CUT Official', subCat: 'templates', color: '#38BDF8', stroke: '#0F172A', badge: 'Brand' },
-      { id: 'tpl-4', label: 'Hook 3 Giây Đầu Video', text: 'ĐỪNG LƯỚT QUA VIDEO NÀY!', subCat: 'templates', color: '#FDE047', stroke: '#DC2626', badge: 'Hook' },
-      { id: 'tpl-5', label: 'Top 1Xu Hướng Hôm Nay', text: '#1 TRENDING NGAY LÚC NÀY 🔥', subCat: 'templates', color: '#34D399', stroke: '#064E3B', badge: 'Trend' },
-      { id: 'tpl-6', label: 'Breaking News Bản Tin', text: 'TIN NÓNG 24H: CẬP NHẬT MỚI', subCat: 'templates', color: '#FFFFFF', stroke: '#B91C1C', badge: 'News' },
-      { id: 'tpl-7', label: 'Review Chấm Điểm 10/10', text: 'ĐÁNH GIÁ: 9.8/10 ⭐ ĐÁNG MUA', subCat: 'templates', color: '#FBBF24', stroke: '#1E293B', badge: 'Review' },
+      { id: 'tpl-0', label: 'Tiêu đề Viral TikTok', text: 'BÍ MẬT ĐẰNG SAU...', subCat: 'templates', color: '#FFFFFF', stroke: '#000000', badge: 'Viral', fontFamily: '"Montserrat", sans-serif', fontSize: 38, textBold: true, textStrokeWidth: 3 },
+      { id: 'tpl-1', label: 'Phụ đề Vàng Điện Ảnh', text: 'PHỤ ĐỀ ĐIỆN ẢNH', subCat: 'templates', color: '#FACC15', stroke: '#000000', badge: 'Cinema', fontFamily: '"Playfair Display", serif', fontSize: 38, textBold: true, textStrokeWidth: 2, textShadowColor: '#78350F' },
+      { id: 'tpl-2', label: 'Nút Đăng Ký Kênh', text: 'ĐĂNG KÝ & BẬT CHUÔNG 🔔', subCat: 'templates', color: '#FFFFFF', stroke: '#9F1239', badge: 'CTA', fontFamily: '"Montserrat", sans-serif', fontSize: 34, textBold: true, textBgColor: '#E11D48', textStrokeWidth: 1 },
+      { id: 'tpl-3', label: 'Bản Quyền Kênh', text: '© TDO CUT Official', subCat: 'templates', color: '#38BDF8', stroke: '#0F172A', badge: 'Brand', fontFamily: '"Plus Jakarta Sans", sans-serif', fontSize: 32, textBold: true },
+      { id: 'tpl-4', label: 'Hook 3 Giây Đầu Video', text: 'ĐỪNG LƯỚT QUA VIDEO NÀY!', subCat: 'templates', color: '#FDE047', stroke: '#DC2626', badge: 'Hook', fontFamily: '"Anton", Impact, sans-serif', fontSize: 42, textBold: true, textStrokeWidth: 4 },
+      { id: 'tpl-5', label: 'Top 1 Xu Hướng Hôm Nay', text: '#1 TRENDING NGAY LÚC NÀY 🔥', subCat: 'templates', color: '#34D399', stroke: '#064E3B', badge: 'Trend', fontFamily: '"Oswald", sans-serif', fontSize: 38, textBold: true },
+      { id: 'tpl-6', label: 'Breaking News Bản Tin', text: 'TIN NÓNG 24H: CẬP NHẬT MỚI', subCat: 'templates', color: '#FFFFFF', stroke: '#7F1D1D', badge: 'News', fontFamily: '"Roboto Slab", serif', fontSize: 34, textBold: true, textBgColor: '#DC2626', textStrokeWidth: 1 },
+      { id: 'tpl-7', label: 'Review Chấm Điểm 10/10', text: 'ĐÁNH GIÁ: 9.8/10 ⭐ ĐÁNG MUA', subCat: 'templates', color: '#FBBF24', stroke: '#1E293B', badge: 'Review', fontFamily: '"Montserrat", sans-serif', fontSize: 36, textBold: true },
       // Bong bóng chữ (bubbles)
-      { id: 'tpl-8', label: 'Bong Bóng Tin Nhắn iOS', text: '💬 Bạn đã xem tập mới chưa?', subCat: 'bubbles', color: '#FFFFFF', stroke: '#0284C7', badge: 'Bubble' },
-      { id: 'tpl-9', label: 'Hộp Thoại Truyện Tranh', text: '💥 KHÔNG THỂ TIN ĐƯỢC!!', subCat: 'bubbles', color: '#FEF08A', stroke: '#000000', badge: 'Comic' },
-      { id: 'tpl-10', label: 'Khung Bình Luận Nổi Bật', text: '📌 @user: Video quá đỉnh luôn!', subCat: 'bubbles', color: '#E2E8F0', stroke: '#0D9488', badge: 'Comment' },
-      { id: 'tpl-11', label: 'Ghi Chú Sticker Vàng', text: '📝 Lưu ý quan trọng cần nhớ', subCat: 'bubbles', color: '#FEF9C3', stroke: '#CA8A04', badge: 'Note' },
-      { id: 'tpl-12', label: 'Bong Bóng Hỏi Đáp Q&A', text: '❓ Câu hỏi: Làm sao xuất 4K nét?', subCat: 'bubbles', color: '#DDD6FE', stroke: '#6D28D9', badge: 'Q&A' },
-      { id: 'tpl-13', label: 'Thông Báo Livestream', text: '🔴 ĐANG PHÁT TRỰC TIẾP', subCat: 'bubbles', color: '#FECACA', stroke: '#DC2626', badge: 'Live' },
+      { id: 'tpl-8', label: 'Bong Bóng Tin Nhắn iOS', text: '💬 Bạn đã xem tập mới chưa?', subCat: 'bubbles', color: '#0F172A', stroke: 'transparent', badge: 'Bubble', fontFamily: '"Plus Jakarta Sans", sans-serif', fontSize: 32, textBold: true, textBgColor: '#F8FAFC', textStrokeWidth: 0 },
+      { id: 'tpl-9', label: 'Hộp Thoại Truyện Tranh', text: '💥 KHÔNG THỂ TIN ĐƯỢC!!', subCat: 'bubbles', color: '#111827', stroke: 'transparent', badge: 'Comic', fontFamily: '"Bangers", cursive', fontSize: 42, textBold: true, textBgColor: '#FACC15', textStrokeWidth: 0 },
+      { id: 'tpl-10', label: 'Khung Bình Luận Nổi Bật', text: '📌 @user: Video quá đỉnh luôn!', subCat: 'bubbles', color: '#F8FAFC', stroke: '#0D9488', badge: 'Comment', fontFamily: '"Plus Jakarta Sans", sans-serif', fontSize: 32, textBold: true, textBgColor: 'rgba(15, 23, 42, 0.85)', textStrokeWidth: 1 },
+      { id: 'tpl-11', label: 'Ghi Chú Sticker Vàng', text: '📝 Lưu ý quan trọng cần nhớ', subCat: 'bubbles', color: '#1E293B', stroke: 'transparent', badge: 'Note', fontFamily: '"Roboto Slab", serif', fontSize: 34, textBold: true, textBgColor: '#FEF08A', textStrokeWidth: 0 },
+      { id: 'tpl-12', label: 'Bong Bóng Hỏi Đáp Q&A', text: '❓ Câu hỏi: Làm sao xuất 4K nét?', subCat: 'bubbles', color: '#F5F3FF', stroke: '#2E1065', badge: 'Q&A', fontFamily: '"Montserrat", sans-serif', fontSize: 32, textBold: true, textBgColor: '#6D28D9', textStrokeWidth: 1 },
+      { id: 'tpl-13', label: 'Thông Báo Livestream', text: '🔴 ĐANG PHÁT TRỰC TIẾP', subCat: 'bubbles', color: '#FFFFFF', stroke: '#450A0A', badge: 'Live', fontFamily: '"Oswald", sans-serif', fontSize: 36, textBold: true, textBgColor: '#DC2626', textStrokeWidth: 1 },
       // Chữ nghệ thuật & Hiệu ứng (effects)
-      { id: 'tpl-14', label: 'Chữ Neon Cyberpunk', text: 'CYBERPUNK NIGHT 2077', subCat: 'effects', color: '#22D3EE', stroke: '#A21CAF', badge: 'Neon' },
-      { id: 'tpl-15', label: 'Chữ Karaoke Đổi Màu', text: '🎤 Hát cùng giai điệu sôi động', subCat: 'effects', color: '#F472B6', stroke: '#1E1B4B', badge: 'Karaoke' },
-      { id: 'tpl-16', label: 'Chữ 3D Kim Loại Vàng', text: 'SUPER SALE 50% OFF', subCat: 'effects', color: '#FDE047', stroke: '#78350F', badge: '3D Gold' },
-      { id: 'tpl-17', label: 'Chữ Glitch Tương Lai', text: 'AI MATRIX RENDER ENGINE', subCat: 'effects', color: '#2DD4BF', stroke: '#0F172A', badge: 'Glitch' },
+      { id: 'tpl-14', label: 'Chữ Neon Cyberpunk', text: 'CYBERPUNK NIGHT 2077', subCat: 'effects', color: '#22D3EE', stroke: '#083344', badge: 'Neon', fontFamily: '"Montserrat", sans-serif', fontSize: 42, textBold: true, textShadowColor: '#06B6D4', textStrokeWidth: 2 },
+      { id: 'tpl-15', label: 'Chữ Karaoke Đổi Màu', text: '🎤 Hát cùng giai điệu sôi động', subCat: 'effects', color: '#F472B6', stroke: '#500724', badge: 'Karaoke', fontFamily: '"Pacifico", cursive', fontSize: 38, textBold: false, textItalic: true, textShadowColor: '#EC4899', textStrokeWidth: 2 },
+      { id: 'tpl-16', label: 'Chữ 3D Kim Loại Vàng', text: 'SUPER SALE 50% OFF', subCat: 'effects', color: '#FDE047', stroke: '#1C1917', badge: '3D Gold', fontFamily: '"Bebas Neue", sans-serif', fontSize: 46, textBold: true, textShadowColor: '#B45309', textStrokeWidth: 3 },
+      { id: 'tpl-17', label: 'Chữ Glitch Tương Lai', text: 'AI MATRIX RENDER ENGINE', subCat: 'effects', color: '#2DD4BF', stroke: '#0F172A', badge: 'Glitch', fontFamily: '"JetBrains Mono", monospace', fontSize: 36, textBold: true, textShadowColor: '#00CAE0', textStrokeWidth: 2 },
     ],
     []
   );
@@ -6420,6 +6462,9 @@ export default function App() {
         newIds.push(id);
         const start = Number(cursor.toFixed(2));
         cursor += 4.0;
+        if (tpl.fontFamily) {
+          void ensureStudioFontsLoaded([tpl.fontFamily]);
+        }
         return {
           id,
           name: tpl.label,
@@ -6433,9 +6478,15 @@ export default function App() {
           flipH: false,
           cropRatio: 1.0,
           subtitleText: tpl.text,
-          fontSize: 28,
+          fontFamily: tpl.fontFamily || '"Plus Jakarta Sans", sans-serif',
+          fontSize: tpl.fontSize ?? Math.max(32, resolveDefaultTextFontSizeByAspectRatio(aspectRatio)),
           textColor: tpl.color || '#FFFFFF',
           textStrokeColor: tpl.stroke || '#000000',
+          ...(tpl.textStrokeWidth !== undefined ? { textStrokeWidth: tpl.textStrokeWidth } : {}),
+          ...(tpl.textBold !== undefined ? { textBold: tpl.textBold } : { textBold: true }),
+          ...(tpl.textItalic !== undefined ? { textItalic: tpl.textItalic } : {}),
+          ...(tpl.textShadowColor ? { textShadow: true, textShadowColor: tpl.textShadowColor } : {}),
+          ...(tpl.textBgColor ? { textBgColor: tpl.textBgColor } : {}),
           colorHex: '#A45A49',
         };
       });
@@ -10246,10 +10297,17 @@ export default function App() {
                           clips.find((c) => c.trackIndex === 2 || Boolean(c.subtitleText));
 
                         const applyOrCreateTextPatch = (patch: Partial<TimelineClip>, fallbackText?: string) => {
+                          if (patch.fontFamily) {
+                            void ensureStudioFontsLoaded([patch.fontFamily]);
+                          }
                           if (activeTextClip) {
+                            const boostedPatch =
+                              patch.fontSize && (activeTextClip.fontSize ?? 28) < patch.fontSize
+                                ? patch
+                                : { ...patch };
                             commitClips((prev) =>
                               prev.map((c) =>
-                                c.id === activeTextClip.id ? { ...c, ...patch } : c
+                                c.id === activeTextClip.id ? { ...c, ...boostedPatch } : c
                               )
                             );
                             setSelectedClipId(activeTextClip.id);
@@ -10257,6 +10315,10 @@ export default function App() {
                             setInspectorMode('clip');
                           } else {
                             const newId = `txt-${Date.now()}`;
+                            const defaultBaseSize = Math.max(
+                              32,
+                              resolveDefaultTextFontSizeByAspectRatio(aspectRatio)
+                            );
                             commitClips((prev) => [
                               ...prev,
                               {
@@ -10272,10 +10334,12 @@ export default function App() {
                                 flipH: false,
                                 cropRatio: 1,
                                 subtitleText: fallbackText || 'Nhập chữ của bạn...',
-                                fontSize: resolveDefaultTextFontSizeByAspectRatio(aspectRatio),
+                                fontFamily: '"Plus Jakarta Sans", sans-serif',
+                                fontSize: patch.fontSize ?? defaultBaseSize,
                                 textColor: '#FFFFFF',
                                 textStrokeColor: '#000000',
                                 textStrokeWidth: 2,
+                                textBold: true,
                                 colorHex: '#A45A49',
                                 ...patch,
                               },
@@ -10322,7 +10386,7 @@ export default function App() {
                                   })
                                 }
                                 className={`px-2 py-1 rounded border text-[11px] font-bold cursor-pointer ${
-                                  activeTextClip?.textBold
+                                  (activeTextClip ? activeTextClip.textBold !== false : true)
                                     ? 'bg-[#00CAE0]/20 border-[#00CAE0] text-[#00CAE0]'
                                     : 'bg-[#111218] border-[#303341] text-[#A1A1AA]'
                                 }`}
@@ -10498,6 +10562,15 @@ export default function App() {
                                       name: t.label,
                                       duration: 4.0,
                                       subtitleText: t.text,
+                                      fontFamily: t.fontFamily,
+                                      fontSize: t.fontSize,
+                                      textColor: t.color,
+                                      textStrokeColor: t.stroke,
+                                      textStrokeWidth: t.textStrokeWidth,
+                                      textBold: t.textBold,
+                                      textItalic: t.textItalic,
+                                      textShadowColor: t.textShadowColor,
+                                      textBgColor: t.textBgColor,
                                     })
                                   );
                                 const payload: TimelineDragPayload = {
@@ -10505,6 +10578,15 @@ export default function App() {
                                   name: tpl.label,
                                   duration: 4.0,
                                   subtitleText: tpl.text,
+                                  fontFamily: tpl.fontFamily,
+                                  fontSize: tpl.fontSize,
+                                  textColor: tpl.color,
+                                  textStrokeColor: tpl.stroke,
+                                  textStrokeWidth: tpl.textStrokeWidth,
+                                  textBold: tpl.textBold,
+                                  textItalic: tpl.textItalic,
+                                  textShadowColor: tpl.textShadowColor,
+                                  textBgColor: tpl.textBgColor,
                                   batchItems:
                                     batchPayloads.length > 1 ? batchPayloads : undefined,
                                 };
@@ -12785,10 +12867,11 @@ export default function App() {
                           <span className="text-[#A1A1AA]">Phông chữ:</span>
                             <select
                               value={currentClip.fontFamily || STUDIO_FONT_CATALOG[0].cssFamily}
-                              onChange={(e) =>
-                                updateSelectedClipProp('fontFamily', e.target.value)
-                              }
-                              className="bg-[#222228] border border-[#30303A] rounded px-2 py-1 text-white"
+                              onChange={(e) => {
+                                void ensureStudioFontsLoaded([e.target.value]);
+                                updateSelectedClipProp('fontFamily', e.target.value);
+                              }}
+                              className="flex-1 min-w-0 bg-[#222228] border border-[#30303A] rounded px-2 py-1 text-white"
                             >
                               {STUDIO_FONT_CATALOG.map((f) => (
                                 <option key={f.id} value={f.cssFamily}>
@@ -12796,6 +12879,57 @@ export default function App() {
                                 </option>
                               ))}
                             </select>
+                        </div>
+
+                        <div className="grid grid-cols-4 gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => updateSelectedClipProp('textBold', !(currentClip.textBold ?? true))}
+                            className={`py-1 rounded border text-[11px] font-bold cursor-pointer ${
+                              currentClip.textBold !== false
+                                ? 'bg-[#00CAE0]/20 border-[#00CAE0] text-[#00CAE0]'
+                                : 'bg-[#222228] border-[#30303A] text-[#A1A1AA]'
+                            }`}
+                            title="In đậm (Bold)"
+                          >
+                            B Đậm
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => updateSelectedClipProp('textItalic', !currentClip.textItalic)}
+                            className={`py-1 rounded border text-[11px] italic font-serif cursor-pointer ${
+                              currentClip.textItalic
+                                ? 'bg-[#00CAE0]/20 border-[#00CAE0] text-[#00CAE0]'
+                                : 'bg-[#222228] border-[#30303A] text-[#A1A1AA]'
+                            }`}
+                            title="In nghiêng (Italic)"
+                          >
+                            I Nghiêng
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => updateSelectedClipProp('textUnderline', !currentClip.textUnderline)}
+                            className={`py-1 rounded border text-[11px] underline cursor-pointer ${
+                              currentClip.textUnderline
+                                ? 'bg-[#00CAE0]/20 border-[#00CAE0] text-[#00CAE0]'
+                                : 'bg-[#222228] border-[#30303A] text-[#A1A1AA]'
+                            }`}
+                            title="Gạch chân (Underline)"
+                          >
+                            U Gạch
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => updateSelectedClipProp('textShadow', currentClip.textShadow === false)}
+                            className={`py-1 rounded border text-[11px] font-semibold cursor-pointer ${
+                              currentClip.textShadow !== false
+                                ? 'bg-[#00CAE0]/20 border-[#00CAE0] text-[#00CAE0]'
+                                : 'bg-[#222228] border-[#30303A] text-[#A1A1AA]'
+                            }`}
+                            title="Đổ bóng chữ"
+                          >
+                            S Bóng
+                          </button>
                         </div>
 
                         <div className="flex items-center justify-between gap-1.5">
@@ -12941,6 +13075,10 @@ export default function App() {
                                   ? {
                                       ...c,
                                       fontFamily: currentClip.fontFamily,
+                                      textBold: currentClip.textBold,
+                                      textItalic: currentClip.textItalic,
+                                      textUnderline: currentClip.textUnderline,
+                                      textShadow: currentClip.textShadow,
                                       fontSize: currentClip.fontSize,
                                       textColor: currentClip.textColor,
                                       textStrokeColor: currentClip.textStrokeColor,

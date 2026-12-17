@@ -14,6 +14,9 @@ import {
   resolveSubtitleWrapMaxChars,
   computeBatchSubtitleEdits,
   computeHexContrastRatio,
+  resolveCanvasFontFamily,
+  formatCanvasFontDeclaration,
+  needsCanvasFauxItalic,
 } from './textStylePresets.ts';
 
 test('STUDIO_FONT_CATALOG exposes unique fonts with CSS family definitions', () => {
@@ -168,4 +171,38 @@ test('computeBatchSubtitleEdits batches punctuation and line-wrap changes immuta
   const repeatWrap = computeBatchSubtitleEdits(wrapRes.nextClips, 'wrap', '9:16');
   assert.equal(repeatWrap.updatedCount, 0);
   assert.equal(repeatWrap.updates.length, 0);
+});
+
+test('formatCanvasFontDeclaration avoids nested quotes, distinguishes bold/normal/italic, and artistic styles have readable sizes', () => {
+  const serifBoldItalic = formatCanvasFontDeclaration({
+    fontFamily: '"Playfair Display", serif',
+    fontSizePx: 42,
+    bold: true,
+    italic: true,
+  });
+  assert.equal(serifBoldItalic, 'italic 700 42px "Playfair Display", serif');
+  assert.ok(!serifBoldItalic.includes('""'), 'Must never double-quote CSS font families');
+
+  const normalSans = formatCanvasFontDeclaration({
+    fontFamily: '"Plus Jakarta Sans", sans-serif',
+    fontSizePx: 32,
+    bold: false,
+    italic: false,
+  });
+  assert.equal(normalSans, 'normal 400 32px "Plus Jakarta Sans", sans-serif');
+
+  const displayItalic = formatCanvasFontDeclaration({
+    fontFamily: 'Anton',
+    fontSizePx: 40,
+    bold: true,
+    italic: true,
+  });
+  assert.equal(displayItalic, 'italic 400 40px "Anton", Impact, sans-serif');
+  assert.equal(needsCanvasFauxItalic('"Anton", Impact, sans-serif'), true);
+  assert.equal(needsCanvasFauxItalic('"Playfair Display", serif'), false);
+  assert.equal(resolveCanvasFontFamily('Bebas Neue'), '"Bebas Neue", sans-serif');
+
+  for (const st of TEXT_TYPOGRAPHY_STYLES) {
+    assert.ok((st.patch.fontSize ?? 0) >= 34, `Typography style ${st.id} should default to readable size >= 34`);
+  }
 });

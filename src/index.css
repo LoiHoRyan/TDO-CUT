@@ -33,9 +33,14 @@
   summary:focus,
   summary:focus-visible,
   [tabindex]:focus,
-  [tabindex]:focus-visible {
+  [tabindex]:focus-visible,
+  :-moz-focusring {
     outline: none !important;
+    outline-style: none !important;
     outline-width: 0 !important;
+  }
+  button::-moz-focus-inner {
+    border: 0 !important;
   }
 }
 
@@ -780,6 +785,7 @@ html.light .modal-container,
 /* Eliminate flashing white/cyan square focus outlines when clicking toolbars and buttons */
 button:focus,
 button:focus-visible,
+button:focus-within,
 [role="button"]:focus,
 [role="button"]:focus-visible,
 select:focus,
@@ -795,10 +801,13 @@ input[type="checkbox"]:focus-visible,
 input[type="radio"]:focus,
 input[type="radio"]:focus-visible,
 a:focus,
-a:focus-visible {
+a:focus-visible,
+:-moz-focusring {
   outline: none !important;
+  outline-style: none !important;
   outline-width: 0 !important;
   outline-offset: 0 !important;
+  -webkit-focus-ring-color: transparent !important;
 }
 
 

@@ -143,6 +143,90 @@ export const STUDIO_FONT_CATALOG: StudioFontOption[] = [
   { id: 'jetbrains', label: 'JetBrains Mono', cssFamily: '"JetBrains Mono", monospace', tag: 'HUD/Tech' },
 ];
 
+const SINGLE_WEIGHT_OR_NO_ITALIC_FONTS = [
+  'anton',
+  'bangers',
+  'bebas neue',
+  'pacifico',
+  'oswald',
+  'roboto slab',
+];
+
+/**
+ * Resolves a stored clip fontFamily value into valid CSS font-family syntax without double-quoting.
+ */
+export function resolveCanvasFontFamily(rawFontFamily?: string | null): string {
+  const clean = String(rawFontFamily || '').trim();
+  if (!clean) return '"Plus Jakarta Sans", sans-serif';
+  if (clean.includes(',') || clean.startsWith('"') || clean.startsWith("'")) {
+    return clean;
+  }
+  const matchedCatalog = STUDIO_FONT_CATALOG.find(
+    (f) => f.label.toLowerCase() === clean.toLowerCase() || f.id === clean.toLowerCase()
+  );
+  if (matchedCatalog) return matchedCatalog.cssFamily;
+  return `"${clean.replace(/"/g, '')}", sans-serif`;
+}
+
+/**
+ * Returns true if the selected font lacks a native italic @font-face and needs synthetic Canvas oblique skew.
+ */
+export function needsCanvasFauxItalic(rawFontFamily?: string | null): boolean {
+  const low = String(rawFontFamily || '').toLowerCase();
+  return SINGLE_WEIGHT_OR_NO_ITALIC_FONTS.some((name) => low.includes(name));
+}
+
+/**
+ * Formats a valid HTML5 Canvas 2D ctx.font declaration honoring bold (normal 400 vs bold 700/800) and italic.
+ */
+export function formatCanvasFontDeclaration(options: {
+  fontFamily?: string | null;
+  fontSizePx: number;
+  bold?: boolean;
+  italic?: boolean;
+  weightOverride?: string | number;
+}): string {
+  const size = Math.max(10, Math.round(options.fontSizePx || 16));
+  const family = resolveCanvasFontFamily(options.fontFamily);
+  const lowFam = family.toLowerCase();
+  const isSingleWeight400 =
+    lowFam.includes('anton') ||
+    lowFam.includes('bangers') ||
+    lowFam.includes('bebas neue') ||
+    lowFam.includes('pacifico');
+  const weight =
+    options.weightOverride !== undefined
+      ? String(options.weightOverride)
+      : options.bold === false
+      ? '400'
+      : isSingleWeight400
+      ? '400'
+      : '700';
+  const style = options.italic ? 'italic' : 'normal';
+  return `${style} ${weight} ${size}px ${family}`;
+}
+
+/**
+ * Triggers asynchronous browser font loading so Canvas 2D renders downloaded webfonts cleanly.
+ */
+export async function ensureStudioFontsLoaded(fontFamilies?: Array<string | undefined | null>): Promise<void> {
+  if (typeof document === 'undefined' || !('fonts' in document) || !document.fonts?.load) return;
+  const targets =
+    fontFamilies && fontFamilies.length > 0
+      ? fontFamilies.filter((f): f is string => Boolean(f && f.trim()))
+      : STUDIO_FONT_CATALOG.map((f) => f.cssFamily);
+  await Promise.allSettled(
+    targets.flatMap((rawFam) => {
+      const cssFam = resolveCanvasFontFamily(rawFam);
+      return [
+        document.fonts.load(`400 28px ${cssFam}`),
+        document.fonts.load(`700 28px ${cssFam}`),
+        document.fonts.load(`italic 700 28px ${cssFam}`),
+      ];
+    })
+  );
+}
+
 export const TEXT_COLOR_SWATCHES: string[] = [
   '#FFFFFF',
   '#FACC15',
@@ -264,6 +348,7 @@ export const TEXT_TYPOGRAPHY_STYLES: TextTypographyStyle[] = [
     sampleText: 'Phụ đề rõ nét',
     patch: {
       fontFamily: '"Plus Jakarta Sans", sans-serif',
+      fontSize: 34,
       textColor: '#FFFFFF',
       textStrokeColor: '#090D12',
       textStrokeWidth: 3,
@@ -280,6 +365,7 @@ export const TEXT_TYPOGRAPHY_STYLES: TextTypographyStyle[] = [
     sampleText: 'CINEMA TITLE',
     patch: {
       fontFamily: '"Playfair Display", serif',
+      fontSize: 42,
       textColor: '#FDE047',
       textStrokeColor: '#1C1917',
       textStrokeWidth: 2,
@@ -296,6 +382,7 @@ export const TEXT_TYPOGRAPHY_STYLES: TextTypographyStyle[] = [
     sampleText: 'NEON CYBER',
     patch: {
       fontFamily: '"Montserrat", sans-serif',
+      fontSize: 40,
       textColor: '#22D3EE',
       textStrokeColor: '#083344',
       textStrokeWidth: 2,
@@ -312,9 +399,10 @@ export const TEXT_TYPOGRAPHY_STYLES: TextTypographyStyle[] = [
     sampleText: 'BOOM! WOW',
     patch: {
       fontFamily: '"Bangers", cursive',
+      fontSize: 44,
       textColor: '#FACC15',
       textStrokeColor: '#000000',
-      textStrokeWidth: 5,
+      textStrokeWidth: 4,
       textShadow: true,
       textShadowColor: '#DC2626',
       textBgColor: '',
@@ -328,6 +416,7 @@ export const TEXT_TYPOGRAPHY_STYLES: TextTypographyStyle[] = [
     sampleText: 'BẢN TIN HÔM NAY',
     patch: {
       fontFamily: '"Roboto Slab", serif',
+      fontSize: 36,
       textColor: '#F8FAFC',
       textStrokeColor: '#0F172A',
       textStrokeWidth: 2,
@@ -344,6 +433,7 @@ export const TEXT_TYPOGRAPHY_STYLES: TextTypographyStyle[] = [
     sampleText: 'Nhật ký du lịch',
     patch: {
       fontFamily: '"Pacifico", cursive',
+      fontSize: 38,
       textColor: '#FBCFE8',
       textStrokeColor: '#831843',
       textStrokeWidth: 2,
@@ -351,6 +441,7 @@ export const TEXT_TYPOGRAPHY_STYLES: TextTypographyStyle[] = [
       textShadowColor: 'rgba(131,24,67,0.7)',
       textBgColor: '',
       textBold: false,
+      textItalic: true,
     },
   },
 ];

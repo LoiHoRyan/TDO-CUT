@@ -38,6 +38,11 @@ export interface TimelineDragPayload {
   textStrokeColor?: string;
   textStrokeWidth?: number;
   fontFamily?: string;
+  textBold?: boolean;
+  textItalic?: boolean;
+  textShadow?: boolean;
+  textShadowColor?: string;
+  textBgColor?: string;
   stickerEmoji?: string;
   stickerType?: StickerOverlayType;
   stickerText?: string;

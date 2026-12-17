@@ -1332,9 +1332,11 @@ async function balanceAndTranslateCaptionSegments(
       }
     }
     const hasPronounDrift =
-      grouped.length <= 24 ||
-      grouped.some((g) => /\b(tôi|bạn|quý vị)\b/i.test(g.translatedText || '')) &&
-        grouped.some((g) => /\b(mẹ|bố|ba|con|anh|em|chị|cậu|tớ|mình)\b/i.test(g.translatedText || ''));
+      grouped.length > 1 &&
+      (grouped.length <= 24 ||
+        options.reharmonizeMultiChunkWithLlm === true ||
+        (grouped.some((g) => /\b(tôi|bạn|quý vị)\b/i.test(g.translatedText || '')) &&
+          grouped.some((g) => /\b(mẹ|bố|ba|con|anh|em|chị|cậu|tớ|mình|chú|bác|ông|bà|cháu)\b/i.test(g.translatedText || ''))));
     if (options.reharmonizeMultiChunkWithLlm && grouped.length > 1 && (missingIdxs.length > 0 || hasPronounDrift)) {
       const hasLlmKey = pickAllCloudSttCredentials().length > 0 || (() => {
         const v = loadAiVaultConfig();
@@ -1758,7 +1760,7 @@ export function sliceAudioAtNaturalPauses(
 
   const minSamples = Math.max(sampleRate, Math.round(minChunkSec * sampleRate));
   const targetSamples = Math.max(minSamples, Math.round(targetChunkSec * sampleRate));
-  const winSamples = Math.max(160, Math.round(0.04 * sampleRate)); // 40ms valley scan
+  const winSamples = Math.max(640, Math.round(0.16 * sampleRate)); // 160ms pause valley scan (avoids mid-word stops)
   const slices: Array<{ startSample: number; endSample: number }> = [];
 
   let cursor = 0;
@@ -1774,15 +1776,18 @@ export function sliceAudioAtNaturalPauses(
     let bestEnd = Math.min(audio16k.length, cursor + targetSamples);
     let bestScore = Infinity;
 
-    for (let pos = scanStart; pos <= scanEnd; pos += winSamples) {
-      let winPeak = 0;
+    for (let pos = scanStart; pos <= scanEnd; pos += Math.max(160, Math.floor(winSamples / 2))) {
+      let sumSq = 0;
+      let count = 0;
       for (let s = pos; s < pos + winSamples && s < audio16k.length; s += 8) {
-        const a = Math.abs(audio16k[s]);
-        if (a > winPeak) winPeak = a;
+        const a = audio16k[s];
+        sumSq += a * a;
+        count++;
       }
+      const winRms = Math.sqrt(sumSq / Math.max(1, count));
       // Small bias toward targetChunkSec when multiple pure pauses exist
       const distPenalty = (Math.abs(pos - (cursor + targetSamples)) / sampleRate) * 0.002;
-      const score = winPeak + distPenalty;
+      const score = winRms + distPenalty;
       if (score < bestScore) {
         bestScore = score;
         bestEnd = pos + Math.floor(winSamples / 2);
@@ -2270,14 +2275,15 @@ async function transcribeChunkWithGeminiDirect(
     language && language !== 'auto' ? language.toLowerCase().split('-')[0].trim() : '';
   const langIso = primaryLang.length === 2 ? primaryLang : '';
   const targetLangHint = translateToLang
-    ? `Also include "translatedText" translated into natural colloquial spoken ${translateToLang} matching speaker roles and consistent pronouns (avoid literal word-by-word translation).`
+    ? `Also include "translatedText" translated into natural colloquial spoken ${translateToLang} matching exact speaker roles and keeping pronouns 100% consistent across all lines (e.g., Bố/Con, Mẹ/Con, Anh/Em, Chú/Cháu — avoid literal translation or switching to tôi/bạn).`
     : '';
   const continuityHint =
     priorContextLines && priorContextLines.length > 0
-      ? `Prior spoken lines immediately before this audio slice (DO NOT re-transcribe them; use ONLY to preserve speaker names, tone, and consistent pronouns): ${priorContextLines.join(' | ')}`
+      ? `Earlier scene dialogue reference (DO NOT re-transcribe or repeat these words; ONLY match speaker names & pronoun relationship): ${priorContextLines.join(' | ')}`
       : '';
   const promptText = [
-    'Transcribe EVERY spoken word verbatim in the attached audio clip with exact phrase timestamps.',
+    'Transcribe EVERY spoken word verbatim strictly as pronounced in the attached audio clip with exact phrase timestamps.',
+    'Never guess or invent unpronounced words, never paraphrase, and never skip soft/child/fast voices or short interjections.',
     'Align "startTime" strictly to the exact moment the first syllable of each phrase begins (never include leading silence and never pull words from the next spoken sentence earlier).',
     'Split into a new cue at every natural pause (>= 0.25s) or sentence boundary so characters never show text before they speak it.',
     langIso
@@ -2518,6 +2524,23 @@ export async function transcribeAudioSmart(
                   );
                   chunkRawSegments = directRes.segments;
                   activeModel = directRes.model;
+
+                  // Rescue missed speech segments: if a non-silent voiced chunk returned empty JSON, retry once cleanly without bias
+                  if ((!chunkRawSegments || chunkRawSegments.length === 0) && slicePeak >= 0.012 && pcmSlice.length >= 16000) {
+                    const rescueRes = await transcribeChunkWithGeminiDirect(
+                      wavBase64,
+                      'audio/wav',
+                      cred.apiKey,
+                      activeModel || cred.model,
+                      language,
+                      translateToLang,
+                      signal
+                    );
+                    if (rescueRes.segments.length > 0) {
+                      chunkRawSegments = rescueRes.segments;
+                      activeModel = rescueRes.model;
+                    }
+                  }
                 } catch (restErr) {
                   if (signal?.aborted) throw new Error('CANCELLED_BY_USER');
                   const restMsg = restErr instanceof Error ? restErr.message : String(restErr);

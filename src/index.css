@@ -20,20 +20,22 @@
   button,
   [role="button"],
   select,
-  summary {
+  summary,
+  [tabindex] {
     -webkit-tap-highlight-color: transparent;
   }
-  button:focus:not(:focus-visible),
-  [role="button"]:focus:not(:focus-visible),
-  select:focus:not(:focus-visible),
-  summary:focus:not(:focus-visible) {
-    outline: none !important;
-  }
+  button:focus,
   button:focus-visible,
+  [role="button"]:focus,
   [role="button"]:focus-visible,
-  select:focus-visible {
-    outline: 1.5px solid rgba(0, 202, 224, 0.7);
-    outline-offset: 1px;
+  select:focus,
+  select:focus-visible,
+  summary:focus,
+  summary:focus-visible,
+  [tabindex]:focus,
+  [tabindex]:focus-visible {
+    outline: none !important;
+    outline-width: 0 !important;
   }
 }
 
@@ -774,6 +776,31 @@ html.light .modal-container,
   border-color: #CBD5E1 !important;
   color: #0F172A !important;
 }
+
+/* Eliminate flashing white/cyan square focus outlines when clicking toolbars and buttons */
+button:focus,
+button:focus-visible,
+[role="button"]:focus,
+[role="button"]:focus-visible,
+select:focus,
+select:focus-visible,
+summary:focus,
+summary:focus-visible,
+[tabindex]:focus,
+[tabindex]:focus-visible,
+input[type="range"]:focus,
+input[type="range"]:focus-visible,
+input[type="checkbox"]:focus,
+input[type="checkbox"]:focus-visible,
+input[type="radio"]:focus,
+input[type="radio"]:focus-visible,
+a:focus,
+a:focus-visible {
+  outline: none !important;
+  outline-width: 0 !important;
+  outline-offset: 0 !important;
+}
+
 
 
 

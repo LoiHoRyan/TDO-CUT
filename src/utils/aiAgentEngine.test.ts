@@ -11,6 +11,7 @@ import {
   GEMINI_MODEL_CASCADE,
   discoverLiveGeminiModels,
   executeAgentToolPlan,
+  extractGeminiNonThoughtText,
   generateAiImage,
   loadAiVaultConfig,
   maskApiKey,
@@ -43,18 +44,18 @@ test('executeAgentToolPlan executes split, trim, keyframe, text, motif, and tack
   assert.equal(res.addedTacks[0].title, 'Check cut');
 });
 
-test('planTimelineEditsOffline produces valid tool calls for natural Vietnamese prompts and answers greetings conversationally', () => {
+test('planTimelineEditsOffline produces real direct edits for natural Vietnamese prompts and answers greetings conversationally', () => {
   const clips = [
     createDefaultClip({ id: 'v1', name: 'Intro', trackIndex: 0, startTime: 0, duration: 10 }),
   ];
-  const res = planTimelineEditsOffline('Thêm đếm ngược 5 giây và cắt ở giữa', clips, 5);
-  assert.ok(res.toolCalls.some((t) => t.tool === 'add_motif'));
-  assert.ok(res.toolCalls.some((t) => t.tool === 'split_clip'));
-  assert.ok(res.toolCalls.some((t) => t.tool === 'add_tack'));
+  const splitRes = planTimelineEditsOffline('Cắt đôi clip tại playhead 5s', clips, 5);
+  assert.ok(splitRes.toolCalls.some((t) => t.tool === 'split_clip'));
+  assert.ok(!splitRes.toolCalls.some((t) => t.tool === 'add_tack'));
+  assert.ok(!splitRes.toolCalls.some((t) => t.tool === 'add_motif'));
 
   const chat = planTimelineEditsOffline('Xin chào, bạn có thể làm gì?', clips, 0);
   assert.equal(chat.toolCalls.length, 0);
-  assert.ok(chat.replyText.includes('TDO CUT'));
+  assert.ok(chat.replyText.includes('TDOCUT AI'));
 });
 
 test('generateAiImage generates honest prompt-matched offline artwork when no cloud key is active', async () => {
@@ -768,4 +769,75 @@ test('planTimelineEditsOffline and executeAgentToolPlan apply real video edits w
   // Generic video edit request with empty timeline -> returns helpful reply with 0 dummy text clips
   const emptyPlan = planTimelineEditsOffline('Sửa video giúp tôi', [], 0);
   assert.equal(emptyPlan.toolCalls.length, 0);
+});
+
+test('planTimelineEditsOffline handles exact time range cuts, multi-clip targets, and project actions', () => {
+  const clips = [
+    createDefaultClip({ id: 'v1', name: 'Part1.mp4', trackIndex: 0, startTime: 0, duration: 10 }),
+    createDefaultClip({ id: 'v2', name: 'Part2.mp4', trackIndex: 0, startTime: 10, duration: 6 }),
+  ];
+
+  // 1. Cut middle segment 2s..5s cleanly & close gap -> total duration 16 - 3 = 13s
+  const cutPlan = planTimelineEditsOffline('Cắt bỏ đoạn từ 2s đến 5s', [clips[0]], 0);
+  assert.ok(cutPlan.toolCalls.some((t) => t.tool === 'delete_time_range'));
+  const cutExec = executeAgentToolPlan([clips[0]], [], cutPlan.toolCalls, cutPlan.replyText, 'Local');
+  const totalAfterCut = cutExec.proposedClips.reduce((acc, c) => acc + c.duration, 0);
+  assert.equal(Number(totalAfterCut.toFixed(2)), 7);
+
+  // 2. Apply speed + mute across all clips + ratio 9:16
+  const multiPlan = planTimelineEditsOffline('Tăng tốc 2x tất cả clip, tắt tiếng và đổi tỷ lệ 9:16', clips, 0);
+  const multiExec = executeAgentToolPlan(clips, [], multiPlan.toolCalls, multiPlan.replyText, 'Local');
+  assert.ok(multiExec.proposedClips.every((c) => c.speed === 2 && c.muted === true));
+  assert.equal(multiExec.projectAction?.aspectRatio, '9:16');
+});
+
+test('extractGeminiNonThoughtText skips thinking parts so cloud JSON tool plans execute accurately', async () => {
+  const thoughtPayload = {
+    candidates: [
+      {
+        content: {
+          parts: [
+            { thought: true, text: 'Let me analyze the user command carefully... Maybe split clip.' },
+            {
+              text: JSON.stringify({
+                replyText: 'Đã tắt tiếng và tăng tốc 1.5x cho video.',
+                toolCalls: [
+                  { tool: 'set_audio', args: { clipId: 'v1', muted: true } },
+                  { tool: 'set_speed', args: { clipId: 'v1', speed: 1.5 } },
+                ],
+              }),
+            },
+          ],
+        },
+      },
+    ],
+  };
+
+  const extracted = extractGeminiNonThoughtText(thoughtPayload);
+  assert.ok(extracted.includes('set_speed'));
+  assert.ok(!extracted.includes('Let me analyze'));
+
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = (async () =>
+    new Response(JSON.stringify(thoughtPayload), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    })) as typeof fetch;
+
+  try {
+    const clips = [createDefaultClip({ id: 'v1', name: 'Clip1.mp4', trackIndex: 0, startTime: 0, duration: 9 })];
+    const res = await runAiDirectorAgent(
+      'Tắt tiếng và tăng tốc 1.5x giúp tôi',
+      clips,
+      [],
+      { activeProvider: 'gemini', keys: { gemini: 'AQ.TestThinkingKey' }, models: { gemini: 'gemini-3.1-flash-lite' } },
+      0
+    );
+    const edited = res.proposedClips.find((c) => c.id === 'v1')!;
+    assert.equal(edited.muted, true);
+    assert.equal(edited.speed, 1.5);
+    assert.equal(edited.duration, 6);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
 });

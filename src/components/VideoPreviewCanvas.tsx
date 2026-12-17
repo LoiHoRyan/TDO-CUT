@@ -5719,7 +5719,7 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
                 }
               }}
               title="Nhấp đúp để gõ số giây / Timecode nhảy đến vị trí bất kỳ"
-              className="text-[#00CAE0] font-semibold cursor-pointer hover:underline focus:outline-none focus:ring-1 focus:ring-[#00CAE0] rounded px-0.5"
+              className="text-[#00CAE0] font-semibold cursor-pointer hover:underline focus:outline-none rounded px-0.5"
             >
               {formatTimecode(playheadSec, fps)}
             </span>

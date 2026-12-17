@@ -473,7 +473,25 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
           const { upstream, json } = await tryGeminiCall(candidateModel, timeoutMs);
           consecutiveTimeouts = 0;
           if (upstream.ok) {
-            const text = json?.candidates?.[0]?.content?.parts?.[0]?.text || '';
+            const parts = json?.candidates?.[0]?.content?.parts;
+            const nonThoughtText = Array.isArray(parts)
+              ? parts
+                  .filter((p: any) => p && !p.thought && typeof p.text === 'string')
+                  .map((p: any) => p.text)
+                  .join('\n')
+                  .trim()
+              : '';
+            const text =
+              nonThoughtText ||
+              (Array.isArray(parts)
+                ? parts
+                    .filter((p: any) => p && typeof p.text === 'string')
+                    .map((p: any) => p.text)
+                    .join('\n')
+                    .trim()
+                : '') ||
+              json?.candidates?.[0]?.content?.parts?.[0]?.text ||
+              '';
             sendJson(res, 200, {
               ok: true,
               text,

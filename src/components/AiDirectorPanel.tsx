@@ -7,42 +7,24 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
   Bot,
-  Check,
   CheckCircle2,
-  Code2,
   Download,
-  GitCompare,
   Image as ImageIcon,
   KeyRound,
   Loader2,
-  MessageSquare,
-  Pin,
-  RotateCcw,
   Send,
   Sparkles,
   Trash2,
   Wand2,
   X,
 } from 'lucide-react';
-import {
-  createDefaultClip,
-  type MotifPresetId,
-  type TimelineClip,
-  type TimelineTack,
-} from '../utils/timelineEngine';
-import { MOTIF_PRESET_CATALOG } from '../utils/motifRenderer';
-import {
-  computeTimelineDiff,
-  revertSingleDiffEntry,
-  type TimelineDiffSummary,
-} from '../utils/timelineDiff';
+import type { TimelineClip } from '../utils/timelineEngine';
 import {
   AI_PROVIDER_CATALOG,
   GEMINI_3_MODELS,
   GEMINI_4_MODELS,
   GEMINI_LIVE_MODELS,
   GEMINI_MODEL_CATALOG_INFO,
-  executeAgentToolPlan,
   generateAiImage,
   loadAiVaultConfig,
   maskApiKey,
@@ -50,7 +32,6 @@ import {
   runAiDirectorAgent,
   saveAiVaultConfig,
   testAiProviderConnection,
-  type AgentProposalResult,
   type AiImageGenerationResult,
   type AiProviderId,
   type AiVaultConfig,
@@ -93,18 +74,11 @@ interface AiDirectorPanelProps {
   onClose: () => void;
   clips: TimelineClip[];
   playheadSec: number;
-  tacks: TimelineTack[];
-  onChangeTacks: (nextTacks: TimelineTack[]) => void;
-  onJumpToTime: (sec: number) => void;
   onCommitTimelineClips: (nextClips: TimelineClip[], label?: string) => void;
+  onChangeAspectRatio?: (ratio: '16:9' | '9:16' | '1:1' | '4:3' | 'original') => void;
+  onRunAutoCaptions?: () => void;
   onInsertGeneratedImage?: (dataUrl: string, name: string) => void;
   projectAspectRatio?: string;
-  stagedBaselineClips: TimelineClip[] | null;
-  stagedProposal: AgentProposalResult | null;
-  onStageProposal: (baseline: TimelineClip[], proposal: AgentProposalResult) => void;
-  onApproveStaged: () => void;
-  onRevertStaged: () => void;
-  onUpdateStagedProposal?: (updatedProposal: AgentProposalResult) => void;
   language?: 'vi' | 'en';
   themeMode?: 'dark' | 'light';
 }
@@ -122,33 +96,26 @@ export const AiDirectorPanel: React.FC<AiDirectorPanelProps> = ({
   onClose,
   clips,
   playheadSec,
-  tacks,
-  onChangeTacks,
-  onJumpToTime,
   onCommitTimelineClips,
+  onChangeAspectRatio,
+  onRunAutoCaptions,
   onInsertGeneratedImage,
   projectAspectRatio = '9:16',
-  stagedBaselineClips,
-  stagedProposal,
-  onStageProposal,
-  onApproveStaged,
-  onRevertStaged,
-  onUpdateStagedProposal,
   language = 'vi',
   themeMode = 'dark',
 }) => {
   const isEn = language === 'en';
   const isLight = themeMode === 'light';
-  const [tab, setTab] = useState<'agent' | 'image' | 'diff' | 'tacks' | 'motif' | 'keys'>('agent');
+  const [tab, setTab] = useState<'agent' | 'image' | 'keys'>('agent');
   const [promptInput, setPromptInput] = useState('');
   const [isRunning, setIsRunning] = useState(false);
   const initialWelcomeItem = (): ChatLogItem => ({
     id: `welcome-${Date.now()}`,
     role: 'assistant',
     text: isEn
-      ? 'TDO CUT AI Chatbot & Director ready. Ask anything (hooks, scripts, editing advice), command timeline cuts/Motifs, or generate AI images in the Image tab.'
-      : 'Trợ lý AI Chatbot & Timeline Director đã sẵn sàng! Bạn có thể trò chuyện hỏi đáp, nhờ viết hook/kịch bản, ra lệnh cắt ghép & thêm Motif (duyệt qua Timeline Diff), hoặc tạo ảnh AI ở tab Tạo ảnh.',
-    provider: 'TDO CUT Protocol',
+      ? 'TDOCUT AI ready. Ask anything (hooks, scripts, editing advice), command direct timeline edits (cut, speed, color, audio), or generate AI images in the Image tab.'
+      : 'TDOCUT AI đã sẵn sàng! Bạn có thể trò chuyện viết hook/kịch bản, ra lệnh chỉnh sửa video trực tiếp lên Timeline (cắt đoạn, đổi tốc độ, chỉnh màu, tắt tiếng, đổi tỷ lệ), hoặc tạo ảnh ở tab Tạo ảnh.',
+    provider: 'TDOCUT AI',
   });
   const [chatHistory, setChatHistory] = useState<ChatLogItem[]>(() => [initialWelcomeItem()]);
   const chatEndRef = useRef<HTMLDivElement | null>(null);
@@ -252,18 +219,6 @@ export const AiDirectorPanel: React.FC<AiDirectorPanelProps> = ({
     }
   };
 
-  // Tacks composer state
-  const [newTackTitle, setNewTackTitle] = useState('');
-  const [newTackComment, setNewTackComment] = useState('');
-  const [replyDrafts, setReplyDrafts] = useState<Record<string, string>>({});
-
-  // Motif state
-  const [selectedMotif, setSelectedMotif] = useState<MotifPresetId>('lower_third');
-  const [motifTitle, setMotifTitle] = useState('TDO CUT STUDIO');
-  const [motifSubtitle, setMotifSubtitle] = useState('Creative Director · TDO-CUT');
-  const [motifAccent, setMotifAccent] = useState('#00CAE0');
-  const [motifDuration, setMotifDuration] = useState(4.5);
-
   // AI Image Studio state
 const AI_IMAGE_HISTORY_STORAGE_KEY = 'tdocut_ai_image_history_v1';
 
@@ -364,9 +319,6 @@ function saveStoredAiImages(items: StoredGeneratedImage[]): void {
 
   if (!isOpen) return null;
 
-  const activeDiff: TimelineDiffSummary | null = stagedProposal?.diff || null;
-  const pendingTackCount = tacks.filter((t) => t.status === 'pending').length;
-
   const handleRunPrompt = async (customPrompt?: string) => {
     const q = (customPrompt ?? promptInput).trim();
     if (!q || isRunning) return;
@@ -375,12 +327,10 @@ function saveStoredAiImages(items: StoredGeneratedImage[]): void {
     setIsRunning(true);
 
     try {
-      const baseClips = stagedBaselineClips || clips;
-      const workingInput = stagedProposal ? stagedProposal.proposedClips : clips;
       const result = await runAiDirectorAgent(
         q,
-        workingInput,
-        tacks,
+        clips,
+        [],
         vault,
         playheadSec,
         chatHistory.map((m) => ({ role: m.role, text: m.text }))
@@ -397,22 +347,14 @@ function saveStoredAiImages(items: StoredGeneratedImage[]): void {
         }));
       }
 
-      if (result.addedTacks.length > 0) {
-        onChangeTacks([...tacks, ...result.addedTacks]);
+      if (result.projectAction?.aspectRatio) {
+        onChangeAspectRatio?.(result.projectAction.aspectRatio);
       }
-      const mergedProposal = stagedProposal
-        ? {
-            ...result,
-            toolCalls: [...stagedProposal.toolCalls, ...result.toolCalls],
-            logs: [...stagedProposal.logs, ...result.logs],
-            proposedClips: result.proposedClips,
-            addedTacks: [...stagedProposal.addedTacks, ...result.addedTacks],
-            diff: computeTimelineDiff(baseClips, result.proposedClips),
-          }
-        : result;
-
-      if (mergedProposal.toolCalls.length > 0 || mergedProposal.diff.hasChanges) {
-        onStageProposal(baseClips, mergedProposal);
+      if (result.projectAction?.runAutoCaptions) {
+        onRunAutoCaptions?.();
+      }
+      if (result.diff.hasChanges || result.toolCalls.some((tc) => tc.tool !== 'project_action')) {
+        onCommitTimelineClips(result.proposedClips, `tdocut-ai:${Date.now()}`);
       }
       setChatHistory((prev) => [
         ...prev,
@@ -424,11 +366,6 @@ function saveStoredAiImages(items: StoredGeneratedImage[]): void {
           logs: result.logs,
         },
       ]);
-      if (mergedProposal.diff.hasChanges) {
-        setTab('diff');
-      } else if (result.addedTacks.length > 0) {
-        setTab('tacks');
-      }
     } catch (err) {
       const errMsg = err instanceof Error ? err.message : String(err);
       setChatHistory((prev) => [
@@ -437,8 +374,8 @@ function saveStoredAiImages(items: StoredGeneratedImage[]): void {
           id: `err_${Date.now()}`,
           role: 'assistant',
           text: isEn
-            ? `AI Agent encountered an error: ${errMsg}`
-            : `AI Agent gặp lỗi khi xử lý: ${errMsg}`,
+            ? `TDOCUT AI encountered an error: ${errMsg}`
+            : `TDOCUT AI gặp lỗi khi xử lý: ${errMsg}`,
           provider: 'Error Recovery',
         },
       ]);
@@ -447,50 +384,9 @@ function saveStoredAiImages(items: StoredGeneratedImage[]): void {
     }
   };
 
-  const handleInsertMotifClip = () => {
-    const presetMeta =
-      MOTIF_PRESET_CATALOG.find((p) => p.id === selectedMotif) || MOTIF_PRESET_CATALOG[0];
-    const newClip = createDefaultClip({
-      id: `motif_${Date.now()}`,
-      name: `Motif: ${motifTitle || presetMeta.defaultTitle}`,
-      trackIndex: 4,
-      startTime: Number(playheadSec.toFixed(2)),
-      duration: Math.max(1, motifDuration),
-      colorHex: '#7C3AED',
-      motifConfig: {
-        presetId: selectedMotif,
-        title: motifTitle || presetMeta.defaultTitle,
-        subtitle: motifSubtitle || presetMeta.defaultSubtitle,
-        accentColor: motifAccent || presetMeta.defaultAccent,
-        position: presetMeta.defaultPosition,
-        paramValue: 100,
-      },
-    });
-    onCommitTimelineClips([...clips, newClip], `motif:${selectedMotif}`);
-  };
-
-  const handleAddManualTack = () => {
-    const title = newTackTitle.trim() || `Ghi chú @ ${playheadSec.toFixed(1)}s`;
-    const comment = newTackComment.trim() || 'Kiểm tra nhịp cắt hoặc thêm hiệu ứng tại mốc này.';
-    const next: TimelineTack = {
-      id: `tack_${Date.now()}`,
-      startTime: Number(playheadSec.toFixed(2)),
-      title,
-      comment,
-      author: 'user',
-      status: 'pending',
-      color: '#00CAE0',
-      replies: [],
-      createdAt: new Date().toISOString(),
-    };
-    onChangeTacks([...tacks, next].sort((a, b) => a.startTime - b.startTime));
-    setNewTackTitle('');
-    setNewTackComment('');
-  };
-
   return (
     <aside
-      aria-label="AI Director & Timeline Agent"
+      aria-label="TDOCUT AI"
       className={`fixed inset-y-0 right-0 md:static w-full sm:w-[min(100vw,24rem)] md:w-80 lg:w-96 shrink-0 border-l flex flex-col min-h-0 h-full text-xs select-text z-[65] md:z-40 shadow-2xl md:shadow-none ${
         isLight
           ? 'bg-[#FFFFFF] border-[#CBD5E1] text-[#0F172A]'
@@ -503,14 +399,7 @@ function saveStoredAiImages(items: StoredGeneratedImage[]): void {
       }`}>
         <div className={`flex items-center gap-2 font-bold ${isLight ? 'text-[#0F172A]' : 'text-white'}`}>
           <Bot className="w-4 h-4 text-[#00CAE0]" />
-          <span>{isEn ? 'AI Director & MCP' : 'AI Agent & Motif'}</span>
-          {activeDiff?.hasChanges && (
-            <span className={`px-1.5 py-0.5 rounded font-mono text-[10px] ${
-              isLight ? 'bg-amber-100 text-amber-800 border border-amber-300' : 'bg-amber-500/20 text-amber-300'
-            }`}>
-              Diff: {activeDiff.entries.length}
-            </span>
-          )}
+          <span>TDOCUT AI</span>
         </div>
         <button
           type="button"
@@ -518,7 +407,7 @@ function saveStoredAiImages(items: StoredGeneratedImage[]): void {
           className={`p-1 rounded cursor-pointer ${
             isLight ? 'text-[#64748B] hover:text-[#0F172A]' : 'text-[#9CA3AF] hover:text-white'
           }`}
-          aria-label="Đóng AI Director"
+          aria-label="Đóng TDOCUT AI"
         >
           <X className="w-4 h-4" />
         </button>
@@ -532,17 +421,6 @@ function saveStoredAiImages(items: StoredGeneratedImage[]): void {
           [
             { id: 'agent', label: 'Chatbot', icon: Sparkles },
             { id: 'image', label: isEn ? 'Image' : 'Tạo ảnh', icon: ImageIcon },
-            {
-              id: 'diff',
-              label: activeDiff?.hasChanges ? `Diff (${activeDiff.entries.length})` : 'Diff',
-              icon: GitCompare,
-            },
-            {
-              id: 'tacks',
-              label: pendingTackCount > 0 ? `Tacks (${pendingTackCount})` : 'Tacks',
-              icon: Pin,
-            },
-            { id: 'motif', label: 'Motif', icon: Code2 },
             { id: 'keys', label: 'API Key', icon: KeyRound },
           ] as const
         ).map((item) => {
@@ -600,7 +478,7 @@ function saveStoredAiImages(items: StoredGeneratedImage[]): void {
                 'Xin chào, bạn có thể làm gì?',
                 'Cắt đôi clip tại playhead & zoom nhẹ',
                 'Tăng tốc 1.25x & chỉnh màu điện ảnh',
-                'Thêm bảng tên Lower Third giới thiệu',
+                'Cắt bỏ từ 0s đến 2s & làm nét',
               ].map((chip) => (
                 <button
                   key={chip}
@@ -660,39 +538,6 @@ function saveStoredAiImages(items: StoredGeneratedImage[]): void {
             )}
             <div ref={chatEndRef} />
           </div>
-
-          {/* Pending Staged Banner */}
-          {activeDiff?.hasChanges && (
-            <div className={`px-3 py-2 border-t flex items-center justify-between gap-2 ${
-              isLight ? 'bg-amber-50 border-amber-300' : 'bg-amber-500/10 border-amber-500/30'
-            }`}>
-              <span className={`text-[10.5px] font-semibold truncate ${
-                isLight ? 'text-amber-800' : 'text-amber-300'
-              }`}>
-                Đang chờ duyệt {activeDiff.entries.length} thay đổi
-              </span>
-              <div className="flex items-center gap-1 shrink-0">
-                <button
-                  type="button"
-                  onClick={onRevertStaged}
-                  className={`px-2 py-1 rounded text-[10px] font-bold cursor-pointer ${
-                    isLight
-                      ? 'bg-rose-100 hover:bg-rose-200 text-rose-800'
-                      : 'bg-[#272A36] hover:bg-rose-500/20 text-rose-300'
-                  }`}
-                >
-                  Revert
-                </button>
-                <button
-                  type="button"
-                  onClick={onApproveStaged}
-                  className="px-2 py-1 rounded bg-[#00CAE0] text-[#090D12] text-[10px] font-bold cursor-pointer"
-                >
-                  Approve
-                </button>
-              </div>
-            </div>
-          )}
 
           <div className={`p-2.5 border-t flex items-center gap-1.5 ${
             isLight ? 'border-[#E2E8F0] bg-[#F8FAFC]' : 'border-[#252834] bg-[#161822]'
@@ -938,437 +783,7 @@ function saveStoredAiImages(items: StoredGeneratedImage[]): void {
         </div>
       )}
 
-      {/* TAB 2: TIMELINE DIFF (APPROVE / REVERT) */}
-      {tab === 'diff' && (
-        <div className="flex-1 overflow-y-auto p-3 space-y-3">
-          {!activeDiff || !activeDiff.hasChanges ? (
-            <div className={`p-6 rounded-xl border border-dashed text-center space-y-2 ${
-              isLight ? 'border-[#CBD5E1] text-[#64748B]' : 'border-[#2C2F3D] text-[#9CA3AF]'
-            }`}>
-              <GitCompare className={`w-7 h-7 mx-auto ${isLight ? 'text-[#94A3B8]' : 'text-[#52525B]'}`} />
-              <div className={`font-semibold ${isLight ? 'text-[#0F172A]' : 'text-white'}`}>Không có Timeline Diff đang chờ</div>
-              <p className="text-[11px]">
-                Khi AI Agent thực hiện cắt, thêm chữ hoặc Motif, mọi khác biệt sẽ hiện tại đây để bạn Approve hoặc Revert chỉ với 1 click.
-              </p>
-            </div>
-          ) : (
-            <>
-              <div className={`p-2.5 rounded-lg border space-y-2 ${
-                isLight ? 'bg-[#F8FAFC] border-[#CBD5E1]' : 'bg-[#1B1D27] border-[#2C2F3E]'
-              }`}>
-                <div className="flex items-center justify-between text-[11px]">
-                  <span className={`font-bold ${isLight ? 'text-[#0F172A]' : 'text-white'}`}>Tổng quan thay đổi</span>
-                  <span className="font-mono text-[#00CAE0]">
-                    {activeDiff.totalDurationBefore}s → {activeDiff.totalDurationAfter}s
-                  </span>
-                </div>
-                <div className="grid grid-cols-3 gap-1.5 text-center font-mono text-[10px]">
-                  <div className={`py-1 rounded ${isLight ? 'bg-emerald-100 text-emerald-800' : 'bg-emerald-500/15 text-emerald-300'}`}>
-                    +{activeDiff.addedCount} Thêm
-                  </div>
-                  <div className={`py-1 rounded ${isLight ? 'bg-amber-100 text-amber-800' : 'bg-amber-500/15 text-amber-300'}`}>
-                    ~{activeDiff.modifiedCount} Sửa
-                  </div>
-                  <div className={`py-1 rounded ${isLight ? 'bg-rose-100 text-rose-800' : 'bg-rose-500/15 text-rose-300'}`}>
-                    -{activeDiff.removedCount} Xóa
-                  </div>
-                </div>
-                <div className="grid grid-cols-2 gap-2 pt-1">
-                  <button
-                    type="button"
-                    onClick={onRevertStaged}
-                    className={`py-1.5 rounded border font-bold flex items-center justify-center gap-1 cursor-pointer ${
-                      isLight
-                        ? 'bg-rose-50 hover:bg-rose-100 border-rose-300 text-rose-700'
-                        : 'bg-rose-500/15 hover:bg-rose-500/25 border-rose-500/40 text-rose-300'
-                    }`}
-                  >
-                    <RotateCcw className="w-3.5 h-3.5" />
-                    <span>Revert Tất Cả</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={onApproveStaged}
-                    className="py-1.5 rounded bg-[#00CAE0] hover:bg-[#00D8EE] text-[#090D12] font-bold flex items-center justify-center gap-1 cursor-pointer"
-                  >
-                    <Check className="w-3.5 h-3.5" />
-                    <span>Approve Tất Cả</span>
-                  </button>
-                </div>
-              </div>
-
-              <div className="space-y-2">
-                {activeDiff.entries.map((entry) => {
-                  const badgeStyle =
-                    entry.kind === 'added'
-                      ? isLight
-                        ? 'bg-emerald-100 border-emerald-300 text-emerald-800'
-                        : 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
-                      : entry.kind === 'removed'
-                      ? isLight
-                        ? 'bg-rose-100 border-rose-300 text-rose-800'
-                        : 'bg-rose-500/15 border-rose-500/40 text-rose-300'
-                      : isLight
-                      ? 'bg-amber-100 border-amber-300 text-amber-800'
-                      : 'bg-amber-500/15 border-amber-500/40 text-amber-300';
-                  return (
-                    <div
-                      key={`${entry.kind}-${entry.clipId}`}
-                      className={`p-2.5 rounded-lg border space-y-1.5 ${
-                        isLight ? 'bg-[#F8FAFC] border-[#CBD5E1]' : 'bg-[#1A1C26] border-[#2B2E3C]'
-                      }`}
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className={`px-1.5 py-0.5 rounded border text-[9.5px] font-bold uppercase ${badgeStyle}`}>
-                          {entry.kind}
-                        </span>
-                        <div className="flex items-center gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => onJumpToTime(entry.startTime)}
-                            className="text-[10px] font-mono text-[#00CAE0] hover:underline cursor-pointer"
-                          >
-                            @{entry.startTime.toFixed(1)}s
-                          </button>
-                          {stagedBaselineClips && stagedProposal && onUpdateStagedProposal && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                const nextProposed = revertSingleDiffEntry(
-                                  stagedBaselineClips,
-                                  stagedProposal.proposedClips,
-                                  entry.clipId
-                                );
-                                onUpdateStagedProposal({
-                                  ...stagedProposal,
-                                  proposedClips: nextProposed,
-                                  diff: computeTimelineDiff(stagedBaselineClips, nextProposed),
-                                });
-                              }}
-                              className={`px-1.5 py-0.5 rounded text-[9.5px] cursor-pointer ${
-                                isLight
-                                  ? 'bg-[#E2E8F0] hover:bg-rose-100 text-[#0F172A]'
-                                  : 'bg-[#272A36] hover:bg-rose-500/20 text-[#D4D4D8]'
-                              }`}
-                            >
-                              Hoàn tác mục
-                            </button>
-                          )}
-                        </div>
-                      </div>
-                      <div className={`text-[11px] font-medium ${isLight ? 'text-[#0F172A]' : 'text-white'}`}>{entry.summary}</div>
-                      {entry.changedFields.length > 0 && (
-                        <div className={`space-y-0.5 font-mono text-[10px] ${isLight ? 'text-[#64748B]' : 'text-[#9CA3AF]'}`}>
-                          {entry.changedFields.slice(0, 4).map((d) => (
-                            <div key={d.field} className="truncate">
-                              {d.field}: {String(d.before ?? '∅')} → <span className={isLight ? 'text-amber-700 font-semibold' : 'text-amber-300'}>{String(d.after ?? '∅')}</span>
-                            </div>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-            </>
-          )}
-        </div>
-      )}
-
-      {/* TAB 3: TACKS (PINNED REVIEW NOTES & REPLIES) */}
-      {tab === 'tacks' && (
-        <div className="flex-1 overflow-y-auto p-3 space-y-3">
-          <div className={`p-2.5 rounded-lg border space-y-2 ${
-            isLight ? 'bg-[#F8FAFC] border-[#CBD5E1]' : 'bg-[#1A1C26] border-[#2B2E3C]'
-          }`}>
-            <div className="text-[11px] font-bold text-[#00CAE0] flex items-center justify-between">
-              <span>Ghim Tack mới tại {playheadSec.toFixed(2)}s</span>
-            </div>
-            <input
-              type="text"
-              value={newTackTitle}
-              onChange={(e) => setNewTackTitle(e.target.value)}
-              placeholder="Tiêu đề (ví dụ: Cắt đoạn ấp úng)"
-              className={`w-full px-2 py-1 rounded border text-xs ${
-                isLight ? 'bg-white border-[#CBD5E1] text-[#0F172A]' : 'bg-[#111218] border-[#2E3240] text-white'
-              }`}
-            />
-            <textarea
-              rows={2}
-              value={newTackComment}
-              onChange={(e) => setNewTackComment(e.target.value)}
-              placeholder="Ghi chú đề xuất cắt / thêm hiệu ứng..."
-              className={`w-full px-2 py-1 rounded border text-xs resize-none ${
-                isLight ? 'bg-white border-[#CBD5E1] text-[#0F172A]' : 'bg-[#111218] border-[#2E3240] text-white'
-              }`}
-            />
-            <button
-              type="button"
-              onClick={handleAddManualTack}
-              className="w-full py-1.5 rounded bg-[#00CAE0] text-[#090D12] font-bold cursor-pointer"
-            >
-              + Ghim Tack vào Timeline
-            </button>
-          </div>
-
-          {tacks.length === 0 ? (
-            <div className={`p-4 rounded-lg border border-dashed text-center ${
-              isLight ? 'border-[#CBD5E1] text-[#64748B]' : 'border-[#2C2F3D] text-[#9CA3AF]'
-            }`}>
-              Chưa có Tack nào trên Timeline.
-            </div>
-          ) : (
-            <div className="space-y-2">
-              {tacks.map((tk) => (
-                <div
-                  key={tk.id}
-                  className={`p-2.5 rounded-lg border space-y-2 ${
-                    isLight ? 'bg-[#F8FAFC] border-[#CBD5E1]' : 'bg-[#1B1D27] border-[#2C2F3E]'
-                  }`}
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <button
-                      type="button"
-                      onClick={() => onJumpToTime(tk.startTime)}
-                      className={`font-bold hover:text-[#00CAE0] flex items-center gap-1 cursor-pointer truncate ${
-                        isLight ? 'text-[#0F172A]' : 'text-white'
-                      }`}
-                    >
-                      <Pin className="w-3 h-3 text-amber-500 shrink-0" />
-                      <span className="truncate">{tk.title}</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => onJumpToTime(tk.startTime)}
-                      className={`px-1.5 py-0.5 rounded font-mono text-[10px] shrink-0 cursor-pointer ${
-                        isLight ? 'bg-[#ECFEFF] text-[#0E7490]' : 'bg-[#111218] text-[#00CAE0]'
-                      }`}
-                    >
-                      {tk.startTime.toFixed(1)}s
-                    </button>
-                  </div>
-                  <p className={`text-[11px] leading-snug ${isLight ? 'text-[#334155]' : 'text-[#D4D4D8]'}`}>{tk.comment}</p>
-                  <div className="flex items-center justify-between gap-1.5">
-                    <span
-                      className={`px-1.5 py-0.5 rounded text-[9.5px] font-bold uppercase ${
-                        tk.status === 'approved'
-                          ? isLight
-                            ? 'bg-emerald-100 text-emerald-800'
-                            : 'bg-emerald-500/20 text-emerald-300'
-                          : tk.status === 'rejected'
-                          ? isLight
-                            ? 'bg-rose-100 text-rose-800'
-                            : 'bg-rose-500/20 text-rose-300'
-                          : isLight
-                          ? 'bg-amber-100 text-amber-800'
-                          : 'bg-amber-500/20 text-amber-300'
-                      }`}
-                    >
-                      {tk.status}
-                    </span>
-                    <div className="flex items-center gap-1">
-                      <button
-                        type="button"
-                        onClick={() =>
-                          onChangeTacks(
-                            tacks.map((item) =>
-                              item.id === tk.id ? { ...item, status: 'approved' } : item
-                            )
-                          )
-                        }
-                        className={`px-1.5 py-0.5 rounded text-[10px] cursor-pointer ${
-                          isLight
-                            ? 'bg-emerald-100 hover:bg-emerald-200 text-emerald-800'
-                            : 'bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300'
-                        }`}
-                      >
-                        Duyệt
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          onChangeTacks(
-                            tacks.map((item) =>
-                              item.id === tk.id ? { ...item, status: 'rejected' } : item
-                            )
-                          )
-                        }
-                        className={`px-1.5 py-0.5 rounded text-[10px] cursor-pointer ${
-                          isLight
-                            ? 'bg-rose-100 hover:bg-rose-200 text-rose-800'
-                            : 'bg-rose-500/20 hover:bg-rose-500/30 text-rose-300'
-                        }`}
-                      >
-                        Từ chối
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => onChangeTacks(tacks.filter((item) => item.id !== tk.id))}
-                        className={`p-1 hover:text-rose-500 cursor-pointer ${isLight ? 'text-[#64748B]' : 'text-[#9CA3AF]'}`}
-                        title="Xóa Tack"
-                      >
-                        <Trash2 className="w-3 h-3" />
-                      </button>
-                    </div>
-                  </div>
-                  {tk.replies.length > 0 && (
-                    <div className={`pt-1 border-t space-y-1 text-[10.5px] ${
-                      isLight ? 'border-[#E2E8F0]' : 'border-white/10'
-                    }`}>
-                      {tk.replies.map((r) => (
-                        <div key={r.id} className={isLight ? 'text-[#475569]' : 'text-[#A1A1AA]'}>
-                          <strong className={isLight ? 'text-[#0F172A]' : 'text-white'}>{r.author === 'user' ? 'Bạn' : 'AI'}:</strong> {r.text}
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                  <div className="flex items-center gap-1 pt-0.5">
-                    <input
-                      type="text"
-                      value={replyDrafts[tk.id] || ''}
-                      onChange={(e) => setReplyDrafts((prev) => ({ ...prev, [tk.id]: e.target.value }))}
-                      placeholder="Trả lời Tack..."
-                      className={`flex-1 px-2 py-1 rounded border text-[10.5px] ${
-                        isLight ? 'bg-white border-[#CBD5E1] text-[#0F172A]' : 'bg-[#111218] border-[#2E3240] text-white'
-                      }`}
-                    />
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const txt = (replyDrafts[tk.id] || '').trim();
-                        if (!txt) return;
-                        onChangeTacks(
-                          tacks.map((item) =>
-                            item.id === tk.id
-                              ? {
-                                  ...item,
-                                  replies: [
-                                    ...item.replies,
-                                    {
-                                      id: `rep_${Date.now()}`,
-                                      author: 'user',
-                                      text: txt,
-                                      createdAt: new Date().toISOString(),
-                                    },
-                                  ],
-                                }
-                              : item
-                          )
-                        );
-                        setReplyDrafts((prev) => ({ ...prev, [tk.id]: '' }));
-                      }}
-                      className="p-1.5 rounded bg-[#272A36] hover:bg-[#00CAE0] hover:text-black cursor-pointer"
-                    >
-                      <MessageSquare className="w-3 h-3" />
-                    </button>
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* TAB 4: MOTIF (CODE AS VIDEO FRAME-ACCURATE OVERLAYS) */}
-      {tab === 'motif' && (
-        <div className="flex-1 overflow-y-auto p-3 space-y-3">
-          <p className={`text-[11px] ${isLight ? 'text-[#475569]' : 'text-[#9CA3AF]'}`}>
-            Motif render đồ họa theo từng frame cố định — không bao giờ lệch khi xuất MP4 WebCodecs.
-          </p>
-          <div className="grid grid-cols-2 gap-1.5">
-            {MOTIF_PRESET_CATALOG.map((preset) => (
-              <button
-                key={preset.id}
-                type="button"
-                onClick={() => {
-                  setSelectedMotif(preset.id);
-                  setMotifTitle(preset.defaultTitle);
-                  setMotifSubtitle(preset.defaultSubtitle);
-                  setMotifAccent(preset.defaultAccent);
-                  setMotifDuration(preset.defaultDurationSec);
-                }}
-                className={`p-2 rounded-lg border text-left cursor-pointer transition-colors ${
-                  selectedMotif === preset.id
-                    ? isLight
-                      ? 'bg-[#ECFEFF] border-[#0891B2] text-[#0F172A]'
-                      : 'bg-[#00CAE0]/20 border-[#00CAE0] text-white'
-                    : isLight
-                    ? 'bg-[#F8FAFC] border-[#CBD5E1] text-[#334155] hover:border-[#0891B2]'
-                    : 'bg-[#1A1C26] border-[#2B2E3C] text-[#D4D4D8] hover:border-[#00CAE0]'
-                }`}
-              >
-                <div className="font-bold text-[11px] truncate">{preset.labelVi}</div>
-                <div className={`text-[9.5px] line-clamp-2 mt-0.5 ${isLight ? 'text-[#64748B]' : 'text-[#9CA3AF]'}`}>
-                  {preset.descriptionVi}
-                </div>
-              </button>
-            ))}
-          </div>
-
-          <div className={`p-2.5 rounded-lg border space-y-2 ${
-            isLight ? 'bg-[#F8FAFC] border-[#CBD5E1]' : 'bg-[#1A1C26] border-[#2B2E3C]'
-          }`}>
-            <div>
-              <label className={`block text-[10px] mb-1 ${isLight ? 'text-[#64748B]' : 'text-[#9CA3AF]'}`}>Tiêu đề chính (Title)</label>
-              <input
-                type="text"
-                value={motifTitle}
-                onChange={(e) => setMotifTitle(e.target.value)}
-                className={`w-full px-2 py-1 rounded border text-xs ${
-                  isLight ? 'bg-white border-[#CBD5E1] text-[#0F172A]' : 'bg-[#111218] border-[#2E3240] text-white'
-                }`}
-              />
-            </div>
-            <div>
-              <label className={`block text-[10px] mb-1 ${isLight ? 'text-[#64748B]' : 'text-[#9CA3AF]'}`}>Phụ đề / Nội dung (Subtitle)</label>
-              <input
-                type="text"
-                value={motifSubtitle}
-                onChange={(e) => setMotifSubtitle(e.target.value)}
-                className={`w-full px-2 py-1 rounded border text-xs ${
-                  isLight ? 'bg-white border-[#CBD5E1] text-[#0F172A]' : 'bg-[#111218] border-[#2E3240] text-white'
-                }`}
-              />
-            </div>
-            <div className="grid grid-cols-2 gap-2">
-              <div>
-                <label className={`block text-[10px] mb-1 ${isLight ? 'text-[#64748B]' : 'text-[#9CA3AF]'}`}>Màu nhấn (Accent)</label>
-                <input
-                  type="color"
-                  value={motifAccent}
-                  onChange={(e) => setMotifAccent(e.target.value)}
-                  className={`w-full h-7 border rounded cursor-pointer ${
-                    isLight ? 'bg-white border-[#CBD5E1]' : 'bg-[#111218] border-[#2E3240]'
-                  }`}
-                />
-              </div>
-              <div>
-                <label className={`block text-[10px] mb-1 ${isLight ? 'text-[#64748B]' : 'text-[#9CA3AF]'}`}>Thời lượng (giây)</label>
-                <input
-                  type="number"
-                  min={1}
-                  max={120}
-                  step={0.5}
-                  value={motifDuration}
-                  onChange={(e) => setMotifDuration(Math.max(0.5, Number(e.target.value)))}
-                  className={`w-full px-2 py-1 rounded border font-mono text-xs ${
-                    isLight ? 'bg-white border-[#CBD5E1] text-[#0F172A]' : 'bg-[#111218] border-[#2E3240] text-white'
-                  }`}
-                />
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={handleInsertMotifClip}
-              className="w-full py-2 rounded-lg bg-[#00CAE0] hover:bg-[#00D8EE] text-[#090D12] font-bold cursor-pointer"
-            >
-              + Thêm Motif tại {playheadSec.toFixed(1)}s
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* TAB 5: BYO API KEYS (MULTI-PROVIDER AI VAULT) */}
+      {/* TAB 2: BYO API KEYS (MULTI-PROVIDER AI VAULT) */}
       {tab === 'keys' && (
         <div className="flex-1 overflow-y-auto p-3 space-y-3">
           <div className={`text-[11px] ${isLight ? 'text-[#475569]' : 'text-[#9CA3AF]'}`}>

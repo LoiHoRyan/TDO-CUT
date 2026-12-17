@@ -475,6 +475,7 @@ export type TimelineToolName =
   | 'split_clip'
   | 'trim_clip'
   | 'delete_clips'
+  | 'delete_time_range'
   | 'move_clip'
   | 'add_text'
   | 'add_effect'
@@ -484,7 +485,14 @@ export type TimelineToolName =
   | 'set_speed'
   | 'set_transform'
   | 'set_adjustments'
+  | 'set_background_removal'
+  | 'project_action'
   | 'add_tack';
+
+export interface AiProjectAction {
+  aspectRatio?: '16:9' | '9:16' | '1:1' | '4:3' | 'original';
+  runAutoCaptions?: boolean;
+}
 
 function resolveTargetClip(clips: TimelineClip[], rawClipId?: unknown): TimelineClip | undefined {
   const idStr = rawClipId ? String(rawClipId).trim() : '';
@@ -497,6 +505,32 @@ function resolveTargetClip(clips: TimelineClip[], rawClipId?: unknown): Timeline
     clips.find((c) => c.trackIndex === 0) ||
     clips[0]
   );
+}
+
+function resolveTargetClipIds(
+  clips: TimelineClip[],
+  args: Record<string, any>,
+  preferAudio = false
+): Set<string> {
+  if (Array.isArray(args.clipIds) && args.clipIds.length > 0) {
+    return new Set(args.clipIds.map(String));
+  }
+  const scope = String(args.targetScope || '').toLowerCase();
+  const rawId = args.clipId ? String(args.clipId).trim() : '';
+  if (scope === 'all' || rawId.toLowerCase() === 'all') {
+    const main = clips.filter((c) => !c.disabled && c.trackIndex === 0);
+    if (preferAudio) {
+      const audio = clips.filter((c) => !c.disabled && (c.trackIndex === 0 || c.trackIndex === 1));
+      if (audio.length > 0) return new Set(audio.map((c) => c.id));
+    }
+    if (main.length > 0) return new Set(main.map((c) => c.id));
+    return new Set(clips.filter((c) => !c.disabled).map((c) => c.id));
+  }
+  const single = preferAudio
+    ? (rawId ? resolveTargetClip(clips, rawId) : undefined) ||
+      clips.find((c) => c.trackIndex === 1 || c.trackIndex === 0)
+    : resolveTargetClip(clips, rawId);
+  return single ? new Set([single.id]) : new Set();
 }
 
 export interface TimelineToolCall {
@@ -512,6 +546,7 @@ export interface AgentProposalResult {
   proposedClips: TimelineClip[];
   addedTacks: TimelineTack[];
   diff: TimelineDiffSummary;
+  projectAction?: AiProjectAction;
 }
 
 /**
@@ -584,6 +619,43 @@ export function executeTimelineToolCall(
     return { clips: packed, tacks, log: `delete_clips (${ids.size} items)` };
   }
 
+  if (call.tool === 'delete_time_range') {
+    const startSec = Math.max(0, Number(args.startSec ?? args.fromSec ?? 0));
+    const endSec = Math.max(0, Number(args.endSec ?? args.toSec ?? 0));
+    const targetTrack = typeof args.trackIndex === 'number' ? args.trackIndex : 0;
+    if (!Number.isFinite(startSec) || !Number.isFinite(endSec) || endSec <= startSec + 0.05) {
+      return { clips, tacks, log: `delete_time_range skipped (invalid range ${startSec}..${endSec})` };
+    }
+    let working = clips.map((c) => ({ ...c }));
+    const cutStartIds = working
+      .filter((c) => c.trackIndex === targetTrack && startSec > c.startTime + 0.05 && startSec < c.startTime + c.duration - 0.05)
+      .map((c) => c.id);
+    for (const cid of cutStartIds) {
+      const splitRes = splitClipAtPlayhead(working, startSec, cid);
+      if (splitRes.clips) working = splitRes.clips;
+    }
+    const cutEndIds = working
+      .filter((c) => c.trackIndex === targetTrack && endSec > c.startTime + 0.05 && endSec < c.startTime + c.duration - 0.05)
+      .map((c) => c.id);
+    for (const cid of cutEndIds) {
+      const splitRes = splitClipAtPlayhead(working, endSec, cid);
+      if (splitRes.clips) working = splitRes.clips;
+    }
+    const beforeCount = working.length;
+    const filtered = working.filter((c) => {
+      if (c.trackIndex !== targetTrack) return true;
+      const mid = c.startTime + c.duration * 0.5;
+      return !(mid >= startSec - 0.01 && mid <= endSec + 0.01);
+    });
+    const removedCount = beforeCount - filtered.length;
+    const packed = args.closeGaps !== false ? packTrackClipsContiguously(filtered, targetTrack) : filtered;
+    return {
+      clips: packed,
+      tacks,
+      log: `delete_time_range ${startSec.toFixed(1)}s–${endSec.toFixed(1)}s (-${removedCount} đoạn)`,
+    };
+  }
+
   if (call.tool === 'move_clip') {
     const clipId = String(args.clipId || '');
     const nextStart = Math.max(0, Number(args.startTime ?? 0));
@@ -628,10 +700,10 @@ export function executeTimelineToolCall(
   }
 
   if (call.tool === 'add_effect') {
-    const clipId = resolveTargetClip(clips, args.clipId)?.id || '';
-    if (!clipId) return { clips, tacks, log: 'add_effect skipped (no clip)' };
+    const targetIds = resolveTargetClipIds(clips, args);
+    if (targetIds.size === 0) return { clips, tacks, log: 'add_effect skipped (no clip)' };
     const next = clips.map((c) => {
-      if (c.id !== clipId) return c;
+      if (!targetIds.has(c.id)) return c;
       return {
         ...c,
         ...(args.visualEffect ? { visualEffect: args.visualEffect as VisualEffectType } : {}),
@@ -641,7 +713,7 @@ export function executeTimelineToolCall(
           : {}),
       };
     });
-    return { clips: next, tacks, log: `add_effect on ${clipId}` };
+    return { clips: next, tacks, log: `add_effect (${targetIds.size} clip)` };
   }
 
   if (call.tool === 'add_keyframe') {
@@ -657,25 +729,27 @@ export function executeTimelineToolCall(
   }
 
   if (call.tool === 'set_speed') {
-    const targetClip = resolveTargetClip(clips, args.clipId);
-    if (!targetClip) return { clips, tacks, log: 'set_speed skipped (no clip)' };
+    const targetIds = resolveTargetClipIds(clips, args);
+    if (targetIds.size === 0) return { clips, tacks, log: 'set_speed skipped (no clip)' };
     const nextSpeed = Math.max(0.25, Math.min(4.0, Number(args.speed ?? 1.0)));
+    let touchesMain = false;
     const next = clips.map((c) => {
-      if (c.id !== targetClip.id) return c;
+      if (!targetIds.has(c.id)) return c;
+      if (c.trackIndex === 0) touchesMain = true;
       const oldSpeed = c.speed > 0 ? c.speed : 1.0;
       const ratio = oldSpeed / nextSpeed;
       const nextDuration = Number(Math.max(0.3, c.duration * ratio).toFixed(2));
       return { ...c, speed: Number(nextSpeed.toFixed(2)), duration: nextDuration };
     });
-    const packed = targetClip.trackIndex === 0 ? packTrackClipsContiguously(next, 0) : next;
-    return { clips: packed, tacks, log: `set_speed ${nextSpeed.toFixed(2)}x on ${targetClip.id}` };
+    const packed = touchesMain ? packTrackClipsContiguously(next, 0) : next;
+    return { clips: packed, tacks, log: `set_speed ${nextSpeed.toFixed(2)}x (${targetIds.size} clip)` };
   }
 
   if (call.tool === 'set_transform') {
-    const targetClip = resolveTargetClip(clips, args.clipId);
-    if (!targetClip) return { clips, tacks, log: 'set_transform skipped (no clip)' };
+    const targetIds = resolveTargetClipIds(clips, args);
+    if (targetIds.size === 0) return { clips, tacks, log: 'set_transform skipped (no clip)' };
     const next = clips.map((c) => {
-      if (c.id !== targetClip.id) return c;
+      if (!targetIds.has(c.id)) return c;
       const nextScale =
         typeof args.scale === 'number' ? Math.max(10, Math.min(400, Number(args.scale))) : c.scale;
       return {
@@ -688,16 +762,16 @@ export function executeTimelineToolCall(
         ...(typeof args.flipV === 'boolean' ? { flipV: args.flipV } : {}),
       };
     });
-    return { clips: next, tacks, log: `set_transform on ${targetClip.id}` };
+    return { clips: next, tacks, log: `set_transform (${targetIds.size} clip)` };
   }
 
   if (call.tool === 'set_adjustments') {
-    const targetClip = resolveTargetClip(clips, args.clipId);
-    if (!targetClip) return { clips, tacks, log: 'set_adjustments skipped (no clip)' };
+    const targetIds = resolveTargetClipIds(clips, args);
+    if (targetIds.size === 0) return { clips, tacks, log: 'set_adjustments skipped (no clip)' };
     const clampAdj = (v: unknown, min = -100, max = 100) =>
       Math.max(min, Math.min(max, Number(v ?? 0)));
     const next = clips.map((c) => {
-      if (c.id !== targetClip.id) return c;
+      if (!targetIds.has(c.id)) return c;
       return {
         ...c,
         ...(typeof args.brightness === 'number' ? { brightness: clampAdj(args.brightness) } : {}),
@@ -709,7 +783,30 @@ export function executeTimelineToolCall(
         ...(args.filterPreset ? { filterPreset: args.filterPreset as FilterPresetType } : {}),
       };
     });
-    return { clips: next, tacks, log: `set_adjustments on ${targetClip.id}` };
+    return { clips: next, tacks, log: `set_adjustments (${targetIds.size} clip)` };
+  }
+
+  if (call.tool === 'set_background_removal') {
+    const targetIds = resolveTargetClipIds(clips, args);
+    if (targetIds.size === 0) return { clips, tacks, log: 'set_background_removal skipped (no clip)' };
+    const enabled = args.enabled !== false;
+    const next = clips.map((c) =>
+      targetIds.has(c.id)
+        ? {
+            ...c,
+            removeBg: enabled,
+            ...(enabled ? { bgRemovalMode: (args.mode === 'green_screen' ? 'green_screen' : 'smart') as any } : {}),
+          }
+        : c
+    );
+    return { clips: next, tacks, log: `set_background_removal=${enabled} (${targetIds.size} clip)` };
+  }
+
+  if (call.tool === 'project_action') {
+    const parts: string[] = [];
+    if (args.aspectRatio) parts.push(`aspectRatio=${args.aspectRatio}`);
+    if (args.runAutoCaptions) parts.push('runAutoCaptions=true');
+    return { clips, tacks, log: `project_action (${parts.join(', ') || 'noop'})` };
   }
 
   if (call.tool === 'add_motif') {
@@ -745,13 +842,10 @@ export function executeTimelineToolCall(
   }
 
   if (call.tool === 'set_audio') {
-    const clipId =
-      (args.clipId ? resolveTargetClip(clips, args.clipId)?.id : undefined) ||
-      clips.find((c) => c.trackIndex === 1 || c.trackIndex === 0)?.id ||
-      '';
-    if (!clipId) return { clips, tacks, log: 'set_audio skipped (no clip)' };
+    const targetIds = resolveTargetClipIds(clips, args, true);
+    if (targetIds.size === 0) return { clips, tacks, log: 'set_audio skipped (no clip)' };
     const next = clips.map((c) => {
-      if (c.id !== clipId) return c;
+      if (!targetIds.has(c.id)) return c;
       return {
         ...c,
         ...(typeof args.volume === 'number' ? { volume: Math.max(0, Math.min(200, args.volume)) } : {}),
@@ -761,7 +855,7 @@ export function executeTimelineToolCall(
         ...(typeof args.fadeOut === 'number' ? { fadeOut: Math.max(0, Math.min(5, args.fadeOut)) } : {}),
       };
     });
-    return { clips: next, tacks, log: `set_audio on ${clipId}` };
+    return { clips: next, tacks, log: `set_audio (${targetIds.size} clip)` };
   }
 
   if (call.tool === 'add_tack') {
@@ -799,8 +893,17 @@ export function executeAgentToolPlan(
   let workingClips = baselineClips.map((c) => ({ ...c }));
   let workingTacks = baselineTacks.map((t) => ({ ...t }));
   const logs: string[] = [];
+  let projectAction: AiProjectAction | undefined;
 
   for (const call of toolCalls) {
+    if (call.tool === 'project_action') {
+      const args = call.args || {};
+      projectAction = {
+        ...(projectAction || {}),
+        ...(args.aspectRatio ? { aspectRatio: args.aspectRatio } : {}),
+        ...(typeof args.runAutoCaptions === 'boolean' ? { runAutoCaptions: args.runAutoCaptions } : {}),
+      };
+    }
     const res = executeTimelineToolCall(workingClips, workingTacks, call);
     workingClips = res.clips;
     workingTacks = res.tacks;
@@ -817,11 +920,27 @@ export function executeAgentToolPlan(
     proposedClips: workingClips,
     addedTacks: workingTacks.filter((t) => !baselineTackIds.has(t.id)),
     diff,
+    ...(projectAction ? { projectAction } : {}),
   };
 }
 
+function parseTimestampToken(raw: string): number {
+  const clean = raw.trim().replace(',', '.');
+  if (clean.includes(':')) {
+    const parts = clean.split(':').map(Number);
+    if (parts.length === 2 && parts.every((n) => Number.isFinite(n))) {
+      return parts[0] * 60 + parts[1];
+    }
+    if (parts.length === 3 && parts.every((n) => Number.isFinite(n))) {
+      return parts[0] * 3600 + parts[1] * 60 + parts[2];
+    }
+  }
+  const num = Number(clean);
+  return Number.isFinite(num) ? num : 0;
+}
+
 /**
- * Deterministic smart local planner (works offline / without API key so AI Agent tab is immediately useful).
+ * Deterministic smart local planner (works offline or rescues malformed responses so TDOCUT AI obeys exact edits).
  */
 export function planTimelineEditsOffline(
   prompt: string,
@@ -830,56 +949,66 @@ export function planTimelineEditsOffline(
 ): { replyText: string; toolCalls: TimelineToolCall[] } {
   const lower = prompt.toLowerCase();
   const toolCalls: TimelineToolCall[] = [];
-  const primaryClip = clips.find((c) => c.trackIndex === 0);
-  const totalDur = clips.reduce((acc, c) => Math.max(acc, c.startTime + c.duration), 0);
+  const mainClips = clips.filter((c) => c.trackIndex === 0);
+  const primaryClip =
+    mainClips.find((c) => playheadSec >= c.startTime && playheadSec < c.startTime + c.duration) ||
+    mainClips[0] ||
+    clips[0];
+  const applyAll =
+    /\b(tất cả|toàn bộ|hết clip|all clips|every clip)\b/i.test(prompt) || mainClips.length > 1;
+  const targetClipArgs = applyAll
+    ? { targetScope: 'all' }
+    : primaryClip
+    ? { clipId: primaryClip.id }
+    : {};
 
-  if (lower.includes('đếm ngược') || lower.includes('countdown')) {
-    toolCalls.push({
-      tool: 'add_motif',
-      args: {
-        presetId: 'countdown',
-        startTime: playheadSec,
-        duration: 5,
-        title: 'BẮT ĐẦU SAU',
-        accentColor: '#00CAE0',
-        position: 'center',
-      },
-    });
+  // 1. Project-level actions (Aspect Ratio / Auto Captions)
+  const ratioMatch = lower.match(/\b(9:16|16:9|1:1|4:3)\b/);
+  if (
+    ratioMatch ||
+    lower.includes('khung dọc') ||
+    lower.includes('video dọc') ||
+    lower.includes('tiktok') ||
+    lower.includes('khung ngang') ||
+    lower.includes('youtube') ||
+    lower.includes('khung vuông')
+  ) {
+    const chosenRatio = ratioMatch
+      ? (ratioMatch[1] as '9:16' | '16:9' | '1:1' | '4:3')
+      : lower.includes('vuông')
+      ? '1:1'
+      : lower.includes('ngang') || lower.includes('youtube')
+      ? '16:9'
+      : '9:16';
+    toolCalls.push({ tool: 'project_action', args: { aspectRatio: chosenRatio } });
+  }
+  if (
+    lower.includes('tạo phụ đề') ||
+    lower.includes('phụ đề tự động') ||
+    lower.includes('auto caption')
+  ) {
+    toolCalls.push({ tool: 'project_action', args: { runAutoCaptions: true } });
   }
 
-  if (lower.includes('lower') || lower.includes('bảng tên') || lower.includes('giới thiệu')) {
-    toolCalls.push({
-      tool: 'add_motif',
-      args: {
-        presetId: 'lower_third',
-        startTime: playheadSec,
-        duration: 4.5,
-        title: 'TDO-CUT DIRECTOR',
-        subtitle: 'Editor & Creative Producer',
-        accentColor: '#00CAE0',
-        position: 'bottom',
-      },
-    });
-  }
-
-  if (lower.includes('ticker') || lower.includes('chữ chạy') || lower.includes('tin nóng')) {
-    toolCalls.push({
-      tool: 'add_motif',
-      args: {
-        presetId: 'breaking_ticker',
-        startTime: 0,
-        duration: Math.max(6, totalDur || 8),
-        title: 'TIN NÓNG 24H',
-        subtitle: 'Theo dõi kênh để cập nhật những video mới nhất ngay hôm nay!',
-        accentColor: '#EF4444',
-        position: 'bottom',
-      },
-    });
-  }
-
-  if (lower.includes('cắt') || lower.includes('split') || lower.includes('trim')) {
+  // 2. Exact time range cut / trim / split
+  const rangeMatch = prompt.match(
+    /(?:từ|đoạn|khoảng)\s*(\d+(?::\d{1,2}){0,2}(?:[.,]\d+)?)\s*(?:s|giây|g)?\s*(?:đến|tới|-|->)\s*(\d+(?::\d{1,2}){0,2}(?:[.,]\d+)?)\s*(?:s|giây|g)?/i
+  );
+  if (
+    rangeMatch &&
+    (lower.includes('cắt') || lower.includes('bỏ') || lower.includes('xóa'))
+  ) {
+    const startSec = parseTimestampToken(rangeMatch[1]);
+    const endSec = parseTimestampToken(rangeMatch[2]);
+    if (endSec > startSec + 0.05) {
+      toolCalls.push({
+        tool: 'delete_time_range',
+        args: { startSec, endSec, trackIndex: 0, closeGaps: true },
+      });
+    }
+  } else if (lower.includes('cắt') || lower.includes('split') || lower.includes('trim') || lower.includes('bỏ đầu') || lower.includes('bỏ cuối')) {
     if (primaryClip) {
-      const trimSecMatch = prompt.match(/(\d+(?:[.,]\d+)?)\s*(?:s|giây)/i);
+      const trimSecMatch = prompt.match(/(\d+(?:[.,]\d+)?)\s*(?:s|giây)\b/i);
       const trimSec = trimSecMatch ? Math.max(0.5, Number(trimSecMatch[1].replace(',', '.'))) : 2;
       if ((lower.includes('cắt đầu') || lower.includes('bỏ đầu')) && primaryClip.duration > trimSec + 0.5) {
         toolCalls.push({
@@ -892,27 +1021,33 @@ export function planTimelineEditsOffline(
           args: { clipId: primaryClip.id, trimEndDeltaSec: trimSec },
         });
       } else if (primaryClip.duration > 1.2) {
+        const atMatch = prompt.match(/(?:tại|ở)\s*(\d+(?::\d{1,2}){0,2}(?:[.,]\d+)?)\s*(?:s|giây)?/i);
+        const explicitSec = atMatch ? parseTimestampToken(atMatch[1]) : 0;
         const cutAt =
-          playheadSec > primaryClip.startTime + 0.3 && playheadSec < primaryClip.startTime + primaryClip.duration - 0.3
+          explicitSec > primaryClip.startTime + 0.2 && explicitSec < primaryClip.startTime + primaryClip.duration - 0.2
+            ? explicitSec
+            : playheadSec > primaryClip.startTime + 0.3 && playheadSec < primaryClip.startTime + primaryClip.duration - 0.3
             ? playheadSec
             : Number((primaryClip.startTime + primaryClip.duration * 0.5).toFixed(2));
         toolCalls.push({
           tool: 'split_clip',
           args: { timeSec: cutAt, clipId: primaryClip.id },
         });
-        toolCalls.push({
-          tool: 'add_tack',
-          args: {
-            startTime: cutAt,
-            title: 'Đề xuất điểm cắt nhịp',
-            comment: `Đã tách clip "${primaryClip.name}" tại ${cutAt.toFixed(1)}s để tăng nhịp độ dựng.`,
-            suggestedAction: 'Approve Timeline Diff nếu thấy mượt',
-          },
-        });
       }
+    }
+  } else if (
+    (lower.includes('xóa chữ') || lower.includes('xóa phụ đề')) &&
+    clips.some((c) => Boolean(c.subtitleText) || c.trackIndex === 2)
+  ) {
+    const txtIds = clips
+      .filter((c) => Boolean(c.subtitleText) || c.trackIndex === 2)
+      .map((c) => c.id);
+    if (txtIds.length > 0) {
+      toolCalls.push({ tool: 'delete_clips', args: { clipIds: txtIds, closeGaps: false } });
     }
   }
 
+  // 3. Speed
   if (lower.includes('tốc độ') || lower.includes('tăng tốc') || lower.includes('nhanh') || lower.includes('chậm') || lower.includes('slow') || lower.includes('speed')) {
     if (primaryClip) {
       const spdMatch = prompt.match(/(\d+(?:[.,]\d+)?)\s*x\b/i);
@@ -923,62 +1058,105 @@ export function planTimelineEditsOffline(
         : 1.25;
       toolCalls.push({
         tool: 'set_speed',
-        args: { clipId: primaryClip.id, speed: Math.max(0.25, Math.min(4.0, speedVal)) },
+        args: { ...targetClipArgs, speed: Math.max(0.25, Math.min(4.0, speedVal)) },
       });
     }
   }
 
-  if (lower.includes('tắt tiếng') || lower.includes('mute') || lower.includes('âm lượng') || lower.includes('volume') || lower.includes('tiếng') || lower.includes('fade')) {
+  // 4. Audio (mute, unmute, volume, fade)
+  if (
+    lower.includes('tắt tiếng') ||
+    lower.includes('bật tiếng') ||
+    lower.includes('mở tiếng') ||
+    lower.includes('mute') ||
+    lower.includes('âm lượng') ||
+    lower.includes('volume') ||
+    lower.includes('tiếng') ||
+    lower.includes('fade')
+  ) {
     if (primaryClip) {
       const volMatch = prompt.match(/(\d{1,3})\s*%/);
       const isMute = lower.includes('tắt tiếng') || lower.includes('mute');
+      const isUnmute = lower.includes('bật tiếng') || lower.includes('mở tiếng');
       toolCalls.push({
         tool: 'set_audio',
         args: {
-          clipId: primaryClip.id,
-          ...(isMute ? { muted: true } : { volume: volMatch ? Number(volMatch[1]) : 80 }),
+          ...targetClipArgs,
+          ...(isMute ? { muted: true } : isUnmute ? { muted: false, volume: volMatch ? Number(volMatch[1]) : 100 } : { volume: volMatch ? Number(volMatch[1]) : 80 }),
           ...(lower.includes('fade') ? { fadeIn: 0.6, fadeOut: 0.8 } : {}),
         },
       });
     }
   }
 
-  if (lower.includes('lật') || lower.includes('flip') || lower.includes('xoay') || lower.includes('rotate') || lower.includes('phóng to')) {
+  // 5. Transform (flip, rotate, scale)
+  if (lower.includes('lật') || lower.includes('flip') || lower.includes('xoay') || lower.includes('rotate') || lower.includes('phóng to') || lower.includes('thu nhỏ')) {
     if (primaryClip) {
       const rotMatch = prompt.match(/(\d{1,3})\s*(?:độ|deg)/i);
+      const scaleMatch = prompt.match(/(\d{2,3})\s*%/);
+      const nextScale = scaleMatch
+        ? Number(scaleMatch[1])
+        : lower.includes('thu nhỏ')
+        ? 85
+        : lower.includes('phóng to')
+        ? 120
+        : undefined;
       toolCalls.push({
         tool: 'set_transform',
         args: {
-          clipId: primaryClip.id,
+          ...targetClipArgs,
           ...(lower.includes('lật ngang') || lower.includes('flip') ? { flipH: true } : {}),
           ...(lower.includes('lật dọc') ? { flipV: true } : {}),
           ...(rotMatch ? { rotation: Number(rotMatch[1]) } : {}),
-          ...(lower.includes('phóng to') ? { scale: 120 } : {}),
+          ...(typeof nextScale === 'number' ? { scale: nextScale } : {}),
         },
       });
     }
   }
 
+  // 6. Background removal
+  if (lower.includes('xóa nền') || lower.includes('tách nền') || lower.includes('xóa phông')) {
+    if (primaryClip) {
+      toolCalls.push({
+        tool: 'set_background_removal',
+        args: {
+          ...targetClipArgs,
+          enabled: !lower.includes('tắt xóa nền') && !lower.includes('hủy'),
+          mode: lower.includes('xanh') ? 'green_screen' : 'smart',
+        },
+      });
+    }
+  }
+
+  // 7. Explicit text overlay (only when explicitly commanded)
   const wantsExplicitTextOverlay =
     lower.includes('thêm chữ') ||
     lower.includes('viết chữ') ||
+    lower.includes('chèn chữ') ||
     lower.includes('tiêu đề') ||
     lower.includes('hook') ||
     lower.includes('add text');
   if (wantsExplicitTextOverlay) {
+    const quotedMatch = prompt.match(/[""'「]([^""'」]{1,80})[""'」]/);
+    const extractedText = quotedMatch
+      ? quotedMatch[1].trim()
+      : prompt
+          .replace(/^.*?(?:thêm chữ|viết chữ|chèn chữ|tiêu đề|add text)\s*[:\-]?\s*/i, '')
+          .trim() || 'TIÊU ĐỀ NỔI BẬT';
     toolCalls.push({
       tool: 'add_text',
       args: {
-        text: 'XEM ĐẾN CUỐI NHÉ 🔥',
-        startTime: 0,
+        text: extractedText,
+        startTime: Number(playheadSec.toFixed(2)),
         duration: 3.5,
-        fontSize: 36,
+        fontSize: 34,
         textColor: '#FDE047',
         textBgColor: 'rgba(15, 23, 42, 0.78)',
       },
     });
   }
 
+  // 8. Color, filter, sharpness, transition, keyframe zoom
   if (
     lower.includes('zoom') ||
     lower.includes('keyframe') ||
@@ -987,6 +1165,8 @@ export function planTimelineEditsOffline(
     lower.includes('lọc') ||
     lower.includes('điện ảnh') ||
     lower.includes('sáng') ||
+    lower.includes('tối') ||
+    lower.includes('tương phản') ||
     lower.includes('nét') ||
     lower.includes('hiệu ứng') ||
     lower.includes('chuyển tiếp') ||
@@ -997,21 +1177,27 @@ export function planTimelineEditsOffline(
       if (lower.includes('chuyển tiếp')) {
         toolCalls.push({
           tool: 'add_effect',
-          args: { clipId: primaryClip.id, transitionType: 'dissolve' },
+          args: { ...targetClipArgs, transitionType: 'dissolve' },
         });
       } else {
         const preset = lower.includes('điện ảnh') || lower.includes('cinematic')
           ? 'cinematic'
-          : lower.includes('đen trắng')
+          : lower.includes('đen trắng') || lower.includes('bw')
           ? 'bw'
+          : lower.includes('ấm') || lower.includes('warm')
+          ? 'warm'
+          : lower.includes('lạnh') || lower.includes('cool')
+          ? 'cool'
+          : lower.includes('cổ điển') || lower.includes('vintage')
+          ? 'vintage'
           : 'vivid';
         toolCalls.push({
           tool: 'set_adjustments',
           args: {
-            clipId: primaryClip.id,
+            ...targetClipArgs,
             filterPreset: preset,
-            brightness: lower.includes('sáng') ? 16 : 6,
-            contrast: 12,
+            brightness: lower.includes('tối hơn') ? -14 : lower.includes('sáng') ? 16 : 6,
+            contrast: lower.includes('tương phản') ? 22 : 12,
             saturation: preset === 'bw' ? -100 : 18,
             sharpness: lower.includes('nét') ? 35 : 15,
           },
@@ -1038,7 +1224,7 @@ export function planTimelineEditsOffline(
   // Conversational Q&A / greeting without edit command -> respond helpfully without forcing unsolicited timeline edits
   const hasExplicitEditIntent =
     toolCalls.length > 0 ||
-    /\b(cắt|split|trim|tốc độ|tăng tốc|chậm|speed|âm lượng|tắt tiếng|mute|fade|lật|xoay|zoom|keyframe|màu|filter|điện ảnh|sáng|nét|hiệu ứng|chuyển tiếp|chỉnh sửa|sửa video|làm đẹp|motif|review|audit|kiểm tra|xóa)\b/i.test(
+    /\b(cắt|split|trim|tốc độ|tăng tốc|chậm|speed|âm lượng|tắt tiếng|bật tiếng|mute|fade|lật|xoay|zoom|keyframe|màu|filter|điện ảnh|sáng|tối|nét|hiệu ứng|chuyển tiếp|chỉnh sửa|sửa video|làm đẹp|tách nền|xóa nền|tỷ lệ|xóa)\b/i.test(
       prompt
     );
 
@@ -1052,22 +1238,20 @@ export function planTimelineEditsOffline(
   if (isConversationalQuestion) {
     return {
       replyText:
-        'Xin chào! Tôi là Trợ lý Chatbot & AI Director của TDO CUT. Tôi có thể:\n' +
-        '• Trò chuyện, lên kịch bản, viết hook mở đầu & tiêu đề YouTube/TikTok.\n' +
-        '• Trực tiếp chỉnh sửa video trên timeline: cắt đôi/trim đầu đuôi, đổi tốc độ (`1.25x`), chỉnh màu/lọc màu/nét, tắt tiếng/fade âm thanh, thêm keyframe zoom & hiệu ứng Motif (`Lower Third`, `Đếm ngược`) — duyệt qua Timeline Diff trước khi áp dụng.\n' +
-        '• Tạo ảnh AI ngay trong tab **Tạo ảnh** để đưa thẳng xuống Timeline.\n\nHãy nhập yêu cầu chỉnh sửa video bạn muốn nhé!',
+        'Xin chào! Tôi là **TDOCUT AI**. Tôi có thể:\n' +
+        '- Trò chuyện, lên kịch bản, viết hook mở đầu & tiêu đề YouTube/TikTok.\n' +
+        '- Chỉnh sửa trực tiếp lên Timeline: cắt đoạn `từ Xs đến Ys`, bỏ đầu/đuôi, tách tại playhead, đổi tốc độ (`1.25x`), chỉnh màu/độ sáng/nét, tắt tiếng/fade, xoay/lật/zoom, xóa nền, đổi tỷ lệ `9:16` / `16:9`.\n' +
+        '- Tạo ảnh AI trong tab **Tạo ảnh** để đưa thẳng vào Timeline.\n\nHãy nhập yêu cầu chỉnh sửa bạn muốn nhé!',
       toolCalls: [],
     };
   }
 
-  // When no specific tool matched on an editing prompt: apply real video enhancements if primaryClip exists,
-  // or politely tell the user to add a video clip first (never insert meaningless prompt text as a timeline text clip).
   if (toolCalls.length === 0) {
     if (primaryClip) {
       toolCalls.push({
         tool: 'set_adjustments',
         args: {
-          clipId: primaryClip.id,
+          ...targetClipArgs,
           filterPreset: 'vivid',
           contrast: 10,
           saturation: 14,
@@ -1097,7 +1281,7 @@ export function planTimelineEditsOffline(
   }
 
   return {
-    replyText: `Đã phân tích Timeline (${clips.length} clip) và tạo ${toolCalls.length} thao tác đề xuất. Hãy xem bảng Timeline Diff / Tacks bên dưới để Approve hoặc Revert!`,
+    replyText: `TDOCUT AI đã thực hiện ${toolCalls.length} thao tác trực tiếp lên Timeline (${clips.length} clip). Nhấn Ctrl+Z nếu muốn hoàn tác.`,
     toolCalls,
   };
 }
@@ -1114,15 +1298,35 @@ function buildTimelineSummaryForPrompt(clips: TimelineClip[], tacks: TimelineTac
     visualEffect: c.visualEffect,
     volume: c.volume,
     muted: c.muted,
-    motifPreset: c.motifConfig?.presetId,
+    speed: c.speed,
   }));
   return JSON.stringify({ clipCount: clips.length, clips: briefClips, tacksCount: tacks.length });
 }
 
+export function extractGeminiNonThoughtText(data: any): string {
+  const parts = data?.candidates?.[0]?.content?.parts;
+  if (!Array.isArray(parts) || parts.length === 0) return '';
+  const nonThought = parts
+    .filter((p: any) => p && !p.thought && typeof p.text === 'string')
+    .map((p: any) => p.text)
+    .join('\n')
+    .trim();
+  if (nonThought) return nonThought;
+  return parts
+    .filter((p: any) => p && typeof p.text === 'string')
+    .map((p: any) => p.text)
+    .join('\n')
+    .trim();
+}
+
 function parseJsonToolResponse(rawText: string): { replyText: string; toolCalls: TimelineToolCall[] } {
-  const jsonMatch = rawText.match(/\{[\s\S]*\}/);
+  const cleaned = rawText
+    .replace(/```json\s*/gi, '')
+    .replace(/```\s*/g, '')
+    .trim();
+  const jsonMatch = cleaned.match(/\{[\s\S]*\}/);
   if (!jsonMatch) {
-    return { replyText: rawText.trim(), toolCalls: [] };
+    return { replyText: cleaned, toolCalls: [] };
   }
   try {
     const parsed = JSON.parse(jsonMatch[0]);
@@ -1132,11 +1336,11 @@ function parseJsonToolResponse(rawText: string): { replyText: string; toolCalls:
           .map((tc: any) => ({ tool: tc.tool as TimelineToolName, args: tc.args || {} }))
       : [];
     return {
-      replyText: String(parsed?.replyText || parsed?.message || 'Đã chuẩn bị đề xuất chỉnh sửa Timeline.'),
+      replyText: String(parsed?.replyText || parsed?.message || 'TDOCUT AI đã cập nhật Timeline.'),
       toolCalls,
     };
   } catch {
-    return { replyText: rawText.trim(), toolCalls: [] };
+    return { replyText: cleaned, toolCalls: [] };
   }
 }
 
@@ -1553,32 +1757,34 @@ export async function runAiDirectorAgent(
     .map((m) => `${m.role === 'user' ? 'User' : 'Assistant'}: ${m.text.slice(0, 280)}`)
     .join('\n');
 
-  const systemInstruction = `You are the TDO-CUT AI Chatbot & Timeline Director.
-You can BOTH hold helpful natural conversations (greetings, brainstorming hooks, script writing, editing advice) AND execute real video timeline edits when asked.
+  const systemInstruction = `You are TDOCUT AI, the direct Video Timeline Editor & AI Assistant of TDO CUT.
+You can BOTH hold helpful natural conversations (greetings, brainstorming hooks, script writing, editing advice) AND execute exact video timeline edits directly when asked.
 Respond ONLY with valid JSON:
 {
-  "replyText": "concise Vietnamese explanation of edits applied or conversational reply",
+  "replyText": "concise Vietnamese confirmation of edits applied or conversational reply",
   "toolCalls": [ ... ]
 }
 Exact tool schemas:
 - split_clip: {"clipId"?: string, "timeSec": number}
 - trim_clip: {"clipId"?: string, "trimStartDeltaSec"?: number, "trimEndDeltaSec"?: number, "startTime"?: number, "duration"?: number}
+- delete_time_range: {"startSec": number, "endSec": number, "trackIndex"?: number, "closeGaps"?: boolean}
 - delete_clips: {"clipIds": string[], "closeGaps"?: boolean}
 - move_clip: {"clipId": string, "startTime": number, "trackIndex"?: number}
-- set_speed: {"clipId"?: string, "speed": number (0.25..4.0)}
-- set_transform: {"clipId"?: string, "scale"?: number, "posX"?: number, "posY"?: number, "rotation"?: number, "flipH"?: boolean, "flipV"?: boolean}
-- set_adjustments: {"clipId"?: string, "brightness"?: number, "contrast"?: number, "saturation"?: number, "temperature"?: number, "sharpness"?: number, "filterPreset"?: "vivid"|"cinematic"|"bw"|"warm"|"cool"|"vintage"|"none"}
-- add_effect: {"clipId"?: string, "visualEffect"?: string, "filterPreset"?: string, "transitionType"?: string}
+- set_speed: {"clipId"?: string, "targetScope"?: "all", "speed": number (0.25..4.0)}
+- set_transform: {"clipId"?: string, "targetScope"?: "all", "scale"?: number, "posX"?: number, "posY"?: number, "rotation"?: number, "flipH"?: boolean, "flipV"?: boolean}
+- set_adjustments: {"clipId"?: string, "targetScope"?: "all", "brightness"?: number, "contrast"?: number, "saturation"?: number, "temperature"?: number, "sharpness"?: number, "filterPreset"?: "vivid"|"cinematic"|"bw"|"warm"|"cool"|"vintage"|"none"}
+- set_background_removal: {"clipId"?: string, "targetScope"?: "all", "enabled": boolean, "mode"?: "smart"|"green_screen"}
+- add_effect: {"clipId"?: string, "targetScope"?: "all", "visualEffect"?: string, "filterPreset"?: string, "transitionType"?: string}
 - add_keyframe: {"clipId"?: string, "relTimeSec": number, "property": "scale"|"posX"|"posY"|"rotation"|"opacity", "value": number}
-- set_audio: {"clipId"?: string, "volume"?: number (0..200), "muted"?: boolean, "fadeIn"?: number, "fadeOut"?: number, "normalizeLoudness"?: boolean}
-- add_motif: {"presetId": "countdown"|"lower_third"|"breaking_ticker"|"progress_bar"|"audio_visualizer"|"kpi_card", "startTime": number, "duration": number, "title": string, "subtitle"?: string}
+- set_audio: {"clipId"?: string, "targetScope"?: "all", "volume"?: number (0..200), "muted"?: boolean, "fadeIn"?: number, "fadeOut"?: number, "normalizeLoudness"?: boolean}
 - add_text: {"text": string, "startTime": number, "duration": number, "fontSize"?: number, "textColor"?: string}
-- add_tack: {"startTime": number, "title": string, "comment": string, "clipId"?: string}
+- project_action: {"aspectRatio"?: "9:16"|"16:9"|"1:1"|"4:3", "runAutoCaptions"?: boolean}
 
 CRITICAL RULES:
-1. NEVER emit add_text unless the user explicitly asks to add on-screen text/title/caption! Do NOT write your own explanation or user prompt as an add_text clip on the timeline.
-2. When the user asks to edit the video (cut, split, trim, speed, color/filter, audio/volume/mute, fade, zoom, rotate, flip, effects, motif), ALWAYS emit real timeline toolCalls modifying the target clip IDs.
-3. For pure greetings/questions/chat without edit intent, return "toolCalls": [].
+1. NEVER emit add_text unless the user explicitly asks to add on-screen text/title! Never write user prompts or explanations onto the timeline as text clips.
+2. NEVER emit add_motif or add_tack. Execute the exact requested video operation directly (e.g. delete_time_range for "cắt bỏ đoạn từ Xs đến Ys", set_speed for speed changes, set_adjustments for color grading, set_audio for mute/volume, project_action for aspect ratio or auto captions).
+3. If the user asks to apply a change across all clips / the whole video, set "targetScope": "all".
+4. For pure greetings/questions/chat without edit intent, return "toolCalls": [].
 Available playhead: ${playheadSec.toFixed(2)}s.
 Current timeline: ${buildTimelineSummaryForPrompt(clips, tacks)}${recentContext ? `\nRecent conversation:\n${recentContext}` : ''}`;
 
@@ -1587,20 +1793,20 @@ Current timeline: ${buildTimelineSummaryForPrompt(clips, tacks)}${recentContext 
     providerLabel: string
   ): AgentProposalResult => {
     const wantsTextOverlay =
-      /\b(thêm chữ|viết chữ|chèn chữ|tiêu đề|hook|add text|caption|chú thích)\b/i.test(prompt);
+      /\b(thêm chữ|viết chữ|chèn chữ|tiêu đề|hook|add text)\b/i.test(prompt);
     const wantsVideoEdit =
-      /\b(cắt|split|trim|tốc độ|tăng tốc|chậm|speed|âm lượng|tắt tiếng|mute|fade|lật|xoay|zoom|keyframe|màu|filter|lọc|sáng|nét|hiệu ứng|chuyển tiếp|chỉnh sửa|sửa video|làm đẹp|motif|lower|đếm ngược|xóa)\b/i.test(
+      /\b(cắt|bỏ|split|trim|tốc độ|tăng tốc|chậm|speed|âm lượng|tắt tiếng|bật tiếng|mute|fade|lật|xoay|zoom|keyframe|màu|filter|lọc|sáng|tối|nét|hiệu ứng|chuyển tiếp|chỉnh sửa|sửa video|làm đẹp|xóa nền|tách nền|tỷ lệ|phụ đề|xóa)\b/i.test(
         prompt
-      );
-    let finalCalls = parsed.toolCalls;
+      ) || /(?:từ|đoạn)\s*\d+(?::\d{1,2})?\s*(?:s|giây|g)?\s*(?:đến|tới|-)/i.test(prompt);
+    let finalCalls = parsed.toolCalls.filter((tc) => tc.tool !== 'add_tack' && tc.tool !== 'add_motif');
     let finalReply = parsed.replyText;
-    if (wantsVideoEdit && !wantsTextOverlay && clips.length > 0) {
-      const nonTextCalls = finalCalls.filter((tc) => tc.tool !== 'add_text' && tc.tool !== 'add_tack');
-      if (nonTextCalls.length === 0) {
+    if (wantsVideoEdit && !wantsTextOverlay && (clips.length > 0 || /\b(9:16|16:9|1:1|4:3|phụ đề)\b/i.test(prompt))) {
+      const realEdits = finalCalls.filter((tc) => tc.tool !== 'add_text');
+      if (realEdits.length === 0) {
         const localPlan = planTimelineEditsOffline(prompt, clips, playheadSec);
         if (localPlan.toolCalls.length > 0) {
           finalCalls = localPlan.toolCalls;
-          finalReply = parsed.replyText || localPlan.replyText;
+          finalReply = parsed.replyText && finalCalls.length === 0 ? parsed.replyText : localPlan.replyText;
         }
       }
     }
@@ -1715,7 +1921,7 @@ Current timeline: ${buildTimelineSummaryForPrompt(clips, tacks)}${recentContext 
             }
             throw new Error(primaryError || lastGeminiError);
           }
-          const rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
+          const rawText = extractGeminiNonThoughtText(data);
           const parsed = parseJsonToolResponse(rawText);
           persistGeminiRuntimeDiscovery(
             apiKey,
@@ -2054,7 +2260,7 @@ async function translateViaConnectedLlm(
             }
           );
           const data: any = await resp.json().catch(() => null);
-          const text = String(data?.candidates?.[0]?.content?.parts?.[0]?.text || '')
+          const text = extractGeminiNonThoughtText(data)
             .trim()
             .replace(/^["']|["']$/g, '');
           if (resp.ok && text) return text;

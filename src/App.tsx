@@ -58,7 +58,6 @@ import {
 import {
   TimelineClip,
   TimelineMarker,
-  TimelineTack,
   TimelineTrackDef,
   DEFAULT_TIMELINE_TRACKS,
   createDefaultClip,
@@ -207,8 +206,6 @@ import {
 } from './components/HomeLauncherAndModals';
 import { PythonCodeExplorer } from './components/PythonCodeExplorer';
 import { AiDirectorPanel } from './components/AiDirectorPanel';
-import type { AgentProposalResult } from './utils/aiAgentEngine';
-import { computeTimelineDiff } from './utils/timelineDiff';
 import {
   SFX_LIBRARY,
   SfxPresetId,
@@ -1321,11 +1318,6 @@ export default function App() {
               ? 'original'
               : ((activeProj.aspectRatio as AspectRatioOption) || 'original')
           );
-          if (Array.isArray(activeProj.metadata?.tacks)) {
-            setTacks(activeProj.metadata.tacks as TimelineTack[]);
-          } else {
-            setTacks([]);
-          }
           if (Array.isArray(activeProj.metadata?.markers)) {
             setMarkers(activeProj.metadata.markers as TimelineMarker[]);
           } else {
@@ -1541,9 +1533,6 @@ export default function App() {
   } | null>(null);
   const [isMatrixModalOpen, setIsMatrixModalOpen] = useState<boolean>(false);
   const [isAiDirectorOpen, setIsAiDirectorOpen] = useState<boolean>(false);
-  const [tacks, setTacks] = useState<TimelineTack[]>([]);
-  const [stagedBaselineClips, setStagedBaselineClips] = useState<TimelineClip[] | null>(null);
-  const [stagedProposal, setStagedProposal] = useState<AgentProposalResult | null>(null);
   const [isSceneCutModalOpen, setIsSceneCutModalOpen] = useState<boolean>(false);
   const [cropModalClipId, setCropModalClipId] = useState<string | null>(null);
   const [isPreviewCropMode, setIsPreviewCropMode] = useState<boolean>(false);
@@ -1578,15 +1567,11 @@ export default function App() {
 
   const resetAiDirectorSession = () => {
     setIsAiDirectorOpen(false);
-    setStagedProposal(null);
-    setStagedBaselineClips(null);
   };
 
   useEffect(() => {
     if (activeView === 'home') {
       setIsAiDirectorOpen(false);
-      setStagedProposal(null);
-      setStagedBaselineClips(null);
     }
   }, [activeView]);
 
@@ -1749,7 +1734,7 @@ export default function App() {
         aspectRatio,
         durationSec: dur,
         clips,
-        metadata: { tacks, markers },
+        metadata: { markers },
         version: 1,
       }).then(() => {
         setAutoSaveTimeStr(
@@ -1784,22 +1769,13 @@ export default function App() {
       }).catch(() => {});
     }, 600);
     return () => clearTimeout(timer);
-  }, [activeProjectId, projectName, aspectRatio, clips, tacks]);
+  }, [activeProjectId, projectName, aspectRatio, clips, markers]);
 
   useEffect(() => {
     void refreshStorageStats();
   }, [subProjects.length, clips.length, activeView]);
 
-  const effectiveTimelineClips = stagedProposal ? stagedProposal.proposedClips : clips;
-  const diffByClipId = useMemo(() => {
-    const map: Record<string, 'added' | 'modified' | 'removed'> = {};
-    if (stagedProposal?.diff?.entries) {
-      for (const e of stagedProposal.diff.entries) {
-        map[e.clipId] = e.kind;
-      }
-    }
-    return map;
-  }, [stagedProposal]);
+  const effectiveTimelineClips = clips;
 
   // Helper to push current workspace state into Undo history (coalesces continuous slider/drag ticks on the same commitKey)
   const pushUndoSnapshot = (overrideClips?: TimelineClip[], commitKey?: string) => {
@@ -1954,10 +1930,6 @@ export default function App() {
     dropTimeSec: number,
     targetClipId?: string
   ) => {
-    if (stagedProposal) {
-      setStagedProposal(null);
-      setStagedBaselineClips(null);
-    }
     const startSec = Number(Math.max(0, dropTimeSec).toFixed(2));
     const targetIds =
       targetClipId
@@ -2850,10 +2822,6 @@ export default function App() {
     );
 
     setMediaCards(syncedMediaCards);
-    if (stagedProposal) {
-      setStagedProposal(null);
-      setStagedBaselineClips(null);
-    }
     commitClips(remainingClips);
 
     if (remainingClips.length === 0) {
@@ -2974,7 +2942,6 @@ export default function App() {
         setClips([]);
         setMediaCards([]);
         setMarkers([]);
-        setTacks([]);
         setHistoryPast([]);
         setHistoryFuture([]);
         setSelectedClipId(null);
@@ -3259,14 +3226,13 @@ export default function App() {
   }, []);
 
   const activeClipsAtPlayhead = useMemo(() => {
-    const sourceClips = stagedProposal ? stagedProposal.proposedClips : clips;
-    return sourceClips.filter(
+    return clips.filter(
       (c) =>
         !c.disabled &&
         playheadSec >= c.startTime &&
         playheadSec < c.startTime + c.duration
     );
-  }, [clips, stagedProposal, playheadSec]);
+  }, [clips, playheadSec]);
 
   const activeVideoClip = useMemo(() => {
     const primary = effectiveTimelineClips.find(
@@ -4321,7 +4287,6 @@ export default function App() {
     setSelectedClipIds([]);
     setSelectedResourceIds([]);
     setMarkers([]);
-    setTacks([]);
     setPlayheadSec(0);
     setRangeStartIndex(1);
     setRangeEndIndex(1);
@@ -4448,8 +4413,6 @@ export default function App() {
     const text = await file.text();
     const parsedSubs = parseSrtOrVttToTextClips(text);
     if (parsedSubs.length > 0) {
-      setStagedProposal(null);
-      setStagedBaselineClips(null);
       ensureTracksForClips(parsedSubs);
       setTrackHidden((prev) => ({ ...prev, 2: false }));
       commitClips((prev) => [...prev, ...parsedSubs]);
@@ -4807,10 +4770,6 @@ export default function App() {
         }
         return next;
       });
-      // Clear any stale AI staged diff so newly emitted subtitle clips appear immediately on Timeline
-      setStagedProposal(null);
-      setStagedBaselineClips(null);
-
       commitClips((prev) => [
         ...prev.filter(
           (c) =>
@@ -6888,11 +6847,14 @@ export default function App() {
       onClose={() => setIsAiDirectorOpen(false)}
       clips={clips}
       playheadSec={playheadSec}
-      tacks={tacks}
-      onChangeTacks={setTacks}
-      onJumpToTime={(sec) => setPlayheadSec(sec)}
       projectAspectRatio={aspectRatio}
       themeMode={themeMode}
+      onChangeAspectRatio={(nextRatio) => {
+        setAspectRatio(nextRatio as AspectRatioOption);
+      }}
+      onRunAutoCaptions={() => {
+        void handleGenerateAutoCaptions();
+      }}
       onInsertGeneratedImage={(dataUrl, label) => {
         const cleanName = `${label.replace(/[^\w\s-]/g, '').trim() || 'AI_Image'}.png`;
         const nowId = Date.now();
@@ -6927,50 +6889,14 @@ export default function App() {
         setMediaCards((prev) => [newMedia, ...prev]);
         ensureTracksForClips([newClip]);
         commitClips((prev) => [...prev, newClip], 'ai:insert-image');
-        if (stagedProposal) {
-          const base = stagedBaselineClips || clips;
-          const nextProposed = [...stagedProposal.proposedClips, newClip];
-          setStagedProposal({
-            ...stagedProposal,
-            proposedClips: nextProposed,
-            diff: computeTimelineDiff(base, nextProposed),
-          });
-        }
         setSelectedClipId(clipId);
         setSelectedClipIds([clipId]);
         setInspectorMode('clip');
         showToast(`Đã thêm ảnh AI "${cleanName}" vào Thư viện & Timeline!`);
       }}
       onCommitTimelineClips={(nextClips, commitKey) => {
-        setStagedBaselineClips(null);
-        setStagedProposal(null);
         ensureTracksForClips(nextClips);
         commitClips(nextClips, commitKey);
-      }}
-      stagedBaselineClips={stagedBaselineClips}
-      stagedProposal={stagedProposal}
-      onStageProposal={(baseline, proposal) => {
-        setStagedBaselineClips(baseline);
-        setStagedProposal(proposal);
-        ensureTracksForClips(proposal.proposedClips);
-      }}
-      onUpdateStagedProposal={(updated) => setStagedProposal(updated)}
-      onApproveStaged={() => {
-        if (stagedProposal) {
-          ensureTracksForClips(stagedProposal.proposedClips);
-          commitClips(stagedProposal.proposedClips, 'ai:approve-diff');
-          showToast('Đã Approve Timeline Diff từ AI Agent!');
-        }
-        setStagedBaselineClips(null);
-        setStagedProposal(null);
-      }}
-      onRevertStaged={() => {
-        if (stagedBaselineClips) {
-          setClips(stagedBaselineClips);
-        }
-        setStagedBaselineClips(null);
-        setStagedProposal(null);
-        showToast('Đã Revert toàn bộ thay đổi AI về trạng thái trước.');
       }}
       language={language}
     />
@@ -7178,7 +7104,6 @@ export default function App() {
                     setClips([]);
                     setMediaCards([]);
                     setMarkers([]);
-                    setTacks([]);
                     setHistoryPast([]);
                     setHistoryFuture([]);
                     setSelectedClipId(null);
@@ -7502,7 +7427,7 @@ export default function App() {
                         aspectRatio,
                         durationSec: currentDur,
                         clips,
-                        metadata: { tacks },
+                        metadata: { markers },
                         version: 1,
                       };
                       void saveProject(snapshot).then(() => refreshStorageStats()).catch(() => {});
@@ -7683,9 +7608,9 @@ export default function App() {
           <button
             type="button"
             onClick={() => setIsAiDirectorOpen((v) => !v)}
-            title="Mở AI Agent điều khiển Timeline, Tacks, Timeline Diff, Motif & API Key"
+            title="Mở TDOCUT AI (Chatbot, Chỉnh sửa Timeline, Tạo ảnh & API Key)"
             className={`flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold rounded border transition-all cursor-pointer ${
-              isAiDirectorOpen || stagedProposal?.diff?.hasChanges
+              isAiDirectorOpen
                 ? themeMode === 'light'
                   ? 'bg-[#00CAE0] border-[#00B4CC] text-[#071013] shadow-xs'
                   : 'bg-[#00CAE0]/20 border-[#00CAE0] text-[#00CAE0]'
@@ -7696,17 +7621,12 @@ export default function App() {
           >
             <Bot
               className={`w-3.5 h-3.5 ${
-                (isAiDirectorOpen || stagedProposal?.diff?.hasChanges) && themeMode === 'light'
+                isAiDirectorOpen && themeMode === 'light'
                   ? 'text-[#071013]'
                   : 'text-[#00CAE0]'
               }`}
             />
-            <span className="hidden sm:inline">AI Agent &amp; Motif</span>
-            {(stagedProposal?.diff?.entries?.length || tacks.filter((t) => t.status === 'pending').length) > 0 && (
-              <span className="px-1 py-0.2 rounded-full bg-amber-400 text-black font-mono text-[9.5px] font-bold">
-                {(stagedProposal?.diff?.entries?.length || 0) + tacks.filter((t) => t.status === 'pending').length}
-              </span>
-            )}
+            <span className="hidden sm:inline">TDOCUT AI</span>
           </button>
 
           <button
@@ -7765,7 +7685,6 @@ export default function App() {
             setClips([]);
             setMediaCards([]);
             setMarkers([]);
-            setTacks([]);
             setHistoryPast([]);
             setHistoryFuture([]);
             setSelectedClipId(null);
@@ -7834,10 +7753,9 @@ export default function App() {
             });
             setMediaCards(restoredCards);
             const subMeta = (sub as SubProjectItem & {
-              metadata?: { tacks?: TimelineTack[]; markers?: TimelineMarker[] };
+              metadata?: { markers?: TimelineMarker[] };
             }).metadata;
             setMarkers(Array.isArray(subMeta?.markers) ? subMeta.markers : []);
-            setTacks(Array.isArray(subMeta?.tacks) ? subMeta.tacks : []);
             const missingMedia = inspectMissingProjectMedia(integrity.clips);
             setHistoryPast([]);
             setHistoryFuture([]);
@@ -7884,7 +7802,6 @@ export default function App() {
               setClips([]);
               setMediaCards([]);
               setMarkers([]);
-              setTacks([]);
               setProjectName('');
             }
             showToast(
@@ -7913,7 +7830,6 @@ export default function App() {
               setClips([]);
               setMediaCards([]);
               setMarkers([]);
-              setTacks([]);
               setProjectName('');
             }
             showToast(
@@ -7935,7 +7851,6 @@ export default function App() {
               setClips([]);
               setMediaCards([]);
               setMarkers([]);
-              setTacks([]);
               setProjectName('');
             }
             showToast(
@@ -8231,7 +8146,6 @@ export default function App() {
             ensureTracksForClips(tplClips);
             setMediaCards([]);
             setMarkers([]);
-            setTacks([]);
             setHistoryPast([]);
             setHistoryFuture([]);
             setSelectedClipId(starterTitle.id);
@@ -8324,7 +8238,6 @@ export default function App() {
             setTimelineTracks(DEFAULT_TIMELINE_TRACKS);
             setMediaCards([]);
             setMarkers([]);
-            setTacks([]);
             setHistoryPast([]);
             setHistoryFuture([]);
             setSelectedClipId(posterClip.id);
@@ -8606,7 +8519,7 @@ export default function App() {
                 aspectRatio,
                 durationSec: dur,
                 clips,
-                metadata: { tacks, markers },
+                metadata: { markers },
                 version: 1,
               };
               saveProject(snapProj).then(() => refreshStorageStats()).catch(() => {});
@@ -8901,11 +8814,7 @@ export default function App() {
               onMouseDownCapture={() => setActiveZoneFocus('resource_pool')}
               className={`hidden md:flex col-span-4 flex-col rounded overflow-hidden min-h-0 transition-colors border ${
                 themeMode === 'light'
-                  ? activeZoneFocus === 'resource_pool'
-                    ? 'bg-[#FFFFFF] border-[#00CAE0]'
-                    : 'bg-[#FFFFFF] border-[#E2E8F0]'
-                  : activeZoneFocus === 'resource_pool'
-                  ? 'bg-[#18181C] border-[#00CAE0]/60'
+                  ? 'bg-[#FFFFFF] border-[#E2E8F0]'
                   : 'bg-[#18181C] border-[#2B2B30]'
               }`}
             >
@@ -9636,11 +9545,6 @@ export default function App() {
                                       alt={stock.name}
                                       className="w-full h-full object-cover"
                                     />
-                                    {stock.motifConfig && (
-                                      <span className="absolute bottom-1 left-1 px-1 py-0.2 rounded bg-black/75 text-[#00CAE0] text-[8px] font-bold">
-                                        MOTIF
-                                      </span>
-                                    )}
                                     {stock.mediaKind === 'audio' && (
                                       <span className="absolute bottom-1 left-1 px-1 py-0.2 rounded bg-black/75 text-emerald-300 text-[8px] font-bold">
                                         WAV
@@ -15652,9 +15556,6 @@ export default function App() {
               clips={effectiveTimelineClips}
               tracks={timelineTracks}
               markers={markers}
-              tacks={tacks}
-              diffByClipId={diffByClipId}
-              onSelectTack={() => setIsAiDirectorOpen(true)}
               playheadSec={playheadSec}
               isPlaying={isPlaying}
               pixelsPerSecond={pixelsPerSecond}

@@ -5,7 +5,6 @@
 
 import React, { useState, useMemo, useRef, useEffect, useCallback } from 'react';
 import { warmUpBackgroundSegmenter } from '../utils/backgroundCutout';
-import { MOTIF_PRESET_CATALOG } from '../utils/motifRenderer';
 import {
   X,
   Upload,
@@ -54,7 +53,6 @@ import {
   Bot,
   Loader2,
   FileText,
-  Code2,
 } from 'lucide-react';
 import {
   TimelineClip,
@@ -208,7 +206,6 @@ export type MobileDrawerType =
   | 'audio'
   | 'text'
   | 'text_edit'
-  | 'motif_edit'
   | 'stickers'
   | 'overlay'
   | 'effects'
@@ -2252,8 +2249,8 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
             <button
               type="button"
               onClick={onOpenAiDirector}
-              aria-label={isEn ? 'Open AI Chatbot and Image Studio' : 'Mở AI Chatbot và Tạo ảnh AI'}
-              title={isEn ? 'AI Chatbot & Image Studio' : 'AI Chatbot & Tạo ảnh AI'}
+              aria-label={isEn ? 'Open TDOCUT AI' : 'Mở TDOCUT AI'}
+              title="TDOCUT AI"
               className={`flex items-center gap-1 px-2 py-1 rounded-full text-[11px] font-bold border cursor-pointer active:scale-95 transition-all shrink-0 whitespace-nowrap ${
                 isLight
                   ? 'bg-[#E0F2FE] border-[#7DD3FC] text-[#0369A1] hover:bg-[#BAE6FD]'
@@ -2261,7 +2258,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
               }`}
             >
               <Bot className="w-3.5 h-3.5 shrink-0" />
-              <span>AI</span>
+              <span>TDOCUT AI</span>
             </button>
           )}
           <button
@@ -3729,73 +3726,6 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
               );
             }
 
-            if (currentClip.motifConfig) {
-              return (
-                /* SUB-ACTION DOCK FOR MOTIF CODE-AS-VIDEO CLIPS */
-                <div className={`flex items-center gap-1 min-w-full ${subDockTextCls}`}>
-                  <button
-                    type="button"
-                    onClick={() => onSelectClip(null)}
-                    aria-label={isEn ? 'Back to main toolbar' : 'Quay lại thanh công cụ chính'}
-                    className={`flex flex-col items-center justify-center px-2.5 py-1 min-w-[50px] active:scale-90 transition-transform cursor-pointer ${subDockTextCls}`}
-                  >
-                    <div className={`w-7 h-7 rounded-full ${subDockBackCircleCls} flex items-center justify-center mb-0.5`}>
-                      <ChevronLeft className={`w-4 h-4 ${accentLabelCls}`} />
-                    </div>
-                    <span className={`text-[9.5px] font-semibold ${accentLabelCls} whitespace-nowrap`}>Quay lại</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => setActiveDrawer('motif_edit')}
-                    aria-label={isEn ? 'Edit Motif graphics' : 'Chỉnh sửa thông số Motif'}
-                    className="flex flex-col items-center justify-center px-2.5 py-1 min-w-[54px] cursor-pointer active:scale-95 transition-transform"
-                  >
-                    <div className={`w-7 h-7 rounded-lg bg-[#00CAE0]/20 border border-[#00CAE0] flex items-center justify-center mb-0.5 ${accentLabelCls}`}>
-                      <Code2 className="w-4 h-4" />
-                    </div>
-                    <span className={`text-[9.5px] font-medium ${accentLabelCls} whitespace-nowrap`}>Sửa Motif</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={onSplitClip}
-                    aria-label={isEn ? 'Split Motif clip' : 'Tách clip Motif'}
-                    className="flex flex-col items-center justify-center px-2.5 py-1 min-w-[50px] cursor-pointer active:scale-95 transition-transform"
-                  >
-                    <div className={`w-7 h-7 rounded-lg border flex items-center justify-center mb-0.5 ${subDockTileAccentCls}`}>
-                      <Split className="w-4 h-4" />
-                    </div>
-                    <span className="text-[9.5px] font-medium whitespace-nowrap">Tách</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => onDuplicateClip?.(currentClip.id)}
-                    aria-label={isEn ? 'Duplicate Motif clip' : 'Nhân bản Motif'}
-                    className="flex flex-col items-center justify-center px-2.5 py-1 min-w-[50px] cursor-pointer active:scale-95 transition-transform"
-                  >
-                    <div className={`w-7 h-7 rounded-lg border flex items-center justify-center mb-0.5 ${subDockTileNeutralCls}`}>
-                      <Copy className="w-4 h-4" />
-                    </div>
-                    <span className="text-[9.5px] font-medium whitespace-nowrap">Nhân bản</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={onDeleteSelected}
-                    aria-label={isEn ? 'Delete Motif clip' : 'Xóa Motif'}
-                    className="flex flex-col items-center justify-center px-2.5 py-1 min-w-[50px] text-rose-500 cursor-pointer active:scale-95 transition-transform"
-                  >
-                    <div className="w-7 h-7 rounded-lg bg-rose-500/10 border border-rose-500/30 flex items-center justify-center mb-0.5">
-                      <Trash2 className="w-4 h-4 text-rose-500" />
-                    </div>
-                    <span className="text-[9.5px] font-medium whitespace-nowrap">Xóa</span>
-                  </button>
-                </div>
-              );
-            }
-
             return (
               /* SUB-ACTION DOCK FOR VIDEO CLIPS */
               <div className={`flex items-center gap-1 min-w-full ${subDockTextCls}`}>
@@ -4793,7 +4723,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                 <span>{isEn ? 'Add Standard Text' : 'A+ Thêm chữ mặc định'}</span>
               </button>
 
-              {/* AI Chatbot & Image Studio Quick Launcher */}
+              {/* TDOCUT AI Quick Launcher */}
               {onOpenAiDirector && (
                 <button
                   type="button"
@@ -4801,7 +4731,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                     setActiveDrawer(null);
                     onOpenAiDirector();
                   }}
-                  aria-label={isEn ? 'Open AI Chatbot and Image Studio' : 'Mở AI Chatbot và Tạo ảnh AI'}
+                  aria-label={isEn ? 'Open TDOCUT AI' : 'Mở TDOCUT AI'}
                   className={`w-full p-3 rounded-xl border flex items-center justify-between gap-2 text-left cursor-pointer active:scale-98 transition-transform ${
                     isLight
                       ? 'bg-sky-50 border-sky-200 text-[#0F172A]'
@@ -4814,10 +4744,10 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                     </div>
                     <div className="min-w-0">
                       <div className={`text-xs font-bold truncate ${accentLabelCls}`}>
-                        {isEn ? 'AI Chatbot & Image Studio' : 'AI Chatbot & Tạo ảnh Studio'}
+                        TDOCUT AI
                       </div>
                       <div className="text-[10px] text-[#64748B] truncate">
-                        {isEn ? 'Auto-edit timeline or generate AI images' : 'Dựng tự động bằng chat hoặc tạo ảnh AI'}
+                        {isEn ? 'Edit timeline directly or generate AI images' : 'Chỉnh sửa video trực tiếp bằng AI & tạo ảnh'}
                       </div>
                     </div>
                   </div>
@@ -4826,53 +4756,6 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                   </span>
                 </button>
               )}
-
-              {/* Motif Frame-Accurate Overlays */}
-              <div className={`p-3 rounded-xl border space-y-2 ${
-                isLight ? 'bg-[#ECFEFF] border-[#A5F3FC]' : 'bg-[#00CAE0]/10 border-[#00CAE0]/30'
-              }`}>
-                <div className={`flex items-center justify-between gap-2 text-xs font-bold ${
-                  isLight ? 'text-[#0E7490]' : 'text-[#00CAE0]'
-                }`}>
-                  <span className="truncate">Motif (Đồ họa động chuẩn từng Frame)</span>
-                  <span className={`text-[9.5px] font-mono shrink-0 ${isLight ? 'text-[#0891B2]' : 'text-[#00CAE0]'}`}>Code-as-Video</span>
-                </div>
-                <div className="grid grid-cols-2 gap-1.5">
-                  {MOTIF_PRESET_CATALOG.map((m) => (
-                    <button
-                      key={`m-motif-${m.id}`}
-                      type="button"
-                      onClick={() => {
-                        onDropResource(
-                          {
-                            kind: 'motif',
-                            name: `Motif: ${m.defaultTitle}`,
-                            duration: m.defaultDurationSec,
-                            motifConfig: {
-                              presetId: m.id,
-                              title: m.defaultTitle,
-                              subtitle: m.defaultSubtitle,
-                              accentColor: m.defaultAccent,
-                              position: m.defaultPosition,
-                              paramValue: 100,
-                            },
-                          },
-                          4,
-                          playheadSec
-                        );
-                        setActiveDrawer(null);
-                        triggerMobileToast(`Đã thêm Motif "${m.labelVi}"!`);
-                      }}
-                      className={`p-2 rounded-lg border hover:border-[#00CAE0] text-left cursor-pointer min-w-0 ${
-                        isLight ? 'bg-white border-[#CBD5E1] text-[#0F172A]' : 'bg-[#161722] border-white/10 text-white'
-                      }`}
-                    >
-                      <div className="text-[11px] font-bold truncate">{m.labelVi}</div>
-                      <div className="text-[9.5px] text-[#64748B] truncate">{m.defaultDurationSec}s · {m.defaultTitle}</div>
-                    </button>
-                  ))}
-                </div>
-              </div>
 
               {onGenerateAutoCaptions && (
                 <div className={`p-3 rounded-xl border space-y-2.5 ${drawerCardSurfaceCls}`}>
@@ -6673,101 +6556,6 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                   </div>
                 );
               })}
-            </div>
-          </div>
-        </div>
-      )}
-      {/* DRAWER: MOTIF GRAPHICS PARAMETER EDITOR */}
-      {activeDrawer === 'motif_edit' && currentClip?.motifConfig && (
-        <div className="fixed inset-0 z-50 flex flex-col justify-end">
-          <div
-            className="absolute inset-0 bg-black/60 backdrop-blur-xs animate-in fade-in"
-            onClick={() => setActiveDrawer(null)}
-          />
-          <div
-            className={`relative z-10 w-full max-h-[75vh] rounded-t-3xl border-t shadow-2xl flex flex-col overflow-hidden animate-in slide-in-from-bottom duration-200 ${
-              isLight ? 'bg-white border-[#CBD5E1] text-[#0F172A]' : 'bg-[#161720] border-[#2C2E3C] text-white'
-            }`}
-          >
-            <div className="flex items-center justify-between p-3.5 border-b border-inherit shrink-0">
-              <div className="flex items-center gap-2 font-bold text-sm">
-                <Code2 className="w-4 h-4 text-[#00CAE0]" />
-                <span>{isEn ? 'Edit Motif Overlay' : 'Chỉnh sửa Đồ họa Motif'}</span>
-              </div>
-              <button
-                type="button"
-                onClick={() => setActiveDrawer(null)}
-                className="px-3 py-1 rounded-full bg-[#00CAE0] text-black font-bold text-xs shadow-sm active:scale-95 cursor-pointer"
-              >
-                Xong
-              </button>
-            </div>
-            <div className="flex-1 overflow-y-auto p-4 space-y-3">
-              <div>
-                <label className="text-xs font-bold text-[#64748B] block mb-1">Tiêu đề (Title)</label>
-                <input
-                  type="text"
-                  value={currentClip.motifConfig.title}
-                  onChange={(e) =>
-                    onUpdateClipProp(
-                      'motifConfig',
-                      { ...currentClip.motifConfig!, title: e.target.value },
-                      currentClip.id
-                    )
-                  }
-                  className={`w-full px-3 py-2 rounded-xl border text-xs ${drawerInputSurfaceCls}`}
-                />
-              </div>
-              <div>
-                <label className="text-xs font-bold text-[#64748B] block mb-1">Phụ đề (Subtitle)</label>
-                <input
-                  type="text"
-                  value={currentClip.motifConfig.subtitle}
-                  onChange={(e) =>
-                    onUpdateClipProp(
-                      'motifConfig',
-                      { ...currentClip.motifConfig!, subtitle: e.target.value },
-                      currentClip.id
-                    )
-                  }
-                  className={`w-full px-3 py-2 rounded-xl border text-xs ${drawerInputSurfaceCls}`}
-                />
-              </div>
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="text-xs font-bold text-[#64748B] block mb-1">Màu nhấn (Accent)</label>
-                  <input
-                    type="color"
-                    value={currentClip.motifConfig.accentColor}
-                    onChange={(e) =>
-                      onUpdateClipProp(
-                        'motifConfig',
-                        { ...currentClip.motifConfig!, accentColor: e.target.value },
-                        currentClip.id
-                      )
-                    }
-                    className="w-full h-9 rounded-lg border border-inherit cursor-pointer"
-                  />
-                </div>
-                <div>
-                  <label className="text-xs font-bold text-[#64748B] block mb-1">Thời lượng (giây)</label>
-                  <input
-                    type="number"
-                    min={0.5}
-                    max={120}
-                    step={0.5}
-                    value={currentClip.duration}
-                    onChange={(e) =>
-                      onUpdateClipProp(
-                        'duration',
-                        Math.max(0.5, Number(e.target.value) || 0.5),
-                        currentClip.id
-                      )
-                    }
-                    className={`w-full px-3 py-2 rounded-xl border font-mono text-xs ${drawerInputSurfaceCls}`}
-                  />
-                </div>
-              </div>
             </div>
           </div>
         </div>

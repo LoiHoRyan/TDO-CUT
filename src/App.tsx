@@ -181,7 +181,7 @@ import {
 import { registerObjectUrl, revokeDetachedBlobUrls } from './utils/objectUrlRegistry';
 import { warmUpBackgroundSegmenter } from './utils/backgroundCutout';
 import { MultiTrackTimeline } from './components/MultiTrackTimeline';
-import { MobileWorkstation } from './components/MobileWorkstation';
+import { MobileWorkstation, MobileDrawerType } from './components/MobileWorkstation';
 import {
   ExportVideoModal,
   MatrixBatchGeneratorModal,
@@ -217,12 +217,13 @@ import {
 } from './utils/webAudioSynthesizer';
 import {
   saveProject,
+  getAllProjects,
   deleteProjectPermanently,
   setProjectTrashStatus,
   duplicateProject as duplicateDbProject,
   ensureInitialProjects,
   restoreProjectMediaBlobs,
-  invalidateRestoredBlobUrls,
+  inspectMissingProjectMedia,
   getLocalCacheStats,
   getBrowserStorageEstimate,
   getPostgresDbStatus,
@@ -1300,8 +1301,11 @@ export default function App() {
           id: p.id,
           name: p.name,
           createdAt: p.createdAt,
+          updatedAt: p.updatedAt,
           aspectRatio: p.aspectRatio,
+          durationSec: p.durationSec,
           clips: p.clips,
+          metadata: p.metadata,
           isDeletedInTrash: p.isDeletedInTrash,
         }));
         setSubProjects(subItems);
@@ -1319,6 +1323,11 @@ export default function App() {
             setTacks(activeProj.metadata.tacks as TimelineTack[]);
           } else {
             setTacks([]);
+          }
+          if (Array.isArray(activeProj.metadata?.markers)) {
+            setMarkers(activeProj.metadata.markers as TimelineMarker[]);
+          } else {
+            setMarkers([]);
           }
           restoreProjectMediaBlobs(activeProj.clips.map((c) => ({ ...c }))).then((restored) => {
             const integrity = repairOverlappingTrackClips(restored);
@@ -1684,9 +1693,12 @@ export default function App() {
     'Giữ lại các cảnh chuyển động nhanh, kịch tính và tự động tạo phụ đề song ngữ Việt - Anh'
   );
   const [statusToast, setStatusToast] = useState<string | null>(null);
+  const [mobileExternalToast, setMobileExternalToast] = useState<{ id: number; text: string } | null>(null);
+  const [requestedMobileDrawer, setRequestedMobileDrawer] = useState<MobileDrawerType>(null);
 
   const showToast = (msg: string) => {
     setStatusToast(msg);
+    setMobileExternalToast({ id: Date.now() + Math.random(), text: msg });
     setAutoSaveTimeStr(
       new Date().toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit', second: '2-digit' })
     );
@@ -1719,15 +1731,18 @@ export default function App() {
     if (!activeProjectId || !projectName.trim()) return;
     const timer = setTimeout(() => {
       const dur = computeActiveTimelineDurationSec(clips);
+      const existingProj = subProjects.find((p) => p.id === activeProjectId);
+      const createdAtIso = existingProj?.createdAt || new Date().toISOString();
+      const updatedAtIso = new Date().toISOString();
       saveProject({
         id: activeProjectId,
         name: projectName,
-        createdAt: new Date().toISOString(),
-        updatedAt: new Date().toISOString(),
+        createdAt: createdAtIso,
+        updatedAt: updatedAtIso,
         aspectRatio,
         durationSec: dur,
         clips,
-        metadata: { tacks },
+        metadata: { tacks, markers },
         version: 1,
       }).then(() => {
         setAutoSaveTimeStr(
@@ -2010,6 +2025,7 @@ export default function App() {
             trackIndex: targetTrackIndex === 0 ? 1 : targetTrackIndex,
             startTime: Number(cursorSec.toFixed(2)),
             duration: dur,
+            sourceDuration: dur,
             sourceIn: 0,
             speed: 1.0,
             volume: 110,
@@ -2808,25 +2824,14 @@ export default function App() {
 
     if (deletedCardCount === 0 && deletedClipCount === 0) return;
 
-    const candidateUrls = [
-      ...mediaCards.map((m) => m.mediaUrl),
-      ...currentClips.map((c) => c.mediaUrl),
-    ];
-    const retainedUrls = [
-      ...remainingMediaCards.map((m) => m.mediaUrl),
-      ...remainingClips.map((c) => c.mediaUrl),
-    ];
-    const retainedSet = new Set(retainedUrls.filter((u): u is string => Boolean(u)));
-    const revokedList = candidateUrls.filter(
-      (u): u is string => Boolean(u && u.startsWith('blob:') && !retainedSet.has(u))
-    );
-    if (previewMode === 'SOURCE' && (!sourcePreviewMedia?.mediaUrl || revokedList.includes(sourcePreviewMedia.mediaUrl))) {
-      exitSourcePreview();
+    // Keep detached blob URLs alive during active editing session so Undo (Ctrl+Z) restores playable media/thumbnails
+    if (previewMode === 'SOURCE' && sourcePreviewMedia?.mediaUrl) {
+      const stillInCards = remainingMediaCards.some((m) => m.mediaUrl === sourcePreviewMedia.mediaUrl);
+      const stillInClips = remainingClips.some((c) => c.mediaUrl === sourcePreviewMedia.mediaUrl);
+      if (!stillInCards && !stillInClips) {
+        exitSourcePreview();
+      }
     }
-    if (revokedList.length > 0) {
-      invalidateRestoredBlobUrls(revokedList);
-    }
-    revokeDetachedBlobUrls(candidateUrls, retainedUrls);
 
     const remainingClipCardIds = new Set(
       remainingClips
@@ -3257,7 +3262,7 @@ export default function App() {
   }, [clips, stagedProposal, playheadSec]);
 
   const activeVideoClip = useMemo(() => {
-    const primary = clips.find(
+    const primary = effectiveTimelineClips.find(
       (c) =>
         !c.disabled &&
         c.trackIndex === 0 &&
@@ -3265,7 +3270,7 @@ export default function App() {
         playheadSec < c.startTime + c.duration
     );
     if (primary) return primary;
-    return clips.find(
+    return effectiveTimelineClips.find(
       (c) =>
         !c.disabled &&
         c.trackIndex !== 1 &&
@@ -3275,14 +3280,14 @@ export default function App() {
         playheadSec >= c.startTime &&
         playheadSec < c.startTime + c.duration
     );
-  }, [clips, playheadSec]);
+  }, [effectiveTimelineClips, playheadSec]);
 
   const sortedTrack0VideoClips = useMemo(
     () =>
-      clips
+      effectiveTimelineClips
         .filter((c) => !c.disabled && c.trackIndex === 0)
         .sort((a, b) => a.startTime - b.startTime),
-    [clips]
+    [effectiveTimelineClips]
   );
 
   const prevVideoClip = useMemo(() => {
@@ -3306,7 +3311,7 @@ export default function App() {
 
   const activeOverlayClip = useMemo(
     () =>
-      clips.find((c) => {
+      effectiveTimelineClips.find((c) => {
         const tKind = timelineTracks.find((t) => t.index === c.trackIndex)?.kind;
         if (tKind === 'audio' || c.trackIndex === 7 || c.id.startsWith('tts-aud-')) return false;
         if (/\.(mp3|wav|m4a|aac|ogg|opus)$/i.test(c.filePath || c.name || '')) return false;
@@ -3327,7 +3332,7 @@ export default function App() {
           playheadSec < c.startTime + c.duration
         );
       }),
-    [clips, playheadSec, timelineTracks]
+    [effectiveTimelineClips, playheadSec, timelineTracks]
   );
 
   const activeSubtitleClip = useMemo(
@@ -3347,28 +3352,28 @@ export default function App() {
 
   const activeAudioClip = useMemo(
     () =>
-      clips.find(
+      effectiveTimelineClips.find(
         (c) =>
           !c.disabled &&
           c.trackIndex === 1 &&
           playheadSec >= c.startTime &&
           playheadSec < c.startTime + c.duration
       ),
-    [clips, playheadSec]
+    [effectiveTimelineClips, playheadSec]
   );
 
   const currentClip = useMemo(
     () =>
-      clips.find((c) => c.id === selectedClipId) ||
+      effectiveTimelineClips.find((c) => c.id === selectedClipId) ||
       activeOverlayClip ||
       activeVideoClip ||
-      clips[0],
-    [clips, selectedClipId, activeOverlayClip, activeVideoClip]
+      effectiveTimelineClips[0],
+    [effectiveTimelineClips, selectedClipId, activeOverlayClip, activeVideoClip]
   );
 
   const cropModalClip = useMemo(
-    () => (cropModalClipId ? clips.find((c) => c.id === cropModalClipId) ?? null : null),
-    [clips, cropModalClipId]
+    () => (cropModalClipId ? effectiveTimelineClips.find((c) => c.id === cropModalClipId) ?? null : null),
+    [effectiveTimelineClips, cropModalClipId]
   );
 
   const handleAddOverlayClip = () => {
@@ -3710,7 +3715,7 @@ export default function App() {
     pendingQuickTimelineImportRef.current = false;
 
     const rawFiles = Array.from(fileList);
-    const sortedFiles = isMobile ? rawFiles : naturalSortByName(rawFiles);
+    const sortedFiles = naturalSortByName(rawFiles);
 
     const newMediaItems: MediaCardItem[] = [];
     const newTimelineClips: TimelineClip[] = [];
@@ -3986,10 +3991,9 @@ export default function App() {
     }
 
     const firstVideoItem = newMediaItems.find((m) => m.type === 'video' && m.nativeAspectRatio);
-    // Keep 'original' aspect ratio dynamically resolved by first Track 0 video unless user selects a fixed preset
+    // Preserve explicit user aspect ratio choices (e.g. 9:16 from Quick Tools); stay 'original' if already 'original'.
     const hasExistingTrack0Video = clipsRef.current.some((c) => c.trackIndex === 0 && !c.disabled);
-    if (!hasExistingTrack0Video && firstVideoItem?.nativeAspectRatio && aspectRatio !== 'original') {
-      // Auto-sync new/empty project frame to the first added video's native aspect ratio
+    if (!hasExistingTrack0Video && firstVideoItem?.nativeAspectRatio && aspectRatio === 'original') {
       setAspectRatio('original');
     }
 
@@ -4059,7 +4063,8 @@ export default function App() {
         setRangeEndIndex(Math.max(1, vCount));
         return snapEnabled ? packTrackClipsContiguously(merged, 0) : merged;
       });
-      if (newTimelineClips[0]) {
+      ensureTracksForClips(newTimelineClips);
+      if (newTimelineClips[0] && clipsRef.current.length === 0) {
         setSelectedClipId(null);
         setPlayheadSec(newTimelineClips[0].startTime);
       }
@@ -4512,7 +4517,8 @@ export default function App() {
         (pct, msg) => {
           setCaptionProgressPct(pct);
           setCaptionProgressText(msg);
-        }
+        },
+        captionCtrl.signal
       );
       if (captionCtrl.signal.aborted) {
         return;
@@ -4533,8 +4539,6 @@ export default function App() {
       const tgtLangBase = targetBilingualCode.toLowerCase().split('-')[0];
       if (srcLangBase !== 'auto' && tgtLangBase === srcLangBase) {
         targetBilingualCode = srcLangBase === 'vi' ? 'en' : 'vi';
-      } else if (srcLangBase === 'auto' && tgtLangBase === 'en' && language === 'vi') {
-        targetBilingualCode = 'vi';
       }
       const { segments, engineUsed, cloudError } = await transcribeAudioSmart(audio, startTimeOffset, {
         language: captionLanguage,
@@ -4805,7 +4809,10 @@ export default function App() {
           (c) =>
             !(
               (c.trackIndex === 2 || c.trackIndex === BILINGUAL_TRACK_IDX) &&
-              (c.id.startsWith('cap-') || c.id.startsWith('sub-') || c.id.startsWith('bi-')) &&
+              (c.id.startsWith('cap-') ||
+                c.id.startsWith('sub-') ||
+                c.id.startsWith('bi-') ||
+                c.id.startsWith('auto-sub-')) &&
               !c.stickerEmoji &&
               (!c.stickerType || c.stickerType === 'none')
             )
@@ -4835,10 +4842,10 @@ export default function App() {
     } finally {
       if (captionAbortRef.current === captionCtrl) {
         captionAbortRef.current = null;
+        setIsGeneratingCaptions(false);
+        setCaptionProgressPct(0);
+        setCaptionProgressText('');
       }
-      setIsGeneratingCaptions(false);
-      setCaptionProgressPct(0);
-      setCaptionProgressText('');
     }
   };
 
@@ -6797,6 +6804,100 @@ export default function App() {
     };
   }, [selectedResourceIds, topLeftCategory, sidebarFolder, pixelsPerSecond]);
 
+  const renderAiDirectorPanel = () => (
+    <AiDirectorPanel
+      isOpen={isAiDirectorOpen}
+      onClose={() => setIsAiDirectorOpen(false)}
+      clips={clips}
+      playheadSec={playheadSec}
+      tacks={tacks}
+      onChangeTacks={setTacks}
+      onJumpToTime={(sec) => setPlayheadSec(sec)}
+      projectAspectRatio={aspectRatio}
+      themeMode={themeMode}
+      onInsertGeneratedImage={(dataUrl, label) => {
+        const cleanName = `${label.replace(/[^\w\s-]/g, '').trim() || 'AI_Image'}.png`;
+        const nowId = Date.now();
+        const newMedia = {
+          id: `media-ai-img-${nowId}`,
+          name: cleanName,
+          duration: 5.0,
+          timeLabel: '00:05',
+          type: 'video' as const,
+          mediaKind: 'image' as const,
+          added: true,
+          gradient: 'linear-gradient(135deg, #00CAE0 0%, #0F172A 100%)',
+          mediaUrl: dataUrl,
+          thumbnailUrl: dataUrl,
+        };
+        const hasMainVideo = effectiveTimelineClips.some((c) => c.trackIndex === 0);
+        const targetTrackIdx = hasMainVideo ? 3 : 0;
+        const clipId = `ai-img-${nowId}`;
+        const newClip = createDefaultClip({
+          id: clipId,
+          name: cleanName,
+          mediaKind: 'image',
+          trackIndex: targetTrackIdx,
+          startTime: Number(playheadSec.toFixed(2)),
+          duration: 5.0,
+          sourceDuration: undefined,
+          mediaUrl: dataUrl,
+          thumbnailUrl: dataUrl,
+          scale: 100,
+          colorHex: targetTrackIdx === 3 ? '#EC4899' : '#00CAE0',
+        });
+        setMediaCards((prev) => [newMedia, ...prev]);
+        ensureTracksForClips([newClip]);
+        commitClips((prev) => [...prev, newClip], 'ai:insert-image');
+        if (stagedProposal) {
+          const base = stagedBaselineClips || clips;
+          const nextProposed = [...stagedProposal.proposedClips, newClip];
+          setStagedProposal({
+            ...stagedProposal,
+            proposedClips: nextProposed,
+            diff: computeTimelineDiff(base, nextProposed),
+          });
+        }
+        setSelectedClipId(clipId);
+        setSelectedClipIds([clipId]);
+        setInspectorMode('clip');
+        showToast(`Đã thêm ảnh AI "${cleanName}" vào Thư viện & Timeline!`);
+      }}
+      onCommitTimelineClips={(nextClips, commitKey) => {
+        setStagedBaselineClips(null);
+        setStagedProposal(null);
+        ensureTracksForClips(nextClips);
+        commitClips(nextClips, commitKey);
+      }}
+      stagedBaselineClips={stagedBaselineClips}
+      stagedProposal={stagedProposal}
+      onStageProposal={(baseline, proposal) => {
+        setStagedBaselineClips(baseline);
+        setStagedProposal(proposal);
+        ensureTracksForClips(proposal.proposedClips);
+      }}
+      onUpdateStagedProposal={(updated) => setStagedProposal(updated)}
+      onApproveStaged={() => {
+        if (stagedProposal) {
+          ensureTracksForClips(stagedProposal.proposedClips);
+          commitClips(stagedProposal.proposedClips, 'ai:approve-diff');
+          showToast('Đã Approve Timeline Diff từ AI Agent!');
+        }
+        setStagedBaselineClips(null);
+        setStagedProposal(null);
+      }}
+      onRevertStaged={() => {
+        if (stagedBaselineClips) {
+          setClips(stagedBaselineClips);
+        }
+        setStagedBaselineClips(null);
+        setStagedProposal(null);
+        showToast('Đã Revert toàn bộ thay đổi AI về trạng thái trước.');
+      }}
+      language={language}
+    />
+  );
+
   return (
     <div
       data-theme={themeMode}
@@ -7629,10 +7730,37 @@ export default function App() {
             setClips(integrity.clips);
             setTimelineTracks(DEFAULT_TIMELINE_TRACKS);
             ensureTracksForClips(integrity.clips);
-            setMediaCards([]);
-            setMarkers([]);
-            const subTacks = (sub as SubProjectItem & { metadata?: { tacks?: TimelineTack[] } }).metadata?.tacks;
-            setTacks(Array.isArray(subTacks) ? subTacks : []);
+            const restoredCards: MediaCardItem[] = [];
+            const seenCardKeys = new Set<string>();
+            integrity.clips.forEach((c) => {
+              if (!c.mediaUrl || c.subtitleText || c.stickerEmoji || c.motifConfig) return;
+              const dedupKey = `${c.name}:${c.mediaKind || ''}`;
+              if (seenCardKeys.has(dedupKey)) return;
+              seenCardKeys.add(dedupKey);
+              restoredCards.push({
+                id: c.mediaCardId || `restored-${c.id}`,
+                name: c.name,
+                duration: c.sourceDuration || c.duration || 5,
+                timeLabel: formatTimecode(c.sourceDuration || c.duration || 5).slice(3, 8),
+                type: c.trackIndex === 1 || c.mediaKind === 'audio' ? 'audio' : 'video',
+                mediaKind: c.mediaKind,
+                added: true,
+                gradient: 'linear-gradient(135deg, #00CAE0 0%, #0F172A 100%)',
+                mediaUrl: c.mediaUrl,
+                thumbnailUrl: c.thumbnailUrl,
+                mediaWidth: c.mediaWidth,
+                mediaHeight: c.mediaHeight,
+                nativeAspectRatio: c.nativeAspectRatio as AspectRatioOption | undefined,
+                fileSizeBytes: c.fileSizeBytes,
+              });
+            });
+            setMediaCards(restoredCards);
+            const subMeta = (sub as SubProjectItem & {
+              metadata?: { tacks?: TimelineTack[]; markers?: TimelineMarker[] };
+            }).metadata;
+            setMarkers(Array.isArray(subMeta?.markers) ? subMeta.markers : []);
+            setTacks(Array.isArray(subMeta?.tacks) ? subMeta.tacks : []);
+            const missingMedia = inspectMissingProjectMedia(integrity.clips);
             setHistoryPast([]);
             setHistoryFuture([]);
             setSelectedClipId(null);
@@ -7653,11 +7781,19 @@ export default function App() {
                 : ((sub.aspectRatio as AspectRatioOption) || 'original')
             );
             setActiveView('workstation');
-            showToast(
-              language === 'en'
-                ? `Opened project "${sub.name}"!`
-                : `Đã mở dự án "${sub.name}"!`
-            );
+            if (missingMedia.length > 0) {
+              showToast(
+                language === 'en'
+                  ? `Opened "${sub.name}" (${missingMedia.length} large media file(s) need relinking on this device).`
+                  : `Đã mở "${sub.name}" (${missingMedia.length} tệp nặng cần chọn lại trên thiết bị này).`
+              );
+            } else {
+              showToast(
+                language === 'en'
+                  ? `Opened project "${sub.name}"!`
+                  : `Đã mở dự án "${sub.name}"!`
+              );
+            }
           }}
           onDeleteProject={async (id) => {
             await setProjectTrashStatus(id, true);
@@ -7816,6 +7952,7 @@ export default function App() {
               setTopLeftCategory('captions');
               setSubCategoryFilter('bilingual');
               setBilingualSubtitles(true);
+              if (isMobile) setRequestedMobileDrawer('text');
               if (hasVideo) {
                 handleGenerateAutoCaptions('bilingual', true);
               } else {
@@ -7827,6 +7964,7 @@ export default function App() {
               }
             } else if ((tool as string) === 'tts' || (tool as string) === 'tts_ai') {
               setTopLeftCategory('text');
+              if (isMobile) setRequestedMobileDrawer('text');
               const existingTextClip = clips.find(
                 (c) => c.trackIndex === 2 || Boolean(c.subtitleText)
               );
@@ -7886,6 +8024,7 @@ export default function App() {
                 setInspectorMode('clip');
                 setInspectorTab('video');
                 setVideoSubTab('cutout');
+                if (isMobile) setRequestedMobileDrawer('overlay');
                 showToast(
                   language === 'en'
                     ? 'Enabled AI Auto Cutout on active video clip!'
@@ -7895,6 +8034,7 @@ export default function App() {
                 setTopLeftCategory('media');
                 setInspectorTab('video');
                 setVideoSubTab('cutout');
+                if (isMobile) setRequestedMobileDrawer('overlay');
                 mediaInputRef.current?.click();
                 showToast(
                   language === 'en'
@@ -8169,7 +8309,17 @@ export default function App() {
             const syncRes = await syncLocalProjectsToPostgres().catch(() => ({
               uploaded: 0,
               skipped: 0,
+              failed: 1,
             }));
+            if (syncRes.failed > 0 && syncRes.uploaded === 0) {
+              return {
+                ok: false,
+                message:
+                  language === 'en'
+                    ? `Cloud sync failed for ${syncRes.failed} project(s).`
+                    : `Đồng bộ lên PostgreSQL bị lỗi (${syncRes.failed} dự án).`,
+              };
+            }
             return {
               ok: true,
               message:
@@ -8177,6 +8327,25 @@ export default function App() {
                   ? `Synced "${proj.name}" to Cloud Space (${syncRes.uploaded} uploaded).`
                   : `Đã đồng bộ "${proj.name}" lên Cloud Space (${syncRes.uploaded} tải lên).`,
             };
+          }}
+          onPullProjectsFromCloud={async () => {
+            const pulled = await getAllProjects().catch(() => []);
+            if (pulled.length > 0) {
+              setSubProjects(
+                pulled.map((p) => ({
+                  id: p.id,
+                  name: p.name,
+                  createdAt: p.createdAt,
+                  updatedAt: p.updatedAt,
+                  aspectRatio: p.aspectRatio,
+                  durationSec: p.durationSec,
+                  clips: p.clips,
+                  metadata: p.metadata,
+                  isDeletedInTrash: p.isDeletedInTrash,
+                }))
+              );
+            }
+            return pulled.length;
           }}
           onAutoCloudBackupChange={(enabled) => {
             setAutoCloudBackup(enabled);
@@ -8225,7 +8394,8 @@ export default function App() {
           </div>
         </main>
       ) : isMobile ? (
-        <MobileWorkstation
+        <>
+          <MobileWorkstation
           clips={effectiveTimelineClips}
           timelineTracks={timelineTracks}
           playheadSec={playheadSec}
@@ -8349,15 +8519,16 @@ export default function App() {
                 ? projectName.trim()
                 : generateUniqueProjectName(subProjects.map((p) => p.name), undefined, language);
               const dur = totalTimelineDuration;
+              const existingSavedProj = subProjects.find((p) => p.id === targetId);
               const snapProj: StoredProject = {
                 id: targetId,
                 name: resolvedName,
-                createdAt: new Date().toISOString(),
+                createdAt: existingSavedProj?.createdAt || new Date().toISOString(),
                 updatedAt: new Date().toISOString(),
                 aspectRatio,
                 durationSec: dur,
                 clips,
-                metadata: { tacks },
+                metadata: { tacks, markers },
                 version: 1,
               };
               saveProject(snapProj).then(() => refreshStorageStats()).catch(() => {});
@@ -8471,6 +8642,16 @@ export default function App() {
           onRunBatchTts={handleRunBatchTts}
           onStopTts={handleStopBatchTts}
           onSpeakSubtitleTts={handleSpeakSubtitleTts}
+          loadingNoteClipId={loadingNoteClipId}
+          speakingNoteClipId={speakingNoteClipId}
+          captionEngineMode={captionEngineMode}
+          onChangeCaptionEngineMode={setCaptionEngineMode}
+          removeFillerWords={removeFillerWords}
+          onToggleRemoveFillerWords={setRemoveFillerWords}
+          onImportSrtFile={() => srtInputRef.current?.click()}
+          externalToast={mobileExternalToast}
+          requestedDrawer={requestedMobileDrawer}
+          onClearRequestedDrawer={() => setRequestedMobileDrawer(null)}
           renderPlayer={(helpers) => (
             <VideoPreviewCanvas
               canvasRefExternal={previewCanvasRef}
@@ -8518,7 +8699,7 @@ export default function App() {
               activeSubtitleClip={activeSubtitleClip}
               activeAudioClip={activeAudioClip}
               activeClipsAtPlayhead={activeClipsAtPlayhead}
-              allClips={clips}
+              allClips={effectiveTimelineClips}
               videoTrackHidden={trackHidden[0]}
               videoTrackMuted={effectiveTrackMuted[0]}
               overlayTrackHidden={trackHidden[3]}
@@ -8558,9 +8739,10 @@ export default function App() {
                 setPlayheadSec((s) => Math.max(0, s + delta / 30))
               }
               onSelectClipFromCanvas={(clipId) => {
-                setSelectedClipId(clipId);
-                setSelectedClipIds([clipId]);
-                setInspectorMode('clip');
+                const normId = clipId || null;
+                setSelectedClipId(normId);
+                setSelectedClipIds(normId ? [normId] : []);
+                if (normId) setInspectorMode('clip');
               }}
               onDirectTransformChange={(posX, posY, scale, rotation, flipH, flipV) => {
                 const targetId = selectedClipId || activeVideoClip?.id;
@@ -8624,6 +8806,8 @@ export default function App() {
             />
           )}
         />
+        {renderAiDirectorPanel()}
+        </>
       ) : (
         <div className="flex-1 flex min-h-0 overflow-hidden">
         <main className="flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden">
@@ -12194,9 +12378,10 @@ export default function App() {
                   /* toast removed */
                 }}
                 onSelectClipFromCanvas={(clipId) => {
-                  setSelectedClipId(clipId);
-                  setSelectedClipIds([clipId]);
-                  setInspectorMode('clip');
+                  const normId = clipId || null;
+                  setSelectedClipId(normId);
+                  setSelectedClipIds(normId ? [normId] : []);
+                  if (normId) setInspectorMode('clip');
                 }}
                 onCanvasDragStart={() => {
                   pushUndoSnapshot();
@@ -16486,97 +16671,7 @@ export default function App() {
             </div>
           )}
         </main>
-        <AiDirectorPanel
-          isOpen={isAiDirectorOpen}
-          onClose={() => setIsAiDirectorOpen(false)}
-          clips={clips}
-          playheadSec={playheadSec}
-          tacks={tacks}
-          onChangeTacks={setTacks}
-          onJumpToTime={(sec) => setPlayheadSec(sec)}
-          projectAspectRatio={aspectRatio}
-          themeMode={themeMode}
-          onInsertGeneratedImage={(dataUrl, label) => {
-            const cleanName = `${label.replace(/[^\w\s-]/g, '').trim() || 'AI_Image'}.png`;
-            const nowId = Date.now();
-            const newMedia = {
-              id: `media-ai-img-${nowId}`,
-              name: cleanName,
-              duration: 5.0,
-              timeLabel: '00:05',
-              type: 'video' as const,
-              mediaKind: 'image' as const,
-              added: true,
-              gradient: 'linear-gradient(135deg, #00CAE0 0%, #0F172A 100%)',
-              mediaUrl: dataUrl,
-              thumbnailUrl: dataUrl,
-            };
-            const hasMainVideo = effectiveTimelineClips.some((c) => c.trackIndex === 0);
-            const targetTrackIdx = hasMainVideo ? 3 : 0;
-            const clipId = `ai-img-${nowId}`;
-            const newClip = createDefaultClip({
-              id: clipId,
-              name: cleanName,
-              mediaKind: 'image',
-              trackIndex: targetTrackIdx,
-              startTime: Number(playheadSec.toFixed(2)),
-              duration: 5.0,
-              sourceDuration: undefined,
-              mediaUrl: dataUrl,
-              thumbnailUrl: dataUrl,
-              scale: 100,
-              colorHex: targetTrackIdx === 3 ? '#EC4899' : '#00CAE0',
-            });
-            setMediaCards((prev) => [newMedia, ...prev]);
-            ensureTracksForClips([newClip]);
-            commitClips((prev) => [...prev, newClip], 'ai:insert-image');
-            if (stagedProposal) {
-              const base = stagedBaselineClips || clips;
-              const nextProposed = [...stagedProposal.proposedClips, newClip];
-              setStagedProposal({
-                ...stagedProposal,
-                proposedClips: nextProposed,
-                diff: computeTimelineDiff(base, nextProposed),
-              });
-            }
-            setSelectedClipId(clipId);
-            setSelectedClipIds([clipId]);
-            setInspectorMode('clip');
-            showToast(`Đã thêm ảnh AI "${cleanName}" vào Thư viện & Timeline!`);
-          }}
-          onCommitTimelineClips={(nextClips, commitKey) => {
-            setStagedBaselineClips(null);
-            setStagedProposal(null);
-            ensureTracksForClips(nextClips);
-            commitClips(nextClips, commitKey);
-          }}
-          stagedBaselineClips={stagedBaselineClips}
-          stagedProposal={stagedProposal}
-          onStageProposal={(baseline, proposal) => {
-            setStagedBaselineClips(baseline);
-            setStagedProposal(proposal);
-            ensureTracksForClips(proposal.proposedClips);
-          }}
-          onUpdateStagedProposal={(updated) => setStagedProposal(updated)}
-          onApproveStaged={() => {
-            if (stagedProposal) {
-              ensureTracksForClips(stagedProposal.proposedClips);
-              commitClips(stagedProposal.proposedClips, 'ai:approve-diff');
-              showToast('Đã Approve Timeline Diff từ AI Agent!');
-            }
-            setStagedBaselineClips(null);
-            setStagedProposal(null);
-          }}
-          onRevertStaged={() => {
-            if (stagedBaselineClips) {
-              setClips(stagedBaselineClips);
-            }
-            setStagedBaselineClips(null);
-            setStagedProposal(null);
-            showToast('Đã Revert toàn bộ thay đổi AI về trạng thái trước.');
-          }}
-          language={language}
-        />
+        {renderAiDirectorPanel()}
         </div>
       )}
 
@@ -16587,13 +16682,16 @@ export default function App() {
         isMobile={isMobile}
         projectName={projectName}
         aspectRatio={aspectRatio}
-        clips={clips}
+        clips={effectiveTimelineClips}
         markers={markers}
         trackHidden={trackHidden}
         trackMuted={effectiveTrackMuted}
         globalAdjustments={globalAdjustments}
         blurredPadding916={blurredPadding916}
         initialResolution={mobileExportRes}
+        onResolutionChange={(res) => {
+          setMobileExportRes(res === '2K' ? '2K' : res === '4K' ? '4K' : res === '720p' ? '720p' : '1080p');
+        }}
         projectColorSpace={projectColorSpace}
         onChangeProjectColorSpace={setProjectColorSpace}
         antiDetect={antiDetect}

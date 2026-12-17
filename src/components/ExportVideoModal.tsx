@@ -1845,6 +1845,7 @@ interface ExportVideoModalProps {
   globalAdjustments?: GlobalAdjustmentLayer;
   blurredPadding916?: boolean;
   initialResolution?: '480p' | '720p' | '1080p' | '2K' | '4K';
+  onResolutionChange?: (res: '480p' | '720p' | '1080p' | '2K' | '4K') => void;
   projectColorSpace?: 'Rec.709 SDR' | 'Rec.2020 HDR';
   onChangeProjectColorSpace?: (cs: 'Rec.709 SDR' | 'Rec.2020 HDR') => void;
 }
@@ -1872,6 +1873,7 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
   globalAdjustments,
   blurredPadding916 = false,
   initialResolution,
+  onResolutionChange,
   projectColorSpace,
   onChangeProjectColorSpace,
 }) => {
@@ -2266,6 +2268,7 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
     setPickedSaveFileName(null);
     setSaveDestinationNotice(null);
     revokeAllObjectUrls();
+    setExportedFiles([]);
     onClose();
   };
 
@@ -3171,6 +3174,7 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
           const suffix = totalVariants > 1 ? `_Var${String(vIdx).padStart(2, '0')}` : '';
           const outName = `${safeFileBaseTitle}${suffix}_${resolution}_${exportSpec.fps}fps.${ext}`;
           const outUrl = URL.createObjectURL(outBlob);
+          activeObjectUrlsRef.current.add(outUrl);
           const actualMb = Math.max(0.05, outBlob.size / (1024 * 1024)).toFixed(2);
           const actualMbps = Math.max(
             0.2,
@@ -3335,6 +3339,7 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
         if (!vClip.mediaUrl || preloadedVideos.has(vClip.id)) continue;
 
         const isImage =
+          isImageMediaClip(vClip) ||
           Boolean(vClip.mediaUrl.startsWith('data:image')) ||
           /\.(png|jpe?g|webp|gif|bmp|svg)$/i.test(vClip.name || '');
 
@@ -4861,10 +4866,12 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
           // Fallback: MediaRecorder for legacy browsers lacking VideoEncoder
           // Unmute <video> elements captured via MediaElementAudioSourceNode (destination isn't connected to speakers)
           // =========================================================================
-          preloadedVideos.forEach((entry) => {
+          preloadedVideos.forEach((entry, clipId) => {
+            const matched = clipsToPreloadVideo.find((c) => c.id === clipId);
             if (entry.el) {
-              entry.el.muted = false;
-              entry.el.volume = 1;
+              const isMuted = Boolean(matched?.muted || (matched && trackMuted[matched.trackIndex]));
+              entry.el.muted = isMuted;
+              entry.el.volume = isMuted ? 0 : Math.min(1, Math.max(0, (matched?.volume ?? 100) / 100));
             }
           });
           const firstClip = activeV1Clips[0];
@@ -5534,7 +5541,10 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
                       type="button"
                       aria-pressed={active}
                       aria-label={isEn ? `Resolution ${r}` : `Độ phân giải ${r}`}
-                      onClick={() => setResolution(r)}
+                      onClick={() => {
+                        setResolution(r);
+                        onResolutionChange?.(r);
+                      }}
                       className={`py-2 text-xs font-bold rounded-lg transition-all border ${
                         active
                           ? 'bg-[#00CAE0] text-black border-[#00CAE0] shadow-md shadow-[#00CAE0]/20'
@@ -5555,7 +5565,10 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
                   </span>
                   <button
                     type="button"
-                    onClick={() => setResolution('1080p')}
+                    onClick={() => {
+                      setResolution('1080p');
+                      onResolutionChange?.('1080p');
+                    }}
                     aria-label={isEn ? 'Switch resolution to 1080p' : 'Chuyển độ phân giải về 1080P'}
                     className="px-2 py-0.5 rounded bg-amber-400 text-black font-bold shrink-0 cursor-pointer"
                   >
@@ -5768,10 +5781,11 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
             ) : (
               <button
                 type="button"
+                disabled={isRendering || clips.length === 0}
                 onClick={handleStartRealVideoExport}
                 aria-label={isEn ? 'Start exporting video' : 'Bắt đầu xuất video ngay'}
                 title={isEn ? 'Export Video Now' : 'Xuất video ngay'}
-                className="w-full py-3 bg-[#00CAE0] hover:bg-[#00c4ae] active:scale-[0.98] text-black font-extrabold text-sm rounded-xl flex items-center justify-center gap-2 shadow-lg shadow-[#00CAE0]/25 transition cursor-pointer"
+                className="w-full py-3 bg-[#00CAE0] hover:bg-[#00c4ae] disabled:opacity-50 disabled:cursor-not-allowed active:scale-[0.98] text-black font-extrabold text-sm rounded-xl flex items-center justify-center gap-2 shadow-lg shadow-[#00CAE0]/25 transition cursor-pointer"
               >
                 <Download className="w-4 h-4" />
                 <span>{isEn ? 'Export Video Now' : 'Xuất video ngay'}</span>
@@ -6615,11 +6629,11 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
             )}
             <button
               type="button"
-              disabled={isRendering}
+              disabled={isRendering || clips.length === 0}
               onClick={handleStartRealVideoExport}
               aria-label={isRendering ? (isEn ? 'Exporting video in progress' : 'Đang xuất video') : (isEn ? 'Start exporting video' : 'Bắt đầu xuất video')}
               title={isEn ? 'Export Video (Enter)' : 'Xuất Video (Enter)'}
-              className="flex items-center gap-1.5 px-5 py-1.5 font-bold bg-[#00CAE0] hover:bg-[#00D8EE] disabled:opacity-50 text-[#090D12] rounded transition-colors cursor-pointer"
+              className="flex items-center gap-1.5 px-5 py-1.5 font-bold bg-[#00CAE0] hover:bg-[#00D8EE] disabled:opacity-50 disabled:cursor-not-allowed text-[#090D12] rounded transition-colors cursor-pointer"
             >
               {isRendering ? (
                 <>

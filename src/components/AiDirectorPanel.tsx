@@ -453,15 +453,23 @@ export const AiDirectorPanel: React.FC<AiDirectorPanelProps> = ({
   return (
     <aside
       aria-label="AI Director & Timeline Agent"
-      className="fixed inset-y-0 right-0 md:static w-[min(100vw,24rem)] md:w-80 lg:w-96 shrink-0 bg-[#14151C] border-l border-[#282B38] flex flex-col min-h-0 h-full text-xs text-[#E4E4E7] select-text z-40 shadow-2xl md:shadow-none"
+      className={`fixed inset-y-0 right-0 md:static w-full sm:w-[min(100vw,24rem)] md:w-80 lg:w-96 shrink-0 border-l flex flex-col min-h-0 h-full text-xs select-text z-[65] md:z-40 shadow-2xl md:shadow-none ${
+        isLight
+          ? 'bg-[#FFFFFF] border-[#CBD5E1] text-[#0F172A]'
+          : 'bg-[#14151C] border-[#282B38] text-[#E4E4E7]'
+      }`}
     >
       {/* Header */}
-      <div className="px-3 py-2.5 bg-[#191B24] border-b border-[#282B38] flex items-center justify-between">
-        <div className="flex items-center gap-2 font-bold text-white">
+      <div className={`px-3 py-2.5 border-b flex items-center justify-between ${
+        isLight ? 'bg-[#F8FAFC] border-[#E2E8F0]' : 'bg-[#191B24] border-[#282B38]'
+      }`}>
+        <div className={`flex items-center gap-2 font-bold ${isLight ? 'text-[#0F172A]' : 'text-white'}`}>
           <Bot className="w-4 h-4 text-[#00CAE0]" />
           <span>{isEn ? 'AI Director & MCP' : 'AI Agent & Motif'}</span>
           {activeDiff?.hasChanges && (
-            <span className="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 font-mono text-[10px]">
+            <span className={`px-1.5 py-0.5 rounded font-mono text-[10px] ${
+              isLight ? 'bg-amber-100 text-amber-800 border border-amber-300' : 'bg-amber-500/20 text-amber-300'
+            }`}>
               Diff: {activeDiff.entries.length}
             </span>
           )}
@@ -469,7 +477,9 @@ export const AiDirectorPanel: React.FC<AiDirectorPanelProps> = ({
         <button
           type="button"
           onClick={onClose}
-          className="p-1 text-[#9CA3AF] hover:text-white rounded cursor-pointer"
+          className={`p-1 rounded cursor-pointer ${
+            isLight ? 'text-[#64748B] hover:text-[#0F172A]' : 'text-[#9CA3AF] hover:text-white'
+          }`}
           aria-label="Đóng AI Director"
         >
           <X className="w-4 h-4" />
@@ -477,7 +487,9 @@ export const AiDirectorPanel: React.FC<AiDirectorPanelProps> = ({
       </div>
 
       {/* Sub-navigation Tabs */}
-      <div className="flex items-center overflow-x-auto scrollbar-none border-b border-[#252834] bg-[#121319] text-[10px]">
+      <div className={`flex items-center overflow-x-auto scrollbar-none border-b text-[10px] ${
+        isLight ? 'border-[#E2E8F0] bg-[#F8FAFC]' : 'border-[#252834] bg-[#121319]'
+      }`}>
         {(
           [
             { id: 'agent', label: 'Chatbot', icon: Sparkles },
@@ -506,6 +518,8 @@ export const AiDirectorPanel: React.FC<AiDirectorPanelProps> = ({
               className={`shrink-0 flex-1 min-w-[58px] py-2 px-2 flex flex-col items-center justify-center gap-0.5 border-b-2 cursor-pointer transition-colors whitespace-nowrap ${
                 active
                   ? 'border-[#00CAE0] text-[#00CAE0] bg-[#00CAE0]/10 font-semibold'
+                  : isLight
+                  ? 'border-transparent text-[#64748B] hover:text-[#0F172A]'
                   : 'border-transparent text-[#9CA3AF] hover:text-white'
               }`}
             >
@@ -519,9 +533,13 @@ export const AiDirectorPanel: React.FC<AiDirectorPanelProps> = ({
       {/* TAB 1: AI AGENT CHATBOT */}
       {tab === 'agent' && (
         <div className="flex-1 flex flex-col min-h-0">
-          <div className="px-3 py-2 border-b border-[#232632] bg-[#161822] space-y-1.5">
+          <div className={`px-3 py-2 border-b space-y-1.5 ${
+            isLight ? 'border-[#E2E8F0] bg-[#F8FAFC]' : 'border-[#232632] bg-[#161822]'
+          }`}>
             <div className="flex items-center justify-between gap-2">
-              <span className="text-[10px] font-semibold uppercase tracking-wide text-[#9CA3AF]">
+              <span className={`text-[10px] font-semibold uppercase tracking-wide ${
+                isLight ? 'text-[#64748B]' : 'text-[#9CA3AF]'
+              }`}>
                 {isEn ? 'Quick Commands' : 'Gợi ý nhanh'}
               </span>
               <button
@@ -529,7 +547,11 @@ export const AiDirectorPanel: React.FC<AiDirectorPanelProps> = ({
                 onClick={handleClearChatHistory}
                 disabled={isRunning || chatHistory.length <= 1}
                 title={isEn ? 'Clear chat history' : 'Xóa lịch sử trò chuyện AI'}
-                className="px-2 py-0.5 rounded bg-[#222534] hover:bg-rose-500/20 hover:text-rose-300 border border-[#303448] text-[10px] text-[#9CA3AF] flex items-center gap-1 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+                className={`px-2 py-0.5 rounded border text-[10px] flex items-center gap-1 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed transition-colors ${
+                  isLight
+                    ? 'bg-white hover:bg-rose-50 hover:text-rose-700 border-[#CBD5E1] text-[#64748B]'
+                    : 'bg-[#222534] hover:bg-rose-500/20 hover:text-rose-300 border-[#303448] text-[#9CA3AF]'
+                }`}
               >
                 <Trash2 className="w-3 h-3" />
                 <span>{isEn ? 'Clear history' : 'Xóa lịch sử'}</span>
@@ -546,7 +568,11 @@ export const AiDirectorPanel: React.FC<AiDirectorPanelProps> = ({
                   key={chip}
                   type="button"
                   onClick={() => handleRunPrompt(chip)}
-                  className="px-2 py-0.5 rounded-full bg-[#222534] hover:bg-[#00CAE0]/20 hover:text-[#00CAE0] border border-[#303448] text-[10px] text-[#D4D4D8] cursor-pointer"
+                  className={`px-2 py-0.5 rounded-full border text-[10px] cursor-pointer ${
+                    isLight
+                      ? 'bg-white hover:bg-[#ECFEFF] hover:text-[#0E7490] border-[#CBD5E1] text-[#334155]'
+                      : 'bg-[#222534] hover:bg-[#00CAE0]/20 hover:text-[#00CAE0] border-[#303448] text-[#D4D4D8]'
+                  }`}
                 >
                   {chip}
                 </button>
@@ -587,7 +613,9 @@ export const AiDirectorPanel: React.FC<AiDirectorPanelProps> = ({
               </div>
             ))}
             {isRunning && (
-              <div className="p-2.5 rounded-lg border bg-[#1B1D27] border-[#2C2F3E] text-[#9CA3AF] mr-2 flex items-center gap-2">
+              <div className={`p-2.5 rounded-lg border mr-2 flex items-center gap-2 ${
+                isLight ? 'bg-[#F8FAFC] border-[#CBD5E1] text-[#475569]' : 'bg-[#1B1D27] border-[#2C2F3E] text-[#9CA3AF]'
+              }`}>
                 <Loader2 className="w-3.5 h-3.5 animate-spin text-[#00CAE0] shrink-0" />
                 <span>{isEn ? 'AI Agent is thinking...' : 'AI Agent đang phân tích & phản hồi...'}</span>
               </div>
@@ -597,15 +625,23 @@ export const AiDirectorPanel: React.FC<AiDirectorPanelProps> = ({
 
           {/* Pending Staged Banner */}
           {activeDiff?.hasChanges && (
-            <div className="px-3 py-2 bg-amber-500/10 border-t border-amber-500/30 flex items-center justify-between gap-2">
-              <span className="text-[10.5px] text-amber-300 font-semibold truncate">
+            <div className={`px-3 py-2 border-t flex items-center justify-between gap-2 ${
+              isLight ? 'bg-amber-50 border-amber-300' : 'bg-amber-500/10 border-amber-500/30'
+            }`}>
+              <span className={`text-[10.5px] font-semibold truncate ${
+                isLight ? 'text-amber-800' : 'text-amber-300'
+              }`}>
                 Đang chờ duyệt {activeDiff.entries.length} thay đổi
               </span>
               <div className="flex items-center gap-1 shrink-0">
                 <button
                   type="button"
                   onClick={onRevertStaged}
-                  className="px-2 py-1 rounded bg-[#272A36] hover:bg-rose-500/20 text-rose-300 text-[10px] font-bold cursor-pointer"
+                  className={`px-2 py-1 rounded text-[10px] font-bold cursor-pointer ${
+                    isLight
+                      ? 'bg-rose-100 hover:bg-rose-200 text-rose-800'
+                      : 'bg-[#272A36] hover:bg-rose-500/20 text-rose-300'
+                  }`}
                 >
                   Revert
                 </button>
@@ -620,7 +656,9 @@ export const AiDirectorPanel: React.FC<AiDirectorPanelProps> = ({
             </div>
           )}
 
-          <div className="p-2.5 border-t border-[#252834] bg-[#161822] flex items-center gap-1.5">
+          <div className={`p-2.5 border-t flex items-center gap-1.5 ${
+            isLight ? 'border-[#E2E8F0] bg-[#F8FAFC]' : 'border-[#252834] bg-[#161822]'
+          }`}>
             <input
               type="text"
               value={promptInput}
@@ -636,7 +674,9 @@ export const AiDirectorPanel: React.FC<AiDirectorPanelProps> = ({
                   ? 'Chat with AI, brainstorm hooks, or edit timeline...'
                   : 'Trò chuyện với AI, viết hook, hoặc ra lệnh cắt timeline...'
               }
-              className="flex-1 bg-[#0F1016] border border-[#2E3240] focus:border-[#00CAE0] rounded px-2.5 py-1.5 text-white text-xs outline-hidden"
+              className={`flex-1 border focus:border-[#00CAE0] rounded px-2.5 py-1.5 text-xs outline-hidden ${
+                isLight ? 'bg-white border-[#CBD5E1] text-[#0F172A]' : 'bg-[#0F1016] border-[#2E3240] text-white'
+              }`}
             />
             <button
               type="button"
@@ -654,13 +694,15 @@ export const AiDirectorPanel: React.FC<AiDirectorPanelProps> = ({
       {/* TAB: AI IMAGE STUDIO (GENERATE IMAGES FOR TIMELINE & THUMBNAILS) */}
       {tab === 'image' && (
         <div className="flex-1 overflow-y-auto p-3 space-y-3">
-          <div className="p-2.5 rounded-lg bg-[#1A1C26] border border-[#2B2E3C] space-y-2.5">
+          <div className={`p-2.5 rounded-lg border space-y-2.5 ${
+            isLight ? 'bg-[#F8FAFC] border-[#CBD5E1]' : 'bg-[#1A1C26] border-[#2B2E3C]'
+          }`}>
             <div className="flex items-center justify-between">
-              <span className="font-bold text-white flex items-center gap-1.5">
+              <span className={`font-bold flex items-center gap-1.5 ${isLight ? 'text-[#0F172A]' : 'text-white'}`}>
                 <Wand2 className="w-3.5 h-3.5 text-[#00CAE0]" />
                 <span>{isEn ? 'AI Image Generator' : 'Tạo ảnh AI đưa vào Timeline'}</span>
               </span>
-              <span className="text-[9.5px] font-mono text-[#9CA3AF]">
+              <span className={`text-[9.5px] font-mono ${isLight ? 'text-[#64748B]' : 'text-[#9CA3AF]'}`}>
                 {vault.keys[vault.activeProvider] ? vault.activeProvider.toUpperCase() : 'Free / Offline'}
               </span>
             </div>
@@ -674,18 +716,22 @@ export const AiDirectorPanel: React.FC<AiDirectorPanelProps> = ({
                   ? 'Describe the scene, thumbnail, or B-roll image...'
                   : 'Mô tả hình ảnh bạn muốn tạo (VD: Cậu bé dễ thương trong phòng bếp ấm áp, ánh sáng điện ảnh)...'
               }
-              className="w-full px-2.5 py-1.5 rounded bg-[#101118] border border-[#2E3242] focus:border-[#00CAE0] text-white text-xs outline-hidden resize-none"
+              className={`w-full px-2.5 py-1.5 rounded border focus:border-[#00CAE0] text-xs outline-hidden resize-none ${
+                isLight ? 'bg-white border-[#CBD5E1] text-[#0F172A]' : 'bg-[#101118] border-[#2E3242] text-white'
+              }`}
             />
 
             <div className="grid grid-cols-2 gap-2">
               <div>
-                <label className="block text-[10px] text-[#9CA3AF] mb-1">
+                <label className={`block text-[10px] mb-1 ${isLight ? 'text-[#64748B]' : 'text-[#9CA3AF]'}`}>
                   {isEn ? 'Aspect Ratio' : 'Tỷ lệ khung hình'}
                 </label>
                 <select
                   value={imageAspectRatio}
                   onChange={(e) => setImageAspectRatio(e.target.value as '9:16' | '16:9' | '1:1')}
-                  className="w-full px-2 py-1 rounded bg-[#101118] border border-[#2E3242] text-white text-[11px] outline-hidden"
+                  className={`w-full px-2 py-1 rounded border text-[11px] outline-hidden ${
+                    isLight ? 'bg-white border-[#CBD5E1] text-[#0F172A]' : 'bg-[#101118] border-[#2E3242] text-white'
+                  }`}
                 >
                   <option value="9:16">9:16 (Dọc / TikTok)</option>
                   <option value="16:9">16:9 (Ngang / YouTube)</option>
@@ -693,13 +739,15 @@ export const AiDirectorPanel: React.FC<AiDirectorPanelProps> = ({
                 </select>
               </div>
               <div>
-                <label className="block text-[10px] text-[#9CA3AF] mb-1">
+                <label className={`block text-[10px] mb-1 ${isLight ? 'text-[#64748B]' : 'text-[#9CA3AF]'}`}>
                   {isEn ? 'Visual Style' : 'Phong cách'}
                 </label>
                 <select
                   value={imageStyle}
                   onChange={(e) => setImageStyle(e.target.value)}
-                  className="w-full px-2 py-1 rounded bg-[#101118] border border-[#2E3242] text-white text-[11px] outline-hidden"
+                  className={`w-full px-2 py-1 rounded border text-[11px] outline-hidden ${
+                    isLight ? 'bg-white border-[#CBD5E1] text-[#0F172A]' : 'bg-[#101118] border-[#2E3242] text-white'
+                  }`}
                 >
                   <option value="Cinematic">Điện ảnh (Cinematic)</option>
                   <option value="Anime">Anime / Hoạt hình</option>
@@ -723,17 +771,23 @@ export const AiDirectorPanel: React.FC<AiDirectorPanelProps> = ({
             {imageError && (
               <div
                 role="alert"
-                className="flex items-start justify-between gap-2 rounded-lg border border-rose-500/40 bg-rose-500/10 px-2.5 py-2 text-[11px] text-rose-200"
+                className={`flex items-start justify-between gap-2 rounded-lg border px-2.5 py-2 text-[11px] ${
+                  isLight
+                    ? 'border-rose-300 bg-rose-50 text-rose-800'
+                    : 'border-rose-500/40 bg-rose-500/10 text-rose-200'
+                }`}
               >
                 <div className="flex items-start gap-1.5 min-w-0">
-                  <AlertCircle className="w-3.5 h-3.5 text-rose-400 shrink-0 mt-0.5" />
+                  <AlertCircle className={`w-3.5 h-3.5 shrink-0 mt-0.5 ${isLight ? 'text-rose-600' : 'text-rose-400'}`} />
                   <span className="break-words leading-snug">{imageError}</span>
                 </div>
                 <button
                   type="button"
                   onClick={() => setImageError(null)}
                   aria-label="Dismiss error"
-                  className="text-rose-300 hover:text-white shrink-0 cursor-pointer"
+                  className={`shrink-0 cursor-pointer ${
+                    isLight ? 'text-rose-600 hover:text-rose-900' : 'text-rose-300 hover:text-white'
+                  }`}
                 >
                   <X className="w-3.5 h-3.5" />
                 </button>
@@ -746,13 +800,21 @@ export const AiDirectorPanel: React.FC<AiDirectorPanelProps> = ({
               {generatedImages.map((img) => (
                 <div
                   key={img.id}
-                  className="p-2 rounded-lg bg-[#1A1C26] border border-[#2B2E3C] space-y-2"
+                  className={`p-2 rounded-lg border space-y-2 ${
+                    isLight ? 'bg-[#F8FAFC] border-[#CBD5E1]' : 'bg-[#1A1C26] border-[#2B2E3C]'
+                  }`}
                 >
-                  <div className="flex items-center justify-between gap-1 text-[10px] text-[#9CA3AF]">
+                  <div className={`flex items-center justify-between gap-1 text-[10px] ${
+                    isLight ? 'text-[#64748B]' : 'text-[#9CA3AF]'
+                  }`}>
                     <div className="flex items-center gap-1.5 min-w-0">
                       <span className="font-mono text-[#00CAE0] truncate">{img.providerUsed}</span>
                       {img.isOfflineFallback && (
-                        <span className="px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-500/40 text-amber-300 text-[9px] font-semibold shrink-0">
+                        <span className={`px-1.5 py-0.5 rounded border text-[9px] font-semibold shrink-0 ${
+                          isLight
+                            ? 'bg-amber-100 border-amber-300 text-amber-800'
+                            : 'bg-amber-500/20 border-amber-500/40 text-amber-300'
+                        }`}>
                           Offline Fallback
                         </span>
                       )}
@@ -766,12 +828,12 @@ export const AiDirectorPanel: React.FC<AiDirectorPanelProps> = ({
                   />
                   {img.translatedPrompt &&
                     img.translatedPrompt.trim().toLowerCase() !== img.prompt.trim().toLowerCase() && (
-                      <div className="text-[10px] text-[#9CA3AF] leading-snug">
+                      <div className={`text-[10px] leading-snug ${isLight ? 'text-[#475569]' : 'text-[#9CA3AF]'}`}>
                         <span className="text-[#00CAE0] font-semibold">EN:</span> {img.translatedPrompt}
                       </div>
                     )}
                   {img.note && (
-                    <div className="text-[10px] text-amber-300 leading-snug">{img.note}</div>
+                    <div className={`text-[10px] leading-snug ${isLight ? 'text-amber-700' : 'text-amber-300'}`}>{img.note}</div>
                   )}
                   <div className="grid grid-cols-2 gap-1.5">
                     <button
@@ -809,30 +871,34 @@ export const AiDirectorPanel: React.FC<AiDirectorPanelProps> = ({
       {tab === 'diff' && (
         <div className="flex-1 overflow-y-auto p-3 space-y-3">
           {!activeDiff || !activeDiff.hasChanges ? (
-            <div className="p-6 rounded-xl border border-dashed border-[#2C2F3D] text-center space-y-2 text-[#9CA3AF]">
-              <GitCompare className="w-7 h-7 mx-auto text-[#52525B]" />
-              <div className="font-semibold text-white">Không có Timeline Diff đang chờ</div>
+            <div className={`p-6 rounded-xl border border-dashed text-center space-y-2 ${
+              isLight ? 'border-[#CBD5E1] text-[#64748B]' : 'border-[#2C2F3D] text-[#9CA3AF]'
+            }`}>
+              <GitCompare className={`w-7 h-7 mx-auto ${isLight ? 'text-[#94A3B8]' : 'text-[#52525B]'}`} />
+              <div className={`font-semibold ${isLight ? 'text-[#0F172A]' : 'text-white'}`}>Không có Timeline Diff đang chờ</div>
               <p className="text-[11px]">
                 Khi AI Agent thực hiện cắt, thêm chữ hoặc Motif, mọi khác biệt sẽ hiện tại đây để bạn Approve hoặc Revert chỉ với 1 click.
               </p>
             </div>
           ) : (
             <>
-              <div className="p-2.5 rounded-lg bg-[#1B1D27] border border-[#2C2F3E] space-y-2">
+              <div className={`p-2.5 rounded-lg border space-y-2 ${
+                isLight ? 'bg-[#F8FAFC] border-[#CBD5E1]' : 'bg-[#1B1D27] border-[#2C2F3E]'
+              }`}>
                 <div className="flex items-center justify-between text-[11px]">
-                  <span className="font-bold text-white">Tổng quan thay đổi</span>
+                  <span className={`font-bold ${isLight ? 'text-[#0F172A]' : 'text-white'}`}>Tổng quan thay đổi</span>
                   <span className="font-mono text-[#00CAE0]">
                     {activeDiff.totalDurationBefore}s → {activeDiff.totalDurationAfter}s
                   </span>
                 </div>
                 <div className="grid grid-cols-3 gap-1.5 text-center font-mono text-[10px]">
-                  <div className="py-1 rounded bg-emerald-500/15 text-emerald-300">
+                  <div className={`py-1 rounded ${isLight ? 'bg-emerald-100 text-emerald-800' : 'bg-emerald-500/15 text-emerald-300'}`}>
                     +{activeDiff.addedCount} Thêm
                   </div>
-                  <div className="py-1 rounded bg-amber-500/15 text-amber-300">
+                  <div className={`py-1 rounded ${isLight ? 'bg-amber-100 text-amber-800' : 'bg-amber-500/15 text-amber-300'}`}>
                     ~{activeDiff.modifiedCount} Sửa
                   </div>
-                  <div className="py-1 rounded bg-rose-500/15 text-rose-300">
+                  <div className={`py-1 rounded ${isLight ? 'bg-rose-100 text-rose-800' : 'bg-rose-500/15 text-rose-300'}`}>
                     -{activeDiff.removedCount} Xóa
                   </div>
                 </div>
@@ -840,7 +906,11 @@ export const AiDirectorPanel: React.FC<AiDirectorPanelProps> = ({
                   <button
                     type="button"
                     onClick={onRevertStaged}
-                    className="py-1.5 rounded bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/40 text-rose-300 font-bold flex items-center justify-center gap-1 cursor-pointer"
+                    className={`py-1.5 rounded border font-bold flex items-center justify-center gap-1 cursor-pointer ${
+                      isLight
+                        ? 'bg-rose-50 hover:bg-rose-100 border-rose-300 text-rose-700'
+                        : 'bg-rose-500/15 hover:bg-rose-500/25 border-rose-500/40 text-rose-300'
+                    }`}
                   >
                     <RotateCcw className="w-3.5 h-3.5" />
                     <span>Revert Tất Cả</span>
@@ -860,14 +930,22 @@ export const AiDirectorPanel: React.FC<AiDirectorPanelProps> = ({
                 {activeDiff.entries.map((entry) => {
                   const badgeStyle =
                     entry.kind === 'added'
-                      ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                      ? isLight
+                        ? 'bg-emerald-100 border-emerald-300 text-emerald-800'
+                        : 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
                       : entry.kind === 'removed'
-                      ? 'bg-rose-500/15 border-rose-500/40 text-rose-300'
+                      ? isLight
+                        ? 'bg-rose-100 border-rose-300 text-rose-800'
+                        : 'bg-rose-500/15 border-rose-500/40 text-rose-300'
+                      : isLight
+                      ? 'bg-amber-100 border-amber-300 text-amber-800'
                       : 'bg-amber-500/15 border-amber-500/40 text-amber-300';
                   return (
                     <div
                       key={`${entry.kind}-${entry.clipId}`}
-                      className="p-2.5 rounded-lg bg-[#1A1C26] border border-[#2B2E3C] space-y-1.5"
+                      className={`p-2.5 rounded-lg border space-y-1.5 ${
+                        isLight ? 'bg-[#F8FAFC] border-[#CBD5E1]' : 'bg-[#1A1C26] border-[#2B2E3C]'
+                      }`}
                     >
                       <div className="flex items-center justify-between gap-2">
                         <span className={`px-1.5 py-0.5 rounded border text-[9.5px] font-bold uppercase ${badgeStyle}`}>
@@ -896,19 +974,23 @@ export const AiDirectorPanel: React.FC<AiDirectorPanelProps> = ({
                                   diff: computeTimelineDiff(stagedBaselineClips, nextProposed),
                                 });
                               }}
-                              className="px-1.5 py-0.5 rounded bg-[#272A36] hover:bg-rose-500/20 text-[9.5px] text-[#D4D4D8] cursor-pointer"
+                              className={`px-1.5 py-0.5 rounded text-[9.5px] cursor-pointer ${
+                                isLight
+                                  ? 'bg-[#E2E8F0] hover:bg-rose-100 text-[#0F172A]'
+                                  : 'bg-[#272A36] hover:bg-rose-500/20 text-[#D4D4D8]'
+                              }`}
                             >
                               Hoàn tác mục
                             </button>
                           )}
                         </div>
                       </div>
-                      <div className="text-[11px] font-medium text-white">{entry.summary}</div>
+                      <div className={`text-[11px] font-medium ${isLight ? 'text-[#0F172A]' : 'text-white'}`}>{entry.summary}</div>
                       {entry.changedFields.length > 0 && (
-                        <div className="space-y-0.5 font-mono text-[10px] text-[#9CA3AF]">
+                        <div className={`space-y-0.5 font-mono text-[10px] ${isLight ? 'text-[#64748B]' : 'text-[#9CA3AF]'}`}>
                           {entry.changedFields.slice(0, 4).map((d) => (
                             <div key={d.field} className="truncate">
-                              {d.field}: {String(d.before ?? '∅')} → <span className="text-amber-300">{String(d.after ?? '∅')}</span>
+                              {d.field}: {String(d.before ?? '∅')} → <span className={isLight ? 'text-amber-700 font-semibold' : 'text-amber-300'}>{String(d.after ?? '∅')}</span>
                             </div>
                           ))}
                         </div>
@@ -925,7 +1007,9 @@ export const AiDirectorPanel: React.FC<AiDirectorPanelProps> = ({
       {/* TAB 3: TACKS (PINNED REVIEW NOTES & REPLIES) */}
       {tab === 'tacks' && (
         <div className="flex-1 overflow-y-auto p-3 space-y-3">
-          <div className="p-2.5 rounded-lg bg-[#1A1C26] border border-[#2B2E3C] space-y-2">
+          <div className={`p-2.5 rounded-lg border space-y-2 ${
+            isLight ? 'bg-[#F8FAFC] border-[#CBD5E1]' : 'bg-[#1A1C26] border-[#2B2E3C]'
+          }`}>
             <div className="text-[11px] font-bold text-[#00CAE0] flex items-center justify-between">
               <span>Ghim Tack mới tại {playheadSec.toFixed(2)}s</span>
             </div>
@@ -934,14 +1018,18 @@ export const AiDirectorPanel: React.FC<AiDirectorPanelProps> = ({
               value={newTackTitle}
               onChange={(e) => setNewTackTitle(e.target.value)}
               placeholder="Tiêu đề (ví dụ: Cắt đoạn ấp úng)"
-              className="w-full px-2 py-1 rounded bg-[#111218] border border-[#2E3240] text-white text-xs"
+              className={`w-full px-2 py-1 rounded border text-xs ${
+                isLight ? 'bg-white border-[#CBD5E1] text-[#0F172A]' : 'bg-[#111218] border-[#2E3240] text-white'
+              }`}
             />
             <textarea
               rows={2}
               value={newTackComment}
               onChange={(e) => setNewTackComment(e.target.value)}
               placeholder="Ghi chú đề xuất cắt / thêm hiệu ứng..."
-              className="w-full px-2 py-1 rounded bg-[#111218] border border-[#2E3240] text-white text-xs resize-none"
+              className={`w-full px-2 py-1 rounded border text-xs resize-none ${
+                isLight ? 'bg-white border-[#CBD5E1] text-[#0F172A]' : 'bg-[#111218] border-[#2E3240] text-white'
+              }`}
             />
             <button
               type="button"
@@ -953,7 +1041,9 @@ export const AiDirectorPanel: React.FC<AiDirectorPanelProps> = ({
           </div>
 
           {tacks.length === 0 ? (
-            <div className="p-4 rounded-lg border border-dashed border-[#2C2F3D] text-center text-[#9CA3AF]">
+            <div className={`p-4 rounded-lg border border-dashed text-center ${
+              isLight ? 'border-[#CBD5E1] text-[#64748B]' : 'border-[#2C2F3D] text-[#9CA3AF]'
+            }`}>
               Chưa có Tack nào trên Timeline.
             </div>
           ) : (
@@ -961,33 +1051,45 @@ export const AiDirectorPanel: React.FC<AiDirectorPanelProps> = ({
               {tacks.map((tk) => (
                 <div
                   key={tk.id}
-                  className="p-2.5 rounded-lg bg-[#1B1D27] border border-[#2C2F3E] space-y-2"
+                  className={`p-2.5 rounded-lg border space-y-2 ${
+                    isLight ? 'bg-[#F8FAFC] border-[#CBD5E1]' : 'bg-[#1B1D27] border-[#2C2F3E]'
+                  }`}
                 >
                   <div className="flex items-center justify-between gap-2">
                     <button
                       type="button"
                       onClick={() => onJumpToTime(tk.startTime)}
-                      className="font-bold text-white hover:text-[#00CAE0] flex items-center gap-1 cursor-pointer truncate"
+                      className={`font-bold hover:text-[#00CAE0] flex items-center gap-1 cursor-pointer truncate ${
+                        isLight ? 'text-[#0F172A]' : 'text-white'
+                      }`}
                     >
-                      <Pin className="w-3 h-3 text-amber-400 shrink-0" />
+                      <Pin className="w-3 h-3 text-amber-500 shrink-0" />
                       <span className="truncate">{tk.title}</span>
                     </button>
                     <button
                       type="button"
                       onClick={() => onJumpToTime(tk.startTime)}
-                      className="px-1.5 py-0.5 rounded bg-[#111218] text-[#00CAE0] font-mono text-[10px] shrink-0 cursor-pointer"
+                      className={`px-1.5 py-0.5 rounded font-mono text-[10px] shrink-0 cursor-pointer ${
+                        isLight ? 'bg-[#ECFEFF] text-[#0E7490]' : 'bg-[#111218] text-[#00CAE0]'
+                      }`}
                     >
                       {tk.startTime.toFixed(1)}s
                     </button>
                   </div>
-                  <p className="text-[11px] text-[#D4D4D8] leading-snug">{tk.comment}</p>
+                  <p className={`text-[11px] leading-snug ${isLight ? 'text-[#334155]' : 'text-[#D4D4D8]'}`}>{tk.comment}</p>
                   <div className="flex items-center justify-between gap-1.5">
                     <span
                       className={`px-1.5 py-0.5 rounded text-[9.5px] font-bold uppercase ${
                         tk.status === 'approved'
-                          ? 'bg-emerald-500/20 text-emerald-300'
+                          ? isLight
+                            ? 'bg-emerald-100 text-emerald-800'
+                            : 'bg-emerald-500/20 text-emerald-300'
                           : tk.status === 'rejected'
-                          ? 'bg-rose-500/20 text-rose-300'
+                          ? isLight
+                            ? 'bg-rose-100 text-rose-800'
+                            : 'bg-rose-500/20 text-rose-300'
+                          : isLight
+                          ? 'bg-amber-100 text-amber-800'
                           : 'bg-amber-500/20 text-amber-300'
                       }`}
                     >
@@ -1003,7 +1105,11 @@ export const AiDirectorPanel: React.FC<AiDirectorPanelProps> = ({
                             )
                           )
                         }
-                        className="px-1.5 py-0.5 rounded bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 text-[10px] cursor-pointer"
+                        className={`px-1.5 py-0.5 rounded text-[10px] cursor-pointer ${
+                          isLight
+                            ? 'bg-emerald-100 hover:bg-emerald-200 text-emerald-800'
+                            : 'bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300'
+                        }`}
                       >
                         Duyệt
                       </button>
@@ -1016,14 +1122,18 @@ export const AiDirectorPanel: React.FC<AiDirectorPanelProps> = ({
                             )
                           )
                         }
-                        className="px-1.5 py-0.5 rounded bg-rose-500/20 hover:bg-rose-500/30 text-rose-300 text-[10px] cursor-pointer"
+                        className={`px-1.5 py-0.5 rounded text-[10px] cursor-pointer ${
+                          isLight
+                            ? 'bg-rose-100 hover:bg-rose-200 text-rose-800'
+                            : 'bg-rose-500/20 hover:bg-rose-500/30 text-rose-300'
+                        }`}
                       >
                         Từ chối
                       </button>
                       <button
                         type="button"
                         onClick={() => onChangeTacks(tacks.filter((item) => item.id !== tk.id))}
-                        className="p-1 text-[#9CA3AF] hover:text-rose-400 cursor-pointer"
+                        className={`p-1 hover:text-rose-500 cursor-pointer ${isLight ? 'text-[#64748B]' : 'text-[#9CA3AF]'}`}
                         title="Xóa Tack"
                       >
                         <Trash2 className="w-3 h-3" />
@@ -1031,10 +1141,12 @@ export const AiDirectorPanel: React.FC<AiDirectorPanelProps> = ({
                     </div>
                   </div>
                   {tk.replies.length > 0 && (
-                    <div className="pt-1 border-t border-white/10 space-y-1 text-[10.5px]">
+                    <div className={`pt-1 border-t space-y-1 text-[10.5px] ${
+                      isLight ? 'border-[#E2E8F0]' : 'border-white/10'
+                    }`}>
                       {tk.replies.map((r) => (
-                        <div key={r.id} className="text-[#A1A1AA]">
-                          <strong className="text-white">{r.author === 'user' ? 'Bạn' : 'AI'}:</strong> {r.text}
+                        <div key={r.id} className={isLight ? 'text-[#475569]' : 'text-[#A1A1AA]'}>
+                          <strong className={isLight ? 'text-[#0F172A]' : 'text-white'}>{r.author === 'user' ? 'Bạn' : 'AI'}:</strong> {r.text}
                         </div>
                       ))}
                     </div>
@@ -1045,7 +1157,9 @@ export const AiDirectorPanel: React.FC<AiDirectorPanelProps> = ({
                       value={replyDrafts[tk.id] || ''}
                       onChange={(e) => setReplyDrafts((prev) => ({ ...prev, [tk.id]: e.target.value }))}
                       placeholder="Trả lời Tack..."
-                      className="flex-1 px-2 py-1 rounded bg-[#111218] border border-[#2E3240] text-[10.5px] text-white"
+                      className={`flex-1 px-2 py-1 rounded border text-[10.5px] ${
+                        isLight ? 'bg-white border-[#CBD5E1] text-[#0F172A]' : 'bg-[#111218] border-[#2E3240] text-white'
+                      }`}
                     />
                     <button
                       type="button"
@@ -1087,7 +1201,7 @@ export const AiDirectorPanel: React.FC<AiDirectorPanelProps> = ({
       {/* TAB 4: MOTIF (CODE AS VIDEO FRAME-ACCURATE OVERLAYS) */}
       {tab === 'motif' && (
         <div className="flex-1 overflow-y-auto p-3 space-y-3">
-          <p className="text-[11px] text-[#9CA3AF]">
+          <p className={`text-[11px] ${isLight ? 'text-[#475569]' : 'text-[#9CA3AF]'}`}>
             Motif render đồ họa theo từng frame cố định — không bao giờ lệch khi xuất MP4 WebCodecs.
           </p>
           <div className="grid grid-cols-2 gap-1.5">
@@ -1107,48 +1221,58 @@ export const AiDirectorPanel: React.FC<AiDirectorPanelProps> = ({
                     ? isLight
                       ? 'bg-[#ECFEFF] border-[#0891B2] text-[#0F172A]'
                       : 'bg-[#00CAE0]/20 border-[#00CAE0] text-white'
+                    : isLight
+                    ? 'bg-[#F8FAFC] border-[#CBD5E1] text-[#334155] hover:border-[#0891B2]'
                     : 'bg-[#1A1C26] border-[#2B2E3C] text-[#D4D4D8] hover:border-[#00CAE0]'
                 }`}
               >
                 <div className="font-bold text-[11px] truncate">{preset.labelVi}</div>
-                <div className="text-[9.5px] text-[#9CA3AF] line-clamp-2 mt-0.5">
+                <div className={`text-[9.5px] line-clamp-2 mt-0.5 ${isLight ? 'text-[#64748B]' : 'text-[#9CA3AF]'}`}>
                   {preset.descriptionVi}
                 </div>
               </button>
             ))}
           </div>
 
-          <div className="p-2.5 rounded-lg bg-[#1A1C26] border border-[#2B2E3C] space-y-2">
+          <div className={`p-2.5 rounded-lg border space-y-2 ${
+            isLight ? 'bg-[#F8FAFC] border-[#CBD5E1]' : 'bg-[#1A1C26] border-[#2B2E3C]'
+          }`}>
             <div>
-              <label className="block text-[10px] text-[#9CA3AF] mb-1">Tiêu đề chính (Title)</label>
+              <label className={`block text-[10px] mb-1 ${isLight ? 'text-[#64748B]' : 'text-[#9CA3AF]'}`}>Tiêu đề chính (Title)</label>
               <input
                 type="text"
                 value={motifTitle}
                 onChange={(e) => setMotifTitle(e.target.value)}
-                className="w-full px-2 py-1 rounded bg-[#111218] border border-[#2E3240] text-white text-xs"
+                className={`w-full px-2 py-1 rounded border text-xs ${
+                  isLight ? 'bg-white border-[#CBD5E1] text-[#0F172A]' : 'bg-[#111218] border-[#2E3240] text-white'
+                }`}
               />
             </div>
             <div>
-              <label className="block text-[10px] text-[#9CA3AF] mb-1">Phụ đề / Nội dung (Subtitle)</label>
+              <label className={`block text-[10px] mb-1 ${isLight ? 'text-[#64748B]' : 'text-[#9CA3AF]'}`}>Phụ đề / Nội dung (Subtitle)</label>
               <input
                 type="text"
                 value={motifSubtitle}
                 onChange={(e) => setMotifSubtitle(e.target.value)}
-                className="w-full px-2 py-1 rounded bg-[#111218] border border-[#2E3240] text-white text-xs"
+                className={`w-full px-2 py-1 rounded border text-xs ${
+                  isLight ? 'bg-white border-[#CBD5E1] text-[#0F172A]' : 'bg-[#111218] border-[#2E3240] text-white'
+                }`}
               />
             </div>
             <div className="grid grid-cols-2 gap-2">
               <div>
-                <label className="block text-[10px] text-[#9CA3AF] mb-1">Màu nhấn (Accent)</label>
+                <label className={`block text-[10px] mb-1 ${isLight ? 'text-[#64748B]' : 'text-[#9CA3AF]'}`}>Màu nhấn (Accent)</label>
                 <input
                   type="color"
                   value={motifAccent}
                   onChange={(e) => setMotifAccent(e.target.value)}
-                  className="w-full h-7 bg-[#111218] border border-[#2E3240] rounded cursor-pointer"
+                  className={`w-full h-7 border rounded cursor-pointer ${
+                    isLight ? 'bg-white border-[#CBD5E1]' : 'bg-[#111218] border-[#2E3240]'
+                  }`}
                 />
               </div>
               <div>
-                <label className="block text-[10px] text-[#9CA3AF] mb-1">Thời lượng (giây)</label>
+                <label className={`block text-[10px] mb-1 ${isLight ? 'text-[#64748B]' : 'text-[#9CA3AF]'}`}>Thời lượng (giây)</label>
                 <input
                   type="number"
                   min={1}
@@ -1156,7 +1280,9 @@ export const AiDirectorPanel: React.FC<AiDirectorPanelProps> = ({
                   step={0.5}
                   value={motifDuration}
                   onChange={(e) => setMotifDuration(Math.max(0.5, Number(e.target.value)))}
-                  className="w-full px-2 py-1 rounded bg-[#111218] border border-[#2E3240] text-white font-mono text-xs"
+                  className={`w-full px-2 py-1 rounded border font-mono text-xs ${
+                    isLight ? 'bg-white border-[#CBD5E1] text-[#0F172A]' : 'bg-[#111218] border-[#2E3240] text-white'
+                  }`}
                 />
               </div>
             </div>
@@ -1174,18 +1300,20 @@ export const AiDirectorPanel: React.FC<AiDirectorPanelProps> = ({
       {/* TAB 5: BYO API KEYS (MULTI-PROVIDER AI VAULT) */}
       {tab === 'keys' && (
         <div className="flex-1 overflow-y-auto p-3 space-y-3">
-          <div className="text-[11px] text-[#9CA3AF]">
+          <div className={`text-[11px] ${isLight ? 'text-[#475569]' : 'text-[#9CA3AF]'}`}>
             Gắn API key của riêng bạn (lưu cục bộ trên trình duyệt). Hỗ trợ Gemini, OpenAI GPT, Claude, Groq, OpenRouter &amp; Ollama.
           </div>
 
           <div className="space-y-2">
-            <label className="block text-[11px] font-semibold text-white">Nhà cung cấp AI đang chọn:</label>
+            <label className={`block text-[11px] font-semibold ${isLight ? 'text-[#0F172A]' : 'text-white'}`}>Nhà cung cấp AI đang chọn:</label>
             <select
               value={vault.activeProvider}
               onChange={(e) => {
                 commitVault({ ...vault, activeProvider: e.target.value as AiProviderId });
               }}
-              className="w-full px-2.5 py-1.5 rounded bg-[#111218] border border-[#2E3240] text-white text-xs"
+              className={`w-full px-2.5 py-1.5 rounded border text-xs ${
+                isLight ? 'bg-white border-[#CBD5E1] text-[#0F172A]' : 'bg-[#111218] border-[#2E3240] text-white'
+              }`}
             >
               {AI_PROVIDER_CATALOG.map((p) => (
                 <option key={p.id} value={p.id}>
@@ -1448,7 +1576,11 @@ export const AiDirectorPanel: React.FC<AiDirectorPanelProps> = ({
                             models: { ...vault.models, [p.id]: bannerWorkingModel },
                           })
                         }
-                        className="shrink-0 px-2 py-0.5 rounded-full bg-emerald-500/20 hover:bg-emerald-500/35 border border-emerald-400/50 text-emerald-200 font-semibold text-[10px] cursor-pointer transition-colors"
+                        className={`shrink-0 px-2 py-0.5 rounded-full border font-semibold text-[10px] cursor-pointer transition-colors ${
+                          isLight
+                            ? 'bg-emerald-100 hover:bg-emerald-200 border-emerald-400 text-emerald-900'
+                            : 'bg-emerald-500/20 hover:bg-emerald-500/35 border-emerald-400/50 text-emerald-200'
+                        }`}
                       >
                         Dùng {bannerWorkingModel}
                       </button>

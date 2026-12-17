@@ -52,6 +52,9 @@ import {
   Italic,
   Flag,
   Bot,
+  Loader2,
+  FileText,
+  Code2,
 } from 'lucide-react';
 import {
   TimelineClip,
@@ -185,13 +188,24 @@ export interface MobileWorkstationProps {
   ttsPresets?: Array<{ id: string; label: string; gender: 'male' | 'female' }>;
   onRunBatchTts?: () => void;
   onStopTts?: () => void;
-  onSpeakSubtitleTts?: (text: string) => void;
+  onSpeakSubtitleTts?: (text: string, clipId?: string) => void;
+  loadingNoteClipId?: string | null;
+  speakingNoteClipId?: string | null;
+  captionEngineMode?: 'auto' | 'local' | 'cloud' | 'live';
+  onChangeCaptionEngineMode?: (mode: 'auto' | 'local' | 'cloud' | 'live') => void;
+  removeFillerWords?: boolean;
+  onToggleRemoveFillerWords?: (val: boolean) => void;
+  onImportSrtFile?: () => void;
+  externalToast?: { id: number; text: string } | null;
+  requestedDrawer?: MobileDrawerType;
+  onClearRequestedDrawer?: () => void;
 }
 
 export type MobileDrawerType =
   | 'audio'
   | 'text'
   | 'text_edit'
+  | 'motif_edit'
   | 'stickers'
   | 'overlay'
   | 'effects'
@@ -294,6 +308,16 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
   onRunBatchTts,
   onStopTts,
   onSpeakSubtitleTts,
+  loadingNoteClipId = null,
+  speakingNoteClipId = null,
+  captionEngineMode = 'auto',
+  onChangeCaptionEngineMode,
+  removeFillerWords = false,
+  onToggleRemoveFillerWords,
+  onImportSrtFile,
+  externalToast = null,
+  requestedDrawer = null,
+  onClearRequestedDrawer,
 }) => {
   const isEn = language === 'en';
   const isLight = themeMode === 'light';
@@ -314,9 +338,22 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
     };
   }, []);
 
+  useEffect(() => {
+    if (externalToast?.text) {
+      triggerMobileToast(externalToast.text);
+    }
+  }, [externalToast, triggerMobileToast]);
+
   // Active bottom drawer state
   const [activeDrawer, setActiveDrawer] = useState<MobileDrawerType>(null);
   const [textEditTab, setTextEditTab] = useState<'text' | 'font' | 'color' | 'stroke' | 'style'>('text');
+
+  useEffect(() => {
+    if (requestedDrawer) {
+      setActiveDrawer(requestedDrawer);
+      onClearRequestedDrawer?.();
+    }
+  }, [requestedDrawer, onClearRequestedDrawer]);
 
   const openTextEditDrawer = useCallback((clipId?: string) => {
     if (clipId) onSelectClip(clipId);
@@ -535,16 +572,30 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
           style={{ left: `${leftPos}px` }}
           className="absolute top-0 bottom-0 flex flex-col items-center pointer-events-none"
         >
-          <div className={`w-[1px] ${isMajor ? 'h-2 bg-white/40' : 'h-1 bg-white/20'}`} />
+          <div
+            className={`w-[1px] ${
+              isMajor
+                ? isLight
+                  ? 'h-2 bg-slate-500'
+                  : 'h-2 bg-white/40'
+                : isLight
+                ? 'h-1 bg-slate-300'
+                : 'h-1 bg-white/20'
+            }`}
+          />
           {isMajor && (
-            <span className="text-[7.5px] font-mono text-[#94A3B8] -ml-3 mt-0.5 leading-none">
+            <span
+              className={`text-[7.5px] font-mono -ml-3 mt-0.5 leading-none ${
+                isLight ? 'text-slate-600' : 'text-[#94A3B8]'
+              }`}
+            >
               {formatMobileClock(sec)}
             </span>
           )}
         </div>
       );
     });
-  }, [totalTimelineDuration, halfWidth, pxPerSec]);
+  }, [totalTimelineDuration, halfWidth, pxPerSec, isLight]);
 
   // Target clip for adjustments (visual selected clip, active adjustment layer, video clip under playhead, or first video clip)
   const activeAdjustmentClip = useMemo(() => {
@@ -622,6 +673,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
     const vids = document.querySelectorAll<HTMLVideoElement>('video[data-player-video="true"]');
     vids.forEach((v) => {
       if (!isPlaying) {
+        v.muted = Boolean(trackMuted[0]);
         const p = v.play();
         if (p !== undefined) {
           p.catch(() => {
@@ -994,7 +1046,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
     window.addEventListener('mouseup', onMouseUp);
   };
 
-  // Reorder mode states and handlers (180ms long-press -> exact grabOffsetX + rAF translate3d)
+  // Reorder mode states and handlers (1000ms long-press -> exact grabOffsetX + rAF translate3d)
   const [isReordering, setIsReordering] = useState(false);
   const [reorderDraggingClipId, setReorderDraggingClipId] = useState<string | null>(null);
   const [reorderClips, setReorderClips] = useState<TimelineClip[]>([]);
@@ -1031,6 +1083,8 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
       if (scrollEl) {
         const totalStripW = videoClips.length * 56;
         const centerScroll = Math.max(0, Math.round(totalStripW / 2 - 28));
+        isProgrammaticScrollRef.current = true;
+        lastProgrammaticScrollTimeRef.current = Date.now();
         scrollEl.scrollLeft = Math.min(centerScroll, Math.max(0, idx * 56 - 24));
       }
       const rect = scrollEl?.getBoundingClientRect();
@@ -1063,7 +1117,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
       window.addEventListener('touchcancel', onWindowEnd);
       window.addEventListener('pointermove', onWindowPointerMove);
       window.addEventListener('pointerup', onWindowEnd);
-    }, 180);
+    }, 1000);
   };
 
   const checkCancelReorderTimer = (clientX: number, clientY: number) => {
@@ -1149,7 +1203,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
         });
         cursor += c.duration;
       }
-      const finalClips = clips.map((c) => reorderedMap.get(c.id) || c);
+      const finalClips = clipsRef.current.map((c) => reorderedMap.get(c.id) || c);
       onReorderClips?.(packTrackClipsContiguously(finalClips, 0));
       isReorderingRef.current = false;
       reorderDraggingClipIdRef.current = null;
@@ -1218,6 +1272,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
 
         const prevScroll = el.scrollLeft;
         isProgrammaticScrollRef.current = true;
+        lastProgrammaticScrollTimeRef.current = Date.now();
         el.scrollLeft += state.speed;
         const actualDeltaPx = el.scrollLeft - prevScroll;
 
@@ -1284,9 +1339,6 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
       if (ev.cancelable) ev.preventDefault();
       isDraggingTimeline.current = false;
       curFingerDx = curX - startX;
-      if (Math.abs(curFingerDx) > 4) {
-        suppressTextClickRef.current = true;
-      }
       const totalDx = curFingerDx + accumulatedScrollDeltaPx;
       const deltaSec = totalDx / pxPerSec;
       let newStart = Math.max(0, origStartTime + deltaSec);
@@ -1353,9 +1405,6 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
 
     const onMouseMove = (ev: MouseEvent) => {
       curMouseDx = ev.clientX - startX;
-      if (Math.abs(curMouseDx) > 4) {
-        suppressTextClickRef.current = true;
-      }
       const totalDx = curMouseDx + accumulatedScrollDeltaPx;
       const deltaSec = totalDx / pxPerSec;
       let newStart = Math.max(0, origStartTime + deltaSec);
@@ -1432,7 +1481,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
       const deltaSec = dx / pxPerSec;
       if (isLeft) {
         const maxDelta = origDuration - 0.3;
-        const minDelta = -sourceIn / speed;
+        const minDelta = Math.max(-origStartTime, -sourceIn / speed);
         const clampedDelta = Math.max(minDelta, Math.min(maxDelta, deltaSec));
         let newStart = Math.max(0, origStartTime + clampedDelta);
         let newDur = Math.max(0.3, origDuration - clampedDelta);
@@ -1522,7 +1571,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
       const deltaSec = dx / pxPerSec;
       if (isLeft) {
         const maxDelta = origDuration - 0.3;
-        const minDelta = -sourceIn / speed;
+        const minDelta = Math.max(-origStartTime, -sourceIn / speed);
         const clampedDelta = Math.max(minDelta, Math.min(maxDelta, deltaSec));
         let newStart = Math.max(0, origStartTime + clampedDelta);
         let newDur = Math.max(0.3, origDuration - clampedDelta);
@@ -1633,9 +1682,6 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
       if (ev.cancelable) ev.preventDefault();
       isDraggingTimeline.current = false;
       curFingerDx = curX - startX;
-      if (Math.abs(curFingerDx) > 4) {
-        suppressTextClickRef.current = true;
-      }
       const totalDx = curFingerDx + accumulatedScrollDeltaPx;
       const deltaSec = totalDx / pxPerSec;
       let newStart = Math.max(0, origStartTime + deltaSec);
@@ -1701,9 +1747,6 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
 
     const onMouseMove = (ev: MouseEvent) => {
       curMouseDx = ev.clientX - startX;
-      if (Math.abs(curMouseDx) > 4) {
-        suppressTextClickRef.current = true;
-      }
       const totalDx = curMouseDx + accumulatedScrollDeltaPx;
       const deltaSec = totalDx / pxPerSec;
       let newStart = Math.max(0, origStartTime + deltaSec);
@@ -2181,7 +2224,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
 
       {/* 1. TOP MOBILE HEADER BAR (CapCut Mobile style) */}
       <header
-        className={`flex items-center justify-between gap-1 px-2 sm:px-3 h-11 shrink-0 border-b z-30 min-w-0 ${
+        className={`flex items-center justify-between gap-1 px-2 sm:px-3 h-11 shrink-0 border-b z-40 min-w-0 ${
           isLight ? 'bg-white border-[#E2E8F0]' : 'bg-[#14151B] border-[#22242D]'
         }`}
       >
@@ -2431,7 +2474,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
             <span className={isLight ? 'text-[#0F172A]' : 'text-white/90'}>
               {formatMobileClock(playheadSec)}
             </span>
-            <span className="text-[#64748B] text-[10px] ml-1 hidden min-[375px]:inline">
+            <span className="text-[#64748B] text-[10px] ml-1 inline">
               / {formatMobileClock(totalTimelineDuration)}
             </span>
           </button>
@@ -2528,7 +2571,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
 
       {/* 4. TOUCH-OPTIMIZED MOBILE TIMELINE (CapCut Mobile style with Stationary Center Playhead) */}
       <div
-        className={`relative h-[172px] shrink-0 border-b flex flex-col overflow-hidden select-none ${
+        className={`relative min-h-[172px] max-h-[240px] shrink-0 border-b flex flex-col overflow-hidden select-none ${
           isLight ? 'bg-[#F8FAFC] border-[#E2E8F0]' : 'bg-[#101116] border-[#22242D]'
         }`}
       >
@@ -2537,10 +2580,18 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
             Zoom {pxPerSec} px/s ({(pxPerSec / 45).toFixed(1)}x)
           </div>
         )}
-        {/* Stationary White Center Playhead Indicator (Vertically aligned directly below Play button) */}
+        {/* Stationary Center Playhead Indicator (Vertically aligned directly below Play button) */}
         <div className="absolute top-0 bottom-0 left-1/2 -translate-x-1/2 z-30 pointer-events-none flex flex-col items-center">
-          <div className="w-3 h-3 bg-white rotate-45 -mt-1 shadow-md border border-black/30" />
-          <div className="w-[2px] flex-1 bg-white shadow-sm" />
+          <div
+            data-playhead-cap="true"
+            className={`w-3 h-3 rotate-45 -mt-1 shadow-md border ${
+              isLight ? 'bg-[#0284C7] border-white' : 'bg-white border-black/30'
+            }`}
+          />
+          <div
+            data-playhead-line="true"
+            className={`w-[2px] flex-1 shadow-sm ${isLight ? 'bg-[#0284C7]' : 'bg-white'}`}
+          />
         </div>
 
         {/* Touch-Scrollable Horizontal Timeline Strip */}
@@ -2561,6 +2612,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
               flashZoomTelemetry();
               if (timelineScrollRef.current) {
                 isProgrammaticScrollRef.current = true;
+                lastProgrammaticScrollTimeRef.current = Date.now();
                 timelineScrollRef.current.scrollLeft = Math.round(playheadSec * nextPx);
               }
             }
@@ -2585,7 +2637,12 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
             className="relative space-y-1.5 select-none flex flex-col"
           >
             {/* ROW 0: TIMELINE RULER STRIP (00:00 starts at halfWidth) */}
-            <div className="h-4 relative border-b border-white/10 select-none">
+            <div
+              data-track-ruler="true"
+              className={`h-4 relative border-b select-none ${
+                isLight ? 'border-slate-300' : 'border-white/10'
+              }`}
+            >
               {rulerMarks}
               {markers.map((m) => (
                 <button
@@ -2691,12 +2748,12 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                           willChange: 'transform',
                           transition: isDraggingThis ? 'none' : 'transform 0.2s ease',
                           transform: isDraggingThis
-                            ? `translate3d(${reorderFingerOffsetX}px, 0px, 0) scale(1.18)`
+                            ? `translate3d(${reorderFingerOffsetX}px, -10px, 0) scale(1.15)`
                             : 'translate3d(0, 0, 0)',
                         }}
                         className={`w-12 h-12 aspect-square rounded-xl border-2 flex flex-col justify-between p-1 shrink-0 relative cursor-grab active:cursor-grabbing select-none ${
                           isDraggingThis
-                            ? '-translate-y-2.5 scale-115 border-white ring-2 ring-[#00CAE0] shadow-2xl z-40'
+                            ? 'border-white ring-2 ring-[#00CAE0] shadow-2xl z-40'
                             : isLight
                             ? 'border-gray-300 bg-white text-gray-800 opacity-85'
                             : 'border-white/25 bg-[#1A1C24] text-white opacity-85'
@@ -2754,7 +2811,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                           }}
                           onTouchStart={(e) => {
                             if (e.touches.length === 1) {
-                              startReorderTimer(clip, e.touches[0].clientX, e.touches[0].clientY);
+                              startReorderTimer(clip, e.touches[0].clientX, e.touches[0].clientY, e.currentTarget);
                             } else {
                               cancelReorderTimer();
                             }
@@ -2768,18 +2825,21 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                           }}
                           onTouchEnd={cancelReorderTimer}
                           onTouchCancel={cancelReorderTimer}
-                          onMouseDown={(e) => startReorderTimer(clip, e.clientX, e.clientY)}
+                          onMouseDown={(e) => startReorderTimer(clip, e.clientX, e.clientY, e.currentTarget)}
                           onMouseMove={(e) => checkCancelReorderTimer(e.clientX, e.clientY)}
                           onMouseUp={cancelReorderTimer}
                           onClick={(e) => {
                             e.stopPropagation();
                             onSelectClip(clip.id);
                           }}
+                          data-clip-item="true"
                           className={`absolute h-11 rounded-lg overflow-hidden border flex items-center px-1.5 transition-all cursor-pointer shadow-xs ${
                             clip.disabled ? 'opacity-45 grayscale ' : ''
                           }${
                             isSelected
-                              ? 'border-2 border-white ring-2 ring-white/60 bg-[#00CAE0]/25 z-10'
+                              ? isLight
+                                ? 'border-2 border-[#0284C7] ring-2 ring-[#0284C7]/40 bg-[#00CAE0]/25 z-10'
+                                : 'border-2 border-white ring-2 ring-white/60 bg-[#00CAE0]/25 z-10'
                               : isLight
                               ? 'bg-[#E2E8F0] border-[#CBD5E1] text-[#0F172A]'
                               : 'bg-[#1A1C24] border-[#2E313D] text-white'
@@ -2958,6 +3018,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                           e.stopPropagation();
                           onSelectClip(clip.id);
                         }}
+                        data-clip-item="true"
                         className={`overflow-hidden absolute h-7 rounded-[3px] border flex items-center px-1.5 gap-1.5 text-[9px] font-semibold truncate cursor-grab active:cursor-grabbing shadow-xs ${
                           clip.disabled || clip.muted || trackMuted[1] ? 'opacity-55 ' : ''
                         }${
@@ -3112,6 +3173,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                           setTextEditTab('text');
                           setActiveDrawer('text_edit');
                         }}
+                        data-clip-item="true"
                         className={`absolute h-7 rounded-[3px] border px-1.5 flex items-center gap-1.5 text-[9px] font-semibold truncate cursor-grab active:cursor-grabbing shadow-xs select-none ${
                           activeLongPressClipId === clip.id
                             ? 'scale-[1.02] ring-2 ring-[#00CAE0] shadow-xl shadow-cyan-500/40 z-30 bg-[#F97316] text-white transition-none'
@@ -3651,6 +3713,73 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                     onClick={onDeleteSelected}
                     aria-label={isEn ? 'Delete sticker clip' : 'Xóa nhãn dán'}
                     className="flex flex-col items-center justify-center px-2.5 py-1 min-w-[48px] text-rose-500 cursor-pointer active:scale-95 transition-transform"
+                  >
+                    <div className="w-7 h-7 rounded-lg bg-rose-500/10 border border-rose-500/30 flex items-center justify-center mb-0.5">
+                      <Trash2 className="w-4 h-4 text-rose-500" />
+                    </div>
+                    <span className="text-[9.5px] font-medium whitespace-nowrap">Xóa</span>
+                  </button>
+                </div>
+              );
+            }
+
+            if (currentClip.motifConfig) {
+              return (
+                /* SUB-ACTION DOCK FOR MOTIF CODE-AS-VIDEO CLIPS */
+                <div className={`flex items-center gap-1 min-w-full ${subDockTextCls}`}>
+                  <button
+                    type="button"
+                    onClick={() => onSelectClip(null)}
+                    aria-label={isEn ? 'Back to main toolbar' : 'Quay lại thanh công cụ chính'}
+                    className={`flex flex-col items-center justify-center px-2.5 py-1 min-w-[50px] active:scale-90 transition-transform cursor-pointer ${subDockTextCls}`}
+                  >
+                    <div className={`w-7 h-7 rounded-full ${subDockBackCircleCls} flex items-center justify-center mb-0.5`}>
+                      <ChevronLeft className={`w-4 h-4 ${accentLabelCls}`} />
+                    </div>
+                    <span className={`text-[9.5px] font-semibold ${accentLabelCls} whitespace-nowrap`}>Quay lại</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setActiveDrawer('motif_edit')}
+                    aria-label={isEn ? 'Edit Motif graphics' : 'Chỉnh sửa thông số Motif'}
+                    className="flex flex-col items-center justify-center px-2.5 py-1 min-w-[54px] cursor-pointer active:scale-95 transition-transform"
+                  >
+                    <div className={`w-7 h-7 rounded-lg bg-[#00CAE0]/20 border border-[#00CAE0] flex items-center justify-center mb-0.5 ${accentLabelCls}`}>
+                      <Code2 className="w-4 h-4" />
+                    </div>
+                    <span className={`text-[9.5px] font-medium ${accentLabelCls} whitespace-nowrap`}>Sửa Motif</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={onSplitClip}
+                    aria-label={isEn ? 'Split Motif clip' : 'Tách clip Motif'}
+                    className="flex flex-col items-center justify-center px-2.5 py-1 min-w-[50px] cursor-pointer active:scale-95 transition-transform"
+                  >
+                    <div className={`w-7 h-7 rounded-lg border flex items-center justify-center mb-0.5 ${subDockTileAccentCls}`}>
+                      <Split className="w-4 h-4" />
+                    </div>
+                    <span className="text-[9.5px] font-medium whitespace-nowrap">Tách</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => onDuplicateClip?.(currentClip.id)}
+                    aria-label={isEn ? 'Duplicate Motif clip' : 'Nhân bản Motif'}
+                    className="flex flex-col items-center justify-center px-2.5 py-1 min-w-[50px] cursor-pointer active:scale-95 transition-transform"
+                  >
+                    <div className={`w-7 h-7 rounded-lg border flex items-center justify-center mb-0.5 ${subDockTileNeutralCls}`}>
+                      <Copy className="w-4 h-4" />
+                    </div>
+                    <span className="text-[9.5px] font-medium whitespace-nowrap">Nhân bản</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={onDeleteSelected}
+                    aria-label={isEn ? 'Delete Motif clip' : 'Xóa Motif'}
+                    className="flex flex-col items-center justify-center px-2.5 py-1 min-w-[50px] text-rose-500 cursor-pointer active:scale-95 transition-transform"
                   >
                     <div className="w-7 h-7 rounded-lg bg-rose-500/10 border border-rose-500/30 flex items-center justify-center mb-0.5">
                       <Trash2 className="w-4 h-4 text-rose-500" />
@@ -4569,6 +4698,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                             kind: 'audio_sfx',
                             name: sfx.label,
                             duration: sfx.durationSec,
+                            sourceDuration: sfx.durationSec,
                             sfxPresetId: sfx.id,
                           },
                           1,
@@ -4780,6 +4910,60 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                       </select>
                     </div>
                   )}
+                  {onToggleRemoveFillerWords && (
+                    <label className="flex items-center gap-2 text-[11px] cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={removeFillerWords}
+                        onChange={(e) => onToggleRemoveFillerWords(e.target.checked)}
+                        className="accent-[#00CAE0]"
+                      />
+                      <span>Lọc từ thừa (ờ, à, ừm...)</span>
+                    </label>
+                  )}
+                  {onChangeCaptionEngineMode && (
+                    <div className={`p-2 rounded-lg border space-y-1.5 ${
+                      isLight ? 'bg-white border-slate-200' : 'bg-[#14141A] border-white/10'
+                    }`}>
+                      <div className="grid grid-cols-4 gap-1 text-[9.5px]">
+                        {(
+                          [
+                            { id: 'auto', label: 'Tự động' },
+                            { id: 'local', label: 'Whisper' },
+                            { id: 'cloud', label: 'Cloud' },
+                            { id: 'live', label: 'Live API' },
+                          ] as const
+                        ).map((mode) => (
+                          <button
+                            key={mode.id}
+                            type="button"
+                            onClick={() => onChangeCaptionEngineMode(mode.id)}
+                            className={`py-1 px-1 rounded border font-semibold transition-colors cursor-pointer truncate ${
+                              captionEngineMode === mode.id
+                                ? `bg-[#00CAE0]/20 border-[#00CAE0] ${accentLabelCls}`
+                                : isLight
+                                ? 'bg-slate-50 border-slate-200 text-slate-600'
+                                : 'bg-[#1B1C24] border-white/10 text-[#9CA3AF]'
+                            }`}
+                          >
+                            {mode.label}
+                          </button>
+                        ))}
+                      </div>
+                      {onOpenAiDirector && (captionEngineMode === 'cloud' || captionEngineMode === 'live' || captionEngineMode === 'auto') && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setActiveDrawer(null);
+                            onOpenAiDirector();
+                          }}
+                          className={`text-[10px] font-semibold hover:underline cursor-pointer ${accentLabelCls}`}
+                        >
+                          Cài đặt API Key / Đổi Model Gemini →
+                        </button>
+                      )}
+                    </div>
+                  )}
                   <div className={`h-10 rounded-lg border px-2.5 py-1.5 flex flex-col justify-between ${
                     isLight ? 'bg-white border-slate-200' : 'bg-[#14141A] border-white/10'
                   }`}>
@@ -4821,6 +5005,20 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                         className="py-2 px-3 rounded-lg bg-rose-500 hover:bg-rose-600 text-white font-bold text-xs cursor-pointer shrink-0"
                       >
                         Dừng
+                      </button>
+                    )}
+                    {onImportSrtFile && !isGeneratingCaptions && (
+                      <button
+                        type="button"
+                        onClick={onImportSrtFile}
+                        className={`py-2 px-2.5 rounded-lg border text-xs font-semibold flex items-center gap-1 cursor-pointer shrink-0 ${
+                          isLight
+                            ? 'bg-white border-slate-300 text-[#0F172A] hover:bg-slate-100'
+                            : 'bg-white/10 border-white/15 text-white hover:bg-white/15'
+                        }`}
+                      >
+                        <FileText className="w-3.5 h-3.5 text-[#00CAE0]" />
+                        <span>.SRT</span>
                       </button>
                     )}
                   </div>
@@ -5074,12 +5272,28 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                       {onSpeakSubtitleTts && (
                         <button
                           type="button"
-                          onClick={() => onSpeakSubtitleTts(currentSubtitle || targetTextClip.name)}
+                          onClick={() =>
+                            onSpeakSubtitleTts(currentSubtitle || targetTextClip.name, targetTextClip.id)
+                          }
                           disabled={!currentSubtitle.trim()}
-                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[#00CAE0]/20 border border-[#00CAE0]/50 text-[#00CAE0] disabled:opacity-40 text-[10.5px] font-bold cursor-pointer active:scale-95 transition-transform"
+                          className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full border disabled:opacity-40 text-[10.5px] font-bold cursor-pointer active:scale-95 transition-transform ${
+                            speakingNoteClipId === targetTextClip.id
+                              ? 'bg-rose-500/20 border-rose-500/50 text-rose-500'
+                              : `bg-[#00CAE0]/20 border-[#00CAE0]/50 ${accentLabelCls}`
+                          }`}
                         >
-                          <Volume2 className="w-3 h-3" />
-                          <span>Đọc thử TTS</span>
+                          {loadingNoteClipId === targetTextClip.id ? (
+                            <Loader2 className="w-3 h-3 animate-spin" />
+                          ) : (
+                            <Volume2 className="w-3 h-3" />
+                          )}
+                          <span>
+                            {loadingNoteClipId === targetTextClip.id
+                              ? 'Đang tạo...'
+                              : speakingNoteClipId === targetTextClip.id
+                              ? 'Dừng TTS'
+                              : 'Đọc thử TTS'}
+                          </span>
                         </button>
                       )}
                     </div>
@@ -6438,6 +6652,101 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                   </div>
                 );
               })}
+            </div>
+          </div>
+        </div>
+      )}
+      {/* DRAWER: MOTIF GRAPHICS PARAMETER EDITOR */}
+      {activeDrawer === 'motif_edit' && currentClip?.motifConfig && (
+        <div className="fixed inset-0 z-50 flex flex-col justify-end">
+          <div
+            className="absolute inset-0 bg-black/60 backdrop-blur-xs animate-in fade-in"
+            onClick={() => setActiveDrawer(null)}
+          />
+          <div
+            className={`relative z-10 w-full max-h-[75vh] rounded-t-3xl border-t shadow-2xl flex flex-col overflow-hidden animate-in slide-in-from-bottom duration-200 ${
+              isLight ? 'bg-white border-[#CBD5E1] text-[#0F172A]' : 'bg-[#161720] border-[#2C2E3C] text-white'
+            }`}
+          >
+            <div className="flex items-center justify-between p-3.5 border-b border-inherit shrink-0">
+              <div className="flex items-center gap-2 font-bold text-sm">
+                <Code2 className="w-4 h-4 text-[#00CAE0]" />
+                <span>{isEn ? 'Edit Motif Overlay' : 'Chỉnh sửa Đồ họa Motif'}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setActiveDrawer(null)}
+                className="px-3 py-1 rounded-full bg-[#00CAE0] text-black font-bold text-xs shadow-sm active:scale-95 cursor-pointer"
+              >
+                Xong
+              </button>
+            </div>
+            <div className="flex-1 overflow-y-auto p-4 space-y-3">
+              <div>
+                <label className="text-xs font-bold text-[#64748B] block mb-1">Tiêu đề (Title)</label>
+                <input
+                  type="text"
+                  value={currentClip.motifConfig.title}
+                  onChange={(e) =>
+                    onUpdateClipProp(
+                      'motifConfig',
+                      { ...currentClip.motifConfig!, title: e.target.value },
+                      currentClip.id
+                    )
+                  }
+                  className={`w-full px-3 py-2 rounded-xl border text-xs ${drawerInputSurfaceCls}`}
+                />
+              </div>
+              <div>
+                <label className="text-xs font-bold text-[#64748B] block mb-1">Phụ đề (Subtitle)</label>
+                <input
+                  type="text"
+                  value={currentClip.motifConfig.subtitle}
+                  onChange={(e) =>
+                    onUpdateClipProp(
+                      'motifConfig',
+                      { ...currentClip.motifConfig!, subtitle: e.target.value },
+                      currentClip.id
+                    )
+                  }
+                  className={`w-full px-3 py-2 rounded-xl border text-xs ${drawerInputSurfaceCls}`}
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="text-xs font-bold text-[#64748B] block mb-1">Màu nhấn (Accent)</label>
+                  <input
+                    type="color"
+                    value={currentClip.motifConfig.accentColor}
+                    onChange={(e) =>
+                      onUpdateClipProp(
+                        'motifConfig',
+                        { ...currentClip.motifConfig!, accentColor: e.target.value },
+                        currentClip.id
+                      )
+                    }
+                    className="w-full h-9 rounded-lg border border-inherit cursor-pointer"
+                  />
+                </div>
+                <div>
+                  <label className="text-xs font-bold text-[#64748B] block mb-1">Thời lượng (giây)</label>
+                  <input
+                    type="number"
+                    min={0.5}
+                    max={120}
+                    step={0.5}
+                    value={currentClip.duration}
+                    onChange={(e) =>
+                      onUpdateClipProp(
+                        'duration',
+                        Math.max(0.5, Number(e.target.value) || 0.5),
+                        currentClip.id
+                      )
+                    }
+                    className={`w-full px-3 py-2 rounded-xl border font-mono text-xs ${drawerInputSurfaceCls}`}
+                  />
+                </div>
+              </div>
             </div>
           </div>
         </div>

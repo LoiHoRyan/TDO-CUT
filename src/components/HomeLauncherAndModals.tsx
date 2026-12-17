@@ -55,6 +55,9 @@ import {
   syncLocalProjectsToPostgres,
   saveProject,
   saveStudioSetting,
+  getWorkspaceSyncId,
+  setWorkspaceSyncId,
+  resetPostgresAvailability,
   type DbStatusResponse,
 } from '../utils/projectDatabase';
 import { renderTemplateSceneDataUrl } from '../utils/templateArtwork';
@@ -210,6 +213,7 @@ interface HomeLauncherViewProps {
   onSyncProjectToCloud?: (
     project: SubProjectItem
   ) => Promise<{ ok: boolean; message?: string }> | void;
+  onPullProjectsFromCloud?: () => Promise<number | void>;
   onAutoCloudBackupChange?: (enabled: boolean) => void;
   language?: AppLanguage;
   onChangeLanguage?: (lang: AppLanguage) => void;
@@ -239,6 +243,7 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
   onImportProjectFile,
   storageStats: storageStatsProp,
   onSyncProjectToCloud,
+  onPullProjectsFromCloud,
   onAutoCloudBackupChange,
   language = 'vi',
   onChangeLanguage: _onChangeLanguage,
@@ -342,6 +347,7 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
   const [syncingProjectId, setSyncingProjectId] = useState<string | null>(null);
   const [projectSyncErrors, setProjectSyncErrors] = useState<Record<string, string>>({});
   const [cloudNotice, setCloudNotice] = useState<{ ok: boolean; text: string } | null>(null);
+  const [workspaceSyncInput, setWorkspaceSyncInput] = useState<string>(() => getWorkspaceSyncId());
   const lastAutoSyncKeyRef = useRef<string>('');
 
   const refreshStorageTelemetry = async () => {
@@ -483,12 +489,18 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
     void syncLocalProjectsToPostgres()
       .then((res) => {
         if (cancelled) return;
-        if (res.uploaded > 0 || res.skipped > 0) {
+        if (res.failed === 0 && (res.uploaded > 0 || res.skipped > 0)) {
           setCloudSyncedIds(activeProjectsList.map((p) => p.id));
           setPruneNotice(
             isEn
               ? `Auto-synced ${res.uploaded} project(s) (${res.skipped} up to date).`
               : `Tự động đồng bộ ${res.uploaded} dự án (${res.skipped} bản đã khớp).`
+          );
+        } else if (res.failed > 0) {
+          setPruneNotice(
+            isEn
+              ? `Partial sync: ${res.uploaded} uploaded, ${res.skipped} up to date, ${res.failed} failed.`
+              : `Đồng bộ một phần: ${res.uploaded} đã tải lên, ${res.skipped} khớp, ${res.failed} lỗi.`
           );
         }
       })
@@ -840,8 +852,8 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
         {/* TAB 2: TEMPLATES GALLERY */}
         {navTab === 'templates' && (
           <div className="space-y-4">
-            <div className="flex items-center justify-between">
-              <div>
+            <div className="flex flex-wrap items-start sm:items-center justify-between gap-2">
+              <div className="min-w-0 flex-1">
                 <h2 className={`text-base font-bold ${
                   themeMode === 'light' ? 'text-[#0F172A]' : 'text-white'
                 }`}>
@@ -858,7 +870,7 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
               <button
                 type="button"
                 onClick={onCreateNewProject}
-                className="px-3 py-1.5 bg-[#00CAE0] text-[#090D12] font-bold text-xs rounded-md cursor-pointer"
+                className="px-3 py-1.5 bg-[#00CAE0] text-[#090D12] font-bold text-xs rounded-md cursor-pointer shrink-0 whitespace-nowrap"
               >
                 {isEn ? '+ Blank Project' : '+ Dự án trống'}
               </button>
@@ -1008,11 +1020,18 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                     disabled={syncingDb}
                     onClick={async () => {
                       setSyncingDb(true);
+                      resetPostgresAvailability();
                       const res = await syncLocalProjectsToPostgres();
                       setSyncingDb(false);
-                      setCloudSyncedIds(activeProjectsList.map((p) => p.id));
+                      if (res.failed === 0 && (res.uploaded > 0 || res.skipped > 0)) {
+                        setCloudSyncedIds(activeProjectsList.map((p) => p.id));
+                      }
                       setPruneNotice(
-                        isEn
+                        res.failed > 0
+                          ? isEn
+                            ? `Synced ${res.uploaded}, skipped ${res.skipped}, failed ${res.failed}.`
+                            : `Đã tải ${res.uploaded}, khớp ${res.skipped}, lỗi ${res.failed} dự án.`
+                          : isEn
                           ? `Synced ${res.uploaded} project(s) to PostgreSQL (${res.skipped} up to date).`
                           : `Đã đồng bộ ${res.uploaded} dự án lên PostgreSQL (${res.skipped} bản đã khớp).`
                       );
@@ -1053,7 +1072,7 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                     if (activeProjectsList.length > 0) {
                       try {
                         const res = await syncLocalProjectsToPostgres();
-                        if (res.uploaded > 0) {
+                        if (res.failed === 0 && (res.uploaded > 0 || res.skipped > 0)) {
                           setCloudSyncedIds(activeProjectsList.map((p) => p.id));
                         }
                       } catch {
@@ -1065,6 +1084,55 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                 >
                   <UploadCloud className="w-3.5 h-3.5" />
                   <span>{isEn ? 'Sync & Download Backup' : 'Đồng bộ & Tải sao lưu (.json)'}</span>
+                </button>
+              </div>
+            </div>
+
+            {/* Cross-Device Workspace Sync ID */}
+            <div className={`p-3.5 rounded-xl border flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 ${
+              themeMode === 'light'
+                ? 'bg-white border-[#CBD5E1] text-[#0F172A]'
+                : 'bg-[#161820] border-[#272A36] text-white'
+            }`}>
+              <div className="space-y-0.5">
+                <div className="text-xs font-bold">
+                  {isEn ? 'Cross-Device Workspace Sync ID' : 'Mã Đồng Bộ Liên Thiết Bị (Workspace Sync ID)'}
+                </div>
+                <p className={`text-[11px] ${themeMode === 'light' ? 'text-[#64748B]' : 'text-[#9CA3AF]'}`}>
+                  {isEn
+                    ? 'Enter the same Sync ID on your phone & PC to share PostgreSQL/Neon projects and portable media (<= 1.5 MB).'
+                    : 'Nhập cùng Mã Đồng Bộ này trên điện thoại và máy tính để tự đồng bộ dự án Neon PostgreSQL và tệp nhẹ (<= 1.5 MB).'}
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                <input
+                  type="text"
+                  value={workspaceSyncInput}
+                  onChange={(e) => setWorkspaceSyncInput(e.target.value)}
+                  aria-label={isEn ? 'Workspace Sync ID' : 'Mã đồng bộ liên thiết bị'}
+                  className={`w-40 px-2.5 py-1.5 rounded-md border text-xs font-mono ${
+                    themeMode === 'light'
+                      ? 'bg-[#F8FAFC] border-[#CBD5E1] text-[#0F172A]'
+                      : 'bg-[#0F1117] border-[#2E3240] text-white'
+                  }`}
+                />
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const normalized = setWorkspaceSyncId(workspaceSyncInput);
+                    setWorkspaceSyncInput(normalized);
+                    resetPostgresAvailability();
+                    const pulled = onPullProjectsFromCloud ? await onPullProjectsFromCloud() : 0;
+                    setCloudNotice({
+                      ok: true,
+                      text: isEn
+                        ? `Active Sync ID: ${normalized}${typeof pulled === 'number' ? ` (${pulled} project(s) loaded)` : ''}.`
+                        : `Đã áp dụng mã đồng bộ: ${normalized}${typeof pulled === 'number' ? ` (tải ${pulled} dự án)` : ''}.`,
+                    });
+                  }}
+                  className="px-2.5 py-1.5 bg-[#00CAE0] hover:bg-[#1BE3F5] text-[#090D12] font-bold text-xs rounded-md cursor-pointer whitespace-nowrap"
+                >
+                  {isEn ? 'Apply & Pull' : 'Áp dụng & Tải về'}
                 </button>
               </div>
             </div>
@@ -1352,7 +1420,7 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                 <span className={`text-xs font-bold tracking-tight transition-colors ${
                   themeMode === 'light' ? 'text-[#0F172A]' : 'text-white'
                 }`}>
-                  {isEn ? 'Photo Edit' : 'Chỉnh sửa ảnh'}
+                  {isEn ? 'Cover Art' : 'Tạo ảnh bìa'}
                 </span>
               </button>
 
@@ -1492,7 +1560,7 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
         {(navTab === 'home' || navTab === 'trash') && (
         <div className="space-y-3 flex-1">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-            <div className="flex items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <h2 className={`text-sm font-semibold tracking-tight ${
                 themeMode === 'light' ? 'text-[#0F172A]' : 'text-white'
               }`}>
@@ -1506,7 +1574,7 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
               </h2>
 
               {navTab === 'trash' && visibleProjects.length > 0 && (
-                <div className="flex items-center gap-1.5 shrink-0">
+                <div className="flex flex-wrap items-center gap-1.5 shrink-0">
                   <button
                     type="button"
                     onClick={() => {
@@ -1526,7 +1594,7 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                             onEmptyTrash();
                             setConfirmEmptyTrash(false);
                           }}
-                          className="px-2.5 py-1 text-xs font-bold bg-[#EF4444] hover:bg-[#DC2626] text-white rounded-lg cursor-pointer shadow-xs"
+                          className="px-2.5 py-1 text-xs font-bold bg-[#EF4444] hover:bg-[#DC2626] text-white rounded-lg cursor-pointer shadow-xs shrink-0 whitespace-nowrap"
                         >
                           {isEn ? `Confirm Delete (${visibleProjects.length})` : `Xác nhận xóa (${visibleProjects.length})`}
                         </button>
@@ -1727,7 +1795,7 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                   : 'flex flex-col gap-2'
               }
             >
-              {visibleProjects.map((proj) => {
+              {visibleProjects.map((proj, projIdx) => {
                 const dur = computeActiveTimelineDurationSec(
                   proj.clips,
                   (proj as { durationSec?: number }).durationSec ?? 0
@@ -1735,12 +1803,13 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                 const isCloud = cloudSyncedIds.includes(proj.id);
                 const syncError = projectSyncErrors[proj.id];
                 const isSyncingThis = syncingProjectId === proj.id;
+                const openMenuOnLeft = viewMode === 'grid' && projIdx % 2 === 0;
 
                 return (
                   <div
                     key={proj.id}
                     className={`group relative rounded-lg transition-all duration-200 hover:-translate-y-0.5 hover:shadow-md border ${
-                      openMenuId === proj.id ? 'z-30' : 'z-0'
+                      openMenuId === proj.id ? 'z-40' : 'z-0'
                     } ${
                       themeMode === 'light'
                         ? 'bg-[#FFFFFF] border-[#CBD5E1] hover:border-[#00CAE0] shadow-xs'
@@ -1939,7 +2008,9 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                             <div
                               role="menu"
                               aria-label={isEn ? `Actions for ${proj.name}` : `Thao tác dự án ${proj.name}`}
-                              className={`absolute right-0 bottom-8 z-50 w-48 rounded-md shadow-2xl py-1 text-xs border ${
+                              className={`absolute ${
+                                openMenuOnLeft ? 'left-0 sm:left-auto sm:right-0' : 'right-0'
+                              } bottom-8 z-50 w-44 sm:w-48 rounded-md shadow-2xl py-1 text-xs border ${
                                 themeMode === 'light'
                                   ? 'bg-white border-[#CBD5E1] text-[#0F172A]'
                                   : 'bg-[#1F222D] border-[#363A4B] text-white'
@@ -2078,11 +2149,11 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
         >
           {(
             [
-              { id: 'home', label: isEn ? 'Edit' : 'Chỉnh sửa', icon: Scissors },
-              { id: 'templates', label: isEn ? 'Templates' : 'Mẫu', icon: LayoutTemplate },
-              { id: 'spaces', label: isEn ? 'Spaces' : 'Không gian', icon: Cloud },
-              { id: 'ai_design', label: isEn ? 'Cover' : 'Ảnh bìa', icon: ImageIcon },
-              { id: 'trash', label: isEn ? 'Trash' : 'Thùng rác', icon: Trash2 },
+              { id: 'home', label: isEn ? 'Edit' : 'Chỉnh sửa', icon: Scissors, badge: 0 },
+              { id: 'templates', label: isEn ? 'Templates' : 'Mẫu', icon: LayoutTemplate, badge: 0 },
+              { id: 'spaces', label: isEn ? 'Spaces' : 'Không gian', icon: Cloud, badge: 0 },
+              { id: 'ai_design', label: isEn ? 'Cover' : 'Ảnh bìa', icon: ImageIcon, badge: 0 },
+              { id: 'trash', label: isEn ? 'Trash' : 'Thùng rác', icon: Trash2, badge: trashCount },
             ] as const
           ).map((item) => {
             const Icon = item.icon;
@@ -2094,7 +2165,7 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                 aria-current={active ? 'page' : undefined}
                 aria-label={item.label}
                 onClick={() => setNavTab(item.id)}
-                className={`flex flex-col items-center justify-center px-2 py-1 rounded-lg cursor-pointer transition-colors active:scale-95 ${
+                className={`relative flex flex-col items-center justify-center px-2 py-1 rounded-lg cursor-pointer transition-colors active:scale-95 ${
                   active
                     ? themeMode === 'light'
                       ? 'text-[#0E7490] font-bold'
@@ -2104,7 +2175,14 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                     : 'text-[#94A3B8] hover:text-current'
                 }`}
               >
-                <Icon className="w-5 h-5 mb-0.5" />
+                <div className="relative">
+                  <Icon className="w-5 h-5 mb-0.5" />
+                  {item.badge > 0 && (
+                    <span className="absolute -top-1.5 -right-2.5 min-w-[16px] h-4 px-1 rounded-full bg-[#EF4444] text-white text-[9px] font-bold flex items-center justify-center leading-none">
+                      {item.badge > 99 ? '99+' : item.badge}
+                    </span>
+                  )}
+                </div>
                 <span className="text-[10px] leading-tight font-medium">{item.label}</span>
               </button>
             );
@@ -3035,6 +3113,7 @@ export const SystemSettingsModal: React.FC<SystemSettingsModalProps> = ({
                     disabled={checkingDb}
                     onClick={async () => {
                       setCheckingDb(true);
+                      resetPostgresAvailability();
                       const res = await getPostgresDbStatus();
                       setSysDbStatus(res);
                       setCheckingDb(false);
@@ -3054,6 +3133,10 @@ export const SystemSettingsModal: React.FC<SystemSettingsModalProps> = ({
                     : language === 'en'
                     ? 'Local IndexedDB active. Set POSTGRES_URL (Vercel Neon) or run `docker compose up -d` for persistent PostgreSQL.'
                     : 'Đang dùng IndexedDB cục bộ. Gắn POSTGRES_URL (Neon trên Vercel) hoặc chạy `docker compose up -d` để lưu vĩnh viễn trên PostgreSQL.'}
+                </p>
+                <p className={`text-[10px] font-mono ${isLight ? 'text-[#0E7490]' : 'text-[#00CAE0]'}`}>
+                  {language === 'en' ? 'Sync ID: ' : 'Mã đồng bộ: '}
+                  {getWorkspaceSyncId() || 'local'}
                 </p>
               </div>
             </div>

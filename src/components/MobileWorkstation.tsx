@@ -2537,7 +2537,9 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                 }
               }}
               title="Nhảy tới Cờ tiếp theo"
-              className="px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-500/40 text-amber-400 font-mono text-[10px] font-bold cursor-pointer"
+              className={`px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-500/40 font-mono text-[10px] font-bold cursor-pointer ${
+                isLight ? 'text-amber-700' : 'text-amber-400'
+              }`}
             >
               ⚑{markers.length}
             </button>
@@ -2880,7 +2882,13 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                               )}
                               {clip.duration.toFixed(1)}s
                             </span>
-                            <span className="text-[9.5px] font-bold truncate text-white drop-shadow-[0_1px_2px_rgba(0,0,0,0.9)] max-w-[65%]">
+                            <span
+                              className={`text-[9.5px] font-bold truncate max-w-[65%] ${
+                                isLight && !isSelected && !clip.thumbnailUrl
+                                  ? 'text-[#0F172A]'
+                                  : 'text-white drop-shadow-[0_1px_2px_rgba(0,0,0,0.9)]'
+                              }`}
+                            >
                               {clip.name}
                             </span>
                           </div>
@@ -3032,6 +3040,8 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                             ? 'scale-[1.03] ring-2 ring-[#00CAE0] shadow-xl shadow-cyan-500/40 z-30 bg-[#0284C7] text-white transition-none'
                             : isSelected
                             ? 'bg-[#0284C7]/50 border-2 border-white ring-2 ring-[#0284C7]/60 text-white z-10 transition-transform duration-150'
+                            : isLight
+                            ? 'bg-[#E0F2FE] border-[#0284C7] text-[#0369A1] transition-transform duration-150'
                             : 'bg-[#0284C7]/30 border-[#0284C7] text-[#38BDF8] transition-transform duration-150'
                         }`}
                       >
@@ -3108,9 +3118,13 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                     left: `${halfWidth}px`,
                     width: `${Math.max(160, totalTimelineDuration * pxPerSec)}px`,
                   }}
-                  className="absolute h-7 px-3 rounded-md border border-dashed border-[#38BDF8]/60 text-[#38BDF8] bg-[#0284C7]/10 hover:bg-[#0284C7]/20 flex items-center gap-1.5 text-[9.5px] font-bold cursor-pointer transition-colors shadow-xs"
+                  className={`absolute h-7 px-3 rounded-md border border-dashed flex items-center gap-1.5 text-[9.5px] font-bold cursor-pointer transition-colors shadow-xs ${
+                    isLight
+                      ? 'border-[#0284C7]/60 text-[#0369A1] bg-[#E0F2FE]/80 hover:bg-[#BAE6FD]'
+                      : 'border-[#38BDF8]/60 text-[#38BDF8] bg-[#0284C7]/10 hover:bg-[#0284C7]/20'
+                  }`}
                 >
-                  <Plus className="w-3.5 h-3.5 text-[#38BDF8] shrink-0" />
+                  <Plus className={`w-3.5 h-3.5 shrink-0 ${isLight ? 'text-[#0369A1]' : 'text-[#38BDF8]'}`} />
                   <span>{isEn ? 'Add audio' : 'Thêm âm thanh'}</span>
                 </button>
               )}
@@ -3185,6 +3199,8 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                             ? 'scale-[1.02] ring-2 ring-[#00CAE0] shadow-xl shadow-cyan-500/40 z-30 bg-[#F97316] text-white transition-none'
                             : isSelected
                             ? 'bg-[#F97316] text-white border-2 border-white ring-2 ring-[#F97316]/50 z-10 transition-transform duration-150'
+                            : isLight
+                            ? 'bg-[#FFEDD5] text-[#C2410C] border-[#F97316] transition-transform duration-150'
                             : 'bg-[#C2410C]/25 text-[#FB923C] border-[#F97316] transition-transform duration-150'
                         }`}
                       >
@@ -3331,7 +3347,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
         {selectedClipId && currentClip ? (
           (() => {
             const isTextSelected = Boolean(currentClip.trackIndex === 2 || currentClip.subtitleText);
-            const isAudioSelected = Boolean(currentClip.trackIndex === 1);
+            const isAudioSelected = Boolean(currentClip.trackIndex !== 0 && isAudioTimelineClip(currentClip));
             const isStickerSelected = Boolean(
               currentClip.stickerEmoji ||
                 currentClip.stickerType ||

@@ -2121,10 +2121,16 @@ export default function App() {
       const dur = resolveMediaClipDuration(rawDur, defaultImageDuration);
       const trackToUse =
         payload.mediaType === 'audio'
-          ? 1
+          ? trackLocks[targetTrackIndex] || targetTrackIndex === 0
+            ? [1, ...STACKED_AUDIO_TRACK_INDICES].find((idx) => !trackLocks[idx]) ?? 1
+            : targetTrackIndex
           : targetTrackIndex === 0 || targetTrackIndex === 3 || targetTrackIndex >= 4
           ? targetTrackIndex
           : 0;
+      if (trackLocks[trackToUse]) {
+        showToast('Tầng Timeline đang bị khóa — hãy mở khóa trước khi thả!');
+        return;
+      }
       const isImageDrop =
         payload.mediaKind === 'image' ||
         Boolean(payload.mediaUrl?.startsWith('data:image')) ||
@@ -2192,7 +2198,11 @@ export default function App() {
           id: newId,
           name: sfxItem?.isRealAudio ? `${payload.name}.mp3` : `SFX_${payload.name}`,
           filePath: wavUrl || `media://audio/${payload.name}`,
-          trackIndex: targetTrackIndex === 0 ? 1 : targetTrackIndex,
+          trackIndex: (() => {
+            const preferred = targetTrackIndex === 0 ? 1 : targetTrackIndex;
+            if (!trackLocks[preferred]) return preferred;
+            return [1, ...STACKED_AUDIO_TRACK_INDICES].find((idx) => !trackLocks[idx]) ?? preferred;
+          })(),
           startTime: startSec,
           duration: payload.duration || 2.0,
           sourceIn: 0,
@@ -2231,8 +2241,13 @@ export default function App() {
     }
 
     if (payload.kind === 'text') {
+      const textTrackToUse = targetTrackIndex === 0 || targetTrackIndex === 1 ? 2 : targetTrackIndex;
+      if (trackLocks[textTrackToUse]) {
+        showToast('Tầng chữ đang bị khóa — hãy mở khóa trước khi thả!');
+        return;
+      }
       const newId = `drop-txt-${Date.now()}`;
-      const trackToUse = targetTrackIndex === 0 || targetTrackIndex === 1 ? 2 : targetTrackIndex;
+      const trackToUse = textTrackToUse;
       if (trackToUse >= 6) {
         setTimelineTracks((prev) => {
           if (prev.some((t) => t.index === trackToUse)) return prev;
@@ -5028,12 +5043,19 @@ export default function App() {
       const oldTtsUrls = clips
         .filter((c) => c.id.startsWith('tts-aud-') && c.mediaUrl)
         .map((c) => c.mediaUrl);
+      const nextTtsUrls = createdAudioClips.map((c) => c.mediaUrl);
 
+      const retainedUrls = [
+        ...nextTtsUrls,
+        ...clips.filter((c) => !c.id.startsWith('tts-aud-') && c.mediaUrl).map((c) => c.mediaUrl),
+        ...clipboardClips.map((c) => c.mediaUrl),
+        ...historyPast.flatMap((snap) => snap.clips.map((c) => c.mediaUrl)),
+        ...historyFuture.flatMap((snap) => snap.clips.map((c) => c.mediaUrl)),
+      ];
       if (abortController.signal.aborted) {
         if (createdAudioClips.length > 0) {
           if (usedExtraTracks.size > 0) ensureTracksForClips(createdAudioClips);
-          const newUrls = createdAudioClips.map((c) => c.mediaUrl);
-          revokeDetachedBlobUrls(oldTtsUrls, newUrls);
+          revokeDetachedBlobUrls(oldTtsUrls, retainedUrls);
           commitClips((prev) => [
             ...prev.filter((c) => !c.id.startsWith('tts-aud-')),
             ...createdAudioClips,
@@ -5046,8 +5068,7 @@ export default function App() {
       if (usedExtraTracks.size > 0) {
         ensureTracksForClips(createdAudioClips);
       }
-      const nextTtsUrls = createdAudioClips.map((c) => c.mediaUrl);
-      revokeDetachedBlobUrls(oldTtsUrls, nextTtsUrls);
+      revokeDetachedBlobUrls(oldTtsUrls, retainedUrls);
 
       commitClips((prev) => [
         ...prev.filter((c) => !c.id.startsWith('tts-aud-')),
@@ -11224,7 +11245,13 @@ export default function App() {
                               </div>
 
                               {/* Title underneath card (Image 3) */}
-                              <span className="text-[11px] text-[#D1D5DB] text-center truncate group-hover:text-white transition-colors px-0.5">
+                              <span
+                                className={`text-[11px] text-center truncate transition-colors px-0.5 ${
+                                  themeMode === 'light'
+                                    ? 'text-slate-700 group-hover:text-slate-950'
+                                    : 'text-[#D1D5DB] group-hover:text-white'
+                                }`}
+                              >
                                 {fx.label}
                               </span>
                             </div>
@@ -11372,7 +11399,13 @@ export default function App() {
                               </div>
 
                               {/* Title underneath card */}
-                              <span className="text-[11px] text-[#D1D5DB] text-center truncate group-hover:text-white transition-colors px-0.5">
+                              <span
+                                className={`text-[11px] text-center truncate transition-colors px-0.5 ${
+                                  themeMode === 'light'
+                                    ? 'text-slate-700 group-hover:text-slate-950'
+                                    : 'text-[#D1D5DB] group-hover:text-white'
+                                }`}
+                              >
                                 {tr.label}
                               </span>
                             </div>

@@ -207,4 +207,13 @@ test('timeStretchChannelKeepPitch scales duration without altering amplitude sta
   const slower = timeStretchChannelKeepPitch(tone, sr, 0.85);
   assert.equal(slower.length, Math.round(tone.length / 0.85));
   assert.ok(measureRmsDb(slower, 1000, slower.length - 1000) > -15);
+
+  // Short buffer between 512 and winLen (~2016 at 48kHz) must not collapse to index 0
+  const shortSig = new Float32Array(900);
+  for (let i = 0; i < shortSig.length; i++) {
+    shortSig[i] = i >= 450 ? 0.5 : 0;
+  }
+  const shortStretched = timeStretchChannelKeepPitch(shortSig, 48000, 1.5);
+  assert.equal(shortStretched.length, Math.round(900 / 1.5));
+  assert.ok(shortStretched[shortStretched.length - 1] > 0.4, 'Short buffer tail must reflect actual later samples');
 });

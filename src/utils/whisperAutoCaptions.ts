@@ -3079,6 +3079,34 @@ function encodePcmToWavBlob(samples: Float32Array, sampleRate: number): Blob {
   return new Blob([buf], { type: 'audio/wav' });
 }
 
+interface TtsSynthCacheEntry {
+  buffer: ArrayBuffer;
+  mimeType: string;
+  duration: number;
+  waveformPeaks: number[];
+}
+
+const MAX_TTS_SYNTH_CACHE_ENTRIES = 200;
+const ttsSynthCache = new Map<string, TtsSynthCacheEntry>();
+let sharedTtsDecodeCtx: OfflineAudioContext | null = null;
+
+function getSharedTtsDecodeContext(): OfflineAudioContext | null {
+  if (typeof window === 'undefined') return null;
+  const OfflineCtx =
+    window.OfflineAudioContext ||
+    (window as unknown as { webkitOfflineAudioContext?: typeof OfflineAudioContext })
+      .webkitOfflineAudioContext;
+  if (!OfflineCtx) return null;
+  if (!sharedTtsDecodeCtx) {
+    try {
+      sharedTtsDecodeCtx = new OfflineCtx(1, 1, 22050);
+    } catch {
+      return null;
+    }
+  }
+  return sharedTtsDecodeCtx;
+}
+
 export async function synthesizeCaptionToAudioClip(
   text: string,
   langCode: string,
@@ -3091,6 +3119,18 @@ export async function synthesizeCaptionToAudioClip(
   const preset = TTS_VOICE_PRESETS.find((p) => p.id === presetId) || TTS_VOICE_PRESETS[0];
   const clean = text.trim();
   const tl = langCode === 'auto' ? 'vi' : langCode.split('-')[0].toLowerCase();
+  const cacheKey = `${tl}|${preset.id}|${clean}`;
+
+  const cached = ttsSynthCache.get(cacheKey);
+  if (cached && cached.buffer.byteLength > 200) {
+    const freshBlob = new Blob([cached.buffer], { type: cached.mimeType });
+    return {
+      mediaUrl: URL.createObjectURL(freshBlob),
+      duration: cached.duration,
+      waveformPeaks: [...cached.waveformPeaks],
+      speed: 1.0,
+    };
+  }
 
   let audioBlob: Blob | null = null;
 
@@ -3137,16 +3177,12 @@ export async function synthesizeCaptionToAudioClip(
 
   let duration = 1.5;
   const waveformPeaks: number[] = [];
-  const OfflineCtx =
-    window.OfflineAudioContext ||
-    (window as unknown as { webkitOfflineAudioContext?: typeof OfflineAudioContext })
-      .webkitOfflineAudioContext;
-  if (OfflineCtx) {
+  const rawBuffer = await audioBlob.arrayBuffer();
+  const decodeCtx = getSharedTtsDecodeContext();
+  if (decodeCtx) {
     try {
-      const ab = await audioBlob.arrayBuffer();
-      // Lightweight OfflineAudioContext avoids exhausting Chrome's hardware AudioContext pool
-      const decodeCtx = new OfflineCtx(1, 1, 22050);
-      const decoded = await decodeCtx.decodeAudioData(ab);
+      // Slice before decodeAudioData so the cached ArrayBuffer cannot be detached by WebAudio
+      const decoded = await decodeCtx.decodeAudioData(rawBuffer.slice(0));
       duration = Math.max(0.4, decoded.duration);
       const ch = decoded.getChannelData(0);
       const buckets = 60;
@@ -3170,11 +3206,26 @@ export async function synthesizeCaptionToAudioClip(
     }
   }
 
+  const finalDuration = Number(duration.toFixed(2));
+  const finalPeaks = waveformPeaks.length > 0 ? waveformPeaks : [0.3, 0.7, 0.5, 0.8, 0.4, 0.6];
+  if (rawBuffer.byteLength > 200) {
+    if (ttsSynthCache.size >= MAX_TTS_SYNTH_CACHE_ENTRIES) {
+      const oldestKey = ttsSynthCache.keys().next().value;
+      if (oldestKey !== undefined) ttsSynthCache.delete(oldestKey);
+    }
+    ttsSynthCache.set(cacheKey, {
+      buffer: rawBuffer,
+      mimeType: audioBlob.type || 'audio/mpeg',
+      duration: finalDuration,
+      waveformPeaks: finalPeaks,
+    });
+  }
+
   const mediaUrl = URL.createObjectURL(audioBlob);
   return {
     mediaUrl,
-    duration: Number(duration.toFixed(2)),
-    waveformPeaks: waveformPeaks.length > 0 ? waveformPeaks : [0.3, 0.7, 0.5, 0.8, 0.4, 0.6],
+    duration: finalDuration,
+    waveformPeaks: [...finalPeaks],
     // ssmlRate was already baked into the server TTS audio; playbackRate must remain 1.0
     speed: 1.0,
   };

@@ -1568,6 +1568,10 @@ export default function App() {
   const [captionProgressPct, setCaptionProgressPct] = useState<number>(0);
   const [captionErrorText, setCaptionErrorText] = useState<string>('');
   const [isGeneratingTts, setIsGeneratingTts] = useState<boolean>(false);
+  const [ttsProgress, setTtsProgress] = useState<{ done: number; total: number }>({
+    done: 0,
+    total: 0,
+  });
 
   const resetAiDirectorSession = () => {
     setIsAiDirectorOpen(false);
@@ -4874,6 +4878,7 @@ export default function App() {
       // Ignore Web Speech API cancellation errors
     }
     setIsGeneratingTts(false);
+    setTtsProgress({ done: 0, total: 0 });
   };
 
   // Batch Text-to-Audio (Dubbing): generates real MP3/WAV Audio Clips onto Audio Track anchored at each caption's startTime
@@ -4896,7 +4901,51 @@ export default function App() {
     const abortController = new AbortController();
     batchTtsAbortRef.current = abortController;
     setIsGeneratingTts(true);
+    setTtsProgress({ done: 0, total: selectedSubClips.length });
     try {
+      const results = new Array<{
+        mediaUrl: string;
+        duration: number;
+        waveformPeaks: number[];
+        speed: number;
+      } | null>(selectedSubClips.length).fill(null);
+      let nextIdx = 0;
+      let doneCount = 0;
+      let firstError: unknown = null;
+      const MAX_TTS_CONCURRENCY = Math.min(5, selectedSubClips.length);
+
+      const runWorker = async () => {
+        while (nextIdx < selectedSubClips.length && !abortController.signal.aborted) {
+          const curIdx = nextIdx++;
+          const sub = selectedSubClips[curIdx];
+          const text = sub.subtitleText!.trim();
+          try {
+            const synth = await synthesizeCaptionToAudioClip(
+              text,
+              ttsLang,
+              ttsPresetId,
+              abortController.signal
+            );
+            results[curIdx] = synth;
+          } catch (err) {
+            if (
+              abortController.signal.aborted ||
+              (err instanceof DOMException && err.name === 'AbortError')
+            ) {
+              break;
+            }
+            if (!firstError) firstError = err;
+          } finally {
+            doneCount += 1;
+            if (!abortController.signal.aborted) {
+              setTtsProgress({ done: doneCount, total: selectedSubClips.length });
+            }
+          }
+        }
+      };
+
+      await Promise.all(Array.from({ length: MAX_TTS_CONCURRENCY }, () => runWorker()));
+
       const createdAudioClips: TimelineClip[] = [];
       const candidateAudioTracks = [1, 7, ...STACKED_AUDIO_TRACK_INDICES];
       const existingNonTtsSpans = clips
@@ -4904,18 +4953,18 @@ export default function App() {
         .map((c) => ({ trackIndex: c.trackIndex, start: c.startTime, end: c.startTime + c.duration }));
       const trackBusyEndMap = new Map<number, number>();
       const usedExtraTracks = new Set<number>();
+      let failedCount = 0;
+      const batchStamp = Date.now();
 
       for (let i = 0; i < selectedSubClips.length; i++) {
-        if (abortController.signal.aborted) break;
+        const synth = results[i];
+        if (!synth) {
+          failedCount += 1;
+          continue;
+        }
         const sub = selectedSubClips[i];
         const text = sub.subtitleText!.trim();
-        const { mediaUrl, duration, waveformPeaks, speed } = await synthesizeCaptionToAudioClip(
-          text,
-          ttsLang,
-          ttsPresetId,
-          abortController.signal
-        );
-        if (abortController.signal.aborted) break;
+        const { mediaUrl, duration, waveformPeaks, speed } = synth;
 
         let assignedTrack = candidateAudioTracks.find((trIdx) => {
           const busyEnd = trackBusyEndMap.get(trIdx) ?? -1;
@@ -4930,11 +4979,14 @@ export default function App() {
         if (assignedTrack === undefined) {
           assignedTrack = candidateAudioTracks[candidateAudioTracks.length - 1];
         }
-        trackBusyEndMap.set(assignedTrack, Math.max(trackBusyEndMap.get(assignedTrack) ?? 0, sub.startTime + duration));
+        trackBusyEndMap.set(
+          assignedTrack,
+          Math.max(trackBusyEndMap.get(assignedTrack) ?? 0, sub.startTime + duration)
+        );
         if (assignedTrack !== 1) usedExtraTracks.add(assignedTrack);
 
         createdAudioClips.push({
-          id: `tts-aud-${Date.now()}-${i}`,
+          id: `tts-aud-${batchStamp}-${i}`,
           name: `TTS: ${text.slice(0, 24)}`,
           filePath: `tts/${text.slice(0, 20)}.mp3`,
           mediaKind: 'audio',
@@ -4951,6 +5003,10 @@ export default function App() {
           mediaUrl,
           waveformPeaks,
         });
+      }
+
+      if (createdAudioClips.length === 0 && firstError && !abortController.signal.aborted) {
+        throw firstError;
       }
 
       const oldTtsUrls = clips
@@ -4981,7 +5037,11 @@ export default function App() {
         ...prev.filter((c) => !c.id.startsWith('tts-aud-')),
         ...createdAudioClips,
       ]);
-      showToast(`Đã tạo ${createdAudioClips.length} thanh âm thanh giọng đọc lên Timeline!`);
+      showToast(
+        failedCount > 0
+          ? `Đã tạo ${createdAudioClips.length}/${selectedSubClips.length} thanh giọng đọc (${failedCount} đoạn lỗi).`
+          : `Đã tạo ${createdAudioClips.length} thanh âm thanh giọng đọc lên Timeline!`
+      );
     } catch (err) {
       if (abortController.signal.aborted || (err instanceof DOMException && err.name === 'AbortError')) {
         showToast('Đã dừng quá trình tạo giọng nói AI.');
@@ -4991,8 +5051,9 @@ export default function App() {
     } finally {
       if (batchTtsAbortRef.current === abortController) {
         batchTtsAbortRef.current = null;
+        setIsGeneratingTts(false);
+        setTtsProgress({ done: 0, total: 0 });
       }
-      setIsGeneratingTts(false);
     }
   };
 
@@ -8619,6 +8680,7 @@ export default function App() {
           captionProgressText={captionProgressText}
           captionErrorText={captionErrorText}
           isGeneratingTts={isGeneratingTts}
+          ttsProgress={ttsProgress}
           captionLanguage={captionLanguage}
           onChangeCaptionLanguage={setCaptionLanguage}
           bilingualSubtitles={bilingualSubtitles}
@@ -10650,10 +10712,15 @@ export default function App() {
                         <div className="grid grid-cols-3 gap-1.5">
                           <button
                             type="button"
+                            disabled={isGeneratingTts}
                             onClick={handleRunBatchTts}
-                            className="col-span-2 py-1.5 bg-[#00CAE0] hover:bg-[#00D8EE] text-[#090D12] font-bold rounded transition-colors cursor-pointer"
+                            className="col-span-2 py-1.5 bg-[#00CAE0] disabled:opacity-60 hover:bg-[#00D8EE] text-[#090D12] font-bold rounded transition-colors cursor-pointer"
                           >
-                            {isGeneratingTts ? 'Đang tạo âm thanh...' : 'Tạo giọng nói lên Timeline'}
+                            {isGeneratingTts
+                              ? ttsProgress.total > 0
+                                ? `Đang tạo (${ttsProgress.done}/${ttsProgress.total})...`
+                                : 'Đang tạo âm thanh...'
+                              : 'Tạo giọng nói lên Timeline'}
                           </button>
                           <button
                             type="button"
@@ -11600,7 +11667,11 @@ export default function App() {
                               onClick={handleRunBatchTts}
                               className="col-span-2 py-1.5 bg-[#00CAE0] disabled:opacity-50 hover:bg-[#00D8EE] text-[#090D12] font-bold rounded cursor-pointer"
                             >
-                              {isGeneratingTts ? 'Đang tạo âm thanh...' : 'Tạo giọng nói lên Timeline'}
+                              {isGeneratingTts
+                                ? ttsProgress.total > 0
+                                  ? `Đang tạo (${ttsProgress.done}/${ttsProgress.total})...`
+                                  : 'Đang tạo âm thanh...'
+                                : 'Tạo giọng nói lên Timeline'}
                             </button>
                             <button
                               type="button"

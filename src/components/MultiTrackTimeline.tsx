@@ -1410,6 +1410,116 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
     }
   };
 
+  const marqueeAutoScrollRafRef = useRef<number | null>(null);
+  const marqueeClientPosRef = useRef<{ clientX: number; clientY: number } | null>(null);
+
+  const stopMarqueeAutoScroll = () => {
+    if (marqueeAutoScrollRafRef.current !== null) {
+      window.cancelAnimationFrame(marqueeAutoScrollRafRef.current);
+      marqueeAutoScrollRafRef.current = null;
+    }
+    marqueeClientPosRef.current = null;
+  };
+
+  const applyMarqueeAtClientCoords = (clientX: number, clientY: number) => {
+    const container = scrollContainerRef.current;
+    const activeBox = marqueeBoxRef.current;
+    if (!container || !activeBox) return;
+    const rect = container.getBoundingClientRect();
+    const currX = Math.max(
+      TRACK_HEADER_WIDTH,
+      clientX - rect.left + container.scrollLeft
+    );
+    const currY = Math.max(RULER_HEIGHT_PX, clientY - rect.top + container.scrollTop);
+    const updatedBox = { ...activeBox, currX, currY };
+    marqueeBoxRef.current = updatedBox;
+    setMarqueeBox(updatedBox);
+
+    // Require a minimum drag distance of 6px so a tiny mouse jitter does not select clips
+    const dragDistancePx = Math.hypot(
+      currX - activeBox.startX,
+      currY - activeBox.startY
+    );
+    if (dragDistancePx < 6) {
+      return;
+    }
+
+    const minBoxX = Math.min(activeBox.startX, currX);
+    const maxBoxX = Math.max(activeBox.startX, currX);
+    const startSec = Math.max(0, (minBoxX - TRACK_HEADER_WIDTH) / pixelsPerSecond);
+    const endSec = Math.max(0, (maxBoxX - TRACK_HEADER_WIDTH) / pixelsPerSecond);
+
+    // Strictly select ONLY clips on tracks whose vertical bounds intersect the marquee rectangle
+    const coveredTracks = getCoveredTrackIdsInScrollArea(activeBox.startY, currY).filter(
+      (idx) => !trackLocks[idx]
+    );
+
+    if (coveredTracks.length === 0) {
+      onSelectMultipleClips?.([]);
+      return;
+    }
+
+    const matchedIds = getClipsInMarqueeBox(clips, startSec, endSec, coveredTracks);
+    onSelectMultipleClips?.(matchedIds);
+  };
+
+  const updateMarqueeAtClientCoords = (clientX: number, clientY: number) => {
+    marqueeClientPosRef.current = { clientX, clientY };
+    applyMarqueeAtClientCoords(clientX, clientY);
+
+    const container = scrollContainerRef.current;
+    const activeBox = marqueeBoxRef.current;
+    if (!container || !activeBox) {
+      stopMarqueeAutoScroll();
+      return;
+    }
+    const dragDistancePx = Math.hypot(
+      activeBox.currX - activeBox.startX,
+      activeBox.currY - activeBox.startY
+    );
+    if (dragDistancePx < 6) return;
+
+    const rect = container.getBoundingClientRect();
+    const edgeThresholdPx = 36;
+    const leftEdgeX = rect.left + TRACK_HEADER_WIDTH + edgeThresholdPx;
+    const rightEdgeX = rect.right - edgeThresholdPx;
+    const canScrollLeft = clientX < leftEdgeX && container.scrollLeft > 0;
+    const maxScrollLeft = Math.max(0, container.scrollWidth - container.clientWidth);
+    const canScrollRight = clientX > rightEdgeX && container.scrollLeft < maxScrollLeft;
+
+    if (!canScrollLeft && !canScrollRight) {
+      if (marqueeAutoScrollRafRef.current !== null) {
+        window.cancelAnimationFrame(marqueeAutoScrollRafRef.current);
+        marqueeAutoScrollRafRef.current = null;
+      }
+      return;
+    }
+
+    if (marqueeAutoScrollRafRef.current === null) {
+      const stepScroll = () => {
+        marqueeAutoScrollRafRef.current = null;
+        const sc = scrollContainerRef.current;
+        const pos = marqueeClientPosRef.current;
+        if (!sc || !pos || !marqueeBoxRef.current) return;
+        const r = sc.getBoundingClientRect();
+        const lEdge = r.left + TRACK_HEADER_WIDTH + 36;
+        const rEdge = r.right - 36;
+        const maxLeft = Math.max(0, sc.scrollWidth - sc.clientWidth);
+        let delta = 0;
+        if (pos.clientX < lEdge && sc.scrollLeft > 0) {
+          delta = -Math.min(20, Math.max(4, Math.round((lEdge - pos.clientX) * 0.35)));
+        } else if (pos.clientX > rEdge && sc.scrollLeft < maxLeft) {
+          delta = Math.min(20, Math.max(4, Math.round((pos.clientX - rEdge) * 0.35)));
+        }
+        if (delta === 0) return;
+        sc.scrollLeft = Math.max(0, Math.min(maxLeft, sc.scrollLeft + delta));
+        applyMarqueeAtClientCoords(pos.clientX, pos.clientY);
+        marqueeAutoScrollRafRef.current = window.requestAnimationFrame(stepScroll);
+      };
+      marqueeAutoScrollRafRef.current = window.requestAnimationFrame(stepScroll);
+    }
+  };
+
   const handlePointerMoveTimeline = (e: React.MouseEvent) => {
     if (
       (draggingPlayhead ||
@@ -1429,45 +1539,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
     if (draggingPlayhead) {
       scrubPlayheadToClientX(e.clientX, autoSnapEdge || snapEnabled);
     } else if (marqueeBoxRef.current) {
-      const container = scrollContainerRef.current;
-      if (!container) return;
-      const rect = container.getBoundingClientRect();
-      const activeBox = marqueeBoxRef.current;
-      const currX = Math.max(
-        TRACK_HEADER_WIDTH,
-        e.clientX - rect.left + container.scrollLeft
-      );
-      const currY = Math.max(RULER_HEIGHT_PX, e.clientY - rect.top + container.scrollTop);
-      const updatedBox = { ...activeBox, currX, currY };
-      marqueeBoxRef.current = updatedBox;
-      setMarqueeBox(updatedBox);
-
-      // Require a minimum drag distance of 6px so a tiny mouse jitter does not select clips
-      const dragDistancePx = Math.hypot(
-        currX - activeBox.startX,
-        currY - activeBox.startY
-      );
-      if (dragDistancePx < 6) {
-        return;
-      }
-
-      const minBoxX = Math.min(activeBox.startX, currX);
-      const maxBoxX = Math.max(activeBox.startX, currX);
-      const startSec = Math.max(0, (minBoxX - TRACK_HEADER_WIDTH) / pixelsPerSecond);
-      const endSec = Math.max(0, (maxBoxX - TRACK_HEADER_WIDTH) / pixelsPerSecond);
-
-      // Strictly select ONLY clips on tracks whose vertical bounds intersect the marquee rectangle
-      const coveredTracks = getCoveredTrackIdsInScrollArea(activeBox.startY, currY).filter(
-        (idx) => !trackLocks[idx]
-      );
-
-      if (coveredTracks.length === 0) {
-        onSelectMultipleClips?.([]);
-        return;
-      }
-
-      const matchedIds = getClipsInMarqueeBox(clips, startSec, endSec, coveredTracks);
-      onSelectMultipleClips?.(matchedIds);
+      updateMarqueeAtClientCoords(e.clientX, e.clientY);
     } else if (resizingState && onResizeClipEdge) {
       const targetClip = clips.find((c) => c.id === resizingState.clipId);
       if (targetClip) {
@@ -1624,6 +1696,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
         onDragSessionEnd?.();
       }
     }
+    stopMarqueeAutoScroll();
     dragSessionRef.current = null;
     marqueeBoxRef.current = null;
     setDraggingPlayhead(false);
@@ -1647,6 +1720,8 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
   processClipDragRef.current = processClipDragAtClientCoords;
   const scrubPlayheadRef = useRef(scrubPlayheadToClientX);
   scrubPlayheadRef.current = scrubPlayheadToClientX;
+  const updateMarqueeRef = useRef(updateMarqueeAtClientCoords);
+  updateMarqueeRef.current = updateMarqueeAtClientCoords;
   const handlePointerUpRef = useRef(handlePointerUpTimeline);
   handlePointerUpRef.current = handlePointerUpTimeline;
   const hasActiveMarquee = Boolean(marqueeBox);
@@ -1672,6 +1747,8 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
       }
       if (draggingPlayhead) {
         scrubPlayheadRef.current(ev.clientX, autoSnapEdge || snapEnabled);
+      } else if (marqueeBoxRef.current) {
+        updateMarqueeRef.current(ev.clientX, ev.clientY);
       } else if (isClipDrag) {
         processClipDragRef.current(ev.clientX, ev.clientY);
       }
@@ -1701,6 +1778,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
     window.addEventListener('blur', onWinBlur);
     window.addEventListener('keydown', onWinKeyDown);
     return () => {
+      stopMarqueeAutoScroll();
       window.removeEventListener('mousemove', onWinMouseMove);
       window.removeEventListener('mouseup', onWinMouseUp);
       window.removeEventListener('blur', onWinBlur);
@@ -2923,7 +3001,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
         {/* Right Timeline Controls (Multi-select status, Mic, Magnet P, Snap N, Link, dB Meter, Zoom) */}
         <div className="flex items-center gap-1.5 shrink-0">
           {effectiveSelectedIds.length > 1 && (
-            <span className="px-2 py-0.5 rounded bg-[#00CAE0]/15 border border-[#00CAE0]/30 text-[10px] font-semibold text-[#00CAE0]">
+            <span className="px-2 py-0.5 rounded bg-[#00CAE0]/15 border border-[#00CAE0]/30 text-[11px] font-mono tabular-nums font-bold text-[#00CAE0] whitespace-nowrap">
               {language === 'en' ? `${effectiveSelectedIds.length} clips selected` : `Đã chọn ${effectiveSelectedIds.length} clip`}
             </span>
           )}
@@ -3660,6 +3738,27 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
                             S
                           </button>
                         </>
+                      )}
+
+                      {/* One-click Select All Unlocked Clips on this Track */}
+                      {trackClips.length > 0 && !isLocked && onSelectMultipleClips && (
+                        <button
+                          type="button"
+                          onClick={() => onSelectMultipleClips(trackClips.map((c) => c.id))}
+                          aria-label={
+                            language === 'en'
+                              ? `Select all ${trackClips.length} clips on ${track.label}`
+                              : `Chọn tất cả ${trackClips.length} clip trên tầng ${track.label}`
+                          }
+                          title={
+                            language === 'en'
+                              ? `Select all ${trackClips.length} clips on this track`
+                              : `Chọn toàn bộ ${trackClips.length} clip trên tầng này`
+                          }
+                          className="px-1 rounded text-[8.5px] font-mono tabular-nums font-bold text-[#00CAE0] bg-[#00CAE0]/10 hover:bg-[#00CAE0]/20 border border-[#00CAE0]/25 cursor-pointer shrink-0"
+                        >
+                          {trackClips.length}
+                        </button>
                       )}
 
                       {/* Move Track Layer Up / Down buttons + Delete Custom Layer */}

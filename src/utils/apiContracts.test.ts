@@ -17,6 +17,7 @@ import {
   initPostgresDatabase,
   resolveDatabaseConnectionInfo,
 } from '../server/db';
+import { createDefaultClip, getClipsInMarqueeBox } from './timelineEngine';
 
 const ROOT = process.cwd();
 
@@ -403,4 +404,31 @@ test('api/projects/[id].ts supports ?assets=1 and ?audit=1 and db.ts queries wor
   assert.match(dbSrc, /project_assets/);
   assert.match(dbSrc, /project_audit_logs/);
   assert.match(dbSrc, /workspaceId/);
+});
+
+test('getClipsInMarqueeBox selects all 80 subtitle clips across a 03:19 timeline without partial caps', () => {
+  const clips = Array.from({ length: 80 }, (_, idx) =>
+    createDefaultClip({
+      id: `sub-clip-${idx + 1}`,
+      name: `sub-${idx + 1}.txt`,
+      trackIndex: 6,
+      startTime: idx * 2.4,
+      duration: 2.0,
+      mediaKind: 'image',
+      subtitleText: `Phụ đề ${idx + 1}`,
+    })
+  );
+  // Drag covering 0s..200s on track 6 selects all 80 clips
+  const fullSelection = getClipsInMarqueeBox(clips, 0, 200, [6]);
+  assert.equal(fullSelection.length, 80);
+
+  // Drag stopping near off-screen boundary (0s..143.5s) explains partial subset (~60 clips) before auto-scroll
+  const partialSelection = getClipsInMarqueeBox(clips, 0, 143.5, [6]);
+  assert.equal(partialSelection.length, 60);
+});
+
+test('api/tts.ts defines Edge TTS timeout and cooldown circuit breaker for fast batch fallback', () => {
+  const ttsSrc = fs.readFileSync(path.join(ROOT, 'api/tts.ts'), 'utf8');
+  assert.match(ttsSrc, /EDGE_TTS_COOLDOWN_MS/);
+  assert.match(ttsSrc, /edgeTtsCooldownUntilMs/);
 });

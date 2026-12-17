@@ -66,8 +66,10 @@ export const config = {
 
 const MAX_TTS_TEXT_LENGTH = 1000;
 const MAX_POST_BODY_BYTES = 16 * 1024;
-const EDGE_TTS_TIMEOUT_MS = 4500;
+const EDGE_TTS_TIMEOUT_MS = 2600;
 const UPSTREAM_FETCH_TIMEOUT_MS = 3500;
+const EDGE_TTS_COOLDOWN_MS = 60_000;
+let edgeTtsCooldownUntilMs = 0;
 
 function resolveProsodyForStyle(
   style: string,
@@ -279,17 +281,20 @@ export default async function handler(req: TtsRequest, res: ServerResponse) {
     const voicePair = EDGE_NEURAL_VOICES[rawLower] || EDGE_NEURAL_VOICES[baseLang];
 
     // 1. Try Microsoft Edge Neural TTS first (expressive Male/Female AI voices with prosody contours)
-    if (voicePair) {
+    // Skip Edge TTS briefly after a timeout/failure so batch caption synthesis falls back immediately.
+    if (voicePair && Date.now() >= edgeTtsCooldownUntilMs) {
       const voiceName = gender === 'male' ? voicePair.male : voicePair.female;
       const prosody = resolveProsodyForStyle(styleParam, rateParam, pitchParam);
       const edgeBuf = await synthesizeWithEdgeTts(text, voiceName, prosody);
       if (edgeBuf) {
+        edgeTtsCooldownUntilMs = 0;
         res.setHeader('Content-Type', 'audio/mpeg');
         res.setHeader('Cache-Control', 'public, max-age=86400');
         res.statusCode = 200;
         res.end(edgeBuf);
         return;
       }
+      edgeTtsCooldownUntilMs = Date.now() + EDGE_TTS_COOLDOWN_MS;
     }
 
     // 2. Fallback to bounded-parallel Google Translate TTS across remaining 243 languages

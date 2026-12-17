@@ -26,6 +26,7 @@ import {
   WHISPER_SILENT_ARTIFACT_RE,
   extractGeminiResponseText,
   parseGeminiSegmentsJson,
+  synthesizeCaptionToAudioClip,
 } from './whisperAutoCaptions.ts';
 import { createDefaultClip } from './timelineEngine.ts';
 
@@ -1188,4 +1189,35 @@ test('extractTimelineAudio16kHzMono, transcribeAudioWithWhisper, and translateSu
     () => translateSubtitlesBatch(['Hello'], 'vi', 'en', undefined, ctrl.signal),
     /CANCELLED_BY_USER/
   );
+});
+
+test('synthesizeCaptionToAudioClip caches server responses and returns distinct blob URLs on repeated phrases', async () => {
+  const origFetch = globalThis.fetch;
+  const origCreateUrl = URL.createObjectURL;
+  let fetchCount = 0;
+  let blobSeq = 0;
+  const fakeMp3 = new Uint8Array(320).fill(0x41);
+
+  globalThis.fetch = (async () => {
+    fetchCount += 1;
+    return new Response(fakeMp3, {
+      status: 200,
+      headers: { 'Content-Type': 'audio/mpeg' },
+    });
+  }) as typeof fetch;
+  URL.createObjectURL = (() => `blob:test-tts-${++blobSeq}`) as typeof URL.createObjectURL;
+
+  try {
+    const first = await synthesizeCaptionToAudioClip('Xin chào các bạn', 'vi', 'female_soft');
+    const second = await synthesizeCaptionToAudioClip('Xin chào các bạn', 'vi', 'female_soft');
+    assert.equal(fetchCount, 1);
+    assert.equal(first.mediaUrl, 'blob:test-tts-1');
+    assert.equal(second.mediaUrl, 'blob:test-tts-2');
+    assert.notEqual(first.mediaUrl, second.mediaUrl);
+    assert.equal(first.speed, 1.0);
+    assert.equal(second.speed, 1.0);
+  } finally {
+    globalThis.fetch = origFetch;
+    URL.createObjectURL = origCreateUrl;
+  }
 });

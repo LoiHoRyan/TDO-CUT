@@ -170,6 +170,7 @@ export interface MobileWorkstationProps {
   captionProgressText?: string;
   captionErrorText?: string;
   isGeneratingTts?: boolean;
+  ttsProgress?: { done: number; total: number };
   captionLanguage?: string;
   onChangeCaptionLanguage?: (lang: string) => void;
   bilingualSubtitles?: boolean;
@@ -289,6 +290,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
   captionProgressText = '',
   captionErrorText = '',
   isGeneratingTts = false,
+  ttsProgress = { done: 0, total: 0 },
   captionLanguage = 'auto',
   onChangeCaptionLanguage,
   bilingualSubtitles = false,
@@ -5127,7 +5129,11 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                         isGeneratingTts ? 'opacity-60 cursor-wait' : 'cursor-pointer'
                       }`}
                     >
-                      {isGeneratingTts ? 'Đang tạo file âm thanh...' : 'Tạo giọng nói lên Timeline'}
+                      {isGeneratingTts
+                        ? ttsProgress.total > 0
+                          ? `Đang tạo (${ttsProgress.done}/${ttsProgress.total})...`
+                          : 'Đang tạo file âm thanh...'
+                        : 'Tạo giọng nói lên Timeline'}
                     </button>
                     <button
                       type="button"

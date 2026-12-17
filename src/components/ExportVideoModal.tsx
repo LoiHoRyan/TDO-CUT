@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { getCutoutFrameAsync } from '../utils/backgroundCutout';
+import { timeStretchChannelKeepPitch } from '../utils/audioMastering';
 import { renderMotifToCanvas2D } from '../utils/motifRenderer';
 import { isStaticBrowserDeployment } from '../utils/projectDatabase';
 import {
@@ -890,7 +891,42 @@ async function mixProjectAudioOffline(
       if (sourcePlayDur <= 0 || clipStart >= totalDurationSec) continue;
 
       const sourceNode = offlineCtx.createBufferSource();
-      if (clip.reversed) {
+      const useKeepPitchStretch =
+        Math.abs(spd - 1.0) > 0.03 &&
+        clip.keepPitch !== false &&
+        (clip.voiceEffect || clip.voiceChanger || 'none') === 'none';
+
+      let usedPreStretchedBuffer = false;
+      if (useKeepPitchStretch) {
+        const startFrame = Math.max(0, Math.floor(sourceIn * buf.sampleRate));
+        const sliceFrames = Math.max(
+          1,
+          Math.min(buf.length - startFrame, Math.floor(sourcePlayDur * buf.sampleRate))
+        );
+        const stretchedChannels: Float32Array[] = [];
+        let maxLen = 1;
+        for (let ch = 0; ch < buf.numberOfChannels; ch++) {
+          const srcCh = buf.getChannelData(ch);
+          const slice = new Float32Array(sliceFrames);
+          if (clip.reversed) {
+            for (let i = 0; i < sliceFrames; i++) {
+              slice[i] = srcCh[startFrame + sliceFrames - 1 - i] ?? 0;
+            }
+          } else {
+            slice.set(srcCh.subarray(startFrame, startFrame + sliceFrames));
+          }
+          const stretched = timeStretchChannelKeepPitch(slice, buf.sampleRate, spd);
+          stretchedChannels.push(stretched);
+          if (stretched.length > maxLen) maxLen = stretched.length;
+        }
+        const stretchedBuf = offlineCtx.createBuffer(buf.numberOfChannels, maxLen, buf.sampleRate);
+        for (let ch = 0; ch < buf.numberOfChannels; ch++) {
+          stretchedBuf.getChannelData(ch).set(stretchedChannels[ch]);
+        }
+        sourceNode.buffer = stretchedBuf;
+        sourceNode.playbackRate.value = 1.0;
+        usedPreStretchedBuffer = true;
+      } else if (clip.reversed) {
         const startFrame = Math.max(0, Math.floor(sourceIn * buf.sampleRate));
         const sliceFrames = Math.max(1, Math.min(buf.length - startFrame, Math.floor(sourcePlayDur * buf.sampleRate)));
         const revBuf = offlineCtx.createBuffer(buf.numberOfChannels, sliceFrames, buf.sampleRate);
@@ -985,7 +1021,11 @@ async function mixProjectAudioOffline(
       });
       gainNode.connect(offlineCtx.destination);
 
-      sourceNode.start(clipStart, clip.reversed ? 0 : sourceIn, sourcePlayDur);
+      if (usedPreStretchedBuffer) {
+        sourceNode.start(clipStart, 0, Math.min(actualPlayDur, (sourceNode.buffer?.duration ?? actualPlayDur)));
+      } else {
+        sourceNode.start(clipStart, clip.reversed ? 0 : sourceIn, sourcePlayDur);
+      }
     } catch (e) {
       console.warn('[mixProjectAudioOffline] Failed to schedule clip:', clip.id, e);
     }

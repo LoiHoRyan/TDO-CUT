@@ -27,6 +27,8 @@ import {
   extractGeminiResponseText,
   parseGeminiSegmentsJson,
   synthesizeCaptionToAudioClip,
+  detectTtsActiveSpeechBounds,
+  computeDubbingClipTiming,
 } from './whisperAutoCaptions.ts';
 import { createDefaultClip } from './timelineEngine.ts';
 
@@ -1220,4 +1222,32 @@ test('synthesizeCaptionToAudioClip caches server responses and returns distinct 
     globalThis.fetch = origFetch;
     URL.createObjectURL = origCreateUrl;
   }
+});
+
+test('detectTtsActiveSpeechBounds trims leading/trailing silence and computeDubbingClipTiming fits captions without overlap', () => {
+  const sampleRate = 16000;
+  const totalDur = 2.0;
+  const pcm = new Float32Array(sampleRate * totalDur);
+  // 0.35s leading silence, 0.90s active speech (0.35..1.25s), 0.75s trailing silence
+  for (let i = Math.floor(0.35 * sampleRate); i < Math.floor(1.25 * sampleRate); i++) {
+    pcm[i] = Math.sin(i * 0.12) * 0.45;
+  }
+  const bounds = detectTtsActiveSpeechBounds(pcm, sampleRate, totalDur);
+  assert.ok(bounds.sourceIn >= 0.3 && bounds.sourceIn <= 0.35, `Expected ~0.33s lead trim, got ${bounds.sourceIn}`);
+  assert.ok(bounds.speechDuration >= 0.9 && bounds.speechDuration <= 1.05, `Expected ~0.95s active speech, got ${bounds.speechDuration}`);
+
+  // When TTS is longer than gap to next line, speed increases and clip finishes cleanly before nextSubStartTime
+  const fastFit = computeDubbingClipTiming(10.0, 1.4, 11.6, 2.8, 'fit');
+  assert.ok(fastFit.speed > 1.7, `Expected speed > 1.7x, got ${fastFit.speed}`);
+  assert.ok(10.0 + fastFit.duration <= 11.57, `Must end cleanly before next line at 11.6s (ended at ${10.0 + fastFit.duration})`);
+
+  // When TTS is shorter than slow subtitle window, speed slows gently (>= 0.84x) within fit limits
+  const slowFit = computeDubbingClipTiming(20.0, 3.0, 24.0, 1.6, 'fit');
+  assert.ok(slowFit.speed < 1.0 && slowFit.speed >= 0.84, `Expected gentle slow-down [0.84..1.0), got ${slowFit.speed}`);
+  assert.ok(slowFit.duration > 1.6 && 20.0 + slowFit.duration <= 23.97);
+
+  // Natural mode preserves 1.0x speed
+  const natural = computeDubbingClipTiming(10.0, 1.4, 11.6, 2.8, 'natural');
+  assert.equal(natural.speed, 1.0);
+  assert.equal(natural.duration, 2.8);
 });

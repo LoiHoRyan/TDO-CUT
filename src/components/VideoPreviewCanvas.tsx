@@ -1455,7 +1455,7 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
       const envPulse = 0.65 + 0.35 * Math.abs(Math.cos(playheadSec * 11.2));
       webAudioEngine.reportExternalAudioLevel(Math.round(vol * 82 * envPulse));
     }
-    if (!aud.seeking && Math.abs(aud.currentTime - targetTime) > 0.22) {
+    if (!aud.seeking && aud.readyState >= 1 && Math.abs(aud.currentTime - targetTime) > 0.13) {
       try {
         aud.currentTime = targetTime;
       } catch {
@@ -1594,7 +1594,7 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
         clip.keepPitch !== false && vFx === 'none'
       );
       syncMediaElementDspChain(el, clip, isPlaying && !el.muted);
-      if (!el.seeking && Math.abs(el.currentTime - targetTime) > 0.25) {
+      if (!el.seeking && el.readyState >= 1 && Math.abs(el.currentTime - targetTime) > 0.13) {
         try {
           el.currentTime = targetTime;
         } catch {

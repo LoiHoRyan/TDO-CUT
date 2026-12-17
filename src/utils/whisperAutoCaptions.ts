@@ -3079,10 +3079,150 @@ function encodePcmToWavBlob(samples: Float32Array, sampleRate: number): Blob {
   return new Blob([buf], { type: 'audio/wav' });
 }
 
+export interface TtsActiveSpeechBounds {
+  sourceIn: number;
+  speechEnd: number;
+  speechDuration: number;
+  totalDuration: number;
+}
+
+/**
+ * Trims leading and trailing MP3 silence padding from decoded TTS audio so voice begins right at the subtitle timestamp.
+ */
+export function detectTtsActiveSpeechBounds(
+  pcm: Float32Array,
+  sampleRate: number,
+  totalDuration: number
+): TtsActiveSpeechBounds {
+  const safeDur = Math.max(0.25, Number.isFinite(totalDuration) ? totalDuration : 1.5);
+  if (!pcm || pcm.length === 0 || !Number.isFinite(sampleRate) || sampleRate <= 0) {
+    return {
+      sourceIn: 0,
+      speechEnd: safeDur,
+      speechDuration: safeDur,
+      totalDuration: safeDur,
+    };
+  }
+
+  let peak = 0;
+  const scanStep = Math.max(1, Math.floor(pcm.length / 8000));
+  for (let i = 0; i < pcm.length; i += scanStep) {
+    const a = Math.abs(pcm[i]);
+    if (a > peak) peak = a;
+  }
+  if (peak < 0.005) {
+    return {
+      sourceIn: 0,
+      speechEnd: safeDur,
+      speechDuration: safeDur,
+      totalDuration: safeDur,
+    };
+  }
+
+  const threshold = Math.max(0.012, peak * 0.04);
+  const winSamples = Math.max(1, Math.floor(sampleRate * 0.01));
+  let firstActiveIdx = -1;
+  let lastActiveIdx = -1;
+
+  for (let start = 0; start < pcm.length; start += winSamples) {
+    const end = Math.min(pcm.length, start + winSamples);
+    let winMax = 0;
+    for (let s = start; s < end; s += 2) {
+      const a = Math.abs(pcm[s]);
+      if (a > winMax) winMax = a;
+    }
+    if (winMax >= threshold) {
+      if (firstActiveIdx < 0) firstActiveIdx = start;
+      lastActiveIdx = end;
+    }
+  }
+
+  if (firstActiveIdx < 0 || lastActiveIdx <= firstActiveIdx) {
+    return {
+      sourceIn: 0,
+      speechEnd: safeDur,
+      speechDuration: safeDur,
+      totalDuration: safeDur,
+    };
+  }
+
+  const sourceIn = Math.max(0, Number(((firstActiveIdx / sampleRate) - 0.02).toFixed(3)));
+  const speechEnd = Math.min(
+    safeDur,
+    Math.max(sourceIn + 0.25, Number(((lastActiveIdx / sampleRate) + 0.035).toFixed(3)))
+  );
+  const speechDuration = Math.max(0.25, Number((speechEnd - sourceIn).toFixed(2)));
+  return {
+    sourceIn,
+    speechEnd,
+    speechDuration,
+    totalDuration: Number(safeDur.toFixed(2)),
+  };
+}
+
+export type DubbingSyncMode = 'fit' | 'natural';
+
+export interface DubbingSyncTiming {
+  duration: number;
+  speed: number;
+}
+
+/**
+ * Aligns TTS clip speed & duration to the subtitle window so dubbed speech matches character cadence without overlapping adjacent lines.
+ */
+export function computeDubbingClipTiming(
+  subStartTime: number,
+  subDuration: number,
+  nextSubStartTime: number | null,
+  speechDuration: number,
+  syncMode: DubbingSyncMode = 'fit'
+): DubbingSyncTiming {
+  const safeSpeech = Math.max(0.25, Number.isFinite(speechDuration) ? speechDuration : 1.5);
+  const safeSubDur = Math.max(0.25, Number.isFinite(subDuration) ? subDuration : 1.0);
+  if (syncMode === 'natural') {
+    return {
+      duration: Number(safeSpeech.toFixed(2)),
+      speed: 1.0,
+    };
+  }
+
+  const breathGapSec = 0.035;
+  const maxFitDuration =
+    nextSubStartTime !== null && Number.isFinite(nextSubStartTime)
+      ? nextSubStartTime <= subStartTime + 0.08
+        ? Math.max(0.35, safeSubDur)
+        : Math.max(0.26, nextSubStartTime - subStartTime - breathGapSec)
+      : Infinity;
+
+  let targetSpeed = 1.0;
+  if (safeSpeech > maxFitDuration) {
+    // Speed up to fit cleanly before the next subtitle starts so lines never talk over each other
+    targetSpeed = Math.min(2.45, safeSpeech / maxFitDuration);
+  } else if (safeSpeech > safeSubDur * 1.06) {
+    // Gently tighten speech that runs slightly past the caption end while respecting maxFitDuration
+    const targetDur = Math.min(maxFitDuration, Math.max(safeSubDur, safeSpeech * 0.85));
+    targetSpeed = Math.min(1.38, Math.max(1.0, safeSpeech / targetDur));
+  } else if (safeSpeech < safeSubDur * 0.78 && safeSubDur >= 1.15) {
+    // Slightly slow down fast TTS when the character takes longer on screen (keeping pitch natural)
+    const targetDur = Math.min(maxFitDuration, safeSubDur * 0.9);
+    targetSpeed = Math.max(0.84, Math.min(1.0, safeSpeech / targetDur));
+  }
+
+  const speed = Number(targetSpeed.toFixed(2));
+  let duration = Number(Math.max(0.25, safeSpeech / speed).toFixed(2));
+  if (maxFitDuration < Infinity && safeSpeech / 2.45 <= maxFitDuration) {
+    duration = Math.min(duration, Number(maxFitDuration.toFixed(2)));
+    duration = Math.max(0.25, duration);
+  }
+  return { duration, speed };
+}
+
 interface TtsSynthCacheEntry {
   buffer: ArrayBuffer;
   mimeType: string;
   duration: number;
+  sourceDuration: number;
+  sourceIn: number;
   waveformPeaks: number[];
 }
 
@@ -3112,7 +3252,14 @@ export async function synthesizeCaptionToAudioClip(
   langCode: string,
   presetId: string,
   signal?: AbortSignal
-): Promise<{ mediaUrl: string; duration: number; waveformPeaks: number[]; speed: number }> {
+): Promise<{
+  mediaUrl: string;
+  duration: number;
+  sourceDuration: number;
+  sourceIn: number;
+  waveformPeaks: number[];
+  speed: number;
+}> {
   if (signal?.aborted) {
     throw new DOMException('TTS generation cancelled', 'AbortError');
   }
@@ -3127,6 +3274,8 @@ export async function synthesizeCaptionToAudioClip(
     return {
       mediaUrl: URL.createObjectURL(freshBlob),
       duration: cached.duration,
+      sourceDuration: cached.sourceDuration,
+      sourceIn: cached.sourceIn,
       waveformPeaks: [...cached.waveformPeaks],
       speed: 1.0,
     };
@@ -3176,6 +3325,8 @@ export async function synthesizeCaptionToAudioClip(
   }
 
   let duration = 1.5;
+  let totalSourceDuration = 1.5;
+  let speechStartIn = 0;
   const waveformPeaks: number[] = [];
   const rawBuffer = await audioBlob.arrayBuffer();
   const decodeCtx = getSharedTtsDecodeContext();
@@ -3183,16 +3334,23 @@ export async function synthesizeCaptionToAudioClip(
     try {
       // Slice before decodeAudioData so the cached ArrayBuffer cannot be detached by WebAudio
       const decoded = await decodeCtx.decodeAudioData(rawBuffer.slice(0));
-      duration = Math.max(0.4, decoded.duration);
       const ch = decoded.getChannelData(0);
+      const bounds = detectTtsActiveSpeechBounds(ch, decoded.sampleRate, decoded.duration);
+      speechStartIn = bounds.sourceIn;
+      duration = bounds.speechDuration;
+      totalSourceDuration = bounds.totalDuration;
+
+      const startIdx = Math.max(0, Math.min(ch.length - 1, Math.floor(bounds.sourceIn * decoded.sampleRate)));
+      const endIdx = Math.max(startIdx + 1, Math.min(ch.length, Math.ceil(bounds.speechEnd * decoded.sampleRate)));
+      const activeLen = Math.max(1, endIdx - startIdx);
       const buckets = 60;
-      const step = Math.max(1, Math.floor(ch.length / buckets));
+      const step = Math.max(1, Math.floor(activeLen / buckets));
       let maxP = 0.01;
       const raw: number[] = [];
       for (let b = 0; b < buckets; b++) {
         let localMax = 0;
-        const start = b * step;
-        const end = Math.min(ch.length, start + step);
+        const start = startIdx + b * step;
+        const end = Math.min(endIdx, start + step);
         for (let s = start; s < end; s += Math.max(1, Math.floor((end - start) / 16))) {
           const v = Math.abs(ch[s]);
           if (v > localMax) localMax = v;
@@ -3207,6 +3365,7 @@ export async function synthesizeCaptionToAudioClip(
   }
 
   const finalDuration = Number(duration.toFixed(2));
+  const finalSourceDur = Number(Math.max(finalDuration, totalSourceDuration).toFixed(2));
   const finalPeaks = waveformPeaks.length > 0 ? waveformPeaks : [0.3, 0.7, 0.5, 0.8, 0.4, 0.6];
   if (rawBuffer.byteLength > 200) {
     if (ttsSynthCache.size >= MAX_TTS_SYNTH_CACHE_ENTRIES) {
@@ -3217,6 +3376,8 @@ export async function synthesizeCaptionToAudioClip(
       buffer: rawBuffer,
       mimeType: audioBlob.type || 'audio/mpeg',
       duration: finalDuration,
+      sourceDuration: finalSourceDur,
+      sourceIn: speechStartIn,
       waveformPeaks: finalPeaks,
     });
   }
@@ -3225,8 +3386,10 @@ export async function synthesizeCaptionToAudioClip(
   return {
     mediaUrl,
     duration: finalDuration,
+    sourceDuration: finalSourceDur,
+    sourceIn: speechStartIn,
     waveformPeaks: [...finalPeaks],
-    // ssmlRate was already baked into the server TTS audio; playbackRate must remain 1.0
+    // Base synthesized audio speed; auto-fit dubbing computes timeline speed against subtitle gaps
     speed: 1.0,
   };
 }

@@ -9,6 +9,7 @@ import {
   computePeakDbfs,
   measureIntegratedLufsApprox,
   normalizePcmToTargetLufs,
+  timeStretchChannelKeepPitch,
 } from './audioMastering.ts';
 
 function generateSine(freqHz: number, sampleRate: number, durationSec: number, amplitude = 1): Float32Array {
@@ -189,4 +190,21 @@ test('normalizePcmToTargetLufs brings quiet audio toward -14 LUFS within ceiling
   assert.ok(result.appliedGainDb > 10);
   assert.ok(Math.abs(outLufs - -14) < 0.5, `Expected ~-14 LUFS, got ${outLufs}`);
   assert.ok(result.outputPeakDbfs <= -1.0 + 1e-4);
+});
+
+test('timeStretchChannelKeepPitch scales duration without altering amplitude stability', () => {
+  const sr = 24000;
+  const tone = generateSine(220, sr, 1.2, 0.5);
+
+  const faster = timeStretchChannelKeepPitch(tone, sr, 1.5);
+  assert.equal(faster.length, Math.round(tone.length / 1.5));
+  for (let i = 0; i < faster.length; i++) {
+    assert.ok(Number.isFinite(faster[i]));
+    assert.ok(Math.abs(faster[i]) <= 0.75);
+  }
+  assert.ok(measureRmsDb(faster, 1000, faster.length - 1000) > -15);
+
+  const slower = timeStretchChannelKeepPitch(tone, sr, 0.85);
+  assert.equal(slower.length, Math.round(tone.length / 0.85));
+  assert.ok(measureRmsDb(slower, 1000, slower.length - 1000) > -15);
 });

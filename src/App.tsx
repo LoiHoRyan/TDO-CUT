@@ -163,6 +163,8 @@ import {
   WHISPER_243_LANGUAGES,
   TTS_VOICE_PRESETS,
   synthesizeCaptionToAudioClip,
+  computeDubbingClipTiming,
+  type DubbingSyncMode,
   wrapSubtitleLinesByMaxChars,
   searchAndReplaceSubtitles,
   cleanupSubtitlePunctuation,
@@ -1560,6 +1562,7 @@ export default function App() {
   const [ttsLang, setTtsLang] = useState<string>('vi');
   const [ttsGender, setTtsGender] = useState<'all' | 'male' | 'female'>('all');
   const [ttsPresetId, setTtsPresetId] = useState<string>('female_soft');
+  const [ttsSyncMode, setTtsSyncMode] = useState<DubbingSyncMode>('fit');
   const [removeFillerWords, setRemoveFillerWords] = useState<boolean>(false);
   const [captionLanguage, setCaptionLanguage] = useState<string>('auto');
   const [captionEngineMode, setCaptionEngineMode] = useState<'auto' | 'local' | 'cloud' | 'live'>('auto');
@@ -4906,6 +4909,8 @@ export default function App() {
       const results = new Array<{
         mediaUrl: string;
         duration: number;
+        sourceDuration: number;
+        sourceIn: number;
         waveformPeaks: number[];
         speed: number;
       } | null>(selectedSubClips.length).fill(null);
@@ -4963,17 +4968,27 @@ export default function App() {
           continue;
         }
         const sub = selectedSubClips[i];
+        const nextSub = i + 1 < selectedSubClips.length ? selectedSubClips[i + 1] : null;
         const text = sub.subtitleText!.trim();
-        const { mediaUrl, duration, waveformPeaks, speed } = synth;
+        const { mediaUrl, duration: speechDur, sourceDuration, sourceIn, waveformPeaks } = synth;
+        const timing = computeDubbingClipTiming(
+          sub.startTime,
+          sub.duration,
+          nextSub ? nextSub.startTime : null,
+          speechDur,
+          ttsSyncMode
+        );
+        const clipDuration = timing.duration;
+        const clipSpeed = timing.speed;
 
         let assignedTrack = candidateAudioTracks.find((trIdx) => {
           const busyEnd = trackBusyEndMap.get(trIdx) ?? -1;
-          if (sub.startTime < busyEnd - 0.05) return false;
+          if (sub.startTime < busyEnd - 0.015) return false;
           return !existingNonTtsSpans.some(
             (s) =>
               s.trackIndex === trIdx &&
-              sub.startTime < s.end - 0.05 &&
-              sub.startTime + duration > s.start + 0.05
+              sub.startTime < s.end - 0.015 &&
+              sub.startTime + clipDuration > s.start + 0.015
           );
         });
         if (assignedTrack === undefined) {
@@ -4981,7 +4996,7 @@ export default function App() {
         }
         trackBusyEndMap.set(
           assignedTrack,
-          Math.max(trackBusyEndMap.get(assignedTrack) ?? 0, sub.startTime + duration)
+          Math.max(trackBusyEndMap.get(assignedTrack) ?? 0, sub.startTime + clipDuration)
         );
         if (assignedTrack !== 1) usedExtraTracks.add(assignedTrack);
 
@@ -4992,10 +5007,11 @@ export default function App() {
           mediaKind: 'audio',
           trackIndex: assignedTrack,
           startTime: sub.startTime,
-          duration,
-          sourceDuration: duration,
-          sourceIn: 0,
-          speed,
+          duration: clipDuration,
+          sourceDuration,
+          sourceIn,
+          speed: clipSpeed,
+          keepPitch: true,
           volume: 100,
           flipH: false,
           cropRatio: 1.0,
@@ -5347,7 +5363,7 @@ export default function App() {
     setInsertingAudioNoteId(sub.id);
     try {
       const detected = detectCueTtsLanguage(cleanText);
-      const { mediaUrl, duration, waveformPeaks, speed } = await synthesizeCaptionToAudioClip(
+      const { mediaUrl, duration, sourceDuration, sourceIn, waveformPeaks, speed } = await synthesizeCaptionToAudioClip(
         cleanText,
         detected.shortLang,
         ttsPresetId
@@ -5389,9 +5405,10 @@ export default function App() {
         trackIndex: assignedTrack,
         startTime: insertStartSec,
         duration,
-        sourceIn: 0,
-        sourceDuration: duration,
+        sourceIn,
+        sourceDuration,
         speed,
+        keepPitch: true,
         volume: 100,
         flipH: false,
         cropRatio: 1.0,
@@ -8700,6 +8717,8 @@ export default function App() {
           }}
           ttsPresetId={ttsPresetId}
           onChangeTtsPresetId={setTtsPresetId}
+          ttsSyncMode={ttsSyncMode}
+          onChangeTtsSyncMode={setTtsSyncMode}
           ttsPresets={TTS_VOICE_PRESETS}
           onRunBatchTts={handleRunBatchTts}
           onStopTts={handleStopBatchTts}
@@ -10709,6 +10728,15 @@ export default function App() {
                             </option>
                           ))}
                         </select>
+                        <select
+                          aria-label="Chế độ khớp tốc độ giọng đọc"
+                          value={ttsSyncMode}
+                          onChange={(e) => setTtsSyncMode(e.target.value as DubbingSyncMode)}
+                          className="w-full px-2 py-1 bg-[#141418] border border-[#32323C] rounded text-white text-[11px] outline-none"
+                        >
+                          <option value="fit">Khớp theo chữ & Không chồng câu (Tự chỉnh tốc độ)</option>
+                          <option value="natural">Tốc độ gốc (1.0x)</option>
+                        </select>
                         <div className="grid grid-cols-3 gap-1.5">
                           <button
                             type="button"
@@ -11660,6 +11688,15 @@ export default function App() {
                               ))}
                             </select>
                           </div>
+                          <select
+                            aria-label="Chế độ khớp thời lượng giọng đọc"
+                            value={ttsSyncMode}
+                            onChange={(e) => setTtsSyncMode(e.target.value as DubbingSyncMode)}
+                            className="w-full px-2 py-1 bg-[#141418] border border-[#32323C] rounded text-white text-[10px] outline-none"
+                          >
+                            <option value="fit">Khớp chữ &amp; Không chồng câu (Tự chỉnh tốc độ)</option>
+                            <option value="natural">Giữ tốc độ gốc (1.0x)</option>
+                          </select>
                           <div className="grid grid-cols-3 gap-1.5">
                             <button
                               type="button"

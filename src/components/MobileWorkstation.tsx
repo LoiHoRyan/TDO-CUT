@@ -186,6 +186,8 @@ export interface MobileWorkstationProps {
   onChangeTtsGender?: (g: 'all' | 'male' | 'female') => void;
   ttsPresetId?: string;
   onChangeTtsPresetId?: (id: string) => void;
+  ttsSyncMode?: 'fit' | 'natural';
+  onChangeTtsSyncMode?: (mode: 'fit' | 'natural') => void;
   ttsPresets?: Array<{ id: string; label: string; gender: 'male' | 'female' }>;
   onRunBatchTts?: () => void;
   onStopTts?: () => void;
@@ -306,6 +308,8 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
   onChangeTtsGender,
   ttsPresetId = 'female_soft',
   onChangeTtsPresetId,
+  ttsSyncMode = 'fit',
+  onChangeTtsSyncMode,
   ttsPresets = [],
   onRunBatchTts,
   onStopTts,
@@ -5120,6 +5124,17 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                         <option key={`m-vp-${p.id}`} value={p.id}>{p.label}</option>
                       ))}
                   </select>
+                  {onChangeTtsSyncMode && (
+                    <select
+                      aria-label="Chế độ khớp thời lượng giọng đọc"
+                      value={ttsSyncMode}
+                      onChange={(e) => onChangeTtsSyncMode(e.target.value as 'fit' | 'natural')}
+                      className={`w-full px-2 py-1.5 border rounded text-[11px] ${drawerInputSurfaceCls}`}
+                    >
+                      <option value="fit">Khớp theo chữ &amp; Không chồng câu (Tự chỉnh tốc độ)</option>
+                      <option value="natural">Tốc độ gốc (1.0x)</option>
+                    </select>
+                  )}
                   <div className="grid grid-cols-3 gap-2">
                     <button
                       type="button"

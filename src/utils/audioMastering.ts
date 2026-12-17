@@ -456,3 +456,80 @@ export function normalizePcmToTargetLufs(
     outputPeakDbfs: computePeakDbfs(limited),
   };
 }
+
+/**
+ * Pitch-preserving WSOLA time-stretch for mono Float32 PCM (`speed > 1` compresses duration, `< 1` expands).
+ */
+export function timeStretchChannelKeepPitch(
+  samples: Float32Array,
+  sampleRate: number,
+  speed: number
+): Float32Array {
+  const safeSpeed = Math.max(0.25, Math.min(4.0, Number.isFinite(speed) ? speed : 1.0));
+  if (samples.length === 0 || Math.abs(safeSpeed - 1.0) <= 0.02) {
+    return new Float32Array(samples);
+  }
+
+  const outLen = Math.max(1, Math.round(samples.length / safeSpeed));
+  const out = new Float32Array(outLen);
+  if (samples.length < 512) {
+    for (let i = 0; i < outLen; i++) {
+      const idx = Math.min(samples.length - 1, Math.floor(i * safeSpeed));
+      out[i] = samples[idx] ?? 0;
+    }
+    return out;
+  }
+
+  const winLen = Math.max(256, Math.min(4096, (Math.round(sampleRate * 0.042) & ~1) || 1024));
+  const hs = Math.floor(winLen / 2);
+  const hann = new Float32Array(winLen);
+  for (let i = 0; i < winLen; i++) {
+    hann[i] = 0.5 * (1 - Math.cos((2 * Math.PI * i) / winLen));
+  }
+
+  const norm = new Float32Array(outLen);
+  const searchRadius = Math.max(0, Math.min(Math.floor(hs * 0.4), Math.floor(winLen * 0.25)));
+  const corrStep = Math.max(1, Math.floor(hs / 96));
+
+  let prevNaturalPos = 0;
+  for (let outPos = 0; outPos < outLen; outPos += hs) {
+    const nominalIn = Math.min(
+      Math.max(0, samples.length - winLen),
+      Math.round(outPos * safeSpeed)
+    );
+    let bestPos = nominalIn;
+    if (outPos > 0 && searchRadius > 0 && prevNaturalPos + hs < samples.length) {
+      let bestScore = -Infinity;
+      const minCand = Math.max(0, nominalIn - searchRadius);
+      const maxCand = Math.min(samples.length - winLen, nominalIn + searchRadius);
+      for (let cand = minCand; cand <= maxCand; cand += 2) {
+        let dot = 0;
+        for (let j = 0; j < hs && cand + j < samples.length && prevNaturalPos + j < samples.length; j += corrStep) {
+          dot += samples[cand + j] * samples[prevNaturalPos + j];
+        }
+        if (dot > bestScore) {
+          bestScore = dot;
+          bestPos = cand;
+        }
+      }
+    }
+
+    for (let j = 0; j < winLen; j++) {
+      const dstIdx = outPos + j;
+      if (dstIdx >= outLen) break;
+      const srcIdx = bestPos + j;
+      const val = srcIdx < samples.length ? samples[srcIdx] : 0;
+      const w = hann[j];
+      out[dstIdx] += val * w;
+      norm[dstIdx] += w;
+    }
+    prevNaturalPos = bestPos + hs;
+  }
+
+  for (let i = 0; i < outLen; i++) {
+    if (norm[i] > 1e-6) {
+      out[i] /= norm[i];
+    }
+  }
+  return out;
+}

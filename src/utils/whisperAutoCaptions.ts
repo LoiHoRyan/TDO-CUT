@@ -1152,6 +1152,7 @@ async function balanceAndTranslateCaptionSegments(
     bridgeGapSec?: number;
     maxCjkChars?: number;
     preserveCueBoundaries?: boolean;
+    reharmonizeMultiChunkWithLlm?: boolean;
     signal?: AbortSignal;
     onProgress?: (pct: number, message: string) => void;
   } = {}
@@ -1171,6 +1172,51 @@ async function balanceAndTranslateCaptionSegments(
     for (let i = 0; i < grouped.length; i++) {
       if (!grouped[i].translatedText || !grouped[i].translatedText!.trim()) {
         missingIdxs.push(i);
+      }
+    }
+    if (options.reharmonizeMultiChunkWithLlm && grouped.length > 1) {
+      const hasLlmKey = pickAllCloudSttCredentials().length > 0 || (() => {
+        const v = loadAiVaultConfig();
+        return (['gemini', 'groq', 'openai', 'openrouter', 'anthropic'] as AiProviderId[]).some(
+          (p) => Boolean((v.keys[p] || '').trim())
+        );
+      })();
+      if (hasLlmKey) {
+        options.onProgress?.(98, `Đang rà soát ngữ cảnh & xưng hô toàn bài (${grouped.length} câu)...`);
+        try {
+          const harmonized = await translateSubtitlesBatch(
+            grouped.map((g) => g.text),
+            options.translateToLang,
+            options.sourceLang || 'auto',
+            (done, total) => {
+              const p = total > 0 ? Math.min(99, 96 + Math.round((done / total) * 3)) : 98;
+              options.onProgress?.(p, `Đang thống nhất ngữ cảnh & xưng hô (${done}/${total} câu)...`);
+            },
+            options.signal,
+            { preserveDialogueSequence: true, llmOnly: true }
+          );
+          if (options.signal?.aborted) {
+            throw new Error('CANCELLED_BY_USER');
+          }
+          if (harmonized.length === grouped.length) {
+            let appliedCount = 0;
+            for (let i = 0; i < grouped.length; i++) {
+              const candidate = String(harmonized[i] || '').trim();
+              if (candidate && candidate !== grouped[i].text.trim()) {
+                grouped[i] = { ...grouped[i], translatedText: candidate };
+                appliedCount++;
+              }
+            }
+            if (appliedCount > 0) {
+              missingIdxs.length = 0;
+            }
+          }
+        } catch (err) {
+          if (options.signal?.aborted || (err instanceof Error && err.message === 'CANCELLED_BY_USER')) {
+            throw err;
+          }
+          // Keep existing per-chunk translations if harmonization step fails
+        }
       }
     }
     if (missingIdxs.length > 0) {
@@ -1531,6 +1577,60 @@ export function splitAudioAtSilenceBoundaries(
       }
       cursor = splitSample;
     }
+  }
+
+  return slices;
+}
+
+export function sliceAudioAtNaturalPauses(
+  audio16k: Float32Array,
+  minChunkSec: number = 14,
+  targetChunkSec: number = 20,
+  maxChunkSec: number = 26,
+  sampleRate: number = 16000
+): Array<{ startSample: number; endSample: number }> {
+  if (audio16k.length === 0) return [];
+  const maxSamples = Math.max(sampleRate, Math.round(maxChunkSec * sampleRate));
+  if (audio16k.length <= maxSamples) {
+    return [{ startSample: 0, endSample: audio16k.length }];
+  }
+
+  const minSamples = Math.max(sampleRate, Math.round(minChunkSec * sampleRate));
+  const targetSamples = Math.max(minSamples, Math.round(targetChunkSec * sampleRate));
+  const winSamples = Math.max(160, Math.round(0.04 * sampleRate)); // 40ms valley scan
+  const slices: Array<{ startSample: number; endSample: number }> = [];
+
+  let cursor = 0;
+  while (cursor < audio16k.length) {
+    const remaining = audio16k.length - cursor;
+    if (remaining <= maxSamples) {
+      slices.push({ startSample: cursor, endSample: audio16k.length });
+      break;
+    }
+
+    const scanStart = Math.min(audio16k.length - winSamples, cursor + minSamples);
+    const scanEnd = Math.min(audio16k.length - winSamples, cursor + maxSamples);
+    let bestEnd = Math.min(audio16k.length, cursor + targetSamples);
+    let bestScore = Infinity;
+
+    for (let pos = scanStart; pos <= scanEnd; pos += winSamples) {
+      let winPeak = 0;
+      for (let s = pos; s < pos + winSamples && s < audio16k.length; s += 8) {
+        const a = Math.abs(audio16k[s]);
+        if (a > winPeak) winPeak = a;
+      }
+      // Small bias toward targetChunkSec when multiple pure pauses exist
+      const distPenalty = (Math.abs(pos - (cursor + targetSamples)) / sampleRate) * 0.002;
+      const score = winPeak + distPenalty;
+      if (score < bestScore) {
+        bestScore = score;
+        bestEnd = pos + Math.floor(winSamples / 2);
+      }
+    }
+
+    const clampedEnd = Math.max(cursor + sampleRate, Math.min(audio16k.length, bestEnd));
+    slices.push({ startSample: cursor, endSample: clampedEnd });
+    cursor = clampedEnd;
   }
 
   return slices;
@@ -1952,7 +2052,7 @@ async function transcribeChunkWithGeminiLive(
     language && language !== 'auto' ? language.toLowerCase().split('-')[0].trim() : '';
   const langIso = primaryLang.length === 2 ? primaryLang : '';
   const targetLangHint = translateToLang
-    ? `Also include "translatedText" translated accurately into natural ${translateToLang} matching full conversational context.`
+    ? `Also include "translatedText" translated into natural colloquial spoken ${translateToLang} matching speaker roles and consistent pronouns (never literal word-by-word translation).`
     : '';
   const systemText = [
     'CRITICAL: You are a silent verbatim speech-to-text subtitle engine. NEVER reply conversationally, NEVER chat, and NEVER comment on the audio.',
@@ -2002,14 +2102,19 @@ async function transcribeChunkWithGeminiDirect(
   primaryModel: string,
   language?: string,
   translateToLang?: string,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  priorContextLines?: string[]
 ): Promise<{ segments: TranscribedSubtitleSegment[]; model: string }> {
   const primaryLang =
     language && language !== 'auto' ? language.toLowerCase().split('-')[0].trim() : '';
   const langIso = primaryLang.length === 2 ? primaryLang : '';
   const targetLangHint = translateToLang
-    ? `Also include "translatedText" translated accurately into natural ${translateToLang} matching full conversational context.`
+    ? `Also include "translatedText" translated into natural colloquial spoken ${translateToLang} matching speaker roles and consistent pronouns (avoid literal word-by-word translation).`
     : '';
+  const continuityHint =
+    priorContextLines && priorContextLines.length > 0
+      ? `Prior spoken lines immediately before this audio slice (DO NOT re-transcribe them; use ONLY to preserve speaker names, tone, and consistent pronouns): ${priorContextLines.join(' | ')}`
+      : '';
   const promptText = [
     'Transcribe EVERY spoken word verbatim in the attached audio clip with exact phrase timestamps.',
     'Align "startTime" strictly to the exact moment the first syllable of each phrase begins (never include leading silence and never pull words from the next spoken sentence earlier).',
@@ -2017,6 +2122,7 @@ async function transcribeChunkWithGeminiDirect(
     langIso
       ? `The primary spoken language ISO code is "${langIso}". Do not omit fast speech or sentences.`
       : '',
+    continuityHint,
     targetLangHint,
     'Return ONLY a raw JSON array (no markdown fences) where every element has: {"startTime": number, "duration": number, "text": string' +
       (translateToLang ? ', "translatedText": string' : '') +
@@ -2087,9 +2193,12 @@ export async function transcribeAudioSmart(
           // Only use conversational Live WebSocket when user explicitly chose the Live API tab;
           // Auto & Cloud REST prefer deterministic Speech-to-JSON REST (3.1 Flash Lite / working REST) for high transcription/translation accuracy, rescuing to Live on 429/timeout.
           const isExplicitLiveMode = engineMode === 'live';
-          const CLOUD_CHUNK_SEC = isExplicitLiveMode ? 14 : cred?.provider === 'gemini' ? 16 : 35;
-          const chunkSamples = CLOUD_CHUNK_SEC * 16000;
-          const totalChunks = Math.max(1, Math.ceil(audio16k.length / chunkSamples));
+          const cloudAudioChunks = isExplicitLiveMode
+            ? sliceAudioAtNaturalPauses(audio16k, 10, 14, 18, 16000)
+            : cred?.provider === 'gemini'
+            ? sliceAudioAtNaturalPauses(audio16k, 14, 20, 26, 16000)
+            : sliceAudioAtNaturalPauses(audio16k, 24, 32, 40, 16000);
+          const totalChunks = Math.max(1, cloudAudioChunks.length);
           const allSegs: TranscribedSubtitleSegment[] = [];
           const vaultSnapshot = cred?.provider === 'gemini' ? loadAiVaultConfig() : null;
           const discoveredRestModels = Array.isArray(vaultSnapshot?.discoveredGeminiModels)
@@ -2133,12 +2242,21 @@ export async function transcribeAudioSmart(
             : verifiedWorkingGemini || cred?.model || '';
           let preferDirectGemini = false;
           let lastNonFatalLiveError = '';
+          let trailingContextLines: string[] = [];
 
-          for (let ci = 0; ci < totalChunks; ci++) {
+          for (let ci = 0; ci < cloudAudioChunks.length; ci++) {
             if (signal?.aborted) throw new Error('CANCELLED_BY_USER');
-            const s0 = ci * chunkSamples;
-            const s1 = Math.min(audio16k.length, s0 + chunkSamples);
+            const { startSample: s0, endSample: s1 } = cloudAudioChunks[ci];
             const pcmSlice = audio16k.subarray(s0, s1);
+            let slicePeak = 0;
+            for (let si = 0; si < pcmSlice.length; si += 32) {
+              const amp = Math.abs(pcmSlice[si]);
+              if (amp > slicePeak) {
+                slicePeak = amp;
+                if (slicePeak >= 0.0005) break;
+              }
+            }
+            if (slicePeak < 0.0005) continue;
             const pct = Math.min(94, 30 + Math.round(((ci + 0.5) / totalChunks) * 62));
             onProgress?.(
               pct,
@@ -2235,7 +2353,8 @@ export async function transcribeAudioSmart(
                     activeModel || cred.model,
                     language,
                     translateToLang,
-                    signal
+                    signal,
+                    trailingContextLines
                   );
                   chunkRawSegments = directRes.segments;
                   activeModel = directRes.model;
@@ -2261,15 +2380,21 @@ export async function transcribeAudioSmart(
             }
 
             const offsetSec = startTimeOffset + s0 / 16000;
+            const chunkTexts: string[] = [];
             for (const seg of chunkRawSegments || []) {
+              const segText = String(seg.text || '').trim();
+              if (segText) chunkTexts.push(segText);
               allSegs.push({
-                text: String(seg.text || '').trim(),
+                text: segText,
                 ...(typeof seg.translatedText === 'string' && seg.translatedText.trim()
                   ? { translatedText: seg.translatedText.trim() }
                   : {}),
                 startTime: Number((offsetSec + Math.max(0, Number(seg.startTime) || 0)).toFixed(2)),
                 duration: Number(Math.max(0.4, Number(seg.duration) || 1.8).toFixed(2)),
               });
+            }
+            if (chunkTexts.length > 0) {
+              trailingContextLines = chunkTexts.slice(-3);
             }
           }
 
@@ -2282,6 +2407,8 @@ export async function transcribeAudioSmart(
             maxCjkChars: bilingual ? 22 : 16,
             bridgeGapSec: 0,
             preserveCueBoundaries: true,
+            reharmonizeMultiChunkWithLlm: totalChunks > 1,
+            signal,
             onProgress,
           });
           const rawFinalSegs =
@@ -2710,12 +2837,18 @@ export function clearTranslationCache(): void {
   subtitleTranslationCache.clear();
 }
 
+export interface TranslateBatchOptions {
+  preserveDialogueSequence?: boolean;
+  llmOnly?: boolean;
+}
+
 export async function translateSubtitlesBatch(
   lines: string[],
   targetLangCode: string = 'vi',
   sourceLangCode: string = 'auto',
   onProgress?: (done: number, total: number) => void,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  options: TranslateBatchOptions = {}
 ): Promise<string[]> {
   if (signal?.aborted) {
     throw new Error('CANCELLED_BY_USER');
@@ -2723,8 +2856,9 @@ export async function translateSubtitlesBatch(
   if (lines.length === 0) return [];
   const tl = targetLangCode === 'auto' ? 'vi' : toGoogleTranslateCode(targetLangCode);
   const sl = toGoogleTranslateCode(sourceLangCode);
+  const preserveSeq = Boolean(options.preserveDialogueSequence);
 
-  // Normalize inter-CJK spacing & deduplicate identical strings before hitting any translation tier
+  // Normalize inter-CJK spacing & (unless harmonizing full sequence) deduplicate cached lines
   const normalizedLines = lines.map((l) =>
     normalizeCjkSpacing(String(l || '')).replace(/\s+/g, ' ').trim()
   );
@@ -2735,6 +2869,11 @@ export async function translateSubtitlesBatch(
   for (let i = 0; i < normalizedLines.length; i++) {
     const norm = normalizedLines[i];
     if (!norm) continue;
+    if (preserveSeq) {
+      lineToUniqueIdx[i] = uniqueLines.length;
+      uniqueLines.push(norm);
+      continue;
+    }
     const cacheKey = `${sl}->${tl}::${norm}`;
     if (subtitleTranslationCache.has(cacheKey)) continue;
     let uIdx = uniqueIdxByNorm.get(norm);
@@ -2787,10 +2926,11 @@ export async function translateSubtitlesBatch(
         ? normalizeGeminiCaptionModelId(vault.models?.gemini) || DEFAULT_GEMINI_CAPTION_MODEL
         : (vault.models?.[llmProvider] || '').trim() || providerMeta?.defaultModel || 'gpt-4o-mini';
 
-    const LLM_BATCH = 24;
+    const LLM_BATCH = preserveSeq ? 80 : 36;
     let llmSucceeded = true;
     const uniqueTranslated = new Array<string>(uniqueLines.length).fill('');
     let activeGeminiModel = effectiveModel;
+    let continuityPairs: string[] = [];
 
     for (let start = 0; start < uniqueLines.length; start += LLM_BATCH) {
       if (signal?.aborted) {
@@ -2800,8 +2940,17 @@ export async function translateSubtitlesBatch(
       onProgress?.(Math.min(lines.length, start), lines.length);
       try {
         const numbered = slice.map((t, i) => `${i}: ${t}`).join('\n');
-        const systemPrompt =
-          `Translate the following sequential video subtitle lines from ${sl === 'auto' ? 'the spoken language' : sl} into natural ${tl}. Keep context continuous across neighboring lines. Return ONLY a JSON array of ${slice.length} translated strings in exact order.`;
+        const continuityNote =
+          continuityPairs.length > 0
+            ? `\nPrevious translated dialogue continuity (MUST preserve the exact same speaker pronouns/relationships):\n${continuityPairs.join('\n')}`
+            : '';
+        const systemPrompt = [
+          `You are a professional video subtitle & dubbing translator translating sequential dialogue from ${sl === 'auto' ? 'the spoken language' : sl} into natural everyday spoken ${tl}.`,
+          'Rules:',
+          '1. Read ALL lines first to infer exact speaker roles and relationships (e.g. parent-child -> con/mẹ/bố, siblings/couples -> anh/em, friends -> cậu/tớ or mày/tao or mình/bạn depending on tone). Keep pronouns 100% consistent across every single line — NEVER switch abruptly to robotic tôi/bạn.',
+          '2. Translate colloquial idioms, humor, and implicit subjects naturally in spoken tone rather than stiff word-by-word literal translation.',
+          '3. Return ONLY a JSON array of exact length ' + slice.length + ' containing the translated strings in exact order.' + continuityNote,
+        ].join('\n');
         let translatedArr: string[] | null = null;
 
         if (llmProvider === 'gemini') {
@@ -2899,6 +3048,12 @@ export async function translateSubtitlesBatch(
         translatedArr.forEach((tr, idx) => {
           uniqueTranslated[start + idx] = tr || slice[idx];
         });
+        continuityPairs = slice
+          .slice(-6)
+          .map((src, idx) => {
+            const trVal = uniqueTranslated[start + Math.max(0, slice.length - 6) + idx] || src;
+            return `- ${src} => ${trVal}`;
+          });
       } catch (err) {
         if (signal?.aborted || (err instanceof Error && err.message === 'CANCELLED_BY_USER')) {
           throw err;
@@ -2908,10 +3063,22 @@ export async function translateSubtitlesBatch(
       }
     }
     if (llmSucceeded) {
+      if (preserveSeq) {
+        onProgress?.(lines.length, lines.length);
+        return normalizedLines.map((norm, i) => {
+          if (!norm) return lines[i] || '';
+          const uIdx = lineToUniqueIdx[i];
+          return uIdx >= 0 ? uniqueTranslated[uIdx] || norm : norm;
+        });
+      }
       uniqueLines.forEach((srcNorm, idx) => storeCache(srcNorm, uniqueTranslated[idx]));
       onProgress?.(lines.length, lines.length);
       return buildOutput();
     }
+  }
+
+  if (options.llmOnly) {
+    return lines;
   }
 
   // 2. Try server-side Vercel/Express /api/translate proxy (only unique lines sent)

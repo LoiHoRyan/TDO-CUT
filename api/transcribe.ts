@@ -93,7 +93,7 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
       let primaryError = '';
 
       const targetLangHint = translateToLang
-        ? `Also include "translatedText" translated accurately into natural ${translateToLang} matching full conversational context.`
+        ? `Also include "translatedText" translated into natural colloquial spoken ${translateToLang} matching speaker roles and consistent pronouns across the whole clip (never literal word-by-word translation).`
         : '';
       const promptText = [
         'Transcribe EVERY spoken word verbatim in the attached audio clip with accurate timestamps.',

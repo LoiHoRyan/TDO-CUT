@@ -29,6 +29,7 @@ import {
   synthesizeCaptionToAudioClip,
   detectTtsActiveSpeechBounds,
   computeDubbingClipTiming,
+  sliceAudioAtNaturalPauses,
 } from './whisperAutoCaptions.ts';
 import { createDefaultClip } from './timelineEngine.ts';
 
@@ -1250,4 +1251,117 @@ test('detectTtsActiveSpeechBounds trims leading/trailing silence and computeDubb
   const natural = computeDubbingClipTiming(10.0, 1.4, 11.6, 2.8, 'natural');
   assert.equal(natural.speed, 1.0);
   assert.equal(natural.duration, 2.8);
+});
+
+test('sliceAudioAtNaturalPauses cuts between sentences at quiet pauses instead of rigid mid-word intervals', () => {
+  const sr = 16000;
+  const totalSec = 36;
+  const pcm = new Float32Array(sr * totalSec);
+  for (let i = 0; i < pcm.length; i++) {
+    pcm[i] = Math.sin(i * 0.15) * 0.35;
+  }
+  // Carve a real silent pause window from 17.2s to 17.7s (center ~17.45s inside [14s..26s])
+  pcm.fill(0, Math.floor(17.2 * sr), Math.floor(17.7 * sr));
+
+  const slices = sliceAudioAtNaturalPauses(pcm, 14, 20, 26, sr);
+  assert.equal(slices.length, 2);
+  const splitSec = slices[0].endSample / sr;
+  assert.ok(splitSec >= 17.2 && splitSec <= 17.7, `Expected cut inside 17.2..17.7s silence valley, got ${splitSec}s`);
+  assert.equal(slices[1].startSample, slices[0].endSample);
+  assert.equal(slices[1].endSample, pcm.length);
+});
+
+test('transcribeAudioSmart harmonizes bilingual pronouns sequentially across multi-chunk videos', async () => {
+  const origFetch = globalThis.fetch;
+  const origDesc = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  const store: Record<string, string> = {
+    tdo_cut_ai_vault_v1: JSON.stringify({
+      activeProvider: 'gemini',
+      keys: { gemini: 'AIza-fake-gemini-key' },
+      models: { gemini: 'gemini-3.1-flash-lite' },
+      workingModels: { gemini: 'gemini-3.1-flash-lite' },
+    }),
+  };
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    value: {
+      getItem: (k: string) => store[k] ?? null,
+      setItem: (k: string, v: string) => {
+        store[k] = v;
+      },
+      removeItem: (k: string) => {
+        delete store[k];
+      },
+    },
+  });
+
+  let audioChunkCalls = 0;
+  let harmonizeBatchCallPrompt = '';
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    if (url.includes('/api/transcribe') && (!init?.method || init.method === 'GET')) {
+      return new Response(JSON.stringify({ ok: false }), { status: 404 });
+    }
+    if (url.includes('/api/transcribe') && init?.method === 'POST') {
+      return new Response(JSON.stringify({ ok: false }), { status: 404 });
+    }
+    if (url.includes('generativelanguage.googleapis.com') && url.includes(':generateContent')) {
+      const parsedBody = JSON.parse(String(init?.body || '{}'));
+      const parts = parsedBody?.contents?.[0]?.parts || [];
+      const hasInlineAudio = parts.some((p: any) => Boolean(p.inlineData));
+      if (hasInlineAudio) {
+        audioChunkCalls += 1;
+        const segments =
+          audioChunkCalls === 1
+            ? [{ startTime: 0.2, duration: 1.5, text: '妈妈买什么', translatedText: 'Mẹ mua gì thế' }]
+            : [{ startTime: 0.3, duration: 1.6, text: '你不要笑', translatedText: 'Bạn đừng cười' }];
+        return new Response(
+          JSON.stringify({ candidates: [{ content: { parts: [{ text: JSON.stringify(segments) }] } }] }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      // Step 2 full-dialogue harmonization batch
+      harmonizeBatchCallPrompt = String(parts[0]?.text || '');
+      return new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              content: {
+                parts: [{ text: JSON.stringify(['Mẹ mua gì thế ạ?', 'Mẹ đừng cười con nữa!']) }],
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    return new Response(JSON.stringify({ error: { message: 'Not found' } }), { status: 404 });
+  }) as typeof fetch;
+
+  try {
+    // 32s audio -> forces 2 pause-sliced chunks cleanly
+    const sr = 16000;
+    const pcm = new Float32Array(sr * 32);
+    for (let i = 0; i < pcm.length; i++) pcm[i] = Math.sin(i * 0.12) * 0.3;
+    pcm.fill(0, Math.floor(17.5 * sr), Math.floor(18.0 * sr));
+
+    const res = await transcribeAudioSmart(pcm, 0, {
+      language: 'zh',
+      engineMode: 'cloud',
+      bilingual: true,
+      translateToLang: 'vi',
+    });
+    assert.equal(audioChunkCalls, 2);
+    assert.equal(res.segments.length, 2);
+    assert.ok(harmonizeBatchCallPrompt.includes('pronouns'), 'Expected pronoun-consistency system instructions');
+    assert.equal(res.segments[0].translatedText, 'Mẹ mua gì thế ạ?');
+    assert.equal(res.segments[1].translatedText, 'Mẹ đừng cười con nữa!');
+  } finally {
+    globalThis.fetch = origFetch;
+    if (origDesc) {
+      Object.defineProperty(globalThis, 'localStorage', origDesc);
+    } else {
+      delete (globalThis as any).localStorage;
+    }
+  }
 });

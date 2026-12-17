@@ -25,6 +25,7 @@ export interface TimelineDragPayload {
   motifConfig?: MotifConfig;
   name: string;
   duration?: number;
+  sourceDuration?: number;
   mediaType?: 'video' | 'audio' | 'folder';
   mediaKind?: 'video' | 'audio' | 'image';
   sfxPresetId?: string;
@@ -434,6 +435,7 @@ export interface TimelineClip {
   disabled?: boolean;
   // Motif (Code-as-Video frame-accurate dynamic overlay)
   motifConfig?: MotifConfig;
+  metadata?: Record<string, any>;
 }
 
 export type MotifPresetId =
@@ -527,6 +529,7 @@ export interface SubProjectItem {
   durationSec?: number;
   aspectRatio: '16:9' | '9:16' | '1:1' | '4:3' | '21:9' | string;
   clips: TimelineClip[];
+  metadata?: Record<string, any>;
   isDeletedInTrash?: boolean;
 }
 
@@ -988,6 +991,7 @@ export function extractAudioFromVideoClip(
       startTime: target.startTime,
       duration: target.duration,
     }),
+    sourceDuration: target.sourceDuration ?? target.duration + (target.sourceIn || 0),
     sourceIn: target.sourceIn,
     volume: target.volume,
     mediaUrl: target.mediaUrl,

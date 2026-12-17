@@ -1170,3 +1170,22 @@ test('balanceCaptionSegments with preserveCueBoundaries keeps future words out o
   assert.equal(preserved[1].text, '买什么？');
   assert.equal(preserved[1].startTime, 1.9);
 });
+
+test('extractTimelineAudio16kHzMono, transcribeAudioWithWhisper, and translateSubtitlesBatch abort immediately on signal', async () => {
+  const { extractTimelineAudio16kHzMono, transcribeAudioWithWhisper, translateSubtitlesBatch } = await import('./whisperAutoCaptions.ts');
+  const ctrl = new AbortController();
+  ctrl.abort();
+
+  await assert.rejects(
+    () => extractTimelineAudio16kHzMono([], undefined, ctrl.signal),
+    /CANCELLED_BY_USER/
+  );
+  await assert.rejects(
+    () => transcribeAudioWithWhisper(new Float32Array(1600), 0, { signal: ctrl.signal }),
+    /CANCELLED_BY_USER/
+  );
+  await assert.rejects(
+    () => translateSubtitlesBatch(['Hello'], 'vi', 'en', undefined, ctrl.signal),
+    /CANCELLED_BY_USER/
+  );
+});

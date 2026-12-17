@@ -237,8 +237,12 @@ let cachedModelId: string | null = null;
 
 export async function extractTimelineAudio16kHzMono(
   clips: TimelineClip[],
-  onProgress?: (pct: number, message: string) => void
+  onProgress?: (pct: number, message: string) => void,
+  signal?: AbortSignal
 ): Promise<{ audio: Float32Array; startTimeOffset: number; durationSec: number }> {
+  if (signal?.aborted) {
+    throw new Error('CANCELLED_BY_USER');
+  }
   const activeAudioClips = clips.filter(
     (c) =>
       !c.disabled &&
@@ -276,16 +280,22 @@ export async function extractTimelineAudio16kHzMono(
   let scheduledCount = 0;
 
   for (let i = 0; i < activeAudioClips.length; i++) {
+    if (signal?.aborted) {
+      throw new Error('CANCELLED_BY_USER');
+    }
     const clip = activeAudioClips[i];
     if (!clip.mediaUrl) continue;
 
     let decoded = decodedCache.get(clip.mediaUrl);
     if (decoded === undefined) {
       try {
-        const resp = await fetch(clip.mediaUrl);
+        const resp = await fetch(clip.mediaUrl, signal ? { signal } : undefined);
         const ab = await resp.arrayBuffer();
         decoded = await offlineCtx.decodeAudioData(ab);
-      } catch {
+      } catch (err) {
+        if (signal?.aborted) {
+          throw new Error('CANCELLED_BY_USER');
+        }
         decoded = null;
       }
       decodedCache.set(clip.mediaUrl, decoded);
@@ -320,6 +330,9 @@ export async function extractTimelineAudio16kHzMono(
   }
 
   const rendered = await offlineCtx.startRendering();
+  if (signal?.aborted) {
+    throw new Error('CANCELLED_BY_USER');
+  }
   const channelData = rendered.getChannelData(0);
 
   let peak = 0;
@@ -1139,9 +1152,13 @@ async function balanceAndTranslateCaptionSegments(
     bridgeGapSec?: number;
     maxCjkChars?: number;
     preserveCueBoundaries?: boolean;
+    signal?: AbortSignal;
     onProgress?: (pct: number, message: string) => void;
   } = {}
 ): Promise<TranscribedSubtitleSegment[]> {
+  if (options.signal?.aborted) {
+    throw new Error('CANCELLED_BY_USER');
+  }
   const maxWords = Math.max(4, options.maxWordsPerCue ?? 9);
   const maxCjk = Math.max(10, options.maxCjkChars ?? 16);
   const deduped = dedupeBoundarySegments(rawSegments);
@@ -1166,15 +1183,22 @@ async function balanceAndTranslateCaptionSegments(
           (done, total) => {
             const p = total > 0 ? Math.min(99, 96 + Math.round((done / total) * 3)) : 98;
             options.onProgress?.(p, `Đang dịch song ngữ (${done}/${total} câu)...`);
-          }
+          },
+          options.signal
         );
+        if (options.signal?.aborted) {
+          throw new Error('CANCELLED_BY_USER');
+        }
         missingIdxs.forEach((segIdx, pos) => {
           const tr = String(translated[pos] || '').trim();
           if (tr) {
             grouped[segIdx] = { ...grouped[segIdx], translatedText: tr };
           }
         });
-      } catch {
+      } catch (err) {
+        if (options.signal?.aborted || (err instanceof Error && err.message === 'CANCELLED_BY_USER')) {
+          throw err;
+        }
         // App.tsx will still run fallback translation if any translatedText is missing
       }
     }
@@ -2411,8 +2435,12 @@ export async function transcribeAudioWithWhisper(
     whisperModelSize = 'auto',
     bilingual = false,
     translateToLang,
+    signal,
     onProgress,
   } = options;
+  if (signal?.aborted) {
+    throw new Error('CANCELLED_BY_USER');
+  }
 
   let highestPct = 0;
   const emitProgress = (pct: number, msg: string) => {
@@ -2462,6 +2490,9 @@ export async function transcribeAudioWithWhisper(
   let lastSliceError: unknown = null;
 
   for (let cIdx = 0; cIdx < speechSlices.length; cIdx++) {
+    if (signal?.aborted) {
+      throw new Error('CANCELLED_BY_USER');
+    }
     const spSlice = speechSlices[cIdx];
     const slice = audio16k.subarray(spSlice.startSample, spSlice.endSample);
     const sliceDurSec = slice.length / 16000;
@@ -2604,6 +2635,9 @@ export async function transcribeAudioWithWhisper(
     throw lastSliceError;
   }
 
+  if (signal?.aborted) {
+    throw new Error('CANCELLED_BY_USER');
+  }
   emitProgress(97, 'Đang tối ưu ngắt câu & đồng bộ lời nói...');
   const balanced = await balanceAndTranslateCaptionSegments(segments, {
     bilingual,
@@ -2611,6 +2645,7 @@ export async function transcribeAudioWithWhisper(
     sourceLang: language,
     maxWordsPerCue: bilingual ? 12 : 9,
     maxCjkChars: bilingual ? 22 : 16,
+    signal,
     onProgress: emitProgress,
   });
   emitProgress(99, 'Đang đồng bộ phụ đề lên Timeline...');
@@ -2679,8 +2714,12 @@ export async function translateSubtitlesBatch(
   lines: string[],
   targetLangCode: string = 'vi',
   sourceLangCode: string = 'auto',
-  onProgress?: (done: number, total: number) => void
+  onProgress?: (done: number, total: number) => void,
+  signal?: AbortSignal
 ): Promise<string[]> {
+  if (signal?.aborted) {
+    throw new Error('CANCELLED_BY_USER');
+  }
   if (lines.length === 0) return [];
   const tl = targetLangCode === 'auto' ? 'vi' : toGoogleTranslateCode(targetLangCode);
   const sl = toGoogleTranslateCode(sourceLangCode);
@@ -2754,6 +2793,9 @@ export async function translateSubtitlesBatch(
     let activeGeminiModel = effectiveModel;
 
     for (let start = 0; start < uniqueLines.length; start += LLM_BATCH) {
+      if (signal?.aborted) {
+        throw new Error('CANCELLED_BY_USER');
+      }
       const slice = uniqueLines.slice(start, start + LLM_BATCH);
       onProgress?.(Math.min(lines.length, start), lines.length);
       try {
@@ -2770,7 +2812,11 @@ export async function translateSubtitlesBatch(
               systemInstruction: systemPrompt,
               userPrompt: numbered,
               timeoutMs: 18000,
+              signal,
             });
+            if (signal?.aborted) {
+              throw new Error('CANCELLED_BY_USER');
+            }
             if (liveTx.ok && liveTx.text) {
               const jsonMatch = liveTx.text.match(/\[[\s\S]*\]/);
               if (jsonMatch) {
@@ -2797,6 +2843,7 @@ export async function translateSubtitlesBatch(
               primaryModel: restTranslatePrimary,
               timeoutMs: 20000,
               probeTimeoutMs: 6000,
+              signal,
               body: {
                 contents: [{ role: 'user', parts: [{ text: `${systemPrompt}\n\n${numbered}` }] }],
                 generationConfig: { temperature: 0.15, responseMimeType: 'application/json' },
@@ -2812,31 +2859,39 @@ export async function translateSubtitlesBatch(
             }
           }
         } else {
-          const pResp = await fetch('/api/ai-proxy', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              provider: llmProvider,
-              apiKey: effectiveKey,
-              model: effectiveModel,
-              ...(llmProvider === 'custom' && vault.customBaseUrl
-                ? { baseUrl: vault.customBaseUrl }
-                : {}),
-              systemPrompt,
-              userPrompt: numbered,
-            }),
-            signal: AbortSignal.timeout(20000),
-          });
-          const pj: any = await pResp.json().catch(() => null);
-          if (pResp.ok && pj?.ok !== false) {
-            const raw = String(pj?.text || '[]').replace(/```json|```/gi, '').trim();
-            const parsed = JSON.parse(raw);
-            if (Array.isArray(parsed) && parsed.length === slice.length) {
-              translatedArr = parsed.map((x: any) => String(x || '').trim());
+          const proxySig = createCombinedAbortSignal(20000, signal);
+          try {
+            const pResp = await fetch('/api/ai-proxy', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                provider: llmProvider,
+                apiKey: effectiveKey,
+                model: effectiveModel,
+                ...(llmProvider === 'custom' && vault.customBaseUrl
+                  ? { baseUrl: vault.customBaseUrl }
+                  : {}),
+                systemPrompt,
+                userPrompt: numbered,
+              }),
+              signal: proxySig.signal,
+            });
+            const pj: any = await pResp.json().catch(() => null);
+            if (pResp.ok && pj?.ok !== false) {
+              const raw = String(pj?.text || '[]').replace(/```json|```/gi, '').trim();
+              const parsed = JSON.parse(raw);
+              if (Array.isArray(parsed) && parsed.length === slice.length) {
+                translatedArr = parsed.map((x: any) => String(x || '').trim());
+              }
             }
+          } finally {
+            proxySig.cleanup();
           }
         }
 
+        if (signal?.aborted) {
+          throw new Error('CANCELLED_BY_USER');
+        }
         if (!translatedArr) {
           llmSucceeded = false;
           break;
@@ -2844,7 +2899,10 @@ export async function translateSubtitlesBatch(
         translatedArr.forEach((tr, idx) => {
           uniqueTranslated[start + idx] = tr || slice[idx];
         });
-      } catch {
+      } catch (err) {
+        if (signal?.aborted || (err instanceof Error && err.message === 'CANCELLED_BY_USER')) {
+          throw err;
+        }
         llmSucceeded = false;
         break;
       }
@@ -2857,6 +2915,7 @@ export async function translateSubtitlesBatch(
   }
 
   // 2. Try server-side Vercel/Express /api/translate proxy (only unique lines sent)
+  const srvSig = createCombinedAbortSignal(18000, signal);
   try {
     const srvResp = await fetch('/api/translate', {
       method: 'POST',
@@ -2866,7 +2925,7 @@ export async function translateSubtitlesBatch(
         sourceLang: sl,
         targetLang: tl,
       }),
-      signal: AbortSignal.timeout(18000),
+      signal: srvSig.signal,
     });
     const srvJson: any = await srvResp.json().catch(() => null);
     if (
@@ -2881,13 +2940,21 @@ export async function translateSubtitlesBatch(
       onProgress?.(lines.length, lines.length);
       return buildOutput();
     }
-  } catch {
+  } catch (err) {
+    if (signal?.aborted || (err instanceof Error && err.message === 'CANCELLED_BY_USER')) {
+      throw err;
+    }
     // Fall back to direct browser GTX/MyMemory below
+  } finally {
+    srvSig.cleanup();
   }
 
   // 3. Direct per-sentence concurrent translation (unique lines only, cached across duplicates)
   const DIRECT_CONCURRENCY = 4;
   for (let start = 0; start < uniqueLines.length; start += DIRECT_CONCURRENCY) {
+    if (signal?.aborted) {
+      throw new Error('CANCELLED_BY_USER');
+    }
     const slice = uniqueLines.slice(start, start + DIRECT_CONCURRENCY);
     onProgress?.(Math.min(lines.length, Math.round((start / uniqueLines.length) * lines.length)), lines.length);
     const chunkTranslated = await Promise.all(

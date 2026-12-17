@@ -1359,8 +1359,10 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
 
     const isExportPlaying = vid.dataset.exportPlaying === 'true';
     if ((isPlaying || isExportPlaying) && !isFrozen) {
-      // During continuous RAF playback, guard against seek-snap stutters; only snap immediately on user scrub jumps.
-      const driftTolerance = isDiscontinuousSeek ? 0.12 : Math.max(2.0, effectiveRate * 1.25);
+      // During continuous RAF playback, tighten drift tolerance to prevent >350ms A/V lip-sync drift.
+      const driftTolerance = isDiscontinuousSeek
+        ? 0.1
+        : Math.min(0.45, Math.max(0.28, effectiveRate * 0.35));
       if (!vid.seeking && Math.abs(vid.currentTime - targetOffset) > driftTolerance) {
         mainScrubControllerRef.current.clear();
         try {
@@ -2574,7 +2576,27 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
       if (ovFilter) ctx.filter = ovFilter;
       ctx.scale(activeOverlayClip.flipH ? -1 : 1, activeOverlayClip.flipV ? -1 : 1);
 
-      if (hasPipVideoFrame && pipVid) {
+      const pipRawSource = hasPipVideoFrame && pipVid ? pipVid : pipImg;
+      let pipCutoutCanvas: HTMLCanvasElement | null = null;
+      if (
+        activeOverlayClip.autoCutout &&
+        pipRawSource &&
+        !(pipRawSource instanceof HTMLCanvasElement)
+      ) {
+        const cutW = Math.min(512, Math.max(2, Math.round(ovW)));
+        const cutH = Math.max(2, Math.round((cutW / Math.max(1, ovW)) * ovH));
+        pipCutoutCanvas = getCutoutFrameSync(
+          activeOverlayClip.id,
+          Math.round(playheadSec * 20),
+          pipRawSource as HTMLVideoElement | HTMLImageElement | ImageBitmap,
+          cutW,
+          cutH
+        );
+      }
+
+      if (pipCutoutCanvas) {
+        ctx.drawImage(pipCutoutCanvas, -ovW / 2, -ovH / 2, ovW, ovH);
+      } else if (hasPipVideoFrame && pipVid) {
         ctx.drawImage(pipVid, -ovW / 2, -ovH / 2, ovW, ovH);
       } else if (pipImg) {
         ctx.drawImage(pipImg, -ovW / 2, -ovH / 2, ovW, ovH);
@@ -3452,6 +3474,7 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
     initialCenterY: number;
     targetClipId?: string;
     targetClipRotation?: number;
+    tappedTextClipId?: string;
     startX: number;
     startY: number;
     startTime: number;
@@ -3471,6 +3494,9 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
   });
 
   const handleCanvasTouchStart = (e: React.TouchEvent<HTMLCanvasElement>) => {
+    if (effectiveCropMode) {
+      return;
+    }
     const target = getActiveSelectedCanvasClip();
     if (e.touches.length === 2) {
       // 2 fingers: Pinch to zoom video scale + pan
@@ -3563,29 +3589,28 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
             onCanvasDragStart?.();
             onSelectClipFromCanvas?.(b.clipId);
             setShowCanvasBoundingBox(true);
-            const isTextOrSticker = Boolean(
+            const isEditableTextLayer = Boolean(
               matchedClip &&
-                (matchedClip.subtitleText ||
-                  matchedClip.stickerEmoji ||
-                  matchedClip.trackIndex === 2 ||
-                  matchedClip.trackIndex === 6)
+                !matchedClip.stickerEmoji &&
+                matchedClip.trackIndex !== 6 &&
+                (matchedClip.subtitleText || matchedClip.trackIndex === 2)
             );
-            const nowTap = performance.now();
-            const prevTap = lastTextTapRef.current;
-            if (
-              isTextOrSticker &&
-              prevTap &&
-              prevTap.clipId === b.clipId &&
-              nowTap - prevTap.time <= 360 &&
-              Math.hypot(t0.clientX - prevTap.x, t0.clientY - prevTap.y) <= 30
-            ) {
-              lastTextTapRef.current = null;
-              onOpenTextEditor?.(b.clipId);
-            } else {
-              lastTextTapRef.current = isTextOrSticker
-                ? { clipId: b.clipId, time: nowTap, x: t0.clientX, y: t0.clientY }
-                : null;
-            }
+            canvasTouchStateRef.current = {
+              isPinch: false,
+              initialPinchDist: 0,
+              initialScale: b.origScale,
+              initialPosX: b.origPosX,
+              initialPosY: b.origPosY,
+              initialCenterX: t0.clientX,
+              initialCenterY: t0.clientY,
+              targetClipId: b.clipId,
+              targetClipRotation: matchedClip?.rotation ?? 0,
+              tappedTextClipId: isEditableTextLayer ? b.clipId : undefined,
+              startX: t0.clientX,
+              startY: t0.clientY,
+              startTime: Date.now(),
+              hasMoved: false,
+            };
             setLiveDragTransform({
               clipId: b.clipId,
               posX: b.origPosX,
@@ -3685,17 +3710,23 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
         );
       }
     } else if (!st.hasMoved && Date.now() - st.startTime < 350) {
-      // Tap without moving -> select/focus clip on canvas and show bounding box
+      // Tap without moving -> select/focus clip on canvas and open text editor directly on single tap for text clips
       if (e.cancelable) e.preventDefault();
       setShowCanvasBoundingBox(true);
-      const target = getActiveSelectedCanvasClip();
-      if (target) {
-        onSelectClipFromCanvas?.(target.id);
+      if (st.tappedTextClipId) {
+        onSelectClipFromCanvas?.(st.tappedTextClipId);
+        onOpenTextEditor?.(st.tappedTextClipId);
+      } else {
+        const target = getActiveSelectedCanvasClip();
+        if (target) {
+          onSelectClipFromCanvas?.(target.id);
+        }
       }
     }
     canvasTouchStateRef.current.isPinch = false;
     canvasTouchStateRef.current.hasMoved = false;
     canvasTouchStateRef.current.targetClipId = undefined;
+    canvasTouchStateRef.current.tappedTextClipId = undefined;
   };
 
   // Direct Canvas Mouse Dragging: Hit-test Text/Subtitle, Sticker, Overlay PIP, or Main Video to select, move, resize, or rotate
@@ -4258,7 +4289,7 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
   const qualityLabel =
     previewQuality === 'full' ? 'Đầy đủ' : previewQuality === 'half' ? '1/2' : '1/4';
 
-  const isLightMode = themeMode === 'light' && !isMobile && !hideTopBar;
+  const isLightMode = themeMode === 'light' && !isPreviewFullscreen;
   const activeCanvasTarget = getActiveSelectedCanvasClip();
   const cropTargetClip =
     activeCanvasTarget && !activeCanvasTarget.subtitleText && !activeCanvasTarget.stickerEmoji && activeCanvasTarget.trackIndex !== 2 && activeCanvasTarget.trackIndex !== 6
@@ -4285,8 +4316,12 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
         }
       }}
       className={`relative flex flex-col w-full h-full overflow-hidden select-none transition-colors ${
-        isMobile || hideTopBar || isPreviewFullscreen
+        isPreviewFullscreen
           ? 'bg-black border-0 rounded-none'
+          : isMobile || hideTopBar
+          ? isLightMode
+            ? 'bg-[#F1F5F9] border-0 rounded-none'
+            : 'bg-black border-0 rounded-none'
           : isLightMode
           ? 'bg-[#FFFFFF] border border-[#CBD5E1] rounded'
           : 'bg-[#18181C] border border-[#2B2B30] rounded'
@@ -4486,10 +4521,12 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
             : undefined,
         }}
         className={`relative flex-1 w-full h-full overflow-hidden min-h-0 min-w-0 group transition-colors ${
-          isMobile || hideTopBar
+          isPreviewFullscreen
             ? 'bg-black'
             : isLightMode
             ? 'bg-[#F1F5F9]'
+            : isMobile || hideTopBar
+            ? 'bg-black'
             : 'bg-[#111318]'
         }`}
       >
@@ -4952,10 +4989,10 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
                 const target = getActiveSelectedCanvasClip();
                 if (
                   target &&
+                  !target.stickerEmoji &&
+                  target.trackIndex !== 6 &&
                   (target.subtitleText ||
-                    target.stickerEmoji ||
                     target.trackIndex === 2 ||
-                    target.trackIndex === 6 ||
                     (target.trackIndex >= 8 && target.trackIndex <= 12))
                 ) {
                   onSelectClipFromCanvas?.(target.id);
@@ -5057,22 +5094,22 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
                   <div
                     onMouseDown={(e) => handleStartResizeHandle(e, 'nw')}
                     onTouchStart={(e) => handleStartResizeHandle(e, 'nw')}
-                    className="pointer-events-auto absolute -top-2 -left-2 w-3.5 h-3.5 rounded-full bg-white border-2 border-[#00CAE0] shadow-md cursor-nwse-resize touch-none"
+                    className="pointer-events-auto absolute -top-1.5 -left-1.5 w-3 h-3 rounded-full bg-white border-2 border-[#00CAE0] shadow-md cursor-nwse-resize touch-none after:absolute after:-inset-2.5 after:content-['']"
                   />
                   <div
                     onMouseDown={(e) => handleStartResizeHandle(e, 'ne')}
                     onTouchStart={(e) => handleStartResizeHandle(e, 'ne')}
-                    className="pointer-events-auto absolute -top-2 -right-2 w-3.5 h-3.5 rounded-full bg-white border-2 border-[#00CAE0] shadow-md cursor-nesw-resize touch-none"
+                    className="pointer-events-auto absolute -top-1.5 -right-1.5 w-3 h-3 rounded-full bg-white border-2 border-[#00CAE0] shadow-md cursor-nesw-resize touch-none after:absolute after:-inset-2.5 after:content-['']"
                   />
                   <div
                     onMouseDown={(e) => handleStartResizeHandle(e, 'sw')}
                     onTouchStart={(e) => handleStartResizeHandle(e, 'sw')}
-                    className="pointer-events-auto absolute -bottom-2 -left-2 w-3.5 h-3.5 rounded-full bg-white border-2 border-[#00CAE0] shadow-md cursor-nesw-resize touch-none"
+                    className="pointer-events-auto absolute -bottom-1.5 -left-1.5 w-3 h-3 rounded-full bg-white border-2 border-[#00CAE0] shadow-md cursor-nesw-resize touch-none after:absolute after:-inset-2.5 after:content-['']"
                   />
                   <div
                     onMouseDown={(e) => handleStartResizeHandle(e, 'se')}
                     onTouchStart={(e) => handleStartResizeHandle(e, 'se')}
-                    className="pointer-events-auto absolute -bottom-2 -right-2 w-3.5 h-3.5 rounded-full bg-white border-2 border-[#00CAE0] shadow-md cursor-nwse-resize touch-none"
+                    className="pointer-events-auto absolute -bottom-1.5 -right-1.5 w-3 h-3 rounded-full bg-white border-2 border-[#00CAE0] shadow-md cursor-nwse-resize touch-none after:absolute after:-inset-2.5 after:content-['']"
                   />
                 </div>
               );
@@ -5131,25 +5168,25 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
                   onMouseDown={(e) => handleStartResizeHandle(e, 'nw')}
                   onTouchStart={(e) => handleStartResizeHandle(e, 'nw')}
                   title="Kéo góc để thu phóng video"
-                  className="pointer-events-auto absolute -top-2 -left-2 w-3.5 h-3.5 rounded-full bg-white border-2 border-[#00CAE0] shadow-md cursor-nwse-resize hover:scale-125 transition-transform touch-none"
+                  className="pointer-events-auto absolute -top-1.5 -left-1.5 w-3 h-3 rounded-full bg-white border-2 border-[#00CAE0] shadow-md cursor-nwse-resize hover:scale-125 transition-transform touch-none after:absolute after:-inset-2.5 after:content-['']"
                 />
                 <div
                   onMouseDown={(e) => handleStartResizeHandle(e, 'ne')}
                   onTouchStart={(e) => handleStartResizeHandle(e, 'ne')}
                   title="Kéo góc để thu phóng video"
-                  className="pointer-events-auto absolute -top-2 -right-2 w-3.5 h-3.5 rounded-full bg-white border-2 border-[#00CAE0] shadow-md cursor-nesw-resize hover:scale-125 transition-transform touch-none"
+                  className="pointer-events-auto absolute -top-1.5 -right-1.5 w-3 h-3 rounded-full bg-white border-2 border-[#00CAE0] shadow-md cursor-nesw-resize hover:scale-125 transition-transform touch-none after:absolute after:-inset-2.5 after:content-['']"
                 />
                 <div
                   onMouseDown={(e) => handleStartResizeHandle(e, 'sw')}
                   onTouchStart={(e) => handleStartResizeHandle(e, 'sw')}
                   title="Kéo góc để thu phóng video"
-                  className="pointer-events-auto absolute -bottom-2 -left-2 w-3.5 h-3.5 rounded-full bg-white border-2 border-[#00CAE0] shadow-md cursor-nesw-resize hover:scale-125 transition-transform touch-none"
+                  className="pointer-events-auto absolute -bottom-1.5 -left-1.5 w-3 h-3 rounded-full bg-white border-2 border-[#00CAE0] shadow-md cursor-nesw-resize hover:scale-125 transition-transform touch-none after:absolute after:-inset-2.5 after:content-['']"
                 />
                 <div
                   onMouseDown={(e) => handleStartResizeHandle(e, 'se')}
                   onTouchStart={(e) => handleStartResizeHandle(e, 'se')}
                   title="Kéo góc để thu phóng video"
-                  className="pointer-events-auto absolute -bottom-2 -right-2 w-3.5 h-3.5 rounded-full bg-white border-2 border-[#00CAE0] shadow-md cursor-nwse-resize hover:scale-125 transition-transform touch-none"
+                  className="pointer-events-auto absolute -bottom-1.5 -right-1.5 w-3 h-3 rounded-full bg-white border-2 border-[#00CAE0] shadow-md cursor-nwse-resize hover:scale-125 transition-transform touch-none after:absolute after:-inset-2.5 after:content-['']"
                 />
 
                 {/* 4 Edge Anchor Handles */}
@@ -5528,7 +5565,7 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
       {effectiveCropMode && cropTargetClip && previewMode !== 'SOURCE' && (
         <div
           data-testid="preview-crop-toolbar"
-          className="absolute bottom-2 left-1/2 -translate-x-1/2 z-40 flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-[#14171F]/95 border border-[#00CAE0]/50 shadow-2xl backdrop-blur-md text-[11px] text-white whitespace-nowrap"
+          className="absolute bottom-2 left-1/2 -translate-x-1/2 z-40 max-w-[calc(100%-16px)] flex flex-wrap items-center justify-center gap-1 px-2.5 py-1.5 rounded-2xl sm:rounded-full bg-[#14171F]/95 border border-[#00CAE0]/50 shadow-2xl backdrop-blur-md text-[11px] text-white whitespace-nowrap"
         >
           {(['free', '16:9', '9:16', '1:1'] as const).map((preset) => (
             <button

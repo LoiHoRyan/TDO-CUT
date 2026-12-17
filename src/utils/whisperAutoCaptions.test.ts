@@ -1340,11 +1340,11 @@ test('transcribeAudioSmart harmonizes bilingual pronouns sequentially across mul
   }) as typeof fetch;
 
   try {
-    // 28s audio -> forces 2 pause-sliced chunks cleanly
+    // 32s audio -> forces 2 pause-sliced chunks cleanly
     const sr = 16000;
-    const pcm = new Float32Array(sr * 28);
+    const pcm = new Float32Array(sr * 32);
     for (let i = 0; i < pcm.length; i++) pcm[i] = Math.sin(i * 0.12) * 0.3;
-    pcm.fill(0, Math.floor(13.5 * sr), Math.floor(14.1 * sr));
+    pcm.fill(0, Math.floor(17.5 * sr), Math.floor(18.0 * sr));
 
     const res = await transcribeAudioSmart(pcm, 0, {
       language: 'zh',

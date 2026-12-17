@@ -200,17 +200,12 @@ async function seekVideoToTime(
 /**
  * Parses rotation angle (0, 90, 180, 270) from ISOBMFF tkhd transformation matrix.
  */
-function parseTrackRotation(matrix?: unknown): number {
-  const isSeq =
-    Boolean(matrix) &&
-    (Array.isArray(matrix) || (ArrayBuffer.isView(matrix) && !(matrix instanceof DataView)));
-  if (!isSeq) return 0;
-  const mat = matrix as ArrayLike<number>;
-  if (mat.length < 5) return 0;
-  const a = mat[0];
-  const b = mat[1];
-  const c = mat[3];
-  const d = mat[4];
+function parseTrackRotation(matrix?: any): number {
+  if (!matrix || !Array.isArray(matrix) || matrix.length < 5) return 0;
+  const a = matrix[0];
+  const b = matrix[1];
+  const c = matrix[3];
+  const d = matrix[4];
 
   if (a === 0 && b > 0 && c < 0 && d === 0) return 90;
   if (a < 0 && d < 0) return 180;
@@ -462,7 +457,6 @@ class Mp4DemuxVideoDecoder {
       },
       error: (e) => {
         console.warn('VideoDecoder runtime error:', e);
-        this.ready = false;
       },
     });
     if (this.config) {
@@ -547,9 +541,6 @@ class Mp4DemuxVideoDecoder {
           data: s.data,
         });
         this.decoder.decode(chunk);
-        if (this.decoder.decodeQueueSize >= 8) {
-          await new Promise<void>((r) => setTimeout(r, 0));
-        }
       }
 
       // If reverse-seeking across a newly loaded GOP, flush once so the entire GOP stays cached for subsequent backward frames
@@ -890,13 +881,11 @@ async function mixProjectAudioOffline(
       if (clip.vocalIsolation === 'remove_vocal') {
         vol *= 0.45;
       }
-      const negLead = Math.max(0, -clip.startTime);
-      const sourceIn = Math.max(0, (clip.sourceIn || 0) + negLead * spd);
+      const sourceIn = Math.max(0, clip.sourceIn || 0);
       const clipStart = Math.max(0, clip.startTime);
-      const effectiveTimelineDur = Math.max(0, clip.duration - negLead);
       const sourcePlayDur = Math.min(
         Math.max(0, buf.duration - sourceIn),
-        effectiveTimelineDur * spd
+        clip.duration * spd
       );
 
       if (sourcePlayDur <= 0 || clipStart >= totalDurationSec) continue;
@@ -958,7 +947,7 @@ async function mixProjectAudioOffline(
       const gainNode = offlineCtx.createGain();
 
       // Proportional fade in / fade out + equalPowerCrossfade seam curve + audio ducking automation
-      const actualPlayDur = Math.min(effectiveTimelineDur, sourcePlayDur / spd);
+      const actualPlayDur = Math.min(clip.duration, sourcePlayDur / spd);
       const nextSameTrackClip = nextSameTrackClipMap.get(clip.id);
       const hasInCrossfade = Boolean(
         clip.transitionType && clip.transitionType !== 'none' && clip.equalPowerCrossfade !== false
@@ -1035,7 +1024,7 @@ async function mixProjectAudioOffline(
       if (usedPreStretchedBuffer) {
         sourceNode.start(clipStart, 0, Math.min(actualPlayDur, (sourceNode.buffer?.duration ?? actualPlayDur)));
       } else {
-        sourceNode.start(clipStart, clip.reversed ? 0 : sourceIn, actualPlayDur);
+        sourceNode.start(clipStart, clip.reversed ? 0 : sourceIn, sourcePlayDur);
       }
     } catch (e) {
       console.warn('[mixProjectAudioOffline] Failed to schedule clip:', clip.id, e);
@@ -2811,7 +2800,7 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
       }
     }
 
-    if (!exportVideoChecked) {
+    if (!exportVideoChecked && !isMobile) {
       setProgress(100);
       const baseMsg = exportedAudioFileName
         ? isEn
@@ -3681,10 +3670,10 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
             expCtx.translate(w / 2 + pPosXOffset, h / 2 + pPosYOffset);
 
             const pExtraRot = prevVf && prevEntry?.mp4Decoder?.rotationDeg ? prevEntry.mp4Decoder.rotationDeg : 0;
-            const pUserRotDeg =
-              (prevClip.rotation || 0) + (prevClip.cropRotateDeg || 0) + tState.outRotDeg;
-            if (pUserRotDeg !== 0) {
-              expCtx.rotate((pUserRotDeg * Math.PI) / 180);
+            const pTotalRotDeg =
+              (prevClip.rotation || 0) + (prevClip.cropRotateDeg || 0) + pExtraRot + tState.outRotDeg;
+            if (pTotalRotDeg !== 0) {
+              expCtx.rotate((pTotalRotDeg * Math.PI) / 180);
             }
 
             const pRawScale = (prevClip.scale ?? 100) * tState.outScale;
@@ -3719,17 +3708,13 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
             const pCropRightPct = Math.max(0, Math.min(85, prevClip.cropRight || 0));
             const pCropBottomPct = Math.max(0, Math.min(85, prevClip.cropBottom || 0));
             if (pCropLeftPct > 0 || pCropTopPct > 0 || pCropRightPct > 0 || pCropBottomPct > 0) {
-              const cropX = -pFitW / 2 + (pCropLeftPct / 100) * pFitW;
-              const cropY = -pFitH / 2 + (pCropTopPct / 100) * pFitH;
-              const cropW = Math.max(16, pFitW * (1 - (pCropLeftPct + pCropRightPct) / 100));
-              const cropH = Math.max(16, pFitH * (1 - (pCropTopPct + pCropBottomPct) / 100));
+              const cropX = -pDrawRawW / 2 + (pCropLeftPct / 100) * pDrawRawW;
+              const cropY = -pDrawRawH / 2 + (pCropTopPct / 100) * pDrawRawH;
+              const cropW = Math.max(16, pDrawRawW * (1 - (pCropLeftPct + pCropRightPct) / 100));
+              const cropH = Math.max(16, pDrawRawH * (1 - (pCropTopPct + pCropBottomPct) / 100));
               expCtx.beginPath();
               expCtx.rect(cropX, cropY, cropW, cropH);
               expCtx.clip();
-            }
-
-            if (pExtraRot !== 0) {
-              expCtx.rotate((pExtraRot * Math.PI) / 180);
             }
 
             expCtx.drawImage(prevDrawable, -pDrawRawW / 2, -pDrawRawH / 2, pDrawRawW, pDrawRawH);
@@ -4003,9 +3988,7 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
           if (!pSrc) continue;
 
           expCtx.save();
-          const pipExtraRot =
-            pEntry?.activeFrame && pEntry?.mp4Decoder?.rotationDeg ? pEntry.mp4Decoder.rotationDeg : 0;
-          const pDims = getDrawableDimensions(pSrc, pipExtraRot);
+          const pDims = getDrawableDimensions(pSrc, 0);
           const ovInterp = interpolateClipAtPlayhead(curPip, timelineSec);
           const ovScale = (ovInterp.scale ?? curPip.scale ?? 48) / 100;
           const scaledFactor = Math.min(5.0, Math.max(0.08, ovScale <= 1 ? ovScale * 0.55 : 0.55 + (ovScale - 1) * 1.1125));
@@ -4063,22 +4046,17 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
           const ovFilter = buildClipCanvasFilterString(curPip, globalAdjustments);
           if (ovFilter) expCtx.filter = ovFilter;
           expCtx.scale(curPip.flipH ? -1 : 1, curPip.flipV ? -1 : 1);
-          if (pipExtraRot !== 0) {
-            expCtx.rotate((pipExtraRot * Math.PI) / 180);
-          }
-          const pipDrawRawW = pipExtraRot === 90 || pipExtraRot === 270 ? ovH : ovW;
-          const pipDrawRawH = pipExtraRot === 90 || pipExtraRot === 270 ? ovW : ovH;
 
           const finalPipSrc = curPip.removeBg
             ? applyChromaKeyToOffscreenCanvas(
                 pSrc,
-                pipDrawRawW,
-                pipDrawRawH,
+                ovW,
+                ovH,
                 curPip.chromaColor || 'green',
                 curPip.chromaTolerance ?? 25
               ) || pSrc
             : pSrc;
-          expCtx.drawImage(finalPipSrc, -pipDrawRawW / 2, -pipDrawRawH / 2, pipDrawRawW, pipDrawRawH);
+          expCtx.drawImage(finalPipSrc, -ovW / 2, -ovH / 2, ovW, ovH);
           expCtx.restore();
 
           if ((curPip.borderWidth ?? 0) > 0) {
@@ -4330,14 +4308,10 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
         }
       }
 
-      // Check whether project has audio clips or audible video (respecting track/clip mute, zero volume, frozen frames)
-      const audibleV1Clips = trackMuted[0]
-        ? []
-        : activeV1Clips.filter((c) => !c.muted && !c.isFrozenFrame && (c.volume ?? 100) > 0);
-      const audibleAudioTrackClips = activeAudioClips.filter(
-        (c) => !trackMuted[c.trackIndex] && !c.muted && !c.isFrozenFrame && (c.volume ?? 100) > 0
-      );
-      const hasTimelineAudio = audibleV1Clips.length > 0 || audibleAudioTrackClips.length > 0;
+      // Check whether project has audio clips or audible video
+      const hasTimelineAudio =
+        activeV1Clips.some((c) => !c.muted && ((c.volume ?? 100) > 0)) ||
+        activeAudioClips.length > 0;
 
       // Detect supported AudioEncoder config: AAC (48000Hz, 44100Hz) or Opus (48000Hz)
       const supportedAudioConfig = wantsMp4Container
@@ -4470,16 +4444,13 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
             });
 
             if (supportedAudioConfig !== null && renderedAudioBuffer) {
-              const audioEncodedOk = await encodeAudioBufferToMuxer(
+              await encodeAudioBufferToMuxer(
                 renderedAudioBuffer,
                 muxer,
                 abortExportRef,
                 activeAudioEncoderRef,
                 supportedAudioConfig
               );
-              if (!audioEncodedOk && !abortExportRef.current) {
-                throw new Error('Audio encoding failed during MP4 export');
-              }
             }
 
             if (abortExportRef.current) break;
@@ -4492,9 +4463,6 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
                   muxer.addVideoChunk(chunk, meta);
                 } catch (e) {
                   console.error('[WebCodecs Muxer] addVideoChunk error:', e);
-                  if (!videoEncoderError) {
-                    videoEncoderError = e instanceof Error ? e : new Error(String(e));
-                  }
                 }
               },
               error: (err) => {
@@ -4537,158 +4505,155 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
                 ? lastClip
                 : null;
 
+            if (activeClip) {
+              const entry = preloadedVideos.get(activeClip.id);
+              if (entry) {
+                const clipOffset = Math.max(0, t - activeClip.startTime);
+                const { targetMediaTime } = sampleSourceTimeWithSpeedCurve(activeClip, clipOffset);
+                const clampedMediaTime =
+                  entry.el.duration && !isNaN(entry.el.duration) && entry.el.duration > 0
+                    ? Math.min(entry.el.duration, targetMediaTime)
+                    : targetMediaTime;
+
+                let gotFrame = false;
+                if (entry.mp4Decoder) {
+                  try {
+                    const vf = await entry.mp4Decoder.getFrameAtTime(clampedMediaTime);
+                    if (vf) {
+                      entry.activeFrame = vf;
+                      gotFrame = true;
+                    }
+                  } catch {
+                    // Fall back to <video> + createImageBitmap
+                  }
+                }
+                if (!gotFrame && entry.el) {
+                  entry.activeBitmap = await seekVideoToTime(entry.el, clampedMediaTime);
+                }
+              }
+            }
+
+            // Seek all active Track 3+ PIP overlays at timestamp t
             const activePipsNow = activePipClips.filter(
               (c) => t >= c.startTime && t <= c.startTime + c.duration
             );
+            for (const activePip of activePipsNow) {
+              const pipEntry = preloadedVideos.get(activePip.id);
+              if (pipEntry && !pipEntry.img) {
+                const pipOffset = Math.max(0, t - activePip.startTime);
+                const { targetMediaTime: rawPTime } = sampleSourceTimeWithSpeedCurve(activePip, pipOffset);
+                const pTime =
+                  pipEntry.el.duration && !isNaN(pipEntry.el.duration) && pipEntry.el.duration > 0
+                    ? Math.min(pipEntry.el.duration, rawPTime)
+                    : rawPTime;
+                let gotPip = false;
+                if (pipEntry.mp4Decoder) {
+                  try {
+                    const pvf = await pipEntry.mp4Decoder.getFrameAtTime(pTime);
+                    if (pvf) {
+                      pipEntry.activeFrame = pvf;
+                      gotPip = true;
+                    }
+                  } catch {}
+                }
+                if (!gotPip && pipEntry.el) {
+                  pipEntry.activeBitmap = await seekVideoToTime(pipEntry.el, pTime);
+                }
+              }
+            }
+
+            // If dual-clip transition is active with preceding clip, seek preceding video to its end
             const prevClip = activeIdx > 0 ? activeV1Clips[activeIdx - 1] : undefined;
+            if (activeClip && prevClip) {
+              const clipOffset = Math.max(0, t - activeClip.startTime);
+              const transDur = activeClip.transitionDuration || 0.6;
+              const tType = activeClip.transitionType || 'none';
+              if (tType !== 'none' && clipOffset < transDur) {
+                const prevEntry = preloadedVideos.get(prevClip.id);
+                if (prevEntry) {
+                  const { targetMediaTime: prevEndTime } = sampleSourceTimeWithSpeedCurve(
+                    prevClip,
+                    prevClip.duration
+                  );
+                  const clampedPrevEndTime =
+                    prevEntry.el.duration && !isNaN(prevEntry.el.duration) && prevEntry.el.duration > 0
+                      ? Math.min(prevEntry.el.duration, prevEndTime)
+                      : prevEndTime;
 
-            try {
-              if (activeClip) {
-                const entry = preloadedVideos.get(activeClip.id);
-                if (entry) {
-                  const clipOffset = Math.max(0, t - activeClip.startTime);
-                  const { targetMediaTime } = sampleSourceTimeWithSpeedCurve(activeClip, clipOffset);
-                  const clampedMediaTime =
-                    entry.el.duration && !isNaN(entry.el.duration) && entry.el.duration > 0
-                      ? Math.min(entry.el.duration, targetMediaTime)
-                      : targetMediaTime;
-
-                  let gotFrame = false;
-                  if (entry.mp4Decoder) {
+                  let gotPrevFrame = false;
+                  if (prevEntry.mp4Decoder) {
                     try {
-                      const vf = await entry.mp4Decoder.getFrameAtTime(clampedMediaTime);
+                      const vf = await prevEntry.mp4Decoder.getFrameAtTime(clampedPrevEndTime);
                       if (vf) {
-                        entry.activeFrame = vf;
-                        gotFrame = true;
+                        prevEntry.activeFrame = vf;
+                        gotPrevFrame = true;
                       }
                     } catch {
                       // Fall back to <video> + createImageBitmap
                     }
                   }
-                  if (!gotFrame && entry.el) {
-                    entry.activeBitmap = await seekVideoToTime(entry.el, clampedMediaTime);
+                  if (!gotPrevFrame && prevEntry.el) {
+                    prevEntry.activeBitmap = await seekVideoToTime(prevEntry.el, clampedPrevEndTime);
                   }
                 }
               }
+            }
 
-              // Seek all active Track 3+ PIP overlays at timestamp t
-              for (const activePip of activePipsNow) {
-                const pipEntry = preloadedVideos.get(activePip.id);
-                if (pipEntry && !pipEntry.img) {
-                  const pipOffset = Math.max(0, t - activePip.startTime);
-                  const { targetMediaTime: rawPTime } = sampleSourceTimeWithSpeedCurve(activePip, pipOffset);
-                  const pTime =
-                    pipEntry.el.duration && !isNaN(pipEntry.el.duration) && pipEntry.el.duration > 0
-                      ? Math.min(pipEntry.el.duration, rawPTime)
-                      : rawPTime;
-                  let gotPip = false;
-                  if (pipEntry.mp4Decoder) {
-                    try {
-                      const pvf = await pipEntry.mp4Decoder.getFrameAtTime(pTime);
-                      if (pvf) {
-                        pipEntry.activeFrame = pvf;
-                        gotPip = true;
-                      }
-                    } catch {}
-                  }
-                  if (!gotPip && pipEntry.el) {
-                    pipEntry.activeBitmap = await seekVideoToTime(pipEntry.el, pTime);
+            // Apply AI Background Removal (autoCutout) if enabled on activeClip
+            if (activeClip?.autoCutout) {
+              const entry = preloadedVideos.get(activeClip.id);
+              if (entry) {
+                const srcForCut: CanvasImageSource | null =
+                  entry.activeFrame || entry.activeBitmap || entry.img || (entry.el.readyState >= 2 ? entry.el : null);
+                if (srcForCut) {
+                  const { w: cw, h: ch } = getDrawableDimensions(srcForCut);
+                  if (cw > 0 && ch > 0) {
+                    entry.activeCutoutCanvas = await getCutoutFrameAsync(srcForCut, Math.min(720, cw), Math.max(2, Math.round((Math.min(720, cw) / cw) * ch)));
                   }
                 }
               }
+            }
+            // Draw composite frame onto exportCanvas
+            drawCompositeExportFrame(t, frameIdx);
 
-              // If dual-clip transition is active with preceding clip, seek preceding video to its end
-              if (activeClip && prevClip) {
-                const clipOffset = Math.max(0, t - activeClip.startTime);
-                const transDur = activeClip.transitionDuration || 0.6;
-                const tType = activeClip.transitionType || 'none';
-                if (tType !== 'none' && clipOffset < transDur) {
-                  const prevEntry = preloadedVideos.get(prevClip.id);
-                  if (prevEntry) {
-                    const { targetMediaTime: prevEndTime } = sampleSourceTimeWithSpeedCurve(
-                      prevClip,
-                      prevClip.duration
-                    );
-                    const clampedPrevEndTime =
-                      prevEntry.el.duration && !isNaN(prevEntry.el.duration) && prevEntry.el.duration > 0
-                        ? Math.min(prevEntry.el.duration, prevEndTime)
-                        : prevEndTime;
-
-                    let gotPrevFrame = false;
-                    if (prevEntry.mp4Decoder) {
-                      try {
-                        const vf = await prevEntry.mp4Decoder.getFrameAtTime(clampedPrevEndTime);
-                        if (vf) {
-                          prevEntry.activeFrame = vf;
-                          gotPrevFrame = true;
-                        }
-                      } catch {
-                        // Fall back to <video> + createImageBitmap
-                      }
-                    }
-                    if (!gotPrevFrame && prevEntry.el) {
-                      prevEntry.activeBitmap = await seekVideoToTime(prevEntry.el, clampedPrevEndTime);
-                    }
-                  }
+            // Clean up temporary ImageBitmaps and VideoFrames immediately after drawing to free GPU memory
+            if (activeClip) {
+              const entry = preloadedVideos.get(activeClip.id);
+              if (entry) {
+                if (entry.activeBitmap) {
+                  try { entry.activeBitmap.close(); } catch {}
+                  entry.activeBitmap = null;
+                }
+                if (entry.activeFrame) {
+                  try { entry.activeFrame.close(); } catch {}
+                  entry.activeFrame = null;
+                }
+                entry.activeCutoutCanvas = null;
+              }
+            }
+            if (prevClip) {
+              const prevEntry = preloadedVideos.get(prevClip.id);
+              if (prevEntry) {
+                if (prevEntry.activeBitmap) {
+                  try { prevEntry.activeBitmap.close(); } catch {}
+                  prevEntry.activeBitmap = null;
+                }
+                if (prevEntry.activeFrame) {
+                  try { prevEntry.activeFrame.close(); } catch {}
+                  prevEntry.activeFrame = null;
                 }
               }
-
-              // Apply AI Background Removal (autoCutout) if enabled on activeClip
-              if (activeClip?.autoCutout) {
-                const entry = preloadedVideos.get(activeClip.id);
-                if (entry) {
-                  const srcForCut: CanvasImageSource | null =
-                    entry.activeFrame || entry.activeBitmap || entry.img || (entry.el.readyState >= 2 ? entry.el : null);
-                  if (srcForCut) {
-                    const { w: cw, h: ch } = getDrawableDimensions(srcForCut);
-                    if (cw > 0 && ch > 0) {
-                      entry.activeCutoutCanvas = await getCutoutFrameAsync(srcForCut, Math.min(720, cw), Math.max(2, Math.round((Math.min(720, cw) / cw) * ch)));
-                    }
-                  }
+            }
+            for (const activePip of activePipsNow) {
+              const pipEntry = preloadedVideos.get(activePip.id);
+              if (pipEntry) {
+                if (pipEntry.activeBitmap) {
+                  try { pipEntry.activeBitmap.close(); } catch {}
+                  pipEntry.activeBitmap = null;
                 }
-              }
-              // Draw composite frame onto exportCanvas
-              drawCompositeExportFrame(t, frameIdx);
-            } finally {
-              // Clean up temporary ImageBitmaps and VideoFrames immediately after drawing (or error) to free GPU memory
-              if (activeClip) {
-                const entry = preloadedVideos.get(activeClip.id);
-                if (entry) {
-                  if (entry.activeBitmap) {
-                    try { entry.activeBitmap.close(); } catch {}
-                    entry.activeBitmap = null;
-                  }
-                  if (entry.activeFrame) {
-                    try { entry.activeFrame.close(); } catch {}
-                    entry.activeFrame = null;
-                  }
-                  entry.activeCutoutCanvas = null;
-                }
-              }
-              if (prevClip) {
-                const prevEntry = preloadedVideos.get(prevClip.id);
-                if (prevEntry) {
-                  if (prevEntry.activeBitmap) {
-                    try { prevEntry.activeBitmap.close(); } catch {}
-                    prevEntry.activeBitmap = null;
-                  }
-                  if (prevEntry.activeFrame) {
-                    try { prevEntry.activeFrame.close(); } catch {}
-                    prevEntry.activeFrame = null;
-                  }
-                }
-              }
-              for (const activePip of activePipsNow) {
-                const pipEntry = preloadedVideos.get(activePip.id);
-                if (pipEntry) {
-                  if (pipEntry.activeBitmap) {
-                    try { pipEntry.activeBitmap.close(); } catch {}
-                    pipEntry.activeBitmap = null;
-                  }
-                  if (pipEntry.activeFrame) {
-                    try { pipEntry.activeFrame.close(); } catch {}
-                    pipEntry.activeFrame = null;
-                  }
+                if (pipEntry.activeFrame) {
+                  try { pipEntry.activeFrame.close(); } catch {}
+                  pipEntry.activeFrame = null;
                 }
               }
             }

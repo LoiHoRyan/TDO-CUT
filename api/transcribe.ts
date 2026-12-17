@@ -117,51 +117,34 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
         }
         const modelId = candidates[i];
         const perModelTimeout = Math.max(4000, Math.min(remainingMs, i === 0 ? 15000 : 8000));
-        let upstream: Response;
-        try {
-          upstream = await fetch(
-            `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
-              modelId
-            )}:generateContent?key=${encodeURIComponent(apiKey)}`,
-            {
-              method: 'POST',
-              headers: {
-                'Content-Type': 'application/json',
-                'x-goog-api-key': apiKey,
-              },
-              body: JSON.stringify({
-                contents: [
-                  {
-                    role: 'user',
-                    parts: [
-                      { text: promptText },
-                      { inlineData: { mimeType, data: audioBase64 } },
-                    ],
-                  },
-                ],
-                generationConfig: {
-                  temperature: 0.1,
-                  responseMimeType: 'application/json',
+        const upstream = await fetch(
+          `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
+            modelId
+          )}:generateContent?key=${encodeURIComponent(apiKey)}`,
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'x-goog-api-key': apiKey,
+            },
+            body: JSON.stringify({
+              contents: [
+                {
+                  role: 'user',
+                  parts: [
+                    { text: promptText },
+                    { inlineData: { mimeType, data: audioBase64 } },
+                  ],
                 },
-              }),
-              signal: AbortSignal.timeout(perModelTimeout),
-            }
-          );
-        } catch (fetchErr) {
-          const errMsg = fetchErr instanceof Error ? fetchErr.message : String(fetchErr);
-          if (!primaryError) {
-            primaryStatus = 504;
-            primaryError = errMsg;
+              ],
+              generationConfig: {
+                temperature: 0.1,
+                responseMimeType: 'application/json',
+              },
+            }),
+            signal: AbortSignal.timeout(perModelTimeout),
           }
-          if (i < candidates.length - 1 && cascadeDeadline - Date.now() >= 1500) {
-            continue;
-          }
-          sendJson(res, primaryStatus || 504, {
-            ok: false,
-            error: primaryError || errMsg,
-          });
-          return;
-        }
+        );
 
         const json: any = await upstream.json().catch(() => null);
         if (!upstream.ok) {

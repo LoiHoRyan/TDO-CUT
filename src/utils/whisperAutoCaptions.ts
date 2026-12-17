@@ -1161,7 +1161,7 @@ export function alignSubtitleSegmentsToAudioEnergy(
     const seg = segments[i];
     const relStart = Math.max(0, seg.startTime - startTimeOffset);
     const origDur = Math.max(0.35, seg.duration);
-    const minFromPrev = i > 0 ? alignedStarts[i - 1] + 0.32 : 0;
+    const minFromPrev = i > 0 ? alignedStarts[i - 1] + 0.25 : 0;
     const baseStart = Math.max(minFromPrev, relStart);
     const fBase = Math.max(0, Math.min(frameCount - 1, Math.floor(baseStart / frameDurSec)));
     const maxFwdFrames = Math.min(
@@ -1217,7 +1217,7 @@ export function alignSubtitleSegmentsToAudioEnergy(
     const rawRelEnd = Math.max(relStart + 0.35, seg.startTime - startTimeOffset + seg.duration);
     const hardMaxEnd =
       i + 1 < segments.length
-        ? Math.max(relStart + 0.25, alignedStarts[i + 1] - 0.02)
+        ? Math.max(relStart + 0.3, alignedStarts[i + 1] - 0.02)
         : totalRelEnd;
 
     let fEnd = Math.max(
@@ -1250,7 +1250,7 @@ export function alignSubtitleSegmentsToAudioEnergy(
 
     const alignedEnd = Math.min(
       hardMaxEnd,
-      Math.max(relStart + 0.25, Number(((fEnd + 1) * frameDurSec).toFixed(2)))
+      Math.max(relStart + 0.3, Number(((fEnd + 1) * frameDurSec).toFixed(2)))
     );
     alignedEnds[i] = alignedEnd;
   }
@@ -2351,9 +2351,9 @@ export async function transcribeAudioSmart(
           // Auto & Cloud REST prefer deterministic Speech-to-JSON REST (3.1 Flash Lite / working REST) for high transcription/translation accuracy, rescuing to Live on 429/timeout.
           const isExplicitLiveMode = engineMode === 'live';
           const cloudAudioChunks = isExplicitLiveMode
-            ? sliceAudioAtNaturalPauses(audio16k, 8, 12, 14, 16000)
+            ? sliceAudioAtNaturalPauses(audio16k, 10, 14, 18, 16000)
             : cred?.provider === 'gemini'
-            ? sliceAudioAtNaturalPauses(audio16k, 10, 14, 17, 16000)
+            ? sliceAudioAtNaturalPauses(audio16k, 14, 20, 26, 16000)
             : sliceAudioAtNaturalPauses(audio16k, 24, 32, 40, 16000);
           const totalChunks = Math.max(1, cloudAudioChunks.length);
           const allSegs: TranscribedSubtitleSegment[] = [];
@@ -3166,8 +3166,7 @@ export async function translateSubtitlesBatch(
             const raw = (extractGeminiResponseText(gj) || '[]')
               .replace(/```json|```/gi, '')
               .trim();
-            const jsonMatch = raw.match(/\[[\s\S]*\]/);
-            const parsed = JSON.parse(jsonMatch ? jsonMatch[0] : raw);
+            const parsed = JSON.parse(raw);
             if (Array.isArray(parsed) && parsed.length === slice.length) {
               translatedArr = parsed.map((x: any) => String(x || '').trim());
               activeGeminiModel = gm;
@@ -3194,8 +3193,7 @@ export async function translateSubtitlesBatch(
             const pj: any = await pResp.json().catch(() => null);
             if (pResp.ok && pj?.ok !== false) {
               const raw = String(pj?.text || '[]').replace(/```json|```/gi, '').trim();
-              const jsonMatch = raw.match(/\[[\s\S]*\]/);
-              const parsed = JSON.parse(jsonMatch ? jsonMatch[0] : raw);
+              const parsed = JSON.parse(raw);
               if (Array.isArray(parsed) && parsed.length === slice.length) {
                 translatedArr = parsed.map((x: any) => String(x || '').trim());
               }
@@ -3249,14 +3247,6 @@ export async function translateSubtitlesBatch(
   }
 
   // 2. Try server-side Vercel/Express /api/translate proxy (only unique lines sent)
-  const fallbackTranslated = preserveSeq ? new Array<string>(uniqueLines.length).fill('') : null;
-  const resolveFallbackSeqOutput = () =>
-    normalizedLines.map((norm, i) => {
-      if (!norm) return lines[i] || '';
-      const uIdx = lineToUniqueIdx[i];
-      return (uIdx >= 0 && fallbackTranslated?.[uIdx]) || norm;
-    });
-
   const srvSig = createCombinedAbortSignal(18000, signal);
   try {
     const srvResp = await fetch('/api/translate', {
@@ -3276,13 +3266,6 @@ export async function translateSubtitlesBatch(
       Array.isArray(srvJson.translated) &&
       srvJson.translated.length === uniqueLines.length
     ) {
-      if (preserveSeq && fallbackTranslated) {
-        uniqueLines.forEach((srcNorm, idx) => {
-          fallbackTranslated[idx] = String(srvJson.translated[idx] || '').trim() || srcNorm;
-        });
-        onProgress?.(lines.length, lines.length);
-        return resolveFallbackSeqOutput();
-      }
       uniqueLines.forEach((srcNorm, idx) =>
         storeCache(srcNorm, String(srvJson.translated[idx] || '').trim() || srcNorm)
       );
@@ -3324,15 +3307,11 @@ export async function translateSubtitlesBatch(
       })
     );
     for (let i = 0; i < slice.length; i++) {
-      if (preserveSeq && fallbackTranslated) {
-        fallbackTranslated[start + i] = chunkTranslated[i] || slice[i];
-      } else {
-        storeCache(slice[i], chunkTranslated[i] || slice[i]);
-      }
+      storeCache(slice[i], chunkTranslated[i] || slice[i]);
     }
   }
   onProgress?.(lines.length, lines.length);
-  return preserveSeq ? resolveFallbackSeqOutput() : buildOutput();
+  return buildOutput();
 }
 
 export interface TtsVoicePreset {
@@ -3680,20 +3659,13 @@ export async function synthesizeCaptionToAudioClip(
   let duration = 1.5;
   let totalSourceDuration = 1.5;
   let speechStartIn = 0;
-  let decodeFailed = false;
   const waveformPeaks: number[] = [];
   const rawBuffer = await audioBlob.arrayBuffer();
-  if (signal?.aborted) {
-    throw new DOMException('TTS generation cancelled', 'AbortError');
-  }
   const decodeCtx = getSharedTtsDecodeContext();
   if (decodeCtx) {
     try {
       // Slice before decodeAudioData so the cached ArrayBuffer cannot be detached by WebAudio
       const decoded = await decodeCtx.decodeAudioData(rawBuffer.slice(0));
-      if (signal?.aborted) {
-        throw new DOMException('TTS generation cancelled', 'AbortError');
-      }
       const ch = decoded.getChannelData(0);
       const bounds = detectTtsActiveSpeechBounds(ch, decoded.sampleRate, decoded.duration);
       speechStartIn = bounds.sourceIn;
@@ -3719,22 +3691,15 @@ export async function synthesizeCaptionToAudioClip(
         raw.push(localMax);
       }
       raw.forEach((p) => waveformPeaks.push(Number(Math.max(0.1, Math.min(0.95, p / maxP)).toFixed(2))));
-    } catch (err) {
-      if (signal?.aborted || (err instanceof DOMException && err.name === 'AbortError')) {
-        throw err;
-      }
-      decodeFailed = true;
-      sharedTtsDecodeCtx = null;
+    } catch {
+      // Keep estimated duration
     }
-  }
-  if (signal?.aborted) {
-    throw new DOMException('TTS generation cancelled', 'AbortError');
   }
 
   const finalDuration = Number(duration.toFixed(2));
   const finalSourceDur = Number(Math.max(finalDuration, totalSourceDuration).toFixed(2));
   const finalPeaks = waveformPeaks.length > 0 ? waveformPeaks : [0.3, 0.7, 0.5, 0.8, 0.4, 0.6];
-  if (!decodeFailed && rawBuffer.byteLength > 200) {
+  if (rawBuffer.byteLength > 200) {
     if (ttsSynthCache.size >= MAX_TTS_SYNTH_CACHE_ENTRIES) {
       const oldestKey = ttsSynthCache.keys().next().value;
       if (oldestKey !== undefined) ttsSynthCache.delete(oldestKey);

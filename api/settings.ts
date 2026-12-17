@@ -11,11 +11,7 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
 
   if (req.method === 'GET') {
     try {
-      const parsedUrl = new URL(req.url || '/', 'http://localhost');
-      const key =
-        typeof req.query?.key === 'string'
-          ? req.query.key.trim()
-          : (parsedUrl.searchParams.get('key') || '').trim();
+      const key = typeof req.query?.key === 'string' ? req.query.key.trim() : '';
       if (key) {
         const value = await getSettingFromDb(key);
         sendJson(res, 200, { ok: true, key, value });

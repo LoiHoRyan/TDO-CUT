@@ -1481,19 +1481,13 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
 
     const rect = container.getBoundingClientRect();
     const edgeThresholdPx = 36;
-    const vEdgeThresholdPx = 28;
     const leftEdgeX = rect.left + TRACK_HEADER_WIDTH + edgeThresholdPx;
     const rightEdgeX = rect.right - edgeThresholdPx;
-    const topEdgeY = rect.top + RULER_HEIGHT_PX + vEdgeThresholdPx;
-    const bottomEdgeY = rect.bottom - vEdgeThresholdPx;
     const canScrollLeft = clientX < leftEdgeX && container.scrollLeft > 0;
     const maxScrollLeft = Math.max(0, container.scrollWidth - container.clientWidth);
     const canScrollRight = clientX > rightEdgeX && container.scrollLeft < maxScrollLeft;
-    const canScrollUp = clientY < topEdgeY && container.scrollTop > 0;
-    const maxScrollTop = Math.max(0, container.scrollHeight - container.clientHeight);
-    const canScrollDown = clientY > bottomEdgeY && container.scrollTop < maxScrollTop;
 
-    if (!canScrollLeft && !canScrollRight && !canScrollUp && !canScrollDown) {
+    if (!canScrollLeft && !canScrollRight) {
       if (marqueeAutoScrollRafRef.current !== null) {
         window.cancelAnimationFrame(marqueeAutoScrollRafRef.current);
         marqueeAutoScrollRafRef.current = null;
@@ -1510,120 +1504,19 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
         const r = sc.getBoundingClientRect();
         const lEdge = r.left + TRACK_HEADER_WIDTH + 36;
         const rEdge = r.right - 36;
-        const tEdge = r.top + RULER_HEIGHT_PX + 28;
-        const bEdge = r.bottom - 28;
         const maxLeft = Math.max(0, sc.scrollWidth - sc.clientWidth);
-        const maxTop = Math.max(0, sc.scrollHeight - sc.clientHeight);
-        let deltaX = 0;
-        let deltaY = 0;
+        let delta = 0;
         if (pos.clientX < lEdge && sc.scrollLeft > 0) {
-          deltaX = -Math.min(20, Math.max(4, Math.round((lEdge - pos.clientX) * 0.35)));
+          delta = -Math.min(20, Math.max(4, Math.round((lEdge - pos.clientX) * 0.35)));
         } else if (pos.clientX > rEdge && sc.scrollLeft < maxLeft) {
-          deltaX = Math.min(20, Math.max(4, Math.round((pos.clientX - rEdge) * 0.35)));
+          delta = Math.min(20, Math.max(4, Math.round((pos.clientX - rEdge) * 0.35)));
         }
-        if (pos.clientY < tEdge && sc.scrollTop > 0) {
-          deltaY = -Math.min(14, Math.max(3, Math.round((tEdge - pos.clientY) * 0.35)));
-        } else if (pos.clientY > bEdge && sc.scrollTop < maxTop) {
-          deltaY = Math.min(14, Math.max(3, Math.round((pos.clientY - bEdge) * 0.35)));
-        }
-        if (deltaX === 0 && deltaY === 0) return;
-        if (deltaX !== 0) {
-          sc.scrollLeft = Math.max(0, Math.min(maxLeft, sc.scrollLeft + deltaX));
-        }
-        if (deltaY !== 0) {
-          sc.scrollTop = Math.max(0, Math.min(maxTop, sc.scrollTop + deltaY));
-        }
+        if (delta === 0) return;
+        sc.scrollLeft = Math.max(0, Math.min(maxLeft, sc.scrollLeft + delta));
         applyMarqueeAtClientCoords(pos.clientX, pos.clientY);
         marqueeAutoScrollRafRef.current = window.requestAnimationFrame(stepScroll);
       };
       marqueeAutoScrollRafRef.current = window.requestAnimationFrame(stepScroll);
-    }
-  };
-
-  const processResizeDragAtClientX = (clientX: number) => {
-    if (!resizingState || !onResizeClipEdge) return;
-    const targetClip = clips.find((c) => c.id === resizingState.clipId);
-    if (!targetClip) return;
-    const rawTotalDeltaSec = (clientX - resizingState.initialX) / pixelsPerSecond;
-    const snapThreshold = Math.min(0.55, Math.max(0.25, 14 / pixelsPerSecond));
-    const snapTargets = buildTimelineSnapTargets(
-      clips,
-      new Set([targetClip.id]),
-      true
-    );
-    let snappedAt: number | null = null;
-
-    if (resizingState.edge === 'right') {
-      const speed = targetClip.speed && targetClip.speed > 0 ? targetClip.speed : 1.0;
-      const isStillImage = targetClip.mediaKind === 'image';
-      const effectiveSourceDur = isStillImage
-        ? Infinity
-        : targetClip.sourceDuration && targetClip.sourceDuration > 0
-        ? targetClip.sourceDuration
-        : targetClip.trackIndex === 0
-        ? resizingState.origDuration
-        : Infinity;
-      const maxAllowedDur = Math.max(0.4, (effectiveSourceDur - (targetClip.sourceIn || 0)) / speed);
-      const maxAllowedEnd = resizingState.origStartTime + maxAllowedDur;
-
-      let desiredEnd = Math.max(
-        resizingState.origStartTime + 0.1,
-        Math.min(
-          maxAllowedEnd,
-          resizingState.origStartTime + resizingState.origDuration + rawTotalDeltaSec
-        )
-      );
-      if (autoSnapEdge || snapEnabled) {
-        const snapRes = findClosestTimelineSnapPoint(
-          [desiredEnd],
-          snapTargets,
-          snapThreshold
-        );
-        if (snapRes.snapped && snapRes.snapTimeSec !== null) {
-          desiredEnd = Math.max(
-            resizingState.origStartTime + 0.1,
-            Math.min(maxAllowedEnd, snapRes.snapTimeSec)
-          );
-          snappedAt = snapRes.snapTimeSec;
-        }
-      }
-      const prevTrackedEnd = resizeLastEndRef.current ?? (resizingState.origStartTime + resizingState.origDuration);
-      const stepDeltaSec = Number((desiredEnd - prevTrackedEnd).toFixed(3));
-      setSnapGuideTimeSec(snappedAt);
-      if (Math.abs(stepDeltaSec) >= 0.005) {
-        resizeLastEndRef.current = desiredEnd;
-        onResizeClipEdge(resizingState.clipId, 'right', stepDeltaSec);
-      }
-    } else {
-      const speed = targetClip.speed && targetClip.speed > 0 ? targetClip.speed : 1.0;
-      const isStillImage = targetClip.mediaKind === 'image';
-      const minAllowedStart =
-        !isStillImage && targetClip.sourceDuration && targetClip.sourceDuration > 0
-          ? Math.max(0, resizingState.origStartTime - (targetClip.sourceIn || 0) / speed)
-          : 0;
-      const origEnd = resizingState.origStartTime + resizingState.origDuration;
-      let desiredStart = Math.max(
-        minAllowedStart,
-        Math.min(origEnd - 0.1, resizingState.origStartTime + rawTotalDeltaSec)
-      );
-      if (autoSnapEdge || snapEnabled) {
-        const snapRes = findClosestTimelineSnapPoint(
-          [desiredStart],
-          snapTargets,
-          snapThreshold
-        );
-        if (snapRes.snapped && snapRes.snapTimeSec !== null) {
-          desiredStart = Math.max(minAllowedStart, Math.min(origEnd - 0.1, snapRes.snapTimeSec));
-          snappedAt = snapRes.snapTimeSec;
-        }
-      }
-      const prevTrackedStart = resizeLastStartRef.current ?? resizingState.origStartTime;
-      const stepDeltaSec = Number((desiredStart - prevTrackedStart).toFixed(3));
-      setSnapGuideTimeSec(snappedAt);
-      if (Math.abs(stepDeltaSec) >= 0.005) {
-        resizeLastStartRef.current = desiredStart;
-        onResizeClipEdge(resizingState.clipId, 'left', stepDeltaSec);
-      }
     }
   };
 
@@ -1648,8 +1541,91 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
     } else if (marqueeBoxRef.current) {
       updateMarqueeAtClientCoords(e.clientX, e.clientY);
     } else if (resizingState && onResizeClipEdge) {
-      processResizeDragAtClientX(e.clientX);
-    } else if (dragSessionRef.current || draggingClipId) {
+      const targetClip = clips.find((c) => c.id === resizingState.clipId);
+      if (targetClip) {
+        const rawTotalDeltaSec = (e.clientX - resizingState.initialX) / pixelsPerSecond;
+        const snapThreshold = Math.min(0.55, Math.max(0.25, 14 / pixelsPerSecond));
+        const snapTargets = buildTimelineSnapTargets(
+          clips,
+          new Set([targetClip.id]),
+          true
+        );
+        let snappedAt: number | null = null;
+
+        if (resizingState.edge === 'right') {
+          const speed = targetClip.speed && targetClip.speed > 0 ? targetClip.speed : 1.0;
+          const isStillImage = targetClip.mediaKind === 'image';
+          const effectiveSourceDur = isStillImage
+            ? Infinity
+            : targetClip.sourceDuration && targetClip.sourceDuration > 0
+            ? targetClip.sourceDuration
+            : targetClip.trackIndex === 0
+            ? resizingState.origDuration
+            : Infinity;
+          const maxAllowedDur = Math.max(0.4, (effectiveSourceDur - (targetClip.sourceIn || 0)) / speed);
+          const maxAllowedEnd = resizingState.origStartTime + maxAllowedDur;
+
+          let desiredEnd = Math.max(
+            resizingState.origStartTime + 0.1,
+            Math.min(
+              maxAllowedEnd,
+              resizingState.origStartTime + resizingState.origDuration + rawTotalDeltaSec
+            )
+          );
+          if (autoSnapEdge || snapEnabled) {
+            const snapRes = findClosestTimelineSnapPoint(
+              [desiredEnd],
+              snapTargets,
+              snapThreshold
+            );
+            if (snapRes.snapped && snapRes.snapTimeSec !== null) {
+              desiredEnd = Math.max(
+                resizingState.origStartTime + 0.1,
+                Math.min(maxAllowedEnd, snapRes.snapTimeSec)
+              );
+              snappedAt = snapRes.snapTimeSec;
+            }
+          }
+          const prevTrackedEnd = resizeLastEndRef.current ?? (resizingState.origStartTime + resizingState.origDuration);
+          const stepDeltaSec = Number((desiredEnd - prevTrackedEnd).toFixed(3));
+          setSnapGuideTimeSec(snappedAt);
+          if (Math.abs(stepDeltaSec) >= 0.005) {
+            resizeLastEndRef.current = desiredEnd;
+            onResizeClipEdge(resizingState.clipId, 'right', stepDeltaSec);
+          }
+        } else {
+          const speed = targetClip.speed && targetClip.speed > 0 ? targetClip.speed : 1.0;
+          const isStillImage = targetClip.mediaKind === 'image';
+          const minAllowedStart =
+            !isStillImage && targetClip.sourceDuration && targetClip.sourceDuration > 0
+              ? Math.max(0, resizingState.origStartTime - (targetClip.sourceIn || 0) / speed)
+              : 0;
+          const origEnd = resizingState.origStartTime + resizingState.origDuration;
+          let desiredStart = Math.max(
+            minAllowedStart,
+            Math.min(origEnd - 0.1, resizingState.origStartTime + rawTotalDeltaSec)
+          );
+          if (autoSnapEdge || snapEnabled) {
+            const snapRes = findClosestTimelineSnapPoint(
+              [desiredStart],
+              snapTargets,
+              snapThreshold
+            );
+            if (snapRes.snapped && snapRes.snapTimeSec !== null) {
+              desiredStart = Math.max(minAllowedStart, Math.min(origEnd - 0.1, snapRes.snapTimeSec));
+              snappedAt = snapRes.snapTimeSec;
+            }
+          }
+          const prevTrackedStart = resizeLastStartRef.current ?? resizingState.origStartTime;
+          const stepDeltaSec = Number((desiredStart - prevTrackedStart).toFixed(3));
+          setSnapGuideTimeSec(snappedAt);
+          if (Math.abs(stepDeltaSec) >= 0.005) {
+            resizeLastStartRef.current = desiredStart;
+            onResizeClipEdge(resizingState.clipId, 'left', stepDeltaSec);
+          }
+        }
+      }
+      } else if (dragSessionRef.current || draggingClipId) {
       processClipDragAtClientCoords(e.clientX, e.clientY);
     }
   };
@@ -1746,8 +1722,6 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
   scrubPlayheadRef.current = scrubPlayheadToClientX;
   const updateMarqueeRef = useRef(updateMarqueeAtClientCoords);
   updateMarqueeRef.current = updateMarqueeAtClientCoords;
-  const processResizeRef = useRef(processResizeDragAtClientX);
-  processResizeRef.current = processResizeDragAtClientX;
   const handlePointerUpRef = useRef(handlePointerUpTimeline);
   handlePointerUpRef.current = handlePointerUpTimeline;
   const hasActiveMarquee = Boolean(marqueeBox);
@@ -1775,8 +1749,6 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
         scrubPlayheadRef.current(ev.clientX, autoSnapEdge || snapEnabled);
       } else if (marqueeBoxRef.current) {
         updateMarqueeRef.current(ev.clientX, ev.clientY);
-      } else if (resizingState) {
-        processResizeRef.current(ev.clientX);
       } else if (isClipDrag) {
         processClipDragRef.current(ev.clientX, ev.clientY);
       }
@@ -4959,7 +4931,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
                 type="button"
                 onClick={() => {
                   const trackIds = clips
-                    .filter((c) => c.trackIndex === emptyContextMenu.trackIndex && !trackLocks[c.trackIndex])
+                    .filter((c) => c.trackIndex === emptyContextMenu.trackIndex)
                     .map((c) => c.id);
                   onSelectMultipleClips?.(trackIds);
                   setEmptyContextMenu(null);
@@ -4974,7 +4946,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
                 type="button"
                 onClick={() => {
                   const rightIds = clips
-                    .filter((c) => c.startTime >= emptyContextMenu.timeSec && !trackLocks[c.trackIndex])
+                    .filter((c) => c.startTime >= emptyContextMenu.timeSec)
                     .map((c) => c.id);
                   onSelectMultipleClips?.(rightIds);
                   setEmptyContextMenu(null);

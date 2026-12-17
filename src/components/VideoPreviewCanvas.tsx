@@ -1433,11 +1433,7 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
     const audioPitchMult = audioVoiceFx === 'chipmunk' ? 1.32 : audioVoiceFx === 'deep' ? 0.82 : 1.0;
     const rate = (activeAudioClip.speed || 1) * audioPitchMult * monitorSpeed;
     applySafeMediaPlaybackRate(aud, rate, activeAudioClip.keepPitch !== false && audioVoiceFx === 'none');
-    const rawAudioTarget = activeAudioClip.sourceIn + elapsed * (activeAudioClip.speed || 1);
-    const targetTime =
-      Number.isFinite(aud.duration) && aud.duration > 0
-        ? computeSafeVideoSeekTarget(rawAudioTarget, aud.duration, 0.01)
-        : rawAudioTarget;
+    const targetTime = activeAudioClip.sourceIn + elapsed * (activeAudioClip.speed || 1);
     const isPrimaryAudioTrackMuted = Boolean(
       effectiveTrackMutedMap[activeAudioClip.trackIndex] ?? audioTrackMuted
     );
@@ -1566,11 +1562,7 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
       if (!el) return;
       const elapsed = Math.max(0, playheadSec - clip.startTime);
       const speed = clip.speed || 1;
-      const rawSecTarget = (clip.sourceIn || 0) + elapsed * speed;
-      const targetTime =
-        Number.isFinite(el.duration) && el.duration > 0
-          ? computeSafeVideoSeekTarget(rawSecTarget, el.duration, 0.01)
-          : rawSecTarget;
+      const targetTime = (clip.sourceIn || 0) + elapsed * speed;
       const vFx = clip.voiceEffect || clip.voiceChanger || 'none';
       const voicePitchMult = vFx === 'chipmunk' ? 1.32 : vFx === 'deep' ? 0.82 : 1.0;
 
@@ -2395,14 +2387,6 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
         applySplitBeforeAfterClip(ctx, w, h, splitComparePercent, 'before');
         ctx.fillStyle = '#07080B';
         ctx.fillRect(0, 0, w, h);
-        applyMaskClipToContext(
-          ctx,
-          activeVideoClip.maskType,
-          w,
-          h,
-          dpiScale,
-          Boolean(activeVideoClip.maskInvert)
-        );
         ctx.filter = 'none';
         ctx.globalAlpha = 1;
         ctx.translate(w / 2 + posXOffset, h / 2 + posYOffset);
@@ -2410,15 +2394,6 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
           ctx.rotate((totalRotDeg * Math.PI) / 180);
         }
         ctx.scale(scaleXFactor * flipX, scaleYFactor * flipY);
-        if (!isCroppingActiveVideo && (cLeftPct > 0 || cTopPct > 0 || cRightPct > 0 || cBottomPct > 0)) {
-          const cropX = -drawW / 2 + (cLeftPct / 100) * drawW;
-          const cropY = -drawH / 2 + (cTopPct / 100) * drawH;
-          const cropW = Math.max(16, drawW * (1 - (cLeftPct + cRightPct) / 100));
-          const cropH = Math.max(16, drawH * (1 - (cTopPct + cBottomPct) / 100));
-          ctx.beginPath();
-          ctx.rect(cropX, cropY, cropW, cropH);
-          ctx.clip();
-        }
         ctx.drawImage(drawableMediaSource, -drawW / 2, -drawH / 2, drawW, drawH);
         ctx.restore();
       }
@@ -2693,18 +2668,12 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
       textAndStickerClipsToDraw.push(c);
     });
 
-    const isActiveSubHidden = activeSubtitleClip
-      ? (trackHiddenMap?.[activeSubtitleClip.trackIndex] ??
-          (activeSubtitleClip.trackIndex === 2 ? Boolean(textTrackHidden) : false))
-      : false;
-
-    if (textAndStickerClipsToDraw.length > 0 || (activeSubtitleClip && !isActiveSubHidden) || activeVideoClip?.stickerEmoji) {
+    if (textAndStickerClipsToDraw.length > 0 || (activeSubtitleClip && !textTrackHidden) || activeVideoClip?.stickerEmoji) {
 
       // 2. Fallback if activeSubtitleClip was passed separately
       if (
         activeSubtitleClip &&
         !activeSubtitleClip.disabled &&
-        !isActiveSubHidden &&
         !seenIds.has(activeSubtitleClip.id)
       ) {
         seenIds.add(activeSubtitleClip.id);
@@ -3727,13 +3696,10 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
     }
   };
 
-  const lastCanvasTouchCommitMsRef = useRef<number>(0);
-
   const handleCanvasTouchEnd = (e: React.TouchEvent<HTMLCanvasElement>) => {
     const st = canvasTouchStateRef.current;
     if (st.hasMoved && st.targetClipId) {
       const finalDrag = pendingDragTransformRef.current;
-      pendingDragTransformRef.current = null;
       if (finalDrag) {
         applyClipTransform(
           finalDrag.clipId,
@@ -3743,7 +3709,6 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
           finalDrag.rotation
         );
       }
-      lastCanvasTouchCommitMsRef.current = Date.now();
     } else if (!st.hasMoved && Date.now() - st.startTime < 350) {
       // Tap without moving -> select/focus clip on canvas and open text editor directly on single tap for text clips
       if (e.cancelable) e.preventDefault();
@@ -3751,12 +3716,10 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
       if (st.tappedTextClipId) {
         onSelectClipFromCanvas?.(st.tappedTextClipId);
         onOpenTextEditor?.(st.tappedTextClipId);
-        lastCanvasTouchCommitMsRef.current = Date.now();
       } else {
         const target = getActiveSelectedCanvasClip();
-        if (target && (target.subtitleText || target.stickerEmoji || target.trackIndex >= 2)) {
+        if (target) {
           onSelectClipFromCanvas?.(target.id);
-          lastCanvasTouchCommitMsRef.current = Date.now();
         }
       }
     }
@@ -5017,11 +4980,6 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
               ref={canvasRef}
               width={canvasW}
               height={canvasH}
-              onClick={(e) => {
-                if (effectiveCropMode || Date.now() - lastCanvasTouchCommitMsRef.current < 400) {
-                  e.stopPropagation();
-                }
-              }}
               onMouseDown={handleCanvasMouseDown}
               onTouchStart={handleCanvasTouchStart}
               onTouchMove={handleCanvasTouchMove}

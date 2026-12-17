@@ -470,10 +470,9 @@ export function timeStretchChannelKeepPitch(
     return new Float32Array(samples);
   }
 
-  const winLen = Math.max(256, Math.min(4096, (Math.round(sampleRate * 0.042) & ~1) || 1024));
   const outLen = Math.max(1, Math.round(samples.length / safeSpeed));
   const out = new Float32Array(outLen);
-  if (samples.length < winLen) {
+  if (samples.length < 512) {
     for (let i = 0; i < outLen; i++) {
       const idx = Math.min(samples.length - 1, Math.floor(i * safeSpeed));
       out[i] = samples[idx] ?? 0;
@@ -481,6 +480,7 @@ export function timeStretchChannelKeepPitch(
     return out;
   }
 
+  const winLen = Math.max(256, Math.min(4096, (Math.round(sampleRate * 0.042) & ~1) || 1024));
   const hs = Math.floor(winLen / 2);
   const hann = new Float32Array(winLen);
   for (let i = 0; i < winLen; i++) {

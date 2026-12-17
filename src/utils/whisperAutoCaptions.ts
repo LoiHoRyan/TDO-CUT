@@ -2351,9 +2351,9 @@ export async function transcribeAudioSmart(
           // Auto & Cloud REST prefer deterministic Speech-to-JSON REST (3.1 Flash Lite / working REST) for high transcription/translation accuracy, rescuing to Live on 429/timeout.
           const isExplicitLiveMode = engineMode === 'live';
           const cloudAudioChunks = isExplicitLiveMode
-            ? sliceAudioAtNaturalPauses(audio16k, 10, 14, 18, 16000)
+            ? sliceAudioAtNaturalPauses(audio16k, 8, 12, 14, 16000)
             : cred?.provider === 'gemini'
-            ? sliceAudioAtNaturalPauses(audio16k, 14, 20, 26, 16000)
+            ? sliceAudioAtNaturalPauses(audio16k, 10, 14, 17, 16000)
             : sliceAudioAtNaturalPauses(audio16k, 24, 32, 40, 16000);
           const totalChunks = Math.max(1, cloudAudioChunks.length);
           const allSegs: TranscribedSubtitleSegment[] = [];

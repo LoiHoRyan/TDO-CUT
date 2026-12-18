@@ -66,6 +66,47 @@ export interface DbAuditLogRecord {
   createdAt: string;
 }
 
+export interface DbWorkspaceUserRecord {
+  id: string;
+  displayName: string;
+  email?: string;
+  deviceLabel?: string;
+  role: string;
+  metadata?: Record<string, any>;
+  createdAt: string;
+  lastSeenAt: string;
+  projectCount?: number;
+  activeProjectCount?: number;
+  totalDurationSec?: number;
+  assetCount?: number;
+}
+
+export interface DbAdminOverview {
+  counts: {
+    users: number;
+    projects: number;
+    activeProjects: number;
+    trashProjects: number;
+    snapshots: number;
+    assets: number;
+    auditLogs: number;
+    settings: number;
+  };
+  users: DbWorkspaceUserRecord[];
+  projects: Array<{
+    id: string;
+    name: string;
+    workspaceId?: string;
+    aspectRatio: string;
+    durationSec: number;
+    clipCount: number;
+    isDeletedInTrash: boolean;
+    version: number;
+    updatedAt: string;
+  }>;
+  recentAuditLogs: DbAuditLogRecord[];
+}
+
 export interface PostgresStatus {
   connected: boolean;
   configured: boolean;
@@ -101,13 +142,23 @@ export function resolveDatabaseConnectionInfo(): {
   configured: boolean;
   provider: PostgresStatus['provider'];
 } {
+  const dynamicPrefixedUrls = Object.entries(process.env)
+    .filter(([k, v]) =>
+      /^(?:[A-Z0-9_]+_)?(?:POSTGRES_URL|DATABASE_URL|DATABASE_URL_UNPOOLED|POSTGRES_PRISMA_URL)$/i.test(k) &&
+      typeof v === 'string' &&
+      v.trim().length > 0
+    )
+    .map(([, v]) => v);
+
   const candidates = [
     process.env.POSTGRES_URL,
     process.env.DATABASE_URL,
+    process.env.DATABASE_URL_UNPOOLED,
     process.env.POSTGRES_PRISMA_URL,
     process.env.POSTGRES_URL_NON_POOLING,
     process.env.NEON_DATABASE_URL,
     process.env.PG_CONNECTION_STRING,
+    ...dynamicPrefixedUrls,
   ].filter((v): v is string => typeof v === 'string' && v.trim().length > 0);
 
   if (candidates.length > 0) {
@@ -256,6 +307,19 @@ CREATE TABLE IF NOT EXISTS project_audit_logs (
 );
 CREATE INDEX IF NOT EXISTS idx_project_assets_pid_created ON project_assets (project_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_project_audit_logs_pid_created ON project_audit_logs (project_id, created_at DESC);
+CREATE TABLE IF NOT EXISTS user_workspaces (
+  id VARCHAR(255) PRIMARY KEY,
+  display_name VARCHAR(255) NOT NULL DEFAULT 'Studio User',
+  email VARCHAR(255),
+  device_label VARCHAR(255),
+  role VARCHAR(64) NOT NULL DEFAULT 'creator',
+  metadata JSONB NOT NULL DEFAULT '{}'::jsonb,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  last_seen_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+ALTER TABLE projects ADD COLUMN IF NOT EXISTS workspace_id VARCHAR(255);
+CREATE INDEX IF NOT EXISTS idx_projects_workspace_id ON projects (workspace_id);
+CREATE INDEX IF NOT EXISTS idx_user_workspaces_last_seen ON user_workspaces (last_seen_at DESC);
 `;
 
 /**
@@ -432,7 +496,7 @@ export async function getAllProjectsFromDb(workspaceId?: string): Promise<DbProj
       is_deleted_in_trash AS "isDeletedInTrash",
       version
     FROM projects
-    WHERE COALESCE(metadata->>'workspaceId', '') IN ($1, '')
+    WHERE COALESCE(workspace_id, metadata->>'workspaceId', '') IN ($1, '')
     ORDER BY updated_at DESC;
   `,
         [cleanWs]
@@ -492,9 +556,17 @@ export async function getProjectByIdFromDb(id: string): Promise<DbProjectRecord 
 export async function upsertProjectToDb(proj: DbProjectRecord): Promise<number> {
   const p = await ensureDbReady();
   const clipsJson = JSON.stringify(Array.isArray(proj.clips) ? proj.clips : []);
-  const metadataJson = JSON.stringify(proj.metadata && typeof proj.metadata === 'object' ? proj.metadata : {});
+  const metaObj = proj.metadata && typeof proj.metadata === 'object' ? proj.metadata : {};
+  const workspaceId = typeof metaObj.workspaceId === 'string' && metaObj.workspaceId.trim()
+    ? metaObj.workspaceId.trim().slice(0, 255)
+    : null;
+  const metadataJson = JSON.stringify(metaObj);
   const now = new Date().toISOString();
   const initialVersion = Math.max(1, Math.floor(Number(proj.version) || 1));
+
+  if (workspaceId) {
+    void upsertWorkspaceUserInDb({ id: workspaceId }).catch(() => {});
+  }
 
   const res = await p.query(
     `
@@ -509,8 +581,9 @@ export async function upsertProjectToDb(proj: DbProjectRecord): Promise<number> 
       metadata,
       thumbnail_url,
       is_deleted_in_trash,
-      version
-    ) VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8::jsonb, $9, $10, $11)
+      version,
+      workspace_id
+    ) VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8::jsonb, $9, $10, $11, $12)
     ON CONFLICT (id) DO UPDATE SET
       name = EXCLUDED.name,
       updated_at = EXCLUDED.updated_at,
@@ -520,6 +593,7 @@ export async function upsertProjectToDb(proj: DbProjectRecord): Promise<number> 
       metadata = EXCLUDED.metadata,
       thumbnail_url = EXCLUDED.thumbnail_url,
       is_deleted_in_trash = EXCLUDED.is_deleted_in_trash,
+      workspace_id = COALESCE(EXCLUDED.workspace_id, projects.workspace_id),
       version = projects.version + 1
     RETURNING version;
   `,
@@ -535,6 +609,7 @@ export async function upsertProjectToDb(proj: DbProjectRecord): Promise<number> 
       proj.thumbnailUrl || null,
       Boolean(proj.isDeletedInTrash),
       initialVersion,
+      workspaceId,
     ]
   );
 
@@ -901,4 +976,239 @@ export async function getProjectAuditLogsFromDb(projectId: string, limit: number
     details: typeof r.details === 'string' ? JSON.parse(r.details) : r.details || {},
     createdAt: new Date(r.createdAt).toISOString(),
   }));
+}
+
+/**
+ * Upsert a User / Workspace profile record in Neon PostgreSQL so users are visible and manageable.
+ */
+export async function upsertWorkspaceUserInDb(input: {
+  id: string;
+  displayName?: string;
+  email?: string;
+  deviceLabel?: string;
+  role?: string;
+  metadata?: Record<string, any>;
+}): Promise<DbWorkspaceUserRecord> {
+  const p = await ensureDbReady();
+  const cleanId = String(input.id || '').trim().slice(0, 255);
+  if (!cleanId) {
+    throw new Error('Workspace user id is required');
+  }
+  const hasDisplayName = typeof input.displayName === 'string' && input.displayName.trim().length > 0;
+  const hasEmail = typeof input.email === 'string';
+  const hasDevice = typeof input.deviceLabel === 'string' && input.deviceLabel.trim().length > 0;
+  const hasRole = typeof input.role === 'string' && input.role.trim().length > 0;
+
+  const res = await p.query(
+    `
+    INSERT INTO user_workspaces (
+      id, display_name, email, device_label, role, metadata, last_seen_at
+    ) VALUES (
+      $1,
+      COALESCE(NULLIF($2, ''), 'Studio User'),
+      NULLIF($3, ''),
+      NULLIF($4, ''),
+      COALESCE(NULLIF($5, ''), 'creator'),
+      $6::jsonb,
+      NOW()
+    )
+    ON CONFLICT (id) DO UPDATE SET
+      display_name = CASE WHEN $7 THEN COALESCE(NULLIF($2, ''), user_workspaces.display_name) ELSE user_workspaces.display_name END,
+      email = CASE WHEN $8 THEN NULLIF($3, '') ELSE user_workspaces.email END,
+      device_label = CASE WHEN $9 THEN COALESCE(NULLIF($4, ''), user_workspaces.device_label) ELSE user_workspaces.device_label END,
+      role = CASE WHEN $10 THEN COALESCE(NULLIF($5, ''), user_workspaces.role) ELSE user_workspaces.role END,
+      metadata = user_workspaces.metadata || EXCLUDED.metadata,
+      last_seen_at = NOW()
+    RETURNING
+      id,
+      display_name AS "displayName",
+      email,
+      device_label AS "deviceLabel",
+      role,
+      metadata,
+      created_at AS "createdAt",
+      last_seen_at AS "lastSeenAt";
+  `,
+    [
+      cleanId,
+      hasDisplayName ? input.displayName!.trim().slice(0, 255) : '',
+      hasEmail ? String(input.email || '').trim().slice(0, 255) : '',
+      hasDevice ? input.deviceLabel!.trim().slice(0, 255) : '',
+      hasRole ? input.role!.trim().slice(0, 64) : '',
+      JSON.stringify(input.metadata && typeof input.metadata === 'object' ? input.metadata : {}),
+      hasDisplayName,
+      hasEmail,
+      hasDevice,
+      hasRole,
+    ]
+  );
+
+  const row = res.rows[0];
+  return {
+    id: String(row.id),
+    displayName: String(row.displayName || 'Studio User'),
+    email: row.email ? String(row.email) : undefined,
+    deviceLabel: row.deviceLabel ? String(row.deviceLabel) : undefined,
+    role: String(row.role || 'creator'),
+    metadata: typeof row.metadata === 'string' ? JSON.parse(row.metadata) : row.metadata || {},
+    createdAt: new Date(row.createdAt).toISOString(),
+    lastSeenAt: new Date(row.lastSeenAt).toISOString(),
+  };
+}
+
+/**
+ * List all registered Users / Workspaces with aggregated project & asset stats.
+ */
+export async function listWorkspaceUsersFromDb(): Promise<DbWorkspaceUserRecord[]> {
+  const p = await ensureDbReady();
+  const res = await p.query(`
+    WITH project_stats AS (
+      SELECT
+        COALESCE(NULLIF(workspace_id, ''), NULLIF(metadata->>'workspaceId', ''), '__shared__') AS ws_id,
+        COUNT(*)::int AS total_projects,
+        COUNT(*) FILTER (WHERE is_deleted_in_trash = FALSE)::int AS active_projects,
+        COALESCE(SUM(duration_sec), 0)::float AS total_duration_sec,
+        MAX(updated_at) AS latest_project_at
+      FROM projects
+      GROUP BY 1
+    ),
+    all_ws_ids AS (
+      SELECT id FROM user_workspaces
+      UNION
+      SELECT ws_id AS id FROM project_stats WHERE ws_id <> '__shared__'
+    )
+    SELECT
+      w_all.id,
+      COALESCE(uw.display_name, 'Studio User') AS "displayName",
+      uw.email,
+      uw.device_label AS "deviceLabel",
+      COALESCE(uw.role, 'creator') AS role,
+      COALESCE(uw.metadata, '{}'::jsonb) AS metadata,
+      COALESCE(uw.created_at, ps.latest_project_at, NOW()) AS "createdAt",
+      COALESCE(uw.last_seen_at, ps.latest_project_at, NOW()) AS "lastSeenAt",
+      COALESCE(ps.total_projects, 0) AS "projectCount",
+      COALESCE(ps.active_projects, 0) AS "activeProjectCount",
+      COALESCE(ps.total_duration_sec, 0)::float AS "totalDurationSec"
+    FROM all_ws_ids w_all
+    LEFT JOIN user_workspaces uw ON uw.id = w_all.id
+    LEFT JOIN project_stats ps ON ps.ws_id = w_all.id
+    ORDER BY "lastSeenAt" DESC;
+  `);
+
+  return res.rows.map((r) => ({
+    id: String(r.id),
+    displayName: String(r.displayName || 'Studio User'),
+    email: r.email ? String(r.email) : undefined,
+    deviceLabel: r.deviceLabel ? String(r.deviceLabel) : undefined,
+    role: String(r.role || 'creator'),
+    metadata: typeof r.metadata === 'string' ? JSON.parse(r.metadata) : r.metadata || {},
+    createdAt: new Date(r.createdAt).toISOString(),
+    lastSeenAt: new Date(r.lastSeenAt).toISOString(),
+    projectCount: Number(r.projectCount || 0),
+    activeProjectCount: Number(r.activeProjectCount || 0),
+    totalDurationSec: Number(r.totalDurationSec || 0),
+  }));
+}
+
+export async function deleteWorkspaceUserInDb(workspaceId: string, purgeProjects: boolean = false): Promise<void> {
+  const p = await ensureDbReady();
+  const cleanId = String(workspaceId || '').trim();
+  if (!cleanId) return;
+  if (purgeProjects) {
+    await p.query(
+      `DELETE FROM projects WHERE COALESCE(workspace_id, metadata->>'workspaceId', '') = $1`,
+      [cleanId]
+    );
+  }
+  await p.query('DELETE FROM user_workspaces WHERE id = $1', [cleanId]);
+}
+
+/**
+ * Full database admin overview (table row counts + users + projects + recent audit logs).
+ */
+export async function getDatabaseAdminOverviewFromDb(): Promise<DbAdminOverview> {
+  const p = await ensureDbReady();
+  const [countsRes, users, projectsRes, auditsRes] = await Promise.all([
+    p.query(`
+      SELECT
+        (SELECT COUNT(*)::int FROM user_workspaces) AS users,
+        (SELECT COUNT(*)::int FROM projects) AS projects,
+        (SELECT COUNT(*)::int FROM projects WHERE is_deleted_in_trash = FALSE) AS active_projects,
+        (SELECT COUNT(*)::int FROM projects WHERE is_deleted_in_trash = TRUE) AS trash_projects,
+        (SELECT COUNT(*)::int FROM project_snapshots) AS snapshots,
+        (SELECT COUNT(*)::int FROM project_assets) AS assets,
+        (SELECT COUNT(*)::int FROM project_audit_logs) AS audit_logs,
+        (SELECT COUNT(*)::int FROM app_settings) AS settings;
+    `),
+    listWorkspaceUsersFromDb(),
+    p.query(`
+      SELECT
+        id,
+        name,
+        COALESCE(NULLIF(workspace_id, ''), NULLIF(metadata->>'workspaceId', '')) AS "workspaceId",
+        aspect_ratio AS "aspectRatio",
+        duration_sec::float AS "durationSec",
+        jsonb_array_length(COALESCE(clips, '[]'::jsonb))::int AS "clipCount",
+        is_deleted_in_trash AS "isDeletedInTrash",
+        version,
+        updated_at AS "updatedAt"
+      FROM projects
+      ORDER BY updated_at DESC
+      LIMIT 100;
+    `),
+    p.query(`
+      SELECT
+        id,
+        project_id AS "projectId",
+        actor,
+        action,
+        entity_type AS "entityType",
+        entity_id AS "entityId",
+        severity,
+        snapshot_version AS "snapshotVersion",
+        details,
+        created_at AS "createdAt"
+      FROM project_audit_logs
+      ORDER BY created_at DESC
+      LIMIT 25;
+    `),
+  ]);
+
+  const c = countsRes.rows[0] || {};
+  return {
+    counts: {
+      users: Math.max(Number(c.users || 0), users.length),
+      projects: Number(c.projects || 0),
+      activeProjects: Number(c.active_projects || 0),
+      trashProjects: Number(c.trash_projects || 0),
+      snapshots: Number(c.snapshots || 0),
+      assets: Number(c.assets || 0),
+      auditLogs: Number(c.audit_logs || 0),
+      settings: Number(c.settings || 0),
+    },
+    users,
+    projects: projectsRes.rows.map((r) => ({
+      id: String(r.id),
+      name: String(r.name),
+      workspaceId: r.workspaceId ? String(r.workspaceId) : undefined,
+      aspectRatio: String(r.aspectRatio || '16:9'),
+      durationSec: Number(r.durationSec || 0),
+      clipCount: Number(r.clipCount || 0),
+      isDeletedInTrash: Boolean(r.isDeletedInTrash),
+      version: Number(r.version || 1),
+      updatedAt: new Date(r.updatedAt).toISOString(),
+    })),
+    recentAuditLogs: auditsRes.rows.map((r) => ({
+      id: String(r.id),
+      projectId: String(r.projectId),
+      actor: String(r.actor),
+      action: String(r.action),
+      entityType: String(r.entityType),
+      entityId: r.entityId ? String(r.entityId) : undefined,
+      severity: r.severity,
+      snapshotVersion: r.snapshotVersion ? Number(r.snapshotVersion) : undefined,
+      details: typeof r.details === 'string' ? JSON.parse(r.details) : r.details || {},
+      createdAt: new Date(r.createdAt).toISOString(),
+    })),
+  };
 }

@@ -11,6 +11,7 @@ import {
   sanitizeProjectForLocalStorageFallback,
   serializeProjectBackup,
   syncLocalProjectsToPostgres,
+  prepareProjectForPostgresUpload,
   resetPostgresAvailability,
   type StoredProject,
 } from './projectDatabase.ts';
@@ -250,4 +251,34 @@ test('workspace sync ID sanitizes input and inspectMissingProjectMedia detects h
       delete (globalThis as Record<string, unknown>).localStorage;
     }
   }
+});
+
+test('prepareProjectForPostgresUpload keeps compact projects intact and strips oversized inline blobs below Vercel 4.5 MB cap', () => {
+  const hugeDataUrl = 'data:video/mp4;base64,' + 'A'.repeat(4 * 1024 * 1024);
+  const heavyClip = createDefaultClip({
+    id: 'clip_heavy',
+    name: 'HeavyClip.mp4',
+    trackIndex: 0,
+    startTime: 0,
+    duration: 12,
+  }) as any;
+  heavyClip.mediaStorageKey = 'media_clip_heavy';
+  heavyClip.metadata = { byteSize: 5_000_000, portableDataUrl: hugeDataUrl };
+
+  const heavyProj: StoredProject = {
+    id: 'proj_heavy',
+    name: 'Heavy Project',
+    createdAt: '2026-12-18T00:00:00.000Z',
+    updatedAt: '2026-12-18T00:00:00.000Z',
+    aspectRatio: '9:16',
+    durationSec: 12,
+    clips: [heavyClip],
+    version: 1,
+  };
+
+  const compacted = prepareProjectForPostgresUpload(heavyProj);
+  const compactedJson = JSON.stringify(compacted);
+  assert.ok(compactedJson.length < 100_000, `Expected compacted JSON < 100KB, got ${compactedJson.length}`);
+  assert.equal((compacted.clips[0] as any).mediaStorageKey, 'media_clip_heavy');
+  assert.equal((compacted.clips[0] as any).metadata.byteSize, 5_000_000);
 });

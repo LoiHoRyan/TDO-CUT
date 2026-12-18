@@ -32,6 +32,51 @@ export interface StoredProject {
   version: number;
 }
 
+export interface DbWorkspaceUserProfile {
+  id: string;
+  displayName: string;
+  email?: string;
+  deviceLabel?: string;
+  role: string;
+  createdAt: string;
+  lastSeenAt: string;
+  projectCount?: number;
+  activeProjectCount?: number;
+  totalDurationSec?: number;
+}
+
+export interface DbAdminOverviewResponse {
+  counts: {
+    users: number;
+    projects: number;
+    activeProjects: number;
+    trashProjects: number;
+    snapshots: number;
+    assets: number;
+    auditLogs: number;
+    settings: number;
+  };
+  users: DbWorkspaceUserProfile[];
+  projects: Array<{
+    id: string;
+    name: string;
+    workspaceId?: string;
+    aspectRatio: string;
+    durationSec: number;
+    clipCount: number;
+    isDeletedInTrash: boolean;
+    version: number;
+    updatedAt: string;
+  }>;
+  recentAuditLogs: Array<{
+    id: string;
+    projectId: string;
+    actor: string;
+    action: string;
+    createdAt: string;
+  }>;
+}
+
 export interface DbStatusResponse {
   connected: boolean;
   configured?: boolean;
@@ -40,6 +85,7 @@ export interface DbStatusResponse {
   host?: string;
   database?: string;
   message?: string;
+  overview?: DbAdminOverviewResponse;
 }
 
 const DB_NAME = 'tdo_cut_studio_db';
@@ -48,7 +94,9 @@ const MEDIA_STORE_NAME = 'media_blobs';
 const STORE_NAME = 'projects';
 const FALLBACK_KEY = 'tdo_cut_projects_backup_v1';
 const WORKSPACE_SYNC_KEY = 'tdo_cut_workspace_sync_id';
+const WORKSPACE_PROFILE_KEY = 'tdo_cut_user_profile_v1';
 const MAX_PORTABLE_ASSET_BYTES = 1.5 * 1024 * 1024; // 1.5 MB inline cross-device sync threshold
+const VERCEL_SAFE_PROJECT_PAYLOAD_BYTES = 3.5 * 1024 * 1024; // Keep POST body safely below Vercel 4.5 MB limit
 
 let dbInstance: IDBDatabase | null = null;
 let postgresApiUnavailable = false;
@@ -87,6 +135,91 @@ export function setWorkspaceSyncId(nextId: string): string {
     // Ignore storage error
   }
   return clean;
+}
+
+export function loadLocalWorkspaceProfile(): { displayName: string; email: string; deviceLabel: string } {
+  const fallbackDevice =
+    typeof navigator !== 'undefined' && navigator.userAgent
+      ? /android|iphone|ipad|mobile/i.test(navigator.userAgent)
+        ? 'Mobile Browser'
+        : 'Desktop Browser'
+      : 'Web Browser';
+  try {
+    if (typeof localStorage !== 'undefined') {
+      const raw = localStorage.getItem(WORKSPACE_PROFILE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        return {
+          displayName: String(parsed?.displayName || 'Studio User').trim() || 'Studio User',
+          email: String(parsed?.email || '').trim(),
+          deviceLabel: String(parsed?.deviceLabel || fallbackDevice).trim() || fallbackDevice,
+        };
+      }
+    }
+  } catch {
+    // Ignore storage error
+  }
+  return { displayName: 'Studio User', email: '', deviceLabel: fallbackDevice };
+}
+
+export function saveLocalWorkspaceProfile(profile: {
+  displayName?: string;
+  email?: string;
+  deviceLabel?: string;
+}): { displayName: string; email: string; deviceLabel: string } {
+  const prev = loadLocalWorkspaceProfile();
+  const next = {
+    displayName:
+      typeof profile.displayName === 'string' && profile.displayName.trim()
+        ? profile.displayName.trim().slice(0, 120)
+        : prev.displayName,
+    email: typeof profile.email === 'string' ? profile.email.trim().slice(0, 180) : prev.email,
+    deviceLabel:
+      typeof profile.deviceLabel === 'string' && profile.deviceLabel.trim()
+        ? profile.deviceLabel.trim().slice(0, 120)
+        : prev.deviceLabel,
+  };
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(WORKSPACE_PROFILE_KEY, JSON.stringify(next));
+    }
+  } catch {
+    // Ignore storage error
+  }
+  return next;
+}
+
+/**
+ * Ensures serialized JSON stays comfortably under Vercel's 4.5 MB serverless body cap
+ * by compacting bulky inline base64 blobs only when total payload exceeds 3.5 MB.
+ */
+export function prepareProjectForPostgresUpload(project: StoredProject): StoredProject {
+  const rawJson = JSON.stringify(project);
+  if (rawJson.length <= VERCEL_SAFE_PROJECT_PAYLOAD_BYTES) {
+    return project;
+  }
+  const strippedClips = project.clips.map((c) => {
+    const next: TimelineClip & { metadata?: Record<string, any> } = { ...c };
+    if (next.metadata && typeof next.metadata.portableDataUrl === 'string') {
+      const { portableDataUrl: _omit, ...restMeta } = next.metadata;
+      next.metadata = restMeta;
+    }
+    if (next.thumbnailUrl && next.thumbnailUrl.startsWith('data:') && next.thumbnailUrl.length > 32 * 1024) {
+      next.thumbnailUrl = undefined;
+    }
+    if (next.thumbnailDataUrl && next.thumbnailDataUrl.startsWith('data:') && next.thumbnailDataUrl.length > 32 * 1024) {
+      next.thumbnailDataUrl = undefined;
+    }
+    return next;
+  });
+  const compact: StoredProject = {
+    ...project,
+    ...(project.thumbnailUrl && project.thumbnailUrl.startsWith('data:') && project.thumbnailUrl.length > 64 * 1024
+      ? { thumbnailUrl: undefined }
+      : {}),
+    clips: strippedClips,
+  };
+  return compact;
 }
 
 export function isStaticBrowserDeployment(): boolean {
@@ -522,6 +655,88 @@ export async function getPostgresDbStatus(): Promise<DbStatusResponse> {
   };
 }
 
+export async function registerWorkspaceUserProfile(profile?: {
+  displayName?: string;
+  email?: string;
+  deviceLabel?: string;
+}): Promise<DbWorkspaceUserProfile | null> {
+  const wsId = getWorkspaceSyncId();
+  if (!wsId) return null;
+  const saved = profile ? saveLocalWorkspaceProfile(profile) : loadLocalWorkspaceProfile();
+  try {
+    const res = await fetchApiWithTimeout(
+      '/api/db/status',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: wsId,
+          displayName: saved.displayName,
+          email: saved.email,
+          deviceLabel: saved.deviceLabel,
+        }),
+      },
+      4500,
+      true
+    );
+    if (!res || !res.ok) return null;
+    const json = await res.json().catch(() => null);
+    return json?.ok && json.user ? (json.user as DbWorkspaceUserProfile) : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function getPostgresAdminOverview(): Promise<DbStatusResponse> {
+  resetPostgresAvailability();
+  try {
+    const res = await fetchApiWithTimeout('/api/db/status?overview=1', {}, 6000, true);
+    if (res && res.ok) {
+      return (await res.json()) as DbStatusResponse;
+    }
+  } catch {
+    // Fallback offline status
+  }
+  return {
+    connected: false,
+    configured: false,
+    engine: 'indexeddb_fallback',
+    provider: 'unconfigured',
+    message: 'PostgreSQL API offline; using local IndexedDB storage cache.',
+  };
+}
+
+export async function deleteWorkspaceUserFromCloud(
+  workspaceId: string,
+  purgeProjects: boolean = false
+): Promise<boolean> {
+  try {
+    const res = await fetchApiWithTimeout(
+      `/api/db/status?workspaceId=${encodeURIComponent(workspaceId)}&purgeProjects=${purgeProjects ? '1' : '0'}`,
+      { method: 'DELETE' },
+      5000,
+      true
+    );
+    return Boolean(res && res.ok);
+  } catch {
+    return false;
+  }
+}
+
+export async function getAllCloudProjectsUnfiltered(): Promise<StoredProject[]> {
+  try {
+    const res = await fetchApiWithTimeout('/api/projects?all=1', {}, 5000, true);
+    if (!res || !res.ok) return [];
+    const json = await res.json().catch(() => null);
+    if (json?.ok && Array.isArray(json.data)) {
+      return validateStoredProjectList(json.data);
+    }
+  } catch {
+    // Offline
+  }
+  return [];
+}
+
 export async function syncLocalProjectsToPostgres(): Promise<{
   uploaded: number;
   skipped: number;
@@ -530,6 +745,7 @@ export async function syncLocalProjectsToPostgres(): Promise<{
   try {
     const status = await getPostgresDbStatus();
     if (!status.connected) return { uploaded: 0, skipped: 0, failed: 0 };
+    await registerWorkspaceUserProfile().catch(() => null);
     const wsId = getWorkspaceSyncId();
     const projectsUrl = wsId ? `/api/projects?workspaceId=${encodeURIComponent(wsId)}` : '/api/projects';
     const [localList, remoteRes] = await Promise.all([
@@ -553,14 +769,14 @@ export async function syncLocalProjectsToPostgres(): Promise<{
       const remoteTs = remoteProj ? new Date(remoteProj.updatedAt || 0).getTime() : 0;
       if (!remoteProj || localTs > remoteTs) {
         const persistedClips = await persistProjectMediaBlobs(localProj.clips);
-        const payload: StoredProject = {
+        const payload = prepareProjectForPostgresUpload({
           ...localProj,
           clips: persistedClips,
           metadata: {
             ...(localProj.metadata || {}),
             ...(wsId && !localProj.metadata?.workspaceId ? { workspaceId: wsId } : {}),
           },
-        };
+        });
         const res = await fetchApiWithTimeout(
           '/api/projects',
           {
@@ -568,7 +784,7 @@ export async function syncLocalProjectsToPostgres(): Promise<{
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(payload),
           },
-          6000,
+          7000,
           true
         );
         if (res && res.ok) uploaded++;
@@ -1008,16 +1224,17 @@ export async function saveProject(project: StoredProject): Promise<void> {
   // 1. Always update local cache immediately for zero latency
   await saveToIndexedDb(projectToSave);
 
-  // 2. Persist to PostgreSQL Database
+  // 2. Persist to PostgreSQL Database (safely compacted below Vercel 4.5 MB limit)
   try {
+    const cloudPayload = prepareProjectForPostgresUpload(projectToSave);
     await fetchApiWithTimeout(
       '/api/projects',
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(projectToSave),
+        body: JSON.stringify(cloudPayload),
       },
-      5000,
+      6000,
       true
     );
   } catch (err) {

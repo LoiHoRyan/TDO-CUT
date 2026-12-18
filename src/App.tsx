@@ -227,6 +227,7 @@ import {
   getBrowserStorageEstimate,
   getPostgresDbStatus,
   syncLocalProjectsToPostgres,
+  registerWorkspaceUserProfile,
   saveStudioSetting,
   loadStudioSetting,
   StoredProject,
@@ -1337,6 +1338,17 @@ export default function App() {
         }
       })
       .catch(() => {});
+
+    // When Neon/PostgreSQL is configured on Vercel/Docker, automatically register this workspace user
+    // and push any offline/existing IndexedDB projects so Neon DB never stays empty.
+    void getPostgresDbStatus()
+      .then(async (pg) => {
+        if (!isMounted || !pg?.connected) return;
+        await registerWorkspaceUserProfile().catch(() => null);
+        await syncLocalProjectsToPostgres().catch(() => null);
+      })
+      .catch(() => {});
+
     return () => {
       isMounted = false;
     };
@@ -1424,8 +1436,8 @@ export default function App() {
     mediaBlobCount: 0,
     estimatedMb: 0,
   });
-  const [autoCloudBackup, setAutoCloudBackup] = useState<boolean>(false);
-  const autoCloudBackupRef = useRef<boolean>(false);
+  const [autoCloudBackup, setAutoCloudBackup] = useState<boolean>(true);
+  const autoCloudBackupRef = useRef<boolean>(true);
   autoCloudBackupRef.current = autoCloudBackup;
   const refreshStorageStats = async () => {
     try {

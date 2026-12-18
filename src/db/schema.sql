@@ -93,3 +93,24 @@ CREATE INDEX IF NOT EXISTS idx_project_audit_logs_pid_created ON project_audit_l
 CREATE INDEX IF NOT EXISTS idx_project_audit_logs_action ON project_audit_logs (action, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_project_audit_logs_severity ON project_audit_logs (project_id, severity) WHERE severity IN ('warn', 'error');
 CREATE INDEX IF NOT EXISTS idx_project_audit_logs_details_gin ON project_audit_logs USING GIN (details);
+
+-- User & Workspace Registry (identifies devices/accounts syncing to Neon PostgreSQL)
+CREATE TABLE IF NOT EXISTS user_workspaces (
+  id VARCHAR(255) PRIMARY KEY,
+  display_name VARCHAR(255) NOT NULL DEFAULT 'Studio User',
+  email VARCHAR(255),
+  device_label VARCHAR(255),
+  role VARCHAR(64) NOT NULL DEFAULT 'creator',
+  metadata JSONB NOT NULL DEFAULT '{}'::jsonb,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  last_seen_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+ALTER TABLE projects
+  ADD COLUMN IF NOT EXISTS workspace_id VARCHAR(255);
+
+CREATE INDEX IF NOT EXISTS idx_projects_workspace_id
+  ON projects (workspace_id);
+
+CREATE INDEX IF NOT EXISTS idx_user_workspaces_last_seen
+  ON user_workspaces (last_seen_at DESC);

@@ -1,5 +1,5 @@
 import { applyApiCors, handleApiError, readJsonBody, sendJson, type VercelRequest } from './_lib/http';
-import { getAllProjectsFromDb, upsertProjectToDb } from '../src/server/db';
+import { getAllProjectsFromDb, upsertProjectToDb, upsertWorkspaceUserInDb } from '../src/server/db';
 import type { ServerResponse } from 'http';
 
 export const config = {
@@ -13,12 +13,20 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
     try {
       const urlObj = new URL(req.url || '/', 'http://localhost');
       const headerWs = req.headers?.['x-tdocut-workspace'];
+      const includeAll =
+        req.query?.all === '1' ||
+        req.query?.all === 'true' ||
+        urlObj.searchParams.get('all') === '1' ||
+        urlObj.searchParams.get('all') === 'true';
       const rawWs =
         req.query?.workspaceId ??
         urlObj.searchParams.get('workspaceId') ??
         (Array.isArray(headerWs) ? headerWs[0] : headerWs);
       const workspaceId = typeof rawWs === 'string' ? rawWs.trim() : undefined;
-      const projects = await getAllProjectsFromDb(workspaceId || undefined);
+      if (workspaceId) {
+        void upsertWorkspaceUserInDb({ id: workspaceId }).catch(() => {});
+      }
+      const projects = await getAllProjectsFromDb(includeAll ? undefined : workspaceId || undefined);
       sendJson(res, 200, { ok: true, data: projects, engine: 'postgresql' });
     } catch (err: unknown) {
       handleApiError(res, err, 503, 'Database unavailable');
@@ -33,6 +41,13 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
       if (!project || typeof project !== 'object' || !project.id || !project.name) {
         sendJson(res, 400, { ok: false, error: 'Invalid project payload' });
         return;
+      }
+      const headerWs = req.headers?.['x-tdocut-workspace'];
+      const headerWsStr = typeof (Array.isArray(headerWs) ? headerWs[0] : headerWs) === 'string'
+        ? String(Array.isArray(headerWs) ? headerWs[0] : headerWs).trim()
+        : '';
+      if (headerWsStr && (!project.metadata || !project.metadata.workspaceId)) {
+        project.metadata = { ...(project.metadata || {}), workspaceId: headerWsStr };
       }
       const version = await upsertProjectToDb(project);
       sendJson(res, 200, {

@@ -1,7 +1,7 @@
 import { toNodeHandler } from 'better-auth/node';
-import { applyApiCors, handleApiError, sendJson, type VercelRequest } from '../_lib/http.js';
-import { ensureAuthSchemaReady, getBetterAuth } from '../../src/server/auth.js';
-import { resolveDatabaseConnectionInfo } from '../../src/server/db.js';
+import { applyApiCors, handleApiError, sendJson, type VercelRequest } from './_lib/http.js';
+import { ensureAuthSchemaReady, getBetterAuth } from '../src/server/auth.js';
+import { resolveDatabaseConnectionInfo } from '../src/server/db.js';
 import type { ServerResponse } from 'http';
 
 export const config = {
@@ -19,11 +19,24 @@ function resolveRequestOrigin(req: VercelRequest): string | undefined {
   return `${proto}://${hostStr}`;
 }
 
+function normalizeForwardedAuthUrl(req: VercelRequest): void {
+  const urlObj = new URL(req.url || '/api/auth', 'http://localhost');
+  const forwardedPath = urlObj.searchParams.get('__authPath');
+  if (forwardedPath !== null) {
+    urlObj.searchParams.delete('__authPath');
+    const cleanPath = forwardedPath.replace(/^\/+/, '');
+    const qs = urlObj.searchParams.toString();
+    req.url = `/api/auth${cleanPath ? `/${cleanPath}` : ''}${qs ? `?${qs}` : ''}`;
+  }
+}
+
 export default async function handler(req: VercelRequest, res: ServerResponse): Promise<void> {
   if (typeof req.headers.origin === 'string' && req.headers.origin) {
     res.setHeader('Access-Control-Allow-Credentials', 'true');
   }
   if (applyApiCors(req, res, 'GET, POST, PUT, PATCH, DELETE, OPTIONS')) return;
+
+  normalizeForwardedAuthUrl(req);
 
   const { configured } = resolveDatabaseConnectionInfo();
   if (!configured) {

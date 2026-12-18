@@ -613,7 +613,7 @@ test('shouldCoalesceUndoCommit coalesces continuous slider/drag ticks on the sam
   assert.equal(shouldCoalesceUndoCommit('clip:v1:scale', 1000, 'clip:v1:scale', 1800, 700), false);
 });
 
-test('TDO CUT rippleTrimTimelineRange supports ripple_delete_inside and keep_inside for In/Out markers', () => {
+test('TDOCUT rippleTrimTimelineRange supports ripple_delete_inside and keep_inside for In/Out markers', () => {
   const clips: TimelineClip[] = [
     createDefaultClip({ id: 'v1', name: 'A.mp4', trackIndex: 0, startTime: 0, duration: 4 }),
     createDefaultClip({ id: 'v2', name: 'B.mp4', trackIndex: 0, startTime: 4, duration: 4 }),
@@ -639,7 +639,7 @@ test('TDO CUT rippleTrimTimelineRange supports ripple_delete_inside and keep_ins
   assert.equal(kept[1].duration, 2.0);
 });
 
-test('TDO CUT removeTimelineDeadAirAndSilence, syncVideoClipsToBeats, project JSON, and VI/EN translations work accurately', () => {
+test('TDOCUT removeTimelineDeadAirAndSilence, syncVideoClipsToBeats, project JSON, and VI/EN translations work accurately', () => {
   const clips: TimelineClip[] = [
     createDefaultClip({ id: 'v1', name: '1.mp4', trackIndex: 0, startTime: 0, duration: 4.0 }),
     createDefaultClip({ id: 'v2', name: '2.mp4', trackIndex: 0, startTime: 5.5, duration: 4.0 }),

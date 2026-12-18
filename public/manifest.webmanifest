@@ -1,6 +1,6 @@
 {
-  "name": "TDO CUT — Phần mềm dựng phim chuyên nghiệp",
-  "short_name": "TDO CUT",
+  "name": "TDOCUT — Phần mềm dựng phim chuyên nghiệp",
+  "short_name": "TDOCUT",
   "description": "Trình biên tập video đa tầng WebCodecs 4K, Keyframe, HSL Grading & Whisper AI Captions",
   "start_url": "/",
   "display": "standalone",

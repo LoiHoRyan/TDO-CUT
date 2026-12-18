@@ -68,7 +68,7 @@ test('generateAiImage generates honest prompt-matched offline artwork when no cl
   assert.equal(res.ok, true);
   assert.equal(res.isOfflineFallback, true);
   assert.ok(res.dataUrl.startsWith('data:image/'));
-  assert.ok(res.providerUsed.includes('TDO CUT'));
+  assert.ok(res.providerUsed.includes('TDOCUT'));
   const decodedSvg = decodeURIComponent(res.dataUrl);
   assert.match(decodedSvg, /OFFLINE STUDIO PREVIEW/i);
   assert.match(decodedSvg, /SUNSET/i);

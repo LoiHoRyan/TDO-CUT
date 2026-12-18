@@ -447,9 +447,9 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
     return renderTemplateSceneDataUrl({
       id: 'poster-live',
       gradient: posterGradient,
-      badgeText: 'TDO CUT COVER',
+      badgeText: 'TDOCUT COVER',
       aspectRatio: posterRatio,
-      title: debouncedPosterHeadline || 'TDO CUT',
+      title: debouncedPosterHeadline || 'TDOCUT',
       subtitle: `${posterRatio} STUDIO EDITION`,
     });
   }, [navTab, posterGradient, posterRatio, debouncedPosterHeadline]);
@@ -651,14 +651,14 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
     <div className={`flex flex-col md:flex-row flex-1 min-h-0 h-full overflow-hidden select-none relative ${
       themeMode === 'light' ? 'bg-[#F1F5F9] text-[#0F172A]' : 'bg-[#0F1014] text-[#E4E4E7]'
     }`}>
-      {/* Left Navigation Sidebar (TDO CUT Studio Hub) - hidden on mobile screens, shown on desktop */}
+      {/* Left Navigation Sidebar (TDOCUT Studio Hub) - hidden on mobile screens, shown on desktop */}
       <aside className={`hidden md:flex w-56 p-3 flex-col justify-between shrink-0 border-r ${
         themeMode === 'light'
           ? 'bg-[#FFFFFF] border-[#E2E8F0] text-[#0F172A]'
           : 'bg-[#14151A] border-[#262730] text-[#E4E4E7]'
       }`}>
         <div className="space-y-4">
-          {/* Account & TDO CUT Brand Card */}
+          {/* Account & TDOCUT Brand Card */}
           <div className={`p-3 rounded-xl space-y-2.5 border ${
             themeMode === 'light'
               ? 'bg-[#F8FAFC] border-[#E2E8F0]'
@@ -667,7 +667,7 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
             <div className="flex items-center gap-2.5">
               <img
                 src="/assets/logo.png"
-                alt="TDO CUT Logo"
+                alt="TDOCUT Logo"
                 className="w-8 h-8 rounded-lg object-contain bg-white p-0.5 shadow-xs shrink-0"
               />
               <div className="min-w-0">
@@ -754,8 +754,8 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
         <div
           title={
             isEn
-              ? `TDO CUT Projects & Media: ${cloudUsedLabel} (${storageStats.mediaBlobCount ?? 0} cached media files) · Browser origin cache: ${originBrowserUsedLabel} / ${cloudQuotaLabel}`
-              : `Dữ liệu dự án & media TDO CUT: ${cloudUsedLabel} (${storageStats.mediaBlobCount ?? 0} tệp media) · Cache trình duyệt: ${originBrowserUsedLabel} / ${cloudQuotaLabel}`
+              ? `TDOCUT Projects & Media: ${cloudUsedLabel} (${storageStats.mediaBlobCount ?? 0} cached media files) · Browser origin cache: ${originBrowserUsedLabel} / ${cloudQuotaLabel}`
+              : `Dữ liệu dự án & media TDOCUT: ${cloudUsedLabel} (${storageStats.mediaBlobCount ?? 0} tệp media) · Cache trình duyệt: ${originBrowserUsedLabel} / ${cloudQuotaLabel}`
           }
           className={`p-3 rounded-xl space-y-2 text-[11px] border ${
           themeMode === 'light'
@@ -798,7 +798,7 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
           <div className="flex items-center gap-3 min-w-0">
             <img
               src="/assets/logo.png"
-              alt="TDO CUT"
+              alt="TDOCUT"
               className="w-10 h-10 rounded-xl object-contain bg-white p-0.5 shadow-sm shrink-0"
             />
             <div className="min-w-0 flex-1">
@@ -880,8 +880,8 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                   themeMode === 'light' ? 'text-[#0F172A]' : 'text-white'
                 }`}>
                   {isEn
-                    ? 'TDO CUT Viral Video Templates'
-                    : 'Kho Mẫu Dựng Phim Tự Động (TDO CUT Templates)'}
+                    ? 'TDOCUT Viral Video Templates'
+                    : 'Kho Mẫu Dựng Phim Tự Động (TDOCUT Templates)'}
                 </h2>
                 <p className={themeMode === 'light' ? 'text-xs text-[#475569]' : 'text-xs text-[#9CA3AF]'}>
                   {isEn
@@ -1021,8 +1021,8 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                   <Cloud className="w-4 h-4 text-[#00CAE0]" />
                   <span>
                     {isEn
-                      ? `TDO CUT Cloud & Local Vault (${activeCloudSyncedCount}/${activeProjectsList.length} Synced · ${cloudUsedLabel})`
-                      : `Không Gian Lưu Trữ TDO CUT (${activeCloudSyncedCount}/${activeProjectsList.length} đã sao lưu · ${cloudUsedLabel})`}
+                      ? `TDOCUT Cloud & Local Vault (${activeCloudSyncedCount}/${activeProjectsList.length} Synced · ${cloudUsedLabel})`
+                      : `Không Gian Lưu Trữ TDOCUT (${activeCloudSyncedCount}/${activeProjectsList.length} đã sao lưu · ${cloudUsedLabel})`}
                   </span>
                 </div>
                 <p className={`text-xs ${themeMode === 'light' ? 'text-[#64748B]' : 'text-[#9CA3AF]'}`}>
@@ -1602,9 +1602,9 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                     const dataUrl = renderTemplateSceneDataUrl({
                       id: 'poster',
                       gradient: posterGradient,
-                      badgeText: 'TDO CUT COVER',
+                      badgeText: 'TDOCUT COVER',
                       aspectRatio: posterRatio,
-                      title: posterHeadline || 'TDO CUT',
+                      title: posterHeadline || 'TDOCUT',
                       subtitle: `${posterRatio} STUDIO EDITION`,
                     });
                     if (!dataUrl) return;
@@ -1649,7 +1649,7 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                     className={`rounded-xl border-2 border-white/20 shadow-2xl flex flex-col items-center justify-center p-6 text-center ${sizeClass}`}
                   >
                     <span className="px-2 py-0.5 text-[10px] font-mono bg-black/60 text-[#00CAE0] rounded mb-3">
-                      TDO CUT COVER DESIGN · {posterRatio}
+                      TDOCUT COVER DESIGN · {posterRatio}
                     </span>
                     <div className="text-lg font-extrabold text-white uppercase tracking-wide drop-shadow-md px-3 py-1.5 bg-black/55 rounded-lg border border-white/15">
                       {posterHeadline}
@@ -2481,7 +2481,7 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
 };
 
 // ============================================================================
-// SHORTCUTS WINDOW MODAL (TDO CUT Studio Keyboard Shortcuts)
+// SHORTCUTS WINDOW MODAL (TDOCUT Studio Keyboard Shortcuts)
 // ============================================================================
 interface ShortcutsWindowModalProps {
   isOpen: boolean;
@@ -2701,7 +2701,7 @@ export const ShortcutsWindowModal: React.FC<ShortcutsWindowModalProps> = ({
     <div
       role="dialog"
       aria-modal="true"
-      aria-label={isEn ? 'TDO CUT Keyboard Shortcuts' : 'Cửa sổ Phím tắt TDO CUT'}
+      aria-label={isEn ? 'TDOCUT Keyboard Shortcuts' : 'Cửa sổ Phím tắt TDOCUT'}
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
@@ -2728,7 +2728,7 @@ export const ShortcutsWindowModal: React.FC<ShortcutsWindowModalProps> = ({
           >
             <Keyboard className="w-4 h-4 text-[#00CAE0]" />
             <span>
-              {isEn ? 'Keyboard Shortcuts (TDO CUT Studio)' : 'Bảng Hệ Thống Phím Tắt (Shortcuts Window)'}
+              {isEn ? 'Keyboard Shortcuts (TDOCUT Studio)' : 'Bảng Hệ Thống Phím Tắt (Shortcuts Window)'}
             </span>
           </div>
           <button
@@ -2981,7 +2981,7 @@ export const SystemSettingsModal: React.FC<SystemSettingsModalProps> = ({
     <div
       role="dialog"
       aria-modal="true"
-      aria-label={language === 'en' ? 'TDO CUT System Settings' : 'Cài đặt hệ thống TDO CUT'}
+      aria-label={language === 'en' ? 'TDOCUT System Settings' : 'Cài đặt hệ thống TDOCUT'}
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
@@ -3021,14 +3021,14 @@ export const SystemSettingsModal: React.FC<SystemSettingsModalProps> = ({
           >
             <img
               src="/assets/logo.png"
-              alt="TDO CUT"
+              alt="TDOCUT"
               className="w-5 h-5 rounded object-contain bg-white p-0.5"
             />
             <Settings className="w-4 h-4 text-[#00CAE0]" />
             <span>
               {language === 'en'
-                ? 'System Settings (TDO CUT Studio)'
-                : 'Cài đặt Hệ thống (TDO CUT Settings)'}
+                ? 'System Settings (TDOCUT Studio)'
+                : 'Cài đặt Hệ thống (TDOCUT Settings)'}
             </span>
           </div>
           <button

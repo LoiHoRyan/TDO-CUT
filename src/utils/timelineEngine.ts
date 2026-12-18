@@ -4162,7 +4162,7 @@ export function shouldCoalesceUndoCommit(
 }
 
 /**
- * TDO CUT Range Trim & Ripple Delete (In / Out Markers [I] & [O]):
+ * TDOCUT Range Trim & Ripple Delete (In / Out Markers [I] & [O]):
  * - 'keep_inside': Trims the timeline to [markInSec, markOutSec] and shifts everything so markInSec starts at 0.00s.
  * - 'ripple_delete_inside': Excises [markInSec, markOutSec] and ripples all subsequent clips left by (markOutSec - markInSec).
  */
@@ -4338,7 +4338,7 @@ export function removeTimelineDeadAirAndSilence(
 }
 
 /**
- * TDO CUT Auto-Beat Sync Engine:
+ * TDOCUT Auto-Beat Sync Engine:
  * Aligns Video Track 0 clip durations so every scene cut lands on a musical beat interval.
  */
 export function syncVideoClipsToBeats(
@@ -4404,7 +4404,7 @@ export function syncVideoClipsToBeats(
 
 export interface TdoCutProjectFile {
   schema: 'tdocut.project.v1';
-  app: 'TDO CUT Pro Studio';
+  app: 'TDOCUT Pro Studio';
   exportedAt: string;
   projectName: string;
   aspectRatio: string;
@@ -4422,7 +4422,7 @@ export function serializeTdoCutProject(
 ): string {
   const payload: TdoCutProjectFile = {
     schema: 'tdocut.project.v1',
-    app: 'TDO CUT Pro Studio',
+    app: 'TDOCUT Pro Studio',
     exportedAt: new Date().toISOString(),
     projectName: projectName || 'TDO_CUT_Project',
     aspectRatio: aspectRatio || '16:9',
@@ -4439,7 +4439,7 @@ export function parseTdoCutProject(jsonText: string): TdoCutProjectFile | null {
     if (!raw || !Array.isArray(raw.clips)) return null;
     return {
       schema: 'tdocut.project.v1',
-      app: 'TDO CUT Pro Studio',
+      app: 'TDOCUT Pro Studio',
       exportedAt: raw.exportedAt || new Date().toISOString(),
       projectName: typeof raw.projectName === 'string' ? raw.projectName : 'Imported_TDOCUT_Project',
       aspectRatio: typeof raw.aspectRatio === 'string' ? raw.aspectRatio : '16:9',
@@ -4531,7 +4531,7 @@ export const STUDIO_TRANSLATIONS: Record<AppLanguage, StudioUiTranslations> = {
     switchThemeTitle: 'Chuyển đổi Giao diện Sáng / Tối (Light / Dark Mode)',
     languageLabel: 'Tiếng Việt',
     autoSaved: 'Đã lưu tự động · GPU NVENC Sẵn sàng',
-    studioToolkit: 'Bộ công cụ TDO CUT Pro',
+    studioToolkit: 'Bộ công cụ TDOCUT Pro',
     markIn: 'Điểm vào [I]',
     markOut: 'Điểm ra [O]',
     clearInOut: 'Xóa I/O',
@@ -4584,7 +4584,7 @@ export const STUDIO_TRANSLATIONS: Record<AppLanguage, StudioUiTranslations> = {
     switchThemeTitle: 'Toggle Light / Dark Studio Theme',
     languageLabel: 'English',
     autoSaved: 'Auto-saved · GPU NVENC Ready',
-    studioToolkit: 'TDO CUT Pro Toolkit',
+    studioToolkit: 'TDOCUT Pro Toolkit',
     markIn: 'Mark In [I]',
     markOut: 'Mark Out [O]',
     clearInOut: 'Clear I/O',
@@ -4921,7 +4921,7 @@ const VI_TO_EN_EXACT_MAP: Record<string, string> = {
   'Xóa hết': 'Clear All',
   'Nhập văn bản': 'Enter text',
   'Nhập văn bản...': 'Enter text...',
-  'Dự án TDO CUT (.json)': 'TDO CUT Project (.json)',
+  'Dự án TDOCUT (.json)': 'TDOCUT Project (.json)',
   'Lưu Dự Án': 'Save Project',
   'Lưu Dự án': 'Save Project',
   'Xuất Video': 'Export Video',
@@ -6365,10 +6365,10 @@ function formatEdlTimecode(sec: number, fps: number = 30): string {
  */
 export function exportTimelineToEdl(
   clips: TimelineClip[],
-  title: string = 'TDO CUT SEQUENCE',
+  title: string = 'TDOCUT SEQUENCE',
   fps: number = 30
 ): string {
-  const cleanTitle = title.replace(/[\r\n]/g, ' ').trim() || 'TDO CUT SEQUENCE';
+  const cleanTitle = title.replace(/[\r\n]/g, ' ').trim() || 'TDOCUT SEQUENCE';
   const lines: string[] = [
     `TITLE: ${cleanTitle.toUpperCase()}`,
     `FCM: NON-DROP FRAME`,

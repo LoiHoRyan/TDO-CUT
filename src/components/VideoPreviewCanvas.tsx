@@ -2444,8 +2444,8 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
               ? 'Timeline Gap — Move Playhead to Preview'
               : 'Khoảng trống trên dòng thời gian'
             : language === 'en'
-            ? 'TDO CUT — No Clips Yet. Import or Drag Media to Timeline'
-            : 'TDO CUT — Chưa có clip. Nhập video hoặc bấm + để đưa xuống Timeline',
+            ? 'TDOCUT — No Clips Yet. Import or Drag Media to Timeline'
+            : 'TDOCUT — Chưa có clip. Nhập video hoặc bấm + để đưa xuống Timeline',
           w / 2,
           hasAnyClips ? h / 2 : h / 2 - Math.round(10 * dpiScale)
         );

@@ -250,7 +250,7 @@ export function resolveStockArtworkSpec(
     accent = palette[0];
   }
 
-  const cleanTitle = (title || itemId || 'TDO CUT Stock Asset').replace(/\.[a-z0-9]{2,4}$/i, '').replace(/[_-]+/g, ' ').trim();
+  const cleanTitle = (title || itemId || 'TDOCUT Stock Asset').replace(/\.[a-z0-9]{2,4}$/i, '').replace(/[_-]+/g, ' ').trim();
   const cleanCategory = (category || 'STUDIO STOCK').trim();
   const badge = cleanCategory.toUpperCase().slice(0, 20);
 
@@ -338,7 +338,7 @@ export function buildStockArtworkSvg(
   <rect x="${cx - 125}" y="${Math.round(height * 0.19)}" width="250" height="38" rx="19" fill="${accent}" fill-opacity="0.22" stroke="${accent}" stroke-opacity="0.8" stroke-width="1.5"/>
   <text x="${cx}" y="${Math.round(height * 0.19) + 25}" fill="#FFFFFF" font-family="monospace" font-size="18" font-weight="700" text-anchor="middle">${escapeXml(badge)} · ${aspectRatio}</text>
   <text x="${cx}" y="${Math.round(height * 0.62)}" fill="#FFFFFF" font-family="Inter, system-ui, sans-serif" font-size="${headSize}" font-weight="800" text-anchor="middle">${escapeXml(cleanTitle.slice(0, 38))}</text>
-  <text x="${cx}" y="${Math.round(height * 0.62) + subSize + 18}" fill="#E4E4E7" fill-opacity="0.88" font-family="Inter, system-ui, sans-serif" font-size="${subSize}" font-weight="500" text-anchor="middle">TDO CUT STUDIO STOCK · ${escapeXml(itemId.toUpperCase())}</text>
+  <text x="${cx}" y="${Math.round(height * 0.62) + subSize + 18}" fill="#E4E4E7" fill-opacity="0.88" font-family="Inter, system-ui, sans-serif" font-size="${subSize}" font-weight="500" text-anchor="middle">TDOCUT STUDIO STOCK · ${escapeXml(itemId.toUpperCase())}</text>
 </svg>`;
 }
 
@@ -481,7 +481,7 @@ export function synthesizeStockArtworkDataUrl(
 
   ctx.font = `500 ${Math.round(headSize * 0.45)}px "Inter", system-ui, sans-serif`;
   ctx.fillStyle = 'rgba(228, 228, 231, 0.88)';
-  ctx.fillText(`TDO CUT STUDIO STOCK · ${itemId.toUpperCase()}`, cw / 2, ch * 0.66, boxW * 0.82);
+  ctx.fillText(`TDOCUT STUDIO STOCK · ${itemId.toUpperCase()}`, cw / 2, ch * 0.66, boxW * 0.82);
 
   return canvas.toDataURL('image/png');
 }

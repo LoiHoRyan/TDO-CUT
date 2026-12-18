@@ -1757,7 +1757,7 @@ export async function runAiDirectorAgent(
     .map((m) => `${m.role === 'user' ? 'User' : 'Assistant'}: ${m.text.slice(0, 280)}`)
     .join('\n');
 
-  const systemInstruction = `You are TDOCUT AI, the direct Video Timeline Editor & AI Assistant of TDO CUT.
+  const systemInstruction = `You are TDOCUT AI, the direct Video Timeline Editor & AI Assistant of TDOCUT.
 You can BOTH hold helpful natural conversations (greetings, brainstorming hooks, script writing, editing advice) AND execute exact video timeline edits directly when asked.
 Respond ONLY with valid JSON:
 {
@@ -2858,7 +2858,7 @@ export async function generateAiImage(options: {
   return {
     ok: true,
     dataUrl: renderLocalStudioArtworkDataUrl(cleanPrompt, aspectRatio, style, translatedPrompt),
-    providerUsed: 'TDO CUT Studio Canvas (Offline)',
+    providerUsed: 'TDOCUT Studio Canvas (Offline)',
     isOfflineFallback: true,
     translatedPrompt,
     note:

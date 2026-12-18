@@ -251,10 +251,10 @@ test('computeAnimationTransform combines In + Out + Combo animation slots withou
 test('generateCinematicCubeLut builds valid 3D LUT cube parsed cleanly by parseCubeLutToAdjustment', () => {
   assert.equal(CINEMATIC_LUT_LOOKS.length, 6);
   const cubeText = generateCinematicCubeLut('teal_orange', 5);
-  assert.ok(cubeText.includes('TITLE "TDO CUT - Teal & Orange"'));
+  assert.ok(cubeText.includes('TITLE "TDOCUT - Teal & Orange"'));
   assert.ok(cubeText.includes('LUT_3D_SIZE 5'));
   const parsed = parseCubeLutToAdjustment(cubeText);
-  assert.equal(parsed.title, 'TDO CUT - Teal & Orange');
+  assert.equal(parsed.title, 'TDOCUT - Teal & Orange');
   assert.ok(parsed.warmth > 0, 'Teal & Orange cube shifts warmth net positive');
 
   const cubeWarnCool = generateCinematicCubeLut('cyber_neon', 4);

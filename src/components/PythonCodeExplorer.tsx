@@ -108,7 +108,7 @@ export const PythonCodeExplorer: React.FC<PythonCodeExplorerProps> = ({
     }
     const unpackerScript = [
       '#!/usr/bin/env python3',
-      '"""TDO CUT Hybrid Native Workspace Unpacker (C++ / C# / Python / Project JSON)."""',
+      '"""TDOCUT Hybrid Native Workspace Unpacker (C++ / C# / Python / Project JSON)."""',
       'import base64',
       'import json',
       'from pathlib import Path',
@@ -137,10 +137,10 @@ export const PythonCodeExplorer: React.FC<PythonCodeExplorerProps> = ({
 
   return (
     <section
-      aria-label="Kiến trúc Hybrid TDO CUT (C++ Core, TS/C# UI, Python AI)"
+      aria-label="Kiến trúc Hybrid TDOCUT (C++ Core, TS/C# UI, Python AI)"
       className="flex flex-col flex-1 bg-[#18181C] border border-[#2B2B30] rounded overflow-hidden"
     >
-      {/* 3-Tier TDO CUT Hybrid Architecture Cards */}
+      {/* 3-Tier TDOCUT Hybrid Architecture Cards */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5 p-3 bg-[#141418] border-b border-[#2B2B30] text-xs">
         <div
           onClick={() => setActiveTab('cpp_core_engine')}

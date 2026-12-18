@@ -47,7 +47,7 @@
       "maxDuration": 25,
       "memory": 256
     },
-    "api/auth/[...all].ts": {
+    "api/auth.ts": {
       "maxDuration": 20,
       "memory": 512
     }
@@ -98,6 +98,10 @@
     }
   ],
   "rewrites": [
+    {
+      "source": "/api/auth/:path*",
+      "destination": "/api/auth?__authPath=:path*"
+    },
     {
       "source": "/((?!api/).*)",
       "destination": "/index.html"

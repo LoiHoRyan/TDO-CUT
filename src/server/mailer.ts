@@ -49,7 +49,7 @@ function getGmailTransporter(): { transporter: Transporter; fromAddress: string 
 
   return {
     transporter: cachedTransporter,
-    fromAddress: `TDO CUT Studio <${user}>`,
+    fromAddress: `TDOCUT Studio <${user}>`,
   };
 }
 
@@ -89,7 +89,7 @@ function buildEmailLayout(opts: {
   <div style="max-width:540px;margin:0 auto;background:#14161E;border:1px solid #262A38;border-radius:16px;overflow:hidden;">
     <div style="padding:20px 24px;border-bottom:1px solid #222634;background:linear-gradient(135deg,#11141E 0%,#152430 100%);">
       <div style="font-size:16px;font-weight:800;letter-spacing:0.4px;color:#FFFFFF;">
-        TDO <span style="color:#00CAE0;">CUT</span> Studio
+        TDOCUT <span style="color:#00CAE0;">Studio</span>
       </div>
       <div style="margin-top:4px;font-size:12px;color:#94A3B8;">${escapeHtml(opts.subtitle)}</div>
     </div>
@@ -126,10 +126,10 @@ export async function sendVerificationEmailViaGmail(params: {
   const displayName = escapeHtml(params.name || 'Nhà sáng tạo');
   const html = buildEmailLayout({
     title: 'Xác thực địa chỉ Email',
-    subtitle: 'Bảo mật tài khoản TDO CUT Studio',
+    subtitle: 'Bảo mật tài khoản TDOCUT Studio',
     greeting: `Xin chào <strong>${displayName}</strong>,`,
     bodyParagraphs: [
-      'Cảm ơn bạn đã đăng ký tài khoản tại <strong>TDO CUT Studio</strong>.',
+      'Cảm ơn bạn đã đăng ký tài khoản tại <strong>TDOCUT Studio</strong>.',
       'Vui lòng nhấn nút bên dưới để xác nhận địa chỉ email của bạn và hoàn tất kích hoạt bảo mật tài khoản:',
     ],
     ctaLabel: 'Xác thực Email ngay',
@@ -140,7 +140,7 @@ export async function sendVerificationEmailViaGmail(params: {
   await client.transporter.sendMail({
     from: client.fromAddress,
     to: params.to,
-    subject: '[TDO CUT] Xác thực địa chỉ email tài khoản của bạn',
+    subject: '[TDOCUT] Xác thực địa chỉ email tài khoản của bạn',
     html,
   });
   return { sent: true };
@@ -159,11 +159,11 @@ export async function sendPasswordResetEmailViaGmail(params: {
 
   const displayName = escapeHtml(params.name || 'bạn');
   const html = buildEmailLayout({
-    title: 'Đặt lại mật khẩu TDO CUT',
+    title: 'Đặt lại mật khẩu TDOCUT',
     subtitle: 'Khôi phục quyền truy cập tài khoản',
     greeting: `Xin chào <strong>${displayName}</strong>,`,
     bodyParagraphs: [
-      'Chúng tôi nhận được yêu cầu đặt lại mật khẩu cho tài khoản TDO CUT gắn với địa chỉ email này.',
+      'Chúng tôi nhận được yêu cầu đặt lại mật khẩu cho tài khoản TDOCUT gắn với địa chỉ email này.',
       'Nhấn nút bên dưới để tạo mật khẩu mới (liên kết chỉ có hiệu lực trong thời gian ngắn):',
     ],
     ctaLabel: 'Đặt lại mật khẩu',
@@ -175,7 +175,7 @@ export async function sendPasswordResetEmailViaGmail(params: {
   await client.transporter.sendMail({
     from: client.fromAddress,
     to: params.to,
-    subject: '[TDO CUT] Yêu cầu đặt lại mật khẩu',
+    subject: '[TDOCUT] Yêu cầu đặt lại mật khẩu',
     html,
   });
   return { sent: true };
@@ -195,20 +195,68 @@ export async function sendPasswordChangedNoticeViaGmail(params: {
   const timestamp = new Date().toLocaleString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh' });
   const html = buildEmailLayout({
     title: 'Mật khẩu tài khoản vừa được thay đổi',
-    subtitle: 'Cảnh báo bảo mật TDO CUT Studio',
+    subtitle: 'Cảnh báo bảo mật TDOCUT Studio',
     greeting: `Xin chào <strong>${displayName}</strong>,`,
     bodyParagraphs: [
-      `Mật khẩu đăng nhập tài khoản <strong>TDO CUT Studio</strong> của bạn vừa được cập nhật thành công lúc <strong>${escapeHtml(timestamp)}</strong>.`,
+      `Mật khẩu đăng nhập tài khoản <strong>TDOCUT Studio</strong> của bạn vừa được cập nhật thành công lúc <strong>${escapeHtml(timestamp)}</strong>.`,
       'Nếu chính bạn vừa thực hiện thao tác này, bạn không cần làm thêm gì.',
       'Nếu không phải bạn, hãy sử dụng tính năng Quên mật khẩu ngay lập tức để lấy lại quyền kiểm soát tài khoản.',
     ],
-    footerNote: 'Email bảo mật được gửi tự động từ hệ thống TDO CUT Studio.',
+    footerNote: 'Email bảo mật được gửi tự động từ hệ thống TDOCUT Studio.',
   });
 
   await client.transporter.sendMail({
     from: client.fromAddress,
     to: params.to,
-    subject: '[TDO CUT] Thông báo đổi mật khẩu thành công',
+    subject: '[TDOCUT] Thông báo đổi mật khẩu thành công',
+    html,
+  });
+  return { sent: true };
+}
+
+export async function sendOtpCodeEmailViaGmail(params: {
+  to: string;
+  otp: string;
+  type: 'email-verification' | 'forget-password' | 'sign-in' | 'change-email';
+}): Promise<MailDispatchResult> {
+  const client = getGmailTransporter();
+  if (!client) {
+    console.warn('[TDOCUT Mailer] GMAIL_USER / GMAIL_APP_PASSWORD not set; skipping OTP email.');
+    return { sent: false, reason: 'GMAIL_NOT_CONFIGURED' };
+  }
+
+  const safeOtp = escapeHtml(params.otp);
+  const titleMap = {
+    'email-verification': 'Mã xác thực Email TDOCUT',
+    'forget-password': 'Mã đặt lại mật khẩu TDOCUT',
+    'sign-in': 'Mã đăng nhập TDOCUT',
+    'change-email': 'Mã xác nhận đổi Email TDOCUT',
+  } as const;
+  const descMap = {
+    'email-verification': 'Dùng mã 6 chữ số dưới đây để xác thực địa chỉ email tài khoản <strong>TDOCUT</strong> của bạn:',
+    'forget-password': 'Dùng mã 6 chữ số dưới đây để đặt lại mật khẩu tài khoản <strong>TDOCUT</strong>:',
+    'sign-in': 'Dùng mã 6 chữ số dưới đây để đăng nhập nhanh vào <strong>TDOCUT</strong>:',
+    'change-email': 'Dùng mã 6 chữ số dưới đây để xác nhận đổi email trên <strong>TDOCUT</strong>:',
+  } as const;
+
+  const html = buildEmailLayout({
+    title: titleMap[params.type] || 'Mã xác thực TDOCUT',
+    subtitle: 'Mã xác thực bảo mật 10 phút',
+    greeting: 'Xin chào,',
+    bodyParagraphs: [
+      descMap[params.type] || 'Mã xác thực tài khoản TDOCUT của bạn:',
+      `<div style="margin:18px 0;padding:16px 20px;background:#0D1119;border:1px solid #00CAE0;border-radius:12px;text-align:center;">
+        <span style="font-family:monospace;font-size:30px;font-weight:800;letter-spacing:8px;color:#00CAE0;">${safeOtp}</span>
+      </div>`,
+      'Mã chỉ có hiệu lực trong vòng <strong>10 phút</strong>. Tuyệt đối không chia sẻ mã này cho người khác.',
+    ],
+    footerNote: 'Email gửi tự động từ hệ thống TDOCUT.',
+  });
+
+  await client.transporter.sendMail({
+    from: client.fromAddress,
+    to: params.to,
+    subject: `[TDOCUT] Mã xác thực của bạn là ${safeOtp}`,
     html,
   });
   return { sent: true };

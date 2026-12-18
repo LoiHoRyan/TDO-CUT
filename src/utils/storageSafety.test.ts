@@ -117,7 +117,7 @@ test('collectReferencedMediaKeysFromProjects collects unique non-empty storage k
 });
 
 test('caption batch helpers wrap long lines, replace text case-insensitively, and clean punctuation', () => {
-  const wrapped = wrapSubtitleLinesByMaxChars('Hôm nay chúng ta sẽ cùng khám phá công cụ dựng phim TDO CUT Studio', 22);
+  const wrapped = wrapSubtitleLinesByMaxChars('Hôm nay chúng ta sẽ cùng khám phá công cụ dựng phim TDOCUT Studio', 22);
   const lines = wrapped.split('\n');
   assert.ok(lines.length >= 3);
   assert.ok(lines.every((l) => l.length <= 22));
@@ -125,9 +125,9 @@ test('caption batch helpers wrap long lines, replace text case-insensitively, an
   assert.equal(cleanupSubtitlePunctuation('xin chào  ,tôi là   editor !'), 'Xin chào, tôi là editor!');
 
   const sub = createDefaultClip({ id: 'sub1', name: 'Sub', trackIndex: 2, subtitleText: 'Xin chào capcut pro' });
-  const rep = searchAndReplaceSubtitles([sub], 'capcut', 'TDO CUT', false);
+  const rep = searchAndReplaceSubtitles([sub], 'capcut', 'TDOCUT', false);
   assert.equal(rep.replacedCount, 1);
-  assert.equal(rep.clips[0].subtitleText, 'Xin chào TDO CUT pro');
+  assert.equal(rep.clips[0].subtitleText, 'Xin chào TDOCUT pro');
 });
 
 test('computeSafeStorageQuotaMetrics handles NaN, fallback media bytes, and near-quota thresholds', () => {

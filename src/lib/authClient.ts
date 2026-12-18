@@ -4,6 +4,7 @@
  */
 
 import { createAuthClient } from 'better-auth/react';
+import { emailOTPClient } from 'better-auth/client/plugins';
 
 function resolveClientBaseUrl(): string {
   if (typeof window !== 'undefined' && window.location?.origin) {
@@ -15,6 +16,7 @@ function resolveClientBaseUrl(): string {
 export const authClient = createAuthClient({
   baseURL: resolveClientBaseUrl(),
   basePath: '/api/auth',
+  plugins: [emailOTPClient()],
 });
 
 export interface StudioAuthUser {
@@ -55,6 +57,19 @@ export function formatAuthErrorMessage(err: any, isEn: boolean): string {
   }
   if (code === 'PASSWORD_TOO_SHORT' || lower.includes('at least 8')) {
     return isEn ? 'Password must be at least 8 characters.' : 'Mật khẩu phải có ít nhất 8 ký tự.';
+  }
+  if (code === 'INVALID_OTP' || lower.includes('invalid otp')) {
+    return isEn ? 'Verification code is incorrect.' : 'Mã xác thực không chính xác.';
+  }
+  if (code === 'OTP_EXPIRED' || lower.includes('otp expired')) {
+    return isEn
+      ? 'Verification code has expired. Please request a new code.'
+      : 'Mã xác thực đã hết hạn. Vui lòng gửi lại mã mới.';
+  }
+  if (code === 'TOO_MANY_ATTEMPTS' || lower.includes('too many attempts')) {
+    return isEn
+      ? 'Too many incorrect code attempts. Please request a new code.'
+      : 'Nhập sai mã quá nhiều lần. Vui lòng yêu cầu gửi lại mã mới.';
   }
   if (code === 'INVALID_TOKEN' || lower.includes('invalid token') || lower.includes('expired')) {
     return isEn

@@ -2051,7 +2051,7 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
   // Sync default cover text when switching language if still at default value
   useEffect(() => {
     setCoverTextOverlay((prev) => {
-      if (prev === 'Nhập văn bản' || prev === 'Enter text' || prev === 'TDO CUT VIRAL') {
+      if (prev === 'Nhập văn bản' || prev === 'Enter text' || prev === 'TDOCUT VIRAL') {
         return isEn ? 'Enter text' : 'Nhập văn bản';
       }
       return prev;
@@ -2132,7 +2132,7 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
     return () => window.clearTimeout(timer);
   }, [isOpen, canvasRef]);
 
-  // Right Column Sections (TDO CUT Studio Export Spec)
+  // Right Column Sections (TDOCUT Studio Export Spec)
   const [exportVideoChecked, setExportVideoChecked] = useState(true);
   const [resolution, setResolution] = useState<'480p' | '720p' | '1080p' | '2K' | '4K'>(initialResolution || '1080p');
   useEffect(() => {
@@ -5442,8 +5442,8 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
 
     const header =
       scriptOs === 'bat'
-        ? `@echo off\r\nREM TDO CUT — Studio FFmpeg Export Script (${antiDetect.gpuEncoder} / -crf ${crfValue} -preset slow)\r\nREM Project: ${title}\r\n\r\n`
-        : `#!/usr/bin/env bash\n# TDO CUT — Studio FFmpeg Export Script (${antiDetect.gpuEncoder} / -crf ${crfValue} -preset slow)\n# Project: ${title}\n\n`;
+        ? `@echo off\r\nREM TDOCUT — Studio FFmpeg Export Script (${antiDetect.gpuEncoder} / -crf ${crfValue} -preset slow)\r\nREM Project: ${title}\r\n\r\n`
+        : `#!/usr/bin/env bash\n# TDOCUT — Studio FFmpeg Export Script (${antiDetect.gpuEncoder} / -crf ${crfValue} -preset slow)\n# Project: ${title}\n\n`;
 
     const fullScript = `${header}${cmdBody}\n`;
     downloadSidecarBlob(`${safeFileBaseTitle}_TDOCut_FFmpeg.${scriptOs}`, fullScript);
@@ -5884,7 +5884,7 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
     <div
       role="dialog"
       aria-modal="true"
-      aria-label={isEn ? 'TDO CUT Export Window' : 'Cửa sổ Xuất Video TDO CUT'}
+      aria-label={isEn ? 'TDOCUT Export Window' : 'Cửa sổ Xuất Video TDOCUT'}
       onClick={(e) => {
         if (e.target === e.currentTarget && !isRendering) handleModalClose();
       }}

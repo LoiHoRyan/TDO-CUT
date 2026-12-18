@@ -34,7 +34,7 @@ export const MOTIF_PRESET_CATALOG: MotifPresetDef[] = [
     labelVi: 'Thẻ Giới Thiệu Nhân Vật (Lower Third)',
     labelEn: 'Broadcast Lower-Third',
     descriptionVi: 'Bảng tên trượt mượt với thanh nhấn neon & phụ đề phụ.',
-    defaultTitle: 'TDO CUT STUDIO',
+    defaultTitle: 'TDOCUT STUDIO',
     defaultSubtitle: 'Creative Director · TDO-CUT',
     defaultAccent: '#00CAE0',
     defaultPosition: 'bottom',

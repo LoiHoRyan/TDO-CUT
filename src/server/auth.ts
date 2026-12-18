@@ -5,6 +5,7 @@
 
 import { betterAuth } from 'better-auth';
 import { createAuthMiddleware } from 'better-auth/api';
+import { emailOTP } from 'better-auth/plugins';
 import { getMigrations } from 'better-auth/db/migration';
 import {
   DbNotConfiguredError,
@@ -13,6 +14,7 @@ import {
   resolveDatabaseConnectionInfo,
 } from './db.js';
 import {
+  sendOtpCodeEmailViaGmail,
   sendPasswordChangedNoticeViaGmail,
   sendPasswordResetEmailViaGmail,
   sendVerificationEmailViaGmail,
@@ -83,12 +85,23 @@ function createAuthOptions(requestOrigin?: string) {
   const baseURL = resolveBetterAuthBaseUrl(requestOrigin);
 
   return {
-    appName: 'TDO CUT',
+    appName: 'TDOCUT',
     basePath: '/api/auth',
     baseURL,
     secret: resolveBetterAuthSecret(),
     database: pool,
     trustedOrigins: resolveTrustedOrigins(),
+    plugins: [
+      emailOTP({
+        otpLength: 6,
+        expiresIn: 600,
+        sendVerificationOnSignUp: true,
+        overrideDefaultEmailVerification: true,
+        sendVerificationOTP: async ({ email, otp, type }) => {
+          await sendOtpCodeEmailViaGmail({ to: email, otp, type });
+        },
+      }),
+    ],
     emailAndPassword: {
       enabled: true,
       minPasswordLength: 8,

@@ -9,7 +9,7 @@ import ttsHandler from '../../api/tts';
 import healthHandler from '../../api/health';
 import projectsHandler from '../../api/projects';
 import projectByIdHandler from '../../api/projects/[id]';
-import authCatchAllHandler from '../../api/auth/[...all]';
+import authCatchAllHandler from '../../api/auth';
 import { resolveGmailSmtpConfig, sendVerificationEmailViaGmail } from '../server/mailer';
 import {
   DbNotConfiguredError,
@@ -435,7 +435,7 @@ test('api/tts.ts defines Edge TTS timeout and cooldown circuit breaker for fast 
   assert.match(ttsSrc, /edgeTtsCooldownUntilMs/);
 });
 
-test('api/auth/[...all].ts, mailer, and migration 005 follow serverless & idempotent SQL contracts', async () => {
+test('api/auth.ts, mailer, and migration 005 follow serverless & idempotent SQL contracts', async () => {
   const mig005Path = path.join(ROOT, 'db/migrations/005_better_auth.sql');
   assert.equal(fs.existsSync(mig005Path), true);
   const sql = fs.readFileSync(mig005Path, 'utf8');
@@ -444,9 +444,10 @@ test('api/auth/[...all].ts, mailer, and migration 005 follow serverless & idempo
   assert.match(sql, /CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+"account"/i);
   assert.match(sql, /CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+"verification"/i);
 
-  const authHandlerSrc = fs.readFileSync(path.join(ROOT, 'api/auth/[...all].ts'), 'utf8');
-  assert.match(authHandlerSrc, /from\s+'\.\.\/_lib\/http\.js'/);
-  assert.match(authHandlerSrc, /from\s+'\.\.\/\.\.\/src\/server\/auth\.js'/);
+  const authHandlerSrc = fs.readFileSync(path.join(ROOT, 'api/auth.ts'), 'utf8');
+  assert.match(authHandlerSrc, /from\s+'\.\/_lib\/http\.js'/);
+  assert.match(authHandlerSrc, /from\s+'\.\.\/src\/server\/auth\.js'/);
+  assert.match(authHandlerSrc, /__authPath/);
 
   await withClearedDbEnv(async () => {
     const authMock = createMockRes();

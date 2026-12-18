@@ -134,7 +134,7 @@ export function generateCinematicCubeLut(
   const tintShift = preset.tint / 260;
 
   const lines: string[] = [
-    `TITLE "TDO CUT - ${preset.label}"`,
+    `TITLE "TDOCUT - ${preset.label}"`,
     `LUT_3D_SIZE ${n}`,
     `DOMAIN_MIN 0.0 0.0 0.0`,
     `DOMAIN_MAX 1.0 1.0 1.0`,

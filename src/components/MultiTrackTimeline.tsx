@@ -5037,7 +5037,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
         </div>
       )}
 
-      {/* TDO CUT Full Right-Click Context Menu on Clip */}
+      {/* TDOCUT Full Right-Click Context Menu on Clip */}
       {contextMenu && (
         <div
           role="menu"

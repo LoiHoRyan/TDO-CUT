@@ -1194,7 +1194,7 @@ export default function App() {
     try {
       await authClient.signOut();
       await refetchAuthSession();
-      showToast(language === 'en' ? 'Signed out of TDO CUT.' : 'Đã đăng xuất khỏi tài khoản TDO CUT.');
+      showToast(language === 'en' ? 'Signed out of TDOCUT.' : 'Đã đăng xuất khỏi tài khoản TDOCUT.');
     } catch {
       showToast(language === 'en' ? 'Failed to sign out.' : 'Không thể đăng xuất, vui lòng thử lại.');
     }
@@ -3285,8 +3285,8 @@ export default function App() {
         setMarkInSec(pt);
         showToast(
           language === 'en'
-            ? `TDO CUT: Set Mark In [I] at ${pt}s`
-            : `TDO CUT: Đã đặt Điểm vào [In] tại ${pt}s (Phím I)`
+            ? `TDOCUT: Set Mark In [I] at ${pt}s`
+            : `TDOCUT: Đã đặt Điểm vào [In] tại ${pt}s (Phím I)`
         );
       } else if (!e.ctrlKey && !e.metaKey && !e.altKey && e.code === 'KeyO') {
         e.preventDefault();
@@ -3294,8 +3294,8 @@ export default function App() {
         setMarkOutSec(pt);
         showToast(
           language === 'en'
-            ? `TDO CUT: Set Mark Out [O] at ${pt}s`
-            : `TDO CUT: Đã đặt Điểm ra [Out] tại ${pt}s (Phím O)`
+            ? `TDOCUT: Set Mark Out [O] at ${pt}s`
+            : `TDOCUT: Đã đặt Điểm ra [Out] tại ${pt}s (Phím O)`
         );
       } else if (
         (e.code === 'Delete' || e.code === 'Backspace') &&
@@ -5596,7 +5596,7 @@ export default function App() {
     }
   };
 
-  // TDO CUT Project JSON Export & Import (.tdocut.json)
+  // TDOCUT Project JSON Export & Import (.tdocut.json)
   const handleExportTdoCutProject = () => {
     const json = serializeTdoCutProject(
       projectName,
@@ -5614,8 +5614,8 @@ export default function App() {
     URL.revokeObjectURL(url);
     showToast(
       language === 'en'
-        ? 'Exported TDO CUT project file (.tdocut.json)!'
-        : 'Đã xuất dự án chuẩn TDO CUT (.tdocut.json)!'
+        ? 'Exported TDOCUT project file (.tdocut.json)!'
+        : 'Đã xuất dự án chuẩn TDOCUT (.tdocut.json)!'
     );
   };
 
@@ -5638,8 +5638,8 @@ export default function App() {
         setMarkOutSec(parsed.markOutSec);
         showToast(
           language === 'en'
-            ? `Loaded TDO CUT project "${parsed.projectName}" (${parsed.clips.length} clips)!`
-            : `Đã mở dự án TDO CUT "${parsed.projectName}" (${parsed.clips.length} clips)!`
+            ? `Loaded TDOCUT project "${parsed.projectName}" (${parsed.clips.length} clips)!`
+            : `Đã mở dự án TDOCUT "${parsed.projectName}" (${parsed.clips.length} clips)!`
         );
       } else {
         /* toast removed */
@@ -5664,8 +5664,8 @@ export default function App() {
     setMarkOutSec(null);
     showToast(
       mode === 'keep_inside'
-        ? `TDO CUT: Đã cắt gọn Timeline chỉ giữ vùng [${inT.toFixed(1)}s .. ${outT.toFixed(1)}s]!`
-        : `TDO CUT: Đã xóa vùng [${inT.toFixed(1)}s .. ${outT.toFixed(1)}s] và tự động khép khoảng trống!`
+        ? `TDOCUT: Đã cắt gọn Timeline chỉ giữ vùng [${inT.toFixed(1)}s .. ${outT.toFixed(1)}s]!`
+        : `TDOCUT: Đã xóa vùng [${inT.toFixed(1)}s .. ${outT.toFixed(1)}s] và tự động khép khoảng trống!`
     );
   };
 
@@ -5678,7 +5678,7 @@ export default function App() {
     }
     commitClips(res.clips);
     showToast(
-      `TDO CUT AI: Đã cắt bỏ ${res.removedSec}s khoảng lặng trên ${res.trimmedClipsCount} cảnh video!`
+      `TDOCUT AI: Đã cắt bỏ ${res.removedSec}s khoảng lặng trên ${res.trimmedClipsCount} cảnh video!`
     );
   };
 
@@ -5688,7 +5688,7 @@ export default function App() {
     const res = syncVideoClipsToBeats(clips, beatTimes);
     commitClips(res.clips);
     showToast(
-      `TDO CUT Beat Sync: Đã khớp ${res.syncedCount} điểm cắt video theo nhịp ${res.beatStepSec}s!`
+      `TDOCUT Beat Sync: Đã khớp ${res.syncedCount} điểm cắt video theo nhịp ${res.beatStepSec}s!`
     );
   };
 
@@ -6011,8 +6011,8 @@ export default function App() {
     URL.revokeObjectURL(url);
     showToast(
       language === 'en'
-        ? 'Exported TDO CUT project file (tdo_project.json)!'
-        : 'Đã xuất file tdo_project.json chuẩn TDO CUT!'
+        ? 'Exported TDOCUT project file (tdo_project.json)!'
+        : 'Đã xuất file tdo_project.json chuẩn TDOCUT!'
     );
   };
 
@@ -6063,7 +6063,7 @@ export default function App() {
         motifConfig: {
           presetId: 'countdown',
           title: '3 · 2 · 1 · GO!',
-          subtitle: 'TDO CUT STUDIO INTRO',
+          subtitle: 'TDOCUT STUDIO INTRO',
           accentColor: '#0D9488',
           position: 'center',
         },
@@ -6121,7 +6121,7 @@ export default function App() {
         motifConfig: {
           presetId: 'breaking_ticker',
           title: 'SPONSOR SPOTLIGHT',
-          subtitle: 'TDO CUT STUDIO · OFFICIAL CREATOR PARTNER',
+          subtitle: 'TDOCUT STUDIO · OFFICIAL CREATOR PARTNER',
           accentColor: '#10B981',
           position: 'bottom',
         },
@@ -6198,7 +6198,7 @@ export default function App() {
       { id: 'tpl-0', label: 'Tiêu đề Viral TikTok', text: 'BÍ MẬT ĐẰNG SAU...', subCat: 'templates', color: '#FFFFFF', stroke: '#000000', badge: 'Viral', fontFamily: '"Montserrat", sans-serif', fontSize: 38, textBold: true, textStrokeWidth: 3 },
       { id: 'tpl-1', label: 'Phụ đề Vàng Điện Ảnh', text: 'PHỤ ĐỀ ĐIỆN ẢNH', subCat: 'templates', color: '#FACC15', stroke: '#000000', badge: 'Cinema', fontFamily: '"Playfair Display", serif', fontSize: 38, textBold: true, textStrokeWidth: 2, textShadowColor: '#78350F' },
       { id: 'tpl-2', label: 'Nút Đăng Ký Kênh', text: 'ĐĂNG KÝ & BẬT CHUÔNG 🔔', subCat: 'templates', color: '#FFFFFF', stroke: '#9F1239', badge: 'CTA', fontFamily: '"Montserrat", sans-serif', fontSize: 34, textBold: true, textBgColor: '#E11D48', textStrokeWidth: 1 },
-      { id: 'tpl-3', label: 'Bản Quyền Kênh', text: '© TDO CUT Official', subCat: 'templates', color: '#38BDF8', stroke: '#0F172A', badge: 'Brand', fontFamily: '"Plus Jakarta Sans", sans-serif', fontSize: 32, textBold: true },
+      { id: 'tpl-3', label: 'Bản Quyền Kênh', text: '© TDOCUT Official', subCat: 'templates', color: '#38BDF8', stroke: '#0F172A', badge: 'Brand', fontFamily: '"Plus Jakarta Sans", sans-serif', fontSize: 32, textBold: true },
       { id: 'tpl-4', label: 'Hook 3 Giây Đầu Video', text: 'ĐỪNG LƯỚT QUA VIDEO NÀY!', subCat: 'templates', color: '#FDE047', stroke: '#DC2626', badge: 'Hook', fontFamily: '"Anton", Impact, sans-serif', fontSize: 42, textBold: true, textStrokeWidth: 4 },
       { id: 'tpl-5', label: 'Top 1 Xu Hướng Hôm Nay', text: '#1 TRENDING NGAY LÚC NÀY 🔥', subCat: 'templates', color: '#34D399', stroke: '#064E3B', badge: 'Trend', fontFamily: '"Oswald", sans-serif', fontSize: 38, textBold: true },
       { id: 'tpl-6', label: 'Breaking News Bản Tin', text: 'TIN NÓNG 24H: CẬP NHẬT MỚI', subCat: 'templates', color: '#FFFFFF', stroke: '#7F1D1D', badge: 'News', fontFamily: '"Roboto Slab", serif', fontSize: 34, textBold: true, textBgColor: '#DC2626', textStrokeWidth: 1 },
@@ -7165,7 +7165,7 @@ export default function App() {
         className="hidden"
       />
 
-      {/* TOP TDO CUT APPLICATION TITLE BAR (Desktop Workstation only, hidden on Home page) */}
+      {/* TOP TDOCUT APPLICATION TITLE BAR (Desktop Workstation only, hidden on Home page) */}
       {activeView !== 'home' && !isMobile && (
         <header className={`relative flex items-center justify-between px-3 h-11 border-b shrink-0 z-[90] select-none ${
           themeMode === 'light'
@@ -7177,15 +7177,15 @@ export default function App() {
           <div className="flex items-center gap-2 font-bold text-xs tracking-tight">
             <img
               src="/assets/logo.png"
-              alt="TDO CUT Logo"
+              alt="TDOCUT Logo"
               className="w-6 h-6 rounded-md object-contain bg-white/95 p-0.5 shadow-xs shrink-0"
             />
             <span className={`font-extrabold tracking-tight text-[13px] ${
               themeMode === 'light' ? 'text-[#0F172A]' : 'text-white'
-            }`}>TDO CUT</span>
+            }`}>TDOCUT</span>
           </div>
 
-          {/* TDO CUT "Menu ▾" Dropdown */}
+          {/* TDOCUT "Menu ▾" Dropdown */}
           <div ref={topMenuContainerRef} className="relative">
             <button
               ref={topMenuButtonRef}
@@ -7217,7 +7217,7 @@ export default function App() {
                   }`}
                 >
                 <div className="px-3 py-1 text-[9px] font-bold uppercase text-[#71717A]">
-                  {language === 'en' ? 'File & Project' : 'Tệp & Dự án TDO CUT'}
+                  {language === 'en' ? 'File & Project' : 'Tệp & Dự án TDOCUT'}
                 </div>
                 <button
                   type="button"
@@ -8336,9 +8336,9 @@ export default function App() {
             const backdropUrl = renderTemplateSceneDataUrl({
               id: 'poster',
               gradient: poster.gradient,
-              badgeText: 'TDO CUT COVER',
+              badgeText: 'TDOCUT COVER',
               aspectRatio: poster.ratio,
-              title: poster.headline || 'TDO CUT',
+              title: poster.headline || 'TDOCUT',
               subtitle: `${poster.ratio} STUDIO COVER`,
             });
             const backdropClip: TimelineClip = {
@@ -8529,7 +8529,7 @@ export default function App() {
                   <span>Kiến trúc Mã nguồn PyQt6 Desktop &amp; FFmpeg Filter Complex</span>
                 </h2>
                 <p className="text-xs text-[#A1A1AA]">
-                  Đồng bộ trực tiếp cấu hình Timeline hiện tại sang JSON dự án TDO CUT và lệnh CLI FFmpeg chống bản quyền.
+                  Đồng bộ trực tiếp cấu hình Timeline hiện tại sang JSON dự án TDOCUT và lệnh CLI FFmpeg chống bản quyền.
                 </p>
               </div>
               <button
@@ -16933,7 +16933,7 @@ export default function App() {
         </div>
       )}
 
-      {/* TDO CUT EXPORT VIDEO MODAL */}
+      {/* TDOCUT EXPORT VIDEO MODAL */}
       <ExportVideoModal
         isOpen={isExportModalOpen}
         onClose={() => setIsExportModalOpen(false)}

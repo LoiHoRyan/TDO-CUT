@@ -716,7 +716,7 @@ async function startServer() {
   let ffmpegAvailableCache: boolean | null = null;
   app.get('/api/app-info', (_req: express.Request, res: express.Response) => {
     res.json({
-      appName: 'TDO CUT',
+      appName: 'TDOCUT',
       version: '1.0.0',
       workspaceDir: '.',
       projectsDir: 'projects',
@@ -1694,7 +1694,7 @@ async function startServer() {
   }
 
   const actualPort = await startListening(httpServer, PORT, '0.0.0.0');
-  console.log(`TDO CUT Server running on http://localhost:${actualPort}`);
+  console.log(`TDOCUT Server running on http://localhost:${actualPort}`);
 }
 
 startServer();

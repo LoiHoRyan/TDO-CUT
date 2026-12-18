@@ -27,6 +27,7 @@ import type { AppLanguage, StudioThemeMode } from '../utils/timelineEngine';
 export type AuthViewMode =
   | 'login'
   | 'register'
+  | 'verify-otp'
   | 'forgot-password'
   | 'reset-password'
   | 'profile';
@@ -41,6 +42,7 @@ export interface ParsedAuthLocation {
 const AUTH_ROUTE_PATHS: Record<AuthViewMode, string> = {
   login: '/login',
   register: '/register',
+  'verify-otp': '/register',
   'forgot-password': '/forgot-password',
   'reset-password': '/reset-password',
   profile: '/profile',
@@ -340,6 +342,9 @@ export const AuthScreenModal: React.FC<AuthScreenModalProps> = ({
   const [confirmNewPassword, setConfirmNewPassword] = useState('');
   const [revokeOtherSessions, setRevokeOtherSessions] = useState(true);
   const [profileName, setProfileName] = useState(user?.name || '');
+  const [otpEmail, setOtpEmail] = useState('');
+  const [otpCode, setOtpCode] = useState('');
+  const [forgotOtpSent, setForgotOtpSent] = useState(false);
 
   const [showPass, setShowPass] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -350,12 +355,16 @@ export const AuthScreenModal: React.FC<AuthScreenModalProps> = ({
 
   useEffect(() => {
     setErrorMsg(urlError ? formatAuthErrorMessage({ code: urlError, message: urlError }, isEn) : null);
-    setSuccessMsg(null);
+    if (view !== 'verify-otp') {
+      setSuccessMsg(null);
+    }
     setPassword('');
     setConfirmPassword('');
     setCurrentPassword('');
     setNewPassword('');
     setConfirmNewPassword('');
+    setOtpCode('');
+    setForgotOtpSent(false);
   }, [view, urlError, isEn]);
 
   useEffect(() => {
@@ -378,7 +387,7 @@ export const AuthScreenModal: React.FC<AuthScreenModalProps> = ({
   const inputClass = `w-full px-3 py-2 rounded-lg border text-xs outline-none transition-colors ${
     isLight
       ? 'bg-white border-[#CBD5E1] focus:border-[#00CAE0] text-[#0F172A] placeholder:text-[#94A3B8]'
-      : 'bg-[#0F1118] border-[#2C303F] focus:border-[#00CAE0] text-white placeholder:text-[#6B7280]'
+      : 'bg-[#0F1118] border-[#2C303F] focus:border-[#00CAE0] text-white placeholder:text-[#6B7280] [color-scheme:dark] [&:-webkit-autofill]:shadow-[inset_0_0_0px_1000px_#0F1118] [&:-webkit-autofill]:[-webkit-text-fill-color:#FFFFFF]'
   }`;
 
   const labelClass = `block text-[11px] font-semibold mb-1 ${
@@ -416,7 +425,8 @@ export const AuthScreenModal: React.FC<AuthScreenModalProps> = ({
     e.preventDefault();
     setErrorMsg(null);
     setSuccessMsg(null);
-    if (!name.trim() || !email.trim() || !password) {
+    const trimmedEmail = email.trim();
+    if (!name.trim() || !trimmedEmail || !password) {
       setErrorMsg(isEn ? 'Please complete all fields.' : 'Vui lòng điền đầy đủ họ tên, email và mật khẩu.');
       return;
     }
@@ -433,7 +443,7 @@ export const AuthScreenModal: React.FC<AuthScreenModalProps> = ({
       const callbackURL = typeof window !== 'undefined' ? window.location.origin : 'http://localhost:3000';
       const { error } = await authClient.signUp.email({
         name: name.trim(),
-        email: email.trim(),
+        email: trimmedEmail,
         password,
         callbackURL,
       });
@@ -443,10 +453,77 @@ export const AuthScreenModal: React.FC<AuthScreenModalProps> = ({
       }
       await onAuthSuccess(
         isEn
-          ? 'Account created! A verification email has been sent to your inbox.'
-          : 'Tạo tài khoản thành công! Email xác thực đã được gửi tới hộp thư của bạn.'
+          ? 'Account created! Enter the 6-digit code sent to your Gmail.'
+          : 'Tạo tài khoản thành công! Vui lòng nhập mã 6 chữ số đã gửi tới Gmail.'
       );
+      setOtpEmail(trimmedEmail);
+      setOtpCode('');
+      onChangeView('verify-otp');
+      setSuccessMsg(
+        isEn
+          ? `A 6-digit verification code has been sent to ${trimmedEmail}.`
+          : `Mã xác thực 6 chữ số đã được gửi tới ${trimmedEmail} (kiểm tra cả Hộp thư đến / Spam).`
+      );
+    } catch (err) {
+      setErrorMsg(formatAuthErrorMessage(err, isEn));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleVerifyEmailOtp = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    const targetEmail = (otpEmail || user?.email || email).trim();
+    const cleanOtp = otpCode.replace(/\D/g, '').slice(0, 6);
+    if (!targetEmail || cleanOtp.length < 6) {
+      setErrorMsg(
+        isEn
+          ? 'Please enter the full 6-digit verification code.'
+          : 'Vui lòng nhập đầy đủ mã xác thực 6 chữ số.'
+      );
+      return;
+    }
+    setBusy(true);
+    try {
+      const { error } = await authClient.emailOtp.verifyEmail({
+        email: targetEmail,
+        otp: cleanOtp,
+      });
+      if (error) {
+        setErrorMsg(formatAuthErrorMessage(error, isEn));
+        return;
+      }
+      await onAuthSuccess(isEn ? 'Email verified successfully!' : 'Xác thực email thành công!');
       onClose();
+    } catch (err) {
+      setErrorMsg(formatAuthErrorMessage(err, isEn));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleResendEmailOtp = async () => {
+    const targetEmail = (otpEmail || user?.email || email).trim();
+    if (!targetEmail) return;
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    setBusy(true);
+    try {
+      const { error } = await authClient.emailOtp.sendVerificationOtp({
+        email: targetEmail,
+        type: 'email-verification',
+      });
+      if (error) {
+        setErrorMsg(formatAuthErrorMessage(error, isEn));
+        return;
+      }
+      setSuccessMsg(
+        isEn
+          ? `A new 6-digit code was sent to ${targetEmail}.`
+          : `Đã gửi lại mã xác thực 6 chữ số mới tới ${targetEmail}.`
+      );
     } catch (err) {
       setErrorMsg(formatAuthErrorMessage(err, isEn));
     } finally {
@@ -458,29 +535,61 @@ export const AuthScreenModal: React.FC<AuthScreenModalProps> = ({
     e.preventDefault();
     setErrorMsg(null);
     setSuccessMsg(null);
-    if (!email.trim()) {
+    const trimmedEmail = email.trim();
+    if (!trimmedEmail) {
       setErrorMsg(isEn ? 'Please enter your registered email.' : 'Vui lòng nhập địa chỉ email đã đăng ký.');
       return;
     }
     setBusy(true);
     try {
-      const redirectTo =
-        typeof window !== 'undefined'
-          ? `${window.location.origin}/reset-password`
-          : 'http://localhost:3000/reset-password';
-      const { error } = await authClient.requestPasswordReset({
-        email: email.trim(),
-        redirectTo,
-      });
-      if (error) {
-        setErrorMsg(formatAuthErrorMessage(error, isEn));
-        return;
+      if (!forgotOtpSent) {
+        const { error } = await authClient.emailOtp.requestPasswordReset({
+          email: trimmedEmail,
+        });
+        if (error) {
+          setErrorMsg(formatAuthErrorMessage(error, isEn));
+          return;
+        }
+        setForgotOtpSent(true);
+        setOtpCode('');
+        setSuccessMsg(
+          isEn
+            ? `A 6-digit password reset code has been sent to ${trimmedEmail}.`
+            : `Mã xác thực đặt lại mật khẩu 6 chữ số đã gửi tới ${trimmedEmail} qua Gmail SMTP.`
+        );
+      } else {
+        const cleanOtp = otpCode.replace(/\D/g, '').slice(0, 6);
+        if (cleanOtp.length < 6) {
+          setErrorMsg(isEn ? 'Please enter the 6-digit verification code.' : 'Vui lòng nhập đủ 6 chữ số mã xác thực.');
+          return;
+        }
+        if (newPassword.length < 8) {
+          setErrorMsg(isEn ? 'New password must be at least 8 characters.' : 'Mật khẩu mới phải có ít nhất 8 ký tự.');
+          return;
+        }
+        if (newPassword !== confirmNewPassword) {
+          setErrorMsg(isEn ? 'Password confirmation does not match.' : 'Mật khẩu mới xác nhận không khớp.');
+          return;
+        }
+        const { error } = await authClient.emailOtp.resetPassword({
+          email: trimmedEmail,
+          otp: cleanOtp,
+          password: newPassword,
+        });
+        if (error) {
+          setErrorMsg(formatAuthErrorMessage(error, isEn));
+          return;
+        }
+        setForgotOtpSent(false);
+        setOtpCode('');
+        setNewPassword('');
+        setConfirmNewPassword('');
+        setSuccessMsg(
+          isEn
+            ? 'Password reset successfully! You can now sign in with your new password.'
+            : 'Đặt lại mật khẩu thành công! Bạn có thể đăng nhập bằng mật khẩu mới.'
+        );
       }
-      setSuccessMsg(
-        isEn
-          ? 'If an account matches this email, we have sent a password reset link via Gmail SMTP. Please check your inbox and spam folder.'
-          : 'Nếu email tồn tại trong hệ thống, liên kết đặt lại mật khẩu đã được gửi qua Gmail. Vui lòng kiểm tra Hộp thư đến (hoặc Spam).'
-      );
     } catch (err) {
       setErrorMsg(formatAuthErrorMessage(err, isEn));
     } finally {
@@ -561,19 +670,21 @@ export const AuthScreenModal: React.FC<AuthScreenModalProps> = ({
     setSuccessMsg(null);
     setBusy(true);
     try {
-      const callbackURL = typeof window !== 'undefined' ? window.location.origin : 'http://localhost:3000';
-      const { error } = await authClient.sendVerificationEmail({
+      const { error } = await authClient.emailOtp.sendVerificationOtp({
         email: user.email,
-        callbackURL,
+        type: 'email-verification',
       });
       if (error) {
         setErrorMsg(formatAuthErrorMessage(error, isEn));
         return;
       }
+      setOtpEmail(user.email);
+      setOtpCode('');
+      onChangeView('verify-otp');
       setSuccessMsg(
         isEn
-          ? `Verification link sent to ${user.email}.`
-          : `Đã gửi liên kết xác thực tới ${user.email}.`
+          ? `6-digit verification code sent to ${user.email}.`
+          : `Đã gửi mã xác thực 6 chữ số tới ${user.email}.`
       );
     } catch (err) {
       setErrorMsg(formatAuthErrorMessage(err, isEn));
@@ -632,7 +743,7 @@ export const AuthScreenModal: React.FC<AuthScreenModalProps> = ({
       className="fixed inset-0 z-[140] flex items-center justify-center bg-black/75 backdrop-blur-xs p-3 sm:p-4 overflow-y-auto"
       role="dialog"
       aria-modal="true"
-      aria-label={isEn ? 'TDO CUT Account Authentication' : 'Tài khoản TDO CUT Studio'}
+      aria-label={isEn ? 'TDOCUT Account Authentication' : 'Tài khoản TDOCUT Studio'}
     >
       <div
         className={`w-full max-w-md rounded-2xl border shadow-2xl overflow-hidden my-auto ${
@@ -648,17 +759,18 @@ export const AuthScreenModal: React.FC<AuthScreenModalProps> = ({
           <div className="flex items-center gap-2.5 min-w-0">
             <img
               src="/assets/logo.png"
-              alt="TDO CUT"
+              alt="TDOCUT"
               className="w-7 h-7 rounded-lg object-contain bg-white p-0.5 shadow-xs shrink-0"
             />
             <div className="min-w-0">
-              <div className="text-sm font-bold tracking-tight truncate">
-                TDO <span className="text-[#00CAE0]">CUT</span> Account
+              <div className={`text-sm font-bold tracking-tight truncate ${isLight ? 'text-[#0F172A]' : 'text-white'}`}>
+                TDOCUT Account
               </div>
               <div className={`text-[10.5px] ${isLight ? 'text-[#64748B]' : 'text-[#9CA3AF]'}`}>
                 {activeMode === 'login' && (isEn ? 'Sign in to sync projects & workspaces' : 'Đăng nhập đồng bộ dự án đám mây')}
-                {activeMode === 'register' && (isEn ? 'Create your TDO CUT Studio account' : 'Tạo tài khoản TDO CUT Studio')}
-                {activeMode === 'forgot-password' && (isEn ? 'Recover access via Gmail verification' : 'Khôi phục mật khẩu qua Email')}
+                {activeMode === 'register' && (isEn ? 'Create your TDOCUT Studio account' : 'Tạo tài khoản TDOCUT Studio')}
+                {activeMode === 'verify-otp' && (isEn ? 'Enter the 6-digit verification code' : 'Nhập mã xác thực 6 chữ số từ Email')}
+                {activeMode === 'forgot-password' && (isEn ? 'Recover access via 6-digit Gmail OTP' : 'Khôi phục mật khẩu qua mã OTP Gmail')}
                 {activeMode === 'reset-password' && (isEn ? 'Choose a new strong password' : 'Thiết lập mật khẩu mới')}
                 {activeMode === 'profile' && (isEn ? 'Profile details & security settings' : 'Thông tin cá nhân & Đổi mật khẩu')}
               </div>
@@ -867,13 +979,71 @@ export const AuthScreenModal: React.FC<AuthScreenModalProps> = ({
             </form>
           )}
 
-          {/* VIEW 3: FORGOT PASSWORD */}
+          {/* VIEW 2B: VERIFY EMAIL 6-DIGIT OTP */}
+          {activeMode === 'verify-otp' && (
+            <form onSubmit={handleVerifyEmailOtp} className="space-y-3.5">
+              <p className={`text-xs leading-relaxed ${isLight ? 'text-[#475569]' : 'text-[#9CA3AF]'}`}>
+                {isEn
+                  ? `Enter the 6-digit verification code sent to ${otpEmail || user?.email || email}:`
+                  : `Nhập mã xác thực 6 chữ số vừa gửi tới email ${otpEmail || user?.email || email}:`}
+              </p>
+
+              <div>
+                <label className={labelClass}>{isEn ? '6-Digit Verification Code' : 'Mã xác thực (6 chữ số)'}</label>
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  pattern="[0-9]{6}"
+                  maxLength={6}
+                  required
+                  value={otpCode}
+                  onChange={(e) => setOtpCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                  placeholder="000000"
+                  className={`${inputClass} text-center font-mono text-base font-bold tracking-[0.45em]`}
+                  autoFocus
+                />
+              </div>
+
+              <button
+                type="submit"
+                disabled={busy || otpCode.length < 6}
+                className="w-full py-2.5 rounded-xl bg-[#00CAE0] hover:bg-[#00D8EE] text-[#071013] font-bold text-xs flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-60"
+              >
+                {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <ShieldCheck className="w-4 h-4" />}
+                <span>{isEn ? 'Verify Code & Continue' : 'Xác nhận mã'}</span>
+              </button>
+
+              <div className="flex items-center justify-between gap-2 text-xs pt-1">
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={handleResendEmailOtp}
+                  className="font-semibold text-[#00CAE0] hover:underline cursor-pointer disabled:opacity-50"
+                >
+                  {isEn ? 'Resend 6-digit code' : 'Gửi lại mã OTP'}
+                </button>
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className={`font-medium hover:underline cursor-pointer ${isLight ? 'text-[#64748B]' : 'text-[#9CA3AF]'}`}
+                >
+                  {isEn ? 'Verify later' : 'Xác thực sau, vào Studio'}
+                </button>
+              </div>
+            </form>
+          )}
+
+          {/* VIEW 3: FORGOT PASSWORD (6-DIGIT OTP) */}
           {activeMode === 'forgot-password' && (
             <form onSubmit={handleForgotPassword} className="space-y-3.5">
               <p className={`text-xs leading-relaxed ${isLight ? 'text-[#475569]' : 'text-[#9CA3AF]'}`}>
-                {isEn
-                  ? 'Enter your account email. We will send a secure password reset link to your Gmail inbox.'
-                  : 'Nhập email tài khoản của bạn. Hệ thống sẽ gửi liên kết đặt lại mật khẩu qua Gmail SMTP.'}
+                {!forgotOtpSent
+                  ? isEn
+                    ? 'Enter your account email. We will send a 6-digit verification code via Gmail SMTP.'
+                    : 'Nhập email tài khoản của bạn. Hệ thống sẽ gửi mã xác thực 6 chữ số qua Gmail SMTP.'
+                  : isEn
+                  ? 'Enter the 6-digit code from Gmail and choose your new password.'
+                  : 'Nhập mã 6 chữ số nhận được trong Gmail và thiết lập mật khẩu mới.'}
               </p>
 
               <div>
@@ -881,21 +1051,92 @@ export const AuthScreenModal: React.FC<AuthScreenModalProps> = ({
                 <input
                   type="email"
                   required
+                  disabled={forgotOtpSent}
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
                   placeholder="name@example.com"
-                  className={inputClass}
+                  className={`${inputClass} ${forgotOtpSent ? 'opacity-70' : ''}`}
                 />
               </div>
+
+              {forgotOtpSent && (
+                <>
+                  <div>
+                    <label className={labelClass}>{isEn ? '6-Digit OTP Code' : 'Mã xác thực (6 chữ số)'}</label>
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      maxLength={6}
+                      required
+                      value={otpCode}
+                      onChange={(e) => setOtpCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                      placeholder="000000"
+                      className={`${inputClass} text-center font-mono text-base font-bold tracking-[0.45em]`}
+                    />
+                  </div>
+                  <div>
+                    <label className={labelClass}>{isEn ? 'New Password (min 8 chars)' : 'Mật khẩu mới (tối thiểu 8 ký tự)'}</label>
+                    <input
+                      type={showPass ? 'text' : 'password'}
+                      required
+                      minLength={8}
+                      value={newPassword}
+                      onChange={(e) => setNewPassword(e.target.value)}
+                      placeholder="••••••••"
+                      className={inputClass}
+                    />
+                  </div>
+                  <div>
+                    <label className={labelClass}>{isEn ? 'Confirm New Password' : 'Xác nhận mật khẩu mới'}</label>
+                    <input
+                      type={showPass ? 'text' : 'password'}
+                      required
+                      minLength={8}
+                      value={confirmNewPassword}
+                      onChange={(e) => setConfirmNewPassword(e.target.value)}
+                      placeholder="••••••••"
+                      className={inputClass}
+                    />
+                  </div>
+                </>
+              )}
 
               <button
                 type="submit"
                 disabled={busy}
                 className="w-full py-2.5 rounded-xl bg-[#00CAE0] hover:bg-[#00D8EE] text-[#071013] font-bold text-xs flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-60"
               >
-                {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Mail className="w-4 h-4" />}
-                <span>{isEn ? 'Send Reset Link' : 'Gửi link đặt lại mật khẩu'}</span>
+                {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : forgotOtpSent ? <KeyRound className="w-4 h-4" /> : <Mail className="w-4 h-4" />}
+                <span>
+                  {forgotOtpSent
+                    ? isEn
+                      ? 'Confirm & Reset Password'
+                      : 'Xác nhận đổi mật khẩu'
+                    : isEn
+                    ? 'Send 6-Digit OTP Code'
+                    : 'Gửi mã xác thực 6 số'}
+                </span>
               </button>
+
+              {forgotOtpSent && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={async () => {
+                    setErrorMsg(null);
+                    setBusy(true);
+                    try {
+                      await authClient.emailOtp.requestPasswordReset({ email: email.trim() });
+                      setSuccessMsg(isEn ? 'Resent 6-digit OTP code.' : 'Đã gửi lại mã xác thực 6 chữ số.');
+                    } finally {
+                      setBusy(false);
+                    }
+                  }}
+                  className="w-full py-1 text-[11px] font-semibold text-[#00CAE0] hover:underline cursor-pointer"
+                >
+                  {isEn ? 'Resend OTP code' : 'Gửi lại mã xác thực'}
+                </button>
+              )}
 
               <button
                 type="button"

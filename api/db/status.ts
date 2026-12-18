@@ -1,10 +1,10 @@
-import { applyApiCors, handleApiError, readJsonBody, sendJson, type VercelRequest } from '../_lib/http';
+import { applyApiCors, handleApiError, readJsonBody, sendJson, type VercelRequest } from '../_lib/http.js';
 import {
   deleteWorkspaceUserInDb,
   getDatabaseAdminOverviewFromDb,
   getPostgresStatus,
   upsertWorkspaceUserInDb,
-} from '../../src/server/db';
+} from '../../src/server/db.js';
 import type { ServerResponse } from 'http';
 
 export const config = {

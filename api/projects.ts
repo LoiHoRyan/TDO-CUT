@@ -1,5 +1,5 @@
-import { applyApiCors, handleApiError, readJsonBody, sendJson, type VercelRequest } from './_lib/http';
-import { getAllProjectsFromDb, upsertProjectToDb, upsertWorkspaceUserInDb } from '../src/server/db';
+import { applyApiCors, handleApiError, readJsonBody, sendJson, type VercelRequest } from './_lib/http.js';
+import { getAllProjectsFromDb, upsertProjectToDb, upsertWorkspaceUserInDb } from '../src/server/db.js';
 import type { ServerResponse } from 'http';
 
 export const config = {

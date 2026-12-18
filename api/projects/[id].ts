@@ -5,7 +5,7 @@ import {
   readJsonBody,
   sendJson,
   type VercelRequest,
-} from '../_lib/http';
+} from '../_lib/http.js';
 import {
   deleteProjectFromDb,
   getProjectAssetsFromDb,
@@ -13,7 +13,7 @@ import {
   getProjectByIdFromDb,
   getProjectSnapshotsFromDb,
   saveProjectSnapshotInDb,
-} from '../../src/server/db';
+} from '../../src/server/db.js';
 import type { ServerResponse } from 'http';
 
 export const config = {

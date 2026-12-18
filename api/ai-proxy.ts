@@ -1,4 +1,4 @@
-import { applyApiCors, handleApiError, readJsonBody, sendJson, validateExternalBaseUrl, type VercelRequest } from './_lib/http';
+import { applyApiCors, handleApiError, readJsonBody, sendJson, validateExternalBaseUrl, type VercelRequest } from './_lib/http.js';
 import type { ServerResponse } from 'http';
 
 export const config = {

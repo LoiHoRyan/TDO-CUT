@@ -5,8 +5,8 @@ import {
   readJsonBody,
   sendJson,
   type VercelRequest,
-} from '../../_lib/http';
-import { setProjectTrashStatusInDb } from '../../../src/server/db';
+} from '../../_lib/http.js';
+import { setProjectTrashStatusInDb } from '../../../src/server/db.js';
 import type { ServerResponse } from 'http';
 
 export const config = {

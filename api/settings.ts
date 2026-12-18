@@ -1,5 +1,5 @@
-import { applyApiCors, handleApiError, readJsonBody, sendJson, type VercelRequest } from './_lib/http';
-import { getAllSettingsFromDb, getSettingFromDb, upsertSettingToDb } from '../src/server/db';
+import { applyApiCors, handleApiError, readJsonBody, sendJson, type VercelRequest } from './_lib/http.js';
+import { getAllSettingsFromDb, getSettingFromDb, upsertSettingToDb } from '../src/server/db.js';
 import type { ServerResponse } from 'http';
 
 export const config = {

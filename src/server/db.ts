@@ -3,7 +3,10 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { Pool, PoolConfig } from 'pg';
+import pg from 'pg';
+import type { Pool as PoolInstance, PoolConfig } from 'pg';
+
+const { Pool } = pg;
 
 export interface DbProjectMetadata {
   tacks?: any[];
@@ -130,7 +133,7 @@ export class DbNotConfiguredError extends Error {
   }
 }
 
-let pool: Pool | null = null;
+let pool: PoolInstance | null = null;
 let poolConnKey = '';
 let schemaInitPromise: Promise<boolean> | null = null;
 
@@ -197,7 +200,7 @@ export function resolveDatabaseConnectionInfo(): {
 /**
  * Configure and initialize PostgreSQL Connection Pool (Serverless-safe)
  */
-export function getPostgresPool(): Pool {
+export function getPostgresPool(): PoolInstance {
   const { connectionString, configured } = resolveDatabaseConnectionInfo();
   if (!configured || !connectionString) {
     throw new DbNotConfiguredError();
@@ -365,7 +368,7 @@ export async function initPostgresDatabase(force: boolean = false): Promise<bool
 /**
  * Fast-fail guard ensuring PostgreSQL is configured and initialized before running queries.
  */
-export async function ensureDbReady(): Promise<Pool> {
+export async function ensureDbReady(): Promise<PoolInstance> {
   const { configured } = resolveDatabaseConnectionInfo();
   if (!configured) {
     throw new DbNotConfiguredError();

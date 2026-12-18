@@ -448,6 +448,14 @@ test('api/auth.ts, mailer, and migration 005 follow serverless & idempotent SQL 
   assert.match(authHandlerSrc, /from\s+'\.\/_lib\/http\.js'/);
   assert.match(authHandlerSrc, /from\s+'\.\.\/src\/server\/auth\.js'/);
   assert.match(authHandlerSrc, /__authPath/);
+  assert.match(authHandlerSrc, /set-auth-token/);
+
+  const serverAuthSrc = fs.readFileSync(path.join(ROOT, 'src/server/auth.ts'), 'utf8');
+  assert.match(serverAuthSrc, /bearer\(/);
+  assert.match(serverAuthSrc, /emailOTP\(/);
+  assert.match(serverAuthSrc, /otpLength:\s*6/);
+  assert.match(serverAuthSrc, /GOOGLE_CLIENT_ID/);
+  assert.match(serverAuthSrc, /GOOGLE_CLIENT_SECRET/);
 
   await withClearedDbEnv(async () => {
     const authMock = createMockRes();

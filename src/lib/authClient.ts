@@ -6,6 +6,36 @@
 import { createAuthClient } from 'better-auth/react';
 import { emailOTPClient } from 'better-auth/client/plugins';
 
+const AUTH_BEARER_STORAGE_KEY = 'tdocut_auth_bearer_token_v1';
+
+export function getStoredAuthBearerToken(): string | undefined {
+  try {
+    if (typeof localStorage === 'undefined') return undefined;
+    const token = (localStorage.getItem(AUTH_BEARER_STORAGE_KEY) || '').trim();
+    return token || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export function setStoredAuthBearerToken(token?: string | null): void {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    const clean = (token || '').trim();
+    if (clean) {
+      localStorage.setItem(AUTH_BEARER_STORAGE_KEY, clean);
+    } else {
+      localStorage.removeItem(AUTH_BEARER_STORAGE_KEY);
+    }
+  } catch {
+    // Ignore storage restriction
+  }
+}
+
+export function clearStoredAuthBearerToken(): void {
+  setStoredAuthBearerToken('');
+}
+
 function resolveClientBaseUrl(): string {
   if (typeof window !== 'undefined' && window.location?.origin) {
     return window.location.origin;
@@ -17,6 +47,18 @@ export const authClient = createAuthClient({
   baseURL: resolveClientBaseUrl(),
   basePath: '/api/auth',
   plugins: [emailOTPClient()],
+  fetchOptions: {
+    auth: {
+      type: 'Bearer',
+      token: () => getStoredAuthBearerToken(),
+    },
+    onSuccess: (ctx) => {
+      const tokenHeader = ctx?.response?.headers?.get?.('set-auth-token');
+      if (tokenHeader) {
+        setStoredAuthBearerToken(tokenHeader);
+      }
+    },
+  },
 });
 
 export interface StudioAuthUser {
@@ -70,6 +112,16 @@ export function formatAuthErrorMessage(err: any, isEn: boolean): string {
     return isEn
       ? 'Too many incorrect code attempts. Please request a new code.'
       : 'Nhập sai mã quá nhiều lần. Vui lòng yêu cầu gửi lại mã mới.';
+  }
+  if (
+    code === 'PROVIDER_NOT_FOUND' ||
+    lower.includes('provider not found') ||
+    lower.includes('social provider') ||
+    lower.includes('google')
+  ) {
+    return isEn
+      ? 'Google OAuth is not configured on the server yet (missing GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET).'
+      : 'Đăng nhập Google chưa được cấu hình trên máy chủ (thiếu GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET).';
   }
   if (code === 'INVALID_TOKEN' || lower.includes('invalid token') || lower.includes('expired')) {
     return isEn

@@ -34,6 +34,7 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
   if (typeof req.headers.origin === 'string' && req.headers.origin) {
     res.setHeader('Access-Control-Allow-Credentials', 'true');
   }
+  res.setHeader('Access-Control-Expose-Headers', 'set-auth-token');
   if (applyApiCors(req, res, 'GET, POST, PUT, PATCH, DELETE, OPTIONS')) return;
 
   normalizeForwardedAuthUrl(req);

@@ -5,7 +5,7 @@
 
 import { betterAuth } from 'better-auth';
 import { createAuthMiddleware } from 'better-auth/api';
-import { emailOTP } from 'better-auth/plugins';
+import { bearer, emailOTP } from 'better-auth/plugins';
 import { getMigrations } from 'better-auth/db/migration';
 import {
   DbNotConfiguredError,
@@ -83,6 +83,8 @@ function resolveBetterAuthSecret(): string {
 function createAuthOptions(requestOrigin?: string) {
   const pool = getPostgresPool();
   const baseURL = resolveBetterAuthBaseUrl(requestOrigin);
+  const googleClientId = (process.env.GOOGLE_CLIENT_ID || '').trim();
+  const googleClientSecret = (process.env.GOOGLE_CLIENT_SECRET || '').trim();
 
   return {
     appName: 'TDOCUT',
@@ -91,7 +93,18 @@ function createAuthOptions(requestOrigin?: string) {
     secret: resolveBetterAuthSecret(),
     database: pool,
     trustedOrigins: resolveTrustedOrigins(),
+    ...(googleClientId && googleClientSecret
+      ? {
+          socialProviders: {
+            google: {
+              clientId: googleClientId,
+              clientSecret: googleClientSecret,
+            },
+          },
+        }
+      : {}),
     plugins: [
+      bearer(),
       emailOTP({
         otpLength: 6,
         expiresIn: 600,

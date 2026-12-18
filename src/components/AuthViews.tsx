@@ -394,6 +394,75 @@ export const AuthScreenModal: React.FC<AuthScreenModalProps> = ({
     isLight ? 'text-[#334155]' : 'text-[#CBD5E1]'
   }`;
 
+  const handleGoogleSignIn = async () => {
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    setBusy(true);
+    try {
+      const origin = typeof window !== 'undefined' ? window.location.origin : 'http://localhost:3000';
+      const result = await authClient.signIn.social({
+        provider: 'google',
+        callbackURL: origin,
+        errorCallbackURL: `${origin}/login`,
+      });
+      if (result?.error) {
+        setErrorMsg(formatAuthErrorMessage(result.error, isEn));
+        setBusy(false);
+        return;
+      }
+      const redirectUrl = (result?.data as { url?: string } | undefined)?.url;
+      if (redirectUrl && typeof window !== 'undefined') {
+        window.location.assign(redirectUrl);
+      }
+    } catch (err) {
+      setErrorMsg(formatAuthErrorMessage(err, isEn));
+      setBusy(false);
+    }
+  };
+
+  const renderGoogleOAuthBlock = () => (
+    <div className="space-y-3 pt-1">
+      <div className="flex items-center gap-2.5 text-[11px]">
+        <div className={`flex-1 border-t ${isLight ? 'border-[#E2E8F0]' : 'border-[#262B38]'}`} />
+        <span className={isLight ? 'text-[#64748B]' : 'text-[#9CA3AF]'}>
+          {isEn ? 'or' : 'hoặc'}
+        </span>
+        <div className={`flex-1 border-t ${isLight ? 'border-[#E2E8F0]' : 'border-[#262B38]'}`} />
+      </div>
+      <button
+        type="button"
+        disabled={busy}
+        onClick={handleGoogleSignIn}
+        data-testid="auth-google-signin-btn"
+        className={`w-full py-2.5 px-3 rounded-xl border text-xs font-semibold flex items-center justify-center gap-2.5 transition-colors cursor-pointer disabled:opacity-60 ${
+          isLight
+            ? 'bg-white hover:bg-[#F8FAFC] border-[#CBD5E1] text-[#0F172A]'
+            : 'bg-[#10131C] hover:bg-[#191E2C] border-[#2C3142] text-white'
+        }`}
+      >
+        <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+          <path
+            fill="#4285F4"
+            d="M23.49 12.27c0-.79-.07-1.55-.2-2.27H12v4.51h6.44a5.5 5.5 0 0 1-2.39 3.61v3h3.87c2.26-2.08 3.57-5.15 3.57-8.85Z"
+          />
+          <path
+            fill="#34A853"
+            d="M12 24c3.24 0 5.96-1.07 7.95-2.91l-3.87-3c-1.07.72-2.45 1.15-4.08 1.15-3.14 0-5.8-2.12-6.75-4.97H1.25v3.09A12 12 0 0 0 12 24Z"
+          />
+          <path
+            fill="#FBBC05"
+            d="M5.25 14.27A7.2 7.2 0 0 1 4.88 12c0-.79.14-1.55.37-2.27V6.64H1.25A12 12 0 0 0 0 12c0 1.94.46 3.77 1.25 5.36l4-3.09Z"
+          />
+          <path
+            fill="#EA4335"
+            d="M12 4.76c1.76 0 3.34.61 4.59 1.8l3.44-3.44C17.95 1.19 15.23 0 12 0A12 12 0 0 0 1.25 6.64l4 3.09c.95-2.85 3.61-4.97 6.75-4.97Z"
+          />
+        </svg>
+        <span>{isEn ? 'Continue with Google' : 'Tiếp tục với Google'}</span>
+      </button>
+    </div>
+  );
+
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
@@ -899,6 +968,8 @@ export const AuthScreenModal: React.FC<AuthScreenModalProps> = ({
                 {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <LogIn className="w-4 h-4" />}
                 <span>{isEn ? 'Sign In Now' : 'Đăng nhập'}</span>
               </button>
+
+              {renderGoogleOAuthBlock()}
             </form>
           )}
 
@@ -976,6 +1047,8 @@ export const AuthScreenModal: React.FC<AuthScreenModalProps> = ({
                 {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <UserPlus className="w-4 h-4" />}
                 <span>{isEn ? 'Create Account & Enter Studio' : 'Đăng ký & Vào Studio'}</span>
               </button>
+
+              {renderGoogleOAuthBlock()}
             </form>
           )}
 

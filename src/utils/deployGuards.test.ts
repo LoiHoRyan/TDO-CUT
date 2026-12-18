@@ -342,6 +342,8 @@ test('.env.example documents DATABASE_URL and core environment keys without live
     'BETTER_AUTH_URL',
     'GMAIL_USER',
     'GMAIL_APP_PASSWORD',
+    'GOOGLE_CLIENT_ID',
+    'GOOGLE_CLIENT_SECRET',
   ];
 
   for (const key of requiredKeys) {

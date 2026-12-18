@@ -233,7 +233,7 @@ import {
   loadStudioSetting,
   StoredProject,
 } from './utils/projectDatabase';
-import { authClient, type StudioAuthUser } from './lib/authClient';
+import { authClient, clearStoredAuthBearerToken, type StudioAuthUser } from './lib/authClient';
 import {
   AuthScreenModal,
   parseAuthRouteFromLocation,
@@ -1193,9 +1193,11 @@ export default function App() {
   const handleAuthSignOut = async () => {
     try {
       await authClient.signOut();
+      clearStoredAuthBearerToken();
       await refetchAuthSession();
       showToast(language === 'en' ? 'Signed out of TDOCUT.' : 'Đã đăng xuất khỏi tài khoản TDOCUT.');
     } catch {
+      clearStoredAuthBearerToken();
       showToast(language === 'en' ? 'Failed to sign out.' : 'Không thể đăng xuất, vui lòng thử lại.');
     }
   };

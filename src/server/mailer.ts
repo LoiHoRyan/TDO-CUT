@@ -241,16 +241,17 @@ export async function sendOtpCodeEmailViaGmail(params: {
 
   const html = buildEmailLayout({
     title: titleMap[params.type] || 'Mã xác thực TDOCUT',
-    subtitle: 'Mã xác thực bảo mật 10 phút',
+    subtitle: 'Mã xác thực OTP 6 chữ số (hiệu lực 10 phút)',
     greeting: 'Xin chào,',
     bodyParagraphs: [
       descMap[params.type] || 'Mã xác thực tài khoản TDOCUT của bạn:',
-      `<div style="margin:18px 0;padding:16px 20px;background:#0D1119;border:1px solid #00CAE0;border-radius:12px;text-align:center;">
-        <span style="font-family:monospace;font-size:30px;font-weight:800;letter-spacing:8px;color:#00CAE0;">${safeOtp}</span>
+      `<div style="margin:22px 0;padding:20px 24px;background:#0B0F17;border:2px solid #00CAE0;border-radius:14px;text-align:center;">
+        <div style="font-size:11px;text-transform:uppercase;letter-spacing:2px;color:#94A3B8;margin-bottom:8px;">MÃ XÁC THỰC OTP</div>
+        <div style="font-family:'Courier New',Courier,monospace;font-size:38px;font-weight:900;letter-spacing:10px;color:#FFFFFF;line-height:1.2;">${safeOtp}</div>
       </div>`,
-      'Mã chỉ có hiệu lực trong vòng <strong>10 phút</strong>. Tuyệt đối không chia sẻ mã này cho người khác.',
+      'Hãy nhập trực tiếp <strong>6 chữ số</strong> trên vào màn hình xác minh trên ứng dụng TDOCUT. Mã có hiệu lực trong vòng <strong>10 phút</strong> — tuyệt đối không chia sẻ cho người khác.',
     ],
-    footerNote: 'Email gửi tự động từ hệ thống TDOCUT.',
+    footerNote: 'Email bảo mật gửi tự động từ hệ thống TDOCUT Studio.',
   });
 
   await client.transporter.sendMail({

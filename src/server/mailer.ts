@@ -1,0 +1,215 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import nodemailer, { type Transporter } from 'nodemailer';
+
+let cachedTransporter: Transporter | null = null;
+let cachedTransportKey = '';
+
+function escapeHtml(value: string): string {
+  return String(value || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+export function resolveGmailSmtpConfig(): {
+  user: string;
+  pass: string;
+  configured: boolean;
+} {
+  const user = (process.env.GMAIL_USER || '').trim();
+  const pass = (process.env.GMAIL_APP_PASSWORD || '').trim();
+  return {
+    user,
+    pass,
+    configured: Boolean(user && pass),
+  };
+}
+
+function getGmailTransporter(): { transporter: Transporter; fromAddress: string } | null {
+  const { user, pass, configured } = resolveGmailSmtpConfig();
+  if (!configured) return null;
+
+  const key = `${user}:${pass.length}:${pass.slice(0, 2)}`;
+  if (!cachedTransporter || cachedTransportKey !== key) {
+    cachedTransporter = nodemailer.createTransport({
+      service: 'gmail',
+      auth: {
+        user,
+        pass,
+      },
+    });
+    cachedTransportKey = key;
+  }
+
+  return {
+    transporter: cachedTransporter,
+    fromAddress: `TDO CUT Studio <${user}>`,
+  };
+}
+
+function buildEmailLayout(opts: {
+  title: string;
+  subtitle: string;
+  greeting: string;
+  bodyParagraphs: string[];
+  ctaLabel?: string;
+  ctaUrl?: string;
+  footerNote: string;
+}): string {
+  const paragraphsHtml = opts.bodyParagraphs
+    .map(
+      (p) =>
+        `<p style="margin:0 0 14px 0;color:#CBD5E1;font-size:14px;line-height:1.6;">${p}</p>`
+    )
+    .join('');
+
+  const ctaHtml =
+    opts.ctaLabel && opts.ctaUrl
+      ? `<div style="margin:24px 0 22px 0;text-align:center;">
+          <a href="${escapeHtml(opts.ctaUrl)}" style="display:inline-block;padding:12px 26px;background:#00CAE0;color:#071013;font-weight:700;font-size:14px;text-decoration:none;border-radius:10px;">
+            ${escapeHtml(opts.ctaLabel)}
+          </a>
+        </div>
+        <p style="margin:0 0 14px 0;color:#94A3B8;font-size:12px;line-height:1.5;word-break:break-all;">
+          Nếu nút không hoạt động, hãy dán liên kết sau vào trình duyệt:<br/>
+          <a href="${escapeHtml(opts.ctaUrl)}" style="color:#00CAE0;">${escapeHtml(opts.ctaUrl)}</a>
+        </p>`
+      : '';
+
+  return `<!DOCTYPE html>
+<html lang="vi">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head>
+<body style="margin:0;padding:24px 12px;background:#0B0D14;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;">
+  <div style="max-width:540px;margin:0 auto;background:#14161E;border:1px solid #262A38;border-radius:16px;overflow:hidden;">
+    <div style="padding:20px 24px;border-bottom:1px solid #222634;background:linear-gradient(135deg,#11141E 0%,#152430 100%);">
+      <div style="font-size:16px;font-weight:800;letter-spacing:0.4px;color:#FFFFFF;">
+        TDO <span style="color:#00CAE0;">CUT</span> Studio
+      </div>
+      <div style="margin-top:4px;font-size:12px;color:#94A3B8;">${escapeHtml(opts.subtitle)}</div>
+    </div>
+    <div style="padding:24px;">
+      <h1 style="margin:0 0 14px 0;font-size:18px;font-weight:700;color:#FFFFFF;">${escapeHtml(opts.title)}</h1>
+      <p style="margin:0 0 14px 0;color:#E2E8F0;font-size:14px;line-height:1.6;">${opts.greeting}</p>
+      ${paragraphsHtml}
+      ${ctaHtml}
+    </div>
+    <div style="padding:14px 24px;border-top:1px solid #222634;background:#101219;color:#64748B;font-size:11.5px;line-height:1.5;">
+      ${escapeHtml(opts.footerNote)}
+    </div>
+  </div>
+</body>
+</html>`;
+}
+
+export interface MailDispatchResult {
+  sent: boolean;
+  reason?: string;
+}
+
+export async function sendVerificationEmailViaGmail(params: {
+  to: string;
+  name?: string;
+  url: string;
+}): Promise<MailDispatchResult> {
+  const client = getGmailTransporter();
+  if (!client) {
+    console.warn('[TDO-CUT Mailer] GMAIL_USER / GMAIL_APP_PASSWORD not set; skipping verification email.');
+    return { sent: false, reason: 'GMAIL_NOT_CONFIGURED' };
+  }
+
+  const displayName = escapeHtml(params.name || 'Nhà sáng tạo');
+  const html = buildEmailLayout({
+    title: 'Xác thực địa chỉ Email',
+    subtitle: 'Bảo mật tài khoản TDO CUT Studio',
+    greeting: `Xin chào <strong>${displayName}</strong>,`,
+    bodyParagraphs: [
+      'Cảm ơn bạn đã đăng ký tài khoản tại <strong>TDO CUT Studio</strong>.',
+      'Vui lòng nhấn nút bên dưới để xác nhận địa chỉ email của bạn và hoàn tất kích hoạt bảo mật tài khoản:',
+    ],
+    ctaLabel: 'Xác thực Email ngay',
+    ctaUrl: params.url,
+    footerNote: 'Nếu bạn không thực hiện đăng ký này, bạn có thể bỏ qua email một cách an toàn.',
+  });
+
+  await client.transporter.sendMail({
+    from: client.fromAddress,
+    to: params.to,
+    subject: '[TDO CUT] Xác thực địa chỉ email tài khoản của bạn',
+    html,
+  });
+  return { sent: true };
+}
+
+export async function sendPasswordResetEmailViaGmail(params: {
+  to: string;
+  name?: string;
+  url: string;
+}): Promise<MailDispatchResult> {
+  const client = getGmailTransporter();
+  if (!client) {
+    console.warn('[TDO-CUT Mailer] GMAIL_USER / GMAIL_APP_PASSWORD not set; skipping password reset email.');
+    return { sent: false, reason: 'GMAIL_NOT_CONFIGURED' };
+  }
+
+  const displayName = escapeHtml(params.name || 'bạn');
+  const html = buildEmailLayout({
+    title: 'Đặt lại mật khẩu TDO CUT',
+    subtitle: 'Khôi phục quyền truy cập tài khoản',
+    greeting: `Xin chào <strong>${displayName}</strong>,`,
+    bodyParagraphs: [
+      'Chúng tôi nhận được yêu cầu đặt lại mật khẩu cho tài khoản TDO CUT gắn với địa chỉ email này.',
+      'Nhấn nút bên dưới để tạo mật khẩu mới (liên kết chỉ có hiệu lực trong thời gian ngắn):',
+    ],
+    ctaLabel: 'Đặt lại mật khẩu',
+    ctaUrl: params.url,
+    footerNote:
+      'Nếu bạn không yêu cầu đặt lại mật khẩu, hãy bỏ qua email này — mật khẩu hiện tại của bạn vẫn giữ nguyên.',
+  });
+
+  await client.transporter.sendMail({
+    from: client.fromAddress,
+    to: params.to,
+    subject: '[TDO CUT] Yêu cầu đặt lại mật khẩu',
+    html,
+  });
+  return { sent: true };
+}
+
+export async function sendPasswordChangedNoticeViaGmail(params: {
+  to: string;
+  name?: string;
+}): Promise<MailDispatchResult> {
+  const client = getGmailTransporter();
+  if (!client) {
+    console.warn('[TDO-CUT Mailer] GMAIL_USER / GMAIL_APP_PASSWORD not set; skipping password change alert.');
+    return { sent: false, reason: 'GMAIL_NOT_CONFIGURED' };
+  }
+
+  const displayName = escapeHtml(params.name || 'bạn');
+  const timestamp = new Date().toLocaleString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh' });
+  const html = buildEmailLayout({
+    title: 'Mật khẩu tài khoản vừa được thay đổi',
+    subtitle: 'Cảnh báo bảo mật TDO CUT Studio',
+    greeting: `Xin chào <strong>${displayName}</strong>,`,
+    bodyParagraphs: [
+      `Mật khẩu đăng nhập tài khoản <strong>TDO CUT Studio</strong> của bạn vừa được cập nhật thành công lúc <strong>${escapeHtml(timestamp)}</strong>.`,
+      'Nếu chính bạn vừa thực hiện thao tác này, bạn không cần làm thêm gì.',
+      'Nếu không phải bạn, hãy sử dụng tính năng Quên mật khẩu ngay lập tức để lấy lại quyền kiểm soát tài khoản.',
+    ],
+    footerNote: 'Email bảo mật được gửi tự động từ hệ thống TDO CUT Studio.',
+  });
+
+  await client.transporter.sendMail({
+    from: client.fromAddress,
+    to: params.to,
+    subject: '[TDO CUT] Thông báo đổi mật khẩu thành công',
+    html,
+  });
+  return { sent: true };
+}

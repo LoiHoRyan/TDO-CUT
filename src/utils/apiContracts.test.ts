@@ -9,6 +9,8 @@ import ttsHandler from '../../api/tts';
 import healthHandler from '../../api/health';
 import projectsHandler from '../../api/projects';
 import projectByIdHandler from '../../api/projects/[id]';
+import authCatchAllHandler from '../../api/auth/[...all]';
+import { resolveGmailSmtpConfig, sendVerificationEmailViaGmail } from '../server/mailer';
 import {
   DbNotConfiguredError,
   ensureDbReady,
@@ -134,10 +136,10 @@ test('vercel.json configures all API serverless functions and non-api SPA fallba
   );
 });
 
-test('Vercel api/ serverless function count stays strictly <= 12 (currently 11)', () => {
+test('Vercel api/ serverless function count stays strictly <= 12 (currently 12)', () => {
   const discovered = listServerlessApiFiles(path.join(ROOT, 'api'));
   assert.ok(discovered.length <= 12, `Too many Vercel functions: ${discovered.length}`);
-  assert.equal(discovered.length, 11);
+  assert.equal(discovered.length, 12);
 
   const vercelCfg = JSON.parse(fs.readFileSync(path.join(ROOT, 'vercel.json'), 'utf8'));
   const configured = Object.keys(vercelCfg.functions || {}).sort();
@@ -431,4 +433,48 @@ test('api/tts.ts defines Edge TTS timeout and cooldown circuit breaker for fast 
   const ttsSrc = fs.readFileSync(path.join(ROOT, 'api/tts.ts'), 'utf8');
   assert.match(ttsSrc, /EDGE_TTS_COOLDOWN_MS/);
   assert.match(ttsSrc, /edgeTtsCooldownUntilMs/);
+});
+
+test('api/auth/[...all].ts, mailer, and migration 005 follow serverless & idempotent SQL contracts', async () => {
+  const mig005Path = path.join(ROOT, 'db/migrations/005_better_auth.sql');
+  assert.equal(fs.existsSync(mig005Path), true);
+  const sql = fs.readFileSync(mig005Path, 'utf8');
+  assert.match(sql, /CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+"user"/i);
+  assert.match(sql, /CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+"session"/i);
+  assert.match(sql, /CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+"account"/i);
+  assert.match(sql, /CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+"verification"/i);
+
+  const authHandlerSrc = fs.readFileSync(path.join(ROOT, 'api/auth/[...all].ts'), 'utf8');
+  assert.match(authHandlerSrc, /from\s+'\.\.\/_lib\/http\.js'/);
+  assert.match(authHandlerSrc, /from\s+'\.\.\/\.\.\/src\/server\/auth\.js'/);
+
+  await withClearedDbEnv(async () => {
+    const authMock = createMockRes();
+    await authCatchAllHandler(
+      { method: 'GET', url: '/api/auth/get-session', headers: {} } as unknown as VercelRequest,
+      authMock.res
+    );
+    assert.equal(authMock.res.statusCode, 503);
+    assert.equal(authMock.getJson().code, 'DB_NOT_CONFIGURED');
+  });
+
+  const savedUser = process.env.GMAIL_USER;
+  const savedPass = process.env.GMAIL_APP_PASSWORD;
+  try {
+    delete process.env.GMAIL_USER;
+    delete process.env.GMAIL_APP_PASSWORD;
+    assert.equal(resolveGmailSmtpConfig().configured, false);
+    const mailRes = await sendVerificationEmailViaGmail({
+      to: 'test@example.com',
+      name: 'Tester',
+      url: 'https://tdo-cut.vercel.app/verify',
+    });
+    assert.equal(mailRes.sent, false);
+    assert.equal(mailRes.reason, 'GMAIL_NOT_CONFIGURED');
+  } finally {
+    if (savedUser === undefined) delete process.env.GMAIL_USER;
+    else process.env.GMAIL_USER = savedUser;
+    if (savedPass === undefined) delete process.env.GMAIL_APP_PASSWORD;
+    else process.env.GMAIL_APP_PASSWORD = savedPass;
+  }
 });

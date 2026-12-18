@@ -46,6 +46,10 @@
     "api/translate.ts": {
       "maxDuration": 25,
       "memory": 256
+    },
+    "api/auth/[...all].ts": {
+      "maxDuration": 20,
+      "memory": 512
     }
   },
   "headers": [

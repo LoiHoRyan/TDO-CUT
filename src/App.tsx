@@ -228,10 +228,19 @@ import {
   getPostgresDbStatus,
   syncLocalProjectsToPostgres,
   registerWorkspaceUserProfile,
+  saveLocalWorkspaceProfile,
   saveStudioSetting,
   loadStudioSetting,
   StoredProject,
 } from './utils/projectDatabase';
+import { authClient, type StudioAuthUser } from './lib/authClient';
+import {
+  AuthScreenModal,
+  parseAuthRouteFromLocation,
+  StudioAuthNavbarControl,
+  syncAuthUrlPath,
+  type AuthViewMode,
+} from './components/AuthViews';
 import {
   renderTemplateSceneDataUrl,
   synthesizeStockArtworkDataUrl,
@@ -1144,6 +1153,76 @@ export default function App() {
   }, [isTopMenuOpen]);
   const [isShortcutsModalOpen, setIsShortcutsModalOpen] = useState(false);
   const [isSettingsModalOpen, setIsSettingsModalOpen] = useState(false);
+
+  // Better Auth Session & Route-Synced Auth Views (/login, /register, /forgot-password, /reset-password, /profile)
+  const initialAuthRoute = parseAuthRouteFromLocation();
+  const [authModalView, setAuthModalView] = useState<AuthViewMode | null>(initialAuthRoute.view);
+  const [authResetToken, setAuthResetToken] = useState<string>(initialAuthRoute.resetToken);
+  const [authUrlError, setAuthUrlError] = useState<string>(initialAuthRoute.urlError);
+  const [authFocusPassword, setAuthFocusPassword] = useState<boolean>(initialAuthRoute.focusPassword);
+
+  const {
+    data: authSessionData,
+    isPending: isAuthPending,
+    refetch: refetchAuthSession,
+  } = authClient.useSession();
+  const currentAuthUser: StudioAuthUser | null = authSessionData?.user
+    ? {
+        id: authSessionData.user.id,
+        name: authSessionData.user.name || authSessionData.user.email || 'Creator',
+        email: authSessionData.user.email || '',
+        emailVerified: Boolean(authSessionData.user.emailVerified),
+        image: authSessionData.user.image ?? null,
+      }
+    : null;
+
+  const openAuthView = (view: AuthViewMode, focusPassword: boolean = false) => {
+    setAuthModalView(view);
+    setAuthFocusPassword(focusPassword);
+    setAuthUrlError('');
+    syncAuthUrlPath(view, focusPassword);
+  };
+
+  const closeAuthView = () => {
+    setAuthModalView(null);
+    setAuthFocusPassword(false);
+    setAuthUrlError('');
+    syncAuthUrlPath(null);
+  };
+
+  const handleAuthSignOut = async () => {
+    try {
+      await authClient.signOut();
+      await refetchAuthSession();
+      showToast(language === 'en' ? 'Signed out of TDO CUT.' : 'Đã đăng xuất khỏi tài khoản TDO CUT.');
+    } catch {
+      showToast(language === 'en' ? 'Failed to sign out.' : 'Không thể đăng xuất, vui lòng thử lại.');
+    }
+  };
+
+  useEffect(() => {
+    const onPopState = () => {
+      const parsed = parseAuthRouteFromLocation();
+      setAuthModalView(parsed.view);
+      setAuthResetToken(parsed.resetToken);
+      setAuthUrlError(parsed.urlError);
+      setAuthFocusPassword(parsed.focusPassword);
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
+  useEffect(() => {
+    if (!currentAuthUser?.email) return;
+    saveLocalWorkspaceProfile({
+      displayName: currentAuthUser.name,
+      email: currentAuthUser.email,
+    });
+    void registerWorkspaceUserProfile({
+      displayName: currentAuthUser.name,
+      email: currentAuthUser.email,
+    }).catch(() => null);
+  }, [currentAuthUser?.id, currentAuthUser?.name, currentAuthUser?.email]);
   const [autoSaveTimeStr, setAutoSaveTimeStr] = useState<string>(() =>
     new Date().toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' })
   );
@@ -7654,6 +7733,16 @@ export default function App() {
             <Keyboard className="w-3.5 h-3.5" />
           </button>
 
+          <StudioAuthNavbarControl
+            user={currentAuthUser}
+            isPending={isAuthPending}
+            themeMode={themeMode}
+            language={language}
+            compact
+            onOpenAuthView={openAuthView}
+            onSignOut={handleAuthSignOut}
+          />
+
           <button
             type="button"
             onClick={() => setIsSettingsModalOpen(true)}
@@ -7723,6 +7812,16 @@ export default function App() {
         <HomeLauncherView
           projects={subProjects}
           activeProjectName={projectName}
+          authNavbarNode={
+            <StudioAuthNavbarControl
+              user={currentAuthUser}
+              isPending={isAuthPending}
+              themeMode={themeMode}
+              language={language}
+              onOpenAuthView={openAuthView}
+              onSignOut={handleAuthSignOut}
+            />
+          }
           onCreateNewProject={async () => {
             exitSourcePreview();
             const newId = `project_${Date.now()}`;
@@ -16955,6 +17054,24 @@ export default function App() {
           showToast(
             `Đã cắt xén video (${cropData.cropAspectPreset === 'free' ? 'Tự do' : cropData.cropAspectPreset}) — Trái ${cropData.cropLeft}%, Phải ${cropData.cropRight}%!`
           );
+        }}
+      />
+
+      {/* BETTER AUTH & ACCOUNT MANAGEMENT MODAL / PAGES */}
+      <AuthScreenModal
+        isOpen={Boolean(authModalView)}
+        view={authModalView || 'login'}
+        resetToken={authResetToken}
+        urlError={authUrlError}
+        focusPassword={authFocusPassword}
+        user={currentAuthUser}
+        themeMode={themeMode}
+        language={language}
+        onChangeView={(nextView, focusPw) => openAuthView(nextView, Boolean(focusPw))}
+        onClose={closeAuthView}
+        onAuthSuccess={async (notice) => {
+          await refetchAuthSession();
+          if (notice) showToast(notice);
         }}
       />
     </div>

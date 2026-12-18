@@ -1,0 +1,206 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { betterAuth } from 'better-auth';
+import { createAuthMiddleware } from 'better-auth/api';
+import { getMigrations } from 'better-auth/db/migration';
+import {
+  DbNotConfiguredError,
+  ensureDbReady,
+  getPostgresPool,
+  resolveDatabaseConnectionInfo,
+} from './db.js';
+import {
+  sendPasswordChangedNoticeViaGmail,
+  sendPasswordResetEmailViaGmail,
+  sendVerificationEmailViaGmail,
+} from './mailer.js';
+
+function normalizeOriginUrl(raw?: string): string {
+  const val = (raw || '').trim();
+  if (!val) return '';
+  if (/^https?:\/\//i.test(val)) return val.replace(/\/+$/, '');
+  return `https://${val.replace(/\/+$/, '')}`;
+}
+
+export function resolveBetterAuthBaseUrl(requestOrigin?: string): string {
+  const explicit = normalizeOriginUrl(process.env.BETTER_AUTH_URL);
+  if (explicit) return explicit;
+
+  const cleanReqOrigin = normalizeOriginUrl(requestOrigin);
+  if (cleanReqOrigin) return cleanReqOrigin;
+
+  const vercelProd = normalizeOriginUrl(process.env.VERCEL_PROJECT_PRODUCTION_URL);
+  if (vercelProd) return vercelProd;
+
+  const vercelUrl = normalizeOriginUrl(process.env.VERCEL_URL);
+  if (vercelUrl) return vercelUrl;
+
+  const port = Number(process.env.PORT) || 3000;
+  return `http://localhost:${port}`;
+}
+
+export function resolveTrustedOrigins(): string[] {
+  const set = new Set<string>([
+    'http://localhost:3000',
+    'http://localhost:5173',
+    'http://127.0.0.1:3000',
+    'http://127.0.0.1:5173',
+    'https://tdo-cut.vercel.app',
+  ]);
+
+  const dynamicCandidates = [
+    process.env.BETTER_AUTH_URL,
+    process.env.ALLOWED_ORIGIN,
+    process.env.VERCEL_PROJECT_PRODUCTION_URL,
+    process.env.VERCEL_BRANCH_URL,
+    process.env.VERCEL_URL,
+  ];
+  for (const item of dynamicCandidates) {
+    const norm = normalizeOriginUrl(item);
+    if (norm) set.add(norm);
+  }
+  return Array.from(set);
+}
+
+function resolveBetterAuthSecret(): string {
+  const envSecret = (process.env.BETTER_AUTH_SECRET || process.env.AUTH_SECRET || '').trim();
+  if (envSecret.length >= 32) return envSecret;
+
+  if (process.env.VERCEL || process.env.NODE_ENV === 'production') {
+    console.warn(
+      '[TDO-CUT Auth] BETTER_AUTH_SECRET is missing or shorter than 32 characters in environment variables.'
+    );
+  }
+  // Safe fallback for unconfigured build/CLI analysis without crashing module initialization
+  return envSecret.padEnd(32, '_tdocut_dev_fallback_secret_key');
+}
+
+function createAuthOptions(requestOrigin?: string) {
+  const pool = getPostgresPool();
+  const baseURL = resolveBetterAuthBaseUrl(requestOrigin);
+
+  return {
+    appName: 'TDO CUT',
+    basePath: '/api/auth',
+    baseURL,
+    secret: resolveBetterAuthSecret(),
+    database: pool,
+    trustedOrigins: resolveTrustedOrigins(),
+    emailAndPassword: {
+      enabled: true,
+      minPasswordLength: 8,
+      maxPasswordLength: 128,
+      // Users can enter Studio immediately upon sign-up while verification email is sent
+      requireEmailVerification: false,
+      sendResetPassword: async ({ user, url, token }: { user: { email: string; name?: string | null }; url: string; token: string }) => {
+        const finalUrl = url && url.includes('token=')
+          ? url
+          : `${baseURL}/reset-password?token=${encodeURIComponent(token)}`;
+        await sendPasswordResetEmailViaGmail({
+          to: user.email,
+          name: user.name || undefined,
+          url: finalUrl,
+        });
+      },
+    },
+    emailVerification: {
+      sendOnSignUp: true,
+      autoSignInAfterVerification: true,
+      sendVerificationEmail: async ({ user, url }: { user: { email: string; name?: string | null }; url: string }) => {
+        await sendVerificationEmailViaGmail({
+          to: user.email,
+          name: user.name || undefined,
+          url,
+        });
+      },
+    },
+    hooks: {
+      after: createAuthMiddleware(async (ctx) => {
+        if (ctx.path === '/change-password') {
+          const returned = ctx.context.returned as { error?: unknown } | Error | undefined;
+          const hasError = returned instanceof Error || Boolean(returned && 'error' in returned && returned.error);
+          const sessionUser = ctx.context.session?.user;
+          if (!hasError && sessionUser?.email) {
+            await sendPasswordChangedNoticeViaGmail({
+              to: sessionUser.email,
+              name: sessionUser.name || undefined,
+            }).catch((err) => {
+              console.warn('[TDO-CUT Mailer Password Notice]:', err instanceof Error ? err.message : err);
+            });
+          }
+        }
+      }),
+    },
+  };
+}
+
+function createBetterAuthInstance(requestOrigin?: string) {
+  return betterAuth(createAuthOptions(requestOrigin));
+}
+
+type StudioBetterAuth = ReturnType<typeof createBetterAuthInstance>;
+
+let cachedAuthInstance: StudioBetterAuth | null = null;
+let cachedAuthKey = '';
+let authSchemaPromise: Promise<void> | null = null;
+let authSchemaConnKey = '';
+
+export function getBetterAuth(requestOrigin?: string): StudioBetterAuth {
+  const { connectionString, configured } = resolveDatabaseConnectionInfo();
+  if (!configured || !connectionString) {
+    throw new DbNotConfiguredError();
+  }
+
+  const baseURL = resolveBetterAuthBaseUrl(requestOrigin);
+  const key = `${connectionString}|${baseURL}`;
+  if (!cachedAuthInstance || cachedAuthKey !== key) {
+    const nextInstance = createBetterAuthInstance(requestOrigin);
+    cachedAuthInstance = nextInstance;
+    cachedAuthKey = key;
+    return nextInstance;
+  }
+  return cachedAuthInstance;
+}
+
+export async function ensureAuthSchemaReady(requestOrigin?: string): Promise<void> {
+  const { connectionString, configured } = resolveDatabaseConnectionInfo();
+  if (!configured || !connectionString) {
+    throw new DbNotConfiguredError();
+  }
+
+  if (authSchemaPromise && authSchemaConnKey === connectionString) {
+    return authSchemaPromise;
+  }
+
+  authSchemaConnKey = connectionString;
+  authSchemaPromise = (async () => {
+    await ensureDbReady();
+    const instance = getBetterAuth(requestOrigin);
+    try {
+      const { toBeCreated, toBeAdded, runMigrations } = await getMigrations(instance.options);
+      if (toBeCreated.length > 0 || toBeAdded.length > 0) {
+        await runMigrations();
+      }
+    } catch (err) {
+      console.warn(
+        '[Better Auth Schema Check]:',
+        err instanceof Error ? err.message : String(err)
+      );
+    }
+  })().catch((err) => {
+    authSchemaPromise = null;
+    throw err;
+  });
+
+  return authSchemaPromise;
+}
+
+/**
+ * Direct export consumed by `@better-auth/cli` when DATABASE_URL / POSTGRES_URL is set.
+ */
+export const auth = resolveDatabaseConnectionInfo().configured
+  ? getBetterAuth()
+  : (undefined as unknown as ReturnType<typeof betterAuth>);

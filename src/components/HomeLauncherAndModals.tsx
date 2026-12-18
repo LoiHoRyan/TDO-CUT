@@ -225,6 +225,7 @@ interface HomeLauncherViewProps {
   onChangeLanguage?: (lang: AppLanguage) => void;
   themeMode?: StudioThemeMode;
   onToggleTheme?: () => void;
+  authNavbarNode?: React.ReactNode;
 }
 
 export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
@@ -255,6 +256,7 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
   onChangeLanguage: _onChangeLanguage,
   themeMode = 'dark',
   onToggleTheme,
+  authNavbarNode,
 }) => {
   const isEn = language === 'en';
   const [navTab, setNavTab] = useState<'home' | 'templates' | 'spaces' | 'ai_design' | 'trash'>('home');
@@ -814,7 +816,8 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
               </p>
             </div>
           </div>
-          <div className="flex items-center gap-2 self-stretch sm:self-auto justify-end">
+          <div className="flex flex-wrap items-center gap-2 self-stretch sm:self-auto justify-end">
+            {authNavbarNode}
             {onToggleTheme && (
               <button
                 type="button"
@@ -2879,6 +2882,7 @@ interface SystemSettingsModalProps {
   onChangeLanguage?: (lang: AppLanguage) => void;
   themeMode?: StudioThemeMode;
   onToggleTheme?: () => void;
+  authNavbarNode?: React.ReactNode;
 }
 
 export const SystemSettingsModal: React.FC<SystemSettingsModalProps> = ({
@@ -2892,6 +2896,7 @@ export const SystemSettingsModal: React.FC<SystemSettingsModalProps> = ({
   onChangeLanguage,
   themeMode = 'dark',
   onToggleTheme,
+  authNavbarNode,
 }) => {
   const isLight = themeMode === 'light';
   const [tab, setTab] = useState<'project' | 'performance' | 'cache' | 'env'>('project');

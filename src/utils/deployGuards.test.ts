@@ -69,7 +69,7 @@ test('repository passes full runDeployVerification checks', () => {
   const report = runDeployVerification(ROOT);
   assert.equal(report.ok, true, `Expected deploy verification to pass, got: ${report.errors.join('; ')}`);
   assert.ok(report.vercel.apiFiles.length <= MAX_VERCEL_SERVERLESS_FUNCTIONS);
-  assert.equal(report.vercel.apiFiles.length, 11);
+  assert.equal(report.vercel.apiFiles.length, 12);
   assert.ok(report.vercel.rewritesCount >= 1);
   assert.equal(report.secretsAndPaths.findings.length, 0);
   assert.ok(report.secretsAndPaths.scannedFiles > 10);
@@ -338,6 +338,10 @@ test('.env.example documents DATABASE_URL and core environment keys without live
     'PGSSL',
     'PORT',
     'ALLOWED_ORIGIN',
+    'BETTER_AUTH_SECRET',
+    'BETTER_AUTH_URL',
+    'GMAIL_USER',
+    'GMAIL_APP_PASSWORD',
   ];
 
   for (const key of requiredKeys) {

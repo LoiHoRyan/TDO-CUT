@@ -1,5 +1,6 @@
 import express from 'express';
 import http from 'node:http';
+import dotenv from 'dotenv';
 import { createServer as createViteServer } from 'vite';
 import { spawn, execSync } from 'node:child_process';
 import fs from 'node:fs/promises';
@@ -7,6 +8,12 @@ import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
 import { createReadStream } from 'node:fs';
+
+dotenv.config({ path: '.env.local', override: false });
+dotenv.config({ override: false });
+
+import { toNodeHandler } from 'better-auth/node';
+import { ensureAuthSchemaReady, getBetterAuth } from './src/server/auth';
 
 import {
   DbNotConfiguredError,
@@ -433,6 +440,27 @@ async function startServer() {
   const PORT = Number(process.env.PORT) || 3000;
   const httpServer = http.createServer(app);
 
+  // Mount Better Auth BEFORE express.json() so raw request streams remain intact
+  app.all('/api/auth/*', async (req: express.Request, res: express.Response) => {
+    try {
+      const host = req.headers.host || `localhost:${PORT}`;
+      const proto = req.headers['x-forwarded-proto'] || 'http';
+      const requestOrigin = `${Array.isArray(proto) ? proto[0] : proto}://${host}`;
+      await ensureAuthSchemaReady(requestOrigin);
+      const authInstance = getBetterAuth(requestOrigin);
+      await toNodeHandler(authInstance)(req, res);
+    } catch (err: any) {
+      if (!res.headersSent) {
+        const status = err?.code === 'DB_NOT_CONFIGURED' ? 503 : 500;
+        res.status(status).json({
+          ok: false,
+          error: err?.message || 'Authentication handler error',
+          ...(err?.code ? { code: err.code } : {}),
+        });
+      }
+    }
+  });
+
   // JSON Body Parser for PostgreSQL Project payloads & metadata
   app.use(express.json({ limit: '50mb' }));
   app.use(express.urlencoded({ extended: true, limit: '50mb' }));
@@ -732,6 +760,7 @@ async function startServer() {
         aiProxy: '/api/ai-proxy',
         transcribe: '/api/transcribe',
         translate: '/api/translate',
+        auth: '/api/auth/*',
         exportVideo: '/api/export-video',
       },
       timestamp: new Date().toISOString(),

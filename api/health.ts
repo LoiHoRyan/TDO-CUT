@@ -51,6 +51,7 @@ export default function handler(req: IncomingMessage, res: ServerResponse): void
         aiProxy: '/api/ai-proxy',
         transcribe: '/api/transcribe',
         translate: '/api/translate',
+        auth: '/api/auth/*',
       },
       timestamp: new Date().toISOString(),
     })

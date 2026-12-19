@@ -51,17 +51,13 @@ import {
   getBrowserStorageEstimate,
   pruneOrphanedMediaBlobs,
   clearMediaBlobCache,
+  clearBrowserOriginCacheStorage,
   getPostgresDbStatus,
   getPostgresAdminOverview,
   syncLocalProjectsToPostgres,
-  registerWorkspaceUserProfile,
-  deleteWorkspaceUserFromCloud,
   deleteProjectPermanently,
-  loadLocalWorkspaceProfile,
   saveProject,
   saveStudioSetting,
-  getWorkspaceSyncId,
-  setWorkspaceSyncId,
   resetPostgresAvailability,
   type DbAdminOverviewResponse,
   type DbStatusResponse,
@@ -229,6 +225,7 @@ interface HomeLauncherViewProps {
   isAuthenticated?: boolean;
   isAdmin?: boolean;
   onRequireAuth?: () => void;
+  onOpenAdmin?: () => void;
 }
 
 export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
@@ -263,6 +260,7 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
   isAuthenticated = false,
   isAdmin = false,
   onRequireAuth,
+  onOpenAdmin,
 }) => {
   const isEn = language === 'en';
   const [navTab, setNavTab] = useState<'home' | 'templates' | 'spaces' | 'ai_design' | 'trash'>('home');
@@ -359,17 +357,15 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
   const [dbStatus, setDbStatus] = useState<DbStatusResponse | null>(null);
   const [dbOverview, setDbOverview] = useState<DbAdminOverviewResponse | null>(null);
   const [loadingOverview, setLoadingOverview] = useState(false);
-  const [profileForm, setProfileForm] = useState(() => loadLocalWorkspaceProfile());
-  const [savingProfile, setSavingProfile] = useState(false);
   const [syncingDb, setSyncingDb] = useState(false);
+  const [clearingAiCache, setClearingAiCache] = useState(false);
   const [syncingProjectId, setSyncingProjectId] = useState<string | null>(null);
   const [projectSyncErrors, setProjectSyncErrors] = useState<Record<string, string>>({});
   const [cloudNotice, setCloudNotice] = useState<{ ok: boolean; text: string } | null>(null);
-  const [workspaceSyncInput, setWorkspaceSyncInput] = useState<string>(() => getWorkspaceSyncId());
   const lastAutoSyncKeyRef = useRef<string>('');
 
   const refreshStorageTelemetry = async () => {
-    const wantsFullOverview = navTab === 'spaces' && isAdmin;
+    const wantsFullOverview = navTab === 'spaces' && isAuthenticated && isAdmin;
     if (wantsFullOverview) setLoadingOverview(true);
     try {
       const [est, idb, pg] = await Promise.all([
@@ -386,7 +382,11 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
       });
       if (pg) {
         setDbStatus(pg);
-        if (pg.overview) setDbOverview(pg.overview);
+        if (wantsFullOverview && pg.overview) {
+          setDbOverview(pg.overview);
+        } else {
+          setDbOverview(null);
+        }
       }
     } finally {
       if (wantsFullOverview) setLoadingOverview(false);
@@ -394,8 +394,15 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
   };
 
   useEffect(() => {
+    if (!isAuthenticated || !isAdmin) {
+      setDbOverview(null);
+    }
+    if (!isAuthenticated) {
+      setCloudSyncedIds([]);
+      setCloudNotice(null);
+    }
     void refreshStorageTelemetry();
-  }, [navTab, projects.length]);
+  }, [navTab, projects.length, isAuthenticated, isAdmin]);
 
   useEffect(() => {
     if (!openMenuId && !renamingId) return;
@@ -1051,24 +1058,36 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                   </span>
                 </div>
                 <p className={`text-xs ${themeMode === 'light' ? 'text-[#64748B]' : 'text-[#9CA3AF]'}`}>
-                  {dbStatus?.connected
+                  {!isAuthenticated
                     ? isEn
-                      ? `Connected to ${dbStatus.provider === 'neon' ? 'Neon Serverless' : 'PostgreSQL'} (${dbStatus.database}) + IndexedDB offline cache.`
-                      : `Đã kết nối ${dbStatus.provider === 'neon' ? 'Neon PostgreSQL' : 'PostgreSQL'} (${dbStatus.database}) + đồng bộ IndexedDB offline.`
+                      ? 'Guest Mode stores drafts locally in your browser. Sign in free to sync across devices.'
+                      : 'Đang dùng Chế độ khách (lưu cục bộ trên trình duyệt). Đăng nhập để đồng bộ dự án xuyên thiết bị.'
+                    : dbStatus?.connected
+                    ? isEn
+                      ? 'Connected to TDOCUT Cloud & IndexedDB offline cache. Projects sync automatically with your account.'
+                      : 'Đã kết nối Đám mây TDOCUT + bộ nhớ đệm IndexedDB offline. Dự án đồng bộ tự động theo tài khoản.'
                     : isEn
-                    ? 'Projects persist in IndexedDB & exportable JSON; attach POSTGRES_URL (Neon) or run Docker Compose for cloud DB.'
-                    : 'Dự án tự lưu vào IndexedDB & hỗ trợ xuất JSON; gắn POSTGRES_URL (Neon) trên Vercel hoặc chạy Docker để đồng bộ PostgreSQL.'}
+                    ? 'Projects persist in IndexedDB & exportable JSON; attach POSTGRES_URL or Docker for cloud DB.'
+                    : 'Dự án lưu an toàn trong IndexedDB & hỗ trợ sao lưu JSON.'}
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2.5">
-                {dbStatus?.connected && (
+                {!isAuthenticated && onRequireAuth && (
+                  <button
+                    type="button"
+                    onClick={onRequireAuth}
+                    className="flex items-center gap-1.5 px-3 py-1.5 bg-[#00CAE0] hover:bg-[#1BE3F5] text-[#090D12] font-bold text-xs rounded-md cursor-pointer"
+                  >
+                    <span>{isEn ? 'Sign In to Sync' : 'Đăng nhập để đồng bộ'}</span>
+                  </button>
+                )}
+                {isAuthenticated && dbStatus?.connected && (
                   <button
                     type="button"
                     disabled={syncingDb}
                     onClick={async () => {
                       setSyncingDb(true);
                       resetPostgresAvailability();
-                      await registerWorkspaceUserProfile(profileForm).catch(() => null);
                       const res = await syncLocalProjectsToPostgres();
                       await refreshStorageTelemetry();
                       setSyncingDb(false);
@@ -1081,8 +1100,8 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                             ? `Synced ${res.uploaded}, skipped ${res.skipped}, failed ${res.failed}.`
                             : `Đã tải ${res.uploaded}, khớp ${res.skipped}, lỗi ${res.failed} dự án.`
                           : isEn
-                          ? `Synced ${res.uploaded} project(s) to PostgreSQL (${res.skipped} up to date).`
-                          : `Đã đồng bộ ${res.uploaded} dự án lên PostgreSQL (${res.skipped} bản đã khớp).`
+                          ? `Synced ${res.uploaded} project(s) to cloud (${res.skipped} up to date).`
+                          : `Đã đồng bộ ${res.uploaded} dự án lên đám mây (${res.skipped} bản đã khớp).`
                       );
                     }}
                     className={`flex items-center gap-1.5 px-3 py-1.5 border font-bold text-xs rounded-md cursor-pointer ${
@@ -1092,9 +1111,10 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                     }`}
                   >
                     <Globe className="w-3.5 h-3.5" />
-                    <span>{syncingDb ? (isEn ? 'Syncing...' : 'Đang đồng bộ...') : (isEn ? 'Push to Neon DB' : 'Đồng bộ Neon DB')}</span>
+                    <span>{syncingDb ? (isEn ? 'Syncing...' : 'Đang đồng bộ...') : (isEn ? 'Sync Now' : 'Đồng bộ ngay')}</span>
                   </button>
                 )}
+                {isAuthenticated && (
                 <label className={`flex items-center gap-2 text-xs cursor-pointer ${
                   themeMode === 'light' ? 'text-[#0F172A]' : 'text-white'
                 }`}>
@@ -1114,81 +1134,44 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                   />
                   <span>{isEn ? 'Auto Cloud Sync' : 'Tự động đồng bộ'}</span>
                 </label>
+                )}
                 <button
                   type="button"
                   onClick={async () => {
                     onBackupProjectsJson?.();
-                    if (activeProjectsList.length > 0) {
+                    if (isAuthenticated && activeProjectsList.length > 0) {
                       try {
                         const res = await syncLocalProjectsToPostgres();
                         if (res.failed === 0 && (res.uploaded > 0 || res.skipped > 0)) {
                           setCloudSyncedIds(activeProjectsList.map((p) => p.id));
                         }
                       } catch {
-                        // Local JSON downloaded; cloud DB unavailable so do not mark synced
+                        // Local JSON downloaded
                       }
                     }
                   }}
                   className="flex items-center gap-1.5 px-3 py-1.5 bg-[#00CAE0] text-[#090D12] font-bold text-xs rounded-md cursor-pointer"
                 >
                   <UploadCloud className="w-3.5 h-3.5" />
-                  <span>{isEn ? 'Sync & Download Backup' : 'Đồng bộ & Tải sao lưu (.json)'}</span>
+                  <span>{isEn ? 'Download Backup (.json)' : 'Tải sao lưu (.json)'}</span>
                 </button>
               </div>
             </div>
 
-            {/* Cross-Device Workspace Sync ID */}
-            <div className={`p-3.5 rounded-xl border flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 ${
-              themeMode === 'light'
-                ? 'bg-white border-[#CBD5E1] text-[#0F172A]'
-                : 'bg-[#161820] border-[#272A36] text-white'
-            }`}>
-              <div className="space-y-0.5">
-                <div className="text-xs font-bold">
-                  {isEn ? 'Cross-Device Workspace Sync ID' : 'Mã Đồng Bộ Liên Thiết Bị (Workspace Sync ID)'}
-                </div>
-                <p className={`text-[11px] ${themeMode === 'light' ? 'text-[#64748B]' : 'text-[#9CA3AF]'}`}>
-                  {isEn
-                    ? 'Enter the same Sync ID on your phone & PC to share PostgreSQL/Neon projects and portable media (<= 1.5 MB).'
-                    : 'Nhập cùng Mã Đồng Bộ này trên điện thoại và máy tính để tự đồng bộ dự án Neon PostgreSQL và tệp nhẹ (<= 1.5 MB).'}
-                </p>
+            {cloudNotice && (
+              <div
+                className={`p-3 rounded-xl border text-xs font-medium ${
+                  cloudNotice.ok
+                    ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-500'
+                    : 'border-amber-500/40 bg-amber-500/10 text-amber-400'
+                }`}
+              >
+                {cloudNotice.text}
               </div>
-              <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-                <input
-                  type="text"
-                  value={workspaceSyncInput}
-                  onChange={(e) => setWorkspaceSyncInput(e.target.value)}
-                  aria-label={isEn ? 'Workspace Sync ID' : 'Mã đồng bộ liên thiết bị'}
-                  className={`w-40 px-2.5 py-1.5 rounded-md border text-xs font-mono ${
-                    themeMode === 'light'
-                      ? 'bg-[#F8FAFC] border-[#CBD5E1] text-[#0F172A]'
-                      : 'bg-[#0F1117] border-[#2E3240] text-white'
-                  }`}
-                />
-                <button
-                  type="button"
-                  onClick={async () => {
-                    const normalized = setWorkspaceSyncId(workspaceSyncInput);
-                    setWorkspaceSyncInput(normalized);
-                    resetPostgresAvailability();
-                    await registerWorkspaceUserProfile(profileForm).catch(() => null);
-                    const pulled = onPullProjectsFromCloud ? await onPullProjectsFromCloud() : 0;
-                    await refreshStorageTelemetry();
-                    setCloudNotice({
-                      ok: true,
-                      text: isEn
-                        ? `Active Sync ID: ${normalized}${typeof pulled === 'number' ? ` (${pulled} project(s) loaded)` : ''}.`
-                        : `Đã áp dụng mã đồng bộ: ${normalized}${typeof pulled === 'number' ? ` (tải ${pulled} dự án)` : ''}.`,
-                    });
-                  }}
-                  className="px-2.5 py-1.5 bg-[#00CAE0] hover:bg-[#1BE3F5] text-[#090D12] font-bold text-xs rounded-md cursor-pointer whitespace-nowrap"
-                >
-                  {isEn ? 'Apply & Pull' : 'Áp dụng & Tải về'}
-                </button>
-              </div>
-            </div>
+            )}
 
-            {/* User Profile Registration & Neon DB Admin Management Dashboard */}
+            {/* Admin-only Cloud Overview & Quick Shortcut to /admin */}
+            {isAuthenticated && isAdmin && (
             <div className={`p-4 rounded-xl border space-y-3 ${
               themeMode === 'light'
                 ? 'bg-white border-[#CBD5E1] text-[#0F172A]'
@@ -1200,88 +1183,44 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                     <Globe className="w-4 h-4 text-[#00CAE0]" />
                     <span>
                       {isEn
-                        ? 'Neon DB User & Project Management Console'
-                        : 'Quản lý Người dùng & Dữ liệu Neon DB'}
+                        ? 'Admin Database Overview'
+                        : 'Tổng quan Cơ sở dữ liệu (Quản trị viên)'}
                     </span>
                   </div>
                   <p className={`text-[11px] ${themeMode === 'light' ? 'text-[#64748B]' : 'text-[#9CA3AF]'}`}>
                     {isEn
-                      ? 'Save your user profile so this device appears in Neon `user_workspaces`, and inspect/manage all synced users and projects directly.'
-                      : 'Định danh hồ sơ thiết bị này để hiện rõ trong bảng `user_workspaces` của Neon DB và quản lý trực tiếp toàn bộ người dùng / dự án đã đồng bộ.'}
+                      ? 'Manage all user accounts, reset passwords, and inspect cloud records.'
+                      : 'Quản lý chi tiết tài khoản, mật khẩu và dọn dẹp dự án trên Neon DB tại /admin.'}
                   </p>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => void refreshStorageTelemetry()}
-                  disabled={loadingOverview}
-                  className={`px-2.5 py-1 rounded border text-[11px] font-semibold cursor-pointer ${
-                    themeMode === 'light'
-                      ? 'bg-[#F8FAFC] hover:bg-[#E2E8F0] border-[#CBD5E1] text-[#0F172A]'
-                      : 'bg-[#20232E] hover:bg-[#2A2E3D] border-[#323748] text-white'
-                  }`}
-                >
-                  {loadingOverview
-                    ? isEn ? 'Refreshing...' : 'Đang tải...'
-                    : isEn ? 'Refresh DB' : 'Làm mới DB'}
-                </button>
+                <div className="flex items-center gap-2">
+                  {onOpenAdmin && (
+                    <button
+                      type="button"
+                      onClick={onOpenAdmin}
+                      className="px-2.5 py-1 rounded bg-[#00CAE0] hover:bg-[#1BE3F5] text-[#090D12] text-[11px] font-bold cursor-pointer"
+                    >
+                      {isEn ? 'Open /admin Console' : 'Mở Quản trị (/admin)'}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => void refreshStorageTelemetry()}
+                    disabled={loadingOverview}
+                    className={`px-2.5 py-1 rounded border text-[11px] font-semibold cursor-pointer ${
+                      themeMode === 'light'
+                        ? 'bg-[#F8FAFC] hover:bg-[#E2E8F0] border-[#CBD5E1] text-[#0F172A]'
+                        : 'bg-[#20232E] hover:bg-[#2A2E3D] border-[#323748] text-white'
+                    }`}
+                  >
+                    {loadingOverview
+                      ? isEn ? 'Refreshing...' : 'Đang tải...'
+                      : isEn ? 'Refresh DB' : 'Làm mới DB'}
+                  </button>
+                </div>
               </div>
 
-              {/* Current Device / User Identity Editor */}
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                <input
-                  type="text"
-                  value={profileForm.displayName}
-                  onChange={(e) => setProfileForm((p) => ({ ...p, displayName: e.target.value }))}
-                  placeholder={isEn ? 'User display name' : 'Tên người dùng (VD: Lợi Studio)'}
-                  className={`px-2.5 py-1.5 rounded-md border text-xs ${
-                    themeMode === 'light'
-                      ? 'bg-[#F8FAFC] border-[#CBD5E1] text-[#0F172A]'
-                      : 'bg-[#0F1117] border-[#2E3240] text-white'
-                  }`}
-                />
-                <input
-                  type="text"
-                  value={profileForm.email}
-                  onChange={(e) => setProfileForm((p) => ({ ...p, email: e.target.value }))}
-                  placeholder={isEn ? 'Email or role note (optional)' : 'Email / Ghi chú thiết bị (tuỳ chọn)'}
-                  className={`px-2.5 py-1.5 rounded-md border text-xs ${
-                    themeMode === 'light'
-                      ? 'bg-[#F8FAFC] border-[#CBD5E1] text-[#0F172A]'
-                      : 'bg-[#0F1117] border-[#2E3240] text-white'
-                  }`}
-                />
-                <button
-                  type="button"
-                  disabled={savingProfile}
-                  onClick={async () => {
-                    setSavingProfile(true);
-                    resetPostgresAvailability();
-                    const savedUser = await registerWorkspaceUserProfile(profileForm);
-                    if (savedUser) {
-                      await syncLocalProjectsToPostgres().catch(() => null);
-                    }
-                    await refreshStorageTelemetry();
-                    setSavingProfile(false);
-                    setCloudNotice({
-                      ok: Boolean(savedUser),
-                      text: savedUser
-                        ? isEn
-                          ? `Saved user "${savedUser.displayName}" (${savedUser.id}) to Neon DB.`
-                          : `Đã lưu người dùng "${savedUser.displayName}" (${savedUser.id}) lên bảng user_workspaces của Neon DB.`
-                        : isEn
-                        ? 'Cloud DB is offline — profile saved locally.'
-                        : 'Chưa kết nối được Neon DB — hồ sơ tạm lưu cục bộ.',
-                    });
-                  }}
-                  className="px-3 py-1.5 rounded-md bg-[#00CAE0] hover:bg-[#1BE3F5] text-[#090D12] font-bold text-xs cursor-pointer"
-                >
-                  {savingProfile
-                    ? isEn ? 'Saving...' : 'Đang lưu...'
-                    : isEn ? 'Save Profile to Neon DB' : 'Lưu hồ sơ lên Neon DB'}
-                </button>
-              </div>
-
-              {isAdmin && dbStatus?.connected && dbOverview ? (
+              {dbStatus?.connected && dbOverview ? (
                 <div className="space-y-3 pt-1">
                   {/* Live Table Row Counts */}
                   <div className="grid grid-cols-3 sm:grid-cols-6 gap-1.5 text-center font-mono text-[10px]">
@@ -1307,82 +1246,6 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                     ))}
                   </div>
 
-                  {/* Users / Workspaces Table */}
-                  <div className="space-y-1.5">
-                    <div className="text-[11px] font-bold text-[#00CAE0]">
-                      {isEn
-                        ? `Registered Users & Devices (${dbOverview.users.length})`
-                        : `Danh sách Người dùng / Thiết bị trên Neon DB (${dbOverview.users.length})`}
-                    </div>
-                    {dbOverview.users.length === 0 ? (
-                      <div className="text-[11px] text-[#64748B] italic">
-                        {isEn
-                          ? 'No user records yet — click "Save Profile to Neon DB" above.'
-                          : 'Chưa có bản ghi user nào — hãy bấm "Lưu hồ sơ lên Neon DB" hoặc "Đồng bộ Neon DB".'}
-                      </div>
-                    ) : (
-                      <div className="space-y-1 max-h-44 overflow-y-auto pr-1">
-                        {dbOverview.users.map((u) => {
-                          const isCurrent = u.id === workspaceSyncInput;
-                          return (
-                            <div
-                              key={u.id}
-                              className={`p-2 rounded-lg border flex flex-wrap items-center justify-between gap-2 text-[11px] ${
-                                isCurrent
-                                  ? 'border-[#00CAE0] bg-[#00CAE0]/10'
-                                  : themeMode === 'light'
-                                  ? 'bg-[#F8FAFC] border-[#E2E8F0]'
-                                  : 'bg-[#11131B] border-[#262A38]'
-                              }`}
-                            >
-                              <div className="min-w-0 space-y-0.5">
-                                <div className="font-bold flex items-center gap-1.5 truncate">
-                                  <span>{u.displayName}</span>
-                                  {u.email && <span className="text-[10px] font-normal text-[#64748B]">({u.email})</span>}
-                                  {isCurrent && (
-                                    <span className="px-1.5 py-0.2 rounded bg-[#00CAE0] text-[#071013] text-[9px] font-bold">
-                                      Thiết bị này
-                                    </span>
-                                  )}
-                                </div>
-                                <div className="text-[10px] font-mono text-[#64748B] truncate">
-                                  ID: {u.id} · {u.activeProjectCount ?? 0} dự án · {u.deviceLabel || 'Web'} · Cập nhật: {new Date(u.lastSeenAt).toLocaleString('vi-VN')}
-                                </div>
-                              </div>
-                              <div className="flex items-center gap-1.5 shrink-0">
-                                {!isCurrent && (
-                                  <button
-                                    type="button"
-                                    onClick={async () => {
-                                      const normalized = setWorkspaceSyncId(u.id);
-                                      setWorkspaceSyncInput(normalized);
-                                      if (onPullProjectsFromCloud) await onPullProjectsFromCloud();
-                                      await refreshStorageTelemetry();
-                                    }}
-                                    className="px-2 py-1 rounded bg-[#00CAE0]/15 hover:bg-[#00CAE0] hover:text-[#071013] text-[#00CAE0] text-[10px] font-semibold cursor-pointer"
-                                  >
-                                    {isEn ? 'Load Workspace' : 'Xem dự án'}
-                                  </button>
-                                )}
-                                <button
-                                  type="button"
-                                  onClick={async () => {
-                                    await deleteWorkspaceUserFromCloud(u.id, false);
-                                    await refreshStorageTelemetry();
-                                  }}
-                                  className="px-2 py-1 rounded bg-rose-500/15 hover:bg-rose-500/25 text-rose-400 text-[10px] font-semibold cursor-pointer"
-                                  title={isEn ? 'Remove user record from Neon DB' : 'Xóa user khỏi bảng user_workspaces'}
-                                >
-                                  Xóa
-                                </button>
-                              </div>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    )}
-                  </div>
-
                   {/* All Projects stored across Neon DB */}
                   <div className="space-y-1.5">
                     <div className="text-[11px] font-bold text-[#00CAE0]">
@@ -1393,8 +1256,8 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                     {dbOverview.projects.length === 0 ? (
                       <div className="text-[11px] text-[#64748B] italic">
                         {isEn
-                          ? 'No projects in PostgreSQL yet — click "Push to Neon DB" above.'
-                          : 'Bảng projects trên Neon DB đang trống — hãy bấm "Đồng bộ Neon DB" ở trên để đẩy toàn bộ dự án hiện có lên.'}
+                          ? 'No projects in PostgreSQL yet.'
+                          : 'Bảng projects trên Neon DB đang trống.'}
                       </div>
                     ) : (
                       <div className="space-y-1 max-h-48 overflow-y-auto pr-1">
@@ -1420,7 +1283,7 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                                 )}
                               </div>
                               <div className="text-[10px] font-mono text-[#64748B] truncate">
-                                User: {p.workspaceId || 'Shared'} · {p.clipCount} clip · {formatHumanDuration(p.durationSec, language)} · {p.aspectRatio}
+                                {p.clipCount} clip · {formatHumanDuration(p.durationSec, language)} · {p.aspectRatio}
                               </div>
                             </div>
                             <button
@@ -1443,11 +1306,12 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                 <div className="text-[11px] text-amber-400">
                   {dbStatus?.message ||
                     (isEn
-                      ? 'Waiting for Vercel POSTGRES_URL / DATABASE_URL Neon connection...'
-                      : 'Đang kiểm tra kết nối POSTGRES_URL / DATABASE_URL từ Vercel Neon...')}
+                      ? 'Checking cloud database connection...'
+                      : 'Đang kiểm tra kết nối cơ sở dữ liệu...')}
                 </div>
               )}
             </div>
+            )}
 
             {/* Live IndexedDB & Browser Storage Quota Health Monitor */}
             <div className={`p-4 rounded-xl space-y-2.5 border ${
@@ -1456,48 +1320,92 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                 : 'bg-[#161820] border-[#272A36] text-white'
             }`}>
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className={`text-xs font-bold flex items-center gap-2 ${
-                  themeMode === 'light' ? 'text-[#0F172A]' : 'text-white'
-                }`}>
-                  <HardDrive className="w-4 h-4 text-[#00CAE0]" />
-                  <span>
-                    {isEn
-                      ? `Browser Storage Quota (${storageStats.usageMb} MB / ${storageStats.quotaMb || '?'} MB · ${storageStats.mediaBlobCount} cached media blobs ~ ${storageStats.estimatedMb} MB)`
-                      : `Dung lượng lưu trữ trình duyệt (${storageStats.usageMb} MB / ${storageStats.quotaMb || '?'} MB · ${storageStats.mediaBlobCount} tệp media đệm ~ ${storageStats.estimatedMb} MB)`}
-                  </span>
+                <div className="space-y-0.5">
+                  <div className={`text-xs font-bold flex items-center gap-2 ${
+                    themeMode === 'light' ? 'text-[#0F172A]' : 'text-white'
+                  }`}>
+                    <HardDrive className="w-4 h-4 text-[#00CAE0]" />
+                    <span>
+                      {isEn
+                        ? `TDOCUT Storage: ${formatStorageSize(studioUsedMb)} (${storageStats.mediaBlobCount} media files)`
+                        : `Dữ liệu TDOCUT trên máy: ${formatStorageSize(studioUsedMb)} (${storageStats.mediaBlobCount} tệp media)`}
+                    </span>
+                  </div>
+                  <div className={`text-[11px] ${themeMode === 'light' ? 'text-[#64748B]' : 'text-[#9CA3AF]'}`}>
+                    {storageStats.usageMb > studioUsedMb + 5
+                      ? isEn
+                        ? `Browser origin cache (AI models / WASM): ~${formatStorageSize(Math.max(0, storageStats.usageMb - studioUsedMb))} (${storageStats.usageMb} MB / ${storageStats.quotaMb || '?'} MB total)`
+                        : `Bộ nhớ đệm trình duyệt khác (mô hình AI / WASM): ~${formatStorageSize(Math.max(0, storageStats.usageMb - studioUsedMb))} (Tổng origin: ${storageStats.usageMb} MB / ${storageStats.quotaMb || '?'} MB)`
+                      : isEn
+                      ? `Browser quota: ${storageStats.usageMb} MB / ${storageStats.quotaMb || '?'} MB`
+                      : `Hạn mức trình duyệt: ${storageStats.usageMb} MB / ${storageStats.quotaMb || '?'} MB`}
+                  </div>
                 </div>
-                <button
-                  type="button"
-                  onClick={async () => {
-                    const res = await pruneOrphanedMediaBlobs();
-                    await refreshStorageTelemetry();
-                    setHasPrunedTelemetryOverride(true);
-                    setPruneNotice(
-                      res.removedCount > 0
-                        ? isEn
-                          ? `Removed ${res.removedCount} orphaned blobs (${res.freedMb} MB freed)`
-                          : `Đã dọn ${res.removedCount} tệp đệm thừa (Giải phóng ${res.freedMb} MB)`
-                        : isEn
-                        ? 'Storage is already clean — 0 orphaned blobs found'
-                        : 'Bộ nhớ đã tối ưu — Không có tệp đệm thừa'
-                    );
-                  }}
-                  className={`px-2.5 py-1 rounded border text-[11px] font-semibold cursor-pointer ${
-                    themeMode === 'light'
-                      ? 'bg-[#F1F5F9] hover:bg-[#E2E8F0] border-[#CBD5E1] text-[#0F766E]'
-                      : 'bg-[#232634] hover:bg-[#2F3346] border-[#343848] text-[#00CAE0]'
-                  }`}
-                >
-                  {isEn ? 'Prune Orphaned Cache' : 'Dọn tệp đệm thừa'}
-                </button>
+                <div className="flex flex-wrap items-center gap-2">
+                  {storageStats.usageMb > studioUsedMb + 5 && (
+                    <button
+                      type="button"
+                      disabled={clearingAiCache}
+                      onClick={async () => {
+                        setClearingAiCache(true);
+                        const { clearedCaches } = await clearBrowserOriginCacheStorage();
+                        await refreshStorageTelemetry();
+                        setHasPrunedTelemetryOverride(true);
+                        setClearingAiCache(false);
+                        setPruneNotice(
+                          clearedCaches > 0
+                            ? isEn
+                              ? `Cleared ${clearedCaches} browser AI/WASM cache bucket(s).`
+                              : `Đã dọn ${clearedCaches} vùng cache AI/WASM của trình duyệt.`
+                            : isEn
+                            ? 'No external CacheStorage entries left to clear.'
+                            : 'Không còn CacheStorage AI/WASM để dọn (phần còn lại do trình duyệt giữ tạm).'
+                        );
+                      }}
+                      className={`px-2.5 py-1 rounded border text-[11px] font-semibold cursor-pointer disabled:opacity-60 ${
+                        themeMode === 'light'
+                          ? 'bg-[#F8FAFC] hover:bg-[#E2E8F0] border-[#CBD5E1] text-[#334155]'
+                          : 'bg-[#1D202C] hover:bg-[#272B3B] border-[#303548] text-[#CBD5E1]'
+                      }`}
+                    >
+                      {clearingAiCache
+                        ? isEn ? 'Clearing...' : 'Đang dọn...'
+                        : isEn ? 'Clear AI/WASM Cache' : 'Dọn cache AI/WASM'}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const res = await pruneOrphanedMediaBlobs();
+                      await refreshStorageTelemetry();
+                      setHasPrunedTelemetryOverride(true);
+                      setPruneNotice(
+                        res.removedCount > 0
+                          ? isEn
+                            ? `Removed ${res.removedCount} orphaned blobs (${res.freedMb} MB freed)`
+                            : `Đã dọn ${res.removedCount} tệp đệm thừa (Giải phóng ${res.freedMb} MB)`
+                          : isEn
+                          ? 'Media cache is already clean — 0 orphaned blobs found'
+                          : 'Bộ nhớ media đã tối ưu — Không có tệp đệm thừa'
+                      );
+                    }}
+                    className={`px-2.5 py-1 rounded border text-[11px] font-semibold cursor-pointer ${
+                      themeMode === 'light'
+                        ? 'bg-[#F1F5F9] hover:bg-[#E2E8F0] border-[#CBD5E1] text-[#0F766E]'
+                        : 'bg-[#232634] hover:bg-[#2F3346] border-[#343848] text-[#00CAE0]'
+                    }`}
+                  >
+                    {isEn ? 'Prune Orphaned Cache' : 'Dọn tệp đệm thừa'}
+                  </button>
+                </div>
               </div>
               <div className={`w-full h-2 rounded-full overflow-hidden border ${
                 themeMode === 'light' ? 'bg-[#E2E8F0] border-[#CBD5E1]' : 'bg-[#0C0D12] border-[#252834]'
               }`}>
                 <div
-                  style={{ width: `${Math.max(2, storageStats.usagePercent)}%` }}
+                  style={{ width: `${Math.max(studioUsedMb > 0 ? 2 : 0, cloudUsedPct)}%` }}
                   className={`h-full transition-all duration-300 ${
-                    storageStats.usagePercent > 80 ? 'bg-rose-500' : 'bg-[#00CAE0]'
+                    cloudUsedPct > 80 ? 'bg-rose-500' : 'bg-[#00CAE0]'
                   }`}
                 />
               </div>
@@ -2912,6 +2820,7 @@ interface SystemSettingsModalProps {
   isAuthenticated?: boolean;
   isAdmin?: boolean;
   onRequireAuth?: () => void;
+  onOpenAdmin?: () => void;
 }
 
 export const SystemSettingsModal: React.FC<SystemSettingsModalProps> = ({
@@ -2929,6 +2838,7 @@ export const SystemSettingsModal: React.FC<SystemSettingsModalProps> = ({
   isAuthenticated = false,
   isAdmin = false,
   onRequireAuth,
+  onOpenAdmin,
 }) => {
   const isLight = themeMode === 'light';
   const [tab, setTab] = useState<'project' | 'performance' | 'cache' | 'env'>('project');
@@ -3445,14 +3355,20 @@ export const SystemSettingsModal: React.FC<SystemSettingsModalProps> = ({
                 </div>
                 <p className={`text-[11px] ${isLight ? 'text-[#475569]' : 'text-[#A1A1AA]'}`}>
                   {sysDbStatus?.connected
-                    ? `${sysDbStatus.provider === 'neon' ? 'Neon Serverless' : 'PostgreSQL'} · ${sysDbStatus.database || 'postgres'} (${sysDbStatus.host || 'cloud'})`
+                    ? isAdmin
+                      ? language === 'en'
+                        ? 'TDOCUT Cloud PostgreSQL is connected (Admin view).'
+                        : 'Cơ sở dữ liệu đám mây TDOCUT đang kết nối (Quản trị viên).'
+                      : isAuthenticated
+                      ? language === 'en'
+                        ? 'TDOCUT Cloud connected · Projects & settings sync automatically with your account.'
+                        : 'Đám mây TDOCUT đang hoạt động · Tự động đồng bộ dự án theo tài khoản của bạn.'
+                      : language === 'en'
+                      ? 'Guest mode saves projects locally in browser storage. Sign in to sync across devices.'
+                      : 'Chế độ khách lưu dự án cục bộ trên trình duyệt. Đăng nhập để đồng bộ đám mây.'
                     : language === 'en'
-                    ? 'Local IndexedDB active. Set POSTGRES_URL (Vercel Neon) or run `docker compose up -d` for persistent PostgreSQL.'
-                    : 'Đang dùng IndexedDB cục bộ. Gắn POSTGRES_URL (Neon trên Vercel) hoặc chạy `docker compose up -d` để lưu vĩnh viễn trên PostgreSQL.'}
-                </p>
-                <p className={`text-[10px] font-mono ${isLight ? 'text-[#0E7490]' : 'text-[#00CAE0]'}`}>
-                  {language === 'en' ? 'Sync ID: ' : 'Mã đồng bộ: '}
-                  {getWorkspaceSyncId() || 'local'}
+                    ? 'Local IndexedDB active. Connect PostgreSQL or run Docker Compose for persistent cloud sync.'
+                    : 'Đang dùng IndexedDB cục bộ (offline hoặc tự động đồng bộ khi có kết nối PostgreSQL / Docker).'}
                 </p>
               </div>
             </div>

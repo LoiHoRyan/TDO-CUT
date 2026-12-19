@@ -1245,7 +1245,7 @@ export async function listWorkspaceUsersFromDb(): Promise<DbWorkspaceUserRecord[
     ORDER BY "lastSeenAt" DESC;
   `);
 
-  return res.rows.map((r) => ({
+  const rawRows = res.rows.map((r) => ({
     id: String(r.id),
     displayName: String(r.displayName || 'Studio User'),
     email: r.email ? String(r.email) : undefined,
@@ -1258,6 +1258,36 @@ export async function listWorkspaceUsersFromDb(): Promise<DbWorkspaceUserRecord[
     activeProjectCount: Number(r.activeProjectCount || 0),
     totalDurationSec: Number(r.totalDurationSec || 0),
   }));
+
+  // Collapse duplicate device records sharing the same normalized email
+  const dedupedByEmail = new Map<string, DbWorkspaceUserRecord>();
+  const unemailed: DbWorkspaceUserRecord[] = [];
+  for (const row of rawRows) {
+    const normEmail = (row.email || '').trim().toLowerCase();
+    if (!normEmail) {
+      unemailed.push(row);
+      continue;
+    }
+    const existing = dedupedByEmail.get(normEmail);
+    if (!existing) {
+      dedupedByEmail.set(normEmail, { ...row });
+    } else {
+      existing.projectCount = (existing.projectCount || 0) + (row.projectCount || 0);
+      existing.activeProjectCount = (existing.activeProjectCount || 0) + (row.activeProjectCount || 0);
+      existing.totalDurationSec = (existing.totalDurationSec || 0) + (row.totalDurationSec || 0);
+      if (row.id.startsWith('acct_') && !existing.id.startsWith('acct_')) {
+        existing.id = row.id;
+      }
+      if (new Date(row.lastSeenAt).getTime() > new Date(existing.lastSeenAt).getTime()) {
+        existing.lastSeenAt = row.lastSeenAt;
+        existing.displayName = row.displayName || existing.displayName;
+        existing.deviceLabel = row.deviceLabel || existing.deviceLabel;
+      }
+    }
+  }
+  return [...dedupedByEmail.values(), ...unemailed].sort(
+    (a, b) => new Date(b.lastSeenAt).getTime() - new Date(a.lastSeenAt).getTime()
+  );
 }
 
 export async function deleteWorkspaceUserInDb(workspaceId: string, purgeProjects: boolean = false): Promise<void> {

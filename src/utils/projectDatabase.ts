@@ -111,6 +111,20 @@ export function setProjectDbAuthUser(userId?: string | null): void {
   activeAuthUserId = clean || null;
 }
 
+export function resetWorkspaceIdentityOnSignOut(): void {
+  activeAuthUserId = null;
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.removeItem(WORKSPACE_SYNC_KEY);
+      localStorage.removeItem(`${WORKSPACE_SYNC_KEY}:guest`);
+      localStorage.removeItem(WORKSPACE_PROFILE_KEY);
+      localStorage.removeItem(`${WORKSPACE_PROFILE_KEY}:guest`);
+    }
+  } catch {
+    // Ignore storage error
+  }
+}
+
 export function getProjectDbAuthUserId(): string | null {
   return activeAuthUserId;
 }
@@ -120,20 +134,28 @@ export function resetPostgresAvailability(): void {
   postgresUnavailableAtMs = 0;
 }
 
+function getScopedStorageKey(baseKey: string): string {
+  const uid = activeAuthUserId ? activeAuthUserId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 48) : 'guest';
+  return `${baseKey}:${uid}`;
+}
+
 export function getWorkspaceSyncId(): string {
+  if (activeAuthUserId) {
+    const cleanUid = activeAuthUserId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 48);
+    return cleanUid ? `acct_${cleanUid}` : '';
+  }
   try {
     if (typeof localStorage === 'undefined') return '';
-    const existing = (localStorage.getItem(WORKSPACE_SYNC_KEY) || '').trim();
-    if (existing) return existing;
-    const generated = `ws_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
-    localStorage.setItem(WORKSPACE_SYNC_KEY, generated);
-    return generated;
+    return (localStorage.getItem(getScopedStorageKey(WORKSPACE_SYNC_KEY)) || '').trim();
   } catch {
     return '';
   }
 }
 
 export function setWorkspaceSyncId(nextId: string): string {
+  if (activeAuthUserId) {
+    return getWorkspaceSyncId();
+  }
   const clean = String(nextId || '')
     .trim()
     .replace(/[^a-zA-Z0-9_-]/g, '')
@@ -141,7 +163,7 @@ export function setWorkspaceSyncId(nextId: string): string {
   if (!clean) return getWorkspaceSyncId();
   try {
     if (typeof localStorage !== 'undefined') {
-      localStorage.setItem(WORKSPACE_SYNC_KEY, clean);
+      localStorage.setItem(getScopedStorageKey(WORKSPACE_SYNC_KEY), clean);
     }
   } catch {
     // Ignore storage error
@@ -156,9 +178,12 @@ export function loadLocalWorkspaceProfile(): { displayName: string; email: strin
         ? 'Mobile Browser'
         : 'Desktop Browser'
       : 'Web Browser';
+  if (!activeAuthUserId) {
+    return { displayName: 'Khách (Guest)', email: '', deviceLabel: fallbackDevice };
+  }
   try {
     if (typeof localStorage !== 'undefined') {
-      const raw = localStorage.getItem(WORKSPACE_PROFILE_KEY);
+      const raw = localStorage.getItem(getScopedStorageKey(WORKSPACE_PROFILE_KEY));
       if (raw) {
         const parsed = JSON.parse(raw);
         return {
@@ -191,9 +216,13 @@ export function saveLocalWorkspaceProfile(profile: {
         ? profile.deviceLabel.trim().slice(0, 120)
         : prev.deviceLabel,
   };
+  if (!activeAuthUserId) {
+    return next;
+  }
   try {
     if (typeof localStorage !== 'undefined') {
-      localStorage.setItem(WORKSPACE_PROFILE_KEY, JSON.stringify(next));
+      localStorage.setItem(getScopedStorageKey(WORKSPACE_PROFILE_KEY), JSON.stringify(next));
+      localStorage.removeItem(WORKSPACE_PROFILE_KEY);
     }
   } catch {
     // Ignore storage error
@@ -356,6 +385,26 @@ export async function getBrowserStorageEstimate(): Promise<{
   };
 }
 
+/**
+ * Clear Origin CacheStorage (AI ONNX / Transformers models & SW caches) without touching projects or media blobs.
+ */
+export async function clearBrowserOriginCacheStorage(): Promise<{ clearedCaches: number }> {
+  if (typeof window === 'undefined' || !('caches' in window)) {
+    return { clearedCaches: 0 };
+  }
+  try {
+    const keys = await window.caches.keys();
+    let clearedCaches = 0;
+    for (const k of keys) {
+      const deleted = await window.caches.delete(k).catch(() => false);
+      if (deleted) clearedCaches++;
+    }
+    return { clearedCaches };
+  } catch {
+    return { clearedCaches: 0 };
+  }
+}
+
 export async function pruneOrphanedMediaBlobs(activeProjects?: StoredProject[]): Promise<{
   removedCount: number;
   freedMb: number;
@@ -364,7 +413,11 @@ export async function pruneOrphanedMediaBlobs(activeProjects?: StoredProject[]):
     return { removedCount: 0, freedMb: 0 };
   }
   try {
-    const projects = activeProjects || (await getAllProjects());
+    const rawAllProjects = await getIndexedDbProjectsRaw();
+    const projects =
+      activeProjects && activeProjects.length > 0
+        ? [...rawAllProjects, ...activeProjects]
+        : rawAllProjects;
     const referenced = collectReferencedMediaKeysFromProjects(projects);
     const db = await getDB();
     const rows =
@@ -626,7 +679,8 @@ export async function purgeSignedInUserLocalCache(userId?: string | null): Promi
         await deleteFromIndexedDb(p.id);
       }
     }
-    await cleanupOrphanedMediaBlobs();
+    // Keep MEDIA_STORE_NAME blobs across quick sign-out/sign-in so large local MP4s
+    // remain playable when signing back in on the same device without breaking timeline media.
   } catch {
     // Best-effort cleanup on sign out
   }
@@ -727,6 +781,7 @@ export async function registerWorkspaceUserProfile(profile?: {
   email?: string;
   deviceLabel?: string;
 }): Promise<DbWorkspaceUserProfile | null> {
+  if (!activeAuthUserId) return null;
   const wsId = getWorkspaceSyncId();
   if (!wsId) return null;
   const saved = profile ? saveLocalWorkspaceProfile(profile) : loadLocalWorkspaceProfile();
@@ -906,9 +961,10 @@ export function parseProjectBackup(rawJson: string): StoredProject | null {
 }
 
 export async function saveStudioSetting<T = any>(key: string, value: T): Promise<void> {
+  const scopedSettingKey = `tdo_cut_setting_${activeAuthUserId || 'guest'}_${key}`;
   try {
     if (typeof localStorage !== 'undefined') {
-      localStorage.setItem(`tdo_cut_setting_${key}`, JSON.stringify(value));
+      localStorage.setItem(scopedSettingKey, JSON.stringify(value));
     }
   } catch {
     // ignore storage quota errors
@@ -928,6 +984,7 @@ export async function saveStudioSetting<T = any>(key: string, value: T): Promise
 }
 
 export async function loadStudioSetting<T = any>(key: string): Promise<T | null> {
+  const scopedSettingKey = `tdo_cut_setting_${activeAuthUserId || 'guest'}_${key}`;
   if (activeAuthUserId) {
     try {
       const res = await fetchApiWithTimeout(`/api/settings?key=${encodeURIComponent(key)}`, {}, 2000);
@@ -943,7 +1000,7 @@ export async function loadStudioSetting<T = any>(key: string): Promise<T | null>
   }
   try {
     if (typeof localStorage !== 'undefined') {
-      const raw = localStorage.getItem(`tdo_cut_setting_${key}`);
+      const raw = localStorage.getItem(scopedSettingKey);
       if (raw) return JSON.parse(raw) as T;
     }
   } catch {
@@ -1378,7 +1435,7 @@ export async function getProjectAuditHistory(projectId: string, limit: number = 
 async function cleanupOrphanedMediaBlobs(): Promise<void> {
   if (typeof window === 'undefined' || !window.indexedDB) return;
   try {
-    const projects = await getIndexedDbProjects();
+    const projects = await getIndexedDbProjectsRaw();
     const activeKeys = new Set<string>();
     for (const p of projects) {
       for (const c of p.clips) {

@@ -225,13 +225,15 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
       return;
     }
 
+    const session = await resolveAuthSessionFromRequest(req, reqOrigin).catch(() => null);
+    const isAdmin = Boolean(session?.user?.email && isAdminOwnerEmail(session.user.email));
+
     if (wantsOverview) {
-      const session = await resolveAuthSessionFromRequest(req, reqOrigin).catch(() => null);
       if (!session?.user?.id) {
         sendJson(res, 401, { ok: false, error: 'Unauthorized: Sign in required' });
         return;
       }
-      if (!isAdminOwnerEmail(session.user.email)) {
+      if (!isAdmin) {
         sendJson(res, 403, { ok: false, error: 'Forbidden: Admin access restricted' });
         return;
       }
@@ -240,6 +242,19 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
         sendJson(res, 200, { ...status, overview });
         return;
       }
+    }
+
+    if (!isAdmin) {
+      sendJson(res, 200, {
+        connected: status.connected,
+        configured: status.configured,
+        engine: status.engine,
+        provider: status.connected ? 'cloud' : status.provider,
+        host: status.connected ? 'cloud' : 'none',
+        database: status.connected ? 'tdocut' : 'none',
+        message: status.connected ? 'Cloud database connected.' : status.message,
+      });
+      return;
     }
 
     sendJson(res, 200, status);

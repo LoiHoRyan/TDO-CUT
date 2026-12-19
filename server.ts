@@ -14,25 +14,12 @@ dotenv.config({ override: false });
 
 import authHandler from './api/auth';
 import dbStatusHandler from './api/db/status';
-import {
-  DbNotConfiguredError,
-  initPostgresDatabase,
-  getPostgresStatus,
-  getAllProjectsFromDb,
-  getProjectByIdFromDb,
-  upsertProjectToDb,
-  deleteProjectFromDb,
-  setProjectTrashStatusInDb,
-  duplicateProjectInDb,
-  getAllSettingsFromDb,
-  getSettingFromDb,
-  upsertSettingToDb,
-  saveProjectSnapshotInDb,
-  getProjectSnapshotsFromDb,
-  getProjectAssetsFromDb,
-  getProjectAuditLogsFromDb,
-} from './src/server/db';
-import { resolveAuthSessionFromRequest } from './src/server/auth';
+import projectsHandler from './api/projects';
+import projectByIdHandler from './api/projects/[id]';
+import projectTrashHandler from './api/projects/[id]/trash';
+import projectDuplicateHandler from './api/projects/[id]/duplicate';
+import settingsHandler from './api/settings';
+import { initPostgresDatabase } from './src/server/db';
 import ttsHandler from './api/tts';
 import aiProxyHandler from './api/ai-proxy';
 import transcribeHandler from './api/transcribe';
@@ -440,6 +427,15 @@ async function startServer() {
   const PORT = Number(process.env.PORT) || 3000;
   const httpServer = http.createServer(app);
 
+  // Mirror Vercel security headers across local & Docker runtime
+  app.use((_req: express.Request, res: express.Response, next: express.NextFunction) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('Permissions-Policy', 'camera=(), microphone=(self), geolocation=()');
+    next();
+  });
+
   // Mount Better Auth BEFORE express.json() so raw request streams remain intact
   app.all('/api/auth/*', async (req: express.Request, res: express.Response) => {
     await authHandler(req as any, res);
@@ -473,195 +469,44 @@ async function startServer() {
   }, 5 * 60 * 1000);
 
   // ========================================================================
-  // POSTGRESQL DATABASE API ENDPOINTS
+  // POSTGRESQL DATABASE API ENDPOINTS (Shared Hardened Handlers with Vercel)
   // ========================================================================
 
-  const sendDbRouteError = (res: express.Response, err: any, fallbackStatus: number) => {
-    if (err instanceof DbNotConfiguredError || err?.code === 'DB_NOT_CONFIGURED') {
-      return res.status(503).json({ ok: false, error: err.message, code: 'DB_NOT_CONFIGURED', engine: 'fallback' });
-    }
-    if (err?.code === '23503') {
-      return res.status(404).json({ ok: false, error: 'Project not found' });
-    }
-    return res.status(fallbackStatus).json({ ok: false, error: err?.message || 'Database error' });
-  };
-
-  // Database Connection Health & Info
-  app.get('/api/db/status', async (_req: express.Request, res: express.Response) => {
-    try {
-      const status = await getPostgresStatus();
-      res.json(status);
-    } catch (err: any) {
-      res.status(500).json({ connected: false, error: err.message, engine: 'postgresql' });
-    }
+  app.all('/api/db/status', async (req: express.Request, res: express.Response) => {
+    await dbStatusHandler(req as any, res);
   });
 
-  // Admin API routes (delegated to shared handler supporting /api/admin/*)
   app.all('/api/admin/*', async (req: express.Request, res: express.Response) => {
     await dbStatusHandler(req as any, res);
   });
 
-  // GET All Projects from PostgreSQL
-  app.get('/api/projects', async (req: express.Request, res: express.Response) => {
-    try {
-      const authSession = await resolveAuthSessionFromRequest(req).catch(() => null);
-      const rawWs =
-        typeof req.query?.workspaceId === 'string'
-          ? req.query.workspaceId
-          : typeof req.headers?.['x-tdocut-workspace'] === 'string'
-          ? req.headers['x-tdocut-workspace']
-          : '';
-      const includeAll = req.query?.all === '1' || req.query?.all === 'true';
-      const projects = await getAllProjectsFromDb(
-        includeAll ? undefined : rawWs.trim() || undefined,
-        includeAll ? undefined : authSession?.user?.id
-      );
-      res.json({ ok: true, data: projects, engine: 'postgresql' });
-    } catch (err: any) {
-      sendDbRouteError(res, err, 503);
-    }
+  app.all('/api/projects', async (req: express.Request, res: express.Response) => {
+    await projectsHandler(req as any, res);
   });
 
-  // GET Single Project by ID (supports ?snapshots=1, ?assets=1, ?audit=1 parity with Vercel)
-  app.get('/api/projects/:id', async (req: express.Request, res: express.Response) => {
-    try {
-      if (req.query.assets === '1' || req.query.assets === 'true') {
-        const data = await getProjectAssetsFromDb(req.params.id);
-        return res.json({ ok: true, data, engine: 'postgresql' });
-      }
-      if (req.query.audit === '1' || req.query.audit === 'true') {
-        const parsedLimit = Number(req.query.limit);
-        const limit = Number.isFinite(parsedLimit) && parsedLimit > 0 ? parsedLimit : 30;
-        const data = await getProjectAuditLogsFromDb(req.params.id, limit);
-        return res.json({ ok: true, data, engine: 'postgresql' });
-      }
-      if (req.query.snapshots === '1' || req.query.snapshots === 'true') {
-        const parsedLimit = Number(req.query.limit);
-        const limit = Number.isFinite(parsedLimit) && parsedLimit > 0 ? parsedLimit : 20;
-        const data = await getProjectSnapshotsFromDb(req.params.id, limit);
-        return res.json({ ok: true, data, engine: 'postgresql' });
-      }
-      const project = await getProjectByIdFromDb(req.params.id);
-      if (!project) {
-        return res.status(404).json({ ok: false, error: 'Project not found' });
-      }
-      res.json({ ok: true, data: project, engine: 'postgresql' });
-    } catch (err: any) {
-      sendDbRouteError(res, err, 503);
-    }
+  app.all('/api/projects/:id/trash', async (req: express.Request, res: express.Response) => {
+    req.query = { ...req.query, id: req.params.id };
+    await projectTrashHandler(req as any, res);
   });
 
-  // POST Snapshot onto Project ID via ?snapshots=1 (parity with Vercel api/projects/[id].ts)
-  app.post('/api/projects/:id', async (req: express.Request, res: express.Response) => {
-    if (req.query.snapshots !== '1' && req.query.snapshots !== 'true') {
-      return res.status(405).json({ ok: false, error: 'Method Not Allowed' });
-    }
-    try {
-      if (!req.body || typeof req.body !== 'object') {
-        return res.status(400).json({ ok: false, error: 'Invalid snapshot payload' });
-      }
-      const id =
-        typeof req.body.id === 'string' && req.body.id.trim()
-          ? req.body.id.trim()
-          : `snap_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-      await saveProjectSnapshotInDb({
-        id,
-        projectId: req.params.id,
-        label: String(req.body.label || 'Checkpoint'),
-        source: String(req.body.source || 'manual'),
-        clips: Array.isArray(req.body.clips) ? req.body.clips : [],
-      });
-      res.json({ ok: true, id, engine: 'postgresql' });
-    } catch (err: any) {
-      sendDbRouteError(res, err, 500);
-    }
+  app.all('/api/projects/:id/duplicate', async (req: express.Request, res: express.Response) => {
+    req.query = { ...req.query, id: req.params.id };
+    await projectDuplicateHandler(req as any, res);
   });
 
-  // POST Save / Upsert Project in PostgreSQL
-  app.post('/api/projects', async (req: express.Request, res: express.Response) => {
-    try {
-      const authSession = await resolveAuthSessionFromRequest(req).catch(() => null);
-      const project = req.body;
-      if (!project || typeof project !== 'object' || !project.id || !project.name) {
-        return res.status(400).json({ ok: false, error: 'Invalid project payload' });
-      }
-      const version = await upsertProjectToDb(project, authSession?.user?.id);
-      res.json({ ok: true, version, message: 'Project saved to PostgreSQL successfully', engine: 'postgresql' });
-    } catch (err: any) {
-      sendDbRouteError(res, err, 500);
-    }
+  app.all('/api/projects/:id/snapshots', async (req: express.Request, res: express.Response) => {
+    req.query = { ...req.query, id: req.params.id, snapshots: '1' };
+    await projectByIdHandler(req as any, res);
   });
 
-  // DELETE Project permanently from PostgreSQL
-  app.delete('/api/projects/:id', async (req: express.Request, res: express.Response) => {
-    try {
-      await deleteProjectFromDb(req.params.id);
-      res.json({ ok: true, message: 'Project deleted permanently from PostgreSQL' });
-    } catch (err: any) {
-      sendDbRouteError(res, err, 500);
-    }
+  app.all('/api/projects/:id', async (req: express.Request, res: express.Response) => {
+    req.query = { ...req.query, id: req.params.id };
+    await projectByIdHandler(req as any, res);
   });
 
-  // PUT Move Project to / from Trash in PostgreSQL
-  app.put('/api/projects/:id/trash', async (req: express.Request, res: express.Response) => {
-    try {
-      const { isDeletedInTrash } = req.body || {};
-      await setProjectTrashStatusInDb(req.params.id, Boolean(isDeletedInTrash));
-      res.json({ ok: true, message: 'Project trash status updated in PostgreSQL' });
-    } catch (err: any) {
-      sendDbRouteError(res, err, 500);
-    }
+  app.all('/api/settings', async (req: express.Request, res: express.Response) => {
+    await settingsHandler(req as any, res);
   });
-
-  // POST Duplicate Project in PostgreSQL
-  app.post('/api/projects/:id/duplicate', async (req: express.Request, res: express.Response) => {
-    try {
-      const newId = req.body?.newId || `project_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-      const copyLabel = req.body?.copyLabel || 'Bản sao';
-      const duplicated = await duplicateProjectInDb(req.params.id, newId, copyLabel);
-      if (!duplicated) {
-        return res.status(404).json({ ok: false, error: 'Source project not found' });
-      }
-      res.json({ ok: true, data: duplicated, engine: 'postgresql' });
-    } catch (err: any) {
-      sendDbRouteError(res, err, 500);
-    }
-  });
-
-  app.get('/api/settings', async (req: express.Request, res: express.Response) => {
-    try {
-      const authSession = await resolveAuthSessionFromRequest(req).catch(() => null);
-      const userId = authSession?.user?.id;
-      const key = typeof req.query?.key === 'string' ? req.query.key.trim() : '';
-      if (key) {
-        const value = await getSettingFromDb(key, userId);
-        res.json({ ok: true, key, value });
-      } else {
-        const settings = await getAllSettingsFromDb(userId);
-        res.json({ ok: true, data: settings });
-      }
-    } catch (err: any) {
-      sendDbRouteError(res, err, 503);
-    }
-  });
-
-  const handleSaveSetting = async (req: express.Request, res: express.Response) => {
-    try {
-      const authSession = await resolveAuthSessionFromRequest(req).catch(() => null);
-      const userId = authSession?.user?.id;
-      const key = typeof req.body?.key === 'string' ? req.body.key.trim() : '';
-      if (!key) {
-        res.status(400).json({ ok: false, error: 'Missing setting key' });
-        return;
-      }
-      await upsertSettingToDb(key, req.body?.value ?? {}, userId);
-      res.json({ ok: true, key });
-    } catch (err: any) {
-      sendDbRouteError(res, err, 500);
-    }
-  };
-  app.put('/api/settings', handleSaveSetting);
-  app.post('/api/settings', handleSaveSetting);
 
   app.all('/api/tts', async (req: express.Request, res: express.Response) => {
     await ttsHandler(req, res);
@@ -677,39 +522,6 @@ async function startServer() {
 
   app.all('/api/translate', async (req: express.Request, res: express.Response) => {
     await translateHandler(req as any, res);
-  });
-
-  app.get('/api/projects/:id/snapshots', async (req: express.Request, res: express.Response) => {
-    try {
-      const parsedLimit = Number(req.query.limit);
-      const limit = Number.isFinite(parsedLimit) && parsedLimit > 0 ? parsedLimit : 20;
-      const data = await getProjectSnapshotsFromDb(req.params.id, limit);
-      res.json({ ok: true, data, engine: 'postgresql' });
-    } catch (err: any) {
-      sendDbRouteError(res, err, 503);
-    }
-  });
-
-  app.post('/api/projects/:id/snapshots', async (req: express.Request, res: express.Response) => {
-    try {
-      if (!req.body || typeof req.body !== 'object') {
-        return res.status(400).json({ ok: false, error: 'Invalid snapshot payload' });
-      }
-      const id =
-        typeof req.body.id === 'string' && req.body.id.trim()
-          ? req.body.id.trim()
-          : `snap_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-      await saveProjectSnapshotInDb({
-        id,
-        projectId: req.params.id,
-        label: String(req.body.label || 'Checkpoint'),
-        source: String(req.body.source || 'manual'),
-        clips: Array.isArray(req.body.clips) ? req.body.clips : [],
-      });
-      res.json({ ok: true, id, engine: 'postgresql' });
-    } catch (err: any) {
-      sendDbRouteError(res, err, 500);
-    }
   });
 
   let ffmpegAvailableCache: boolean | null = null;

@@ -6,12 +6,14 @@ import {
   sendJson,
   type VercelRequest,
 } from '../_lib/http.js';
+import { isAdminOwnerEmail, resolveAuthSessionFromRequest } from '../../src/server/auth.js';
 import {
   deleteProjectFromDb,
   getProjectAssetsFromDb,
   getProjectAuditLogsFromDb,
   getProjectByIdFromDb,
   getProjectSnapshotsFromDb,
+  resolveDatabaseConnectionInfo,
   saveProjectSnapshotInDb,
 } from '../../src/server/db.js';
 import type { ServerResponse } from 'http';
@@ -24,6 +26,35 @@ function isQueryFlag(req: VercelRequest, urlObj: URL, key: string): boolean {
   const raw = req.query?.[key] ?? urlObj.searchParams.get(key);
   const val = Array.isArray(raw) ? raw[0] : raw;
   return val === '1' || val === 'true';
+}
+
+async function authorizeProjectAccess(
+  req: VercelRequest,
+  res: ServerResponse,
+  projectId: string
+): Promise<{ sessionUserId: string; isAdmin: boolean; project: Awaited<ReturnType<typeof getProjectByIdFromDb>> } | null> {
+  const { configured } = resolveDatabaseConnectionInfo();
+  if (!configured) {
+    sendJson(res, 503, { ok: false, error: 'Database unavailable', code: 'DB_NOT_CONFIGURED', engine: 'fallback' });
+    return null;
+  }
+  const session = await resolveAuthSessionFromRequest(req).catch(() => null);
+  if (!session?.user?.id) {
+    sendJson(res, 401, { ok: false, error: 'Unauthorized: Sign in required' });
+    return null;
+  }
+  const isAdmin = isAdminOwnerEmail(session.user.email);
+  const project = await getProjectByIdFromDb(projectId);
+  if (!project) {
+    sendJson(res, 404, { ok: false, error: 'Project not found' });
+    return null;
+  }
+  const ownerId = (project.userId || project.metadata?.userId || '').trim();
+  if (!isAdmin && ownerId !== session.user.id) {
+    sendJson(res, 403, { ok: false, error: 'Forbidden: Project belongs to another account' });
+    return null;
+  }
+  return { sessionUserId: session.user.id, isAdmin, project };
 }
 
 export default async function handler(req: VercelRequest, res: ServerResponse): Promise<void> {
@@ -39,6 +70,8 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
   if (isQueryFlag(req, urlObj, 'assets')) {
     if (req.method === 'GET') {
       try {
+        const access = await authorizeProjectAccess(req, res, id);
+        if (!access) return;
         const data = await getProjectAssetsFromDb(id);
         sendJson(res, 200, { ok: true, data, engine: 'postgresql' });
       } catch (err: unknown) {
@@ -53,6 +86,8 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
   if (isQueryFlag(req, urlObj, 'audit')) {
     if (req.method === 'GET') {
       try {
+        const access = await authorizeProjectAccess(req, res, id);
+        if (!access) return;
         const rawLimit = req.query?.limit ?? urlObj.searchParams.get('limit');
         const parsedLimit = Number(Array.isArray(rawLimit) ? rawLimit[0] : rawLimit);
         const limit = Number.isFinite(parsedLimit) && parsedLimit > 0 ? parsedLimit : 30;
@@ -70,6 +105,8 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
   if (isQueryFlag(req, urlObj, 'snapshots')) {
     if (req.method === 'GET') {
       try {
+        const access = await authorizeProjectAccess(req, res, id);
+        if (!access) return;
         const rawLimit = req.query?.limit ?? urlObj.searchParams.get('limit');
         const parsedLimit = Number(Array.isArray(rawLimit) ? rawLimit[0] : rawLimit);
         const limit = Number.isFinite(parsedLimit) && parsedLimit > 0 ? parsedLimit : 20;
@@ -94,6 +131,8 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
           sendJson(res, 400, { ok: false, error: 'Invalid snapshot payload' });
           return;
         }
+        const access = await authorizeProjectAccess(req, res, id);
+        if (!access) return;
         const snapId =
           typeof body.id === 'string' && body.id.trim()
             ? body.id.trim()
@@ -118,12 +157,9 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
 
   if (req.method === 'GET') {
     try {
-      const project = await getProjectByIdFromDb(id);
-      if (!project) {
-        sendJson(res, 404, { ok: false, error: 'Project not found' });
-        return;
-      }
-      sendJson(res, 200, { ok: true, data: project, engine: 'postgresql' });
+      const access = await authorizeProjectAccess(req, res, id);
+      if (!access || !access.project) return;
+      sendJson(res, 200, { ok: true, data: access.project, engine: 'postgresql' });
     } catch (err: unknown) {
       handleApiError(res, err, 503, 'Database unavailable');
     }
@@ -132,6 +168,8 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
 
   if (req.method === 'DELETE') {
     try {
+      const access = await authorizeProjectAccess(req, res, id);
+      if (!access) return;
       await deleteProjectFromDb(id);
       sendJson(res, 200, { ok: true, message: 'Project deleted permanently from PostgreSQL' });
     } catch (err: unknown) {

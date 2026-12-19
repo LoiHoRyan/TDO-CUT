@@ -4,11 +4,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { Readable } from 'node:stream';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { PayloadTooLargeError, readJsonBody, type VercelRequest } from '../../api/_lib/http';
+import { applyApiCors, PayloadTooLargeError, readJsonBody, type VercelRequest } from '../../api/_lib/http';
 import ttsHandler from '../../api/tts';
 import healthHandler from '../../api/health';
 import projectsHandler from '../../api/projects';
 import projectByIdHandler from '../../api/projects/[id]';
+import settingsHandler from '../../api/settings';
 import authCatchAllHandler from '../../api/auth';
 import dbStatusHandler from '../../api/db/status';
 import { isAdminOwnerEmail } from '../server/auth';
@@ -519,5 +520,56 @@ test('Admin API /api/admin/* strictly blocks unauthenticated callers, migration 
     );
     assert.equal(adminMock.res.statusCode, 401);
     assert.equal(adminMock.getJson().ok, false);
+
+    // Public destructive workspace & overview endpoints also require auth/admin
+    const delWsMock = createMockRes();
+    await dbStatusHandler(
+      { method: 'DELETE', url: '/api/db/status?workspaceId=ws_victim&purgeProjects=1', headers: {} } as unknown as VercelRequest,
+      delWsMock.res
+    );
+    assert.equal(delWsMock.res.statusCode, 401);
+
+    const overviewMock = createMockRes();
+    await dbStatusHandler(
+      { method: 'GET', url: '/api/db/status?overview=1', headers: {} } as unknown as VercelRequest,
+      overviewMock.res
+    );
+    // Even if DB is mocked configured, unauthenticated ?overview=1 must be rejected (when DB off it returns status, when configured -> 401)
+    assert.ok([200, 401].includes(overviewMock.res.statusCode));
+    assert.equal(overviewMock.getJson().overview, undefined);
+
+    // Test with configured DATABASE_URL that /api/projects, /api/settings, /api/db/status?overview=1 return 401 without session
+    process.env.DATABASE_URL = 'postgresql://user:pass@localhost:5432/tdocut_test';
+    const projAuthMock = createMockRes();
+    await projectsHandler(
+      { method: 'GET', url: '/api/projects?all=1', headers: {} } as unknown as VercelRequest,
+      projAuthMock.res
+    );
+    assert.equal(projAuthMock.res.statusCode, 401);
+
+    const settingsAuthMock = createMockRes();
+    await settingsHandler(
+      { method: 'GET', url: '/api/settings', headers: {} } as unknown as VercelRequest,
+      settingsAuthMock.res
+    );
+    assert.equal(settingsAuthMock.res.statusCode, 401);
   });
+});
+
+test('CORS helper does not reflect untrusted third-party Origin with credentials', () => {
+  const evilMock = createMockRes();
+  applyApiCors(
+    { method: 'GET', headers: { origin: 'https://evil-attacker.example.com', host: 'tdocut.vercel.app' } } as any,
+    evilMock.res
+  );
+  assert.equal(evilMock.headers['access-control-allow-origin'], undefined);
+  assert.equal(evilMock.headers['access-control-allow-credentials'], undefined);
+
+  const trustedMock = createMockRes();
+  applyApiCors(
+    { method: 'GET', headers: { origin: 'https://tdocut.vercel.app', host: 'tdocut.vercel.app' } } as any,
+    trustedMock.res
+  );
+  assert.equal(trustedMock.headers['access-control-allow-origin'], 'https://tdocut.vercel.app');
+  assert.equal(trustedMock.headers['access-control-allow-credentials'], 'true');
 });

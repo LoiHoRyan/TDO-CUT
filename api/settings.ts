@@ -1,6 +1,11 @@
 import { applyApiCors, handleApiError, readJsonBody, sendJson, type VercelRequest } from './_lib/http.js';
 import { resolveAuthSessionFromRequest } from '../src/server/auth.js';
-import { getAllSettingsFromDb, getSettingFromDb, upsertSettingToDb } from '../src/server/db.js';
+import {
+  getAllSettingsFromDb,
+  getSettingFromDb,
+  resolveDatabaseConnectionInfo,
+  upsertSettingToDb,
+} from '../src/server/db.js';
 import type { ServerResponse } from 'http';
 
 export const config = {
@@ -8,13 +13,20 @@ export const config = {
 };
 
 export default async function handler(req: VercelRequest, res: ServerResponse): Promise<void> {
-  if (typeof req.headers.origin === 'string' && req.headers.origin) {
-    res.setHeader('Access-Control-Allow-Credentials', 'true');
-  }
   if (applyApiCors(req, res, 'GET, PUT, POST, OPTIONS')) return;
 
+  const { configured } = resolveDatabaseConnectionInfo();
+  if (!configured) {
+    sendJson(res, 503, { ok: false, error: 'Settings unavailable', code: 'DB_NOT_CONFIGURED', engine: 'fallback' });
+    return;
+  }
+
   const authSession = await resolveAuthSessionFromRequest(req).catch(() => null);
-  const authUserId = authSession?.user?.id;
+  if (!authSession?.user?.id) {
+    sendJson(res, 401, { ok: false, error: 'Unauthorized: Sign in required' });
+    return;
+  }
+  const authUserId = authSession.user.id;
 
   if (req.method === 'GET') {
     try {

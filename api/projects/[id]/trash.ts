@@ -6,7 +6,12 @@ import {
   sendJson,
   type VercelRequest,
 } from '../../_lib/http.js';
-import { setProjectTrashStatusInDb } from '../../../src/server/db.js';
+import { isAdminOwnerEmail, resolveAuthSessionFromRequest } from '../../../src/server/auth.js';
+import {
+  getProjectByIdFromDb,
+  resolveDatabaseConnectionInfo,
+  setProjectTrashStatusInDb,
+} from '../../../src/server/db.js';
 import type { ServerResponse } from 'http';
 
 export const config = {
@@ -29,6 +34,26 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
   try {
     const body = await readJsonBody<{ isDeletedInTrash?: boolean }>(req, 12 * 1024 * 1024, res);
     if (res.writableEnded) return;
+    const { configured } = resolveDatabaseConnectionInfo();
+    if (!configured) {
+      sendJson(res, 503, { ok: false, error: 'Database unavailable', code: 'DB_NOT_CONFIGURED', engine: 'fallback' });
+      return;
+    }
+    const session = await resolveAuthSessionFromRequest(req).catch(() => null);
+    if (!session?.user?.id) {
+      sendJson(res, 401, { ok: false, error: 'Unauthorized: Sign in required' });
+      return;
+    }
+    const project = await getProjectByIdFromDb(id);
+    if (!project) {
+      sendJson(res, 404, { ok: false, error: 'Project not found' });
+      return;
+    }
+    const ownerId = (project.userId || project.metadata?.userId || '').trim();
+    if (!isAdminOwnerEmail(session.user.email) && ownerId !== session.user.id) {
+      sendJson(res, 403, { ok: false, error: 'Forbidden: Project belongs to another account' });
+      return;
+    }
     await setProjectTrashStatusInDb(id, Boolean(body?.isDeletedInTrash));
     sendJson(res, 200, { ok: true, message: 'Project trash status updated in PostgreSQL' });
   } catch (err: unknown) {

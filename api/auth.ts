@@ -29,8 +29,9 @@ function resolveRequestOrigin(req: VercelRequest): string | undefined {
 
 function normalizeForwardedAuthUrl(req: VercelRequest): void {
   const urlObj = new URL(req.url || '/api/auth', 'http://localhost');
-  const forwardedPath = urlObj.searchParams.get('__authPath');
-  if (forwardedPath !== null) {
+  const queryPath = req.query?.__authPath ?? urlObj.searchParams.get('__authPath');
+  const forwardedPath = Array.isArray(queryPath) ? queryPath[0] : queryPath;
+  if (typeof forwardedPath === 'string') {
     urlObj.searchParams.delete('__authPath');
     const cleanPath = forwardedPath.replace(/^\/+/, '');
     const qs = urlObj.searchParams.toString();
@@ -39,9 +40,6 @@ function normalizeForwardedAuthUrl(req: VercelRequest): void {
 }
 
 export default async function handler(req: VercelRequest, res: ServerResponse): Promise<void> {
-  if (typeof req.headers.origin === 'string' && req.headers.origin) {
-    res.setHeader('Access-Control-Allow-Credentials', 'true');
-  }
   res.setHeader('Access-Control-Expose-Headers', 'set-auth-token');
   if (applyApiCors(req, res, 'GET, POST, PUT, PATCH, DELETE, OPTIONS')) return;
 

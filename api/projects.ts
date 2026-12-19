@@ -1,6 +1,11 @@
 import { applyApiCors, handleApiError, readJsonBody, sendJson, type VercelRequest } from './_lib/http.js';
-import { resolveAuthSessionFromRequest } from '../src/server/auth.js';
-import { getAllProjectsFromDb, upsertProjectToDb, upsertWorkspaceUserInDb } from '../src/server/db.js';
+import { isAdminOwnerEmail, resolveAuthSessionFromRequest } from '../src/server/auth.js';
+import {
+  getAllProjectsFromDb,
+  resolveDatabaseConnectionInfo,
+  upsertProjectToDb,
+  upsertWorkspaceUserInDb,
+} from '../src/server/db.js';
 import type { ServerResponse } from 'http';
 
 export const config = {
@@ -8,16 +13,21 @@ export const config = {
 };
 
 export default async function handler(req: VercelRequest, res: ServerResponse): Promise<void> {
-  if (typeof req.headers.origin === 'string' && req.headers.origin) {
-    res.setHeader('Access-Control-Allow-Credentials', 'true');
-  }
   if (applyApiCors(req, res, 'GET, POST, OPTIONS')) return;
-
-  const authSession = await resolveAuthSessionFromRequest(req).catch(() => null);
-  const authUserId = authSession?.user?.id;
 
   if (req.method === 'GET') {
     try {
+      const { configured } = resolveDatabaseConnectionInfo();
+      if (!configured) {
+        sendJson(res, 503, { ok: false, error: 'Database unavailable', code: 'DB_NOT_CONFIGURED', engine: 'fallback' });
+        return;
+      }
+      const authSession = await resolveAuthSessionFromRequest(req).catch(() => null);
+      if (!authSession?.user?.id) {
+        sendJson(res, 401, { ok: false, error: 'Unauthorized: Sign in required' });
+        return;
+      }
+      const authUserId = authSession.user.id;
       const urlObj = new URL(req.url || '/', 'http://localhost');
       const headerWs = req.headers?.['x-tdocut-workspace'];
       const includeAll =
@@ -25,6 +35,10 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
         req.query?.all === 'true' ||
         urlObj.searchParams.get('all') === '1' ||
         urlObj.searchParams.get('all') === 'true';
+      if (includeAll && !isAdminOwnerEmail(authSession.user.email)) {
+        sendJson(res, 403, { ok: false, error: 'Forbidden: Admin access restricted' });
+        return;
+      }
       const rawWs =
         req.query?.workspaceId ??
         urlObj.searchParams.get('workspaceId') ??
@@ -33,7 +47,8 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
       if (workspaceId) {
         void upsertWorkspaceUserInDb({
           id: workspaceId,
-          ...(authSession?.user ? { displayName: authSession.user.name, email: authSession.user.email } : {}),
+          displayName: authSession.user.name,
+          email: authSession.user.email,
         }).catch(() => {});
       }
       const projects = await getAllProjectsFromDb(
@@ -55,6 +70,17 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
         sendJson(res, 400, { ok: false, error: 'Invalid project payload' });
         return;
       }
+      const { configured } = resolveDatabaseConnectionInfo();
+      if (!configured) {
+        sendJson(res, 503, { ok: false, error: 'Database unavailable', code: 'DB_NOT_CONFIGURED', engine: 'fallback' });
+        return;
+      }
+      const authSession = await resolveAuthSessionFromRequest(req).catch(() => null);
+      if (!authSession?.user?.id) {
+        sendJson(res, 401, { ok: false, error: 'Unauthorized: Sign in required' });
+        return;
+      }
+      const authUserId = authSession.user.id;
       const headerWs = req.headers?.['x-tdocut-workspace'];
       const headerWsStr = typeof (Array.isArray(headerWs) ? headerWs[0] : headerWs) === 'string'
         ? String(Array.isArray(headerWs) ? headerWs[0] : headerWs).trim()

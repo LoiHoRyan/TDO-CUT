@@ -5,17 +5,78 @@ export type VercelRequest = IncomingMessage & {
   body?: any;
 };
 
+function resolveAllowedCorsOrigin(req: IncomingMessage): { origin: string | null; allowCredentials: boolean } {
+  const reqOrigin = typeof req.headers.origin === 'string' ? req.headers.origin.trim() : '';
+  if (!reqOrigin) {
+    return { origin: null, allowCredentials: false };
+  }
+
+  let reqOriginUrl: URL | null = null;
+  try {
+    reqOriginUrl = new URL(reqOrigin);
+  } catch {
+    return { origin: null, allowCredentials: false };
+  }
+
+  const reqHost = String(req.headers['x-forwarded-host'] || req.headers.host || '')
+    .split(',')[0]
+    .trim()
+    .toLowerCase();
+  if (reqHost && reqOriginUrl.host.toLowerCase() === reqHost) {
+    return { origin: reqOriginUrl.origin, allowCredentials: true };
+  }
+
+  if (
+    reqOriginUrl.hostname === 'localhost' ||
+    reqOriginUrl.hostname === '127.0.0.1' ||
+    reqOriginUrl.hostname.endsWith('.local')
+  ) {
+    return { origin: reqOriginUrl.origin, allowCredentials: true };
+  }
+
+  const candidates = [
+    ...(process.env.ALLOWED_ORIGIN || '').split(','),
+    process.env.BETTER_AUTH_URL || '',
+    process.env.NEXT_PUBLIC_APP_URL || '',
+    process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL}` : '',
+    process.env.VERCEL_BRANCH_URL ? `https://${process.env.VERCEL_BRANCH_URL}` : '',
+    'https://tdocut.vercel.app',
+    'https://tdo-cut.vercel.app',
+  ];
+
+  for (const raw of candidates) {
+    const clean = raw.trim();
+    if (!clean) continue;
+    try {
+      const normalized = /^https?:\/\//i.test(clean) ? new URL(clean).origin : new URL(`https://${clean}`).origin;
+      if (normalized.toLowerCase() === reqOriginUrl.origin.toLowerCase()) {
+        return { origin: reqOriginUrl.origin, allowCredentials: true };
+      }
+    } catch {
+      // Ignore malformed env candidate
+    }
+  }
+
+  return { origin: null, allowCredentials: false };
+}
+
 export function applyApiCors(
   req: IncomingMessage,
   res: ServerResponse,
   methods: string = 'GET, POST, PUT, DELETE, OPTIONS'
 ): boolean {
-  const reqOrigin = typeof req.headers.origin === 'string' ? req.headers.origin : '';
-  const allowedOrigin = process.env.ALLOWED_ORIGIN?.trim() || reqOrigin || '*';
+  const { origin, allowCredentials } = resolveAllowedCorsOrigin(req);
   res.setHeader('Vary', 'Origin');
-  res.setHeader('Access-Control-Allow-Origin', allowedOrigin);
+  if (origin) {
+    res.setHeader('Access-Control-Allow-Origin', origin);
+    if (allowCredentials) {
+      res.setHeader('Access-Control-Allow-Credentials', 'true');
+    }
+  } else if (typeof res.removeHeader === 'function') {
+    res.removeHeader('Access-Control-Allow-Credentials');
+  }
   res.setHeader('Access-Control-Allow-Methods', methods);
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, x-tdocut-workspace');
   res.setHeader('Cache-Control', 'no-store');
   if (req.method === 'OPTIONS') {
     res.statusCode = 204;

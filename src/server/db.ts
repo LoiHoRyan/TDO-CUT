@@ -604,7 +604,8 @@ export async function getAllProjectsFromDb(
       version,
       user_id AS "userId"
     FROM projects
-    WHERE COALESCE(workspace_id, metadata->>'workspaceId', '') IN ($1, '')
+    WHERE COALESCE(workspace_id, metadata->>'workspaceId', '') = $1
+      AND COALESCE(NULLIF(user_id, ''), NULLIF(metadata->>'userId', ''), '') = ''
     ORDER BY updated_at DESC;
   `,
         [cleanWs]
@@ -648,7 +649,8 @@ export async function getProjectByIdFromDb(id: string): Promise<DbProjectRecord 
       metadata,
       thumbnail_url AS "thumbnailUrl",
       is_deleted_in_trash AS "isDeletedInTrash",
-      version
+      version,
+      user_id AS "userId"
     FROM projects
     WHERE id = $1;
   `,
@@ -777,17 +779,20 @@ export async function setProjectTrashStatusInDb(id: string, isDeleted: boolean):
 export async function duplicateProjectInDb(
   id: string,
   newId: string,
-  copyLabel: string = 'Bản sao'
+  copyLabel: string = 'Bản sao',
+  customName?: string
 ): Promise<DbProjectRecord | null> {
   const source = await getProjectByIdFromDb(id);
   if (!source) return null;
 
-  const duplicatedName = `${source.name} (${copyLabel})`;
+  const duplicatedName = (customName && customName.trim()) || `${source.name} (${copyLabel})`;
   const now = new Date().toISOString();
-  const duplicatedClips = source.clips.map((c: any) => ({
-    ...c,
-    id: `clip_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-  }));
+  const idMap = new Map<string, string>();
+  const duplicatedClips = source.clips.map((c: any, idx: number) => {
+    const freshId = `clip_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 6)}`;
+    if (c?.id) idMap.set(String(c.id), freshId);
+    return { ...c, id: freshId };
+  });
 
   const newRecord: DbProjectRecord = {
     ...source,
@@ -795,12 +800,14 @@ export async function duplicateProjectInDb(
     name: duplicatedName,
     createdAt: now,
     updatedAt: now,
-    clips: duplicatedClips,
+    clips: duplicatedClips.map((c: any) =>
+      c.linkedClipId && idMap.has(c.linkedClipId) ? { ...c, linkedClipId: idMap.get(c.linkedClipId) } : c
+    ),
     isDeletedInTrash: false,
     version: 1,
   };
 
-  newRecord.version = await upsertProjectToDb(newRecord);
+  newRecord.version = await upsertProjectToDb(newRecord, source.userId);
   return newRecord;
 }
 
@@ -1490,17 +1497,31 @@ export async function adminDeleteUserInDb(targetUserId: string): Promise<{ delet
   }
   const targetEmail = String(userRes.rows[0].email || '').trim().toLowerCase();
 
-  await p.query(
-    `DELETE FROM projects WHERE COALESCE(NULLIF(user_id, ''), NULLIF(metadata->>'userId', '')) = $1`,
-    [cleanUid]
-  );
-  await p.query(`DELETE FROM app_settings WHERE user_id = $1 OR key LIKE $2`, [
-    cleanUid,
-    `u:${cleanUid}:%`,
-  ]);
-  if (targetEmail) {
-    await p.query(`DELETE FROM user_workspaces WHERE LOWER(email) = $1`, [targetEmail]);
+  const client = await p.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query(
+      `DELETE FROM projects WHERE COALESCE(NULLIF(user_id, ''), NULLIF(metadata->>'userId', '')) = $1`,
+      [cleanUid]
+    );
+    await client.query(`DELETE FROM app_settings WHERE user_id = $1 OR key LIKE $2`, [
+      cleanUid,
+      `u:${cleanUid}:%`,
+    ]);
+    if (targetEmail) {
+      await client.query(`DELETE FROM user_workspaces WHERE LOWER(email) = $1`, [targetEmail]);
+      await client.query(`DELETE FROM "verification" WHERE LOWER(identifier) = $1 OR identifier ILIKE $2`, [
+        targetEmail,
+        `%${targetEmail}%`,
+      ]);
+    }
+    await client.query(`DELETE FROM "user" WHERE id = $1`, [cleanUid]);
+    await client.query('COMMIT');
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw err;
+  } finally {
+    client.release();
   }
-  await p.query(`DELETE FROM "user" WHERE id = $1`, [cleanUid]);
   return { deleted: true };
 }

@@ -19,6 +19,7 @@ import {
 import {
   sendOtpCodeEmailViaGmail,
   sendPasswordChangedNoticeViaGmail,
+  sendPasswordResetEmailViaGmail,
 } from './mailer.js';
 
 function normalizeOriginUrl(raw?: string): string {
@@ -73,12 +74,15 @@ function resolveBetterAuthSecret(): string {
   const envSecret = (process.env.BETTER_AUTH_SECRET || process.env.AUTH_SECRET || '').trim();
   if (envSecret.length >= 32) return envSecret;
 
+  if (process.env.VERCEL_ENV === 'production') {
+    throw new Error('BETTER_AUTH_SECRET must be at least 32 characters in production');
+  }
   if (process.env.VERCEL || process.env.NODE_ENV === 'production') {
     console.warn(
-      '[TDO-CUT Auth] BETTER_AUTH_SECRET is missing or shorter than 32 characters in environment variables.'
+      '[TDOCUT Auth] BETTER_AUTH_SECRET is missing or shorter than 32 characters in environment variables.'
     );
   }
-  // Safe fallback for unconfigured build/CLI analysis without crashing module initialization
+  // Local dev fallback only when unconfigured
   return envSecret.padEnd(32, '_tdocut_dev_fallback_secret_key');
 }
 
@@ -127,13 +131,11 @@ function createAuthOptions(requestOrigin?: string) {
       requireEmailVerification: false,
       sendResetPassword: async ({ user, token }: { user: { email: string; name?: string | null }; url: string; token: string }) => {
         const origin = resolveBetterAuthBaseUrl(requestOrigin);
-        const otpFallback = token.slice(0, 6);
-        const verifyUrl = `${origin}/verify-otp?email=${encodeURIComponent(user.email)}&otp=${encodeURIComponent(otpFallback)}&type=forget-password`;
-        await sendOtpCodeEmailViaGmail({
+        const resetUrl = `${origin}/reset-password?token=${encodeURIComponent(token)}`;
+        await sendPasswordResetEmailViaGmail({
           to: user.email,
-          otp: otpFallback,
-          type: 'forget-password',
-          verifyUrl,
+          name: user.name || undefined,
+          url: resetUrl,
         });
       },
     },

@@ -13,6 +13,7 @@ import {
   syncLocalProjectsToPostgres,
   prepareProjectForPostgresUpload,
   resetPostgresAvailability,
+  setProjectDbAuthUser,
   type StoredProject,
 } from './projectDatabase.ts';
 
@@ -221,6 +222,7 @@ test('workspace sync ID sanitizes input and inspectMissingProjectMedia detects h
       return new Response(JSON.stringify({ ok: false }), { status: 500 });
     }) as typeof fetch;
     try {
+      setProjectDbAuthUser('test_sync_user_1');
       resetPostgresAvailability();
       store.set(
         'tdo_cut_projects_backup_v1',
@@ -241,6 +243,7 @@ test('workspace sync ID sanitizes input and inspectMissingProjectMedia detects h
       assert.equal(syncRes.uploaded, 0);
       assert.equal(syncRes.failed, 1);
     } finally {
+      setProjectDbAuthUser(null);
       globalThis.fetch = origFetch;
       resetPostgresAvailability();
     }

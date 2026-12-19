@@ -272,16 +272,16 @@ export async function getLocalCacheStats(): Promise<{
   }
   try {
     const db = await getDB();
-    const projectCount =
-      (await runIdbTransactionSafely<number>({
+    const projRows =
+      (await runIdbTransactionSafely<unknown[]>({
         db,
         storeName: STORE_NAME,
         mode: 'readonly',
         onInvalidState: resetDbOnInvalidState,
-        execute: (store) => store.count(),
-      }).catch(() => 0)) ?? 0;
+        execute: (store) => store.getAll(),
+      }).catch(() => [])) ?? [];
 
-    const rows =
+    const mediaRows =
       (await runIdbTransactionSafely<Array<{ blob?: Blob }>>({
         db,
         storeName: MEDIA_STORE_NAME,
@@ -290,10 +290,18 @@ export async function getLocalCacheStats(): Promise<{
         execute: (store) => store.getAll(),
       }).catch(() => [])) ?? [];
 
-    const bytes = rows.reduce((sum, r) => sum + (r.blob?.size || 0), 0);
+    const mediaBytes = mediaRows.reduce((sum: number, r) => sum + (r.blob?.size || 0), 0);
+    const jsonBytes = projRows.reduce((sum: number, r) => {
+      try {
+        return sum + JSON.stringify(r).length;
+      } catch {
+        return sum;
+      }
+    }, 0);
+    const bytes = mediaBytes + jsonBytes;
     return {
-      projectCount,
-      mediaBlobCount: rows.length,
+      projectCount: projRows.length,
+      mediaBlobCount: mediaRows.length,
       estimatedMb: Number((bytes / (1024 * 1024)).toFixed(2)),
       estimatedBytes: bytes,
     };
@@ -461,7 +469,12 @@ async function fetchApiWithTimeout(
       signal: ctrl.signal,
     });
     const ct = res.headers.get('content-type') || '';
-    if (res.status === 404 || res.status === 405 || res.status === 501 || !ct.includes('application/json')) {
+    const isMissingApiEndpoint =
+      (res.status === 404 && !ct.includes('application/json')) ||
+      res.status === 405 ||
+      res.status === 501 ||
+      !ct.includes('application/json');
+    if (isMissingApiEndpoint) {
       postgresApiUnavailable = true;
       postgresUnavailableAtMs = Date.now();
       return null;
@@ -593,7 +606,33 @@ function writeLocalStorageFallback(projects: StoredProject[]): void {
   }
 }
 
-async function getIndexedDbProjects(): Promise<StoredProject[]> {
+function belongsToActiveAccountScope(proj: StoredProject, targetUserId: string | null): boolean {
+  const projUserId = typeof proj.metadata?.userId === 'string' ? proj.metadata.userId.trim() : '';
+  if (!targetUserId) {
+    // Guest scope: only allow local guest drafts without another user's userId
+    return !projUserId;
+  }
+  // Authenticated scope: strictly match userId or legacy guest draft without userId
+  return !projUserId || projUserId === targetUserId;
+}
+
+export async function purgeSignedInUserLocalCache(userId?: string | null): Promise<void> {
+  const cleanTarget = typeof userId === 'string' ? userId.trim() : '';
+  try {
+    const allLocal = await getIndexedDbProjectsRaw();
+    for (const p of allLocal) {
+      const ownerId = typeof p.metadata?.userId === 'string' ? p.metadata.userId.trim() : '';
+      if (ownerId && (!cleanTarget || ownerId === cleanTarget)) {
+        await deleteFromIndexedDb(p.id);
+      }
+    }
+    await cleanupOrphanedMediaBlobs();
+  } catch {
+    // Best-effort cleanup on sign out
+  }
+}
+
+async function getIndexedDbProjectsRaw(): Promise<StoredProject[]> {
   try {
     const db = await getDB();
     const rawList = await runIdbTransactionSafely<unknown[]>({
@@ -607,6 +646,11 @@ async function getIndexedDbProjects(): Promise<StoredProject[]> {
   } catch {
     return readLocalStorageFallback();
   }
+}
+
+async function getIndexedDbProjects(): Promise<StoredProject[]> {
+  const all = await getIndexedDbProjectsRaw();
+  return all.filter((p) => belongsToActiveAccountScope(p, activeAuthUserId));
 }
 
 async function saveToIndexedDb(project: StoredProject): Promise<void> {
@@ -765,6 +809,7 @@ export async function syncLocalProjectsToPostgres(): Promise<{
   skipped: number;
   failed: number;
 }> {
+  if (!activeAuthUserId) return { uploaded: 0, skipped: 0, failed: 0 };
   try {
     const status = await getPostgresDbStatus();
     if (!status.connected) return { uploaded: 0, skipped: 0, failed: 0 };
@@ -787,6 +832,10 @@ export async function syncLocalProjectsToPostgres(): Promise<{
     let skipped = 0;
     let failed = 0;
     for (const localProj of localList) {
+      if (!belongsToActiveAccountScope(localProj, activeAuthUserId)) {
+        skipped++;
+        continue;
+      }
       const remoteProj = remoteMap.get(localProj.id);
       const localTs = new Date(localProj.updatedAt || 0).getTime();
       const remoteTs = remoteProj ? new Date(remoteProj.updatedAt || 0).getTime() : 0;
@@ -797,6 +846,7 @@ export async function syncLocalProjectsToPostgres(): Promise<{
           clips: persistedClips,
           metadata: {
             ...(localProj.metadata || {}),
+            userId: activeAuthUserId,
             ...(wsId && !localProj.metadata?.workspaceId ? { workspaceId: wsId } : {}),
           },
         });
@@ -948,6 +998,12 @@ export async function getAllProjects(): Promise<StoredProject[]> {
  * Get a single project by ID (PostgreSQL primary -> IndexedDB cache fallback)
  */
 export async function getProjectById(id: string): Promise<StoredProject | null> {
+  const localList = await getIndexedDbProjects();
+  const localMatch = localList.find((p) => p.id === id) || null;
+  if (!activeAuthUserId) {
+    return localMatch;
+  }
+
   try {
     const res = await fetchApiWithTimeout(`/api/projects/${encodeURIComponent(id)}`);
     if (res && res.ok) {
@@ -955,8 +1011,13 @@ export async function getProjectById(id: string): Promise<StoredProject | null> 
       if (json.ok && json.data) {
         const proj = validateStoredProjectRecord(json.data, { requireId: true });
         if (proj) {
-          saveToIndexedDb(proj).catch(() => {});
-          return proj;
+          const remoteTs = new Date(proj.updatedAt || 0).getTime();
+          const localTs = localMatch ? new Date(localMatch.updatedAt || 0).getTime() : 0;
+          if (!localMatch || remoteTs >= localTs) {
+            saveToIndexedDb(proj).catch(() => {});
+            return proj;
+          }
+          return localMatch;
         }
       }
     }
@@ -964,8 +1025,7 @@ export async function getProjectById(id: string): Promise<StoredProject | null> 
     // API offline, fall through to cache
   }
 
-  const list = await getIndexedDbProjects();
-  return list.find((p) => p.id === id) || null;
+  return localMatch;
 }
 
 /**
@@ -1409,26 +1469,29 @@ export async function setProjectTrashStatus(id: string, isDeletedInTrash: boolea
  */
 export async function duplicateProject(
   id: string,
-  copyLabel: string = 'Bản sao'
+  copyLabel: string = 'Bản sao',
+  customName?: string
 ): Promise<StoredProject | null> {
   const newId = `project_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
 
-  try {
-    const res = await fetchApiWithTimeout(`/api/projects/${encodeURIComponent(id)}/duplicate`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ newId, copyLabel }),
-    });
-    if (res && res.ok) {
-      const json = await res.json();
-      if (json.ok && json.data) {
-        const duplicated: StoredProject = json.data;
-        await saveToIndexedDb(duplicated);
-        return duplicated;
+  if (activeAuthUserId) {
+    try {
+      const res = await fetchApiWithTimeout(`/api/projects/${encodeURIComponent(id)}/duplicate`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ newId, copyLabel, ...(customName ? { customName } : {}) }),
+      });
+      if (res && res.ok) {
+        const json = await res.json();
+        if (json.ok && json.data) {
+          const duplicated: StoredProject = json.data;
+          await saveToIndexedDb(duplicated);
+          return duplicated;
+        }
       }
+    } catch {
+      // Fall back to local duplicate
     }
-  } catch {
-    // Fall back to local duplicate
   }
 
   const source = await getProjectById(id);
@@ -1444,7 +1507,7 @@ export async function duplicateProject(
   const duplicated: StoredProject = {
     ...source,
     id: newId,
-    name: `${source.name} (${copyLabel})`,
+    name: (customName && customName.trim()) || `${source.name} (${copyLabel})`,
     createdAt: new Date().toISOString(),
     updatedAt: new Date().toISOString(),
     clips: clonedClips.map((c) =>
@@ -1453,6 +1516,7 @@ export async function duplicateProject(
         : c
     ),
     isDeletedInTrash: false,
+    version: 1,
   };
 
   await saveProject(duplicated);

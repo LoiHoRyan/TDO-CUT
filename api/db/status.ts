@@ -105,10 +105,8 @@ async function handleAdminSubRequest(
 }
 
 export default async function handler(req: VercelRequest, res: ServerResponse): Promise<void> {
-  if (typeof req.headers.origin === 'string' && req.headers.origin) {
-    res.setHeader('Access-Control-Allow-Credentials', 'true');
-  }
   if (applyApiCors(req, res, 'GET, POST, PUT, DELETE, OPTIONS')) return;
+  const reqOrigin = resolveRequestOrigin(req);
 
   try {
     const urlObj = new URL(req.url || '/', 'http://localhost');
@@ -129,6 +127,11 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
 
   if (req.method === 'POST' || req.method === 'PUT') {
     try {
+      const session = await resolveAuthSessionFromRequest(req, reqOrigin).catch(() => null);
+      if (!session?.user?.id) {
+        sendJson(res, 401, { ok: false, error: 'Unauthorized: Sign in required' });
+        return;
+      }
       const body = await readJsonBody<{
         id?: string;
         workspaceId?: string;
@@ -150,12 +153,13 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
         sendJson(res, 400, { ok: false, error: 'Missing workspace user id' });
         return;
       }
+      const isAdmin = isAdminOwnerEmail(session.user.email);
       const user = await upsertWorkspaceUserInDb({
         id: wsId,
-        displayName: body?.displayName,
-        email: body?.email,
+        displayName: isAdmin ? body?.displayName || session.user.name : session.user.name || body?.displayName,
+        email: isAdmin ? body?.email || session.user.email : session.user.email,
         deviceLabel: body?.deviceLabel,
-        role: body?.role,
+        role: isAdmin ? body?.role : 'member',
         metadata: body?.metadata,
       });
       sendJson(res, 200, { ok: true, user });
@@ -167,6 +171,15 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
 
   if (req.method === 'DELETE') {
     try {
+      const session = await resolveAuthSessionFromRequest(req, reqOrigin).catch(() => null);
+      if (!session?.user?.id) {
+        sendJson(res, 401, { ok: false, error: 'Unauthorized: Sign in required' });
+        return;
+      }
+      if (!isAdminOwnerEmail(session.user.email)) {
+        sendJson(res, 403, { ok: false, error: 'Forbidden: Admin access restricted' });
+        return;
+      }
       const urlObj = new URL(req.url || '/', 'http://localhost');
       const wsId = String(req.query?.workspaceId ?? urlObj.searchParams.get('workspaceId') ?? '').trim();
       const purgeProjects =
@@ -205,10 +218,21 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
       return;
     }
 
-    if (wantsOverview && status.connected) {
-      const overview = await getDatabaseAdminOverviewFromDb();
-      sendJson(res, 200, { ...status, overview });
-      return;
+    if (wantsOverview) {
+      const session = await resolveAuthSessionFromRequest(req, reqOrigin).catch(() => null);
+      if (!session?.user?.id) {
+        sendJson(res, 401, { ok: false, error: 'Unauthorized: Sign in required' });
+        return;
+      }
+      if (!isAdminOwnerEmail(session.user.email)) {
+        sendJson(res, 403, { ok: false, error: 'Forbidden: Admin access restricted' });
+        return;
+      }
+      if (status.connected) {
+        const overview = await getDatabaseAdminOverviewFromDb();
+        sendJson(res, 200, { ...status, overview });
+        return;
+      }
     }
 
     sendJson(res, 200, status);

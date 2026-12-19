@@ -227,6 +227,7 @@ interface HomeLauncherViewProps {
   onToggleTheme?: () => void;
   authNavbarNode?: React.ReactNode;
   isAuthenticated?: boolean;
+  isAdmin?: boolean;
   onRequireAuth?: () => void;
 }
 
@@ -260,6 +261,7 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
   onToggleTheme,
   authNavbarNode,
   isAuthenticated = false,
+  isAdmin = false,
   onRequireAuth,
 }) => {
   const isEn = language === 'en';
@@ -367,7 +369,7 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
   const lastAutoSyncKeyRef = useRef<string>('');
 
   const refreshStorageTelemetry = async () => {
-    const wantsFullOverview = navTab === 'spaces';
+    const wantsFullOverview = navTab === 'spaces' && isAdmin;
     if (wantsFullOverview) setLoadingOverview(true);
     try {
       const [est, idb, pg] = await Promise.all([
@@ -677,7 +679,7 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
               <div className="min-w-0">
                 <div className={`text-xs font-semibold tracking-tight truncate ${
                   themeMode === 'light' ? 'text-[#0F172A]' : 'text-white'
-                }`}>TDO-CUT Studio</div>
+                }`}>TDOCUT Studio</div>
                 <div className={`text-[10px] ${themeMode === 'light' ? 'text-[#475569]' : 'text-[#9CA3AF]'}`}>Desktop Edition</div>
               </div>
             </div>
@@ -1084,8 +1086,8 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                     }}
                     className={`flex items-center gap-1.5 px-3 py-1.5 border font-bold text-xs rounded-md cursor-pointer ${
                       themeMode === 'light'
-                        ? 'bg-emerald-50 hover:bg-emerald-100 border-emerald-300 text-emerald-800'
-                        : 'bg-[#10B981]/20 hover:bg-[#10B981]/30 border-[#10B981]/40 text-emerald-300'
+                        ? 'bg-[#ECFEFF] hover:bg-[#CFFAFE] border-[#67E8F9] text-[#0E7490]'
+                        : 'bg-[#00CAE0]/20 hover:bg-[#00CAE0]/30 border-[#00CAE0]/40 text-[#00CAE0]'
                     }`}
                   >
                     <Globe className="w-3.5 h-3.5" />
@@ -1278,7 +1280,7 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                 </button>
               </div>
 
-              {dbStatus?.connected && dbOverview ? (
+              {isAdmin && dbStatus?.connected && dbOverview ? (
                 <div className="space-y-3 pt-1">
                   {/* Live Table Row Counts */}
                   <div className="grid grid-cols-3 sm:grid-cols-6 gap-1.5 text-center font-mono text-[10px]">
@@ -1632,7 +1634,7 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                     if (!dataUrl) return;
                     const a = document.createElement('a');
                     a.href = dataUrl;
-                    a.download = `TDO_CUT_Poster_${posterRatio.replace(':', 'x')}.png`;
+                    a.download = `TDOCUT_Poster_${posterRatio.replace(':', 'x')}.png`;
                     a.click();
                   }}
                   className="px-3 py-2 bg-[#232532] hover:bg-[#2E3142] text-white border border-[#343848] font-bold text-xs rounded-md flex items-center gap-1 cursor-pointer"
@@ -2730,7 +2732,7 @@ export const ShortcutsWindowModal: React.FC<ShortcutsWindowModalProps> = ({
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4"
     >
       <div
-        className={`w-full max-w-[640px] border rounded-lg shadow-2xl overflow-hidden text-xs ${
+        className={`w-full max-w-[640px] max-h-[90vh] flex flex-col border rounded-lg shadow-2xl overflow-hidden text-xs ${
           isLight
             ? 'bg-white border-[#CBD5E1] text-[#0F172A]'
             : 'bg-[#1A1B22] border-[#383A48] text-[#F4F4F5]'
@@ -2906,6 +2908,7 @@ interface SystemSettingsModalProps {
   onToggleTheme?: () => void;
   authNavbarNode?: React.ReactNode;
   isAuthenticated?: boolean;
+  isAdmin?: boolean;
   onRequireAuth?: () => void;
 }
 
@@ -2922,6 +2925,7 @@ export const SystemSettingsModal: React.FC<SystemSettingsModalProps> = ({
   onToggleTheme,
   authNavbarNode,
   isAuthenticated = false,
+  isAdmin = false,
   onRequireAuth,
 }) => {
   const isLight = themeMode === 'light';

@@ -64,7 +64,7 @@
   background: #3B445B;
 }
 
-/* Light Studio Mode (TDO CUT Daylight Workstation) */
+/* Light Studio Mode (TDOCUT Daylight Workstation) */
 html.light ::-webkit-scrollbar-track,
 [data-theme="light"] ::-webkit-scrollbar-track {
   background: #F1F5F9;
@@ -630,9 +630,37 @@ html.light .text-\[\#FAFAFA\]:not([data-clip-item="true"]):not([data-clip-item="
 [data-theme="light"] .text-\[\#FAFAFA\]:not([data-clip-item="true"]):not([data-clip-item="true"] *):not([data-keep-white-text="true"]):not([data-keep-white-text="true"] *),
 html.light .text-\[\#D4D4D8\]:not([data-clip-item="true"]):not([data-clip-item="true"] *):not([data-keep-white-text="true"]):not([data-keep-white-text="true"] *),
 [data-theme="light"] .text-\[\#D4D4D8\]:not([data-clip-item="true"]):not([data-clip-item="true"] *):not([data-keep-white-text="true"]):not([data-keep-white-text="true"] *),
+html.light .text-\[\#D1D5DB\]:not([data-clip-item="true"]):not([data-clip-item="true"] *):not([data-keep-white-text="true"]):not([data-keep-white-text="true"] *):not([class*="bg-black/"]),
+[data-theme="light"] .text-\[\#D1D5DB\]:not([data-clip-item="true"]):not([data-clip-item="true"] *):not([data-keep-white-text="true"]):not([data-keep-white-text="true"] *):not([class*="bg-black/"]),
+html.light .text-\[\#CBD5E1\]:not([data-clip-item="true"]):not([data-clip-item="true"] *):not([data-keep-dark="true"]):not([data-keep-dark="true"] *):not([data-keep-white-text="true"]):not([data-keep-white-text="true"] *):not([class*="bg-black/"]),
+[data-theme="light"] .text-\[\#CBD5E1\]:not([data-clip-item="true"]):not([data-clip-item="true"] *):not([data-keep-dark="true"]):not([data-keep-dark="true"] *):not([data-keep-white-text="true"]):not([data-keep-white-text="true"] *):not([class*="bg-black/"]),
+html.light .text-\[\#E2E8F0\]:not([data-clip-item="true"]):not([data-clip-item="true"] *):not([data-keep-dark="true"]):not([data-keep-dark="true"] *):not([data-keep-white-text="true"]):not([data-keep-white-text="true"] *),
+[data-theme="light"] .text-\[\#E2E8F0\]:not([data-clip-item="true"]):not([data-clip-item="true"] *):not([data-keep-dark="true"]):not([data-keep-dark="true"] *):not([data-keep-white-text="true"]):not([data-keep-white-text="true"] *),
 html.light .hover\:text-white:not([data-clip-item="true"]):not([data-clip-item="true"] *):not([data-keep-white-text="true"]):not([data-keep-white-text="true"] *):hover,
 [data-theme="light"] .hover\:text-white:not([data-clip-item="true"]):not([data-clip-item="true"] *):not([data-keep-white-text="true"]):not([data-keep-white-text="true"] *):hover {
   color: #0F172A !important;
+}
+
+html.light .text-\[\#FCA5A5\]:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
+[data-theme="light"] .text-\[\#FCA5A5\]:not([data-keep-dark="true"]):not([data-keep-dark="true"] *) {
+  color: #B91C1C !important;
+}
+
+html.light .text-amber-300:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
+[data-theme="light"] .text-amber-300:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
+html.light .text-amber-400:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
+[data-theme="light"] .text-amber-400:not([data-keep-dark="true"]):not([data-keep-dark="true"] *) {
+  color: #B45309 !important;
+}
+
+html.light .text-emerald-300:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
+[data-theme="light"] .text-emerald-300:not([data-keep-dark="true"]):not([data-keep-dark="true"] *) {
+  color: #047857 !important;
+}
+
+html.light .text-sky-300:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
+[data-theme="light"] .text-sky-300:not([data-keep-dark="true"]):not([data-keep-dark="true"] *) {
+  color: #0369A1 !important;
 }
 
 html.light [data-keep-white-text="true"],
@@ -667,7 +695,7 @@ html.light [data-keep-white-text="true"] .text-white,
   color: #FFFFFF !important;
 }
 
-/* Floating TdoEdit Pill in Light Mode: crisp white surface, cyan border, dark slate text */
+/* Floating TDOCUT Pill in Light Mode: crisp white surface, cyan border, dark slate text */
 [data-theme="light"] [data-tdoedit-pill="true"] {
   background-color: #FFFFFF !important;
   border-color: #00B8CE !important;
@@ -782,32 +810,30 @@ html.light .modal-container,
   color: #0F172A !important;
 }
 
-/* Eliminate flashing white/cyan square focus outlines when clicking toolbars and buttons */
-button:focus,
-button:focus-visible,
-button:focus-within,
-[role="button"]:focus,
-[role="button"]:focus-visible,
-select:focus,
-select:focus-visible,
-summary:focus,
-summary:focus-visible,
-[tabindex]:focus,
-[tabindex]:focus-visible,
-input[type="range"]:focus,
-input[type="range"]:focus-visible,
-input[type="checkbox"]:focus,
-input[type="checkbox"]:focus-visible,
-input[type="radio"]:focus,
-input[type="radio"]:focus-visible,
-a:focus,
-a:focus-visible,
-:-moz-focusring {
+/* Eliminate flashing square focus outlines on pointer clicks while preserving accessible keyboard :focus-visible ring */
+button:focus:not(:focus-visible),
+[role="button"]:focus:not(:focus-visible),
+select:focus:not(:focus-visible),
+summary:focus:not(:focus-visible),
+[tabindex]:focus:not(:focus-visible),
+input[type="range"]:focus:not(:focus-visible),
+input[type="checkbox"]:focus:not(:focus-visible),
+input[type="radio"]:focus:not(:focus-visible),
+a:focus:not(:focus-visible) {
   outline: none !important;
   outline-style: none !important;
   outline-width: 0 !important;
   outline-offset: 0 !important;
   -webkit-focus-ring-color: transparent !important;
+}
+button:focus-visible,
+[role="button"]:focus-visible,
+select:focus-visible,
+summary:focus-visible,
+[tabindex]:focus-visible,
+a:focus-visible {
+  outline: 2px solid #00CAE0 !important;
+  outline-offset: 1px !important;
 }
 
 

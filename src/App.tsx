@@ -230,6 +230,7 @@ import {
   registerWorkspaceUserProfile,
   saveLocalWorkspaceProfile,
   setProjectDbAuthUser,
+  purgeSignedInUserLocalCache,
   GUEST_MAX_LOCAL_PROJECTS,
   saveStudioSetting,
   loadStudioSetting,
@@ -918,7 +919,7 @@ function CapCutCropModal({ clip, onClose, onConfirm }: CapCutCropModalProps) {
         </div>
 
         {/* Bottom Controls Bar (Xoay slider + stepper | Cắt xén Ratio Dropdown | Đặt lại | Xác nhận) */}
-        <div className="flex items-center justify-between px-4 h-12 bg-[#1B1B22] border-t border-[#2A2A34] text-xs">
+        <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2 min-h-12 bg-[#1B1B22] border-t border-[#2A2A34] text-xs">
           {/* Left: Xoay Slider + Degree Stepper Input */}
           <div className="flex items-center gap-2.5">
             <span className="text-[#A1A1AA]">Xoay</span>
@@ -929,7 +930,7 @@ function CapCutCropModal({ clip, onClose, onConfirm }: CapCutCropModalProps) {
               max={180}
               value={cropRotateDeg}
               onChange={(e) => setCropRotateDeg(Number(e.target.value))}
-              className="w-32 accent-white h-1 cursor-pointer"
+              className="w-32 accent-[#00CAE0] h-1 cursor-pointer"
             />
             <NumericBoxWithSteppers
               value={cropRotateDeg}
@@ -1216,23 +1217,37 @@ export default function App() {
   };
 
   const handleAuthSignOut = async () => {
+    const signingOutUserId = currentAuthUser?.id || null;
     try {
       await authClient.signOut();
-      clearStoredAuthBearerToken();
-      setProjectDbAuthUser(null);
-      await refetchAuthSession();
-      if (activeView === 'admin') {
-        setActiveView('home');
-        if (typeof window !== 'undefined' && window.history?.replaceState) {
-          window.history.replaceState({}, '', '/');
-        }
-      }
-      showToast(language === 'en' ? 'Signed out of TDOCUT.' : 'Đã đăng xuất khỏi tài khoản TDOCUT.');
     } catch {
-      clearStoredAuthBearerToken();
-      setProjectDbAuthUser(null);
-      showToast(language === 'en' ? 'Failed to sign out.' : 'Không thể đăng xuất, vui lòng thử lại.');
+      // Proceed cleanly even if remote signOut request fails
     }
+    clearStoredAuthBearerToken();
+    setProjectDbAuthUser(null);
+    await purgeSignedInUserLocalCache(signingOutUserId);
+    const guestProjects = await getAllProjects().catch(() => []);
+    setSubProjects(
+      guestProjects.map((p) => ({
+        id: p.id,
+        name: p.name,
+        createdAt: p.createdAt,
+        updatedAt: p.updatedAt,
+        aspectRatio: p.aspectRatio,
+        durationSec: p.durationSec,
+        clips: p.clips,
+        metadata: p.metadata,
+        isDeletedInTrash: p.isDeletedInTrash,
+      }))
+    );
+    await refetchAuthSession().catch(() => null);
+    if (activeView === 'admin') {
+      setActiveView('home');
+      if (typeof window !== 'undefined' && window.history?.replaceState) {
+        window.history.replaceState({}, '', '/');
+      }
+    }
+    showToast(language === 'en' ? 'Signed out of TDOCUT.' : 'Đã đăng xuất khỏi tài khoản TDOCUT.');
   };
 
   useEffect(() => {
@@ -1404,16 +1419,13 @@ export default function App() {
   const pendingQuickTimelineImportRef = useRef<boolean>(false);
   const [stickerSearchQuery, setStickerSearchQuery] = useState<string>('');
 
-  // Mobile-first responsive detection (< 768px) & bottom drawer tab
+  // Mobile-first responsive detection (< 768px)
   const [isMobile, setIsMobile] = useState<boolean>(() => {
     if (typeof window !== 'undefined') {
       return window.innerWidth < 768;
     }
     return false;
   });
-  const [mobileBottomTab, setMobileBottomTab] = useState<
-    'media' | 'text' | 'stickers' | 'effects' | 'transitions' | null
-  >(null);
 
   useEffect(() => {
     const handleResize = () => {
@@ -2118,7 +2130,11 @@ export default function App() {
         : [];
 
     if (payload.batchItems && payload.batchItems.length > 1) {
-      let cursorSec = startSec;
+      const trackCursors = new Map<number, number>();
+      const nextTrackCursor = (tIdx: number) => trackCursors.get(tIdx) ?? startSec;
+      const advanceTrackCursor = (tIdx: number, dur: number) => {
+        trackCursors.set(tIdx, Number((nextTrackCursor(tIdx) + dur).toFixed(3)));
+      };
       const batchClips: TimelineClip[] = [];
       const batchIds: string[] = [];
 
@@ -2128,6 +2144,7 @@ export default function App() {
           const rawDur = item.duration ?? defaultImageDuration;
           const dur = resolveMediaClipDuration(rawDur, defaultImageDuration);
           const trackToUse = item.mediaType === 'audio' ? 1 : targetTrackIndex;
+          const itemStart = Number(nextTrackCursor(trackToUse).toFixed(2));
           const isImageBatch =
             item.mediaKind === 'image' ||
             Boolean(item.mediaUrl?.startsWith('data:image')) ||
@@ -2147,7 +2164,7 @@ export default function App() {
             mediaKind: inferredKind,
             mediaCardId: itemMediaCardId,
             trackIndex: trackToUse,
-            startTime: Number(cursorSec.toFixed(2)),
+            startTime: itemStart,
             duration: dur,
             sourceDuration: isImageBatch ? undefined : dur,
             sourceIn: 0,
@@ -2165,7 +2182,7 @@ export default function App() {
             nativeAspectRatio: item.nativeAspectRatio,
             waveformPeaks: (item as TimelineDragPayload & { waveformPeaks?: number[] }).waveformPeaks,
           } as TimelineClip);
-          cursorSec += dur;
+          advanceTrackCursor(trackToUse, dur);
         } else if (item.kind === 'audio_sfx') {
           const sfxItem = HYDRATED_SFX_LIBRARY.find((s) => s.id === item.sfxPresetId);
           const wavUrl =
@@ -2173,13 +2190,15 @@ export default function App() {
             (sfxItem ? webAudioEngine.generateSfxWavBlobUrl(sfxItem.id) : undefined);
           const newId = `drop-batch-sfx-${Date.now()}-${idx}`;
           const dur = item.duration || 2.0;
+          const trackToUse = targetTrackIndex === 0 ? 1 : targetTrackIndex;
+          const itemStart = Number(nextTrackCursor(trackToUse).toFixed(2));
           batchIds.push(newId);
           batchClips.push({
             id: newId,
             name: `SFX_${item.name}.wav`,
             filePath: `audio/SFX_${item.name}.wav`,
-            trackIndex: targetTrackIndex === 0 ? 1 : targetTrackIndex,
-            startTime: Number(cursorSec.toFixed(2)),
+            trackIndex: trackToUse,
+            startTime: itemStart,
             duration: dur,
             sourceDuration: dur,
             sourceIn: 0,
@@ -2190,19 +2209,20 @@ export default function App() {
             colorHex: '#0284C7',
             mediaUrl: wavUrl,
           });
-          cursorSec += dur;
+          advanceTrackCursor(trackToUse, dur);
         } else if (item.kind === 'text') {
           const newId = `drop-batch-txt-${Date.now()}-${idx}`;
           const dur = item.duration || 4.0;
           const trackToUse =
             targetTrackIndex === 0 || targetTrackIndex === 1 ? 2 : targetTrackIndex;
+          const itemStart = Number(nextTrackCursor(trackToUse).toFixed(2));
           batchIds.push(newId);
           batchClips.push({
             id: newId,
             name: item.subtitleText || item.name,
             filePath: '',
             trackIndex: trackToUse,
-            startTime: Number(cursorSec.toFixed(2)),
+            startTime: itemStart,
             duration: dur,
             sourceIn: 0,
             speed: 1.0,
@@ -2215,12 +2235,13 @@ export default function App() {
             textStrokeColor: '#000000',
             colorHex: '#A45A49',
           });
-          cursorSec += dur;
+          advanceTrackCursor(trackToUse, dur);
         } else if (item.kind === 'sticker') {
           const newId = `drop-batch-stk-${Date.now()}-${idx}`;
           const dur = item.duration || 3.5;
           const trackToUse =
             targetTrackIndex === 0 || targetTrackIndex === 1 ? 2 : targetTrackIndex;
+          const itemStart = Number(nextTrackCursor(trackToUse).toFixed(2));
           const badgeMatch = findGraphicBadgeByIconOrText(item.stickerEmoji, item.name);
           batchIds.push(newId);
           batchClips.push({
@@ -2228,7 +2249,7 @@ export default function App() {
             name: item.name,
             filePath: '',
             trackIndex: trackToUse,
-            startTime: Number(cursorSec.toFixed(2)),
+            startTime: itemStart,
             duration: dur,
             sourceIn: 0,
             speed: 1.0,
@@ -2244,7 +2265,7 @@ export default function App() {
             textBgColor: badgeMatch?.badgeBg,
             colorHex: '#6D28D9',
           });
-          cursorSec += dur;
+          advanceTrackCursor(trackToUse, dur);
         }
       });
 
@@ -3046,6 +3067,7 @@ export default function App() {
     const inputType = (targetEl as HTMLInputElement | null)?.type?.toLowerCase();
     const isTextTypingInput =
       Boolean(targetEl?.isContentEditable) ||
+      Boolean(targetEl?.closest?.('[role="textbox"]')) ||
       tag === 'textarea' ||
       (tag === 'input' &&
         (inputType === 'text' ||
@@ -3053,18 +3075,37 @@ export default function App() {
           inputType === 'url' ||
           inputType === 'password' ||
           inputType === 'email' ||
+          inputType === 'tel' ||
           inputType === 'number'));
+
+    const hasModalOpen =
+      Boolean(document.querySelector('[role="dialog"]')) ||
+      Boolean(authModalView) ||
+      isExportModalOpen ||
+      isSettingsModalOpen ||
+      isSceneCutModalOpen ||
+      isMatrixModalOpen ||
+      isShortcutsModalOpen ||
+      isAiDirectorOpen;
+
+    const isCanvasZoomPanHover = Boolean(
+      typeof document !== 'undefined' &&
+        document.querySelector('[data-testid="preview-viewport-stage"][data-viewport-zoomed="true"]:hover')
+    );
 
     if (
       e.code === 'Space' &&
       !e.ctrlKey &&
       !e.metaKey &&
       !e.altKey &&
+      !hasModalOpen &&
+      !isCanvasZoomPanHover &&
       !isTextTypingInput &&
       tag !== 'select' &&
       inputType !== 'checkbox' &&
       inputType !== 'radio'
     ) {
+      if (e.defaultPrevented) return;
       if (e.repeat) return;
       e.preventDefault();
       if (
@@ -4808,6 +4849,20 @@ export default function App() {
         cleanedEntries.push(entry);
       }
 
+      let resolvedTargetBilingualCode = targetBilingualCode;
+      if (effectiveBilingual && srcLangBase === 'auto' && cleanedEntries.length > 0) {
+        const sampleText = cleanedEntries
+          .slice(0, 5)
+          .map((e) => e.cleanedText)
+          .join(' ');
+        const hasViChars = /[\u0102\u0103\u00C2\u00E2\u0110\u0111\u00CA\u00EA\u00D4\u00F4\u01A0\u01A1\u01AF\u01B0\u1EA0-\u1EF9]/.test(sampleText);
+        const hasCjkOrKo = /[\u3040-\u30FF\u4E00-\u9FFF\uAC00-\uD7AF]/.test(sampleText);
+        const detectedBase = hasViChars ? 'vi' : !hasCjkOrKo && /[a-zA-Z]{3,}/.test(sampleText) ? 'en' : '';
+        if (detectedBase && resolvedTargetBilingualCode.toLowerCase().split('-')[0] === detectedBase) {
+          resolvedTargetBilingualCode = detectedBase === 'vi' ? 'en' : 'vi';
+        }
+      }
+
       let translatedList: string[] = [];
       if (effectiveBilingual && cleanedEntries.length > 0) {
         const hasAllInline = cleanedEntries.every((e) =>
@@ -4823,20 +4878,27 @@ export default function App() {
           try {
             translatedList = await translateSubtitlesBatch(
               cleanedEntries.map((e) => e.cleanedText),
-              targetBilingualCode,
+              resolvedTargetBilingualCode,
               captionLanguage,
               (done, total) => {
                 const p = total > 0 ? Math.min(99, 96 + Math.round((done / total) * 3)) : 98;
                 setCaptionProgressPct(p);
                 setCaptionProgressText(`Đang dịch song ngữ (${done}/${total} câu)...`);
-              }
+              },
+              captionCtrl.signal
             );
-          } catch {
+          } catch (err) {
+            if (captionCtrl.signal.aborted || (err instanceof Error && err.message === 'CANCELLED_BY_USER')) {
+              return;
+            }
             translatedList = cleanedEntries.map(
               (e) => String(e.seg.translatedText || e.cleanedText).trim()
             );
           }
         }
+      }
+      if (captionCtrl.signal.aborted) {
+        return;
       }
 
       const BILINGUAL_TRACK_IDX = 6;
@@ -4917,7 +4979,7 @@ export default function App() {
               posY: -70,
               subtitleText: translated,
               fontSize: activeMode === 'lyrics' ? 20 : 17,
-              textColor: '#FFFFFF',
+              textColor: '#FFD95A',
               textStrokeColor: '#000000',
               colorHex: '#6E4135',
             } as TimelineClip;
@@ -5038,11 +5100,16 @@ export default function App() {
   };
 
   const batchTtsAbortRef = useRef<AbortController | null>(null);
+  const singleNoteTtsAbortRef = useRef<AbortController | null>(null);
 
   const handleStopBatchTts = () => {
     if (batchTtsAbortRef.current) {
       batchTtsAbortRef.current.abort();
       batchTtsAbortRef.current = null;
+    }
+    if (singleNoteTtsAbortRef.current) {
+      singleNoteTtsAbortRef.current.abort();
+      singleNoteTtsAbortRef.current = null;
     }
     try {
       window.speechSynthesis?.cancel();
@@ -5094,9 +5161,15 @@ export default function App() {
           const sub = selectedSubClips[curIdx];
           const text = sub.subtitleText!.trim();
           try {
+            const cueLang =
+              ttsSourceTrack === 'bilingual'
+                ? detectCueTtsLanguage(text).shortLang
+                : ttsLang === 'auto'
+                ? detectCueTtsLanguage(text).shortLang
+                : ttsLang;
             const synth = await synthesizeCaptionToAudioClip(
               text,
-              ttsLang,
+              cueLang,
               ttsPresetId,
               abortController.signal
             );
@@ -5198,17 +5271,12 @@ export default function App() {
         .filter((c) => c.id.startsWith('tts-aud-') && c.mediaUrl)
         .map((c) => c.mediaUrl);
 
+      if (batchTtsAbortRef.current !== abortController) {
+        return;
+      }
+
       if (abortController.signal.aborted) {
-        if (createdAudioClips.length > 0) {
-          if (usedExtraTracks.size > 0) ensureTracksForClips(createdAudioClips);
-          const newUrls = createdAudioClips.map((c) => c.mediaUrl);
-          revokeDetachedBlobUrls(oldTtsUrls, newUrls);
-          commitClips((prev) => [
-            ...prev.filter((c) => !c.id.startsWith('tts-aud-')),
-            ...createdAudioClips,
-          ]);
-        }
-        showToast(`Đã dừng tạo giọng nói (${createdAudioClips.length} đoạn đã giữ lại).`);
+        showToast('Đã dừng quá trình tạo giọng nói AI.');
         return;
       }
 
@@ -5528,6 +5596,11 @@ export default function App() {
   const handleInsertSingleNoteTtsAudio = async (sub: TimelineClip) => {
     const cleanText = (sub.subtitleText || sub.name || '').trim();
     if (!cleanText) return;
+    if (singleNoteTtsAbortRef.current) {
+      singleNoteTtsAbortRef.current.abort();
+    }
+    const noteAbort = new AbortController();
+    singleNoteTtsAbortRef.current = noteAbort;
     const insertStartSec = Number(Math.max(0, playheadSecRef.current).toFixed(2));
     setInsertingAudioNoteId(sub.id);
     try {
@@ -5535,8 +5608,12 @@ export default function App() {
       const { mediaUrl, duration, sourceDuration, sourceIn, waveformPeaks, speed } = await synthesizeCaptionToAudioClip(
         cleanText,
         detected.shortLang,
-        ttsPresetId
+        ttsPresetId,
+        noteAbort.signal
       );
+      if (noteAbort.signal.aborted || singleNoteTtsAbortRef.current !== noteAbort) {
+        return;
+      }
 
       const currentClips = clipsRef.current;
       const audioTrackIndices = timelineTracks
@@ -5592,12 +5669,18 @@ export default function App() {
           : `Đã chèn giọng đọc TTS tại ${insertStartSec.toFixed(2)}s trên rãnh Âm thanh!`
       );
     } catch (err) {
+      if (noteAbort.signal.aborted || (err instanceof DOMException && err.name === 'AbortError')) {
+        return;
+      }
       showToast(
         language === 'en'
           ? `TTS insert error: ${err instanceof Error ? err.message : String(err)}`
           : `Lỗi tạo audio TTS: ${err instanceof Error ? err.message : String(err)}`
       );
     } finally {
+      if (singleNoteTtsAbortRef.current === noteAbort) {
+        singleNoteTtsAbortRef.current = null;
+      }
       setInsertingAudioNoteId((curr) => (curr === sub.id ? null : curr));
     }
   };
@@ -6188,7 +6271,7 @@ export default function App() {
       { id: 'stock-10', name: 'GreenScreen_Explosion_Meme.mp4', dur: 2.8, color: '#EA580C', folder: 'library', tag: 'Phông xanh' },
       { id: 'stock-11', name: 'Paper_Rip_StopMotion_Intro.mp4', dur: 3.2, color: '#64748B', folder: 'library', tag: 'Intro' },
       // Brand Assets (Tài sản thương hiệu)
-      { id: 'brand-0', name: 'TDO_Cut_Watermark_Corner.png', dur: 5.0, color: '#0D9488', folder: 'brand', tag: 'Logo Kênh' },
+      { id: 'brand-0', name: 'TDOCUT_Watermark_Corner.png', dur: 5.0, color: '#0D9488', folder: 'brand', tag: 'Logo Kênh' },
       { id: 'brand-1', name: 'Brand_Intro_Stinger_Pro.mp4', dur: 3.5, color: '#0284C7', folder: 'brand', tag: 'Intro Kênh' },
       {
         id: 'brand-2',
@@ -6199,7 +6282,7 @@ export default function App() {
         tag: 'Lower Third',
         motifConfig: {
           presetId: 'lower_third',
-          title: '@TDO_CUT_CREATOR',
+          title: '@TDOCUT_CREATOR',
           subtitle: 'Subscribe · Like · Follow',
           accentColor: '#7C3AED',
           position: 'bottom',
@@ -7657,22 +7740,24 @@ export default function App() {
                   onClick={() => {
                     if (activeProjectId && projectName.trim()) {
                       const currentDur = totalTimelineDuration;
+                      const existingProj = subProjects.find((p) => p.id === activeProjectId);
+                      const nowIso = new Date().toISOString();
                       const snapshot: StoredProject = {
                         id: activeProjectId,
                         name: projectName,
-                        createdAt: new Date().toISOString(),
-                        updatedAt: new Date().toISOString(),
+                        createdAt: existingProj?.createdAt || nowIso,
+                        updatedAt: nowIso,
                         aspectRatio,
                         durationSec: currentDur,
                         clips,
-                        metadata: { markers },
+                        metadata: { ...(existingProj?.metadata || {}), markers },
                         version: 1,
                       };
                       void saveProject(snapshot).then(() => refreshStorageStats()).catch(() => {});
                       setSubProjects((prev) =>
                         prev.map((p) =>
                           p.id === activeProjectId
-                            ? { ...p, name: projectName, aspectRatio, clips, durationSec: currentDur }
+                            ? { ...p, name: projectName, aspectRatio, clips, durationSec: currentDur, updatedAt: nowIso }
                             : p
                         )
                       );
@@ -7923,6 +8008,7 @@ export default function App() {
           projects={subProjects}
           activeProjectName={projectName}
           isAuthenticated={Boolean(currentAuthUser)}
+          isAdmin={isAdminAccountEmail(currentAuthUser?.email)}
           onRequireAuth={() => openAuthView('login')}
           authNavbarNode={
             <StudioAuthNavbarControl
@@ -8155,17 +8241,17 @@ export default function App() {
               openAuthView('login');
               return;
             }
-            const copy = await duplicateDbProject(id, language === 'en' ? 'Copy' : 'Bản sao');
-            if (!copy) return;
-            const uniqueCopyName = generateUniqueProjectName(
-              subProjects.map((p) => p.name),
-              copy.name,
-              language
-            );
-            const finalCopy = uniqueCopyName !== copy.name ? { ...copy, name: uniqueCopyName } : copy;
-            if (uniqueCopyName !== copy.name) {
-              await saveProject(finalCopy).catch(() => {});
-            }
+            const sourceProj = subProjects.find((p) => p.id === id);
+            const copySuffix = language === 'en' ? 'Copy' : 'Bản sao';
+            const suggestedCopyName = sourceProj
+              ? generateUniqueProjectName(
+                  subProjects.map((p) => p.name),
+                  `${sourceProj.name} (${copySuffix})`,
+                  language
+                )
+              : undefined;
+            const finalCopy = await duplicateDbProject(id, copySuffix, suggestedCopyName);
+            if (!finalCopy) return;
             setSubProjects((prev) => [finalCopy, ...prev]);
             void refreshStorageStats();
             showToast(
@@ -8265,8 +8351,8 @@ export default function App() {
                 const newId = `txt-tts-${Date.now()}`;
                 const starterText =
                   language === 'en'
-                    ? 'Welcome to TDO-CUT Studio!'
-                    : 'Chào mừng bạn đến với TDO-CUT Studio!';
+                    ? 'Welcome to TDOCUT Studio!'
+                    : 'Chào mừng bạn đến với TDOCUT Studio!';
                 commitClips((prev) => [
                   ...prev,
                   {
@@ -9579,7 +9665,7 @@ export default function App() {
                             type="text"
                             value={searchQuery}
                             onChange={(e) => setSearchQuery(e.target.value)}
-                            placeholder="Tìm kiếm tệp phư..."
+                            placeholder={language === 'en' ? 'Search media files...' : 'Tìm kiếm tệp phương tiện...'}
                             aria-label="Tìm kiếm tệp phương tiện"
                             className={`w-full pl-6 pr-2 py-1 text-[11px] rounded border ${
                               themeMode === 'light'
@@ -10757,6 +10843,7 @@ export default function App() {
                                   <button
                                     key={st.id}
                                     type="button"
+                                    data-keep-dark="true"
                                     onClick={() => applyOrCreateTextPatch(st.patch, st.sampleText)}
                                     className="p-1.5 rounded border border-[#2C2F3D] hover:border-[#00CAE0] bg-[#121319] text-center cursor-pointer transition-colors"
                                   >
@@ -11986,18 +12073,29 @@ export default function App() {
                             <button
                               key={preset.name}
                               type="button"
+                              data-keep-dark="true"
                               onClick={() => {
                                 commitClips((prev) =>
-                                  prev.map((c) =>
-                                    c.trackIndex === 2 || Boolean(c.subtitleText)
-                                      ? {
-                                          ...c,
-                                          textColor: preset.color,
-                                          textStrokeColor: preset.stroke,
-                                          fontSize: preset.size,
-                                        }
-                                      : c
-                                  )
+                                  prev.map((c) => {
+                                    if (c.trackIndex === 2) {
+                                      return {
+                                        ...c,
+                                        textColor: preset.color,
+                                        textStrokeColor: preset.stroke,
+                                        fontSize: preset.size,
+                                      };
+                                    }
+                                    if (c.trackIndex === 6 || Boolean(c.subtitleText)) {
+                                      const isBilingualTrack = c.trackIndex === 6;
+                                      return {
+                                        ...c,
+                                        textColor: isBilingualTrack ? '#FFD95A' : preset.color,
+                                        textStrokeColor: preset.stroke,
+                                        fontSize: isBilingualTrack ? Math.max(15, Math.round(preset.size * 0.68)) : preset.size,
+                                      };
+                                    }
+                                    return c;
+                                  })
                                 );
                                 /* toast removed */
                               }}
@@ -15548,7 +15646,9 @@ export default function App() {
                                       style={{ backgroundColor: col.hex }}
                                       className={`relative w-5 h-5 rounded-full cursor-pointer ${
                                         activeHslColor === col.id
-                                          ? 'ring-2 ring-white scale-110'
+                                          ? themeMode === 'light'
+                                            ? 'ring-2 ring-[#0F172A] ring-offset-1 scale-110'
+                                            : 'ring-2 ring-white scale-110'
                                           : 'opacity-75 hover:opacity-100'
                                       }`}
                                     >
@@ -15674,7 +15774,7 @@ export default function App() {
                                   Đặt lại
                                 </button>
                               </div>
-                              <div className="flex items-center justify-center bg-[#0B0C10] border border-[#252732] rounded p-2">
+                              <div data-keep-dark="true" className="flex items-center justify-center bg-[#0B0C10] border border-[#252732] rounded p-2">
                                 <svg width={120} height={120} viewBox="0 0 120 120" className="overflow-visible select-none">
                                   {[30, 60, 90].map((g) => (
                                     <g key={g}>
@@ -15927,7 +16027,10 @@ export default function App() {
               ) : (
                 <button
                   type="button"
-                  onClick={() => setMobileBottomTab('text')}
+                  onClick={() => {
+                    setTopLeftCategory('text');
+                    setTextSubTab('basic');
+                  }}
                   title="Thêm chữ nhanh"
                   className={`flex items-center gap-1 px-2 py-1 rounded border text-[11px] font-semibold cursor-pointer transition-all ${
                     themeMode === 'light'
@@ -16683,404 +16786,6 @@ export default function App() {
               themeMode={themeMode}
             />
           </div>
-
-          {/* MOBILE BOTTOM TAB NAVIGATION BAR (< md) */}
-          <nav
-            aria-label="Điều hướng nhanh trên điện thoại"
-            className={`flex md:hidden items-center justify-around px-1 py-1.5 border-t shrink-0 z-30 select-none ${
-              themeMode === 'light'
-                ? 'bg-[#FFFFFF] border-[#E2E8F0] text-[#0F172A]'
-                : 'bg-[#131418] border-[#24262E] text-[#D1D5DB]'
-            }`}
-          >
-            {(
-              [
-                { id: 'media', label: language === 'en' ? 'Media' : 'Phương tiện', icon: Film },
-                { id: 'text', label: language === 'en' ? 'Text' : 'Văn bản', icon: Type },
-                { id: 'stickers', label: language === 'en' ? 'Stickers' : 'Nhãn dán', icon: Smile },
-                { id: 'effects', label: language === 'en' ? 'Effects' : 'Hiệu ứng', icon: Sparkles },
-                { id: 'transitions', label: language === 'en' ? 'Transitions' : 'Chuyển cảnh', icon: ArrowRightLeft },
-              ] as const
-            ).map((tab) => {
-              const TabIcon = tab.icon;
-              const isActive = mobileBottomTab === tab.id;
-              return (
-                <button
-                  key={tab.id}
-                  type="button"
-                  onClick={() => {
-                    setMobileBottomTab((prev) => (prev === tab.id ? null : tab.id));
-                  }}
-                  className={`flex flex-col items-center justify-center py-1 px-2 rounded-lg transition-all cursor-pointer min-w-[52px] ${
-                    isActive
-                      ? 'text-[#00CAE0] bg-[#00CAE0]/15 font-bold'
-                      : 'hover:text-[#00CAE0]'
-                  }`}
-                >
-                  <TabIcon className="w-4 h-4 mb-0.5" />
-                  <span className="text-[10px] leading-tight font-medium">{tab.label}</span>
-                </button>
-              );
-            })}
-
-            {/* Mobile Xuất (Export) Button */}
-            <button
-              type="button"
-              onClick={() => setIsExportModalOpen(true)}
-              className="flex flex-col items-center justify-center py-1 px-2.5 rounded-lg bg-[#00CAE0] hover:bg-[#00D8EE] active:bg-[#00B8CE] text-[#071013] font-bold shadow-xs cursor-pointer active:scale-95 transition-transform"
-            >
-              <Upload className="w-4 h-4 mb-0.5" />
-              <span className="text-[10px] leading-tight">{language === 'en' ? 'Export' : 'Xuất'}</span>
-            </button>
-          </nav>
-
-          {/* MOBILE RESOURCE BOTTOM SHEET DRAWER (< md) */}
-          {mobileBottomTab && (
-            <div className="fixed inset-0 z-50 md:hidden flex flex-col justify-end">
-              <div
-                className="absolute inset-0 bg-black/60 backdrop-blur-xs animate-in fade-in"
-                onClick={() => setMobileBottomTab(null)}
-              />
-              <div
-                className={`relative z-10 w-full h-[60vh] max-h-[85vh] rounded-t-2xl border-t shadow-2xl flex flex-col overflow-hidden animate-in slide-in-from-bottom duration-200 ${
-                  themeMode === 'light'
-                    ? 'bg-[#FFFFFF] border-[#CBD5E1] text-[#0F172A]'
-                    : 'bg-[#181920] border-[#2E313C] text-white'
-                }`}
-              >
-                {/* Drawer Header */}
-                <div className="flex items-center justify-between px-4 py-2.5 border-b border-inherit shrink-0">
-                  <div className="flex items-center gap-2 font-bold text-sm">
-                    {mobileBottomTab === 'media' && <Film className="w-4 h-4 text-[#00CAE0]" />}
-                    {mobileBottomTab === 'text' && <Type className="w-4 h-4 text-[#00CAE0]" />}
-                    {mobileBottomTab === 'stickers' && <Smile className="w-4 h-4 text-[#00CAE0]" />}
-                    {mobileBottomTab === 'effects' && <Sparkles className="w-4 h-4 text-[#00CAE0]" />}
-                    {mobileBottomTab === 'transitions' && <ArrowRightLeft className="w-4 h-4 text-[#00CAE0]" />}
-                    <span>
-                      {mobileBottomTab === 'media' && (language === 'en' ? 'Media Library' : 'Thư viện Phương tiện')}
-                      {mobileBottomTab === 'text' && (language === 'en' ? 'Add Text & Subtitles' : 'Thêm Văn bản & Phụ đề')}
-                      {mobileBottomTab === 'stickers' && (language === 'en' ? 'Stickers & Emojis' : 'Kho Nhãn dán & Biểu tượng')}
-                      {mobileBottomTab === 'effects' && (language === 'en' ? 'Visual Effects' : 'Kho Hiệu ứng Video')}
-                      {mobileBottomTab === 'transitions' && (language === 'en' ? 'Transitions' : 'Kho Chuyển tiếp')}
-                    </span>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setMobileBottomTab(null)}
-                    className="p-1 rounded-full bg-black/10 dark:bg-white/10 hover:bg-black/20 text-current cursor-pointer"
-                  >
-                    <X className="w-4 h-4" />
-                  </button>
-                </div>
-
-                {/* Drawer Content */}
-                <div className="flex-1 overflow-y-auto p-3">
-                  {/* TAB 1: MEDIA */}
-                  {mobileBottomTab === 'media' && (
-                    <div className="space-y-3">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          mediaInputRef.current?.click();
-                          setMobileBottomTab(null);
-                        }}
-                        className="w-full py-2.5 px-3 bg-[#00CAE0] hover:bg-[#00D8EE] active:bg-[#00B8CE] text-[#071013] font-bold rounded-lg flex items-center justify-center gap-2 text-xs cursor-pointer shadow-xs active:scale-98 transition-transform"
-                      >
-                        <Upload className="w-4 h-4" />
-                        <span>{language === 'en' ? 'Upload Media from Device' : 'Tải lên Tệp từ Thiết bị / Điện thoại'}</span>
-                      </button>
-
-                      <div className="text-[11px] font-semibold text-[#9CA3AF] uppercase tracking-wider">
-                        {language === 'en' ? 'Project Media Clips' : 'Tệp trong dự án'} ({filteredMediaCards.length})
-                      </div>
-
-                      {filteredMediaCards.length === 0 ? (
-                        <div className="p-6 text-center text-xs text-[#9CA3AF] border border-dashed border-[#343440] rounded-lg">
-                          Chưa có tệp phương tiện nào. Bấm nút phía trên để tải lên!
-                        </div>
-                      ) : (
-                        <div className="grid grid-cols-2 gap-2.5">
-                          {filteredMediaCards.map((card) => (
-                            <div
-                              key={card.id}
-                              onClick={() => {
-                                handlePushCardToTimeline(card);
-                                setMobileBottomTab(null);
-                              }}
-                              className={`p-2.5 rounded-lg border hover:border-[#00CAE0] cursor-pointer flex flex-col gap-1 active:scale-98 transition-all ${
-                                themeMode === 'light'
-                                  ? 'bg-[#F8FAFC] hover:bg-[#F1F5F9] border-[#CBD5E1]'
-                                  : 'bg-[#14151A] hover:bg-[#1E2028] border-[#2D303B]'
-                              }`}
-                            >
-                              <div className={`h-16 rounded flex items-center justify-center text-xs ${
-                                themeMode === 'light' ? 'bg-[#EDF2F7] text-[#64748B]' : 'bg-[#22242C] text-[#A1A1AA]'
-                              }`}>
-                                <Video className="w-6 h-6 text-[#00CAE0]" />
-                              </div>
-                              <span className={`text-xs font-semibold truncate ${
-                                themeMode === 'light' ? 'text-[#0F172A]' : 'text-white'
-                              }`}>{card.name}</span>
-                              <span className={`text-[10px] ${
-                                themeMode === 'light' ? 'text-[#64748B]' : 'text-[#A1A1AA]'
-                              }`}>{card.timeLabel || `${card.duration.toFixed(1)}s`}</span>
-                            </div>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-                  )}
-
-                  {/* TAB 2: TEXT */}
-                  {mobileBottomTab === 'text' && (
-                    <div className="space-y-3">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const newId = `txt-${Date.now()}`;
-                          const defaultTxt = language === 'en' ? 'Enter your text here' : 'Nhập chữ của bạn tại đây';
-                          commitClips((prev) => [
-                            ...prev,
-                            {
-                              id: newId,
-                              name: defaultTxt,
-                              filePath: '',
-                              trackIndex: 2,
-                              startTime: Number(playheadSec.toFixed(2)),
-                              duration: 3.5,
-                              sourceIn: 0,
-                              speed: 1.0,
-                              volume: 100,
-                              flipH: false,
-                              cropRatio: 1.0,
-                              subtitleText: defaultTxt,
-                              fontSize: resolveDefaultTextFontSizeByAspectRatio(aspectRatio),
-                              textColor: '#FFFFFF',
-                              textStrokeColor: '#000000',
-                              colorHex: '#A45A49',
-                            },
-                          ]);
-                          setSelectedClipId(newId);
-                          /* toast removed */
-                          setMobileBottomTab(null);
-                        }}
-                        className="w-full py-2.5 px-3 bg-[#00CAE0] hover:bg-[#00D8EE] active:bg-[#00B8CE] text-[#071013] font-bold rounded-lg flex items-center justify-center gap-2 text-xs cursor-pointer shadow-xs active:scale-98 transition-transform"
-                      >
-                        <Plus className="w-4 h-4" />
-                        <span>{language === 'en' ? '+ Add Default Text' : '+ Thêm Văn bản Mặc định'}</span>
-                      </button>
-
-                      <div className="text-[11px] font-semibold text-[#9CA3AF] uppercase tracking-wider">
-                        {language === 'en' ? 'Preset Text Templates' : 'Mẫu chữ có sẵn'}
-                      </div>
-
-                      <div className="grid grid-cols-2 gap-2">
-                        {[
-                          { label: 'Tiêu đề lớn (Title)', text: 'TIÊU ĐỀ NỔI BẬT', size: 38, col: '#FACC15' },
-                          { label: 'Phụ đề ngắn', text: 'Nhập nội dung phụ đề...', size: 24, col: '#FFFFFF' },
-                          { label: 'Chữ Neon Cyberpunk', text: 'CYBERPUNK 2077', size: 34, col: '#22D3EE' },
-                          { label: 'Chữ 3D Kim loại', text: 'SUPER SALE 50%', size: 34, col: '#FDE047' },
-                          { label: 'Thông báo Đỏ', text: '🔴 HOT TRENDING', size: 28, col: '#EF4444' },
-                          { label: 'Hashtag Xanh', text: '#TDO_CUT #VIRAL', size: 28, col: '#00CAE0' },
-                        ].map((tpl, i) => (
-                          <button
-                            key={i}
-                            type="button"
-                            onClick={() => {
-                              const newId = `txt-tpl-${Date.now()}`;
-                              commitClips((prev) => [
-                                ...prev,
-                                {
-                                  id: newId,
-                                  name: tpl.label,
-                                  filePath: '',
-                                  trackIndex: 2,
-                                  startTime: Number(playheadSec.toFixed(2)),
-                                  duration: 4.0,
-                                  sourceIn: 0,
-                                  speed: 1.0,
-                                  volume: 100,
-                                  flipH: false,
-                                  cropRatio: 1.0,
-                                  subtitleText: tpl.text,
-                                  fontSize: tpl.size,
-                                  textColor: tpl.col,
-                                  textStrokeColor: '#000000',
-                                  colorHex: '#A45A49',
-                                },
-                              ]);
-                              setSelectedClipId(newId);
-                              /* toast removed */
-                              setMobileBottomTab(null);
-                            }}
-                            className={`p-3 rounded-lg border hover:border-[#00CAE0] text-left cursor-pointer flex flex-col gap-1 active:scale-98 transition-all ${
-                              themeMode === 'light'
-                                ? 'bg-[#F8FAFC] hover:bg-[#F1F5F9] border-[#CBD5E1]'
-                                : 'bg-[#14151A] hover:bg-[#1E2028] border-[#2D303B]'
-                            }`}
-                          >
-                            <span className={`text-[10px] font-medium ${
-                              themeMode === 'light' ? 'text-[#64748B]' : 'text-[#9CA3AF]'
-                            }`}>{tpl.label}</span>
-                            <span className="text-xs font-bold truncate" style={{ color: tpl.col }}>{tpl.text}</span>
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-
-                  {/* TAB 3: STICKERS */}
-                  {mobileBottomTab === 'stickers' && (
-                    <div className="space-y-3">
-                      <input
-                        type="text"
-                        value={stickerSearchQuery}
-                        onChange={(e) => setStickerSearchQuery(e.target.value)}
-                        placeholder={language === 'en' ? 'Search stickers & flags...' : 'Tìm kiếm nhãn dán, cờ...'}
-                        className={`w-full px-3 py-2 rounded-lg text-xs border ${
-                          themeMode === 'light'
-                            ? 'bg-[#F8FAFC] border-[#CBD5E1] text-[#0F172A] placeholder-[#94A3B8]'
-                            : 'bg-[#121216] border-[#2D303C] text-white placeholder-[#71717A]'
-                        }`}
-                      />
-
-                      <div className="flex items-center gap-1.5 overflow-x-auto pb-1 no-scrollbar">
-                        {[
-                          { id: 'all', label: 'Tất cả' },
-                          { id: 'cta', label: '🔔 CTA & Viral' },
-                          { id: 'faces', label: '😀 Biểu cảm' },
-                          { id: 'flags', label: '🇻🇳 Cờ thế giới' },
-                        ].map((cat) => (
-                          <button
-                            key={cat.id}
-                            type="button"
-                            onClick={() => setSubCategoryFilter(cat.id)}
-                            className={`px-3 py-1 rounded-full text-xs font-medium whitespace-nowrap cursor-pointer transition-all ${
-                              subCategoryFilter === cat.id
-                                ? 'bg-[#00CAE0] text-black font-bold'
-                                : themeMode === 'light'
-                                ? 'bg-[#F1F5F9] text-[#475569] hover:text-[#0F172A]'
-                                : 'bg-[#22242C] text-[#D1D5DB] hover:text-white'
-                            }`}
-                          >
-                            {cat.label}
-                          </button>
-                        ))}
-                      </div>
-
-                      <div className="grid grid-cols-4 gap-2 pb-4">
-                        {STICKER_CATALOG_ITEMS.filter((stk) => {
-                          if (stk.id === 'none') return false;
-                          const matchesCat = subCategoryFilter === 'all' || stk.cat === subCategoryFilter;
-                          const matchesQuery =
-                            !stickerSearchQuery.trim() ||
-                            stk.label.toLowerCase().includes(stickerSearchQuery.trim().toLowerCase()) ||
-                            (stk.labelEn || '').toLowerCase().includes(stickerSearchQuery.trim().toLowerCase());
-                          return matchesCat && matchesQuery;
-                        })
-                          .slice(0, 60)
-                          .map((stk) => (
-                            <button
-                              key={stk.uid}
-                              type="button"
-                              onClick={() => {
-                                handlePushResourceIdsToTimeline([stk.uid], 3, playheadSec);
-                                /* toast removed */
-                                setMobileBottomTab(null);
-                              }}
-                              className={`p-2 rounded-lg border hover:border-[#00CAE0] flex flex-col items-center justify-center gap-1 active:scale-95 transition-all cursor-pointer ${
-                                themeMode === 'light'
-                                  ? 'bg-[#F8FAFC] hover:bg-[#F1F5F9] border-[#CBD5E1]'
-                                  : 'bg-[#14151A] hover:bg-[#1E2028] border-[#2D303B]'
-                              }`}
-                            >
-                              <span className="text-2xl leading-none">{stk.icon}</span>
-                              <span className={`text-[10px] truncate w-full text-center ${
-                                themeMode === 'light' ? 'text-[#475569]' : 'text-[#A1A1AA]'
-                              }`}>{stk.label}</span>
-                            </button>
-                          ))}
-                      </div>
-                    </div>
-                  )}
-
-                  {/* TAB 4: EFFECTS */}
-                  {mobileBottomTab === 'effects' && (
-                    <div className="space-y-3">
-                      <div className="text-[11px] font-semibold text-[#9CA3AF] uppercase tracking-wider">
-                        {language === 'en' ? 'Visual Effects Catalog' : 'Kho Hiệu ứng Video & Cơ thể'}
-                      </div>
-                      <div className="grid grid-cols-3 gap-2 pb-4">
-                        {VISUAL_EFFECT_CATALOG_ITEMS.slice(0, 27).map((fx) => (
-                          <button
-                            key={fx.uid}
-                            type="button"
-                            onClick={() => {
-                              handlePushResourceIdsToTimeline([fx.uid], 0, playheadSec);
-                              /* toast removed */
-                              setMobileBottomTab(null);
-                            }}
-                            className={`p-2.5 rounded-lg border hover:border-[#00CAE0] flex flex-col items-center justify-center gap-1.5 active:scale-95 transition-all cursor-pointer text-center ${
-                              themeMode === 'light'
-                                ? 'bg-[#F8FAFC] hover:bg-[#F1F5F9] border-[#CBD5E1]'
-                                : 'bg-[#14151A] hover:bg-[#1E2028] border-[#2D303B]'
-                            }`}
-                          >
-                            <Sparkles className="w-5 h-5 text-[#00CAE0]" />
-                            <span className={`text-xs font-semibold truncate w-full ${
-                              themeMode === 'light' ? 'text-[#0F172A]' : 'text-white'
-                            }`}>{fx.label}</span>
-                            <span className={`text-[9px] truncate w-full ${
-                              themeMode === 'light' ? 'text-[#64748B]' : 'text-[#A1A1AA]'
-                            }`}>{fx.badge}</span>
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-
-                  {/* TAB 5: TRANSITIONS */}
-                  {mobileBottomTab === 'transitions' && (
-                    <div className="space-y-3">
-                      <div className="text-[11px] font-semibold text-[#9CA3AF] uppercase tracking-wider">
-                        {language === 'en' ? 'Transitions' : 'Chuyển cảnh thông dụng'}
-                      </div>
-                      <div className="grid grid-cols-2 gap-2 pb-4">
-                        {[
-                          { id: 'crossfade', name: 'Hòa tan (Crossfade)' },
-                          { id: 'wipe_left', name: 'Gạt sang trái (Wipe)' },
-                          { id: 'wipe_right', name: 'Gạt sang phải' },
-                          { id: 'slide_left', name: 'Trượt trái (Slide)' },
-                          { id: 'zoom_in', name: 'Phóng to (Zoom In)' },
-                          { id: 'fade_black', name: 'Mờ đen (Fade to Black)' },
-                        ].map((tr) => (
-                          <button
-                            key={tr.id}
-                            type="button"
-                            onClick={() => {
-                              handlePushResourceIdsToTimeline([`trans-${tr.id}`], 0, playheadSec);
-                              /* toast removed */
-                              setMobileBottomTab(null);
-                            }}
-                            className={`p-3 rounded-lg border hover:border-[#00CAE0] flex items-center gap-2 active:scale-95 transition-all cursor-pointer text-left ${
-                              themeMode === 'light'
-                                ? 'bg-[#F8FAFC] hover:bg-[#F1F5F9] border-[#CBD5E1]'
-                                : 'bg-[#14151A] hover:bg-[#1E2028] border-[#2D303B]'
-                            }`}
-                          >
-                            <ArrowRightLeft className="w-4 h-4 text-[#00CAE0] shrink-0" />
-                            <span className={`text-xs font-semibold truncate ${
-                              themeMode === 'light' ? 'text-[#0F172A]' : 'text-white'
-                            }`}>{tr.name}</span>
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-                </div>
-              </div>
-            </div>
-          )}
         </main>
         {renderAiDirectorPanel()}
         </div>
@@ -17152,6 +16857,7 @@ export default function App() {
         isOpen={isShortcutsModalOpen}
         onClose={() => setIsShortcutsModalOpen(false)}
         language={language}
+        themeMode={themeMode}
       />
 
       {/* SYSTEM SETTINGS MODAL */}

@@ -2258,7 +2258,8 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
               }`}
             >
               <Bot className="w-3.5 h-3.5 shrink-0" />
-              <span>TDOCUT AI</span>
+              <span className="hidden sm:inline">TDOCUT AI</span>
+              <span className="sm:hidden">AI</span>
             </button>
           )}
           <button
@@ -2534,7 +2535,11 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                 }
               }}
               title="Nhảy tới Cờ tiếp theo"
-              className="px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-500/40 text-amber-400 font-mono text-[10px] font-bold cursor-pointer"
+              className={`relative px-2 py-0.5 rounded border font-mono text-[10px] font-bold cursor-pointer after:absolute after:-inset-2 after:content-[''] ${
+                isLight
+                  ? 'bg-[#ECFEFF] border-[#67E8F9] text-[#0E7490]'
+                  : 'bg-[#00CAE0]/15 border-[#00CAE0]/40 text-[#00CAE0]'
+              }`}
             >
               ⚑{markers.length}
             </button>
@@ -2548,7 +2553,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
             }}
             disabled={historyPastLength === 0}
             aria-label="Hoàn tác"
-            className={`p-1.5 rounded-md cursor-pointer transition-colors disabled:opacity-30 disabled:pointer-events-none ${
+            className={`relative p-2 rounded-md cursor-pointer transition-colors disabled:opacity-30 disabled:pointer-events-none after:absolute after:-inset-1.5 after:content-[''] ${
               isLight ? 'hover:bg-gray-100 text-[#0F172A]' : 'hover:bg-white/10 text-white'
             }`}
           >
@@ -2563,7 +2568,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
             }}
             disabled={historyFutureLength === 0}
             aria-label="Làm lại"
-            className={`p-1.5 rounded-md cursor-pointer transition-colors disabled:opacity-30 disabled:pointer-events-none ${
+            className={`relative p-2 rounded-md cursor-pointer transition-colors disabled:opacity-30 disabled:pointer-events-none after:absolute after:-inset-1.5 after:content-[''] ${
               isLight ? 'hover:bg-gray-100 text-[#0F172A]' : 'hover:bg-white/10 text-white'
             }`}
           >
@@ -3595,7 +3600,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                     aria-label={isEn ? 'Add another sticker' : 'Thêm nhãn dán khác'}
                     className="flex flex-col items-center justify-center px-2.5 py-1 min-w-[52px] cursor-pointer active:scale-95 transition-transform"
                   >
-                    <div className="w-7 h-7 rounded-lg bg-[#A855F7]/20 border border-[#A855F7]/50 flex items-center justify-center mb-0.5 text-[#C084FC]">
+                    <div className={`w-7 h-7 rounded-lg border flex items-center justify-center mb-0.5 ${subDockTileAccentCls}`}>
                       <Smile className="w-4 h-4" />
                     </div>
                     <span className="text-[9.5px] font-medium whitespace-nowrap">Thêm nhãn</span>
@@ -4239,6 +4244,8 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                       className={`relative w-full aspect-square rounded-xl overflow-hidden shadow-sm border-2 transition-all ${
                         isSelected
                           ? 'border-[#00CAE0] ring-4 ring-[#00CAE0]/40 scale-105'
+                          : isLight
+                          ? 'border-[#CBD5E1]'
                           : 'border-white/10'
                       }`}
                     >
@@ -4670,7 +4677,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
             }}
           />
           <div
-            className={`relative z-10 w-full h-[55vh] max-h-[85vh] rounded-t-3xl border-t shadow-2xl flex flex-col overflow-hidden animate-in slide-in-from-bottom duration-200 ${
+            className={`relative z-10 w-full h-[66vh] max-h-[85vh] rounded-t-3xl border-t shadow-2xl flex flex-col overflow-hidden animate-in slide-in-from-bottom duration-200 ${
               isLight ? 'bg-white border-[#CBD5E1] text-[#0F172A]' : 'bg-[#161720] border-[#2C2E3C] text-white'
             }`}
           >
@@ -6296,6 +6303,8 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                       className={`relative w-full aspect-square rounded-xl overflow-hidden border-2 transition-all ${
                         isSelectedFx
                           ? 'border-[#00CAE0] ring-2 ring-[#00CAE0]/40 scale-105'
+                          : isLight
+                          ? 'border-[#CBD5E1]'
                           : 'border-white/10'
                       }`}
                     >
@@ -6390,6 +6399,8 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                       className={`w-full aspect-square rounded-xl overflow-hidden shadow-sm border-2 transition-all ${
                         isSelectedFilter
                           ? 'border-[#00CAE0] ring-2 ring-[#00CAE0]/40 scale-[1.03]'
+                          : isLight
+                          ? 'border-[#CBD5E1]'
                           : 'border-white/10'
                       }`}
                     >

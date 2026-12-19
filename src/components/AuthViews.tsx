@@ -430,6 +430,7 @@ export const AuthScreenModal: React.FC<AuthScreenModalProps> = ({
     Boolean(initialOtpType === 'forget-password' && initialOtpEmail && initialOtpCode)
   );
   const [hasCredentialPassword, setHasCredentialPassword] = useState<boolean | null>(null);
+  const [accountStatusLoading, setAccountStatusLoading] = useState(false);
   const [linkedProviders, setLinkedProviders] = useState<string[]>([]);
 
   const [showPass, setShowPass] = useState(false);
@@ -439,6 +440,15 @@ export const AuthScreenModal: React.FC<AuthScreenModalProps> = ({
 
   const passwordInputRef = useRef<HTMLInputElement>(null);
   const autoVerifiedLinkRef = useRef<string>('');
+  const closeTimeoutRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (closeTimeoutRef.current !== null) {
+        window.clearTimeout(closeTimeoutRef.current);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     setErrorMsg(urlError ? formatAuthErrorMessage({ code: urlError, message: urlError }, isEn) : null);
@@ -492,7 +502,10 @@ export const AuthScreenModal: React.FC<AuthScreenModalProps> = ({
             ? 'Email verified! Entering TDOCUT Studio...'
             : 'Email đã được xác thực thành công! Đang đưa bạn vào TDOCUT...'
         );
-        setTimeout(() => {
+        if (closeTimeoutRef.current !== null) {
+          window.clearTimeout(closeTimeoutRef.current);
+        }
+        closeTimeoutRef.current = window.setTimeout(() => {
           onClose();
         }, 900);
       })
@@ -508,6 +521,7 @@ export const AuthScreenModal: React.FC<AuthScreenModalProps> = ({
   useEffect(() => {
     if (!isOpen || view !== 'profile' || !user?.id) return;
     let active = true;
+    setAccountStatusLoading(true);
     const token = getStoredAuthBearerToken();
     const headers: Record<string, string> = {};
     if (token) headers.Authorization = `Bearer ${token}`;
@@ -522,6 +536,9 @@ export const AuthScreenModal: React.FC<AuthScreenModalProps> = ({
       .catch(() => {
         if (!active) return;
         setHasCredentialPassword(null);
+      })
+      .finally(() => {
+        if (active) setAccountStatusLoading(false);
       });
     return () => {
       active = false;
@@ -1561,7 +1578,12 @@ export const AuthScreenModal: React.FC<AuthScreenModalProps> = ({
               <div className={`border-t ${isLight ? 'border-[#E2E8F0]' : 'border-[#252936]'}`} />
 
               {/* Set Password (for Google OAuth accounts) vs Change Password (for credential accounts) */}
-              {hasCredentialPassword === false ? (
+              {accountStatusLoading ? (
+                <div className={`py-4 flex items-center gap-2 text-xs ${isLight ? 'text-[#64748B]' : 'text-[#9CA3AF]'}`}>
+                  <Loader2 className="w-4 h-4 animate-spin text-[#00CAE0]" />
+                  <span>{isEn ? 'Checking account security settings...' : 'Đang kiểm tra trạng thái mật khẩu tài khoản...'}</span>
+                </div>
+              ) : hasCredentialPassword === false ? (
                 <form onSubmit={handleSetInitialPassword} className="space-y-3">
                   <div className="flex items-center gap-1.5 text-xs font-bold">
                     <KeyRound className="w-3.5 h-3.5 text-[#00CAE0]" />

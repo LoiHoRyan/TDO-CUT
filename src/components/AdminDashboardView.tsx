@@ -416,7 +416,9 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
               <button
                 type="button"
                 onClick={() => setResetTarget(null)}
-                className="p-1 rounded-lg hover:bg-white/10 cursor-pointer"
+                className={`p-1 rounded-lg cursor-pointer ${
+                  isLight ? 'hover:bg-[#F1F5F9] text-[#475569]' : 'hover:bg-white/10 text-white'
+                }`}
               >
                 <X className="w-4 h-4" />
               </button>
@@ -443,7 +445,11 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                 <button
                   type="button"
                   onClick={() => setResetTarget(null)}
-                  className="px-3 py-1.5 rounded-lg border border-[#323648] text-xs font-semibold cursor-pointer"
+                  className={`px-3 py-1.5 rounded-lg border text-xs font-semibold cursor-pointer ${
+                    isLight
+                      ? 'border-[#CBD5E1] text-[#334155] hover:bg-[#F1F5F9]'
+                      : 'border-[#323648] text-white hover:bg-white/5'
+                  }`}
                 >
                   {isEn ? 'Cancel' : 'Hủy'}
                 </button>
@@ -482,7 +488,11 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
               <button
                 type="button"
                 onClick={() => setDeleteTarget(null)}
-                className="px-3 py-1.5 rounded-lg border border-[#323648] text-xs font-semibold cursor-pointer"
+                className={`px-3 py-1.5 rounded-lg border text-xs font-semibold cursor-pointer ${
+                  isLight
+                    ? 'border-[#CBD5E1] text-[#334155] hover:bg-[#F1F5F9]'
+                    : 'border-[#323648] text-white hover:bg-white/5'
+                }`}
               >
                 {isEn ? 'Cancel' : 'Hủy'}
               </button>

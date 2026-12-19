@@ -351,7 +351,7 @@ export const PythonCodeExplorer: React.FC<PythonCodeExplorerProps> = ({
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="Tìm trong mã nguồn..."
-              className="pl-7 pr-6 py-1 text-xs bg-[#121318] border border-[#323C54] rounded text-[#F1F5F9] placeholder-[#71717A] w-44 focus:outline-none focus:border-[#00CAE0]"
+              className="pl-7 pr-6 py-1 text-xs bg-[#121318] border border-[#323C54] rounded text-white placeholder-[#71717A] w-44 focus:outline-none focus:border-[#00CAE0]"
             />
             {searchQuery && (
               <button
@@ -410,7 +410,7 @@ export const PythonCodeExplorer: React.FC<PythonCodeExplorerProps> = ({
           <button
             type="button"
             onClick={handleCopy}
-            className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-[#202636] hover:bg-[#2B3347] text-[#F1F5F9] border border-[#323C54] rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-[#202636] hover:bg-[#2B3347] text-white border border-[#323C54] rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             {copiedId === activeTab ? (
               <>
@@ -445,8 +445,8 @@ export const PythonCodeExplorer: React.FC<PythonCodeExplorerProps> = ({
         </div>
       </div>
 
-      {/* Code Viewport */}
-      <div className="flex-1 overflow-auto p-4 bg-[#0B0D13]">
+      {/* Code Viewport (always dark IDE theme for syntax & line-number contrast) */}
+      <div data-keep-dark="true" className="flex-1 overflow-auto p-4 bg-[#0B0D13]">
         {normalizedQuery ? (
           <pre className="text-xs font-mono leading-relaxed text-[#E2E8F0]">
             {contentLines

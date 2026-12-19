@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import {
   adminDeleteUser,
+  adminPurgeStaleProjects,
   adminResetUserPassword,
   getFullAdminDashboard,
   type AdminUserItem,
@@ -54,6 +55,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   // Delete confirmation state
   const [deleteTarget, setDeleteTarget] = useState<AdminUserItem | null>(null);
   const [deleteBusy, setDeleteBusy] = useState(false);
+  const [purgeBusy, setPurgeBusy] = useState(false);
 
   const loadDashboard = async () => {
     setLoading(true);
@@ -134,6 +136,27 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
     emailUsers: 0,
     verifiedUsers: 0,
     totalProjects: 0,
+    trashProjects: 0,
+    orphanProjects: 0,
+    rawProjects: 0,
+  };
+  const staleProjectsCount = (stats.trashProjects || 0) + (stats.orphanProjects || 0);
+
+  const handlePurgeStaleProjects = async () => {
+    setPurgeBusy(true);
+    setErrorMsg(null);
+    const res = await adminPurgeStaleProjects();
+    setPurgeBusy(false);
+    if (!res.ok) {
+      setErrorMsg(res.error || (isEn ? 'Failed to clean up stale projects.' : 'Không thể dọn dự án cũ.'));
+      return;
+    }
+    onToast?.(
+      isEn
+        ? `Removed ${res.deletedCount ?? 0} trashed/unowned project record(s) from Neon DB.`
+        : `Đã dọn sạch ${res.deletedCount ?? 0} bản ghi thùng rác / chưa gán chủ trên Neon DB.`
+    );
+    await loadDashboard();
   };
 
   return (
@@ -239,12 +262,31 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
             }`}
           >
             <div className="flex items-center justify-between text-xs font-semibold text-[#9CA3AF]">
-              <span>{isEn ? 'Total Projects (projects)' : 'Tổng số dự án (projects)'}</span>
+              <span>{isEn ? 'Active Projects (projects)' : 'Dự án đang hoạt động (projects)'}</span>
               <FolderKanban className="w-4 h-4 text-[#00CAE0]" />
             </div>
-            <div className="mt-2 text-2xl font-extrabold font-mono">{stats.totalProjects}</div>
+            <div className="mt-2 flex items-center justify-between gap-2">
+              <div className="text-2xl font-extrabold font-mono">{stats.totalProjects}</div>
+              {staleProjectsCount > 0 && (
+                <button
+                  type="button"
+                  disabled={purgeBusy}
+                  onClick={handlePurgeStaleProjects}
+                  className="px-2.5 py-1 rounded-lg bg-[#00CAE0]/15 hover:bg-[#00CAE0]/25 border border-[#00CAE0]/40 text-[#00CAE0] text-[10.5px] font-bold flex items-center gap-1 cursor-pointer disabled:opacity-60"
+                >
+                  {purgeBusy ? <Loader2 className="w-3 h-3 animate-spin" /> : <Trash2 className="w-3 h-3" />}
+                  <span>{isEn ? `Clean ${staleProjectsCount} stale` : `Dọn ${staleProjectsCount} rác/cũ`}</span>
+                </button>
+              )}
+            </div>
             <div className={`mt-1 text-[11px] ${isLight ? 'text-[#64748B]' : 'text-[#9CA3AF]'}`}>
-              {isEn ? 'Stored in Neon PostgreSQL' : 'Lưu trữ đồng bộ trên Neon PostgreSQL'}
+              {staleProjectsCount > 0
+                ? isEn
+                  ? `Trash: ${stats.trashProjects || 0} · Legacy unowned: ${stats.orphanProjects || 0}`
+                  : `Thùng rác: ${stats.trashProjects || 0} · Bản cũ chưa gán chủ: ${stats.orphanProjects || 0}`
+                : isEn
+                ? 'Synced cleanly on Neon PostgreSQL'
+                : 'Lưu trữ đồng bộ trên Neon PostgreSQL'}
             </div>
           </div>
         </div>
@@ -357,7 +399,17 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                             </span>
                           )}
                         </td>
-                        <td className="py-3 px-4 text-center font-mono font-bold">{u.projectCount}</td>
+                        <td className="py-3 px-4 text-center font-mono font-bold">
+                          <span>{u.projectCount}</span>
+                          {(u.trashCount || 0) > 0 && (
+                            <span
+                              title={isEn ? 'Projects in Trash' : 'Dự án nằm trong Thùng rác'}
+                              className={`ml-1.5 text-[10px] font-medium ${isLight ? 'text-[#64748B]' : 'text-[#9CA3AF]'}`}
+                            >
+                              (+{u.trashCount} {isEn ? 'trash' : 'rác'})
+                            </span>
+                          )}
+                        </td>
                         <td className={`py-3 px-4 text-[11px] ${isLight ? 'text-[#64748B]' : 'text-[#9CA3AF]'}`}>
                           {new Date(u.createdAt).toLocaleDateString('vi-VN')}
                         </td>

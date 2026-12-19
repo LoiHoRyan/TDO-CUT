@@ -11,6 +11,7 @@ import {
   getAdminDashboardFromDb,
   getDatabaseAdminOverviewFromDb,
   getPostgresStatus,
+  purgeAdminStaleProjectsInDb,
   upsertWorkspaceUserInDb,
 } from '../../src/server/db.js';
 import type { ServerResponse } from 'http';
@@ -98,6 +99,12 @@ async function handleAdminSubRequest(
       return;
     }
     sendJson(res, 200, { ok: true, userId });
+    return;
+  }
+
+  if (cleanAction === 'purge-stale-projects' && (req.method === 'POST' || req.method === 'DELETE')) {
+    const result = await purgeAdminStaleProjectsInDb();
+    sendJson(res, 200, { ok: true, deletedCount: result.deletedCount });
     return;
   }
 

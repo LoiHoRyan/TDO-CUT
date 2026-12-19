@@ -521,6 +521,14 @@ test('Admin API /api/admin/* strictly blocks unauthenticated callers, migration 
     assert.equal(adminMock.res.statusCode, 401);
     assert.equal(adminMock.getJson().ok, false);
 
+    const purgeMock = createMockRes();
+    await dbStatusHandler(
+      { method: 'POST', url: '/api/db/status?__adminPath=purge-stale-projects', headers: {} } as unknown as VercelRequest,
+      purgeMock.res
+    );
+    assert.equal(purgeMock.res.statusCode, 401);
+    assert.equal(purgeMock.getJson().ok, false);
+
     // Public destructive workspace & overview endpoints also require auth/admin
     const delWsMock = createMockRes();
     await dbStatusHandler(

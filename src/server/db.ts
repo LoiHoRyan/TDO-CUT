@@ -40,6 +40,7 @@ export interface DbAdminUserRow {
   providers: string[];
   hasPassword: boolean;
   projectCount: number;
+  trashCount?: number;
   createdAt: string;
 }
 
@@ -50,6 +51,9 @@ export interface DbFullAdminDashboard {
     emailUsers: number;
     verifiedUsers: number;
     totalProjects: number;
+    trashProjects: number;
+    orphanProjects: number;
+    rawProjects: number;
   };
   users: DbAdminUserRow[];
 }
@@ -1398,7 +1402,8 @@ export async function getAdminDashboardFromDb(): Promise<DbFullAdminDashboard> {
       proj_agg AS (
         SELECT
           COALESCE(NULLIF(user_id, ''), NULLIF(metadata->>'userId', '')) AS uid,
-          COUNT(*)::int AS project_count
+          COUNT(*) FILTER (WHERE COALESCE(is_deleted_in_trash, FALSE) = FALSE)::int AS project_count,
+          COUNT(*) FILTER (WHERE COALESCE(is_deleted_in_trash, FALSE) = TRUE)::int AS trash_count
         FROM projects
         WHERE COALESCE(NULLIF(user_id, ''), NULLIF(metadata->>'userId', '')) IS NOT NULL
         GROUP BY 1
@@ -1412,13 +1417,27 @@ export async function getAdminDashboardFromDb(): Promise<DbFullAdminDashboard> {
         u."createdAt" AS "createdAt",
         COALESCE(a.providers, ARRAY[]::text[]) AS providers,
         COALESCE(a.has_password, FALSE) AS "hasPassword",
-        COALESCE(pr.project_count, 0)::int AS "projectCount"
+        COALESCE(pr.project_count, 0)::int AS "projectCount",
+        COALESCE(pr.trash_count, 0)::int AS "trashCount"
       FROM "user" u
       LEFT JOIN acct_agg a ON a."userId" = u.id
       LEFT JOIN proj_agg pr ON pr.uid = u.id
       ORDER BY u."createdAt" DESC;
     `),
-    p.query(`SELECT COUNT(*)::int AS total_projects FROM projects;`),
+    p.query(`
+      SELECT
+        COUNT(*) FILTER (
+          WHERE COALESCE(is_deleted_in_trash, FALSE) = FALSE
+            AND COALESCE(NULLIF(user_id, ''), NULLIF(metadata->>'userId', '')) IS NOT NULL
+        )::int AS active_projects,
+        COUNT(*) FILTER (WHERE COALESCE(is_deleted_in_trash, FALSE) = TRUE)::int AS trash_projects,
+        COUNT(*) FILTER (
+          WHERE COALESCE(is_deleted_in_trash, FALSE) = FALSE
+            AND COALESCE(NULLIF(user_id, ''), NULLIF(metadata->>'userId', '')) IS NULL
+        )::int AS orphan_projects,
+        COUNT(*)::int AS raw_projects
+      FROM projects;
+    `),
   ]);
 
   const users: DbAdminUserRow[] = usersRes.rows.map((r) => ({
@@ -1430,13 +1449,17 @@ export async function getAdminDashboardFromDb(): Promise<DbFullAdminDashboard> {
     providers: Array.isArray(r.providers) ? r.providers.map((x: unknown) => String(x)) : [],
     hasPassword: Boolean(r.hasPassword),
     projectCount: Number(r.projectCount || 0),
+    trashCount: Number(r.trashCount || 0),
     createdAt: new Date(r.createdAt).toISOString(),
   }));
 
   const googleUsers = users.filter((u) => u.providers.includes('google')).length;
   const emailUsers = users.filter((u) => !u.providers.includes('google') || u.hasPassword).length;
   const verifiedUsers = users.filter((u) => u.emailVerified).length;
-  const totalProjects = Number(totalProjRes.rows[0]?.total_projects || 0);
+  const totalProjects = Number(totalProjRes.rows[0]?.active_projects || 0);
+  const trashProjects = Number(totalProjRes.rows[0]?.trash_projects || 0);
+  const orphanProjects = Number(totalProjRes.rows[0]?.orphan_projects || 0);
+  const rawProjects = Number(totalProjRes.rows[0]?.raw_projects || 0);
 
   return {
     stats: {
@@ -1445,9 +1468,25 @@ export async function getAdminDashboardFromDb(): Promise<DbFullAdminDashboard> {
       emailUsers,
       verifiedUsers,
       totalProjects,
+      trashProjects,
+      orphanProjects,
+      rawProjects,
     },
     users,
   };
+}
+
+export async function purgeAdminStaleProjectsInDb(): Promise<{ deletedCount: number }> {
+  const p = await ensureDbReady();
+  const res = await p.query(
+    `
+    DELETE FROM projects
+    WHERE COALESCE(is_deleted_in_trash, FALSE) = TRUE
+       OR COALESCE(NULLIF(user_id, ''), NULLIF(metadata->>'userId', '')) IS NULL
+    RETURNING id;
+    `
+  );
+  return { deletedCount: res.rowCount ?? res.rows.length };
 }
 
 export async function adminResetUserPasswordInDb(

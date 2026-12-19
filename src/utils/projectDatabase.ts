@@ -1561,6 +1561,7 @@ export interface AdminUserItem {
   providers: string[];
   hasPassword: boolean;
   projectCount: number;
+  trashCount?: number;
   createdAt: string;
 }
 
@@ -1573,6 +1574,9 @@ export interface FullAdminDashboardResponse {
     emailUsers: number;
     verifiedUsers: number;
     totalProjects: number;
+    trashProjects?: number;
+    orphanProjects?: number;
+    rawProjects?: number;
   };
   users?: AdminUserItem[];
 }
@@ -1626,4 +1630,23 @@ export async function adminDeleteUser(
     return { ok: false, error: json?.error || `HTTP ${res.status}` };
   }
   return { ok: true };
+}
+
+export async function adminPurgeStaleProjects(): Promise<{
+  ok: boolean;
+  deletedCount?: number;
+  error?: string;
+}> {
+  const res = await fetchApiWithTimeout(
+    '/api/admin/purge-stale-projects',
+    { method: 'POST' },
+    7000,
+    true
+  );
+  if (!res) return { ok: false, error: 'Mất kết nối máy chủ.' };
+  const json = await res.json().catch(() => null);
+  if (!res.ok || !json?.ok) {
+    return { ok: false, error: json?.error || `HTTP ${res.status}` };
+  }
+  return { ok: true, deletedCount: Number(json.deletedCount || 0) };
 }

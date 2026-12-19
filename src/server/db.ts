@@ -1194,6 +1194,14 @@ export async function upsertWorkspaceUserInDb(input: {
   );
 
   const row = res.rows[0];
+  if (cleanId.startsWith('acct_') && hasEmail && String(input.email || '').trim()) {
+    await p
+      .query(
+        `DELETE FROM user_workspaces WHERE LOWER(email) = LOWER($1) AND id LIKE 'ws_%' AND id <> $2`,
+        [String(input.email || '').trim(), cleanId]
+      )
+      .catch(() => {});
+  }
   return {
     id: String(row.id),
     displayName: String(row.displayName || 'Studio User'),
@@ -1311,7 +1319,7 @@ export async function getDatabaseAdminOverviewFromDb(): Promise<DbAdminOverview>
   const [countsRes, users, projectsRes, auditsRes] = await Promise.all([
     p.query(`
       SELECT
-        (SELECT COUNT(*)::int FROM user_workspaces) AS users,
+        (SELECT COUNT(*)::int FROM "user") AS users,
         (SELECT COUNT(*)::int FROM projects) AS projects,
         (SELECT COUNT(*)::int FROM projects WHERE is_deleted_in_trash = FALSE) AS active_projects,
         (SELECT COUNT(*)::int FROM projects WHERE is_deleted_in_trash = TRUE) AS trash_projects,
@@ -1357,7 +1365,7 @@ export async function getDatabaseAdminOverviewFromDb(): Promise<DbAdminOverview>
   const c = countsRes.rows[0] || {};
   return {
     counts: {
-      users: Math.max(Number(c.users || 0), users.length),
+      users: Number(c.users || 0),
       projects: Number(c.projects || 0),
       activeProjects: Number(c.active_projects || 0),
       trashProjects: Number(c.trash_projects || 0),

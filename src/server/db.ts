@@ -1427,13 +1427,19 @@ export async function getAdminDashboardFromDb(): Promise<DbFullAdminDashboard> {
     p.query(`
       SELECT
         COUNT(*) FILTER (
-          WHERE COALESCE(is_deleted_in_trash, FALSE) = FALSE
-            AND COALESCE(NULLIF(user_id, ''), NULLIF(metadata->>'userId', '')) IS NOT NULL
+          WHERE COALESCE(projects.is_deleted_in_trash, FALSE) = FALSE
+            AND EXISTS (
+              SELECT 1 FROM "user" u
+              WHERE u.id = COALESCE(NULLIF(projects.user_id, ''), NULLIF(projects.metadata->>'userId', ''))
+            )
         )::int AS active_projects,
-        COUNT(*) FILTER (WHERE COALESCE(is_deleted_in_trash, FALSE) = TRUE)::int AS trash_projects,
+        COUNT(*) FILTER (WHERE COALESCE(projects.is_deleted_in_trash, FALSE) = TRUE)::int AS trash_projects,
         COUNT(*) FILTER (
-          WHERE COALESCE(is_deleted_in_trash, FALSE) = FALSE
-            AND COALESCE(NULLIF(user_id, ''), NULLIF(metadata->>'userId', '')) IS NULL
+          WHERE COALESCE(projects.is_deleted_in_trash, FALSE) = FALSE
+            AND NOT EXISTS (
+              SELECT 1 FROM "user" u
+              WHERE u.id = COALESCE(NULLIF(projects.user_id, ''), NULLIF(projects.metadata->>'userId', ''))
+            )
         )::int AS orphan_projects,
         COUNT(*)::int AS raw_projects
       FROM projects;
@@ -1481,8 +1487,11 @@ export async function purgeAdminStaleProjectsInDb(): Promise<{ deletedCount: num
   const res = await p.query(
     `
     DELETE FROM projects
-    WHERE COALESCE(is_deleted_in_trash, FALSE) = TRUE
-       OR COALESCE(NULLIF(user_id, ''), NULLIF(metadata->>'userId', '')) IS NULL
+    WHERE COALESCE(projects.is_deleted_in_trash, FALSE) = TRUE
+       OR NOT EXISTS (
+         SELECT 1 FROM "user" u
+         WHERE u.id = COALESCE(NULLIF(projects.user_id, ''), NULLIF(projects.metadata->>'userId', ''))
+       )
     RETURNING id;
     `
   );

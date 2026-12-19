@@ -2725,7 +2725,9 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
           ? itemDrag.posY
           : interpolatedItem.posY ?? itemClip.posY ?? 0;
         const rawScalePct =
-          (itemDrag ? itemDrag.scale : interpolatedItem.scale ?? itemClip.scale) ?? 100;
+          itemClip.uniformScale === false
+            ? (itemDrag ? itemDrag.scale : itemClip.scaleY ?? interpolatedItem.scale ?? itemClip.scale) ?? 100
+            : (itemDrag ? itemDrag.scale : interpolatedItem.scale ?? itemClip.scale) ?? 100;
         const scaleMult = Math.max(0.2, rawScalePct / 100);
         const desiredTy = h - Math.max(26, h * 0.1) + (itemPosY / 1080) * h;
 
@@ -2831,7 +2833,9 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
           ty = solvedSubtitleCenterY[itemClip.id];
         }
         const rawScalePct =
-          (itemDrag ? itemDrag.scale : interpolatedItem.scale ?? itemClip.scale) ?? 100;
+          itemClip.uniformScale === false
+            ? (itemDrag ? itemDrag.scale : itemClip.scaleY ?? interpolatedItem.scale ?? itemClip.scale) ?? 100
+            : (itemDrag ? itemDrag.scale : interpolatedItem.scale ?? itemClip.scale) ?? 100;
         const textScale = Math.max(0.1, rawScalePct / 100);
         const scaleXFactor =
           ((itemClip.uniformScale === false
@@ -3742,11 +3746,18 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
       // 1. Check if user clicked on any visible Sticker or Text/Subtitle overlay on canvas (top-most first)
       for (let i = canvasItemsBoundsRef.current.length - 1; i >= 0; i--) {
         const b = canvasItemsBoundsRef.current[i];
-        // Check top rotation handle above item box
+        const matchedClip = activeClipsAtPlayhead.find((c) => c.id === b.clipId);
+        const rotRad = ((matchedClip?.rotation ?? 0) * Math.PI) / 180;
+        const cx = b.x + b.w / 2;
+        const cy = b.y + b.h / 2;
+        const dx = nx - cx;
+        const dy = ny - cy;
+        const localNx = cx + dx * Math.cos(-rotRad) - dy * Math.sin(-rotRad);
+        const localNy = cy + dx * Math.sin(-rotRad) + dy * Math.cos(-rotRad);
+        // Check top rotation handle above item box in item-local rotated coordinates
         const rotHandleX = b.x + b.w / 2;
         const rotHandleY = b.y - 0.032;
-        const matchedClip = activeClipsAtPlayhead.find((c) => c.id === b.clipId);
-        if (Math.hypot(nx - rotHandleX, ny - rotHandleY) <= 0.038) {
+        if (Math.hypot(localNx - rotHandleX, localNy - rotHandleY) <= 0.038) {
           onCanvasDragStart?.();
           onSelectClipFromCanvas?.(b.clipId);
           setShowCanvasBoundingBox(true);
@@ -4125,6 +4136,7 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
   // Interactive Crop drag listener (8 handles + interior move)
   useEffect(() => {
     if (!cropDragState) return;
+    let latestRect: InteractiveCropRect | null = null;
     const applyCrop = (clientX: number, clientY: number) => {
       const zoomDiv = Math.max(0.25, viewScale);
       const dxPx = (clientX - cropDragState.startX) / zoomDiv;
@@ -4138,11 +4150,8 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
         layerWidthPx: cropDragState.layerWidthPx,
         layerHeightPx: cropDragState.layerHeightPx,
       });
+      latestRect = next;
       setLiveCropRect(next);
-      onUpdateClipCrop?.(cropDragState.clipId, {
-        ...next,
-        cropAspectPreset: cropDragState.aspectPreset,
-      });
     };
     const onMove = (e: MouseEvent) => applyCrop(e.clientX, e.clientY);
     const onTouchMove = (e: TouchEvent) => {
@@ -4151,6 +4160,12 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
       applyCrop(e.touches[0].clientX, e.touches[0].clientY);
     };
     const onUp = () => {
+      if (latestRect) {
+        onUpdateClipCrop?.(cropDragState.clipId, {
+          ...latestRect,
+          cropAspectPreset: cropDragState.aspectPreset,
+        });
+      }
       setCropDragState(null);
       setLiveCropRect(null);
     };
@@ -4474,6 +4489,7 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
       <div
         ref={stageRef}
         data-testid="preview-viewport-stage"
+        data-viewport-zoomed={viewportState.preset !== 'fit' ? 'true' : undefined}
         onMouseDown={(e) => {
           if (e.button !== 2) setCanvasContextMenu(null);
           if (e.button === 1 || (e.button === 0 && isSpacePanHeldRef.current)) {
@@ -4725,6 +4741,7 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
           <div
             ref={canvasFrameRef}
             data-testid="preview-composition-frame"
+            data-keep-dark="true"
             onWheel={handleCanvasWheel}
             style={{
               width: `${fittedBoxW}px`,
@@ -5012,10 +5029,10 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
 
             if (isTextOrSticker) {
               if (!bound) return null;
-              const bLeft = `${Math.max(0, Math.min(1, bound.x)) * 100}%`;
-              const bTop = `${Math.max(0, Math.min(1, bound.y)) * 100}%`;
-              const bWidth = `${Math.max(0.04, Math.min(1, bound.w)) * 100}%`;
-              const bHeight = `${Math.max(0.03, Math.min(1, bound.h)) * 100}%`;
+              const bLeft = `${bound.x * 100}%`;
+              const bTop = `${bound.y * 100}%`;
+              const bWidth = `${Math.max(0.04, bound.w) * 100}%`;
+              const bHeight = `${Math.max(0.03, bound.h) * 100}%`;
 
               return (
                 <div
@@ -5233,11 +5250,17 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
               cropBottom: 0,
               stabilizeScaleMult: computeStabilizeCropScale(cropTargetClip.stabilizeLevel),
             });
-            const cRect: InteractiveCropRect = liveCropRect || {
+            const rawRect: InteractiveCropRect = liveCropRect || {
               cropLeft: cropTargetClip.cropLeft ?? 0,
               cropTop: cropTargetClip.cropTop ?? 0,
               cropRight: cropTargetClip.cropRight ?? 0,
               cropBottom: cropTargetClip.cropBottom ?? 0,
+            };
+            const cRect: InteractiveCropRect = {
+              cropLeft: cropTargetClip.flipH ? rawRect.cropRight : rawRect.cropLeft,
+              cropRight: cropTargetClip.flipH ? rawRect.cropLeft : rawRect.cropRight,
+              cropTop: cropTargetClip.flipV ? rawRect.cropBottom : rawRect.cropTop,
+              cropBottom: cropTargetClip.flipV ? rawRect.cropTop : rawRect.cropBottom,
             };
             const layerBoxWidthPx = Math.max(24, uncroppedBox.uncroppedWidthFrac * fittedBoxW);
             const layerBoxHeightPx = Math.max(24, uncroppedBox.uncroppedHeightFrac * fittedBoxH);
@@ -5247,12 +5270,21 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
               onCanvasDragStart?.();
               const clientX = 'touches' in e && e.touches.length > 0 ? e.touches[0].clientX : (e as React.MouseEvent).clientX;
               const clientY = 'touches' in e && e.touches.length > 0 ? e.touches[0].clientY : (e as React.MouseEvent).clientY;
+              const effectiveHandle: InteractiveCropDragHandle = cropTargetClip.flipH || cropTargetClip.flipV
+                ? (handle
+                    .replace('e', 'X_E')
+                    .replace('w', cropTargetClip.flipH ? 'e' : 'w')
+                    .replace('X_E', cropTargetClip.flipH ? 'w' : 'e')
+                    .replace('n', cropTargetClip.flipV ? 'X_S' : 'n')
+                    .replace('s', cropTargetClip.flipV ? 'n' : 's')
+                    .replace('X_S', 's') as InteractiveCropDragHandle)
+                : handle;
               setCropDragState({
                 clipId: cropTargetClip.id,
-                handle,
+                handle: effectiveHandle,
                 startX: clientX,
                 startY: clientY,
-                startCrop: { ...cRect },
+                startCrop: { ...rawRect },
                 layerBoxWidthPx,
                 layerBoxHeightPx,
                 layerWidthPx: layerW,
@@ -5273,12 +5305,14 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
                   transform: `translate(-50%, -50%) rotate(${uncroppedBox.rotationDeg}deg)`,
                   transformOrigin: 'center center',
                 }}
-                className="z-30 overflow-hidden"
+                className="z-30 overflow-visible"
               >
-                <div style={{ top: 0, left: 0, right: 0, height: `${cRect.cropTop}%` }} className="absolute bg-black/65 pointer-events-none" />
-                <div style={{ bottom: 0, left: 0, right: 0, height: `${cRect.cropBottom}%` }} className="absolute bg-black/65 pointer-events-none" />
-                <div style={{ top: `${cRect.cropTop}%`, bottom: `${cRect.cropBottom}%`, left: 0, width: `${cRect.cropLeft}%` }} className="absolute bg-black/65 pointer-events-none" />
-                <div style={{ top: `${cRect.cropTop}%`, bottom: `${cRect.cropBottom}%`, right: 0, width: `${cRect.cropRight}%` }} className="absolute bg-black/65 pointer-events-none" />
+                <div className="absolute inset-0 overflow-hidden pointer-events-none">
+                  <div style={{ top: 0, left: 0, right: 0, height: `${cRect.cropTop}%` }} className="absolute bg-black/65" />
+                  <div style={{ bottom: 0, left: 0, right: 0, height: `${cRect.cropBottom}%` }} className="absolute bg-black/65" />
+                  <div style={{ top: `${cRect.cropTop}%`, bottom: `${cRect.cropBottom}%`, left: 0, width: `${cRect.cropLeft}%` }} className="absolute bg-black/65" />
+                  <div style={{ top: `${cRect.cropTop}%`, bottom: `${cRect.cropBottom}%`, right: 0, width: `${cRect.cropRight}%` }} className="absolute bg-black/65" />
+                </div>
 
                 <div
                   style={{
@@ -5402,6 +5436,7 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
           <div
             data-source-preview-stage="true"
             data-keep-source-preview="true"
+            data-keep-dark="true"
             className="absolute inset-0 z-40 bg-[#080A0F]/98 flex flex-col justify-between p-2.5 select-none"
           >
             <div className="flex items-center justify-between gap-2 z-10">
@@ -5559,7 +5594,7 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
           data-testid="preview-crop-toolbar"
           className="absolute bottom-2 left-1/2 -translate-x-1/2 z-40 max-w-[calc(100%-16px)] flex flex-wrap items-center justify-center gap-1 px-2.5 py-1.5 rounded-2xl sm:rounded-full bg-[#14171F]/95 border border-[#00CAE0]/50 shadow-2xl backdrop-blur-md text-[11px] text-white whitespace-nowrap"
         >
-          {(['free', '16:9', '9:16', '1:1'] as const).map((preset) => (
+          {(['free', '16:9', '9:16', '1:1', '4:3', '3:4'] as const).map((preset) => (
             <button
               key={preset}
               type="button"
@@ -5603,7 +5638,7 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
           <button
             type="button"
             onClick={() => toggleCropMode(false)}
-            className="px-2.5 py-0.5 rounded-full bg-emerald-500 hover:bg-emerald-400 text-[#05140E] font-bold cursor-pointer"
+            className="px-2.5 py-0.5 rounded-full bg-[#00CAE0] hover:bg-[#00D8EE] text-[#071013] font-bold cursor-pointer"
           >
             Xong
           </button>

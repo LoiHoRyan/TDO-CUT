@@ -3,6 +3,7 @@ import { getCutoutFrameAsync } from '../utils/backgroundCutout';
 import { timeStretchChannelKeepPitch } from '../utils/audioMastering';
 import { renderMotifToCanvas2D } from '../utils/motifRenderer';
 import {
+  ensureStudioFontsLoaded,
   formatCanvasFontDeclaration,
   needsCanvasFauxItalic,
 } from '../utils/textStylePresets';
@@ -2543,7 +2544,7 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
     title.trim() !== 'Nhập tên dự án' &&
     title.trim() !== 'Enter project name'
       ? title.trim()
-      : 'TDO_CUT_Video'
+      : 'TDOCUT_Video'
   ).replace(/\s+/g, '_');
 
   const downloadSidecarBlob = (filename: string, content: Blob | string, mimeType: string = 'text/plain;charset=utf-8') => {
@@ -2565,7 +2566,7 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
       content =
         subs.length > 0
           ? subs.map((c) => c.subtitleText || c.name).join('\n')
-          : 'TDO-CUT — Phụ đề tự động';
+          : 'TDOCUT — Phụ đề tự động';
     } else if (captionFormat === 'vtt') {
       content = exportSubtitlesToVtt(clips);
     } else {
@@ -2817,6 +2818,7 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
 
     let exportedAudioFileName: string | null = null;
     let exportedAudioFallbackNote: string | undefined;
+    let audioExportFailedMsg: string | null = null;
 
     if (exportAudioChecked) {
       try {
@@ -2850,13 +2852,23 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
               !exportVideoChecked
             );
           }
+        } else if (!abortExportRef.current) {
+          audioExportFailedMsg = isEn
+            ? 'No audible audio stream found on Timeline.'
+            : 'Không tìm thấy luồng âm thanh hợp lệ trên Timeline.';
         }
       } catch (audioErr) {
-        console.warn('[AudioOnly Export] failed:', audioErr);
+        audioExportFailedMsg = isEn
+          ? `Audio export failed: ${audioErr instanceof Error ? audioErr.message : String(audioErr)}`
+          : `Lỗi xuất âm thanh: ${audioErr instanceof Error ? audioErr.message : String(audioErr)}`;
       }
     }
 
     if (!exportVideoChecked && !isMobile) {
+      if (audioExportFailedMsg) {
+        setCancelNotice(audioExportFailedMsg);
+        return;
+      }
       setProgress(100);
       const baseMsg = exportedAudioFileName
         ? isEn
@@ -2898,6 +2910,7 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
       primaryBitrateBps >= exportSpec.videoBitsPerSecond * 0.75;
 
     if (
+      isAuthenticated &&
       totalVariants === 1 &&
       fastCopyMode &&
       bitrateMode === 'recommended' &&
@@ -3094,6 +3107,9 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
               !c.disabled &&
               (Boolean(c.subtitleText) || Boolean(c.stickerEmoji))
           );
+          await ensureStudioFontsLoaded(
+            overlayClips.map((c) => c.fontFamily || '').filter(Boolean)
+          );
           const overlaysMeta: Array<{
             pngBase64: string;
             startTime: number;
@@ -3126,6 +3142,45 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
             }
           }
 
+          const effectiveTimelineDurSec = Math.max(
+            exactOutDurationSec,
+            computeActiveTimelineDurationSec(clips, exactOutDurationSec)
+          );
+          if (!isAuthenticated && !abortExportRef.current) {
+            const wmFontSize = Math.max(18, Math.round(Math.min(targetExportW, targetExportH) * 0.032));
+            const wmPad = Math.max(14, Math.round(Math.min(targetExportW, targetExportH) * 0.025));
+            const wmW = Math.ceil(wmFontSize * 6.4);
+            const wmH = Math.ceil(wmFontSize * 1.9);
+            const wmCanvas = document.createElement('canvas');
+            wmCanvas.width = wmW;
+            wmCanvas.height = wmH;
+            const wmCtx = wmCanvas.getContext('2d');
+            if (wmCtx) {
+              wmCtx.fillStyle = 'rgba(0, 0, 0, 0.55)';
+              wmCtx.beginPath();
+              wmCtx.roundRect(0, 0, wmW, wmH, 6);
+              wmCtx.fill();
+              wmCtx.strokeStyle = 'rgba(0, 202, 224, 0.65)';
+              wmCtx.lineWidth = 1.5;
+              wmCtx.stroke();
+              wmCtx.font = `700 ${wmFontSize}px "Inter", sans-serif`;
+              wmCtx.textAlign = 'center';
+              wmCtx.textBaseline = 'middle';
+              wmCtx.fillStyle = 'rgba(255, 255, 255, 0.92)';
+              wmCtx.fillText('TDOCUT', wmW / 2, wmH / 2 + 1);
+              overlaysMeta.push({
+                pngBase64: wmCanvas.toDataURL('image/png'),
+                startTime: 0,
+                endTime: Math.max(0.5, effectiveTimelineDurSec),
+                x: Math.max(0, targetExportW - wmPad - wmW),
+                y: Math.max(0, targetExportH - wmPad - wmH),
+                frameWidth: wmW,
+                frameHeight: wmH,
+                frameCount: 1,
+              });
+            }
+          }
+
           if (abortExportRef.current) break;
           setProgress(35);
 
@@ -3140,13 +3195,14 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
               fps: exportSpec.fps,
               format,
               codec,
+              isAuthenticated: Boolean(isAuthenticated),
               colorSpace: colorSpaceMeta.label,
               colorMetadata: colorSpaceMeta.ffmpeg,
               crf: crfValue,
               bitrateMode,
               targetBitrateMbps: realisticEstimate.effectiveBitrateMbps,
               videoBitsPerSecond: exportSpec.videoBitsPerSecond,
-              totalDurationSec: exactOutDurationSec,
+              totalDurationSec: effectiveTimelineDurSec,
               mediaFiles: mediaMetaList,
               videoSegments: videoSegmentsMeta,
               audioSegments: audioSegmentsMeta,
@@ -3584,6 +3640,9 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
       // Pre-render all text, subtitle, flag, and sticker overlay sprites at exact targetExportW x targetExportH
       const overlayClips = clips.filter(
         (c) => !c.disabled && (Boolean(c.subtitleText) || Boolean(c.stickerEmoji))
+      );
+      await ensureStudioFontsLoaded(
+        overlayClips.map((c) => c.fontFamily || '').filter(Boolean)
       );
       const renderedOverlays: Array<{
         clip: TimelineClip;
@@ -5979,9 +6038,9 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
         </div>
 
         {/* 2-Column Studio Export Body */}
-        <div className="flex-1 grid grid-cols-12 min-h-0 overflow-hidden">
+        <div className="flex-1 grid grid-cols-1 lg:grid-cols-12 min-h-0 overflow-y-auto lg:overflow-hidden">
           {/* LEFT COLUMN (5 cols): Cover Preview & Thumbnail Title Overlay */}
-          <div className="col-span-5 bg-[#16161B] border-r border-[#2B2B34] p-4 flex flex-col justify-between">
+          <div className="lg:col-span-5 bg-[#16161B] border-b lg:border-b-0 lg:border-r border-[#2B2B34] p-4 flex flex-col justify-between">
             <div className="space-y-3">
               <div className="flex items-center justify-between gap-2">
                 <span className="font-semibold text-white">
@@ -6692,8 +6751,8 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
                   <span className="text-[#00CAE0] font-medium truncate">
                     {isRendering
                       ? isEn
-                        ? `Exporting Full HD (${exportSpec.width}×${exportSpec.height} @ ${exportSpec.fps}fps)...`
-                        : `Đang kết xuất Video Full HD (${exportSpec.width}×${exportSpec.height} @ ${exportSpec.fps}fps)...`
+                        ? `Exporting ${resolution.toUpperCase()} (${exportSpec.width}×${exportSpec.height} @ ${exportSpec.fps}fps)...`
+                        : `Đang kết xuất Video ${resolution.toUpperCase()} (${exportSpec.width}×${exportSpec.height} @ ${exportSpec.fps}fps)...`
                       : isEn
                       ? `Rendered ${exportedFiles.length} video file(s) successfully!`
                       : `Đã kết xuất ${exportedFiles.length} file video thành công!`}

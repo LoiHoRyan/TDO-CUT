@@ -4171,9 +4171,9 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
                               )}
                             </div>
 
-                            {renderKeyframeDiamonds(clip)}
+                            {widthPx >= 36 && renderKeyframeDiamonds(clip)}
 
-                              {/* Left & Right trim handles (White crisp bars when selected) */}
+                              {/* Left & Right trim handles (Adapted for shrunk zoomed-out clips) */}
                             {!isLocked && !clip.locked && (
                               <>
                                 <div
@@ -4190,11 +4190,13 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
                                   }}
                                   className={`absolute left-0 top-0 bottom-0 cursor-ew-resize z-20 flex items-center justify-center ${
                                     isSelected
-                                      ? 'w-2 bg-white text-black font-bold text-[8px]'
+                                      ? widthPx >= 24
+                                        ? 'w-2 bg-white text-black font-bold text-[8px]'
+                                        : 'w-1 bg-white'
                                       : 'w-1.5 hover:bg-white/80'
                                   }`}
                                 >
-                                  {isSelected && '⋮'}
+                                  {isSelected && widthPx >= 24 && '⋮'}
                                 </div>
                                 <div
                                   onMouseDown={(e) => {
@@ -4210,11 +4212,13 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
                                   }}
                                   className={`absolute right-0 top-0 bottom-0 cursor-ew-resize z-20 flex items-center justify-center ${
                                     isSelected
-                                      ? 'w-2 bg-white text-black font-bold text-[8px]'
+                                      ? widthPx >= 24
+                                        ? 'w-2 bg-white text-black font-bold text-[8px]'
+                                        : 'w-1 bg-white'
                                       : 'w-1.5 hover:bg-white/80'
                                   }`}
                                 >
-                                  {isSelected && '⋮'}
+                                  {isSelected && widthPx >= 24 && '⋮'}
                                 </div>
                               </>
                             )}
@@ -4721,7 +4725,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
                 e.stopPropagation();
                 setDraggingPlayhead(true);
               }}
-              className={`sticky top-0 -ml-1.5 w-3.5 h-3.5 border rounded-t-xs shadow pointer-events-auto cursor-ew-resize ${
+              className={`sticky top-0 ${playheadSec <= 0.01 ? 'ml-0' : '-ml-1.5'} w-3.5 h-3.5 border rounded-t-xs shadow pointer-events-auto cursor-ew-resize ${
                 isLight
                   ? 'bg-[#00CAE0] border-[#0F172A]/70'
                   : 'bg-white border-black/40'

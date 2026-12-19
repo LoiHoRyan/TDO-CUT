@@ -1826,7 +1826,17 @@ export function computeCapCutDragInsertionPreview(
           .sort((a, b) => a.startTime - b.startTime)
   ).map((c) => ({ ...c }));
 
-  const selEnd = Number((clampedHoverStart + dragSpanSec).toFixed(3));
+  const targetDraggedClips = draggedClips.filter((c) => c.trackIndex === safeTargetTrack);
+  const track0CollisionSpanSec =
+    targetDraggedClips.length > 0
+      ? Number(
+          Math.max(
+            0.1,
+            Math.max(...targetDraggedClips.map((c) => c.startTime + c.duration)) - minDragOrigStart
+          ).toFixed(3)
+        )
+      : dragSpanSec;
+  const selEnd = Number((clampedHoverStart + track0CollisionSpanSec).toFixed(3));
   const hasOverlap = staticOnTarget.some(
     (s) => clampedHoverStart < s.startTime + s.duration - 0.02 && selEnd > s.startTime + 0.02
   );
@@ -1854,7 +1864,7 @@ export function computeCapCutDragInsertionPreview(
         : 0;
     effectiveStartSec = Number(Math.max(leftMaxEnd, clampedHoverStart).toFixed(3));
 
-    let rippleCursor = Number((effectiveStartSec + dragSpanSec).toFixed(3));
+    let rippleCursor = Number((effectiveStartSec + track0CollisionSpanSec).toFixed(3));
     for (let i = 0; i < rightClips.length; i++) {
       const rc = rightClips[i];
       if (rc.startTime < rippleCursor - 0.005) {
@@ -2299,7 +2309,7 @@ export function exportSubtitlesToSrt(clips: TimelineClip[]): string {
   };
 
   if (subs.length === 0) {
-    return `1\n00:00:00,000 --> 00:00:04,000\nTDO-CUT — Phụ đề tự động\n`;
+    return `1\n00:00:00,000 --> 00:00:04,000\nTDOCUT — Phụ đề tự động\n`;
   }
 
   return subs
@@ -2618,7 +2628,7 @@ export function buildFfmpegMatrixCommand(
       })
       .join('\n');
     const concatList = v1.map((_, i) => `file 'seg_${i}.mp4'`).join('\n');
-    return `# TDO-CUT — CHẾ ĐỘ SIÊU TỐC (-c copy · Giữ nguyên độ phân giải gốc ${nativeDims.width}x${nativeDims.height} & Âm thanh · Thời lượng chuẩn ${totalRealTimeDuration.toFixed(2)}s)\n${segCommands}\n# Danh sách nối (concat_list.txt):\n# ${concatList.replace(/\n/g, ' | ')}\nffmpeg -y -f concat -safe 0 -i concat_list.txt -map 0:v:0 -map 0:a:0? -c copy -movflags +faststart "./Output/TDO_Cut_FastCopy_${count}Vars.mp4"`;
+    return `# TDOCUT — CHẾ ĐỘ SIÊU TỐC (-c copy · Giữ nguyên độ phân giải gốc ${nativeDims.width}x${nativeDims.height} & Âm thanh · Thời lượng chuẩn ${totalRealTimeDuration.toFixed(2)}s)\n${segCommands}\n# Danh sách nối (concat_list.txt):\n# ${concatList.replace(/\n/g, ' | ')}\nffmpeg -y -f concat -safe 0 -i concat_list.txt -map 0:v:0 -map 0:a:0? -c copy -movflags +faststart "./Output/TDOCUT_FastCopy_${count}Vars.mp4"`;
   }
 
   const inputs = v1
@@ -3250,19 +3260,19 @@ export function getDefaultWorkspaceProjectsDir(): string {
     const ua = (navigator.userAgent || '').toLowerCase();
     const plat = ((navigator as any).platform || '').toLowerCase();
     if (ua.includes('android') || ua.includes('iphone') || ua.includes('ipad')) {
-      return '~/Movies/TDO-CUT/projects';
+      return '~/Movies/TDOCUT/projects';
     }
     if (plat.includes('mac') || ua.includes('macintosh')) {
-      return '~/Movies/TDO-CUT/projects';
+      return '~/Movies/TDOCUT/projects';
     }
     if (plat.includes('win') || ua.includes('windows')) {
-      return '~/Documents/TDO-CUT/projects';
+      return '~/Documents/TDOCUT/projects';
     }
   }
-  return '~/TDO-CUT/projects';
+  return '~/TDOCUT/projects';
 }
 
-export const DEFAULT_TDO_INSTALL_DIR = '~/TDO-CUT/projects';
+export const DEFAULT_TDO_INSTALL_DIR = '~/TDOCUT/projects';
 
 export function getProjectInstallDir(): string {
   try {
@@ -4873,7 +4883,7 @@ const VI_TO_EN_EXACT_MAP: Record<string, string> = {
   'Hiển thị hiệu ứng động tốc độ thay đổi': 'Show Speed Ramp Keyframes',
   'Chức năng': 'Functions',
   'Chức năng — Tự động hóa Timeline': 'Functions — Timeline Automation',
-  '✦ TdoEdit — Tự động hóa Timeline': 'Functions — Timeline Automation',
+  '✦ TdoEdit — Tự động hóa Timeline': 'TDOCUT — Timeline Automation',
   'Cắt hàng loạt (Lấy phần giữa):': 'Batch Trim (Keep Middle):',
   'Mặt biểu cảm (Icons)': 'Face Icons',
   'Cờ các nước (World Flags)': 'World Flags (All Countries)',

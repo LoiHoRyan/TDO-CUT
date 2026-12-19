@@ -1906,6 +1906,90 @@ async function renderOverlayClipToSpriteData(
   };
 }
 
+let cachedOfficialWatermarkImg: HTMLImageElement | null = null;
+let cachedOfficialWatermarkPromise: Promise<HTMLImageElement | null> | null = null;
+
+async function loadOfficialWatermarkImage(): Promise<HTMLImageElement | null> {
+  if (typeof Image === 'undefined') return null;
+  if (cachedOfficialWatermarkImg && cachedOfficialWatermarkImg.naturalWidth > 0) {
+    return cachedOfficialWatermarkImg;
+  }
+  if (!cachedOfficialWatermarkPromise) {
+    cachedOfficialWatermarkPromise = new Promise<HTMLImageElement | null>((resolve) => {
+      const img = new Image();
+      img.crossOrigin = 'anonymous';
+      let done = false;
+      const timer =
+        typeof window !== 'undefined'
+          ? window.setTimeout(() => {
+              if (!done) {
+                done = true;
+                resolve(null);
+              }
+            }, 2000)
+          : null;
+      img.onload = () => {
+        if (done) return;
+        done = true;
+        if (timer !== null) window.clearTimeout(timer);
+        if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+          cachedOfficialWatermarkImg = img;
+          resolve(img);
+        } else {
+          resolve(null);
+        }
+      };
+      img.onerror = () => {
+        if (done) return;
+        done = true;
+        if (timer !== null) window.clearTimeout(timer);
+        resolve(null);
+      };
+      img.src = '/tdocut-watermark.png';
+    });
+  }
+  const resolved = await cachedOfficialWatermarkPromise;
+  if (!resolved) cachedOfficialWatermarkPromise = null;
+  return resolved;
+}
+
+function drawOfficialGuestWatermark(
+  ctx: CanvasRenderingContext2D,
+  w: number,
+  h: number,
+  watermarkImg: HTMLImageElement | null,
+  customRect?: { x: number; y: number; wmW: number; wmH: number }
+): void {
+  ctx.save();
+  if (watermarkImg && watermarkImg.naturalWidth > 0 && watermarkImg.naturalHeight > 0) {
+    const aspect = watermarkImg.naturalWidth / watermarkImg.naturalHeight;
+    const wmH = customRect?.wmH ?? Math.max(16, Math.round(Math.min(w, h) * 0.032));
+    const wmW = customRect?.wmW ?? Math.max(64, Math.round(wmH * aspect));
+    const padX = Math.max(12, Math.round(w * 0.025));
+    const padY = Math.max(12, Math.round(h * 0.025));
+    const drawX = customRect?.x ?? Math.max(0, w - padX - wmW);
+    const drawY = customRect?.y ?? Math.max(0, h - padY - wmH);
+    ctx.globalAlpha = 0.68;
+    ctx.shadowColor = 'rgba(0, 0, 0, 0.45)';
+    ctx.shadowBlur = 3;
+    ctx.shadowOffsetX = 1.5;
+    ctx.shadowOffsetY = 1.5;
+    ctx.drawImage(watermarkImg, drawX, drawY, wmW, wmH);
+  } else {
+    const wmFontSize = Math.max(18, Math.round(Math.min(w, h) * 0.042));
+    ctx.font = `800 ${wmFontSize}px "Inter", "Segoe UI", sans-serif`;
+    ctx.textAlign = 'right';
+    ctx.textBaseline = 'bottom';
+    const x = customRect ? customRect.x + customRect.wmW : w - Math.round(w * 0.025);
+    const y = customRect ? customRect.y + customRect.wmH : h - Math.round(h * 0.025);
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.45)';
+    ctx.fillText('TDOCUT', x + 1.5, y + 1.5);
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.68)';
+    ctx.fillText('TDOCUT', x, y);
+  }
+  ctx.restore();
+}
+
 interface ExportVideoModalProps {
   isOpen: boolean;
   onClose: () => void;
@@ -3147,35 +3231,35 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
             computeActiveTimelineDurationSec(clips, exactOutDurationSec)
           );
           if (!isAuthenticated && !abortExportRef.current) {
-            const wmFontSize = Math.max(18, Math.round(Math.min(targetExportW, targetExportH) * 0.032));
-            const wmPad = Math.max(14, Math.round(Math.min(targetExportW, targetExportH) * 0.025));
-            const wmW = Math.ceil(wmFontSize * 6.4);
-            const wmH = Math.ceil(wmFontSize * 1.9);
+            const officialWmImg = await loadOfficialWatermarkImage();
+            const wmH = Math.max(16, Math.round(Math.min(targetExportW, targetExportH) * 0.032));
+            const wmAspect =
+              officialWmImg && officialWmImg.naturalHeight > 0
+                ? officialWmImg.naturalWidth / officialWmImg.naturalHeight
+                : 5.76;
+            const wmW = Math.max(64, Math.round(wmH * wmAspect));
+            const wmPadX = Math.max(12, Math.round(targetExportW * 0.025));
+            const wmPadY = Math.max(12, Math.round(targetExportH * 0.025));
+            const shadowMargin = 4;
             const wmCanvas = document.createElement('canvas');
-            wmCanvas.width = wmW;
-            wmCanvas.height = wmH;
+            wmCanvas.width = wmW + shadowMargin * 2;
+            wmCanvas.height = wmH + shadowMargin * 2;
             const wmCtx = wmCanvas.getContext('2d');
             if (wmCtx) {
-              wmCtx.fillStyle = 'rgba(0, 0, 0, 0.55)';
-              wmCtx.beginPath();
-              wmCtx.roundRect(0, 0, wmW, wmH, 6);
-              wmCtx.fill();
-              wmCtx.strokeStyle = 'rgba(0, 202, 224, 0.65)';
-              wmCtx.lineWidth = 1.5;
-              wmCtx.stroke();
-              wmCtx.font = `700 ${wmFontSize}px "Inter", sans-serif`;
-              wmCtx.textAlign = 'center';
-              wmCtx.textBaseline = 'middle';
-              wmCtx.fillStyle = 'rgba(255, 255, 255, 0.92)';
-              wmCtx.fillText('TDOCUT', wmW / 2, wmH / 2 + 1);
+              drawOfficialGuestWatermark(wmCtx, targetExportW, targetExportH, officialWmImg, {
+                x: shadowMargin,
+                y: shadowMargin,
+                wmW,
+                wmH,
+              });
               overlaysMeta.push({
                 pngBase64: wmCanvas.toDataURL('image/png'),
                 startTime: 0,
                 endTime: Math.max(0.5, effectiveTimelineDurSec),
-                x: Math.max(0, targetExportW - wmPad - wmW),
-                y: Math.max(0, targetExportH - wmPad - wmH),
-                frameWidth: wmW,
-                frameHeight: wmH,
+                x: Math.max(0, targetExportW - wmPadX - wmW - shadowMargin),
+                y: Math.max(0, targetExportH - wmPadY - wmH - shadowMargin),
+                frameWidth: wmCanvas.width,
+                frameHeight: wmCanvas.height,
                 frameCount: 1,
               });
             }
@@ -3644,6 +3728,7 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
       await ensureStudioFontsLoaded(
         overlayClips.map((c) => c.fontFamily || '').filter(Boolean)
       );
+      const guestWatermarkImg = !isAuthenticated ? await loadOfficialWatermarkImage() : null;
       const renderedOverlays: Array<{
         clip: TimelineClip;
         img: HTMLImageElement;
@@ -4292,18 +4377,9 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
           }
         }
 
-        // Apply Guest Watermark when exporting without an authenticated account
+        // Apply official Guest Watermark when exporting without an authenticated account
         if (!isAuthenticated) {
-          expCtx.save();
-          const wmFontSize = Math.max(18, Math.round(Math.min(w, h) * 0.042));
-          expCtx.font = `800 ${wmFontSize}px "Inter", "Segoe UI", sans-serif`;
-          expCtx.textAlign = 'right';
-          expCtx.textBaseline = 'bottom';
-          expCtx.fillStyle = 'rgba(0, 0, 0, 0.45)';
-          expCtx.fillText('TDOCUT', w - Math.round(w * 0.025) + 1.5, h - Math.round(h * 0.025) + 1.5);
-          expCtx.fillStyle = 'rgba(255, 255, 255, 0.68)';
-          expCtx.fillText('TDOCUT', w - Math.round(w * 0.025), h - Math.round(h * 0.025));
-          expCtx.restore();
+          drawOfficialGuestWatermark(expCtx, w, h, guestWatermarkImg);
         }
 
         // Active dynamic micro-pattern at bottom edge so hardware encoders maintain studio bitrate and never drop frames
@@ -5649,7 +5725,9 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
                     { label: 'Nhẹ <25MB', res: '720p', f: '30fps', bm: 'lower', fmt: 'mp4', cd: 'h264' },
                   ] as const
                 ).map((preset) => {
+                  const lockedPreset = !isAuthenticated && preset.res !== '720p';
                   const isActivePreset =
+                    !lockedPreset &&
                     resolution === preset.res &&
                     fps === preset.f &&
                     bitrateMode === preset.bm &&
@@ -5662,12 +5740,13 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
                     aria-label={isEn ? `Apply preset ${preset.label}` : `Chọn cấu hình nhanh ${preset.label}`}
                     title={isEn ? `Apply preset ${preset.label}` : `Áp dụng nhanh ${preset.label}`}
                     onClick={() => {
-                      const nextRes =
-                        !isAuthenticated && (preset.res === '1080p' || preset.res === '4K')
-                          ? '720p'
-                          : preset.res;
+                      if (lockedPreset) {
+                        onClose();
+                        onRequireAuth?.();
+                        return;
+                      }
                       setExportVideoChecked(true);
-                      setResolution(nextRes);
+                      setResolution(preset.res);
                       setFps(preset.f);
                       setBitrateMode(preset.bm);
                       setFormat(preset.fmt);
@@ -5676,10 +5755,12 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
                     className={`px-2 py-1 rounded-md text-[10px] font-semibold border cursor-pointer ${
                       isActivePreset
                         ? 'bg-[#00CAE0]/20 border-[#00CAE0] text-[#00CAE0]'
+                        : lockedPreset
+                        ? 'bg-[#181920] border-[#2C2C36] text-[#71717A] opacity-80'
                         : 'bg-[#202028] border-[#2C2C36] text-[#D4D4D8]'
                     }`}
                   >
-                    {preset.label}
+                    {lockedPreset ? `${preset.label} 🔒` : preset.label}
                   </button>
                   );
                 })}
@@ -5744,7 +5825,7 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
                     onClose();
                     onRequireAuth?.();
                   }}
-                  className="w-full py-2 px-3 rounded-lg border border-[#00CAE0]/60 bg-[#00CAE0]/12 text-[#00CAE0] text-[11px] font-bold text-center cursor-pointer"
+                  className="w-full py-2 px-3 rounded-lg bg-[#00CAE0] hover:bg-[#00D8EE] text-[#071013] text-[11px] font-bold text-center cursor-pointer transition-colors"
                 >
                   {isEn
                     ? 'Sign in free to unlock 1080p & Remove Watermark'
@@ -6073,6 +6154,7 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
 
               {/* Cover Preview Frame (Shows actual captured video frame) */}
               <div
+                data-keep-dark="true"
                 style={
                   effectiveCoverUrl
                     ? {
@@ -6287,7 +6369,9 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
                     { label: 'Nhẹ <25MB', res: '720p', f: '30fps', bm: 'lower', fmt: 'mp4', cd: 'h264' },
                   ] as const
                 ).map((preset) => {
+                  const lockedPreset = !isAuthenticated && preset.res !== '720p';
                   const isActivePreset =
+                    !lockedPreset &&
                     resolution === preset.res &&
                     fps === preset.f &&
                     bitrateMode === preset.bm &&
@@ -6300,12 +6384,13 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
                     aria-label={isEn ? `Apply export preset ${preset.label}` : `Chọn mẫu cấu hình ${preset.label}`}
                     title={isEn ? `Apply preset ${preset.label}` : `Áp dụng nhanh ${preset.label}`}
                     onClick={() => {
-                      const nextRes =
-                        !isAuthenticated && (preset.res === '1080p' || preset.res === '4K')
-                          ? '720p'
-                          : preset.res;
+                      if (lockedPreset) {
+                        onClose();
+                        onRequireAuth?.();
+                        return;
+                      }
                       setExportVideoChecked(true);
-                      setResolution(nextRes);
+                      setResolution(preset.res);
                       setFps(preset.f);
                       setBitrateMode(preset.bm);
                       setFormat(preset.fmt);
@@ -6314,10 +6399,12 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
                     className={`px-2 py-1 rounded text-[10.5px] font-semibold border cursor-pointer transition-colors ${
                       isActivePreset
                         ? 'bg-[#00CAE0]/20 border-[#00CAE0] text-[#00CAE0]'
+                        : lockedPreset
+                        ? 'bg-[#141418] border-[#2C2C36] text-[#71717A] opacity-80 hover:border-[#00CAE0]/50'
                         : 'bg-[#141418] border-[#32323C] text-[#D4D4D8] hover:border-[#00CAE0]/60'
                     }`}
                   >
-                    {preset.label}
+                    {lockedPreset ? `${preset.label} 🔒` : preset.label}
                   </button>
                   );
                 })}
@@ -6370,25 +6457,18 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
                     </select>
                   </div>
                   {!isAuthenticated && (
-                    <div className="p-2.5 rounded-lg bg-[#00CAE0]/10 border border-[#00CAE0]/40 flex items-center justify-between gap-2">
-                      <span className="text-[11px] text-[#CBD5E1]">
-                        {isEn
-                          ? 'Guest mode is capped at 720p with TDOCUT watermark.'
-                          : 'Chế độ khách giới hạn 720p và có Watermark TDOCUT.'}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          onClose();
-                          onRequireAuth?.();
-                        }}
-                        className="px-2.5 py-1 rounded bg-[#00CAE0] hover:bg-[#00D8EE] text-[#071013] font-bold text-[11px] shrink-0 cursor-pointer"
-                      >
-                        {isEn
-                          ? 'Sign in free to unlock 1080p & Remove Watermark'
-                          : 'Đăng nhập miễn phí để mở khóa 1080p & Xóa Watermark'}
-                      </button>
-                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onClose();
+                        onRequireAuth?.();
+                      }}
+                      className="w-full py-2 px-3 rounded-lg bg-[#00CAE0] hover:bg-[#00D8EE] text-[#071013] font-bold text-[11px] text-center cursor-pointer transition-colors"
+                    >
+                      {isEn
+                        ? 'Sign in free to unlock 1080p & Remove Watermark'
+                        : 'Đăng nhập miễn phí để mở khóa 1080p & Xóa Watermark'}
+                    </button>
                   )}
 
                   <div className="grid grid-cols-3 items-center gap-2">

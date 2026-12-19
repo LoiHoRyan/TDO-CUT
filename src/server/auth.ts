@@ -19,8 +19,6 @@ import {
 import {
   sendOtpCodeEmailViaGmail,
   sendPasswordChangedNoticeViaGmail,
-  sendPasswordResetEmailViaGmail,
-  sendVerificationEmailViaGmail,
 } from './mailer.js';
 
 function normalizeOriginUrl(raw?: string): string {
@@ -110,11 +108,11 @@ function createAuthOptions(requestOrigin?: string) {
     plugins: [
       bearer(),
       emailOTP({
+        overrideDefaultEmailVerification: true,
+        sendVerificationOnSignUp: true,
         otpLength: 6,
         expiresIn: 600,
-        sendVerificationOnSignUp: true,
-        overrideDefaultEmailVerification: true,
-        sendVerificationOTP: async ({ email, otp, type }) => {
+        async sendVerificationOTP({ email, otp, type }) {
           const origin = resolveBetterAuthBaseUrl(requestOrigin);
           const verifyUrl = `${origin}/verify-otp?email=${encodeURIComponent(email)}&otp=${encodeURIComponent(otp)}&type=${encodeURIComponent(type)}`;
           await sendOtpCodeEmailViaGmail({ to: email, otp, type, verifyUrl });
@@ -125,29 +123,23 @@ function createAuthOptions(requestOrigin?: string) {
       enabled: true,
       minPasswordLength: 8,
       maxPasswordLength: 128,
-      // Users can enter Studio immediately upon sign-up while verification email is sent
+      // Users can enter Studio immediately upon sign-up while 6-digit OTP email is sent
       requireEmailVerification: false,
-      sendResetPassword: async ({ user, url, token }: { user: { email: string; name?: string | null }; url: string; token: string }) => {
-        const finalUrl = url && url.includes('token=')
-          ? url
-          : `${baseURL}/reset-password?token=${encodeURIComponent(token)}`;
-        await sendPasswordResetEmailViaGmail({
+      sendResetPassword: async ({ user, token }: { user: { email: string; name?: string | null }; url: string; token: string }) => {
+        const origin = resolveBetterAuthBaseUrl(requestOrigin);
+        const otpFallback = token.slice(0, 6);
+        const verifyUrl = `${origin}/verify-otp?email=${encodeURIComponent(user.email)}&otp=${encodeURIComponent(otpFallback)}&type=forget-password`;
+        await sendOtpCodeEmailViaGmail({
           to: user.email,
-          name: user.name || undefined,
-          url: finalUrl,
+          otp: otpFallback,
+          type: 'forget-password',
+          verifyUrl,
         });
       },
     },
     emailVerification: {
       sendOnSignUp: true,
       autoSignInAfterVerification: true,
-      sendVerificationEmail: async ({ user, url }: { user: { email: string; name?: string | null }; url: string }) => {
-        await sendVerificationEmailViaGmail({
-          to: user.email,
-          name: user.name || undefined,
-          url,
-        });
-      },
     },
     hooks: {
       after: createAuthMiddleware(async (ctx) => {

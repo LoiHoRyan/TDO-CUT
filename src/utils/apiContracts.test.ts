@@ -504,11 +504,12 @@ test('Admin API /api/admin/* strictly blocks unauthenticated callers, migration 
   assert.match(sql, /ALTER\s+TABLE\s+app_settings\s+ADD\s+COLUMN\s+IF\s+NOT\s+EXISTS\s+user_id/i);
 
   const mailerSrc = fs.readFileSync(path.join(ROOT, 'src/server/mailer.ts'), 'utf8');
-  assert.match(mailerSrc, /font-size:32px/);
+  assert.match(mailerSrc, /font-size:36px/);
   assert.match(mailerSrc, /Xác thực ngay/);
 
   const serverAuthSrc = fs.readFileSync(path.join(ROOT, 'src/server/auth.ts'), 'utf8');
   assert.match(serverAuthSrc, /\/verify-otp\?email=/);
+  assert.doesNotMatch(serverAuthSrc, /sendVerificationEmail\s*:/);
 
   await withClearedDbEnv(async () => {
     const adminMock = createMockRes();

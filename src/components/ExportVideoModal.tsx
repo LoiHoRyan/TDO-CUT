@@ -160,7 +160,30 @@ async function seekVideoToTime(
   vid: HTMLVideoElement,
   targetTime: number
 ): Promise<ImageBitmap | null> {
-  const needsSeek = vid.seeking || Math.abs(vid.currentTime - targetTime) > 0.001;
+  if (vid.readyState < 2) {
+    await new Promise<void>((resolve) => {
+      let settled = false;
+      const done = () => {
+        if (settled) return;
+        settled = true;
+        vid.removeEventListener('loadeddata', done);
+        vid.removeEventListener('canplay', done);
+        vid.removeEventListener('error', done);
+        resolve();
+      };
+      vid.addEventListener('loadeddata', done, { once: true });
+      vid.addEventListener('canplay', done, { once: true });
+      vid.addEventListener('error', done, { once: true });
+      setTimeout(done, 1200);
+    });
+  }
+
+  const safeTarget =
+    vid.duration && !isNaN(vid.duration) && vid.duration > 0.02
+      ? Math.max(0, Math.min(vid.duration - 0.005, targetTime))
+      : Math.max(0, targetTime);
+
+  const needsSeek = vid.seeking || Math.abs(vid.currentTime - safeTarget) > 0.001;
 
   if (needsSeek) {
     await new Promise<void>((resolve) => {
@@ -184,14 +207,14 @@ async function seekVideoToTime(
       timer = setTimeout(finish, 600);
 
       try {
-        vid.currentTime = targetTime;
+        vid.currentTime = safeTarget;
       } catch {
         finish();
       }
     });
   }
 
-  // Force mobile GPU pipeline to decode and produce the newly seeked frame
+  // Force GPU pipeline to decode and produce the newly seeked frame
   try {
     if (typeof createImageBitmap === 'function' && vid.readyState >= 2 && vid.videoWidth > 0) {
       return await createImageBitmap(vid);
@@ -205,12 +228,17 @@ async function seekVideoToTime(
 /**
  * Parses rotation angle (0, 90, 180, 270) from ISOBMFF tkhd transformation matrix.
  */
-function parseTrackRotation(matrix?: any): number {
-  if (!matrix || !Array.isArray(matrix) || matrix.length < 5) return 0;
-  const a = matrix[0];
-  const b = matrix[1];
-  const c = matrix[3];
-  const d = matrix[4];
+function parseTrackRotation(matrix?: unknown): number {
+  const isSeq =
+    Boolean(matrix) &&
+    (Array.isArray(matrix) || (ArrayBuffer.isView(matrix) && !(matrix instanceof DataView)));
+  if (!isSeq) return 0;
+  const mat = matrix as ArrayLike<number>;
+  if (mat.length < 5) return 0;
+  const a = mat[0];
+  const b = mat[1];
+  const c = mat[3];
+  const d = mat[4];
 
   if (a === 0 && b > 0 && c < 0 && d === 0) return 90;
   if (a < 0 && d < 0) return 180;
@@ -462,6 +490,7 @@ class Mp4DemuxVideoDecoder {
       },
       error: (e) => {
         console.warn('VideoDecoder runtime error:', e);
+        this.ready = false;
       },
     });
     if (this.config) {
@@ -513,6 +542,30 @@ class Mp4DemuxVideoDecoder {
       } catch {
         return null;
       }
+    } else if (targetSampleIdx > this.nextFeedDtsIdx + 8) {
+      // Forward GOP jump (e.g. trimmed clip with sourceIn > 0): jump straight to nearest sync keyframe
+      let fwdKeyIdx = targetSampleIdx;
+      while (fwdKeyIdx > this.nextFeedDtsIdx && !this.samples[fwdKeyIdx].is_sync) {
+        fwdKeyIdx--;
+      }
+      if (fwdKeyIdx > this.nextFeedDtsIdx && this.samples[fwdKeyIdx].is_sync) {
+        for (const f of this.decodedFrames) {
+          try {
+            f.close();
+          } catch {
+            // Ignore
+          }
+        }
+        this.decodedFrames = [];
+        try {
+          this.decoder.reset();
+          this.decoder.configure(this.config!);
+          this.nextFeedDtsIdx = fwdKeyIdx;
+          this.hasFlushedEnd = false;
+        } catch {
+          return null;
+        }
+      }
     }
 
     // Feed with reorder slack window so deeper H.264/HEVC B-frame GOPs decode in full before CTS cutoff
@@ -520,6 +573,7 @@ class Mp4DemuxVideoDecoder {
 
     try {
       while (this.nextFeedDtsIdx < this.samples.length) {
+        if (!this.ready || this.decoder.state === 'closed') return null;
         const nextSample = this.samples[this.nextFeedDtsIdx];
 
         // If next sample is a keyframe past targetSampleIdx, current GOP is completely fed
@@ -546,6 +600,9 @@ class Mp4DemuxVideoDecoder {
           data: s.data,
         });
         this.decoder.decode(chunk);
+        if (this.decoder.decodeQueueSize >= 8) {
+          await new Promise<void>((r) => setTimeout(r, 0));
+        }
       }
 
       // If reverse-seeking across a newly loaded GOP, flush once so the entire GOP stays cached for subsequent backward frames
@@ -560,14 +617,16 @@ class Mp4DemuxVideoDecoder {
         }
       }
 
-      // If decoder queue is processing, wait briefly for output without calling flush()
+      // Wait cleanly while decoder queue is draining so we never return a stale frame prematurely
       if (
         this.decodedFrames.length === 0 ||
         this.decodedFrames[this.decodedFrames.length - 1].timestamp < targetUs
       ) {
         let waitCount = 0;
         while (
-          waitCount++ < 25 &&
+          waitCount++ < 75 &&
+          this.ready &&
+          this.decoder.state !== 'closed' &&
           this.decoder.decodeQueueSize > 0 &&
           (this.decodedFrames.length === 0 ||
             this.decodedFrames[this.decodedFrames.length - 1].timestamp < targetUs)
@@ -575,6 +634,8 @@ class Mp4DemuxVideoDecoder {
           await new Promise<void>((r) => setTimeout(r, 4));
         }
       }
+
+      if (!this.ready || this.decoder.state === 'closed') return null;
 
       // If we reached the end of the clip/samples and still haven't reached targetUs,
       // flush remaining frames ONCE with a safety timeout so mobile never hangs
@@ -782,10 +843,7 @@ async function selectSupportedVideoEncoderConfig(
           try {
             const res = await VideoEncoder.isConfigSupported(config);
             if (res && res.supported && res.config) {
-              const supportedCfg = res.config as VideoEncoderConfigWithColorSpace;
-              return csConfig && !supportedCfg.colorSpace
-                ? { ...supportedCfg, colorSpace: csConfig }
-                : supportedCfg;
+              return res.config as VideoEncoderConfigWithColorSpace;
             }
           } catch {
             // continue
@@ -857,21 +915,16 @@ async function mixProjectAudioOffline(
       buf = audioBufferCache.get(clip.mediaUrl) || null;
     } else {
       try {
-        const resp = await fetch(clip.mediaUrl);
-        if (resp.ok) {
-          const arrayBuffer = await resp.arrayBuffer();
-          buf = await new Promise<AudioBuffer | null>((resolve) => {
+          const res = await fetch(clip.mediaUrl);
+          if (res.ok) {
+            const arrayBuffer = await res.arrayBuffer();
             try {
-              offlineCtx.decodeAudioData(
-                arrayBuffer,
-                (decoded) => resolve(decoded),
-                () => resolve(null)
-              );
+              const decoded = await offlineCtx.decodeAudioData(arrayBuffer);
+              buf = decoded || null;
             } catch {
-              resolve(null);
+              buf = null;
             }
-          });
-        }
+          }
       } catch {
         buf = null;
       }
@@ -1951,6 +2004,58 @@ async function loadOfficialWatermarkImage(): Promise<HTMLImageElement | null> {
   const resolved = await cachedOfficialWatermarkPromise;
   if (!resolved) cachedOfficialWatermarkPromise = null;
   return resolved;
+}
+
+function buildPrebakedWatermarkCanvas(
+  w: number,
+  h: number,
+  watermarkImg: HTMLImageElement | null
+): { canvas: HTMLCanvasElement; x: number; y: number } | null {
+  if (typeof document === 'undefined') return null;
+  const shadowPad = 4;
+  if (watermarkImg && watermarkImg.naturalWidth > 0 && watermarkImg.naturalHeight > 0) {
+    const aspect = watermarkImg.naturalWidth / watermarkImg.naturalHeight;
+    const wmH = Math.max(16, Math.round(Math.min(w, h) * 0.032));
+    const wmW = Math.max(64, Math.round(wmH * aspect));
+    const padX = Math.max(12, Math.round(w * 0.025));
+    const padY = Math.max(12, Math.round(h * 0.025));
+    const c = document.createElement('canvas');
+    c.width = wmW + shadowPad * 2;
+    c.height = wmH + shadowPad * 2;
+    const ctx = c.getContext('2d');
+    if (!ctx) return null;
+    ctx.globalAlpha = 0.68;
+    ctx.shadowColor = 'rgba(0, 0, 0, 0.45)';
+    ctx.shadowBlur = 3;
+    ctx.shadowOffsetX = 1.5;
+    ctx.shadowOffsetY = 1.5;
+    ctx.drawImage(watermarkImg, shadowPad, shadowPad, wmW, wmH);
+    return {
+      canvas: c,
+      x: Math.max(0, w - padX - wmW - shadowPad),
+      y: Math.max(0, h - padY - wmH - shadowPad),
+    };
+  }
+  const wmFontSize = Math.max(18, Math.round(Math.min(w, h) * 0.042));
+  const wmW = Math.ceil(wmFontSize * 5.2);
+  const wmH = Math.ceil(wmFontSize * 1.4);
+  const c = document.createElement('canvas');
+  c.width = wmW;
+  c.height = wmH;
+  const ctx = c.getContext('2d');
+  if (!ctx) return null;
+  ctx.font = `800 ${wmFontSize}px "Inter", "Segoe UI", sans-serif`;
+  ctx.textAlign = 'right';
+  ctx.textBaseline = 'bottom';
+  ctx.fillStyle = 'rgba(0, 0, 0, 0.45)';
+  ctx.fillText('TDOCUT', wmW - shadowPad + 1.5, wmH - shadowPad + 1.5);
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.68)';
+  ctx.fillText('TDOCUT', wmW - shadowPad, wmH - shadowPad);
+  return {
+    canvas: c,
+    x: Math.max(0, w - Math.round(w * 0.025) - wmW + shadowPad),
+    y: Math.max(0, h - Math.round(h * 0.025) - wmH + shadowPad),
+  };
 }
 
 function drawOfficialGuestWatermark(
@@ -3061,8 +3166,14 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
         window.clearTimeout(healthTimer);
         const ct = healthResp.headers.get('content-type') || '';
         if (healthResp.ok && ct.includes('application/json')) {
-          const healthData = (await healthResp.json()) as { ok?: boolean };
-          serverFfmpegAvailable = Boolean(healthData?.ok);
+          const healthData = (await healthResp.json()) as {
+            ok?: boolean;
+            ffmpegAvailable?: boolean;
+            endpoints?: { exportVideo?: string };
+          };
+          serverFfmpegAvailable = Boolean(
+            healthData?.ok && healthData?.ffmpegAvailable && healthData?.endpoints?.exportVideo
+          );
           serverFfmpegCheckRef.current = serverFfmpegAvailable ? 'available' : 'unavailable';
         } else {
           serverFfmpegCheckRef.current = 'unavailable';
@@ -3466,16 +3577,6 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
     const exportCanvas = document.createElement('canvas');
     exportCanvas.width = renderExportW;
     exportCanvas.height = renderExportH;
-    exportCanvas.style.position = 'fixed';
-    exportCanvas.style.top = '0';
-    exportCanvas.style.left = '0';
-    exportCanvas.style.width = '100vw';
-    exportCanvas.style.height = '100vh';
-    exportCanvas.style.objectFit = 'contain';
-    exportCanvas.style.pointerEvents = 'none';
-    exportCanvas.style.zIndex = '45';
-    exportCanvas.style.opacity = '0.04';
-    document.body.appendChild(exportCanvas);
     const expCtx = exportCanvas.getContext('2d', { alpha: false });
 
     const AudioCtxClass =
@@ -3612,7 +3713,7 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
           mp4Decoder = null;
         }
 
-        // Dedicated <video> fallback (Cách 2): muted, in-viewport to prevent mobile GPU throttling
+        // Dedicated <video> fallback (Cách 2): keep minimally visible above backdrop to avoid Blink occlusion freeze
         const vid = document.createElement('video');
         vid.playsInline = true;
         vid.preload = 'auto';
@@ -3621,11 +3722,11 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
         vid.style.position = 'fixed';
         vid.style.top = '0px';
         vid.style.left = '0px';
-        vid.style.width = '2px';
-        vid.style.height = '2px';
-        vid.style.opacity = '0.01';
+        vid.style.width = '16px';
+        vid.style.height = '16px';
+        vid.style.opacity = '0.004';
         vid.style.pointerEvents = 'none';
-        vid.style.zIndex = '-1';
+        vid.style.zIndex = '44';
         document.body.appendChild(vid);
 
         if (!vClip.mediaUrl.startsWith('blob:') && !vClip.mediaUrl.startsWith('data:')) {
@@ -3729,6 +3830,7 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
         overlayClips.map((c) => c.fontFamily || '').filter(Boolean)
       );
       const guestWatermarkImg = !isAuthenticated ? await loadOfficialWatermarkImage() : null;
+      let cachedBakedWatermark: { w: number; h: number; baked: { canvas: HTMLCanvasElement; x: number; y: number } | null } | null = null;
       const renderedOverlays: Array<{
         clip: TimelineClip;
         img: HTMLImageElement;
@@ -4377,9 +4479,24 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
           }
         }
 
-        // Apply official Guest Watermark when exporting without an authenticated account
+        // Apply pre-baked official Guest Watermark when exporting without an authenticated account
         if (!isAuthenticated) {
-          drawOfficialGuestWatermark(expCtx, w, h, guestWatermarkImg);
+          if (!cachedBakedWatermark || cachedBakedWatermark.w !== w || cachedBakedWatermark.h !== h) {
+            cachedBakedWatermark = {
+              w,
+              h,
+              baked: buildPrebakedWatermarkCanvas(w, h, guestWatermarkImg),
+            };
+          }
+          if (cachedBakedWatermark.baked) {
+            expCtx.drawImage(
+              cachedBakedWatermark.baked.canvas,
+              cachedBakedWatermark.baked.x,
+              cachedBakedWatermark.baked.y
+            );
+          } else {
+            drawOfficialGuestWatermark(expCtx, w, h, guestWatermarkImg);
+          }
         }
 
         // Active dynamic micro-pattern at bottom edge so hardware encoders maintain studio bitrate and never drop frames
@@ -4582,6 +4699,22 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
 
           const encodeTotalFrames = Math.max(1, Math.round(fullTimelineSec * activeEncodeFps));
           const candidateEncoderConfigs: VideoEncoderConfig[] = [chosenVideoConfig];
+          const noColorSpaceCfg = await selectSupportedVideoEncoderConfig(
+            activeEncodeW,
+            activeEncodeH,
+            activeEncodeFps,
+            effectiveTargetBps,
+            false,
+            codec,
+            undefined
+          );
+          if (
+            noColorSpaceCfg &&
+            (noColorSpaceCfg.codec !== chosenVideoConfig.codec ||
+              Boolean((chosenVideoConfig as VideoEncoderConfigWithColorSpace).colorSpace))
+          ) {
+            candidateEncoderConfigs.push(noColorSpaceCfg);
+          }
           const swFallbackCfg = await selectSupportedVideoEncoderConfig(
             activeEncodeW,
             activeEncodeH,
@@ -4589,11 +4722,13 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
             effectiveTargetBps,
             true,
             codec,
-            colorSpaceMeta
+            undefined
           );
-          if (swFallbackCfg && swFallbackCfg.codec !== chosenVideoConfig.codec) {
-            candidateEncoderConfigs.push(swFallbackCfg);
-          } else if (swFallbackCfg && chosenVideoConfig.hardwareAcceleration !== 'prefer-software') {
+          if (
+            swFallbackCfg &&
+            (swFallbackCfg.codec !== chosenVideoConfig.codec ||
+              chosenVideoConfig.hardwareAcceleration !== 'prefer-software')
+          ) {
             candidateEncoderConfigs.push(swFallbackCfg);
           }
 
@@ -4961,7 +5096,7 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
             await Promise.race([
               videoEncoder.flush(),
               new Promise<void>((_, reject) =>
-                setTimeout(() => reject(new Error('VideoEncoder flush timeout')), 5000)
+                setTimeout(() => reject(new Error('VideoEncoder flush timeout')), 30000)
               ),
             ]);
           } catch (flushErr) {
@@ -5111,6 +5246,17 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
           // Fallback: MediaRecorder for legacy browsers lacking VideoEncoder
           // Unmute <video> elements captured via MediaElementAudioSourceNode (destination isn't connected to speakers)
           // =========================================================================
+          if (!exportCanvas.parentNode) {
+            exportCanvas.style.position = 'fixed';
+            exportCanvas.style.top = '0';
+            exportCanvas.style.left = '0';
+            exportCanvas.style.width = '16px';
+            exportCanvas.style.height = '16px';
+            exportCanvas.style.opacity = '0.004';
+            exportCanvas.style.pointerEvents = 'none';
+            exportCanvas.style.zIndex = '44';
+            document.body.appendChild(exportCanvas);
+          }
           preloadedVideos.forEach((entry, clipId) => {
             const matched = clipsToPreloadVideo.find((c) => c.id === clipId);
             if (entry.el) {
@@ -5516,10 +5662,10 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
             }
           });
 
-          const videoBlob = await patchMediaRecorderBlobDuration(
-            rawVideoBlob,
-            fullTimelineSec
-          );
+          const isRecordedWebm = (recorder.mimeType || mimeType).toLowerCase().includes('webm');
+          const videoBlob = isRecordedWebm
+            ? await patchMediaRecorderBlobDuration(rawVideoBlob, fullTimelineSec)
+            : rawVideoBlob;
           const url = URL.createObjectURL(videoBlob);
           activeObjectUrlsRef.current.add(url);
           const suffix = totalVariants > 1 ? `_Var${String(vIdx).padStart(2, '0')}` : '';

@@ -95,6 +95,8 @@ const STORE_NAME = 'projects';
 const FALLBACK_KEY = 'tdo_cut_projects_backup_v1';
 const WORKSPACE_SYNC_KEY = 'tdo_cut_workspace_sync_id';
 const WORKSPACE_PROFILE_KEY = 'tdo_cut_user_profile_v1';
+const AUTH_BEARER_STORAGE_KEY = 'tdocut_auth_bearer_token_v1';
+export const GUEST_MAX_LOCAL_PROJECTS = 2;
 const MAX_PORTABLE_ASSET_BYTES = 1.5 * 1024 * 1024; // 1.5 MB inline cross-device sync threshold
 const VERCEL_SAFE_PROJECT_PAYLOAD_BYTES = 3.5 * 1024 * 1024; // Keep POST body safely below Vercel 4.5 MB limit
 
@@ -102,6 +104,16 @@ let dbInstance: IDBDatabase | null = null;
 let postgresApiUnavailable = false;
 let postgresUnavailableAtMs = 0;
 let localServerBackendState: 'unknown' | 'available' | 'unavailable' = 'unknown';
+let activeAuthUserId: string | null = null;
+
+export function setProjectDbAuthUser(userId?: string | null): void {
+  const clean = typeof userId === 'string' ? userId.trim() : '';
+  activeAuthUserId = clean || null;
+}
+
+export function getProjectDbAuthUserId(): string | null {
+  return activeAuthUserId;
+}
 
 export function resetPostgresAvailability(): void {
   postgresApiUnavailable = false;
@@ -436,7 +448,18 @@ async function fetchApiWithTimeout(
     if (wsId && !mergedHeaders.has('x-tdocut-workspace')) {
       mergedHeaders.set('x-tdocut-workspace', wsId);
     }
-    const res = await fetch(url, { ...options, headers: mergedHeaders, signal: ctrl.signal });
+    if (typeof localStorage !== 'undefined' && !mergedHeaders.has('authorization')) {
+      const bearerToken = (localStorage.getItem(AUTH_BEARER_STORAGE_KEY) || '').trim();
+      if (bearerToken) {
+        mergedHeaders.set('Authorization', `Bearer ${bearerToken}`);
+      }
+    }
+    const res = await fetch(url, {
+      ...options,
+      credentials: 'include',
+      headers: mergedHeaders,
+      signal: ctrl.signal,
+    });
     const ct = res.headers.get('content-type') || '';
     if (res.status === 404 || res.status === 405 || res.status === 501 || !ct.includes('application/json')) {
       postgresApiUnavailable = true;
@@ -840,6 +863,9 @@ export async function saveStudioSetting<T = any>(key: string, value: T): Promise
   } catch {
     // ignore storage quota errors
   }
+  if (!activeAuthUserId) {
+    return;
+  }
   try {
     await fetchApiWithTimeout('/api/settings', {
       method: 'PUT',
@@ -852,16 +878,18 @@ export async function saveStudioSetting<T = any>(key: string, value: T): Promise
 }
 
 export async function loadStudioSetting<T = any>(key: string): Promise<T | null> {
-  try {
-    const res = await fetchApiWithTimeout(`/api/settings?key=${encodeURIComponent(key)}`, {}, 2000);
-    if (res && res.ok) {
-      const json = await res.json();
-      if (json?.ok && json.value !== null && json.value !== undefined) {
-        return json.value as T;
+  if (activeAuthUserId) {
+    try {
+      const res = await fetchApiWithTimeout(`/api/settings?key=${encodeURIComponent(key)}`, {}, 2000);
+      if (res && res.ok) {
+        const json = await res.json();
+        if (json?.ok && json.value !== null && json.value !== undefined) {
+          return json.value as T;
+        }
       }
+    } catch {
+      // fallback to localStorage
     }
-  } catch {
-    // fallback to localStorage
   }
   try {
     if (typeof localStorage !== 'undefined') {
@@ -875,10 +903,13 @@ export async function loadStudioSetting<T = any>(key: string): Promise<T | null>
 }
 
 /**
- * Load all projects (PostgreSQL primary -> IndexedDB cache fallback)
+ * Load all projects (PostgreSQL primary for authenticated users -> IndexedDB local storage for guests)
  */
 export async function getAllProjects(): Promise<StoredProject[]> {
   const localList = await getIndexedDbProjects();
+  if (!activeAuthUserId) {
+    return localList;
+  }
   const localById = new Map(localList.map((p) => [p.id, p]));
   try {
     const wsId = getWorkspaceSyncId();
@@ -1218,13 +1249,19 @@ export async function saveProject(project: StoredProject): Promise<void> {
     metadata: {
       ...(project.metadata || {}),
       ...(wsId && !project.metadata?.workspaceId ? { workspaceId: wsId } : {}),
+      ...(activeAuthUserId ? { userId: activeAuthUserId } : {}),
     },
   };
 
   // 1. Always update local cache immediately for zero latency
   await saveToIndexedDb(projectToSave);
 
-  // 2. Persist to PostgreSQL Database (safely compacted below Vercel 4.5 MB limit)
+  // 2. Guest accounts only keep drafts locally on device
+  if (!activeAuthUserId) {
+    return;
+  }
+
+  // 3. Persist to PostgreSQL Database (safely compacted below Vercel 4.5 MB limit)
   try {
     const cloudPayload = prepareProjectForPostgresUpload(projectToSave);
     await fetchApiWithTimeout(
@@ -1331,6 +1368,8 @@ export async function deleteProjectPermanently(id: string): Promise<void> {
   await deleteFromIndexedDb(id);
   await cleanupOrphanedMediaBlobs();
 
+  if (!activeAuthUserId) return;
+
   // 2. Delete from PostgreSQL
   try {
     await fetchApiWithTimeout(`/api/projects/${encodeURIComponent(id)}`, {
@@ -1351,6 +1390,8 @@ export async function setProjectTrashStatus(id: string, isDeletedInTrash: boolea
   project.updatedAt = new Date().toISOString();
 
   await saveToIndexedDb(project);
+
+  if (!activeAuthUserId) return;
 
   try {
     await fetchApiWithTimeout(`/api/projects/${encodeURIComponent(id)}/trash`, {
@@ -1445,4 +1486,80 @@ export async function ensureInitialProjects(): Promise<StoredProject[]> {
     }
   }
   return cleaned;
+}
+
+export interface AdminUserItem {
+  id: string;
+  name: string;
+  email: string;
+  emailVerified: boolean;
+  image?: string | null;
+  providers: string[];
+  hasPassword: boolean;
+  projectCount: number;
+  createdAt: string;
+}
+
+export interface FullAdminDashboardResponse {
+  ok: boolean;
+  error?: string;
+  stats?: {
+    totalUsers: number;
+    googleUsers: number;
+    emailUsers: number;
+    verifiedUsers: number;
+    totalProjects: number;
+  };
+  users?: AdminUserItem[];
+}
+
+export async function getFullAdminDashboard(): Promise<FullAdminDashboardResponse> {
+  const res = await fetchApiWithTimeout('/api/admin/overview', {}, 7000, true);
+  if (!res) {
+    return { ok: false, error: 'Không thể kết nối máy chủ quản trị.' };
+  }
+  const json = await res.json().catch(() => null);
+  if (!res.ok || !json?.ok) {
+    return { ok: false, error: json?.error || `HTTP ${res.status}` };
+  }
+  return json as FullAdminDashboardResponse;
+}
+
+export async function adminResetUserPassword(
+  userId: string,
+  newPassword: string
+): Promise<{ ok: boolean; error?: string }> {
+  const res = await fetchApiWithTimeout(
+    '/api/admin/reset-password',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ userId, newPassword }),
+    },
+    7000,
+    true
+  );
+  if (!res) return { ok: false, error: 'Mất kết nối máy chủ.' };
+  const json = await res.json().catch(() => null);
+  if (!res.ok || !json?.ok) {
+    return { ok: false, error: json?.error || `HTTP ${res.status}` };
+  }
+  return { ok: true };
+}
+
+export async function adminDeleteUser(
+  userId: string
+): Promise<{ ok: boolean; error?: string }> {
+  const res = await fetchApiWithTimeout(
+    `/api/admin/delete-user?userId=${encodeURIComponent(userId)}`,
+    { method: 'DELETE' },
+    7000,
+    true
+  );
+  if (!res) return { ok: false, error: 'Mất kết nối máy chủ.' };
+  const json = await res.json().catch(() => null);
+  if (!res.ok || !json?.ok) {
+    return { ok: false, error: json?.error || `HTTP ${res.status}` };
+  }
+  return { ok: true };
 }

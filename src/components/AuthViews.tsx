@@ -11,6 +11,7 @@ import {
   LogIn,
   LogOut,
   Mail,
+  Shield,
   ShieldCheck,
   User,
   UserPlus,
@@ -20,9 +21,16 @@ import {
   authClient,
   formatAuthErrorMessage,
   getAuthInitials,
+  getStoredAuthBearerToken,
   type StudioAuthUser,
 } from '../lib/authClient';
 import type { AppLanguage, StudioThemeMode } from '../utils/timelineEngine';
+
+export const ADMIN_OWNER_EMAIL = 'hophucloihpl@gmail.com';
+
+export function isAdminAccountEmail(email?: string | null): boolean {
+  return String(email || '').trim().toLowerCase() === ADMIN_OWNER_EMAIL;
+}
 
 export type AuthViewMode =
   | 'login'
@@ -35,6 +43,10 @@ export type AuthViewMode =
 export interface ParsedAuthLocation {
   view: AuthViewMode | null;
   resetToken: string;
+  otpEmail: string;
+  otpCode: string;
+  otpType: string;
+  isAdminRoute: boolean;
   urlError: string;
   focusPassword: boolean;
 }
@@ -42,7 +54,7 @@ export interface ParsedAuthLocation {
 const AUTH_ROUTE_PATHS: Record<AuthViewMode, string> = {
   login: '/login',
   register: '/register',
-  'verify-otp': '/register',
+  'verify-otp': '/verify-otp',
   'forgot-password': '/forgot-password',
   'reset-password': '/reset-password',
   profile: '/profile',
@@ -50,30 +62,69 @@ const AUTH_ROUTE_PATHS: Record<AuthViewMode, string> = {
 
 export function parseAuthRouteFromLocation(): ParsedAuthLocation {
   if (typeof window === 'undefined') {
-    return { view: null, resetToken: '', urlError: '', focusPassword: false };
+    return {
+      view: null,
+      resetToken: '',
+      otpEmail: '',
+      otpCode: '',
+      otpType: '',
+      isAdminRoute: false,
+      urlError: '',
+      focusPassword: false,
+    };
   }
   const path = (window.location.pathname || '/').toLowerCase().replace(/\/+$/, '') || '/';
   const params = new URLSearchParams(window.location.search || '');
   const resetToken = (params.get('token') || '').trim();
+  const otpEmail = (params.get('email') || '').trim();
+  const otpCode = (params.get('otp') || '').replace(/\D/g, '').slice(0, 6);
+  const otpType = (params.get('type') || '').trim();
   const urlError = (params.get('error') || '').trim();
   const focusPassword = (window.location.hash || '').toLowerCase() === '#password';
 
+  if (path === '/admin') {
+    return { view: null, resetToken: '', otpEmail: '', otpCode: '', otpType: '', isAdminRoute: true, urlError, focusPassword: false };
+  }
   if (path === '/login' || path === '/sign-in') {
-    return { view: 'login', resetToken: '', urlError, focusPassword: false };
+    return { view: 'login', resetToken: '', otpEmail: '', otpCode: '', otpType: '', isAdminRoute: false, urlError, focusPassword: false };
   }
   if (path === '/register' || path === '/sign-up') {
-    return { view: 'register', resetToken: '', urlError, focusPassword: false };
+    return { view: 'register', resetToken: '', otpEmail: '', otpCode: '', otpType: '', isAdminRoute: false, urlError, focusPassword: false };
+  }
+  if (path === '/verify-otp') {
+    if (otpType === 'forget-password') {
+      return {
+        view: 'forgot-password',
+        resetToken: '',
+        otpEmail,
+        otpCode,
+        otpType,
+        isAdminRoute: false,
+        urlError,
+        focusPassword: false,
+      };
+    }
+    return {
+      view: 'verify-otp',
+      resetToken: '',
+      otpEmail,
+      otpCode,
+      otpType,
+      isAdminRoute: false,
+      urlError,
+      focusPassword: false,
+    };
   }
   if (path === '/forgot-password') {
-    return { view: 'forgot-password', resetToken: '', urlError, focusPassword: false };
+    return { view: 'forgot-password', resetToken: '', otpEmail, otpCode, otpType, isAdminRoute: false, urlError, focusPassword: false };
   }
   if (path === '/reset-password') {
-    return { view: 'reset-password', resetToken, urlError, focusPassword: false };
+    return { view: 'reset-password', resetToken, otpEmail: '', otpCode: '', otpType: '', isAdminRoute: false, urlError, focusPassword: false };
   }
   if (path === '/profile' || path === '/settings') {
-    return { view: 'profile', resetToken: '', urlError, focusPassword };
+    return { view: 'profile', resetToken: '', otpEmail: '', otpCode: '', otpType: '', isAdminRoute: false, urlError, focusPassword };
   }
-  return { view: null, resetToken: '', urlError: '', focusPassword: false };
+  return { view: null, resetToken: '', otpEmail: '', otpCode: '', otpType: '', isAdminRoute: false, urlError: '', focusPassword: false };
 }
 
 export function syncAuthUrlPath(view: AuthViewMode | null, focusPassword: boolean = false): void {
@@ -84,6 +135,7 @@ export function syncAuthUrlPath(view: AuthViewMode | null, focusPassword: boolea
     currentPath === '/sign-in' ||
     currentPath === '/register' ||
     currentPath === '/sign-up' ||
+    currentPath === '/verify-otp' ||
     currentPath === '/forgot-password' ||
     currentPath === '/reset-password' ||
     currentPath === '/profile' ||
@@ -93,6 +145,10 @@ export function syncAuthUrlPath(view: AuthViewMode | null, focusPassword: boolea
     if (isCurrentlyAuthPath) {
       window.history.pushState({}, '', '/');
     }
+    return;
+  }
+
+  if (view === 'verify-otp' && currentPath === '/verify-otp') {
     return;
   }
 
@@ -113,6 +169,7 @@ export interface StudioAuthNavbarControlProps {
   language: AppLanguage;
   compact?: boolean;
   onOpenAuthView: (view: AuthViewMode, focusPassword?: boolean) => void;
+  onOpenAdmin?: () => void;
   onSignOut: () => Promise<void>;
 }
 
@@ -123,6 +180,7 @@ export const StudioAuthNavbarControl: React.FC<StudioAuthNavbarControlProps> = (
   language,
   compact = false,
   onOpenAuthView,
+  onOpenAdmin,
   onSignOut,
 }) => {
   const isEn = language === 'en';
@@ -270,6 +328,24 @@ export const StudioAuthNavbarControl: React.FC<StudioAuthNavbarControlProps> = (
               <span>{isEn ? 'Change Password' : 'Đổi mật khẩu'}</span>
             </button>
 
+            {isAdminAccountEmail(user.email) && onOpenAdmin && (
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setMenuOpen(false);
+                  onOpenAdmin();
+                }}
+                data-testid="auth-navbar-admin-btn"
+                className={`w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-left font-semibold transition-colors cursor-pointer ${
+                  isLight ? 'hover:bg-[#ECFEFF] text-[#0E7490]' : 'hover:bg-[#00CAE0]/15 text-[#00CAE0]'
+                }`}
+              >
+                <Shield className="w-3.5 h-3.5 text-[#00CAE0]" />
+                <span>{isEn ? 'Admin Console (/admin)' : 'Quản trị hệ thống (/admin)'}</span>
+              </button>
+            )}
+
             <div className={`my-1 border-t ${isLight ? 'border-[#E2E8F0]' : 'border-[#252936]'}`} />
 
             <button
@@ -307,6 +383,9 @@ export interface AuthScreenModalProps {
   isOpen: boolean;
   view: AuthViewMode;
   resetToken: string;
+  initialOtpEmail?: string;
+  initialOtpCode?: string;
+  initialOtpType?: string;
   urlError?: string;
   focusPassword?: boolean;
   user: StudioAuthUser | null;
@@ -321,6 +400,9 @@ export const AuthScreenModal: React.FC<AuthScreenModalProps> = ({
   isOpen,
   view,
   resetToken,
+  initialOtpEmail = '',
+  initialOtpCode = '',
+  initialOtpType = '',
   urlError,
   focusPassword,
   user,
@@ -334,7 +416,7 @@ export const AuthScreenModal: React.FC<AuthScreenModalProps> = ({
   const isLight = themeMode === 'light';
 
   const [name, setName] = useState('');
-  const [email, setEmail] = useState('');
+  const [email, setEmail] = useState(initialOtpEmail || '');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [currentPassword, setCurrentPassword] = useState('');
@@ -342,9 +424,13 @@ export const AuthScreenModal: React.FC<AuthScreenModalProps> = ({
   const [confirmNewPassword, setConfirmNewPassword] = useState('');
   const [revokeOtherSessions, setRevokeOtherSessions] = useState(true);
   const [profileName, setProfileName] = useState(user?.name || '');
-  const [otpEmail, setOtpEmail] = useState('');
-  const [otpCode, setOtpCode] = useState('');
-  const [forgotOtpSent, setForgotOtpSent] = useState(false);
+  const [otpEmail, setOtpEmail] = useState(initialOtpEmail || '');
+  const [otpCode, setOtpCode] = useState(initialOtpCode || '');
+  const [forgotOtpSent, setForgotOtpSent] = useState(
+    Boolean(initialOtpType === 'forget-password' && initialOtpEmail && initialOtpCode)
+  );
+  const [hasCredentialPassword, setHasCredentialPassword] = useState<boolean | null>(null);
+  const [linkedProviders, setLinkedProviders] = useState<string[]>([]);
 
   const [showPass, setShowPass] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -352,6 +438,7 @@ export const AuthScreenModal: React.FC<AuthScreenModalProps> = ({
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
 
   const passwordInputRef = useRef<HTMLInputElement>(null);
+  const autoVerifiedLinkRef = useRef<string>('');
 
   useEffect(() => {
     setErrorMsg(urlError ? formatAuthErrorMessage({ code: urlError, message: urlError }, isEn) : null);
@@ -363,9 +450,83 @@ export const AuthScreenModal: React.FC<AuthScreenModalProps> = ({
     setCurrentPassword('');
     setNewPassword('');
     setConfirmNewPassword('');
-    setOtpCode('');
-    setForgotOtpSent(false);
-  }, [view, urlError, isEn]);
+    if (view === 'forgot-password' && initialOtpType === 'forget-password' && initialOtpEmail) {
+      setEmail(initialOtpEmail);
+      setOtpCode(initialOtpCode || '');
+      setForgotOtpSent(true);
+    } else if (view === 'verify-otp' && initialOtpEmail) {
+      setOtpEmail(initialOtpEmail);
+      if (initialOtpCode) setOtpCode(initialOtpCode);
+    } else {
+      setOtpCode('');
+      setForgotOtpSent(false);
+    }
+  }, [view, urlError, isEn, initialOtpEmail, initialOtpCode, initialOtpType]);
+
+  // Auto-verify 6-digit OTP when arriving from Gmail "Xác thực ngay" (/verify-otp?email=...&otp=...)
+  useEffect(() => {
+    if (!isOpen || view !== 'verify-otp') return;
+    const cleanEmail = (initialOtpEmail || '').trim();
+    const cleanOtp = (initialOtpCode || '').replace(/\D/g, '').slice(0, 6);
+    if (!cleanEmail || cleanOtp.length !== 6) return;
+    if (initialOtpType === 'forget-password') return;
+
+    const sig = `${cleanEmail}:${cleanOtp}`;
+    if (autoVerifiedLinkRef.current === sig) return;
+    autoVerifiedLinkRef.current = sig;
+
+    setOtpEmail(cleanEmail);
+    setOtpCode(cleanOtp);
+    setBusy(true);
+    setErrorMsg(null);
+    authClient.emailOtp
+      .verifyEmail({ email: cleanEmail, otp: cleanOtp })
+      .then(async ({ error }) => {
+        if (error) {
+          setErrorMsg(formatAuthErrorMessage(error, isEn));
+          return;
+        }
+        await onAuthSuccess(isEn ? 'Email verified successfully!' : 'Xác thực email thành công!');
+        setSuccessMsg(
+          isEn
+            ? 'Email verified! Entering TDOCUT Studio...'
+            : 'Email đã được xác thực thành công! Đang đưa bạn vào TDOCUT...'
+        );
+        setTimeout(() => {
+          onClose();
+        }, 900);
+      })
+      .catch((err) => {
+        setErrorMsg(formatAuthErrorMessage(err, isEn));
+      })
+      .finally(() => {
+        setBusy(false);
+      });
+  }, [isOpen, view, initialOtpEmail, initialOtpCode, initialOtpType, isEn]);
+
+  // Check whether signed-in user has credential password or OAuth-only account
+  useEffect(() => {
+    if (!isOpen || view !== 'profile' || !user?.id) return;
+    let active = true;
+    const token = getStoredAuthBearerToken();
+    const headers: Record<string, string> = {};
+    if (token) headers.Authorization = `Bearer ${token}`;
+
+    fetch('/api/auth/account-status', { credentials: 'include', headers })
+      .then(async (r) => (r.ok ? r.json() : null))
+      .then((json) => {
+        if (!active || !json?.ok) return;
+        setHasCredentialPassword(Boolean(json.hasPassword));
+        setLinkedProviders(Array.isArray(json.providers) ? json.providers : []);
+      })
+      .catch(() => {
+        if (!active) return;
+        setHasCredentialPassword(null);
+      });
+    return () => {
+      active = false;
+    };
+  }, [isOpen, view, user?.id]);
 
   useEffect(() => {
     if (user?.name) {
@@ -755,6 +916,51 @@ export const AuthScreenModal: React.FC<AuthScreenModalProps> = ({
           ? `6-digit verification code sent to ${user.email}.`
           : `Đã gửi mã xác thực 6 chữ số tới ${user.email}.`
       );
+    } catch (err) {
+      setErrorMsg(formatAuthErrorMessage(err, isEn));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSetInitialPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    if (newPassword.length < 8) {
+      setErrorMsg(isEn ? 'Password must be at least 8 characters.' : 'Mật khẩu mới phải có ít nhất 8 ký tự.');
+      return;
+    }
+    if (newPassword !== confirmNewPassword) {
+      setErrorMsg(isEn ? 'Password confirmation does not match.' : 'Mật khẩu xác nhận không khớp.');
+      return;
+    }
+    setBusy(true);
+    try {
+      const token = getStoredAuthBearerToken();
+      const res = await fetch('/api/auth/set-password', {
+        method: 'POST',
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        body: JSON.stringify({ newPassword }),
+      });
+      const json = await res.json().catch(() => null);
+      if (!res.ok || !json?.ok) {
+        setErrorMsg(formatAuthErrorMessage(json || { message: 'Failed to set password' }, isEn));
+        return;
+      }
+      setHasCredentialPassword(true);
+      setNewPassword('');
+      setConfirmNewPassword('');
+      setSuccessMsg(
+        isEn
+          ? 'Login password created! You can now sign in with either Google or Email & Password.'
+          : 'Đã tạo mật khẩu đăng nhập! Bạn có thể dùng cả Google hoặc Email & Mật khẩu để đăng nhập.'
+      );
+      await onAuthSuccess();
     } catch (err) {
       setErrorMsg(formatAuthErrorMessage(err, isEn));
     } finally {
@@ -1280,15 +1486,33 @@ export const AuthScreenModal: React.FC<AuthScreenModalProps> = ({
                   isLight ? 'bg-[#F8FAFC] border-[#E2E8F0]' : 'bg-[#10121A] border-[#252936]'
                 }`}
               >
-                <span className="w-11 h-11 rounded-full bg-[#00CAE0] text-[#071013] font-extrabold text-sm flex items-center justify-center shrink-0">
-                  {getAuthInitials(user.name, user.email)}
-                </span>
+                {user.image ? (
+                  <img
+                    src={user.image}
+                    alt={user.name}
+                    className="w-11 h-11 rounded-full object-cover border border-[#00CAE0]/60 shrink-0"
+                  />
+                ) : (
+                  <span className="w-11 h-11 rounded-full bg-[#00CAE0] text-[#071013] font-extrabold text-sm flex items-center justify-center shrink-0">
+                    {getAuthInitials(user.name, user.email)}
+                  </span>
+                )}
                 <div className="min-w-0 flex-1">
                   <div className="text-sm font-bold truncate">{user.name || 'Creator'}</div>
                   <div className={`text-xs truncate ${isLight ? 'text-[#64748B]' : 'text-[#9CA3AF]'}`}>
                     {user.email}
                   </div>
                   <div className="mt-1 flex flex-wrap items-center gap-2">
+                    {linkedProviders.includes('google') && (
+                      <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-blue-500/15 text-blue-400 text-[10px] font-semibold">
+                        Google
+                      </span>
+                    )}
+                    {(hasCredentialPassword || linkedProviders.includes('credential')) && (
+                      <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#00CAE0]/15 text-[#00CAE0] text-[10px] font-semibold">
+                        Email
+                      </span>
+                    )}
                     {user.emailVerified ? (
                       <span className="inline-flex items-center gap-1 text-[10.5px] font-semibold text-emerald-500">
                         <ShieldCheck className="w-3.5 h-3.5" />
@@ -1305,7 +1529,7 @@ export const AuthScreenModal: React.FC<AuthScreenModalProps> = ({
                           onClick={handleResendVerification}
                           className="text-[10.5px] font-bold text-[#00CAE0] hover:underline cursor-pointer"
                         >
-                          {isEn ? 'Send verification link' : 'Gửi lại email xác nhận'}
+                          {isEn ? 'Send verification link' : 'Gửi lại mã xác thực'}
                         </button>
                       </>
                     )}
@@ -1336,7 +1560,69 @@ export const AuthScreenModal: React.FC<AuthScreenModalProps> = ({
 
               <div className={`border-t ${isLight ? 'border-[#E2E8F0]' : 'border-[#252936]'}`} />
 
-              {/* Change Password Section */}
+              {/* Set Password (for Google OAuth accounts) vs Change Password (for credential accounts) */}
+              {hasCredentialPassword === false ? (
+                <form onSubmit={handleSetInitialPassword} className="space-y-3">
+                  <div className="flex items-center gap-1.5 text-xs font-bold">
+                    <KeyRound className="w-3.5 h-3.5 text-[#00CAE0]" />
+                    <span>{isEn ? 'Create Login Password' : 'Tạo mật khẩu đăng nhập'}</span>
+                  </div>
+                  <p className={`text-[11px] leading-relaxed ${isLight ? 'text-[#475569]' : 'text-[#9CA3AF]'}`}>
+                    {isEn
+                      ? 'Your account uses Google Sign-In. Set a password to also log in with your email and password.'
+                      : 'Tài khoản này đang đăng nhập qua Google. Hãy đặt mật khẩu để đăng nhập được bằng cả Email & Mật khẩu.'}
+                  </p>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div>
+                      <label className={labelClass}>{isEn ? 'New Password (min 8)' : 'Mật khẩu mới (tối thiểu 8)'}</label>
+                      <input
+                        ref={passwordInputRef}
+                        type={showPass ? 'text' : 'password'}
+                        required
+                        minLength={8}
+                        value={newPassword}
+                        onChange={(e) => setNewPassword(e.target.value)}
+                        placeholder="••••••••"
+                        className={inputClass}
+                        autoComplete="new-password"
+                      />
+                    </div>
+                    <div>
+                      <label className={labelClass}>{isEn ? 'Confirm Password' : 'Xác nhận mật khẩu'}</label>
+                      <input
+                        type={showPass ? 'text' : 'password'}
+                        required
+                        minLength={8}
+                        value={confirmNewPassword}
+                        onChange={(e) => setConfirmNewPassword(e.target.value)}
+                        placeholder="••••••••"
+                        className={inputClass}
+                        autoComplete="new-password"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="flex justify-end text-[11px]">
+                    <button
+                      type="button"
+                      onClick={() => setShowPass((v) => !v)}
+                      className="text-[#00CAE0] font-semibold cursor-pointer"
+                    >
+                      {showPass ? (isEn ? 'Hide' : 'Ẩn') : (isEn ? 'Show' : 'Hiện')}
+                    </button>
+                  </div>
+
+                  <button
+                    type="submit"
+                    disabled={busy}
+                    className="w-full py-2.5 rounded-xl bg-[#00CAE0] hover:bg-[#00D8EE] text-[#071013] font-bold text-xs flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-60"
+                  >
+                    {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <KeyRound className="w-4 h-4" />}
+                    <span>{isEn ? 'Create Password' : 'Tạo mật khẩu đăng nhập'}</span>
+                  </button>
+                </form>
+              ) : (
               <form onSubmit={handleChangePassword} className="space-y-3">
                 <div className="flex items-center gap-1.5 text-xs font-bold">
                   <KeyRound className="w-3.5 h-3.5 text-[#00CAE0]" />
@@ -1416,6 +1702,7 @@ export const AuthScreenModal: React.FC<AuthScreenModalProps> = ({
                   <span>{isEn ? 'Update Password' : 'Xác nhận đổi mật khẩu'}</span>
                 </button>
               </form>
+              )}
             </div>
           )}
         </div>

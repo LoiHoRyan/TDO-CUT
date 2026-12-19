@@ -28,6 +28,30 @@ export interface DbProjectRecord {
   thumbnailUrl?: string;
   isDeletedInTrash?: boolean;
   version: number;
+  userId?: string;
+}
+
+export interface DbAdminUserRow {
+  id: string;
+  name: string;
+  email: string;
+  emailVerified: boolean;
+  image?: string | null;
+  providers: string[];
+  hasPassword: boolean;
+  projectCount: number;
+  createdAt: string;
+}
+
+export interface DbFullAdminDashboard {
+  stats: {
+    totalUsers: number;
+    googleUsers: number;
+    emailUsers: number;
+    verifiedUsers: number;
+    totalProjects: number;
+  };
+  users: DbAdminUserRow[];
 }
 
 export interface DbSnapshotRecord {
@@ -368,6 +392,10 @@ CREATE TABLE IF NOT EXISTS "verification" (
 CREATE INDEX IF NOT EXISTS idx_session_user_id ON "session" ("userId");
 CREATE INDEX IF NOT EXISTS idx_account_user_id ON "account" ("userId");
 CREATE INDEX IF NOT EXISTS idx_verification_identifier ON "verification" (identifier);
+ALTER TABLE projects ADD COLUMN IF NOT EXISTS user_id TEXT;
+ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS user_id TEXT;
+CREATE INDEX IF NOT EXISTS idx_projects_user_id ON projects (user_id);
+CREATE INDEX IF NOT EXISTS idx_app_settings_user_id ON app_settings (user_id);
 `;
 
 /**
@@ -519,15 +547,46 @@ function mapProjectRow(r: any): DbProjectRecord {
     thumbnailUrl: r.thumbnailUrl || undefined,
     isDeletedInTrash: Boolean(r.isDeletedInTrash),
     version: Number(r.version || 1),
+    ...(r.userId ? { userId: String(r.userId) } : {}),
   };
 }
 
 /**
- * Retrieve Projects from PostgreSQL (optionally scoped by cross-device workspace sync code)
+ * Retrieve Projects from PostgreSQL (scoped by authenticated userId when present, or workspaceId)
  */
-export async function getAllProjectsFromDb(workspaceId?: string): Promise<DbProjectRecord[]> {
+export async function getAllProjectsFromDb(
+  workspaceId?: string,
+  userId?: string
+): Promise<DbProjectRecord[]> {
   const p = await ensureDbReady();
+  const cleanUserId = typeof userId === 'string' ? userId.trim() : '';
   const cleanWs = typeof workspaceId === 'string' ? workspaceId.trim() : '';
+
+  if (cleanUserId) {
+    const res = await p.query(
+      `
+      SELECT
+        id,
+        name,
+        created_at AS "createdAt",
+        updated_at AS "updatedAt",
+        aspect_ratio AS "aspectRatio",
+        duration_sec::float AS "durationSec",
+        clips,
+        metadata,
+        thumbnail_url AS "thumbnailUrl",
+        is_deleted_in_trash AS "isDeletedInTrash",
+        version,
+        user_id AS "userId"
+      FROM projects
+      WHERE COALESCE(NULLIF(user_id, ''), NULLIF(metadata->>'userId', ''), '') = $1
+      ORDER BY updated_at DESC;
+    `,
+      [cleanUserId]
+    );
+    return res.rows.map(mapProjectRow);
+  }
+
   const res = cleanWs
     ? await p.query(
         `
@@ -542,7 +601,8 @@ export async function getAllProjectsFromDb(workspaceId?: string): Promise<DbProj
       metadata,
       thumbnail_url AS "thumbnailUrl",
       is_deleted_in_trash AS "isDeletedInTrash",
-      version
+      version,
+      user_id AS "userId"
     FROM projects
     WHERE COALESCE(workspace_id, metadata->>'workspaceId', '') IN ($1, '')
     ORDER BY updated_at DESC;
@@ -561,7 +621,8 @@ export async function getAllProjectsFromDb(workspaceId?: string): Promise<DbProj
       metadata,
       thumbnail_url AS "thumbnailUrl",
       is_deleted_in_trash AS "isDeletedInTrash",
-      version
+      version,
+      user_id AS "userId"
     FROM projects
     ORDER BY updated_at DESC;
   `);
@@ -601,10 +662,18 @@ export async function getProjectByIdFromDb(id: string): Promise<DbProjectRecord 
 /**
  * Save or Update (Upsert) Project in PostgreSQL with atomic version increment
  */
-export async function upsertProjectToDb(proj: DbProjectRecord): Promise<number> {
+export async function upsertProjectToDb(proj: DbProjectRecord, authUserId?: string): Promise<number> {
   const p = await ensureDbReady();
   const clipsJson = JSON.stringify(Array.isArray(proj.clips) ? proj.clips : []);
-  const metaObj = proj.metadata && typeof proj.metadata === 'object' ? proj.metadata : {};
+  const metaObj = proj.metadata && typeof proj.metadata === 'object' ? { ...proj.metadata } : {};
+  const resolvedUserId =
+    (typeof authUserId === 'string' && authUserId.trim()) ||
+    (typeof proj.userId === 'string' && proj.userId.trim()) ||
+    (typeof metaObj.userId === 'string' && metaObj.userId.trim()) ||
+    null;
+  if (resolvedUserId) {
+    metaObj.userId = resolvedUserId;
+  }
   const workspaceId = typeof metaObj.workspaceId === 'string' && metaObj.workspaceId.trim()
     ? metaObj.workspaceId.trim().slice(0, 255)
     : null;
@@ -630,8 +699,9 @@ export async function upsertProjectToDb(proj: DbProjectRecord): Promise<number> 
       thumbnail_url,
       is_deleted_in_trash,
       version,
-      workspace_id
-    ) VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8::jsonb, $9, $10, $11, $12)
+      workspace_id,
+      user_id
+    ) VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8::jsonb, $9, $10, $11, $12, $13)
     ON CONFLICT (id) DO UPDATE SET
       name = EXCLUDED.name,
       updated_at = EXCLUDED.updated_at,
@@ -642,6 +712,7 @@ export async function upsertProjectToDb(proj: DbProjectRecord): Promise<number> 
       thumbnail_url = EXCLUDED.thumbnail_url,
       is_deleted_in_trash = EXCLUDED.is_deleted_in_trash,
       workspace_id = COALESCE(EXCLUDED.workspace_id, projects.workspace_id),
+      user_id = COALESCE(EXCLUDED.user_id, projects.user_id),
       version = projects.version + 1
     RETURNING version;
   `,
@@ -658,6 +729,7 @@ export async function upsertProjectToDb(proj: DbProjectRecord): Promise<number> 
       Boolean(proj.isDeletedInTrash),
       initialVersion,
       workspaceId,
+      resolvedUserId,
     ]
   );
 
@@ -735,33 +807,52 @@ export async function duplicateProjectInDb(
 /**
  * Persistent Studio Settings CRUD (app_settings table)
  */
-export async function getAllSettingsFromDb(): Promise<Record<string, any>> {
+function formatScopedSettingKey(rawKey: string, userId?: string): string {
+  const cleanKey = rawKey.trim().slice(0, 64);
+  const cleanUid = typeof userId === 'string' ? userId.trim().slice(0, 56) : '';
+  return cleanUid ? `u:${cleanUid}:${cleanKey}` : cleanKey;
+}
+
+export async function getAllSettingsFromDb(userId?: string): Promise<Record<string, any>> {
   const p = await ensureDbReady();
-  const res = await p.query('SELECT key, value FROM app_settings ORDER BY key ASC');
+  const cleanUid = typeof userId === 'string' ? userId.trim() : '';
+  const res = cleanUid
+    ? await p.query('SELECT key, value FROM app_settings WHERE user_id = $1 OR key LIKE $2 ORDER BY key ASC', [
+        cleanUid,
+        `u:${cleanUid}:%`,
+      ])
+    : await p.query('SELECT key, value FROM app_settings WHERE user_id IS NULL ORDER BY key ASC');
   const out: Record<string, any> = {};
+  const prefix = cleanUid ? `u:${cleanUid}:` : '';
   for (const row of res.rows) {
-    out[String(row.key)] = row.value;
+    const fullKey = String(row.key);
+    const shortKey = prefix && fullKey.startsWith(prefix) ? fullKey.slice(prefix.length) : fullKey;
+    out[shortKey] = row.value;
   }
   return out;
 }
 
-export async function getSettingFromDb(key: string): Promise<any | null> {
+export async function getSettingFromDb(key: string, userId?: string): Promise<any | null> {
   const p = await ensureDbReady();
-  const res = await p.query('SELECT value FROM app_settings WHERE key = $1', [key]);
+  const scopedKey = formatScopedSettingKey(key, userId);
+  const res = await p.query('SELECT value FROM app_settings WHERE key = $1', [scopedKey]);
   return res.rows.length > 0 ? res.rows[0].value : null;
 }
 
-export async function upsertSettingToDb(key: string, value: any): Promise<void> {
+export async function upsertSettingToDb(key: string, value: any, userId?: string): Promise<void> {
   const p = await ensureDbReady();
+  const cleanUid = typeof userId === 'string' && userId.trim() ? userId.trim() : null;
+  const scopedKey = formatScopedSettingKey(key, cleanUid || undefined);
   await p.query(
     `
-    INSERT INTO app_settings (key, value, updated_at)
-    VALUES ($1, $2::jsonb, NOW())
+    INSERT INTO app_settings (key, value, user_id, updated_at)
+    VALUES ($1, $2::jsonb, $3, NOW())
     ON CONFLICT (key) DO UPDATE SET
       value = EXCLUDED.value,
+      user_id = COALESCE(EXCLUDED.user_id, app_settings.user_id),
       updated_at = NOW();
   `,
-    [key, JSON.stringify(value ?? {})]
+    [scopedKey, JSON.stringify(value ?? {}), cleanUid]
   );
 }
 
@@ -1259,4 +1350,157 @@ export async function getDatabaseAdminOverviewFromDb(): Promise<DbAdminOverview>
       createdAt: new Date(r.createdAt).toISOString(),
     })),
   };
+}
+
+export async function getUserAccountProvidersFromDb(userId: string): Promise<{
+  hasPassword: boolean;
+  providers: string[];
+}> {
+  const p = await ensureDbReady();
+  const res = await p.query(
+    `SELECT "providerId", password FROM "account" WHERE "userId" = $1`,
+    [userId]
+  );
+  const providersSet = new Set<string>();
+  let hasPassword = false;
+  for (const row of res.rows) {
+    const pid = String(row.providerId || '').trim();
+    if (pid) providersSet.add(pid);
+    if (pid === 'credential' && typeof row.password === 'string' && row.password.length > 0) {
+      hasPassword = true;
+    }
+  }
+  return {
+    hasPassword,
+    providers: Array.from(providersSet),
+  };
+}
+
+export async function getAdminDashboardFromDb(): Promise<DbFullAdminDashboard> {
+  const p = await ensureDbReady();
+  const [usersRes, totalProjRes] = await Promise.all([
+    p.query(`
+      WITH acct_agg AS (
+        SELECT
+          "userId",
+          ARRAY_AGG(DISTINCT "providerId") FILTER (WHERE "providerId" IS NOT NULL) AS providers,
+          BOOL_OR("providerId" = 'credential' AND password IS NOT NULL AND password <> '') AS has_password
+        FROM "account"
+        GROUP BY "userId"
+      ),
+      proj_agg AS (
+        SELECT
+          COALESCE(NULLIF(user_id, ''), NULLIF(metadata->>'userId', '')) AS uid,
+          COUNT(*)::int AS project_count
+        FROM projects
+        WHERE COALESCE(NULLIF(user_id, ''), NULLIF(metadata->>'userId', '')) IS NOT NULL
+        GROUP BY 1
+      )
+      SELECT
+        u.id,
+        u.name,
+        u.email,
+        u."emailVerified" AS "emailVerified",
+        u.image,
+        u."createdAt" AS "createdAt",
+        COALESCE(a.providers, ARRAY[]::text[]) AS providers,
+        COALESCE(a.has_password, FALSE) AS "hasPassword",
+        COALESCE(pr.project_count, 0)::int AS "projectCount"
+      FROM "user" u
+      LEFT JOIN acct_agg a ON a."userId" = u.id
+      LEFT JOIN proj_agg pr ON pr.uid = u.id
+      ORDER BY u."createdAt" DESC;
+    `),
+    p.query(`SELECT COUNT(*)::int AS total_projects FROM projects;`),
+  ]);
+
+  const users: DbAdminUserRow[] = usersRes.rows.map((r) => ({
+    id: String(r.id),
+    name: String(r.name || 'Creator'),
+    email: String(r.email || ''),
+    emailVerified: Boolean(r.emailVerified),
+    image: r.image ? String(r.image) : null,
+    providers: Array.isArray(r.providers) ? r.providers.map((x: unknown) => String(x)) : [],
+    hasPassword: Boolean(r.hasPassword),
+    projectCount: Number(r.projectCount || 0),
+    createdAt: new Date(r.createdAt).toISOString(),
+  }));
+
+  const googleUsers = users.filter((u) => u.providers.includes('google')).length;
+  const emailUsers = users.filter((u) => !u.providers.includes('google') || u.hasPassword).length;
+  const verifiedUsers = users.filter((u) => u.emailVerified).length;
+  const totalProjects = Number(totalProjRes.rows[0]?.total_projects || 0);
+
+  return {
+    stats: {
+      totalUsers: users.length,
+      googleUsers,
+      emailUsers,
+      verifiedUsers,
+      totalProjects,
+    },
+    users,
+  };
+}
+
+export async function adminResetUserPasswordInDb(
+  targetUserId: string,
+  hashedPassword: string
+): Promise<{ updated: boolean }> {
+  const p = await ensureDbReady();
+  const cleanUid = String(targetUserId || '').trim();
+  if (!cleanUid) throw new Error('Missing user id');
+
+  const userCheck = await p.query(`SELECT id FROM "user" WHERE id = $1`, [cleanUid]);
+  if (userCheck.rows.length === 0) {
+    return { updated: false };
+  }
+
+  const credCheck = await p.query(
+    `SELECT id FROM "account" WHERE "userId" = $1 AND "providerId" = 'credential' LIMIT 1`,
+    [cleanUid]
+  );
+
+  if (credCheck.rows.length > 0) {
+    await p.query(
+      `UPDATE "account" SET password = $1, "updatedAt" = NOW() WHERE id = $2`,
+      [hashedPassword, credCheck.rows[0].id]
+    );
+  } else {
+    const newAcctId = `cred_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+    await p.query(
+      `INSERT INTO "account" (id, "accountId", "providerId", "userId", password, "createdAt", "updatedAt")
+       VALUES ($1, $2, 'credential', $2, $3, NOW(), NOW())`,
+      [newAcctId, cleanUid, hashedPassword]
+    );
+  }
+
+  await p.query(`DELETE FROM "session" WHERE "userId" = $1`, [cleanUid]);
+  return { updated: true };
+}
+
+export async function adminDeleteUserInDb(targetUserId: string): Promise<{ deleted: boolean }> {
+  const p = await ensureDbReady();
+  const cleanUid = String(targetUserId || '').trim();
+  if (!cleanUid) throw new Error('Missing user id');
+
+  const userRes = await p.query(`SELECT id, email FROM "user" WHERE id = $1`, [cleanUid]);
+  if (userRes.rows.length === 0) {
+    return { deleted: false };
+  }
+  const targetEmail = String(userRes.rows[0].email || '').trim().toLowerCase();
+
+  await p.query(
+    `DELETE FROM projects WHERE COALESCE(NULLIF(user_id, ''), NULLIF(metadata->>'userId', '')) = $1`,
+    [cleanUid]
+  );
+  await p.query(`DELETE FROM app_settings WHERE user_id = $1 OR key LIKE $2`, [
+    cleanUid,
+    `u:${cleanUid}:%`,
+  ]);
+  if (targetEmail) {
+    await p.query(`DELETE FROM user_workspaces WHERE LOWER(email) = $1`, [targetEmail]);
+  }
+  await p.query(`DELETE FROM "user" WHERE id = $1`, [cleanUid]);
+  return { deleted: true };
 }

@@ -1,4 +1,5 @@
 import { applyApiCors, handleApiError, readJsonBody, sendJson, type VercelRequest } from './_lib/http.js';
+import { resolveAuthSessionFromRequest } from '../src/server/auth.js';
 import { getAllSettingsFromDb, getSettingFromDb, upsertSettingToDb } from '../src/server/db.js';
 import type { ServerResponse } from 'http';
 
@@ -7,16 +8,22 @@ export const config = {
 };
 
 export default async function handler(req: VercelRequest, res: ServerResponse): Promise<void> {
+  if (typeof req.headers.origin === 'string' && req.headers.origin) {
+    res.setHeader('Access-Control-Allow-Credentials', 'true');
+  }
   if (applyApiCors(req, res, 'GET, PUT, POST, OPTIONS')) return;
+
+  const authSession = await resolveAuthSessionFromRequest(req).catch(() => null);
+  const authUserId = authSession?.user?.id;
 
   if (req.method === 'GET') {
     try {
       const key = typeof req.query?.key === 'string' ? req.query.key.trim() : '';
       if (key) {
-        const value = await getSettingFromDb(key);
+        const value = await getSettingFromDb(key, authUserId);
         sendJson(res, 200, { ok: true, key, value });
       } else {
-        const settings = await getAllSettingsFromDb();
+        const settings = await getAllSettingsFromDb(authUserId);
         sendJson(res, 200, { ok: true, data: settings });
       }
     } catch (err: unknown) {
@@ -34,7 +41,7 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
         sendJson(res, 400, { ok: false, error: 'Missing setting key' });
         return;
       }
-      await upsertSettingToDb(key, body?.value ?? {});
+      await upsertSettingToDb(key, body?.value ?? {}, authUserId);
       sendJson(res, 200, { ok: true, key });
     } catch (err: unknown) {
       handleApiError(res, err, 500, 'Failed to save setting');

@@ -1,4 +1,5 @@
 import { applyApiCors, handleApiError, readJsonBody, sendJson, type VercelRequest } from './_lib/http.js';
+import { resolveAuthSessionFromRequest } from '../src/server/auth.js';
 import { getAllProjectsFromDb, upsertProjectToDb, upsertWorkspaceUserInDb } from '../src/server/db.js';
 import type { ServerResponse } from 'http';
 
@@ -7,7 +8,13 @@ export const config = {
 };
 
 export default async function handler(req: VercelRequest, res: ServerResponse): Promise<void> {
+  if (typeof req.headers.origin === 'string' && req.headers.origin) {
+    res.setHeader('Access-Control-Allow-Credentials', 'true');
+  }
   if (applyApiCors(req, res, 'GET, POST, OPTIONS')) return;
+
+  const authSession = await resolveAuthSessionFromRequest(req).catch(() => null);
+  const authUserId = authSession?.user?.id;
 
   if (req.method === 'GET') {
     try {
@@ -24,9 +31,15 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
         (Array.isArray(headerWs) ? headerWs[0] : headerWs);
       const workspaceId = typeof rawWs === 'string' ? rawWs.trim() : undefined;
       if (workspaceId) {
-        void upsertWorkspaceUserInDb({ id: workspaceId }).catch(() => {});
+        void upsertWorkspaceUserInDb({
+          id: workspaceId,
+          ...(authSession?.user ? { displayName: authSession.user.name, email: authSession.user.email } : {}),
+        }).catch(() => {});
       }
-      const projects = await getAllProjectsFromDb(includeAll ? undefined : workspaceId || undefined);
+      const projects = await getAllProjectsFromDb(
+        includeAll ? undefined : workspaceId || undefined,
+        includeAll ? undefined : authUserId
+      );
       sendJson(res, 200, { ok: true, data: projects, engine: 'postgresql' });
     } catch (err: unknown) {
       handleApiError(res, err, 503, 'Database unavailable');
@@ -49,7 +62,7 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
       if (headerWsStr && (!project.metadata || !project.metadata.workspaceId)) {
         project.metadata = { ...(project.metadata || {}), workspaceId: headerWsStr };
       }
-      const version = await upsertProjectToDb(project);
+      const version = await upsertProjectToDb(project, authUserId);
       sendJson(res, 200, {
         ok: true,
         version,

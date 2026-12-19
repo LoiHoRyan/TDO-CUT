@@ -10,6 +10,9 @@ import healthHandler from '../../api/health';
 import projectsHandler from '../../api/projects';
 import projectByIdHandler from '../../api/projects/[id]';
 import authCatchAllHandler from '../../api/auth';
+import dbStatusHandler from '../../api/db/status';
+import { isAdminOwnerEmail } from '../server/auth';
+import { GUEST_MAX_LOCAL_PROJECTS } from './projectDatabase';
 import { resolveGmailSmtpConfig, sendVerificationEmailViaGmail } from '../server/mailer';
 import {
   DbNotConfiguredError,
@@ -486,4 +489,34 @@ test('api/auth.ts, mailer, and migration 005 follow serverless & idempotent SQL 
     if (savedPass === undefined) delete process.env.GMAIL_APP_PASSWORD;
     else process.env.GMAIL_APP_PASSWORD = savedPass;
   }
+});
+
+test('Admin API /api/admin/* strictly blocks unauthenticated callers, migration 006 & guest limits stay enforced', async () => {
+  assert.equal(GUEST_MAX_LOCAL_PROJECTS, 2);
+  assert.equal(isAdminOwnerEmail('hophucloihpl@gmail.com'), true);
+  assert.equal(isAdminOwnerEmail('HOPHUCLLOIHPL@GMAIL.COM'), false);
+  assert.equal(isAdminOwnerEmail('guest@example.com'), false);
+
+  const mig006Path = path.join(ROOT, 'db/migrations/006_auth_ownership.sql');
+  assert.equal(fs.existsSync(mig006Path), true);
+  const sql = fs.readFileSync(mig006Path, 'utf8');
+  assert.match(sql, /ALTER\s+TABLE\s+projects\s+ADD\s+COLUMN\s+IF\s+NOT\s+EXISTS\s+user_id/i);
+  assert.match(sql, /ALTER\s+TABLE\s+app_settings\s+ADD\s+COLUMN\s+IF\s+NOT\s+EXISTS\s+user_id/i);
+
+  const mailerSrc = fs.readFileSync(path.join(ROOT, 'src/server/mailer.ts'), 'utf8');
+  assert.match(mailerSrc, /font-size:32px/);
+  assert.match(mailerSrc, /Xác thực ngay/);
+
+  const serverAuthSrc = fs.readFileSync(path.join(ROOT, 'src/server/auth.ts'), 'utf8');
+  assert.match(serverAuthSrc, /\/verify-otp\?email=/);
+
+  await withClearedDbEnv(async () => {
+    const adminMock = createMockRes();
+    await dbStatusHandler(
+      { method: 'GET', url: '/api/db/status?__adminPath=overview', headers: {} } as unknown as VercelRequest,
+      adminMock.res
+    );
+    assert.equal(adminMock.res.statusCode, 401);
+    assert.equal(adminMock.getJson().ok, false);
+  });
 });

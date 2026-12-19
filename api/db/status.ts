@@ -1,6 +1,14 @@
 import { applyApiCors, handleApiError, readJsonBody, sendJson, type VercelRequest } from '../_lib/http.js';
 import {
+  hashPasswordForAuth,
+  isAdminOwnerEmail,
+  resolveAuthSessionFromRequest,
+} from '../../src/server/auth.js';
+import {
+  adminDeleteUserInDb,
+  adminResetUserPasswordInDb,
   deleteWorkspaceUserInDb,
+  getAdminDashboardFromDb,
   getDatabaseAdminOverviewFromDb,
   getPostgresStatus,
   upsertWorkspaceUserInDb,
@@ -11,8 +19,113 @@ export const config = {
   maxDuration: 15,
 };
 
+function resolveRequestOrigin(req: VercelRequest): string | undefined {
+  const host = req.headers['x-forwarded-host'] || req.headers.host;
+  if (!host) return undefined;
+  const protoHeader = req.headers['x-forwarded-proto'];
+  const proto = Array.isArray(protoHeader)
+    ? protoHeader[0]
+    : protoHeader || (String(host).includes('localhost') ? 'http' : 'https');
+  const hostStr = Array.isArray(host) ? host[0] : host;
+  return `${proto}://${hostStr}`;
+}
+
+async function handleAdminSubRequest(
+  adminPath: string,
+  req: VercelRequest,
+  res: ServerResponse
+): Promise<void> {
+  const session = await resolveAuthSessionFromRequest(req, resolveRequestOrigin(req));
+  if (!session?.user?.id) {
+    sendJson(res, 401, { ok: false, error: 'Unauthorized: Sign in required' });
+    return;
+  }
+  if (!isAdminOwnerEmail(session.user.email)) {
+    sendJson(res, 403, { ok: false, error: 'Forbidden: Admin access restricted' });
+    return;
+  }
+
+  const cleanAction = adminPath.replace(/^\/+/, '').replace(/\/+$/, '');
+
+  if ((cleanAction === '' || cleanAction === 'overview') && req.method === 'GET') {
+    const dashboard = await getAdminDashboardFromDb();
+    sendJson(res, 200, { ok: true, ...dashboard });
+    return;
+  }
+
+  if (cleanAction === 'reset-password' && req.method === 'POST') {
+    const body = await readJsonBody<{ userId?: string; newPassword?: string }>(req, 64 * 1024, res);
+    if (res.writableEnded) return;
+    const userId = String(body?.userId || '').trim();
+    const newPassword = String(body?.newPassword || '');
+    if (!userId) {
+      sendJson(res, 400, { ok: false, error: 'Missing target userId' });
+      return;
+    }
+    if (newPassword.length < 8 || newPassword.length > 128) {
+      sendJson(res, 400, { ok: false, error: 'Password must be at least 8 characters' });
+      return;
+    }
+    const hashed = await hashPasswordForAuth(newPassword);
+    const result = await adminResetUserPasswordInDb(userId, hashed);
+    if (!result.updated) {
+      sendJson(res, 404, { ok: false, error: 'User not found' });
+      return;
+    }
+    sendJson(res, 200, { ok: true, userId });
+    return;
+  }
+
+  if (cleanAction === 'delete-user' && (req.method === 'DELETE' || req.method === 'POST')) {
+    const urlObj = new URL(req.url || '/', 'http://localhost');
+    let userId = String(req.query?.userId ?? urlObj.searchParams.get('userId') ?? '').trim();
+    if (!userId && req.method === 'POST') {
+      const body = await readJsonBody<{ userId?: string }>(req, 64 * 1024, res);
+      if (res.writableEnded) return;
+      userId = String(body?.userId || '').trim();
+    }
+    if (!userId) {
+      sendJson(res, 400, { ok: false, error: 'Missing userId' });
+      return;
+    }
+    if (userId === session.user.id) {
+      sendJson(res, 400, { ok: false, error: 'Cannot delete the active admin account' });
+      return;
+    }
+    const result = await adminDeleteUserInDb(userId);
+    if (!result.deleted) {
+      sendJson(res, 404, { ok: false, error: 'User not found' });
+      return;
+    }
+    sendJson(res, 200, { ok: true, userId });
+    return;
+  }
+
+  sendJson(res, 404, { ok: false, error: 'Unknown admin endpoint' });
+}
+
 export default async function handler(req: VercelRequest, res: ServerResponse): Promise<void> {
+  if (typeof req.headers.origin === 'string' && req.headers.origin) {
+    res.setHeader('Access-Control-Allow-Credentials', 'true');
+  }
   if (applyApiCors(req, res, 'GET, POST, PUT, DELETE, OPTIONS')) return;
+
+  try {
+    const urlObj = new URL(req.url || '/', 'http://localhost');
+    const adminPathQuery = req.query?.__adminPath ?? urlObj.searchParams.get('__adminPath');
+    const adminPathStr = Array.isArray(adminPathQuery) ? adminPathQuery[0] : adminPathQuery;
+    if (typeof adminPathStr === 'string') {
+      await handleAdminSubRequest(adminPathStr, req, res);
+      return;
+    }
+    if (urlObj.pathname.startsWith('/api/admin')) {
+      await handleAdminSubRequest(urlObj.pathname.slice('/api/admin'.length), req, res);
+      return;
+    }
+  } catch (err: unknown) {
+    handleApiError(res, err, 500, 'Admin request failed');
+    return;
+  }
 
   if (req.method === 'POST' || req.method === 'PUT') {
     try {
@@ -108,7 +221,7 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
       host: 'none',
       database: 'none',
       poolSize: 0,
-      message: err?.message || 'Database check unavailable',
+      message: err?.message || 'Database check failed',
     });
   }
 }

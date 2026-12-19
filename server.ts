@@ -12,9 +12,8 @@ import { createReadStream } from 'node:fs';
 dotenv.config({ path: '.env.local', override: false });
 dotenv.config({ override: false });
 
-import { toNodeHandler } from 'better-auth/node';
-import { ensureAuthSchemaReady, getBetterAuth } from './src/server/auth';
-
+import authHandler from './api/auth';
+import dbStatusHandler from './api/db/status';
 import {
   DbNotConfiguredError,
   initPostgresDatabase,
@@ -33,6 +32,7 @@ import {
   getProjectAssetsFromDb,
   getProjectAuditLogsFromDb,
 } from './src/server/db';
+import { resolveAuthSessionFromRequest } from './src/server/auth';
 import ttsHandler from './api/tts';
 import aiProxyHandler from './api/ai-proxy';
 import transcribeHandler from './api/transcribe';
@@ -442,23 +442,7 @@ async function startServer() {
 
   // Mount Better Auth BEFORE express.json() so raw request streams remain intact
   app.all('/api/auth/*', async (req: express.Request, res: express.Response) => {
-    try {
-      const host = req.headers.host || `localhost:${PORT}`;
-      const proto = req.headers['x-forwarded-proto'] || 'http';
-      const requestOrigin = `${Array.isArray(proto) ? proto[0] : proto}://${host}`;
-      await ensureAuthSchemaReady(requestOrigin);
-      const authInstance = getBetterAuth(requestOrigin);
-      await toNodeHandler(authInstance)(req, res);
-    } catch (err: any) {
-      if (!res.headersSent) {
-        const status = err?.code === 'DB_NOT_CONFIGURED' ? 503 : 500;
-        res.status(status).json({
-          ok: false,
-          error: err?.message || 'Authentication handler error',
-          ...(err?.code ? { code: err.code } : {}),
-        });
-      }
-    }
+    await authHandler(req as any, res);
   });
 
   // JSON Body Parser for PostgreSQL Project payloads & metadata
@@ -512,16 +496,26 @@ async function startServer() {
     }
   });
 
+  // Admin API routes (delegated to shared handler supporting /api/admin/*)
+  app.all('/api/admin/*', async (req: express.Request, res: express.Response) => {
+    await dbStatusHandler(req as any, res);
+  });
+
   // GET All Projects from PostgreSQL
   app.get('/api/projects', async (req: express.Request, res: express.Response) => {
     try {
+      const authSession = await resolveAuthSessionFromRequest(req).catch(() => null);
       const rawWs =
         typeof req.query?.workspaceId === 'string'
           ? req.query.workspaceId
           : typeof req.headers?.['x-tdocut-workspace'] === 'string'
           ? req.headers['x-tdocut-workspace']
           : '';
-      const projects = await getAllProjectsFromDb(rawWs.trim() || undefined);
+      const includeAll = req.query?.all === '1' || req.query?.all === 'true';
+      const projects = await getAllProjectsFromDb(
+        includeAll ? undefined : rawWs.trim() || undefined,
+        includeAll ? undefined : authSession?.user?.id
+      );
       res.json({ ok: true, data: projects, engine: 'postgresql' });
     } catch (err: any) {
       sendDbRouteError(res, err, 503);
@@ -586,11 +580,12 @@ async function startServer() {
   // POST Save / Upsert Project in PostgreSQL
   app.post('/api/projects', async (req: express.Request, res: express.Response) => {
     try {
+      const authSession = await resolveAuthSessionFromRequest(req).catch(() => null);
       const project = req.body;
       if (!project || typeof project !== 'object' || !project.id || !project.name) {
         return res.status(400).json({ ok: false, error: 'Invalid project payload' });
       }
-      const version = await upsertProjectToDb(project);
+      const version = await upsertProjectToDb(project, authSession?.user?.id);
       res.json({ ok: true, version, message: 'Project saved to PostgreSQL successfully', engine: 'postgresql' });
     } catch (err: any) {
       sendDbRouteError(res, err, 500);
@@ -635,12 +630,14 @@ async function startServer() {
 
   app.get('/api/settings', async (req: express.Request, res: express.Response) => {
     try {
+      const authSession = await resolveAuthSessionFromRequest(req).catch(() => null);
+      const userId = authSession?.user?.id;
       const key = typeof req.query?.key === 'string' ? req.query.key.trim() : '';
       if (key) {
-        const value = await getSettingFromDb(key);
+        const value = await getSettingFromDb(key, userId);
         res.json({ ok: true, key, value });
       } else {
-        const settings = await getAllSettingsFromDb();
+        const settings = await getAllSettingsFromDb(userId);
         res.json({ ok: true, data: settings });
       }
     } catch (err: any) {
@@ -650,12 +647,14 @@ async function startServer() {
 
   const handleSaveSetting = async (req: express.Request, res: express.Response) => {
     try {
+      const authSession = await resolveAuthSessionFromRequest(req).catch(() => null);
+      const userId = authSession?.user?.id;
       const key = typeof req.body?.key === 'string' ? req.body.key.trim() : '';
       if (!key) {
         res.status(400).json({ ok: false, error: 'Missing setting key' });
         return;
       }
-      await upsertSettingToDb(key, req.body?.value ?? {});
+      await upsertSettingToDb(key, req.body?.value ?? {}, userId);
       res.json({ ok: true, key });
     } catch (err: any) {
       sendDbRouteError(res, err, 500);

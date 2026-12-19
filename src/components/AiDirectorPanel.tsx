@@ -81,6 +81,8 @@ interface AiDirectorPanelProps {
   projectAspectRatio?: string;
   language?: 'vi' | 'en';
   themeMode?: 'dark' | 'light';
+  isAuthenticated?: boolean;
+  onRequireAuth?: () => void;
 }
 
 interface ChatLogItem {
@@ -103,6 +105,8 @@ export const AiDirectorPanel: React.FC<AiDirectorPanelProps> = ({
   projectAspectRatio = '9:16',
   language = 'vi',
   themeMode = 'dark',
+  isAuthenticated = true,
+  onRequireAuth,
 }) => {
   const isEn = language === 'en';
   const isLight = themeMode === 'light';
@@ -446,8 +450,32 @@ function saveStoredAiImages(items: StoredGeneratedImage[]): void {
         })}
       </div>
 
+      {/* Guest Lock Screen for AI Tools */}
+      {!isAuthenticated && (
+        <div className="flex-1 flex flex-col items-center justify-center p-5 text-center space-y-3">
+          <div className="w-11 h-11 rounded-2xl bg-[#00CAE0]/15 border border-[#00CAE0]/40 flex items-center justify-center">
+            <Bot className="w-5 h-5 text-[#00CAE0]" />
+          </div>
+          <div className={`text-sm font-bold ${isLight ? 'text-[#0F172A]' : 'text-white'}`}>
+            {isEn ? 'Sign in to unlock TDOCUT AI' : 'Đăng nhập để sử dụng TDOCUT AI'}
+          </div>
+          <p className={`text-xs leading-relaxed ${isLight ? 'text-[#475569]' : 'text-[#9CA3AF]'}`}>
+            {isEn
+              ? 'Guest mode restricts AI Chatbot, Image Generation, and Auto Captions. Sign in free with Google or Email OTP to unlock all AI tools and Neon Cloud Sync.'
+              : 'Chế độ khách khóa tính năng Chatbot AI, Tạo ảnh AI và Phụ đề tự động. Đăng nhập miễn phí để mở khóa toàn bộ công cụ AI và đồng bộ Neon DB.'}
+          </p>
+          <button
+            type="button"
+            onClick={() => onRequireAuth?.()}
+            className="w-full py-2.5 px-4 rounded-xl bg-[#00CAE0] hover:bg-[#00D8EE] text-[#071013] font-bold text-xs cursor-pointer transition-colors"
+          >
+            {isEn ? 'Sign In Free to Unlock AI' : 'Đăng nhập miễn phí để mở khóa AI'}
+          </button>
+        </div>
+      )}
+
       {/* TAB 1: AI AGENT CHATBOT */}
-      {tab === 'agent' && (
+      {isAuthenticated && tab === 'agent' && (
         <div className="flex-1 flex flex-col min-h-0">
           <div className={`px-3 py-2 border-b space-y-1.5 ${
             isLight ? 'border-[#E2E8F0] bg-[#F8FAFC]' : 'border-[#232632] bg-[#161822]'
@@ -575,7 +603,7 @@ function saveStoredAiImages(items: StoredGeneratedImage[]): void {
       )}
 
       {/* TAB: AI IMAGE STUDIO (GENERATE IMAGES FOR TIMELINE & THUMBNAILS) */}
-      {tab === 'image' && (
+      {isAuthenticated && tab === 'image' && (
         <div className="flex-1 overflow-y-auto p-3 space-y-3">
           <div className={`p-2.5 rounded-lg border space-y-2.5 ${
             isLight ? 'bg-[#F8FAFC] border-[#CBD5E1]' : 'bg-[#1A1C26] border-[#2B2E3C]'
@@ -784,7 +812,7 @@ function saveStoredAiImages(items: StoredGeneratedImage[]): void {
       )}
 
       {/* TAB 2: BYO API KEYS (MULTI-PROVIDER AI VAULT) */}
-      {tab === 'keys' && (
+      {isAuthenticated && tab === 'keys' && (
         <div className="flex-1 overflow-y-auto p-3 space-y-3">
           <div className={`text-[11px] ${isLight ? 'text-[#475569]' : 'text-[#9CA3AF]'}`}>
             Gắn API key của riêng bạn (lưu cục bộ trên trình duyệt). Hỗ trợ Gemini, OpenAI GPT, Claude, Groq, OpenRouter &amp; Ollama.

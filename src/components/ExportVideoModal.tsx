@@ -1931,6 +1931,8 @@ interface ExportVideoModalProps {
   onResolutionChange?: (res: '480p' | '720p' | '1080p' | '2K' | '4K') => void;
   projectColorSpace?: 'Rec.709 SDR' | 'Rec.2020 HDR';
   onChangeProjectColorSpace?: (cs: 'Rec.709 SDR' | 'Rec.2020 HDR') => void;
+  isAuthenticated?: boolean;
+  onRequireAuth?: () => void;
 }
 
 export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
@@ -1959,6 +1961,8 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
   onResolutionChange,
   projectColorSpace,
   onChangeProjectColorSpace,
+  isAuthenticated = true,
+  onRequireAuth,
 }) => {
   const isEn = language === 'en';
   const [isWindowMobile, setIsWindowMobile] = useState<boolean>(() => {
@@ -2134,12 +2138,21 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
 
   // Right Column Sections (TDOCUT Studio Export Spec)
   const [exportVideoChecked, setExportVideoChecked] = useState(true);
-  const [resolution, setResolution] = useState<'480p' | '720p' | '1080p' | '2K' | '4K'>(initialResolution || '1080p');
+  const [resolution, setResolution] = useState<'480p' | '720p' | '1080p' | '2K' | '4K'>(() =>
+    !isAuthenticated && (initialResolution === '1080p' || initialResolution === '2K' || initialResolution === '4K' || !initialResolution)
+      ? '720p'
+      : initialResolution || '1080p'
+  );
   useEffect(() => {
-    if (isOpen && initialResolution) {
+    if (!isOpen) return;
+    if (!isAuthenticated) {
+      setResolution((prev) => (prev === '480p' ? '480p' : '720p'));
+      return;
+    }
+    if (initialResolution) {
       setResolution(initialResolution);
     }
-  }, [isOpen, initialResolution]);
+  }, [isOpen, initialResolution, isAuthenticated]);
   const [bitrateMode, setBitrateMode] = useState<'recommended' | 'higher' | 'lower'>('recommended');
   const [codec, setCodec] = useState<'h264' | 'hevc' | 'av1' | 'prores4444'>('h264');
   const [codecSupportNote, setCodecSupportNote] = useState<string | null>(null);
@@ -4220,6 +4233,20 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
           }
         }
 
+        // Apply Guest Watermark when exporting without an authenticated account
+        if (!isAuthenticated) {
+          expCtx.save();
+          const wmFontSize = Math.max(18, Math.round(Math.min(w, h) * 0.042));
+          expCtx.font = `800 ${wmFontSize}px "Inter", "Segoe UI", sans-serif`;
+          expCtx.textAlign = 'right';
+          expCtx.textBaseline = 'bottom';
+          expCtx.fillStyle = 'rgba(0, 0, 0, 0.45)';
+          expCtx.fillText('TDOCUT', w - Math.round(w * 0.025) + 1.5, h - Math.round(h * 0.025) + 1.5);
+          expCtx.fillStyle = 'rgba(255, 255, 255, 0.68)';
+          expCtx.fillText('TDOCUT', w - Math.round(w * 0.025), h - Math.round(h * 0.025));
+          expCtx.restore();
+        }
+
         // Active dynamic micro-pattern at bottom edge so hardware encoders maintain studio bitrate and never drop frames
         for (let px = 0; px < 16; px++) {
           const v = ((frameIdx + px * 7) % 6) + 1;
@@ -5576,8 +5603,12 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
                     aria-label={isEn ? `Apply preset ${preset.label}` : `Chọn cấu hình nhanh ${preset.label}`}
                     title={isEn ? `Apply preset ${preset.label}` : `Áp dụng nhanh ${preset.label}`}
                     onClick={() => {
+                      const nextRes =
+                        !isAuthenticated && (preset.res === '1080p' || preset.res === '4K')
+                          ? '720p'
+                          : preset.res;
                       setExportVideoChecked(true);
-                      setResolution(preset.res);
+                      setResolution(nextRes);
                       setFps(preset.f);
                       setBitrateMode(preset.bm);
                       setFormat(preset.fmt);
@@ -5617,6 +5648,7 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
               </span>
               <div className="grid grid-cols-5 gap-1.5">
                 {(['480p', '720p', '1080p', '2K', '4K'] as const).map((r) => {
+                  const locked = !isAuthenticated && (r === '1080p' || r === '2K' || r === '4K');
                   const active = resolution === r;
                   return (
                     <button
@@ -5625,20 +5657,41 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
                       aria-pressed={active}
                       aria-label={isEn ? `Resolution ${r}` : `Độ phân giải ${r}`}
                       onClick={() => {
+                        if (locked) {
+                          onClose();
+                          onRequireAuth?.();
+                          return;
+                        }
                         setResolution(r);
                         onResolutionChange?.(r);
                       }}
-                      className={`py-2 text-xs font-bold rounded-lg transition-all border ${
+                      className={`py-2 text-xs font-bold rounded-lg transition-all border cursor-pointer ${
                         active
                           ? 'bg-[#00CAE0] text-black border-[#00CAE0] shadow-md shadow-[#00CAE0]/20'
+                          : locked
+                          ? 'bg-[#181920] text-[#71717A] border-[#2C2C36] opacity-75'
                           : 'bg-[#202028] text-[#D4D4D8] border-[#2C2C36] hover:bg-[#282834]'
                       }`}
                     >
-                      {r.toUpperCase()}
+                      {locked ? `${r.toUpperCase()} 🔒` : r.toUpperCase()}
                     </button>
                   );
                 })}
               </div>
+              {!isAuthenticated && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onRequireAuth?.();
+                  }}
+                  className="w-full py-2 px-3 rounded-lg border border-[#00CAE0]/60 bg-[#00CAE0]/12 text-[#00CAE0] text-[11px] font-bold text-center cursor-pointer"
+                >
+                  {isEn
+                    ? 'Sign in free to unlock 1080p & Remove Watermark'
+                    : 'Đăng nhập miễn phí để mở khóa 1080p & Xóa Watermark'}
+                </button>
+              )}
               {resolution === '4K' && (
                 <div className="p-2 rounded-lg bg-amber-500/15 border border-amber-500/40 flex items-center justify-between gap-2 text-[10.5px] text-amber-300">
                   <span>
@@ -6188,8 +6241,12 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
                     aria-label={isEn ? `Apply export preset ${preset.label}` : `Chọn mẫu cấu hình ${preset.label}`}
                     title={isEn ? `Apply preset ${preset.label}` : `Áp dụng nhanh ${preset.label}`}
                     onClick={() => {
+                      const nextRes =
+                        !isAuthenticated && (preset.res === '1080p' || preset.res === '4K')
+                          ? '720p'
+                          : preset.res;
                       setExportVideoChecked(true);
-                      setResolution(preset.res);
+                      setResolution(nextRes);
                       setFps(preset.f);
                       setBitrateMode(preset.bm);
                       setFormat(preset.fmt);
@@ -6229,18 +6286,51 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
                     <select
                       aria-label={isEn ? 'Resolution' : 'Độ phân giải'}
                       value={resolution}
-                      onChange={(e) =>
-                        setResolution(e.target.value as '480p' | '720p' | '1080p' | '2K' | '4K')
-                      }
+                      onChange={(e) => {
+                        const val = e.target.value as '480p' | '720p' | '1080p' | '2K' | '4K';
+                        if (!isAuthenticated && (val === '1080p' || val === '2K' || val === '4K')) {
+                          onClose();
+                          onRequireAuth?.();
+                          return;
+                        }
+                        setResolution(val);
+                      }}
                       className="col-span-2 px-2.5 py-1 bg-[#141418] border border-[#32323C] rounded text-white"
                     >
                       <option value="480p">480P</option>
                       <option value="720p">720P HD</option>
-                      <option value="1080p">1080P Full HD</option>
-                      <option value="2K">2K QHD</option>
-                      <option value="4K">4K UHD</option>
+                      <option value="1080p" disabled={!isAuthenticated}>
+                        {!isAuthenticated ? '1080P Full HD (Đăng nhập để mở khóa)' : '1080P Full HD'}
+                      </option>
+                      <option value="2K" disabled={!isAuthenticated}>
+                        {!isAuthenticated ? '2K QHD (Đăng nhập để mở khóa)' : '2K QHD'}
+                      </option>
+                      <option value="4K" disabled={!isAuthenticated}>
+                        {!isAuthenticated ? '4K UHD (Đăng nhập để mở khóa)' : '4K UHD'}
+                      </option>
                     </select>
                   </div>
+                  {!isAuthenticated && (
+                    <div className="p-2.5 rounded-lg bg-[#00CAE0]/10 border border-[#00CAE0]/40 flex items-center justify-between gap-2">
+                      <span className="text-[11px] text-[#CBD5E1]">
+                        {isEn
+                          ? 'Guest mode is capped at 720p with TDOCUT watermark.'
+                          : 'Chế độ khách giới hạn 720p và có Watermark TDOCUT.'}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onClose();
+                          onRequireAuth?.();
+                        }}
+                        className="px-2.5 py-1 rounded bg-[#00CAE0] hover:bg-[#00D8EE] text-[#071013] font-bold text-[11px] shrink-0 cursor-pointer"
+                      >
+                        {isEn
+                          ? 'Sign in free to unlock 1080p & Remove Watermark'
+                          : 'Đăng nhập miễn phí để mở khóa 1080p & Xóa Watermark'}
+                      </button>
+                    </div>
+                  )}
 
                   <div className="grid grid-cols-3 items-center gap-2">
                     <span className="text-[#A1A1AA]">Bitrate &amp; Codec:</span>

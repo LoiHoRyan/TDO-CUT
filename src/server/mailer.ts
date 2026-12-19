@@ -218,6 +218,7 @@ export async function sendOtpCodeEmailViaGmail(params: {
   to: string;
   otp: string;
   type: 'email-verification' | 'forget-password' | 'sign-in' | 'change-email';
+  verifyUrl?: string;
 }): Promise<MailDispatchResult> {
   const client = getGmailTransporter();
   if (!client) {
@@ -233,11 +234,14 @@ export async function sendOtpCodeEmailViaGmail(params: {
     'change-email': 'Mã xác nhận đổi Email TDOCUT',
   } as const;
   const descMap = {
-    'email-verification': 'Dùng mã 6 chữ số dưới đây để xác thực địa chỉ email tài khoản <strong>TDOCUT</strong> của bạn:',
-    'forget-password': 'Dùng mã 6 chữ số dưới đây để đặt lại mật khẩu tài khoản <strong>TDOCUT</strong>:',
-    'sign-in': 'Dùng mã 6 chữ số dưới đây để đăng nhập nhanh vào <strong>TDOCUT</strong>:',
-    'change-email': 'Dùng mã 6 chữ số dưới đây để xác nhận đổi email trên <strong>TDOCUT</strong>:',
+    'email-verification': 'Dùng mã OTP 6 chữ số bên dưới để nhập trên phần mềm TDOCUT hoặc nhấn nút Xác thực ngay:',
+    'forget-password': 'Dùng mã OTP 6 chữ số bên dưới để đặt lại mật khẩu tài khoản <strong>TDOCUT</strong> hoặc nhấn nút xác nhận:',
+    'sign-in': 'Dùng mã OTP 6 chữ số dưới đây để đăng nhập nhanh vào <strong>TDOCUT</strong>:',
+    'change-email': 'Dùng mã OTP 6 chữ số dưới đây để xác nhận đổi email trên <strong>TDOCUT</strong>:',
   } as const;
+
+  const ctaLabel =
+    params.type === 'forget-password' ? 'Đặt lại mật khẩu ngay' : 'Xác thực ngay';
 
   const html = buildEmailLayout({
     title: titleMap[params.type] || 'Mã xác thực TDOCUT',
@@ -246,12 +250,15 @@ export async function sendOtpCodeEmailViaGmail(params: {
     bodyParagraphs: [
       descMap[params.type] || 'Mã xác thực tài khoản TDOCUT của bạn:',
       `<div style="margin:22px 0;padding:20px 24px;background:#0B0F17;border:2px solid #00CAE0;border-radius:14px;text-align:center;">
-        <div style="font-size:11px;text-transform:uppercase;letter-spacing:2px;color:#94A3B8;margin-bottom:8px;">MÃ XÁC THỰC OTP</div>
-        <div style="font-family:'Courier New',Courier,monospace;font-size:38px;font-weight:900;letter-spacing:10px;color:#FFFFFF;line-height:1.2;">${safeOtp}</div>
+        <div style="font-size:11px;text-transform:uppercase;letter-spacing:2px;color:#94A3B8;margin-bottom:8px;">MÃ XÁC THỰC OTP 6 CHỮ SỐ</div>
+        <div style="font-family:'Courier New',Courier,monospace;font-size:32px;font-weight:900;letter-spacing:9px;color:#FFFFFF;line-height:1.25;">${safeOtp}</div>
       </div>`,
-      'Hãy nhập trực tiếp <strong>6 chữ số</strong> trên vào màn hình xác minh trên ứng dụng TDOCUT. Mã có hiệu lực trong vòng <strong>10 phút</strong> — tuyệt đối không chia sẻ cho người khác.',
+      'Bạn có thể nhập trực tiếp <strong>6 chữ số</strong> trên vào ứng dụng TDOCUT (Desktop/Web), hoặc nhấn nút bên dưới để hoàn tất nhanh:',
     ],
-    footerNote: 'Email bảo mật gửi tự động từ hệ thống TDOCUT Studio.',
+    ctaLabel: params.verifyUrl ? ctaLabel : undefined,
+    ctaUrl: params.verifyUrl,
+    footerNote:
+      'Mã chỉ có hiệu lực trong vòng 10 phút. Tuyệt đối không chia sẻ mã OTP này cho người khác.',
   });
 
   await client.transporter.sendMail({

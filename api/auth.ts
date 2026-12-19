@@ -1,7 +1,15 @@
-import { toNodeHandler } from 'better-auth/node';
-import { applyApiCors, handleApiError, sendJson, type VercelRequest } from './_lib/http.js';
-import { ensureAuthSchemaReady, getBetterAuth } from '../src/server/auth.js';
-import { resolveDatabaseConnectionInfo } from '../src/server/db.js';
+import { fromNodeHeaders, toNodeHandler } from 'better-auth/node';
+import { applyApiCors, handleApiError, readJsonBody, sendJson, type VercelRequest } from './_lib/http.js';
+import {
+  ensureAuthSchemaReady,
+  getBetterAuth,
+  resolveAuthSessionFromRequest,
+} from '../src/server/auth.js';
+import {
+  getUserAccountProvidersFromDb,
+  resolveDatabaseConnectionInfo,
+} from '../src/server/db.js';
+import { sendPasswordChangedNoticeViaGmail } from '../src/server/mailer.js';
 import type { ServerResponse } from 'http';
 
 export const config = {
@@ -52,6 +60,55 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
   try {
     const requestOrigin = resolveRequestOrigin(req);
     await ensureAuthSchemaReady(requestOrigin);
+
+    const urlObj = new URL(req.url || '/api/auth', 'http://localhost');
+    const pathname = urlObj.pathname.replace(/\/+$/, '');
+
+    // Check whether authenticated user has a credential password or only OAuth provider(s)
+    if (pathname === '/api/auth/account-status' && req.method === 'GET') {
+      const session = await resolveAuthSessionFromRequest(req, requestOrigin);
+      if (!session?.user?.id) {
+        sendJson(res, 401, { ok: false, error: 'Unauthorized' });
+        return;
+      }
+      const status = await getUserAccountProvidersFromDb(session.user.id);
+      sendJson(res, 200, { ok: true, ...status });
+      return;
+    }
+
+    // Set initial credential password for Google/OAuth accounts using Better Auth setPassword
+    if (pathname === '/api/auth/set-password' && req.method === 'POST') {
+      const session = await resolveAuthSessionFromRequest(req, requestOrigin);
+      if (!session?.user?.id) {
+        sendJson(res, 401, { ok: false, error: 'Unauthorized' });
+        return;
+      }
+      const body = await readJsonBody<{ newPassword?: string }>(req, 64 * 1024, res);
+      if (res.writableEnded) return;
+      const newPassword = String(body?.newPassword || '');
+      if (newPassword.length < 8 || newPassword.length > 128) {
+        sendJson(res, 400, {
+          ok: false,
+          code: 'PASSWORD_TOO_SHORT',
+          error: 'Password must be between 8 and 128 characters',
+        });
+        return;
+      }
+      const auth = getBetterAuth(requestOrigin);
+      await auth.api.setPassword({
+        body: { newPassword },
+        headers: fromNodeHeaders(req.headers),
+      });
+      if (session.user.email) {
+        void sendPasswordChangedNoticeViaGmail({
+          to: session.user.email,
+          name: session.user.name || undefined,
+        }).catch(() => {});
+      }
+      sendJson(res, 200, { ok: true, status: true });
+      return;
+    }
+
     const auth = getBetterAuth(requestOrigin);
     const nodeHandler = toNodeHandler(auth);
     await nodeHandler(req, res);

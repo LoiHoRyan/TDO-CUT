@@ -5,8 +5,11 @@
 
 import { betterAuth } from 'better-auth';
 import { createAuthMiddleware } from 'better-auth/api';
+import { fromNodeHeaders } from 'better-auth/node';
+import { hashPassword } from 'better-auth/crypto';
 import { bearer, emailOTP } from 'better-auth/plugins';
 import { getMigrations } from 'better-auth/db/migration';
+import type { IncomingMessage } from 'http';
 import {
   DbNotConfiguredError,
   ensureDbReady,
@@ -112,7 +115,9 @@ function createAuthOptions(requestOrigin?: string) {
         sendVerificationOnSignUp: true,
         overrideDefaultEmailVerification: true,
         sendVerificationOTP: async ({ email, otp, type }) => {
-          await sendOtpCodeEmailViaGmail({ to: email, otp, type });
+          const origin = resolveBetterAuthBaseUrl(requestOrigin);
+          const verifyUrl = `${origin}/verify-otp?email=${encodeURIComponent(email)}&otp=${encodeURIComponent(otp)}&type=${encodeURIComponent(type)}`;
+          await sendOtpCodeEmailViaGmail({ to: email, otp, type, verifyUrl });
         },
       }),
     ],
@@ -164,6 +169,42 @@ function createAuthOptions(requestOrigin?: string) {
   };
 }
 
+export const ADMIN_OWNER_EMAIL = 'hophucloihpl@gmail.com';
+
+export function isAdminOwnerEmail(email?: string | null): boolean {
+  return String(email || '').trim().toLowerCase() === ADMIN_OWNER_EMAIL;
+}
+
+export async function hashPasswordForAuth(password: string): Promise<string> {
+  return hashPassword(password);
+}
+
+export async function resolveAuthSessionFromRequest(
+  req: IncomingMessage,
+  requestOrigin?: string
+): Promise<{
+  user: {
+    id: string;
+    name: string;
+    email: string;
+    emailVerified: boolean;
+    image?: string | null;
+  };
+  session: {
+    id: string;
+    token: string;
+    userId: string;
+  };
+} | null> {
+  const { configured } = resolveDatabaseConnectionInfo();
+  if (!configured) return null;
+  const auth = getBetterAuth(requestOrigin);
+  const res = await auth.api.getSession({
+    headers: fromNodeHeaders(req.headers),
+  });
+  if (!res || !res.user) return null;
+  return res as any;
+}
 function createBetterAuthInstance(requestOrigin?: string) {
   return betterAuth(createAuthOptions(requestOrigin));
 }

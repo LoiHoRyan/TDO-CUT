@@ -103,6 +103,10 @@
       "destination": "/api/auth?__authPath=:path*"
     },
     {
+      "source": "/api/admin/:path*",
+      "destination": "/api/db/status?__adminPath=:path*"
+    },
+    {
       "source": "/((?!api/).*)",
       "destination": "/index.html"
     }

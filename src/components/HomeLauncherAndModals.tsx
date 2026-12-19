@@ -226,6 +226,8 @@ interface HomeLauncherViewProps {
   themeMode?: StudioThemeMode;
   onToggleTheme?: () => void;
   authNavbarNode?: React.ReactNode;
+  isAuthenticated?: boolean;
+  onRequireAuth?: () => void;
 }
 
 export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
@@ -257,6 +259,8 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
   themeMode = 'dark',
   onToggleTheme,
   authNavbarNode,
+  isAuthenticated = false,
+  onRequireAuth,
 }) => {
   const isEn = language === 'en';
   const [navTab, setNavTab] = useState<'home' | 'templates' | 'spaces' | 'ai_design' | 'trash'>('home');
@@ -817,6 +821,24 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
             </div>
           </div>
           <div className="flex flex-wrap items-center gap-2 self-stretch sm:self-auto justify-end">
+            {!isAuthenticated && (
+              <button
+                type="button"
+                onClick={() => onRequireAuth?.()}
+                data-testid="guest-mode-badge"
+                className={`px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold flex items-center gap-1.5 cursor-pointer transition-colors ${
+                  themeMode === 'light'
+                    ? 'bg-amber-50 hover:bg-amber-100 border-amber-300 text-amber-800'
+                    : 'bg-amber-500/12 hover:bg-amber-500/20 border-amber-500/40 text-amber-300'
+                }`}
+              >
+                <span>
+                  {isEn
+                    ? 'Guest mode — Sign in to sync cloud'
+                    : 'Chế độ khách - Đăng nhập để đồng bộ đám mây'}
+                </span>
+              </button>
+            )}
             {authNavbarNode}
             {onToggleTheme && (
               <button
@@ -2883,6 +2905,8 @@ interface SystemSettingsModalProps {
   themeMode?: StudioThemeMode;
   onToggleTheme?: () => void;
   authNavbarNode?: React.ReactNode;
+  isAuthenticated?: boolean;
+  onRequireAuth?: () => void;
 }
 
 export const SystemSettingsModal: React.FC<SystemSettingsModalProps> = ({
@@ -2897,6 +2921,8 @@ export const SystemSettingsModal: React.FC<SystemSettingsModalProps> = ({
   themeMode = 'dark',
   onToggleTheme,
   authNavbarNode,
+  isAuthenticated = false,
+  onRequireAuth,
 }) => {
   const isLight = themeMode === 'light';
   const [tab, setTab] = useState<'project' | 'performance' | 'cache' | 'env'>('project');

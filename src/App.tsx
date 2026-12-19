@@ -229,6 +229,8 @@ import {
   syncLocalProjectsToPostgres,
   registerWorkspaceUserProfile,
   saveLocalWorkspaceProfile,
+  setProjectDbAuthUser,
+  GUEST_MAX_LOCAL_PROJECTS,
   saveStudioSetting,
   loadStudioSetting,
   StoredProject,
@@ -236,11 +238,13 @@ import {
 import { authClient, clearStoredAuthBearerToken, type StudioAuthUser } from './lib/authClient';
 import {
   AuthScreenModal,
+  isAdminAccountEmail,
   parseAuthRouteFromLocation,
   StudioAuthNavbarControl,
   syncAuthUrlPath,
   type AuthViewMode,
 } from './components/AuthViews';
+import { AdminDashboardView } from './components/AdminDashboardView';
 import {
   renderTemplateSceneDataUrl,
   synthesizeStockArtworkDataUrl,
@@ -1120,8 +1124,11 @@ export default function App() {
   const [markOutSec, setMarkOutSec] = useState<number | null>(null);
   const [loopRangeEnabled, setLoopRangeEnabled] = useState<boolean>(false);
 
-  // Dual Workspace Navigation ('home' = CapCut PC Home Screen Launcher, 'workstation' = 4-Zone Editor, 'pyqt_source' = Python Engine Code)
-  const [activeView, setActiveView] = useState<'home' | 'workstation' | 'pyqt_source'>(() => {
+  // Dual Workspace Navigation ('home' = Home Screen Launcher, 'workstation' = 4-Zone Editor, 'pyqt_source' = Python Engine Code, 'admin' = Admin Console)
+  const [activeView, setActiveView] = useState<'home' | 'workstation' | 'pyqt_source' | 'admin'>(() => {
+    if (typeof window !== 'undefined' && (window.location.pathname || '').toLowerCase().replace(/\/+$/, '') === '/admin') {
+      return 'admin';
+    }
     const params = new URLSearchParams(window.location.search);
     if (params.get('view') === 'workstation') return 'workstation';
     if (params.get('view') === 'pyqt_source') return 'pyqt_source';
@@ -1154,10 +1161,13 @@ export default function App() {
   const [isShortcutsModalOpen, setIsShortcutsModalOpen] = useState(false);
   const [isSettingsModalOpen, setIsSettingsModalOpen] = useState(false);
 
-  // Better Auth Session & Route-Synced Auth Views (/login, /register, /forgot-password, /reset-password, /profile)
+  // Better Auth Session & Route-Synced Auth Views (/login, /register, /verify-otp, /forgot-password, /reset-password, /profile, /admin)
   const initialAuthRoute = parseAuthRouteFromLocation();
   const [authModalView, setAuthModalView] = useState<AuthViewMode | null>(initialAuthRoute.view);
   const [authResetToken, setAuthResetToken] = useState<string>(initialAuthRoute.resetToken);
+  const [authOtpEmail, setAuthOtpEmail] = useState<string>(initialAuthRoute.otpEmail);
+  const [authOtpCode, setAuthOtpCode] = useState<string>(initialAuthRoute.otpCode);
+  const [authOtpType, setAuthOtpType] = useState<string>(initialAuthRoute.otpType);
   const [authUrlError, setAuthUrlError] = useState<string>(initialAuthRoute.urlError);
   const [authFocusPassword, setAuthFocusPassword] = useState<boolean>(initialAuthRoute.focusPassword);
 
@@ -1190,14 +1200,37 @@ export default function App() {
     syncAuthUrlPath(null);
   };
 
+  const openAdminDashboard = () => {
+    if (!currentAuthUser || !isAdminAccountEmail(currentAuthUser.email)) {
+      showToast(
+        language === 'en'
+          ? 'Restricted: Admin access only.'
+          : 'Khu vực hạn chế: Chỉ tài khoản quản trị viên mới được phép truy cập.'
+      );
+      return;
+    }
+    setActiveView('admin');
+    if (typeof window !== 'undefined' && window.history?.pushState) {
+      window.history.pushState({}, '', '/admin');
+    }
+  };
+
   const handleAuthSignOut = async () => {
     try {
       await authClient.signOut();
       clearStoredAuthBearerToken();
+      setProjectDbAuthUser(null);
       await refetchAuthSession();
+      if (activeView === 'admin') {
+        setActiveView('home');
+        if (typeof window !== 'undefined' && window.history?.replaceState) {
+          window.history.replaceState({}, '', '/');
+        }
+      }
       showToast(language === 'en' ? 'Signed out of TDOCUT.' : 'Đã đăng xuất khỏi tài khoản TDOCUT.');
     } catch {
       clearStoredAuthBearerToken();
+      setProjectDbAuthUser(null);
       showToast(language === 'en' ? 'Failed to sign out.' : 'Không thể đăng xuất, vui lòng thử lại.');
     }
   };
@@ -1207,23 +1240,72 @@ export default function App() {
       const parsed = parseAuthRouteFromLocation();
       setAuthModalView(parsed.view);
       setAuthResetToken(parsed.resetToken);
+      setAuthOtpEmail(parsed.otpEmail);
+      setAuthOtpCode(parsed.otpCode);
+      setAuthOtpType(parsed.otpType);
       setAuthUrlError(parsed.urlError);
       setAuthFocusPassword(parsed.focusPassword);
+      if (parsed.isAdminRoute) {
+        setActiveView('admin');
+      } else if (activeView === 'admin') {
+        setActiveView('home');
+      }
     };
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
-  }, []);
+  }, [activeView]);
 
+  // Strict route guard for /admin (only hophucloihpl@gmail.com)
   useEffect(() => {
-    if (!currentAuthUser?.email) return;
-    saveLocalWorkspaceProfile({
-      displayName: currentAuthUser.name,
-      email: currentAuthUser.email,
-    });
-    void registerWorkspaceUserProfile({
-      displayName: currentAuthUser.name,
-      email: currentAuthUser.email,
-    }).catch(() => null);
+    if (activeView !== 'admin' || isAuthPending) return;
+    if (!currentAuthUser || !isAdminAccountEmail(currentAuthUser.email)) {
+      setActiveView('home');
+      if (typeof window !== 'undefined' && window.history?.replaceState) {
+        window.history.replaceState({}, '', '/');
+      }
+    }
+  }, [activeView, isAuthPending, currentAuthUser?.id, currentAuthUser?.email]);
+
+  // Sync authenticated userId into projectDatabase & Neon DB
+  useEffect(() => {
+    setProjectDbAuthUser(currentAuthUser?.id || null);
+    if (!currentAuthUser?.id) return;
+
+    if (currentAuthUser.email) {
+      saveLocalWorkspaceProfile({
+        displayName: currentAuthUser.name,
+        email: currentAuthUser.email,
+      });
+      void registerWorkspaceUserProfile({
+        displayName: currentAuthUser.name,
+        email: currentAuthUser.email,
+      }).catch(() => null);
+    }
+
+    let cancelled = false;
+    void syncLocalProjectsToPostgres()
+      .then(() => getAllProjects())
+      .then((list) => {
+        if (cancelled) return;
+        setSubProjects(
+          list.map((p) => ({
+            id: p.id,
+            name: p.name,
+            createdAt: p.createdAt,
+            updatedAt: p.updatedAt,
+            aspectRatio: p.aspectRatio,
+            durationSec: p.durationSec,
+            clips: p.clips,
+            metadata: p.metadata,
+            isDeletedInTrash: p.isDeletedInTrash,
+          }))
+        );
+      })
+      .catch(() => null);
+
+    return () => {
+      cancelled = true;
+    };
   }, [currentAuthUser?.id, currentAuthUser?.name, currentAuthUser?.email]);
   const [autoSaveTimeStr, setAutoSaveTimeStr] = useState<string>(() =>
     new Date().toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' })
@@ -1420,15 +1502,16 @@ export default function App() {
       })
       .catch(() => {});
 
-    // When Neon/PostgreSQL is configured on Vercel/Docker, automatically register this workspace user
-    // and push any offline/existing IndexedDB projects so Neon DB never stays empty.
-    void getPostgresDbStatus()
-      .then(async (pg) => {
-        if (!isMounted || !pg?.connected) return;
-        await registerWorkspaceUserProfile().catch(() => null);
-        await syncLocalProjectsToPostgres().catch(() => null);
-      })
-      .catch(() => {});
+    // When authenticated & Neon/PostgreSQL is connected, register workspace & sync projects
+    if (currentAuthUser?.id) {
+      void getPostgresDbStatus()
+        .then(async (pg) => {
+          if (!isMounted || !pg?.connected) return;
+          await registerWorkspaceUserProfile().catch(() => null);
+          await syncLocalProjectsToPostgres().catch(() => null);
+        })
+        .catch(() => {});
+    }
 
     return () => {
       isMounted = false;
@@ -4547,6 +4630,15 @@ export default function App() {
     bilingualOverride?: boolean,
     fillerOverride?: boolean
   ) => {
+    if (!currentAuthUser) {
+      showToast(
+        language === 'en'
+          ? 'Sign in free to use AI Auto Captions.'
+          : 'Đăng nhập miễn phí để sử dụng Phụ đề tự động AI!'
+      );
+      openAuthView('login');
+      return;
+    }
     if (isGeneratingCaptions) return;
 
     const activeMode =
@@ -6993,6 +7085,9 @@ export default function App() {
       playheadSec={playheadSec}
       projectAspectRatio={aspectRatio}
       themeMode={themeMode}
+      language={language}
+      isAuthenticated={Boolean(currentAuthUser)}
+      onRequireAuth={() => openAuthView('login')}
       onChangeAspectRatio={(nextRatio) => {
         setAspectRatio(nextRatio as AspectRatioOption);
       }}
@@ -7042,7 +7137,6 @@ export default function App() {
         ensureTracksForClips(nextClips);
         commitClips(nextClips, commitKey);
       }}
-      language={language}
     />
   );
 
@@ -7742,6 +7836,7 @@ export default function App() {
             language={language}
             compact
             onOpenAuthView={openAuthView}
+            onOpenAdmin={openAdminDashboard}
             onSignOut={handleAuthSignOut}
           />
 
@@ -7809,11 +7904,26 @@ export default function App() {
       </header>
       )}
 
-      {/* MAIN BODY (HOME SCREEN LAUNCHER vs 4-ZONE EDITOR) */}
-      {activeView === 'home' ? (
+      {/* MAIN BODY (HOME SCREEN LAUNCHER vs ADMIN vs 4-ZONE EDITOR) */}
+      {activeView === 'admin' && currentAuthUser && isAdminAccountEmail(currentAuthUser.email) ? (
+        <AdminDashboardView
+          currentUser={currentAuthUser}
+          themeMode={themeMode}
+          language={language}
+          onBackHome={() => {
+            setActiveView('home');
+            if (typeof window !== 'undefined' && window.history?.pushState) {
+              window.history.pushState({}, '', '/');
+            }
+          }}
+          onToast={showToast}
+        />
+      ) : activeView === 'home' ? (
         <HomeLauncherView
           projects={subProjects}
           activeProjectName={projectName}
+          isAuthenticated={Boolean(currentAuthUser)}
+          onRequireAuth={() => openAuthView('login')}
           authNavbarNode={
             <StudioAuthNavbarControl
               user={currentAuthUser}
@@ -7821,10 +7931,21 @@ export default function App() {
               themeMode={themeMode}
               language={language}
               onOpenAuthView={openAuthView}
+              onOpenAdmin={openAdminDashboard}
               onSignOut={handleAuthSignOut}
             />
           }
           onCreateNewProject={async () => {
+            const activeLocalCount = subProjects.filter((p) => !p.isDeletedInTrash).length;
+            if (!currentAuthUser && activeLocalCount >= GUEST_MAX_LOCAL_PROJECTS) {
+              showToast(
+                language === 'en'
+                  ? `Guest mode allows up to ${GUEST_MAX_LOCAL_PROJECTS} local projects. Sign in free for unlimited projects & Neon sync!`
+                  : `Chế độ khách chỉ tạo tối đa ${GUEST_MAX_LOCAL_PROJECTS} dự án tạm dưới máy. Đăng nhập để lưu đám mây!`
+              );
+              openAuthView('login');
+              return;
+            }
             exitSourcePreview();
             const newId = `project_${Date.now()}`;
             const newName = generateUniqueProjectName(
@@ -8024,6 +8145,16 @@ export default function App() {
             );
           }}
           onDuplicateProject={async (id) => {
+            const activeLocalCount = subProjects.filter((p) => !p.isDeletedInTrash).length;
+            if (!currentAuthUser && activeLocalCount >= GUEST_MAX_LOCAL_PROJECTS) {
+              showToast(
+                language === 'en'
+                  ? `Guest mode allows up to ${GUEST_MAX_LOCAL_PROJECTS} local projects. Sign in free to duplicate more!`
+                  : `Chế độ khách chỉ cho phép tối đa ${GUEST_MAX_LOCAL_PROJECTS} dự án. Đăng nhập miễn phí để nhân bản thêm!`
+              );
+              openAuthView('login');
+              return;
+            }
             const copy = await duplicateDbProject(id, language === 'en' ? 'Copy' : 'Bản sao');
             if (!copy) return;
             const uniqueCopyName = generateUniqueProjectName(
@@ -8204,6 +8335,16 @@ export default function App() {
             }
           }}
           onUseTemplatePreset={(tpl: HomeTemplatePreset) => {
+            const activeLocalCount = subProjects.filter((p) => !p.isDeletedInTrash).length;
+            if (!currentAuthUser && activeLocalCount >= GUEST_MAX_LOCAL_PROJECTS) {
+              showToast(
+                language === 'en'
+                  ? `Guest mode allows up to ${GUEST_MAX_LOCAL_PROJECTS} local projects. Sign in to unlock templates cloud sync!`
+                  : `Chế độ khách chỉ tạo tối đa ${GUEST_MAX_LOCAL_PROJECTS} dự án. Đăng nhập để dùng kho mẫu không giới hạn!`
+              );
+              openAuthView('login');
+              return;
+            }
             exitSourcePreview();
             const rawTplName = tpl.name || (language === 'en' ? tpl.titleEn : tpl.titleVi);
             const tplName = generateUniqueProjectName(
@@ -8327,6 +8468,16 @@ export default function App() {
             );
           }}
           onApplyPosterDesign={(poster) => {
+            const activeLocalCount = subProjects.filter((p) => !p.isDeletedInTrash).length;
+            if (!currentAuthUser && activeLocalCount >= GUEST_MAX_LOCAL_PROJECTS) {
+              showToast(
+                language === 'en'
+                  ? `Guest mode allows up to ${GUEST_MAX_LOCAL_PROJECTS} local projects. Sign in free to continue!`
+                  : `Chế độ khách chỉ cho phép tối đa ${GUEST_MAX_LOCAL_PROJECTS} dự án tạm!`
+              );
+              openAuthView('login');
+              return;
+            }
             exitSourcePreview();
             const nowTs = Date.now();
             const posterProjName = generateUniqueProjectName(
@@ -16977,6 +17128,8 @@ export default function App() {
           )
         }
         language={language}
+        isAuthenticated={Boolean(currentAuthUser)}
+        onRequireAuth={() => openAuthView('login')}
       />
 
       {/* MATRIX BATCH GENERATOR MODAL */}
@@ -17064,6 +17217,9 @@ export default function App() {
         isOpen={Boolean(authModalView)}
         view={authModalView || 'login'}
         resetToken={authResetToken}
+        initialOtpEmail={authOtpEmail}
+        initialOtpCode={authOtpCode}
+        initialOtpType={authOtpType}
         urlError={authUrlError}
         focusPassword={authFocusPassword}
         user={currentAuthUser}

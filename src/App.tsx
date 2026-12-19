@@ -250,6 +250,7 @@ import {
 } from './components/AuthViews';
 import { AdminDashboardView } from './components/AdminDashboardView';
 import { Analytics } from '@vercel/analytics/react';
+import { SpeedInsights } from '@vercel/speed-insights/react';
 import {
   renderTemplateSceneDataUrl,
   synthesizeStockArtworkDataUrl,
@@ -17078,6 +17079,7 @@ export default function App() {
         }}
       />
       <Analytics />
+      <SpeedInsights />
     </div>
   );
 }

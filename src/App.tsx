@@ -249,6 +249,7 @@ import {
   type AuthViewMode,
 } from './components/AuthViews';
 import { AdminDashboardView } from './components/AdminDashboardView';
+import { Analytics } from '@vercel/analytics/react';
 import {
   renderTemplateSceneDataUrl,
   synthesizeStockArtworkDataUrl,
@@ -1175,6 +1176,7 @@ export default function App() {
   const [authUrlError, setAuthUrlError] = useState<string>(initialAuthRoute.urlError);
   const [authFocusPassword, setAuthFocusPassword] = useState<boolean>(initialAuthRoute.focusPassword);
   const [authFormEpoch, setAuthFormEpoch] = useState<number>(0);
+  const [isCloudSyncingProjects, setIsCloudSyncingProjects] = useState<boolean>(false);
   const [missingMediaClips, setMissingMediaClips] = useState<MissingProjectMediaInfo[]>([]);
   const relinkMediaInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -1301,7 +1303,10 @@ export default function App() {
   // Sync authenticated userId into projectDatabase & Neon DB
   useEffect(() => {
     setProjectDbAuthUser(currentAuthUser?.id || null);
-    if (!currentAuthUser?.id) return;
+    if (!currentAuthUser?.id) {
+      setIsCloudSyncingProjects(false);
+      return;
+    }
 
     if (currentAuthUser.email) {
       saveLocalWorkspaceProfile({
@@ -1315,6 +1320,7 @@ export default function App() {
     }
 
     let cancelled = false;
+    setIsCloudSyncingProjects(true);
     void syncLocalProjectsToPostgres()
       .then(() => getAllProjects())
       .then((list) => {
@@ -1333,7 +1339,10 @@ export default function App() {
           }))
         );
       })
-      .catch(() => null);
+      .catch(() => null)
+      .finally(() => {
+        if (!cancelled) setIsCloudSyncingProjects(false);
+      });
 
     return () => {
       cancelled = true;
@@ -8044,6 +8053,7 @@ export default function App() {
           activeProjectName={projectName}
           isAuthenticated={Boolean(currentAuthUser)}
           isAdmin={isAdminAccountEmail(currentAuthUser?.email)}
+          isSyncingProjects={isCloudSyncingProjects || (isAuthPending && !currentAuthUser)}
           onRequireAuth={() => openAuthView('login')}
           onOpenAdmin={openAdminDashboard}
           authNavbarNode={
@@ -17067,6 +17077,7 @@ export default function App() {
           if (notice) showToast(notice);
         }}
       />
+      <Analytics />
     </div>
   );
 }

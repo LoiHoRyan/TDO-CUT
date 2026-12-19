@@ -224,6 +224,7 @@ interface HomeLauncherViewProps {
   authNavbarNode?: React.ReactNode;
   isAuthenticated?: boolean;
   isAdmin?: boolean;
+  isSyncingProjects?: boolean;
   onRequireAuth?: () => void;
   onOpenAdmin?: () => void;
 }
@@ -259,6 +260,7 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
   authNavbarNode,
   isAuthenticated = false,
   isAdmin = false,
+  isSyncingProjects = false,
   onRequireAuth,
   onOpenAdmin,
 }) => {
@@ -1968,45 +1970,79 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
             </div>
           )}
 
+          {isSyncingProjects && (
+            <div
+              role="status"
+              className={`flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl border text-xs font-medium ${
+                themeMode === 'light'
+                  ? 'bg-[#ECFEFF] border-[#A5F3FC] text-[#0E7490]'
+                  : 'bg-[#00CAE0]/10 border-[#00CAE0]/30 text-[#67E8F9]'
+              }`}
+            >
+              <Loader2 className="w-4 h-4 animate-spin text-[#00CAE0] shrink-0" />
+              <span>
+                {isEn
+                  ? 'Syncing your projects from the cloud to your account — please wait a moment...'
+                  : 'Đang tải và đồng bộ danh sách dự án từ đám mây về tài khoản của bạn, vui lòng đợi trong giây lát...'}
+              </span>
+            </div>
+          )}
+
           {visibleProjects.length === 0 ? (
             <div className={`h-44 rounded-xl border border-dashed flex flex-col items-center justify-center text-xs gap-2 p-6 text-center ${
               themeMode === 'light' ? 'border-[#CBD5E1] text-[#475569] bg-white' : 'border-[#2B2E3C] text-[#9CA3AF]'
             }`}>
-              <Folder className={`w-8 h-8 stroke-[1.5] ${themeMode === 'light' ? 'text-[#94A3B8]' : 'text-[#52525B]'}`} />
-              <span className={`font-medium ${themeMode === 'light' ? 'text-[#0F172A]' : 'text-white/90'}`}>
-                {navTab === 'trash'
-                  ? isEn
-                    ? 'Trash is empty.'
-                    : 'Thùng rác đang trống.'
-                  : searchText.trim()
-                  ? isEn
-                    ? 'No projects match your search.'
-                    : 'Không tìm thấy dự án phù hợp.'
-                  : favoritesOnly
-                  ? isEn
-                    ? 'No favorite projects yet.'
-                    : 'Chưa có dự án yêu thích nào.'
-                  : isEn
-                  ? 'No projects yet.'
-                  : 'Chưa có dự án nào.'}
-              </span>
-              <span className={`text-[11px] max-w-md ${themeMode === 'light' ? 'text-[#64748B]' : 'text-[#9CA3AF]'}`}>
-                {navTab === 'trash'
-                  ? isEn
-                    ? 'Deleted projects stay here for 30 days before permanent removal.'
-                    : 'Các dự án đã xóa được lưu giữ 30 ngày tại đây trước khi xóa vĩnh viễn.'
-                  : searchText.trim()
-                  ? isEn
-                    ? 'Try a different keyword or clear the search filter.'
-                    : 'Thử từ khóa khác hoặc xóa bộ lọc tìm kiếm để xem tất cả dự án.'
-                  : favoritesOnly
-                  ? isEn
-                    ? 'Click the star icon on any project card to pin it to favorites.'
-                    : 'Nhấn biểu tượng ngôi sao ★ trên thẻ dự án để đánh dấu yêu thích.'
-                  : isEn
-                  ? 'Click "New Project" above or import a .tdocut.json file to get started.'
-                  : 'Bấm "Video mới" ở trên hoặc nhập tệp .tdocut.json để bắt đầu dựng phim.'}
-              </span>
+              {isSyncingProjects ? (
+                <>
+                  <Loader2 className="w-8 h-8 animate-spin text-[#00CAE0]" />
+                  <span className={`font-semibold ${themeMode === 'light' ? 'text-[#0F172A]' : 'text-white/95'}`}>
+                    {isEn ? 'Syncing your cloud projects...' : 'Đang đồng bộ dự án từ đám mây...'}
+                  </span>
+                  <span className={`text-[11px] max-w-md ${themeMode === 'light' ? 'text-[#64748B]' : 'text-[#9CA3AF]'}`}>
+                    {isEn
+                      ? 'Your saved projects are being loaded safely. They have not been deleted.'
+                      : 'Hệ thống đang khôi phục lại các dự án đã lưu trên tài khoản của bạn, dữ liệu hoàn toàn an toàn.'}
+                  </span>
+                </>
+              ) : (
+                <>
+                  <Folder className={`w-8 h-8 stroke-[1.5] ${themeMode === 'light' ? 'text-[#94A3B8]' : 'text-[#52525B]'}`} />
+                  <span className={`font-medium ${themeMode === 'light' ? 'text-[#0F172A]' : 'text-white/90'}`}>
+                    {navTab === 'trash'
+                      ? isEn
+                        ? 'Trash is empty.'
+                        : 'Thùng rác đang trống.'
+                      : searchText.trim()
+                      ? isEn
+                        ? 'No projects match your search.'
+                        : 'Không tìm thấy dự án phù hợp.'
+                      : favoritesOnly
+                      ? isEn
+                        ? 'No favorite projects yet.'
+                        : 'Chưa có dự án yêu thích nào.'
+                      : isEn
+                      ? 'No projects yet.'
+                      : 'Chưa có dự án nào.'}
+                  </span>
+                  <span className={`text-[11px] max-w-md ${themeMode === 'light' ? 'text-[#64748B]' : 'text-[#9CA3AF]'}`}>
+                    {navTab === 'trash'
+                      ? isEn
+                        ? 'Deleted projects stay here for 30 days before permanent removal.'
+                        : 'Các dự án đã xóa được lưu giữ 30 ngày tại đây trước khi xóa vĩnh viễn.'
+                      : searchText.trim()
+                      ? isEn
+                        ? 'Try a different keyword or clear the search filter.'
+                        : 'Thử từ khóa khác hoặc xóa bộ lọc tìm kiếm để xem tất cả dự án.'
+                      : favoritesOnly
+                      ? isEn
+                        ? 'Click the star icon on any project card to pin it to favorites.'
+                        : 'Nhấn biểu tượng ngôi sao ★ trên thẻ dự án để đánh dấu yêu thích.'
+                      : isEn
+                      ? 'Click "New Project" above or import a .tdocut.json file to get started.'
+                      : 'Bấm "Video mới" ở trên hoặc nhập tệp .tdocut.json để bắt đầu dựng phim.'}
+                  </span>
+                </>
+              )}
             </div>
           ) : (
             <div
@@ -2819,6 +2855,7 @@ interface SystemSettingsModalProps {
   authNavbarNode?: React.ReactNode;
   isAuthenticated?: boolean;
   isAdmin?: boolean;
+  isSyncingProjects?: boolean;
   onRequireAuth?: () => void;
   onOpenAdmin?: () => void;
 }
@@ -2837,6 +2874,7 @@ export const SystemSettingsModal: React.FC<SystemSettingsModalProps> = ({
   authNavbarNode,
   isAuthenticated = false,
   isAdmin = false,
+  isSyncingProjects = false,
   onRequireAuth,
   onOpenAdmin,
 }) => {

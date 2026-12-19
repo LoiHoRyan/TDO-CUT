@@ -1,18 +1,12 @@
 import type { IncomingMessage, ServerResponse } from 'http';
+import { applyApiCors } from './_lib/http.js';
 
 export const config = {
   maxDuration: 10,
 };
 
 export default function handler(req: IncomingMessage, res: ServerResponse): void {
-  const reqOrigin = typeof req.headers.origin === 'string' ? req.headers.origin : '';
-  res.setHeader('Vary', 'Origin');
-  res.setHeader('Access-Control-Allow-Origin', reqOrigin || '*');
-  res.setHeader('Access-Control-Allow-Methods', 'GET, OPTIONS');
-  res.setHeader('Cache-Control', 'no-store');
-  if (req.method === 'OPTIONS') {
-    res.statusCode = 204;
-    res.end();
+  if (applyApiCors(req, res, 'GET, HEAD, OPTIONS')) {
     return;
   }
   if (req.method && req.method !== 'GET' && req.method !== 'HEAD') {

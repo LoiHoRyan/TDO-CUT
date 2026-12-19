@@ -442,6 +442,8 @@ export const AuthScreenModal: React.FC<AuthScreenModalProps> = ({
   const passwordInputRef = useRef<HTMLInputElement>(null);
   const autoVerifiedLinkRef = useRef<string>('');
   const closeTimeoutRef = useRef<number | null>(null);
+  const prevIsOpenRef = useRef<boolean>(isOpen);
+  const prevUserIdRef = useRef<string | null>(user?.id || null);
 
   useEffect(() => {
     return () => {
@@ -450,6 +452,38 @@ export const AuthScreenModal: React.FC<AuthScreenModalProps> = ({
       }
     };
   }, []);
+
+  useEffect(() => {
+    const wasOpen = prevIsOpenRef.current;
+    const prevUid = prevUserIdRef.current;
+    const curUid = user?.id || null;
+    prevIsOpenRef.current = isOpen;
+    prevUserIdRef.current = curUid;
+
+    const justClosed = wasOpen && !isOpen;
+    const justSignedOut = Boolean(prevUid && !curUid);
+    if (justClosed || justSignedOut) {
+      setName('');
+      setEmail('');
+      setPassword('');
+      setConfirmPassword('');
+      setCurrentPassword('');
+      setNewPassword('');
+      setConfirmNewPassword('');
+      setOtpEmail('');
+      setOtpCode('');
+      setForgotOtpSent(false);
+      setShowPass(false);
+      setErrorMsg(null);
+      setSuccessMsg(null);
+      setShowPasswordRecoveryHint(false);
+      if (justSignedOut) {
+        setHasCredentialPassword(null);
+        setLinkedProviders([]);
+        setProfileName('');
+      }
+    }
+  }, [isOpen, user?.id]);
 
   useEffect(() => {
     setErrorMsg(urlError ? formatAuthErrorMessage({ code: urlError, message: urlError }, isEn) : null);
@@ -1169,7 +1203,7 @@ export const AuthScreenModal: React.FC<AuthScreenModalProps> = ({
 
           {/* VIEW 1: LOGIN */}
           {activeMode === 'login' && (
-            <form onSubmit={handleLogin} className="space-y-3.5">
+            <form onSubmit={handleLogin} autoComplete="off" className="space-y-3.5">
               <div>
                 <label className={labelClass}>{isEn ? 'Email Address' : 'Địa chỉ Email'}</label>
                 <input
@@ -1179,7 +1213,7 @@ export const AuthScreenModal: React.FC<AuthScreenModalProps> = ({
                   onChange={(e) => setEmail(e.target.value)}
                   placeholder="name@example.com"
                   className={inputClass}
-                  autoComplete="email"
+                  autoComplete="off"
                 />
               </div>
 
@@ -1204,7 +1238,7 @@ export const AuthScreenModal: React.FC<AuthScreenModalProps> = ({
                     onChange={(e) => setPassword(e.target.value)}
                     placeholder="••••••••"
                     className={`${inputClass} pr-9`}
-                    autoComplete="current-password"
+                    autoComplete="off"
                   />
                   <button
                     type="button"
@@ -1255,7 +1289,7 @@ export const AuthScreenModal: React.FC<AuthScreenModalProps> = ({
                   onChange={(e) => setEmail(e.target.value)}
                   placeholder="name@example.com"
                   className={inputClass}
-                  autoComplete="email"
+                  autoComplete="off"
                 />
               </div>
 

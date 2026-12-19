@@ -223,6 +223,8 @@ import {
   ensureInitialProjects,
   restoreProjectMediaBlobs,
   inspectMissingProjectMedia,
+  relinkProjectMediaFiles,
+  type MissingProjectMediaInfo,
   getLocalCacheStats,
   getBrowserStorageEstimate,
   getPostgresDbStatus,
@@ -230,6 +232,7 @@ import {
   registerWorkspaceUserProfile,
   saveLocalWorkspaceProfile,
   setProjectDbAuthUser,
+  resetWorkspaceIdentityOnSignOut,
   purgeSignedInUserLocalCache,
   GUEST_MAX_LOCAL_PROJECTS,
   saveStudioSetting,
@@ -1171,6 +1174,9 @@ export default function App() {
   const [authOtpType, setAuthOtpType] = useState<string>(initialAuthRoute.otpType);
   const [authUrlError, setAuthUrlError] = useState<string>(initialAuthRoute.urlError);
   const [authFocusPassword, setAuthFocusPassword] = useState<boolean>(initialAuthRoute.focusPassword);
+  const [authFormEpoch, setAuthFormEpoch] = useState<number>(0);
+  const [missingMediaClips, setMissingMediaClips] = useState<MissingProjectMediaInfo[]>([]);
+  const relinkMediaInputRef = useRef<HTMLInputElement | null>(null);
 
   const {
     data: authSessionData,
@@ -1224,7 +1230,18 @@ export default function App() {
       // Proceed cleanly even if remote signOut request fails
     }
     clearStoredAuthBearerToken();
-    setProjectDbAuthUser(null);
+    resetWorkspaceIdentityOnSignOut();
+    setAuthFormEpoch((n) => n + 1);
+    setIsPlaying(false);
+    exitSourcePreview();
+    setActiveProjectId('');
+    setProjectName('');
+    setClips([]);
+    setMediaCards([]);
+    setMarkers([]);
+    setMissingMediaClips([]);
+    setSelectedClipId(null);
+    setSelectedClipIds([]);
     await purgeSignedInUserLocalCache(signingOutUserId);
     const guestProjects = await getAllProjects().catch(() => []);
     setSubProjects(
@@ -1241,7 +1258,7 @@ export default function App() {
       }))
     );
     await refetchAuthSession().catch(() => null);
-    if (activeView === 'admin') {
+    if (activeView === 'admin' || activeView === 'workstation') {
       setActiveView('home');
       if (typeof window !== 'undefined' && window.history?.replaceState) {
         window.history.replaceState({}, '', '/');
@@ -1503,6 +1520,7 @@ export default function App() {
           restoreProjectMediaBlobs(activeProj.clips.map((c) => ({ ...c }))).then((restored) => {
             const integrity = repairOverlappingTrackClips(restored);
             setClips(integrity.clips);
+            setMissingMediaClips(inspectMissingProjectMedia(integrity.clips));
           });
         } else {
           setActiveProjectId('');
@@ -7344,14 +7362,14 @@ export default function App() {
         className="hidden"
       />
 
-      {/* TOP TDOCUT APPLICATION TITLE BAR (Desktop Workstation only, hidden on Home page) */}
+      {/* TOP TDOCUT APPLICATION TITLE BAR (Desktop Workstation & Admin only, hidden on Home page) */}
       {activeView !== 'home' && !isMobile && (
         <header className={`relative flex items-center justify-between px-3 h-11 border-b shrink-0 z-[90] select-none ${
           themeMode === 'light'
             ? 'bg-[#FFFFFF] border-[#E2E8F0] text-[#0F172A]'
             : 'bg-[#131418] border-[#24262E] text-[#E4E4E7]'
         }`}>
-        {/* Left Brand, Logo, Menu Dropdown & Navigation */}
+        {/* Left Brand, Logo & Editor Menu (hidden on Admin view) */}
         <div className="flex items-center gap-3">
           <div className="flex items-center gap-2 font-bold text-xs tracking-tight">
             <img
@@ -7362,9 +7380,15 @@ export default function App() {
             <span className={`font-extrabold tracking-tight text-[13px] ${
               themeMode === 'light' ? 'text-[#0F172A]' : 'text-white'
             }`}>TDOCUT</span>
+            {activeView === 'admin' && (
+              <span className="px-2 py-0.5 rounded-md bg-[#00CAE0]/15 text-[#00CAE0] border border-[#00CAE0]/30 text-[10px] font-bold uppercase tracking-wider">
+                Admin
+              </span>
+            )}
           </div>
 
-          {/* TDOCUT "Menu ▾" Dropdown */}
+          {/* TDOCUT "Menu ▾" Dropdown (Workstation / Source viewer only) */}
+          {activeView !== 'admin' && (
           <div ref={topMenuContainerRef} className="relative">
             <button
               ref={topMenuButtonRef}
@@ -7778,11 +7802,13 @@ export default function App() {
             </>
           )}
           </div>
+          )}
         </div>
 
-        {/* Center Inline Editable Project Title */}
+        {/* Center Inline Editable Project Title (Workstation only) */}
         <div className="flex items-center gap-2">
-          {isEditingProjectName ? (
+          {activeView !== 'admin' && (
+            isEditingProjectName ? (
               <div className="flex items-center gap-1">
                 <input
                   type="text"
@@ -7828,7 +7854,8 @@ export default function App() {
                   {projectName || (language === 'en' ? 'Enter project name' : 'Nhập tên dự án')}
                 </span>
               </button>
-            )}
+            )
+          )}
 
           {statusToast && (
             <span className="px-2 py-0.5 text-[10px] font-medium bg-[#25262C] text-[#D4D4D8] border border-[#343640] rounded">
@@ -7880,39 +7907,43 @@ export default function App() {
             )}
           </button>
 
-          <button
-            type="button"
-            onClick={() => setActiveView((v) => (v === 'pyqt_source' ? 'workstation' : 'pyqt_source'))}
-            title={
-              language === 'en'
-                ? 'Native Engine Architecture (C++ / C# / Python)'
-                : 'Xem Mã nguồn Kiến trúc C++ / C# / Python'
-            }
-            aria-label="Mã nguồn C++ C# Python"
-            className={`p-1.5 rounded border transition-all cursor-pointer ${
-              activeView === 'pyqt_source'
-                ? 'bg-[#00CAE0]/20 text-[#00CAE0] border-[#00CAE0]/50'
-                : themeMode === 'light'
-                ? 'bg-[#F1F5F9] hover:bg-[#E2E8F0] text-[#475569] hover:text-[#0F172A] border-[#CBD5E1]'
-                : 'bg-[#1A1B22] hover:bg-[#242630] text-[#D1D5DB] hover:text-white border-[#2D303C] hover:border-[#383C48]'
-            }`}
-          >
-            <Code2 className="w-3.5 h-3.5" />
-          </button>
+          {activeView !== 'admin' && (
+            <>
+              <button
+                type="button"
+                onClick={() => setActiveView((v) => (v === 'pyqt_source' ? 'workstation' : 'pyqt_source'))}
+                title={
+                  language === 'en'
+                    ? 'Native Engine Architecture (C++ / C# / Python)'
+                    : 'Xem Mã nguồn Kiến trúc C++ / C# / Python'
+                }
+                aria-label="Mã nguồn C++ C# Python"
+                className={`p-1.5 rounded border transition-all cursor-pointer ${
+                  activeView === 'pyqt_source'
+                    ? 'bg-[#00CAE0]/20 text-[#00CAE0] border-[#00CAE0]/50'
+                    : themeMode === 'light'
+                    ? 'bg-[#F1F5F9] hover:bg-[#E2E8F0] text-[#475569] hover:text-[#0F172A] border-[#CBD5E1]'
+                    : 'bg-[#1A1B22] hover:bg-[#242630] text-[#D1D5DB] hover:text-white border-[#2D303C] hover:border-[#383C48]'
+                }`}
+              >
+                <Code2 className="w-3.5 h-3.5" />
+              </button>
 
-          <button
-            type="button"
-            onClick={() => setIsShortcutsModalOpen(true)}
-            title={uiText.shortcuts}
-            aria-label="Phím tắt"
-            className={`p-1.5 rounded border transition-all cursor-pointer ${
-              themeMode === 'light'
-                ? 'bg-[#F1F5F9] hover:bg-[#E2E8F0] text-[#475569] hover:text-[#0F172A] border-[#CBD5E1]'
-                : 'bg-[#1A1B22] hover:bg-[#242630] text-[#D1D5DB] hover:text-white border-[#2D303C] hover:border-[#383C48]'
-            }`}
-          >
-            <Keyboard className="w-3.5 h-3.5" />
-          </button>
+              <button
+                type="button"
+                onClick={() => setIsShortcutsModalOpen(true)}
+                title={uiText.shortcuts}
+                aria-label="Phím tắt"
+                className={`p-1.5 rounded border transition-all cursor-pointer ${
+                  themeMode === 'light'
+                    ? 'bg-[#F1F5F9] hover:bg-[#E2E8F0] text-[#475569] hover:text-[#0F172A] border-[#CBD5E1]'
+                    : 'bg-[#1A1B22] hover:bg-[#242630] text-[#D1D5DB] hover:text-white border-[#2D303C] hover:border-[#383C48]'
+                }`}
+              >
+                <Keyboard className="w-3.5 h-3.5" />
+              </button>
+            </>
+          )}
 
           <StudioAuthNavbarControl
             user={currentAuthUser}
@@ -7925,66 +7956,70 @@ export default function App() {
             onSignOut={handleAuthSignOut}
           />
 
-          <button
-            type="button"
-            onClick={() => setIsSettingsModalOpen(true)}
-            title={uiText.settings}
-            aria-label="Cài đặt hệ thống"
-            className={`p-1.5 rounded border transition-all cursor-pointer ${
-              themeMode === 'light'
-                ? 'bg-[#F1F5F9] hover:bg-[#E2E8F0] text-[#475569] hover:text-[#0F172A] border-[#CBD5E1]'
-                : 'bg-[#1A1B22] hover:bg-[#242630] text-[#D1D5DB] hover:text-white border-[#2D303C] hover:border-[#383C48]'
-            }`}
-          >
-            <Settings className="w-3.5 h-3.5" />
-          </button>
+          {activeView !== 'admin' && (
+            <>
+              <button
+                type="button"
+                onClick={() => setIsSettingsModalOpen(true)}
+                title={uiText.settings}
+                aria-label="Cài đặt hệ thống"
+                className={`p-1.5 rounded border transition-all cursor-pointer ${
+                  themeMode === 'light'
+                    ? 'bg-[#F1F5F9] hover:bg-[#E2E8F0] text-[#475569] hover:text-[#0F172A] border-[#CBD5E1]'
+                    : 'bg-[#1A1B22] hover:bg-[#242630] text-[#D1D5DB] hover:text-white border-[#2D303C] hover:border-[#383C48]'
+                }`}
+              >
+                <Settings className="w-3.5 h-3.5" />
+              </button>
 
-          <button
-            type="button"
-            onClick={() => setIsAiDirectorOpen((v) => !v)}
-            title="Mở TDOCUT AI (Chatbot, Chỉnh sửa Timeline, Tạo ảnh & API Key)"
-            className={`flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold rounded border transition-all cursor-pointer ${
-              isAiDirectorOpen
-                ? themeMode === 'light'
-                  ? 'bg-[#00CAE0] border-[#00B4CC] text-[#071013] shadow-xs'
-                  : 'bg-[#00CAE0]/20 border-[#00CAE0] text-[#00CAE0]'
-                : themeMode === 'light'
-                ? 'bg-[#F1F5F9] hover:bg-[#E2E8F0] text-[#0F172A] border-[#CBD5E1]'
-                : 'bg-[#1E2028] hover:bg-[#262832] text-[#E4E4E7] border-[#2E313C]'
-            }`}
-          >
-            <Bot
-              className={`w-3.5 h-3.5 ${
-                isAiDirectorOpen && themeMode === 'light'
-                  ? 'text-[#071013]'
-                  : 'text-[#00CAE0]'
-              }`}
-            />
-            <span className="hidden sm:inline">TDOCUT AI</span>
-          </button>
+              <button
+                type="button"
+                onClick={() => setIsAiDirectorOpen((v) => !v)}
+                title="Mở TDOCUT AI (Chatbot, Chỉnh sửa Timeline, Tạo ảnh & API Key)"
+                className={`flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold rounded border transition-all cursor-pointer ${
+                  isAiDirectorOpen
+                    ? themeMode === 'light'
+                      ? 'bg-[#00CAE0] border-[#00B4CC] text-[#071013] shadow-xs'
+                      : 'bg-[#00CAE0]/20 border-[#00CAE0] text-[#00CAE0]'
+                    : themeMode === 'light'
+                    ? 'bg-[#F1F5F9] hover:bg-[#E2E8F0] text-[#0F172A] border-[#CBD5E1]'
+                    : 'bg-[#1E2028] hover:bg-[#262832] text-[#E4E4E7] border-[#2E313C]'
+                }`}
+              >
+                <Bot
+                  className={`w-3.5 h-3.5 ${
+                    isAiDirectorOpen && themeMode === 'light'
+                      ? 'text-[#071013]'
+                      : 'text-[#00CAE0]'
+                  }`}
+                />
+                <span className="hidden sm:inline">TDOCUT AI</span>
+              </button>
 
-          <button
-            type="button"
-            onClick={handleExportTdoCutProject}
-            title={uiText.saveProjectJson}
-            className={`hidden md:flex items-center gap-1.5 px-3 py-1 text-xs font-semibold rounded border transition-all cursor-pointer ${
-              themeMode === 'light'
-                ? 'bg-[#F1F5F9] hover:bg-[#E2E8F0] text-[#0F172A] border-[#CBD5E1]'
-                : 'bg-[#1E2028] hover:bg-[#262832] text-[#E4E4E7] border-[#2E313C]'
-            }`}
-          >
-            <Download className="w-3.5 h-3.5 text-[#00CAE0]" />
-            <span>{language === 'en' ? 'Save Project' : 'Lưu Dự án'}</span>
-          </button>
+              <button
+                type="button"
+                onClick={handleExportTdoCutProject}
+                title={uiText.saveProjectJson}
+                className={`hidden md:flex items-center gap-1.5 px-3 py-1 text-xs font-semibold rounded border transition-all cursor-pointer ${
+                  themeMode === 'light'
+                    ? 'bg-[#F1F5F9] hover:bg-[#E2E8F0] text-[#0F172A] border-[#CBD5E1]'
+                    : 'bg-[#1E2028] hover:bg-[#262832] text-[#E4E4E7] border-[#2E313C]'
+                }`}
+              >
+                <Download className="w-3.5 h-3.5 text-[#00CAE0]" />
+                <span>{language === 'en' ? 'Save Project' : 'Lưu Dự án'}</span>
+              </button>
 
-          <button
-            type="button"
-            onClick={() => setIsExportModalOpen(true)}
-            className="flex items-center gap-1.5 px-4 py-1 text-xs font-bold bg-[#00CAE0] hover:bg-[#00D8EE] active:bg-[#00B8CE] text-[#071013] rounded transition-all shadow-xs cursor-pointer"
-          >
-            <Upload className="w-3.5 h-3.5" />
-            <span>{language === 'en' ? 'Export' : 'Xuất'}</span>
-          </button>
+              <button
+                type="button"
+                onClick={() => setIsExportModalOpen(true)}
+                className="flex items-center gap-1.5 px-4 py-1 text-xs font-bold bg-[#00CAE0] hover:bg-[#00D8EE] active:bg-[#00B8CE] text-[#071013] rounded transition-all shadow-xs cursor-pointer"
+              >
+                <Upload className="w-3.5 h-3.5" />
+                <span>{language === 'en' ? 'Export' : 'Xuất'}</span>
+              </button>
+            </>
+          )}
         </div>
       </header>
       )}
@@ -8010,6 +8045,7 @@ export default function App() {
           isAuthenticated={Boolean(currentAuthUser)}
           isAdmin={isAdminAccountEmail(currentAuthUser?.email)}
           onRequireAuth={() => openAuthView('login')}
+          onOpenAdmin={openAdminDashboard}
           authNavbarNode={
             <StudioAuthNavbarControl
               user={currentAuthUser}
@@ -8128,6 +8164,7 @@ export default function App() {
             }).metadata;
             setMarkers(Array.isArray(subMeta?.markers) ? subMeta.markers : []);
             const missingMedia = inspectMissingProjectMedia(integrity.clips);
+            setMissingMediaClips(missingMedia);
             setHistoryPast([]);
             setHistoryFuture([]);
             setSelectedClipId(null);
@@ -12731,7 +12768,86 @@ export default function App() {
             </section>
 
             {/* ZONE 2: CENTER REAL-TIME VIDEO PREVIEW PLAYER (5 cols) */}
-            <div className="w-full h-[32vh] min-h-[190px] max-h-[290px] md:h-full md:max-h-none md:col-span-5 min-h-0 overflow-hidden shrink-0">
+            <div className="relative w-full h-[32vh] min-h-[190px] max-h-[290px] md:h-full md:max-h-none md:col-span-5 min-h-0 overflow-hidden shrink-0">
+              {missingMediaClips.length > 0 && (
+                <div
+                  className={`absolute top-10 left-3 right-3 z-40 px-3 py-2 rounded-xl border shadow-lg backdrop-blur-md flex flex-wrap items-center justify-between gap-2 text-xs ${
+                    themeMode === 'light'
+                      ? 'bg-amber-50/95 border-amber-300 text-amber-950'
+                      : 'bg-[#1D1710]/95 border-amber-500/45 text-amber-200'
+                  }`}
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="font-bold truncate">
+                      {language === 'en'
+                        ? `Missing local media (${missingMediaClips.length} file): ${missingMediaClips.map((m) => m.name).join(', ')}`
+                        : `Thiếu tệp gốc trên thiết bị (${missingMediaClips.length} tệp): ${missingMediaClips.map((m) => m.name).join(', ')}`}
+                    </div>
+                    <div className="text-[10.5px] opacity-85 truncate">
+                      {language === 'en'
+                        ? 'Synced metadata from cloud — re-select the original file to resume smooth playback.'
+                        : 'Dự án đồng bộ từ đám mây — hãy chọn lại tệp gốc từ máy để phát video & xuất bình thường.'}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <input
+                      ref={relinkMediaInputRef}
+                      type="file"
+                      multiple
+                      accept="video/*,audio/*,image/*"
+                      className="hidden"
+                      onChange={async (e) => {
+                        const files = e.target.files;
+                        if (!files || files.length === 0) return;
+                        const { clips: relinkedClips, relinkedCount } = await relinkProjectMediaFiles(
+                          clips,
+                          files
+                        );
+                        e.target.value = '';
+                        if (relinkedCount > 0) {
+                          setClips(relinkedClips);
+                          setMediaCards((prev) =>
+                            prev.map((card) => {
+                              const matchedClip = relinkedClips.find(
+                                (rc) => rc.mediaCardId === card.id || rc.name === card.name
+                              );
+                              return matchedClip?.mediaUrl
+                                ? { ...card, mediaUrl: matchedClip.mediaUrl }
+                                : card;
+                            })
+                          );
+                          setMissingMediaClips(inspectMissingProjectMedia(relinkedClips));
+                          showToast(
+                            language === 'en'
+                              ? `Relinked ${relinkedCount} media file(s)!`
+                              : `Đã liên kết lại ${relinkedCount} tệp media thành công!`
+                          );
+                        } else {
+                          showToast(
+                            language === 'en'
+                              ? 'Picked file name/size did not match missing clip.'
+                              : 'Tệp vừa chọn chưa khớp tên hoặc dung lượng với clip đang thiếu.'
+                          );
+                        }
+                      }}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => relinkMediaInputRef.current?.click()}
+                      className="px-2.5 py-1 rounded-lg bg-[#00CAE0] hover:bg-[#1BE3F5] text-[#071013] font-bold text-[11px] cursor-pointer"
+                    >
+                      {language === 'en' ? 'Relink File' : 'Chọn lại tệp gốc'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setMissingMediaClips([])}
+                      className="px-2 py-1 rounded-lg border border-current/25 text-[11px] opacity-80 hover:opacity-100 cursor-pointer"
+                    >
+                      {language === 'en' ? 'Dismiss' : 'Ẩn'}
+                    </button>
+                  </div>
+                </div>
+              )}
               <VideoPreviewCanvas
                 themeMode={themeMode}
                 isCropMode={isPreviewCropMode}
@@ -12794,6 +12910,13 @@ export default function App() {
                 onTogglePlay={() => {
                   if (previewMode === 'SOURCE') exitSourcePreview();
                   handleTogglePlay();
+                }}
+                onMediaLoadError={(clipId, clipName) => {
+                  setMissingMediaClips((prev) =>
+                    prev.some((m) => m.clipId === clipId)
+                      ? prev
+                      : [...prev, { clipId, name: clipName }]
+                  );
                 }}
                 onOpenTextEditor={(clipId) => {
                   setSelectedClipId(clipId);
@@ -16866,6 +16989,9 @@ export default function App() {
       <SystemSettingsModal
         isOpen={isSettingsModalOpen}
         onClose={() => setIsSettingsModalOpen(false)}
+        isAuthenticated={Boolean(currentAuthUser)}
+        isAdmin={isAdminAccountEmail(currentAuthUser?.email)}
+        onRequireAuth={() => openAuthView('login')}
         proxyEnabled={proxyEnabled}
         onToggleProxy={(val) => {
           setProxyEnabled(val);
@@ -16922,6 +17048,7 @@ export default function App() {
 
       {/* BETTER AUTH & ACCOUNT MANAGEMENT MODAL / PAGES */}
       <AuthScreenModal
+        key={`auth-modal-${authFormEpoch}`}
         isOpen={Boolean(authModalView)}
         view={authModalView || 'login'}
         resetToken={authResetToken}

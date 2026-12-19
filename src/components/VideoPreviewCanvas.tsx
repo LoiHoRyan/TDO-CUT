@@ -384,6 +384,7 @@ interface VideoPreviewCanvasProps {
       cropAspectPreset?: InteractiveCropAspectPreset;
     }
   ) => void;
+  onMediaLoadError?: (clipId: string, clipName: string) => void;
 }
 
 export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
@@ -451,6 +452,7 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
   isCropMode: isCropModeProp,
   onToggleCropMode,
   onUpdateClipCrop,
+  onMediaLoadError,
 }) => {
   const internalCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const canvasRef = canvasRefExternal || internalCanvasRef;
@@ -4890,6 +4892,11 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
                 );
                 setVideoFrameReadyTick((t) => t + 1);
               }}
+              onError={() => {
+                if (activeVideoClip?.id && activeVideoClip?.mediaUrl) {
+                  onMediaLoadError?.(activeVideoClip.id, activeVideoClip.name || 'Media');
+                }
+              }}
             />
 
             {/* Pre-buffer Next Video Element for gapless concat */}
@@ -4940,6 +4947,11 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
                 setVideoFrameReadyTick((t) => (t + 1) % 1000000);
               }}
               onTimeUpdate={() => setVideoFrameReadyTick((t) => t + 1)}
+              onError={() => {
+                if (nextVideoClip?.id && nextVideoClip?.mediaUrl) {
+                  onMediaLoadError?.(nextVideoClip.id, nextVideoClip.name || 'Media');
+                }
+              }}
             />
 
             {/* Dedicated PIP Overlay Video Element */}
@@ -4978,6 +4990,11 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
                 setVideoFrameReadyTick((t) => (t + 1) % 1000000);
               }}
               onTimeUpdate={() => setVideoFrameReadyTick((t) => t + 1)}
+              onError={() => {
+                if (activeOverlayClip?.id && activeOverlayClip?.mediaUrl) {
+                  onMediaLoadError?.(activeOverlayClip.id, activeOverlayClip.name || 'Media');
+                }
+              }}
             />
 
             <canvas

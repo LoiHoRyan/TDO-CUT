@@ -8655,7 +8655,7 @@ export default function App() {
           onBackupProjectsJson={() => {
             const backupPayload = {
               exportedAt: new Date().toISOString(),
-              app: 'TDO-CUT',
+              app: 'TDOCUT',
               version: 1,
               projects: subProjects,
             };
@@ -8943,6 +8943,8 @@ export default function App() {
             }
             setIsExportModalOpen(true);
           }}
+          isAuthenticated={Boolean(currentAuthUser)}
+          onRequireAuth={() => openAuthView('login')}
           onToggleClipOverlay={(clipId) => {
             commitClips((prev) =>
               prev.map((c) =>

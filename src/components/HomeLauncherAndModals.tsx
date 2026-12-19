@@ -830,8 +830,8 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                 data-testid="guest-mode-badge"
                 className={`px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold flex items-center gap-1.5 cursor-pointer transition-colors ${
                   themeMode === 'light'
-                    ? 'bg-amber-50 hover:bg-amber-100 border-amber-300 text-amber-800'
-                    : 'bg-amber-500/12 hover:bg-amber-500/20 border-amber-500/40 text-amber-300'
+                    ? 'bg-[#00CAE0]/12 hover:bg-[#00CAE0]/20 border-[#00CAE0]/50 text-[#0E7490]'
+                    : 'bg-[#00CAE0]/12 hover:bg-[#00CAE0]/20 border-[#00CAE0]/40 text-[#00CAE0]'
                 }`}
               >
                 <span>
@@ -966,6 +966,7 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                   }`}
                 >
                   <div
+                    data-keep-dark="true"
                     data-keep-white-text="true"
                     className="h-36 p-3.5 flex flex-col justify-between relative overflow-hidden bg-[#0B0D14]"
                   >
@@ -1668,6 +1669,7 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                 }
                 return (
                   <div
+                    data-keep-dark="true"
                     data-keep-white-text="true"
                     style={{ background: posterGradient }}
                     className={`rounded-xl border-2 border-white/20 shadow-2xl flex flex-col items-center justify-center p-6 text-center ${sizeClass}`}

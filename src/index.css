@@ -684,27 +684,27 @@ html.light [data-keep-white-text="true"] .text-white,
   color: #475569 !important;
 }
 
-/* Electric turquoise text in Light Mode so brand cyan remains vivid yet readable against white panels */
+/* Electric turquoise text in Light Mode so brand cyan remains vivid yet high-contrast against white panels */
 [data-theme="light"] .text-\[\#00CAE0\]:not([class*="bg-black/"]):not([class*="bg-black/"] *):not([data-clip-item="true"] *) {
-  color: #00A89A !important;
+  color: #0E7490 !important;
 }
 
-/* Keep translucent dark badges on media cards & cover buttons crisp with white text */
-[data-theme="light"] [class*="bg-black/"],
-[data-theme="light"] [class*="bg-black/"] * {
+/* Keep translucent dark badges on media cards & cover buttons crisp with white text without affecting modal backdrops */
+[data-theme="light"] [class*="bg-black/"]:not(.fixed):not([role="dialog"]):not(:has([role="dialog"])),
+[data-theme="light"] [class*="bg-black/"]:not(.fixed):not([role="dialog"]):not(:has([role="dialog"])) * {
   color: #FFFFFF !important;
 }
 
 /* Floating TDOCUT Pill in Light Mode: crisp white surface, cyan border, dark slate text */
-[data-theme="light"] [data-tdoedit-pill="true"] {
+[data-theme="light"] [data-tdocut-pill="true"] {
   background-color: #FFFFFF !important;
   border-color: #00B8CE !important;
   box-shadow: 0 4px 14px rgba(15, 23, 42, 0.14) !important;
 }
-[data-theme="light"] [data-tdoedit-pill="true"] button {
+[data-theme="light"] [data-tdocut-pill="true"] button {
   color: #0F172A !important;
 }
-[data-theme="light"] [data-tdoedit-pill="true"] button:hover {
+[data-theme="light"] [data-tdocut-pill="true"] button:hover {
   background-color: #E0FBF8 !important;
   color: #008B7D !important;
 }

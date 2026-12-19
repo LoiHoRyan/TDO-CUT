@@ -3250,7 +3250,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
             </button>
             <div className={`h-3.5 w-px mx-0.5 ${tbDividerClass}`} />
             <div
-              data-tdoedit-pill="true"
+              data-tdocut-pill="true"
               className={`flex items-center rounded border overflow-hidden ${
                 isLight ? 'border-[#CBD5E1] bg-white' : 'border-[#2D303A]'
               }`}

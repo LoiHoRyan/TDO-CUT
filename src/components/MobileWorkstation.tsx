@@ -200,6 +200,8 @@ export interface MobileWorkstationProps {
   externalToast?: { id: number; text: string } | null;
   requestedDrawer?: MobileDrawerType;
   onClearRequestedDrawer?: () => void;
+  isAuthenticated?: boolean;
+  onRequireAuth?: () => void;
 }
 
 export type MobileDrawerType =
@@ -321,6 +323,8 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
   externalToast = null,
   requestedDrawer = null,
   onClearRequestedDrawer,
+  isAuthenticated = true,
+  onRequireAuth,
 }) => {
   const isEn = language === 'en';
   const isLight = themeMode === 'light';
@@ -371,7 +375,14 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
   const [transitionDuration, setTransitionDuration] = useState<number>(0.6);
 
   // Resolution Menu Dropdown
-  const [exportRes, setExportRes] = useState<'720p' | '1080p' | '2k' | '4k'>('1080p');
+  const [exportRes, setExportRes] = useState<'720p' | '1080p' | '2k' | '4k'>(() =>
+    isAuthenticated ? '1080p' : '720p'
+  );
+  useEffect(() => {
+    if (!isAuthenticated) {
+      setExportRes('720p');
+    }
+  }, [isAuthenticated]);
   const [isResolutionMenuOpen, setIsResolutionMenuOpen] = useState(false);
 
   // Sticker Drawer Category & Search
@@ -2326,30 +2337,42 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                   {(
                     [
                       { id: '720p', label: '720P (HD 720)' },
-                      { id: '1080p', label: '1080P (Full HD Khuyên dùng)' },
+                      { id: '1080p', label: isEn ? '1080P (Full HD Recommended)' : '1080P (Full HD Khuyên dùng)' },
                       { id: '2k', label: '2K (QHD 1440)' },
                       { id: '4k', label: '4K (Ultra HD 2160)' },
                     ] as const
-                  ).map((q) => (
+                  ).map((q) => {
+                    const locked = !isAuthenticated && q.id !== '720p';
+                    return (
                     <button
                       key={q.id}
                       type="button"
                       onClick={() => {
+                        if (locked) {
+                          setIsResolutionMenuOpen(false);
+                          onRequireAuth?.();
+                          return;
+                        }
                         setExportRes(q.id);
                         setIsResolutionMenuOpen(false);
                       }}
                       className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-left cursor-pointer transition-colors ${
-                        exportRes === q.id
+                        exportRes === q.id && !locked
                           ? 'bg-[#00CAE0]/20 text-[#0284C7] font-bold'
+                          : locked
+                          ? isLight
+                            ? 'text-[#94A3B8] hover:bg-gray-50'
+                            : 'text-[#71717A] hover:bg-white/5'
                           : isLight
                           ? 'hover:bg-gray-100 text-[#0F172A]'
                           : 'hover:bg-white/5 text-white'
                       }`}
                     >
-                      <span>{q.label}</span>
-                      {exportRes === q.id && <Check className="w-3.5 h-3.5 text-[#00CAE0]" />}
+                      <span>{locked ? `${q.label} 🔒` : q.label}</span>
+                      {exportRes === q.id && !locked && <Check className="w-3.5 h-3.5 text-[#00CAE0]" />}
                     </button>
-                  ))}
+                    );
+                  })}
                 </div>
               </>
             )}

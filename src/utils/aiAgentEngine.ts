@@ -150,6 +150,13 @@ export const GEMINI_MODEL_CATALOG_INFO: Record<string, GeminiModelCatalogInfo> =
     freeTierQuota: 'Free Tier: 15 RPM · 250K TPM · 500 RPD (Khuyên dùng cho tài khoản Free)',
     category: 'lite',
   },
+  'gemini-2.5-pro': {
+    id: 'gemini-2.5-pro',
+    label: 'Gemini 2.5 Pro — Suy luận ổn định',
+    role: 'Model Pro thế hệ 2.5 ổn định cho kịch bản dài & phân tích video phức tạp.',
+    freeTierQuota: 'Hỗ trợ theo gói AI Studio (có thể giới hạn RPD ở Free Tier)',
+    category: 'reasoning',
+  },
   'gemini-2.5-flash': {
     id: 'gemini-2.5-flash',
     label: 'Gemini 2.5 Flash — Đa phương thức ổn định',
@@ -1007,6 +1014,19 @@ export function planTimelineEditsOffline(
       });
     }
   } else if (lower.includes('cắt') || lower.includes('split') || lower.includes('trim') || lower.includes('bỏ đầu') || lower.includes('bỏ cuối')) {
+    const isConversationalQuestion =
+      /\?$/.test(prompt.trim()) ||
+      /^(?:gợi ý|viết|hãy viết|tạo kịch bản|lên ý tưởng|viết hộ|giải thích|hướng dẫn|tại sao|như thế nào|làm sao|có thể)/i.test(
+        prompt.trim()
+      );
+    if (isConversationalQuestion) {
+      return {
+        replyText:
+          'Để tôi viết nội dung / giải đáp chi tiết theo yêu cầu của bạn, hãy kết nối hoặc kiểm tra API Key trong tab "API Keys & Model" nhé.\n' +
+          'Ngoài ra, nếu muốn chỉnh sửa trực tiếp lên Timeline ở chế độ Local, bạn có thể ra lệnh cụ thể như: "Cắt từ 2s đến 5s", "Tăng tốc 1.25x", "Đổi sang 9:16", "Tắt tiếng", hoặc "Thêm chữ Xin chào".',
+        toolCalls: [],
+      };
+    }
     if (primaryClip) {
       const trimSecMatch = prompt.match(/(\d+(?:[.,]\d+)?)\s*(?:s|giây)\b/i);
       const trimSec = trimSecMatch ? Math.max(0.5, Number(trimSecMatch[1].replace(',', '.'))) : 2;
@@ -1049,6 +1069,19 @@ export function planTimelineEditsOffline(
 
   // 3. Speed
   if (lower.includes('tốc độ') || lower.includes('tăng tốc') || lower.includes('nhanh') || lower.includes('chậm') || lower.includes('slow') || lower.includes('speed')) {
+    const isConversationalQuestion =
+      /\?$/.test(prompt.trim()) ||
+      /^(?:gợi ý|viết|hãy viết|tạo kịch bản|lên ý tưởng|viết hộ|giải thích|hướng dẫn|tại sao|như thế nào|làm sao|có thể)/i.test(
+        prompt.trim()
+      );
+    if (isConversationalQuestion) {
+      return {
+        replyText:
+          'Để tôi viết nội dung / giải đáp chi tiết theo yêu cầu của bạn, hãy kết nối hoặc kiểm tra API Key trong tab "API Keys & Model" nhé.\n' +
+          'Ngoài ra, nếu muốn chỉnh sửa trực tiếp lên Timeline ở chế độ Local, bạn có thể ra lệnh cụ thể như: "Cắt từ 2s đến 5s", "Tăng tốc 1.25x", "Đổi sang 9:16", "Tắt tiếng", hoặc "Thêm chữ Xin chào".',
+        toolCalls: [],
+      };
+    }
     if (primaryClip) {
       const spdMatch = prompt.match(/(\d+(?:[.,]\d+)?)\s*x\b/i);
       const speedVal = spdMatch
@@ -1074,6 +1107,19 @@ export function planTimelineEditsOffline(
     lower.includes('tiếng') ||
     lower.includes('fade')
   ) {
+    const isConversationalQuestion =
+      /\?$/.test(prompt.trim()) ||
+      /^(?:gợi ý|viết|hãy viết|tạo kịch bản|lên ý tưởng|viết hộ|giải thích|hướng dẫn|tại sao|như thế nào|làm sao|có thể)/i.test(
+        prompt.trim()
+      );
+    if (isConversationalQuestion) {
+      return {
+        replyText:
+          'Để tôi viết nội dung / giải đáp chi tiết theo yêu cầu của bạn, hãy kết nối hoặc kiểm tra API Key trong tab "API Keys & Model" nhé.\n' +
+          'Ngoài ra, nếu muốn chỉnh sửa trực tiếp lên Timeline ở chế độ Local, bạn có thể ra lệnh cụ thể như: "Cắt từ 2s đến 5s", "Tăng tốc 1.25x", "Đổi sang 9:16", "Tắt tiếng", hoặc "Thêm chữ Xin chào".',
+        toolCalls: [],
+      };
+    }
     if (primaryClip) {
       const volMatch = prompt.match(/(\d{1,3})\s*%/);
       const isMute = lower.includes('tắt tiếng') || lower.includes('mute');
@@ -1091,6 +1137,19 @@ export function planTimelineEditsOffline(
 
   // 5. Transform (flip, rotate, scale)
   if (lower.includes('lật') || lower.includes('flip') || lower.includes('xoay') || lower.includes('rotate') || lower.includes('phóng to') || lower.includes('thu nhỏ')) {
+    const isConversationalQuestion =
+      /\?$/.test(prompt.trim()) ||
+      /^(?:gợi ý|viết|hãy viết|tạo kịch bản|lên ý tưởng|viết hộ|giải thích|hướng dẫn|tại sao|như thế nào|làm sao|có thể)/i.test(
+        prompt.trim()
+      );
+    if (isConversationalQuestion) {
+      return {
+        replyText:
+          'Để tôi viết nội dung / giải đáp chi tiết theo yêu cầu của bạn, hãy kết nối hoặc kiểm tra API Key trong tab "API Keys & Model" nhé.\n' +
+          'Ngoài ra, nếu muốn chỉnh sửa trực tiếp lên Timeline ở chế độ Local, bạn có thể ra lệnh cụ thể như: "Cắt từ 2s đến 5s", "Tăng tốc 1.25x", "Đổi sang 9:16", "Tắt tiếng", hoặc "Thêm chữ Xin chào".',
+        toolCalls: [],
+      };
+    }
     if (primaryClip) {
       const rotMatch = prompt.match(/(\d{1,3})\s*(?:độ|deg)/i);
       const scaleMatch = prompt.match(/(\d{2,3})\s*%/);
@@ -1116,6 +1175,19 @@ export function planTimelineEditsOffline(
 
   // 6. Background removal
   if (lower.includes('xóa nền') || lower.includes('tách nền') || lower.includes('xóa phông')) {
+    const isConversationalQuestion =
+      /\?$/.test(prompt.trim()) ||
+      /^(?:gợi ý|viết|hãy viết|tạo kịch bản|lên ý tưởng|viết hộ|giải thích|hướng dẫn|tại sao|như thế nào|làm sao|có thể)/i.test(
+        prompt.trim()
+      );
+    if (isConversationalQuestion) {
+      return {
+        replyText:
+          'Để tôi viết nội dung / giải đáp chi tiết theo yêu cầu của bạn, hãy kết nối hoặc kiểm tra API Key trong tab "API Keys & Model" nhé.\n' +
+          'Ngoài ra, nếu muốn chỉnh sửa trực tiếp lên Timeline ở chế độ Local, bạn có thể ra lệnh cụ thể như: "Cắt từ 2s đến 5s", "Tăng tốc 1.25x", "Đổi sang 9:16", "Tắt tiếng", hoặc "Thêm chữ Xin chào".',
+        toolCalls: [],
+      };
+    }
     if (primaryClip) {
       toolCalls.push({
         tool: 'set_background_removal',
@@ -1173,6 +1245,19 @@ export function planTimelineEditsOffline(
     lower.includes('chỉnh sửa') ||
     lower.includes('làm đẹp')
   ) {
+    const isConversationalQuestion =
+      /\?$/.test(prompt.trim()) ||
+      /^(?:gợi ý|viết|hãy viết|tạo kịch bản|lên ý tưởng|viết hộ|giải thích|hướng dẫn|tại sao|như thế nào|làm sao|có thể)/i.test(
+        prompt.trim()
+      );
+    if (isConversationalQuestion) {
+      return {
+        replyText:
+          'Để tôi viết nội dung / giải đáp chi tiết theo yêu cầu của bạn, hãy kết nối hoặc kiểm tra API Key trong tab "API Keys & Model" nhé.\n' +
+          'Ngoài ra, nếu muốn chỉnh sửa trực tiếp lên Timeline ở chế độ Local, bạn có thể ra lệnh cụ thể như: "Cắt từ 2s đến 5s", "Tăng tốc 1.25x", "Đổi sang 9:16", "Tắt tiếng", hoặc "Thêm chữ Xin chào".',
+        toolCalls: [],
+      };
+    }
     if (primaryClip) {
       if (lower.includes('chuyển tiếp')) {
         toolCalls.push({
@@ -1247,6 +1332,19 @@ export function planTimelineEditsOffline(
   }
 
   if (toolCalls.length === 0) {
+    const isConversationalQuestion =
+      /\?$/.test(prompt.trim()) ||
+      /^(?:gợi ý|viết|hãy viết|tạo kịch bản|lên ý tưởng|viết hộ|giải thích|hướng dẫn|tại sao|như thế nào|làm sao|có thể)/i.test(
+        prompt.trim()
+      );
+    if (isConversationalQuestion) {
+      return {
+        replyText:
+          'Để tôi viết nội dung / giải đáp chi tiết theo yêu cầu của bạn, hãy kết nối hoặc kiểm tra API Key trong tab "API Keys & Model" nhé.\n' +
+          'Ngoài ra, nếu muốn chỉnh sửa trực tiếp lên Timeline ở chế độ Local, bạn có thể ra lệnh cụ thể như: "Cắt từ 2s đến 5s", "Tăng tốc 1.25x", "Đổi sang 9:16", "Tắt tiếng", hoặc "Thêm chữ Xin chào".',
+        toolCalls: [],
+      };
+    }
     if (primaryClip) {
       toolCalls.push({
         tool: 'set_adjustments',
@@ -2103,12 +2201,22 @@ Current timeline: ${buildTimelineSummaryForPrompt(clips, tacks)}${recentContext 
     const parsed = parseJsonToolResponse(content);
     return finalizeModelPlan(parsed, `${provider} (${model})`);
   } catch (err: any) {
+    const errMsg = String(err?.message || 'network');
+    if (/401|403|api[_ ]?key|invalid.*key|unauthorized|permission[_ ]denied/i.test(errMsg)) {
+      return executeAgentToolPlan(
+        clips,
+        tacks,
+        [],
+        `❌ Lỗi xác thực API Key ${provider.toUpperCase()} (${errMsg}). Vui lòng mở tab "API Keys & Model" kiểm tra lại Key.`,
+        `${provider} (Auth Error)`
+      );
+    }
     const fallback = planTimelineEditsOffline(prompt, clips, playheadSec);
     return executeAgentToolPlan(
       clips,
       tacks,
       fallback.toolCalls,
-      `⚠️ Kết nối ${provider} lỗi (${err?.message || 'network'}), đã chuyển sang Local Director:\n${fallback.replyText}`,
+      `⚠️ Kết nối ${provider} lỗi (${errMsg}), đã chuyển sang Local Director:\n${fallback.replyText}`,
       `${provider} -> Local Fallback`
     );
   }
@@ -2601,7 +2709,7 @@ export async function generateAiImage(options: {
       }
     }
 
-    if (skipDirectOnAuthError) continue;
+    if (skipDirectOnAuthError || (p === 'gemini' && quotaOrTierBlocked)) continue;
 
     if (p === 'gemini') {
       const configuredGeminiModel = String(vault.models?.gemini || '').trim();
@@ -2625,8 +2733,10 @@ export async function generateAiImage(options: {
       );
 
       let geminiKeyInvalid = false;
+      let geminiTierQuotaZero = false;
       for (const m of geminiGenerateContentModels) {
         try {
+          const supportsImageConfig = !/gemini-2\.0-flash-exp/i.test(m);
           const resp = await fetch(
             `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
               m
@@ -2636,7 +2746,10 @@ export async function generateAiImage(options: {
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({
                 contents: [{ role: 'user', parts: [{ text: fullVisualPrompt }] }],
-                generationConfig: { responseModalities: ['IMAGE', 'TEXT'] },
+                generationConfig: {
+                  responseModalities: ['IMAGE', 'TEXT'],
+                  ...(supportsImageConfig ? { imageConfig: { aspectRatio } } : {}),
+                },
               }),
               signal: AbortSignal.timeout(22000),
             }
@@ -2663,12 +2776,16 @@ export async function generateAiImage(options: {
             hadInvalidCloudAuth = true;
             break;
           }
+          if (resp.status === 429 && /limit:\s*0|free_tier|billing/i.test(msg)) {
+            geminiTierQuotaZero = true;
+            break;
+          }
         } catch (err: any) {
           cloudNote = err?.message || cloudNote;
         }
       }
 
-      if (!geminiKeyInvalid) {
+      if (!geminiKeyInvalid && !geminiTierQuotaZero) {
         for (const im of imagenPredictModels) {
           try {
             const resp = await fetch(
@@ -2703,6 +2820,9 @@ export async function generateAiImage(options: {
             }
             if (isAuthOrKeyError(resp.status, msg)) {
               hadInvalidCloudAuth = true;
+              break;
+            }
+            if (resp.status === 429 && /limit:\s*0|free_tier|billing/i.test(msg)) {
               break;
             }
           } catch (err: any) {

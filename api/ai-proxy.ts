@@ -39,6 +39,8 @@ const GEMINI_MODEL_CASCADE = [
   'gemini-3.1-pro',
   'gemini-3.1-flash-lite',
   'gemini-2.5-flash',
+  'gemini-2.5-flash-lite',
+  'gemini-2.5-pro',
 ];
 
 const GEMINI_IMAGE_MODELS = [
@@ -54,13 +56,16 @@ const IMAGEN_PREDICT_MODELS = [
   'imagen-3.0-fast-generate-001',
 ];
 
-function normalizeIncomingGeminiModel(rawModel: string): string {
+function normalizeIncomingGeminiModel(rawModel: string, targetAction: string = 'chat'): string {
   const clean = rawModel.trim().replace(/^models\//i, '');
   if (!clean) return 'gemini-4-hydrogen';
   if (/^gemini-4-argon(?:$|[-_])/i.test(clean)) {
     return 'gemini-4-carbon';
   }
   if (/^gemini-(?:2\.0|1\.5|1\.0)-/i.test(clean) || /^gemini-pro$/i.test(clean)) {
+    return 'gemini-4-hydrogen';
+  }
+  if (targetAction === 'chat' && (/-live(?:$|[-_])/i.test(clean) || /native-audio/i.test(clean))) {
     return 'gemini-4-hydrogen';
   }
   return clean;
@@ -231,7 +236,8 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
     if (action === 'image') {
       const ratio = body?.imageAspectRatio || '9:16';
       const englishPrompt = await translatePromptToEnglishServer(userPrompt);
-      const styleNote = body?.imageStyle ? `Style: ${body.imageStyle}. ` : '';
+      const hasStylePrefix = /^\s*style:/i.test(englishPrompt);
+      const styleNote = body?.imageStyle && !hasStylePrefix ? `Style: ${body.imageStyle}. ` : '';
       const fullPrompt = `${styleNote}${englishPrompt}. High-resolution visual artwork suited for ${ratio} aspect ratio.`;
 
       if (provider === 'gemini') {
@@ -245,21 +251,26 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
 
         let lastStatus = 400;
         let lastError = '';
+        let tierQuotaZero = false;
 
         for (const imgModel of genModels) {
           try {
+            const supportsImageConfig = !/gemini-2\.0-flash-exp/i.test(imgModel);
             const upstream = await fetch(
               `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
                 imgModel
-              )}:generateContent?key=${encodeURIComponent(apiKey)}`,
+              )}:generateContent`,
               {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
                 body: JSON.stringify({
                   contents: [{ role: 'user', parts: [{ text: fullPrompt }] }],
-                  generationConfig: { responseModalities: ['IMAGE', 'TEXT'] },
+                  generationConfig: {
+                    responseModalities: ['IMAGE', 'TEXT'],
+                    ...(supportsImageConfig ? { imageConfig: { aspectRatio: ratio } } : {}),
+                  },
                 }),
-                signal: AbortSignal.timeout(25000),
+                signal: AbortSignal.timeout(22000),
               }
             );
             const json: any = await upstream.json().catch(() => null);
@@ -281,47 +292,56 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
               sendJson(res, upstream.status, { ok: false, error: errMsg });
               return;
             }
+            if (upstream.status === 429 && /limit:\s*0|free_tier|billing/i.test(errMsg)) {
+              tierQuotaZero = true;
+              break;
+            }
           } catch (err: any) {
             if (!lastError && err?.message) lastError = err.message;
           }
         }
 
-        for (const imagenModel of predictModels) {
-          try {
-            const imagenResp = await fetch(
-              `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
-                imagenModel
-              )}:predict?key=${encodeURIComponent(apiKey)}`,
-              {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
-                body: JSON.stringify({
-                  instances: [{ prompt: fullPrompt }],
-                  parameters: { sampleCount: 1, aspectRatio: ratio },
-                }),
-                signal: AbortSignal.timeout(25000),
+        if (!tierQuotaZero) {
+          for (const imagenModel of predictModels) {
+            try {
+              const imagenResp = await fetch(
+                `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
+                  imagenModel
+                )}:predict`,
+                {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
+                  body: JSON.stringify({
+                    instances: [{ prompt: fullPrompt }],
+                    parameters: { sampleCount: 1, aspectRatio: ratio },
+                  }),
+                  signal: AbortSignal.timeout(22000),
+                }
+              );
+              const ij: any = await imagenResp.json().catch(() => null);
+              const b64 = ij?.predictions?.[0]?.bytesBase64Encoded;
+              if (imagenResp.ok && b64) {
+                sendJson(res, 200, {
+                  ok: true,
+                  imageBase64: b64,
+                  mimeType: ij?.predictions?.[0]?.mimeType || 'image/png',
+                  model: imagenModel,
+                });
+                return;
               }
-            );
-            const ij: any = await imagenResp.json().catch(() => null);
-            const b64 = ij?.predictions?.[0]?.bytesBase64Encoded;
-            if (imagenResp.ok && b64) {
-              sendJson(res, 200, {
-                ok: true,
-                imageBase64: b64,
-                mimeType: ij?.predictions?.[0]?.mimeType || 'image/png',
-                model: imagenModel,
-              });
-              return;
+              const errMsg = ij?.error?.message || `Imagen HTTP ${imagenResp.status}`;
+              lastStatus = imagenResp.status || lastStatus;
+              lastError = errMsg;
+              if (isAuthError(imagenResp.status, errMsg)) {
+                sendJson(res, imagenResp.status, { ok: false, error: errMsg });
+                return;
+              }
+              if (imagenResp.status === 429 && /limit:\s*0|free_tier|billing/i.test(errMsg)) {
+                break;
+              }
+            } catch (err: any) {
+              if (!lastError && err?.message) lastError = err.message;
             }
-            const errMsg = ij?.error?.message || `Imagen HTTP ${imagenResp.status}`;
-            lastStatus = imagenResp.status || lastStatus;
-            lastError = errMsg;
-            if (isAuthError(imagenResp.status, errMsg)) {
-              sendJson(res, imagenResp.status, { ok: false, error: errMsg });
-              return;
-            }
-          } catch (err: any) {
-            if (!lastError && err?.message) lastError = err.message;
           }
         }
 
@@ -410,11 +430,11 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
     }
 
     if (provider === 'gemini') {
-      const startModel = normalizeIncomingGeminiModel(rawModel);
-      const hintWorking = body?.workingModel ? normalizeIncomingGeminiModel(String(body.workingModel)) : '';
+      const startModel = normalizeIncomingGeminiModel(rawModel, 'chat');
+      const hintWorking = body?.workingModel ? normalizeIncomingGeminiModel(String(body.workingModel), 'chat') : '';
       const hintDiscovered = Array.isArray(body?.discoveredModels)
         ? body.discoveredModels
-            .map((m) => normalizeIncomingGeminiModel(String(m || '')))
+            .map((m) => normalizeIncomingGeminiModel(String(m || ''), 'chat'))
             .filter(Boolean)
         : [];
       const startedAt = Date.now();
@@ -435,7 +455,7 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
         const upstream = await fetch(
           `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
             candidateModel
-          )}:generateContent?key=${encodeURIComponent(apiKey)}`,
+          )}:generateContent`,
           {
             method: 'POST',
             headers: {

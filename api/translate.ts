@@ -135,9 +135,10 @@ async function translateLlmChunk(
   try {
     if (creds.geminiKey) {
       const geminiModels = [
+        'gemini-4-hydrogen',
         'gemini-3.8-flash',
         'gemini-3.5-flash-lite',
-        'gemini-3.8-pro',
+        'gemini-3.1-flash-lite',
         'gemini-2.5-flash',
       ];
       for (let i = 0; i < geminiModels.length; i++) {
@@ -145,7 +146,7 @@ async function translateLlmChunk(
         const r = await fetch(
           `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
             modelId
-          )}:generateContent?key=${encodeURIComponent(creds.geminiKey)}`,
+          )}:generateContent`,
           {
             method: 'POST',
             headers: {

@@ -798,7 +798,11 @@ function saveStoredAiImages(items: StoredGeneratedImage[]): void {
                           ? 'svg'
                           : 'png'
                       }`}
-                      className="py-1.5 px-2 rounded bg-[#252836] hover:bg-[#313548] text-white font-semibold text-[11px] flex items-center justify-center gap-1"
+                      className={`py-1.5 px-2 rounded font-semibold text-[11px] flex items-center justify-center gap-1 border ${
+                        isLight
+                          ? 'bg-[#F1F5F9] hover:bg-[#E2E8F0] text-[#0F172A] border-[#CBD5E1]'
+                          : 'bg-[#252836] hover:bg-[#313548] text-white border-[#363C54]'
+                      }`}
                     >
                       <Download className="w-3 h-3" />
                       <span>Tải ảnh</span>
@@ -897,11 +901,17 @@ function saveStoredAiImages(items: StoredGeneratedImage[]): void {
               <div
                 key={p.id}
                 className={`p-2.5 rounded-lg border space-y-2 ${
-                  isSelected ? 'bg-[#181B27] border-[#00CAE0]/50' : 'bg-[#14151C] border-[#252834]'
+                  isSelected
+                    ? isLight
+                      ? 'bg-[#ECFEFF] border-[#00CAE0]/70'
+                      : 'bg-[#181B27] border-[#00CAE0]/50'
+                    : isLight
+                    ? 'bg-white border-[#E2E8F0]'
+                    : 'bg-[#14151C] border-[#252834]'
                 }`}
               >
                 <div className="flex items-center justify-between">
-                  <span className="font-semibold text-white text-[11px]">{p.label}</span>
+                  <span className={`font-semibold text-[11px] ${isLight ? 'text-[#0F172A]' : 'text-white'}`}>{p.label}</span>
                   <span className="text-[9.5px] font-mono text-[#00CAE0]">
                     {maskApiKey(vault.keys[p.id])}
                   </span>
@@ -927,7 +937,11 @@ function saveStoredAiImages(items: StoredGeneratedImage[]): void {
                     }
                   }}
                   placeholder={`API Key (${p.placeholderKey}) — ${p.docsHint}`}
-                  className="w-full px-2 py-1 rounded bg-[#0E0F14] border border-[#2E3240] text-white font-mono text-[11px]"
+                  className={`w-full px-2 py-1 rounded border font-mono text-[11px] ${
+                    isLight
+                      ? 'bg-[#F8FAFC] border-[#CBD5E1] text-[#0F172A]'
+                      : 'bg-[#0E0F14] border-[#2E3240] text-white'
+                  }`}
                 />
                 <div className="flex items-center gap-1.5">
                   <select
@@ -938,7 +952,11 @@ function saveStoredAiImages(items: StoredGeneratedImage[]): void {
                         models: { ...vault.models, [p.id]: e.target.value },
                       })
                     }
-                    className="flex-1 min-w-0 px-2 py-1 rounded bg-[#0E0F14] border border-[#2E3240] text-[#D4D4D8] text-[11px]"
+                    className={`flex-1 min-w-0 px-2 py-1 rounded border text-[11px] ${
+                      isLight
+                        ? 'bg-[#F8FAFC] border-[#CBD5E1] text-[#0F172A]'
+                        : 'bg-[#0E0F14] border-[#2E3240] text-[#D4D4D8]'
+                    }`}
                   >
                     {p.id === 'gemini' ? (
                       <>
@@ -961,8 +979,15 @@ function saveStoredAiImages(items: StoredGeneratedImage[]): void {
                           </optgroup>
                         )}
                         {remainingGemini3.length > 0 && (
-                          <optgroup label="Gemini 3.x">
-                            {remainingGemini3.map((m) => (
+                          <optgroup label="Gemini 3.x & 2.5">
+                            {Array.from(
+                              new Set([
+                                ...remainingGemini3,
+                                'gemini-2.5-flash',
+                                'gemini-2.5-flash-lite',
+                                'gemini-2.5-pro',
+                              ].filter((m) => !verifiedGeminiSet.has(m)))
+                            ).map((m) => (
                               <option key={m} value={m}>
                                 {GEMINI_MODEL_LABELS[m] || m}
                               </option>
@@ -1000,7 +1025,11 @@ function saveStoredAiImages(items: StoredGeneratedImage[]): void {
                     type="button"
                     onClick={() => handleTestProviderKey(p.id)}
                     disabled={Boolean(testingProvider) || !hasKeyOrLocal}
-                    className="shrink-0 px-2.5 py-1 rounded bg-[#222638] hover:bg-[#2B3047] border border-[#363C54] text-[#E4E4E7] text-[10.5px] font-semibold flex items-center gap-1 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed transition-colors"
+                    className={`shrink-0 px-2.5 py-1 rounded border text-[10.5px] font-semibold flex items-center gap-1 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed transition-colors ${
+                      isLight
+                        ? 'bg-[#F1F5F9] hover:bg-[#E2E8F0] border-[#CBD5E1] text-[#0F172A]'
+                        : 'bg-[#222638] hover:bg-[#2B3047] border-[#363C54] text-[#E4E4E7]'
+                    }`}
                   >
                     {isTesting ? (
                       <>
@@ -1109,7 +1138,11 @@ function saveStoredAiImages(items: StoredGeneratedImage[]): void {
                       commitVault({ ...vault, customBaseUrl: e.target.value })
                     }
                     placeholder="http://localhost:11434/v1"
-                    className="w-full px-2 py-1 rounded bg-[#0E0F14] border border-[#2E3240] text-white font-mono text-[10.5px]"
+                    className={`w-full px-2 py-1 rounded border font-mono text-[10.5px] ${
+                      isLight
+                        ? 'bg-[#F8FAFC] border-[#CBD5E1] text-[#0F172A]'
+                        : 'bg-[#0E0F14] border-[#2E3240] text-white'
+                    }`}
                   />
                 )}
               </div>

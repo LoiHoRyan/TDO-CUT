@@ -3012,8 +3012,10 @@ export async function transcribeAudioWithWhisper(
   });
   const baseSegs = balanced.length > 0 ? balanced : segments;
   const alignedSegs = alignSubtitleSegmentsToAudioEnergy(baseSegs, audio16k, startTimeOffset, 16000);
+  const maxAudioEndSec = Number((startTimeOffset + audio16k.length / 16000).toFixed(3));
+  const clampedSegs = clampSubtitleSegmentsToTimelineEnd(alignedSegs, maxAudioEndSec);
   emitProgress(99, 'Đang đồng bộ phụ đề lên Timeline...');
-  return alignedSegs;
+  return clampedSegs;
 }
 
 export function toGoogleTranslateCode(code?: string): string {

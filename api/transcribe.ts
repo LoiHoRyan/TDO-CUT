@@ -76,18 +76,21 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
     if (provider === 'gemini') {
       const GEMINI_TRANSCRIBE_CASCADE = [
         'gemini-3.1-flash-lite',
+        'gemini-4-hydrogen',
         'gemini-3.8-flash',
         'gemini-3.5-flash-lite',
-        'gemini-3.8-pro',
         'gemini-2.5-flash',
+        'gemini-2.5-flash-lite',
       ];
       const requestedModel = String(body?.model || '')
         .trim()
         .replace(/^models\//i, '');
-      const initialModel =
-        requestedModel && !/^gemini-(2\.0|1\.5)-/i.test(requestedModel)
-          ? requestedModel
-          : 'gemini-3.1-flash-lite';
+      const remappedModel = /^gemini-4-argon(?:$|[-_])/i.test(requestedModel)
+        ? 'gemini-4-carbon'
+        : /-live|native-audio|^gemini-(?:2\.0|1\.5|1\.0)-|^gemini-pro$/i.test(requestedModel)
+        ? 'gemini-3.1-flash-lite'
+        : requestedModel;
+      const initialModel = remappedModel || 'gemini-3.1-flash-lite';
       const candidates = Array.from(new Set([initialModel, ...GEMINI_TRANSCRIBE_CASCADE]));
       const cascadeDeadline = Date.now() + 25_000;
       let primaryStatus = 500;
@@ -122,7 +125,7 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
         const upstream = await fetch(
           `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
             modelId
-          )}:generateContent?key=${encodeURIComponent(apiKey)}`,
+          )}:generateContent`,
           {
             method: 'POST',
             headers: {

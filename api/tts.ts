@@ -66,8 +66,8 @@ export const config = {
 
 const MAX_TTS_TEXT_LENGTH = 1000;
 const MAX_POST_BODY_BYTES = 16 * 1024;
-const EDGE_TTS_TIMEOUT_MS = 2600;
-const UPSTREAM_FETCH_TIMEOUT_MS = 3500;
+const EDGE_TTS_TIMEOUT_MS = 5000;
+const UPSTREAM_FETCH_TIMEOUT_MS = 4500;
 const EDGE_TTS_COOLDOWN_MS = 60_000;
 let edgeTtsCooldownUntilMs = 0;
 

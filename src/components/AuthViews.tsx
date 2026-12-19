@@ -437,6 +437,7 @@ export const AuthScreenModal: React.FC<AuthScreenModalProps> = ({
   const [busy, setBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
+  const [showPasswordRecoveryHint, setShowPasswordRecoveryHint] = useState(false);
 
   const passwordInputRef = useRef<HTMLInputElement>(null);
   const autoVerifiedLinkRef = useRef<string>('');
@@ -452,6 +453,7 @@ export const AuthScreenModal: React.FC<AuthScreenModalProps> = ({
 
   useEffect(() => {
     setErrorMsg(urlError ? formatAuthErrorMessage({ code: urlError, message: urlError }, isEn) : null);
+    setShowPasswordRecoveryHint(false);
     if (view !== 'verify-otp') {
       setSuccessMsg(null);
     }
@@ -575,6 +577,7 @@ export const AuthScreenModal: React.FC<AuthScreenModalProps> = ({
   const handleGoogleSignIn = async () => {
     setErrorMsg(null);
     setSuccessMsg(null);
+    setShowPasswordRecoveryHint(false);
     setBusy(true);
     try {
       const origin = typeof window !== 'undefined' ? window.location.origin : 'http://localhost:3000';
@@ -641,10 +644,17 @@ export const AuthScreenModal: React.FC<AuthScreenModalProps> = ({
     </div>
   );
 
+  const isInvalidCredentialError = (err: any): boolean => {
+    const code = String(err?.code || '').toUpperCase();
+    const lower = String(err?.message || err?.statusText || '').toLowerCase();
+    return code === 'INVALID_EMAIL_OR_PASSWORD' || lower.includes('invalid email or password');
+  };
+
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
     setSuccessMsg(null);
+    setShowPasswordRecoveryHint(false);
     if (!email.trim() || !password) {
       setErrorMsg(isEn ? 'Please enter both email and password.' : 'Vui lòng nhập đầy đủ email và mật khẩu.');
       return;
@@ -657,12 +667,14 @@ export const AuthScreenModal: React.FC<AuthScreenModalProps> = ({
       });
       if (error) {
         setErrorMsg(formatAuthErrorMessage(error, isEn));
+        setShowPasswordRecoveryHint(isInvalidCredentialError(error));
         return;
       }
       await onAuthSuccess(isEn ? 'Signed in successfully!' : 'Đăng nhập thành công!');
       onClose();
     } catch (err) {
       setErrorMsg(formatAuthErrorMessage(err, isEn));
+      setShowPasswordRecoveryHint(isInvalidCredentialError(err));
     } finally {
       setBusy(false);
     }
@@ -1122,7 +1134,29 @@ export const AuthScreenModal: React.FC<AuthScreenModalProps> = ({
           {errorMsg && (
             <div className="flex items-start gap-2 p-3 rounded-xl border border-rose-500/40 bg-rose-500/10 text-rose-400 text-xs leading-relaxed">
               <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-              <span>{errorMsg}</span>
+              <div className="space-y-1.5">
+                <div>{errorMsg}</div>
+                {activeMode === 'login' && showPasswordRecoveryHint && (
+                  <div className={`text-[11px] leading-relaxed ${isLight ? 'text-[#475569]' : 'text-[#CBD5E1]'}`}>
+                    {isEn
+                      ? 'If you registered via Google without setting a password yet, click '
+                      : 'Nếu bạn từng đăng nhập bằng Google và chưa đặt mật khẩu, hãy bấm '}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowPasswordRecoveryHint(false);
+                        onChangeView('forgot-password');
+                      }}
+                      className="font-bold text-[#00CAE0] hover:underline cursor-pointer"
+                    >
+                      {isEn ? 'Forgot Password (6-digit OTP)' : 'Quên mật khẩu (OTP 6 số)'}
+                    </button>
+                    {isEn
+                      ? ' to receive a code via Gmail and create a password.'
+                      : ' để nhận mã qua Gmail và tạo mật khẩu mới.'}
+                  </div>
+                )}
+              </div>
             </div>
           )}
 

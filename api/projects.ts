@@ -1,5 +1,9 @@
 import { applyApiCors, handleApiError, readJsonBody, sendJson, type VercelRequest } from './_lib/http.js';
-import { isAdminOwnerEmail, resolveAuthSessionFromRequest } from '../src/server/auth.js';
+import {
+  hasAdminPermission,
+  resolveAdminAccessForSession,
+  resolveAuthSessionFromRequest,
+} from '../src/server/auth.js';
 import {
   getAllProjectsFromDb,
   getProjectByIdFromDb,
@@ -36,11 +40,12 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
         req.query?.all === 'true' ||
         urlObj.searchParams.get('all') === '1' ||
         urlObj.searchParams.get('all') === 'true';
-      if (includeAll && !isAdminOwnerEmail(authSession.user.email)) {
+      const access = await resolveAdminAccessForSession(authUserId, authSession.user.email).catch(() => null);
+      const isAdmin = hasAdminPermission(access, 'manage_projects');
+      if (includeAll && !isAdmin) {
         sendJson(res, 403, { ok: false, error: 'Forbidden: Admin access restricted' });
         return;
       }
-      const isAdmin = isAdminOwnerEmail(authSession.user.email);
       const rawWs =
         req.query?.workspaceId ??
         urlObj.searchParams.get('workspaceId') ??
@@ -89,7 +94,8 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
         return;
       }
       const authUserId = authSession.user.id;
-      const isAdmin = isAdminOwnerEmail(authSession.user.email);
+      const access = await resolveAdminAccessForSession(authUserId, authSession.user.email).catch(() => null);
+      const isAdmin = hasAdminPermission(access, 'manage_projects');
       const existing = await getProjectByIdFromDb(String(project.id));
       let existingOwner = '';
       if (existing) {

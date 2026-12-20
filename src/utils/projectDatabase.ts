@@ -1994,6 +1994,56 @@ export async function ensureInitialProjects(): Promise<StoredProject[]> {
   return cleaned;
 }
 
+export type AdminPermissionKey =
+  | 'view_users'
+  | 'manage_users'
+  | 'reset_passwords'
+  | 'delete_users'
+  | 'manage_projects'
+  | 'view_system'
+  | 'appoint_admins';
+
+export type AdminRoleKind = 'primary' | 'co_admin';
+
+export interface AdminAccessInfo {
+  isAdmin: boolean;
+  isPrimaryAdmin: boolean;
+  role: AdminRoleKind | null;
+  permissions: AdminPermissionKey[];
+  ownerEmail: string;
+  ownerUserId: string | null;
+}
+
+export interface AdminRoleItem {
+  userId: string;
+  email: string;
+  name: string;
+  image: string | null;
+  role: AdminRoleKind;
+  permissions: AdminPermissionKey[];
+  appointedByUserId: string | null;
+  appointedByEmail: string | null;
+  verifiedAt: string;
+  updatedAt: string;
+}
+
+export interface PendingAdminActionItem {
+  id: string;
+  actionType: 'co_admin_invite' | 'primary_transfer';
+  status: 'pending' | 'completed' | 'cancelled';
+  fromUserId: string;
+  fromEmail: string;
+  targetUserId: string;
+  targetEmail: string;
+  targetName: string | null;
+  permissions: AdminPermissionKey[];
+  keepOldAsCoAdmin: boolean;
+  sourceConfirmed: boolean;
+  targetConfirmed: boolean;
+  expiresAt: string;
+  createdAt: string;
+}
+
 export interface AdminUserItem {
   id: string;
   name: string;
@@ -2008,6 +2058,8 @@ export interface AdminUserItem {
   storageBytes?: number;
   lastActiveAt?: string | null;
   createdAt: string;
+  adminRole?: AdminRoleKind | null;
+  adminPermissions?: AdminPermissionKey[];
 }
 
 export interface AdminProjectItem {
@@ -2051,6 +2103,11 @@ export interface AdminSystemStatus {
 export interface FullAdminDashboardResponse {
   ok: boolean;
   error?: string;
+  access?: AdminAccessInfo;
+  primaryOwnerEmail?: string;
+  primaryOwnerUserId?: string | null;
+  adminRoles?: AdminRoleItem[];
+  pendingActions?: PendingAdminActionItem[];
   stats?: {
     totalUsers: number;
     googleUsers: number;
@@ -2070,6 +2127,27 @@ export interface FullAdminDashboardResponse {
   projects?: AdminProjectItem[];
   recentAuditLogs?: AdminAuditLogItem[];
   systemStatus?: AdminSystemStatus;
+}
+
+export async function fetchMyAdminAccess(): Promise<{
+  ok: boolean;
+  access?: AdminAccessInfo;
+  pendingActionsForMe?: PendingAdminActionItem[];
+  error?: string;
+}> {
+  const res = await fetchApiWithTimeout('/api/admin/my-access', {}, 7000, true);
+  if (!res) return { ok: false, error: 'Mất kết nối máy chủ.' };
+  const json = await res.json().catch(() => null);
+  if (!res.ok || !json?.ok) {
+    return { ok: false, error: json?.error || `HTTP ${res.status}` };
+  }
+  return {
+    ok: true,
+    access: json.access as AdminAccessInfo,
+    pendingActionsForMe: Array.isArray(json.pendingActionsForMe)
+      ? (json.pendingActionsForMe as PendingAdminActionItem[])
+      : [],
+  };
 }
 
 export async function getFullAdminDashboard(): Promise<FullAdminDashboardResponse> {
@@ -2200,4 +2278,171 @@ export async function adminPurgeStaleProjects(): Promise<{
     return { ok: false, error: json?.error || `HTTP ${res.status}` };
   }
   return { ok: true, deletedCount: Number(json.deletedCount || 0) };
+}
+
+export async function adminAppointCoAdmin(params: {
+  targetEmail: string;
+  permissions: AdminPermissionKey[];
+}): Promise<{ ok: boolean; action?: PendingAdminActionItem; emailSentTo?: string; error?: string }> {
+  const res = await fetchApiWithTimeout(
+    '/api/admin/appoint-admin',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(params),
+    },
+    12000,
+    true
+  );
+  if (!res) return { ok: false, error: 'Mất kết nối máy chủ.' };
+  const json = await res.json().catch(() => null);
+  if (!res.ok || !json?.ok) {
+    return { ok: false, error: json?.error || `HTTP ${res.status}` };
+  }
+  return { ok: true, action: json.action, emailSentTo: json.emailSentTo };
+}
+
+export async function verifyCoAdminOtp(params: {
+  actionId?: string;
+  targetEmail?: string;
+  otp: string;
+}): Promise<{ ok: boolean; activated?: boolean; role?: AdminRoleItem; error?: string }> {
+  const res = await fetchApiWithTimeout(
+    '/api/admin/verify-admin-otp',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(params),
+    },
+    9000,
+    true
+  );
+  if (!res) return { ok: false, error: 'Mất kết nối máy chủ.' };
+  const json = await res.json().catch(() => null);
+  if (!res.ok || !json?.ok) {
+    return { ok: false, error: json?.error || `HTTP ${res.status}` };
+  }
+  return { ok: true, activated: Boolean(json.activated), role: json.role };
+}
+
+export async function adminUpdateCoAdminPermissions(params: {
+  targetUserId: string;
+  permissions: AdminPermissionKey[];
+}): Promise<{ ok: boolean; permissions?: AdminPermissionKey[]; error?: string }> {
+  const res = await fetchApiWithTimeout(
+    '/api/admin/update-admin-permissions',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(params),
+    },
+    7000,
+    true
+  );
+  if (!res) return { ok: false, error: 'Mất kết nối máy chủ.' };
+  const json = await res.json().catch(() => null);
+  if (!res.ok || !json?.ok) {
+    return { ok: false, error: json?.error || `HTTP ${res.status}` };
+  }
+  return { ok: true, permissions: json.permissions };
+}
+
+export async function adminRevokeCoAdmin(targetUserId: string): Promise<{ ok: boolean; error?: string }> {
+  const res = await fetchApiWithTimeout(
+    '/api/admin/revoke-admin',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ targetUserId }),
+    },
+    7000,
+    true
+  );
+  if (!res) return { ok: false, error: 'Mất kết nối máy chủ.' };
+  const json = await res.json().catch(() => null);
+  if (!res.ok || !json?.ok) {
+    return { ok: false, error: json?.error || `HTTP ${res.status}` };
+  }
+  return { ok: true };
+}
+
+export async function adminInitiatePrimaryTransfer(params: {
+  targetEmail: string;
+  keepOldAsCoAdmin?: boolean;
+}): Promise<{ ok: boolean; action?: PendingAdminActionItem; sentTo?: string[]; error?: string }> {
+  const res = await fetchApiWithTimeout(
+    '/api/admin/initiate-transfer-owner',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(params),
+    },
+    12000,
+    true
+  );
+  if (!res) return { ok: false, error: 'Mất kết nối máy chủ.' };
+  const json = await res.json().catch(() => null);
+  if (!res.ok || !json?.ok) {
+    return { ok: false, error: json?.error || `HTTP ${res.status}` };
+  }
+  return { ok: true, action: json.action, sentTo: json.sentTo };
+}
+
+export async function confirmPrimaryTransferOtp(params: {
+  actionId?: string;
+  side?: 'source' | 'target' | 'both';
+  otp?: string;
+  sourceOtp?: string;
+  targetOtp?: string;
+}): Promise<{
+  ok: boolean;
+  completed?: boolean;
+  sourceConfirmed?: boolean;
+  targetConfirmed?: boolean;
+  newOwnerEmail?: string;
+  action?: PendingAdminActionItem;
+  error?: string;
+}> {
+  const res = await fetchApiWithTimeout(
+    '/api/admin/confirm-transfer-owner',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(params),
+    },
+    9000,
+    true
+  );
+  if (!res) return { ok: false, error: 'Mất kết nối máy chủ.' };
+  const json = await res.json().catch(() => null);
+  if (!res.ok || !json?.ok) {
+    return { ok: false, error: json?.error || `HTTP ${res.status}` };
+  }
+  return {
+    ok: true,
+    completed: Boolean(json.completed),
+    sourceConfirmed: Boolean(json.sourceConfirmed),
+    targetConfirmed: Boolean(json.targetConfirmed),
+    newOwnerEmail: json.newOwnerEmail,
+    action: json.action,
+  };
+}
+
+export async function cancelPendingAdminAction(actionId: string): Promise<{ ok: boolean; error?: string }> {
+  const res = await fetchApiWithTimeout(
+    '/api/admin/cancel-pending-admin-action',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ actionId }),
+    },
+    7000,
+    true
+  );
+  if (!res) return { ok: false, error: 'Mất kết nối máy chủ.' };
+  const json = await res.json().catch(() => null);
+  if (!res.ok || !json?.ok) {
+    return { ok: false, error: json?.error || `HTTP ${res.status}` };
+  }
+  return { ok: true };
 }

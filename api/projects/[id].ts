@@ -6,7 +6,11 @@ import {
   sendJson,
   type VercelRequest,
 } from '../_lib/http.js';
-import { isAdminOwnerEmail, resolveAuthSessionFromRequest } from '../../src/server/auth.js';
+import {
+  hasAdminPermission,
+  resolveAdminAccessForSession,
+  resolveAuthSessionFromRequest,
+} from '../../src/server/auth.js';
 import {
   deleteProjectFromDb,
   getProjectAssetChunkFromDb,
@@ -46,7 +50,8 @@ async function authorizeProjectAccess(
     sendJson(res, 401, { ok: false, error: 'Unauthorized: Sign in required' });
     return null;
   }
-  const isAdmin = isAdminOwnerEmail(session.user.email);
+  const access = await resolveAdminAccessForSession(session.user.id, session.user.email).catch(() => null);
+  const isAdmin = hasAdminPermission(access, 'manage_projects');
   const project = await getProjectByIdFromDb(projectId);
   if (!project) {
     sendJson(res, 404, { ok: false, error: 'Project not found' });

@@ -11,10 +11,15 @@ import { bearer, emailOTP } from 'better-auth/plugins';
 import { getMigrations } from 'better-auth/db/migration';
 import type { IncomingMessage } from 'http';
 import {
+  ALL_ADMIN_PERMISSIONS,
   DbNotConfiguredError,
   ensureDbReady,
   getPostgresPool,
+  hasAdminPermission,
+  resolveAdminAccessFromDb,
   resolveDatabaseConnectionInfo,
+  type AdminAccessContext,
+  type AdminPermissionKey,
 } from './db.js';
 import {
   sendOtpCodeEmailViaGmail,
@@ -186,6 +191,20 @@ export const ADMIN_OWNER_EMAIL = 'hophucloihpl@gmail.com';
 
 export function isAdminOwnerEmail(email?: string | null): boolean {
   return String(email || '').trim().toLowerCase() === ADMIN_OWNER_EMAIL;
+}
+
+export {
+  ALL_ADMIN_PERMISSIONS,
+  hasAdminPermission,
+  type AdminAccessContext,
+  type AdminPermissionKey,
+};
+
+export async function resolveAdminAccessForSession(
+  userId?: string | null,
+  email?: string | null
+): Promise<AdminAccessContext> {
+  return resolveAdminAccessFromDb(String(userId || ''), email, ADMIN_OWNER_EMAIL);
 }
 
 export async function hashPasswordForAuth(password: string): Promise<string> {

@@ -26,16 +26,27 @@ import aiProxyHandler from '../../api/ai-proxy';
 import transcribeHandler from '../../api/transcribe';
 import { isAdminOwnerEmail } from '../server/auth';
 import { GUEST_MAX_LOCAL_PROJECTS } from './projectDatabase';
-import { resolveGmailSmtpConfig, sendVerificationEmailViaGmail } from '../server/mailer';
 import {
+  resolveGmailSmtpConfig,
+  sendCoAdminOtpEmailViaGmail,
+  sendPrimaryTransferNoticeViaGmail,
+  sendVerificationEmailViaGmail,
+} from '../server/mailer';
+import {
+  ALL_ADMIN_PERMISSIONS,
   DbNotConfiguredError,
   ensureDbReady,
+  generate6DigitAdminOtp,
   getAllProjectsFromDb,
   getPostgresStatus,
+  hasAdminPermission,
+  hashAdminActionOtp,
   initPostgresDatabase,
   MAX_CLOUD_ASSET_BYTES,
+  normalizeAdminPermissions,
   resolveDatabaseConnectionInfo,
   upsertProjectAssetChunkInDb,
+  verifyAdminActionOtpHash,
 } from '../server/db';
 import { createDefaultClip, getClipsInMarqueeBox } from './timelineEngine';
 
@@ -730,4 +741,128 @@ test('new /api/admin/* sub-actions (toggle-verify-user, revoke-sessions, delete-
       assert.equal(m.res.statusCode, 401);
     }
   });
+});
+
+test('Admin RBAC permissions, 6-digit OTP HMAC helpers, and dual-confirmation endpoints enforce security contracts', async () => {
+  const normalized = normalizeAdminPermissions([
+    'view_users',
+    'manage_projects',
+    'invalid_perm_should_drop',
+    'view_users',
+  ]);
+  assert.deepEqual(normalized, ['view_users', 'manage_projects']);
+
+  assert.equal(
+    hasAdminPermission(
+      {
+        isAdmin: true,
+        isPrimaryAdmin: true,
+        role: 'primary',
+        permissions: [],
+        ownerEmail: 'owner@tdocut.app',
+        ownerUserId: 'u_owner',
+      },
+      'delete_users'
+    ),
+    true
+  );
+
+  assert.equal(
+    hasAdminPermission(
+      {
+        isAdmin: true,
+        isPrimaryAdmin: false,
+        role: 'co_admin',
+        permissions: ['view_users', 'manage_projects'],
+        ownerEmail: 'owner@tdocut.app',
+        ownerUserId: 'u_owner',
+      },
+      'manage_projects'
+    ),
+    true
+  );
+  assert.equal(
+    hasAdminPermission(
+      {
+        isAdmin: true,
+        isPrimaryAdmin: false,
+        role: 'co_admin',
+        permissions: ['view_users', 'manage_projects'],
+        ownerEmail: 'owner@tdocut.app',
+        ownerUserId: 'u_owner',
+      },
+      'delete_users'
+    ),
+    false
+  );
+  assert.equal(ALL_ADMIN_PERMISSIONS.includes('appoint_admins'), true);
+
+  const otp = generate6DigitAdminOtp();
+  assert.match(otp, /^\d{6}$/);
+  const hash = hashAdminActionOtp('adm_inv_test', otp);
+  assert.equal(verifyAdminActionOtpHash('adm_inv_test', otp, hash), true);
+  assert.equal(verifyAdminActionOtpHash('adm_inv_test', '000000', hash), otp === '000000');
+  assert.equal(verifyAdminActionOtpHash('adm_inv_other', otp, hash), false);
+  assert.equal(verifyAdminActionOtpHash('adm_inv_test', '12345', hash), false);
+
+  const mig007 = fs.readFileSync(path.join(ROOT, 'db/migrations/007_admin_rbac.sql'), 'utf8');
+  assert.match(mig007, /CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+admin_roles/i);
+  assert.match(mig007, /CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+admin_pending_actions/i);
+
+  await withClearedDbEnv(async () => {
+    process.env.DATABASE_URL = 'postgresql://user:pass@localhost:5432/tdocut_test';
+    for (const [subPath, method] of [
+      ['my-access', 'GET'],
+      ['appoint-admin', 'POST'],
+      ['verify-admin-otp', 'POST'],
+      ['update-admin-permissions', 'POST'],
+      ['revoke-admin', 'POST'],
+      ['initiate-transfer-owner', 'POST'],
+      ['confirm-transfer-owner', 'POST'],
+      ['cancel-pending-admin-action', 'POST'],
+    ] as const) {
+      const m = createMockRes();
+      await dbStatusHandler(
+        {
+          method,
+          url: `/api/admin/${subPath}`,
+          query: { __adminPath: subPath },
+          headers: {},
+          body: {},
+        } as unknown as VercelRequest,
+        m.res
+      );
+      assert.equal(m.res.statusCode, 401);
+    }
+  });
+
+  const savedUser = process.env.GMAIL_USER;
+  const savedPass = process.env.GMAIL_APP_PASSWORD;
+  try {
+    delete process.env.GMAIL_USER;
+    delete process.env.GMAIL_APP_PASSWORD;
+    const coRes = await sendCoAdminOtpEmailViaGmail({
+      to: 'staff@example.com',
+      inviterEmail: 'owner@example.com',
+      otp: '123456',
+      permissions: ['view_users'],
+    });
+    assert.equal(coRes.sent, false);
+    assert.equal(coRes.reason, 'GMAIL_NOT_CONFIGURED');
+
+    const trRes = await sendPrimaryTransferNoticeViaGmail({
+      to: 'newowner@example.com',
+      role: 'recipient',
+      fromEmail: 'owner@example.com',
+      toEmail: 'newowner@example.com',
+      otp: '654321',
+    });
+    assert.equal(trRes.sent, false);
+    assert.equal(trRes.reason, 'GMAIL_NOT_CONFIGURED');
+  } finally {
+    if (savedUser === undefined) delete process.env.GMAIL_USER;
+    else process.env.GMAIL_USER = savedUser;
+    if (savedPass === undefined) delete process.env.GMAIL_APP_PASSWORD;
+    else process.env.GMAIL_APP_PASSWORD = savedPass;
+  }
 });

@@ -271,3 +271,118 @@ export async function sendOtpCodeEmailViaGmail(params: {
   });
   return { sent: true };
 }
+
+const ADMIN_PERM_VI_LABELS: Record<string, string> = {
+  view_users: 'Xem danh sách người dùng & thống kê',
+  manage_users: 'Xác minh email & thu hồi phiên đăng nhập',
+  reset_passwords: 'Đặt lại mật khẩu tài khoản thường',
+  delete_users: 'Xóa tài khoản người dùng thường',
+  manage_projects: 'Quản lý & dọn dẹp dự án Cloud',
+  view_system: 'Xem nhật ký hệ thống & Neon DB',
+  appoint_admins: 'Bổ nhiệm / thu hồi quyền Co-Admin cấp dưới',
+};
+
+export async function sendCoAdminOtpEmailViaGmail(params: {
+  to: string;
+  targetName?: string;
+  inviterEmail: string;
+  otp: string;
+  permissions: string[];
+  confirmUrl?: string;
+}): Promise<MailDispatchResult> {
+  const client = getGmailTransporter();
+  if (!client) {
+    console.warn('[TDOCUT Mailer] GMAIL_USER / GMAIL_APP_PASSWORD not set; skipping Co-Admin OTP email.');
+    return { sent: false, reason: 'GMAIL_NOT_CONFIGURED' };
+  }
+
+  const safeOtp = escapeHtml(params.otp);
+  const safeName = escapeHtml(params.targetName || params.to);
+  const safeInviter = escapeHtml(params.inviterEmail);
+  const permItemsHtml = (params.permissions || [])
+    .map((p) => `<li style="margin:4px 0;">${escapeHtml(ADMIN_PERM_VI_LABELS[p] || p)}</li>`)
+    .join('');
+
+  const html = buildEmailLayout({
+    title: 'Xác thực bổ nhiệm Quản trị viên TDOCUT Studio',
+    subtitle: 'Lời mời phân quyền Quản trị viên (Co-Admin)',
+    greeting: `Xin chào <strong>${safeName}</strong>,`,
+    bodyParagraphs: [
+      `Tài khoản quản trị <strong>${safeInviter}</strong> vừa bổ nhiệm bạn làm <strong>Quản trị viên phụ (Co-Admin)</strong> trên hệ thống <strong>TDOCUT Studio</strong>.`,
+      permItemsHtml
+        ? `<div style="margin:14px 0;padding:12px 16px;background:#101521;border:1px solid #263147;border-radius:10px;color:#CBD5E1;font-size:13px;">
+            <div style="font-weight:700;color:#00CAE0;margin-bottom:6px;">Các quyền được cấp phép:</div>
+            <ul style="margin:0;padding-left:18px;">${permItemsHtml}</ul>
+          </div>`
+        : 'Các quyền quản trị sẽ chỉ có hiệu lực sau khi bạn xác thực mã OTP bên dưới.',
+      `<div style="margin:22px 0;padding:22px 24px;background:#0B0F17;border:2px solid #00CAE0;border-radius:14px;text-align:center;">
+        <div style="font-size:11px;text-transform:uppercase;letter-spacing:2px;color:#94A3B8;margin-bottom:10px;">MÃ OTP KÍCH HOẠT QUYỀN ADMIN</div>
+        <div style="font-family:'Courier New',Courier,monospace;font-size:36px;font-weight:900;letter-spacing:10px;color:#FFFFFF;text-align:center;line-height:1.2;">${safeOtp}</div>
+      </div>`,
+      'Hãy đăng nhập vào <strong>TDOCUT Studio</strong> bằng đúng địa chỉ email này và nhập mã OTP 6 chữ số để kích hoạt quyền quản trị, hoặc nhấn nút bên dưới:',
+    ],
+    ctaLabel: params.confirmUrl ? 'Xác nhận quyền Quản trị ngay' : undefined,
+    ctaUrl: params.confirmUrl,
+    footerNote:
+      'Mã OTP có hiệu lực 24 giờ. Lưu ý: Quản trị viên phụ không thể xóa hoặc tác động lên tài khoản Quản trị viên chính.',
+  });
+
+  await client.transporter.sendMail({
+    from: client.fromAddress,
+    to: params.to,
+    subject: `[TDOCUT Studio] Mã OTP kích hoạt quyền Quản trị viên: ${safeOtp}`,
+    html,
+  });
+  return { sent: true };
+}
+
+export async function sendPrimaryTransferNoticeViaGmail(params: {
+  to: string;
+  role: 'sender' | 'recipient';
+  fromEmail: string;
+  toEmail: string;
+  otp: string;
+  confirmUrl?: string;
+}): Promise<MailDispatchResult> {
+  const client = getGmailTransporter();
+  if (!client) {
+    console.warn('[TDOCUT Mailer] GMAIL_USER / GMAIL_APP_PASSWORD not set; skipping Primary Transfer email.');
+    return { sent: false, reason: 'GMAIL_NOT_CONFIGURED' };
+  }
+
+  const safeOtp = escapeHtml(params.otp);
+  const safeFrom = escapeHtml(params.fromEmail);
+  const safeTo = escapeHtml(params.toEmail);
+  const isSender = params.role === 'sender';
+
+  const html = buildEmailLayout({
+    title: isSender
+      ? 'Xác nhận chuyển quyền Quản trị viên chính (Email nguồn)'
+      : 'Xác nhận tiếp nhận quyền Quản trị viên chính (Email đích)',
+    subtitle: 'Bảo mật kép TDOCUT Studio — Bắt buộc xác nhận từ CẢ HAI email',
+    greeting: `Xin chào <strong>${escapeHtml(params.to)}</strong>,`,
+    bodyParagraphs: [
+      isSender
+        ? `Hệ thống <strong>TDOCUT Studio</strong> ghi nhận yêu cầu <strong>chuyển toàn bộ quyền Quản trị viên chính</strong> từ tài khoản của bạn (<strong>${safeFrom}</strong>) sang tài khoản mới (<strong>${safeTo}</strong>).`
+        : `Quản trị viên chính hiện tại (<strong>${safeFrom}</strong>) đã gửi yêu cầu <strong>chuyển quyền Quản trị viên chính TDOCUT Studio</strong> cho tài khoản của bạn (<strong>${safeTo}</strong>).`,
+      'Quá trình chuyển quyền chỉ hoàn tất khi <strong>CẢ HAI bên</strong> (email gửi và email nhận) đều xác nhận mã OTP riêng từ hộp thư của mình.',
+      `<div style="margin:22px 0;padding:22px 24px;background:#0B0F17;border:2px solid #00CAE0;border-radius:14px;text-align:center;">
+        <div style="font-size:11px;text-transform:uppercase;letter-spacing:2px;color:#94A3B8;margin-bottom:10px;">MÃ XÁC NHẬN CHUYỂN QUYỀN (${isSender ? 'CHỦ CŨ' : 'CHỦ MỚI'})</div>
+        <div style="font-family:'Courier New',Courier,monospace;font-size:36px;font-weight:900;letter-spacing:10px;color:#FFFFFF;text-align:center;line-height:1.2;">${safeOtp}</div>
+      </div>`,
+      'Đăng nhập đúng tài khoản email của bạn trên TDOCUT Studio để nhập mã OTP này hoặc nhấn nút xác nhận bên dưới:',
+    ],
+    ctaLabel: params.confirmUrl ? 'Xác nhận chuyển quyền ngay' : undefined,
+    ctaUrl: params.confirmUrl,
+    footerNote:
+      'Nếu bạn không thực hiện hoặc không đồng ý với giao dịch chuyển quyền này, vui lòng bỏ qua email và đổi mật khẩu ngay lập tức.',
+  });
+
+  await client.transporter.sendMail({
+    from: client.fromAddress,
+    to: params.to,
+    subject: `[TDOCUT Studio] Xác nhận chuyển quyền Admin chính (${isSender ? 'Email gửi' : 'Email nhận'}): ${safeOtp}`,
+    html,
+  });
+  return { sent: true };
+}

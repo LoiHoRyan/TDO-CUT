@@ -4,21 +4,28 @@ import {
   AlertCircle,
   ArrowLeft,
   CheckCircle2,
+  Crown,
   Download,
   FolderKanban,
   HardDrive,
   KeyRound,
   Loader2,
+  Lock,
   LogOut,
   RefreshCw,
   Search,
   Server,
+  Shield,
   ShieldCheck,
   Trash2,
   UserCheck,
   Users,
   X,
 } from 'lucide-react';
+import {
+  AdminTeamPermissionsPanel,
+  type AdminTeamPermissionsPanelProps,
+} from './AdminTeamPermissionsPanel';
 import {
   adminDeleteProject,
   adminDeleteUser,
@@ -27,6 +34,8 @@ import {
   adminRevokeUserSessions,
   adminToggleVerifyUser,
   getFullAdminDashboard,
+  type AdminAccessInfo,
+  type AdminPermissionKey,
   type AdminProjectItem,
   type AdminUserItem,
   type FullAdminDashboardResponse,
@@ -38,12 +47,14 @@ interface AdminDashboardViewProps {
   currentUser: StudioAuthUser;
   themeMode: StudioThemeMode;
   language: AppLanguage;
+  initialUrlAction?: AdminTeamPermissionsPanelProps['initialUrlAction'];
+  onAdminAccessChanged?: () => Promise<void> | void;
   onBackHome: () => void;
   onToast?: (msg: string) => void;
 }
 
-type AdminTab = 'users' | 'projects' | 'system';
-type UserFilter = 'all' | 'google' | 'email' | 'unverified' | 'has_projects';
+type AdminTab = 'users' | 'team' | 'projects' | 'system';
+type UserFilter = 'all' | 'admins' | 'google' | 'email' | 'unverified' | 'has_projects';
 type UserSort = 'newest' | 'active' | 'projects' | 'storage';
 type ProjectFilter = 'all' | 'active' | 'stale';
 
@@ -59,6 +70,8 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   currentUser,
   themeMode,
   language,
+  initialUrlAction = null,
+  onAdminAccessChanged,
   onBackHome,
   onToast,
 }) => {
@@ -68,7 +81,9 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   const [loading, setLoading] = useState(true);
   const [data, setData] = useState<FullAdminDashboardResponse | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [activeTab, setActiveTab] = useState<AdminTab>('users');
+  const [activeTab, setActiveTab] = useState<AdminTab>(
+    initialUrlAction?.acceptInvite || initialUrlAction?.confirmTransfer ? 'team' : 'users'
+  );
 
   // Users filters & sort
   const [searchQuery, setSearchQuery] = useState('');
@@ -101,7 +116,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
 
   const [purgeBusy, setPurgeBusy] = useState(false);
 
-  const loadDashboard = async () => {
+  const loadDashboard = async (notifyParent: boolean = false) => {
     setLoading(true);
     setErrorMsg(null);
     const res = await getFullAdminDashboard();
@@ -110,13 +125,37 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
       setData(null);
     } else {
       setData(res);
+      const acc = res.access;
+      if (acc) {
+        const hasPerm = (p: AdminPermissionKey) => acc.isPrimaryAdmin || acc.permissions.includes(p);
+        if (
+          (activeTab === 'users' && !hasPerm('view_users')) ||
+          (activeTab === 'projects' && !hasPerm('manage_projects')) ||
+          (activeTab === 'system' && !hasPerm('view_system')) ||
+          (activeTab === 'team' && !acc.isPrimaryAdmin && !hasPerm('appoint_admins'))
+        ) {
+          if (hasPerm('view_users')) setActiveTab('users');
+          else if (hasPerm('manage_projects')) setActiveTab('projects');
+          else if (acc.isPrimaryAdmin || hasPerm('appoint_admins')) setActiveTab('team');
+          else if (hasPerm('view_system')) setActiveTab('system');
+        }
+      }
     }
     setLoading(false);
+    if (notifyParent && onAdminAccessChanged) {
+      await onAdminAccessChanged();
+    }
   };
 
   useEffect(() => {
     void loadDashboard();
   }, [currentUser.id]);
+
+  useEffect(() => {
+    if (initialUrlAction?.acceptInvite || initialUrlAction?.confirmTransfer) {
+      setActiveTab('team');
+    }
+  }, [initialUrlAction?.acceptInvite, initialUrlAction?.confirmTransfer]);
 
   // Escape closes open Admin modals
   useEffect(() => {
@@ -132,10 +171,29 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [resetTarget, deleteTarget, deleteProjectTarget, resetBusy, deleteBusy, deleteProjectBusy]);
 
+  const access: AdminAccessInfo = data?.access || {
+    isAdmin: true,
+    isPrimaryAdmin: false,
+    role: 'co_admin',
+    permissions: [],
+    ownerEmail: data?.primaryOwnerEmail || '',
+    ownerUserId: data?.primaryOwnerUserId || null,
+  };
+  const hasPerm = (p: AdminPermissionKey): boolean =>
+    access.isPrimaryAdmin || access.permissions.includes(p);
+  const canViewUsers = hasPerm('view_users');
+  const canManageUsers = hasPerm('manage_users');
+  const canResetPasswords = hasPerm('reset_passwords');
+  const canDeleteUsers = hasPerm('delete_users');
+  const canManageProjects = hasPerm('manage_projects');
+  const canViewSystem = hasPerm('view_system');
+  const canAppointAdmins = access.isPrimaryAdmin || hasPerm('appoint_admins');
+
   const usersList = data?.users || [];
   const filteredUsers = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     const list = usersList.filter((u) => {
+      if (userFilter === 'admins' && !u.adminRole) return false;
       if (userFilter === 'google' && !u.providers.includes('google')) return false;
       if (userFilter === 'email' && !(u.hasPassword || u.providers.includes('credential') || u.providers.length === 0)) {
         return false;
@@ -385,42 +443,58 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
               <span>{isEn ? 'Back to Studio' : 'Về Trang chủ'}</span>
             </button>
             <div className="min-w-0">
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 flex-wrap">
                 <ShieldCheck className="w-4 h-4 text-[#00CAE0] shrink-0" />
                 <h1 className="text-base font-extrabold tracking-tight truncate">
                   {isEn ? 'TDOCUT Admin Dashboard' : 'Trang Quản Trị TDOCUT (/admin)'}
                 </h1>
+                <span
+                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] font-bold ${
+                    access.isPrimaryAdmin
+                      ? 'bg-[#00CAE0]/15 text-[#00CAE0] border border-[#00CAE0]/35'
+                      : 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/35'
+                  }`}
+                >
+                  {access.isPrimaryAdmin ? <Crown className="w-3 h-3" /> : <Shield className="w-3 h-3" />}
+                  {access.isPrimaryAdmin
+                    ? isEn
+                      ? 'Primary Admin'
+                      : 'Admin chính'
+                    : 'Co-Admin'}
+                </span>
               </div>
               <p className={`text-[11px] truncate ${mutedText}`}>
                 {isEn
-                  ? `Owner Console (${currentUser.email}) — Neon PostgreSQL live management`
-                  : `Bảng quản lý bảo mật (${currentUser.email}) — Dữ liệu Neon PostgreSQL trực tiếp`}
+                  ? `${currentUser.email} · Neon PostgreSQL live management`
+                  : `${currentUser.email} · Quản lý Neon PostgreSQL & phân quyền trực tiếp`}
               </p>
             </div>
           </div>
 
           <div className="flex items-center gap-2">
+            {canViewUsers && (
+              <button
+                type="button"
+                onClick={handleExportUsersCsv}
+                disabled={loading || filteredUsers.length === 0}
+                className={`px-3 py-2 rounded-xl border text-xs font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-50 ${
+                  isLight
+                    ? 'bg-[#F8FAFC] hover:bg-[#E2E8F0] border-[#CBD5E1] text-[#0F172A]'
+                    : 'bg-[#1C202E] hover:bg-[#252A3C] border-[#2F3548] text-white'
+                }`}
+              >
+                <Download className="w-3.5 h-3.5 text-[#00CAE0]" />
+                <span>CSV</span>
+              </button>
+            )}
             <button
               type="button"
-              onClick={handleExportUsersCsv}
-              disabled={loading || filteredUsers.length === 0}
-              className={`px-3 py-2 rounded-xl border text-xs font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-50 ${
-                isLight
-                  ? 'bg-[#F8FAFC] hover:bg-[#E2E8F0] border-[#CBD5E1] text-[#0F172A]'
-                  : 'bg-[#1C202E] hover:bg-[#252A3C] border-[#2F3548] text-white'
-              }`}
-            >
-              <Download className="w-3.5 h-3.5 text-[#00CAE0]" />
-              <span>CSV</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => void loadDashboard()}
+              onClick={() => void loadDashboard(true)}
               disabled={loading}
               className="px-3.5 py-2 rounded-xl bg-[#00CAE0] hover:bg-[#00D8EE] text-[#071013] font-bold text-xs flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-              <span>{isEn ? 'Refresh' : 'Làm mới dữ liệu'}</span>
+              <span>{isEn ? 'Refresh' : 'Làm mới'}</span>
             </button>
           </div>
         </div>
@@ -483,7 +557,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
             </div>
             <div className="mt-2 flex items-center justify-between gap-2">
               <div className="text-2xl font-extrabold font-mono">{stats.totalProjects}</div>
-              {staleProjectsCount > 0 && (
+              {staleProjectsCount > 0 && canManageProjects && (
                 <button
                   type="button"
                   disabled={purgeBusy}
@@ -522,26 +596,49 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
           </div>
         </div>
 
-        {/* Tab Bar */}
+        {/* Clean Permission-Scoped Tab Bar */}
         <div className={`flex flex-wrap items-center gap-2 p-1.5 rounded-xl border ${cardSurface}`}>
           {(
             [
-              {
-                id: 'users',
-                label: isEn ? `Users (${usersList.length})` : `Người dùng (${usersList.length})`,
-                icon: Users,
-              },
-              {
-                id: 'projects',
-                label: isEn ? `Projects & Media (${projectsList.length})` : `Dự án & Bộ nhớ (${projectsList.length})`,
-                icon: FolderKanban,
-              },
-              {
-                id: 'system',
-                label: isEn ? `Audit Logs & System (${recentAuditLogs.length})` : `Nhật ký & Hệ thống (${recentAuditLogs.length})`,
-                icon: Activity,
-              },
-            ] as const
+              ...(canViewUsers
+                ? [
+                    {
+                      id: 'users' as const,
+                      label: isEn ? `Users (${usersList.length})` : `Người dùng (${usersList.length})`,
+                      icon: Users,
+                    },
+                  ]
+                : []),
+              ...(canAppointAdmins
+                ? [
+                    {
+                      id: 'team' as const,
+                      label: isEn
+                        ? `Roles & Ownership (${(data?.adminRoles || []).length})`
+                        : `Phân quyền Admin (${(data?.adminRoles || []).length})`,
+                      icon: Crown,
+                    },
+                  ]
+                : []),
+              ...(canManageProjects
+                ? [
+                    {
+                      id: 'projects' as const,
+                      label: isEn ? `Cloud Projects (${projectsList.length})` : `Dự án Cloud (${projectsList.length})`,
+                      icon: FolderKanban,
+                    },
+                  ]
+                : []),
+              ...(canViewSystem
+                ? [
+                    {
+                      id: 'system' as const,
+                      label: isEn ? `System & Logs (${recentAuditLogs.length})` : `Hệ thống & Nhật ký (${recentAuditLogs.length})`,
+                      icon: Activity,
+                    },
+                  ]
+                : []),
+            ]
           ).map((tabItem) => {
             const Icon = tabItem.icon;
             const active = activeTab === tabItem.id;
@@ -566,7 +663,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
         </div>
 
         {/* TAB 1: USERS */}
-        {activeTab === 'users' && (
+        {activeTab === 'users' && canViewUsers && (
           <div className={`rounded-2xl border overflow-hidden ${cardSurface}`}>
             <div
               className={`p-4 border-b flex flex-col lg:flex-row lg:items-center justify-between gap-3 ${
@@ -577,6 +674,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                 {(
                   [
                     { id: 'all', label: isEn ? 'All' : 'Tất cả' },
+                    { id: 'admins', label: 'Admin' },
                     { id: 'google', label: 'Google' },
                     { id: 'email', label: 'Email' },
                     { id: 'unverified', label: isEn ? 'Unverified' : 'Chưa xác thực' },
@@ -664,6 +762,11 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                   <tbody className={`divide-y ${isLight ? 'divide-[#E2E8F0]' : 'divide-[#232735]'}`}>
                     {filteredUsers.map((u) => {
                       const isSelfAdmin = u.id === currentUser.id;
+                      const isPrimaryTarget =
+                        u.adminRole === 'primary' ||
+                        (Boolean(data?.primaryOwnerEmail) &&
+                          u.email.trim().toLowerCase() === String(data?.primaryOwnerEmail || '').toLowerCase());
+                      const isProtectedFromActor = isPrimaryTarget && !access.isPrimaryAdmin;
                       const isUserBusy = busyUserId === u.id;
                       return (
                         <tr
@@ -684,7 +787,19 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                                 </span>
                               )}
                               <div className="min-w-0">
-                                <div className="font-semibold truncate max-w-[150px]">{u.name}</div>
+                                <div className="flex items-center gap-1.5">
+                                  <span className="font-semibold truncate max-w-[140px]">{u.name}</span>
+                                  {isPrimaryTarget ? (
+                                    <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full text-[9.5px] font-bold bg-[#00CAE0]/15 text-[#00CAE0]">
+                                      <Crown className="w-2.5 h-2.5" />
+                                      {isEn ? 'Owner' : 'Chính'}
+                                    </span>
+                                  ) : u.adminRole === 'co_admin' ? (
+                                    <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full text-[9.5px] font-bold bg-emerald-500/15 text-emerald-400">
+                                      Co-Admin
+                                    </span>
+                                  ) : null}
+                                </div>
                                 <div className={`text-[10px] ${mutedText}`}>
                                   {isEn ? 'Joined' : 'Tham gia'}: {new Date(u.createdAt).toLocaleDateString('vi-VN')}
                                 </div>
@@ -717,10 +832,20 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                           <td className="py-3 px-4">
                             <button
                               type="button"
-                              disabled={isUserBusy}
+                              disabled={isUserBusy || !canManageUsers || isProtectedFromActor}
                               onClick={() => void handleToggleVerifyUser(u)}
-                              title={isEn ? 'Click to toggle verification status' : 'Bấm để bật/tắt trạng thái xác thực'}
-                              className="inline-flex items-center gap-1 font-semibold cursor-pointer disabled:opacity-50"
+                              title={
+                                isProtectedFromActor
+                                  ? isEn
+                                    ? 'Primary Admin is protected'
+                                    : 'Tài khoản Admin chính được bảo vệ'
+                                  : canManageUsers
+                                  ? isEn
+                                    ? 'Click to toggle verification status'
+                                    : 'Bấm để bật/tắt trạng thái xác thực'
+                                  : undefined
+                              }
+                              className="inline-flex items-center gap-1 font-semibold cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                             >
                               {u.emailVerified ? (
                                 <span className={`inline-flex items-center gap-1 ${isLight ? 'text-emerald-700' : 'text-emerald-400'}`}>
@@ -738,15 +863,17 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                           <td className="py-3 px-4 text-center font-mono font-bold">
                             <button
                               type="button"
+                              disabled={!canManageProjects}
                               onClick={() => {
+                                if (!canManageProjects) return;
                                 setProjectOwnerFilterId(u.id);
                                 setProjectFilter('all');
                                 setActiveTab('projects');
                               }}
                               title={isEn ? 'View projects owned by this user' : 'Xem danh sách dự án của tài khoản này'}
-                              className={`px-2 py-0.5 rounded-md hover:underline cursor-pointer ${
-                                isLight ? 'text-[#0E7490] hover:bg-[#ECFEFF]' : 'text-[#00CAE0] hover:bg-[#00CAE0]/10'
-                              }`}
+                              className={`px-2 py-0.5 rounded-md ${
+                                canManageProjects ? 'hover:underline cursor-pointer' : 'cursor-default'
+                              } ${isLight ? 'text-[#0E7490] hover:bg-[#ECFEFF]' : 'text-[#00CAE0] hover:bg-[#00CAE0]/10'}`}
                             >
                               {u.projectCount}
                             </button>
@@ -769,52 +896,73 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                             {u.lastActiveAt ? new Date(u.lastActiveAt).toLocaleString('vi-VN') : '—'}
                           </td>
                           <td className="py-3 px-4">
-                            <div className="flex items-center justify-end gap-1.5">
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setResetTarget(u);
-                                  setResetPasswordInput('');
-                                  setResetModalError(null);
-                                }}
-                                title={isEn ? 'Reset Password' : 'Đặt lại mật khẩu'}
-                                className={`px-2 py-1.5 rounded-lg border text-[11px] font-semibold flex items-center gap-1 cursor-pointer transition-colors ${
-                                  isLight
-                                    ? 'bg-[#F8FAFC] hover:bg-[#ECFEFF] border-[#CBD5E1] text-[#0E7490]'
-                                    : 'bg-[#1D2130] hover:bg-[#00CAE0]/15 border-[#2E3449] text-[#00CAE0]'
-                                }`}
-                              >
-                                <KeyRound className="w-3 h-3" />
-                                <span>{isEn ? 'PW' : 'Đặt MK'}</span>
-                              </button>
-                              <button
-                                type="button"
-                                disabled={isUserBusy || isSelfAdmin || (u.sessionCount || 0) === 0}
-                                onClick={() => void handleRevokeSessions(u)}
-                                title={isEn ? 'Sign out user from all devices' : 'Đăng xuất khỏi mọi thiết bị'}
-                                className={`px-2 py-1.5 rounded-lg border text-[11px] font-semibold flex items-center gap-1 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed transition-colors ${
-                                  isLight
-                                    ? 'bg-[#F8FAFC] hover:bg-amber-50 border-[#CBD5E1] text-amber-700'
-                                    : 'bg-[#1D2130] hover:bg-amber-500/15 border-[#2E3449] text-amber-300'
-                                }`}
-                              >
-                                <LogOut className="w-3 h-3" />
-                              </button>
-                              <button
-                                type="button"
-                                disabled={isSelfAdmin || isUserBusy}
-                                onClick={() => {
-                                  setDeleteTarget(u);
-                                  setDeleteModalError(null);
-                                }}
-                                title={isSelfAdmin ? 'Không thể tự xóa tài khoản quản trị đang dùng' : undefined}
-                                className={`px-2 py-1.5 rounded-lg border border-rose-500/40 bg-rose-500/10 hover:bg-rose-500/20 text-[11px] font-semibold flex items-center gap-1 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
-                                  isLight ? 'text-rose-700' : 'text-rose-400'
-                                }`}
-                              >
-                                <Trash2 className="w-3 h-3" />
-                              </button>
-                            </div>
+                            {isProtectedFromActor ? (
+                              <div className="flex justify-end">
+                                <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[10.5px] font-semibold bg-emerald-500/10 text-emerald-400 border border-emerald-500/25">
+                                  <Lock className="w-3 h-3" />
+                                  {isEn ? 'Protected' : 'Đã khóa bảo vệ'}
+                                </span>
+                              </div>
+                            ) : (
+                              <div className="flex items-center justify-end gap-1.5">
+                                {canResetPasswords && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setResetTarget(u);
+                                      setResetPasswordInput('');
+                                      setResetModalError(null);
+                                    }}
+                                    title={isEn ? 'Reset Password' : 'Đặt lại mật khẩu'}
+                                    className={`px-2 py-1.5 rounded-lg border text-[11px] font-semibold flex items-center gap-1 cursor-pointer transition-colors ${
+                                      isLight
+                                        ? 'bg-[#F8FAFC] hover:bg-[#ECFEFF] border-[#CBD5E1] text-[#0E7490]'
+                                        : 'bg-[#1D2130] hover:bg-[#00CAE0]/15 border-[#2E3449] text-[#00CAE0]'
+                                    }`}
+                                  >
+                                    <KeyRound className="w-3 h-3" />
+                                    <span>{isEn ? 'PW' : 'Đặt MK'}</span>
+                                  </button>
+                                )}
+                                {canManageUsers && (
+                                  <button
+                                    type="button"
+                                    disabled={isUserBusy || isSelfAdmin || (u.sessionCount || 0) === 0}
+                                    onClick={() => void handleRevokeSessions(u)}
+                                    title={isEn ? 'Sign out user from all devices' : 'Đăng xuất khỏi mọi thiết bị'}
+                                    className={`px-2 py-1.5 rounded-lg border text-[11px] font-semibold flex items-center gap-1 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed transition-colors ${
+                                      isLight
+                                        ? 'bg-[#F8FAFC] hover:bg-amber-50 border-[#CBD5E1] text-amber-700'
+                                        : 'bg-[#1D2130] hover:bg-amber-500/15 border-[#2E3449] text-amber-300'
+                                    }`}
+                                  >
+                                    <LogOut className="w-3 h-3" />
+                                  </button>
+                                )}
+                                {canDeleteUsers && (
+                                  <button
+                                    type="button"
+                                    disabled={isSelfAdmin || isPrimaryTarget || isUserBusy}
+                                    onClick={() => {
+                                      setDeleteTarget(u);
+                                      setDeleteModalError(null);
+                                    }}
+                                    title={
+                                      isPrimaryTarget || isSelfAdmin
+                                        ? isEn
+                                          ? 'Primary Admin account cannot be deleted'
+                                          : 'Tuyệt đối không thể xóa tài khoản Quản trị viên chính'
+                                        : undefined
+                                    }
+                                    className={`px-2 py-1.5 rounded-lg border border-rose-500/40 bg-rose-500/10 hover:bg-rose-500/20 text-[11px] font-semibold flex items-center gap-1 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+                                      isLight ? 'text-rose-700' : 'text-rose-400'
+                                    }`}
+                                  >
+                                    <Trash2 className="w-3 h-3" />
+                                  </button>
+                                )}
+                              </div>
+                            )}
                           </td>
                         </tr>
                       );
@@ -826,8 +974,24 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
           </div>
         )}
 
-        {/* TAB 2: PROJECTS & MEDIA STORAGE */}
-        {activeTab === 'projects' && (
+        {/* TAB 2: ADMIN ROLES & OWNERSHIP TRANSFER */}
+        {activeTab === 'team' && canAppointAdmins && (
+          <AdminTeamPermissionsPanel
+            themeMode={themeMode}
+            language={language}
+            currentUser={currentUser}
+            access={access}
+            adminRoles={data?.adminRoles || []}
+            pendingActions={data?.pendingActions || []}
+            suggestedUsers={usersList}
+            initialUrlAction={initialUrlAction}
+            onRefresh={() => loadDashboard(true)}
+            onToast={onToast}
+          />
+        )}
+
+        {/* TAB 3: PROJECTS & MEDIA STORAGE */}
+        {activeTab === 'projects' && canManageProjects && (
           <div className={`rounded-2xl border overflow-hidden ${cardSurface}`}>
             <div
               className={`p-4 border-b flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
@@ -981,8 +1145,8 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
           </div>
         )}
 
-        {/* TAB 3: SYSTEM HEALTH & AUDIT LOGS */}
-        {activeTab === 'system' && (
+        {/* TAB 4: SYSTEM HEALTH & AUDIT LOGS */}
+        {activeTab === 'system' && canViewSystem && (
           <div className="space-y-4">
             <div className={`p-4 rounded-2xl border space-y-3 ${cardSurface}`}>
               <div className="flex items-center gap-2 font-bold text-sm">

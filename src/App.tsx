@@ -232,6 +232,9 @@ import {
   GUEST_MAX_LOCAL_PROJECTS,
   saveStudioSetting,
   loadStudioSetting,
+  fetchMyAdminAccess,
+  type AdminAccessInfo,
+  type PendingAdminActionItem,
   StoredProject,
 } from './utils/projectDatabase';
 import { authClient, clearStoredAuthBearerToken, type StudioAuthUser } from './lib/authClient';
@@ -1237,6 +1240,24 @@ export default function App() {
   const [authOtpType, setAuthOtpType] = useState<string>(initialAuthRoute.otpType);
   const [authUrlError, setAuthUrlError] = useState<string>(initialAuthRoute.urlError);
   const [authFocusPassword, setAuthFocusPassword] = useState<boolean>(initialAuthRoute.focusPassword);
+  const [adminUrlAction, setAdminUrlAction] = useState<{
+    acceptInvite?: string;
+    confirmTransfer?: string;
+    side?: 'source' | 'target';
+    otp?: string;
+  } | null>(
+    initialAuthRoute.acceptInvite || initialAuthRoute.confirmTransfer
+      ? {
+          acceptInvite: initialAuthRoute.acceptInvite || undefined,
+          confirmTransfer: initialAuthRoute.confirmTransfer || undefined,
+          side: initialAuthRoute.transferSide || undefined,
+          otp: initialAuthRoute.adminOtp || undefined,
+        }
+      : null
+  );
+  const [adminAccess, setAdminAccess] = useState<AdminAccessInfo | null>(null);
+  const [pendingAdminActionsForMe, setPendingAdminActionsForMe] = useState<PendingAdminActionItem[]>([]);
+  const [isAdminAccessResolved, setIsAdminAccessResolved] = useState<boolean>(false);
   const [authFormEpoch, setAuthFormEpoch] = useState<number>(0);
   const [isCloudSyncingProjects, setIsCloudSyncingProjects] = useState<boolean>(false);
   const [missingMediaClips, setMissingMediaClips] = useState<MissingProjectMediaInfo[]>([]);
@@ -1279,8 +1300,38 @@ export default function App() {
     syncAuthUrlPath(null);
   };
 
+  const isEffectiveAdmin = Boolean(
+    currentAuthUser && (adminAccess !== null ? adminAccess.isAdmin : isAdminAccountEmail(currentAuthUser.email))
+  );
+
+  const refreshLiveAdminAccess = async () => {
+    if (!currentAuthUser?.id) {
+      setAdminAccess(null);
+      setPendingAdminActionsForMe([]);
+      setIsAdminAccessResolved(true);
+      return;
+    }
+    const res = await fetchMyAdminAccess().catch(() => null);
+    if (res?.ok && res.access) {
+      setAdminAccess(res.access);
+      setPendingAdminActionsForMe(res.pendingActionsForMe || []);
+    }
+    setIsAdminAccessResolved(true);
+  };
+
+  useEffect(() => {
+    if (!currentAuthUser?.id) {
+      setAdminAccess(null);
+      setPendingAdminActionsForMe([]);
+      setIsAdminAccessResolved(true);
+      return;
+    }
+    setIsAdminAccessResolved(false);
+    void refreshLiveAdminAccess();
+  }, [currentAuthUser?.id, currentAuthUser?.email]);
+
   const openAdminDashboard = () => {
-    if (!currentAuthUser || !isAdminAccountEmail(currentAuthUser.email)) {
+    if (!currentAuthUser || !isEffectiveAdmin) {
       showToast(
         language === 'en'
           ? 'Restricted: Admin access only.'
@@ -1302,6 +1353,9 @@ export default function App() {
       // Proceed cleanly even if remote signOut request fails
     }
     clearStoredAuthBearerToken();
+    setAdminAccess(null);
+    setPendingAdminActionsForMe([]);
+    setIsAdminAccessResolved(true);
     resetWorkspaceIdentityOnSignOut();
     setAuthFormEpoch((n) => n + 1);
     setIsPlaying(false);
@@ -1350,6 +1404,16 @@ export default function App() {
       setAuthOtpType(parsed.otpType);
       setAuthUrlError(parsed.urlError);
       setAuthFocusPassword(parsed.focusPassword);
+      setAdminUrlAction(
+        parsed.acceptInvite || parsed.confirmTransfer
+          ? {
+              acceptInvite: parsed.acceptInvite || undefined,
+              confirmTransfer: parsed.confirmTransfer || undefined,
+              side: parsed.transferSide || undefined,
+              otp: parsed.adminOtp || undefined,
+            }
+          : null
+      );
       if (parsed.isAdminRoute) {
         setActiveView('admin');
       } else if (activeView === 'admin') {
@@ -1360,16 +1424,17 @@ export default function App() {
     return () => window.removeEventListener('popstate', onPopState);
   }, [activeView]);
 
-  // Strict route guard for /admin (only hophucloihpl@gmail.com)
+  // Strict route guard for /admin (Primary Admin OR Verified Co-Admin)
   useEffect(() => {
     if (activeView !== 'admin' || isAuthPending) return;
-    if (!currentAuthUser || !isAdminAccountEmail(currentAuthUser.email)) {
+    if (currentAuthUser && !isAdminAccessResolved) return;
+    if (!currentAuthUser || !isEffectiveAdmin) {
       setActiveView('home');
       if (typeof window !== 'undefined' && window.history?.replaceState) {
         window.history.replaceState({}, '', '/');
       }
     }
-  }, [activeView, isAuthPending, currentAuthUser?.id, currentAuthUser?.email]);
+  }, [activeView, isAuthPending, isAdminAccessResolved, isEffectiveAdmin, currentAuthUser?.id, currentAuthUser?.email]);
 
   // Sync authenticated userId into projectDatabase & Neon DB
   useEffect(() => {
@@ -8146,6 +8211,7 @@ export default function App() {
           <StudioAuthNavbarControl
             user={currentAuthUser}
             isPending={isAuthPending}
+            isAdminOverride={isEffectiveAdmin}
             themeMode={themeMode}
             language={language}
             compact
@@ -8223,12 +8289,14 @@ export default function App() {
       )}
 
       {/* MAIN BODY (HOME SCREEN LAUNCHER vs ADMIN vs 4-ZONE EDITOR) */}
-      {activeView === 'admin' && currentAuthUser && isAdminAccountEmail(currentAuthUser.email) ? (
+      {activeView === 'admin' && currentAuthUser && isEffectiveAdmin ? (
         <Suspense fallback={null}>
           <AdminDashboardView
             currentUser={currentAuthUser}
             themeMode={themeMode}
             language={language}
+            initialUrlAction={adminUrlAction}
+            onAdminAccessChanged={refreshLiveAdminAccess}
             onBackHome={() => {
               setActiveView('home');
               if (typeof window !== 'undefined' && window.history?.pushState) {
@@ -8245,7 +8313,12 @@ export default function App() {
           autoCloudBackup={autoCloudBackup}
           authUserId={currentAuthUser?.id || null}
           isAuthenticated={Boolean(currentAuthUser)}
-          isAdmin={isAdminAccountEmail(currentAuthUser?.email)}
+          isAdmin={isEffectiveAdmin}
+          adminAccess={adminAccess}
+          pendingAdminActionsForMe={pendingAdminActionsForMe}
+          currentAuthUser={currentAuthUser}
+          initialAdminUrlAction={adminUrlAction}
+          onRefreshAdminAccess={refreshLiveAdminAccess}
           isSyncingProjects={isCloudSyncingProjects || (isAuthPending && !currentAuthUser)}
           onRequireAuth={() => openAuthView('login')}
           onOpenAdmin={openAdminDashboard}
@@ -8253,6 +8326,7 @@ export default function App() {
             <StudioAuthNavbarControl
               user={currentAuthUser}
               isPending={isAuthPending}
+              isAdminOverride={isEffectiveAdmin}
               themeMode={themeMode}
               language={language}
               onOpenAuthView={openAuthView}
@@ -17231,7 +17305,7 @@ export default function App() {
           void refreshStorageStats();
         }}
         isAuthenticated={Boolean(currentAuthUser)}
-        isAdmin={isAdminAccountEmail(currentAuthUser?.email)}
+        isAdmin={isEffectiveAdmin}
         onRequireAuth={() => openAuthView('login')}
         proxyEnabled={proxyEnabled}
         onToggleProxy={(val) => {

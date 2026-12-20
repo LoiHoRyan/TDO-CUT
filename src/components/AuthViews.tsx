@@ -47,6 +47,10 @@ export interface ParsedAuthLocation {
   otpCode: string;
   otpType: string;
   isAdminRoute: boolean;
+  acceptInvite: string;
+  confirmTransfer: string;
+  transferSide: 'source' | 'target' | '';
+  adminOtp: string;
   urlError: string;
   focusPassword: boolean;
 }
@@ -69,6 +73,10 @@ export function parseAuthRouteFromLocation(): ParsedAuthLocation {
       otpCode: '',
       otpType: '',
       isAdminRoute: false,
+      acceptInvite: '',
+      confirmTransfer: '',
+      transferSide: '',
+      adminOtp: '',
       urlError: '',
       focusPassword: false,
     };
@@ -79,17 +87,34 @@ export function parseAuthRouteFromLocation(): ParsedAuthLocation {
   const otpEmail = (params.get('email') || '').trim();
   const otpCode = (params.get('otp') || '').replace(/\D/g, '').slice(0, 6);
   const otpType = (params.get('type') || '').trim();
+  const acceptInvite = (params.get('acceptInvite') || '').trim();
+  const confirmTransfer = (params.get('confirmTransfer') || '').trim();
+  const rawSide = (params.get('side') || '').trim().toLowerCase();
+  const transferSide = rawSide === 'source' ? 'source' : rawSide === 'target' ? 'target' : '';
   const urlError = (params.get('error') || '').trim();
   const focusPassword = (window.location.hash || '').toLowerCase() === '#password';
 
   if (path === '/admin') {
-    return { view: null, resetToken: '', otpEmail: '', otpCode: '', otpType: '', isAdminRoute: true, urlError, focusPassword: false };
+    return {
+      view: null,
+      resetToken: '',
+      otpEmail: '',
+      otpCode: '',
+      otpType: '',
+      isAdminRoute: true,
+      acceptInvite,
+      confirmTransfer,
+      transferSide,
+      adminOtp: otpCode,
+      urlError,
+      focusPassword: false,
+    };
   }
   if (path === '/login' || path === '/sign-in') {
-    return { view: 'login', resetToken: '', otpEmail: '', otpCode: '', otpType: '', isAdminRoute: false, urlError, focusPassword: false };
+    return { view: 'login', resetToken: '', otpEmail: '', otpCode: '', otpType: '', isAdminRoute: false, acceptInvite: '', confirmTransfer: '', transferSide: '', adminOtp: '', urlError, focusPassword: false };
   }
   if (path === '/register' || path === '/sign-up') {
-    return { view: 'register', resetToken: '', otpEmail: '', otpCode: '', otpType: '', isAdminRoute: false, urlError, focusPassword: false };
+    return { view: 'register', resetToken: '', otpEmail: '', otpCode: '', otpType: '', isAdminRoute: false, acceptInvite: '', confirmTransfer: '', transferSide: '', adminOtp: '', urlError, focusPassword: false };
   }
   if (path === '/verify-otp') {
     if (otpType === 'forget-password') {
@@ -100,6 +125,10 @@ export function parseAuthRouteFromLocation(): ParsedAuthLocation {
         otpCode,
         otpType,
         isAdminRoute: false,
+        acceptInvite: '',
+        confirmTransfer: '',
+        transferSide: '',
+        adminOtp: '',
         urlError,
         focusPassword: false,
       };
@@ -111,20 +140,24 @@ export function parseAuthRouteFromLocation(): ParsedAuthLocation {
       otpCode,
       otpType,
       isAdminRoute: false,
+      acceptInvite: '',
+      confirmTransfer: '',
+      transferSide: '',
+      adminOtp: '',
       urlError,
       focusPassword: false,
     };
   }
   if (path === '/forgot-password') {
-    return { view: 'forgot-password', resetToken: '', otpEmail, otpCode, otpType, isAdminRoute: false, urlError, focusPassword: false };
+    return { view: 'forgot-password', resetToken: '', otpEmail, otpCode, otpType, isAdminRoute: false, acceptInvite: '', confirmTransfer: '', transferSide: '', adminOtp: '', urlError, focusPassword: false };
   }
   if (path === '/reset-password') {
-    return { view: 'reset-password', resetToken, otpEmail: '', otpCode: '', otpType: '', isAdminRoute: false, urlError, focusPassword: false };
+    return { view: 'reset-password', resetToken, otpEmail: '', otpCode: '', otpType: '', isAdminRoute: false, acceptInvite: '', confirmTransfer: '', transferSide: '', adminOtp: '', urlError, focusPassword: false };
   }
   if (path === '/profile' || path === '/settings') {
-    return { view: 'profile', resetToken: '', otpEmail: '', otpCode: '', otpType: '', isAdminRoute: false, urlError, focusPassword };
+    return { view: 'profile', resetToken: '', otpEmail: '', otpCode: '', otpType: '', isAdminRoute: false, acceptInvite: '', confirmTransfer: '', transferSide: '', adminOtp: '', urlError, focusPassword };
   }
-  return { view: null, resetToken: '', otpEmail: '', otpCode: '', otpType: '', isAdminRoute: false, urlError: '', focusPassword: false };
+  return { view: null, resetToken: '', otpEmail: '', otpCode: '', otpType: '', isAdminRoute: false, acceptInvite, confirmTransfer, transferSide, adminOtp: otpCode, urlError, focusPassword: false };
 }
 
 export function syncAuthUrlPath(view: AuthViewMode | null, focusPassword: boolean = false): void {
@@ -165,6 +198,7 @@ export function syncAuthUrlPath(view: AuthViewMode | null, focusPassword: boolea
 export interface StudioAuthNavbarControlProps {
   user: StudioAuthUser | null;
   isPending?: boolean;
+  isAdminOverride?: boolean;
   themeMode: StudioThemeMode;
   language: AppLanguage;
   compact?: boolean;
@@ -176,6 +210,7 @@ export interface StudioAuthNavbarControlProps {
 export const StudioAuthNavbarControl: React.FC<StudioAuthNavbarControlProps> = ({
   user,
   isPending,
+  isAdminOverride,
   themeMode,
   language,
   compact = false,
@@ -328,7 +363,7 @@ export const StudioAuthNavbarControl: React.FC<StudioAuthNavbarControlProps> = (
               <span>{isEn ? 'Change Password' : 'Đổi mật khẩu'}</span>
             </button>
 
-            {isAdminAccountEmail(user.email) && onOpenAdmin && (
+            {(isAdminOverride !== undefined ? isAdminOverride : isAdminAccountEmail(user.email)) && onOpenAdmin && (
               <button
                 type="button"
                 role="menuitem"

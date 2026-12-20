@@ -3,8 +3,61 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { createHmac, randomBytes, randomInt, timingSafeEqual } from 'node:crypto';
 import pg from 'pg';
 import type { Pool as PoolInstance, PoolConfig } from 'pg';
+
+export const ALL_ADMIN_PERMISSIONS = [
+  'view_users',
+  'manage_users',
+  'reset_passwords',
+  'delete_users',
+  'manage_projects',
+  'view_system',
+  'appoint_admins',
+] as const;
+
+export type AdminPermissionKey = (typeof ALL_ADMIN_PERMISSIONS)[number];
+export type AdminRoleKind = 'primary' | 'co_admin';
+
+export interface AdminAccessContext {
+  isAdmin: boolean;
+  isPrimaryAdmin: boolean;
+  role: AdminRoleKind | null;
+  permissions: AdminPermissionKey[];
+  ownerEmail: string;
+  ownerUserId: string | null;
+}
+
+export interface DbAdminRoleRow {
+  userId: string;
+  email: string;
+  name: string;
+  image: string | null;
+  role: AdminRoleKind;
+  permissions: AdminPermissionKey[];
+  appointedByUserId: string | null;
+  appointedByEmail: string | null;
+  verifiedAt: string;
+  updatedAt: string;
+}
+
+export interface DbPendingAdminAction {
+  id: string;
+  actionType: 'co_admin_invite' | 'primary_transfer';
+  status: 'pending' | 'completed' | 'cancelled';
+  fromUserId: string;
+  fromEmail: string;
+  targetUserId: string;
+  targetEmail: string;
+  targetName: string | null;
+  permissions: AdminPermissionKey[];
+  keepOldAsCoAdmin: boolean;
+  sourceConfirmed: boolean;
+  targetConfirmed: boolean;
+  expiresAt: string;
+  createdAt: string;
+}
 
 const { Pool } = pg;
 
@@ -45,6 +98,8 @@ export interface DbAdminUserRow {
   storageBytes?: number;
   lastActiveAt?: string | null;
   createdAt: string;
+  adminRole?: AdminRoleKind | null;
+  adminPermissions?: AdminPermissionKey[];
 }
 
 export interface DbAdminProjectRow {
@@ -81,6 +136,10 @@ export interface DbFullAdminDashboard {
   users: DbAdminUserRow[];
   projects: DbAdminProjectRow[];
   recentAuditLogs: DbAuditLogRecord[];
+  primaryOwnerEmail: string;
+  primaryOwnerUserId: string | null;
+  adminRoles: DbAdminRoleRow[];
+  pendingActions: DbPendingAdminAction[];
 }
 
 export interface DbSnapshotRecord {
@@ -437,6 +496,36 @@ CREATE TABLE IF NOT EXISTS project_asset_chunks (
   PRIMARY KEY (project_id, storage_key, chunk_index)
 );
 CREATE INDEX IF NOT EXISTS idx_project_asset_chunks_pid_key ON project_asset_chunks (project_id, storage_key);
+CREATE TABLE IF NOT EXISTS admin_roles (
+  user_id TEXT PRIMARY KEY REFERENCES "user"(id) ON DELETE CASCADE,
+  role VARCHAR(32) NOT NULL DEFAULT 'co_admin',
+  permissions JSONB NOT NULL DEFAULT '[]'::jsonb,
+  appointed_by_user_id TEXT,
+  appointed_by_email TEXT,
+  verified_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE TABLE IF NOT EXISTS admin_pending_actions (
+  id VARCHAR(128) PRIMARY KEY,
+  action_type VARCHAR(32) NOT NULL,
+  status VARCHAR(24) NOT NULL DEFAULT 'pending',
+  from_user_id TEXT NOT NULL,
+  from_email TEXT NOT NULL,
+  target_user_id TEXT NOT NULL,
+  target_email TEXT NOT NULL,
+  permissions JSONB NOT NULL DEFAULT '[]'::jsonb,
+  keep_old_as_co_admin BOOLEAN NOT NULL DEFAULT TRUE,
+  source_otp_hash TEXT,
+  target_otp_hash TEXT NOT NULL,
+  source_confirmed BOOLEAN NOT NULL DEFAULT FALSE,
+  target_confirmed BOOLEAN NOT NULL DEFAULT FALSE,
+  expires_at TIMESTAMPTZ NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_admin_pending_target ON admin_pending_actions (LOWER(target_email), status);
+CREATE INDEX IF NOT EXISTS idx_admin_pending_from ON admin_pending_actions (LOWER(from_email), status);
 `;
 
 /**
@@ -1497,9 +1586,327 @@ export async function getUserAccountProvidersFromDb(userId: string): Promise<{
   };
 }
 
-export async function getAdminDashboardFromDb(): Promise<DbFullAdminDashboard> {
+export function normalizeAdminPermissions(raw: unknown): AdminPermissionKey[] {
+  if (!Array.isArray(raw)) return [];
+  const allowed = new Set<string>(ALL_ADMIN_PERMISSIONS);
+  const out = new Set<AdminPermissionKey>();
+  for (const item of raw) {
+    const k = String(item || '').trim();
+    if (allowed.has(k)) {
+      out.add(k as AdminPermissionKey);
+    }
+  }
+  return Array.from(out);
+}
+
+export function hasAdminPermission(
+  access: AdminAccessContext | null | undefined,
+  permission: AdminPermissionKey
+): boolean {
+  if (!access || !access.isAdmin) return false;
+  if (access.isPrimaryAdmin || access.role === 'primary') return true;
+  return access.permissions.includes(permission);
+}
+
+function resolveOtpHmacSecret(): string {
+  return (
+    process.env.BETTER_AUTH_SECRET ||
+    process.env.ADMIN_OTP_SECRET ||
+    'tdocut-admin-otp-fallback-key'
+  ).trim();
+}
+
+export function generate6DigitAdminOtp(): string {
+  return String(randomInt(100000, 1000000));
+}
+
+export function hashAdminActionOtp(actionId: string, otp: string): string {
+  return createHmac('sha256', resolveOtpHmacSecret())
+    .update(`${actionId}:${String(otp || '').trim()}`)
+    .digest('hex');
+}
+
+export function verifyAdminActionOtpHash(actionId: string, otp: string, storedHash: string): boolean {
+  const cleanOtp = String(otp || '').trim();
+  const cleanHash = String(storedHash || '').trim();
+  if (!cleanOtp || !cleanHash || cleanOtp.length !== 6) return false;
+  const candidate = hashAdminActionOtp(actionId, cleanOtp);
+  const a = Buffer.from(candidate, 'utf8');
+  const b = Buffer.from(cleanHash, 'utf8');
+  if (a.length !== b.length) return false;
+  return timingSafeEqual(a, b);
+}
+
+const PRIMARY_OWNER_SETTING_KEY = 'tdocut_primary_owner';
+
+export async function getPrimaryAdminIdentityFromDb(
+  defaultOwnerEmail: string
+): Promise<{ email: string; userId: string | null }> {
+  const fallbackEmail = String(defaultOwnerEmail || '').trim().toLowerCase();
+  const { configured } = resolveDatabaseConnectionInfo();
+  if (!configured) {
+    return { email: fallbackEmail, userId: null };
+  }
   const p = await ensureDbReady();
-  const [usersRes, totalProjRes, projectsRes, storageRes, auditsRes] = await Promise.all([
+  let ownerEmail = fallbackEmail;
+  let ownerUserId: string | null = null;
+  try {
+    const settingRes = await p.query(
+      `SELECT value FROM app_settings WHERE key = $1 LIMIT 1`,
+      [PRIMARY_OWNER_SETTING_KEY]
+    );
+    const val = settingRes.rows[0]?.value;
+    if (val && typeof val === 'object' && typeof val.email === 'string' && val.email.trim()) {
+      ownerEmail = val.email.trim().toLowerCase();
+      if (typeof val.userId === 'string' && val.userId.trim()) {
+        ownerUserId = val.userId.trim();
+      }
+    }
+  } catch {
+    // fallback safely
+  }
+  if (!ownerUserId && ownerEmail) {
+    const userRes = await p.query(
+      `SELECT id FROM "user" WHERE LOWER(email) = $1 LIMIT 1`,
+      [ownerEmail]
+    );
+    if (userRes.rows[0]?.id) {
+      ownerUserId = String(userRes.rows[0].id);
+    }
+  }
+  return { email: ownerEmail, userId: ownerUserId };
+}
+
+export async function resolveAdminAccessFromDb(
+  userId: string,
+  email: string | null | undefined,
+  defaultOwnerEmail: string
+): Promise<AdminAccessContext> {
+  const cleanUid = String(userId || '').trim();
+  const cleanEmail = String(email || '').trim().toLowerCase();
+  const owner = await getPrimaryAdminIdentityFromDb(defaultOwnerEmail);
+  const isPrimary =
+    Boolean(owner.email && cleanEmail === owner.email) ||
+    Boolean(owner.userId && cleanUid && cleanUid === owner.userId);
+
+  if (isPrimary) {
+    return {
+      isAdmin: true,
+      isPrimaryAdmin: true,
+      role: 'primary',
+      permissions: [...ALL_ADMIN_PERMISSIONS],
+      ownerEmail: owner.email,
+      ownerUserId: owner.userId || cleanUid || null,
+    };
+  }
+
+  const { configured } = resolveDatabaseConnectionInfo();
+  if (!configured || !cleanUid) {
+    return {
+      isAdmin: false,
+      isPrimaryAdmin: false,
+      role: null,
+      permissions: [],
+      ownerEmail: owner.email,
+      ownerUserId: owner.userId,
+    };
+  }
+
+  const p = await ensureDbReady();
+  const roleRes = await p.query(
+    `SELECT role, permissions FROM admin_roles WHERE user_id = $1 LIMIT 1`,
+    [cleanUid]
+  );
+  if (roleRes.rows.length === 0) {
+    return {
+      isAdmin: false,
+      isPrimaryAdmin: false,
+      role: null,
+      permissions: [],
+      ownerEmail: owner.email,
+      ownerUserId: owner.userId,
+    };
+  }
+  const perms = normalizeAdminPermissions(roleRes.rows[0].permissions);
+  if (perms.length === 0) {
+    return {
+      isAdmin: false,
+      isPrimaryAdmin: false,
+      role: null,
+      permissions: [],
+      ownerEmail: owner.email,
+      ownerUserId: owner.userId,
+    };
+  }
+  return {
+    isAdmin: true,
+    isPrimaryAdmin: false,
+    role: 'co_admin',
+    permissions: perms,
+    ownerEmail: owner.email,
+    ownerUserId: owner.userId,
+  };
+}
+
+export async function listAdminRolesFromDb(defaultOwnerEmail: string): Promise<DbAdminRoleRow[]> {
+  const p = await ensureDbReady();
+  const owner = await getPrimaryAdminIdentityFromDb(defaultOwnerEmail);
+  const [ownerUserRes, rolesRes] = await Promise.all([
+    owner.email
+      ? p.query(
+          `SELECT id, name, email, image, "createdAt" FROM "user" WHERE LOWER(email) = $1 LIMIT 1`,
+          [owner.email]
+        )
+      : Promise.resolve({ rows: [] as any[] }),
+    p.query(
+      `
+      SELECT
+        ar.user_id AS "userId",
+        u.email,
+        u.name,
+        u.image,
+        ar.role,
+        ar.permissions,
+        ar.appointed_by_user_id AS "appointedByUserId",
+        ar.appointed_by_email AS "appointedByEmail",
+        ar.verified_at AS "verifiedAt",
+        ar.updated_at AS "updatedAt"
+      FROM admin_roles ar
+      INNER JOIN "user" u ON u.id = ar.user_id
+      ORDER BY CASE WHEN ar.role = 'primary' THEN 0 ELSE 1 END, ar.verified_at DESC;
+      `
+    ),
+  ]);
+
+  const rows: DbAdminRoleRow[] = [];
+  const seen = new Set<string>();
+  const ownerRow = ownerUserRes.rows[0];
+  if (ownerRow) {
+    seen.add(String(ownerRow.id));
+    rows.push({
+      userId: String(ownerRow.id),
+      email: String(ownerRow.email),
+      name: String(ownerRow.name || 'Primary Admin'),
+      image: ownerRow.image ? String(ownerRow.image) : null,
+      role: 'primary',
+      permissions: [...ALL_ADMIN_PERMISSIONS],
+      appointedByUserId: null,
+      appointedByEmail: null,
+      verifiedAt: new Date(ownerRow.createdAt || Date.now()).toISOString(),
+      updatedAt: new Date().toISOString(),
+    });
+  }
+
+  for (const r of rolesRes.rows) {
+    const uid = String(r.userId);
+    const emailLower = String(r.email || '').trim().toLowerCase();
+    if (seen.has(uid) || (owner.email && emailLower === owner.email)) continue;
+    seen.add(uid);
+    rows.push({
+      userId: uid,
+      email: String(r.email),
+      name: String(r.name || 'Co-Admin'),
+      image: r.image ? String(r.image) : null,
+      role: 'co_admin',
+      permissions: normalizeAdminPermissions(r.permissions),
+      appointedByUserId: r.appointedByUserId ? String(r.appointedByUserId) : null,
+      appointedByEmail: r.appointedByEmail ? String(r.appointedByEmail) : null,
+      verifiedAt: new Date(r.verifiedAt).toISOString(),
+      updatedAt: new Date(r.updatedAt).toISOString(),
+    });
+  }
+  return rows;
+}
+
+function mapPendingAdminRow(r: any): DbPendingAdminAction {
+  return {
+    id: String(r.id),
+    actionType: r.actionType === 'primary_transfer' ? 'primary_transfer' : 'co_admin_invite',
+    status: r.status === 'completed' ? 'completed' : r.status === 'cancelled' ? 'cancelled' : 'pending',
+    fromUserId: String(r.fromUserId || ''),
+    fromEmail: String(r.fromEmail || ''),
+    targetUserId: String(r.targetUserId || ''),
+    targetEmail: String(r.targetEmail || ''),
+    targetName: r.targetName ? String(r.targetName) : null,
+    permissions: normalizeAdminPermissions(r.permissions),
+    keepOldAsCoAdmin: Boolean(r.keepOldAsCoAdmin),
+    sourceConfirmed: Boolean(r.sourceConfirmed),
+    targetConfirmed: Boolean(r.targetConfirmed),
+    expiresAt: new Date(r.expiresAt).toISOString(),
+    createdAt: new Date(r.createdAt).toISOString(),
+  };
+}
+
+export async function listPendingAdminActionsFromDb(): Promise<DbPendingAdminAction[]> {
+  const p = await ensureDbReady();
+  const res = await p.query(
+    `
+    SELECT
+      apa.id,
+      apa.action_type AS "actionType",
+      apa.status,
+      apa.from_user_id AS "fromUserId",
+      apa.from_email AS "fromEmail",
+      apa.target_user_id AS "targetUserId",
+      apa.target_email AS "targetEmail",
+      u.name AS "targetName",
+      apa.permissions,
+      apa.keep_old_as_co_admin AS "keepOldAsCoAdmin",
+      apa.source_confirmed AS "sourceConfirmed",
+      apa.target_confirmed AS "targetConfirmed",
+      apa.expires_at AS "expiresAt",
+      apa.created_at AS "createdAt"
+    FROM admin_pending_actions apa
+    LEFT JOIN "user" u ON u.id = apa.target_user_id
+    WHERE apa.status = 'pending' AND apa.expires_at > NOW()
+    ORDER BY apa.created_at DESC
+    LIMIT 50;
+    `
+  );
+  return res.rows.map(mapPendingAdminRow);
+}
+
+export async function getPendingAdminActionsForUserEmailFromDb(
+  email: string
+): Promise<DbPendingAdminAction[]> {
+  const cleanEmail = String(email || '').trim().toLowerCase();
+  if (!cleanEmail) return [];
+  const { configured } = resolveDatabaseConnectionInfo();
+  if (!configured) return [];
+  const p = await ensureDbReady();
+  const res = await p.query(
+    `
+    SELECT
+      apa.id,
+      apa.action_type AS "actionType",
+      apa.status,
+      apa.from_user_id AS "fromUserId",
+      apa.from_email AS "fromEmail",
+      apa.target_user_id AS "targetUserId",
+      apa.target_email AS "targetEmail",
+      u.name AS "targetName",
+      apa.permissions,
+      apa.keep_old_as_co_admin AS "keepOldAsCoAdmin",
+      apa.source_confirmed AS "sourceConfirmed",
+      apa.target_confirmed AS "targetConfirmed",
+      apa.expires_at AS "expiresAt",
+      apa.created_at AS "createdAt"
+    FROM admin_pending_actions apa
+    LEFT JOIN "user" u ON u.id = apa.target_user_id
+    WHERE apa.status = 'pending'
+      AND apa.expires_at > NOW()
+      AND (LOWER(apa.target_email) = $1 OR LOWER(apa.from_email) = $1)
+    ORDER BY apa.created_at DESC;
+    `,
+    [cleanEmail]
+  );
+  return res.rows.map(mapPendingAdminRow);
+}
+
+export async function getAdminDashboardFromDb(defaultOwnerEmail: string = ''): Promise<DbFullAdminDashboard> {
+  const p = await ensureDbReady();
+  const owner = await getPrimaryAdminIdentityFromDb(defaultOwnerEmail);
+  const [usersRes, totalProjRes, projectsRes, storageRes, auditsRes, adminRoles, pendingActions] = await Promise.all([
     p.query(`
       WITH acct_agg AS (
         SELECT
@@ -1627,23 +2034,38 @@ export async function getAdminDashboardFromDb(): Promise<DbFullAdminDashboard> {
       ORDER BY created_at DESC
       LIMIT 30;
     `),
+    listAdminRolesFromDb(defaultOwnerEmail),
+    listPendingAdminActionsFromDb(),
   ]);
 
-  const users: DbAdminUserRow[] = usersRes.rows.map((r) => ({
-    id: String(r.id),
-    name: String(r.name || 'Creator'),
-    email: String(r.email || ''),
-    emailVerified: Boolean(r.emailVerified),
-    image: r.image ? String(r.image) : null,
-    providers: Array.isArray(r.providers) ? r.providers.map((x: unknown) => String(x)) : [],
-    hasPassword: Boolean(r.hasPassword),
-    projectCount: Number(r.projectCount || 0),
-    trashCount: Number(r.trashCount || 0),
-    sessionCount: Number(r.sessionCount || 0),
-    storageBytes: Number(r.storageBytes || 0),
-    lastActiveAt: r.lastActiveAt ? new Date(r.lastActiveAt).toISOString() : null,
-    createdAt: new Date(r.createdAt).toISOString(),
-  }));
+  const roleByUserId = new Map(adminRoles.map((r) => [r.userId, r]));
+
+  const users: DbAdminUserRow[] = usersRes.rows.map((r) => {
+    const uid = String(r.id);
+    const emailStr = String(r.email || '');
+    const matchedRole =
+      roleByUserId.get(uid) ||
+      (owner.email && emailStr.trim().toLowerCase() === owner.email
+        ? { role: 'primary' as AdminRoleKind, permissions: [...ALL_ADMIN_PERMISSIONS] }
+        : undefined);
+    return {
+      id: uid,
+      name: String(r.name || 'Creator'),
+      email: emailStr,
+      emailVerified: Boolean(r.emailVerified),
+      image: r.image ? String(r.image) : null,
+      providers: Array.isArray(r.providers) ? r.providers.map((x: unknown) => String(x)) : [],
+      hasPassword: Boolean(r.hasPassword),
+      projectCount: Number(r.projectCount || 0),
+      trashCount: Number(r.trashCount || 0),
+      sessionCount: Number(r.sessionCount || 0),
+      storageBytes: Number(r.storageBytes || 0),
+      lastActiveAt: r.lastActiveAt ? new Date(r.lastActiveAt).toISOString() : null,
+      createdAt: new Date(r.createdAt).toISOString(),
+      adminRole: matchedRole ? matchedRole.role : null,
+      adminPermissions: matchedRole ? matchedRole.permissions : [],
+    };
+  });
 
   const projects: DbAdminProjectRow[] = projectsRes.rows.map((r) => ({
     id: String(r.id),
@@ -1705,16 +2127,45 @@ export async function getAdminDashboardFromDb(): Promise<DbFullAdminDashboard> {
     users,
     projects,
     recentAuditLogs,
+    primaryOwnerEmail: owner.email,
+    primaryOwnerUserId: owner.userId,
+    adminRoles,
+    pendingActions,
   };
+}
+
+async function assertTargetNotProtectedPrimary(
+  targetUserId: string,
+  defaultOwnerEmail: string,
+  actorUserId?: string
+): Promise<{ targetEmail: string; isPrimary: boolean }> {
+  const p = await ensureDbReady();
+  const owner = await getPrimaryAdminIdentityFromDb(defaultOwnerEmail);
+  const res = await p.query(`SELECT id, email FROM "user" WHERE id = $1 LIMIT 1`, [targetUserId]);
+  if (res.rows.length === 0) {
+    throw new Error('Không tìm thấy tài khoản người dùng.');
+  }
+  const targetEmail = String(res.rows[0].email || '').trim().toLowerCase();
+  const isPrimary =
+    (owner.userId && targetUserId === owner.userId) ||
+    Boolean(owner.email && targetEmail === owner.email);
+  if (isPrimary && (!actorUserId || actorUserId !== targetUserId)) {
+    throw new Error('Forbidden: Không thể tác động lên tài khoản Quản trị viên chính.');
+  }
+  return { targetEmail, isPrimary };
 }
 
 export async function adminToggleVerifyUserInDb(
   targetUserId: string,
-  verified: boolean
+  verified: boolean,
+  options?: { defaultOwnerEmail?: string; actorIsPrimary?: boolean }
 ): Promise<{ updated: boolean; emailVerified: boolean }> {
   const p = await ensureDbReady();
   const cleanUid = String(targetUserId || '').trim();
   if (!cleanUid) throw new Error('Missing user id');
+  if (options?.defaultOwnerEmail && !options.actorIsPrimary) {
+    await assertTargetNotProtectedPrimary(cleanUid, options.defaultOwnerEmail);
+  }
   const res = await p.query(
     `UPDATE "user" SET "emailVerified" = $2, "updatedAt" = NOW() WHERE id = $1 RETURNING "emailVerified"`,
     [cleanUid, Boolean(verified)]
@@ -1724,11 +2175,15 @@ export async function adminToggleVerifyUserInDb(
 }
 
 export async function adminRevokeUserSessionsInDb(
-  targetUserId: string
+  targetUserId: string,
+  options?: { defaultOwnerEmail?: string; actorIsPrimary?: boolean }
 ): Promise<{ revokedCount: number }> {
   const p = await ensureDbReady();
   const cleanUid = String(targetUserId || '').trim();
   if (!cleanUid) throw new Error('Missing user id');
+  if (options?.defaultOwnerEmail && !options.actorIsPrimary) {
+    await assertTargetNotProtectedPrimary(cleanUid, options.defaultOwnerEmail);
+  }
   const res = await p.query(`DELETE FROM "session" WHERE "userId" = $1`, [cleanUid]);
   return { revokedCount: res.rowCount ?? 0 };
 }
@@ -1761,15 +2216,25 @@ export async function purgeAdminStaleProjectsInDb(): Promise<{ deletedCount: num
 
 export async function adminResetUserPasswordInDb(
   targetUserId: string,
-  hashedPassword: string
+  hashedPassword: string,
+  options?: { defaultOwnerEmail?: string; actorIsPrimary?: boolean }
 ): Promise<{ updated: boolean }> {
   const p = await ensureDbReady();
   const cleanUid = String(targetUserId || '').trim();
   if (!cleanUid) throw new Error('Missing user id');
 
-  const userCheck = await p.query(`SELECT id FROM "user" WHERE id = $1`, [cleanUid]);
+  const owner = options?.defaultOwnerEmail
+    ? await getPrimaryAdminIdentityFromDb(options.defaultOwnerEmail)
+    : null;
+  const userCheck = await p.query(`SELECT id, email FROM "user" WHERE id = $1`, [cleanUid]);
   if (userCheck.rows.length === 0) {
     return { updated: false };
+  }
+  if (owner && !options?.actorIsPrimary) {
+    const emailLower = String(userCheck.rows[0].email || '').trim().toLowerCase();
+    if ((owner.userId && cleanUid === owner.userId) || (owner.email && emailLower === owner.email)) {
+      throw new Error('Forbidden: Co-Admin không có quyền đổi mật khẩu tài khoản Quản trị viên chính.');
+    }
   }
 
   const credCheck = await p.query(
@@ -1795,7 +2260,10 @@ export async function adminResetUserPasswordInDb(
   return { updated: true };
 }
 
-export async function adminDeleteUserInDb(targetUserId: string): Promise<{ deleted: boolean }> {
+export async function adminDeleteUserInDb(
+  targetUserId: string,
+  options?: { defaultOwnerEmail?: string }
+): Promise<{ deleted: boolean }> {
   const p = await ensureDbReady();
   const cleanUid = String(targetUserId || '').trim();
   if (!cleanUid) throw new Error('Missing user id');
@@ -1805,6 +2273,12 @@ export async function adminDeleteUserInDb(targetUserId: string): Promise<{ delet
     return { deleted: false };
   }
   const targetEmail = String(userRes.rows[0].email || '').trim().toLowerCase();
+  if (options?.defaultOwnerEmail) {
+    const owner = await getPrimaryAdminIdentityFromDb(options.defaultOwnerEmail);
+    if ((owner.userId && cleanUid === owner.userId) || (owner.email && targetEmail === owner.email)) {
+      throw new Error('Forbidden: Tuyệt đối không thể xóa tài khoản Quản trị viên chính.');
+    }
+  }
 
   const client = await p.connect();
   try {
@@ -1837,6 +2311,584 @@ export async function adminDeleteUserInDb(targetUserId: string): Promise<{ delet
     client.release();
   }
   return { deleted: true };
+}
+
+export async function createCoAdminInviteInDb(params: {
+  fromUserId: string;
+  fromEmail: string;
+  actorPermissions: AdminPermissionKey[];
+  actorIsPrimary: boolean;
+  targetEmail: string;
+  requestedPermissions: AdminPermissionKey[];
+  defaultOwnerEmail: string;
+}): Promise<{ action: DbPendingAdminAction; otp: string; targetName: string }> {
+  const p = await ensureDbReady();
+  const cleanTargetEmail = String(params.targetEmail || '').trim().toLowerCase();
+  const cleanFromEmail = String(params.fromEmail || '').trim().toLowerCase();
+  if (!cleanTargetEmail) throw new Error('Vui lòng nhập email tài khoản cần bổ nhiệm.');
+
+  const owner = await getPrimaryAdminIdentityFromDb(params.defaultOwnerEmail);
+  if (owner.email && cleanTargetEmail === owner.email) {
+    throw new Error('Tài khoản này đã là Quản trị viên chính.');
+  }
+
+  const targetRes = await p.query(
+    `SELECT id, name, email FROM "user" WHERE LOWER(email) = $1 LIMIT 1`,
+    [cleanTargetEmail]
+  );
+  if (targetRes.rows.length === 0) {
+    throw new Error(`Không tìm thấy tài khoản "${cleanTargetEmail}" trong hệ thống TDOCUT. Người được bổ nhiệm cần đăng ký tài khoản trước.`);
+  }
+  const targetUser = targetRes.rows[0];
+  const targetUserId = String(targetUser.id);
+  const targetName = String(targetUser.name || cleanTargetEmail);
+
+  const rawRequested = normalizeAdminPermissions(params.requestedPermissions);
+  // Co-Admin appointer can only delegate permissions they themselves hold
+  const grantedPermissions = params.actorIsPrimary
+    ? rawRequested
+    : rawRequested.filter((perm) => params.actorPermissions.includes(perm));
+
+  if (grantedPermissions.length === 0) {
+    throw new Error('Vui lòng chọn ít nhất 1 quyền hợp lệ mà bạn được phép ủy quyền.');
+  }
+
+  const actionId = `adm_inv_${Date.now().toString(36)}_${randomBytes(5).toString('hex')}`;
+  const otp = generate6DigitAdminOtp();
+  const otpHash = hashAdminActionOtp(actionId, otp);
+
+  const client = await p.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query(
+      `UPDATE admin_pending_actions
+       SET status = 'cancelled', updated_at = NOW()
+       WHERE action_type = 'co_admin_invite'
+         AND status = 'pending'
+         AND LOWER(target_email) = $1`,
+      [cleanTargetEmail]
+    );
+    const ins = await client.query(
+      `INSERT INTO admin_pending_actions (
+         id, action_type, status, from_user_id, from_email, target_user_id, target_email,
+         permissions, keep_old_as_co_admin, source_otp_hash, target_otp_hash,
+         source_confirmed, target_confirmed, expires_at, created_at, updated_at
+       ) VALUES (
+         $1, 'co_admin_invite', 'pending', $2, $3, $4, $5,
+         $6::jsonb, TRUE, NULL, $7,
+         TRUE, FALSE, NOW() + INTERVAL '24 hours', NOW(), NOW()
+       )
+       RETURNING
+         id, action_type AS "actionType", status, from_user_id AS "fromUserId", from_email AS "fromEmail",
+         target_user_id AS "targetUserId", target_email AS "targetEmail", permissions,
+         keep_old_as_co_admin AS "keepOldAsCoAdmin", source_confirmed AS "sourceConfirmed",
+         target_confirmed AS "targetConfirmed", expires_at AS "expiresAt", created_at AS "createdAt"`,
+      [
+        actionId,
+        params.fromUserId,
+        cleanFromEmail,
+        targetUserId,
+        cleanTargetEmail,
+        JSON.stringify(grantedPermissions),
+        otpHash,
+      ]
+    );
+    await client.query('COMMIT');
+    return {
+      action: mapPendingAdminRow({ ...ins.rows[0], targetName }),
+      otp,
+      targetName,
+    };
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
+export async function verifyCoAdminOtpInDb(params: {
+  actionId?: string;
+  targetEmail?: string;
+  otp: string;
+  actorUserId: string;
+  actorEmail: string;
+  actorIsPrimary: boolean;
+  defaultOwnerEmail: string;
+}): Promise<{ activated: boolean; role: DbAdminRoleRow }> {
+  const p = await ensureDbReady();
+  const cleanOtp = String(params.otp || '').trim();
+  const cleanActionId = String(params.actionId || '').trim();
+  const cleanActorEmail = String(params.actorEmail || '').trim().toLowerCase();
+  const cleanTargetEmail = String(params.targetEmail || cleanActorEmail).trim().toLowerCase();
+
+  if (!/^\d{6}$/.test(cleanOtp)) {
+    throw new Error('Mã OTP xác thực phải gồm đúng 6 chữ số.');
+  }
+
+  const res = cleanActionId
+    ? await p.query(
+        `SELECT * FROM admin_pending_actions WHERE id = $1 AND action_type = 'co_admin_invite' LIMIT 1`,
+        [cleanActionId]
+      )
+    : await p.query(
+        `SELECT * FROM admin_pending_actions
+         WHERE action_type = 'co_admin_invite' AND status = 'pending' AND LOWER(target_email) = $1
+         ORDER BY created_at DESC LIMIT 1`,
+        [cleanTargetEmail]
+      );
+
+  if (res.rows.length === 0) {
+    throw new Error('Không tìm thấy lời mời bổ nhiệm Admin đang chờ xác thực.');
+  }
+  const row = res.rows[0];
+  if (row.status !== 'pending') {
+    throw new Error('Lời mời bổ nhiệm này đã được xử lý hoặc đã bị hủy.');
+  }
+  if (new Date(row.expires_at).getTime() <= Date.now()) {
+    throw new Error('Mã OTP bổ nhiệm đã hết hạn. Vui lòng yêu cầu gửi lại mã mới.');
+  }
+
+  const isTargetCaller = cleanActorEmail === String(row.target_email || '').trim().toLowerCase();
+  const isInviterCaller =
+    params.actorUserId === String(row.from_user_id) ||
+    params.actorIsPrimary;
+  if (!isTargetCaller && !isInviterCaller) {
+    throw new Error('Forbidden: Bạn không thuộc đối tượng của lời mời bổ nhiệm này.');
+  }
+
+  if (!verifyAdminActionOtpHash(String(row.id), cleanOtp, String(row.target_otp_hash || ''))) {
+    throw new Error('Mã OTP 6 chữ số không chính xác. Vui lòng kiểm tra lại hộp thư email của tài khoản được bổ nhiệm.');
+  }
+
+  const permissions = normalizeAdminPermissions(row.permissions);
+  const client = await p.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query(
+      `INSERT INTO admin_roles (
+         user_id, role, permissions, appointed_by_user_id, appointed_by_email, verified_at, created_at, updated_at
+       ) VALUES ($1, 'co_admin', $2::jsonb, $3, $4, NOW(), NOW(), NOW())
+       ON CONFLICT (user_id) DO UPDATE SET
+         role = CASE WHEN admin_roles.role = 'primary' THEN 'primary' ELSE 'co_admin' END,
+         permissions = EXCLUDED.permissions,
+         appointed_by_user_id = EXCLUDED.appointed_by_user_id,
+         appointed_by_email = EXCLUDED.appointed_by_email,
+         verified_at = NOW(),
+         updated_at = NOW()`,
+      [row.target_user_id, JSON.stringify(permissions), row.from_user_id, row.from_email]
+    );
+    await client.query(
+      `UPDATE admin_pending_actions
+       SET status = 'completed', target_confirmed = TRUE, updated_at = NOW()
+       WHERE id = $1`,
+      [row.id]
+    );
+    await client.query('COMMIT');
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw err;
+  } finally {
+    client.release();
+  }
+
+  const roles = await listAdminRolesFromDb(params.defaultOwnerEmail);
+  const found = roles.find((r) => r.userId === String(row.target_user_id));
+  return {
+    activated: true,
+    role: found || {
+      userId: String(row.target_user_id),
+      email: String(row.target_email),
+      name: String(row.target_email),
+      image: null,
+      role: 'co_admin',
+      permissions,
+      appointedByUserId: String(row.from_user_id),
+      appointedByEmail: String(row.from_email),
+      verifiedAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    },
+  };
+}
+
+export async function updateCoAdminPermissionsInDb(params: {
+  actorUserId: string;
+  actorIsPrimary: boolean;
+  actorPermissions: AdminPermissionKey[];
+  targetUserId: string;
+  nextPermissions: AdminPermissionKey[];
+  defaultOwnerEmail: string;
+}): Promise<{ updated: boolean; permissions: AdminPermissionKey[] }> {
+  const p = await ensureDbReady();
+  const cleanTargetId = String(params.targetUserId || '').trim();
+  if (!cleanTargetId) throw new Error('Missing targetUserId');
+
+  const owner = await getPrimaryAdminIdentityFromDb(params.defaultOwnerEmail);
+  if (owner.userId && cleanTargetId === owner.userId) {
+    throw new Error('Forbidden: Không thể chỉnh sửa hoặc thu hẹp quyền của Quản trị viên chính.');
+  }
+
+  const targetRes = await p.query(
+    `SELECT u.id, u.email, ar.role FROM "user" u
+     LEFT JOIN admin_roles ar ON ar.user_id = u.id
+     WHERE u.id = $1 LIMIT 1`,
+    [cleanTargetId]
+  );
+  if (targetRes.rows.length === 0) throw new Error('Không tìm thấy tài khoản.');
+  const targetEmailLower = String(targetRes.rows[0].email || '').trim().toLowerCase();
+  if (owner.email && targetEmailLower === owner.email) {
+    throw new Error('Forbidden: Không thể chỉnh sửa quyền của Quản trị viên chính.');
+  }
+  if (!params.actorIsPrimary && cleanTargetId === params.actorUserId) {
+    throw new Error('Forbidden: Quản trị viên phụ không thể tự tăng quyền cho chính mình.');
+  }
+
+  const normalized = normalizeAdminPermissions(params.nextPermissions);
+  const effectivePerms = params.actorIsPrimary
+    ? normalized
+    : normalized.filter((perm) => params.actorPermissions.includes(perm));
+  if (effectivePerms.length === 0) {
+    throw new Error('Phải giữ tối thiểu 1 quyền hợp lệ hoặc sử dụng nút Gỡ quyền Admin.');
+  }
+
+  const upd = await p.query(
+    `UPDATE admin_roles SET permissions = $2::jsonb, updated_at = NOW()
+     WHERE user_id = $1 AND role <> 'primary' RETURNING user_id`,
+    [cleanTargetId, JSON.stringify(effectivePerms)]
+  );
+  if (upd.rows.length === 0) {
+    throw new Error('Tài khoản này chưa xác thực quyền Co-Admin.');
+  }
+  return { updated: true, permissions: effectivePerms };
+}
+
+export async function revokeCoAdminInDb(params: {
+  actorUserId: string;
+  targetUserId: string;
+  defaultOwnerEmail: string;
+}): Promise<{ revoked: boolean }> {
+  const p = await ensureDbReady();
+  const cleanTargetId = String(params.targetUserId || '').trim();
+  if (!cleanTargetId) throw new Error('Missing targetUserId');
+
+  const owner = await getPrimaryAdminIdentityFromDb(params.defaultOwnerEmail);
+  const userRes = await p.query(`SELECT id, email FROM "user" WHERE id = $1 LIMIT 1`, [cleanTargetId]);
+  if (userRes.rows.length === 0) return { revoked: false };
+  const targetEmail = String(userRes.rows[0].email || '').trim().toLowerCase();
+  if ((owner.userId && cleanTargetId === owner.userId) || (owner.email && targetEmail === owner.email)) {
+    throw new Error('Forbidden: Tuyệt đối không thể gỡ quyền Quản trị viên chính.');
+  }
+
+  await p.query(`DELETE FROM admin_roles WHERE user_id = $1 AND role <> 'primary'`, [cleanTargetId]);
+  await p.query(
+    `UPDATE admin_pending_actions SET status = 'cancelled', updated_at = NOW()
+     WHERE action_type = 'co_admin_invite' AND status = 'pending' AND target_user_id = $1`,
+    [cleanTargetId]
+  );
+  return { revoked: true };
+}
+
+export async function createPrimaryTransferRequestInDb(params: {
+  fromUserId: string;
+  fromEmail: string;
+  targetEmail: string;
+  keepOldAsCoAdmin: boolean;
+  defaultOwnerEmail: string;
+}): Promise<{
+  action: DbPendingAdminAction;
+  sourceOtp: string;
+  targetOtp: string;
+  targetName: string;
+}> {
+  const p = await ensureDbReady();
+  const owner = await getPrimaryAdminIdentityFromDb(params.defaultOwnerEmail);
+  const cleanFromEmail = String(params.fromEmail || '').trim().toLowerCase();
+  const cleanTargetEmail = String(params.targetEmail || '').trim().toLowerCase();
+
+  if (owner.email && cleanFromEmail !== owner.email) {
+    throw new Error('Forbidden: Chỉ Quản trị viên chính hiện tại mới được khởi tạo chuyển quyền sở hữu Admin.');
+  }
+  if (!cleanTargetEmail || cleanTargetEmail === cleanFromEmail) {
+    throw new Error('Email nhận chuyển quyền phải là tài khoản khác với Quản trị viên chính hiện tại.');
+  }
+
+  const targetRes = await p.query(
+    `SELECT id, name, email FROM "user" WHERE LOWER(email) = $1 LIMIT 1`,
+    [cleanTargetEmail]
+  );
+  if (targetRes.rows.length === 0) {
+    throw new Error(`Không tìm thấy tài khoản "${cleanTargetEmail}" trên TDOCUT. Hãy yêu cầu người nhận đăng ký tài khoản trước.`);
+  }
+  const targetUser = targetRes.rows[0];
+  const targetUserId = String(targetUser.id);
+  const targetName = String(targetUser.name || cleanTargetEmail);
+
+  const actionId = `adm_trf_${Date.now().toString(36)}_${randomBytes(5).toString('hex')}`;
+  const sourceOtp = generate6DigitAdminOtp();
+  const targetOtp = generate6DigitAdminOtp();
+  const sourceOtpHash = hashAdminActionOtp(actionId, sourceOtp);
+  const targetOtpHash = hashAdminActionOtp(actionId, targetOtp);
+
+  const client = await p.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query(
+      `UPDATE admin_pending_actions SET status = 'cancelled', updated_at = NOW()
+       WHERE action_type = 'primary_transfer' AND status = 'pending'`
+    );
+    const ins = await client.query(
+      `INSERT INTO admin_pending_actions (
+         id, action_type, status, from_user_id, from_email, target_user_id, target_email,
+         permissions, keep_old_as_co_admin, source_otp_hash, target_otp_hash,
+         source_confirmed, target_confirmed, expires_at, created_at, updated_at
+       ) VALUES (
+         $1, 'primary_transfer', 'pending', $2, $3, $4, $5,
+         $6::jsonb, $7, $8, $9,
+         FALSE, FALSE, NOW() + INTERVAL '24 hours', NOW(), NOW()
+       )
+       RETURNING
+         id, action_type AS "actionType", status, from_user_id AS "fromUserId", from_email AS "fromEmail",
+         target_user_id AS "targetUserId", target_email AS "targetEmail", permissions,
+         keep_old_as_co_admin AS "keepOldAsCoAdmin", source_confirmed AS "sourceConfirmed",
+         target_confirmed AS "targetConfirmed", expires_at AS "expiresAt", created_at AS "createdAt"`,
+      [
+        actionId,
+        params.fromUserId,
+        cleanFromEmail,
+        targetUserId,
+        cleanTargetEmail,
+        JSON.stringify(ALL_ADMIN_PERMISSIONS),
+        Boolean(params.keepOldAsCoAdmin),
+        sourceOtpHash,
+        targetOtpHash,
+      ]
+    );
+    await client.query('COMMIT');
+    return {
+      action: mapPendingAdminRow({ ...ins.rows[0], targetName }),
+      sourceOtp,
+      targetOtp,
+      targetName,
+    };
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
+export async function confirmPrimaryTransferOtpInDb(params: {
+  actionId?: string;
+  side?: 'source' | 'target' | 'both';
+  otp?: string;
+  sourceOtp?: string;
+  targetOtp?: string;
+  actorUserId: string;
+  actorEmail: string;
+}): Promise<{
+  completed: boolean;
+  sourceConfirmed: boolean;
+  targetConfirmed: boolean;
+  newOwnerEmail: string;
+  action: DbPendingAdminAction;
+}> {
+  const p = await ensureDbReady();
+  const cleanActionId = String(params.actionId || '').trim();
+  const cleanActorEmail = String(params.actorEmail || '').trim().toLowerCase();
+
+  const res = cleanActionId
+    ? await p.query(
+        `SELECT * FROM admin_pending_actions WHERE id = $1 AND action_type = 'primary_transfer' LIMIT 1`,
+        [cleanActionId]
+      )
+    : await p.query(
+        `SELECT * FROM admin_pending_actions
+         WHERE action_type = 'primary_transfer' AND status = 'pending'
+           AND (LOWER(from_email) = $1 OR LOWER(target_email) = $1)
+         ORDER BY created_at DESC LIMIT 1`,
+        [cleanActorEmail]
+      );
+
+  if (res.rows.length === 0) {
+    throw new Error('Không tìm thấy yêu cầu chuyển quyền Quản trị viên chính đang chờ xác nhận.');
+  }
+  const row = res.rows[0];
+  if (row.status !== 'pending') {
+    throw new Error('Yêu cầu chuyển quyền này đã hoàn tất hoặc đã bị hủy.');
+  }
+  if (new Date(row.expires_at).getTime() <= Date.now()) {
+    throw new Error('Yêu cầu chuyển quyền đã hết hạn. Vui lòng tạo lại yêu cầu mới.');
+  }
+
+  const fromEmailLower = String(row.from_email || '').trim().toLowerCase();
+  const toEmailLower = String(row.target_email || '').trim().toLowerCase();
+  const isSourceActor = cleanActorEmail === fromEmailLower || params.actorUserId === String(row.from_user_id);
+  const isTargetActor = cleanActorEmail === toEmailLower || params.actorUserId === String(row.target_user_id);
+
+  if (!isSourceActor && !isTargetActor) {
+    throw new Error('Forbidden: Tài khoản đang đăng nhập không phải email gửi hoặc email nhận chuyển quyền.');
+  }
+
+  let nextSourceConfirmed = Boolean(row.source_confirmed);
+  let nextTargetConfirmed = Boolean(row.target_confirmed);
+  const singleOtp = String(params.otp || '').trim();
+  const explicitSourceOtp = String(params.sourceOtp || (params.side === 'source' ? singleOtp : '')).trim();
+  const explicitTargetOtp = String(params.targetOtp || (params.side === 'target' ? singleOtp : '')).trim();
+
+  if (params.side === 'both') {
+    if (!explicitSourceOtp || !explicitTargetOtp) {
+      throw new Error('Vui lòng nhập đầy đủ cả 2 mã OTP 6 chữ số từ cả 2 email.');
+    }
+    if (!verifyAdminActionOtpHash(String(row.id), explicitSourceOtp, String(row.source_otp_hash || ''))) {
+      throw new Error('Mã OTP từ email Quản trị viên cũ không đúng.');
+    }
+    if (!verifyAdminActionOtpHash(String(row.id), explicitTargetOtp, String(row.target_otp_hash || ''))) {
+      throw new Error('Mã OTP từ email Quản trị viên mới không đúng.');
+    }
+    nextSourceConfirmed = true;
+    nextTargetConfirmed = true;
+  } else {
+    const codeToVerify =
+      params.side === 'source'
+        ? explicitSourceOtp || singleOtp
+        : params.side === 'target'
+        ? explicitTargetOtp || singleOtp
+        : singleOtp;
+    if (!/^\d{6}$/.test(codeToVerify)) {
+      throw new Error('Vui lòng nhập đúng mã OTP 6 chữ số từ email của bạn.');
+    }
+    const checkSource = params.side === 'source' || (!params.side && isSourceActor);
+    const checkTarget = params.side === 'target' || (!params.side && isTargetActor);
+
+    if (checkSource) {
+      if (!isSourceActor) {
+        throw new Error('Forbidden: Hãy đăng nhập bằng email Admin hiện tại để xác nhận mã nguồn.');
+      }
+      if (!verifyAdminActionOtpHash(String(row.id), codeToVerify, String(row.source_otp_hash || ''))) {
+        throw new Error('Mã OTP xác nhận chuyển quyền của email Admin hiện tại không chính xác.');
+      }
+      nextSourceConfirmed = true;
+    } else if (checkTarget) {
+      // Allow recipient themselves OR if relay code entered by source? Strictly require recipient session when confirming target side individually, OR relay via 'both' with both OTPs!
+      if (!isTargetActor && !isSourceActor) {
+        throw new Error('Forbidden: Tài khoản không hợp lệ.');
+      }
+      if (!verifyAdminActionOtpHash(String(row.id), codeToVerify, String(row.target_otp_hash || ''))) {
+        throw new Error('Mã OTP xác nhận nhận quyền từ email đích không chính xác.');
+      }
+      nextTargetConfirmed = true;
+    }
+  }
+
+  const completed = nextSourceConfirmed && nextTargetConfirmed;
+  const client = await p.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query(
+      `UPDATE admin_pending_actions
+       SET source_confirmed = $2,
+           target_confirmed = $3,
+           status = $4,
+           updated_at = NOW()
+       WHERE id = $1`,
+      [row.id, nextSourceConfirmed, nextTargetConfirmed, completed ? 'completed' : 'pending']
+    );
+
+    if (completed) {
+      const ownerPayload = {
+        email: toEmailLower,
+        userId: String(row.target_user_id),
+        transferredFrom: fromEmailLower,
+        transferredAt: new Date().toISOString(),
+      };
+      await client.query(
+        `INSERT INTO app_settings (key, value, updated_at)
+         VALUES ($1, $2::jsonb, NOW())
+         ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()`,
+        [PRIMARY_OWNER_SETTING_KEY, JSON.stringify(ownerPayload)]
+      );
+      await client.query(
+        `INSERT INTO admin_roles (user_id, role, permissions, appointed_by_user_id, appointed_by_email, verified_at, created_at, updated_at)
+         VALUES ($1, 'primary', $2::jsonb, $3, $4, NOW(), NOW(), NOW())
+         ON CONFLICT (user_id) DO UPDATE SET
+           role = 'primary',
+           permissions = EXCLUDED.permissions,
+           updated_at = NOW()`,
+        [row.target_user_id, JSON.stringify(ALL_ADMIN_PERMISSIONS), row.from_user_id, fromEmailLower]
+      );
+      if (row.keep_old_as_co_admin) {
+        await client.query(
+          `INSERT INTO admin_roles (user_id, role, permissions, appointed_by_user_id, appointed_by_email, verified_at, created_at, updated_at)
+           VALUES ($1, 'co_admin', $2::jsonb, $3, $4, NOW(), NOW(), NOW())
+           ON CONFLICT (user_id) DO UPDATE SET
+             role = 'co_admin',
+             permissions = EXCLUDED.permissions,
+             appointed_by_user_id = EXCLUDED.appointed_by_user_id,
+             appointed_by_email = EXCLUDED.appointed_by_email,
+             updated_at = NOW()`,
+          [row.from_user_id, JSON.stringify(ALL_ADMIN_PERMISSIONS), row.target_user_id, toEmailLower]
+        );
+      } else {
+        await client.query(`DELETE FROM admin_roles WHERE user_id = $1`, [row.from_user_id]);
+      }
+    }
+    await client.query('COMMIT');
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw err;
+  } finally {
+    client.release();
+  }
+
+  return {
+    completed,
+    sourceConfirmed: nextSourceConfirmed,
+    targetConfirmed: nextTargetConfirmed,
+    newOwnerEmail: completed ? toEmailLower : fromEmailLower,
+    action: mapPendingAdminRow({
+      ...row,
+      actionType: row.action_type,
+      fromUserId: row.from_user_id,
+      fromEmail: row.from_email,
+      targetUserId: row.target_user_id,
+      targetEmail: row.target_email,
+      keepOldAsCoAdmin: row.keep_old_as_co_admin,
+      sourceConfirmed: nextSourceConfirmed,
+      targetConfirmed: nextTargetConfirmed,
+      status: completed ? 'completed' : 'pending',
+      expiresAt: row.expires_at,
+      createdAt: row.created_at,
+    }),
+  };
+}
+
+export async function cancelPendingAdminActionInDb(params: {
+  actionId: string;
+  actorUserId: string;
+  actorEmail: string;
+  actorIsPrimary: boolean;
+}): Promise<{ cancelled: boolean }> {
+  const p = await ensureDbReady();
+  const cleanId = String(params.actionId || '').trim();
+  const cleanActorEmail = String(params.actorEmail || '').trim().toLowerCase();
+  if (!cleanId) throw new Error('Missing actionId');
+  const res = await p.query(
+    `SELECT id, from_user_id, from_email, target_email FROM admin_pending_actions WHERE id = $1 AND status = 'pending' LIMIT 1`,
+    [cleanId]
+  );
+  if (res.rows.length === 0) return { cancelled: false };
+  const r = res.rows[0];
+  const allowed =
+    params.actorIsPrimary ||
+    params.actorUserId === String(r.from_user_id) ||
+    cleanActorEmail === String(r.from_email || '').trim().toLowerCase() ||
+    cleanActorEmail === String(r.target_email || '').trim().toLowerCase();
+  if (!allowed) {
+    throw new Error('Forbidden: Bạn không có quyền hủy yêu cầu này.');
+  }
+  await p.query(`UPDATE admin_pending_actions SET status = 'cancelled', updated_at = NOW() WHERE id = $1`, [cleanId]);
+  return { cancelled: true };
 }
 
 export const MAX_CLOUD_ASSET_BYTES = 25 * 1024 * 1024;

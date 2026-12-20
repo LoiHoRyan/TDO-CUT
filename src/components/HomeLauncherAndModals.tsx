@@ -33,7 +33,15 @@ import {
   Star,
   AlertCircle,
   Loader2,
+  Shield,
+  ShieldCheck,
+  Crown,
+  KeyRound,
 } from 'lucide-react';
+import {
+  AdminTeamPermissionsPanel,
+  getAdminPermissionLabel,
+} from './AdminTeamPermissionsPanel';
 import {
   SubProjectItem,
   AppLanguage,
@@ -59,6 +67,14 @@ import {
   saveProject,
   saveStudioSetting,
   resetPostgresAvailability,
+  getFullAdminDashboard,
+  verifyCoAdminOtp,
+  confirmPrimaryTransferOtp,
+  cancelPendingAdminAction,
+  adminPurgeStaleProjects,
+  type AdminAccessInfo,
+  type FullAdminDashboardResponse,
+  type PendingAdminActionItem,
   type DbAdminOverviewResponse,
   type DbStatusResponse,
 } from '../utils/projectDatabase';
@@ -226,6 +242,22 @@ interface HomeLauncherViewProps {
   authNavbarNode?: React.ReactNode;
   isAuthenticated?: boolean;
   isAdmin?: boolean;
+  adminAccess?: AdminAccessInfo | null;
+  pendingAdminActionsForMe?: PendingAdminActionItem[];
+  currentAuthUser?: {
+    id: string;
+    name: string;
+    email: string;
+    emailVerified: boolean;
+    image?: string | null;
+  } | null;
+  initialAdminUrlAction?: {
+    acceptInvite?: string;
+    confirmTransfer?: string;
+    side?: 'source' | 'target';
+    otp?: string;
+  } | null;
+  onRefreshAdminAccess?: () => Promise<void> | void;
   isSyncingProjects?: boolean;
   onRequireAuth?: () => void;
   onOpenAdmin?: () => void;
@@ -265,13 +297,27 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
   authNavbarNode,
   isAuthenticated = false,
   isAdmin = false,
+  adminAccess = null,
+  pendingAdminActionsForMe = [],
+  currentAuthUser = null,
+  initialAdminUrlAction = null,
+  onRefreshAdminAccess,
   isSyncingProjects = false,
   onRequireAuth,
   onOpenAdmin,
   onCacheCleared,
 }) => {
   const isEn = language === 'en';
-  const [navTab, setNavTab] = useState<'home' | 'templates' | 'spaces' | 'ai_design' | 'trash'>('home');
+  const [navTab, setNavTab] = useState<
+    'home' | 'templates' | 'spaces' | 'ai_design' | 'trash' | 'admin_hub' | 'admin_team'
+  >('home');
+  const [adminHubData, setAdminHubData] = useState<FullAdminDashboardResponse | null>(null);
+  const [adminHubLoading, setAdminHubLoading] = useState(false);
+  const [adminHubError, setAdminHubError] = useState<string | null>(null);
+  const [homePendingOtps, setHomePendingOtps] = useState<Record<string, string>>({});
+  const [homePendingBusyId, setHomePendingBusyId] = useState<string | null>(null);
+  const [homePendingFeedback, setHomePendingFeedback] = useState<string | null>(null);
+  const [adminPurgeBusy, setAdminPurgeBusy] = useState(false);
   const [searchText, setSearchText] = useState('');
   const [favoritesOnly, setFavoritesOnly] = useState(false);
   const [favoriteProjectIds, setFavoriteProjectIds] = useState<string[]>(() => {
@@ -425,6 +471,10 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
   useEffect(() => {
     if (!isAuthenticated || !isAdmin) {
       setDbOverview(null);
+      setAdminHubData(null);
+      if (navTab === 'admin_hub' || navTab === 'admin_team') {
+        setNavTab('home');
+      }
     }
     if (!isAuthenticated) {
       setCloudSyncedIds([]);
@@ -432,6 +482,34 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
     }
     void refreshStorageTelemetry();
   }, [navTab, projects.length, isAuthenticated, isAdmin]);
+
+  const loadAdminHubData = async () => {
+    if (!isAuthenticated || !isAdmin) return;
+    setAdminHubLoading(true);
+    setAdminHubError(null);
+    const res = await getFullAdminDashboard();
+    if (!res.ok) {
+      setAdminHubError(res.error || (isEn ? 'Could not load Admin overview.' : 'Không thể tải dữ liệu Admin.'));
+      setAdminHubData(null);
+    } else {
+      setAdminHubData(res);
+    }
+    setAdminHubLoading(false);
+  };
+
+  useEffect(() => {
+    if (isAuthenticated && isAdmin && (navTab === 'admin_hub' || navTab === 'admin_team')) {
+      void loadAdminHubData();
+    }
+  }, [navTab, isAuthenticated, isAdmin, authUserId]);
+
+  useEffect(() => {
+    if (!initialAdminUrlAction?.otp) return;
+    const id = initialAdminUrlAction.acceptInvite || initialAdminUrlAction.confirmTransfer;
+    if (id) {
+      setHomePendingOtps((prev) => ({ ...prev, [id]: initialAdminUrlAction.otp! }));
+    }
+  }, [initialAdminUrlAction?.acceptInvite, initialAdminUrlAction?.confirmTransfer, initialAdminUrlAction?.otp]);
 
   useEffect(() => {
     if (!openMenuId && !renamingId) return;
@@ -789,6 +867,56 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                 </button>
               );
             })}
+
+            {isAuthenticated && isAdmin && (
+              <>
+                <div
+                  className={`pt-2.5 pb-1 px-2 text-[10px] font-bold uppercase tracking-wider ${
+                    themeMode === 'light' ? 'text-[#64748B]' : 'text-[#6B7280]'
+                  }`}
+                >
+                  {isEn ? 'Administration' : 'Quản trị Admin'}
+                </div>
+                {(
+                  [
+                    {
+                      id: 'admin_hub' as const,
+                      label: isEn ? 'Admin Overview' : 'Trung tâm Admin',
+                      icon: ShieldCheck,
+                    },
+                    {
+                      id: 'admin_team' as const,
+                      label: isEn ? 'Roles & Ownership' : 'Phân quyền Admin',
+                      icon: Crown,
+                    },
+                  ]
+                ).map((item) => {
+                  const Icon = item.icon;
+                  const active = navTab === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      aria-current={active ? 'page' : undefined}
+                      aria-label={item.label}
+                      onClick={() => setNavTab(item.id)}
+                      className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-lg transition-colors cursor-pointer ${
+                        active
+                          ? themeMode === 'light'
+                            ? 'bg-[#00CAE0]/15 text-[#0E7490] font-semibold border border-[#00CAE0]/40'
+                            : 'bg-[#00CAE0]/15 text-[#00CAE0] font-medium border border-[#00CAE0]/30'
+                          : themeMode === 'light'
+                          ? 'text-[#475569] hover:text-[#0F172A] hover:bg-[#F1F5F9]'
+                          : 'text-[#A1A1AA] hover:text-white hover:bg-[#1E2028]'
+                      }`}
+                    >
+                      <Icon className="w-4 h-4 shrink-0 text-[#00CAE0]" />
+                      <span className="truncate flex-1 text-left">{item.label}</span>
+                    </button>
+                  );
+                })}
+              </>
+            )}
           </nav>
         </div>
 
@@ -1634,9 +1762,348 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
           </div>
         )}
 
+        {/* ADMIN-ONLY TAB 1: ADMIN HUB OVERVIEW */}
+        {navTab === 'admin_hub' && isAuthenticated && isAdmin && (
+          <div className="space-y-4">
+            <div
+              className={`rounded-2xl border p-4 sm:p-5 flex flex-wrap items-center justify-between gap-3 ${
+                themeMode === 'light'
+                  ? 'bg-white border-[#CBD5E1] text-[#0F172A]'
+                  : 'bg-[#151822] border-[#272A36] text-white'
+              }`}
+            >
+              <div className="space-y-1">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <ShieldCheck className="w-4 h-4 text-[#00CAE0]" />
+                  <h2 className="text-sm font-extrabold">
+                    {isEn ? 'TDOCUT Admin Hub' : 'Trung tâm Quản trị TDOCUT'}
+                  </h2>
+                  <span
+                    className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                      adminAccess?.isPrimaryAdmin
+                        ? 'bg-[#00CAE0]/15 text-[#00CAE0]'
+                        : 'bg-emerald-500/15 text-emerald-400'
+                    }`}
+                  >
+                    {adminAccess?.isPrimaryAdmin ? (isEn ? 'Primary Admin' : 'Admin chính') : 'Co-Admin'}
+                  </span>
+                </div>
+                <p className={`text-xs ${themeMode === 'light' ? 'text-[#64748B]' : 'text-[#9CA3AF]'}`}>
+                  {isEn
+                    ? `Primary Owner: ${adminAccess?.ownerEmail || currentAuthUser?.email || ''}`
+                    : `Admin chính hiện tại: ${adminAccess?.ownerEmail || currentAuthUser?.email || ''}`}
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => void loadAdminHubData()}
+                  disabled={adminHubLoading}
+                  className={`px-3 py-1.5 rounded-xl border text-xs font-semibold cursor-pointer ${
+                    themeMode === 'light'
+                      ? 'bg-[#F8FAFC] hover:bg-[#E2E8F0] border-[#CBD5E1]'
+                      : 'bg-[#1C202E] hover:bg-[#252A3C] border-[#2F3548]'
+                  }`}
+                >
+                  {adminHubLoading ? (isEn ? 'Refreshing...' : 'Đang tải...') : isEn ? 'Refresh' : 'Làm mới'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setNavTab('admin_team')}
+                  className={`px-3 py-1.5 rounded-xl border text-xs font-semibold cursor-pointer ${
+                    themeMode === 'light'
+                      ? 'bg-[#ECFEFF] border-[#00CAE0]/50 text-[#0E7490]'
+                      : 'bg-[#00CAE0]/10 border-[#00CAE0]/40 text-[#00CAE0]'
+                  }`}
+                >
+                  {isEn ? 'Manage Roles' : 'Phân quyền & Chuyển quyền'}
+                </button>
+                {onOpenAdmin && (
+                  <button
+                    type="button"
+                    onClick={onOpenAdmin}
+                    className="px-3.5 py-1.5 rounded-xl bg-[#00CAE0] hover:bg-[#00D8EE] text-[#071013] text-xs font-bold cursor-pointer"
+                  >
+                    {isEn ? 'Full /admin Console' : 'Mở /admin đầy đủ'}
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {adminHubError && (
+              <div className="p-3 rounded-xl border border-rose-500/40 bg-rose-500/10 text-xs text-rose-400">
+                {adminHubError}
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+              {[
+                {
+                  title: isEn ? 'Registered Users' : 'Tổng tài khoản',
+                  val: String(adminHubData?.stats?.totalUsers ?? 0),
+                  sub: `${adminHubData?.stats?.googleUsers ?? 0} Google · ${adminHubData?.stats?.emailUsers ?? 0} Email`,
+                },
+                {
+                  title: isEn ? 'Cloud Projects' : 'Dự án Cloud',
+                  val: String(adminHubData?.stats?.totalProjects ?? 0),
+                  sub: isEn
+                    ? `Trash/Orphan: ${(adminHubData?.stats?.trashProjects || 0) + (adminHubData?.stats?.orphanProjects || 0)}`
+                    : `Rác/Mồ côi: ${(adminHubData?.stats?.trashProjects || 0) + (adminHubData?.stats?.orphanProjects || 0)}`,
+                },
+                {
+                  title: isEn ? 'Neon DB Footprint' : 'Dung lượng Neon DB',
+                  val: `${((adminHubData?.stats?.totalDbBytes || 0) / (1024 * 1024)).toFixed(2)} MB`,
+                  sub: isEn
+                    ? `${adminHubData?.stats?.activeSessions ?? 0} active sessions`
+                    : `${adminHubData?.stats?.activeSessions ?? 0} phiên đang hoạt động`,
+                },
+                {
+                  title: isEn ? 'Admin Team & Pending' : 'Quản trị & Chờ OTP',
+                  val: String((adminHubData?.adminRoles || []).length),
+                  sub: isEn
+                    ? `${(adminHubData?.pendingActions || []).length} pending confirmation(s)`
+                    : `${(adminHubData?.pendingActions || []).length} yêu cầu chờ xác thực`,
+                },
+              ].map((stat) => (
+                <div
+                  key={stat.title}
+                  className={`rounded-2xl border p-4 space-y-1 ${
+                    themeMode === 'light'
+                      ? 'bg-white border-[#CBD5E1] text-[#0F172A]'
+                      : 'bg-[#151822] border-[#272A36] text-white'
+                  }`}
+                >
+                  <div className={`text-xs font-semibold ${themeMode === 'light' ? 'text-[#64748B]' : 'text-[#9CA3AF]'}`}>
+                    {stat.title}
+                  </div>
+                  <div className="text-2xl font-extrabold font-mono text-[#00CAE0]">{stat.val}</div>
+                  <div className={`text-[11px] ${themeMode === 'light' ? 'text-[#64748B]' : 'text-[#9CA3AF]'}`}>
+                    {stat.sub}
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            <div
+              className={`rounded-2xl border p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+                themeMode === 'light'
+                  ? 'bg-white border-[#CBD5E1] text-[#0F172A]'
+                  : 'bg-[#151822] border-[#272A36] text-white'
+              }`}
+            >
+              <div className="space-y-1">
+                <div className="text-xs font-bold">
+                  {isEn ? '1 GB+ Heavy Project Architecture' : 'Cơ chế Dự án Video Lớn (>= 1 GB)'}
+                </div>
+                <p className={`text-[11px] leading-relaxed ${themeMode === 'light' ? 'text-[#475569]' : 'text-[#9CA3AF]'}`}>
+                  {isEn
+                    ? 'Projects >= 1 GB run and save locally in browser IndexedDB (quota-based). Neon PostgreSQL syncs timeline metadata + media <= 25 MB/asset; larger files auto-relink across devices.'
+                    : 'Dự án >= 1 GB hoạt động & lưu cục bộ đầy đủ trong IndexedDB theo dung lượng ổ cứng. Neon PostgreSQL đồng bộ cấu trúc timeline + tệp <= 25 MB/tệp; tệp lớn hơn liên kết lại nhanh khi mở máy khác.'}
+                </p>
+              </div>
+              {(adminAccess?.isPrimaryAdmin || adminAccess?.permissions.includes('manage_projects')) &&
+                ((adminHubData?.stats?.trashProjects || 0) + (adminHubData?.stats?.orphanProjects || 0) > 0) && (
+                  <button
+                    type="button"
+                    disabled={adminPurgeBusy}
+                    onClick={async () => {
+                      setAdminPurgeBusy(true);
+                      await adminPurgeStaleProjects();
+                      setAdminPurgeBusy(false);
+                      await loadAdminHubData();
+                    }}
+                    className="px-3 py-1.5 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/35 text-rose-400 text-xs font-bold shrink-0 cursor-pointer disabled:opacity-50"
+                  >
+                    {adminPurgeBusy ? '...' : isEn ? 'Clean Stale Records' : 'Dọn dự án rác trên Neon'}
+                  </button>
+                )}
+            </div>
+          </div>
+        )}
+
+        {/* ADMIN-ONLY TAB 2: ROLES, OTP APPOINTMENT & OWNERSHIP TRANSFER */}
+        {navTab === 'admin_team' && isAuthenticated && isAdmin && currentAuthUser && (
+          <div className="space-y-4">
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <h2 className="text-sm font-extrabold">
+                  {isEn ? 'Admin Delegation & Ownership Transfer' : 'Bổ nhiệm Co-Admin & Chuyển quyền Quản trị'}
+                </h2>
+                <p className={`text-xs ${themeMode === 'light' ? 'text-[#64748B]' : 'text-[#9CA3AF]'}`}>
+                  {isEn
+                    ? 'Manage delegated admin permissions cleanly without leaving Home.'
+                    : 'Cấp quyền có chọn lọc qua OTP 6 chữ số hoặc chuyển quyền Admin chính bằng xác nhận 2 email.'}
+                </p>
+              </div>
+              {onOpenAdmin && (
+                <button
+                  type="button"
+                  onClick={onOpenAdmin}
+                  className="px-3.5 py-1.5 rounded-xl bg-[#00CAE0] hover:bg-[#00D8EE] text-[#071013] text-xs font-bold cursor-pointer shrink-0"
+                >
+                  {isEn ? 'Open /admin' : 'Mở /admin'}
+                </button>
+              )}
+            </div>
+            <AdminTeamPermissionsPanel
+              themeMode={themeMode}
+              language={language}
+              currentUser={currentAuthUser}
+              access={
+                adminAccess || {
+                  isAdmin: true,
+                  isPrimaryAdmin: false,
+                  role: 'co_admin',
+                  permissions: [],
+                  ownerEmail: adminHubData?.primaryOwnerEmail || currentAuthUser.email,
+                  ownerUserId: adminHubData?.primaryOwnerUserId || null,
+                }
+              }
+              adminRoles={adminHubData?.adminRoles || []}
+              pendingActions={adminHubData?.pendingActions || []}
+              suggestedUsers={adminHubData?.users || []}
+              initialUrlAction={initialAdminUrlAction}
+              onRefresh={async () => {
+                await loadAdminHubData();
+                await onRefreshAdminAccess?.();
+              }}
+            />
+          </div>
+        )}
+
         {/* HERO & QUICK TOOLS (Shown on Home tab) */}
         {navTab === 'home' && (
           <>
+            {/* Pending Admin Invitation / Primary Ownership Transfer Banner for Signed-In User */}
+            {isAuthenticated && pendingAdminActionsForMe.length > 0 && (
+              <div
+                className={`rounded-2xl border p-4 space-y-3 ${
+                  themeMode === 'light'
+                    ? 'bg-[#ECFEFF] border-[#00CAE0]/50 text-[#0F172A]'
+                    : 'bg-[#101A22] border-[#00CAE0]/40 text-white'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-xs font-extrabold">
+                    <KeyRound className="w-4 h-4 text-[#00CAE0]" />
+                    <span>
+                      {isEn
+                        ? 'Action Required: Admin Role / Ownership Confirmation'
+                        : 'Thông báo Quản trị TDOCUT Studio đang chờ bạn xác nhận'}
+                    </span>
+                  </div>
+                </div>
+                {homePendingFeedback && (
+                  <div className="text-xs font-medium text-[#00CAE0]">{homePendingFeedback}</div>
+                )}
+                {pendingAdminActionsForMe.map((act) => {
+                  const isInvite = act.actionType === 'co_admin_invite';
+                  const myEmail = (currentAuthUser?.email || '').toLowerCase();
+                  const isTarget = myEmail === act.targetEmail.toLowerCase();
+                  const side = isTarget ? 'target' : 'source';
+                  const alreadySideConfirmed =
+                    act.actionType === 'primary_transfer' &&
+                    (side === 'source' ? act.sourceConfirmed : act.targetConfirmed);
+                  return (
+                    <div
+                      key={act.id}
+                      className={`rounded-xl border p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+                        themeMode === 'light' ? 'bg-white border-[#CBD5E1]' : 'bg-[#0C1018] border-[#253042]'
+                      }`}
+                    >
+                      <div className="space-y-1 text-xs min-w-0">
+                        <div className="font-bold">
+                          {isInvite
+                            ? isEn
+                              ? `Co-Admin appointment from ${act.fromEmail}`
+                              : `Lời mời làm Quản trị viên phụ (Co-Admin) từ ${act.fromEmail}`
+                            : isEn
+                            ? `Primary Admin ownership transfer: ${act.fromEmail} → ${act.targetEmail}`
+                            : `Yêu cầu chuyển quyền Admin chính: ${act.fromEmail} → ${act.targetEmail}`}
+                        </div>
+                        {isInvite && act.permissions.length > 0 && (
+                          <div className="flex flex-wrap gap-1">
+                            {act.permissions.map((perm) => (
+                              <span
+                                key={perm}
+                                className="px-1.5 py-0.5 rounded bg-[#00CAE0]/15 text-[#00CAE0] text-[10px] font-semibold"
+                              >
+                                {getAdminPermissionLabel(perm, isEn)}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                        {alreadySideConfirmed && (
+                          <div className="text-[11px] text-emerald-400 font-semibold">
+                            {isEn
+                              ? 'Your side has confirmed — waiting for the other email.'
+                              : 'Email của bạn đã xác nhận — đang chờ email còn lại xác nhận.'}
+                          </div>
+                        )}
+                      </div>
+                      {!alreadySideConfirmed && (
+                        <div className="flex flex-wrap items-center gap-2 shrink-0">
+                          <input
+                            type="text"
+                            inputMode="numeric"
+                            maxLength={6}
+                            value={homePendingOtps[act.id] || ''}
+                            onChange={(e) =>
+                              setHomePendingOtps((prev) => ({
+                                ...prev,
+                                [act.id]: e.target.value.replace(/\D/g, '').slice(0, 6),
+                              }))
+                            }
+                            placeholder="OTP 6 số"
+                            className={`w-28 px-2.5 py-1.5 rounded-lg border text-center font-mono text-xs tracking-widest outline-none ${
+                              themeMode === 'light'
+                                ? 'bg-white border-[#CBD5E1] text-[#0F172A]'
+                                : 'bg-[#121620] border-[#2C3548] text-white'
+                            }`}
+                          />
+                          <button
+                            type="button"
+                            disabled={homePendingBusyId === act.id}
+                            onClick={async () => {
+                              const code = (homePendingOtps[act.id] || '').trim();
+                              setHomePendingBusyId(act.id);
+                              setHomePendingFeedback(null);
+                              const res = isInvite
+                                ? await verifyCoAdminOtp({ actionId: act.id, otp: code })
+                                : await confirmPrimaryTransferOtp({ actionId: act.id, side, otp: code });
+                              setHomePendingBusyId(null);
+                              if (!res.ok) {
+                                setHomePendingFeedback(res.error || 'OTP không chính xác.');
+                                return;
+                              }
+                              setHomePendingFeedback(
+                                isInvite
+                                  ? 'Xác thực thành công! Bạn đã được kích hoạt quyền Admin.'
+                                  : 'Xác nhận thành công!'
+                              );
+                              await onRefreshAdminAccess?.();
+                            }}
+                            className="px-3 py-1.5 rounded-lg bg-[#00CAE0] hover:bg-[#00D8EE] text-[#071013] text-xs font-bold cursor-pointer disabled:opacity-50"
+                          >
+                            {homePendingBusyId === act.id ? '...' : isEn ? 'Confirm OTP' : 'Xác thực'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              await cancelPendingAdminAction(act.id);
+                              await onRefreshAdminAccess?.();
+                            }}
+                            className="px-2 py-1.5 rounded-lg text-xs text-rose-400 hover:bg-rose-500/10 cursor-pointer"
+                          >
+                            {isEn ? 'Decline' : 'Từ chối'}
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
             {/* Mobile & Desktop Hero Cards (CapCut Mobile 2-col hero - Image 4) */}
             <div className="grid grid-cols-2 md:grid-cols-12 gap-3 md:gap-4">
               <button
@@ -2450,6 +2917,11 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
               { id: 'spaces', label: isEn ? 'Spaces' : 'Không gian', icon: Cloud, badge: 0 },
               { id: 'ai_design', label: isEn ? 'Cover' : 'Ảnh bìa', icon: ImageIcon, badge: 0 },
               { id: 'trash', label: isEn ? 'Trash' : 'Thùng rác', icon: Trash2, badge: trashCount },
+              ...(isAuthenticated && isAdmin
+                ? [
+                    { id: 'admin_hub' as const, label: 'Admin', icon: ShieldCheck, badge: 0 },
+                  ]
+                : []),
             ] as const
           ).map((item) => {
             const Icon = item.icon;
@@ -2894,6 +3366,22 @@ interface SystemSettingsModalProps {
   authNavbarNode?: React.ReactNode;
   isAuthenticated?: boolean;
   isAdmin?: boolean;
+  adminAccess?: AdminAccessInfo | null;
+  pendingAdminActionsForMe?: PendingAdminActionItem[];
+  currentAuthUser?: {
+    id: string;
+    name: string;
+    email: string;
+    emailVerified: boolean;
+    image?: string | null;
+  } | null;
+  initialAdminUrlAction?: {
+    acceptInvite?: string;
+    confirmTransfer?: string;
+    side?: 'source' | 'target';
+    otp?: string;
+  } | null;
+  onRefreshAdminAccess?: () => Promise<void> | void;
   isSyncingProjects?: boolean;
   onRequireAuth?: () => void;
   onOpenAdmin?: () => void;

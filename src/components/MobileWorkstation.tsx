@@ -53,6 +53,7 @@ import {
   Bot,
   Loader2,
   FileText,
+  AlertTriangle,
 } from 'lucide-react';
 import {
   TimelineClip,
@@ -202,6 +203,9 @@ export interface MobileWorkstationProps {
   onClearRequestedDrawer?: () => void;
   isAuthenticated?: boolean;
   onRequireAuth?: () => void;
+  missingMediaClips?: Array<{ clipId: string; name: string; byteSize?: number; mediaKind?: string }>;
+  onRelinkMediaFiles?: (files: FileList) => void;
+  onDismissMissingMedia?: () => void;
 }
 
 export type MobileDrawerType =
@@ -325,11 +329,15 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
   onClearRequestedDrawer,
   isAuthenticated = true,
   onRequireAuth,
+  missingMediaClips = [],
+  onRelinkMediaFiles,
+  onDismissMissingMedia,
 }) => {
   const isEn = language === 'en';
   const isLight = themeMode === 'light';
   const [mobileToastMsg, setMobileToastMsg] = useState<string | null>(null);
   const [showMobileSafeZone, setShowMobileSafeZone] = useState(false);
+  const mobileRelinkInputRef = useRef<HTMLInputElement | null>(null);
   const mobileToastTimerRef = useRef<number | null>(null);
   const triggerMobileToast = useCallback((msg: string) => {
     setMobileToastMsg(msg);
@@ -2430,6 +2438,67 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
             </div>
           ) : (
             <div className="relative w-full h-full flex items-center justify-center">
+              {missingMediaClips.length > 0 && (
+                <div
+                  onClick={(e) => e.stopPropagation()}
+                  className={`absolute top-2 left-2 right-2 z-30 px-2.5 py-2 rounded-xl border shadow-lg backdrop-blur-md flex items-center justify-between gap-2 text-[11px] ${
+                    isLight
+                      ? 'bg-amber-50/95 border-amber-300 text-amber-950'
+                      : 'bg-[#1D1710]/95 border-amber-500/45 text-amber-200'
+                  }`}
+                >
+                  <input
+                    ref={mobileRelinkInputRef}
+                    type="file"
+                    multiple
+                    accept="video/*,audio/*,image/*"
+                    className="hidden"
+                    onChange={(e) => {
+                      const files = e.target.files;
+                      if (files && files.length > 0 && onRelinkMediaFiles) {
+                        onRelinkMediaFiles(files);
+                      }
+                      e.target.value = '';
+                    }}
+                  />
+                  <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                    <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                    <div className="min-w-0 flex-1">
+                      <div className="font-bold truncate">
+                        {isEn
+                          ? `Missing media (${missingMediaClips.length}): ${missingMediaClips.map((m) => m.name).join(', ')}`
+                          : `Thiếu tệp gốc (${missingMediaClips.length}): ${missingMediaClips.map((m) => m.name).join(', ')}`}
+                      </div>
+                      <div className="text-[9.5px] opacity-85 truncate">
+                        {isEn
+                          ? 'Cloud metadata synced — relink original file if >25 MB'
+                          : 'Đã đồng bộ dự án — chọn lại tệp gốc từ máy để phát video'}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1 shrink-0">
+                    {onRelinkMediaFiles && (
+                      <button
+                        type="button"
+                        onClick={() => mobileRelinkInputRef.current?.click()}
+                        className="px-2 py-1 rounded-lg bg-[#00CAE0] text-[#071013] font-bold text-[10px] active:scale-95 cursor-pointer whitespace-nowrap"
+                      >
+                        {isEn ? 'Relink' : 'Chọn lại'}
+                      </button>
+                    )}
+                    {onDismissMissingMedia && (
+                      <button
+                        type="button"
+                        onClick={onDismissMissingMedia}
+                        aria-label={isEn ? 'Dismiss missing media warning' : 'Ẩn cảnh báo thiếu tệp'}
+                        className="px-1.5 py-1 rounded-lg border border-current/25 text-[10px] opacity-80 hover:opacity-100 cursor-pointer"
+                      >
+                        {isEn ? 'Hide' : 'Ẩn'}
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
               {!isFullCanvasMode && renderPlayer({ openTextEditor: openTextEditDrawer })}
               {showMobileSafeZone && (
                 <div className="absolute inset-0 pointer-events-none z-20 select-none">
@@ -2443,21 +2512,6 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                   </div>
                 </div>
               )}
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setShowMobileSafeZone((s) => !s);
-                }}
-                title="Kiểm tra khung an toàn TikTok / Reels"
-                className={`absolute top-2 right-2 z-25 px-2 py-1 rounded-full text-[9.5px] font-semibold border backdrop-blur-sm cursor-pointer active:scale-95 ${
-                  showMobileSafeZone
-                    ? 'bg-[#00CAE0]/90 border-[#00CAE0] text-[#071013]'
-                    : 'bg-black/55 border-white/20 text-white/80'
-                }`}
-              >
-                {showMobileSafeZone ? 'Khung an toàn ✓' : 'Khung an toàn'}
-              </button>
             </div>
           )}
         </div>
@@ -2523,8 +2577,35 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
           </button>
         </div>
 
-        {/* Right: Marker, Undo, Redo Controls */}
-        <div className="flex items-center gap-1.5">
+        {/* Right: Safe Zone, Marker, Undo, Redo Controls */}
+        <div className="flex items-center gap-1">
+          <button
+            type="button"
+            onClick={() => {
+              setShowMobileSafeZone((s) => !s);
+              triggerHapticFeedback(10);
+              triggerMobileToast(
+                !showMobileSafeZone
+                  ? isEn
+                    ? 'Safe zone guide enabled'
+                    : 'Đã bật khung an toàn TikTok/Reels'
+                  : isEn
+                  ? 'Safe zone guide hidden'
+                  : 'Đã tắt khung an toàn'
+              );
+            }}
+            aria-label={isEn ? 'Toggle safe zone overlay' : 'Bật/tắt khung an toàn TikTok / Reels'}
+            title="Khung an toàn TikTok / Reels"
+            className={`px-1.5 py-1 rounded-md border text-[9.5px] font-semibold cursor-pointer transition-colors ${
+              showMobileSafeZone
+                ? 'bg-[#00CAE0]/20 border-[#00CAE0]/60 text-[#00CAE0]'
+                : isLight
+                ? 'bg-gray-100 border-gray-200 text-[#475569] hover:text-[#0F172A]'
+                : 'bg-white/5 border-white/10 text-[#94A3B8] hover:text-white'
+            }`}
+          >
+            <Square className="w-3.5 h-3.5" />
+          </button>
           {onAddMarker && (
             <button
               type="button"
@@ -3338,7 +3419,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
         <div
           role="status"
           aria-live="polite"
-          className={`pointer-events-none fixed bottom-16 left-1/2 -translate-x-1/2 z-[60] max-w-[calc(100vw-24px)] px-3.5 py-1.5 rounded-2xl text-center leading-snug text-[11px] font-semibold shadow-lg border ${
+          className={`pointer-events-none fixed top-13 left-1/2 -translate-x-1/2 z-[95] max-w-[calc(100vw-24px)] px-3.5 py-1.5 rounded-2xl text-center leading-snug text-[11px] font-semibold shadow-lg border ${
             isLight
               ? 'bg-white/95 border-[#0284C7]/40 text-[#0F172A]'
               : 'bg-[#090B10]/95 border-[#00CAE0]/50 text-[#00CAE0]'
@@ -3890,7 +3971,14 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                 {/* Crop (Cắt cúp) */}
                 <button
                   type="button"
-                  onClick={onOpenCropModal}
+                  onClick={() => {
+                    onOpenCropModal();
+                    triggerMobileToast(
+                      isEn
+                        ? 'Drag corners/edges on video to crop · Tap Done when finished'
+                        : 'Kéo các góc/cạnh trên video để cắt cúp · Bấm Xong khi hoàn tất'
+                    );
+                  }}
                   aria-label={isEn ? 'Crop video frame' : 'Cắt cúp khung hình'}
                   className="flex flex-col items-center justify-center px-2.5 py-1 min-w-[50px] cursor-pointer active:scale-95 transition-transform"
                 >
@@ -4085,7 +4173,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
       {showAddMediaModal && (
         <div className="fixed inset-0 z-50 flex flex-col justify-end">
           <div
-            className="absolute inset-0 bg-black/60 backdrop-blur-xs animate-in fade-in"
+            className="absolute inset-0 bg-black/30 animate-in fade-in"
             onClick={() => setShowAddMediaModal(false)}
           />
           <div
@@ -4203,11 +4291,11 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
 
       {/* 6. SLIDING BOTTOM SHEETS / DRAWERS */}
 
-      {/* DRAWER 1: TRANSITION BOTTOM DRAWER (CapCut Mobile style - Image 3 right) */}
+      {/* DRAWER 1: TRANSITION BOTTOM DRAWER */}
       {activeDrawer === 'transitions' && (
         <div className="fixed inset-0 z-50 flex flex-col justify-end">
           <div
-            className="absolute inset-0 bg-black/60 backdrop-blur-xs animate-in fade-in"
+            className="absolute inset-0 bg-transparent"
             onClick={() => {
               if (sfxPreviewTimerRef.current !== null) {
                 window.clearTimeout(sfxPreviewTimerRef.current);
@@ -4219,12 +4307,25 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
             }}
           />
           <div
-            className={`relative z-10 w-full h-[62vh] max-h-[85vh] rounded-t-3xl border-t shadow-2xl flex flex-col overflow-hidden animate-in slide-in-from-bottom duration-200 ${
+            className={`relative z-10 w-full h-[46vh] max-h-[48vh] rounded-t-3xl border-t shadow-2xl flex flex-col overflow-hidden animate-in slide-in-from-bottom duration-200 ${
               isLight ? 'bg-white border-[#CBD5E1] text-[#0F172A]' : 'bg-[#161720] border-[#2C2E3C] text-white'
             }`}
           >
-            {/* Top Category Tabs (Hottrend, Lớp phủ, Chuyển động camera, Mờ dần, Cơ bản - Image 3 right) */}
-            <div className="flex items-center gap-2 overflow-x-auto no-scrollbar px-4 pt-3 pb-2 border-b border-inherit shrink-0">
+            <div className="flex items-center justify-between px-4 py-2.5 border-b border-inherit shrink-0">
+              <div className="flex items-center gap-2 font-bold text-xs">
+                <ArrowRightLeft className="w-4 h-4 text-[#00CAE0]" />
+                <span>{isEn ? 'Transitions' : 'Chuyển cảnh'}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setActiveDrawer(null)}
+                className="px-3 py-1 rounded-full bg-[#00CAE0] text-black font-bold text-xs cursor-pointer"
+              >
+                {isEn ? 'Done' : 'Xong'}
+              </button>
+            </div>
+            {/* Top Category Tabs */}
+            <div className="flex items-center gap-2 overflow-x-auto no-scrollbar px-4 py-2 border-b border-inherit shrink-0">
               {(
                 [
                   { id: 'all', label: 'Tất cả' },
@@ -4344,7 +4445,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
       {activeDrawer === 'stickers' && (
         <div className="fixed inset-0 z-50 flex flex-col justify-end">
           <div
-            className="absolute inset-0 bg-black/60 backdrop-blur-xs animate-in fade-in"
+            className="absolute inset-0 bg-black/20"
             onClick={() => {
               if (sfxPreviewTimerRef.current !== null) {
                 window.clearTimeout(sfxPreviewTimerRef.current);
@@ -4356,7 +4457,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
             }}
           />
           <div
-            className={`relative z-10 w-full h-[65vh] max-h-[85vh] rounded-t-3xl border-t shadow-2xl flex flex-col overflow-hidden animate-in slide-in-from-bottom duration-200 ${
+            className={`relative z-10 w-full h-[48vh] max-h-[52vh] rounded-t-3xl border-t shadow-2xl flex flex-col overflow-hidden animate-in slide-in-from-bottom duration-200 ${
               isLight ? 'bg-white border-[#CBD5E1] text-[#0F172A]' : 'bg-[#161720] border-[#2C2E3C] text-white'
             }`}
           >
@@ -4483,11 +4584,11 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
         </div>
       )}
 
-      {/* DRAWER 3: AUDIO & SOUND EFFECTS BOTTOM SHEET (Image 1 right) */}
+      {/* DRAWER 3: AUDIO & SOUND EFFECTS BOTTOM SHEET */}
       {activeDrawer === 'audio' && (
         <div className="fixed inset-0 z-50 flex flex-col justify-end">
           <div
-            className="absolute inset-0 bg-black/60 backdrop-blur-xs animate-in fade-in"
+            className="absolute inset-0 bg-black/20"
             onClick={() => {
               if (sfxPreviewTimerRef.current !== null) {
                 window.clearTimeout(sfxPreviewTimerRef.current);
@@ -4499,7 +4600,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
             }}
           />
           <div
-            className={`relative z-10 w-full h-[65vh] max-h-[85vh] rounded-t-3xl border-t shadow-2xl flex flex-col overflow-hidden animate-in slide-in-from-bottom duration-200 ${
+            className={`relative z-10 w-full h-[48vh] max-h-[52vh] rounded-t-3xl border-t shadow-2xl flex flex-col overflow-hidden animate-in slide-in-from-bottom duration-200 ${
               isLight ? 'bg-white border-[#CBD5E1] text-[#0F172A]' : 'bg-[#161720] border-[#2C2E3C] text-white'
             }`}
           >
@@ -4688,7 +4789,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
       {activeDrawer === 'text' && (
         <div className="fixed inset-0 z-50 flex flex-col justify-end">
           <div
-            className="absolute inset-0 bg-black/60 backdrop-blur-xs animate-in fade-in"
+            className="absolute inset-0 bg-black/20"
             onClick={() => {
               if (sfxPreviewTimerRef.current !== null) {
                 window.clearTimeout(sfxPreviewTimerRef.current);
@@ -4700,7 +4801,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
             }}
           />
           <div
-            className={`relative z-10 w-full h-[66vh] max-h-[85vh] rounded-t-3xl border-t shadow-2xl flex flex-col overflow-hidden animate-in slide-in-from-bottom duration-200 ${
+            className={`relative z-10 w-full h-[50vh] max-h-[54vh] rounded-t-3xl border-t shadow-2xl flex flex-col overflow-hidden animate-in slide-in-from-bottom duration-200 ${
               isLight ? 'bg-white border-[#CBD5E1] text-[#0F172A]' : 'bg-[#161720] border-[#2C2E3C] text-white'
             }`}
           >
@@ -5147,11 +5248,11 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
         return (
           <div className="fixed inset-0 z-50 flex flex-col justify-end">
             <div
-              className="absolute inset-0 bg-black/60 backdrop-blur-xs animate-in fade-in"
+              className="absolute inset-0 bg-transparent"
               onClick={() => setActiveDrawer(null)}
             />
             <div
-              className={`relative z-10 w-full max-h-[85vh] rounded-t-3xl border-t shadow-2xl flex flex-col overflow-hidden animate-in slide-in-from-bottom duration-200 ${
+              className={`relative z-10 w-full max-h-[48vh] rounded-t-3xl border-t shadow-2xl flex flex-col overflow-hidden animate-in slide-in-from-bottom duration-200 ${
                 isLight ? 'bg-white border-[#CBD5E1] text-[#0F172A]' : 'bg-[#161720] border-[#2C2E3C] text-white'
               }`}
             >
@@ -5701,7 +5802,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
       {activeDrawer === 'ratio' && (
         <div className="fixed inset-0 z-50 flex flex-col justify-end">
           <div
-            className="absolute inset-0 bg-black/60 backdrop-blur-xs animate-in fade-in"
+            className="absolute inset-0 bg-transparent"
             onClick={() => {
               if (sfxPreviewTimerRef.current !== null) {
                 window.clearTimeout(sfxPreviewTimerRef.current);
@@ -5713,7 +5814,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
             }}
           />
           <div
-            className={`relative z-10 w-full p-4 rounded-t-3xl border-t shadow-2xl flex flex-col overflow-hidden animate-in slide-in-from-bottom duration-200 ${
+            className={`relative z-10 w-full max-h-[46vh] p-4 rounded-t-3xl border-t shadow-2xl flex flex-col overflow-hidden animate-in slide-in-from-bottom duration-200 ${
               isLight ? 'bg-white border-[#CBD5E1] text-[#0F172A]' : 'bg-[#161720] border-[#2C2E3C] text-white'
             }`}
           >
@@ -5728,7 +5829,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <div className="grid grid-cols-4 gap-2 pt-3 max-h-[50vh] overflow-y-auto">
+            <div className="grid grid-cols-4 gap-2 pt-3 max-h-[34vh] overflow-y-auto">
               {(
                 [
                   { id: 'original', label: 'Gốc', sub: 'Tự động' },
@@ -5772,7 +5873,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
       {activeDrawer === 'speed' && currentClip && (
         <div className="fixed inset-0 z-50 flex flex-col justify-end">
           <div
-            className="absolute inset-0 bg-black/60 backdrop-blur-xs animate-in fade-in"
+            className="absolute inset-0 bg-transparent"
             onClick={() => {
               if (sfxPreviewTimerRef.current !== null) {
                 window.clearTimeout(sfxPreviewTimerRef.current);
@@ -5784,7 +5885,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
             }}
           />
           <div
-            className={`relative z-10 w-full p-4 rounded-t-3xl border-t shadow-2xl flex flex-col overflow-hidden animate-in slide-in-from-bottom duration-200 ${
+            className={`relative z-10 w-full max-h-[46vh] overflow-y-auto p-4 rounded-t-3xl border-t shadow-2xl flex flex-col animate-in slide-in-from-bottom duration-200 ${
               isLight ? 'bg-white border-[#CBD5E1] text-[#0F172A]' : 'bg-[#161720] border-[#2C2E3C] text-white'
             }`}
           >
@@ -5916,7 +6017,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
       {activeDrawer === 'pip_style' && currentClip && (
         <div className="fixed inset-0 z-50 flex flex-col justify-end">
           <div
-            className="absolute inset-0 bg-black/60 backdrop-blur-xs animate-in fade-in"
+            className="absolute inset-0 bg-transparent"
             onClick={() => setActiveDrawer(null)}
           />
           <div
@@ -5990,7 +6091,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
       {activeDrawer === 'mask' && currentClip && (
         <div className="fixed inset-0 z-50 flex flex-col justify-end">
           <div
-            className="absolute inset-0 bg-black/60 backdrop-blur-xs animate-in fade-in"
+            className="absolute inset-0 bg-transparent"
             onClick={() => setActiveDrawer(null)}
           />
           <div
@@ -6056,7 +6157,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
       {activeDrawer === 'volume' && currentClip && (
         <div className="fixed inset-0 z-50 flex flex-col justify-end">
           <div
-            className="absolute inset-0 bg-black/60 backdrop-blur-xs animate-in fade-in"
+            className="absolute inset-0 bg-transparent"
             onClick={() => {
               if (sfxPreviewTimerRef.current !== null) {
                 window.clearTimeout(sfxPreviewTimerRef.current);
@@ -6253,10 +6354,10 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
       {activeDrawer === 'effects' && (
         <div className="fixed inset-0 z-50 flex flex-col justify-end">
           <div
-            className="absolute inset-0 bg-black/60 backdrop-blur-xs"
+            className="absolute inset-0 bg-transparent"
             onClick={() => setActiveDrawer(null)}
           />
-          <div className={`relative z-10 rounded-t-2xl border-t max-h-[65vh] flex flex-col ${
+          <div className={`relative z-10 rounded-t-2xl border-t max-h-[46vh] flex flex-col ${
             isLight ? 'bg-white border-[#CBD5E1] text-[#0F172A]' : 'bg-[#181920] border-[#2D303B] text-white'
           }`}>
             <div className="flex items-center justify-between px-4 py-3 border-b border-inherit shrink-0">
@@ -6350,7 +6451,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
       {activeDrawer === 'filters' && (
         <div className="fixed inset-0 z-50 flex flex-col justify-end">
           <div
-            className="absolute inset-0 bg-black/60 backdrop-blur-xs animate-in fade-in"
+            className="absolute inset-0 bg-transparent"
             onClick={() => {
               if (sfxPreviewTimerRef.current !== null) {
                 window.clearTimeout(sfxPreviewTimerRef.current);
@@ -6362,7 +6463,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
             }}
           />
           <div
-            className={`relative z-10 w-full p-4 rounded-t-3xl border-t shadow-2xl flex flex-col overflow-hidden animate-in slide-in-from-bottom duration-200 ${
+            className={`relative z-10 w-full max-h-[46vh] p-4 rounded-t-3xl border-t shadow-2xl flex flex-col overflow-hidden animate-in slide-in-from-bottom duration-200 ${
               isLight ? 'bg-white border-[#CBD5E1] text-[#0F172A]' : 'bg-[#161720] border-[#2C2E3C] text-white'
             }`}
           >
@@ -6395,7 +6496,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                 </button>
               </div>
             </div>
-            <div className="grid grid-cols-4 gap-2.5 pt-4 max-h-[55vh] overflow-y-auto">
+            <div className="grid grid-cols-4 gap-2.5 pt-3 max-h-[34vh] overflow-y-auto">
               {FILTER_CATALOG.map((f) => {
                 const targetFilterClip = activeAdjustmentClip || videoClips[0];
                 const isSelectedFilter = (targetFilterClip?.filterPreset || 'none') === f.id;
@@ -6448,7 +6549,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
       {activeDrawer === 'adjust' && (activeAdjustmentClip || videoClips.length > 0) && (
         <div className="fixed inset-0 z-50 flex flex-col justify-end">
           <div
-            className="absolute inset-0 bg-black/60 backdrop-blur-xs animate-in fade-in"
+            className="absolute inset-0 bg-transparent"
             onClick={() => {
               if (sfxPreviewTimerRef.current !== null) {
                 window.clearTimeout(sfxPreviewTimerRef.current);
@@ -6460,7 +6561,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
             }}
           />
           <div
-            className={`relative z-10 w-full p-4 rounded-t-3xl border-t shadow-2xl flex flex-col overflow-hidden animate-in slide-in-from-bottom duration-200 ${
+            className={`relative z-10 w-full max-h-[45vh] p-4 rounded-t-3xl border-t shadow-2xl flex flex-col overflow-hidden animate-in slide-in-from-bottom duration-200 ${
               isLight ? 'bg-white border-[#CBD5E1] text-[#0F172A]' : 'bg-[#161720] border-[#2C2E3C] text-white'
             }`}
           >
@@ -6512,7 +6613,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                 </button>
               </div>
             </div>
-            <div className="py-3 space-y-3.5 max-h-[60vh] overflow-y-auto pr-1">
+            <div className="py-3 space-y-3.5 max-h-[34vh] overflow-y-auto pr-1">
               {activeAdjustmentClip && (
                 <div className={`p-2.5 rounded-xl border flex items-center justify-between gap-2 ${
                   isLight ? 'bg-slate-50 border-slate-200' : 'bg-white/5 border-white/10'

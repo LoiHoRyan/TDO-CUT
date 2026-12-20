@@ -517,14 +517,25 @@ function CapCutCropModal({ clip, onClose, onConfirm }: CapCutCropModalProps) {
 
   useEffect(() => {
     if (!dragHandle) return;
-    const onMouseMove = (e: MouseEvent) => {
+    const resolveClientPoint = (ev: MouseEvent | TouchEvent): { x: number; y: number } | null => {
+      if ('touches' in ev) {
+        const touch = ev.touches[0] || ev.changedTouches[0];
+        return touch ? { x: touch.clientX, y: touch.clientY } : null;
+      }
+      return { x: ev.clientX, y: ev.clientY };
+    };
+    const onMouseMove = (e: MouseEvent | TouchEvent) => {
       const stage = stageRef.current;
       if (!stage) return;
+      const pt = resolveClientPoint(e);
+      if (!pt) return;
+      if ('touches' in e && e.cancelable) {
+        e.preventDefault();
+      }
       const rect = stage.getBoundingClientRect();
       if (rect.width <= 0 || rect.height <= 0) return;
-
-      const dxPct = ((e.clientX - dragHandle.startX) / rect.width) * 100;
-      const dyPct = ((e.clientY - dragHandle.startY) / rect.height) * 100;
+      const dxPct = ((pt.x - dragHandle.startX) / rect.width) * 100;
+      const dyPct = ((pt.y - dragHandle.startY) / rect.height) * 100;
 
       let nextL = dragHandle.origLeft;
       let nextT = dragHandle.origTop;
@@ -565,9 +576,15 @@ function CapCutCropModal({ clip, onClose, onConfirm }: CapCutCropModalProps) {
 
     window.addEventListener('mousemove', onMouseMove);
     window.addEventListener('mouseup', onMouseUp);
+    window.addEventListener('touchmove', onMouseMove, { passive: false });
+    window.addEventListener('touchend', onMouseUp);
+    window.addEventListener('touchcancel', onMouseUp);
     return () => {
       window.removeEventListener('mousemove', onMouseMove);
       window.removeEventListener('mouseup', onMouseUp);
+      window.removeEventListener('touchmove', onMouseMove);
+      window.removeEventListener('touchend', onMouseUp);
+      window.removeEventListener('touchcancel', onMouseUp);
     };
   }, [dragHandle]);
 
@@ -599,9 +616,9 @@ function CapCutCropModal({ clip, onClose, onConfirm }: CapCutCropModalProps) {
     Math.min(4.0, (nativeVideoDims.width || 1920) / Math.max(1, nativeVideoDims.height || 1080))
   );
 
-  // Compute exact stage width & height that fit cleanly inside [640 × 360] while preserving native video aspect ratio
-  const maxStageW = 640;
-  const maxStageH = 360;
+  // Compute exact stage width & height that fit cleanly on both desktop and mobile while preserving native aspect ratio
+  const maxStageW = typeof window !== 'undefined' ? Math.max(240, Math.min(640, window.innerWidth - 36)) : 640;
+  const maxStageH = typeof window !== 'undefined' ? Math.max(180, Math.min(360, Math.round(window.innerHeight * 0.42))) : 360;
   let stageWidthPx = maxStageW;
   let stageHeightPx = Math.round(maxStageW / stageAspect);
   if (stageHeightPx > maxStageH) {
@@ -667,14 +684,19 @@ function CapCutCropModal({ clip, onClose, onConfirm }: CapCutCropModalProps) {
   };
 
   const startDrag = (
-    e: React.MouseEvent,
+    e: React.MouseEvent | React.TouchEvent,
     mode: 'move' | 'tl' | 'tr' | 'bl' | 'br' | 't' | 'b' | 'l' | 'r'
   ) => {
     e.stopPropagation();
+    const pt =
+      'touches' in e
+        ? e.touches[0] || e.changedTouches[0]
+        : { clientX: e.clientX, clientY: e.clientY };
+    if (!pt) return;
     setDragHandle({
       mode,
-      startX: e.clientX,
-      startY: e.clientY,
+      startX: pt.clientX,
+      startY: pt.clientY,
       origLeft: cropLeft,
       origTop: cropTop,
       origRight: cropRight,
@@ -692,9 +714,9 @@ function CapCutCropModal({ clip, onClose, onConfirm }: CapCutCropModalProps) {
     <div
       role="dialog"
       aria-label="Cửa sổ Cắt xén Video"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-xs select-none"
+      className="fixed inset-0 z-[110] flex items-center justify-center bg-black/75 backdrop-blur-xs select-none"
     >
-      <div className="w-[820px] max-w-[95vw] bg-[#16161B] border border-[#2C2C35] rounded-lg shadow-2xl flex flex-col overflow-hidden">
+      <div className="w-[820px] max-w-[95vw] max-h-[92vh] bg-[#16161B] border border-[#2C2C35] rounded-lg shadow-2xl flex flex-col overflow-hidden">
         {/* Top Modal Header */}
         <div className="flex items-center justify-between px-4 h-10 bg-[#1B1B22] border-b border-[#2A2A34]">
           <div className="flex items-center gap-2">
@@ -713,7 +735,7 @@ function CapCutCropModal({ clip, onClose, onConfirm }: CapCutCropModalProps) {
         </div>
 
         {/* Center Interactive Crop Stage matching the Original Video's Exact Aspect Ratio */}
-        <div className="p-6 flex flex-col items-center justify-center bg-[#0C0D10] relative">
+        <div className="p-3 sm:p-6 flex flex-col items-center justify-center bg-[#0C0D10] relative">
           <div
             ref={stageRef}
             data-testid="crop-stage-container"
@@ -723,7 +745,7 @@ function CapCutCropModal({ clip, onClose, onConfirm }: CapCutCropModalProps) {
               width: `${stageWidthPx}px`,
               height: `${stageHeightPx}px`,
             }}
-            className="relative rounded border border-[#272730] bg-[#090B10] select-none shadow-inner"
+            className="relative rounded border border-[#272730] bg-[#090B10] select-none shadow-inner touch-none"
           >
             {/* Original Video / Frame inside stage */}
             <div className="absolute inset-0 overflow-hidden rounded pointer-events-none flex items-center justify-center bg-black">
@@ -829,13 +851,14 @@ function CapCutCropModal({ clip, onClose, onConfirm }: CapCutCropModalProps) {
             {/* Active Draggable Crop Box with 3x3 Grid, 4 Corner Circles, and 4 Edge Pills */}
             <div
               onMouseDown={(e) => startDrag(e, 'move')}
+              onTouchStart={(e) => startDrag(e, 'move')}
               style={{
                 left: `${cropLeft}%`,
                 top: `${cropTop}%`,
                 right: `${cropRight}%`,
                 bottom: `${cropBottom}%`,
               }}
-              className="absolute border-2 border-white cursor-move"
+              className="absolute border-2 border-white cursor-move touch-none"
             >
               {/* 3x3 Dashed Rule-of-Thirds Grid */}
               <div className="absolute inset-0 grid grid-cols-3 grid-rows-3 pointer-events-none">
@@ -853,37 +876,45 @@ function CapCutCropModal({ clip, onClose, onConfirm }: CapCutCropModalProps) {
               {/* 4 White Circular Corner Handles */}
               <div
                 onMouseDown={(e) => startDrag(e, 'tl')}
-                className="absolute -top-2 -left-2 w-4 h-4 rounded-full bg-white shadow-md cursor-nwse-resize"
+                onTouchStart={(e) => startDrag(e, 'tl')}
+                className="absolute -top-2 -left-2 w-4 h-4 rounded-full bg-white shadow-md cursor-nwse-resize touch-none"
               />
               <div
                 onMouseDown={(e) => startDrag(e, 'tr')}
-                className="absolute -top-2 -right-2 w-4 h-4 rounded-full bg-white shadow-md cursor-nesw-resize"
+                onTouchStart={(e) => startDrag(e, 'tr')}
+                className="absolute -top-2 -right-2 w-4 h-4 rounded-full bg-white shadow-md cursor-nesw-resize touch-none"
               />
               <div
                 onMouseDown={(e) => startDrag(e, 'bl')}
-                className="absolute -bottom-2 -left-2 w-4 h-4 rounded-full bg-white shadow-md cursor-nesw-resize"
+                onTouchStart={(e) => startDrag(e, 'bl')}
+                className="absolute -bottom-2 -left-2 w-4 h-4 rounded-full bg-white shadow-md cursor-nesw-resize touch-none"
               />
               <div
                 onMouseDown={(e) => startDrag(e, 'br')}
-                className="absolute -bottom-2 -right-2 w-4 h-4 rounded-full bg-white shadow-md cursor-nwse-resize"
+                onTouchStart={(e) => startDrag(e, 'br')}
+                className="absolute -bottom-2 -right-2 w-4 h-4 rounded-full bg-white shadow-md cursor-nwse-resize touch-none"
               />
 
               {/* 4 White Pill Edge Handles */}
               <div
                 onMouseDown={(e) => startDrag(e, 't')}
-                className="absolute -top-1.5 left-1/2 -translate-x-1/2 w-8 h-3 rounded-full bg-white shadow-md cursor-ns-resize"
+                onTouchStart={(e) => startDrag(e, 't')}
+                className="absolute -top-1.5 left-1/2 -translate-x-1/2 w-8 h-3 rounded-full bg-white shadow-md cursor-ns-resize touch-none"
               />
               <div
                 onMouseDown={(e) => startDrag(e, 'b')}
-                className="absolute -bottom-1.5 left-1/2 -translate-x-1/2 w-8 h-3 rounded-full bg-white shadow-md cursor-ns-resize"
+                onTouchStart={(e) => startDrag(e, 'b')}
+                className="absolute -bottom-1.5 left-1/2 -translate-x-1/2 w-8 h-3 rounded-full bg-white shadow-md cursor-ns-resize touch-none"
               />
               <div
                 onMouseDown={(e) => startDrag(e, 'l')}
-                className="absolute top-1/2 -left-1.5 -translate-y-1/2 w-3 h-8 rounded-full bg-white shadow-md cursor-ew-resize"
+                onTouchStart={(e) => startDrag(e, 'l')}
+                className="absolute top-1/2 -left-1.5 -translate-y-1/2 w-3 h-8 rounded-full bg-white shadow-md cursor-ew-resize touch-none"
               />
               <div
                 onMouseDown={(e) => startDrag(e, 'r')}
-                className="absolute top-1/2 -right-1.5 -translate-y-1/2 w-3 h-8 rounded-full bg-white shadow-md cursor-ew-resize"
+                onTouchStart={(e) => startDrag(e, 'r')}
+                className="absolute top-1/2 -right-1.5 -translate-y-1/2 w-3 h-8 rounded-full bg-white shadow-md cursor-ew-resize touch-none"
               />
             </div>
           </div>
@@ -1339,6 +1370,18 @@ export default function App() {
             isDeletedInTrash: p.isDeletedInTrash,
           }))
         );
+        const currentOpenId = activeProjectIdRef.current;
+        if (currentOpenId) {
+          const syncedCurrent = list.find((p) => p.id === currentOpenId);
+          if (syncedCurrent?.clips?.length) {
+            void restoreProjectMediaBlobs(
+              syncedCurrent.clips.map((c) => ({ ...c })),
+              syncedCurrent.id
+            ).then((hydrated) => {
+              if (!cancelled) applyHydratedCloudClips(syncedCurrent.id, hydrated);
+            });
+          }
+        }
       })
       .catch(() => null)
       .finally(() => {
@@ -1488,6 +1531,8 @@ export default function App() {
   const [mediaCards, setMediaCards] = useState<MediaCardItem[]>(INITIAL_MEDIA_CARDS);
   const [subProjects, setSubProjects] = useState<SubProjectItem[]>([]);
   const [activeProjectId, setActiveProjectId] = useState<string>('');
+  const activeProjectIdRef = useRef<string>('');
+  activeProjectIdRef.current = activeProjectId;
   const [selectedTransitionItem, setSelectedTransitionItem] = useState<{
     id: TransitionType;
     label: string;
@@ -1527,7 +1572,8 @@ export default function App() {
           } else {
             setMarkers([]);
           }
-          restoreProjectMediaBlobs(activeProj.clips.map((c) => ({ ...c }))).then((restored) => {
+          restoreProjectMediaBlobs(activeProj.clips.map((c) => ({ ...c })), activeProj.id).then((restored) => {
+            if (!isMounted || activeProjectIdRef.current !== activeProj.id) return;
             const integrity = repairOverlappingTrackClips(restored);
             setClips(integrity.clips);
             setMissingMediaClips(inspectMissingProjectMedia(integrity.clips));
@@ -1914,6 +1960,72 @@ export default function App() {
     setTimeout(() => {
       setStatusToast((prev) => (prev === msg ? null : prev));
     }, 3200);
+  };
+
+  const applyHydratedCloudClips = (targetProjectId: string, hydratedClips: TimelineClip[]) => {
+    if (!targetProjectId || activeProjectIdRef.current !== targetProjectId) return;
+    const urlByClipId = new Map<string, { mediaUrl?: string; mediaStorageKey?: string }>();
+    for (const hc of hydratedClips) {
+      if (hc.mediaUrl) {
+        urlByClipId.set(hc.id, { mediaUrl: hc.mediaUrl, mediaStorageKey: hc.mediaStorageKey });
+      }
+    }
+    if (urlByClipId.size === 0) return;
+    setClips((prev) => {
+      let changed = false;
+      const next = prev.map((c) => {
+        const patch = urlByClipId.get(c.id);
+        if (patch?.mediaUrl && patch.mediaUrl !== c.mediaUrl) {
+          changed = true;
+          return {
+            ...c,
+            mediaUrl: patch.mediaUrl,
+            ...(patch.mediaStorageKey ? { mediaStorageKey: patch.mediaStorageKey } : {}),
+          };
+        }
+        return c;
+      });
+      if (changed) {
+        setMissingMediaClips(inspectMissingProjectMedia(next));
+      }
+      return changed ? next : prev;
+    });
+    setMediaCards((prev) =>
+      prev.map((card) => {
+        const matched = hydratedClips.find((hc) => hc.mediaCardId === card.id || hc.name === card.name);
+        return matched?.mediaUrl && matched.mediaUrl !== card.mediaUrl
+          ? { ...card, mediaUrl: matched.mediaUrl }
+          : card;
+      })
+    );
+  };
+
+  const handleRelinkProjectMediaFiles = async (files: FileList | null) => {
+    if (!files || files.length === 0) return;
+    const { clips: relinkedClips, relinkedCount } = await relinkProjectMediaFiles(clips, files);
+    if (relinkedCount > 0) {
+      setClips(relinkedClips);
+      setMediaCards((prev) =>
+        prev.map((card) => {
+          const matchedClip = relinkedClips.find(
+            (rc) => rc.mediaCardId === card.id || rc.name === card.name
+          );
+          return matchedClip?.mediaUrl ? { ...card, mediaUrl: matchedClip.mediaUrl } : card;
+        })
+      );
+      setMissingMediaClips(inspectMissingProjectMedia(relinkedClips));
+      showToast(
+        language === 'en'
+          ? `Relinked ${relinkedCount} media file(s)!`
+          : `Đã liên kết lại ${relinkedCount} tệp media thành công!`
+      );
+    } else {
+      showToast(
+        language === 'en'
+          ? 'Picked file name/size did not match missing clip.'
+          : 'Tệp vừa chọn chưa khớp tên hoặc dung lượng với clip đang thiếu.'
+      );
+    }
   };
 
   // Auto-assign a persistent project ID as soon as the user starts editing
@@ -8130,12 +8242,25 @@ export default function App() {
             exitSourcePreview();
             resetAiDirectorSession();
             setActiveProjectId(sub.id);
+            activeProjectIdRef.current = sub.id;
             let restored = sub.clips.map((c) => ({ ...c }));
+            let fastResolved = false;
+            const hydratePromise = restoreProjectMediaBlobs(restored, sub.id);
+            void hydratePromise
+              .then((lateRestored) => {
+                if (!fastResolved && activeProjectIdRef.current === sub.id) {
+                  applyHydratedCloudClips(sub.id, lateRestored);
+                }
+              })
+              .catch(() => undefined);
             try {
               restored = await Promise.race([
-                restoreProjectMediaBlobs(restored),
+                hydratePromise.then((resClips) => {
+                  fastResolved = true;
+                  return resClips;
+                }),
                 new Promise<TimelineClip[]>((resolve) =>
-                  window.setTimeout(() => resolve(restored), 2500)
+                  window.setTimeout(() => resolve(restored), 3200)
                 ),
               ]);
             } catch {
@@ -9097,6 +9222,11 @@ export default function App() {
           externalToast={mobileExternalToast}
           requestedDrawer={requestedMobileDrawer}
           onClearRequestedDrawer={() => setRequestedMobileDrawer(null)}
+          missingMediaClips={missingMediaClips}
+          onRelinkMediaFiles={(files) => {
+            void handleRelinkProjectMediaFiles(files);
+          }}
+          onDismissMissingMedia={() => setMissingMediaClips([])}
           renderPlayer={(helpers) => (
             <VideoPreviewCanvas
               canvasRefExternal={previewCanvasRef}
@@ -9163,6 +9293,13 @@ export default function App() {
               onTogglePlay={() => {
                 if (previewMode === 'SOURCE') exitSourcePreview();
                 handleTogglePlay();
+              }}
+              onMediaLoadError={(clipId, clipName) => {
+                setMissingMediaClips((prev) =>
+                  prev.some((m) => m.clipId === clipId)
+                    ? prev
+                    : [...prev, { clipId, name: clipName }]
+                );
               }}
               onAspectRatioChange={setAspectRatio}
               onOpenTextEditor={helpers?.openTextEditor}
@@ -12809,37 +12946,8 @@ export default function App() {
                       className="hidden"
                       onChange={async (e) => {
                         const files = e.target.files;
-                        if (!files || files.length === 0) return;
-                        const { clips: relinkedClips, relinkedCount } = await relinkProjectMediaFiles(
-                          clips,
-                          files
-                        );
                         e.target.value = '';
-                        if (relinkedCount > 0) {
-                          setClips(relinkedClips);
-                          setMediaCards((prev) =>
-                            prev.map((card) => {
-                              const matchedClip = relinkedClips.find(
-                                (rc) => rc.mediaCardId === card.id || rc.name === card.name
-                              );
-                              return matchedClip?.mediaUrl
-                                ? { ...card, mediaUrl: matchedClip.mediaUrl }
-                                : card;
-                            })
-                          );
-                          setMissingMediaClips(inspectMissingProjectMedia(relinkedClips));
-                          showToast(
-                            language === 'en'
-                              ? `Relinked ${relinkedCount} media file(s)!`
-                              : `Đã liên kết lại ${relinkedCount} tệp media thành công!`
-                          );
-                        } else {
-                          showToast(
-                            language === 'en'
-                              ? 'Picked file name/size did not match missing clip.'
-                              : 'Tệp vừa chọn chưa khớp tên hoặc dung lượng với clip đang thiếu.'
-                          );
-                        }
+                        await handleRelinkProjectMediaFiles(files);
                       }}
                     />
                     <button

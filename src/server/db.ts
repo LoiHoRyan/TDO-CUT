@@ -400,6 +400,18 @@ ALTER TABLE projects ADD COLUMN IF NOT EXISTS user_id TEXT;
 ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS user_id TEXT;
 CREATE INDEX IF NOT EXISTS idx_projects_user_id ON projects (user_id);
 CREATE INDEX IF NOT EXISTS idx_app_settings_user_id ON app_settings (user_id);
+CREATE TABLE IF NOT EXISTS project_asset_chunks (
+  project_id VARCHAR(255) NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  storage_key TEXT NOT NULL,
+  chunk_index INT NOT NULL,
+  total_chunks INT NOT NULL DEFAULT 1,
+  mime_type VARCHAR(128) NOT NULL DEFAULT 'application/octet-stream',
+  byte_size BIGINT NOT NULL DEFAULT 0,
+  chunk_data BYTEA NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  PRIMARY KEY (project_id, storage_key, chunk_index)
+);
+CREATE INDEX IF NOT EXISTS idx_project_asset_chunks_pid_key ON project_asset_chunks (project_id, storage_key);
 `;
 
 /**
@@ -1610,4 +1622,160 @@ export async function adminDeleteUserInDb(targetUserId: string): Promise<{ delet
     client.release();
   }
   return { deleted: true };
+}
+
+export const MAX_CLOUD_ASSET_BYTES = 25 * 1024 * 1024;
+export const MAX_CLOUD_CHUNK_BYTES = 2 * 1024 * 1024;
+
+export interface DbProjectAssetManifestItem {
+  storageKey: string;
+  mimeType: string;
+  byteSize: number;
+  totalChunks: number;
+  uploadedChunks: number;
+  complete: boolean;
+}
+
+export async function getUploadedAssetKeysForProjectFromDb(
+  projectId: string
+): Promise<DbProjectAssetManifestItem[]> {
+  const p = await ensureDbReady();
+  const res = await p.query(
+    `
+    SELECT
+      storage_key AS "storageKey",
+      MAX(mime_type) AS "mimeType",
+      MAX(byte_size)::float AS "byteSize",
+      MAX(total_chunks)::int AS "totalChunks",
+      COUNT(*)::int AS "uploadedChunks"
+    FROM project_asset_chunks
+    WHERE project_id = $1
+    GROUP BY storage_key;
+    `,
+    [projectId]
+  );
+  return res.rows.map((r) => {
+    const totalChunks = Math.max(1, Number(r.totalChunks || 1));
+    const uploadedChunks = Math.max(0, Number(r.uploadedChunks || 0));
+    return {
+      storageKey: String(r.storageKey),
+      mimeType: String(r.mimeType || 'application/octet-stream'),
+      byteSize: Number(r.byteSize || 0),
+      totalChunks,
+      uploadedChunks,
+      complete: uploadedChunks >= totalChunks,
+    };
+  });
+}
+
+export async function upsertProjectAssetChunkInDb(params: {
+  projectId: string;
+  storageKey: string;
+  chunkIndex: number;
+  totalChunks: number;
+  mimeType: string;
+  byteSize: number;
+  chunkBase64: string;
+}): Promise<{ stored: boolean; chunkIndex: number }> {
+  const projectId = String(params.projectId || '').trim();
+  const storageKey = String(params.storageKey || '').trim().slice(0, 512);
+  const chunkIndex = Number(params.chunkIndex);
+  const totalChunks = Number(params.totalChunks);
+  const byteSize = Math.max(0, Number(params.byteSize || 0));
+  const mimeType = String(params.mimeType || 'application/octet-stream').trim().slice(0, 128);
+  const rawBase64 = String(params.chunkBase64 || '').trim();
+
+  if (!projectId || !storageKey) {
+    throw new Error('Missing projectId or storageKey');
+  }
+  if (!Number.isInteger(totalChunks) || totalChunks < 1 || totalChunks > 64) {
+    throw new Error('Invalid totalChunks (1..64)');
+  }
+  if (!Number.isInteger(chunkIndex) || chunkIndex < 0 || chunkIndex >= totalChunks) {
+    throw new Error('Invalid chunkIndex');
+  }
+  if (byteSize > MAX_CLOUD_ASSET_BYTES) {
+    throw new Error('Asset exceeds 25 MB cloud sync limit');
+  }
+  if (!rawBase64) {
+    throw new Error('Missing chunkBase64 payload');
+  }
+
+  const buffer = Buffer.from(rawBase64, 'base64');
+  if (buffer.length === 0 || buffer.length > MAX_CLOUD_CHUNK_BYTES) {
+    throw new Error('Invalid chunk byte length');
+  }
+
+  const p = await ensureDbReady();
+  if (chunkIndex === 0) {
+    await p.query(
+      `DELETE FROM project_asset_chunks WHERE project_id = $1 AND storage_key = $2 AND chunk_index >= $3`,
+      [projectId, storageKey, totalChunks]
+    );
+  }
+
+  await p.query(
+    `
+    INSERT INTO project_asset_chunks (
+      project_id, storage_key, chunk_index, total_chunks, mime_type, byte_size, chunk_data, created_at
+    ) VALUES ($1, $2, $3, $4, $5, $6, $7, NOW())
+    ON CONFLICT (project_id, storage_key, chunk_index) DO UPDATE SET
+      total_chunks = EXCLUDED.total_chunks,
+      mime_type = EXCLUDED.mime_type,
+      byte_size = EXCLUDED.byte_size,
+      chunk_data = EXCLUDED.chunk_data,
+      created_at = NOW();
+    `,
+    [projectId, storageKey, chunkIndex, totalChunks, mimeType, byteSize, buffer]
+  );
+
+  return { stored: true, chunkIndex };
+}
+
+export async function getProjectAssetChunkFromDb(
+  projectId: string,
+  storageKey: string,
+  chunkIndex: number = 0
+): Promise<{
+  storageKey: string;
+  chunkIndex: number;
+  totalChunks: number;
+  mimeType: string;
+  byteSize: number;
+  chunkBase64: string;
+} | null> {
+  const cleanProjectId = String(projectId || '').trim();
+  const cleanKey = String(storageKey || '').trim();
+  if (!cleanProjectId || !cleanKey) return null;
+  const idx = Math.max(0, Math.floor(Number(chunkIndex) || 0));
+
+  const p = await ensureDbReady();
+  const res = await p.query(
+    `
+    SELECT
+      storage_key AS "storageKey",
+      chunk_index AS "chunkIndex",
+      total_chunks AS "totalChunks",
+      mime_type AS "mimeType",
+      byte_size::float AS "byteSize",
+      chunk_data AS "chunkData"
+    FROM project_asset_chunks
+    WHERE project_id = $1 AND storage_key = $2 AND chunk_index = $3
+    LIMIT 1;
+    `,
+    [cleanProjectId, cleanKey, idx]
+  );
+  if (res.rows.length === 0) return null;
+  const row = res.rows[0];
+  const rawBuf = Buffer.isBuffer(row.chunkData)
+    ? row.chunkData
+    : Buffer.from(row.chunkData);
+  return {
+    storageKey: String(row.storageKey),
+    chunkIndex: Number(row.chunkIndex),
+    totalChunks: Math.max(1, Number(row.totalChunks || 1)),
+    mimeType: String(row.mimeType || 'application/octet-stream'),
+    byteSize: Number(row.byteSize || 0),
+    chunkBase64: rawBuf.toString('base64'),
+  };
 }

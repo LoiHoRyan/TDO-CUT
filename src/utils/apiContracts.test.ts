@@ -21,7 +21,9 @@ import {
   getAllProjectsFromDb,
   getPostgresStatus,
   initPostgresDatabase,
+  MAX_CLOUD_ASSET_BYTES,
   resolveDatabaseConnectionInfo,
+  upsertProjectAssetChunkInDb,
 } from '../server/db';
 import { createDefaultClip, getClipsInMarqueeBox } from './timelineEngine';
 
@@ -580,4 +582,59 @@ test('CORS helper does not reflect untrusted third-party Origin with credentials
   );
   assert.equal(trustedMock.headers['access-control-allow-origin'], 'https://tdocut.vercel.app');
   assert.equal(trustedMock.headers['access-control-allow-credentials'], 'true');
+});
+
+test('api/projects/[id].ts ?assetBlob=1 enforces DB/auth/method guards and chunk size bounds', async () => {
+  await withClearedDbEnv(async () => {
+    const putMock = createMockRes();
+    await projectByIdHandler(
+      { method: 'PUT', url: '/api/projects/proj_chunk?assetBlob=1', headers: {} } as unknown as VercelRequest,
+      putMock.res
+    );
+    assert.equal(putMock.res.statusCode, 405);
+
+    const getNoDbMock = createMockRes();
+    await projectByIdHandler(
+      { method: 'GET', url: '/api/projects/proj_chunk?assetBlob=1&listKeys=1', headers: {} } as unknown as VercelRequest,
+      getNoDbMock.res
+    );
+    assert.equal(getNoDbMock.res.statusCode, 503);
+    assert.equal(getNoDbMock.getJson().code, 'DB_NOT_CONFIGURED');
+
+    process.env.DATABASE_URL = 'postgresql://user:pass@localhost:5432/tdocut_test';
+    const unauthPostMock = createMockRes();
+    await projectByIdHandler(
+      { method: 'POST', url: '/api/projects/proj_chunk?assetBlob=1', headers: {} } as unknown as VercelRequest,
+      unauthPostMock.res
+    );
+    assert.equal(unauthPostMock.res.statusCode, 401);
+  });
+
+  await assert.rejects(
+    () =>
+      upsertProjectAssetChunkInDb({
+        projectId: 'proj_1',
+        storageKey: 'media_1',
+        chunkIndex: 0,
+        totalChunks: 1,
+        mimeType: 'video/mp4',
+        byteSize: MAX_CLOUD_ASSET_BYTES + 1,
+        chunkBase64: Buffer.from('abc').toString('base64'),
+      }),
+    /25 MB/i
+  );
+
+  await assert.rejects(
+    () =>
+      upsertProjectAssetChunkInDb({
+        projectId: 'proj_1',
+        storageKey: 'media_1',
+        chunkIndex: 3,
+        totalChunks: 2,
+        mimeType: 'video/mp4',
+        byteSize: 100,
+        chunkBase64: Buffer.from('abc').toString('base64'),
+      }),
+    /Invalid chunkIndex/i
+  );
 });

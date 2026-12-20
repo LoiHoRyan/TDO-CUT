@@ -98,7 +98,33 @@ const WORKSPACE_PROFILE_KEY = 'tdo_cut_user_profile_v1';
 const AUTH_BEARER_STORAGE_KEY = 'tdocut_auth_bearer_token_v1';
 export const GUEST_MAX_LOCAL_PROJECTS = 2;
 const MAX_PORTABLE_ASSET_BYTES = 1.5 * 1024 * 1024; // 1.5 MB inline cross-device sync threshold
+const MAX_CLOUD_CHUNKED_ASSET_BYTES = 25 * 1024 * 1024; // 25 MB chunked cloud sync cap per asset
+const CLOUD_ASSET_CHUNK_BYTES = Math.floor(1.4 * 1024 * 1024); // ~1.9 MB JSON per chunk (< 4.5 MB Vercel limit)
 const VERCEL_SAFE_PROJECT_PAYLOAD_BYTES = 3.5 * 1024 * 1024; // Keep POST body safely below Vercel 4.5 MB limit
+
+const uploadedCloudAssetKeys = new Set<string>();
+const inflightCloudAssetUploads = new Map<string, Promise<void>>();
+const inflightCloudAssetDownloads = new Map<string, Promise<Blob | null>>();
+
+function arrayBufferToBase64(buffer: ArrayBuffer): string {
+  const bytes = new Uint8Array(buffer);
+  let binary = '';
+  const sliceSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += sliceSize) {
+    const slice = bytes.subarray(i, Math.min(i + sliceSize, bytes.length));
+    binary += String.fromCharCode(...slice);
+  }
+  return btoa(binary);
+}
+
+function base64ToUint8Array(base64: string): Uint8Array<ArrayBuffer> {
+  const binary = atob(base64);
+  const bytes = new Uint8Array(new ArrayBuffer(binary.length));
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
+}
 
 let dbInstance: IDBDatabase | null = null;
 let postgresApiUnavailable = false;
@@ -915,8 +941,12 @@ export async function syncLocalProjectsToPostgres(): Promise<{
           7000,
           true
         );
-        if (res && res.ok) uploaded++;
-        else failed++;
+        if (res && res.ok) {
+          uploaded++;
+          await uploadProjectAssetsToCloud(localProj.id, persistedClips).catch(() => undefined);
+        } else {
+          failed++;
+        }
       } else {
         skipped++;
       }
@@ -1192,7 +1222,213 @@ export async function persistProjectMediaBlobs(clips: TimelineClip[]): Promise<T
   }
 }
 
-export async function restoreProjectMediaBlobs(clips: TimelineClip[]): Promise<TimelineClip[]> {
+export async function uploadProjectAssetsToCloud(
+  projectId: string,
+  clips: TimelineClip[]
+): Promise<{ uploaded: number; skipped: number }> {
+  if (!activeAuthUserId || !projectId || typeof window === 'undefined' || !window.indexedDB) {
+    return { uploaded: 0, skipped: 0 };
+  }
+  const uniqueAssets = new Map<string, TimelineClip>();
+  for (const clip of clips) {
+    if (clip.subtitleText !== undefined || clip.motifConfig) continue;
+    const anyClip = clip as TimelineClip & { mediaStorageKey?: string };
+    const key = (anyClip.mediaStorageKey || '').trim();
+    if (!key) continue;
+    if (!uniqueAssets.has(key)) {
+      uniqueAssets.set(key, clip);
+    }
+  }
+  if (uniqueAssets.size === 0) return { uploaded: 0, skipped: 0 };
+
+  const pendingKeys: string[] = [];
+  for (const key of uniqueAssets.keys()) {
+    if (!uploadedCloudAssetKeys.has(`${projectId}::${key}`)) {
+      pendingKeys.push(key);
+    }
+  }
+  if (pendingKeys.length === 0) {
+    return { uploaded: 0, skipped: uniqueAssets.size };
+  }
+
+  let remoteCompleteKeys = new Set<string>();
+  try {
+    const manifestRes = await fetchApiWithTimeout(
+      `/api/projects/${encodeURIComponent(projectId)}?assetBlob=1&listKeys=1`,
+      {},
+      6000,
+      true
+    );
+    if (!manifestRes || !manifestRes.ok) {
+      return { uploaded: 0, skipped: pendingKeys.length };
+    }
+    const manifestJson = await manifestRes.json().catch(() => null);
+    if (manifestJson?.ok && Array.isArray(manifestJson.data)) {
+      for (const item of manifestJson.data) {
+        if (item?.complete && typeof item.storageKey === 'string') {
+          remoteCompleteKeys.add(item.storageKey);
+          uploadedCloudAssetKeys.add(`${projectId}::${item.storageKey}`);
+        }
+      }
+    }
+  } catch {
+    return { uploaded: 0, skipped: pendingKeys.length };
+  }
+
+  const db = await getDB().catch(() => null);
+  let uploaded = 0;
+  let skipped = 0;
+
+  for (const key of pendingKeys) {
+    if (remoteCompleteKeys.has(key)) {
+      skipped++;
+      continue;
+    }
+    const cacheTag = `${projectId}::${key}`;
+    const existingUpload = inflightCloudAssetUploads.get(cacheTag);
+    if (existingUpload) {
+      await existingUpload.catch(() => undefined);
+      skipped++;
+      continue;
+    }
+
+    const uploadTask = (async () => {
+      let blob: Blob | null = null;
+      if (db) {
+        const record = await runIdbTransactionSafely<{ key: string; blob: Blob } | undefined>({
+          db,
+          storeName: MEDIA_STORE_NAME,
+          mode: 'readonly',
+          onInvalidState: resetDbOnInvalidState,
+          execute: (store) => store.get(key),
+        }).catch(() => undefined);
+        if (record?.blob) blob = record.blob;
+      }
+      const clip = uniqueAssets.get(key);
+      if (!blob && clip?.mediaUrl && clip.mediaUrl.startsWith('blob:')) {
+        try {
+          const resp = await fetch(clip.mediaUrl);
+          blob = await resp.blob();
+        } catch {
+          blob = null;
+        }
+      }
+      if (!blob || blob.size <= 0 || blob.size > MAX_CLOUD_CHUNKED_ASSET_BYTES) {
+        return;
+      }
+      const totalChunks = Math.max(1, Math.ceil(blob.size / CLOUD_ASSET_CHUNK_BYTES));
+      const mimeType = blob.type || 'application/octet-stream';
+      for (let chunkIndex = 0; chunkIndex < totalChunks; chunkIndex++) {
+        const start = chunkIndex * CLOUD_ASSET_CHUNK_BYTES;
+        const end = Math.min(blob.size, start + CLOUD_ASSET_CHUNK_BYTES);
+        const buf = await blob.slice(start, end).arrayBuffer();
+        const chunkBase64 = arrayBufferToBase64(buf);
+        const postRes = await fetchApiWithTimeout(
+          `/api/projects/${encodeURIComponent(projectId)}?assetBlob=1`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              storageKey: key,
+              chunkIndex,
+              totalChunks,
+              mimeType,
+              byteSize: blob.size,
+              chunkBase64,
+            }),
+          },
+          20000,
+          true
+        );
+        if (!postRes || !postRes.ok) {
+          throw new Error(`Chunk ${chunkIndex + 1}/${totalChunks} upload failed`);
+        }
+      }
+      uploadedCloudAssetKeys.add(cacheTag);
+      uploaded++;
+    })();
+
+    inflightCloudAssetUploads.set(cacheTag, uploadTask);
+    try {
+      await uploadTask;
+    } catch (err) {
+      console.warn('[Cloud Asset Sync Warning]:', err);
+    } finally {
+      inflightCloudAssetUploads.delete(cacheTag);
+    }
+  }
+
+  return { uploaded, skipped };
+}
+
+async function downloadProjectAssetFromCloud(projectId: string, storageKey: string): Promise<Blob | null> {
+  if (!activeAuthUserId || !projectId || !storageKey) return null;
+  const cacheTag = `${projectId}::${storageKey}`;
+  const existing = inflightCloudAssetDownloads.get(cacheTag);
+  if (existing) return existing;
+
+  const task = (async (): Promise<Blob | null> => {
+    try {
+      const firstRes = await fetchApiWithTimeout(
+        `/api/projects/${encodeURIComponent(projectId)}?assetBlob=1&key=${encodeURIComponent(storageKey)}&chunk=0`,
+        {},
+        15000,
+        true
+      );
+      if (!firstRes || !firstRes.ok) return null;
+      const firstJson = await firstRes.json().catch(() => null);
+      const firstData = firstJson?.data;
+      if (!firstJson?.ok || !firstData?.chunkBase64) return null;
+
+      const totalChunks = Math.max(1, Number(firstData.totalChunks || 1));
+      const mimeType = String(firstData.mimeType || 'application/octet-stream');
+      const chunkParts: Array<Uint8Array<ArrayBuffer> | null> = new Array(totalChunks).fill(null);
+      chunkParts[0] = base64ToUint8Array(firstData.chunkBase64);
+
+      if (totalChunks > 1) {
+        const remaining = Array.from({ length: totalChunks - 1 }, (_, i) => i + 1);
+        for (let i = 0; i < remaining.length; i += 3) {
+          const batch = remaining.slice(i, i + 3);
+          const batchResults = await Promise.all(
+            batch.map(async (chunkIdx) => {
+              const r = await fetchApiWithTimeout(
+                `/api/projects/${encodeURIComponent(projectId)}?assetBlob=1&key=${encodeURIComponent(storageKey)}&chunk=${chunkIdx}`,
+                {},
+                15000,
+                true
+              );
+              if (!r || !r.ok) return null;
+              const j = await r.json().catch(() => null);
+              return j?.ok && j.data?.chunkBase64 ? base64ToUint8Array(j.data.chunkBase64) : null;
+            })
+          );
+          for (let b = 0; b < batch.length; b++) {
+            if (!batchResults[b]) return null;
+            chunkParts[batch[b]] = batchResults[b];
+          }
+        }
+      }
+
+      if (chunkParts.some((part) => !part)) return null;
+      uploadedCloudAssetKeys.add(cacheTag);
+      return new Blob(chunkParts as Uint8Array<ArrayBuffer>[], { type: mimeType });
+    } catch {
+      return null;
+    }
+  })();
+
+  inflightCloudAssetDownloads.set(cacheTag, task);
+  try {
+    return await task;
+  } finally {
+    inflightCloudAssetDownloads.delete(cacheTag);
+  }
+}
+
+export async function restoreProjectMediaBlobs(
+  clips: TimelineClip[],
+  projectId?: string
+): Promise<TimelineClip[]> {
   if (typeof window === 'undefined' || !window.indexedDB) return clips;
   try {
     const db = await getDB();
@@ -1236,6 +1472,22 @@ export async function restoreProjectMediaBlobs(clips: TimelineClip[]): Promise<T
           savedMediaUrlKeys.set(storageKey, freshUrl);
         } catch {
           freshUrl = anyClip.metadata.portableDataUrl;
+        }
+      }
+      // Cross-device hydration (<= 25 MB): pull chunked binary asset from Neon PostgreSQL into local IndexedDB
+      if (!freshUrl && projectId && activeAuthUserId && anyClip.mediaStorageKey) {
+        const cloudBlob = await downloadProjectAssetFromCloud(projectId, anyClip.mediaStorageKey);
+        if (cloudBlob && cloudBlob.size > 0) {
+          await runIdbTransactionSafely<IDBValidKey>({
+            db,
+            storeName: MEDIA_STORE_NAME,
+            mode: 'readwrite',
+            onInvalidState: resetDbOnInvalidState,
+            execute: (store) => store.put({ key: storageKey, blob: cloudBlob }),
+          }).catch(() => undefined);
+          freshUrl = URL.createObjectURL(cloudBlob);
+          restoredBlobUrlCache.set(storageKey, freshUrl);
+          savedMediaUrlKeys.set(storageKey, freshUrl);
         }
       }
       if (freshUrl) {
@@ -1381,7 +1633,7 @@ export async function saveProject(project: StoredProject): Promise<void> {
   // 3. Persist to PostgreSQL Database (safely compacted below Vercel 4.5 MB limit)
   try {
     const cloudPayload = prepareProjectForPostgresUpload(projectToSave);
-    await fetchApiWithTimeout(
+    const saveRes = await fetchApiWithTimeout(
       '/api/projects',
       {
         method: 'POST',
@@ -1391,6 +1643,9 @@ export async function saveProject(project: StoredProject): Promise<void> {
       6000,
       true
     );
+    if (saveRes && saveRes.ok) {
+      await uploadProjectAssetsToCloud(projectToSave.id, persistedClips).catch(() => undefined);
+    }
   } catch (err) {
     console.warn('[PostgreSQL Save Warning]: Could not persist to PostgreSQL directly:', err);
   }

@@ -9,12 +9,15 @@ import {
 import { isAdminOwnerEmail, resolveAuthSessionFromRequest } from '../../src/server/auth.js';
 import {
   deleteProjectFromDb,
+  getProjectAssetChunkFromDb,
   getProjectAssetsFromDb,
   getProjectAuditLogsFromDb,
   getProjectByIdFromDb,
   getProjectSnapshotsFromDb,
+  getUploadedAssetKeysForProjectFromDb,
   resolveDatabaseConnectionInfo,
   saveProjectSnapshotInDb,
+  upsertProjectAssetChunkInDb,
 } from '../../src/server/db.js';
 import type { ServerResponse } from 'http';
 
@@ -67,6 +70,68 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
   }
 
   const urlObj = new URL(req.url || '/', 'http://localhost');
+  if (isQueryFlag(req, urlObj, 'assetBlob')) {
+    if (req.method === 'GET') {
+      try {
+        const access = await authorizeProjectAccess(req, res, id);
+        if (!access) return;
+        const rawKey = req.query?.key ?? urlObj.searchParams.get('key');
+        const key = String(Array.isArray(rawKey) ? rawKey[0] : rawKey || '').trim();
+        if (!key || isQueryFlag(req, urlObj, 'listKeys')) {
+          const manifest = await getUploadedAssetKeysForProjectFromDb(id);
+          sendJson(res, 200, { ok: true, data: manifest, engine: 'postgresql' });
+          return;
+        }
+        const rawChunk = req.query?.chunk ?? urlObj.searchParams.get('chunk');
+        const chunkIdx = Math.max(0, Math.floor(Number(Array.isArray(rawChunk) ? rawChunk[0] : rawChunk) || 0));
+        const chunkData = await getProjectAssetChunkFromDb(id, key, chunkIdx);
+        if (!chunkData) {
+          sendJson(res, 404, { ok: false, error: 'Asset chunk not found' });
+          return;
+        }
+        sendJson(res, 200, { ok: true, data: chunkData, engine: 'postgresql' });
+      } catch (err: unknown) {
+        handleApiError(res, err, 503, 'Database unavailable');
+      }
+      return;
+    }
+    if (req.method === 'POST') {
+      try {
+        const access = await authorizeProjectAccess(req, res, id);
+        if (!access) return;
+        const body = await readJsonBody<{
+          storageKey?: string;
+          chunkIndex?: number;
+          totalChunks?: number;
+          mimeType?: string;
+          byteSize?: number;
+          chunkBase64?: string;
+        }>(req, 4 * 1024 * 1024, res);
+        if (!body) {
+          sendJson(res, 400, { ok: false, error: 'Invalid chunk payload' });
+          return;
+        }
+        const result = await upsertProjectAssetChunkInDb({
+          projectId: id,
+          storageKey: String(body.storageKey || ''),
+          chunkIndex: Number(body.chunkIndex ?? 0),
+          totalChunks: Number(body.totalChunks ?? 1),
+          mimeType: String(body.mimeType || 'application/octet-stream'),
+          byteSize: Number(body.byteSize ?? 0),
+          chunkBase64: String(body.chunkBase64 || ''),
+        });
+        sendJson(res, 200, { ok: true, data: result, engine: 'postgresql' });
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : '';
+        const isClientErr = /Missing|Invalid|exceeds/i.test(msg);
+        handleApiError(res, err, isClientErr ? 400 : 503, msg || 'Upload chunk failed');
+      }
+      return;
+    }
+    sendJson(res, 405, { ok: false, error: 'Method Not Allowed' });
+    return;
+  }
+
   if (isQueryFlag(req, urlObj, 'assets')) {
     if (req.method === 'GET') {
       try {

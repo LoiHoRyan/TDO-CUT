@@ -5780,7 +5780,7 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
           e.preventDefault();
           handleStartRealVideoExport();
         }}
-        className="fixed inset-0 z-50 flex flex-col justify-end sm:justify-center items-center bg-black/85 backdrop-blur-sm p-0 sm:p-4 text-xs text-[#E4E4E7]"
+        className="fixed inset-0 z-[110] flex flex-col justify-end sm:justify-center items-center bg-black/85 backdrop-blur-sm p-0 sm:p-4 text-xs text-[#E4E4E7]"
       >
         <div className="w-full max-w-[480px] bg-[#18181E] border-t sm:border border-[#2C2C36] rounded-t-2xl sm:rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[92vh] sm:max-h-[85vh]">
           {/* Mobile Header */}
@@ -6240,7 +6240,7 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
         e.preventDefault();
         handleStartRealVideoExport();
       }}
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4"
+      className="fixed inset-0 z-[110] flex items-center justify-center bg-black/80 p-4"
     >
       <div className="w-full max-w-[880px] bg-[#1E1E24] border border-[#32323C] rounded-xl shadow-2xl overflow-hidden text-xs text-[#E4E4E7] flex flex-col max-h-[90vh]">
         {/* Modal Header */}
@@ -7204,7 +7204,7 @@ export const MatrixBatchGeneratorModal: React.FC<MatrixBatchGeneratorModalProps>
         e.preventDefault();
         handleConfirmBatch();
       }}
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4"
+      className="fixed inset-0 z-[110] flex items-center justify-center bg-black/75 p-4"
     >
       <div className="w-full max-w-[540px] bg-[#1E1E24] border border-[#32323C] rounded-lg shadow-2xl overflow-hidden text-xs text-[#E4E4E7]">
         <div className="flex items-center justify-between px-4 py-3 bg-[#25252C] border-b border-[#32323C]">
@@ -7461,7 +7461,7 @@ export const AiSceneCutModal: React.FC<AiSceneCutModalProps> = ({
         e.preventDefault();
         handleConfirmSceneSplit();
       }}
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4"
+      className="fixed inset-0 z-[110] flex items-center justify-center bg-black/75 p-4"
     >
       <div className="w-full max-w-[480px] bg-[#1E1E24] border border-[#32323C] rounded-lg shadow-2xl overflow-hidden text-xs text-[#E4E4E7]">
         <div className="flex items-center justify-between px-4 py-3 bg-[#25252C] border-b border-[#32323C]">

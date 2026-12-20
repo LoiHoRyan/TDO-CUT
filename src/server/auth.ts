@@ -34,7 +34,20 @@ export function resolveBetterAuthBaseUrl(requestOrigin?: string): string {
   if (explicit) return explicit;
 
   const cleanReqOrigin = normalizeOriginUrl(requestOrigin);
-  if (cleanReqOrigin) return cleanReqOrigin;
+  if (cleanReqOrigin) {
+    const trusted = resolveTrustedOrigins();
+    const isTrusted = trusted.some((t) => t.toLowerCase() === cleanReqOrigin.toLowerCase());
+    let isLocal = false;
+    try {
+      const h = new URL(cleanReqOrigin).hostname.toLowerCase();
+      isLocal = h === 'localhost' || h === '127.0.0.1';
+    } catch {
+      isLocal = false;
+    }
+    if (isTrusted || isLocal) {
+      return cleanReqOrigin;
+    }
+  }
 
   const vercelProd = normalizeOriginUrl(process.env.VERCEL_PROJECT_PRODUCTION_URL);
   if (vercelProd) return vercelProd;
@@ -74,10 +87,10 @@ function resolveBetterAuthSecret(): string {
   const envSecret = (process.env.BETTER_AUTH_SECRET || process.env.AUTH_SECRET || '').trim();
   if (envSecret.length >= 32) return envSecret;
 
-  if (process.env.VERCEL_ENV === 'production') {
+  if (process.env.VERCEL_ENV === 'production' || process.env.NODE_ENV === 'production') {
     throw new Error('BETTER_AUTH_SECRET must be at least 32 characters in production');
   }
-  if (process.env.VERCEL || process.env.NODE_ENV === 'production') {
+  if (process.env.VERCEL) {
     console.warn(
       '[TDOCUT Auth] BETTER_AUTH_SECRET is missing or shorter than 32 characters in environment variables.'
     );

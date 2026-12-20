@@ -58,9 +58,19 @@
           },
           true
         );
+        try {
+          var savedTheme = window.localStorage.getItem('tdo_cut_theme');
+          if (savedTheme === 'light') {
+            document.documentElement.classList.remove('dark');
+            document.documentElement.classList.add('light');
+            document.documentElement.setAttribute('data-theme', 'light');
+          }
+        } catch (_themeErr) {
+          // Ignore storage error
+        }
       })();
     </script>
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <meta name="theme-color" content="#0D0E12" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
@@ -84,6 +94,16 @@
     <link href="https://fonts.googleapis.com/css2?family=Anton&family=Bangers&family=Bebas+Neue&family=Inter:ital,wght@0,400..900;1,400..900&family=JetBrains+Mono:ital,wght@0,400..800;1,400..800&family=Montserrat:ital,wght@0,400..900;1,400..900&family=Oswald:wght@400..700&family=Pacifico&family=Playfair+Display:ital,wght@0,400..900;1,400..900&family=Plus+Jakarta+Sans:ital,wght@0,400..800;1,400..800&family=Roboto+Slab:wght@400..900&display=swap" rel="stylesheet" />
   </head>
   <body class="bg-[#0D0E12] text-[#EDEDF0] antialiased selection:bg-[#00E5CC]/25 selection:text-[#00E5CC] overflow-x-hidden">
+    <script>
+      (function () {
+        if (document.documentElement.getAttribute('data-theme') === 'light') {
+          document.body.classList.remove('bg-[#0D0E12]', 'text-[#EDEDF0]');
+          document.body.classList.add('bg-[#F8FAFC]', 'text-[#0F172A]');
+          var tc = document.querySelector('meta[name="theme-color"]');
+          if (tc) tc.setAttribute('content', '#F8FAFC');
+        }
+      })();
+    </script>
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

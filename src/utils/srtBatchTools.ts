@@ -797,7 +797,7 @@ export function serializeVtt(
     const start = formatVttTimestamp(cue.startTime);
     const end = formatVttTimestamp(Math.max(cue.startTime, cue.endTime));
     const timing = cue.settings ? `${start} --> ${end} ${cue.settings}` : `${start} --> ${end}`;
-    const cueId = options.includeCueIds ? cue.id || `cue-${i + 1}` : cue.id;
+    const cueId = options.includeCueIds ? cue.id || `cue-${i + 1}` : undefined;
     blocks.push(cueId ? `${cueId}\n${timing}\n${body}` : `${timing}\n${body}`);
   }
 

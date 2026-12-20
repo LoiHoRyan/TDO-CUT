@@ -621,7 +621,6 @@ export async function getAllProjectsFromDb(
       user_id AS "userId"
     FROM projects
     WHERE COALESCE(workspace_id, metadata->>'workspaceId', '') = $1
-      AND COALESCE(NULLIF(user_id, ''), NULLIF(metadata->>'userId', ''), '') = ''
     ORDER BY updated_at DESC;
   `,
         [cleanWs]
@@ -902,17 +901,24 @@ export async function upsertSettingToDb(key: string, value: any, userId?: string
 
 export async function saveProjectSnapshotInDb(snapshot: Omit<DbSnapshotRecord, 'createdAt'>): Promise<void> {
   const p = await ensureDbReady();
-  await p.query(
+  const snapRes = await p.query(
     `
     INSERT INTO project_snapshots (id, project_id, label, source, clips)
     VALUES ($1, $2, $3, $4, $5::jsonb)
     ON CONFLICT (id) DO UPDATE SET
       label = EXCLUDED.label,
       source = EXCLUDED.source,
-      clips = EXCLUDED.clips;
+      clips = EXCLUDED.clips
+    WHERE project_snapshots.project_id = EXCLUDED.project_id
+    RETURNING id;
   `,
     [snapshot.id, snapshot.projectId, snapshot.label, snapshot.source, JSON.stringify(snapshot.clips || [])]
   );
+  if (snapRes.rows.length === 0) {
+    const err = new Error('Forbidden: Snapshot belongs to another project') as Error & { statusCode?: number };
+    err.statusCode = 403;
+    throw err;
+  }
   void logProjectAuditInDb({
     projectId: snapshot.projectId,
     action: 'snapshot',

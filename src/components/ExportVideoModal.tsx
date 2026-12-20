@@ -936,26 +936,39 @@ async function mixProjectAudioOffline(
 
     try {
       const spd = Math.max(0.25, Math.min(4.0, clip.speed || 1.0));
+      const hasSpeedRamp = Boolean(
+        !clip.reversed &&
+          ((clip.speedCurve && clip.speedCurve !== 'none') ||
+            (clip.speedCurvePreset && clip.speedCurvePreset !== 'none'))
+      );
       let vol = Math.max(0, Math.min(2, (clip.volume ?? 100) / 100));
       if (clip.vocalIsolation === 'remove_vocal') {
         vol *= 0.45;
       }
       const sourceIn = Math.max(0, clip.sourceIn || 0);
       const clipStart = Math.max(0, clip.startTime);
+      const speedCurveSpan = hasSpeedRamp
+        ? Math.max(0.02, sampleSourceTimeWithSpeedCurve(clip, clip.duration).targetMediaTime - sourceIn)
+        : clip.duration * spd;
       const sourcePlayDur = Math.min(
         Math.max(0, buf.duration - sourceIn),
-        clip.duration * spd
+        speedCurveSpan
       );
 
       if (sourcePlayDur <= 0 || clipStart >= totalDurationSec) continue;
 
       const sourceNode = offlineCtx.createBufferSource();
       const useKeepPitchStretch =
+        !hasSpeedRamp &&
         Math.abs(spd - 1.0) > 0.03 &&
         clip.keepPitch !== false &&
         (clip.voiceEffect || clip.voiceChanger || 'none') === 'none';
 
       let usedPreStretchedBuffer = false;
+      const actualPlayDur = hasSpeedRamp
+        ? Math.max(0.02, clip.duration * (sourcePlayDur / Math.max(0.02, speedCurveSpan)))
+        : Math.min(clip.duration, sourcePlayDur / spd);
+
       if (useKeepPitchStretch) {
         const startFrame = Math.max(0, Math.floor(sourceIn * buf.sampleRate));
         const sliceFrames = Math.max(
@@ -1000,13 +1013,29 @@ async function mixProjectAudioOffline(
         sourceNode.playbackRate.value = spd;
       } else {
         sourceNode.buffer = buf;
-        sourceNode.playbackRate.value = spd;
+        if (hasSpeedRamp) {
+          const rampSteps = Math.max(2, Math.min(200, Math.ceil(actualPlayDur / 0.05)));
+          for (let rIdx = 0; rIdx <= rampSteps; rIdx++) {
+            const relT = (rIdx / rampSteps) * actualPlayDur;
+            const instRate = Math.max(
+              0.25,
+              Math.min(4.0, sampleSourceTimeWithSpeedCurve(clip, relT).instantaneousRate || spd)
+            );
+            const atTime = clipStart + relT;
+            if (rIdx === 0) {
+              sourceNode.playbackRate.setValueAtTime(instRate, atTime);
+            } else {
+              sourceNode.playbackRate.linearRampToValueAtTime(instRate, atTime);
+            }
+          }
+        } else {
+          sourceNode.playbackRate.value = spd;
+        }
       }
 
       const gainNode = offlineCtx.createGain();
 
       // Proportional fade in / fade out + equalPowerCrossfade seam curve + audio ducking automation
-      const actualPlayDur = Math.min(clip.duration, sourcePlayDur / spd);
       const nextSameTrackClip = nextSameTrackClipMap.get(clip.id);
       const hasInCrossfade = Boolean(
         clip.transitionType && clip.transitionType !== 'none' && clip.equalPowerCrossfade !== false
@@ -1083,7 +1112,7 @@ async function mixProjectAudioOffline(
       if (usedPreStretchedBuffer) {
         sourceNode.start(clipStart, 0, Math.min(actualPlayDur, (sourceNode.buffer?.duration ?? actualPlayDur)));
       } else {
-        sourceNode.start(clipStart, clip.reversed ? 0 : sourceIn, sourcePlayDur);
+        sourceNode.start(clipStart, clip.reversed ? 0 : sourceIn, actualPlayDur);
       }
     } catch (e) {
       console.warn('[mixProjectAudioOffline] Failed to schedule clip:', clip.id, e);
@@ -1896,8 +1925,8 @@ async function renderOverlayClipToSpriteData(
   ctx.textBaseline = 'middle';
 
   if (itemClip.textBgColor && itemClip.textBgColor !== 'transparent') {
-    const bgPadX = effectiveFontSize * 0.65;
-    const bgPadY = effectiveFontSize * 0.35;
+    const bgPadX = Math.round(14 * dpiScale);
+    const bgPadY = Math.round(8 * dpiScale);
     const bgW = maxLineW + bgPadX * 2;
     const bgH = totalTextH + bgPadY * 2;
     ctx.fillStyle = itemClip.textBgColor;
@@ -1907,7 +1936,7 @@ async function renderOverlayClipToSpriteData(
       -bgH / 2,
       bgW,
       bgH,
-      8 * dpiScale
+      6 * dpiScale
     );
     ctx.fill();
   }
@@ -1915,11 +1944,14 @@ async function renderOverlayClipToSpriteData(
   const rawStrokeW = itemClip.textStrokeWidth;
   const strokeWidthPx =
     rawStrokeW !== undefined
-      ? Math.max(0, rawStrokeW * (effectiveFontSize / 28))
-      : Math.max(2, Math.round(effectiveFontSize * 0.14));
+      ? rawStrokeW === 0
+        ? 0
+        : Math.max(0.5, rawStrokeW * dpiScale)
+      : Math.max(2.5, Math.round(effectiveFontSize * 0.16));
+  const hasStroke = strokeWidthPx > 0 && itemClip.textStrokeColor !== 'transparent';
   ctx.lineWidth = strokeWidthPx;
   ctx.lineJoin = 'round';
-  ctx.strokeStyle = itemClip.textStrokeColor || '#000000';
+  ctx.strokeStyle = itemClip.textStrokeColor || 'rgba(0,0,0,0.95)';
   ctx.fillStyle = itemClip.textColor || '#FFFFFF';
 
   if (itemClip.textShadow !== false) {
@@ -1934,38 +1966,36 @@ async function renderOverlayClipToSpriteData(
   }
 
   const startY = -totalTextH / 2 + lineHeight * 0.5;
-  activeLines.forEach((l, idx) => {
-    const lineY = startY + idx * lineHeight;
-    if (Math.abs(curveDeg) > 4 && l.length > 1) {
-      const totalAngleRad = (curveDeg * Math.PI) / 180;
-      const lineWidthPx = ctx.measureText(l).width;
-      const radius = Math.max(effectiveFontSize * 1.8, lineWidthPx / Math.abs(totalAngleRad));
-      const sign = curveDeg > 0 ? 1 : -1;
-      const cyCenter = lineY + sign * radius;
-      let curAngle = -totalAngleRad / 2;
-      const charWidths = Array.from(l).map((ch) => ctx.measureText(ch).width);
-      const totalCharW = Math.max(1, charWidths.reduce((a, b) => a + b, 0));
-      Array.from(l).forEach((ch, ci) => {
-        const chAngle = (charWidths[ci] / totalCharW) * totalAngleRad;
-        const midAngle = curAngle + chAngle / 2;
-        ctx.save();
-        ctx.translate(Math.sin(midAngle) * radius, cyCenter - sign * Math.cos(midAngle) * radius);
-        ctx.rotate(sign * midAngle);
-        if (strokeWidthPx > 0.2) ctx.strokeText(ch, 0, 0);
-        ctx.fillText(ch, 0, 0);
-        ctx.restore();
-        curAngle += chAngle;
-      });
-    } else {
-      if (strokeWidthPx > 0.2) ctx.strokeText(l, 0, lineY);
+  if (Math.abs(curveDeg) >= 3 && text.length > 1 && activeLines.length === 1) {
+    const chars = Array.from(text);
+    const totalAngleRad = (curveDeg * Math.PI) / 180;
+    const radius = Math.max(effectiveFontSize * 2, maxLineW / Math.max(0.25, Math.abs(totalAngleRad)));
+    const dir = curveDeg >= 0 ? 1 : -1;
+    ctx.save();
+    ctx.translate(0, dir * radius * 0.35);
+    chars.forEach((ch, idx) => {
+      const frac = chars.length > 1 ? idx / (chars.length - 1) - 0.5 : 0;
+      const angle = frac * totalAngleRad * 0.55;
+      ctx.save();
+      ctx.rotate(angle);
+      ctx.translate(0, -dir * radius * 0.35);
+      if (hasStroke) ctx.strokeText(ch, 0, 0);
+      ctx.fillText(ch, 0, 0);
+      ctx.restore();
+    });
+    ctx.restore();
+  } else {
+    activeLines.forEach((l, idx) => {
+      const lineY = startY + idx * lineHeight;
+      if (hasStroke) ctx.strokeText(l, 0, lineY);
       ctx.fillText(l, 0, lineY);
       if (itemClip.textUnderline) {
         const lw = ctx.measureText(l).width;
         const ulY = lineY + Math.max(2, effectiveFontSize * 0.45);
         ctx.fillRect(-lw / 2, ulY, lw, Math.max(1.5, effectiveFontSize * 0.08));
       }
-    }
-  });
+    });
+  }
   ctx.restore();
 
   const pngBase64 = c.toDataURL('image/png');
@@ -2383,7 +2413,15 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
   useEffect(() => {
     if (!isOpen) return;
     let cancelled = false;
-    if (codec === 'h264' || codec === 'prores4444' || typeof VideoEncoder === 'undefined') {
+    if (codec === 'prores4444') {
+      setCodecSupportNote(
+        isEn
+          ? 'Browser export encodes ProRes selections using high-bitrate H.264 (.mov) unless rendered by the desktop FFmpeg engine.'
+          : 'Xuất trực tiếp trên trình duyệt sẽ dùng H.264 bitrate cao (.mov) cho tùy chọn ProRes (Alpha ProRes gốc cần FFmpeg Desktop).'
+      );
+      return;
+    }
+    if (codec === 'h264' || typeof VideoEncoder === 'undefined') {
       setCodecSupportNote(null);
       return;
     }
@@ -3098,7 +3136,7 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
     setRenderStats(null);
     setExportedFiles([]);
 
-    const totalVariants = Math.max(1, Math.min(20, batchVariantCount));
+    const totalVariants = Math.max(1, Math.min(50, batchVariantCount));
     const generatedList: Array<{ name: string; url: string; qualitySummary?: string }> = [];
 
     // PATH 1: Direct Lossless Native Stream Copy (Remux) ONLY when exporting a single unmodified uploaded video clip
@@ -4184,7 +4222,8 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
               computeStabilizeCropScale(activeClip.stabilizeLevel);
             const scaleXFactor =
               ((activeClip.uniformScale === false ? activeClip.scaleX ?? rawScale : rawScale) / 100) *
-              (activeClip.flipH ? -1 : 1);
+              (activeClip.flipH ? -1 : 1) *
+              ((activeClip.maskType || 'none') === 'mirror' ? -1 : 1);
             const scaleYFactor =
               ((activeClip.uniformScale === false ? activeClip.scaleY ?? rawScale : rawScale) / 100) *
               (activeClip.flipV ? -1 : 1);
@@ -4232,13 +4271,27 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
               drawRawH,
               activeClip
             );
+            const crispSource = retouchedSrc || gradedSrc || chromaKeyed || rawSrc;
             expCtx.drawImage(
-              retouchedSrc || gradedSrc || chromaKeyed || rawSrc,
+              crispSource,
               -drawRawW / 2,
               -drawRawH / 2,
               drawRawW,
               drawRawH
             );
+            const gSharpen =
+              (globalAdjustments?.enabled ? globalAdjustments.sharpen : 0) +
+              (track3AdjustClip?.sharpen || 0);
+            const totalSharpen =
+              (activeClip.sharpen || 0) + gSharpen + (activeClip.aiUpscale ? 30 : 0);
+            if (totalSharpen > 10 && crispSource) {
+              expCtx.save();
+              expCtx.globalCompositeOperation = 'overlay';
+              expCtx.globalAlpha = Math.min(0.22, totalSharpen / 260);
+              expCtx.filter = 'contrast(145%) saturate(108%)';
+              expCtx.drawImage(crispSource, -drawRawW / 2, -drawRawH / 2, drawRawW, drawRawH);
+              expCtx.restore();
+            }
             expCtx.restore();
 
             if (isTransActive) {
@@ -4472,6 +4525,10 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
                 ? Math.floor((timelineSec - ov.clip.startTime) * 16) % ov.frameCount
                 : 0;
             expCtx.save();
+            const ovBlend = ov.clip.blendMode || 'normal';
+            expCtx.globalCompositeOperation = (
+              ovBlend === 'normal' ? 'source-over' : ovBlend
+            ) as GlobalCompositeOperation;
             expCtx.globalAlpha = Math.max(
               0,
               Math.min(1, ((ovInterp.opacity ?? ov.clip.opacity ?? 100) / 100) * ovAnim.alphaMult)
@@ -4639,7 +4696,7 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
         renderedOverlays.length = 0;
         for (const ovClip of overlayClips) {
           if (abortExportRef.current) break;
-          const sprite = await renderOverlayClipToSpriteData(ovClip, activeEncodeW, activeEncodeH);
+          const sprite = await renderOverlayClipToSpriteData(ovClip, activeEncodeW, activeEncodeH, false);
           if (sprite) {
             const img = await new Promise<HTMLImageElement | null>((resolve) => {
               const i = new Image();
@@ -5271,7 +5328,7 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
               entry.el.volume = isMuted ? 0 : Math.min(1, Math.max(0, (matched?.volume ?? 100) / 100));
             }
           });
-          const firstClip = activeV1Clips[0];
+          const firstClip = activeVariantV1ForDraw[0];
           if (firstClip) {
             const firstEntry = preloadedVideos.get(firstClip.id);
             if (firstEntry && firstEntry.el) {
@@ -5461,9 +5518,9 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
               break;
             }
 
-            for (let vClipIdx = 0; vClipIdx < activeV1Clips.length; vClipIdx++) {
-              const vClip = activeV1Clips[vClipIdx];
-              const nextVClip = activeV1Clips[vClipIdx + 1];
+            for (let vClipIdx = 0; vClipIdx < activeVariantV1ForDraw.length; vClipIdx++) {
+              const vClip = activeVariantV1ForDraw[vClipIdx];
+              const nextVClip = activeVariantV1ForDraw[vClipIdx + 1];
               const entry = preloadedVideos.get(vClip.id);
               if (!entry) continue;
               const { el, gainNode } = entry;
@@ -6194,7 +6251,7 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
           </div>
 
           {/* Mobile Footer Action Button */}
-          <div className="p-3.5 bg-[#202028] border-t border-[#2C2C36] shrink-0">
+          <div className="p-3.5 pb-[max(0.875rem,env(safe-area-inset-bottom))] bg-[#202028] border-t border-[#2C2C36] shrink-0">
             {isRendering ? (
               <button
                 type="button"
@@ -6420,7 +6477,7 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
           </div>
 
           {/* RIGHT COLUMN (7 cols): Detailed Export Settings */}
-          <div className="col-span-7 p-4 overflow-y-auto space-y-3.5">
+          <div className="lg:col-span-7 p-4 overflow-y-auto space-y-3.5">
             {clips.length === 0 && (
               <div
                 role="status"
@@ -6813,7 +6870,7 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
                         min={1}
                         max={50}
                         value={batchVariantCount}
-                        onChange={(e) => setBatchVariantCount(Math.max(1, Number(e.target.value)))}
+                        onChange={(e) => setBatchVariantCount(Math.min(50, Math.max(1, Number(e.target.value) || 1)))}
                         className="w-16 px-2 py-1 bg-[#141418] border border-[#32323C] rounded text-[#00CAE0] font-mono"
                       />
                       <span className="text-[11px] text-[#9CA3AF]">

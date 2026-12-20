@@ -410,6 +410,15 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
   const [audioSearch, setAudioSearch] = useState('');
   const [activePlayingAudioId, setActivePlayingAudioId] = useState<string | null>(null);
   const sfxPreviewTimerRef = useRef<number | null>(null);
+  const closeAudioDrawer = useCallback(() => {
+    if (sfxPreviewTimerRef.current !== null) {
+      window.clearTimeout(sfxPreviewTimerRef.current);
+      sfxPreviewTimerRef.current = null;
+    }
+    webAudioEngine.stopSfxPreview();
+    setActivePlayingAudioId(null);
+    setActiveDrawer(null);
+  }, []);
 
   // 500ms Long-press Active State for Audio & Text Timeline Clips
   const [activeLongPressClipId, setActiveLongPressClipId] = useState<string | null>(null);
@@ -2195,7 +2204,10 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
     >
       {/* FULL CANVAS MODE OVERLAY (User requested 100% canvas without timeline) */}
       {isFullCanvasMode && (
-        <div className="fixed inset-0 z-50 bg-black flex flex-col select-none touch-none animate-in fade-in duration-200">
+        <div
+          data-keep-dark="true"
+          className="fixed inset-0 z-50 bg-black flex flex-col select-none touch-none animate-in fade-in duration-200"
+        >
           {/* Floating Top Header in Fullscreen */}
           <div className="absolute top-3 inset-x-3 z-30 flex items-center justify-between pointer-events-none">
             <button
@@ -2255,7 +2267,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
 
       {/* 1. TOP MOBILE HEADER BAR (CapCut Mobile style) */}
       <header
-        className={`flex items-center justify-between gap-1 px-2 sm:px-3 h-11 shrink-0 border-b z-40 min-w-0 ${
+        className={`flex items-center justify-between gap-1 px-2 sm:px-3 pt-[env(safe-area-inset-top)] min-h-11 shrink-0 border-b z-40 min-w-0 ${
           isLight ? 'bg-white border-[#E2E8F0]' : 'bg-[#14151B] border-[#22242D]'
         }`}
       >
@@ -2991,7 +3003,13 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                               )}
                               {clip.duration.toFixed(1)}s
                             </span>
-                            <span className="text-[9.5px] font-bold truncate text-white drop-shadow-[0_1px_2px_rgba(0,0,0,0.9)] max-w-[65%]">
+                            <span
+                              className={`text-[9.5px] font-bold truncate max-w-[65%] ${
+                                isLight && !clip.thumbnailUrl
+                                  ? 'text-[#0F172A]'
+                                  : 'text-white drop-shadow-[0_1px_2px_rgba(0,0,0,0.9)]'
+                              }`}
+                            >
                               {clip.name}
                             </span>
                           </div>
@@ -3143,6 +3161,8 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                             ? 'scale-[1.03] ring-2 ring-[#00CAE0] shadow-xl shadow-cyan-500/40 z-30 bg-[#0284C7] text-white transition-none'
                             : isSelected
                             ? 'bg-[#0284C7]/50 border-2 border-white ring-2 ring-[#0284C7]/60 text-white z-10 transition-transform duration-150'
+                            : isLight
+                            ? 'bg-[#0284C7]/15 border-[#0284C7] text-[#0369A1] transition-transform duration-150'
                             : 'bg-[#0284C7]/30 border-[#0284C7] text-[#38BDF8] transition-transform duration-150'
                         }`}
                       >
@@ -3296,6 +3316,8 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                             ? 'scale-[1.02] ring-2 ring-[#00CAE0] shadow-xl shadow-cyan-500/40 z-30 bg-[#F97316] text-white transition-none'
                             : isSelected
                             ? 'bg-[#F97316] text-white border-2 border-white ring-2 ring-[#F97316]/50 z-10 transition-transform duration-150'
+                            : isLight
+                            ? 'bg-[#F97316]/15 text-[#C2410C] border-[#EA580C] transition-transform duration-150'
                             : 'bg-[#C2410C]/25 text-[#FB923C] border-[#F97316] transition-transform duration-150'
                         }`}
                       >
@@ -3443,8 +3465,17 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
       >
         {selectedClipId && currentClip ? (
           (() => {
-            const isTextSelected = Boolean(currentClip.trackIndex === 2 || currentClip.subtitleText);
-            const isAudioSelected = Boolean(currentClip.trackIndex === 1);
+            const isTextSelected = Boolean(
+              currentClip.trackIndex === 2 ||
+                currentClip.trackIndex === 6 ||
+                (currentClip.trackIndex >= 8 && currentClip.trackIndex <= 12) ||
+                currentClip.subtitleText
+            );
+            const isAudioSelected = Boolean(
+              currentClip.trackIndex === 1 ||
+                currentClip.trackIndex === 7 ||
+                isAudioTimelineClip(currentClip)
+            );
             const isStickerSelected = Boolean(
               currentClip.stickerEmoji ||
                 (currentClip.stickerType && currentClip.stickerType !== 'none')
@@ -4180,7 +4211,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
             onClick={() => setShowAddMediaModal(false)}
           />
           <div
-            className={`relative z-10 w-full p-4 rounded-t-3xl border-t shadow-2xl flex flex-col gap-3 animate-in slide-in-from-bottom duration-200 ${
+            className={`relative z-10 w-full p-4 pb-[max(1rem,env(safe-area-inset-bottom))] rounded-t-3xl border-t shadow-2xl flex flex-col gap-3 animate-in slide-in-from-bottom duration-200 ${
               isLight ? 'bg-white border-[#CBD5E1] text-[#0F172A]' : 'bg-[#181922] border-[#2E3142] text-white'
             }`}
           >
@@ -4310,7 +4341,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
             }}
           />
           <div
-            className={`relative z-10 w-full h-[46vh] max-h-[48vh] rounded-t-3xl border-t shadow-2xl flex flex-col overflow-hidden animate-in slide-in-from-bottom duration-200 ${
+            className={`relative z-10 w-full h-[46dvh] max-h-[54dvh] pb-[env(safe-area-inset-bottom)] rounded-t-3xl border-t shadow-2xl flex flex-col overflow-hidden animate-in slide-in-from-bottom duration-200 ${
               isLight ? 'bg-white border-[#CBD5E1] text-[#0F172A]' : 'bg-[#161720] border-[#2C2E3C] text-white'
             }`}
           >
@@ -4460,7 +4491,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
             }}
           />
           <div
-            className={`relative z-10 w-full h-[48vh] max-h-[52vh] rounded-t-3xl border-t shadow-2xl flex flex-col overflow-hidden animate-in slide-in-from-bottom duration-200 ${
+            className={`relative z-10 w-full h-[50dvh] max-h-[76dvh] pb-[env(safe-area-inset-bottom)] rounded-t-3xl border-t shadow-2xl flex flex-col overflow-hidden animate-in slide-in-from-bottom duration-200 ${
               isLight ? 'bg-white border-[#CBD5E1] text-[#0F172A]' : 'bg-[#161720] border-[#2C2E3C] text-white'
             }`}
           >
@@ -4477,6 +4508,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                   placeholder="Tìm kiếm nhãn dán..."
                   value={stickerSearch}
                   onChange={(e) => setStickerSearch(e.target.value)}
+                  onFocus={(e) => e.currentTarget.scrollIntoView({ block: 'nearest' })}
                   className="bg-transparent border-none outline-hidden text-xs flex-1 text-inherit placeholder:text-[#94A3B8]"
                 />
                 {stickerSearch && (
@@ -4603,7 +4635,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
             }}
           />
           <div
-            className={`relative z-10 w-full h-[48vh] max-h-[52vh] rounded-t-3xl border-t shadow-2xl flex flex-col overflow-hidden animate-in slide-in-from-bottom duration-200 ${
+            className={`relative z-10 w-full h-[50dvh] max-h-[76dvh] pb-[env(safe-area-inset-bottom)] rounded-t-3xl border-t shadow-2xl flex flex-col overflow-hidden animate-in slide-in-from-bottom duration-200 ${
               isLight ? 'bg-white border-[#CBD5E1] text-[#0F172A]' : 'bg-[#161720] border-[#2C2E3C] text-white'
             }`}
           >
@@ -4615,15 +4647,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
               </div>
               <button
                 type="button"
-                onClick={() => {
-                  if (sfxPreviewTimerRef.current !== null) {
-                    window.clearTimeout(sfxPreviewTimerRef.current);
-                    sfxPreviewTimerRef.current = null;
-                  }
-                  webAudioEngine.stopSfxPreview();
-                  setActivePlayingAudioId(null);
-                  setActiveDrawer(null);
-                }}
+                onClick={closeAudioDrawer}
                 className="p-1 rounded-full text-inherit hover:bg-black/10 cursor-pointer"
               >
                 <X className="w-4 h-4" />
@@ -4636,7 +4660,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                 type="button"
                 onClick={() => {
                   onAddMedia('audio');
-                  setActiveDrawer(null);
+                  closeAudioDrawer();
                 }}
                 className="w-full flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl bg-[#00CAE0] text-[#090D12] font-bold text-xs shadow-md active:scale-98 transition-transform cursor-pointer"
               >
@@ -4653,6 +4677,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                   type="text"
                   value={audioSearch}
                   onChange={(e) => setAudioSearch(e.target.value)}
+                  onFocus={(e) => e.currentTarget.scrollIntoView({ block: 'nearest' })}
                   placeholder={isEn ? 'Search sounds, SFX, BGM...' : 'Tìm nhạc nền, SFX, TikTok...'}
                   className={`w-full pl-8 pr-3 py-1.5 rounded-lg text-xs border outline-none ${
                     isLight
@@ -4682,7 +4707,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                   onClick={() => {
                     if (cat.id === 'device') {
                       onAddMedia('audio');
-                      setActiveDrawer(null);
+                      closeAudioDrawer();
                     } else {
                       setAudioCategory(cat.id);
                     }
@@ -4774,7 +4799,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                           1,
                           playheadSec
                         );
-                        setActiveDrawer(null);
+                        closeAudioDrawer();
                       }}
                       className="px-3 py-1 rounded-full bg-[#00CAE0] text-black font-bold text-xs active:scale-95 transition-transform cursor-pointer"
                     >
@@ -4804,7 +4829,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
             }}
           />
           <div
-            className={`relative z-10 w-full h-[50vh] max-h-[54vh] rounded-t-3xl border-t shadow-2xl flex flex-col overflow-hidden animate-in slide-in-from-bottom duration-200 ${
+            className={`relative z-10 w-full h-[50dvh] max-h-[60dvh] pb-[env(safe-area-inset-bottom)] rounded-t-3xl border-t shadow-2xl flex flex-col overflow-hidden animate-in slide-in-from-bottom duration-200 ${
               isLight ? 'bg-white border-[#CBD5E1] text-[#0F172A]' : 'bg-[#161720] border-[#2C2E3C] text-white'
             }`}
           >
@@ -5255,7 +5280,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
               onClick={() => setActiveDrawer(null)}
             />
             <div
-              className={`relative z-10 w-full max-h-[48vh] rounded-t-3xl border-t shadow-2xl flex flex-col overflow-hidden animate-in slide-in-from-bottom duration-200 ${
+              className={`relative z-10 w-full max-h-[76dvh] pb-[env(safe-area-inset-bottom)] rounded-t-3xl border-t shadow-2xl flex flex-col overflow-hidden animate-in slide-in-from-bottom duration-200 ${
                 isLight ? 'bg-white border-[#CBD5E1] text-[#0F172A]' : 'bg-[#161720] border-[#2C2E3C] text-white'
               }`}
             >
@@ -5339,6 +5364,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                       rows={3}
                       value={currentSubtitle}
                       onChange={(e) => onUpdateClipProp('subtitleText', e.target.value, targetTextClip.id)}
+                      onFocus={(e) => e.currentTarget.scrollIntoView({ block: 'nearest' })}
                       placeholder="Nhập chữ của bạn tại đây..."
                       className={`w-full p-3 rounded-xl border text-sm font-semibold focus:outline-none focus:border-[#00CAE0] transition-colors resize-none ${
                         isLight ? 'bg-gray-50 border-gray-300 text-black' : 'bg-[#1C1E2A] border-[#2E3140] text-white'
@@ -5817,7 +5843,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
             }}
           />
           <div
-            className={`relative z-10 w-full max-h-[46vh] p-4 rounded-t-3xl border-t shadow-2xl flex flex-col overflow-hidden animate-in slide-in-from-bottom duration-200 ${
+            className={`relative z-10 w-full max-h-[54dvh] p-4 pb-[max(1rem,env(safe-area-inset-bottom))] rounded-t-3xl border-t shadow-2xl flex flex-col overflow-hidden animate-in slide-in-from-bottom duration-200 ${
               isLight ? 'bg-white border-[#CBD5E1] text-[#0F172A]' : 'bg-[#161720] border-[#2C2E3C] text-white'
             }`}
           >
@@ -5888,7 +5914,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
             }}
           />
           <div
-            className={`relative z-10 w-full max-h-[46vh] overflow-y-auto p-4 rounded-t-3xl border-t shadow-2xl flex flex-col animate-in slide-in-from-bottom duration-200 ${
+            className={`relative z-10 w-full max-h-[56dvh] overflow-y-auto p-4 pb-[max(1rem,env(safe-area-inset-bottom))] rounded-t-3xl border-t shadow-2xl flex flex-col animate-in slide-in-from-bottom duration-200 ${
               isLight ? 'bg-white border-[#CBD5E1] text-[#0F172A]' : 'bg-[#161720] border-[#2C2E3C] text-white'
             }`}
           >
@@ -6031,7 +6057,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
             onClick={() => setActiveDrawer(null)}
           />
           <div
-            className={`relative z-10 w-full p-4 rounded-t-3xl border-t shadow-2xl flex flex-col gap-3 animate-in slide-in-from-bottom duration-200 ${
+            className={`relative z-10 w-full p-4 pb-[max(1rem,env(safe-area-inset-bottom))] rounded-t-3xl border-t shadow-2xl flex flex-col gap-3 animate-in slide-in-from-bottom duration-200 ${
               isLight ? 'bg-white border-[#CBD5E1] text-[#0F172A]' : 'bg-[#161720] border-[#2C2E3C] text-white'
             }`}
           >
@@ -6105,7 +6131,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
             onClick={() => setActiveDrawer(null)}
           />
           <div
-            className={`relative z-10 w-full p-4 rounded-t-3xl border-t shadow-2xl flex flex-col gap-3 animate-in slide-in-from-bottom duration-200 ${
+            className={`relative z-10 w-full p-4 pb-[max(1rem,env(safe-area-inset-bottom))] rounded-t-3xl border-t shadow-2xl flex flex-col gap-3 animate-in slide-in-from-bottom duration-200 ${
               isLight ? 'bg-white border-[#CBD5E1] text-[#0F172A]' : 'bg-[#161720] border-[#2C2E3C] text-white'
             }`}
           >
@@ -6179,7 +6205,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
             }}
           />
           <div
-            className={`relative z-10 w-full p-4 rounded-t-3xl border-t shadow-2xl flex flex-col overflow-hidden animate-in slide-in-from-bottom duration-200 ${
+            className={`relative z-10 w-full p-4 pb-[max(1rem,env(safe-area-inset-bottom))] rounded-t-3xl border-t shadow-2xl flex flex-col overflow-hidden animate-in slide-in-from-bottom duration-200 ${
               isLight ? 'bg-white border-[#CBD5E1] text-[#0F172A]' : 'bg-[#161720] border-[#2C2E3C] text-white'
             }`}
           >
@@ -6367,7 +6393,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
             className="absolute inset-0 bg-transparent"
             onClick={() => setActiveDrawer(null)}
           />
-          <div className={`relative z-10 rounded-t-2xl border-t max-h-[46vh] flex flex-col ${
+          <div className={`relative z-10 rounded-t-2xl border-t max-h-[54dvh] pb-[env(safe-area-inset-bottom)] flex flex-col ${
             isLight ? 'bg-white border-[#CBD5E1] text-[#0F172A]' : 'bg-[#181920] border-[#2D303B] text-white'
           }`}>
             <div className="flex items-center justify-between px-4 py-3 border-b border-inherit shrink-0">
@@ -6473,7 +6499,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
             }}
           />
           <div
-            className={`relative z-10 w-full max-h-[46vh] p-4 rounded-t-3xl border-t shadow-2xl flex flex-col overflow-hidden animate-in slide-in-from-bottom duration-200 ${
+            className={`relative z-10 w-full max-h-[54dvh] p-4 pb-[max(1rem,env(safe-area-inset-bottom))] rounded-t-3xl border-t shadow-2xl flex flex-col overflow-hidden animate-in slide-in-from-bottom duration-200 ${
               isLight ? 'bg-white border-[#CBD5E1] text-[#0F172A]' : 'bg-[#161720] border-[#2C2E3C] text-white'
             }`}
           >
@@ -6571,7 +6597,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
             }}
           />
           <div
-            className={`relative z-10 w-full max-h-[45vh] p-4 rounded-t-3xl border-t shadow-2xl flex flex-col overflow-hidden animate-in slide-in-from-bottom duration-200 ${
+            className={`relative z-10 w-full max-h-[54dvh] p-4 pb-[max(1rem,env(safe-area-inset-bottom))] rounded-t-3xl border-t shadow-2xl flex flex-col overflow-hidden animate-in slide-in-from-bottom duration-200 ${
               isLight ? 'bg-white border-[#CBD5E1] text-[#0F172A]' : 'bg-[#161720] border-[#2C2E3C] text-white'
             }`}
           >

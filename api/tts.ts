@@ -1,4 +1,5 @@
 import type { IncomingMessage, ServerResponse } from 'http';
+import { applyApiCors } from './_lib/http.js';
 
 const EDGE_NEURAL_VOICES: Record<string, { female: string; male: string }> = {
   vi: { female: 'vi-VN-HoaiMyNeural', male: 'vi-VN-NamMinhNeural' },
@@ -218,18 +219,7 @@ async function readTtsPostPayload(req: TtsRequest): Promise<Record<string, unkno
 }
 
 export default async function handler(req: TtsRequest, res: ServerResponse) {
-  const reqOrigin = typeof req.headers.origin === 'string' ? req.headers.origin : '';
-  const allowedOrigin = process.env.ALLOWED_ORIGIN?.trim();
-  const corsOrigin = allowedOrigin || reqOrigin || '*';
-  res.setHeader('Vary', 'Origin');
-  res.setHeader('Access-Control-Allow-Origin', corsOrigin);
-  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
-  if (req.method === 'OPTIONS') {
-    res.statusCode = 204;
-    res.end();
-    return;
-  }
+  if (applyApiCors(req, res, 'GET, POST, OPTIONS')) return;
   if (req.method && req.method !== 'GET' && req.method !== 'POST') {
     res.setHeader('Allow', 'GET, POST, OPTIONS');
     sendJsonError(res, 405, 'Method Not Allowed');
@@ -351,6 +341,7 @@ export default async function handler(req: TtsRequest, res: ServerResponse) {
     res.statusCode = 200;
     res.end(Buffer.concat(validBuffers));
   } catch (err) {
-    sendJsonError(res, 500, err instanceof Error ? err.message : 'TTS server error');
+    console.error('[TDOCUT TTS Error]', err);
+    sendJsonError(res, 500, 'TTS server error');
   }
 }

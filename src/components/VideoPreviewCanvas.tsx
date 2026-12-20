@@ -66,6 +66,7 @@ import {
   isAudioTimelineTrackIndex,
   resolveHoldLastFrameClipAtPlayhead,
 } from '../utils/timelineEngine';
+import { computeMotionTrackingOverlayOffset } from '../utils/exportDiagnostics';
 import {
   findActiveAdjustmentLayerClip,
   buildClipCanvasFilterString,
@@ -681,6 +682,7 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
     };
   }, []);
   const scopeSampleCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const lastCanvasDragAtMsRef = useRef<number>(0);
   const scopeBarElsRef = useRef<Array<HTMLDivElement | null>>([]);
   const scopeIreLabelRef = useRef<HTMLSpanElement | null>(null);
   const [viewportState, setViewportState] = useState<ViewportTransformState>(DEFAULT_VIEWPORT_TRANSFORM);
@@ -1030,7 +1032,11 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
         pipVid.load();
       }
     }
-    if (!pipUrl || !activeOverlayClip || overlayTrackHidden || activeOverlayClip.disabled) {
+    const isOverlayClipHidden = Boolean(
+      activeOverlayClip &&
+        (trackHiddenMap ? trackHiddenMap[activeOverlayClip.trackIndex] : overlayTrackHidden)
+    );
+    if (!pipUrl || !activeOverlayClip || isOverlayClipHidden || activeOverlayClip.disabled) {
       if (!pipVid.paused) pipVid.pause();
       return;
     }
@@ -1046,7 +1052,10 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
       activeOverlayClip.keepPitch !== false
     );
     const pipVol = Math.max(0, Math.min(1, (activeOverlayClip.volume ?? 100) / 100));
-    pipVid.muted = Boolean(videoTrackMuted || activeOverlayClip.muted || pipVol <= 0.001);
+    const isPipTrackMuted = trackMutedMap
+      ? Boolean(trackMutedMap[activeOverlayClip.trackIndex])
+      : Boolean(videoTrackMuted);
+    pipVid.muted = Boolean(isPipTrackMuted || activeOverlayClip.muted || pipVol <= 0.001);
     pipVid.volume = pipVol;
     const pipTol = isPlaying ? Math.max(0.45, 0.35 * monitorSpeed) : 0.08;
     if (!pipVid.seeking && Math.abs(pipVid.currentTime - pipTargetTime) > pipTol) {
@@ -1061,7 +1070,7 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
     } else if (!isPlaying && !pipVid.paused) {
       pipVid.pause();
     }
-  }, [playheadSec, isPlaying, activeOverlayClip, overlayTrackHidden, videoTrackMuted, loadedPipUrl, monitorSpeed]);
+  }, [playheadSec, isPlaying, activeOverlayClip, overlayTrackHidden, trackHiddenMap, trackMutedMap, videoTrackMuted, loadedPipUrl, monitorSpeed]);
 
   // Preload and cache active clip thumbnail or image mediaUrl immediately and report image dimensions
   useEffect(() => {
@@ -1828,24 +1837,24 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
         liveDragTransform.clipId !== activeVideoClip.id
     );
     // Discover any Effect or Filter clips on overlay tracks (Track 3+) active at playhead
-    const overlayEffectClip = !overlayTrackHidden
-      ? activeClipsAtPlayhead.find(
-          (c) =>
-            c.trackIndex >= 3 &&
-            !c.disabled &&
-            c.visualEffect &&
-            c.visualEffect !== 'none'
-        )
-      : undefined;
-    const overlayFilterClip = !overlayTrackHidden
-      ? activeClipsAtPlayhead.find(
-          (c) =>
-            c.trackIndex >= 3 &&
-            !c.disabled &&
-            c.filterPreset &&
-            c.filterPreset !== 'none'
-        )
-      : undefined;
+    const isTrackVisibleForClip = (c: TimelineClip) =>
+      !(trackHiddenMap ? trackHiddenMap[c.trackIndex] : overlayTrackHidden);
+    const overlayEffectClip = activeClipsAtPlayhead.find(
+      (c) =>
+        c.trackIndex >= 3 &&
+        isTrackVisibleForClip(c) &&
+        !c.disabled &&
+        c.visualEffect &&
+        c.visualEffect !== 'none'
+    );
+    const overlayFilterClip = activeClipsAtPlayhead.find(
+      (c) =>
+        c.trackIndex >= 3 &&
+        isTrackVisibleForClip(c) &&
+        !c.disabled &&
+        c.filterPreset &&
+        c.filterPreset !== 'none'
+    );
 
     const effectiveVisualEffect =
       overlayEffectClip?.visualEffect ||
@@ -1922,7 +1931,7 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
       const track3AdjustClip = findActiveAdjustmentLayerClip(
         allClips || activeClipsAtPlayhead,
         playheadSec,
-        { 3: overlayTrackHidden }
+        trackHiddenMap || { 3: overlayTrackHidden }
       );
 
       const gSharpen =
@@ -2444,7 +2453,7 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
       }
 
       // Motion Tracking Yellow Target Box
-      if (activeVideoClip.motionTracking || activeVideoClip.motionTrackingActive) {
+      if (activeVideoClip.motionTracking || activeVideoClip.motionTrackingActive || activeVideoClip.motionTrackingEnabled) {
         const tx = w / 2 + (activeVideoClip.trackingTargetX || 0) * dpiScale;
         const ty = h / 2 + (activeVideoClip.trackingTargetY || 0) * dpiScale;
         const boxHalf = 48 * dpiScale;
@@ -2510,13 +2519,17 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
 
     // Render PIP Overlay Clip (Track 3+) if present (skip pure Effect/Filter/Adjustment layers)
     overlayBoundsRef.current = null;
+    const isPipHidden = Boolean(
+      activeOverlayClip &&
+        (trackHiddenMap ? trackHiddenMap[activeOverlayClip.trackIndex] : overlayTrackHidden)
+    );
     const isRealPipOverlay =
       activeOverlayClip &&
       !isAudioTimelineClip(activeOverlayClip) &&
       !isAudioTimelineTrackIndex(activeOverlayClip.trackIndex) &&
       !activeOverlayClip.id.startsWith('tts-aud-') &&
       !/\.(mp3|wav|m4a|aac|ogg|opus)$/i.test(activeOverlayClip.filePath || activeOverlayClip.name || '') &&
-      !overlayTrackHidden &&
+      !isPipHidden &&
       !activeOverlayClip.disabled &&
       activeOverlayClip.id !== activeVideoClip?.id &&
       !activeOverlayClip.stickerEmoji &&
@@ -2577,10 +2590,15 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
 
       const ovElapsed = Math.max(0, playheadSec - activeOverlayClip.startTime);
       const ovAnim = computeAnimationTransform(activeOverlayClip, playheadSec, ovElapsed, ovW, ovH);
+      const pipMotionOffset = computeMotionTrackingOverlayOffset(
+        activeOverlayClip,
+        activeVideoClip,
+        dpiScale
+      );
       const ovPosX = ovDrag ? ovDrag.posX : ovInterp.posX ?? activeOverlayClip.posX ?? 380;
       const ovPosY = ovDrag ? ovDrag.posY : ovInterp.posY ?? activeOverlayClip.posY ?? -220;
-      const ovCenterX = w / 2 + (ovPosX / 1920) * w + ovAnim.offsetX;
-      const ovCenterY = h / 2 + (ovPosY / 1080) * h + ovAnim.offsetY;
+      const ovCenterX = w / 2 + (ovPosX / 1920) * w + ovAnim.offsetX + pipMotionOffset.offsetX;
+      const ovCenterY = h / 2 + (ovPosY / 1080) * h + ovAnim.offsetY + pipMotionOffset.offsetY;
 
       overlayBoundsRef.current = {
         clipId: activeOverlayClip.id,
@@ -2860,13 +2878,19 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
             ? Math.floor(autoOffsetIdx / 3) * 75 * dpiScale
             : 0;
 
-        const tx = w / 2 + (itemPosX / 1920) * w + autoOffsetX;
+        const ovItemMotion = computeMotionTrackingOverlayOffset(
+          itemClip,
+          activeVideoClip,
+          dpiScale
+        );
+        const tx = w / 2 + (itemPosX / 1920) * w + autoOffsetX + ovItemMotion.offsetX;
         let ty =
           (isStickerOnly ? h * 0.42 : h - Math.max(26, h * 0.1)) +
           (itemPosY / 1080) * h +
-          autoOffsetY;
+          autoOffsetY +
+          ovItemMotion.offsetY;
         if (!isStickerOnly && solvedSubtitleCenterY[itemClip.id] !== undefined) {
-          ty = solvedSubtitleCenterY[itemClip.id];
+          ty = solvedSubtitleCenterY[itemClip.id] + ovItemMotion.offsetY;
         }
         const rawScalePct =
           itemClip.uniformScale === false
@@ -4090,6 +4114,7 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
     const curScale = draggingCanvasObj.origScale;
     setIsSnappedToFrame(curScale === 100 && snapX && snapY);
     setShowCenterCrosshair({ x: snapX, y: snapY });
+    lastCanvasDragAtMsRef.current = performance.now();
     scheduleDragTransformUpdate(
       draggingCanvasObj.clipId,
       nextX,
@@ -4107,6 +4132,7 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
     if (pendingDragTransformRef.current) {
       const finalDrag = pendingDragTransformRef.current;
       pendingDragTransformRef.current = null;
+      lastCanvasDragAtMsRef.current = performance.now();
       applyClipTransform(
         finalDrag.clipId,
         finalDrag.posX,
@@ -4224,6 +4250,7 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
     };
     const onUp = () => {
       if (latestRect) {
+        lastCanvasDragAtMsRef.current = performance.now();
         onUpdateClipCrop?.(cropDragState.clipId, {
           ...latestRect,
           cropAspectPreset: cropDragState.aspectPreset,
@@ -5062,6 +5089,15 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
               ref={canvasRef}
               width={canvasW}
               height={canvasH}
+              onClick={(e) => {
+                if (
+                  draggingCanvasObj ||
+                  cropDragState ||
+                  performance.now() - lastCanvasDragAtMsRef.current < 350
+                ) {
+                  e.stopPropagation();
+                }
+              }}
               onMouseDown={handleCanvasMouseDown}
               onTouchStart={handleCanvasTouchStart}
               onTouchMove={handleCanvasTouchMove}
@@ -5115,6 +5151,7 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
               return (
                 <div
                   data-testid="canvas-selection-bbox"
+                  data-canvas-interactive="true"
                   style={{
                     position: 'absolute',
                     left: bLeft,
@@ -5167,6 +5204,7 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
               return (
                 <div
                   data-testid="canvas-selection-bbox"
+                  data-canvas-interactive="true"
                   style={{
                     position: 'absolute',
                     left: `${ovBox.x * 100}%`,
@@ -5235,6 +5273,7 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
             return (
               <div
                 data-testid="canvas-selection-bbox"
+                data-canvas-interactive="true"
                 style={{
                   position: 'absolute',
                   left: `${tightBox.centerXFrac * 100}%`,
@@ -5374,6 +5413,7 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
             return (
               <div
                 data-testid="canvas-interactive-crop-overlay"
+                data-canvas-interactive="true"
                 style={{
                   position: 'absolute',
                   left: `${uncroppedBox.uncroppedCenterXFrac * 100}%`,

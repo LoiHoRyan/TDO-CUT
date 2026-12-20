@@ -9,7 +9,7 @@ export default defineConfig(() => {
     server: {
       proxy: {
         '/api': {
-          target: 'http://localhost:3001',
+          target: 'http://localhost:3000',
           changeOrigin: true,
         },
       },
@@ -22,7 +22,7 @@ export default defineConfig(() => {
     build: {
       target: 'es2022',
       sourcemap: false,
-      chunkSizeWarningLimit: 1600,
+      chunkSizeWarningLimit: 1000,
       cssCodeSplit: true,
       rollupOptions: {
         output: {
@@ -33,6 +33,9 @@ export default defineConfig(() => {
             }
             if (id.includes('mp4box') || id.includes('mp4-muxer')) {
               return 'vendor-media';
+            }
+            if (id.includes('better-auth') || id.includes('@better-fetch') || id.includes('jose') || id.includes('zod')) {
+              return 'vendor-auth';
             }
             if (id.includes('lucide-react') || id.includes('motion')) {
               return 'vendor-ui';

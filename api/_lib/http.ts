@@ -1,4 +1,6 @@
 import type { IncomingMessage, ServerResponse } from 'http';
+import { lookup as dnsLookup } from 'node:dns/promises';
+import net from 'node:net';
 
 export type VercelRequest = IncomingMessage & {
   query?: Record<string, string | string[] | undefined>;
@@ -103,6 +105,94 @@ export function sendJson(res: ServerResponse, statusCode: number, payload: unkno
   res.end(JSON.stringify(payload));
 }
 
+function isBlockedIpv4(ip: string): boolean {
+  const m = ip.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (!m) return true;
+  const a = Number(m[1]);
+  const b = Number(m[2]);
+  const c = Number(m[3]);
+  const d = Number(m[4]);
+  if ([a, b, c, d].some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return true;
+  return (
+    a === 0 ||
+    a === 10 ||
+    a === 127 ||
+    (a === 100 && b >= 64 && b <= 127) ||
+    (a === 169 && b === 254) ||
+    (a === 172 && b >= 16 && b <= 31) ||
+    (a === 192 && b === 168) ||
+    (a === 192 && b === 0 && (c === 0 || c === 2)) ||
+    (a === 198 && (b === 18 || b === 19)) ||
+    (a === 198 && b === 51 && c === 100) ||
+    (a === 203 && b === 0 && c === 113) ||
+    a >= 224
+  );
+}
+
+function expandIpv6Groups(raw: string): number[] | null {
+  const clean = raw.split('%')[0].toLowerCase();
+  const v4Idx = clean.lastIndexOf(':');
+  let tailV4: number[] | null = null;
+  let hexPart = clean;
+  if (v4Idx !== -1 && clean.slice(v4Idx + 1).includes('.')) {
+    const v4Str = clean.slice(v4Idx + 1);
+    const m = v4Str.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+    if (!m) return null;
+    const octets = [Number(m[1]), Number(m[2]), Number(m[3]), Number(m[4])];
+    if (octets.some((n) => n < 0 || n > 255)) return null;
+    tailV4 = [(octets[0] << 8) | octets[1], (octets[2] << 8) | octets[3]];
+    hexPart = clean.slice(0, v4Idx);
+  }
+  const halves = hexPart.split('::');
+  if (halves.length > 2) return null;
+  const parseSide = (s: string): number[] | null => {
+    if (!s) return [];
+    const parts = s.split(':');
+    const nums: number[] = [];
+    for (const p of parts) {
+      if (!/^[0-9a-f]{1,4}$/.test(p)) return null;
+      nums.push(parseInt(p, 16));
+    }
+    return nums;
+  };
+  const left = parseSide(halves[0]);
+  const right = halves.length === 2 ? parseSide(halves[1]) : [];
+  if (!left || !right) return null;
+  const targetLen = tailV4 ? 6 : 8;
+  if (halves.length === 1) {
+    if (left.length !== targetLen) return null;
+    return tailV4 ? [...left, ...tailV4] : left;
+  }
+  const missing = targetLen - (left.length + right.length);
+  if (missing < 1) return null;
+  const zeros = new Array<number>(missing).fill(0);
+  return tailV4 ? [...left, ...zeros, ...right, ...tailV4] : [...left, ...zeros, ...right];
+}
+
+export function isBlockedIpAddress(rawIp: string): boolean {
+  const ip = String(rawIp || '').trim().replace(/^\[|\]$/g, '').split('%')[0];
+  if (!ip) return true;
+  if (net.isIPv4(ip)) return isBlockedIpv4(ip);
+  if (!net.isIPv6(ip)) return true;
+  const groups = expandIpv6Groups(ip);
+  if (!groups) return true;
+  // Unspecified (::), loopback (::1)
+  if (groups.every((g) => g === 0)) return true;
+  if (groups.slice(0, 7).every((g) => g === 0) && groups[7] === 1) return true;
+  // ULA fc00::/7, link-local fe80::/10, multicast ff00::/8
+  if ((groups[0] & 0xfe00) === 0xfc00) return true;
+  if ((groups[0] & 0xffc0) === 0xfe80) return true;
+  if ((groups[0] & 0xff00) === 0xff00) return true;
+  // IPv4-mapped ::ffff:0:0/96 or IPv4-compatible ::/96
+  const isV4Mapped =
+    groups.slice(0, 5).every((g) => g === 0) && (groups[5] === 0xffff || groups[5] === 0);
+  if (isV4Mapped) {
+    const v4 = `${(groups[6] >> 8) & 0xff}.${groups[6] & 0xff}.${(groups[7] >> 8) & 0xff}.${groups[7] & 0xff}`;
+    return isBlockedIpv4(v4);
+  }
+  return false;
+}
+
 export function validateExternalBaseUrl(rawUrl: string): string {
   let parsed: URL;
   try {
@@ -124,33 +214,38 @@ export function validateExternalBaseUrl(rawUrl: string): string {
     host.endsWith('.local') ||
     host.endsWith('.internal') ||
     host === 'metadata.google.internal' ||
-    host === '0.0.0.0' ||
-    host === '::' ||
-    host === '::1' ||
-    /^fe[89ab][0-9a-f]:/i.test(host) ||
-    /^f[cd][0-9a-f]{2}:/i.test(host) ||
-    /^::ffff:(?:127\.|10\.|192\.168\.|169\.254\.|172\.(?:1[6-9]|2\d|3[01])\.|0\.)/i.test(host)
+    (net.isIP(host) !== 0 && isBlockedIpAddress(host))
   ) {
     throw new Error('Custom API baseUrl cannot target private, loopback, or metadata hosts');
   }
-  const ipv4Match = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
-  if (ipv4Match) {
-    const a = Number(ipv4Match[1]);
-    const b = Number(ipv4Match[2]);
-    if (
-      a === 0 ||
-      a === 10 ||
-      a === 127 ||
-      (a === 100 && b >= 64 && b <= 127) ||
-      (a === 169 && b === 254) ||
-      (a === 172 && b >= 16 && b <= 31) ||
-      (a === 192 && b === 168) ||
-      a >= 224
-    ) {
+  return parsed.toString().replace(/\/$/, '');
+}
+
+export async function validateExternalUrlAndDns(rawUrl: string): Promise<string> {
+  const normalized = validateExternalBaseUrl(rawUrl);
+  const parsed = new URL(normalized);
+  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  if (net.isIP(host) !== 0) {
+    if (isBlockedIpAddress(host)) {
       throw new Error('Custom API baseUrl cannot target reserved or private IP ranges');
     }
+    return normalized;
   }
-  return parsed.toString().replace(/\/$/, '');
+  let records: Array<{ address: string }>;
+  try {
+    records = await dnsLookup(host, { all: true });
+  } catch {
+    throw new Error('Custom API baseUrl DNS resolution failed');
+  }
+  if (!records || records.length === 0) {
+    throw new Error('Custom API baseUrl returned no DNS records');
+  }
+  for (const rec of records) {
+    if (isBlockedIpAddress(rec.address)) {
+      throw new Error('Custom API baseUrl resolves to a blocked private or loopback address');
+    }
+  }
+  return normalized;
 }
 
 export function resolveApiErrorStatus(err: unknown, fallbackStatus: number = 500): number {
@@ -175,7 +270,13 @@ export function handleApiError(
 ): void {
   if (res.writableEnded) return;
   const status = resolveApiErrorStatus(err, fallbackStatus);
-  const message = err instanceof Error && err.message ? err.message : fallbackMessage;
+  if (status >= 500) {
+    console.error('[TDOCUT API Error]', err);
+  }
+  const message =
+    status < 500 && err instanceof Error && err.message
+      ? err.message
+      : fallbackMessage;
   const payload: Record<string, unknown> = { ok: false, error: message };
   const anyErr = err as { code?: string } | null;
   if (anyErr?.code === 'DB_NOT_CONFIGURED') {
@@ -284,12 +385,20 @@ export async function readJsonBody<T = any>(
   });
 }
 
+function safeDecodeSegment(raw: string): string {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return raw;
+  }
+}
+
 export function extractRouteId(req: VercelRequest, segmentOffsetFromEnd: number = 0): string {
   const qId = req.query?.id;
-  if (typeof qId === 'string' && qId.trim()) return decodeURIComponent(qId.trim());
-  if (Array.isArray(qId) && qId[0]) return decodeURIComponent(String(qId[0]).trim());
+  if (typeof qId === 'string' && qId.trim()) return safeDecodeSegment(qId.trim());
+  if (Array.isArray(qId) && qId[0]) return safeDecodeSegment(String(qId[0]).trim());
   const urlPath = (req.url || '').split('?')[0];
   const parts = urlPath.split('/').filter(Boolean);
   const idx = parts.length - 1 - segmentOffsetFromEnd;
-  return idx >= 0 ? decodeURIComponent(parts[idx] || '') : '';
+  return idx >= 0 ? safeDecodeSegment(parts[idx] || '') : '';
 }

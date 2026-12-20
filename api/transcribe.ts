@@ -1,4 +1,5 @@
 import { applyApiCors, handleApiError, readJsonBody, sendJson, type VercelRequest } from './_lib/http.js';
+import { resolveAuthSessionFromRequest } from '../src/server/auth.js';
 import type { ServerResponse } from 'http';
 
 export const config = {
@@ -28,6 +29,11 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
   const envOpenai = (process.env.OPENAI_API_KEY || '').trim();
 
   if (req.method === 'GET') {
+    const authSession = await resolveAuthSessionFromRequest(req).catch(() => null);
+    if (!authSession?.user?.id) {
+      sendJson(res, 200, { ok: true, hasServerKey: false, providers: [] });
+      return;
+    }
     const providers = [
       ...(envGroq ? ['groq'] : []),
       ...(envGemini ? ['gemini'] : []),
@@ -50,6 +56,11 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
     let provider = requestedProvider || (envGroq ? 'groq' : envGemini ? 'gemini' : envOpenai ? 'openai' : 'groq');
     let apiKey = String(body?.apiKey || '').trim();
     if (!apiKey) {
+      const authSession = await resolveAuthSessionFromRequest(req).catch(() => null);
+      if (!authSession?.user?.id) {
+        sendJson(res, 401, { ok: false, error: 'Unauthorized: Sign in required to use server transcription quota' });
+        return;
+      }
       if (provider === 'groq' && envGroq) apiKey = envGroq;
       else if (provider === 'gemini' && envGemini) apiKey = envGemini;
       else if (provider === 'openai' && envOpenai) apiKey = envOpenai;
@@ -122,36 +133,45 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
         }
         const modelId = candidates[i];
         const perModelTimeout = Math.max(4000, Math.min(remainingMs, i === 0 ? 15000 : 8000));
-        const upstream = await fetch(
-          `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
-            modelId
-          )}:generateContent`,
-          {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              'x-goog-api-key': apiKey,
-            },
-            body: JSON.stringify({
-              contents: [
-                {
-                  role: 'user',
-                  parts: [
-                    { text: promptText },
-                    { inlineData: { mimeType, data: audioBase64 } },
-                  ],
-                },
-              ],
-              generationConfig: {
-                temperature: 0.1,
-                responseMimeType: 'application/json',
+        let upstream: Response;
+        let json: any = null;
+        try {
+          upstream = await fetch(
+            `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
+              modelId
+            )}:generateContent`,
+            {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                'x-goog-api-key': apiKey,
               },
-            }),
-            signal: AbortSignal.timeout(perModelTimeout),
-          }
-        );
-
-        const json: any = await upstream.json().catch(() => null);
+              body: JSON.stringify({
+                contents: [
+                  {
+                    role: 'user',
+                    parts: [
+                      { text: promptText },
+                      { inlineData: { mimeType, data: audioBase64 } },
+                    ],
+                  },
+                ],
+                generationConfig: {
+                  temperature: 0.1,
+                  responseMimeType: 'application/json',
+                },
+              }),
+              signal: AbortSignal.timeout(perModelTimeout),
+            }
+          );
+          json = await upstream.json().catch(() => null);
+        } catch (netErr: any) {
+          const msg = netErr?.message || 'Gemini transcription network error';
+          if (!primaryError) primaryError = msg;
+          if (i < candidates.length - 1) continue;
+          sendJson(res, primaryStatus || 504, { ok: false, error: primaryError || msg });
+          return;
+        }
         if (!upstream.ok) {
           const errMsg = json?.error?.message || `Gemini HTTP ${upstream.status}`;
           if (!primaryError) {

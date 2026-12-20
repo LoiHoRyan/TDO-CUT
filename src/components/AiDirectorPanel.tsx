@@ -83,6 +83,8 @@ interface AiDirectorPanelProps {
   themeMode?: 'dark' | 'light';
   isAuthenticated?: boolean;
   onRequireAuth?: () => void;
+  projectKey?: string;
+  sessionEpoch?: number;
 }
 
 interface ChatLogItem {
@@ -107,25 +109,109 @@ export const AiDirectorPanel: React.FC<AiDirectorPanelProps> = ({
   themeMode = 'dark',
   isAuthenticated = true,
   onRequireAuth,
+  projectKey = 'default',
+  sessionEpoch = 0,
 }) => {
   const isEn = language === 'en';
   const isLight = themeMode === 'light';
   const [tab, setTab] = useState<'agent' | 'image' | 'keys'>('agent');
   const [promptInput, setPromptInput] = useState('');
   const [isRunning, setIsRunning] = useState(false);
-  const initialWelcomeItem = (): ChatLogItem => ({
+  const makeInitialWelcomeItem = (en: boolean): ChatLogItem => ({
     id: `welcome-${Date.now()}`,
     role: 'assistant',
-    text: isEn
+    text: en
       ? 'TDOCUT AI ready. Ask anything (hooks, scripts, editing advice), command direct timeline edits (cut, speed, color, audio), or generate AI images in the Image tab.'
       : 'TDOCUT AI đã sẵn sàng! Bạn có thể trò chuyện viết hook/kịch bản, ra lệnh chỉnh sửa video trực tiếp lên Timeline (cắt đoạn, đổi tốc độ, chỉnh màu, tắt tiếng, đổi tỷ lệ), hoặc tạo ảnh ở tab Tạo ảnh.',
     provider: 'TDOCUT AI',
   });
-  const [chatHistory, setChatHistory] = useState<ChatLogItem[]>(() => [initialWelcomeItem()]);
+  const chatStorageKey = `tdocut_ai_chat_v1:${projectKey || 'default'}`;
+  const [chatHistory, setChatHistory] = useState<ChatLogItem[]>(() => {
+    if (typeof window !== 'undefined' && typeof localStorage !== 'undefined') {
+      try {
+        const raw = localStorage.getItem(chatStorageKey);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (Array.isArray(parsed) && parsed.length > 0) return parsed.slice(-30);
+        }
+      } catch {
+        // Fallback to welcome item
+      }
+    }
+    return [makeInitialWelcomeItem(isEn)];
+  });
   const chatEndRef = useRef<HTMLDivElement | null>(null);
-  const handleClearChatHistory = () => {
-    setChatHistory([initialWelcomeItem()]);
+  const agentAbortRef = useRef<AbortController | null>(null);
+  const requestEpochRef = useRef(0);
+  const keyNoticeTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof localStorage === 'undefined') return;
+    try {
+      localStorage.setItem(chatStorageKey, JSON.stringify(chatHistory.slice(-30)));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [chatHistory, chatStorageKey]);
+
+  // Abort inflight AI requests and reset transient UI when project or auth user changes
+  useEffect(() => {
+    agentAbortRef.current?.abort();
+    agentAbortRef.current = null;
+    requestEpochRef.current += 1;
+    setIsRunning(false);
     setPromptInput('');
+    setImagePrompt('');
+    setImageError(null);
+    setTestResults({});
+    if (typeof window !== 'undefined' && typeof localStorage !== 'undefined') {
+      try {
+        const raw = localStorage.getItem(chatStorageKey);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (Array.isArray(parsed) && parsed.length > 0) {
+            setChatHistory(parsed.slice(-30));
+            return;
+          }
+        }
+      } catch {
+        // Ignore parse failure
+      }
+    }
+    setChatHistory([makeInitialWelcomeItem(isEn)]);
+  }, [chatStorageKey, sessionEpoch]);
+
+  useEffect(() => {
+    return () => {
+      agentAbortRef.current?.abort();
+      if (keyNoticeTimerRef.current !== null) {
+        window.clearTimeout(keyNoticeTimerRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isOpen, onClose]);
+
+  const handleClearChatHistory = () => {
+    agentAbortRef.current?.abort();
+    agentAbortRef.current = null;
+    setIsRunning(false);
+    setChatHistory([makeInitialWelcomeItem(isEn)]);
+    setPromptInput('');
+    try {
+      localStorage.removeItem(chatStorageKey);
+    } catch {
+      // Ignore
+    }
   };
 
   // Vault state
@@ -326,6 +412,11 @@ function saveStoredAiImages(items: StoredGeneratedImage[]): void {
   const handleRunPrompt = async (customPrompt?: string) => {
     const q = (customPrompt ?? promptInput).trim();
     if (!q || isRunning) return;
+    agentAbortRef.current?.abort();
+    const ac = new AbortController();
+    agentAbortRef.current = ac;
+    const capturedEpoch = requestEpochRef.current;
+
     setPromptInput('');
     setChatHistory((prev) => [...prev, { id: `u_${Date.now()}`, role: 'user', text: q }]);
     setIsRunning(true);
@@ -337,8 +428,12 @@ function saveStoredAiImages(items: StoredGeneratedImage[]): void {
         [],
         vault,
         playheadSec,
-        chatHistory.map((m) => ({ role: m.role, text: m.text }))
+        chatHistory.map((m) => ({ role: m.role, text: m.text })),
+        ac.signal
       );
+      if (ac.signal.aborted || capturedEpoch !== requestEpochRef.current) {
+        return;
+      }
       const refreshedVault = loadAiVaultConfig();
       if (
         refreshedVault.workingModels?.gemini !== vault.workingModels?.gemini ||
@@ -371,6 +466,9 @@ function saveStoredAiImages(items: StoredGeneratedImage[]): void {
         },
       ]);
     } catch (err) {
+      if (ac.signal.aborted || capturedEpoch !== requestEpochRef.current) {
+        return;
+      }
       const errMsg = err instanceof Error ? err.message : String(err);
       setChatHistory((prev) => [
         ...prev,
@@ -384,15 +482,41 @@ function saveStoredAiImages(items: StoredGeneratedImage[]): void {
         },
       ]);
     } finally {
-      setIsRunning(false);
+      if (agentAbortRef.current === ac) {
+        agentAbortRef.current = null;
+      }
+      if (capturedEpoch === requestEpochRef.current) {
+        setIsRunning(false);
+      }
     }
   };
 
+  const handleCancelRunningPrompt = () => {
+    agentAbortRef.current?.abort();
+    agentAbortRef.current = null;
+    setIsRunning(false);
+    setChatHistory((prev) => [
+      ...prev,
+      {
+        id: `cancel_${Date.now()}`,
+        role: 'assistant',
+        text: isEn ? 'Request cancelled.' : 'Đã dừng xử lý yêu cầu AI.',
+        provider: 'Cancelled',
+      },
+    ]);
+  };
+
   return (
-    <aside
-      aria-label="TDOCUT AI"
-      className={`fixed inset-y-0 right-0 md:static w-full sm:w-[min(100vw,24rem)] md:w-80 lg:w-96 shrink-0 border-l flex flex-col min-h-0 h-full text-xs select-text z-[65] md:z-40 shadow-2xl md:shadow-none ${
-        isLight
+    <>
+      <div
+        onClick={onClose}
+        aria-hidden="true"
+        className="fixed inset-0 bg-black/40 z-[64] md:hidden"
+      />
+      <aside
+        aria-label="TDOCUT AI"
+        className={`fixed inset-y-0 right-0 md:static w-full sm:w-[min(100vw,24rem)] md:w-80 lg:w-96 shrink-0 border-l flex flex-col min-h-0 h-full text-xs select-text z-[65] md:z-40 shadow-2xl md:shadow-none ${
+          isLight
           ? 'bg-[#FFFFFF] border-[#CBD5E1] text-[#0F172A]'
           : 'bg-[#14151C] border-[#282B38] text-[#E4E4E7]'
       }`}
@@ -502,12 +626,20 @@ function saveStoredAiImages(items: StoredGeneratedImage[]): void {
               </button>
             </div>
             <div className="flex flex-wrap gap-1">
-              {[
-                'Xin chào, bạn có thể làm gì?',
-                'Cắt đôi clip tại playhead & zoom nhẹ',
-                'Tăng tốc 1.25x & chỉnh màu điện ảnh',
-                'Cắt bỏ từ 0s đến 2s & làm nét',
-              ].map((chip) => (
+              {(isEn
+                ? [
+                    'Hello, what can you help with?',
+                    'Split clip at playhead & slight zoom',
+                    'Speed up 1.25x & cinematic grade',
+                    'Cut 0s to 2s & sharpen',
+                  ]
+                : [
+                    'Xin chào, bạn có thể làm gì?',
+                    'Cắt đôi clip tại playhead & zoom nhẹ',
+                    'Tăng tốc 1.25x & chỉnh màu điện ảnh',
+                    'Cắt bỏ từ 0s đến 2s & làm nét',
+                  ]
+              ).map((chip) => (
                 <button
                   key={chip}
                   type="button"
@@ -589,15 +721,26 @@ function saveStoredAiImages(items: StoredGeneratedImage[]): void {
                 isLight ? 'bg-white border-[#CBD5E1] text-[#0F172A]' : 'bg-[#0F1016] border-[#2E3240] text-white'
               }`}
             />
-            <button
-              type="button"
-              disabled={isRunning || !promptInput.trim()}
-              onClick={() => void handleRunPrompt()}
-              className="p-2 rounded bg-[#00CAE0] disabled:opacity-50 text-[#090D12] cursor-pointer"
-              title="Gửi lệnh tới AI Agent"
-            >
-              <Send className="w-3.5 h-3.5" />
-            </button>
+            {isRunning ? (
+              <button
+                type="button"
+                onClick={handleCancelRunningPrompt}
+                className="px-2.5 py-2 rounded bg-rose-500 hover:bg-rose-600 text-white font-semibold cursor-pointer"
+                title={isEn ? 'Stop AI request' : 'Dừng xử lý AI'}
+              >
+                {isEn ? 'Stop' : 'Dừng'}
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled={!promptInput.trim()}
+                onClick={() => void handleRunPrompt()}
+                className="p-2 rounded bg-[#00CAE0] disabled:opacity-50 text-[#090D12] cursor-pointer"
+                title={isEn ? 'Send command to AI' : 'Gửi lệnh tới AI'}
+              >
+                <Send className="w-3.5 h-3.5" />
+              </button>
+            )}
           </div>
         </div>
       )}
@@ -978,22 +1121,29 @@ function saveStoredAiImages(items: StoredGeneratedImage[]): void {
                             ))}
                           </optgroup>
                         )}
-                        {remainingGemini3.length > 0 && (
-                          <optgroup label="Gemini 3.x & 2.5">
-                            {Array.from(
-                              new Set([
+                        {(() => {
+                          const remainingGemini3And25 = Array.from(
+                            new Set(
+                              [
                                 ...remainingGemini3,
                                 'gemini-2.5-flash',
                                 'gemini-2.5-flash-lite',
                                 'gemini-2.5-pro',
-                              ].filter((m) => !verifiedGeminiSet.has(m)))
-                            ).map((m) => (
-                              <option key={m} value={m}>
-                                {GEMINI_MODEL_LABELS[m] || m}
-                              </option>
-                            ))}
-                          </optgroup>
-                        )}
+                              ].filter((m) => !verifiedGeminiSet.has(m))
+                            )
+                          );
+                          return (
+                            remainingGemini3And25.length > 0 && (
+                              <optgroup label="Gemini 3.x & 2.5">
+                                {remainingGemini3And25.map((m) => (
+                                  <option key={m} value={m}>
+                                    {GEMINI_MODEL_LABELS[m] || m}
+                                  </option>
+                                ))}
+                              </optgroup>
+                            )
+                          );
+                        })()}
                         {remainingGeminiLive.length > 0 && (
                           <optgroup label="Live API (WebSocket · Unlimited)">
                             {remainingGeminiLive.map((m) => (
@@ -1153,13 +1303,23 @@ function saveStoredAiImages(items: StoredGeneratedImage[]): void {
             type="button"
             onClick={() => {
               saveAiVaultConfig(vault);
-              setKeySaveNotice('Đã lưu cấu hình API Key cục bộ an toàn!');
-              setTimeout(() => setKeySaveNotice(null), 3000);
+              setKeySaveNotice(
+                isEn
+                  ? 'Local API Key configuration saved safely!'
+                  : 'Đã lưu cấu hình API Key cục bộ an toàn!'
+              );
+              if (keyNoticeTimerRef.current !== null) {
+                window.clearTimeout(keyNoticeTimerRef.current);
+              }
+              keyNoticeTimerRef.current = window.setTimeout(() => {
+                setKeySaveNotice(null);
+                keyNoticeTimerRef.current = null;
+              }, 3000);
             }}
             className="w-full py-2 rounded-lg bg-[#00CAE0] hover:bg-[#00D8EE] text-[#090D12] font-bold flex items-center justify-center gap-1.5 cursor-pointer"
           >
             <CheckCircle2 className="w-4 h-4" />
-            <span>Lưu API Keys Cục Bộ</span>
+            <span>{isEn ? 'Save Local API Keys' : 'Lưu API Keys Cục Bộ'}</span>
           </button>
           {keySaveNotice && (
             <div className="text-[11px] text-emerald-500 text-center font-medium">
@@ -1175,23 +1335,28 @@ function saveStoredAiImages(items: StoredGeneratedImage[]): void {
             }`}
           >
             <div className="font-semibold text-[#00CAE0]">
-              Ghi chú kết nối
+              {isEn ? 'Connection notes' : 'Ghi chú kết nối'}
             </div>
             <div className="flex items-start gap-2">
               <span className="shrink-0 text-[#00CAE0] font-semibold">-</span>
               <span>
-                REST (3.1 Flash Lite, 4 Hydrogen, 2.5 Flash) dùng cho chat và phụ đề theo đoạn; Live API dùng WebSocket cho luồng âm thanh Unlimited.
+                {isEn
+                  ? 'REST (3.1 Flash Lite, 4 Hydrogen, 2.5 Flash) powers chat and chunked captions; Live API uses WebSocket for Unlimited audio streaming.'
+                  : 'REST (3.1 Flash Lite, 4 Hydrogen, 2.5 Flash) dùng cho chat và phụ đề theo đoạn; Live API dùng WebSocket cho luồng âm thanh Unlimited.'}
               </span>
             </div>
             <div className="flex items-start gap-2">
               <span className="shrink-0 text-[#00CAE0] font-semibold">-</span>
               <span>
-                Key tự nhập lưu cục bộ trên trình duyệt (localStorage). Khi cấu hình GEMINI_API_KEY trên backend, /api/ai-proxy sẽ cấp token ngắn hạn thay vì gửi key xuống client.
+                {isEn
+                  ? 'Custom keys stay in your browser localStorage. When GEMINI_API_KEY is configured on the backend, /api/ai-proxy issues short-lived tokens for signed-in users.'
+                  : 'Key tự nhập lưu cục bộ trên trình duyệt (localStorage). Khi cấu hình GEMINI_API_KEY trên backend, /api/ai-proxy sẽ cấp token ngắn hạn cho tài khoản đã đăng nhập.'}
               </span>
             </div>
           </div>
         </div>
       )}
     </aside>
+    </>
   );
 };

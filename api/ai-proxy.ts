@@ -1,4 +1,12 @@
-import { applyApiCors, handleApiError, readJsonBody, sendJson, validateExternalBaseUrl, type VercelRequest } from './_lib/http.js';
+import {
+  applyApiCors,
+  handleApiError,
+  readJsonBody,
+  sendJson,
+  validateExternalUrlAndDns,
+  type VercelRequest,
+} from './_lib/http.js';
+import { resolveAuthSessionFromRequest } from '../src/server/auth.js';
 import type { ServerResponse } from 'http';
 
 export const config = {
@@ -179,8 +187,17 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
         ? 'ephemeral_token'
         : 'chat';
     const provider = String(body?.provider || (action === 'ephemeral_token' ? 'gemini' : 'openai')).toLowerCase();
+    const clientApiKey = String(body?.apiKey || '').trim();
     const serverEnvKey = provider === 'gemini' ? String(process.env.GEMINI_API_KEY || '').trim() : '';
-    const apiKey = String(body?.apiKey || serverEnvKey || '').trim();
+    let apiKey = clientApiKey;
+    if (!apiKey && serverEnvKey) {
+      const authSession = await resolveAuthSessionFromRequest(req).catch(() => null);
+      if (!authSession?.user?.id) {
+        sendJson(res, 401, { ok: false, error: 'Unauthorized: Sign in required to use server AI quota' });
+        return;
+      }
+      apiKey = serverEnvKey;
+    }
     const rawModel = String(body?.model || '').trim().replace(/^models\//i, '');
     const model = rawModel || DEFAULT_PROVIDER_MODELS[provider] || 'gpt-4o-mini';
     const systemPrompt = String(body?.systemPrompt || '');
@@ -394,7 +411,11 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
             }
             const imgUrl = oj?.data?.[0]?.url;
             if (oaiResp.ok && imgUrl) {
-              const dl = await fetch(imgUrl, { signal: AbortSignal.timeout(15000) });
+              const safeImgUrl = await validateExternalUrlAndDns(String(imgUrl));
+              const dl = await fetch(safeImgUrl, {
+                redirect: 'error',
+                signal: AbortSignal.timeout(15000),
+              });
               if (dl.ok) {
                 const ab = await dl.arrayBuffer();
                 sendJson(res, 200, {
@@ -618,7 +639,15 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
       return;
     }
 
-    const customBase = body?.baseUrl ? validateExternalBaseUrl(String(body.baseUrl)) : 'https://api.openai.com/v1';
+    let customBase = 'https://api.openai.com/v1';
+    if (provider !== 'groq' && provider !== 'openrouter' && body?.baseUrl) {
+      const authSession = await resolveAuthSessionFromRequest(req).catch(() => null);
+      if (!authSession?.user?.id) {
+        sendJson(res, 401, { ok: false, error: 'Unauthorized: Sign in required for custom endpoints' });
+        return;
+      }
+      customBase = await validateExternalUrlAndDns(String(body.baseUrl));
+    }
     const base =
       provider === 'groq'
         ? 'https://api.groq.com/openai/v1'
@@ -628,6 +657,7 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
 
     const upstream = await fetch(`${base.replace(/\/$/, '')}/chat/completions`, {
       method: 'POST',
+      redirect: 'error',
       headers: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${apiKey}`,

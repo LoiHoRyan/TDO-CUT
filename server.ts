@@ -369,7 +369,7 @@ function startListening(
     const onError = (err: any) => {
       if (err.code === 'EADDRINUSE') {
         console.warn(`[Server] Port ${port} is already in use.`);
-        if (!retriedCurrentPort) {
+        if (!retriedCurrentPort && process.env.NODE_ENV !== 'production') {
           retriedCurrentPort = true;
           console.log(`[Server] Attempting to free port ${port} and retry...`);
           const wasKilled = tryFreePort(port);
@@ -391,7 +391,9 @@ function startListening(
           port++;
           retriedCurrentPort = false;
           console.log(`[Server] Falling back to port ${port}...`);
-          tryFreePort(port);
+          if (process.env.NODE_ENV !== 'production') {
+            tryFreePort(port);
+          }
           setTimeout(() => {
             try {
               server.close(() => {
@@ -624,9 +626,19 @@ async function startServer() {
       res.status(404).json({ error: 'Export output not ready' });
       return;
     }
-    const offset = Math.max(0, Math.floor(Number(req.query.offset || 0)));
+    const rawOffset = req.query.offset === undefined ? 0 : Number(req.query.offset);
+    if (!Number.isFinite(rawOffset) || rawOffset < 0) {
+      res.status(400).json({ error: 'Invalid offset parameter' });
+      return;
+    }
+    const offset = Math.floor(rawOffset);
     const maxChunk = 16 * 1024 * 1024; // 16 MB max per chunk (safely below Cloud Run 32 MB limit)
-    const reqLen = Math.max(1, Math.min(maxChunk, Math.floor(Number(req.query.length || maxChunk))));
+    const rawLen = req.query.length === undefined ? maxChunk : Number(req.query.length);
+    if (!Number.isFinite(rawLen) || rawLen <= 0) {
+      res.status(400).json({ error: 'Invalid length parameter' });
+      return;
+    }
+    const reqLen = Math.max(1, Math.min(maxChunk, Math.floor(rawLen)));
     if (offset >= job.fileSize) {
       res.status(416).json({ error: 'Offset out of range' });
       return;
@@ -728,12 +740,18 @@ async function startServer() {
             ? 'webm'
             : 'mp4';
 
+        const mediaList = Array.isArray(meta?.mediaFiles) ? meta.mediaFiles : [];
+        if (mediaList.length === 0) {
+          res.status(400).json({ error: 'Missing mediaFiles array in export metadata' });
+          await cleanupFiles(allTempFiles);
+          return;
+        }
         // 1. Write uploaded media blobs to disk and probe audio + native resolution + duration
         const mediaPaths: string[] = [];
         const mediaInfoList: ProbedMediaInfo[] = [];
 
-        for (let i = 0; i < meta.mediaFiles.length; i++) {
-          const mf = meta.mediaFiles[i];
+        for (let i = 0; i < mediaList.length; i++) {
+          const mf = mediaList[i];
           const byteOffset = Number(mf?.byteOffset);
           const byteLength = Number(mf?.byteLength);
           if (
@@ -1006,9 +1024,13 @@ async function startServer() {
               (probed.colorTransfer === 'arib-std-b67' ||
                 probed.colorTransfer === 'smpte2084');
 
-            const userScale = Math.max(0.1, Math.min(5.0, (seg.scale ?? 100) / 100));
-            const userPosX = Math.round((seg.posX || 0) * scaleRatioX);
-            const userPosY = Math.round((seg.posY || 0) * scaleRatioY);
+            const safeFin = (v: unknown, d: number = 0): number => {
+              const n = Number(v);
+              return Number.isFinite(n) ? n : d;
+            };
+            const userScale = Math.max(0.1, Math.min(5.0, safeFin(seg.scale, 100) / 100));
+            const userPosX = Math.round(safeFin(seg.posX, 0) * scaleRatioX);
+            const userPosY = Math.round(safeFin(seg.posY, 0) * scaleRatioY);
 
             if (isHdrInput) {
               const tin =
@@ -1040,29 +1062,35 @@ async function startServer() {
 
             if (seg.flipH) vChain.push('hflip');
             if (seg.flipV) vChain.push('vflip');
-            if (seg.rotation && Math.abs(seg.rotation) > 0.1) {
-              const rad = ((seg.rotation * Math.PI) / 180).toFixed(4);
+            const safeRot = Number.isFinite(Number(seg.rotation)) ? Number(seg.rotation) : 0;
+            if (Math.abs(safeRot) > 0.1) {
+              const rad = ((safeRot * Math.PI) / 180).toFixed(4);
               vChain.push(`rotate=${rad}:fillcolor=black`);
             }
-            const bri = Number(((seg.brightness || 0) / 100).toFixed(2));
-            const con = Number((1 + (seg.contrast || 0) / 100).toFixed(2));
-            const sat = Number((1 + (seg.saturation || 0) / 100).toFixed(2));
+            const safeBriVal = Number.isFinite(Number(seg.brightness)) ? Number(seg.brightness) : 0;
+            const safeConVal = Number.isFinite(Number(seg.contrast)) ? Number(seg.contrast) : 0;
+            const safeSatVal = Number.isFinite(Number(seg.saturation)) ? Number(seg.saturation) : 0;
+            const bri = Number((safeBriVal / 100).toFixed(2));
+            const con = Number((1 + safeConVal / 100).toFixed(2));
+            const sat = Number((1 + safeSatVal / 100).toFixed(2));
             if (bri !== 0 || con !== 1 || sat !== 1) {
               vChain.push(`eq=brightness=${bri}:contrast=${con}:saturation=${sat}`);
             }
-            const warm = Math.max(-100, Math.min(100, Number(seg.warmth || 0)));
+            const safeWarmRaw = Number.isFinite(Number(seg.warmth)) ? Number(seg.warmth) : 0;
+            const warm = Math.max(-100, Math.min(100, safeWarmRaw));
             if (Math.abs(warm) > 1) {
               const rs = Number((warm / 280).toFixed(3));
               const bs = Number((-warm / 280).toFixed(3));
               vChain.push(`colorbalance=rs=${rs}:rm=${rs}:bs=${bs}:bm=${bs}`);
             }
-            const vig = Number(seg.vignette || 0);
+            const vig = Number.isFinite(Number(seg.vignette)) ? Number(seg.vignette) : 0;
             if (vig > 2) {
               const angleRad = Math.min(1.35, 0.25 + (vig / 100) * 1.1).toFixed(3);
               vChain.push(`vignette=angle=${angleRad}`);
             }
             if (seg.transitionType && seg.transitionType !== 'none') {
-              const tDur = Math.max(0.15, Math.min(outDur * 0.5, Number(seg.transitionDuration || 0.5)));
+              const safeTDur = Number.isFinite(Number(seg.transitionDuration)) ? Number(seg.transitionDuration) : 0.5;
+              const tDur = Math.max(0.15, Math.min(outDur * 0.5, safeTDur));
               vChain.push(`fade=t=in:st=0:d=${tDur.toFixed(2)}`);
             }
             vChain.push(
@@ -1155,8 +1183,10 @@ async function startServer() {
             const mixInputs: string[] = [currentALabel];
             validAudioSegs.forEach((aseg, aIdx) => {
               const inIdx = extAudioInputIndices[aIdx];
-              const delayMs = Math.max(0, Math.round((aseg.startTime || 0) * 1000));
-              const vol = Math.max(0, Math.min(2.0, (aseg.volume ?? 100) / 100));
+              const rawStart = Number(aseg.startTime);
+              const rawVol = Number(aseg.volume);
+              const delayMs = Math.max(0, Math.round((Number.isFinite(rawStart) ? rawStart : 0) * 1000));
+              const vol = Math.max(0, Math.min(2.0, (Number.isFinite(rawVol) ? rawVol : 100) / 100));
               const eqChain = buildFfmpegEqFilterChain(aseg.eqLowDb, aseg.eqMidDb, aseg.eqHighDb);
               const eqSegment = eqChain ? `,${eqChain}` : '';
               const lbl = `[exta${aIdx}]`;
@@ -1484,6 +1514,10 @@ async function startServer() {
       }
     }
   );
+
+  app.all('/api/*', (_req, res) => {
+    res.status(404).json({ ok: false, error: 'API route not found' });
+  });
 
   if (process.env.NODE_ENV !== 'production') {
     const vite = await createViteServer({

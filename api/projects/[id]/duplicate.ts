@@ -32,8 +32,6 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
   }
 
   try {
-    const body = await readJsonBody<{ newId?: string; copyLabel?: string; customName?: string }>(req, 12 * 1024 * 1024, res);
-    if (res.writableEnded) return;
     const { configured } = resolveDatabaseConnectionInfo();
     if (!configured) {
       sendJson(res, 503, { ok: false, error: 'Database unavailable', code: 'DB_NOT_CONFIGURED', engine: 'fallback' });
@@ -44,6 +42,8 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
       sendJson(res, 401, { ok: false, error: 'Unauthorized: Sign in required' });
       return;
     }
+    const body = await readJsonBody<{ newId?: string; copyLabel?: string; customName?: string }>(req, 1 * 1024 * 1024, res);
+    if (res.writableEnded) return;
     const source = await getProjectByIdFromDb(id);
     if (!source) {
       sendJson(res, 404, { ok: false, error: 'Source project not found' });
@@ -54,7 +54,19 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
       sendJson(res, 403, { ok: false, error: 'Forbidden: Project belongs to another account' });
       return;
     }
-    const newId = body?.newId || `project_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const rawNewId = typeof body?.newId === 'string' ? body.newId.trim() : '';
+    if (rawNewId && (rawNewId.length > 255 || !/^[A-Za-z0-9_.:-]+$/.test(rawNewId))) {
+      sendJson(res, 400, { ok: false, error: 'Invalid target project id format' });
+      return;
+    }
+    const newId = rawNewId || `project_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    if (rawNewId) {
+      const conflict = await getProjectByIdFromDb(newId);
+      if (conflict) {
+        sendJson(res, 409, { ok: false, error: 'Target project id already exists' });
+        return;
+      }
+    }
     const copyLabel = body?.copyLabel || 'Bản sao';
     const duplicated = await duplicateProjectInDb(id, newId, copyLabel, body?.customName);
     if (!duplicated) {

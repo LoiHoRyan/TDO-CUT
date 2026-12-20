@@ -93,6 +93,14 @@
         {
           "key": "Permissions-Policy",
           "value": "camera=(), geolocation=(), microphone=(self)"
+        },
+        {
+          "key": "Strict-Transport-Security",
+          "value": "max-age=63072000; includeSubDomains; preload"
+        },
+        {
+          "key": "Content-Security-Policy",
+          "value": "object-src 'none'; base-uri 'self'; frame-ancestors 'self'"
         }
       ]
     }
@@ -103,8 +111,16 @@
       "destination": "/api/auth?__authPath=:path*"
     },
     {
+      "source": "/api/admin",
+      "destination": "/api/db/status?__adminPath=overview"
+    },
+    {
       "source": "/api/admin/:path*",
       "destination": "/api/db/status?__adminPath=:path*"
+    },
+    {
+      "source": "/api/projects/:id/snapshots",
+      "destination": "/api/projects/:id?snapshots=1"
     },
     {
       "source": "/((?!api/).*)",

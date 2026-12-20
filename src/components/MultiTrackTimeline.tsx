@@ -33,7 +33,6 @@ import {
 import {
   TimelineClip,
   TimelineMarker,
-  TimelineTack,
   TimelineTrackDef,
   TimelineDragPayload,
   DEFAULT_TIMELINE_TRACKS,
@@ -102,8 +101,6 @@ interface MultiTrackTimelineProps {
   isPlaying?: boolean;
   toolMode?: 'select' | 'razor';
   markers?: TimelineMarker[];
-  tacks?: TimelineTack[];
-  onSelectTack?: (tack: TimelineTack) => void;
   diffByClipId?: Record<string, 'added' | 'modified' | 'removed'>;
   hasCopiedAttributes?: boolean;
   hasClipboardAttributes?: boolean;
@@ -579,7 +576,15 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
   const [dragStackedAudioTrackIds, setDragStackedAudioTrackIds] = useState<number[]>([]);
   const [dragOverSeamKey, setDragOverSeamKey] = useState<string | null>(null);
   const [snapGuideTimeSec, setSnapGuideTimeSec] = useState<number | null>(null);
-  const [snapGuideLabel, setSnapGuideLabel] = useState<string | null>(null);
+  const snapActiveRef = useRef<boolean>(Boolean(autoSnapEdge || snapEnabled));
+  snapActiveRef.current = Boolean(autoSnapEdge || snapEnabled);
+  const rulerTouchCleanupRef = useRef<(() => void) | null>(null);
+  useEffect(() => {
+    return () => {
+      rulerTouchCleanupRef.current?.();
+      rulerTouchCleanupRef.current = null;
+    };
+  }, []);
   const [externalDropIndicator, setExternalDropIndicator] = useState<{
     trackId: number;
     timeSec: number;
@@ -855,10 +860,8 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
       if (snapRes.snapped && snapRes.snapTimeSec !== null) {
         targetSec = snapRes.snapTimeSec;
         setSnapGuideTimeSec(snapRes.snapTimeSec);
-        setSnapGuideLabel(null);
       } else {
         setSnapGuideTimeSec(null);
-        setSnapGuideLabel(null);
       }
     }
     if (playheadLineElRef.current) {
@@ -1538,91 +1541,8 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
     } else if (marqueeBoxRef.current) {
       updateMarqueeAtClientCoords(e.clientX, e.clientY);
     } else if (resizingState && onResizeClipEdge) {
-      const targetClip = clips.find((c) => c.id === resizingState.clipId);
-      if (targetClip) {
-        const rawTotalDeltaSec = (e.clientX - resizingState.initialX) / pixelsPerSecond;
-        const snapThreshold = Math.min(0.55, Math.max(0.25, 14 / pixelsPerSecond));
-        const snapTargets = buildTimelineSnapTargets(
-          clips,
-          new Set([targetClip.id]),
-          true
-        );
-        let snappedAt: number | null = null;
-
-        if (resizingState.edge === 'right') {
-          const speed = targetClip.speed && targetClip.speed > 0 ? targetClip.speed : 1.0;
-          const isStillImage = targetClip.mediaKind === 'image';
-          const effectiveSourceDur = isStillImage
-            ? Infinity
-            : targetClip.sourceDuration && targetClip.sourceDuration > 0
-            ? targetClip.sourceDuration
-            : targetClip.trackIndex === 0
-            ? resizingState.origDuration
-            : Infinity;
-          const maxAllowedDur = Math.max(0.4, (effectiveSourceDur - (targetClip.sourceIn || 0)) / speed);
-          const maxAllowedEnd = resizingState.origStartTime + maxAllowedDur;
-
-          let desiredEnd = Math.max(
-            resizingState.origStartTime + 0.1,
-            Math.min(
-              maxAllowedEnd,
-              resizingState.origStartTime + resizingState.origDuration + rawTotalDeltaSec
-            )
-          );
-          if (autoSnapEdge || snapEnabled) {
-            const snapRes = findClosestTimelineSnapPoint(
-              [desiredEnd],
-              snapTargets,
-              snapThreshold
-            );
-            if (snapRes.snapped && snapRes.snapTimeSec !== null) {
-              desiredEnd = Math.max(
-                resizingState.origStartTime + 0.1,
-                Math.min(maxAllowedEnd, snapRes.snapTimeSec)
-              );
-              snappedAt = snapRes.snapTimeSec;
-            }
-          }
-          const prevTrackedEnd = resizeLastEndRef.current ?? (resizingState.origStartTime + resizingState.origDuration);
-          const stepDeltaSec = Number((desiredEnd - prevTrackedEnd).toFixed(3));
-          setSnapGuideTimeSec(snappedAt);
-          if (Math.abs(stepDeltaSec) >= 0.005) {
-            resizeLastEndRef.current = desiredEnd;
-            onResizeClipEdge(resizingState.clipId, 'right', stepDeltaSec);
-          }
-        } else {
-          const speed = targetClip.speed && targetClip.speed > 0 ? targetClip.speed : 1.0;
-          const isStillImage = targetClip.mediaKind === 'image';
-          const minAllowedStart =
-            !isStillImage && targetClip.sourceDuration && targetClip.sourceDuration > 0
-              ? Math.max(0, resizingState.origStartTime - (targetClip.sourceIn || 0) / speed)
-              : 0;
-          const origEnd = resizingState.origStartTime + resizingState.origDuration;
-          let desiredStart = Math.max(
-            minAllowedStart,
-            Math.min(origEnd - 0.1, resizingState.origStartTime + rawTotalDeltaSec)
-          );
-          if (autoSnapEdge || snapEnabled) {
-            const snapRes = findClosestTimelineSnapPoint(
-              [desiredStart],
-              snapTargets,
-              snapThreshold
-            );
-            if (snapRes.snapped && snapRes.snapTimeSec !== null) {
-              desiredStart = Math.max(minAllowedStart, Math.min(origEnd - 0.1, snapRes.snapTimeSec));
-              snappedAt = snapRes.snapTimeSec;
-            }
-          }
-          const prevTrackedStart = resizeLastStartRef.current ?? resizingState.origStartTime;
-          const stepDeltaSec = Number((desiredStart - prevTrackedStart).toFixed(3));
-          setSnapGuideTimeSec(snappedAt);
-          if (Math.abs(stepDeltaSec) >= 0.005) {
-            resizeLastStartRef.current = desiredStart;
-            onResizeClipEdge(resizingState.clipId, 'left', stepDeltaSec);
-          }
-        }
-      }
-      } else if (dragSessionRef.current || draggingClipId) {
+      processResizeAtClientX(e.clientX);
+    } else if (dragSessionRef.current || draggingClipId) {
       processClipDragAtClientCoords(e.clientX, e.clientY);
     }
   };
@@ -1706,15 +1626,91 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
     setDragStackedVideoTrackIds([]);
     setDragStackedAudioTrackIds([]);
     setSnapGuideTimeSec(null);
-    setSnapGuideLabel(null);
     resizeLastEndRef.current = null;
     resizeLastStartRef.current = null;
     setResizingState(null);
     setMarqueeBox(null);
   };
 
+  const processResizeAtClientX = (clientX: number) => {
+    if (!resizingState || !onResizeClipEdge) return;
+    const targetClip = clips.find((c) => c.id === resizingState.clipId);
+    if (!targetClip) return;
+    const rawTotalDeltaSec = (clientX - resizingState.initialX) / pixelsPerSecond;
+    const snapThreshold = Math.min(0.55, Math.max(0.25, 14 / pixelsPerSecond));
+    const snapTargets = buildTimelineSnapTargets(clips, new Set([targetClip.id]), true);
+    let snappedAt: number | null = null;
+
+    if (resizingState.edge === 'right') {
+      const speed = targetClip.speed && targetClip.speed > 0 ? targetClip.speed : 1.0;
+      const isStillImage = targetClip.mediaKind === 'image';
+      const effectiveSourceDur = isStillImage
+        ? Infinity
+        : targetClip.sourceDuration && targetClip.sourceDuration > 0
+        ? targetClip.sourceDuration
+        : targetClip.trackIndex === 0
+        ? resizingState.origDuration
+        : Infinity;
+      const maxAllowedDur = Math.max(0.4, (effectiveSourceDur - (targetClip.sourceIn || 0)) / speed);
+      const maxAllowedEnd = resizingState.origStartTime + maxAllowedDur;
+
+      let desiredEnd = Math.max(
+        resizingState.origStartTime + 0.1,
+        Math.min(
+          maxAllowedEnd,
+          resizingState.origStartTime + resizingState.origDuration + rawTotalDeltaSec
+        )
+      );
+      if (snapActiveRef.current) {
+        const snapRes = findClosestTimelineSnapPoint([desiredEnd], snapTargets, snapThreshold);
+        if (snapRes.snapped && snapRes.snapTimeSec !== null) {
+          desiredEnd = Math.max(
+            resizingState.origStartTime + 0.1,
+            Math.min(maxAllowedEnd, snapRes.snapTimeSec)
+          );
+          snappedAt = snapRes.snapTimeSec;
+        }
+      }
+      const prevTrackedEnd = resizeLastEndRef.current ?? (resizingState.origStartTime + resizingState.origDuration);
+      const stepDeltaSec = Number((desiredEnd - prevTrackedEnd).toFixed(3));
+      setSnapGuideTimeSec(snappedAt);
+      if (Math.abs(stepDeltaSec) >= 0.005) {
+        resizeLastEndRef.current = desiredEnd;
+        onResizeClipEdge(resizingState.clipId, 'right', stepDeltaSec);
+      }
+    } else {
+      const speed = targetClip.speed && targetClip.speed > 0 ? targetClip.speed : 1.0;
+      const isStillImage = targetClip.mediaKind === 'image';
+      const minAllowedStart =
+        !isStillImage && targetClip.sourceDuration && targetClip.sourceDuration > 0
+          ? Math.max(0, resizingState.origStartTime - (targetClip.sourceIn || 0) / speed)
+          : 0;
+      const origEnd = resizingState.origStartTime + resizingState.origDuration;
+      let desiredStart = Math.max(
+        minAllowedStart,
+        Math.min(origEnd - 0.1, resizingState.origStartTime + rawTotalDeltaSec)
+      );
+      if (snapActiveRef.current) {
+        const snapRes = findClosestTimelineSnapPoint([desiredStart], snapTargets, snapThreshold);
+        if (snapRes.snapped && snapRes.snapTimeSec !== null) {
+          desiredStart = Math.max(minAllowedStart, Math.min(origEnd - 0.1, snapRes.snapTimeSec));
+          snappedAt = snapRes.snapTimeSec;
+        }
+      }
+      const prevTrackedStart = resizeLastStartRef.current ?? resizingState.origStartTime;
+      const stepDeltaSec = Number((desiredStart - prevTrackedStart).toFixed(3));
+      setSnapGuideTimeSec(snappedAt);
+      if (Math.abs(stepDeltaSec) >= 0.005) {
+        resizeLastStartRef.current = desiredStart;
+        onResizeClipEdge(resizingState.clipId, 'left', stepDeltaSec);
+      }
+    }
+  };
+
   const processClipDragRef = useRef(processClipDragAtClientCoords);
   processClipDragRef.current = processClipDragAtClientCoords;
+  const processResizeRef = useRef(processResizeAtClientX);
+  processResizeRef.current = processResizeAtClientX;
   const scrubPlayheadRef = useRef(scrubPlayheadToClientX);
   scrubPlayheadRef.current = scrubPlayheadToClientX;
   const updateMarqueeRef = useRef(updateMarqueeAtClientCoords);
@@ -1743,7 +1739,9 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
         return;
       }
       if (draggingPlayhead) {
-        scrubPlayheadRef.current(ev.clientX, autoSnapEdge || snapEnabled);
+        scrubPlayheadRef.current(ev.clientX, snapActiveRef.current);
+      } else if (resizingState) {
+        processResizeRef.current(ev.clientX);
       } else if (marqueeBoxRef.current) {
         updateMarqueeRef.current(ev.clientX, ev.clientY);
       } else if (isClipDrag) {
@@ -3373,20 +3371,30 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
               if (container && startTouch.clientX - container.getBoundingClientRect().left < TRACK_HEADER_WIDTH) {
                 return;
               }
+              rulerTouchCleanupRef.current?.();
               setContextMenu(null);
               setEmptyContextMenu(null);
-              scrubPlayheadToClientX(startTouch.clientX, false);
+              setDraggingPlayhead(true);
+              scrubPlayheadRef.current(startTouch.clientX, snapActiveRef.current);
               const onTouchMove = (ev: TouchEvent) => {
                 if (ev.touches.length === 1) {
-                  ev.preventDefault();
-                  scrubPlayheadToClientX(ev.touches[0].clientX, false);
+                  if (ev.cancelable) ev.preventDefault();
+                  scrubPlayheadRef.current(ev.touches[0].clientX, snapActiveRef.current);
                 }
               };
-              const onTouchEnd = () => {
+              const cleanup = () => {
                 window.removeEventListener('touchmove', onTouchMove);
                 window.removeEventListener('touchend', onTouchEnd);
                 window.removeEventListener('touchcancel', onTouchEnd);
+                if (rulerTouchCleanupRef.current === cleanup) {
+                  rulerTouchCleanupRef.current = null;
+                }
               };
+              const onTouchEnd = () => {
+                cleanup();
+                handlePointerUpRef.current();
+              };
+              rulerTouchCleanupRef.current = cleanup;
               window.addEventListener('touchmove', onTouchMove, { passive: false });
               window.addEventListener('touchend', onTouchEnd);
               window.addEventListener('touchcancel', onTouchEnd);

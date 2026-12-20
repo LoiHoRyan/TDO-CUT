@@ -4,7 +4,16 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { Readable } from 'node:stream';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { applyApiCors, PayloadTooLargeError, readJsonBody, type VercelRequest } from '../../api/_lib/http';
+import {
+  applyApiCors,
+  extractRouteId,
+  handleApiError,
+  isBlockedIpAddress,
+  PayloadTooLargeError,
+  readJsonBody,
+  validateExternalBaseUrl,
+  type VercelRequest,
+} from '../../api/_lib/http';
 import ttsHandler from '../../api/tts';
 import healthHandler from '../../api/health';
 import projectsHandler from '../../api/projects';
@@ -12,6 +21,9 @@ import projectByIdHandler from '../../api/projects/[id]';
 import settingsHandler from '../../api/settings';
 import authCatchAllHandler from '../../api/auth';
 import dbStatusHandler from '../../api/db/status';
+import translateHandler from '../../api/translate';
+import aiProxyHandler from '../../api/ai-proxy';
+import transcribeHandler from '../../api/transcribe';
 import { isAdminOwnerEmail } from '../server/auth';
 import { GUEST_MAX_LOCAL_PROJECTS } from './projectDatabase';
 import { resolveGmailSmtpConfig, sendVerificationEmailViaGmail } from '../server/mailer';
@@ -637,4 +649,61 @@ test('api/projects/[id].ts ?assetBlob=1 enforces DB/auth/method guards and chunk
       }),
     /Invalid chunkIndex/i
   );
+});
+
+test('http SSRF guards, extractRouteId malformed URI safety, and handleApiError masking work cleanly', async () => {
+  assert.equal(isBlockedIpAddress('127.0.0.1'), true);
+  assert.equal(isBlockedIpAddress('100.64.0.1'), true);
+  assert.equal(isBlockedIpAddress('::ffff:7f00:1'), true);
+  assert.equal(isBlockedIpAddress('fc00::1'), true);
+  assert.equal(isBlockedIpAddress('8.8.8.8'), false);
+  assert.throws(() => validateExternalBaseUrl('https://[::ffff:7f00:1]/v1'), /private|loopback/i);
+  assert.throws(() => validateExternalBaseUrl('http://api.openai.com/v1'), /HTTPS/i);
+
+  const malformedReq = { url: '/api/projects/%ZZ', headers: {} } as unknown as VercelRequest;
+  assert.equal(extractRouteId(malformedReq), '%ZZ');
+
+  const mock500 = createMockRes();
+  handleApiError(mock500.res, new Error('FATAL: password authentication failed for internal-db-host'), 500, 'Internal Server Error');
+  assert.equal(mock500.res.statusCode, 500);
+  assert.equal(mock500.getJson().error, 'Internal Server Error');
+
+  // Unauthenticated transcribe GET must not advertise server keys
+  const origGemini = process.env.GEMINI_API_KEY;
+  process.env.GEMINI_API_KEY = 'dummy_secret_key_for_test';
+  try {
+    const transGet = createMockRes();
+    await transcribeHandler({ method: 'GET', url: '/api/transcribe', headers: {} } as unknown as VercelRequest, transGet.res);
+    assert.equal(transGet.res.statusCode, 200);
+    assert.equal(transGet.getJson().hasServerKey, false);
+
+    // Unauthenticated ai-proxy cannot consume server GEMINI_API_KEY
+    const proxyUnauth = createMockRes();
+    await aiProxyHandler(
+      {
+        method: 'POST',
+        url: '/api/ai-proxy',
+        headers: {},
+        body: { provider: 'gemini', action: 'chat', userPrompt: 'Hello' },
+      } as unknown as VercelRequest,
+      proxyUnauth.res
+    );
+    assert.equal(proxyUnauth.res.statusCode, 401);
+  } finally {
+    if (origGemini === undefined) delete process.env.GEMINI_API_KEY;
+    else process.env.GEMINI_API_KEY = origGemini;
+  }
+
+  // api/translate enforces 500-line batch cap
+  const overLinesMock = createMockRes();
+  await translateHandler(
+    {
+      method: 'POST',
+      url: '/api/translate',
+      headers: {},
+      body: { lines: new Array(501).fill('hello') },
+    } as unknown as VercelRequest,
+    overLinesMock.res
+  );
+  assert.equal(overLinesMock.res.statusCode, 400);
 });

@@ -10,7 +10,7 @@ export const NyPreviewThumb: React.FC<NyPreviewThumbProps> = ({ spec, className 
   const { imgStyle, overlayStyle, splitLayout } = spec;
 
   return (
-    <div className={`relative w-full h-full overflow-hidden bg-[#0B1220] ${className}`}>
+    <div data-keep-dark="true" className={`relative w-full h-full overflow-hidden bg-[#0B1220] ${className}`}>
       {splitLayout === '2x2' ? (
         <div className="grid grid-cols-2 grid-rows-2 w-full h-full gap-[1px] bg-black/70">
           {[0, 1, 2, 3].map((idx) => (
@@ -18,6 +18,8 @@ export const NyPreviewThumb: React.FC<NyPreviewThumbProps> = ({ spec, className 
               key={idx}
               src={NEW_YORK_MORNING_IMG}
               alt="NY preview"
+              loading="lazy"
+              decoding="async"
               draggable={false}
               style={imgStyle}
               className="w-full h-full object-cover select-none"
@@ -29,6 +31,8 @@ export const NyPreviewThumb: React.FC<NyPreviewThumbProps> = ({ spec, className 
           <img
             src={NEW_YORK_MORNING_IMG}
             alt="NY preview left"
+            loading="lazy"
+            decoding="async"
             draggable={false}
             style={imgStyle}
             className="w-full h-full object-cover select-none"
@@ -36,6 +40,8 @@ export const NyPreviewThumb: React.FC<NyPreviewThumbProps> = ({ spec, className 
           <img
             src={NEW_YORK_MORNING_IMG}
             alt="NY preview right"
+            loading="lazy"
+            decoding="async"
             draggable={false}
             style={{ ...imgStyle, filter: `${imgStyle.filter || ''} brightness(0.82) contrast(1.15)`.trim() }}
             className="w-full h-full object-cover select-none"

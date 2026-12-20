@@ -156,4 +156,11 @@ test('SRT and WebVTT parse/serialize round-trips preserve timestamps, multi-line
 
   const roundTripSrt = vttToSrt(serializeVtt(parsedVtt.cues));
   assert.equal(parseSrt(roundTripSrt).length, 2);
+
+  const vttNoIds = serializeVtt(cues, { includeCueIds: false });
+  assert.doesNotMatch(vttNoIds, /^c1$/m);
+  assert.doesNotMatch(vttNoIds, /^c2$/m);
+  const vttWithIds = serializeVtt(cues, { includeCueIds: true });
+  assert.match(vttWithIds, /^c1$/m);
+  assert.match(vttWithIds, /^c2$/m);
 });

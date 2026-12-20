@@ -1838,8 +1838,24 @@ export async function runAiDirectorAgent(
   tacks: TimelineTack[],
   vault: AiVaultConfig,
   playheadSec: number = 0,
-  chatHistory: Array<{ role: 'user' | 'assistant'; text: string }> = []
+  chatHistory: Array<{ role: 'user' | 'assistant'; text: string }> = [],
+  abortSignal?: AbortSignal
 ): Promise<AgentProposalResult> {
+  if (abortSignal?.aborted) {
+    throw new DOMException('Aborted', 'AbortError');
+  }
+  const withTimeoutAndAbort = (timeoutMs: number): AbortSignal => {
+    const tSig = AbortSignal.timeout(timeoutMs);
+    if (!abortSignal) return tSig;
+    if (typeof AbortSignal.any === 'function') {
+      return AbortSignal.any([tSig, abortSignal]);
+    }
+    const ac = new AbortController();
+    const relay = () => ac.abort();
+    abortSignal.addEventListener('abort', relay, { once: true });
+    tSig.addEventListener('abort', relay, { once: true });
+    return ac.signal;
+  };
   const provider = vault.activeProvider || 'gemini';
   const apiKey = (vault.keys?.[provider] || '').trim();
   const providerMeta = AI_PROVIDER_CATALOG.find((p) => p.id === provider) || AI_PROVIDER_CATALOG[0];
@@ -1984,6 +2000,9 @@ Current timeline: ${buildTimelineSummaryForPrompt(clips, tacks)}${recentContext 
       let liveDiscoveredModels: string[] = [...vaultDiscovered];
 
       const callGeminiAgent = async (candidateModel: string, timeoutMs: number) => {
+        if (abortSignal?.aborted) {
+          throw new DOMException('Aborted', 'AbortError');
+        }
         const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
           candidateModel
         )}:generateContent?key=${encodeURIComponent(apiKey)}`;
@@ -1994,7 +2013,7 @@ Current timeline: ${buildTimelineSummaryForPrompt(clips, tacks)}${recentContext 
             contents: [{ role: 'user', parts: [{ text: `${systemInstruction}\n\nUser request: ${prompt}` }] }],
             generationConfig: { temperature: 0.3, responseMimeType: 'application/json' },
           }),
-          signal: AbortSignal.timeout(timeoutMs),
+          signal: withTimeoutAndAbort(timeoutMs),
         });
         const data: any = await resp.json().catch(() => null);
         return { resp, data };
@@ -2032,6 +2051,9 @@ Current timeline: ${buildTimelineSummaryForPrompt(clips, tacks)}${recentContext 
           );
           return finalizeModelPlan(parsed, `Gemini (${candidateModel})`);
         } catch (attemptErr: any) {
+          if (abortSignal?.aborted || attemptErr?.name === 'AbortError') {
+            throw attemptErr;
+          }
           const msg = attemptErr?.message || 'Gemini timeout';
           if (!primaryError) primaryError = msg;
           lastGeminiError = msg;
@@ -2102,7 +2124,7 @@ Current timeline: ${buildTimelineSummaryForPrompt(clips, tacks)}${recentContext 
               systemPrompt: systemInstruction,
               userPrompt: prompt,
             }),
-            signal: AbortSignal.timeout(24000),
+            signal: withTimeoutAndAbort(24000),
           });
           const pj: any = await proxyResp.json().catch(() => null);
           if (proxyResp.ok && pj?.ok && pj.text) {
@@ -2148,10 +2170,13 @@ Current timeline: ${buildTimelineSummaryForPrompt(clips, tacks)}${recentContext 
             systemPrompt: systemInstruction,
             userPrompt: prompt,
           }),
-          signal: AbortSignal.timeout(25000),
-        });
+            signal: withTimeoutAndAbort(25000),
+          });
         pj = await proxyResp.json().catch(() => null);
       } catch (proxyNetErr: any) {
+        if (abortSignal?.aborted || proxyNetErr?.name === 'AbortError') {
+          throw proxyNetErr;
+        }
         if (provider === 'anthropic') {
           throw new Error(proxyNetErr?.message || 'Anthropic proxy unreachable');
         }
@@ -2195,7 +2220,7 @@ Current timeline: ${buildTimelineSummaryForPrompt(clips, tacks)}${recentContext 
           { role: 'user', content: prompt },
         ],
       }),
-      signal: AbortSignal.timeout(25000),
+      signal: withTimeoutAndAbort(25000),
     });
     const dj: any = await directResp.json().catch(() => null);
     if (!directResp.ok) {
@@ -2205,6 +2230,9 @@ Current timeline: ${buildTimelineSummaryForPrompt(clips, tacks)}${recentContext 
     const parsed = parseJsonToolResponse(content);
     return finalizeModelPlan(parsed, `${provider} (${model})`);
   } catch (err: any) {
+    if (abortSignal?.aborted || err?.name === 'AbortError') {
+      throw err;
+    }
     const errMsg = String(err?.message || 'network');
     if (/401|403|api[_ ]?key|invalid.*key|unauthorized|permission[_ ]denied/i.test(errMsg)) {
       return executeAgentToolPlan(

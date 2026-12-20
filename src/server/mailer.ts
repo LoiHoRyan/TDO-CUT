@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { createHash } from 'node:crypto';
 import nodemailer, { type Transporter } from 'nodemailer';
 
 let cachedTransporter: Transporter | null = null;
@@ -35,10 +36,14 @@ function getGmailTransporter(): { transporter: Transporter; fromAddress: string 
   const { user, pass, configured } = resolveGmailSmtpConfig();
   if (!configured) return null;
 
-  const key = `${user}:${pass.length}:${pass.slice(0, 2)}`;
+  const passHash = createHash('sha256').update(pass).digest('hex').slice(0, 16);
+  const key = `${user}:${pass.length}:${passHash}`;
   if (!cachedTransporter || cachedTransportKey !== key) {
     cachedTransporter = nodemailer.createTransport({
       service: 'gmail',
+      connectionTimeout: 8000,
+      greetingTimeout: 8000,
+      socketTimeout: 10000,
       auth: {
         user,
         pass,

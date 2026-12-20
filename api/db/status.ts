@@ -21,13 +21,20 @@ export const config = {
 };
 
 function resolveRequestOrigin(req: VercelRequest): string | undefined {
-  const host = req.headers['x-forwarded-host'] || req.headers.host;
-  if (!host) return undefined;
+  const rawHost = req.headers['x-forwarded-host'] || req.headers.host;
+  const hostStr = (Array.isArray(rawHost) ? rawHost[0] : String(rawHost || ''))
+    .split(',')[0]
+    .trim();
+  if (!hostStr || !/^[A-Za-z0-9.:-]+$/.test(hostStr)) return undefined;
   const protoHeader = req.headers['x-forwarded-proto'];
-  const proto = Array.isArray(protoHeader)
-    ? protoHeader[0]
-    : protoHeader || (String(host).includes('localhost') ? 'http' : 'https');
-  const hostStr = Array.isArray(host) ? host[0] : host;
+  const rawProto = Array.isArray(protoHeader) ? protoHeader[0] : String(protoHeader || '');
+  const cleanProto = rawProto.split(',')[0].trim().toLowerCase();
+  const proto =
+    cleanProto === 'http' || cleanProto === 'https'
+      ? cleanProto
+      : hostStr.includes('localhost') || hostStr.startsWith('127.0.0.1')
+      ? 'http'
+      : 'https';
   return `${proto}://${hostStr}`;
 }
 
@@ -254,13 +261,14 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
         provider: status.connected ? 'cloud' : status.provider,
         host: status.connected ? 'cloud' : 'none',
         database: status.connected ? 'tdocut' : 'none',
-        message: status.connected ? 'Cloud database connected.' : status.message,
+        message: status.connected ? 'Cloud database connected.' : 'Cloud database unavailable.',
       });
       return;
     }
 
     sendJson(res, 200, status);
-  } catch (err: any) {
+  } catch (err: unknown) {
+    console.error('[TDOCUT DB Status Error]', err);
     sendJson(res, 200, {
       connected: false,
       configured: false,
@@ -269,7 +277,7 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
       host: 'none',
       database: 'none',
       poolSize: 0,
-      message: err?.message || 'Database check failed',
+      message: 'Database check failed',
     });
   }
 }

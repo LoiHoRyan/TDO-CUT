@@ -802,8 +802,10 @@ class WebAudioEngine {
   private decodedBufferCache = new Map<string, AudioBuffer>();
   private activeSfxSource: AudioBufferSourceNode | null = null;
   private triggerVariationCounter = 0;
+  private previewRequestId = 0;
 
   public stopSfxPreview(): void {
+    this.previewRequestId++;
     if (this.activeSfxSource) {
       try {
         this.activeSfxSource.stop();
@@ -843,6 +845,7 @@ class WebAudioEngine {
   public playSfx(type: SfxPresetType, volumeRatioOrPercent: number = 1, directAssetUrl?: string): void {
     try {
       this.stopSfxPreview();
+      const requestId = this.previewRequestId;
       const ctx = this.ensureContext();
       const item = SFX_LIBRARY.find((s) => s.id === type);
       const assetUrl = directAssetUrl || item?.assetUrl;
@@ -859,10 +862,11 @@ class WebAudioEngine {
             .then((ab) => ctx.decodeAudioData(ab))
             .then((decoded) => {
               this.decodedBufferCache.set(assetUrl, decoded);
-              this.stopSfxPreview();
+              if (this.previewRequestId !== requestId) return;
               this.playAudioBuffer(ctx, decoded, volumeRatioOrPercent);
             })
             .catch(() => {
+              if (this.previewRequestId !== requestId) return;
               // Fallback to synthesized buffer if fetch/decode fails
               const previewDur = item ? Math.min(4.0, Math.max(0.45, item.durationSec)) : 1.0;
               const sr = 24000;

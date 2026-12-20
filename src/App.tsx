@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useEffect, useMemo, useRef } from 'react';
+import React, { Suspense, lazy, useState, useEffect, useMemo, useRef } from 'react';
 import {
   Plus,
   Film,
@@ -82,6 +82,7 @@ import {
   shuffleVideoClipsInRange,
   batchTrimClips,
   packTrackClipsContiguously,
+  isAudioTimelineClip,
   isImageMediaClip,
   generateCapCutDraftJson,
   buildFfmpegMatrixCommand,
@@ -183,12 +184,7 @@ import {
 import { registerObjectUrl, revokeDetachedBlobUrls } from './utils/objectUrlRegistry';
 import { warmUpBackgroundSegmenter } from './utils/backgroundCutout';
 import { MultiTrackTimeline } from './components/MultiTrackTimeline';
-import { MobileWorkstation, MobileDrawerType } from './components/MobileWorkstation';
-import {
-  ExportVideoModal,
-  MatrixBatchGeneratorModal,
-  AiSceneCutModal,
-} from './components/ExportVideoModal';
+import type { MobileDrawerType } from './components/MobileWorkstation';
 import { NyPreviewThumb } from './components/NyPreviewThumb';
 import {
   VISUAL_EFFECT_CATALOG,
@@ -205,8 +201,6 @@ import {
   HomeQuickToolId,
   HomeTemplatePreset,
 } from './components/HomeLauncherAndModals';
-import { PythonCodeExplorer } from './components/PythonCodeExplorer';
-import { AiDirectorPanel } from './components/AiDirectorPanel';
 import {
   SFX_LIBRARY,
   SfxPresetId,
@@ -249,7 +243,28 @@ import {
   syncAuthUrlPath,
   type AuthViewMode,
 } from './components/AuthViews';
-import { AdminDashboardView } from './components/AdminDashboardView';
+
+const MobileWorkstation = lazy(() =>
+  import('./components/MobileWorkstation').then((m) => ({ default: m.MobileWorkstation }))
+);
+const ExportVideoModal = lazy(() =>
+  import('./components/ExportVideoModal').then((m) => ({ default: m.ExportVideoModal }))
+);
+const MatrixBatchGeneratorModal = lazy(() =>
+  import('./components/ExportVideoModal').then((m) => ({ default: m.MatrixBatchGeneratorModal }))
+);
+const AiSceneCutModal = lazy(() =>
+  import('./components/ExportVideoModal').then((m) => ({ default: m.AiSceneCutModal }))
+);
+const PythonCodeExplorer = lazy(() =>
+  import('./components/PythonCodeExplorer').then((m) => ({ default: m.PythonCodeExplorer }))
+);
+const AiDirectorPanel = lazy(() =>
+  import('./components/AiDirectorPanel').then((m) => ({ default: m.AiDirectorPanel }))
+);
+const AdminDashboardView = lazy(() =>
+  import('./components/AdminDashboardView').then((m) => ({ default: m.AdminDashboardView }))
+);
 import { Analytics } from '@vercel/analytics/react';
 import { SpeedInsights } from '@vercel/speed-insights/react';
 import {
@@ -1290,6 +1305,7 @@ export default function App() {
     resetWorkspaceIdentityOnSignOut();
     setAuthFormEpoch((n) => n + 1);
     setIsPlaying(false);
+    resetAiDirectorSession();
     exitSourcePreview();
     setActiveProjectId('');
     setProjectName('');
@@ -2173,15 +2189,19 @@ export default function App() {
     commitKey?: string
   ) => {
     const now = Date.now();
+    const isActiveResizeDrag = Boolean(
+      dragSessionInitialClipsRef.current !== null && commitKey?.includes(':resize:')
+    );
     const shouldCoalesce = Boolean(
-      commitKey &&
-        shouldCoalesceUndoCommit(
-          lastUndoCommitRef.current.key,
-          lastUndoCommitRef.current.ts,
-          commitKey,
-          now,
-          750
-        )
+      isActiveResizeDrag ||
+        (commitKey &&
+          shouldCoalesceUndoCommit(
+            lastUndoCommitRef.current.key,
+            lastUndoCommitRef.current.ts,
+            commitKey,
+            now,
+            750
+          ))
     );
     lastUndoCommitRef.current = { key: commitKey ?? null, ts: now };
 
@@ -3647,14 +3667,17 @@ export default function App() {
     return effectiveTimelineClips.find(
       (c) =>
         !c.disabled &&
+        !trackHidden[c.trackIndex] &&
         c.trackIndex !== 1 &&
+        !isAudioTimelineClip(c) &&
+        !timelineTracks.some((t) => t.index === c.trackIndex && t.kind === 'audio') &&
         Boolean(c.mediaUrl) &&
         !c.subtitleText &&
         !c.stickerEmoji &&
         playheadSec >= c.startTime &&
         playheadSec < c.startTime + c.duration
     );
-  }, [effectiveTimelineClips, playheadSec]);
+  }, [effectiveTimelineClips, playheadSec, trackHidden, timelineTracks]);
 
   const sortedTrack0VideoClips = useMemo(
     () =>
@@ -3805,6 +3828,7 @@ export default function App() {
           nextClip = {
             ...c,
             scale: newScale,
+            ...(c.uniformScale !== false ? { scaleX: newScale, scaleY: newScale } : {}),
             cropRatio: Number((newScale / 100).toFixed(2)),
           };
         } else if (prop === 'faceBrighten' || prop === 'retouchBrighten') {
@@ -4681,10 +4705,13 @@ export default function App() {
   const handleClearAllSampleData = () => {
     exitSourcePreview();
     resetAiDirectorSession();
-    commitClips([]);
+    setActiveProjectId('');
+    setHistoryPast([]);
+    setHistoryFuture([]);
+    clipsRef.current = [];
+    setClips([]);
     setTimelineTracks(DEFAULT_TIMELINE_TRACKS);
     setMediaCards([]);
-    setSubProjects([]);
     setProjectName('');
     setSelectedClipId(null);
     setSelectedClipIds([]);
@@ -7330,16 +7357,19 @@ export default function App() {
   }, [selectedResourceIds, topLeftCategory, sidebarFolder, pixelsPerSecond]);
 
   const renderAiDirectorPanel = () => (
-    <AiDirectorPanel
-      isOpen={isAiDirectorOpen}
-      onClose={() => setIsAiDirectorOpen(false)}
-      clips={clips}
-      playheadSec={playheadSec}
-      projectAspectRatio={aspectRatio}
-      themeMode={themeMode}
-      language={language}
-      isAuthenticated={Boolean(currentAuthUser)}
-      onRequireAuth={() => openAuthView('login')}
+    <Suspense fallback={null}>
+      <AiDirectorPanel
+        isOpen={isAiDirectorOpen}
+        onClose={() => setIsAiDirectorOpen(false)}
+        clips={clips}
+        playheadSec={playheadSec}
+        projectAspectRatio={aspectRatio}
+        language={language}
+        themeMode={themeMode}
+        isAuthenticated={Boolean(currentAuthUser)}
+        onRequireAuth={() => openAuthView('login')}
+        projectKey={activeProjectId || projectName || 'blank'}
+        sessionEpoch={authFormEpoch}
       onChangeAspectRatio={(nextRatio) => {
         setAspectRatio(nextRatio as AspectRatioOption);
       }}
@@ -7390,6 +7420,7 @@ export default function App() {
         commitClips(nextClips, commitKey);
       }}
     />
+    </Suspense>
   );
 
   return (
@@ -8193,18 +8224,20 @@ export default function App() {
 
       {/* MAIN BODY (HOME SCREEN LAUNCHER vs ADMIN vs 4-ZONE EDITOR) */}
       {activeView === 'admin' && currentAuthUser && isAdminAccountEmail(currentAuthUser.email) ? (
-        <AdminDashboardView
-          currentUser={currentAuthUser}
-          themeMode={themeMode}
-          language={language}
-          onBackHome={() => {
-            setActiveView('home');
-            if (typeof window !== 'undefined' && window.history?.pushState) {
-              window.history.pushState({}, '', '/');
-            }
-          }}
-          onToast={showToast}
-        />
+        <Suspense fallback={null}>
+          <AdminDashboardView
+            currentUser={currentAuthUser}
+            themeMode={themeMode}
+            language={language}
+            onBackHome={() => {
+              setActiveView('home');
+              if (typeof window !== 'undefined' && window.history?.pushState) {
+                window.history.pushState({}, '', '/');
+              }
+            }}
+            onToast={showToast}
+          />
+        </Suspense>
       ) : activeView === 'home' ? (
         <HomeLauncherView
           projects={subProjects}
@@ -9011,15 +9044,18 @@ export default function App() {
                 ← Quay lại Bàn dựng Timeline
               </button>
             </div>
-            <PythonCodeExplorer
-              capcutDraftJson={capcutDraftJson}
-              ffmpegCommandPreview={ffmpegCommandPreview}
-            />
+            <Suspense fallback={null}>
+              <PythonCodeExplorer
+                capcutDraftJson={capcutDraftJson}
+                ffmpegCommandPreview={ffmpegCommandPreview}
+              />
+            </Suspense>
           </div>
         </main>
       ) : isMobile ? (
         <>
-          <MobileWorkstation
+          <Suspense fallback={null}>
+            <MobileWorkstation
           clips={effectiveTimelineClips}
           timelineTracks={timelineTracks}
           playheadSec={playheadSec}
@@ -9447,6 +9483,7 @@ export default function App() {
             />
           )}
         />
+          </Suspense>
         {renderAiDirectorPanel()}
         </>
       ) : (
@@ -11372,7 +11409,8 @@ export default function App() {
                                   c.id === activeSubtitleClip.id
                                     ? { ...c, subtitleText: val, name: val || 'Sub' }
                                     : c
-                                )
+                                ),
+                                `clip:${activeSubtitleClip.id}:subtitleText`
                               );
                             }}
                             aria-label="Nội dung phụ đề"
@@ -11397,7 +11435,8 @@ export default function App() {
                                       c.id === activeSubtitleClip.id
                                         ? { ...c, fontSize: sz }
                                         : c
-                                    )
+                                    ),
+                                    `clip:${activeSubtitleClip.id}:fontSize`
                                   );
                                 }}
                                 className="w-full px-2 py-1 bg-[#121216] border border-[#343440] rounded text-white font-mono"
@@ -11417,7 +11456,8 @@ export default function App() {
                                       c.id === activeSubtitleClip.id
                                         ? { ...c, textColor: col }
                                         : c
-                                    )
+                                    ),
+                                    `clip:${activeSubtitleClip.id}:textColor`
                                   );
                                 }}
                                 className="w-full h-7 bg-[#121216] border border-[#343440] rounded cursor-pointer"
@@ -11439,7 +11479,8 @@ export default function App() {
                                       c.id === activeSubtitleClip.id
                                         ? { ...c, textCurveDeg: deg }
                                         : c
-                                    )
+                                    ),
+                                    `clip:${activeSubtitleClip.id}:textCurveDeg`
                                   );
                                 }}
                                 className="w-full px-2 py-1 bg-[#121216] border border-[#343440] rounded text-white font-mono"
@@ -13524,7 +13565,8 @@ export default function App() {
                                   c.id === currentClip.id
                                     ? { ...c, subtitleText: val, name: val || 'Phụ đề' }
                                     : c
-                                )
+                                ),
+                                `clip:${currentClip.id}:subtitleText`
                               );
                             }}
                             className="w-full px-2.5 py-1.5 bg-[#121216] border border-[#343440] focus:border-[#00CAE0] rounded text-white resize-none"
@@ -16760,11 +16802,22 @@ export default function App() {
               onSyncVideoAudio={(clipId) => {
                 const target = clips.find((c) => c.id === clipId);
                 if (!target) return;
-                commitClips((prev) =>
-                  prev.map((c) =>
-                    c.trackIndex === 1 ? { ...c, startTime: target.startTime } : c
-                  )
-                );
+                commitClips((prev) => {
+                  const audioTrackClips = prev.filter((c) => c.trackIndex === 1);
+                  const linked = audioTrackClips.find((c) => c.linkedClipId === target.id);
+                  const overlapping =
+                    linked ||
+                    audioTrackClips.find(
+                      (c) =>
+                        c.startTime < target.startTime + target.duration &&
+                        c.startTime + c.duration > target.startTime
+                    );
+                  const matchId = overlapping?.id;
+                  if (!matchId) return prev;
+                  return prev.map((c) =>
+                    c.id === matchId ? { ...c, startTime: target.startTime } : c
+                  );
+                });
                 /* toast removed */
               }}
               onExportSelectedClip={(clipId) => {
@@ -16993,7 +17046,9 @@ export default function App() {
                   startTime: Number((target.startTime + target.duration).toFixed(2)),
                 };
                 commitClips((prev) =>
-                  packTrackClipsContiguously([...prev, copy], target.trackIndex)
+                  target.trackIndex === 0
+                    ? packTrackClipsContiguously([...prev, copy], 0)
+                    : [...prev, copy]
                 );
                 /* toast removed */
               }}
@@ -17098,7 +17153,8 @@ export default function App() {
       )}
 
       {/* TDOCUT EXPORT VIDEO MODAL */}
-      <ExportVideoModal
+      <Suspense fallback={null}>
+        <ExportVideoModal
         isOpen={isExportModalOpen}
         onClose={() => setIsExportModalOpen(false)}
         isMobile={isMobile}
@@ -17157,6 +17213,7 @@ export default function App() {
         onClose={() => setIsSceneCutModalOpen(false)}
         onRunSceneSplit={handleRunAiSceneSplit}
       />
+      </Suspense>
 
       {/* SHORTCUTS MODAL (4 Tabs) */}
       <ShortcutsWindowModal

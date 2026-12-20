@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Copy,
   Check,
@@ -43,6 +43,14 @@ export const PythonCodeExplorer: React.FC<PythonCodeExplorerProps> = ({
   const [downloadedAll, setDownloadedAll] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [filterMatchesOnly, setFilterMatchesOnly] = useState(false);
+  const copyTimerRef = useRef<number | null>(null);
+  const downloadTimerRef = useRef<number | null>(null);
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+      if (downloadTimerRef.current !== null) window.clearTimeout(downloadTimerRef.current);
+    };
+  }, []);
 
   const getActiveContent = (): { filename: string; content: string } => {
     if (activeTab === 'requirements') {
@@ -77,10 +85,18 @@ export const PythonCodeExplorer: React.FC<PythonCodeExplorerProps> = ({
     ? contentLines.filter((l) => l.toLowerCase().includes(normalizedQuery)).length
     : 0;
 
+  const scheduleCopiedReset = (id: string, delayMs: number) => {
+    setCopiedId(id);
+    if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+    copyTimerRef.current = window.setTimeout(() => {
+      setCopiedId(null);
+      copyTimerRef.current = null;
+    }, delayMs);
+  };
+
   const handleCopy = () => {
-    navigator.clipboard.writeText(content);
-    setCopiedId(activeTab);
-    setTimeout(() => setCopiedId(null), 1800);
+    navigator.clipboard?.writeText(content).catch(() => {});
+    scheduleCopiedReset(activeTab, 1800);
   };
 
   const triggerDownload = (fname: string, text: string) => {
@@ -132,7 +148,11 @@ export const PythonCodeExplorer: React.FC<PythonCodeExplorerProps> = ({
 
     triggerDownload('unpack_tdo_cut_native.py', unpackerScript);
     setDownloadedAll(true);
-    setTimeout(() => setDownloadedAll(false), 2500);
+    if (downloadTimerRef.current !== null) window.clearTimeout(downloadTimerRef.current);
+    downloadTimerRef.current = window.setTimeout(() => {
+      setDownloadedAll(false);
+      downloadTimerRef.current = null;
+    }, 2500);
   };
 
   return (
@@ -142,9 +162,10 @@ export const PythonCodeExplorer: React.FC<PythonCodeExplorerProps> = ({
     >
       {/* 3-Tier TDOCUT Hybrid Architecture Cards */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5 p-3 bg-[#141418] border-b border-[#2B2B30] text-xs">
-        <div
+        <button
+          type="button"
           onClick={() => setActiveTab('cpp_core_engine')}
-          className={`p-2.5 rounded border cursor-pointer transition-colors ${
+          className={`text-left p-2.5 rounded border cursor-pointer transition-colors ${
             activeTab === 'cpp_core_engine'
               ? 'bg-[#00CAE0]/10 border-[#00CAE0] text-white'
               : 'bg-[#1D1D24] border-[#2E2E38] text-[#D4D4D8] hover:border-[#00CAE0]/50'
@@ -162,11 +183,12 @@ export const PythonCodeExplorer: React.FC<PythonCodeExplorerProps> = ({
           <p className="text-[11px] text-[#A1A1AA] leading-relaxed">
             Xử lý render video, effects, filters, giải mã/mã hóa phần cứng (NVENC/AMF/QSV) và suy luận AI thời gian thực 60 FPS không giật lag.
           </p>
-        </div>
+        </button>
 
-        <div
+        <button
+          type="button"
           onClick={() => setActiveTab('cs_hybrid_bridge')}
-          className={`p-2.5 rounded border cursor-pointer transition-colors ${
+          className={`text-left p-2.5 rounded border cursor-pointer transition-colors ${
             activeTab === 'cs_hybrid_bridge'
               ? 'bg-[#00CAE0]/10 border-[#00CAE0] text-white'
               : 'bg-[#1D1D24] border-[#2E2E38] text-[#D4D4D8] hover:border-[#00CAE0]/50'
@@ -184,11 +206,12 @@ export const PythonCodeExplorer: React.FC<PythonCodeExplorerProps> = ({
           <p className="text-[11px] text-[#A1A1AA] leading-relaxed">
             Kết hợp TypeScript/HTML/CSS với C#/.NET (Windows) hoặc Objective-C/Swift (macOS) để dựng nút bấm, thanh Multi-Track Timeline và menu mượt mà.
           </p>
-        </div>
+        </button>
 
-        <div
+        <button
+          type="button"
           onClick={() => setActiveTab('ffmpeg_engine')}
-          className={`p-2.5 rounded border cursor-pointer transition-colors ${
+          className={`text-left p-2.5 rounded border cursor-pointer transition-colors ${
             activeTab === 'ffmpeg_engine' || activeTab === 'ui_main_window'
               ? 'bg-[#00CAE0]/10 border-[#00CAE0] text-white'
               : 'bg-[#1D1D24] border-[#2E2E38] text-[#D4D4D8] hover:border-[#00CAE0]/50'
@@ -206,7 +229,7 @@ export const PythonCodeExplorer: React.FC<PythonCodeExplorerProps> = ({
           <p className="text-[11px] text-[#A1A1AA] leading-relaxed">
             Huấn luyện &amp; vận hành các mô hình Deep Learning: Tự động tạo phụ đề (Auto Captions), Tách nền AI (Auto Cutout), Đọc văn bản (TTS) &amp; FFmpeg.
           </p>
-        </div>
+        </button>
       </div>
 
       {/* Header Selector Bar */}
@@ -385,8 +408,7 @@ export const PythonCodeExplorer: React.FC<PythonCodeExplorerProps> = ({
             type="button"
             onClick={() => {
               navigator.clipboard?.writeText('dotnet run --project native/csharp/TdoCutHost.csproj -- --self-test').catch(() => {});
-              setCopiedId('cli_cs');
-              setTimeout(() => setCopiedId(null), 1600);
+              scheduleCopiedReset('cli_cs', 1600);
             }}
             title="Sao chép lệnh test C# .NET Host"
             className="px-2 py-1 text-[10.5px] font-mono bg-[#181920] hover:bg-[#232634] text-sky-300 border border-[#323C54] rounded cursor-pointer"
@@ -398,8 +420,7 @@ export const PythonCodeExplorer: React.FC<PythonCodeExplorerProps> = ({
             type="button"
             onClick={() => {
               navigator.clipboard?.writeText('python -m unittest python_src/test_ffmpeg_engine.py').catch(() => {});
-              setCopiedId('cli_py');
-              setTimeout(() => setCopiedId(null), 1600);
+              scheduleCopiedReset('cli_py', 1600);
             }}
             title="Sao chép lệnh test Python FFmpeg Engine"
             className="px-2 py-1 text-[10.5px] font-mono bg-[#181920] hover:bg-[#232634] text-amber-300 border border-[#323C54] rounded cursor-pointer"

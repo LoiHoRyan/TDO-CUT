@@ -1,4 +1,5 @@
 import { applyApiCors, handleApiError, readJsonBody, sendJson, type VercelRequest } from './_lib/http.js';
+import { resolveAuthSessionFromRequest } from '../src/server/auth.js';
 import type { ServerResponse } from 'http';
 
 export const config = {
@@ -262,12 +263,19 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
       sendJson(res, 400, { ok: false, error: 'Missing lines array' });
       return;
     }
-
-    // 1. Contextual LLM batch when server env API key is present
-    const llmOut = await tryServerEnvLlmBatch(rawLines, sl, tl);
-    if (llmOut) {
-      sendJson(res, 200, { ok: true, translated: llmOut, engine: 'llm-context' });
+    if (rawLines.length > 500) {
+      sendJson(res, 400, { ok: false, error: 'Too many lines (max 500 per request)' });
       return;
+    }
+
+    // 1. Contextual LLM batch when server env API key is present & user is authenticated
+    const authSession = await resolveAuthSessionFromRequest(req).catch(() => null);
+    if (authSession?.user?.id) {
+      const llmOut = await tryServerEnvLlmBatch(rawLines, sl, tl);
+      if (llmOut) {
+        sendJson(res, 200, { ok: true, translated: llmOut, engine: 'llm-context' });
+        return;
+      }
     }
 
     // 2. Concurrent per-sentence GTX/MyMemory translation (guarantees 1:1 index alignment & full sentence grammar)

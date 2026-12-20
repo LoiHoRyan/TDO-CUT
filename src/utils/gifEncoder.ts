@@ -41,7 +41,11 @@ function buildPalette256(): { palette: Uint8Array; mapRgb: (r: number, g: number
   return { palette, mapRgb };
 }
 
-function lzwCompressIndices(indices: Uint8Array, minCodeSize = 8): Uint8Array {
+function lzwCompressIndices(
+  indices: Uint8Array,
+  minCodeSize = 8,
+  sharedDict?: Int32Array
+): Uint8Array {
   const clearCode = 1 << minCodeSize;
   const eoiCode = clearCode + 1;
   const outBytes: number[] = [];
@@ -60,7 +64,7 @@ function lzwCompressIndices(indices: Uint8Array, minCodeSize = 8): Uint8Array {
 
   let codeSize = minCodeSize + 1;
   let nextCode = eoiCode + 1;
-  const dict = new Int32Array(4096 * 256);
+  const dict = sharedDict && sharedDict.length === 4096 * 256 ? sharedDict : new Int32Array(4096 * 256);
 
   const resetTable = () => {
     dict.fill(-1);
@@ -140,6 +144,7 @@ export function encodeRgbaFramesToGifBytes(
 
   const pixelCount = safeW * safeH;
   const indices = new Uint8Array(pixelCount);
+  const sharedDict = new Int32Array(4096 * 256);
 
   for (const frame of frames) {
     const delayCs = Math.max(2, Math.round(frame.delayCs ?? defaultDelayCs));
@@ -165,7 +170,7 @@ export function encodeRgbaFramesToGifBytes(
 
     const minCodeSize = 8;
     out.push(minCodeSize);
-    const compressed = lzwCompressIndices(indices, minCodeSize);
+    const compressed = lzwCompressIndices(indices, minCodeSize, sharedDict);
     let pos = 0;
     while (pos < compressed.length) {
       const chunkLen = Math.min(255, compressed.length - pos);

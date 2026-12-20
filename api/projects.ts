@@ -61,7 +61,7 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
       }
       const projects = await getAllProjectsFromDb(
         includeAll ? undefined : workspaceId || undefined,
-        includeAll ? undefined : authUserId
+        includeAll || (isAdmin && Boolean(requestedWs)) ? undefined : authUserId
       );
       sendJson(res, 200, { ok: true, data: projects, engine: 'postgresql' });
     } catch (err: unknown) {
@@ -91,21 +91,23 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
       const authUserId = authSession.user.id;
       const isAdmin = isAdminOwnerEmail(authSession.user.email);
       const existing = await getProjectByIdFromDb(String(project.id));
+      let existingOwner = '';
       if (existing) {
-        const existingOwner = (existing.userId || existing.metadata?.userId || '').trim();
+        existingOwner = (existing.userId || existing.metadata?.userId || '').trim();
         if (!isAdmin && existingOwner && existingOwner !== authUserId) {
           sendJson(res, 403, { ok: false, error: 'Forbidden: Project belongs to another account' });
           return;
         }
       }
-      const accountWsId = `acct_${authUserId}`;
+      const ownerToPersist = isAdmin && existingOwner ? existingOwner : authUserId;
+      const accountWsId = `acct_${ownerToPersist}`;
       const headerWs = req.headers?.['x-tdocut-workspace'];
       const headerWsStr = typeof (Array.isArray(headerWs) ? headerWs[0] : headerWs) === 'string'
         ? String(Array.isArray(headerWs) ? headerWs[0] : headerWs).trim()
         : '';
       const resolvedWs = isAdmin ? project.metadata?.workspaceId || headerWsStr || accountWsId : accountWsId;
-      project.metadata = { ...(project.metadata || {}), workspaceId: resolvedWs, userId: authUserId };
-      const version = await upsertProjectToDb(project, authUserId);
+      project.metadata = { ...(project.metadata || {}), workspaceId: resolvedWs, userId: ownerToPersist };
+      const version = await upsertProjectToDb(project, ownerToPersist);
       sendJson(res, 200, {
         ok: true,
         version,

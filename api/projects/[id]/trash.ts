@@ -32,8 +32,6 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
   }
 
   try {
-    const body = await readJsonBody<{ isDeletedInTrash?: boolean }>(req, 12 * 1024 * 1024, res);
-    if (res.writableEnded) return;
     const { configured } = resolveDatabaseConnectionInfo();
     if (!configured) {
       sendJson(res, 503, { ok: false, error: 'Database unavailable', code: 'DB_NOT_CONFIGURED', engine: 'fallback' });
@@ -54,6 +52,8 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
       sendJson(res, 403, { ok: false, error: 'Forbidden: Project belongs to another account' });
       return;
     }
+    const body = await readJsonBody<{ isDeletedInTrash?: boolean }>(req, 64 * 1024, res);
+    if (res.writableEnded) return;
     await setProjectTrashStatusInDb(id, Boolean(body?.isDeletedInTrash));
     sendJson(res, 200, { ok: true, message: 'Project trash status updated in PostgreSQL' });
   } catch (err: unknown) {

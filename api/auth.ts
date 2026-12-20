@@ -17,13 +17,20 @@ export const config = {
 };
 
 function resolveRequestOrigin(req: VercelRequest): string | undefined {
-  const host = req.headers['x-forwarded-host'] || req.headers.host;
-  if (!host) return undefined;
+  const rawHost = req.headers['x-forwarded-host'] || req.headers.host;
+  const hostStr = (Array.isArray(rawHost) ? rawHost[0] : String(rawHost || ''))
+    .split(',')[0]
+    .trim();
+  if (!hostStr || !/^[A-Za-z0-9.:-]+$/.test(hostStr)) return undefined;
   const protoHeader = req.headers['x-forwarded-proto'];
-  const proto = Array.isArray(protoHeader)
-    ? protoHeader[0]
-    : protoHeader || (String(host).includes('localhost') ? 'http' : 'https');
-  const hostStr = Array.isArray(host) ? host[0] : host;
+  const rawProto = Array.isArray(protoHeader) ? protoHeader[0] : String(protoHeader || '');
+  const cleanProto = rawProto.split(',')[0].trim().toLowerCase();
+  const proto =
+    cleanProto === 'http' || cleanProto === 'https'
+      ? cleanProto
+      : hostStr.includes('localhost') || hostStr.startsWith('127.0.0.1')
+      ? 'http'
+      : 'https';
   return `${proto}://${hostStr}`;
 }
 

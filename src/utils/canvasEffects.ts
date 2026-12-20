@@ -376,7 +376,9 @@ export function renderColorAndVignetteOverlays(
     (globalAdjustments?.enabled ? globalAdjustments.vignette : 0) +
     (track3AdjustClip?.vignette || 0);
   if (Math.abs(totalVignette) > 0.001) {
-    const rad = ctx.createRadialGradient(w / 2, h / 2, w * 0.25, w / 2, h / 2, w * 0.65);
+    const innerR = Math.min(w, h) * 0.25;
+    const outerR = Math.hypot(w / 2, h / 2);
+    const rad = ctx.createRadialGradient(w / 2, h / 2, innerR, w / 2, h / 2, outerR);
     const color = totalVignette > 0 ? '0,0,0' : '255,255,255';
     const alpha = Math.min(0.92, Math.abs(totalVignette) / 100);
     rad.addColorStop(0, `rgba(${color},0)`);
@@ -1038,15 +1040,21 @@ export function renderVisualEffectOverlay(
     const blockPx = Math.max(10, Math.round(Math.min(w, h) / 48));
     const tinyW = Math.max(16, Math.round(w / blockPx));
     const tinyH = Math.max(16, Math.round(h / blockPx));
-    const tmp = document.createElement('canvas');
-    tmp.width = tinyW;
-    tmp.height = tinyH;
-    const tCtx = tmp.getContext('2d');
-    if (tCtx) {
-      tCtx.imageSmoothingEnabled = false;
-      tCtx.drawImage(sourceCanvas, 0, 0, tinyW, tinyH);
-      ctx.imageSmoothingEnabled = false;
-      ctx.drawImage(tmp, 0, 0, tinyW, tinyH, 0, 0, w, h);
+    const pixelateCanvas =
+      gradingScratchCanvas ||
+      (typeof document !== 'undefined' ? document.createElement('canvas') : null);
+    if (pixelateCanvas) {
+      if (!gradingScratchCanvas) gradingScratchCanvas = pixelateCanvas;
+      if (pixelateCanvas.width !== tinyW) pixelateCanvas.width = tinyW;
+      if (pixelateCanvas.height !== tinyH) pixelateCanvas.height = tinyH;
+      const tCtx = pixelateCanvas.getContext('2d');
+      if (tCtx) {
+        tCtx.clearRect(0, 0, tinyW, tinyH);
+        tCtx.imageSmoothingEnabled = false;
+        tCtx.drawImage(sourceCanvas, 0, 0, tinyW, tinyH);
+        ctx.imageSmoothingEnabled = false;
+        ctx.drawImage(pixelateCanvas, 0, 0, tinyW, tinyH, 0, 0, w, h);
+      }
     }
     ctx.restore();
   } else if (effectiveVisualEffect === 'sketch_pencil') {
@@ -1395,12 +1403,20 @@ export function applyColorGradingToRgbaBuffer(
   clip: TimelineClip,
   track3AdjustClip?: TimelineClip | null
 ): void {
-  // 1. Merge curve + 3-way color wheels into 3x 256-entry RGB LUTs (O(1) per pixel)
-  const curvePts =
+  // 1. Compose clip + Track 3 curve LUTs and 3-way color wheels into 3x 256-entry RGB LUTs (O(1) per pixel)
+  const clipCurveLut =
+    clip.lumaCurvePoints && clip.lumaCurvePoints.length >= 2
+      ? buildLumaCurveLut(clip.lumaCurvePoints)
+      : null;
+  const track3CurveLut =
     track3AdjustClip?.lumaCurvePoints && track3AdjustClip.lumaCurvePoints.length >= 2
-      ? track3AdjustClip.lumaCurvePoints
-      : clip.lumaCurvePoints;
-  const curveLut = buildLumaCurveLut(curvePts);
+      ? buildLumaCurveLut(track3AdjustClip.lumaCurvePoints)
+      : null;
+  const curveLut = new Uint8Array(256);
+  for (let i = 0; i < 256; i++) {
+    const afterClip = clipCurveLut ? clipCurveLut[i] : i;
+    curveLut[i] = track3CurveLut ? track3CurveLut[afterClip] : afterClip;
+  }
 
   const wSrc = clip.colorWheels || {};
   const wAdj = track3AdjustClip?.colorWheels || {};
@@ -1493,13 +1509,15 @@ export function applyColorGradingToRgbaBuffer(
         if (totalWeight > 0.01) {
           const avgWeight = Math.min(1, totalWeight);
           const avgSatMult = satSum / totalWeight;
+          const avgHue = dHue / totalWeight;
+          const avgBri = dBri / totalWeight;
           const luma = 0.299 * r + 0.587 * g + 0.114 * b;
           const effSat = 1 + (avgSatMult - 1) * avgWeight;
-          r = luma + (r - luma) * effSat + dBri * avgWeight;
-          g = luma + (g - luma) * effSat + dBri * avgWeight;
-          b = luma + (b - luma) * effSat + dBri * avgWeight;
-          if (Math.abs(dHue) > 0.5) {
-            const rad = ((dHue * avgWeight) * Math.PI) / 180;
+          r = luma + (r - luma) * effSat + avgBri * avgWeight;
+          g = luma + (g - luma) * effSat + avgBri * avgWeight;
+          b = luma + (b - luma) * effSat + avgBri * avgWeight;
+          if (Math.abs(avgHue) > 0.5) {
+            const rad = ((avgHue * avgWeight) * Math.PI) / 180;
             const cosA = Math.cos(rad);
             const sinA = Math.sin(rad);
             const rr = r * (0.213 + 0.787 * cosA - 0.213 * sinA) + g * (0.715 - 0.715 * cosA - 0.715 * sinA) + b * (0.072 - 0.072 * cosA + 0.928 * sinA);

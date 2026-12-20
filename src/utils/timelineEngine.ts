@@ -802,9 +802,31 @@ export function splitClipAtPlayhead(
       const leftDuration = Number((playheadTime - clip.startTime).toFixed(3));
       const rightDuration = Number((clipEnd - playheadTime).toFixed(3));
 
+      const leftKeyframes = clip.keyframes
+        ? clip.keyframes.filter((kf) => kf.timeOffset <= leftDuration + 0.001)
+        : undefined;
+      const rightKeyframes = clip.keyframes
+        ? clip.keyframes
+            .filter((kf) => kf.timeOffset >= leftDuration - 0.001)
+            .map((kf) => ({
+              ...kf,
+              id: `${kf.id}_r`,
+              timeOffset: Number(Math.max(0, kf.timeOffset - leftDuration).toFixed(3)),
+            }))
+        : undefined;
+
+      const splitMediaTime =
+        clip.speedCurvePreset && clip.speedCurvePreset !== 'none'
+          ? sampleSourceTimeWithSpeedCurve(clip, leftDuration).targetMediaTime
+          : clip.reversed
+          ? clip.sourceIn + rightDuration * clip.speed
+          : clip.sourceIn + leftDuration * clip.speed;
+
       const leftClip: TimelineClip = {
         ...clip,
         duration: leftDuration,
+        sourceIn: Number((clip.reversed ? splitMediaTime : clip.sourceIn).toFixed(3)),
+        ...(leftKeyframes ? { keyframes: leftKeyframes } : {}),
       };
 
       const isVideoPart =
@@ -815,10 +837,7 @@ export function splitClipAtPlayhead(
         : isVideoPart
         ? `${clip.name.replace(/\.mp4$/i, '')}_Part2.mp4`
         : `${clip.name}_Part2`;
-      const rightSourceIn =
-        clip.speedCurvePreset && clip.speedCurvePreset !== 'none'
-          ? sampleSourceTimeWithSpeedCurve(clip, leftDuration).targetMediaTime
-          : clip.sourceIn + leftDuration * clip.speed;
+      const rightSourceIn = clip.reversed ? clip.sourceIn : splitMediaTime;
       const rightClip: TimelineClip = {
         ...clip,
         id: `${clip.id}_b_${Math.floor(playheadTime * 100)}_${Math.random().toString(36).slice(2, 5)}`,
@@ -826,6 +845,7 @@ export function splitClipAtPlayhead(
         startTime: Number(playheadTime.toFixed(3)),
         duration: rightDuration,
         sourceIn: Number(rightSourceIn.toFixed(3)),
+        ...(rightKeyframes ? { keyframes: rightKeyframes } : {}),
       };
 
       result.push(leftClip, rightClip);
@@ -875,11 +895,25 @@ export function trimClipLeftToPlayhead(
       playheadTime < clipEnd - 0.05;
     if (!isTarget) return clip;
     const cutDelta = playheadTime - clip.startTime;
+    const nextSourceIn = clip.reversed
+      ? clip.sourceIn
+      : clip.speedCurvePreset && clip.speedCurvePreset !== 'none'
+      ? sampleSourceTimeWithSpeedCurve(clip, cutDelta).targetMediaTime
+      : clip.sourceIn + cutDelta * clip.speed;
+    const shiftedKeyframes = clip.keyframes
+      ? clip.keyframes
+          .filter((kf) => kf.timeOffset >= cutDelta - 0.001)
+          .map((kf) => ({
+            ...kf,
+            timeOffset: Number(Math.max(0, kf.timeOffset - cutDelta).toFixed(3)),
+          }))
+      : undefined;
     return {
       ...clip,
       startTime: Number(playheadTime.toFixed(3)),
       duration: Number((clipEnd - playheadTime).toFixed(3)),
-      sourceIn: Number((clip.sourceIn + cutDelta * clip.speed).toFixed(3)),
+      sourceIn: Number(nextSourceIn.toFixed(3)),
+      ...(shiftedKeyframes ? { keyframes: shiftedKeyframes } : {}),
     };
   });
   return autoSnap ? packTrackClipsContiguously(updated, 0) : updated;
@@ -942,7 +976,9 @@ export function freezeFrameAtPlayhead(
 
   const speed = activeV1.speed > 0 ? activeV1.speed : 1.0;
   const offsetTimeline = Math.max(0, playheadSec - activeV1.startTime);
-  const freezeSourceTime = Number((activeV1.sourceIn + offsetTimeline * speed).toFixed(3));
+  const freezeSourceTime = activeV1.reversed
+    ? Number((activeV1.sourceIn + Math.max(0, activeV1.duration - offsetTimeline) * speed).toFixed(3))
+    : Number((activeV1.sourceIn + offsetTimeline * speed).toFixed(3));
   const nowId = Date.now();
 
   const frozenClip: TimelineClip = {
@@ -954,6 +990,10 @@ export function freezeFrameAtPlayhead(
     sourceIn: freezeSourceTime,
     volume: 0,
     isFrozenFrame: true,
+    transitionType: 'none',
+    animationIn: 'none',
+    animationOut: 'none',
+    keyframes: [],
     colorHex: '#0284C7',
   };
 
@@ -961,13 +1001,17 @@ export function freezeFrameAtPlayhead(
     const leftHalf: TimelineClip = {
       ...activeV1,
       duration: Number(offsetTimeline.toFixed(3)),
+      sourceIn: activeV1.reversed ? freezeSourceTime : activeV1.sourceIn,
+      animationOut: 'none',
     };
     const rightHalf: TimelineClip = {
       ...activeV1,
       id: `${activeV1.id}-post-${nowId}`,
       startTime: Number((playheadSec + freezeDurationSec).toFixed(3)),
       duration: Number((activeV1.duration - offsetTimeline).toFixed(3)),
-      sourceIn: freezeSourceTime,
+      sourceIn: activeV1.reversed ? activeV1.sourceIn : freezeSourceTime,
+      transitionType: 'none',
+      animationIn: 'none',
     };
     const replaced = clips.flatMap((c) =>
       c.id === activeV1.id ? [leftHalf, frozenClip, rightHalf] : [c]
@@ -2158,12 +2202,16 @@ export function shuffleVideoClipsInRange(
   });
 
   if (targetDurationSec > 0 && shuffled.length > 0) {
+    const beforeRange = v1Clips.slice(0, startIdx);
+    const afterRange = v1Clips.slice(endIdx + 1);
+    const outerDur = [...beforeRange, ...afterRange].reduce((sum, c) => sum + c.duration, 0);
+    const remainingForRange = Math.max(0.5, Number((targetDurationSec - outerDur).toFixed(3)));
     const fitted: TimelineClip[] = [];
     let accumulated = 0;
     let safetyCounter = 0;
-    while (accumulated < targetDurationSec - 0.05 && safetyCounter < 200) {
+    while (accumulated < remainingForRange - 0.05 && safetyCounter < 200) {
       const template = shuffled[safetyCounter % shuffled.length];
-      const remaining = Number((targetDurationSec - accumulated).toFixed(3));
+      const remaining = Number((remainingForRange - accumulated).toFixed(3));
       const clipDur = Math.min(template.duration, remaining);
       fitted.push({
         ...template,
@@ -2176,7 +2224,7 @@ export function shuffleVideoClipsInRange(
       accumulated = Number((accumulated + clipDur).toFixed(3));
       safetyCounter++;
     }
-    nextV1 = fitted;
+    nextV1 = [...beforeRange, ...fitted, ...afterRange];
   }
 
   let cursor = 0;
@@ -6424,7 +6472,7 @@ function formatVttTimestamp(sec: number): string {
  */
 export function exportSubtitlesToVtt(clips: TimelineClip[]): string {
   const subClips = [...clips]
-    .filter((c) => Boolean(c.subtitleText?.trim()))
+    .filter((c) => !c.disabled && !c.stickerEmoji && Boolean(c.subtitleText?.trim()))
     .sort((a, b) => a.startTime - b.startTime);
   const lines: string[] = ['WEBVTT', ''];
   subClips.forEach((c, idx) => {

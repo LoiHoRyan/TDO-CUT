@@ -841,3 +841,33 @@ test('extractGeminiNonThoughtText skips thinking parts so cloud JSON tool plans 
     globalThis.fetch = origFetch;
   }
 });
+
+test('set_adjustments maps temperature/sharpness -> warmth/sharpen and set_background_removal distinguishes smart vs green_screen', () => {
+  const base = createDefaultClip({ id: 'v1', name: 'Main.mp4', trackIndex: 0, startTime: 0, duration: 5 });
+  const planRes = executeAgentToolPlan(
+    [base],
+    [],
+    [
+      { tool: 'set_adjustments', args: { clipId: 'v1', temperature: 24, sharpness: 40 } },
+      { tool: 'set_background_removal', args: { clipId: 'v1', enabled: true, mode: 'smart' } },
+    ],
+    'OK',
+    'Local'
+  );
+  const smartClip = planRes.proposedClips.find((c) => c.id === 'v1')!;
+  assert.equal(smartClip.warmth, 24);
+  assert.equal(smartClip.sharpen, 40);
+  assert.equal(smartClip.autoCutout, true);
+  assert.equal(smartClip.removeBg, false);
+
+  const greenRes = executeAgentToolPlan(
+    [smartClip],
+    [],
+    [{ tool: 'set_background_removal', args: { clipId: 'v1', enabled: true, mode: 'green_screen' } }],
+    'OK',
+    'Local'
+  );
+  const greenClip = greenRes.proposedClips.find((c) => c.id === 'v1')!;
+  assert.equal(greenClip.removeBg, true);
+  assert.equal(greenClip.autoCutout, false);
+});

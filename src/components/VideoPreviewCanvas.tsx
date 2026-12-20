@@ -1423,7 +1423,7 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
     } else if ((!isPlaying && !isExportPlaying || activeVideoClip.reversed || isFrozen) && !vid.paused) {
       vid.pause();
     }
-  }, [playheadSec, isPlaying, previewMode, activeVideoClip, videoTrackMuted, monitorSpeed, trackMutedMap, soloTrackIdx]);
+  }, [playheadSec, isPlaying, previewMode, activeVideoClip, nextVideoClip, activeClipsAtPlayhead, videoTrackMuted, monitorSpeed, trackMutedMap, soloTrackIdx]);
 
   // Ambient animation loop removed: stickers and flags are clean and static for maximum performance
 
@@ -1488,7 +1488,7 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
     } else if (!isPlaying && !aud.paused) {
       aud.pause();
     }
-  }, [playheadSec, isPlaying, activeAudioClip, activeSubtitleClip, audioTrackMuted, loadedAudioUrl, monitorSpeed, trackMutedMap, soloTrackIdx]);
+  }, [playheadSec, isPlaying, activeAudioClip, activeSubtitleClip, activeClipsAtPlayhead, audioTrackMuted, loadedAudioUrl, monitorSpeed, trackMutedMap, soloTrackIdx]);
 
   // Multi-Track Secondary Audio Pool: plays all simultaneous audio/TTS tracks (e.g. background music + Track 7/13+ TTS) in sync
   const extraAudioPoolRef = useRef<Map<string, HTMLAudioElement>>(new Map());
@@ -1530,7 +1530,7 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
         Boolean(c.mediaUrl) &&
         c.id !== activeAudioClip?.id &&
         c.id !== activeVideoClip?.id &&
-        (isAudioTimelineClip(c) || (c.trackIndex >= 3 && c.trackIndex !== 4 && !c.subtitleText && !c.stickerEmoji && !isImageMediaClip(c)))
+        (isAudioTimelineClip(c) || (c.trackIndex >= 3 && !c.subtitleText && !c.stickerEmoji && !isImageMediaClip(c)))
     );
     const activeIds = new Set(secondaryClips.map((c) => c.id));
 
@@ -2067,10 +2067,6 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
         ctx.restore();
       }
 
-      if (combinedFilter) {
-        ctx.filter = combinedFilter;
-      }
-
       // Transition & Animation In/Out/Combo alpha, offset, scale & rotation
       let transAlpha = 1;
       let transOffsetX = 0;
@@ -2112,7 +2108,7 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
           Boolean(outgoingSource)
         );
 
-        // Draw Outgoing Clip underneath / alongside Incoming Clip for authentic CapCut Dual-Clip Transitions
+        // Draw Outgoing Clip underneath / alongside Incoming Clip before applying incoming filter
         if (outgoingSource) {
           ctx.save();
           ctx.globalAlpha = tState.outAlpha;
@@ -2121,10 +2117,33 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
             ctx.rotate((tState.outRotDeg * Math.PI) / 180);
           }
           ctx.scale(tState.outScale, tState.outScale);
-          ctx.drawImage(outgoingSource, -w / 2, -h / 2, w, h);
+          const outNatW =
+            outgoingSource instanceof HTMLCanvasElement
+              ? outgoingSource.width
+              : outgoingSource instanceof HTMLImageElement
+              ? outgoingSource.naturalWidth || w
+              : w;
+          const outNatH =
+            outgoingSource instanceof HTMLCanvasElement
+              ? outgoingSource.height
+              : outgoingSource instanceof HTMLImageElement
+              ? outgoingSource.naturalHeight || h
+              : h;
+          const outRect = computeObjectFitContainRect(w, h, outNatW, outNatH);
+          ctx.drawImage(
+            outgoingSource,
+            -outRect.width / 2,
+            -outRect.height / 2,
+            outRect.width,
+            outRect.height
+          );
           ctx.restore();
         }
 
+        ctx.save();
+        if (combinedFilter) {
+          ctx.filter = combinedFilter;
+        }
         transAlpha = tState.inAlpha;
         transOffsetX = tState.inOffsetX;
         transOffsetY = tState.inOffsetY;
@@ -2132,6 +2151,11 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
         animRotationDeg += tState.inRotDeg;
         if (tState.clipMode !== 'none') {
           applyTransitionClipPath(ctx, tState.clipMode, p, w, h);
+        }
+      } else {
+        ctx.save();
+        if (combinedFilter) {
+          ctx.filter = combinedFilter;
         }
       }
 
@@ -2482,6 +2506,7 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
         }
       }
     }
+    ctx.restore();
 
     // Render PIP Overlay Clip (Track 3+) if present (skip pure Effect/Filter/Adjustment layers)
     overlayBoundsRef.current = null;
@@ -2686,9 +2711,13 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
     if (textAndStickerClipsToDraw.length > 0 || (activeSubtitleClip && !textTrackHidden) || activeVideoClip?.stickerEmoji) {
 
       // 2. Fallback if activeSubtitleClip was passed separately
+      const fallbackHiddenForTrack = activeSubtitleClip
+        ? (trackHiddenMap?.[activeSubtitleClip.trackIndex] ?? (activeSubtitleClip.trackIndex === 2 && textTrackHidden))
+        : false;
       if (
         activeSubtitleClip &&
         !activeSubtitleClip.disabled &&
+        !fallbackHiddenForTrack &&
         !seenIds.has(activeSubtitleClip.id)
       ) {
         seenIds.add(activeSubtitleClip.id);
@@ -2741,6 +2770,11 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
           bold: itemClip.textBold,
           italic: itemClip.textItalic,
         });
+        const pass1LsPx = (itemClip.letterSpacing ?? 0) * dpiScale;
+        const pass1CtxWithSpacing = ctx as CanvasRenderingContext2D & { letterSpacing?: string };
+        if ('letterSpacing' in ctx) {
+          pass1CtxWithSpacing.letterSpacing = Math.abs(pass1LsPx) > 0.05 ? `${pass1LsPx.toFixed(1)}px` : '0px';
+        }
         const mMaxW = Math.max(120, w * 0.82);
         let lineCount = 0;
         let maxMeasuredW = 0;
@@ -3081,6 +3115,11 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
           ctx.miterLimit = 2;
           const textStr = itemClip.subtitleText || itemClip.stickerText || itemClip.name;
           const maxSafeTextW = Math.max(120, w * 0.82);
+          const lsPx = (itemClip.letterSpacing ?? 0) * dpiScale;
+          const ctxWithSpacing = ctx as CanvasRenderingContext2D & { letterSpacing?: string };
+          if ('letterSpacing' in ctx) {
+            ctxWithSpacing.letterSpacing = Math.abs(lsPx) > 0.05 ? `${lsPx.toFixed(1)}px` : '0px';
+          }
 
           // Multi-line auto-wrap bounded by viewport safe zone
           const rawParas = textStr.split('\n');
@@ -3122,11 +3161,6 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
             lines.push(cur);
           }
           const activeLines = lines.length > 0 ? lines : [textStr];
-          const lsPx = (itemClip.letterSpacing ?? 0) * dpiScale;
-          const ctxWithSpacing = ctx as CanvasRenderingContext2D & { letterSpacing?: string };
-          if ('letterSpacing' in ctx && Math.abs(lsPx) > 0.05) {
-            ctxWithSpacing.letterSpacing = `${lsPx.toFixed(1)}px`;
-          }
           let maxLineW = Math.max(...activeLines.map((l) => ctx.measureText(l).width));
 
           // Auto-scale font size down if text exceeds viewport width
@@ -3406,7 +3440,7 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
         nextFlipV
       );
     } else if (onDirectTransformChange) {
-      onDirectTransformChange(nextPosX, nextPosY, nextScale);
+      onDirectTransformChange(nextPosX, nextPosY, nextScale, nextRotation, nextFlipH, nextFlipV);
     } else if (onUpdateClipPosition) {
       onUpdateClipPosition(nextPosX, nextPosY);
     }
@@ -3529,6 +3563,14 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
 
         for (let i = canvasItemsBoundsRef.current.length - 1; i >= 0; i--) {
           const b = canvasItemsBoundsRef.current[i];
+          const matchedClip = activeClipsAtPlayhead.find((c) => c.id === b.clipId);
+          const rotRad = ((matchedClip?.rotation ?? 0) * Math.PI) / 180;
+          const cx = b.x + b.w / 2;
+          const cy = b.y + b.h / 2;
+          const rdx = nx - cx;
+          const rdy = ny - cy;
+          const localNx = cx + rdx * Math.cos(-rotRad) - rdy * Math.sin(-rotRad);
+          const localNy = cy + rdx * Math.sin(-rotRad) + rdy * Math.cos(-rotRad);
           const cornerList: Array<{
             handle: 'nw' | 'ne' | 'sw' | 'se';
             cx: number;
@@ -3541,12 +3583,11 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
           ];
           let hitCorner: 'nw' | 'ne' | 'sw' | 'se' | null = null;
           for (const corner of cornerList) {
-            if (Math.hypot(nx - corner.cx, ny - corner.cy) <= 0.055) {
+            if (Math.hypot(localNx - corner.cx, localNy - corner.cy) <= 0.055) {
               hitCorner = corner.handle;
               break;
             }
           }
-          const matchedClip = activeClipsAtPlayhead.find((c) => c.id === b.clipId);
           if (hitCorner) {
             onCanvasDragStart?.();
             onSelectClipFromCanvas?.(b.clipId);
@@ -3574,10 +3615,10 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
           }
 
           if (
-            nx >= b.x - 0.04 &&
-            nx <= b.x + b.w + 0.04 &&
-            ny >= b.y - 0.04 &&
-            ny <= b.y + b.h + 0.04
+            localNx >= b.x - 0.04 &&
+            localNx <= b.x + b.w + 0.04 &&
+            localNy >= b.y - 0.04 &&
+            localNy <= b.y + b.h + 0.04
           ) {
             onCanvasDragStart?.();
             onSelectClipFromCanvas?.(b.clipId);
@@ -3652,6 +3693,7 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
   };
 
   const handleCanvasTouchMove = (e: React.TouchEvent<HTMLCanvasElement>) => {
+    if (draggingCanvasObj) return;
     const st = canvasTouchStateRef.current;
     if (e.touches.length === 2 && st.isPinch && st.targetClipId) {
       if (e.cancelable) e.preventDefault();
@@ -3690,6 +3732,18 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
   };
 
   const handleCanvasTouchEnd = (e: React.TouchEvent<HTMLCanvasElement>) => {
+    if (draggingCanvasObj) {
+      const st = canvasTouchStateRef.current;
+      if (!st.hasMoved && st.tappedTextClipId && Date.now() - st.startTime < 350) {
+        onSelectClipFromCanvas?.(st.tappedTextClipId);
+        onOpenTextEditor?.(st.tappedTextClipId);
+      }
+      canvasTouchStateRef.current.isPinch = false;
+      canvasTouchStateRef.current.hasMoved = false;
+      canvasTouchStateRef.current.targetClipId = undefined;
+      canvasTouchStateRef.current.tappedTextClipId = undefined;
+      return;
+    }
     const st = canvasTouchStateRef.current;
     if (st.hasMoved && st.targetClipId) {
       const finalDrag = pendingDragTransformRef.current;
@@ -3702,6 +3756,13 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
           finalDrag.rotation
         );
       }
+      pendingDragTransformRef.current = null;
+      if (dragRafIdRef.current !== null) {
+        window.cancelAnimationFrame(dragRafIdRef.current);
+        dragRafIdRef.current = null;
+      }
+      setLiveDragTransform(null);
+      setShowCenterCrosshair({ x: false, y: false });
     } else if (!st.hasMoved && Date.now() - st.startTime < 350) {
       // Tap without moving -> select/focus clip on canvas and open text editor directly on single tap for text clips
       if (e.cancelable) e.preventDefault();
@@ -3796,7 +3857,7 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
           { handle: 'se', cx: b.x + b.w, cy: b.y + b.h },
         ];
         for (const corner of cornerList) {
-          if (Math.hypot(nx - corner.cx, ny - corner.cy) <= 0.036) {
+          if (Math.hypot(localNx - corner.cx, localNy - corner.cy) <= 0.036) {
             onCanvasDragStart?.();
             onSelectClipFromCanvas?.(b.clipId);
             setShowCanvasBoundingBox(true);
@@ -3823,10 +3884,10 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
         }
 
         if (
-          nx >= b.x - 0.03 &&
-          nx <= b.x + b.w + 0.03 &&
-          ny >= b.y - 0.03 &&
-          ny <= b.y + b.h + 0.03
+          localNx >= b.x - 0.03 &&
+          localNx <= b.x + b.w + 0.03 &&
+          localNy >= b.y - 0.03 &&
+          localNy <= b.y + b.h + 0.03
         ) {
           onCanvasDragStart?.();
           onSelectClipFromCanvas?.(b.clipId);

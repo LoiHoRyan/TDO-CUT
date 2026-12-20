@@ -79,6 +79,7 @@ import {
   resolveDefaultTextFontSizeByAspectRatio,
   computeClipWaveformBars,
   buildKeyframePresetSequence,
+  computeSpeedCurveClipDuration,
 } from '../utils/timelineEngine';
 import {
   SFX_LIBRARY,
@@ -767,6 +768,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
       isDraggingTimeline.current = false;
       isPinchingTimeline.current = true;
       wasPinchingTimeline.current = true;
+      lastProgrammaticScrollTimeRef.current = Date.now();
       const t0 = e.touches[0];
       const t1 = e.touches[1];
       timelinePinchStartDist.current = Math.hypot(t0.clientX - t1.clientX, t0.clientY - t1.clientY);
@@ -794,8 +796,12 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
       flashZoomTelemetry();
       if (timelineScrollRef.current) {
         isProgrammaticScrollRef.current = true;
+        lastProgrammaticScrollTimeRef.current = Date.now();
         timelineScrollRef.current.scrollLeft = Math.round(dragStartPlayhead.current * nextPx);
       }
+      return;
+    }
+    if (wasPinchingTimeline.current || isPinchingTimeline.current) {
       return;
     }
     if (e.touches.length === 1) {
@@ -808,13 +814,18 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
 
   const handleTouchEnd = (e: React.TouchEvent) => {
     if (e.touches.length < 2) {
+      if (isPinchingTimeline.current) {
+        lastProgrammaticScrollTimeRef.current = Date.now();
+      }
       isPinchingTimeline.current = false;
     }
     if (e.touches.length === 0) {
+      const endedAfterPinch = wasPinchingTimeline.current;
       if (wasPinchingTimeline.current) {
         wasPinchingTimeline.current = false;
+        hasDragged.current = false;
       }
-      if (hasDragged.current) {
+      if (!endedAfterPinch && hasDragged.current) {
         isMomentumScrollingRef.current = true;
       }
       // Allow inertial scroll momentum to finish before disarming drag state
@@ -858,11 +869,10 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
     const startX = e.touches[0].clientX;
     const origDuration = clip.duration;
     const speed = clip.speed && clip.speed > 0 ? clip.speed : 1.0;
-    const effectiveSourceDur =
+    const maxAllowedDur =
       clip.sourceDuration && clip.sourceDuration > 0
-        ? clip.sourceDuration
-        : origDuration;
-    const maxAllowedDur = Math.max(0.4, (effectiveSourceDur - (clip.sourceIn || 0)) / speed);
+        ? Math.max(0.4, (clip.sourceDuration - (clip.sourceIn || 0)) / speed)
+        : Math.max(origDuration + 120, 300);
 
     const onTouchMove = (ev: TouchEvent) => {
       if (ev.touches.length === 0) return;
@@ -896,11 +906,10 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
     const startX = e.clientX;
     const origDuration = clip.duration;
     const speed = clip.speed && clip.speed > 0 ? clip.speed : 1.0;
-    const effectiveSourceDur =
+    const maxAllowedDur =
       clip.sourceDuration && clip.sourceDuration > 0
-        ? clip.sourceDuration
-        : origDuration;
-    const maxAllowedDur = Math.max(0.4, (effectiveSourceDur - (clip.sourceIn || 0)) / speed);
+        ? Math.max(0.4, (clip.sourceDuration - (clip.sourceIn || 0)) / speed)
+        : Math.max(origDuration + 120, 300);
 
     const onMouseMove = (ev: MouseEvent) => {
       const dx = ev.clientX - startX;
@@ -1102,19 +1111,21 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
 
       const idx = videoClips.findIndex((c) => c.id === clip.id);
       const scrollEl = timelineScrollRef.current;
-      if (scrollEl) {
-        const totalStripW = videoClips.length * 56;
-        const centerScroll = Math.max(0, Math.round(totalStripW / 2 - 28));
-        isProgrammaticScrollRef.current = true;
-        lastProgrammaticScrollTimeRef.current = Date.now();
-        scrollEl.scrollLeft = Math.min(centerScroll, Math.max(0, idx * 56 - 24));
-      }
-      const rect = scrollEl?.getBoundingClientRect();
-      const cardLeftInViewport =
-        (rect?.left || 0) + halfWidth - (scrollEl?.scrollLeft || 0) + Math.max(0, idx) * 56;
-      reorderSlotStartXRef.current = cardLeftInViewport + reorderGrabOffsetXRef.current;
       latestFingerClientXRef.current = clientX;
-      setReorderFingerOffsetX(clientX - reorderSlotStartXRef.current);
+      window.requestAnimationFrame(() => {
+        if (scrollEl) {
+          const totalStripW = videoClips.length * 56;
+          const centerScroll = Math.max(0, Math.round(totalStripW / 2 - 28));
+          isProgrammaticScrollRef.current = true;
+          lastProgrammaticScrollTimeRef.current = Date.now();
+          scrollEl.scrollLeft = Math.min(centerScroll, Math.max(0, idx * 56 - 24));
+        }
+        const rect = scrollEl?.getBoundingClientRect();
+        const cardLeftInViewport =
+          (rect?.left || 0) + halfWidth - (scrollEl?.scrollLeft || 0) + Math.max(0, idx) * 56;
+        reorderSlotStartXRef.current = cardLeftInViewport + reorderGrabOffsetXRef.current;
+        setReorderFingerOffsetX(latestFingerClientXRef.current - reorderSlotStartXRef.current);
+      });
       longPressTimerRef.current = null;
 
       const onWindowTouchMove = (ev: TouchEvent) => {
@@ -1485,11 +1496,10 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
     const origDuration = clip.duration;
     const sourceIn = clip.sourceIn || 0;
     const speed = clip.speed || 1.0;
-    const effectiveSourceDur =
+    const maxAllowedDur =
       clip.sourceDuration && clip.sourceDuration > 0
-        ? clip.sourceDuration
-        : origDuration;
-    const maxAllowedDur = Math.max(0.3, (effectiveSourceDur - sourceIn) / speed);
+        ? Math.max(0.3, (clip.sourceDuration - sourceIn) / speed)
+        : Math.max(origDuration + 120, 300);
     const snapThreshold = 14 / pxPerSec;
     const snapPoints = [
       playheadSec,
@@ -1577,11 +1587,10 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
     const origDuration = clip.duration;
     const sourceIn = clip.sourceIn || 0;
     const speed = clip.speed || 1.0;
-    const effectiveSourceDur =
+    const maxAllowedDur =
       clip.sourceDuration && clip.sourceDuration > 0
-        ? clip.sourceDuration
-        : origDuration;
-    const maxAllowedDur = Math.max(0.3, (effectiveSourceDur - sourceIn) / speed);
+        ? Math.max(0.3, (clip.sourceDuration - sourceIn) / speed)
+        : Math.max(origDuration + 120, 300);
     const snapThreshold = 14 / pxPerSec;
     const snapPoints = [
       playheadSec,
@@ -2846,11 +2855,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                       <div
                         key={clip.id}
                         onTouchStart={() => setReorderDraggingClipId(clip.id)}
-                        onTouchMove={(e) => handleReorderMove(e.touches[0].clientX)}
                         onMouseDown={() => setReorderDraggingClipId(clip.id)}
-                        onMouseMove={(e) => {
-                          if (e.buttons > 0) handleReorderMove(e.clientX);
-                        }}
                         style={{
                           backgroundImage: clip.thumbnailUrl ? `url(${clip.thumbnailUrl})` : undefined,
                           backgroundSize: 'cover',
@@ -3385,6 +3390,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                     >
                       {isSelected && (
                         <div
+                          onClick={(e) => e.stopPropagation()}
                           onTouchStart={(e) => handleTextTrimTouchStart(clip, true, e)}
                           onMouseDown={(e) => handleTextTrimMouseDown(clip, true, e)}
                           className="w-3.5 h-full shrink-0 bg-white text-black rounded-l-[2px] flex items-center justify-center cursor-ew-resize"
@@ -3398,6 +3404,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                       </div>
                       {isSelected && (
                         <div
+                          onClick={(e) => e.stopPropagation()}
                           onTouchStart={(e) => handleTextTrimTouchStart(clip, false, e)}
                           onMouseDown={(e) => handleTextTrimMouseDown(clip, false, e)}
                           className="w-3.5 h-full shrink-0 bg-white text-black rounded-r-[2px] flex items-center justify-center cursor-ew-resize"
@@ -3440,11 +3447,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
             const isAudioSelected = Boolean(currentClip.trackIndex === 1);
             const isStickerSelected = Boolean(
               currentClip.stickerEmoji ||
-                currentClip.stickerType ||
-                (currentClip.trackIndex === 3 &&
-                  !currentClip.mediaUrl &&
-                  !currentClip.thumbnailUrl &&
-                  !currentClip.name?.startsWith('Adjustment'))
+                (currentClip.stickerType && currentClip.stickerType !== 'none')
             );
 
             if (isTextSelected) {
@@ -5981,14 +5984,21 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                             key={preset.id}
                             type="button"
                             onClick={() => {
+                              const nextRampDur = computeSpeedCurveClipDuration(currentClip, preset.id);
                               if (onBatchUpdateClipProps) {
                                 onBatchUpdateClipProps(
-                                  { speedCurvePreset: preset.id, speedCurve: preset.id },
-                                  currentClip.id
+                                  {
+                                    speedCurvePreset: preset.id,
+                                    speedCurve: preset.id,
+                                    duration: nextRampDur,
+                                  },
+                                  currentClip.id,
+                                  `clip:${currentClip.id}:speed-ramp`
                                 );
                               } else {
                                 onUpdateClipProp('speedCurvePreset', preset.id, currentClip.id);
                                 onUpdateClipProp('speedCurve', preset.id, currentClip.id);
+                                onUpdateClipProp('duration', nextRampDur, currentClip.id);
                               }
                               triggerHapticFeedback(10);
                             }}

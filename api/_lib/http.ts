@@ -155,8 +155,13 @@ export function validateExternalBaseUrl(rawUrl: string): string {
 
 export function resolveApiErrorStatus(err: unknown, fallbackStatus: number = 500): number {
   if (err instanceof PayloadTooLargeError) return 413;
-  const anyErr = err as { statusCode?: number; code?: string; name?: string } | null;
-  if (anyErr?.statusCode === 413) return 413;
+  const anyErr = err as { statusCode?: number; status?: number; code?: string; name?: string } | null;
+  if (typeof anyErr?.statusCode === 'number' && anyErr.statusCode >= 400 && anyErr.statusCode < 600) {
+    return anyErr.statusCode;
+  }
+  if (typeof anyErr?.status === 'number' && anyErr.status >= 400 && anyErr.status < 600) {
+    return anyErr.status;
+  }
   if (anyErr?.code === 'DB_NOT_CONFIGURED' || anyErr?.name === 'DbNotConfiguredError') return 503;
   if (anyErr?.code === '23503') return 404;
   return fallbackStatus;

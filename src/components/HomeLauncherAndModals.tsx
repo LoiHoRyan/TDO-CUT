@@ -216,7 +216,9 @@ interface HomeLauncherViewProps {
     project: SubProjectItem
   ) => Promise<{ ok: boolean; message?: string }> | void;
   onPullProjectsFromCloud?: () => Promise<number | void>;
+  autoCloudBackup?: boolean;
   onAutoCloudBackupChange?: (enabled: boolean) => void;
+  authUserId?: string | null;
   language?: AppLanguage;
   onChangeLanguage?: (lang: AppLanguage) => void;
   themeMode?: StudioThemeMode;
@@ -227,6 +229,7 @@ interface HomeLauncherViewProps {
   isSyncingProjects?: boolean;
   onRequireAuth?: () => void;
   onOpenAdmin?: () => void;
+  onCacheCleared?: () => void;
 }
 
 export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
@@ -252,7 +255,9 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
   storageStats: storageStatsProp,
   onSyncProjectToCloud,
   onPullProjectsFromCloud,
+  autoCloudBackup: autoCloudBackupProp,
   onAutoCloudBackupChange,
+  authUserId = null,
   language = 'vi',
   onChangeLanguage: _onChangeLanguage,
   themeMode = 'dark',
@@ -263,6 +268,7 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
   isSyncingProjects = false,
   onRequireAuth,
   onOpenAdmin,
+  onCacheCleared,
 }) => {
   const isEn = language === 'en';
   const [navTab, setNavTab] = useState<'home' | 'templates' | 'spaces' | 'ai_design' | 'trash'>('home');
@@ -292,9 +298,12 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
   const [openMenuId, setOpenMenuId] = useState<string | null>(null);
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameVal, setRenameVal] = useState('');
+  const cloudSpaceStorageKey = authUserId
+    ? `tdo_cut_cloud_spaces_v1:${authUserId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 48)}`
+    : 'tdo_cut_cloud_spaces_v1:guest';
   const [cloudSyncedIds, setCloudSyncedIds] = useState<string[]>(() => {
     try {
-      const saved = localStorage.getItem('tdo_cut_cloud_spaces_v1');
+      const saved = localStorage.getItem(cloudSpaceStorageKey);
       if (saved) {
         const parsed = JSON.parse(saved);
         if (Array.isArray(parsed?.syncedIds)) return parsed.syncedIds;
@@ -319,9 +328,9 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
       minute: '2-digit',
     });
   };
-  const [autoCloudBackup, setAutoCloudBackup] = useState<boolean>(() => {
+  const [internalAutoCloudBackup, setInternalAutoCloudBackup] = useState<boolean>(() => {
     try {
-      const saved = localStorage.getItem('tdo_cut_cloud_spaces_v1');
+      const saved = localStorage.getItem(cloudSpaceStorageKey);
       if (saved) {
         const parsed = JSON.parse(saved);
         if (typeof parsed?.autoCloudBackup === 'boolean') return parsed.autoCloudBackup;
@@ -329,14 +338,32 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
     } catch {}
     return true;
   });
+  const autoCloudBackup =
+    typeof autoCloudBackupProp === 'boolean' ? autoCloudBackupProp : internalAutoCloudBackup;
+  useEffect(() => {
+    try {
+      const saved = localStorage.getItem(cloudSpaceStorageKey);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        setCloudSyncedIds(Array.isArray(parsed?.syncedIds) ? parsed.syncedIds : []);
+        if (typeof parsed?.autoCloudBackup === 'boolean') {
+          setInternalAutoCloudBackup(parsed.autoCloudBackup);
+        }
+      } else {
+        setCloudSyncedIds([]);
+      }
+    } catch {
+      setCloudSyncedIds([]);
+    }
+  }, [cloudSpaceStorageKey]);
   useEffect(() => {
     try {
       localStorage.setItem(
-        'tdo_cut_cloud_spaces_v1',
+        cloudSpaceStorageKey,
         JSON.stringify({ syncedIds: cloudSyncedIds, autoCloudBackup })
       );
     } catch {}
-  }, [cloudSyncedIds, autoCloudBackup]);
+  }, [cloudSpaceStorageKey, cloudSyncedIds, autoCloudBackup]);
   const [posterHeadline, setPosterHeadline] = useState(
     isEn ? 'WATCH TILL THE END 🔥' : 'XEM ĐẾN CUỐI NHÉ 🔥'
   );
@@ -1125,7 +1152,7 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                     checked={autoCloudBackup}
                     onChange={(e) => {
                       const nextVal = e.target.checked;
-                      setAutoCloudBackup(nextVal);
+                      setInternalAutoCloudBackup(nextVal);
                       onAutoCloudBackupChange?.(nextVal);
                       void saveStudioSetting('auto_cloud_backup', nextVal);
                       if (nextVal && dbStatus?.connected) {
@@ -1164,7 +1191,11 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
               <div
                 className={`p-3 rounded-xl border text-xs font-medium ${
                   cloudNotice.ok
-                    ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-500'
+                    ? themeMode === 'light'
+                      ? 'border-emerald-300 bg-emerald-50 text-emerald-700'
+                      : 'border-emerald-500/40 bg-emerald-500/10 text-emerald-500'
+                    : themeMode === 'light'
+                    ? 'border-amber-300 bg-amber-50 text-amber-800'
                     : 'border-amber-500/40 bg-amber-500/10 text-amber-400'
                 }`}
               >
@@ -1294,7 +1325,9 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                                 await deleteProjectPermanently(p.id);
                                 await refreshStorageTelemetry();
                               }}
-                              className="px-2 py-1 rounded bg-rose-500/15 hover:bg-rose-500/25 text-rose-400 text-[10px] font-semibold cursor-pointer shrink-0"
+                              className={`px-2 py-1 rounded bg-rose-500/15 hover:bg-rose-500/25 text-[10px] font-semibold cursor-pointer shrink-0 ${
+                                themeMode === 'light' ? 'text-rose-700' : 'text-rose-400'
+                              }`}
                             >
                               Xóa DB
                             </button>
@@ -1305,7 +1338,7 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                   </div>
                 </div>
               ) : (
-                <div className="text-[11px] text-amber-400">
+                <div className={`text-[11px] ${themeMode === 'light' ? 'text-amber-700' : 'text-amber-400'}`}>
                   {dbStatus?.message ||
                     (isEn
                       ? 'Checking cloud database connection...'
@@ -1548,7 +1581,11 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                     a.download = `TDOCUT_Poster_${posterRatio.replace(':', 'x')}.png`;
                     a.click();
                   }}
-                  className="px-3 py-2 bg-[#232532] hover:bg-[#2E3142] text-white border border-[#343848] font-bold text-xs rounded-md flex items-center gap-1 cursor-pointer"
+                  className={`px-3 py-2 font-bold text-xs rounded-md flex items-center gap-1 cursor-pointer border ${
+                    themeMode === 'light'
+                      ? 'bg-[#F8FAFC] hover:bg-[#E2E8F0] text-[#0F172A] border-[#CBD5E1]'
+                      : 'bg-[#232532] hover:bg-[#2E3142] text-white border-[#343848]'
+                  }`}
                 >
                   <Download className="w-3.5 h-3.5 text-[#00CAE0]" />
                   <span>PNG</span>
@@ -1849,7 +1886,7 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
               )}
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <div className="relative flex-1 sm:flex-initial">
                 <Search className="w-3.5 h-3.5 text-[#71717A] absolute left-2.5 top-1/2 -translate-y-1/2" />
                 <input
@@ -2361,8 +2398,10 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                                   onDeleteProject(proj.id);
                                   setOpenMenuId(null);
                                 }}
-                                className={`w-full px-3 py-1.5 text-left flex items-center gap-2 text-[#F87171] cursor-pointer ${
-                                  themeMode === 'light' ? 'hover:bg-rose-50' : 'hover:bg-[#2B2F3E]'
+                                className={`w-full px-3 py-1.5 text-left flex items-center gap-2 cursor-pointer ${
+                                  themeMode === 'light'
+                                    ? 'text-rose-600 hover:bg-rose-50'
+                                    : 'text-[#F87171] hover:bg-[#2B2F3E]'
                                 }`}
                               >
                                 <Trash2 className="w-3.5 h-3.5" />
@@ -2858,6 +2897,7 @@ interface SystemSettingsModalProps {
   isSyncingProjects?: boolean;
   onRequireAuth?: () => void;
   onOpenAdmin?: () => void;
+  onCacheCleared?: () => void;
 }
 
 export const SystemSettingsModal: React.FC<SystemSettingsModalProps> = ({
@@ -2877,6 +2917,7 @@ export const SystemSettingsModal: React.FC<SystemSettingsModalProps> = ({
   isSyncingProjects = false,
   onRequireAuth,
   onOpenAdmin,
+  onCacheCleared,
 }) => {
   const isLight = themeMode === 'light';
   const [tab, setTab] = useState<'project' | 'performance' | 'cache' | 'env'>('project');
@@ -2978,10 +3019,10 @@ export const SystemSettingsModal: React.FC<SystemSettingsModalProps> = ({
         e.preventDefault();
         onClose();
       }}
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 overflow-y-auto"
     >
       <div
-        className={`w-full max-w-[580px] border rounded-lg shadow-2xl overflow-hidden text-xs ${
+        className={`w-full max-w-[580px] max-h-[92dvh] border rounded-lg shadow-2xl overflow-hidden flex flex-col text-xs my-auto ${
           isLight
             ? 'bg-white border-[#CBD5E1] text-[#0F172A]'
             : 'bg-[#1E1E24] border-[#32323C] text-[#E4E4E7]'
@@ -3094,7 +3135,7 @@ export const SystemSettingsModal: React.FC<SystemSettingsModalProps> = ({
           })}
         </div>
 
-        <div className="p-4 space-y-3 max-h-[75vh] overflow-y-auto">
+        <div className="p-4 space-y-3 flex-1 min-h-0 overflow-y-auto">
           {tab === 'performance' && (
             <>
               <label
@@ -3161,7 +3202,7 @@ export const SystemSettingsModal: React.FC<SystemSettingsModalProps> = ({
                   isLight ? 'bg-[#F8FAFC] border-[#CBD5E1]' : 'bg-[#141418] border-[#2B2B34]'
                 }`}
               >
-                <div className="flex items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <div
                     className={`flex items-center gap-1.5 font-semibold ${
                       isLight ? 'text-[#0F172A]' : 'text-white'
@@ -3235,7 +3276,7 @@ export const SystemSettingsModal: React.FC<SystemSettingsModalProps> = ({
               {/* Theme Mode Switcher: Sáng / Tối */}
               {onToggleTheme && (
                 <div
-                  className={`flex items-center justify-between p-2.5 border rounded-md ${
+                  className={`flex flex-wrap items-center justify-between gap-2 p-2.5 border rounded-md ${
                     isLight ? 'bg-[#F8FAFC] border-[#CBD5E1]' : 'bg-[#141418] border-[#2B2B34]'
                   }`}
                 >
@@ -3341,7 +3382,7 @@ export const SystemSettingsModal: React.FC<SystemSettingsModalProps> = ({
                     : 'Khi chạy web trên Vercel, dự án tự lưu trong IndexedDB trình duyệt và video tải xuống trực tiếp.'}
                 </p>
               </div>
-              <div className="flex items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <span>
                   {language === 'en'
                     ? 'Default Still Image Duration on Timeline (sec):'
@@ -3439,6 +3480,7 @@ export const SystemSettingsModal: React.FC<SystemSettingsModalProps> = ({
                   await clearMediaBlobCache();
                   const next = await getLocalCacheStats();
                   setCacheStats(next);
+                  onCacheCleared?.();
                 }}
                 className={`px-3 py-1.5 border font-semibold rounded cursor-pointer ${
                   isLight
@@ -3504,7 +3546,15 @@ export const SystemSettingsModal: React.FC<SystemSettingsModalProps> = ({
                     <span>MediaRecorder API: <strong className={envChecks.mediaRecorder ? 'text-[#10B981]' : 'text-[#F59E0B]'}>{envChecks.mediaRecorder ? 'OK' : 'No'}</strong></span>
                     <span>
                       /api/health Endpoint:{' '}
-                      <strong className={envChecks.apiStatus === 'online' ? 'text-[#10B981]' : 'text-[#94A3B8]'}>
+                      <strong
+                        className={
+                          envChecks.apiStatus === 'online'
+                            ? 'text-[#10B981]'
+                            : isLight
+                            ? 'text-[#475569]'
+                            : 'text-[#94A3B8]'
+                        }
+                      >
                         {envChecks.apiStatus === 'checking'
                           ? 'Checking...'
                           : envChecks.apiStatus === 'online'

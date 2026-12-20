@@ -119,7 +119,10 @@ function createAuthOptions(requestOrigin?: string) {
         async sendVerificationOTP({ email, otp, type }) {
           const origin = resolveBetterAuthBaseUrl(requestOrigin);
           const verifyUrl = `${origin}/verify-otp?email=${encodeURIComponent(email)}&otp=${encodeURIComponent(otp)}&type=${encodeURIComponent(type)}`;
-          await sendOtpCodeEmailViaGmail({ to: email, otp, type, verifyUrl });
+          const mailRes = await sendOtpCodeEmailViaGmail({ to: email, otp, type, verifyUrl });
+          if (!mailRes.sent && type !== 'email-verification') {
+            throw new Error(`Gmail SMTP delivery unavailable (${mailRes.reason || 'SEND_FAILED'})`);
+          }
         },
       }),
     ],
@@ -132,11 +135,14 @@ function createAuthOptions(requestOrigin?: string) {
       sendResetPassword: async ({ user, token }: { user: { email: string; name?: string | null }; url: string; token: string }) => {
         const origin = resolveBetterAuthBaseUrl(requestOrigin);
         const resetUrl = `${origin}/reset-password?token=${encodeURIComponent(token)}`;
-        await sendPasswordResetEmailViaGmail({
+        const mailRes = await sendPasswordResetEmailViaGmail({
           to: user.email,
           name: user.name || undefined,
           url: resetUrl,
         });
+        if (!mailRes.sent) {
+          throw new Error(`Gmail SMTP delivery unavailable (${mailRes.reason || 'SEND_FAILED'})`);
+        }
       },
     },
     emailVerification: {
@@ -263,6 +269,12 @@ export async function ensureAuthSchemaReady(requestOrigin?: string): Promise<voi
 /**
  * Direct export consumed by `@better-auth/cli` when DATABASE_URL / POSTGRES_URL is set.
  */
-export const auth = resolveDatabaseConnectionInfo().configured
-  ? getBetterAuth()
-  : (undefined as unknown as ReturnType<typeof betterAuth>);
+const isRunningBetterAuthCli =
+  typeof process !== 'undefined' &&
+  Array.isArray(process.argv) &&
+  process.argv.some((arg) => /better-auth/i.test(arg));
+
+export const auth =
+  isRunningBetterAuthCli && resolveDatabaseConnectionInfo().configured
+    ? getBetterAuth()
+    : (undefined as unknown as ReturnType<typeof betterAuth>);

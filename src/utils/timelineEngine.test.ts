@@ -11,6 +11,8 @@ import {
   parseSrtToTextClips,
   exportSubtitlesToSrt,
   exportTimelineToXml,
+  trimClipLeftToPlayhead,
+  freezeFrameAtPlayhead,
   extractAudioFromVideoClip,
   copyClipAttributes,
   pasteClipAttributes,
@@ -2921,4 +2923,54 @@ test('computeSequenceDiagnostics separates videoDurationSec from long BGM tails 
   assert.equal(diag.captionClipCount, 2);
   assert.equal(diag.videoDurationSec, 28.5);
   assert.equal(diag.totalDurationSec, 90);
+});
+
+test('split/left-trim partition keyframes and preserve reversed sourceIn; exportSubtitlesToVtt skips disabled & stickers', () => {
+  const revClip = createDefaultClip({
+    id: 'rev1',
+    name: 'ReverseClip.mp4',
+    trackIndex: 0,
+    startTime: 0,
+    duration: 10,
+    sourceIn: 2,
+    speed: 1,
+    reversed: true,
+    keyframes: [
+      { id: 'kf1', timeOffset: 2, scale: 100, posX: 0, posY: 0, rotation: 0, opacity: 100, volume: 100, easing: 'linear' },
+      { id: 'kf2', timeOffset: 7, scale: 130, posX: 0, posY: 0, rotation: 0, opacity: 100, volume: 100, easing: 'linear' },
+    ],
+  });
+
+  const splitRes = splitClipAtPlayhead([revClip], 4, ['rev1']);
+  assert.equal(splitRes.length, 2);
+  assert.equal(splitRes[0].keyframes?.length, 1);
+  assert.equal(splitRes[1].keyframes?.length, 1);
+  assert.equal(splitRes[1].keyframes?.[0].timeOffset, 3);
+  assert.equal(splitRes[0].sourceIn, 8);
+  assert.equal(splitRes[1].sourceIn, 2);
+
+  const trimmedLeft = trimClipLeftToPlayhead([revClip], 3, ['rev1'], false);
+  assert.equal(trimmedLeft[0].duration, 7);
+  assert.equal(trimmedLeft[0].sourceIn, 2);
+  assert.equal(trimmedLeft[0].keyframes?.length, 1);
+  assert.equal(trimmedLeft[0].keyframes?.[0].timeOffset, 4);
+
+  const frozen = freezeFrameAtPlayhead(
+    [{ ...revClip, transitionType: 'cross_dissolve', animationIn: 'fade_in' }],
+    4,
+    2.5
+  );
+  const freezeSeg = frozen.find((c) => c.isFrozenFrame)!;
+  assert.equal(freezeSeg.transitionType, 'none');
+  assert.equal(freezeSeg.animationIn, 'none');
+  assert.equal(freezeSeg.keyframes?.length, 0);
+
+  const vtt = exportSubtitlesToVtt([
+    createDefaultClip({ id: 's1', name: 'S1', trackIndex: 2, startTime: 0, duration: 2, subtitleText: 'Active' }),
+    createDefaultClip({ id: 's2', name: 'S2', trackIndex: 2, startTime: 2, duration: 2, subtitleText: 'Muted', disabled: true }),
+    createDefaultClip({ id: 'st1', name: 'Sticker', trackIndex: 3, startTime: 0, duration: 2, stickerEmoji: '🔥', subtitleText: 'StickerNote' }),
+  ]);
+  assert.ok(vtt.includes('Active'));
+  assert.ok(!vtt.includes('Muted'));
+  assert.ok(!vtt.includes('StickerNote'));
 });

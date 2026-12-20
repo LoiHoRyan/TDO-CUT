@@ -697,6 +697,7 @@ export async function upsertProjectToDb(proj: DbProjectRecord, authUserId?: stri
     : null;
   const metadataJson = JSON.stringify(metaObj);
   const now = new Date().toISOString();
+  proj.updatedAt = now;
   const initialVersion = Math.max(1, Math.floor(Number(proj.version) || 1));
 
   if (workspaceId) {
@@ -732,6 +733,7 @@ export async function upsertProjectToDb(proj: DbProjectRecord, authUserId?: stri
       workspace_id = COALESCE(EXCLUDED.workspace_id, projects.workspace_id),
       user_id = COALESCE(EXCLUDED.user_id, projects.user_id),
       version = projects.version + 1
+    WHERE COALESCE(NULLIF(projects.user_id, ''), NULLIF(projects.metadata->>'userId', ''), '') IN ('', COALESCE($13, ''))
     RETURNING version;
   `,
     [
@@ -751,6 +753,11 @@ export async function upsertProjectToDb(proj: DbProjectRecord, authUserId?: stri
     ]
   );
 
+  if (res.rows.length === 0) {
+    const err = new Error('Forbidden: Project belongs to another account') as Error & { statusCode?: number };
+    err.statusCode = 403;
+    throw err;
+  }
   const nextVersion = Number(res.rows[0]?.version ?? initialVersion);
   void syncProjectAssetsFromProjectInDb(proj).catch(() => {});
   void logProjectAuditInDb({
@@ -824,6 +831,20 @@ export async function duplicateProjectInDb(
   };
 
   newRecord.version = await upsertProjectToDb(newRecord, source.userId);
+  const dupPool = await ensureDbReady();
+  await dupPool.query(
+    `
+    INSERT INTO project_asset_chunks (
+      project_id, storage_key, chunk_index, total_chunks, mime_type, byte_size, chunk_data, created_at
+    )
+    SELECT
+      $2, storage_key, chunk_index, total_chunks, mime_type, byte_size, chunk_data, NOW()
+    FROM project_asset_chunks
+    WHERE project_id = $1
+    ON CONFLICT (project_id, storage_key, chunk_index) DO NOTHING;
+    `,
+    [id, newId]
+  ).catch(() => {});
   return newRecord;
 }
 
@@ -1022,10 +1043,18 @@ export async function syncProjectAssetsFromProjectInDb(proj: DbProjectRecord): P
   }
 
   if (seenKeys.size > 0) {
+    const keysArr = Array.from(seenKeys);
     await p.query(
       `DELETE FROM project_assets WHERE project_id = $1 AND NOT (storage_key = ANY($2::text[]))`,
-      [proj.id, Array.from(seenKeys)]
+      [proj.id, keysArr]
     );
+    await p.query(
+      `DELETE FROM project_asset_chunks WHERE project_id = $1 AND NOT (storage_key = ANY($2::text[]))`,
+      [proj.id, keysArr]
+    );
+  } else {
+    await p.query(`DELETE FROM project_assets WHERE project_id = $1`, [proj.id]);
+    await p.query(`DELETE FROM project_asset_chunks WHERE project_id = $1`, [proj.id]);
   }
 }
 
@@ -1608,10 +1637,14 @@ export async function adminDeleteUserInDb(targetUserId: string): Promise<{ delet
     ]);
     if (targetEmail) {
       await client.query(`DELETE FROM user_workspaces WHERE LOWER(email) = $1`, [targetEmail]);
-      await client.query(`DELETE FROM "verification" WHERE LOWER(identifier) = $1 OR identifier ILIKE $2`, [
-        targetEmail,
-        `%${targetEmail}%`,
-      ]);
+      await client.query(
+        `DELETE FROM "verification"
+         WHERE LOWER(identifier) = $1
+            OR LOWER(identifier) = 'email-verification-otp-' || $1
+            OR LOWER(identifier) = 'forget-password-otp-' || $1
+            OR LOWER(identifier) = 'sign-in-otp-' || $1`,
+        [targetEmail]
+      );
     }
     await client.query(`DELETE FROM "user" WHERE id = $1`, [cleanUid]);
     await client.query('COMMIT');
@@ -1688,8 +1721,8 @@ export async function upsertProjectAssetChunkInDb(params: {
   if (!projectId || !storageKey) {
     throw new Error('Missing projectId or storageKey');
   }
-  if (!Number.isInteger(totalChunks) || totalChunks < 1 || totalChunks > 64) {
-    throw new Error('Invalid totalChunks (1..64)');
+  if (!Number.isInteger(totalChunks) || totalChunks < 1 || totalChunks > 24) {
+    throw new Error('Invalid totalChunks (1..24)');
   }
   if (!Number.isInteger(chunkIndex) || chunkIndex < 0 || chunkIndex >= totalChunks) {
     throw new Error('Invalid chunkIndex');
@@ -1707,6 +1740,16 @@ export async function upsertProjectAssetChunkInDb(params: {
   }
 
   const p = await ensureDbReady();
+  const sizeRes = await p.query(
+    `SELECT COALESCE(SUM(octet_length(chunk_data)), 0)::float AS total
+     FROM project_asset_chunks
+     WHERE project_id = $1 AND storage_key = $2 AND chunk_index <> $3`,
+    [projectId, storageKey, chunkIndex]
+  );
+  const existingOtherBytes = Number(sizeRes.rows[0]?.total || 0);
+  if (existingOtherBytes + buffer.length > MAX_CLOUD_ASSET_BYTES) {
+    throw new Error('Asset exceeds 25 MB cloud sync limit');
+  }
   if (chunkIndex === 0) {
     await p.query(
       `DELETE FROM project_asset_chunks WHERE project_id = $1 AND storage_key = $2 AND chunk_index >= $3`,

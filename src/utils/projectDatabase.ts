@@ -95,6 +95,7 @@ const STORE_NAME = 'projects';
 const FALLBACK_KEY = 'tdo_cut_projects_backup_v1';
 const WORKSPACE_SYNC_KEY = 'tdo_cut_workspace_sync_id';
 const WORKSPACE_PROFILE_KEY = 'tdo_cut_user_profile_v1';
+const KNOWN_CLOUD_IDS_KEY = 'tdo_cut_known_cloud_ids_v1';
 const AUTH_BEARER_STORAGE_KEY = 'tdocut_auth_bearer_token_v1';
 export const GUEST_MAX_LOCAL_PROJECTS = 2;
 const MAX_PORTABLE_ASSET_BYTES = 1.5 * 1024 * 1024; // 1.5 MB inline cross-device sync threshold
@@ -139,6 +140,10 @@ export function setProjectDbAuthUser(userId?: string | null): void {
 
 export function resetWorkspaceIdentityOnSignOut(): void {
   activeAuthUserId = null;
+  uploadedCloudAssetKeys.clear();
+  safeRevokeBlobUrls(restoredBlobUrlCache.values());
+  restoredBlobUrlCache.clear();
+  savedMediaUrlKeys.clear();
   try {
     if (typeof localStorage !== 'undefined') {
       localStorage.removeItem(WORKSPACE_SYNC_KEY);
@@ -270,6 +275,9 @@ export function prepareProjectForPostgresUpload(project: StoredProject): StoredP
     if (next.metadata && typeof next.metadata.portableDataUrl === 'string') {
       const { portableDataUrl: _omit, ...restMeta } = next.metadata;
       next.metadata = restMeta;
+    }
+    if (next.mediaStorageKey && next.mediaUrl && next.mediaUrl.startsWith('data:') && next.mediaUrl.length > 64 * 1024) {
+      next.mediaUrl = '';
     }
     if (next.thumbnailUrl && next.thumbnailUrl.startsWith('data:') && next.thumbnailUrl.length > 32 * 1024) {
       next.thumbnailUrl = undefined;
@@ -695,6 +703,44 @@ function belongsToActiveAccountScope(proj: StoredProject, targetUserId: string |
   return !projUserId || projUserId === targetUserId;
 }
 
+async function getKnownCloudIds(): Promise<Set<string>> {
+  try {
+    if (typeof localStorage === 'undefined' || !activeAuthUserId) return new Set();
+    const raw = localStorage.getItem(getScopedStorageKey(KNOWN_CLOUD_IDS_KEY));
+    if (!raw) return new Set();
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? new Set(parsed.map(String)) : new Set();
+  } catch {
+    return new Set();
+  }
+}
+
+async function saveKnownCloudIds(ids: Set<string>): Promise<void> {
+  try {
+    if (typeof localStorage === 'undefined' || !activeAuthUserId) return;
+    localStorage.setItem(getScopedStorageKey(KNOWN_CLOUD_IDS_KEY), JSON.stringify(Array.from(ids).slice(-200)));
+  } catch {
+    // Ignore storage error
+  }
+}
+
+async function markProjectKnownOnCloud(projectId: string): Promise<void> {
+  if (!activeAuthUserId || !projectId) return;
+  const known = await getKnownCloudIds();
+  if (!known.has(projectId)) {
+    known.add(projectId);
+    await saveKnownCloudIds(known);
+  }
+}
+
+async function unmarkProjectKnownOnCloud(projectId: string): Promise<void> {
+  if (!activeAuthUserId || !projectId) return;
+  const known = await getKnownCloudIds();
+  if (known.delete(projectId)) {
+    await saveKnownCloudIds(known);
+  }
+}
+
 export async function purgeSignedInUserLocalCache(userId?: string | null): Promise<void> {
   const cleanTarget = typeof userId === 'string' ? userId.trim() : '';
   try {
@@ -704,6 +750,10 @@ export async function purgeSignedInUserLocalCache(userId?: string | null): Promi
       if (ownerId && (!cleanTarget || ownerId === cleanTarget)) {
         await deleteFromIndexedDb(p.id);
       }
+    }
+    if (typeof localStorage !== 'undefined' && cleanTarget) {
+      const uid = cleanTarget.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 48);
+      localStorage.removeItem(`${KNOWN_CLOUD_IDS_KEY}:${uid}`);
     }
     // Keep MEDIA_STORE_NAME blobs across quick sign-out/sign-in so large local MP4s
     // remain playable when signing back in on the same device without breaking timeline media.
@@ -922,7 +972,7 @@ export async function syncLocalProjectsToPostgres(): Promise<{
       const remoteTs = remoteProj ? new Date(remoteProj.updatedAt || 0).getTime() : 0;
       if (!remoteProj || localTs > remoteTs) {
         const persistedClips = await persistProjectMediaBlobs(localProj.clips);
-        const payload = prepareProjectForPostgresUpload({
+        const promotedProj: StoredProject = {
           ...localProj,
           clips: persistedClips,
           metadata: {
@@ -930,7 +980,8 @@ export async function syncLocalProjectsToPostgres(): Promise<{
             userId: activeAuthUserId,
             ...(wsId && !localProj.metadata?.workspaceId ? { workspaceId: wsId } : {}),
           },
-        });
+        };
+        const payload = prepareProjectForPostgresUpload(promotedProj);
         const res = await fetchApiWithTimeout(
           '/api/projects',
           {
@@ -943,11 +994,25 @@ export async function syncLocalProjectsToPostgres(): Promise<{
         );
         if (res && res.ok) {
           uploaded++;
+          const resJson = await res.json().catch(() => null);
+          const serverUpdatedAt =
+            typeof resJson?.updatedAt === 'string' && resJson.updatedAt
+              ? resJson.updatedAt
+              : promotedProj.updatedAt;
+          await saveToIndexedDb({ ...promotedProj, updatedAt: serverUpdatedAt }).catch(() => undefined);
+          await markProjectKnownOnCloud(promotedProj.id);
           await uploadProjectAssetsToCloud(localProj.id, persistedClips).catch(() => undefined);
         } else {
           failed++;
         }
       } else {
+        if (!localProj.metadata?.userId) {
+          await saveToIndexedDb({
+            ...localProj,
+            metadata: { ...(localProj.metadata || {}), userId: activeAuthUserId },
+          }).catch(() => undefined);
+        }
+        await markProjectKnownOnCloud(localProj.id);
         skipped++;
       }
     }
@@ -1056,11 +1121,22 @@ export async function getAllProjects(): Promise<StoredProject[]> {
       const json = await res.json();
       if (json.ok && Array.isArray(json.data)) {
         const remoteList = validateStoredProjectList(json.data);
+        const remoteIdSet = new Set(remoteList.map((r) => r.id));
+        const knownCloudIds = await getKnownCloudIds();
         const mergedMap = new Map<string, StoredProject>();
+        let removedStaleLocal = false;
         for (const lp of localList) {
+          const ownerId = typeof lp.metadata?.userId === 'string' ? lp.metadata.userId.trim() : '';
+          if (ownerId === activeAuthUserId && knownCloudIds.has(lp.id) && !remoteIdSet.has(lp.id)) {
+            await deleteFromIndexedDb(lp.id).catch(() => undefined);
+            knownCloudIds.delete(lp.id);
+            removedStaleLocal = true;
+            continue;
+          }
           mergedMap.set(lp.id, lp);
         }
         for (const remoteProj of remoteList) {
+          knownCloudIds.add(remoteProj.id);
           const localMatch = localById.get(remoteProj.id);
           const remoteTs = new Date(remoteProj.updatedAt || 0).getTime();
           const localTs = localMatch ? new Date(localMatch.updatedAt || 0).getTime() : 0;
@@ -1068,6 +1144,10 @@ export async function getAllProjects(): Promise<StoredProject[]> {
             mergedMap.set(remoteProj.id, remoteProj);
             saveToIndexedDb(remoteProj).catch(() => {});
           }
+        }
+        await saveKnownCloudIds(knownCloudIds);
+        if (removedStaleLocal) {
+          void cleanupOrphanedMediaBlobs().catch(() => undefined);
         }
         return Array.from(mergedMap.values()).sort(
           (a, b) => new Date(b.updatedAt || 0).getTime() - new Date(a.updatedAt || 0).getTime()
@@ -1204,13 +1284,42 @@ export async function persistProjectMediaBlobs(clips: TimelineClip[]): Promise<T
               }
             : c
         );
-      } else if (c.mediaUrl && c.mediaUrl.startsWith('data:') && c.mediaUrl.length <= MAX_PORTABLE_ASSET_BYTES * 1.4) {
+      } else if (c.mediaUrl && c.mediaUrl.startsWith('data:')) {
+        const key = c.mediaStorageKey || `media_${c.id}`;
+        let nextMeta = anyClip.metadata ? { ...anyClip.metadata } : undefined;
+        let storedDataBlob = false;
+        try {
+          const resp = await fetch(c.mediaUrl);
+          const dataBlob = await resp.blob();
+          storedDataBlob = await runIdbTransactionSafely<IDBValidKey>({
+            db,
+            storeName: MEDIA_STORE_NAME,
+            mode: 'readwrite',
+            onInvalidState: resetDbOnInvalidState,
+            execute: (store) => store.put({ key, blob: dataBlob }),
+          })
+            .then(() => true)
+            .catch(() => false);
+          nextMeta = {
+            ...(nextMeta || {}),
+            byteSize: dataBlob.size,
+            mimeType: dataBlob.type || nextMeta?.mimeType || 'application/octet-stream',
+            ...(c.mediaUrl.length <= MAX_PORTABLE_ASSET_BYTES * 1.4
+              ? { portableDataUrl: nextMeta?.portableDataUrl || c.mediaUrl }
+              : {}),
+          };
+        } catch {
+          if (c.mediaUrl.length <= MAX_PORTABLE_ASSET_BYTES * 1.4) {
+            nextMeta = {
+              ...(nextMeta || {}),
+              portableDataUrl: nextMeta?.portableDataUrl || c.mediaUrl,
+            };
+          }
+        }
         updated.push({
           ...c,
-          metadata: {
-            ...(anyClip.metadata || {}),
-            portableDataUrl: anyClip.metadata?.portableDataUrl || c.mediaUrl,
-          },
+          ...(storedDataBlob ? { mediaStorageKey: key } : {}),
+          ...(nextMeta ? { metadata: nextMeta } : {}),
         });
       } else {
         updated.push(c);
@@ -1225,9 +1334,9 @@ export async function persistProjectMediaBlobs(clips: TimelineClip[]): Promise<T
 export async function uploadProjectAssetsToCloud(
   projectId: string,
   clips: TimelineClip[]
-): Promise<{ uploaded: number; skipped: number }> {
+): Promise<{ uploaded: number; skipped: number; oversized: number; failed: number }> {
   if (!activeAuthUserId || !projectId || typeof window === 'undefined' || !window.indexedDB) {
-    return { uploaded: 0, skipped: 0 };
+    return { uploaded: 0, skipped: 0, oversized: 0, failed: 0 };
   }
   const uniqueAssets = new Map<string, TimelineClip>();
   for (const clip of clips) {
@@ -1239,7 +1348,7 @@ export async function uploadProjectAssetsToCloud(
       uniqueAssets.set(key, clip);
     }
   }
-  if (uniqueAssets.size === 0) return { uploaded: 0, skipped: 0 };
+  if (uniqueAssets.size === 0) return { uploaded: 0, skipped: 0, oversized: 0, failed: 0 };
 
   const pendingKeys: string[] = [];
   for (const key of uniqueAssets.keys()) {
@@ -1248,7 +1357,7 @@ export async function uploadProjectAssetsToCloud(
     }
   }
   if (pendingKeys.length === 0) {
-    return { uploaded: 0, skipped: uniqueAssets.size };
+    return { uploaded: 0, skipped: uniqueAssets.size, oversized: 0, failed: 0 };
   }
 
   let remoteCompleteKeys = new Set<string>();
@@ -1260,7 +1369,7 @@ export async function uploadProjectAssetsToCloud(
       true
     );
     if (!manifestRes || !manifestRes.ok) {
-      return { uploaded: 0, skipped: pendingKeys.length };
+      return { uploaded: 0, skipped: pendingKeys.length, oversized: 0, failed: 1 };
     }
     const manifestJson = await manifestRes.json().catch(() => null);
     if (manifestJson?.ok && Array.isArray(manifestJson.data)) {
@@ -1272,12 +1381,14 @@ export async function uploadProjectAssetsToCloud(
       }
     }
   } catch {
-    return { uploaded: 0, skipped: pendingKeys.length };
+    return { uploaded: 0, skipped: pendingKeys.length, oversized: 0, failed: 1 };
   }
 
   const db = await getDB().catch(() => null);
   let uploaded = 0;
   let skipped = 0;
+  let oversized = 0;
+  let failed = 0;
 
   for (const key of pendingKeys) {
     if (remoteCompleteKeys.has(key)) {
@@ -1313,7 +1424,12 @@ export async function uploadProjectAssetsToCloud(
           blob = null;
         }
       }
-      if (!blob || blob.size <= 0 || blob.size > MAX_CLOUD_CHUNKED_ASSET_BYTES) {
+      if (!blob || blob.size <= 0) {
+        skipped++;
+        return;
+      }
+      if (blob.size > MAX_CLOUD_CHUNKED_ASSET_BYTES) {
+        oversized++;
         return;
       }
       const totalChunks = Math.max(1, Math.ceil(blob.size / CLOUD_ASSET_CHUNK_BYTES));
@@ -1352,13 +1468,14 @@ export async function uploadProjectAssetsToCloud(
     try {
       await uploadTask;
     } catch (err) {
+      failed++;
       console.warn('[Cloud Asset Sync Warning]:', err);
     } finally {
       inflightCloudAssetUploads.delete(cacheTag);
     }
   }
 
-  return { uploaded, skipped };
+  return { uploaded, skipped, oversized, failed };
 }
 
 async function downloadProjectAssetFromCloud(projectId: string, storageKey: string): Promise<Blob | null> {
@@ -1577,7 +1694,14 @@ export async function relinkProjectMediaFiles(
         blobUrl = URL.createObjectURL(matchedFile);
         fileUrlMap.set(matchedFile, blobUrl);
       }
-      const storageKey = anyClip.mediaStorageKey || `media_${c.id}`;
+      const storageKey = `media_${c.id}_${Date.now().toString(36)}`;
+      if (anyClip.mediaStorageKey) {
+        for (const cachedTag of Array.from(uploadedCloudAssetKeys)) {
+          if (cachedTag.endsWith(`::${anyClip.mediaStorageKey}`)) {
+            uploadedCloudAssetKeys.delete(cachedTag);
+          }
+        }
+      }
       if (db) {
         await runIdbTransactionSafely<IDBValidKey>({
           db,
@@ -1644,6 +1768,11 @@ export async function saveProject(project: StoredProject): Promise<void> {
       true
     );
     if (saveRes && saveRes.ok) {
+      const saveJson = await saveRes.json().catch(() => null);
+      if (typeof saveJson?.updatedAt === 'string' && saveJson.updatedAt) {
+        await saveToIndexedDb({ ...projectToSave, updatedAt: saveJson.updatedAt }).catch(() => undefined);
+      }
+      await markProjectKnownOnCloud(projectToSave.id);
       await uploadProjectAssetsToCloud(projectToSave.id, persistedClips).catch(() => undefined);
     }
   } catch (err) {
@@ -1738,6 +1867,7 @@ async function cleanupOrphanedMediaBlobs(): Promise<void> {
 export async function deleteProjectPermanently(id: string): Promise<void> {
   // 1. Delete from local cache & sweep orphaned media blobs
   await deleteFromIndexedDb(id);
+  await unmarkProjectKnownOnCloud(id);
   await cleanupOrphanedMediaBlobs();
 
   if (!activeAuthUserId) return;

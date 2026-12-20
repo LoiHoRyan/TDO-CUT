@@ -1084,7 +1084,7 @@ export const AuthScreenModal: React.FC<AuthScreenModalProps> = ({
       aria-label={isEn ? 'TDOCUT Account Authentication' : 'Tài khoản TDOCUT Studio'}
     >
       <div
-        className={`w-full max-w-md rounded-2xl border shadow-2xl overflow-hidden my-auto ${
+        className={`w-full max-w-md max-h-[92dvh] rounded-2xl border shadow-2xl overflow-hidden flex flex-col my-auto ${
           isLight ? 'bg-white border-[#CBD5E1] text-[#0F172A]' : 'bg-[#14161F] border-[#292D3C] text-white'
         }`}
       >
@@ -1164,9 +1164,13 @@ export const AuthScreenModal: React.FC<AuthScreenModalProps> = ({
           </div>
         )}
 
-        <div className="p-5 space-y-4">
+        <div className="flex-1 min-h-0 overflow-y-auto p-5 space-y-4">
           {errorMsg && (
-            <div className="flex items-start gap-2 p-3 rounded-xl border border-rose-500/40 bg-rose-500/10 text-rose-400 text-xs leading-relaxed">
+            <div
+              className={`flex items-start gap-2 p-3 rounded-xl border border-rose-500/40 bg-rose-500/10 text-xs leading-relaxed ${
+                isLight ? 'text-rose-700' : 'text-rose-400'
+              }`}
+            >
               <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
               <div className="space-y-1.5">
                 <div>{errorMsg}</div>
@@ -1488,10 +1492,27 @@ export const AuthScreenModal: React.FC<AuthScreenModalProps> = ({
                   disabled={busy}
                   onClick={async () => {
                     setErrorMsg(null);
+                    setSuccessMsg(null);
                     setBusy(true);
                     try {
-                      await authClient.emailOtp.requestPasswordReset({ email: email.trim() });
+                      const res = await authClient.emailOtp.requestPasswordReset({ email: email.trim() });
+                      if (res?.error) {
+                        setErrorMsg(
+                          formatAuthErrorMessage(
+                            { code: (res.error as any).code, message: res.error.message },
+                            isEn
+                          )
+                        );
+                        return;
+                      }
                       setSuccessMsg(isEn ? 'Resent 6-digit OTP code.' : 'Đã gửi lại mã xác thực 6 chữ số.');
+                    } catch (err) {
+                      setErrorMsg(
+                        formatAuthErrorMessage(
+                          err instanceof Error ? { message: err.message } : {},
+                          isEn
+                        )
+                      );
                     } finally {
                       setBusy(false);
                     }
@@ -1589,12 +1610,20 @@ export const AuthScreenModal: React.FC<AuthScreenModalProps> = ({
                   </div>
                   <div className="mt-1 flex flex-wrap items-center gap-2">
                     {linkedProviders.includes('google') && (
-                      <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-blue-500/15 text-blue-400 text-[10px] font-semibold">
+                      <span
+                        className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-blue-500/15 text-[10px] font-semibold ${
+                          isLight ? 'text-blue-700' : 'text-blue-400'
+                        }`}
+                      >
                         Google
                       </span>
                     )}
                     {(hasCredentialPassword || linkedProviders.includes('credential')) && (
-                      <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#00CAE0]/15 text-[#00CAE0] text-[10px] font-semibold">
+                      <span
+                        className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#00CAE0]/15 text-[10px] font-semibold ${
+                          isLight ? 'text-[#0E7490]' : 'text-[#00CAE0]'
+                        }`}
+                      >
                         Email
                       </span>
                     )}

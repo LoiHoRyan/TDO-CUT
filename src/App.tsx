@@ -159,6 +159,7 @@ import {
   transcribeAudioSmart,
   translateSubtitlesBatch,
   pickCloudSttCredentials,
+  pickAllCloudSttCredentials,
   WHISPER_243_LANGUAGES,
   TTS_VOICE_PRESETS,
   synthesizeCaptionToAudioClip,
@@ -516,6 +517,19 @@ function CapCutCropModal({ clip, onClose, onConfirm }: CapCutCropModalProps) {
   }, [clip]);
 
   useEffect(() => {
+    if (!clip) return;
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') {
+        ev.preventDefault();
+        ev.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [clip, onClose]);
+
+  useEffect(() => {
     if (!dragHandle) return;
     const resolveClientPoint = (ev: MouseEvent | TouchEvent): { x: number; y: number } | null => {
       if ('touches' in ev) {
@@ -713,6 +727,7 @@ function CapCutCropModal({ clip, onClose, onConfirm }: CapCutCropModalProps) {
   return (
     <div
       role="dialog"
+      aria-modal="true"
       aria-label="Cửa sổ Cắt xén Video"
       className="fixed inset-0 z-[110] flex items-center justify-center bg-black/75 backdrop-blur-xs select-none"
     >
@@ -1228,6 +1243,11 @@ export default function App() {
     : null;
 
   const openAuthView = (view: AuthViewMode, focusPassword: boolean = false) => {
+    if (view !== 'verify-otp' && view !== 'forgot-password') {
+      setAuthOtpEmail('');
+      setAuthOtpCode('');
+      setAuthOtpType('');
+    }
     setAuthModalView(view);
     setAuthFocusPassword(focusPassword);
     setAuthUrlError('');
@@ -1237,6 +1257,9 @@ export default function App() {
   const closeAuthView = () => {
     setAuthModalView(null);
     setAuthFocusPassword(false);
+    setAuthOtpEmail('');
+    setAuthOtpCode('');
+    setAuthOtpType('');
     setAuthUrlError('');
     syncAuthUrlPath(null);
   };
@@ -3260,7 +3283,7 @@ export default function App() {
     }
 
     // Always allow Ctrl+Z / Ctrl+Y / Ctrl+Shift+Z to undo/redo technical parameter changes even when a slider, number spinbutton, checkbox, or select dropdown has focus!
-    if (!isTextTypingInput) {
+    if (!isTextTypingInput && !hasModalOpen) {
       if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.code === 'KeyZ') {
         e.preventDefault();
         handleRedo();
@@ -3278,6 +3301,7 @@ export default function App() {
       }
     }
 
+    if (hasModalOpen) return;
     if (tag === 'input' || tag === 'textarea' || tag === 'select' || targetEl?.isContentEditable) return;
 
       if ((e.ctrlKey || e.metaKey) && e.code === 'KeyN') {
@@ -3474,11 +3498,6 @@ export default function App() {
           );
           /* toast removed */
         }
-      } else if (e.code === 'Space') {
-        if (e.repeat) return;
-        e.preventDefault();
-        if (previewMode === 'SOURCE') exitSourcePreview();
-        handleTogglePlay();
       } else if (e.code === 'KeyB' && (e.ctrlKey || e.metaKey) && e.shiftKey) {
         e.preventDefault();
         commitClips((prev) => splitClipAtPlayhead(prev, playheadSec, null));
@@ -4086,6 +4105,7 @@ export default function App() {
     for (let i = 0; i < sortedFiles.length; i++) {
       const file = sortedFiles[i];
       const objectUrl = URL.createObjectURL(file);
+      registerObjectUrl(objectUrl);
       const isAudioInput = e.target === audioInputRef.current;
       const isAudio =
         isAudioInput ||
@@ -4604,6 +4624,7 @@ export default function App() {
         stream.getTracks().forEach((t) => t.stop());
         const blob = new Blob(chunks, { type: 'video/webm' });
         const url = URL.createObjectURL(blob);
+        registerObjectUrl(url);
         const dur = Number(Math.max(2.0, (Date.now() - startTs) / 1000).toFixed(1));
         const name = `ScreenRecord_${new Date().toLocaleTimeString('vi-VN').replace(/:/g, '')}.webm`;
 
@@ -5407,15 +5428,17 @@ export default function App() {
         throw firstError;
       }
 
-      const oldTtsUrls = clips
+      const oldTtsUrls = clipsRef.current
         .filter((c) => c.id.startsWith('tts-aud-') && c.mediaUrl)
         .map((c) => c.mediaUrl);
 
       if (batchTtsAbortRef.current !== abortController) {
+        revokeDetachedBlobUrls(createdAudioClips.map((c) => c.mediaUrl), []);
         return;
       }
 
       if (abortController.signal.aborted) {
+        revokeDetachedBlobUrls(createdAudioClips.map((c) => c.mediaUrl), []);
         showToast('Đã dừng quá trình tạo giọng nói AI.');
         return;
       }
@@ -5423,7 +5446,10 @@ export default function App() {
       if (usedExtraTracks.size > 0) {
         ensureTracksForClips(createdAudioClips);
       }
-      const nextTtsUrls = createdAudioClips.map((c) => c.mediaUrl);
+      const nextTtsUrls = createdAudioClips.map((c) => {
+        registerObjectUrl(c.mediaUrl);
+        return c.mediaUrl;
+      });
       revokeDetachedBlobUrls(oldTtsUrls, nextTtsUrls);
 
       commitClips((prev) => [
@@ -5752,8 +5778,10 @@ export default function App() {
         noteAbort.signal
       );
       if (noteAbort.signal.aborted || singleNoteTtsAbortRef.current !== noteAbort) {
+        if (mediaUrl?.startsWith('blob:')) URL.revokeObjectURL(mediaUrl);
         return;
       }
+      registerObjectUrl(mediaUrl);
 
       const currentClips = clipsRef.current;
       const audioTrackIndices = timelineTracks
@@ -6094,6 +6122,7 @@ export default function App() {
         stream.getTracks().forEach((t) => t.stop());
         const blob = new Blob(chunks, { type: recorder.mimeType || 'audio/webm' });
         const url = URL.createObjectURL(blob);
+        registerObjectUrl(url);
         const dur = Number(Math.max(1.0, (Date.now() - startTs) / 1000).toFixed(2));
         const name = `Voiceover_${new Date().toLocaleTimeString('vi-VN').replace(/:/g, '')}.webm`;
 
@@ -7415,6 +7444,7 @@ export default function App() {
           if (files.length === 0) return;
           const loaded = files.slice(0, 120).map((f, idx) => {
             const url = URL.createObjectURL(f);
+            registerObjectUrl(url);
             const rel = (f as any).webkitRelativePath || f.name;
             const folder = rel.includes('/') ? rel.split('/').slice(-2, -1)[0] : 'Local Pack';
             return {
@@ -7425,7 +7455,22 @@ export default function App() {
               url,
             };
           });
-          setLocalSfxPack((prev) => [...loaded, ...prev].slice(0, 240));
+          setLocalSfxPack((prev) => {
+            const combined = [...loaded, ...prev];
+            const kept = combined.slice(0, 240);
+            const evicted = combined.slice(240);
+            if (evicted.length > 0) {
+              const retainedUrls = [
+                ...kept.map((item) => item.url),
+                ...clipsRef.current.map((c) => c.mediaUrl),
+              ];
+              revokeDetachedBlobUrls(
+                evicted.map((item) => item.url),
+                retainedUrls
+              );
+            }
+            return kept;
+          });
           showToast(`Đã nạp ${loaded.length} tệp âm thanh từ thư mục máy!`);
           e.target.value = '';
         }}
@@ -8164,6 +8209,8 @@ export default function App() {
         <HomeLauncherView
           projects={subProjects}
           activeProjectName={projectName}
+          autoCloudBackup={autoCloudBackup}
+          authUserId={currentAuthUser?.id || null}
           isAuthenticated={Boolean(currentAuthUser)}
           isAdmin={isAdminAccountEmail(currentAuthUser?.email)}
           isSyncingProjects={isCloudSyncingProjects || (isAuthPending && !currentAuthUser)}
@@ -8250,6 +8297,7 @@ export default function App() {
               .then((lateRestored) => {
                 if (!fastResolved && activeProjectIdRef.current === sub.id) {
                   applyHydratedCloudClips(sub.id, lateRestored);
+                  setMissingMediaClips(inspectMissingProjectMedia(lateRestored));
                 }
               })
               .catch(() => undefined);
@@ -8274,7 +8322,10 @@ export default function App() {
             const seenCardKeys = new Set<string>();
             integrity.clips.forEach((c) => {
               if (!c.mediaUrl || c.subtitleText || c.stickerEmoji || c.motifConfig) return;
-              const dedupKey = `${c.name}:${c.mediaKind || ''}`;
+              const dedupKey =
+                c.mediaStorageKey ||
+                c.mediaCardId ||
+                `${c.name}:${c.fileSizeBytes || 0}:${c.mediaKind || ''}`;
               if (seenCardKeys.has(dedupKey)) return;
               seenCardKeys.add(dedupKey);
               restoredCards.push({
@@ -8299,7 +8350,7 @@ export default function App() {
               metadata?: { markers?: TimelineMarker[] };
             }).metadata;
             setMarkers(Array.isArray(subMeta?.markers) ? subMeta.markers : []);
-            const missingMedia = inspectMissingProjectMedia(integrity.clips);
+            const missingMedia = fastResolved ? inspectMissingProjectMedia(integrity.clips) : [];
             setMissingMediaClips(missingMedia);
             setHistoryPast([]);
             setHistoryFuture([]);
@@ -8321,7 +8372,13 @@ export default function App() {
                 : ((sub.aspectRatio as AspectRatioOption) || 'original')
             );
             setActiveView('workstation');
-            if (missingMedia.length > 0) {
+            if (!fastResolved) {
+              showToast(
+                language === 'en'
+                  ? `Opened "${sub.name}" — syncing cloud media in background...`
+                  : `Đã mở "${sub.name}" — đang tải media đồng bộ từ đám mây...`
+              );
+            } else if (missingMedia.length > 0) {
               showToast(
                 language === 'en'
                   ? `Opened "${sub.name}" (${missingMedia.length} large media file(s) need relinking on this device).`
@@ -8376,6 +8433,7 @@ export default function App() {
               setMarkers([]);
               setProjectName('');
             }
+            void refreshStorageStats();
             showToast(
               language === 'en'
                 ? 'Permanently deleted project from database!'
@@ -8397,6 +8455,7 @@ export default function App() {
               setMarkers([]);
               setProjectName('');
             }
+            void refreshStorageStats();
             showToast(
               language === 'en'
                 ? 'Emptied Trash completely!'
@@ -12022,6 +12081,9 @@ export default function App() {
                           </div>
                           {(() => {
                             const activeCloud = pickCloudSttCredentials();
+                            const hasSavedGeminiCred = pickAllCloudSttCredentials().some(
+                              (c) => c.provider === 'gemini'
+                            );
                             if (captionEngineMode === 'local') {
                               return (
                                 <div className="text-[10px] text-[#00CAE0] leading-snug">
@@ -12030,7 +12092,7 @@ export default function App() {
                               );
                             }
                             if (captionEngineMode === 'live') {
-                              return activeCloud && activeCloud.provider === 'gemini' ? (
+                              return hasSavedGeminiCred ? (
                                 <div className="flex items-center justify-between gap-2">
                                   <span className="text-[#00CAE0] leading-snug">
                                     Live WebSocket — không giới hạn lượt ngày.
@@ -17108,6 +17170,9 @@ export default function App() {
       <SystemSettingsModal
         isOpen={isSettingsModalOpen}
         onClose={() => setIsSettingsModalOpen(false)}
+        onCacheCleared={() => {
+          void refreshStorageStats();
+        }}
         isAuthenticated={Boolean(currentAuthUser)}
         isAdmin={isAdminAccountEmail(currentAuthUser?.email)}
         onRequireAuth={() => openAuthView('login')}

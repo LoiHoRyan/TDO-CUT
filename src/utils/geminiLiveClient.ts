@@ -489,7 +489,15 @@ export async function runGeminiLiveTurn(opts: {
         }
         if (parsed.inputTranscriptionDelta) {
           inTxBuffer += parsed.inputTranscriptionDelta;
-          clearGraceTimer();
+          if (graceTimer !== null) {
+            clearGraceTimer();
+            graceTimer = setTimeout(() => {
+              const best = collectBestText();
+              if (best) {
+                finish({ ok: true, text: best, model: opts.model });
+              }
+            }, 900);
+          }
         }
         if (parsed.setupComplete) {
           void sendUserInput();
@@ -608,11 +616,12 @@ export async function runGeminiLiveWithCascade(opts: {
     if (attempt.ok && attempt.text) {
       return attempt;
     }
-    // Retry the exact same model with the alternate modality on non-404/non-auth rejection before falling back to lower models
-    const isHardMissingOrAuth = /not\s*found|unknown model|404|invalid.*api[_ ]?key|unauthorized|permission/i.test(
+    // Retry the exact same model with the alternate modality on non-404/non-auth/non-timeout rejection before falling back to lower models
+    const isHardOrTimeout = /not\s*found|unknown model|404|invalid.*api[_ ]?key|unauthorized|permission|quá thời gian|timeout|cancelled/i.test(
       attempt.error || ''
     );
-    if (!isHardMissingOrAuth) {
+    let latestErr = attempt.error;
+    if (!isHardOrTimeout) {
       const altModality: Array<'TEXT' | 'AUDIO'> = prefersAudio ? ['TEXT'] : ['AUDIO'];
       const altAttempt = await runGeminiLiveTurn({
         apiKey: cleanKey,
@@ -629,8 +638,9 @@ export async function runGeminiLiveWithCascade(opts: {
       if (altAttempt.ok && altAttempt.text) {
         return altAttempt;
       }
+      if (altAttempt.error) latestErr = altAttempt.error;
     }
-    if (attempt.error) lastError = `${candidate}: ${attempt.error}`;
+    if (latestErr) lastError = `${candidate}: ${latestErr}`;
   }
 
   return { ok: false, text: '', model: candidates[0] || GEMINI_LIVE_MODELS[0], error: lastError };

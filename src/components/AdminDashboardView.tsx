@@ -51,10 +51,12 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   const [resetTarget, setResetTarget] = useState<AdminUserItem | null>(null);
   const [resetPasswordInput, setResetPasswordInput] = useState('');
   const [resetBusy, setResetBusy] = useState(false);
+  const [resetModalError, setResetModalError] = useState<string | null>(null);
 
   // Delete confirmation state
   const [deleteTarget, setDeleteTarget] = useState<AdminUserItem | null>(null);
   const [deleteBusy, setDeleteBusy] = useState(false);
+  const [deleteModalError, setDeleteModalError] = useState<string | null>(null);
   const [purgeBusy, setPurgeBusy] = useState(false);
 
   const loadDashboard = async () => {
@@ -89,16 +91,20 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   const handleConfirmResetPassword = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!resetTarget) return;
-    if (resetPasswordInput.length < 8) {
-      setErrorMsg(isEn ? 'New password must be at least 8 characters.' : 'Mật khẩu mới phải có ít nhất 8 ký tự.');
+    if (resetPasswordInput.length < 8 || resetPasswordInput.length > 128) {
+      setResetModalError(
+        isEn
+          ? 'New password must be between 8 and 128 characters.'
+          : 'Mật khẩu mới phải từ 8 đến 128 ký tự.'
+      );
       return;
     }
     setResetBusy(true);
-    setErrorMsg(null);
+    setResetModalError(null);
     const res = await adminResetUserPassword(resetTarget.id, resetPasswordInput);
     setResetBusy(false);
     if (!res.ok) {
-      setErrorMsg(res.error || (isEn ? 'Failed to reset password.' : 'Đặt lại mật khẩu thất bại.'));
+      setResetModalError(res.error || (isEn ? 'Failed to reset password.' : 'Đặt lại mật khẩu thất bại.'));
       return;
     }
     onToast?.(
@@ -108,17 +114,18 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
     );
     setResetTarget(null);
     setResetPasswordInput('');
+    setResetModalError(null);
     await loadDashboard();
   };
 
   const handleConfirmDeleteUser = async () => {
     if (!deleteTarget) return;
     setDeleteBusy(true);
-    setErrorMsg(null);
+    setDeleteModalError(null);
     const res = await adminDeleteUser(deleteTarget.id);
     setDeleteBusy(false);
     if (!res.ok) {
-      setErrorMsg(res.error || (isEn ? 'Failed to delete user.' : 'Xóa tài khoản thất bại.'));
+      setDeleteModalError(res.error || (isEn ? 'Failed to delete user.' : 'Xóa tài khoản thất bại.'));
       return;
     }
     onToast?.(
@@ -127,6 +134,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
         : `Đã xóa sạch tài khoản ${deleteTarget.email} và dữ liệu liên quan.`
     );
     setDeleteTarget(null);
+    setDeleteModalError(null);
     await loadDashboard();
   };
 
@@ -212,7 +220,11 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
         </div>
 
         {errorMsg && (
-          <div className="p-3 rounded-xl border border-rose-500/40 bg-rose-500/10 text-rose-400 text-xs flex items-center gap-2">
+          <div
+            className={`p-3 rounded-xl border border-rose-500/40 bg-rose-500/10 text-xs flex items-center gap-2 ${
+              isLight ? 'text-rose-700' : 'text-rose-400'
+            }`}
+          >
             <AlertCircle className="w-4 h-4 shrink-0" />
             <span>{errorMsg}</span>
           </div>
@@ -225,7 +237,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
               isLight ? 'bg-white border-[#CBD5E1]' : 'bg-[#151822] border-[#272B3A]'
             }`}
           >
-            <div className="flex items-center justify-between text-xs font-semibold text-[#9CA3AF]">
+            <div className={`flex items-center justify-between text-xs font-semibold ${isLight ? 'text-[#475569]' : 'text-[#9CA3AF]'}`}>
               <span>{isEn ? 'Total Users' : 'Tổng số người dùng'}</span>
               <Users className="w-4 h-4 text-[#00CAE0]" />
             </div>
@@ -240,16 +252,16 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
               isLight ? 'bg-white border-[#CBD5E1]' : 'bg-[#151822] border-[#272B3A]'
             }`}
           >
-            <div className="flex items-center justify-between text-xs font-semibold text-[#9CA3AF]">
+            <div className={`flex items-center justify-between text-xs font-semibold ${isLight ? 'text-[#475569]' : 'text-[#9CA3AF]'}`}>
               <span>{isEn ? 'Google vs Email Users' : 'Đăng nhập Google vs Email'}</span>
               <ShieldCheck className="w-4 h-4 text-[#00CAE0]" />
             </div>
             <div className="mt-2 flex items-baseline gap-3 font-mono">
-              <span className="text-2xl font-extrabold text-blue-400">{stats.googleUsers}</span>
-              <span className="text-xs text-[#9CA3AF]">Google</span>
+              <span className={`text-2xl font-extrabold ${isLight ? 'text-blue-600' : 'text-blue-400'}`}>{stats.googleUsers}</span>
+              <span className={`text-xs ${isLight ? 'text-[#475569]' : 'text-[#9CA3AF]'}`}>Google</span>
               <span className="text-[#64748B]">/</span>
-              <span className="text-2xl font-extrabold text-[#00CAE0]">{stats.emailUsers}</span>
-              <span className="text-xs text-[#9CA3AF]">Email</span>
+              <span className={`text-2xl font-extrabold ${isLight ? 'text-[#0E7490]' : 'text-[#00CAE0]'}`}>{stats.emailUsers}</span>
+              <span className={`text-xs ${isLight ? 'text-[#475569]' : 'text-[#9CA3AF]'}`}>Email</span>
             </div>
             <div className={`mt-1 text-[11px] ${isLight ? 'text-[#64748B]' : 'text-[#9CA3AF]'}`}>
               {isEn ? 'Accounts linked across providers' : 'Phân bố phương thức xác thực'}
@@ -261,7 +273,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
               isLight ? 'bg-white border-[#CBD5E1]' : 'bg-[#151822] border-[#272B3A]'
             }`}
           >
-            <div className="flex items-center justify-between text-xs font-semibold text-[#9CA3AF]">
+            <div className={`flex items-center justify-between text-xs font-semibold ${isLight ? 'text-[#475569]' : 'text-[#9CA3AF]'}`}>
               <span>{isEn ? 'Active Projects (projects)' : 'Dự án đang hoạt động (projects)'}</span>
               <FolderKanban className="w-4 h-4 text-[#00CAE0]" />
             </div>
@@ -272,7 +284,9 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                   type="button"
                   disabled={purgeBusy}
                   onClick={handlePurgeStaleProjects}
-                  className="px-2.5 py-1 rounded-lg bg-[#00CAE0]/15 hover:bg-[#00CAE0]/25 border border-[#00CAE0]/40 text-[#00CAE0] text-[10.5px] font-bold flex items-center gap-1 cursor-pointer disabled:opacity-60"
+                  className={`px-2.5 py-1 rounded-lg bg-[#00CAE0]/15 hover:bg-[#00CAE0]/25 border border-[#00CAE0]/40 text-[10.5px] font-bold flex items-center gap-1 cursor-pointer disabled:opacity-60 ${
+                    isLight ? 'text-[#0E7490]' : 'text-[#00CAE0]'
+                  }`}
                 >
                   {purgeBusy ? <Loader2 className="w-3 h-3 animate-spin" /> : <Trash2 className="w-3 h-3" />}
                   <span>{isEn ? `Clean ${staleProjectsCount} stale` : `Dọn ${staleProjectsCount} rác/cũ`}</span>
@@ -322,12 +336,12 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
           </div>
 
           {loading ? (
-            <div className="p-10 flex items-center justify-center gap-2 text-xs text-[#9CA3AF]">
+            <div className={`p-10 flex items-center justify-center gap-2 text-xs ${isLight ? 'text-[#475569]' : 'text-[#9CA3AF]'}`}>
               <Loader2 className="w-4 h-4 animate-spin text-[#00CAE0]" />
               <span>{isEn ? 'Loading Neon DB records...' : 'Đang tải danh sách từ Neon DB...'}</span>
             </div>
           ) : filteredUsers.length === 0 ? (
-            <div className="p-10 text-center text-xs text-[#9CA3AF]">
+            <div className={`p-10 text-center text-xs ${isLight ? 'text-[#475569]' : 'text-[#9CA3AF]'}`}>
               {isEn ? 'No matching users found.' : 'Không tìm thấy người dùng phù hợp.'}
             </div>
           ) : (
@@ -376,12 +390,20 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                         <td className="py-3 px-4">
                           <div className="flex flex-wrap gap-1">
                             {u.providers.includes('google') && (
-                              <span className="px-2 py-0.5 rounded-full bg-blue-500/15 text-blue-400 font-semibold text-[10.5px]">
+                              <span
+                                className={`px-2 py-0.5 rounded-full bg-blue-500/15 font-semibold text-[10.5px] ${
+                                  isLight ? 'text-blue-700' : 'text-blue-400'
+                                }`}
+                              >
                                 Google
                               </span>
                             )}
                             {(u.hasPassword || u.providers.includes('credential') || u.providers.length === 0) && (
-                              <span className="px-2 py-0.5 rounded-full bg-[#00CAE0]/15 text-[#00CAE0] font-semibold text-[10.5px]">
+                              <span
+                                className={`px-2 py-0.5 rounded-full bg-[#00CAE0]/15 font-semibold text-[10.5px] ${
+                                  isLight ? 'text-[#0E7490]' : 'text-[#00CAE0]'
+                                }`}
+                              >
                                 Email
                               </span>
                             )}
@@ -420,6 +442,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                               onClick={() => {
                                 setResetTarget(u);
                                 setResetPasswordInput('');
+                                setResetModalError(null);
                               }}
                               className={`px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold flex items-center gap-1 cursor-pointer transition-colors ${
                                 isLight
@@ -433,9 +456,14 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                             <button
                               type="button"
                               disabled={isSelfAdmin}
-                              onClick={() => setDeleteTarget(u)}
+                              onClick={() => {
+                                setDeleteTarget(u);
+                                setDeleteModalError(null);
+                              }}
                               title={isSelfAdmin ? 'Không thể tự xóa tài khoản quản trị đang dùng' : undefined}
-                              className="px-2.5 py-1.5 rounded-lg border border-rose-500/40 bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 text-[11px] font-semibold flex items-center gap-1 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                              className={`px-2.5 py-1.5 rounded-lg border border-rose-500/40 bg-rose-500/10 hover:bg-rose-500/20 text-[11px] font-semibold flex items-center gap-1 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+                                isLight ? 'text-rose-700' : 'text-rose-400'
+                              }`}
                             >
                               <Trash2 className="w-3 h-3" />
                               <span>{isEn ? 'Delete' : 'Xóa'}</span>
@@ -478,14 +506,25 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
             <p className={`text-xs ${isLight ? 'text-[#475569]' : 'text-[#9CA3AF]'}`}>
               {resetTarget.name} ({resetTarget.email})
             </p>
+            {resetModalError && (
+              <div
+                className={`p-2.5 rounded-lg border border-rose-500/40 bg-rose-500/10 text-xs flex items-center gap-2 ${
+                  isLight ? 'text-rose-700' : 'text-rose-400'
+                }`}
+              >
+                <AlertCircle className="w-4 h-4 shrink-0" />
+                <span>{resetModalError}</span>
+              </div>
+            )}
             <form onSubmit={handleConfirmResetPassword} className="space-y-3">
               <input
                 type="text"
                 required
                 minLength={8}
+                maxLength={128}
                 value={resetPasswordInput}
                 onChange={(e) => setResetPasswordInput(e.target.value)}
-                placeholder={isEn ? 'Enter new password (min 8 chars)' : 'Nhập mật khẩu mới (tối thiểu 8 ký tự)'}
+                placeholder={isEn ? 'Enter new password (8–128 chars)' : 'Nhập mật khẩu mới (8–128 ký tự)'}
                 className={`w-full px-3 py-2 rounded-lg border text-xs outline-none ${
                   isLight
                     ? 'bg-white border-[#CBD5E1] focus:border-[#00CAE0] text-[#0F172A]'
@@ -527,10 +566,20 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
               isLight ? 'bg-white border-[#CBD5E1] text-[#0F172A]' : 'bg-[#151822] border-[#2A2E3D] text-white'
             }`}
           >
-            <h3 className="text-sm font-bold text-rose-400 flex items-center gap-2">
+            <h3 className={`text-sm font-bold flex items-center gap-2 ${isLight ? 'text-rose-700' : 'text-rose-400'}`}>
               <Trash2 className="w-4 h-4" />
               <span>{isEn ? 'Confirm Delete Account' : 'Xác nhận xóa tài khoản'}</span>
             </h3>
+            {deleteModalError && (
+              <div
+                className={`p-2.5 rounded-lg border border-rose-500/40 bg-rose-500/10 text-xs flex items-center gap-2 ${
+                  isLight ? 'text-rose-700' : 'text-rose-400'
+                }`}
+              >
+                <AlertCircle className="w-4 h-4 shrink-0" />
+                <span>{deleteModalError}</span>
+              </div>
+            )}
             <p className={`text-xs leading-relaxed ${isLight ? 'text-[#475569]' : 'text-[#CBD5E1]'}`}>
               {isEn
                 ? `Delete ${deleteTarget.email} and all ${deleteTarget.projectCount} projects from Neon PostgreSQL? This action cannot be undone.`

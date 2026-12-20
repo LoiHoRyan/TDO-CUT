@@ -1974,8 +1974,11 @@ async function fetchGeminiGenerateContentWithCascade(options: {
           const errText = `${modelId}: ${msg}`;
           if (!primaryError) primaryError = errText;
           lastError = errText;
-          if (resp.status === 404) saw404 = true;
-          if (resp.status === 404 || resp.status === 429 || resp.status === 503) {
+          if (resp.status === 404 || (resp.status === 400 && /model.*not\s*(found|supported)|unknown model|invalid model/i.test(msg))) {
+            saw404 = true;
+            continue;
+          }
+          if (resp.status === 429 || resp.status === 503) {
             continue;
           }
           throw new Error(primaryError || lastError);
@@ -2330,7 +2333,11 @@ export async function transcribeAudioSmart(
 ): Promise<{ segments: TranscribedSubtitleSegment[]; engineUsed: string; cloudError?: string }> {
   const { language = 'auto', engineMode = 'auto', bilingual = false, translateToLang, signal, onProgress } = options;
   if (signal?.aborted) throw new Error('CANCELLED_BY_USER');
-  const allCreds = engineMode !== 'local' ? pickAllCloudSttCredentials() : [];
+  const rawAllCreds = engineMode !== 'local' ? pickAllCloudSttCredentials() : [];
+  const allCreds =
+    engineMode === 'live'
+      ? rawAllCreds.filter((c) => c.provider === 'gemini')
+      : rawAllCreds;
   const creds = allCreds[0] ?? null;
   let cloudError: string | undefined;
 
@@ -2867,12 +2874,15 @@ export async function transcribeAudioWithWhisper(
     );
     await new Promise((r) => setTimeout(r, 0));
 
+    if (signal?.aborted) throw new Error('CANCELLED_BY_USER');
     const runWithTimeout = async (
       fn: any,
       timeoutMs: number,
       timeoutLabel: string
     ) => {
+      if (signal?.aborted) throw new Error('CANCELLED_BY_USER');
       let timerId: ReturnType<typeof setTimeout> | undefined;
+      let onAbort: (() => void) | undefined;
       try {
         return await Promise.race([
           fn(slice, {
@@ -2884,14 +2894,20 @@ export async function transcribeAudioWithWhisper(
           }),
           new Promise((_, reject) => {
             timerId = setTimeout(() => reject(new Error(timeoutLabel)), timeoutMs);
+            if (signal) {
+              onAbort = () => reject(new Error('CANCELLED_BY_USER'));
+              signal.addEventListener('abort', onAbort, { once: true });
+            }
           }),
         ]);
       } finally {
         if (timerId !== undefined) clearTimeout(timerId);
+        if (signal && onAbort) signal.removeEventListener('abort', onAbort);
       }
     };
 
     const loadWasmFallbackModel = async (fallbackModelId: string) => {
+      if (signal?.aborted) throw new Error('CANCELLED_BY_USER');
       targetModelId = fallbackModelId;
       cachedModelId = fallbackModelId;
       activeDevice = 'wasm';
@@ -2903,6 +2919,7 @@ export async function transcribeAudioWithWhisper(
         }
       );
       transcriber = await cachedPipelinePromise;
+      if (signal?.aborted) throw new Error('CANCELLED_BY_USER');
       return transcriber;
     };
 
@@ -2914,6 +2931,9 @@ export async function transcribeAudioWithWhisper(
     try {
       result = await runWithTimeout(transcriber, primaryTimeoutMs, 'Chunk timeout');
     } catch (firstErr) {
+      if (signal?.aborted || (firstErr instanceof Error && firstErr.message === 'CANCELLED_BY_USER')) {
+        throw new Error('CANCELLED_BY_USER');
+      }
       lastSliceError = firstErr;
       try {
         if (activeDevice === 'webgpu') {
@@ -2928,12 +2948,18 @@ export async function transcribeAudioWithWhisper(
           result = await runWithTimeout(transcriber, 75000, 'WASM fallback chunk timeout');
         }
       } catch (secondErr) {
+        if (signal?.aborted || (secondErr instanceof Error && secondErr.message === 'CANCELLED_BY_USER')) {
+          throw new Error('CANCELLED_BY_USER');
+        }
         lastSliceError = secondErr;
         if (targetModelId !== 'Xenova/whisper-tiny') {
           try {
             await loadWasmFallbackModel('Xenova/whisper-tiny');
             result = await runWithTimeout(transcriber, 75000, 'WASM tiny chunk timeout');
           } catch (thirdErr) {
+            if (signal?.aborted || (thirdErr instanceof Error && thirdErr.message === 'CANCELLED_BY_USER')) {
+              throw new Error('CANCELLED_BY_USER');
+            }
             lastSliceError = thirdErr;
             continue;
           }

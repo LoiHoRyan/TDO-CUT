@@ -2,6 +2,7 @@ import { applyApiCors, handleApiError, readJsonBody, sendJson, type VercelReques
 import { isAdminOwnerEmail, resolveAuthSessionFromRequest } from '../src/server/auth.js';
 import {
   getAllProjectsFromDb,
+  getProjectByIdFromDb,
   resolveDatabaseConnectionInfo,
   upsertProjectToDb,
   upsertWorkspaceUserInDb,
@@ -39,12 +40,19 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
         sendJson(res, 403, { ok: false, error: 'Forbidden: Admin access restricted' });
         return;
       }
+      const isAdmin = isAdminOwnerEmail(authSession.user.email);
       const rawWs =
         req.query?.workspaceId ??
         urlObj.searchParams.get('workspaceId') ??
         (Array.isArray(headerWs) ? headerWs[0] : headerWs);
-      const workspaceId = typeof rawWs === 'string' ? rawWs.trim() : undefined;
-      if (workspaceId) {
+      const requestedWs = typeof rawWs === 'string' ? rawWs.trim() : '';
+      const accountWsId = `acct_${authUserId}`;
+      const workspaceId = includeAll
+        ? requestedWs || undefined
+        : isAdmin
+        ? requestedWs || undefined
+        : accountWsId;
+      if (workspaceId && (isAdmin || workspaceId === accountWsId)) {
         void upsertWorkspaceUserInDb({
           id: workspaceId,
           displayName: authSession.user.name,
@@ -81,17 +89,27 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
         return;
       }
       const authUserId = authSession.user.id;
+      const isAdmin = isAdminOwnerEmail(authSession.user.email);
+      const existing = await getProjectByIdFromDb(String(project.id));
+      if (existing) {
+        const existingOwner = (existing.userId || existing.metadata?.userId || '').trim();
+        if (!isAdmin && existingOwner && existingOwner !== authUserId) {
+          sendJson(res, 403, { ok: false, error: 'Forbidden: Project belongs to another account' });
+          return;
+        }
+      }
+      const accountWsId = `acct_${authUserId}`;
       const headerWs = req.headers?.['x-tdocut-workspace'];
       const headerWsStr = typeof (Array.isArray(headerWs) ? headerWs[0] : headerWs) === 'string'
         ? String(Array.isArray(headerWs) ? headerWs[0] : headerWs).trim()
         : '';
-      if (headerWsStr && (!project.metadata || !project.metadata.workspaceId)) {
-        project.metadata = { ...(project.metadata || {}), workspaceId: headerWsStr };
-      }
+      const resolvedWs = isAdmin ? project.metadata?.workspaceId || headerWsStr || accountWsId : accountWsId;
+      project.metadata = { ...(project.metadata || {}), workspaceId: resolvedWs, userId: authUserId };
       const version = await upsertProjectToDb(project, authUserId);
       sendJson(res, 200, {
         ok: true,
         version,
+        updatedAt: project.updatedAt || new Date().toISOString(),
         message: 'Project saved to PostgreSQL successfully',
         engine: 'postgresql',
       });

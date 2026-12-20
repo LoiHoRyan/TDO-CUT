@@ -116,8 +116,7 @@ export function formatAuthErrorMessage(err: any, isEn: boolean): string {
   if (
     code === 'PROVIDER_NOT_FOUND' ||
     lower.includes('provider not found') ||
-    lower.includes('social provider') ||
-    lower.includes('google')
+    /social provider.*not\s*(configured|enabled|found)/i.test(msg)
   ) {
     return isEn
       ? 'Google OAuth is not configured on the server yet (missing GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET).'

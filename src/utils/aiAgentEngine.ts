@@ -784,8 +784,8 @@ export function executeTimelineToolCall(
         ...(typeof args.brightness === 'number' ? { brightness: clampAdj(args.brightness) } : {}),
         ...(typeof args.contrast === 'number' ? { contrast: clampAdj(args.contrast) } : {}),
         ...(typeof args.saturation === 'number' ? { saturation: clampAdj(args.saturation) } : {}),
-        ...(typeof args.temperature === 'number' ? { temperature: clampAdj(args.temperature) } : {}),
-        ...(typeof args.sharpness === 'number' ? { sharpness: clampAdj(args.sharpness, 0, 100) } : {}),
+        ...(typeof args.temperature === 'number' ? { warmth: clampAdj(args.temperature) } : {}),
+        ...(typeof args.sharpness === 'number' ? { sharpen: clampAdj(args.sharpness, 0, 100) } : {}),
         ...(typeof args.vignette === 'number' ? { vignette: clampAdj(args.vignette, 0, 100) } : {}),
         ...(args.filterPreset ? { filterPreset: args.filterPreset as FilterPresetType } : {}),
       };
@@ -797,12 +797,16 @@ export function executeTimelineToolCall(
     const targetIds = resolveTargetClipIds(clips, args);
     if (targetIds.size === 0) return { clips, tacks, log: 'set_background_removal skipped (no clip)' };
     const enabled = args.enabled !== false;
+    const isGreenScreen = args.mode === 'green_screen';
     const next = clips.map((c) =>
       targetIds.has(c.id)
         ? {
             ...c,
-            removeBg: enabled,
-            ...(enabled ? { bgRemovalMode: (args.mode === 'green_screen' ? 'green_screen' : 'smart') as any } : {}),
+            ...(enabled
+              ? isGreenScreen
+                ? { removeBg: true, autoCutout: false }
+                : { autoCutout: true, removeBg: false }
+              : { removeBg: false, autoCutout: false }),
           }
         : c
     );
@@ -1904,7 +1908,7 @@ Current timeline: ${buildTimelineSummaryForPrompt(clips, tacks)}${recentContext 
         const localPlan = planTimelineEditsOffline(prompt, clips, playheadSec);
         if (localPlan.toolCalls.length > 0) {
           finalCalls = localPlan.toolCalls;
-          finalReply = parsed.replyText && finalCalls.length === 0 ? parsed.replyText : localPlan.replyText;
+          finalReply = parsed.replyText || localPlan.replyText;
         }
       }
     }
@@ -2371,7 +2375,7 @@ async function translateViaConnectedLlm(
           const text = extractGeminiNonThoughtText(data)
             .trim()
             .replace(/^["']|["']$/g, '');
-          if (resp.ok && text) return text;
+          if (resp.ok && text && !/[^\x00-\x7F]/.test(text)) return text;
           if (isAuthOrKeyError(resp.status, data?.error?.message || '')) break;
         } catch {
           // Try next model
@@ -2402,7 +2406,7 @@ async function translateViaConnectedLlm(
         const text = String(dj?.choices?.[0]?.message?.content || '')
           .trim()
           .replace(/^["']|["']$/g, '');
-        if (resp.ok && text) return text;
+        if (resp.ok && text && !/[^\x00-\x7F]/.test(text)) return text;
       } catch {
         // Try next provider
       }
@@ -2668,6 +2672,7 @@ export async function generateAiImage(options: {
     const key = (vault.keys?.[p] || '').trim();
     lastFailedProvider = p.toUpperCase();
     let skipDirectOnAuthError = false;
+    let providerQuotaBlocked = false;
 
     if (typeof window !== 'undefined') {
       try {
@@ -2697,7 +2702,8 @@ export async function generateAiImage(options: {
         }
         const proxyErr = j?.error || (resp.status >= 400 && resp.status !== 404 ? `HTTP ${resp.status}` : '');
         if (proxyErr) cloudNote = proxyErr;
-        if (resp.status === 429 || resp.status === 404 || /quota|limit:\s*0|billing/i.test(proxyErr)) {
+        if (resp.status === 429 || /quota|limit:\s*0|billing/i.test(proxyErr)) {
+          providerQuotaBlocked = true;
           quotaOrTierBlocked = true;
         }
         if (isAuthOrKeyError(resp.status, proxyErr)) {
@@ -2709,7 +2715,7 @@ export async function generateAiImage(options: {
       }
     }
 
-    if (skipDirectOnAuthError || (p === 'gemini' && quotaOrTierBlocked)) continue;
+    if (skipDirectOnAuthError || (p === 'gemini' && providerQuotaBlocked)) continue;
 
     if (p === 'gemini') {
       const configuredGeminiModel = String(vault.models?.gemini || '').trim();

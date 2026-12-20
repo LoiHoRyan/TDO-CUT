@@ -66,6 +66,7 @@ import {
   computeActiveTimelineDurationSec,
   isAudioTimelineClip,
   isImageMediaClip,
+  shuffleVideoClipsInRange,
   AppLanguage,
 } from '../utils/timelineEngine';
 import {
@@ -1502,14 +1503,34 @@ interface RenderedOverlaySprite {
   frameCount: number;
 }
 
+function resolveExportActiveClipAtTime(
+  seqClips: TimelineClip[],
+  t: number
+): { activeIdx: number; activeClip: TimelineClip | null; prevClip?: TimelineClip } {
+  const idx = seqClips.findIndex(
+    (c) => t >= c.startTime && t < c.startTime + c.duration
+  );
+  const lastClip = seqClips[seqClips.length - 1];
+  const activeClip =
+    idx >= 0
+      ? seqClips[idx]
+      : lastClip && t >= lastClip.startTime && t <= lastClip.startTime + lastClip.duration + 0.05
+      ? lastClip
+      : null;
+  const resolvedIdx = idx >= 0 ? idx : activeClip ? seqClips.length - 1 : -1;
+  const prevClip = resolvedIdx > 0 ? seqClips[resolvedIdx - 1] : undefined;
+  return { activeIdx: resolvedIdx, activeClip, prevClip };
+}
+
 async function renderOverlayClipToSpriteData(
   itemClip: TimelineClip,
   w: number,
-  h: number
+  h: number,
+  bakeOpacity: boolean = true
 ): Promise<RenderedOverlaySprite | null> {
   if (typeof document === 'undefined') return null;
 
-  const dpiScale = Math.max(0.5, w / 960);
+  const dpiScale = Math.max(0.5, Math.max(w, h) / 1920);
   const isStickerOnly = Boolean(itemClip.stickerEmoji && !itemClip.subtitleText);
   const itemPosX = itemClip.posX ?? 0;
   const itemPosY = itemClip.posY ?? 0;
@@ -1528,7 +1549,7 @@ async function renderOverlayClipToSpriteData(
   const absScaleX = Math.max(0.15, Math.abs(scaleXFactor));
   const absScaleY = Math.max(0.15, Math.abs(scaleYFactor));
   const rotDeg = itemClip.rotation ?? 0;
-  const itemAlpha = Math.max(0, Math.min(1, (itemClip.opacity ?? 100) / 100));
+  const itemAlpha = bakeOpacity ? Math.max(0, Math.min(1, (itemClip.opacity ?? 100) / 100)) : 1;
 
   if (isStickerOnly && itemClip.stickerEmoji) {
     const emojiSize = Math.max(38, Math.round(((itemClip.fontSize || 64) / 450) * h));
@@ -1751,7 +1772,7 @@ async function renderOverlayClipToSpriteData(
 
   // Cropped multi-line adaptive Subtitle / Text overlay bounded by active aspect ratio
   const text = itemClip.subtitleText || itemClip.name;
-  const fontSize = Math.max(16, Math.round(((itemClip.fontSize ?? 28) / 540) * h));
+  const fontSize = Math.max(14, Math.round(((itemClip.fontSize ?? 28) / 450) * h));
   const maxSafeTextW = Math.max(160, Math.round(w * 0.82));
 
   // Multi-line auto-wrap helper for text overlays
@@ -1842,8 +1863,9 @@ async function renderOverlayClipToSpriteData(
   const padY = effectiveFontSize * 0.5 + curveExtraPad;
   const rawBoxW = (maxLineW + padX * 2) * absScaleX + 28 * dpiScale;
   const rawBoxH = (totalTextH + padY * 2) * absScaleY + 28 * dpiScale;
-  const frameWidth = Math.min(w, Math.max(64, Math.ceil(rawBoxW / 2) * 2));
-  const frameHeight = Math.min(h, Math.max(40, Math.ceil(rawBoxH / 2) * 2));
+  const rotDiagPad = rotDeg ? Math.hypot(rawBoxW, rawBoxH) : 0;
+  const frameWidth = Math.min(w, Math.max(64, Math.ceil(Math.max(rawBoxW, rotDiagPad) / 2) * 2));
+  const frameHeight = Math.min(h, Math.max(40, Math.ceil(Math.max(rawBoxH, rotDiagPad) / 2) * 2));
   const boxX = Math.max(0, Math.min(w - frameWidth, Math.round(tx - frameWidth / 2)));
   const boxY = Math.max(0, Math.min(h - frameHeight, Math.round(ty - frameHeight / 2)));
 
@@ -2984,7 +3006,6 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
           isAudioTimelineClip(c) ||
           (!trackHidden[c.trackIndex] &&
             c.trackIndex >= 3 &&
-            c.trackIndex !== 4 &&
             !c.subtitleText &&
             !c.stickerEmoji &&
             !isImageMediaClip(c) &&
@@ -3186,12 +3207,22 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
 
     if (serverFfmpegAvailable && v1WithMedia.length > 0 && format !== 'gif') {
       try {
+        let path2VariantClips = [...clips];
         for (let vIdx = 1; vIdx <= totalVariants; vIdx++) {
           if (abortExportRef.current) break;
-          if (vIdx > 1 && onShuffleBeforeVariantExport) {
-            onShuffleBeforeVariantExport();
-            await new Promise((r) => setTimeout(r, 60));
+          if (vIdx > 1) {
+            const curSeqLen = collectSequentialExportVideoClips(path2VariantClips).length;
+            path2VariantClips = shuffleVideoClipsInRange(
+              path2VariantClips,
+              1,
+              Math.max(1, curSeqLen),
+              Math.random
+            );
+            onShuffleBeforeVariantExport?.();
           }
+          const path2V1Clips = collectSequentialExportVideoClips(path2VariantClips).filter((c) =>
+            Boolean(c.mediaUrl)
+          );
 
           setProgress(10);
 
@@ -3228,7 +3259,7 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
 
           const videoSegmentsMeta: any[] = [];
           let exactOutDurationSec = 0;
-          for (const vClip of v1WithMedia) {
+          for (const vClip of path2V1Clips) {
             if (abortExportRef.current) break;
             if (!vClip.mediaUrl) continue;
             const mIdx = await registerMediaUrl(vClip.mediaUrl, vClip.name);
@@ -3260,17 +3291,17 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
             exactOutDurationSec += vClip.duration;
           }
 
-          const v1IdSet = new Set(v1WithMedia.map((c) => c.id));
+          const v1IdSet = new Set(path2V1Clips.map((c) => c.id));
           const audioSegmentsMeta: any[] = [];
           const activeAudioClips = clips.filter(
             (c) =>
               !c.disabled &&
+              !trackMuted[c.trackIndex] &&
               Boolean(c.mediaUrl) &&
               !v1IdSet.has(c.id) &&
               (c.trackIndex === 1 ||
                 isAudioTimelineClip(c) ||
                 (c.trackIndex >= 3 &&
-                  c.trackIndex !== 4 &&
                   !c.subtitleText &&
                   !c.stickerEmoji &&
                   !isImageMediaClip(c) &&
@@ -3300,6 +3331,7 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
           const overlayClips = clips.filter(
             (c) =>
               !c.disabled &&
+              !trackHidden[c.trackIndex] &&
               (Boolean(c.subtitleText) || Boolean(c.stickerEmoji))
           );
           await ensureStudioFontsLoaded(
@@ -3771,12 +3803,12 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
       const activeAudioClips = clips.filter(
         (c) =>
           !c.disabled &&
+          !trackMuted[c.trackIndex] &&
           Boolean(c.mediaUrl) &&
           !v1IdSet.has(c.id) &&
           (c.trackIndex === 1 ||
             isAudioTimelineClip(c) ||
             (c.trackIndex >= 3 &&
-              c.trackIndex !== 4 &&
               !c.subtitleText &&
               !c.stickerEmoji &&
               !isImageMediaClip(c) &&
@@ -3846,7 +3878,8 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
         const sprite = await renderOverlayClipToSpriteData(
           ovClip,
           renderExportW,
-          renderExportH
+          renderExportH,
+          false
         );
         if (sprite) {
           const img = await new Promise<HTMLImageElement | null>((resolve) => {
@@ -3871,6 +3904,9 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
 
       setProgress(18);
 
+      let activeVariantClipsForDraw = clips;
+      let activeVariantV1ForDraw = activeV1Clips;
+
       const drawCompositeExportFrame = (timelineSec: number, frameIdx: number) => {
         if (!expCtx) return;
         const w = exportCanvas.width;
@@ -3883,7 +3919,7 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
         expCtx.fillRect(0, 0, w, h);
 
         // Find active Track 3+ Effect, Filter, and Adjustment layers at timelineSec (honoring per-track hidden)
-        const overlayEffectClip = clips.find(
+        const overlayEffectClip = activeVariantClipsForDraw.find(
           (c) =>
             !c.disabled &&
             !trackHidden[c.trackIndex] &&
@@ -3893,7 +3929,7 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
             c.visualEffect &&
             c.visualEffect !== 'none'
         );
-        const overlayFilterClip = clips.find(
+        const overlayFilterClip = activeVariantClipsForDraw.find(
           (c) =>
             !c.disabled &&
             !trackHidden[c.trackIndex] &&
@@ -3903,20 +3939,13 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
             c.filterPreset &&
             c.filterPreset !== 'none'
         );
-        const track3AdjustClip = findActiveAdjustmentLayerClip(clips, timelineSec, trackHidden);
+        const track3AdjustClip = findActiveAdjustmentLayerClip(activeVariantClipsForDraw, timelineSec, trackHidden);
 
-        // Find active video clip and preceding clip at timelineSec
-        const activeIdx = activeV1Clips.findIndex(
-          (c) => timelineSec >= c.startTime - 0.02 && timelineSec <= c.startTime + c.duration + 0.04
+        // Find active video clip and preceding clip at timelineSec using exact same boundary logic as seek loop
+        const { activeClip, prevClip } = resolveExportActiveClipAtTime(
+          activeVariantV1ForDraw,
+          timelineSec
         );
-        const lastClip = activeV1Clips[activeV1Clips.length - 1];
-        const activeClip =
-          activeIdx >= 0
-            ? activeV1Clips[activeIdx]
-            : lastClip && timelineSec >= lastClip.startTime && timelineSec <= lastClip.startTime + lastClip.duration + 0.05
-            ? lastClip
-            : null;
-        const prevClip = activeIdx > 0 ? activeV1Clips[activeIdx - 1] : undefined;
 
         if (activeClip && !trackHidden[activeClip.trackIndex]) {
           const entry = preloadedVideos.get(activeClip.id);
@@ -4283,6 +4312,7 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
           }
           const pEntry = preloadedVideos.get(curPip.id);
           const pSrc: CanvasImageSource | null =
+            pEntry?.activeCutoutCanvas ||
             pEntry?.activeFrame ||
             pEntry?.activeBitmap ||
             (pEntry?.el && pEntry.el.readyState >= 2 && pEntry.el.videoWidth > 0 ? pEntry.el : null) ||
@@ -4306,9 +4336,10 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
             0,
             Math.min(1, ((ovInterp.opacity ?? curPip.opacity ?? 100) / 100) * ovAnim.alphaMult)
           );
-          const activeVideoClipForMotion = activeV1Clips.find(
-            (c) => timelineSec >= c.startTime - 0.02 && timelineSec <= c.startTime + c.duration + 0.04
-          );
+          const activeVideoClipForMotion = resolveExportActiveClipAtTime(
+            activeVariantV1ForDraw,
+            timelineSec
+          ).activeClip ?? undefined;
           const pipMotionOffset = computeMotionTrackingOverlayOffset(
             curPip,
             activeVideoClipForMotion,
@@ -4445,9 +4476,10 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
               0,
               Math.min(1, ((ovInterp.opacity ?? ov.clip.opacity ?? 100) / 100) * ovAnim.alphaMult)
             );
-            const activeVideoClipForOvMotion = activeV1Clips.find(
-              (c) => timelineSec >= c.startTime - 0.02 && timelineSec <= c.startTime + c.duration + 0.04
-            );
+            const activeVideoClipForOvMotion = resolveExportActiveClipAtTime(
+              activeVariantV1ForDraw,
+              timelineSec
+            ).activeClip ?? undefined;
             const ovMotionOffset = computeMotionTrackingOverlayOffset(
               ov.clip,
               activeVideoClipForOvMotion,
@@ -4649,12 +4681,171 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
 
       const canUseWebCodecs = Boolean(isWebCodecsSupported && wantsMp4Container && chosenVideoConfig);
 
+      const seekAndCutoutExportMediaAtTime = async (t: number, seqV1Clips: TimelineClip[]) => {
+        const { activeClip, prevClip } = resolveExportActiveClipAtTime(seqV1Clips, t);
+        if (activeClip) {
+          const entry = preloadedVideos.get(activeClip.id);
+          if (entry && !entry.img) {
+            const clipOffset = Math.max(0, t - activeClip.startTime);
+            const { targetMediaTime } = sampleSourceTimeWithSpeedCurve(activeClip, clipOffset);
+            const clampedMediaTime =
+              entry.el.duration && !isNaN(entry.el.duration) && entry.el.duration > 0
+                ? Math.min(entry.el.duration, targetMediaTime)
+                : targetMediaTime;
+
+            let gotFrame = false;
+            if (entry.mp4Decoder) {
+              try {
+                const vf = await entry.mp4Decoder.getFrameAtTime(clampedMediaTime);
+                if (vf) {
+                  entry.activeFrame = vf;
+                  gotFrame = true;
+                }
+              } catch {
+                // Fall back to <video> + createImageBitmap
+              }
+            }
+            if (!gotFrame && entry.el) {
+              entry.activeBitmap = await seekVideoToTime(entry.el, clampedMediaTime);
+            }
+          }
+        }
+
+        const activePipsNow = activePipClips.filter(
+          (c) => t >= c.startTime && t <= c.startTime + c.duration
+        );
+        for (const activePip of activePipsNow) {
+          const pipEntry = preloadedVideos.get(activePip.id);
+          if (pipEntry && !pipEntry.img) {
+            const pipOffset = Math.max(0, t - activePip.startTime);
+            const { targetMediaTime: rawPTime } = sampleSourceTimeWithSpeedCurve(activePip, pipOffset);
+            const pTime =
+              pipEntry.el.duration && !isNaN(pipEntry.el.duration) && pipEntry.el.duration > 0
+                ? Math.min(pipEntry.el.duration, rawPTime)
+                : rawPTime;
+            let gotPip = false;
+            if (pipEntry.mp4Decoder) {
+              try {
+                const pvf = await pipEntry.mp4Decoder.getFrameAtTime(pTime);
+                if (pvf) {
+                  pipEntry.activeFrame = pvf;
+                  gotPip = true;
+                }
+              } catch {}
+            }
+            if (!gotPip && pipEntry.el) {
+              pipEntry.activeBitmap = await seekVideoToTime(pipEntry.el, pTime);
+            }
+          }
+          if (activePip.autoCutout && pipEntry) {
+            const pipCutSrc: CanvasImageSource | null =
+              pipEntry.activeFrame ||
+              pipEntry.activeBitmap ||
+              pipEntry.img ||
+              (pipEntry.el.readyState >= 2 ? pipEntry.el : null);
+            if (pipCutSrc) {
+              const { w: cw, h: ch } = getDrawableDimensions(pipCutSrc);
+              if (cw > 0 && ch > 0) {
+                const targetW = Math.min(720, cw);
+                pipEntry.activeCutoutCanvas = await getCutoutFrameAsync(
+                  pipCutSrc,
+                  targetW,
+                  Math.max(2, Math.round((targetW / cw) * ch))
+                );
+              }
+            }
+          }
+        }
+
+        if (activeClip && prevClip) {
+          const clipOffset = Math.max(0, t - activeClip.startTime);
+          const transDur = activeClip.transitionDuration || 0.6;
+          const tType = activeClip.transitionType || 'none';
+          if (tType !== 'none' && clipOffset < transDur) {
+            const prevEntry = preloadedVideos.get(prevClip.id);
+            if (prevEntry && !prevEntry.img) {
+              const { targetMediaTime: prevEndTime } = sampleSourceTimeWithSpeedCurve(
+                prevClip,
+                prevClip.duration
+              );
+              const clampedPrevEndTime =
+                prevEntry.el.duration && !isNaN(prevEntry.el.duration) && prevEntry.el.duration > 0
+                  ? Math.min(prevEntry.el.duration, prevEndTime)
+                  : prevEndTime;
+
+              let gotPrevFrame = false;
+              if (prevEntry.mp4Decoder) {
+                try {
+                  const vf = await prevEntry.mp4Decoder.getFrameAtTime(clampedPrevEndTime);
+                  if (vf) {
+                    prevEntry.activeFrame = vf;
+                    gotPrevFrame = true;
+                  }
+                } catch {
+                  // Fall back to <video> + createImageBitmap
+                }
+              }
+              if (!gotPrevFrame && prevEntry.el) {
+                prevEntry.activeBitmap = await seekVideoToTime(prevEntry.el, clampedPrevEndTime);
+              }
+            }
+          }
+        }
+
+        if (activeClip?.autoCutout) {
+          const entry = preloadedVideos.get(activeClip.id);
+          if (entry) {
+            const srcForCut: CanvasImageSource | null =
+              entry.activeFrame || entry.activeBitmap || entry.img || (entry.el.readyState >= 2 ? entry.el : null);
+            if (srcForCut) {
+              const { w: cw, h: ch } = getDrawableDimensions(srcForCut);
+              if (cw > 0 && ch > 0) {
+                entry.activeCutoutCanvas = await getCutoutFrameAsync(
+                  srcForCut,
+                  Math.min(720, cw),
+                  Math.max(2, Math.round((Math.min(720, cw) / cw) * ch))
+                );
+              }
+            }
+          }
+        }
+
+        return { activeClip, prevClip, activePipsNow };
+      };
+
+      const releaseFrameExportBuffers = (
+        activeClip: TimelineClip | null,
+        prevClip: TimelineClip | undefined,
+        activePipsNow: TimelineClip[]
+      ) => {
+        for (const c of [activeClip, prevClip, ...activePipsNow]) {
+          if (!c) continue;
+          const entry = preloadedVideos.get(c.id);
+          if (!entry) continue;
+          if (entry.activeBitmap) {
+            try { entry.activeBitmap.close(); } catch {}
+            entry.activeBitmap = null;
+          }
+          if (entry.activeFrame) {
+            try { entry.activeFrame.close(); } catch {}
+            entry.activeFrame = null;
+          }
+          entry.activeCutoutCanvas = null;
+        }
+      };
+
       for (let vIdx = 1; vIdx <= totalVariants; vIdx++) {
         if (abortExportRef.current) break;
 
-        if (vIdx > 1 && onShuffleBeforeVariantExport) {
-          onShuffleBeforeVariantExport();
-          await new Promise((r) => setTimeout(r, 60));
+        if (vIdx > 1) {
+          activeVariantClipsForDraw = shuffleVideoClipsInRange(
+            activeVariantClipsForDraw,
+            1,
+            Math.max(1, activeVariantV1ForDraw.length),
+            Math.random
+          );
+          activeVariantV1ForDraw = collectSequentialExportVideoClips(activeVariantClipsForDraw);
+          onShuffleBeforeVariantExport?.();
         }
 
         let webCodecsVariantDone = false;
@@ -4667,7 +4858,7 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
           setProgress(20);
 
           const allAudioClips = [
-            ...(trackMuted[0] ? [] : activeV1Clips),
+            ...(trackMuted[0] ? [] : activeVariantV1ForDraw),
             ...activeAudioClips.filter((c) => !trackMuted[c.trackIndex]),
           ];
           const speechClipsForMix = clips.filter(
@@ -4833,170 +5024,15 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
                 activeEncodeFps * 2
               );
 
-            // Find active video clip at timeline second t
-            const activeIdx = activeV1Clips.findIndex(
-              (c) => t >= c.startTime && t < c.startTime + c.duration
+            // Seek primary, PIP, and outgoing clips + compute any AI cutouts
+            const { activeClip, prevClip, activePipsNow } = await seekAndCutoutExportMediaAtTime(
+              t,
+              activeVariantV1ForDraw
             );
-            const lastClip = activeV1Clips[activeV1Clips.length - 1];
-            const activeClip =
-              activeIdx >= 0
-                ? activeV1Clips[activeIdx]
-                : lastClip && t >= lastClip.startTime && t <= lastClip.startTime + lastClip.duration + 0.05
-                ? lastClip
-                : null;
-
-            if (activeClip) {
-              const entry = preloadedVideos.get(activeClip.id);
-              if (entry) {
-                const clipOffset = Math.max(0, t - activeClip.startTime);
-                const { targetMediaTime } = sampleSourceTimeWithSpeedCurve(activeClip, clipOffset);
-                const clampedMediaTime =
-                  entry.el.duration && !isNaN(entry.el.duration) && entry.el.duration > 0
-                    ? Math.min(entry.el.duration, targetMediaTime)
-                    : targetMediaTime;
-
-                let gotFrame = false;
-                if (entry.mp4Decoder) {
-                  try {
-                    const vf = await entry.mp4Decoder.getFrameAtTime(clampedMediaTime);
-                    if (vf) {
-                      entry.activeFrame = vf;
-                      gotFrame = true;
-                    }
-                  } catch {
-                    // Fall back to <video> + createImageBitmap
-                  }
-                }
-                if (!gotFrame && entry.el) {
-                  entry.activeBitmap = await seekVideoToTime(entry.el, clampedMediaTime);
-                }
-              }
-            }
-
-            // Seek all active Track 3+ PIP overlays at timestamp t
-            const activePipsNow = activePipClips.filter(
-              (c) => t >= c.startTime && t <= c.startTime + c.duration
-            );
-            for (const activePip of activePipsNow) {
-              const pipEntry = preloadedVideos.get(activePip.id);
-              if (pipEntry && !pipEntry.img) {
-                const pipOffset = Math.max(0, t - activePip.startTime);
-                const { targetMediaTime: rawPTime } = sampleSourceTimeWithSpeedCurve(activePip, pipOffset);
-                const pTime =
-                  pipEntry.el.duration && !isNaN(pipEntry.el.duration) && pipEntry.el.duration > 0
-                    ? Math.min(pipEntry.el.duration, rawPTime)
-                    : rawPTime;
-                let gotPip = false;
-                if (pipEntry.mp4Decoder) {
-                  try {
-                    const pvf = await pipEntry.mp4Decoder.getFrameAtTime(pTime);
-                    if (pvf) {
-                      pipEntry.activeFrame = pvf;
-                      gotPip = true;
-                    }
-                  } catch {}
-                }
-                if (!gotPip && pipEntry.el) {
-                  pipEntry.activeBitmap = await seekVideoToTime(pipEntry.el, pTime);
-                }
-              }
-            }
-
-            // If dual-clip transition is active with preceding clip, seek preceding video to its end
-            const prevClip = activeIdx > 0 ? activeV1Clips[activeIdx - 1] : undefined;
-            if (activeClip && prevClip) {
-              const clipOffset = Math.max(0, t - activeClip.startTime);
-              const transDur = activeClip.transitionDuration || 0.6;
-              const tType = activeClip.transitionType || 'none';
-              if (tType !== 'none' && clipOffset < transDur) {
-                const prevEntry = preloadedVideos.get(prevClip.id);
-                if (prevEntry) {
-                  const { targetMediaTime: prevEndTime } = sampleSourceTimeWithSpeedCurve(
-                    prevClip,
-                    prevClip.duration
-                  );
-                  const clampedPrevEndTime =
-                    prevEntry.el.duration && !isNaN(prevEntry.el.duration) && prevEntry.el.duration > 0
-                      ? Math.min(prevEntry.el.duration, prevEndTime)
-                      : prevEndTime;
-
-                  let gotPrevFrame = false;
-                  if (prevEntry.mp4Decoder) {
-                    try {
-                      const vf = await prevEntry.mp4Decoder.getFrameAtTime(clampedPrevEndTime);
-                      if (vf) {
-                        prevEntry.activeFrame = vf;
-                        gotPrevFrame = true;
-                      }
-                    } catch {
-                      // Fall back to <video> + createImageBitmap
-                    }
-                  }
-                  if (!gotPrevFrame && prevEntry.el) {
-                    prevEntry.activeBitmap = await seekVideoToTime(prevEntry.el, clampedPrevEndTime);
-                  }
-                }
-              }
-            }
-
-            // Apply AI Background Removal (autoCutout) if enabled on activeClip
-            if (activeClip?.autoCutout) {
-              const entry = preloadedVideos.get(activeClip.id);
-              if (entry) {
-                const srcForCut: CanvasImageSource | null =
-                  entry.activeFrame || entry.activeBitmap || entry.img || (entry.el.readyState >= 2 ? entry.el : null);
-                if (srcForCut) {
-                  const { w: cw, h: ch } = getDrawableDimensions(srcForCut);
-                  if (cw > 0 && ch > 0) {
-                    entry.activeCutoutCanvas = await getCutoutFrameAsync(srcForCut, Math.min(720, cw), Math.max(2, Math.round((Math.min(720, cw) / cw) * ch)));
-                  }
-                }
-              }
-            }
             // Draw composite frame onto exportCanvas
             drawCompositeExportFrame(t, frameIdx);
-
             // Clean up temporary ImageBitmaps and VideoFrames immediately after drawing to free GPU memory
-            if (activeClip) {
-              const entry = preloadedVideos.get(activeClip.id);
-              if (entry) {
-                if (entry.activeBitmap) {
-                  try { entry.activeBitmap.close(); } catch {}
-                  entry.activeBitmap = null;
-                }
-                if (entry.activeFrame) {
-                  try { entry.activeFrame.close(); } catch {}
-                  entry.activeFrame = null;
-                }
-                entry.activeCutoutCanvas = null;
-              }
-            }
-            if (prevClip) {
-              const prevEntry = preloadedVideos.get(prevClip.id);
-              if (prevEntry) {
-                if (prevEntry.activeBitmap) {
-                  try { prevEntry.activeBitmap.close(); } catch {}
-                  prevEntry.activeBitmap = null;
-                }
-                if (prevEntry.activeFrame) {
-                  try { prevEntry.activeFrame.close(); } catch {}
-                  prevEntry.activeFrame = null;
-                }
-              }
-            }
-            for (const activePip of activePipsNow) {
-              const pipEntry = preloadedVideos.get(activePip.id);
-              if (pipEntry) {
-                if (pipEntry.activeBitmap) {
-                  try { pipEntry.activeBitmap.close(); } catch {}
-                  pipEntry.activeBitmap = null;
-                }
-                if (pipEntry.activeFrame) {
-                  try { pipEntry.activeFrame.close(); } catch {}
-                  pipEntry.activeFrame = null;
-                }
-              }
-            }
+            releaseFrameExportBuffers(activeClip, prevClip, activePipsNow);
 
             // Construct new VideoFrame from exportCanvas
             const videoFrame = new VideoFrame(exportCanvas, {
@@ -5174,43 +5210,13 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
             for (let gIdx = 0; gIdx < maxGifFrames; gIdx++) {
               if (abortExportRef.current) break;
               const tSec = Math.min(fullTimelineSec - 0.01, gIdx / gifFps);
-              const gifClip = activeV1Clips.find(
-                (c) => tSec >= c.startTime && tSec < c.startTime + c.duration
-              ) || activeV1Clips[activeV1Clips.length - 1];
-              const gifEntry = gifClip ? preloadedVideos.get(gifClip.id) : undefined;
-              if (gifClip && gifEntry) {
-                const clipOffset = Math.max(0, tSec - gifClip.startTime);
-                const { targetMediaTime: rawMediaTime } = sampleSourceTimeWithSpeedCurve(gifClip, clipOffset);
-                const clampedTime =
-                  gifEntry.el.duration && !isNaN(gifEntry.el.duration) && gifEntry.el.duration > 0
-                    ? Math.min(gifEntry.el.duration, rawMediaTime)
-                    : rawMediaTime;
-
-                let gotGifFrame = false;
-                if (gifEntry.mp4Decoder) {
-                  try {
-                    const vf = await gifEntry.mp4Decoder.getFrameAtTime(clampedTime);
-                    if (vf) {
-                      gifEntry.activeFrame = vf;
-                      gotGifFrame = true;
-                    }
-                  } catch {}
-                }
-                if (!gotGifFrame && gifEntry.el && gifEntry.el.readyState >= 1) {
-                  gifEntry.activeBitmap = await seekVideoToTime(gifEntry.el, clampedTime);
-                }
-              }
-
+              const { activeClip, prevClip, activePipsNow } = await seekAndCutoutExportMediaAtTime(
+                tSec,
+                activeVariantV1ForDraw
+              );
               drawCompositeExportFrame(tSec, gIdx);
               gifCtx.drawImage(exportCanvas, 0, 0, gifW, gifH);
-              if (gifEntry?.activeBitmap) {
-                try { gifEntry.activeBitmap.close(); } catch {}
-                gifEntry.activeBitmap = null;
-              }
-              if (gifEntry?.activeFrame) {
-                try { gifEntry.activeFrame.close(); } catch {}
-                gifEntry.activeFrame = null;
-              }
+              releaseFrameExportBuffers(activeClip, prevClip, activePipsNow);
               const imgData = gifCtx.getImageData(0, 0, gifW, gifH);
               gifFrames.push({ rgba: imgData.data, delayCs });
               setProgress(Math.min(92, Math.round(20 + (gIdx / maxGifFrames) * 72)));

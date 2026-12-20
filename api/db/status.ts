@@ -161,8 +161,10 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
         return;
       }
       const isAdmin = isAdminOwnerEmail(session.user.email);
+      const accountWsId = `acct_${session.user.id}`;
+      const effectiveWsId = isAdmin ? wsId : accountWsId;
       const user = await upsertWorkspaceUserInDb({
-        id: wsId,
+        id: effectiveWsId,
         displayName: isAdmin ? body?.displayName || session.user.name : session.user.name || body?.displayName,
         email: isAdmin ? body?.email || session.user.email : session.user.email,
         deviceLabel: body?.deviceLabel,

@@ -1,28 +1,38 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  Activity,
   AlertCircle,
   ArrowLeft,
   CheckCircle2,
+  Download,
   FolderKanban,
+  HardDrive,
   KeyRound,
   Loader2,
+  LogOut,
   RefreshCw,
   Search,
+  Server,
   ShieldCheck,
   Trash2,
+  UserCheck,
   Users,
   X,
 } from 'lucide-react';
 import {
+  adminDeleteProject,
   adminDeleteUser,
   adminPurgeStaleProjects,
   adminResetUserPassword,
+  adminRevokeUserSessions,
+  adminToggleVerifyUser,
   getFullAdminDashboard,
+  type AdminProjectItem,
   type AdminUserItem,
   type FullAdminDashboardResponse,
 } from '../utils/projectDatabase';
 import { getAuthInitials, type StudioAuthUser } from '../lib/authClient';
-import type { AppLanguage, StudioThemeMode } from '../utils/timelineEngine';
+import { formatHumanDuration, type AppLanguage, type StudioThemeMode } from '../utils/timelineEngine';
 
 interface AdminDashboardViewProps {
   currentUser: StudioAuthUser;
@@ -30,6 +40,19 @@ interface AdminDashboardViewProps {
   language: AppLanguage;
   onBackHome: () => void;
   onToast?: (msg: string) => void;
+}
+
+type AdminTab = 'users' | 'projects' | 'system';
+type UserFilter = 'all' | 'google' | 'email' | 'unverified' | 'has_projects';
+type UserSort = 'newest' | 'active' | 'projects' | 'storage';
+type ProjectFilter = 'all' | 'active' | 'stale';
+
+function formatBytesHuman(bytes: number | undefined): string {
+  const b = Math.max(0, Number(bytes || 0));
+  if (b < 1024) return `${b} B`;
+  if (b < 1024 * 1024) return `${(b / 1024).toFixed(1)} KB`;
+  if (b < 1024 * 1024 * 1024) return `${(b / (1024 * 1024)).toFixed(2)} MB`;
+  return `${(b / (1024 * 1024 * 1024)).toFixed(2)} GB`;
 }
 
 export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
@@ -44,8 +67,21 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
 
   const [loading, setLoading] = useState(true);
   const [data, setData] = useState<FullAdminDashboardResponse | null>(null);
-  const [searchQuery, setSearchQuery] = useState('');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [activeTab, setActiveTab] = useState<AdminTab>('users');
+
+  // Users filters & sort
+  const [searchQuery, setSearchQuery] = useState('');
+  const [userFilter, setUserFilter] = useState<UserFilter>('all');
+  const [userSort, setUserSort] = useState<UserSort>('newest');
+
+  // Projects filters
+  const [projectSearchQuery, setProjectSearchQuery] = useState('');
+  const [projectFilter, setProjectFilter] = useState<ProjectFilter>('all');
+  const [projectOwnerFilterId, setProjectOwnerFilterId] = useState<string | null>(null);
+
+  // Per-user inline action busy state
+  const [busyUserId, setBusyUserId] = useState<string | null>(null);
 
   // Reset Password Modal state
   const [resetTarget, setResetTarget] = useState<AdminUserItem | null>(null);
@@ -53,10 +89,16 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   const [resetBusy, setResetBusy] = useState(false);
   const [resetModalError, setResetModalError] = useState<string | null>(null);
 
-  // Delete confirmation state
+  // Delete User Modal state
   const [deleteTarget, setDeleteTarget] = useState<AdminUserItem | null>(null);
   const [deleteBusy, setDeleteBusy] = useState(false);
   const [deleteModalError, setDeleteModalError] = useState<string | null>(null);
+
+  // Delete Single Project Modal state
+  const [deleteProjectTarget, setDeleteProjectTarget] = useState<AdminProjectItem | null>(null);
+  const [deleteProjectBusy, setDeleteProjectBusy] = useState(false);
+  const [deleteProjectModalError, setDeleteProjectModalError] = useState<string | null>(null);
+
   const [purgeBusy, setPurgeBusy] = useState(false);
 
   const loadDashboard = async () => {
@@ -76,17 +118,87 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
     void loadDashboard();
   }, [currentUser.id]);
 
+  // Escape closes open Admin modals
+  useEffect(() => {
+    if (!resetTarget && !deleteTarget && !deleteProjectTarget) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (!resetBusy) setResetTarget(null);
+        if (!deleteBusy) setDeleteTarget(null);
+        if (!deleteProjectBusy) setDeleteProjectTarget(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [resetTarget, deleteTarget, deleteProjectTarget, resetBusy, deleteBusy, deleteProjectBusy]);
+
   const usersList = data?.users || [];
   const filteredUsers = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    if (!q) return usersList;
-    return usersList.filter(
-      (u) =>
+    const list = usersList.filter((u) => {
+      if (userFilter === 'google' && !u.providers.includes('google')) return false;
+      if (userFilter === 'email' && !(u.hasPassword || u.providers.includes('credential') || u.providers.length === 0)) {
+        return false;
+      }
+      if (userFilter === 'unverified' && u.emailVerified) return false;
+      if (userFilter === 'has_projects' && u.projectCount <= 0) return false;
+      if (!q) return true;
+      return (
         u.name.toLowerCase().includes(q) ||
         u.email.toLowerCase().includes(q) ||
         u.providers.some((p) => p.toLowerCase().includes(q))
-    );
-  }, [usersList, searchQuery]);
+      );
+    });
+
+    return list.slice().sort((a, b) => {
+      if (userSort === 'projects') return b.projectCount - a.projectCount;
+      if (userSort === 'storage') return (b.storageBytes || 0) - (a.storageBytes || 0);
+      if (userSort === 'active') {
+        const ta = new Date(a.lastActiveAt || a.createdAt).getTime();
+        const tb = new Date(b.lastActiveAt || b.createdAt).getTime();
+        return tb - ta;
+      }
+      return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
+    });
+  }, [usersList, searchQuery, userFilter, userSort]);
+
+  const projectsList = data?.projects || [];
+  const filteredProjects = useMemo(() => {
+    const q = projectSearchQuery.trim().toLowerCase();
+    return projectsList.filter((p) => {
+      if (projectOwnerFilterId && p.ownerId !== projectOwnerFilterId) return false;
+      const isStale = p.isDeletedInTrash || !p.ownerId;
+      if (projectFilter === 'active' && isStale) return false;
+      if (projectFilter === 'stale' && !isStale) return false;
+      if (!q) return true;
+      return (
+        p.name.toLowerCase().includes(q) ||
+        p.id.toLowerCase().includes(q) ||
+        (p.ownerName || '').toLowerCase().includes(q) ||
+        (p.ownerEmail || '').toLowerCase().includes(q)
+      );
+    });
+  }, [projectsList, projectSearchQuery, projectFilter, projectOwnerFilterId]);
+
+  const recentAuditLogs = data?.recentAuditLogs || [];
+  const systemStatus = data?.systemStatus;
+
+  const stats = data?.stats || {
+    totalUsers: 0,
+    googleUsers: 0,
+    emailUsers: 0,
+    verifiedUsers: 0,
+    totalProjects: 0,
+    trashProjects: 0,
+    orphanProjects: 0,
+    rawProjects: 0,
+    activeSessions: 0,
+    totalDbBytes: 0,
+    chunkBytes: 0,
+    projectJsonBytes: 0,
+    snapshotBytes: 0,
+  };
+  const staleProjectsCount = (stats.trashProjects || 0) + (stats.orphanProjects || 0);
 
   const handleConfirmResetPassword = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -138,17 +250,62 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
     await loadDashboard();
   };
 
-  const stats = data?.stats || {
-    totalUsers: 0,
-    googleUsers: 0,
-    emailUsers: 0,
-    verifiedUsers: 0,
-    totalProjects: 0,
-    trashProjects: 0,
-    orphanProjects: 0,
-    rawProjects: 0,
+  const handleConfirmDeleteProject = async () => {
+    if (!deleteProjectTarget) return;
+    setDeleteProjectBusy(true);
+    setDeleteProjectModalError(null);
+    const res = await adminDeleteProject(deleteProjectTarget.id);
+    setDeleteProjectBusy(false);
+    if (!res.ok) {
+      setDeleteProjectModalError(
+        res.error || (isEn ? 'Failed to delete project.' : 'Xóa dự án thất bại.')
+      );
+      return;
+    }
+    onToast?.(
+      isEn
+        ? `Deleted project "${deleteProjectTarget.name}" from Neon DB.`
+        : `Đã xóa vĩnh viễn dự án "${deleteProjectTarget.name}" trên Neon DB.`
+    );
+    setDeleteProjectTarget(null);
+    setDeleteProjectModalError(null);
+    await loadDashboard();
   };
-  const staleProjectsCount = (stats.trashProjects || 0) + (stats.orphanProjects || 0);
+
+  const handleToggleVerifyUser = async (u: AdminUserItem) => {
+    if (busyUserId) return;
+    setBusyUserId(u.id);
+    const nextVal = !u.emailVerified;
+    const res = await adminToggleVerifyUser(u.id, nextVal);
+    setBusyUserId(null);
+    if (!res.ok) {
+      setErrorMsg(res.error || (isEn ? 'Failed to update verification.' : 'Không thể đổi trạng thái xác thực.'));
+      return;
+    }
+    onToast?.(
+      isEn
+        ? `${u.email} marked as ${nextVal ? 'verified' : 'unverified'}.`
+        : `${u.email}: ${nextVal ? 'Đã kích hoạt xác thực' : 'Đã hủy trạng thái xác thực'}.`
+    );
+    await loadDashboard();
+  };
+
+  const handleRevokeSessions = async (u: AdminUserItem) => {
+    if (busyUserId) return;
+    setBusyUserId(u.id);
+    const res = await adminRevokeUserSessions(u.id);
+    setBusyUserId(null);
+    if (!res.ok) {
+      setErrorMsg(res.error || (isEn ? 'Failed to revoke sessions.' : 'Không thể thu hồi phiên đăng nhập.'));
+      return;
+    }
+    onToast?.(
+      isEn
+        ? `Revoked ${res.revokedCount ?? 0} active session(s) for ${u.email}.`
+        : `Đã đăng xuất ${res.revokedCount ?? 0} thiết bị/phiên của ${u.email}.`
+    );
+    await loadDashboard();
+  };
 
   const handlePurgeStaleProjects = async () => {
     setPurgeBusy(true);
@@ -167,19 +324,53 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
     await loadDashboard();
   };
 
+  const handleExportUsersCsv = () => {
+    const csvEscape = (v: unknown): string => {
+      const s = String(v ?? '').replace(/"/g, '""');
+      return `"${s}"`;
+    };
+    const header = ['ID', 'Name', 'Email', 'Providers', 'Verified', 'Projects', 'Trash', 'Sessions', 'StorageBytes', 'JoinedAt', 'LastActiveAt'];
+    const rows = filteredUsers.map((u) =>
+      [
+        u.id,
+        u.name,
+        u.email,
+        u.providers.join('+'),
+        u.emailVerified ? 'verified' : 'unverified',
+        u.projectCount,
+        u.trashCount || 0,
+        u.sessionCount || 0,
+        u.storageBytes || 0,
+        u.createdAt,
+        u.lastActiveAt || '',
+      ]
+        .map(csvEscape)
+        .join(',')
+    );
+    const csvContent = `\uFEFF${[header.map(csvEscape).join(','), ...rows].join('\n')}`;
+    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `tdocut-users-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.click();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    onToast?.(isEn ? `Exported ${filteredUsers.length} users to CSV.` : `Đã xuất ${filteredUsers.length} tài khoản ra file CSV.`);
+  };
+
+  const cardSurface = isLight ? 'bg-white border-[#CBD5E1]' : 'bg-[#151822] border-[#272B3A]';
+  const mutedText = isLight ? 'text-[#64748B]' : 'text-[#9CA3AF]';
+  const subText = isLight ? 'text-[#475569]' : 'text-[#9CA3AF]';
+
   return (
     <div
-      className={`flex-1 flex flex-col min-h-0 overflow-y-auto p-4 sm:p-6 ${
+      className={`flex-1 flex flex-col min-h-0 overflow-y-auto p-3 sm:p-6 ${
         isLight ? 'bg-[#F1F5F9] text-[#0F172A]' : 'bg-[#0E1016] text-white'
       }`}
     >
-      <div className="max-w-6xl w-full mx-auto space-y-5">
+      <div className="max-w-7xl w-full mx-auto space-y-5">
         {/* Top Admin Header */}
-        <div
-          className={`flex flex-wrap items-center justify-between gap-3 p-4 rounded-2xl border ${
-            isLight ? 'bg-white border-[#CBD5E1]' : 'bg-[#151822] border-[#272B3A]'
-          }`}
-        >
+        <div className={`flex flex-wrap items-center justify-between gap-3 p-4 rounded-2xl border ${cardSurface}`}>
           <div className="flex items-center gap-3 min-w-0">
             <button
               type="button"
@@ -200,7 +391,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                   {isEn ? 'TDOCUT Admin Dashboard' : 'Trang Quản Trị TDOCUT (/admin)'}
                 </h1>
               </div>
-              <p className={`text-[11px] truncate ${isLight ? 'text-[#64748B]' : 'text-[#9CA3AF]'}`}>
+              <p className={`text-[11px] truncate ${mutedText}`}>
                 {isEn
                   ? `Owner Console (${currentUser.email}) — Neon PostgreSQL live management`
                   : `Bảng quản lý bảo mật (${currentUser.email}) — Dữ liệu Neon PostgreSQL trực tiếp`}
@@ -208,73 +399,86 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={() => void loadDashboard()}
-            disabled={loading}
-            className="px-3.5 py-2 rounded-xl bg-[#00CAE0] hover:bg-[#00D8EE] text-[#071013] font-bold text-xs flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-            <span>{isEn ? 'Refresh' : 'Làm mới dữ liệu'}</span>
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={handleExportUsersCsv}
+              disabled={loading || filteredUsers.length === 0}
+              className={`px-3 py-2 rounded-xl border text-xs font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-50 ${
+                isLight
+                  ? 'bg-[#F8FAFC] hover:bg-[#E2E8F0] border-[#CBD5E1] text-[#0F172A]'
+                  : 'bg-[#1C202E] hover:bg-[#252A3C] border-[#2F3548] text-white'
+              }`}
+            >
+              <Download className="w-3.5 h-3.5 text-[#00CAE0]" />
+              <span>CSV</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => void loadDashboard()}
+              disabled={loading}
+              className="px-3.5 py-2 rounded-xl bg-[#00CAE0] hover:bg-[#00D8EE] text-[#071013] font-bold text-xs flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+              <span>{isEn ? 'Refresh' : 'Làm mới dữ liệu'}</span>
+            </button>
+          </div>
         </div>
 
         {errorMsg && (
           <div
-            className={`p-3 rounded-xl border border-rose-500/40 bg-rose-500/10 text-xs flex items-center gap-2 ${
+            className={`p-3 rounded-xl border border-rose-500/40 bg-rose-500/10 text-xs flex items-center justify-between gap-2 ${
               isLight ? 'text-rose-700' : 'text-rose-400'
             }`}
           >
-            <AlertCircle className="w-4 h-4 shrink-0" />
-            <span>{errorMsg}</span>
+            <div className="flex items-center gap-2">
+              <AlertCircle className="w-4 h-4 shrink-0" />
+              <span>{errorMsg}</span>
+            </div>
+            <button type="button" onClick={() => setErrorMsg(null)} className="p-1 cursor-pointer">
+              <X className="w-3.5 h-3.5" />
+            </button>
           </div>
         )}
 
-        {/* Overview Stat Cards */}
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
-          <div
-            className={`p-4 rounded-2xl border ${
-              isLight ? 'bg-white border-[#CBD5E1]' : 'bg-[#151822] border-[#272B3A]'
-            }`}
-          >
-            <div className={`flex items-center justify-between text-xs font-semibold ${isLight ? 'text-[#475569]' : 'text-[#9CA3AF]'}`}>
-              <span>{isEn ? 'Total Users' : 'Tổng số người dùng'}</span>
+        {/* 4 Overview Stat Cards */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+          <div className={`p-4 rounded-2xl border ${cardSurface}`}>
+            <div className={`flex items-center justify-between text-xs font-semibold ${subText}`}>
+              <span>{isEn ? 'Total Users' : 'Tổng người dùng'}</span>
               <Users className="w-4 h-4 text-[#00CAE0]" />
             </div>
-            <div className="mt-2 text-2xl font-extrabold font-mono">{stats.totalUsers}</div>
-            <div className="mt-1 text-[11px] text-emerald-500 font-medium">
+            <div className="mt-2 flex items-baseline gap-2">
+              <span className="text-2xl font-extrabold font-mono">{stats.totalUsers}</span>
+              <span className={`text-[11px] font-mono ${mutedText}`}>
+                · {stats.activeSessions || 0} {isEn ? 'active sessions' : 'phiên đang bật'}
+              </span>
+            </div>
+            <div className={`mt-1 text-[11px] font-medium ${isLight ? 'text-emerald-700' : 'text-emerald-400'}`}>
               {stats.verifiedUsers} {isEn ? 'email verified' : 'tài khoản đã xác thực'}
             </div>
           </div>
 
-          <div
-            className={`p-4 rounded-2xl border ${
-              isLight ? 'bg-white border-[#CBD5E1]' : 'bg-[#151822] border-[#272B3A]'
-            }`}
-          >
-            <div className={`flex items-center justify-between text-xs font-semibold ${isLight ? 'text-[#475569]' : 'text-[#9CA3AF]'}`}>
-              <span>{isEn ? 'Google vs Email Users' : 'Đăng nhập Google vs Email'}</span>
+          <div className={`p-4 rounded-2xl border ${cardSurface}`}>
+            <div className={`flex items-center justify-between text-xs font-semibold ${subText}`}>
+              <span>{isEn ? 'Google vs Email' : 'Google vs Email'}</span>
               <ShieldCheck className="w-4 h-4 text-[#00CAE0]" />
             </div>
-            <div className="mt-2 flex items-baseline gap-3 font-mono">
+            <div className="mt-2 flex items-baseline gap-2.5 font-mono">
               <span className={`text-2xl font-extrabold ${isLight ? 'text-blue-600' : 'text-blue-400'}`}>{stats.googleUsers}</span>
-              <span className={`text-xs ${isLight ? 'text-[#475569]' : 'text-[#9CA3AF]'}`}>Google</span>
+              <span className={`text-xs ${subText}`}>Google</span>
               <span className="text-[#64748B]">/</span>
               <span className={`text-2xl font-extrabold ${isLight ? 'text-[#0E7490]' : 'text-[#00CAE0]'}`}>{stats.emailUsers}</span>
-              <span className={`text-xs ${isLight ? 'text-[#475569]' : 'text-[#9CA3AF]'}`}>Email</span>
+              <span className={`text-xs ${subText}`}>Email</span>
             </div>
-            <div className={`mt-1 text-[11px] ${isLight ? 'text-[#64748B]' : 'text-[#9CA3AF]'}`}>
-              {isEn ? 'Accounts linked across providers' : 'Phân bố phương thức xác thực'}
+            <div className={`mt-1 text-[11px] ${mutedText}`}>
+              {isEn ? 'Auth providers distribution' : 'Phân bố phương thức đăng nhập'}
             </div>
           </div>
 
-          <div
-            className={`p-4 rounded-2xl border ${
-              isLight ? 'bg-white border-[#CBD5E1]' : 'bg-[#151822] border-[#272B3A]'
-            }`}
-          >
-            <div className={`flex items-center justify-between text-xs font-semibold ${isLight ? 'text-[#475569]' : 'text-[#9CA3AF]'}`}>
-              <span>{isEn ? 'Active Projects (projects)' : 'Dự án đang hoạt động (projects)'}</span>
+          <div className={`p-4 rounded-2xl border ${cardSurface}`}>
+            <div className={`flex items-center justify-between text-xs font-semibold ${subText}`}>
+              <span>{isEn ? 'Neon Projects' : 'Dự án trên Neon DB'}</span>
               <FolderKanban className="w-4 h-4 text-[#00CAE0]" />
             </div>
             <div className="mt-2 flex items-center justify-between gap-2">
@@ -289,200 +493,618 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                   }`}
                 >
                   {purgeBusy ? <Loader2 className="w-3 h-3 animate-spin" /> : <Trash2 className="w-3 h-3" />}
-                  <span>{isEn ? `Clean ${staleProjectsCount} stale` : `Dọn ${staleProjectsCount} rác/cũ`}</span>
+                  <span>{isEn ? `Clean ${staleProjectsCount}` : `Dọn ${staleProjectsCount} rác`}</span>
                 </button>
               )}
             </div>
-            <div className={`mt-1 text-[11px] ${isLight ? 'text-[#64748B]' : 'text-[#9CA3AF]'}`}>
+            <div className={`mt-1 text-[11px] ${mutedText}`}>
               {staleProjectsCount > 0
                 ? isEn
-                  ? `Trash: ${stats.trashProjects || 0} · Legacy unowned: ${stats.orphanProjects || 0}`
-                  : `Thùng rác: ${stats.trashProjects || 0} · Bản cũ chưa gán chủ: ${stats.orphanProjects || 0}`
+                  ? `Trash: ${stats.trashProjects || 0} · Unowned: ${stats.orphanProjects || 0}`
+                  : `Thùng rác: ${stats.trashProjects || 0} · Mồ côi: ${stats.orphanProjects || 0}`
                 : isEn
-                ? 'Synced cleanly on Neon PostgreSQL'
-                : 'Lưu trữ đồng bộ trên Neon PostgreSQL'}
+                ? 'Zero trashed or orphaned records'
+                : 'Sạch sẽ · Không có dự án rác'}
+            </div>
+          </div>
+
+          <div className={`p-4 rounded-2xl border ${cardSurface}`}>
+            <div className={`flex items-center justify-between text-xs font-semibold ${subText}`}>
+              <span>{isEn ? 'Neon Storage Used' : 'Dung lượng Neon DB'}</span>
+              <HardDrive className="w-4 h-4 text-[#00CAE0]" />
+            </div>
+            <div className="mt-2 text-2xl font-extrabold font-mono">
+              {formatBytesHuman(stats.totalDbBytes)}
+            </div>
+            <div className={`mt-1 text-[11px] font-mono ${mutedText}`}>
+              {isEn ? 'Media' : 'Media'}: {formatBytesHuman(stats.chunkBytes)} · JSON: {formatBytesHuman((stats.projectJsonBytes || 0) + (stats.snapshotBytes || 0))}
             </div>
           </div>
         </div>
 
-        {/* Search & User Table Card */}
-        <div
-          className={`rounded-2xl border overflow-hidden ${
-            isLight ? 'bg-white border-[#CBD5E1]' : 'bg-[#151822] border-[#272B3A]'
-          }`}
-        >
-          <div
-            className={`p-4 border-b flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
-              isLight ? 'border-[#E2E8F0]' : 'border-[#252938]'
-            }`}
-          >
-            <div className="text-sm font-bold">
-              {isEn ? `Registered Users (${filteredUsers.length})` : `Danh sách người dùng (${filteredUsers.length})`}
-            </div>
-            <div className="relative w-full sm:w-80">
-              <Search className="w-3.5 h-3.5 text-[#9CA3AF] absolute left-3 top-1/2 -translate-y-1/2" />
-              <input
-                type="text"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder={isEn ? 'Search by name or email...' : 'Tìm nhanh theo tên hoặc email...'}
-                className={`w-full pl-9 pr-3 py-2 rounded-xl border text-xs outline-none ${
-                  isLight
-                    ? 'bg-[#F8FAFC] border-[#CBD5E1] focus:border-[#00CAE0] text-[#0F172A]'
-                    : 'bg-[#0F1118] border-[#2C303F] focus:border-[#00CAE0] text-white'
+        {/* Tab Bar */}
+        <div className={`flex flex-wrap items-center gap-2 p-1.5 rounded-xl border ${cardSurface}`}>
+          {(
+            [
+              {
+                id: 'users',
+                label: isEn ? `Users (${usersList.length})` : `Người dùng (${usersList.length})`,
+                icon: Users,
+              },
+              {
+                id: 'projects',
+                label: isEn ? `Projects & Media (${projectsList.length})` : `Dự án & Bộ nhớ (${projectsList.length})`,
+                icon: FolderKanban,
+              },
+              {
+                id: 'system',
+                label: isEn ? `Audit Logs & System (${recentAuditLogs.length})` : `Nhật ký & Hệ thống (${recentAuditLogs.length})`,
+                icon: Activity,
+              },
+            ] as const
+          ).map((tabItem) => {
+            const Icon = tabItem.icon;
+            const active = activeTab === tabItem.id;
+            return (
+              <button
+                key={tabItem.id}
+                type="button"
+                onClick={() => setActiveTab(tabItem.id)}
+                className={`px-3.5 py-2 rounded-lg text-xs font-bold flex items-center gap-2 cursor-pointer transition-colors ${
+                  active
+                    ? 'bg-[#00CAE0] text-[#071013]'
+                    : isLight
+                    ? 'text-[#475569] hover:bg-[#F1F5F9]'
+                    : 'text-[#9CA3AF] hover:bg-white/5 hover:text-white'
                 }`}
-              />
-            </div>
-          </div>
+              >
+                <Icon className="w-3.5 h-3.5" />
+                <span>{tabItem.label}</span>
+              </button>
+            );
+          })}
+        </div>
 
-          {loading ? (
-            <div className={`p-10 flex items-center justify-center gap-2 text-xs ${isLight ? 'text-[#475569]' : 'text-[#9CA3AF]'}`}>
-              <Loader2 className="w-4 h-4 animate-spin text-[#00CAE0]" />
-              <span>{isEn ? 'Loading Neon DB records...' : 'Đang tải danh sách từ Neon DB...'}</span>
-            </div>
-          ) : filteredUsers.length === 0 ? (
-            <div className={`p-10 text-center text-xs ${isLight ? 'text-[#475569]' : 'text-[#9CA3AF]'}`}>
-              {isEn ? 'No matching users found.' : 'Không tìm thấy người dùng phù hợp.'}
-            </div>
-          ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse text-xs">
-                <thead>
-                  <tr
-                    className={`border-b text-[11px] uppercase tracking-wider ${
-                      isLight ? 'bg-[#F8FAFC] border-[#E2E8F0] text-[#64748B]' : 'bg-[#10121A] border-[#232735] text-[#9CA3AF]'
+        {/* TAB 1: USERS */}
+        {activeTab === 'users' && (
+          <div className={`rounded-2xl border overflow-hidden ${cardSurface}`}>
+            <div
+              className={`p-4 border-b flex flex-col lg:flex-row lg:items-center justify-between gap-3 ${
+                isLight ? 'border-[#E2E8F0]' : 'border-[#252938]'
+              }`}
+            >
+              <div className="flex flex-wrap items-center gap-1.5">
+                {(
+                  [
+                    { id: 'all', label: isEn ? 'All' : 'Tất cả' },
+                    { id: 'google', label: 'Google' },
+                    { id: 'email', label: 'Email' },
+                    { id: 'unverified', label: isEn ? 'Unverified' : 'Chưa xác thực' },
+                    { id: 'has_projects', label: isEn ? 'Has Projects' : 'Có dự án' },
+                  ] as const
+                ).map((chip) => (
+                  <button
+                    key={chip.id}
+                    type="button"
+                    onClick={() => setUserFilter(chip.id)}
+                    className={`px-2.5 py-1 rounded-full text-[11px] font-semibold cursor-pointer transition-colors ${
+                      userFilter === chip.id
+                        ? 'bg-[#00CAE0]/20 text-[#00CAE0] border border-[#00CAE0]/60'
+                        : isLight
+                        ? 'bg-[#F8FAFC] text-[#475569] border border-[#CBD5E1]'
+                        : 'bg-[#10121A] text-[#9CA3AF] border border-[#282C3D]'
                     }`}
                   >
-                    <th className="py-3 px-4">{isEn ? 'User' : 'Avatar & Tên hiển thị'}</th>
-                    <th className="py-3 px-4">Email</th>
-                    <th className="py-3 px-4">{isEn ? 'Provider' : 'Phương thức'}</th>
-                    <th className="py-3 px-4">{isEn ? 'Status' : 'Xác thực'}</th>
-                    <th className="py-3 px-4 text-center">{isEn ? 'Projects' : 'Số dự án'}</th>
-                    <th className="py-3 px-4">{isEn ? 'Joined' : 'Ngày tham gia'}</th>
-                    <th className="py-3 px-4 text-right">{isEn ? 'Actions' : 'Thao tác'}</th>
-                  </tr>
-                </thead>
-                <tbody className={`divide-y ${isLight ? 'divide-[#E2E8F0]' : 'divide-[#232735]'}`}>
-                  {filteredUsers.map((u) => {
-                    const isSelfAdmin = u.id === currentUser.id;
-                    return (
+                    {chip.label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+                <select
+                  value={userSort}
+                  onChange={(e) => setUserSort(e.target.value as UserSort)}
+                  aria-label={isEn ? 'Sort users' : 'Sắp xếp người dùng'}
+                  className={`px-2.5 py-2 rounded-xl border text-xs outline-none ${
+                    isLight
+                      ? 'bg-[#F8FAFC] border-[#CBD5E1] text-[#0F172A]'
+                      : 'bg-[#0F1118] border-[#2C303F] text-white'
+                  }`}
+                >
+                  <option value="newest">{isEn ? 'Sort: Newest joined' : 'Xếp: Mới tham gia'}</option>
+                  <option value="active">{isEn ? 'Sort: Last active' : 'Xếp: Hoạt động gần nhất'}</option>
+                  <option value="projects">{isEn ? 'Sort: Most projects' : 'Xếp: Nhiều dự án nhất'}</option>
+                  <option value="storage">{isEn ? 'Sort: Most storage' : 'Xếp: Tốn dung lượng nhất'}</option>
+                </select>
+                <div className="relative w-full sm:w-72">
+                  <Search className="w-3.5 h-3.5 text-[#9CA3AF] absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder={isEn ? 'Search by name or email...' : 'Tìm nhanh theo tên hoặc email...'}
+                    className={`w-full pl-9 pr-3 py-2 rounded-xl border text-xs outline-none ${
+                      isLight
+                        ? 'bg-[#F8FAFC] border-[#CBD5E1] focus:border-[#00CAE0] text-[#0F172A]'
+                        : 'bg-[#0F1118] border-[#2C303F] focus:border-[#00CAE0] text-white'
+                    }`}
+                  />
+                </div>
+              </div>
+            </div>
+
+            {loading ? (
+              <div className={`p-10 flex items-center justify-center gap-2 text-xs ${subText}`}>
+                <Loader2 className="w-4 h-4 animate-spin text-[#00CAE0]" />
+                <span>{isEn ? 'Loading Neon DB records...' : 'Đang tải danh sách từ Neon DB...'}</span>
+              </div>
+            ) : filteredUsers.length === 0 ? (
+              <div className={`p-10 text-center text-xs ${subText}`}>
+                {isEn ? 'No matching users found.' : 'Không tìm thấy người dùng phù hợp.'}
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead>
+                    <tr
+                      className={`border-b text-[11px] uppercase tracking-wider ${
+                        isLight ? 'bg-[#F8FAFC] border-[#E2E8F0] text-[#64748B]' : 'bg-[#10121A] border-[#232735] text-[#9CA3AF]'
+                      }`}
+                    >
+                      <th className="py-3 px-4">{isEn ? 'User' : 'Avatar & Tên hiển thị'}</th>
+                      <th className="py-3 px-4">Email</th>
+                      <th className="py-3 px-4">{isEn ? 'Provider' : 'Phương thức'}</th>
+                      <th className="py-3 px-4">{isEn ? 'Status' : 'Xác thực'}</th>
+                      <th className="py-3 px-4 text-center">{isEn ? 'Projects' : 'Dự án'}</th>
+                      <th className="py-3 px-4">{isEn ? 'Storage / Sessions' : 'Dung lượng / Phiên'}</th>
+                      <th className="py-3 px-4">{isEn ? 'Last Active' : 'Hoạt động'}</th>
+                      <th className="py-3 px-4 text-right">{isEn ? 'Actions' : 'Thao tác'}</th>
+                    </tr>
+                  </thead>
+                  <tbody className={`divide-y ${isLight ? 'divide-[#E2E8F0]' : 'divide-[#232735]'}`}>
+                    {filteredUsers.map((u) => {
+                      const isSelfAdmin = u.id === currentUser.id;
+                      const isUserBusy = busyUserId === u.id;
+                      return (
+                        <tr
+                          key={u.id}
+                          className={isLight ? 'hover:bg-[#F8FAFC]' : 'hover:bg-[#191D2A]'}
+                        >
+                          <td className="py-3 px-4">
+                            <div className="flex items-center gap-2.5">
+                              {u.image ? (
+                                <img
+                                  src={u.image}
+                                  alt={u.name}
+                                  className="w-8 h-8 rounded-full object-cover border border-[#00CAE0]/50 shrink-0"
+                                />
+                              ) : (
+                                <span className="w-8 h-8 rounded-full bg-[#00CAE0] text-[#071013] font-bold text-[11px] flex items-center justify-center shrink-0">
+                                  {getAuthInitials(u.name, u.email)}
+                                </span>
+                              )}
+                              <div className="min-w-0">
+                                <div className="font-semibold truncate max-w-[150px]">{u.name}</div>
+                                <div className={`text-[10px] ${mutedText}`}>
+                                  {isEn ? 'Joined' : 'Tham gia'}: {new Date(u.createdAt).toLocaleDateString('vi-VN')}
+                                </div>
+                              </div>
+                            </div>
+                          </td>
+                          <td className="py-3 px-4 font-mono text-[11px]">{u.email}</td>
+                          <td className="py-3 px-4">
+                            <div className="flex flex-wrap gap-1">
+                              {u.providers.includes('google') && (
+                                <span
+                                  className={`px-2 py-0.5 rounded-full bg-blue-500/15 font-semibold text-[10.5px] ${
+                                    isLight ? 'text-blue-700' : 'text-blue-400'
+                                  }`}
+                                >
+                                  Google
+                                </span>
+                              )}
+                              {(u.hasPassword || u.providers.includes('credential') || u.providers.length === 0) && (
+                                <span
+                                  className={`px-2 py-0.5 rounded-full bg-[#00CAE0]/15 font-semibold text-[10.5px] ${
+                                    isLight ? 'text-[#0E7490]' : 'text-[#00CAE0]'
+                                  }`}
+                                >
+                                  Email
+                                </span>
+                              )}
+                            </div>
+                          </td>
+                          <td className="py-3 px-4">
+                            <button
+                              type="button"
+                              disabled={isUserBusy}
+                              onClick={() => void handleToggleVerifyUser(u)}
+                              title={isEn ? 'Click to toggle verification status' : 'Bấm để bật/tắt trạng thái xác thực'}
+                              className="inline-flex items-center gap-1 font-semibold cursor-pointer disabled:opacity-50"
+                            >
+                              {u.emailVerified ? (
+                                <span className={`inline-flex items-center gap-1 ${isLight ? 'text-emerald-700' : 'text-emerald-400'}`}>
+                                  <CheckCircle2 className="w-3.5 h-3.5" />
+                                  <span>{isEn ? 'Verified' : 'Đã xác thực'}</span>
+                                </span>
+                              ) : (
+                                <span className={`inline-flex items-center gap-1 ${isLight ? 'text-amber-700' : 'text-amber-400'}`}>
+                                  <UserCheck className="w-3.5 h-3.5" />
+                                  <span>{isEn ? 'Unverified' : 'Chưa xác thực'}</span>
+                                </span>
+                              )}
+                            </button>
+                          </td>
+                          <td className="py-3 px-4 text-center font-mono font-bold">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setProjectOwnerFilterId(u.id);
+                                setProjectFilter('all');
+                                setActiveTab('projects');
+                              }}
+                              title={isEn ? 'View projects owned by this user' : 'Xem danh sách dự án của tài khoản này'}
+                              className={`px-2 py-0.5 rounded-md hover:underline cursor-pointer ${
+                                isLight ? 'text-[#0E7490] hover:bg-[#ECFEFF]' : 'text-[#00CAE0] hover:bg-[#00CAE0]/10'
+                              }`}
+                            >
+                              {u.projectCount}
+                            </button>
+                            {(u.trashCount || 0) > 0 && (
+                              <span
+                                title={isEn ? 'Projects in Trash' : 'Dự án nằm trong Thùng rác'}
+                                className={`ml-1 text-[10px] font-medium ${mutedText}`}
+                              >
+                                (+{u.trashCount})
+                              </span>
+                            )}
+                          </td>
+                          <td className={`py-3 px-4 font-mono text-[11px] ${subText}`}>
+                            <div>{formatBytesHuman(u.storageBytes)}</div>
+                            <div className={`text-[10px] ${mutedText}`}>
+                              {u.sessionCount || 0} {isEn ? 'sessions' : 'thiết bị online'}
+                            </div>
+                          </td>
+                          <td className={`py-3 px-4 text-[11px] ${mutedText}`}>
+                            {u.lastActiveAt ? new Date(u.lastActiveAt).toLocaleString('vi-VN') : '—'}
+                          </td>
+                          <td className="py-3 px-4">
+                            <div className="flex items-center justify-end gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setResetTarget(u);
+                                  setResetPasswordInput('');
+                                  setResetModalError(null);
+                                }}
+                                title={isEn ? 'Reset Password' : 'Đặt lại mật khẩu'}
+                                className={`px-2 py-1.5 rounded-lg border text-[11px] font-semibold flex items-center gap-1 cursor-pointer transition-colors ${
+                                  isLight
+                                    ? 'bg-[#F8FAFC] hover:bg-[#ECFEFF] border-[#CBD5E1] text-[#0E7490]'
+                                    : 'bg-[#1D2130] hover:bg-[#00CAE0]/15 border-[#2E3449] text-[#00CAE0]'
+                                }`}
+                              >
+                                <KeyRound className="w-3 h-3" />
+                                <span>{isEn ? 'PW' : 'Đặt MK'}</span>
+                              </button>
+                              <button
+                                type="button"
+                                disabled={isUserBusy || isSelfAdmin || (u.sessionCount || 0) === 0}
+                                onClick={() => void handleRevokeSessions(u)}
+                                title={isEn ? 'Sign out user from all devices' : 'Đăng xuất khỏi mọi thiết bị'}
+                                className={`px-2 py-1.5 rounded-lg border text-[11px] font-semibold flex items-center gap-1 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed transition-colors ${
+                                  isLight
+                                    ? 'bg-[#F8FAFC] hover:bg-amber-50 border-[#CBD5E1] text-amber-700'
+                                    : 'bg-[#1D2130] hover:bg-amber-500/15 border-[#2E3449] text-amber-300'
+                                }`}
+                              >
+                                <LogOut className="w-3 h-3" />
+                              </button>
+                              <button
+                                type="button"
+                                disabled={isSelfAdmin || isUserBusy}
+                                onClick={() => {
+                                  setDeleteTarget(u);
+                                  setDeleteModalError(null);
+                                }}
+                                title={isSelfAdmin ? 'Không thể tự xóa tài khoản quản trị đang dùng' : undefined}
+                                className={`px-2 py-1.5 rounded-lg border border-rose-500/40 bg-rose-500/10 hover:bg-rose-500/20 text-[11px] font-semibold flex items-center gap-1 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+                                  isLight ? 'text-rose-700' : 'text-rose-400'
+                                }`}
+                              >
+                                <Trash2 className="w-3 h-3" />
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* TAB 2: PROJECTS & MEDIA STORAGE */}
+        {activeTab === 'projects' && (
+          <div className={`rounded-2xl border overflow-hidden ${cardSurface}`}>
+            <div
+              className={`p-4 border-b flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+                isLight ? 'border-[#E2E8F0]' : 'border-[#252938]'
+              }`}
+            >
+              <div className="flex flex-wrap items-center gap-1.5">
+                {(
+                  [
+                    { id: 'all', label: isEn ? 'All' : 'Tất cả' },
+                    { id: 'active', label: isEn ? 'Active' : 'Đang hoạt động' },
+                    { id: 'stale', label: isEn ? 'Trash / Unowned' : 'Thùng rác / Mồ côi' },
+                  ] as const
+                ).map((chip) => (
+                  <button
+                    key={chip.id}
+                    type="button"
+                    onClick={() => setProjectFilter(chip.id)}
+                    className={`px-2.5 py-1 rounded-full text-[11px] font-semibold cursor-pointer ${
+                      projectFilter === chip.id
+                        ? 'bg-[#00CAE0]/20 text-[#00CAE0] border border-[#00CAE0]/60'
+                        : isLight
+                        ? 'bg-[#F8FAFC] text-[#475569] border border-[#CBD5E1]'
+                        : 'bg-[#10121A] text-[#9CA3AF] border border-[#282C3D]'
+                    }`}
+                  >
+                    {chip.label}
+                  </button>
+                ))}
+                {projectOwnerFilterId && (
+                  <button
+                    type="button"
+                    onClick={() => setProjectOwnerFilterId(null)}
+                    className="px-2.5 py-1 rounded-full text-[11px] font-semibold bg-amber-500/20 text-amber-400 border border-amber-500/40 flex items-center gap-1 cursor-pointer"
+                  >
+                    <span>
+                      {isEn ? 'Filtered by user' : 'Đang lọc 1 user'}
+                    </span>
+                    <X className="w-3 h-3" />
+                  </button>
+                )}
+              </div>
+
+              <div className="relative w-full sm:w-80">
+                <Search className="w-3.5 h-3.5 text-[#9CA3AF] absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={projectSearchQuery}
+                  onChange={(e) => setProjectSearchQuery(e.target.value)}
+                  placeholder={isEn ? 'Search project, owner name or email...' : 'Tìm tên dự án, chủ sở hữu hoặc email...'}
+                  className={`w-full pl-9 pr-3 py-2 rounded-xl border text-xs outline-none ${
+                    isLight
+                      ? 'bg-[#F8FAFC] border-[#CBD5E1] focus:border-[#00CAE0] text-[#0F172A]'
+                      : 'bg-[#0F1118] border-[#2C303F] focus:border-[#00CAE0] text-white'
+                  }`}
+                />
+              </div>
+            </div>
+
+            {filteredProjects.length === 0 ? (
+              <div className={`p-10 text-center text-xs ${subText}`}>
+                {isEn ? 'No matching projects on Neon DB.' : 'Không có dự án phù hợp trên Neon DB.'}
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead>
+                    <tr
+                      className={`border-b text-[11px] uppercase tracking-wider ${
+                        isLight ? 'bg-[#F8FAFC] border-[#E2E8F0] text-[#64748B]' : 'bg-[#10121A] border-[#232735] text-[#9CA3AF]'
+                      }`}
+                    >
+                      <th className="py-3 px-4">{isEn ? 'Project' : 'Tên dự án & ID'}</th>
+                      <th className="py-3 px-4">{isEn ? 'Owner' : 'Chủ sở hữu'}</th>
+                      <th className="py-3 px-4">{isEn ? 'Timeline Spec' : 'Thông số'}</th>
+                      <th className="py-3 px-4">{isEn ? 'Media Chunks' : 'Tệp Cloud'}</th>
+                      <th className="py-3 px-4">{isEn ? 'State' : 'Trạng thái'}</th>
+                      <th className="py-3 px-4">{isEn ? 'Updated' : 'Cập nhật'}</th>
+                      <th className="py-3 px-4 text-right">{isEn ? 'Delete' : 'Xóa'}</th>
+                    </tr>
+                  </thead>
+                  <tbody className={`divide-y ${isLight ? 'divide-[#E2E8F0]' : 'divide-[#232735]'}`}>
+                    {filteredProjects.map((pr) => (
                       <tr
-                        key={u.id}
+                        key={pr.id}
                         className={isLight ? 'hover:bg-[#F8FAFC]' : 'hover:bg-[#191D2A]'}
                       >
                         <td className="py-3 px-4">
-                          <div className="flex items-center gap-2.5">
-                            {u.image ? (
-                              <img
-                                src={u.image}
-                                alt={u.name}
-                                className="w-8 h-8 rounded-full object-cover border border-[#00CAE0]/50 shrink-0"
-                              />
-                            ) : (
-                              <span className="w-8 h-8 rounded-full bg-[#00CAE0] text-[#071013] font-bold text-[11px] flex items-center justify-center shrink-0">
-                                {getAuthInitials(u.name, u.email)}
-                              </span>
-                            )}
-                            <span className="font-semibold truncate max-w-[160px]">{u.name}</span>
-                          </div>
-                        </td>
-                        <td className="py-3 px-4 font-mono text-[11px]">{u.email}</td>
-                        <td className="py-3 px-4">
-                          <div className="flex flex-wrap gap-1">
-                            {u.providers.includes('google') && (
-                              <span
-                                className={`px-2 py-0.5 rounded-full bg-blue-500/15 font-semibold text-[10.5px] ${
-                                  isLight ? 'text-blue-700' : 'text-blue-400'
-                                }`}
-                              >
-                                Google
-                              </span>
-                            )}
-                            {(u.hasPassword || u.providers.includes('credential') || u.providers.length === 0) && (
-                              <span
-                                className={`px-2 py-0.5 rounded-full bg-[#00CAE0]/15 font-semibold text-[10.5px] ${
-                                  isLight ? 'text-[#0E7490]' : 'text-[#00CAE0]'
-                                }`}
-                              >
-                                Email
-                              </span>
-                            )}
+                          <div className="font-bold truncate max-w-[200px]">{pr.name}</div>
+                          <div className={`text-[10px] font-mono truncate max-w-[200px] ${mutedText}`}>
+                            {pr.id}
                           </div>
                         </td>
                         <td className="py-3 px-4">
-                          {u.emailVerified ? (
-                            <span className="inline-flex items-center gap-1 text-emerald-500 font-semibold">
-                              <CheckCircle2 className="w-3.5 h-3.5" />
-                              <span>{isEn ? 'Verified' : 'Đã xác thực'}</span>
-                            </span>
+                          {pr.ownerEmail ? (
+                            <div>
+                              <div className="font-semibold">{pr.ownerName || 'User'}</div>
+                              <div className={`text-[10.5px] font-mono ${mutedText}`}>{pr.ownerEmail}</div>
+                            </div>
                           ) : (
                             <span className="text-amber-500 font-medium">
-                              {isEn ? 'Unverified' : 'Chưa xác thực'}
+                              {isEn ? 'Unowned' : 'Chưa gán chủ'}
                             </span>
                           )}
                         </td>
-                        <td className="py-3 px-4 text-center font-mono font-bold">
-                          <span>{u.projectCount}</span>
-                          {(u.trashCount || 0) > 0 && (
-                            <span
-                              title={isEn ? 'Projects in Trash' : 'Dự án nằm trong Thùng rác'}
-                              className={`ml-1.5 text-[10px] font-medium ${isLight ? 'text-[#64748B]' : 'text-[#9CA3AF]'}`}
-                            >
-                              (+{u.trashCount} {isEn ? 'trash' : 'rác'})
-                            </span>
-                          )}
+                        <td className={`py-3 px-4 font-mono text-[11px] ${subText}`}>
+                          {pr.aspectRatio} · {formatHumanDuration(pr.durationSec, language)} · {pr.clipCount} clips · v{pr.version}
                         </td>
-                        <td className={`py-3 px-4 text-[11px] ${isLight ? 'text-[#64748B]' : 'text-[#9CA3AF]'}`}>
-                          {new Date(u.createdAt).toLocaleDateString('vi-VN')}
+                        <td className="py-3 px-4 font-mono text-[11px] font-semibold">
+                          {formatBytesHuman(pr.chunkBytes)}
                         </td>
                         <td className="py-3 px-4">
-                          <div className="flex items-center justify-end gap-1.5">
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setResetTarget(u);
-                                setResetPasswordInput('');
-                                setResetModalError(null);
-                              }}
-                              className={`px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold flex items-center gap-1 cursor-pointer transition-colors ${
-                                isLight
-                                  ? 'bg-[#F8FAFC] hover:bg-[#ECFEFF] border-[#CBD5E1] text-[#0E7490]'
-                                  : 'bg-[#1D2130] hover:bg-[#00CAE0]/15 border-[#2E3449] text-[#00CAE0]'
-                              }`}
-                            >
-                              <KeyRound className="w-3 h-3" />
-                              <span>{isEn ? 'Reset PW' : 'Đặt lại MK'}</span>
-                            </button>
-                            <button
-                              type="button"
-                              disabled={isSelfAdmin}
-                              onClick={() => {
-                                setDeleteTarget(u);
-                                setDeleteModalError(null);
-                              }}
-                              title={isSelfAdmin ? 'Không thể tự xóa tài khoản quản trị đang dùng' : undefined}
-                              className={`px-2.5 py-1.5 rounded-lg border border-rose-500/40 bg-rose-500/10 hover:bg-rose-500/20 text-[11px] font-semibold flex items-center gap-1 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
-                                isLight ? 'text-rose-700' : 'text-rose-400'
-                              }`}
-                            >
-                              <Trash2 className="w-3 h-3" />
-                              <span>{isEn ? 'Delete' : 'Xóa'}</span>
-                            </button>
-                          </div>
+                          {pr.isDeletedInTrash ? (
+                            <span className="px-2 py-0.5 rounded-full bg-rose-500/15 text-rose-500 text-[10.5px] font-semibold">
+                              {isEn ? 'In Trash' : 'Thùng rác'}
+                            </span>
+                          ) : !pr.ownerId ? (
+                            <span className="px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-500 text-[10.5px] font-semibold">
+                              {isEn ? 'Orphan' : 'Mồ côi'}
+                            </span>
+                          ) : (
+                            <span className={`px-2 py-0.5 rounded-full bg-emerald-500/15 text-[10.5px] font-semibold ${isLight ? 'text-emerald-700' : 'text-emerald-400'}`}>
+                              {isEn ? 'Active' : 'Hoạt động'}
+                            </span>
+                          )}
+                        </td>
+                        <td className={`py-3 px-4 text-[11px] ${mutedText}`}>
+                          {new Date(pr.updatedAt).toLocaleString('vi-VN')}
+                        </td>
+                        <td className="py-3 px-4 text-right">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setDeleteProjectTarget(pr);
+                              setDeleteProjectModalError(null);
+                            }}
+                            className={`px-2.5 py-1.5 rounded-lg border border-rose-500/40 bg-rose-500/10 hover:bg-rose-500/20 text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer ${
+                              isLight ? 'text-rose-700' : 'text-rose-400'
+                            }`}
+                          >
+                            <Trash2 className="w-3 h-3" />
+                            <span>{isEn ? 'Delete' : 'Xóa'}</span>
+                          </button>
                         </td>
                       </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* TAB 3: SYSTEM HEALTH & AUDIT LOGS */}
+        {activeTab === 'system' && (
+          <div className="space-y-4">
+            <div className={`p-4 rounded-2xl border space-y-3 ${cardSurface}`}>
+              <div className="flex items-center gap-2 font-bold text-sm">
+                <Server className="w-4 h-4 text-[#00CAE0]" />
+                <span>{isEn ? 'Backend Configuration & Integrations' : 'Trạng thái Hạ tầng & Tích hợp Server'}</span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 text-xs">
+                {[
+                  {
+                    label: 'PostgreSQL / Neon DB',
+                    ok: Boolean(systemStatus?.databaseConfigured),
+                    detail: systemStatus?.databaseProvider || 'unconfigured',
+                  },
+                  {
+                    label: 'Better Auth Secret (>= 32 chars)',
+                    ok: Boolean(systemStatus?.betterAuthSecretConfigured),
+                    detail: systemStatus?.betterAuthSecretConfigured ? 'Configured' : 'Missing / Too short',
+                  },
+                  {
+                    label: 'Google OAuth (Sign-In)',
+                    ok: Boolean(systemStatus?.googleOAuthConfigured),
+                    detail: systemStatus?.googleOAuthConfigured ? 'Enabled' : 'Not configured',
+                  },
+                  {
+                    label: 'Gmail SMTP (6-digit OTP)',
+                    ok: Boolean(systemStatus?.gmailSmtpConfigured),
+                    detail: systemStatus?.gmailSmtpConfigured ? 'Ready' : 'Not configured',
+                  },
+                  {
+                    label: 'Server Gemini Key Fallback',
+                    ok: Boolean(systemStatus?.geminiServerKeyConfigured),
+                    detail: systemStatus?.geminiServerKeyConfigured ? 'Set' : 'Client BYOK only',
+                  },
+                  {
+                    label: 'Runtime Environment',
+                    ok: true,
+                    detail: String(systemStatus?.runtimeEnv || 'unknown'),
+                  },
+                ].map((item) => (
+                  <div
+                    key={item.label}
+                    className={`p-3 rounded-xl border flex items-center justify-between gap-2 ${
+                      isLight ? 'bg-[#F8FAFC] border-[#E2E8F0]' : 'bg-[#10121A] border-[#252938]'
+                    }`}
+                  >
+                    <div className="min-w-0">
+                      <div className="font-semibold truncate">{item.label}</div>
+                      <div className={`text-[10.5px] font-mono ${mutedText}`}>{item.detail}</div>
+                    </div>
+                    <span
+                      className={`px-2 py-0.5 rounded-full text-[10px] font-bold shrink-0 ${
+                        item.ok
+                          ? 'bg-emerald-500/15 text-emerald-500'
+                          : 'bg-amber-500/15 text-amber-500'
+                      }`}
+                    >
+                      {item.ok ? (isEn ? 'OK' : 'Sẵn sàng') : (isEn ? 'Off' : 'Chưa bật')}
+                    </span>
+                  </div>
+                ))}
+              </div>
             </div>
-          )}
-        </div>
+
+            <div className={`rounded-2xl border overflow-hidden ${cardSurface}`}>
+              <div className={`p-4 border-b font-bold text-sm ${isLight ? 'border-[#E2E8F0]' : 'border-[#252938]'}`}>
+                {isEn ? 'Recent Project Audit Logs (30 latest)' : 'Nhật ký hoạt động Neon DB (30 bản ghi gần nhất)'}
+              </div>
+              {recentAuditLogs.length === 0 ? (
+                <div className={`p-8 text-center text-xs ${subText}`}>
+                  {isEn ? 'No audit events recorded yet.' : 'Chưa có nhật ký hoạt động nào.'}
+                </div>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left border-collapse text-xs">
+                    <thead>
+                      <tr
+                        className={`border-b text-[11px] uppercase tracking-wider ${
+                          isLight ? 'bg-[#F8FAFC] border-[#E2E8F0] text-[#64748B]' : 'bg-[#10121A] border-[#232735] text-[#9CA3AF]'
+                        }`}
+                      >
+                        <th className="py-2.5 px-4">{isEn ? 'Time' : 'Thời gian'}</th>
+                        <th className="py-2.5 px-4">{isEn ? 'Action' : 'Hành động'}</th>
+                        <th className="py-2.5 px-4">{isEn ? 'Project ID' : 'Mã Dự án'}</th>
+                        <th className="py-2.5 px-4">{isEn ? 'Details' : 'Chi tiết'}</th>
+                      </tr>
+                    </thead>
+                    <tbody className={`divide-y ${isLight ? 'divide-[#E2E8F0]' : 'divide-[#232735]'}`}>
+                      {recentAuditLogs.map((log) => (
+                        <tr key={log.id} className={isLight ? 'hover:bg-[#F8FAFC]' : 'hover:bg-[#191D2A]'}>
+                          <td className={`py-2.5 px-4 font-mono text-[11px] ${mutedText}`}>
+                            {new Date(log.createdAt).toLocaleString('vi-VN')}
+                          </td>
+                          <td className="py-2.5 px-4">
+                            <span className="px-2 py-0.5 rounded bg-[#00CAE0]/15 text-[#00CAE0] font-mono text-[10.5px] font-bold">
+                              {log.action}
+                            </span>
+                          </td>
+                          <td className="py-2.5 px-4 font-mono text-[11px]">{log.projectId}</td>
+                          <td className={`py-2.5 px-4 font-mono text-[10.5px] truncate max-w-[320px] ${subText}`}>
+                            {JSON.stringify(log.details || {})}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Reset User Password Modal */}
       {resetTarget && (
-        <div className="fixed inset-0 z-[160] flex items-center justify-center bg-black/75 p-4">
+        <div
+          role="dialog"
+          aria-modal="true"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !resetBusy) setResetTarget(null);
+          }}
+          className="fixed inset-0 z-[160] flex items-center justify-center bg-black/75 p-4"
+        >
           <div
             className={`w-full max-w-sm rounded-2xl border p-5 space-y-4 shadow-2xl ${
               isLight ? 'bg-white border-[#CBD5E1] text-[#0F172A]' : 'bg-[#151822] border-[#2A2E3D] text-white'
@@ -503,7 +1125,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <p className={`text-xs ${isLight ? 'text-[#475569]' : 'text-[#9CA3AF]'}`}>
+            <p className={`text-xs ${subText}`}>
               {resetTarget.name} ({resetTarget.email})
             </p>
             {resetModalError && (
@@ -560,7 +1182,14 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
 
       {/* Delete User Confirmation Modal */}
       {deleteTarget && (
-        <div className="fixed inset-0 z-[160] flex items-center justify-center bg-black/75 p-4">
+        <div
+          role="dialog"
+          aria-modal="true"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !deleteBusy) setDeleteTarget(null);
+          }}
+          className="fixed inset-0 z-[160] flex items-center justify-center bg-black/75 p-4"
+        >
           <div
             className={`w-full max-w-sm rounded-2xl border p-5 space-y-4 shadow-2xl ${
               isLight ? 'bg-white border-[#CBD5E1] text-[#0F172A]' : 'bg-[#151822] border-[#2A2E3D] text-white'
@@ -605,6 +1234,66 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
               >
                 {deleteBusy && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
                 <span>{isEn ? 'Delete Permanently' : 'Xóa sạch vĩnh viễn'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Delete Single Project Confirmation Modal */}
+      {deleteProjectTarget && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !deleteProjectBusy) setDeleteProjectTarget(null);
+          }}
+          className="fixed inset-0 z-[160] flex items-center justify-center bg-black/75 p-4"
+        >
+          <div
+            className={`w-full max-w-sm rounded-2xl border p-5 space-y-4 shadow-2xl ${
+              isLight ? 'bg-white border-[#CBD5E1] text-[#0F172A]' : 'bg-[#151822] border-[#2A2E3D] text-white'
+            }`}
+          >
+            <h3 className={`text-sm font-bold flex items-center gap-2 ${isLight ? 'text-rose-700' : 'text-rose-400'}`}>
+              <Trash2 className="w-4 h-4" />
+              <span>{isEn ? 'Delete Project Permanently' : 'Xóa vĩnh viễn dự án'}</span>
+            </h3>
+            {deleteProjectModalError && (
+              <div
+                className={`p-2.5 rounded-lg border border-rose-500/40 bg-rose-500/10 text-xs flex items-center gap-2 ${
+                  isLight ? 'text-rose-700' : 'text-rose-400'
+                }`}
+              >
+                <AlertCircle className="w-4 h-4 shrink-0" />
+                <span>{deleteProjectModalError}</span>
+              </div>
+            )}
+            <p className={`text-xs leading-relaxed ${isLight ? 'text-[#475569]' : 'text-[#CBD5E1]'}`}>
+              {isEn
+                ? `Delete "${deleteProjectTarget.name}" (${formatBytesHuman(deleteProjectTarget.chunkBytes)} media chunks) from Neon PostgreSQL? This cannot be undone.`
+                : `Xóa vĩnh viễn dự án "${deleteProjectTarget.name}" (${formatBytesHuman(deleteProjectTarget.chunkBytes)} dữ liệu media trên Neon DB)? Không thể hoàn tác.`}
+            </p>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setDeleteProjectTarget(null)}
+                className={`px-3 py-1.5 rounded-lg border text-xs font-semibold cursor-pointer ${
+                  isLight
+                    ? 'border-[#CBD5E1] text-[#334155] hover:bg-[#F1F5F9]'
+                    : 'border-[#323648] text-white hover:bg-white/5'
+                }`}
+              >
+                {isEn ? 'Cancel' : 'Hủy'}
+              </button>
+              <button
+                type="button"
+                disabled={deleteProjectBusy}
+                onClick={handleConfirmDeleteProject}
+                className="px-4 py-1.5 rounded-lg bg-rose-500 hover:bg-rose-600 text-white font-bold text-xs flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+              >
+                {deleteProjectBusy && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                <span>{isEn ? 'Delete Project' : 'Xóa dự án'}</span>
               </button>
             </div>
           </div>

@@ -211,6 +211,8 @@ export async function resolveAuthSessionFromRequest(
 } | null> {
   const { configured } = resolveDatabaseConnectionInfo();
   if (!configured) return null;
+  const hasSessionCredentials = Boolean(req.headers?.cookie || req.headers?.authorization);
+  if (!hasSessionCredentials) return null;
   const auth = getBetterAuth(requestOrigin);
   const res = await auth.api.getSession({
     headers: fromNodeHeaders(req.headers),

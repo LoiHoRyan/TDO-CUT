@@ -707,3 +707,27 @@ test('http SSRF guards, extractRouteId malformed URI safety, and handleApiError 
   );
   assert.equal(overLinesMock.res.statusCode, 400);
 });
+
+test('new /api/admin/* sub-actions (toggle-verify-user, revoke-sessions, delete-project) enforce auth', async () => {
+  await withClearedDbEnv(async () => {
+    process.env.DATABASE_URL = 'postgresql://user:pass@localhost:5432/tdocut_test';
+    for (const [subPath, method] of [
+      ['toggle-verify-user', 'POST'],
+      ['revoke-sessions', 'POST'],
+      ['delete-project', 'DELETE'],
+    ] as const) {
+      const m = createMockRes();
+      await dbStatusHandler(
+        {
+          method,
+          url: `/api/admin/${subPath}`,
+          query: { __adminPath: subPath },
+          headers: {},
+          body: {},
+        } as unknown as VercelRequest,
+        m.res
+      );
+      assert.equal(m.res.statusCode, 401);
+    }
+  });
+});

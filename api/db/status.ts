@@ -5,13 +5,17 @@ import {
   resolveAuthSessionFromRequest,
 } from '../../src/server/auth.js';
 import {
+  adminDeleteProjectInDb,
   adminDeleteUserInDb,
   adminResetUserPasswordInDb,
+  adminRevokeUserSessionsInDb,
+  adminToggleVerifyUserInDb,
   deleteWorkspaceUserInDb,
   getAdminDashboardFromDb,
   getDatabaseAdminOverviewFromDb,
   getPostgresStatus,
   purgeAdminStaleProjectsInDb,
+  resolveDatabaseConnectionInfo,
   upsertWorkspaceUserInDb,
 } from '../../src/server/db.js';
 import type { ServerResponse } from 'http';
@@ -43,7 +47,7 @@ async function handleAdminSubRequest(
   req: VercelRequest,
   res: ServerResponse
 ): Promise<void> {
-  const session = await resolveAuthSessionFromRequest(req, resolveRequestOrigin(req));
+  const session = await resolveAuthSessionFromRequest(req, resolveRequestOrigin(req)).catch(() => null);
   if (!session?.user?.id) {
     sendJson(res, 401, { ok: false, error: 'Unauthorized: Sign in required' });
     return;
@@ -57,7 +61,73 @@ async function handleAdminSubRequest(
 
   if ((cleanAction === '' || cleanAction === 'overview') && req.method === 'GET') {
     const dashboard = await getAdminDashboardFromDb();
-    sendJson(res, 200, { ok: true, ...dashboard });
+    const dbInfo = resolveDatabaseConnectionInfo();
+    const authSecret = String(process.env.BETTER_AUTH_SECRET || process.env.AUTH_SECRET || '').trim();
+    const systemStatus = {
+      databaseProvider: dbInfo.provider,
+      databaseConfigured: dbInfo.configured,
+      betterAuthSecretConfigured: authSecret.length >= 32,
+      googleOAuthConfigured: Boolean(
+        (process.env.GOOGLE_CLIENT_ID || '').trim() && (process.env.GOOGLE_CLIENT_SECRET || '').trim()
+      ),
+      gmailSmtpConfigured: Boolean(
+        (process.env.GMAIL_USER || '').trim() && (process.env.GMAIL_APP_PASSWORD || '').trim()
+      ),
+      geminiServerKeyConfigured: Boolean((process.env.GEMINI_API_KEY || '').trim()),
+      runtimeEnv: process.env.VERCEL_ENV || process.env.NODE_ENV || 'development',
+    };
+    sendJson(res, 200, { ok: true, ...dashboard, systemStatus });
+    return;
+  }
+
+  if (cleanAction === 'toggle-verify-user' && req.method === 'POST') {
+    const body = await readJsonBody<{ userId?: string; verified?: boolean }>(req, 64 * 1024, res);
+    if (res.writableEnded) return;
+    const userId = String(body?.userId || '').trim();
+    if (!userId) {
+      sendJson(res, 400, { ok: false, error: 'Missing target userId' });
+      return;
+    }
+    const result = await adminToggleVerifyUserInDb(userId, Boolean(body?.verified));
+    if (!result.updated) {
+      sendJson(res, 404, { ok: false, error: 'User not found' });
+      return;
+    }
+    sendJson(res, 200, { ok: true, userId, emailVerified: result.emailVerified });
+    return;
+  }
+
+  if (cleanAction === 'revoke-sessions' && req.method === 'POST') {
+    const body = await readJsonBody<{ userId?: string }>(req, 64 * 1024, res);
+    if (res.writableEnded) return;
+    const userId = String(body?.userId || '').trim();
+    if (!userId) {
+      sendJson(res, 400, { ok: false, error: 'Missing target userId' });
+      return;
+    }
+    const result = await adminRevokeUserSessionsInDb(userId);
+    sendJson(res, 200, { ok: true, userId, revokedCount: result.revokedCount });
+    return;
+  }
+
+  if (cleanAction === 'delete-project' && (req.method === 'DELETE' || req.method === 'POST')) {
+    const urlObj = new URL(req.url || '/', 'http://localhost');
+    let projectId = String(req.query?.projectId ?? urlObj.searchParams.get('projectId') ?? '').trim();
+    if (!projectId && req.method === 'POST') {
+      const body = await readJsonBody<{ projectId?: string }>(req, 64 * 1024, res);
+      if (res.writableEnded) return;
+      projectId = String(body?.projectId || '').trim();
+    }
+    if (!projectId) {
+      sendJson(res, 400, { ok: false, error: 'Missing projectId' });
+      return;
+    }
+    const result = await adminDeleteProjectInDb(projectId);
+    if (!result.deleted) {
+      sendJson(res, 404, { ok: false, error: 'Project not found' });
+      return;
+    }
+    sendJson(res, 200, { ok: true, projectId });
     return;
   }
 

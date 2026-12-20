@@ -2004,7 +2004,48 @@ export interface AdminUserItem {
   hasPassword: boolean;
   projectCount: number;
   trashCount?: number;
+  sessionCount?: number;
+  storageBytes?: number;
+  lastActiveAt?: string | null;
   createdAt: string;
+}
+
+export interface AdminProjectItem {
+  id: string;
+  name: string;
+  ownerId?: string | null;
+  ownerName?: string | null;
+  ownerEmail?: string | null;
+  aspectRatio: string;
+  durationSec: number;
+  clipCount: number;
+  chunkBytes: number;
+  isDeletedInTrash: boolean;
+  version: number;
+  updatedAt: string;
+}
+
+export interface AdminAuditLogItem {
+  id: string;
+  projectId: string;
+  actor: string;
+  action: string;
+  entityType: string;
+  entityId?: string;
+  severity: 'info' | 'warn' | 'error';
+  snapshotVersion?: number;
+  details: Record<string, any>;
+  createdAt: string;
+}
+
+export interface AdminSystemStatus {
+  databaseProvider: string;
+  databaseConfigured: boolean;
+  betterAuthSecretConfigured: boolean;
+  googleOAuthConfigured: boolean;
+  gmailSmtpConfigured: boolean;
+  geminiServerKeyConfigured: boolean;
+  runtimeEnv: string;
 }
 
 export interface FullAdminDashboardResponse {
@@ -2019,8 +2060,16 @@ export interface FullAdminDashboardResponse {
     trashProjects?: number;
     orphanProjects?: number;
     rawProjects?: number;
+    activeSessions?: number;
+    totalDbBytes?: number;
+    chunkBytes?: number;
+    projectJsonBytes?: number;
+    snapshotBytes?: number;
   };
   users?: AdminUserItem[];
+  projects?: AdminProjectItem[];
+  recentAuditLogs?: AdminAuditLogItem[];
+  systemStatus?: AdminSystemStatus;
 }
 
 export async function getFullAdminDashboard(): Promise<FullAdminDashboardResponse> {
@@ -2057,11 +2106,71 @@ export async function adminResetUserPassword(
   return { ok: true };
 }
 
+export async function adminToggleVerifyUser(
+  userId: string,
+  verified: boolean
+): Promise<{ ok: boolean; emailVerified?: boolean; error?: string }> {
+  const res = await fetchApiWithTimeout(
+    '/api/admin/toggle-verify-user',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ userId, verified }),
+    },
+    7000,
+    true
+  );
+  if (!res) return { ok: false, error: 'Mất kết nối máy chủ.' };
+  const json = await res.json().catch(() => null);
+  if (!res.ok || !json?.ok) {
+    return { ok: false, error: json?.error || `HTTP ${res.status}` };
+  }
+  return { ok: true, emailVerified: Boolean(json.emailVerified) };
+}
+
+export async function adminRevokeUserSessions(
+  userId: string
+): Promise<{ ok: boolean; revokedCount?: number; error?: string }> {
+  const res = await fetchApiWithTimeout(
+    '/api/admin/revoke-sessions',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ userId }),
+    },
+    7000,
+    true
+  );
+  if (!res) return { ok: false, error: 'Mất kết nối máy chủ.' };
+  const json = await res.json().catch(() => null);
+  if (!res.ok || !json?.ok) {
+    return { ok: false, error: json?.error || `HTTP ${res.status}` };
+  }
+  return { ok: true, revokedCount: Number(json.revokedCount || 0) };
+}
+
 export async function adminDeleteUser(
   userId: string
 ): Promise<{ ok: boolean; error?: string }> {
   const res = await fetchApiWithTimeout(
     `/api/admin/delete-user?userId=${encodeURIComponent(userId)}`,
+    { method: 'DELETE' },
+    7000,
+    true
+  );
+  if (!res) return { ok: false, error: 'Mất kết nối máy chủ.' };
+  const json = await res.json().catch(() => null);
+  if (!res.ok || !json?.ok) {
+    return { ok: false, error: json?.error || `HTTP ${res.status}` };
+  }
+  return { ok: true };
+}
+
+export async function adminDeleteProject(
+  projectId: string
+): Promise<{ ok: boolean; error?: string }> {
+  const res = await fetchApiWithTimeout(
+    `/api/admin/delete-project?projectId=${encodeURIComponent(projectId)}`,
     { method: 'DELETE' },
     7000,
     true

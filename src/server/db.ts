@@ -41,7 +41,25 @@ export interface DbAdminUserRow {
   hasPassword: boolean;
   projectCount: number;
   trashCount?: number;
+  sessionCount?: number;
+  storageBytes?: number;
+  lastActiveAt?: string | null;
   createdAt: string;
+}
+
+export interface DbAdminProjectRow {
+  id: string;
+  name: string;
+  ownerId?: string | null;
+  ownerName?: string | null;
+  ownerEmail?: string | null;
+  aspectRatio: string;
+  durationSec: number;
+  clipCount: number;
+  chunkBytes: number;
+  isDeletedInTrash: boolean;
+  version: number;
+  updatedAt: string;
 }
 
 export interface DbFullAdminDashboard {
@@ -54,8 +72,15 @@ export interface DbFullAdminDashboard {
     trashProjects: number;
     orphanProjects: number;
     rawProjects: number;
+    activeSessions: number;
+    totalDbBytes: number;
+    chunkBytes: number;
+    projectJsonBytes: number;
+    snapshotBytes: number;
   };
   users: DbAdminUserRow[];
+  projects: DbAdminProjectRow[];
+  recentAuditLogs: DbAuditLogRecord[];
 }
 
 export interface DbSnapshotRecord {
@@ -1474,7 +1499,7 @@ export async function getUserAccountProvidersFromDb(userId: string): Promise<{
 
 export async function getAdminDashboardFromDb(): Promise<DbFullAdminDashboard> {
   const p = await ensureDbReady();
-  const [usersRes, totalProjRes] = await Promise.all([
+  const [usersRes, totalProjRes, projectsRes, storageRes, auditsRes] = await Promise.all([
     p.query(`
       WITH acct_agg AS (
         SELECT
@@ -1484,13 +1509,31 @@ export async function getAdminDashboardFromDb(): Promise<DbFullAdminDashboard> {
         FROM "account"
         GROUP BY "userId"
       ),
+      sess_agg AS (
+        SELECT
+          "userId",
+          COUNT(*) FILTER (WHERE "expiresAt" > NOW())::int AS active_sessions,
+          MAX(COALESCE("updatedAt", "createdAt")) AS last_active_at
+        FROM "session"
+        GROUP BY "userId"
+      ),
+      chunk_by_proj AS (
+        SELECT
+          project_id,
+          COALESCE(SUM(octet_length(chunk_data)), 0)::float AS chunk_bytes
+        FROM project_asset_chunks
+        GROUP BY project_id
+      ),
       proj_agg AS (
         SELECT
-          COALESCE(NULLIF(user_id, ''), NULLIF(metadata->>'userId', '')) AS uid,
-          COUNT(*) FILTER (WHERE COALESCE(is_deleted_in_trash, FALSE) = FALSE)::int AS project_count,
-          COUNT(*) FILTER (WHERE COALESCE(is_deleted_in_trash, FALSE) = TRUE)::int AS trash_count
-        FROM projects
-        WHERE COALESCE(NULLIF(user_id, ''), NULLIF(metadata->>'userId', '')) IS NOT NULL
+          COALESCE(NULLIF(pr.user_id, ''), NULLIF(pr.metadata->>'userId', '')) AS uid,
+          COUNT(*) FILTER (WHERE COALESCE(pr.is_deleted_in_trash, FALSE) = FALSE)::int AS project_count,
+          COUNT(*) FILTER (WHERE COALESCE(pr.is_deleted_in_trash, FALSE) = TRUE)::int AS trash_count,
+          COALESCE(SUM(COALESCE(cb.chunk_bytes, 0) + octet_length(COALESCE(pr.clips::text, '[]'))), 0)::float AS storage_bytes,
+          MAX(pr.updated_at) AS latest_project_at
+        FROM projects pr
+        LEFT JOIN chunk_by_proj cb ON cb.project_id = pr.id
+        WHERE COALESCE(NULLIF(pr.user_id, ''), NULLIF(pr.metadata->>'userId', '')) IS NOT NULL
         GROUP BY 1
       )
       SELECT
@@ -1503,9 +1546,13 @@ export async function getAdminDashboardFromDb(): Promise<DbFullAdminDashboard> {
         COALESCE(a.providers, ARRAY[]::text[]) AS providers,
         COALESCE(a.has_password, FALSE) AS "hasPassword",
         COALESCE(pr.project_count, 0)::int AS "projectCount",
-        COALESCE(pr.trash_count, 0)::int AS "trashCount"
+        COALESCE(pr.trash_count, 0)::int AS "trashCount",
+        COALESCE(sa.active_sessions, 0)::int AS "sessionCount",
+        COALESCE(pr.storage_bytes, 0)::float AS "storageBytes",
+        GREATEST(sa.last_active_at, pr.latest_project_at, u."updatedAt") AS "lastActiveAt"
       FROM "user" u
       LEFT JOIN acct_agg a ON a."userId" = u.id
+      LEFT JOIN sess_agg sa ON sa."userId" = u.id
       LEFT JOIN proj_agg pr ON pr.uid = u.id
       ORDER BY u."createdAt" DESC;
     `),
@@ -1529,6 +1576,57 @@ export async function getAdminDashboardFromDb(): Promise<DbFullAdminDashboard> {
         COUNT(*)::int AS raw_projects
       FROM projects;
     `),
+    p.query(`
+      WITH chunk_by_proj AS (
+        SELECT
+          project_id,
+          COALESCE(SUM(octet_length(chunk_data)), 0)::float AS chunk_bytes
+        FROM project_asset_chunks
+        GROUP BY project_id
+      )
+      SELECT
+        pr.id,
+        pr.name,
+        COALESCE(NULLIF(pr.user_id, ''), NULLIF(pr.metadata->>'userId', '')) AS "ownerId",
+        u.name AS "ownerName",
+        u.email AS "ownerEmail",
+        pr.aspect_ratio AS "aspectRatio",
+        pr.duration_sec::float AS "durationSec",
+        jsonb_array_length(COALESCE(pr.clips, '[]'::jsonb))::int AS "clipCount",
+        COALESCE(cb.chunk_bytes, 0)::float AS "chunkBytes",
+        COALESCE(pr.is_deleted_in_trash, FALSE) AS "isDeletedInTrash",
+        COALESCE(pr.version, 1)::int AS version,
+        pr.updated_at AS "updatedAt"
+      FROM projects pr
+      LEFT JOIN "user" u
+        ON u.id = COALESCE(NULLIF(pr.user_id, ''), NULLIF(pr.metadata->>'userId', ''))
+      LEFT JOIN chunk_by_proj cb ON cb.project_id = pr.id
+      ORDER BY pr.updated_at DESC
+      LIMIT 200;
+    `),
+    p.query(`
+      SELECT
+        (SELECT COUNT(*)::int FROM "session" WHERE "expiresAt" > NOW()) AS active_sessions,
+        (SELECT COALESCE(SUM(octet_length(chunk_data)), 0)::float FROM project_asset_chunks) AS chunk_bytes,
+        (SELECT COALESCE(SUM(octet_length(COALESCE(clips::text, '[]')) + octet_length(COALESCE(metadata::text, '{}'))), 0)::float FROM projects) AS project_json_bytes,
+        (SELECT COALESCE(SUM(octet_length(COALESCE(clips::text, '[]'))), 0)::float FROM project_snapshots) AS snapshot_bytes;
+    `),
+    p.query(`
+      SELECT
+        id,
+        project_id AS "projectId",
+        actor,
+        action,
+        entity_type AS "entityType",
+        entity_id AS "entityId",
+        severity,
+        snapshot_version AS "snapshotVersion",
+        details,
+        created_at AS "createdAt"
+      FROM project_audit_logs
+      ORDER BY created_at DESC
+      LIMIT 30;
+    `),
   ]);
 
   const users: DbAdminUserRow[] = usersRes.rows.map((r) => ({
@@ -1541,6 +1639,37 @@ export async function getAdminDashboardFromDb(): Promise<DbFullAdminDashboard> {
     hasPassword: Boolean(r.hasPassword),
     projectCount: Number(r.projectCount || 0),
     trashCount: Number(r.trashCount || 0),
+    sessionCount: Number(r.sessionCount || 0),
+    storageBytes: Number(r.storageBytes || 0),
+    lastActiveAt: r.lastActiveAt ? new Date(r.lastActiveAt).toISOString() : null,
+    createdAt: new Date(r.createdAt).toISOString(),
+  }));
+
+  const projects: DbAdminProjectRow[] = projectsRes.rows.map((r) => ({
+    id: String(r.id),
+    name: String(r.name || 'Untitled'),
+    ownerId: r.ownerId ? String(r.ownerId) : null,
+    ownerName: r.ownerName ? String(r.ownerName) : null,
+    ownerEmail: r.ownerEmail ? String(r.ownerEmail) : null,
+    aspectRatio: String(r.aspectRatio || '16:9'),
+    durationSec: Number(r.durationSec || 0),
+    clipCount: Number(r.clipCount || 0),
+    chunkBytes: Number(r.chunkBytes || 0),
+    isDeletedInTrash: Boolean(r.isDeletedInTrash),
+    version: Number(r.version || 1),
+    updatedAt: new Date(r.updatedAt).toISOString(),
+  }));
+
+  const recentAuditLogs: DbAuditLogRecord[] = auditsRes.rows.map((r) => ({
+    id: String(r.id),
+    projectId: String(r.projectId),
+    actor: String(r.actor || 'studio'),
+    action: String(r.action),
+    entityType: String(r.entityType || 'project'),
+    entityId: r.entityId ? String(r.entityId) : undefined,
+    severity: r.severity === 'warn' || r.severity === 'error' ? r.severity : 'info',
+    snapshotVersion: r.snapshotVersion ? Number(r.snapshotVersion) : undefined,
+    details: typeof r.details === 'string' ? JSON.parse(r.details) : r.details || {},
     createdAt: new Date(r.createdAt).toISOString(),
   }));
 
@@ -1551,6 +1680,11 @@ export async function getAdminDashboardFromDb(): Promise<DbFullAdminDashboard> {
   const trashProjects = Number(totalProjRes.rows[0]?.trash_projects || 0);
   const orphanProjects = Number(totalProjRes.rows[0]?.orphan_projects || 0);
   const rawProjects = Number(totalProjRes.rows[0]?.raw_projects || 0);
+  const st = storageRes.rows[0] || {};
+  const activeSessions = Number(st.active_sessions || 0);
+  const chunkBytes = Number(st.chunk_bytes || 0);
+  const projectJsonBytes = Number(st.project_json_bytes || 0);
+  const snapshotBytes = Number(st.snapshot_bytes || 0);
 
   return {
     stats: {
@@ -1562,9 +1696,51 @@ export async function getAdminDashboardFromDb(): Promise<DbFullAdminDashboard> {
       trashProjects,
       orphanProjects,
       rawProjects,
+      activeSessions,
+      chunkBytes,
+      projectJsonBytes,
+      snapshotBytes,
+      totalDbBytes: chunkBytes + projectJsonBytes + snapshotBytes,
     },
     users,
+    projects,
+    recentAuditLogs,
   };
+}
+
+export async function adminToggleVerifyUserInDb(
+  targetUserId: string,
+  verified: boolean
+): Promise<{ updated: boolean; emailVerified: boolean }> {
+  const p = await ensureDbReady();
+  const cleanUid = String(targetUserId || '').trim();
+  if (!cleanUid) throw new Error('Missing user id');
+  const res = await p.query(
+    `UPDATE "user" SET "emailVerified" = $2, "updatedAt" = NOW() WHERE id = $1 RETURNING "emailVerified"`,
+    [cleanUid, Boolean(verified)]
+  );
+  if (res.rows.length === 0) return { updated: false, emailVerified: false };
+  return { updated: true, emailVerified: Boolean(res.rows[0].emailVerified) };
+}
+
+export async function adminRevokeUserSessionsInDb(
+  targetUserId: string
+): Promise<{ revokedCount: number }> {
+  const p = await ensureDbReady();
+  const cleanUid = String(targetUserId || '').trim();
+  if (!cleanUid) throw new Error('Missing user id');
+  const res = await p.query(`DELETE FROM "session" WHERE "userId" = $1`, [cleanUid]);
+  return { revokedCount: res.rowCount ?? 0 };
+}
+
+export async function adminDeleteProjectInDb(
+  projectId: string
+): Promise<{ deleted: boolean }> {
+  const p = await ensureDbReady();
+  const cleanId = String(projectId || '').trim();
+  if (!cleanId) throw new Error('Missing project id');
+  const res = await p.query(`DELETE FROM projects WHERE id = $1 RETURNING id`, [cleanId]);
+  return { deleted: (res.rowCount ?? res.rows.length) > 0 };
 }
 
 export async function purgeAdminStaleProjectsInDb(): Promise<{ deletedCount: number }> {

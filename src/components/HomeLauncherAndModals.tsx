@@ -79,6 +79,10 @@ import {
   type DbStatusResponse,
 } from '../utils/projectDatabase';
 import { renderTemplateSceneDataUrl } from '../utils/templateArtwork';
+import {
+  probeLocalDesktopCapabilities,
+  type LocalDesktopCapabilities,
+} from '../utils/localDesktopEngine';
 
 export type HomeQuickToolId =
   | 'long_to_shorts'
@@ -3606,6 +3610,24 @@ export const SystemSettingsModal: React.FC<SystemSettingsModalProps> = ({
   const [draftSavePath, setDraftSavePath] = useState(() => getProjectInstallDir());
   const [sysDbStatus, setSysDbStatus] = useState<DbStatusResponse | null>(null);
   const [checkingDb, setCheckingDb] = useState(false);
+  const [localEngineCaps, setLocalEngineCaps] = useState<LocalDesktopCapabilities | null>(null);
+  const [checkingLocalEngine, setCheckingLocalEngine] = useState(false);
+
+  useEffect(() => {
+    if (!isOpen || tab !== 'env') return;
+    let active = true;
+    setCheckingLocalEngine(true);
+    probeLocalDesktopCapabilities(false)
+      .then((caps) => {
+        if (active) setLocalEngineCaps(caps);
+      })
+      .finally(() => {
+        if (active) setCheckingLocalEngine(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [isOpen, tab]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -4212,13 +4234,14 @@ export const SystemSettingsModal: React.FC<SystemSettingsModalProps> = ({
                     apiStatus: 'checking',
                     apiLatencyMs: null,
                   });
+                  setCheckingLocalEngine(true);
                   const t0 = performance.now();
                   const ctrl = new AbortController();
                   const timer = window.setTimeout(() => ctrl.abort(), 2500);
                   let apiOnline = false;
                   let latency = 0;
                   try {
-                    const res = await fetch('/api/health', { signal: ctrl.signal });
+                    const res = await fetch('/api/health?refresh=1', { signal: ctrl.signal });
                     const ct = res.headers.get('content-type') || '';
                     if (res.ok && ct.includes('application/json')) {
                       const json = await res.json();
@@ -4232,6 +4255,9 @@ export const SystemSettingsModal: React.FC<SystemSettingsModalProps> = ({
                   } finally {
                     window.clearTimeout(timer);
                   }
+                  const freshCaps = await probeLocalDesktopCapabilities(true).catch(() => null);
+                  setLocalEngineCaps(freshCaps);
+                  setCheckingLocalEngine(false);
                   setEnvChecks((prev) => ({
                     ...prev,
                     apiStatus: apiOnline ? 'online' : 'static',
@@ -4242,6 +4268,97 @@ export const SystemSettingsModal: React.FC<SystemSettingsModalProps> = ({
               >
                 {language === 'en' ? 'Run Real Browser Check' : 'Kiểm tra thiết bị ngay'}
               </button>
+
+              {/* Self-Hosted Desktop Companion Engine Status (Python AI + C# .NET + FFmpeg GPU) */}
+              <div
+                className={`mt-2 p-2.5 border rounded space-y-1.5 text-[11px] ${
+                  isLight ? 'bg-white border-[#CBD5E1]' : 'bg-[#101218] border-[#272A36]'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 font-semibold">
+                    <Cpu className="w-3.5 h-3.5 text-[#00CAE0]" />
+                    <span>
+                      {language === 'en'
+                        ? 'Self-Host Desktop Engine (Python · C# · GPU)'
+                        : 'Động cơ Self-Host Desktop (Python · C# · GPU)'}
+                    </span>
+                  </div>
+                  <span
+                    className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${
+                      checkingLocalEngine
+                        ? 'bg-[#00CAE0]/15 text-[#00CAE0]'
+                        : localEngineCaps?.selfHosted
+                        ? 'bg-emerald-500/15 text-emerald-500'
+                        : isLight
+                        ? 'bg-slate-100 text-slate-600'
+                        : 'bg-[#252834] text-[#9CA3AF]'
+                    }`}
+                  >
+                    {checkingLocalEngine
+                      ? language === 'en'
+                        ? 'Probing...'
+                        : 'Đang kiểm tra...'
+                      : localEngineCaps?.selfHosted
+                      ? language === 'en'
+                        ? 'Self-Host Active'
+                        : 'Đang chạy Self-Host'
+                      : language === 'en'
+                      ? 'Cloud / Web Mode'
+                      : 'Chế độ Web / Cloud'}
+                  </span>
+                </div>
+
+                {localEngineCaps?.selfHosted ? (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-1 text-[10.5px]">
+                    <span>
+                      Python AI:{' '}
+                      <strong className={localEngineCaps.pythonAvailable ? 'text-emerald-500' : 'text-amber-500'}>
+                        {localEngineCaps.pythonAvailable
+                          ? `Python ${localEngineCaps.pythonVersion || '3.x'}`
+                          : 'Chưa cài'}
+                      </strong>
+                    </span>
+                    <span>
+                      C# .NET Host:{' '}
+                      <strong className={localEngineCaps.csharpHostAvailable ? 'text-emerald-500' : 'text-amber-500'}>
+                        {localEngineCaps.csharpHostAvailable
+                          ? `Sẵn sàng (${localEngineCaps.csharpHostMode})`
+                          : 'Chưa build'}
+                      </strong>
+                    </span>
+                    <span>
+                      FFmpeg GPU:{' '}
+                      <strong className={localEngineCaps.features.gpuExport ? 'text-emerald-500' : 'text-[#00CAE0]'}>
+                        {localEngineCaps.gpu.nvidiaGpu
+                          ? `${localEngineCaps.gpu.nvidiaGpu} (${localEngineCaps.gpu.preferredH264})`
+                          : localEngineCaps.ffmpegAvailable
+                          ? localEngineCaps.gpu.preferredH264
+                          : 'Không tìm thấy'}
+                      </strong>
+                    </span>
+                    <span>
+                      AI Vision / Audio:{' '}
+                      <strong className="text-[#00CAE0]">
+                        {[
+                          localEngineCaps.features.sceneCut ? 'SceneCut' : null,
+                          localEngineCaps.features.beatDetect ? 'BeatSync' : null,
+                          localEngineCaps.features.silenceDetect ? 'SilenceCut' : null,
+                          localEngineCaps.packages.faster_whisper ? 'Faster-Whisper' : null,
+                        ]
+                          .filter(Boolean)
+                          .join(' · ') || 'FFmpeg CPU'}
+                      </strong>
+                    </span>
+                  </div>
+                ) : (
+                  <div className={`text-[10px] ${isLight ? 'text-[#64748B]' : 'text-[#9CA3AF]'}`}>
+                    {language === 'en'
+                      ? 'Running on cloud/browser pipeline (WebCodecs + Cloud Gemini). Start local server via "npm run dev" to unlock NVIDIA/Intel/AMD FFmpeg GPU, Python AI, and C# .NET Host.'
+                      : 'Đang chạy trên trình duyệt/Cloud (WebCodecs + Cloud Gemini). Chạy "npm run dev" trên máy để kích hoạt xuất GPU FFmpeg, Python AI và C# .NET Host.'}
+                  </div>
+                )}
+              </div>
             </div>
           )}
         </div>

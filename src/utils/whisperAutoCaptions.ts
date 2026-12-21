@@ -16,6 +16,7 @@ import {
   isGeminiLiveModel,
   runGeminiLiveWithCascade,
 } from './geminiLiveClient';
+import { transcribeViaLocalPythonFasterWhisper } from './localDesktopEngine';
 
 export interface TranscribedSubtitleSegment {
   text: string;
@@ -2696,6 +2697,50 @@ export async function transcribeAudioSmart(
   }
 
   if (signal?.aborted) throw new Error('CANCELLED_BY_USER');
+
+  // Self-Hosted Desktop Path: Prefer native Python Faster-Whisper (CUDA/CPU) when available
+  try {
+    const wavBytes = encodeFloat32MonoToWavBytes(audio16k, 16000);
+    const wavBlob = new Blob([wavBytes.slice().buffer], { type: 'audio/wav' });
+    const pyFaster = await transcribeViaLocalPythonFasterWhisper(wavBlob, {
+      language,
+      signal,
+    });
+    if (pyFaster && pyFaster.segments.length > 0) {
+      const shifted: TranscribedSubtitleSegment[] = pyFaster.segments.map((s) => ({
+        text: s.text,
+        startTime: Number((startTimeOffset + s.startTime).toFixed(2)),
+        duration: s.duration,
+      }));
+      const balanced = await balanceAndTranslateCaptionSegments(shifted, {
+        bilingual,
+        translateToLang,
+        sourceLang: language,
+        maxWordsPerCue: bilingual ? 12 : 9,
+        maxCjkChars: bilingual ? 22 : 16,
+        bridgeGapSec: 0,
+        preserveCueBoundaries: true,
+        signal,
+        onProgress,
+      });
+      const rawFinal = balanced.length > 0 ? balanced : shifted;
+      const aligned = alignSubtitleSegmentsToAudioEnergy(rawFinal, audio16k, startTimeOffset, 16000);
+      const maxEnd = Number((startTimeOffset + audio16k.length / 16000).toFixed(3));
+      const finalSegs = clampSubtitleSegmentsToTimelineEnd(aligned, maxEnd);
+      if (finalSegs.length > 0) {
+        return {
+          segments: finalSegs,
+          engineUsed: pyFaster.engine,
+          ...(cloudError ? { cloudError } : {}),
+        };
+      }
+    }
+  } catch (pyErr) {
+    if (signal?.aborted || (pyErr instanceof Error && pyErr.message === 'CANCELLED_BY_USER')) {
+      throw new Error('CANCELLED_BY_USER');
+    }
+  }
+
   const localSegments = await transcribeAudioWithWhisper(audio16k, startTimeOffset, options);
   return {
     segments: localSegments,

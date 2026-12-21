@@ -24,6 +24,7 @@ from ffmpeg_engine import (
 from studio_cli_bridge import (
     detect_beats_from_pcm_s16le,
     parse_ffmpeg_scene_showinfo,
+    parse_ffmpeg_silencedetect,
     parse_ffprobe_output,
     run_cli,
 )
@@ -481,6 +482,27 @@ class StudioCliBridgeTests(unittest.TestCase):
             self.assertGreater(j_render["data"]["size_bytes"], 0)
             self.assertEqual(j_render["data"]["verification"]["width"], 1920)
             self.assertEqual(j_render["data"]["verification"]["height"], 1080)
+
+            # 4. Subprocess CLI: capabilities probe + silence-detect
+            p_cap = subprocess.run(
+                [sys.executable, str(bridge_script), "capabilities"],
+                capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(p_cap.returncode, 0, p_cap.stdout + p_cap.stderr)
+            j_cap = json.loads(p_cap.stdout)
+            self.assertTrue(j_cap["ok"])
+            self.assertTrue(j_cap["data"]["ffmpeg_available"])
+            self.assertIn("packages", j_cap["data"])
+
+            parsed_sil = parse_ffmpeg_silencedetect(
+                "[silencedetect @ 0x1] silence_start: 1.25\n"
+                "[silencedetect @ 0x1] silence_end: 2.50 | silence_duration: 1.25\n",
+                total_duration_sec=4.0,
+            )
+            self.assertEqual(parsed_sil["silence_count"], 1)
+            self.assertEqual(len(parsed_sil["keep_segments"]), 2)
+            self.assertAlmostEqual(parsed_sil["keep_segments"][0]["end_sec"], 1.25)
+            self.assertAlmostEqual(parsed_sil["keep_segments"][1]["start_sec"], 2.5)
 
 
 if __name__ == "__main__":

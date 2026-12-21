@@ -3483,6 +3483,7 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
               fps: exportSpec.fps,
               format,
               codec,
+              preferGpuEncoder: true,
               isAuthenticated: Boolean(isAuthenticated),
               colorSpace: colorSpaceMeta.label,
               colorMetadata: colorSpaceMeta.ffmpeg,
@@ -3544,6 +3545,7 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
             fileSize: number;
             resolution: string;
             bitrateMbps: string;
+            encoderUsed?: string;
             mimeType: string;
             error: string | null;
           }
@@ -3623,11 +3625,12 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
 
           const finalResLabel =
             finalStatus.resolution || `${targetExportW}×${targetExportH}`;
+          const encoderBadge = finalStatus.encoderUsed ? ` · ${finalStatus.encoderUsed}` : '';
 
           generatedList.push({
             name: outName,
             url: outUrl,
-            qualitySummary: `${finalResLabel} · ${exportSpec.fps} FPS · ${actualMbps} Mbps · ${exactOutDurationSec.toFixed(1)}s · ${actualMb} MB`,
+            qualitySummary: `${finalResLabel} · ${exportSpec.fps} FPS · ${actualMbps} Mbps · ${exactOutDurationSec.toFixed(1)}s · ${actualMb} MB${encoderBadge}`,
           });
 
           await saveExportedBlobToDestination(

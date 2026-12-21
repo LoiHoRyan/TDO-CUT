@@ -532,8 +532,268 @@ def _handle_beat_detect(args: argparse.Namespace) -> Tuple[Dict[str, Any], List[
     return result, []
 
 
+_SILENCE_START_RE = re.compile(r"silence_start:\s*([0-9]+(?:\.[0-9]+)?)")
+_SILENCE_END_RE = re.compile(r"silence_end:\s*([0-9]+(?:\.[0-9]+)?)\s*\|\s*silence_duration:\s*([0-9]+(?:\.[0-9]+)?)")
+
+
+def build_keep_ranges_from_silences(
+    silences: List[Dict[str, float]],
+    total_duration_sec: Optional[float] = None,
+    min_keep_sec: float = 0.25,
+) -> List[Dict[str, float]]:
+    """Invert silence intervals into speech/action keep intervals."""
+    dur = float(total_duration_sec or 0.0)
+    if dur <= 0.0:
+        for s in silences:
+            dur = max(dur, float(s.get("end_sec", 0.0)))
+    if dur <= 0.0:
+        return []
+
+    cursor = 0.0
+    keep: List[Dict[str, float]] = []
+    for seg in sorted(silences, key=lambda x: x["start_sec"]):
+        s_start = max(0.0, float(seg["start_sec"]))
+        s_end = min(dur, float(seg["end_sec"]))
+        if s_start - cursor >= min_keep_sec:
+            keep.append(
+                {
+                    "start_sec": round(cursor, 4),
+                    "end_sec": round(s_start, 4),
+                    "duration_sec": round(s_start - cursor, 4),
+                }
+            )
+        cursor = max(cursor, s_end)
+
+    if dur - cursor >= min_keep_sec:
+        keep.append(
+            {
+                "start_sec": round(cursor, 4),
+                "end_sec": round(dur, 4),
+                "duration_sec": round(dur - cursor, 4),
+            }
+        )
+    return keep
+
+
+def parse_ffmpeg_silencedetect(
+    stderr_text: str,
+    total_duration_sec: Optional[float] = None,
+    min_keep_sec: float = 0.25,
+) -> Dict[str, Any]:
+    """Parse FFmpeg silencedetect stderr lines into silence and keep segments."""
+    silences: List[Dict[str, float]] = []
+    open_start: Optional[float] = None
+
+    for line in (stderr_text or "").splitlines():
+        m_start = _SILENCE_START_RE.search(line)
+        if m_start:
+            open_start = max(0.0, float(m_start.group(1)))
+            continue
+        m_end = _SILENCE_END_RE.search(line)
+        if m_end:
+            end_sec = max(0.0, float(m_end.group(1)))
+            dur_sec = max(0.0, float(m_end.group(2)))
+            start_sec = open_start if open_start is not None else max(0.0, end_sec - dur_sec)
+            if end_sec > start_sec + 1e-4:
+                silences.append(
+                    {
+                        "start_sec": round(start_sec, 4),
+                        "end_sec": round(end_sec, 4),
+                        "duration_sec": round(end_sec - start_sec, 4),
+                    }
+                )
+            open_start = None
+
+    if open_start is not None and total_duration_sec is not None and total_duration_sec > open_start + 0.05:
+        silences.append(
+            {
+                "start_sec": round(open_start, 4),
+                "end_sec": round(float(total_duration_sec), 4),
+                "duration_sec": round(float(total_duration_sec) - open_start, 4),
+            }
+        )
+
+    keep_segments = build_keep_ranges_from_silences(
+        silences,
+        total_duration_sec=total_duration_sec,
+        min_keep_sec=min_keep_sec,
+    )
+    total_silence = round(sum(s["duration_sec"] for s in silences), 4)
+    return {
+        "silence_segments": silences,
+        "keep_segments": keep_segments,
+        "silence_count": len(silences),
+        "total_silence_sec": total_silence,
+        "total_duration_sec": round(float(total_duration_sec or 0.0), 4),
+    }
+
+
+def _detect_gpu_encoders(ffmpeg_bin: str) -> Dict[str, Any]:
+    known_hw = [
+        "h264_nvenc",
+        "hevc_nvenc",
+        "av1_nvenc",
+        "h264_qsv",
+        "hevc_qsv",
+        "av1_qsv",
+        "h264_amf",
+        "hevc_amf",
+        "av1_amf",
+    ]
+    found: List[str] = []
+    if shutil.which(ffmpeg_bin) is not None:
+        res = subprocess.run(
+            [ffmpeg_bin, "-hide_banner", "-encoders"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            check=False,
+        )
+        out = (res.stdout or "") + "\n" + (res.stderr or "")
+        for enc in known_hw:
+            if re.search(rf"\b{re.escape(enc)}\b", out):
+                found.append(enc)
+
+    nvidia_gpu_name = ""
+    if shutil.which("nvidia-smi") is not None:
+        try:
+            smi = subprocess.run(
+                ["nvidia-smi", "--query-gpu=name", "--format=csv,noheader"],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                timeout=3,
+                check=False,
+            )
+            if smi.returncode == 0 and smi.stdout.strip():
+                nvidia_gpu_name = smi.stdout.strip().splitlines()[0].strip()
+        except Exception:
+            nvidia_gpu_name = ""
+
+    preferred_h264 = (
+        "h264_nvenc"
+        if ("h264_nvenc" in found and nvidia_gpu_name)
+        else next((e for e in ("h264_nvenc", "h264_qsv", "h264_amf") if e in found), "libx264")
+    )
+    preferred_hevc = (
+        "hevc_nvenc"
+        if ("hevc_nvenc" in found and nvidia_gpu_name)
+        else next((e for e in ("hevc_nvenc", "hevc_qsv", "hevc_amf") if e in found), "libx265")
+    )
+    return {
+        "encoders": found,
+        "nvidia_gpu": nvidia_gpu_name or None,
+        "cuda_ready": bool(nvidia_gpu_name),
+        "preferred_h264": preferred_h264,
+        "preferred_hevc": preferred_hevc,
+    }
+
+
+def _handle_capabilities(args: argparse.Namespace) -> Tuple[Dict[str, Any], List[str]]:
+    ffmpeg_ok = shutil.which(args.ffmpeg_bin) is not None
+    ffprobe_ok = shutil.which(args.ffprobe_bin) is not None
+    gpu = _detect_gpu_encoders(args.ffmpeg_bin) if ffmpeg_ok else {
+        "encoders": [],
+        "nvidia_gpu": None,
+        "cuda_ready": False,
+        "preferred_h264": "libx264",
+        "preferred_hevc": "libx265",
+    }
+    packages = {
+        pkg: has_python_package(pkg)
+        for pkg in (
+            "faster_whisper",
+            "scenedetect",
+            "edge_tts",
+            "numpy",
+            "cv2",
+            "torch",
+            "rembg",
+            "PyQt6",
+            "yt_dlp",
+        )
+    }
+    return (
+        {
+            "python_version": sys.version.split()[0],
+            "python_executable": sys.executable,
+            "ffmpeg_available": ffmpeg_ok,
+            "ffprobe_available": ffprobe_ok,
+            "gpu": gpu,
+            "packages": packages,
+        },
+        [],
+    )
+
+
+def _handle_silence_detect(args: argparse.Namespace) -> Tuple[Dict[str, Any], List[str]]:
+    media = _require_existing_file(args.media_path)
+    if shutil.which(args.ffmpeg_bin) is None:
+        raise BridgeCliError("MISSING_FFMPEG", f"ffmpeg binary not found: {args.ffmpeg_bin}")
+
+    noise_db = float(args.noise_db)
+    min_silence_sec = float(args.min_silence_sec)
+    min_keep_sec = float(args.min_keep_sec)
+    if not (-90.0 <= noise_db <= -5.0):
+        raise BridgeCliError("INVALID_ARGUMENT", f"noise_db must be in [-90, -5], got {noise_db!r}")
+    if min_silence_sec < 0.05:
+        raise BridgeCliError("INVALID_ARGUMENT", f"min_silence_sec must be >= 0.05, got {min_silence_sec!r}")
+
+    total_dur = _probe_duration_sec(media, ffprobe_bin=args.ffprobe_bin)
+    cmd = [
+        args.ffmpeg_bin,
+        "-hide_banner",
+        "-nostats",
+        "-i",
+        str(media),
+        "-vn",
+        "-af",
+        f"silencedetect=noise={noise_db:.1f}dB:d={min_silence_sec:.2f}",
+        "-f",
+        "null",
+        "-",
+    ]
+    res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, check=False)
+    if res.returncode != 0:
+        raise BridgeCliError(
+            "FFMPEG_SILENCE_DETECT_FAILED",
+            f"ffmpeg silencedetect failed ({res.returncode}): {(res.stderr or '').strip()[-400:]}",
+        )
+    parsed = parse_ffmpeg_silencedetect(
+        res.stderr or "",
+        total_duration_sec=total_dur,
+        min_keep_sec=min_keep_sec,
+    )
+    return (
+        {
+            "engine": "ffmpeg-silencedetect",
+            "path": str(media),
+            "noise_db": noise_db,
+            "min_silence_sec": min_silence_sec,
+            **parsed,
+        },
+        [],
+    )
+
+
 def _handle_transcribe(args: argparse.Namespace) -> Tuple[Dict[str, Any], List[str]]:
     available = has_python_package("faster_whisper")
+    req_device = (args.device or "auto").strip().lower()
+    resolved_device = req_device
+    if req_device == "auto":
+        cuda_ok = False
+        if has_python_package("torch"):
+            try:
+                import torch  # type: ignore
+
+                cuda_ok = bool(torch.cuda.is_available())
+            except Exception:
+                cuda_ok = False
+        resolved_device = "cuda" if cuda_ok else "cpu"
+    resolved_compute = (args.compute_type or "auto").strip().lower()
+    if resolved_compute == "auto":
+        resolved_compute = "float16" if resolved_device == "cuda" else "int8"
+
     if args.check_only:
         return (
             {
@@ -541,7 +801,8 @@ def _handle_transcribe(args: argparse.Namespace) -> Tuple[Dict[str, Any], List[s
                 "package": "faster-whisper",
                 "engine": "faster-whisper",
                 "model": args.model,
-                "device": args.device,
+                "device": resolved_device,
+                "compute_type": resolved_compute,
             },
             [],
         )
@@ -556,23 +817,42 @@ def _handle_transcribe(args: argparse.Namespace) -> Tuple[Dict[str, Any], List[s
     media = _require_existing_file(args.media_path)
     from faster_whisper import WhisperModel  # type: ignore
 
-    model = WhisperModel(args.model, device=args.device, compute_type=args.compute_type)
+    try:
+        model = WhisperModel(args.model, device=resolved_device, compute_type=resolved_compute)
+    except Exception:
+        if resolved_device != "cpu":
+            resolved_device = "cpu"
+            resolved_compute = "int8"
+            model = WhisperModel(args.model, device="cpu", compute_type="int8")
+        else:
+            raise
+
     lang = None if args.language == "auto" else args.language
-    raw_segments, info = model.transcribe(str(media), language=lang)
+    try:
+        raw_segments, info = model.transcribe(
+            str(media),
+            language=lang,
+            vad_filter=True,
+            vad_parameters={"min_silence_duration_ms": 350},
+        )
+    except TypeError:
+        raw_segments, info = model.transcribe(str(media), language=lang)
     segments: List[Dict[str, Any]] = []
     srt_lines: List[str] = []
     for idx, seg in enumerate(raw_segments, start=1):
         txt = (seg.text or "").strip()
+        if not txt:
+            continue
         segments.append(
             {
-                "id": idx,
+                "id": len(segments) + 1,
                 "start_sec": round(float(seg.start), 3),
                 "end_sec": round(float(seg.end), 3),
                 "text": txt,
             }
         )
         srt_lines.append(
-            f"{idx}\n{_format_srt_timestamp(float(seg.start))} --> {_format_srt_timestamp(float(seg.end))}\n{txt}\n"
+            f"{len(segments)}\n{_format_srt_timestamp(float(seg.start))} --> {_format_srt_timestamp(float(seg.end))}\n{txt}\n"
         )
 
     return (
@@ -580,6 +860,8 @@ def _handle_transcribe(args: argparse.Namespace) -> Tuple[Dict[str, Any], List[s
             "engine": "faster-whisper",
             "path": str(media),
             "model": args.model,
+            "device": resolved_device,
+            "compute_type": resolved_compute,
             "language": getattr(info, "language", lang or "auto"),
             "segment_count": len(segments),
             "segments": segments,
@@ -807,12 +1089,20 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p_beat.add_argument("--min-bpm", type=float, default=60.0, help="Minimum BPM bound.")
     p_beat.add_argument("--max-bpm", type=float, default=180.0, help="Maximum BPM bound.")
 
+    sub.add_parser("capabilities", help="Inspect Python AI packages, FFmpeg binary, and GPU hardware encoders.")
+
+    p_silence = sub.add_parser("silence-detect", help="Detect dead-air silence segments via FFmpeg silencedetect.")
+    p_silence.add_argument("media_path", help="Path to audio or video file.")
+    p_silence.add_argument("--noise-db", type=float, default=-34.0, help="Noise floor threshold in dB (e.g. -34).")
+    p_silence.add_argument("--min-silence-sec", type=float, default=0.45, help="Minimum silence duration in seconds.")
+    p_silence.add_argument("--min-keep-sec", type=float, default=0.25, help="Minimum speech keep segment duration in seconds.")
+
     p_stt = sub.add_parser("transcribe", help="Optional faster-whisper transcription with capability check.")
     p_stt.add_argument("media_path", nargs="?", default="", help="Path to audio/video file.")
     p_stt.add_argument("--model", default="base", help="Whisper model size.")
     p_stt.add_argument("--language", default="auto", help="Language code or 'auto'.")
-    p_stt.add_argument("--device", default="cpu", help="Inference device (cpu/cuda).")
-    p_stt.add_argument("--compute-type", default="int8", help="CTranslate2 compute type.")
+    p_stt.add_argument("--device", default="auto", help="Inference device (auto/cpu/cuda).")
+    p_stt.add_argument("--compute-type", default="auto", help="CTranslate2 compute type (auto/int8/float16).")
     p_stt.add_argument("--check-only", action="store_true", help="Only report faster-whisper availability.")
 
     p_tts = sub.add_parser("tts", help="Optional edge-tts neural speech synthesis wrapper.")
@@ -852,9 +1142,11 @@ def run_cli(argv: Optional[Sequence[str]] = None) -> Tuple[int, Optional[Dict[st
 
     cmd_name = str(args.command)
     handlers = {
+        "capabilities": _handle_capabilities,
         "probe": _handle_probe,
         "scene-cut": _handle_scene_cut,
         "beat-detect": _handle_beat_detect,
+        "silence-detect": _handle_silence_detect,
         "transcribe": _handle_transcribe,
         "tts": _handle_tts,
         "render": _handle_render,

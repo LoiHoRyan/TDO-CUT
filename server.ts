@@ -24,6 +24,12 @@ import ttsHandler from './api/tts';
 import aiProxyHandler from './api/ai-proxy';
 import transcribeHandler from './api/transcribe';
 import translateHandler from './api/translate';
+import {
+  probeLocalEngineCapabilities,
+  runCsharpHostCli,
+  runPythonStudioBridge,
+  withTempBinaryFile,
+} from './src/server/localEngine';
 
 interface MediaFileMeta {
   index: number;
@@ -102,6 +108,7 @@ interface ExportRequestPayload {
   fps: number;
   format: 'mp4' | 'mov' | 'webm' | 'gif';
   codec: 'h264' | 'hevc' | 'av1' | 'prores4444';
+  preferGpuEncoder?: boolean;
   bitrateMode?: 'recommended' | 'higher' | 'lower';
   targetBitrateMbps?: number;
   videoBitsPerSecond?: number;
@@ -266,6 +273,7 @@ interface ExportJobState {
   fileSize: number;
   resolution: string;
   bitrateMbps: string;
+  encoderUsed: string;
   mimeType: string;
   error: string | null;
   activeProc: ReturnType<typeof spawn> | null;
@@ -537,9 +545,11 @@ async function startServer() {
     });
   });
 
-  app.get('/api/health', async (_req: express.Request, res: express.Response) => {
-    let available = ffmpegAvailableCache;
-    if (available === null) {
+  app.get('/api/health', async (req: express.Request, res: express.Response) => {
+    const forceRefresh = req.query.refresh === '1';
+    const localCaps = await probeLocalEngineCapabilities(forceRefresh).catch(() => null);
+    let available = localCaps ? localCaps.ffmpegAvailable : ffmpegAvailableCache;
+    if (available === null || available === undefined) {
       available = await new Promise<boolean>((resolve) => {
         try {
           const proc = spawn('ffmpeg', ['-version']);
@@ -554,10 +564,20 @@ async function startServer() {
     const mem = process.memoryUsage();
     res.json({
       ok: true,
+      selfHosted: true,
       service: 'tdo-cut-local-server',
       runtime: 'express-nodejs',
       engine: available ? 'ffmpeg' : 'webcodecs-client',
       ffmpegAvailable: available,
+      pythonAvailable: Boolean(localCaps?.pythonAvailable),
+      pythonVersion: localCaps?.pythonVersion || null,
+      csharpHostAvailable: Boolean(localCaps?.csharpHostAvailable),
+      gpuEncoders: localCaps?.gpu.encoders || [],
+      nvidiaGpu: localCaps?.gpu.nvidiaGpu || null,
+      preferredGpuH264: localCaps?.gpu.preferredH264 || 'libx264',
+      preferredGpuHevc: localCaps?.gpu.preferredHevc || 'libx265',
+      packages: localCaps?.packages || null,
+      features: localCaps?.features || null,
       uptimeSec: Math.round(process.uptime()),
       rssMb: Math.round(mem.rss / (1024 * 1024)),
       endpoints: {
@@ -575,9 +595,224 @@ async function startServer() {
         translate: '/api/translate',
         auth: '/api/auth/*',
         exportVideo: '/api/export-video',
+        localCapabilities: '/api/local/capabilities',
+        localSceneCut: '/api/local/scene-cut',
+        localBeatDetect: '/api/local/beat-detect',
+        localSilenceDetect: '/api/local/silence-detect',
+        localTranscribe: '/api/local/transcribe',
+        localCsharpAudit: '/api/local/csharp-audit',
       },
       timestamp: new Date().toISOString(),
     });
+  });
+
+  app.get('/api/local/capabilities', async (req: express.Request, res: express.Response) => {
+    try {
+      const caps = await probeLocalEngineCapabilities(req.query.refresh === '1');
+      res.json({ ok: true, data: caps });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Capability probe failed',
+      });
+    }
+  });
+
+  app.post(
+    '/api/local/scene-cut',
+    express.raw({ type: 'application/octet-stream', limit: '500mb' }),
+    async (req: express.Request, res: express.Response) => {
+      const buf = req.body as Buffer;
+      if (!Buffer.isBuffer(buf) || buf.length < 32) {
+        res.status(400).json({ ok: false, error: 'Binary media payload is required.' });
+        return;
+      }
+      const ext = String(req.query.ext || 'mp4');
+      const threshold = Math.max(0.05, Math.min(0.95, Number(req.query.threshold || 0.35)));
+      const minSceneLen = Math.max(0.2, Math.min(10, Number(req.query.minSceneLen || 0.8)));
+      try {
+        const data = await withTempBinaryFile(buf, ext, (tmpPath) =>
+          runPythonStudioBridge([
+            'scene-cut',
+            tmpPath,
+            '--threshold',
+            threshold.toFixed(3),
+            '--min-scene-len',
+            minSceneLen.toFixed(2),
+          ])
+        );
+        res.json({ ok: true, data });
+      } catch (err) {
+        res.status(500).json({
+          ok: false,
+          error: err instanceof Error ? err.message : 'Local scene detection failed',
+        });
+      }
+    }
+  );
+
+  app.post(
+    '/api/local/beat-detect',
+    express.raw({ type: 'application/octet-stream', limit: '500mb' }),
+    async (req: express.Request, res: express.Response) => {
+      const buf = req.body as Buffer;
+      if (!Buffer.isBuffer(buf) || buf.length < 32) {
+        res.status(400).json({ ok: false, error: 'Binary audio/video payload is required.' });
+        return;
+      }
+      const ext = String(req.query.ext || 'mp4');
+      const sensitivity = Math.max(0.6, Math.min(3.5, Number(req.query.sensitivity || 1.35)));
+      const minInterval = Math.max(0.1, Math.min(2.0, Number(req.query.minInterval || 0.28)));
+      const minBpm = Math.max(40, Math.min(140, Number(req.query.minBpm || 60)));
+      const maxBpm = Math.max(minBpm + 10, Math.min(220, Number(req.query.maxBpm || 180)));
+      try {
+        const data = await withTempBinaryFile(buf, ext, (tmpPath) =>
+          runPythonStudioBridge([
+            'beat-detect',
+            tmpPath,
+            '--sensitivity',
+            sensitivity.toFixed(2),
+            '--min-interval',
+            minInterval.toFixed(2),
+            '--min-bpm',
+            String(minBpm),
+            '--max-bpm',
+            String(maxBpm),
+          ])
+        );
+        res.json({ ok: true, data });
+      } catch (err) {
+        res.status(500).json({
+          ok: false,
+          error: err instanceof Error ? err.message : 'Local beat detection failed',
+        });
+      }
+    }
+  );
+
+  app.post(
+    '/api/local/silence-detect',
+    express.raw({ type: 'application/octet-stream', limit: '500mb' }),
+    async (req: express.Request, res: express.Response) => {
+      const buf = req.body as Buffer;
+      if (!Buffer.isBuffer(buf) || buf.length < 32) {
+        res.status(400).json({ ok: false, error: 'Binary audio/video payload is required.' });
+        return;
+      }
+      const ext = String(req.query.ext || 'mp4');
+      const noiseDb = Math.max(-80, Math.min(-10, Number(req.query.noiseDb || -34)));
+      const minSilenceSec = Math.max(0.1, Math.min(5.0, Number(req.query.minSilenceSec || 0.45)));
+      const minKeepSec = Math.max(0.1, Math.min(3.0, Number(req.query.minKeepSec || 0.25)));
+      try {
+        const data = await withTempBinaryFile(buf, ext, (tmpPath) =>
+          runPythonStudioBridge([
+            'silence-detect',
+            tmpPath,
+            '--noise-db',
+            noiseDb.toFixed(1),
+            '--min-silence-sec',
+            minSilenceSec.toFixed(2),
+            '--min-keep-sec',
+            minKeepSec.toFixed(2),
+          ])
+        );
+        res.json({ ok: true, data });
+      } catch (err) {
+        res.status(500).json({
+          ok: false,
+          error: err instanceof Error ? err.message : 'Local silence detection failed',
+        });
+      }
+    }
+  );
+
+  app.post(
+    '/api/local/transcribe',
+    express.raw({ type: 'application/octet-stream', limit: '500mb' }),
+    async (req: express.Request, res: express.Response) => {
+      const buf = req.body as Buffer;
+      if (!Buffer.isBuffer(buf) || buf.length < 32) {
+        res.status(400).json({ ok: false, error: 'Binary audio payload is required.' });
+        return;
+      }
+      const ext = String(req.query.ext || 'wav');
+      const model = String(req.query.model || 'base').replace(/[^a-z0-9._-]/gi, '') || 'base';
+      const language = String(req.query.language || 'auto').replace(/[^a-z0-9-]/gi, '') || 'auto';
+      const device = String(req.query.device || 'auto').replace(/[^a-z]/gi, '') || 'auto';
+      try {
+        const data = await withTempBinaryFile(buf, ext, (tmpPath) =>
+          runPythonStudioBridge(
+            [
+              'transcribe',
+              tmpPath,
+              '--model',
+              model,
+              '--language',
+              language,
+              '--device',
+              device,
+            ],
+            300_000
+          )
+        );
+        res.json({ ok: true, data });
+      } catch (err: any) {
+        const isMissingDep = err?.code === 'MISSING_DEPENDENCY';
+        res.status(isMissingDep ? 501 : 500).json({
+          ok: false,
+          missingDependency: isMissingDep ? 'faster-whisper' : undefined,
+          error: err instanceof Error ? err.message : 'Local Faster-Whisper failed',
+        });
+      }
+    }
+  );
+
+  app.post('/api/local/csharp-audit', async (req: express.Request, res: express.Response) => {
+    const action = String(req.body?.action || 'inspect');
+    const fps = Math.max(12, Math.min(120, Math.round(Number(req.body?.fps || 30))));
+    const project = req.body?.project;
+    if (!project || typeof project !== 'object') {
+      res.status(400).json({ ok: false, error: 'Missing project payload.' });
+      return;
+    }
+    const jsonText = JSON.stringify(project);
+    try {
+      const result = await withTempBinaryFile(Buffer.from(jsonText, 'utf8'), 'json', async (tmpJson) => {
+        if (action === 'export-edl') {
+          return runCsharpHostCli(['--export-edl', tmpJson, String(fps)]);
+        }
+        if (action === 'export-fcpxml') {
+          return runCsharpHostCli(['--export-fcpxml', tmpJson, String(fps)]);
+        }
+        if (action === 'chapters') {
+          return runCsharpHostCli(['--chapters', tmpJson]);
+        }
+        if (action === 'validate') {
+          return runCsharpHostCli(['--validate', tmpJson]);
+        }
+        return runCsharpHostCli(['--inspect', tmpJson]);
+      });
+      let parsedJson: unknown = null;
+      if (action === 'inspect') {
+        try {
+          parsedJson = JSON.parse(result.stdout);
+        } catch {
+          parsedJson = null;
+        }
+      }
+      res.json({
+        ok: true,
+        action,
+        mode: result.mode,
+        output: result.stdout,
+        ...(parsedJson ? { report: parsedJson } : {}),
+      });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'C# TdoCutHost execution failed',
+      });
+    }
   });
 
   app.get('/api/export-video/status/:jobId', (req: express.Request, res: express.Response) => {
@@ -595,6 +830,7 @@ async function startServer() {
       fileSize: job.fileSize,
       resolution: job.resolution,
       bitrateMbps: job.bitrateMbps,
+      encoderUsed: job.encoderUsed,
       mimeType: job.mimeType,
       error: job.error,
     });
@@ -695,6 +931,7 @@ async function startServer() {
         fileSize: 0,
         resolution: '1080×1920',
         bitrateMbps: '8.5',
+        encoderUsed: 'libx264',
         mimeType: 'video/mp4',
         error: null,
         activeProc: null,
@@ -925,9 +1162,16 @@ async function startServer() {
           );
         });
 
+        const localCaps = await probeLocalEngineCapabilities().catch(() => null);
+        const allowGpuHardware = meta.preferGpuEncoder !== false && outExt !== 'webm' && meta.codec !== 'av1' && meta.codec !== 'prores4444';
+        const hwH264 = localCaps?.gpu.preferredH264 && localCaps.gpu.preferredH264 !== 'libx264' ? localCaps.gpu.preferredH264 : null;
+        const hwHevc = localCaps?.gpu.preferredHevc && localCaps.gpu.preferredHevc !== 'libx265' ? localCaps.gpu.preferredHevc : null;
+        const selectedHwCodec = allowGpuHardware ? (meta.codec === 'hevc' ? hwHevc : hwH264) : null;
+
         const buildFfmpegCommandArgs = (
           includeOverlays: boolean,
-          enableHdrToneMap: boolean
+          enableHdrToneMap: boolean,
+          useHardwareGpu: boolean = Boolean(selectedHwCodec)
         ): string[] => {
           const ffArgs: string[] = ['-y', '-threads', '0'];
           let nextInputIdx = 0;
@@ -1253,37 +1497,88 @@ async function startServer() {
               '2'
             );
           } else if (meta.codec === 'hevc') {
-            ffArgs.push(
-              '-c:v',
-              'libx265',
-              '-preset',
-              'medium',
-              '-tag:v',
-              'hvc1',
-              '-b:v',
-              `${Math.round(targetKbps * 0.78)}k`,
-              '-maxrate',
-              `${Math.round(targetKbps * 1.05)}k`,
-              '-bufsize',
-              `${bufSizeKbps}k`,
-              '-g',
-              String(safeFps),
-              '-start_at_zero',
-              '-avoid_negative_ts',
-              'make_zero',
-              '-pix_fmt',
-              'yuv420p',
-              '-c:a',
-              'aac',
-              '-b:a',
-              '320k',
-              '-ar',
-              '48000',
-              '-ac',
-              '2',
-              '-movflags',
-              '+faststart'
-            );
+            if (useHardwareGpu && hwHevc) {
+              if (hwHevc === 'hevc_nvenc') {
+                ffArgs.push(
+                  '-c:v',
+                  'hevc_nvenc',
+                  '-preset',
+                  'p5',
+                  '-tune',
+                  'hq',
+                  '-rc',
+                  'vbr',
+                  '-b:v',
+                  `${Math.round(targetKbps * 0.78)}k`,
+                  '-maxrate',
+                  `${Math.round(targetKbps * 1.1)}k`,
+                  '-bufsize',
+                  `${bufSizeKbps}k`
+                );
+              } else {
+                ffArgs.push(
+                  '-c:v',
+                  hwHevc,
+                  '-b:v',
+                  `${Math.round(targetKbps * 0.78)}k`,
+                  '-maxrate',
+                  `${Math.round(targetKbps * 1.1)}k`
+                );
+              }
+              ffArgs.push(
+                '-tag:v',
+                'hvc1',
+                '-g',
+                String(safeFps),
+                '-start_at_zero',
+                '-avoid_negative_ts',
+                'make_zero',
+                '-pix_fmt',
+                'yuv420p',
+                '-c:a',
+                'aac',
+                '-b:a',
+                '320k',
+                '-ar',
+                '48000',
+                '-ac',
+                '2',
+                '-movflags',
+                '+faststart'
+              );
+            } else {
+              ffArgs.push(
+                '-c:v',
+                'libx265',
+                '-preset',
+                'medium',
+                '-tag:v',
+                'hvc1',
+                '-b:v',
+                `${Math.round(targetKbps * 0.78)}k`,
+                '-maxrate',
+                `${Math.round(targetKbps * 1.05)}k`,
+                '-bufsize',
+                `${bufSizeKbps}k`,
+                '-g',
+                String(safeFps),
+                '-start_at_zero',
+                '-avoid_negative_ts',
+                'make_zero',
+                '-pix_fmt',
+                'yuv420p',
+                '-c:a',
+                'aac',
+                '-b:a',
+                '320k',
+                '-ar',
+                '48000',
+                '-ac',
+                '2',
+                '-movflags',
+                '+faststart'
+              );
+            }
           } else if (meta.codec === 'av1') {
             ffArgs.push(
               '-c:v',
@@ -1323,6 +1618,69 @@ async function startServer() {
               'make_zero',
               '-c:a',
               'pcm_s16le',
+              '-ar',
+              '48000',
+              '-ac',
+              '2',
+              '-movflags',
+              '+faststart'
+            );
+          } else if (useHardwareGpu && hwH264) {
+            if (hwH264 === 'h264_nvenc') {
+              ffArgs.push(
+                '-c:v',
+                'h264_nvenc',
+                '-preset',
+                'p5',
+                '-tune',
+                'hq',
+                '-profile:v',
+                'high',
+                '-rc',
+                'vbr',
+                '-cq',
+                '19',
+                '-b:v',
+                `${targetKbps}k`,
+                '-maxrate',
+                `${Math.round(targetKbps * 1.35)}k`,
+                '-bufsize',
+                `${bufSizeKbps}k`,
+                '-bf',
+                '0'
+              );
+            } else {
+              ffArgs.push(
+                '-c:v',
+                hwH264,
+                '-b:v',
+                `${targetKbps}k`,
+                '-maxrate',
+                `${Math.round(targetKbps * 1.35)}k`,
+                '-bufsize',
+                `${bufSizeKbps}k`
+              );
+            }
+            ffArgs.push(
+              '-g',
+              String(safeFps),
+              '-start_at_zero',
+              '-avoid_negative_ts',
+              'make_zero',
+              '-use_editlist',
+              '0',
+              '-pix_fmt',
+              'yuv420p',
+              '-color_primaries',
+              'bt709',
+              '-color_trc',
+              'bt709',
+              '-colorspace',
+              'bt709',
+              '-c:a',
+              'aac',
+              '-b:a',
+              '320k',
               '-ar',
               '48000',
               '-ac',
@@ -1429,21 +1787,47 @@ async function startServer() {
           });
 
         const executePipeline = async () => {
+          let activeEncoderLabel = selectedHwCodec
+            ? selectedHwCodec
+            : outExt === 'webm'
+            ? 'libvpx-vp9'
+            : meta.codec === 'hevc'
+            ? 'libx265'
+            : meta.codec === 'av1'
+            ? 'libsvtav1'
+            : meta.codec === 'prores4444'
+            ? 'prores_ks'
+            : 'libx264';
+          const runWithFallback = async (includeOv: boolean, enableHdr: boolean) => {
+            if (selectedHwCodec) {
+              try {
+                activeEncoderLabel = selectedHwCodec;
+                await runFfmpeg(buildFfmpegCommandArgs(includeOv, enableHdr, true));
+                return;
+              } catch (gpuErr) {
+                if (jobState.aborted) throw gpuErr;
+                console.warn('[Export] Hardware GPU encode failed, retrying with software CPU:', gpuErr);
+              }
+            }
+            activeEncoderLabel = meta.codec === 'hevc' ? 'libx265' : 'libx264';
+            await runFfmpeg(buildFfmpegCommandArgs(includeOv, enableHdr, false));
+          };
+
           try {
             if (hasAnyHdrSegment) {
               try {
-                await runFfmpeg(buildFfmpegCommandArgs(true, true));
+                await runWithFallback(true, true);
               } catch (hdrErr) {
                 if (jobState.aborted) throw hdrErr;
-                await runFfmpeg(buildFfmpegCommandArgs(true, false));
+                await runWithFallback(true, false);
               }
             } else {
-              await runFfmpeg(buildFfmpegCommandArgs(true, false));
+              await runWithFallback(true, false);
             }
           } catch (mainErr) {
             if (jobState.aborted) throw mainErr;
             if (overlayPaths.length > 0) {
-              await runFfmpeg(buildFfmpegCommandArgs(false, false));
+              await runWithFallback(false, false);
             } else {
               throw mainErr;
             }
@@ -1461,6 +1845,7 @@ async function startServer() {
 
           jobState.fileSize = stat.size;
           jobState.bitrateMbps = actualMbps;
+          jobState.encoderUsed = activeEncoderLabel;
           jobState.encodedSec = totalTargetDur;
           jobState.progressPct = 100;
           jobState.status = 'done';
@@ -1493,6 +1878,7 @@ async function startServer() {
         res.setHeader('X-Export-Duration', totalTargetDur.toFixed(2));
         res.setHeader('X-Export-Resolution', jobState.resolution);
         res.setHeader('X-Export-Bitrate-Mbps', jobState.bitrateMbps);
+        res.setHeader('X-Export-Encoder', jobState.encoderUsed);
 
         await new Promise<void>((resolve, reject) => {
           const readStream = createReadStream(outPath);

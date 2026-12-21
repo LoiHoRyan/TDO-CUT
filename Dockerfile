@@ -20,6 +20,7 @@ ENV PORT=3000
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ffmpeg \
+    python3 \
     ca-certificates \
     curl \
   && rm -rf /var/lib/apt/lists/* \
@@ -34,6 +35,7 @@ COPY --from=builder /app/src/server ./src/server
 COPY --from=builder /app/src/db ./src/db
 COPY --from=builder /app/db ./db
 COPY --from=builder /app/api ./api
+COPY --from=builder /app/python_src ./python_src
 
 RUN mkdir -p /app/projects \
   && chown -R tdocut:tdocut /app

@@ -256,6 +256,11 @@ import {
   type AuthViewMode,
 } from './components/AuthViews';
 import type { AiCaptionRequestOptions } from './utils/aiAgentEngine';
+import {
+  detectBeatsViaLocalPython,
+  detectScenesViaLocalPython,
+  detectSilenceViaLocalPython,
+} from './utils/localDesktopEngine';
 
 const MobileWorkstation = lazy(() =>
   import('./components/MobileWorkstation').then((m) => ({ default: m.MobileWorkstation }))
@@ -6252,11 +6257,78 @@ export default function App() {
     );
   };
 
-  // Smart Silence & Dead-Air Remover
-  const handleRemoveDeadAirSilence = () => {
+  // Smart Silence & Dead-Air Remover (Self-hosted FFmpeg/Python waveform silencedetect + heuristic fallback)
+  const handleRemoveDeadAirSilence = async () => {
+    const primaryMediaClip = clips.find(
+      (c) =>
+        (c.trackIndex === 0 || c.trackIndex === 1) &&
+        !c.disabled &&
+        !c.muted &&
+        Boolean(c.mediaUrl) &&
+        c.mediaKind !== 'image'
+    );
+
+    if (primaryMediaClip?.mediaUrl) {
+      try {
+        const silRes = await detectSilenceViaLocalPython(primaryMediaClip.mediaUrl, {
+          noiseDb: -34,
+          minSilenceSec: 0.45,
+          minKeepSec: 0.25,
+        });
+        if (silRes) {
+          const clipSrcStart = primaryMediaClip.sourceIn || 0;
+          const clipSpd = Math.max(0.25, Math.min(4.0, primaryMediaClip.speed || 1));
+          const clipSrcEnd = clipSrcStart + primaryMediaClip.duration * clipSpd;
+          const clippedKeeps = silRes.keepSegments
+            .map((k) => {
+              const s = Math.max(clipSrcStart, k.start_sec);
+              const e = Math.min(clipSrcEnd, k.end_sec);
+              return { s, e, dur: Number(((e - s) / clipSpd).toFixed(2)) };
+            })
+            .filter((k) => k.dur >= 0.25);
+
+          if (silRes.silenceSegments.length > 0 && clippedKeeps.length > 0 && clippedKeeps.length > 1) {
+            let cursor = primaryMediaClip.startTime;
+            const splitParts: TimelineClip[] = clippedKeeps.map((k, idx) => {
+              const part: TimelineClip = {
+                ...primaryMediaClip,
+                id: `${primaryMediaClip.id}-sil-${idx + 1}`,
+                name: `${primaryMediaClip.name} (${idx + 1})`,
+                startTime: Number(cursor.toFixed(2)),
+                duration: k.dur,
+                sourceIn: Number(k.s.toFixed(2)),
+              };
+              cursor += k.dur;
+              return part;
+            });
+            const removedSec = Number(
+              Math.max(0, primaryMediaClip.duration - (cursor - primaryMediaClip.startTime)).toFixed(2)
+            );
+            if (removedSec >= 0.15) {
+              commitClips((prev) =>
+                packTrackClipsContiguously(
+                  prev.flatMap((c) => (c.id === primaryMediaClip.id ? splitParts : [c])),
+                  primaryMediaClip.trackIndex
+                )
+              );
+              showToast(
+                `TDOCUT Engine (FFmpeg/Python): Đã cắt bỏ ${removedSec}s khoảng lặng âm thanh thật (${splitParts.length} đoạn)!`
+              );
+              return;
+            }
+          } else if (silRes.silenceSegments.length === 0) {
+            showToast('TDOCUT Engine (FFmpeg): Không phát hiện khoảng lặng thừa trên clip.');
+            return;
+          }
+        }
+      } catch {
+        // Fallback smoothly to timeline heuristic
+      }
+    }
+
     const res = removeTimelineDeadAirAndSilence(clips, 0.14);
     if (res.trimmedClipsCount === 0 && res.removedSec === 0) {
-      /* toast removed */
+      showToast('Không có khoảng lặng thừa nào cần cắt bỏ.');
       return;
     }
     commitClips(res.clips);
@@ -6265,13 +6337,44 @@ export default function App() {
     );
   };
 
-  // Auto-Beat Sync
-  const handleSyncVideoClipsToBeats = () => {
-    const beatTimes = markers.map((m) => m.timeSec);
+  // Auto-Beat Sync (Self-hosted Python/FFmpeg BPM beat detection when markers are empty)
+  const handleSyncVideoClipsToBeats = async () => {
+    let beatTimes = markers.map((m) => m.timeSec);
+    let detectedBpmMsg = '';
+
+    if (beatTimes.length < 2) {
+      const audioSourceClip =
+        clips.find((c) => c.trackIndex === 1 && !c.disabled && Boolean(c.mediaUrl)) ||
+        clips.find((c) => c.trackIndex === 0 && !c.disabled && Boolean(c.mediaUrl));
+      if (audioSourceClip?.mediaUrl) {
+        try {
+          const beatRes = await detectBeatsViaLocalPython(audioSourceClip.mediaUrl, {
+            sensitivity: 1.35,
+            minIntervalSec: 0.28,
+          });
+          if (beatRes && beatRes.beatTimestampsSec.length >= 2) {
+            beatTimes = beatRes.beatTimestampsSec;
+            const autoMarkers: TimelineMarker[] = beatTimes.slice(0, 64).map((t, idx) => ({
+              id: `beat-py-${Date.now()}-${idx}`,
+              timeSec: Number(t.toFixed(2)),
+              label: `Beat ${idx + 1}`,
+              color: '#00CAE0',
+            }));
+            setMarkers((prev) => [...prev, ...autoMarkers]);
+            if (beatRes.estimatedBpm > 0) {
+              detectedBpmMsg = ` (${Math.round(beatRes.estimatedBpm)} BPM · Python/FFmpeg)`;
+            }
+          }
+        } catch {
+          // Fall back to default fixed beat grid inside syncVideoClipsToBeats
+        }
+      }
+    }
+
     const res = syncVideoClipsToBeats(clips, beatTimes);
     commitClips(res.clips);
     showToast(
-      `TDOCUT Beat Sync: Đã khớp ${res.syncedCount} điểm cắt video theo nhịp ${res.beatStepSec}s!`
+      `TDOCUT Beat Sync: Đã khớp ${res.syncedCount} điểm cắt video theo nhịp ${res.beatStepSec}s${detectedBpmMsg}!`
     );
   };
 
@@ -6431,7 +6534,40 @@ export default function App() {
 
     const detectedBoundaries: Array<{ startIn: number; dur: number }> = [];
 
+    let sceneEngineUsed = '';
     if (
+      cfg.mode === 'auto_scene' &&
+      baseClip?.mediaUrl &&
+      baseClip.mediaKind !== 'image' &&
+      !(/\.(png|jpe?g|webp|gif|bmp|svg)$/i.test(baseClip.name))
+    ) {
+      // Self-Hosted Desktop Fast Path: PySceneDetect / FFmpeg native scene-cut via Python bridge
+      try {
+        const mappedThreshold = Number(
+          Math.max(0.12, Math.min(0.65, 0.58 - cfg.sensitivity * 0.0045)).toFixed(3)
+        );
+        const pyScenes = await detectScenesViaLocalPython(baseClip.mediaUrl, {
+          threshold: mappedThreshold,
+          minSceneLenSec: 0.9,
+        });
+        if (pyScenes && pyScenes.scenes.length > 1) {
+          for (const sc of pyScenes.scenes) {
+            if (sc.duration_sec >= 0.4) {
+              detectedBoundaries.push({
+                startIn: Number(sc.start_sec.toFixed(2)),
+                dur: Number(sc.duration_sec.toFixed(2)),
+              });
+            }
+          }
+          sceneEngineUsed = pyScenes.engine;
+        }
+      } catch {
+        // Fallback to browser <video> pixel probe below
+      }
+    }
+
+    if (
+      detectedBoundaries.length === 0 &&
       cfg.mode === 'auto_scene' &&
       baseClip?.mediaUrl &&
       baseClip.mediaKind !== 'image' &&
@@ -6568,7 +6704,11 @@ export default function App() {
       setRangeEndIndex(next.filter((c) => c.trackIndex === 0).length);
       return next;
     });
-    showToast(`Đã tách ${newClips.length} phân cảnh tự động lên Timeline!`);
+    showToast(
+      sceneEngineUsed
+        ? `Đã tách ${newClips.length} phân cảnh tự động (${sceneEngineUsed}) lên Timeline!`
+        : `Đã tách ${newClips.length} phân cảnh tự động lên Timeline!`
+    );
   };
 
   // CapCut Draft JSON & FFmpeg Command previews

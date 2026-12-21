@@ -369,8 +369,8 @@ int main() {
     for (std::size_t i = 0; i < sine.size(); ++i) {
       sine[i] = 0.5F * std::sin(2.0F * 3.14159265F * 997.0F * static_cast<float>(i) / 48000.0F);
     }
-    KWeightingFilterBank kw(48000.0, 1);
-    const double lufs = kw.measure_integrated_lufs(sine.data(), sine.size(), 1);
+    KWeightingFilterBank kw(1, 48000.0);
+    const double lufs = kw.measure_integrated_lufs(sine.data(), sine.size());
     TDO_CHECK(std::isfinite(lufs) && lufs > -16.0 && lufs < -3.0);
 
     std::vector<float> nanPcm{0.5F, std::numeric_limits<float>::quiet_NaN(), -0.5F};

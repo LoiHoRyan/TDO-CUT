@@ -136,6 +136,10 @@ export function getVfx3dCatalogItem(effectId: string): Vfx3dCatalogItem | undefi
   return VFX3D_CATALOG_ITEMS.find((item) => item.id === effectId);
 }
 
+export function getDefaultVfx3dTimelineScale(category: string): number {
+  return category === 'screen' ? 100 : 55;
+}
+
 export function createDefaultVfx3dConfig(effectId: string): Vfx3dConfig {
   const item = getVfx3dCatalogItem(effectId);
   return {
@@ -145,10 +149,10 @@ export function createDefaultVfx3dConfig(effectId: string): Vfx3dConfig {
     color: item?.defaultColor || '#00CAE0',
     secondaryColor: item?.secondaryColor,
     speed: 1.0,
-    scale: 1.0,
+    scale: 0.85,
     density: 1.0,
     cameraAngleDeg: item?.category === 'smoke' || item?.category === 'environment' ? 12 : 18,
-    cameraDistance: item?.category === 'area' ? 12 : 10,
+    cameraDistance: item?.category === 'area' ? 15 : 13,
     blendMode: item?.recommendedBlendMode || 'screen',
     loop: true,
   };

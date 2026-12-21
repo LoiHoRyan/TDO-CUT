@@ -3,6 +3,7 @@ import { Box, Plus, RotateCcw, Search, Sliders, Sparkles } from 'lucide-react';
 import {
   createDefaultVfx3dConfig,
   filterVfx3dCatalog,
+  getDefaultVfx3dTimelineScale,
   VFX3D_CATALOG_ITEMS,
   type Vfx3dBlendMode,
   type Vfx3dCatalogItem,
@@ -148,6 +149,7 @@ export const Vfx3dLibraryPanel: React.FC<Vfx3dLibraryPanelProps> = ({
                 kind: 'vfx3d',
                 name: `3D: ${item.nameEn}`,
                 duration: Math.max(2.0, Math.min(8.0, item.defaultDuration || 4.0)),
+                scale: getDefaultVfx3dTimelineScale(item.category),
                 colorHex: item.defaultColor || '#00CAE0',
                 thumbnailUrl: item.thumbUrl,
                 vfx3dConfig: cfg,

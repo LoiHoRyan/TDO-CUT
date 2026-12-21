@@ -26,6 +26,7 @@ export interface TimelineDragPayload {
   kind: 'media' | 'audio' | 'audio_sfx' | 'text' | 'sticker' | 'effect' | 'transition' | 'filter' | 'adjust' | 'adjustment' | 'motif' | 'vfx3d';
   motifConfig?: MotifConfig;
   vfx3dConfig?: Vfx3dConfig;
+  scale?: number;
   name: string;
   duration?: number;
   sourceDuration?: number;

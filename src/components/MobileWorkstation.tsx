@@ -8,6 +8,7 @@ import { warmUpBackgroundSegmenter } from '../utils/backgroundCutout';
 import {
   createDefaultVfx3dConfig,
   filterVfx3dCatalog,
+  getDefaultVfx3dTimelineScale,
 } from '../utils/vfx3dCatalog';
 import {
   X,
@@ -6478,6 +6479,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                           kind: 'vfx3d',
                           name: `3D: ${fx3d.nameEn}`,
                           duration: Math.max(2.0, Math.min(8.0, fx3d.defaultDuration || 4.0)),
+                          scale: getDefaultVfx3dTimelineScale(fx3d.category),
                           colorHex: fx3d.defaultColor || '#00CAE0',
                           thumbnailUrl: fx3d.thumbUrl,
                           vfx3dConfig: createDefaultVfx3dConfig(fx3d.id),

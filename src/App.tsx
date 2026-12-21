@@ -194,6 +194,7 @@ import {
   VFX3D_CATEGORY_TABS,
   VFX3D_CATALOG_ITEMS,
   createDefaultVfx3dConfig,
+  getDefaultVfx3dTimelineScale,
   type Vfx3dCatalogItem,
 } from './utils/vfx3dCatalog';
 import {
@@ -3251,6 +3252,8 @@ export default function App() {
           ...prev,
         ];
       });
+      const initialScale =
+        payload.scale ?? getDefaultVfx3dTimelineScale(payload.vfx3dConfig.category);
       commitClips((prev) => [
         ...prev,
         createDefaultClip({
@@ -3259,6 +3262,10 @@ export default function App() {
           trackIndex: trackToUse,
           startTime: startSec,
           duration: payload.duration || 4.0,
+          scale: initialScale,
+          scaleX: initialScale,
+          scaleY: initialScale,
+          cropRatio: Number((initialScale / 100).toFixed(2)),
           colorHex: payload.colorHex || '#0891B2',
           thumbnailUrl: payload.thumbnailUrl,
           vfx3dConfig: payload.vfx3dConfig,
@@ -7986,12 +7993,17 @@ export default function App() {
           const id = `vfx3d-batch-${Date.now()}-${idx}`;
           newIds.push(id);
           const dur = Math.max(2.0, Math.min(8.0, item.defaultDuration || 4.0));
+          const initScale = getDefaultVfx3dTimelineScale(item.category);
           const clip = createDefaultClip({
             id,
             name: `3D: ${item.nameEn}`,
             trackIndex: trackToUse,
             startTime: Number(cursor.toFixed(2)),
             duration: dur,
+            scale: initScale,
+            scaleX: initScale,
+            scaleY: initScale,
+            cropRatio: Number((initScale / 100).toFixed(2)),
             colorHex: item.defaultColor || '#0891B2',
             thumbnailUrl: item.thumbUrl,
             vfx3dConfig: createDefaultVfx3dConfig(item.id),
@@ -8575,7 +8587,7 @@ export default function App() {
                 />
                 <div
                   ref={topMenuPopoverRef}
-                  className={`absolute left-0 top-9 w-64 rounded-lg shadow-2xl py-1.5 z-[95] text-xs backdrop-blur-md border ${
+                  className={`absolute left-0 top-9 w-64 max-h-[calc(100dvh-56px)] overflow-y-auto overscroll-contain rounded-lg shadow-2xl pt-1.5 pb-0 z-[95] text-xs backdrop-blur-md border ${
                     themeMode === 'light'
                       ? 'bg-[#FFFFFF] border-[#CBD5E1] text-[#0F172A]'
                       : 'bg-[#181920] border-[#2D303B] text-[#E5E7EB]'
@@ -9023,7 +9035,11 @@ export default function App() {
                     setActiveView('home');
                     setIsTopMenuOpen(false);
                   }}
-                  className="w-full px-3 py-1.5 text-left text-[#00CAE0] hover:bg-[#00CAE0]/15 font-semibold cursor-pointer"
+                  className={`sticky bottom-0 z-10 w-full px-3 py-2 text-left text-[#00CAE0] hover:bg-[#00CAE0]/15 font-semibold cursor-pointer border-t ${
+                    themeMode === 'light'
+                      ? 'bg-[#FFFFFF] border-[#E2E8F0]'
+                      : 'bg-[#181920] border-[#2D303B]'
+                  }`}
                 >
                   <span className="flex items-center gap-1.5">
                     <Home className="w-3.5 h-3.5 text-[#00CAE0]" />
@@ -13287,6 +13303,7 @@ export default function App() {
                             kind: 'vfx3d',
                             name: `3D: ${item.nameEn}`,
                             duration: Math.max(2.0, Math.min(8.0, item.defaultDuration || 4.0)),
+                            scale: getDefaultVfx3dTimelineScale(item.category),
                             colorHex: item.defaultColor || '#0891B2',
                             thumbnailUrl: item.thumbUrl,
                             vfx3dConfig: createDefaultVfx3dConfig(item.id),

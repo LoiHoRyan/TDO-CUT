@@ -8,9 +8,11 @@ import {
   VFX3D_CATEGORY_TABS,
   createDefaultVfx3dConfig,
   filterVfx3dCatalog,
+  getDefaultVfx3dTimelineScale,
   getVfx3dCatalogItem,
 } from './vfx3dCatalog';
 import { VFX3D_MODULE_LOADERS } from './vfx3dLoaderMap';
+import { computeVfx3dCanvasLayout } from './vfx3dEngine';
 import { inspectMissingProjectMedia } from './projectDatabase';
 import { createDefaultClip } from './timelineEngine';
 
@@ -64,4 +66,41 @@ test('createDefaultVfx3dConfig selects appropriate blendMode and inspectMissingP
   });
   const missing = inspectMissingProjectMedia([vfxClip]);
   assert.equal(missing.length, 0);
+});
+
+test('getDefaultVfx3dTimelineScale and computeVfx3dCanvasLayout frame portrait/landscape VFX compactly', () => {
+  assert.equal(getDefaultVfx3dTimelineScale('burst'), 55);
+  assert.equal(getDefaultVfx3dTimelineScale('screen'), 100);
+
+  const cfg = createDefaultVfx3dConfig('fire-explosion');
+  const vfxClip = createDefaultClip({
+    id: 'vfx-portrait-1',
+    name: '3D: White-Hot Fireburst',
+    trackIndex: 4,
+    startTime: 0,
+    duration: 4.0,
+    scale: getDefaultVfx3dTimelineScale('burst'),
+    vfx3dConfig: cfg,
+  });
+
+  // On 9:16 portrait canvas (1080x1920), VFX overlay remains square and compact (~43% width)
+  const layout = computeVfx3dCanvasLayout(1080, 1920, vfxClip, cfg);
+  assert.equal(Math.round(layout.drawW), Math.round(layout.drawH));
+  assert.ok(layout.wNorm > 0.35 && layout.wNorm < 0.55);
+  assert.ok(layout.xNorm > 0.2 && layout.xNorm < 0.35);
+
+  // Full-screen impact flash keeps full canvas bounds when scale is 100
+  const screenCfg = createDefaultVfx3dConfig('impact-frame-2');
+  const screenClip = createDefaultClip({
+    id: 'vfx-screen-1',
+    name: '3D: Impact Frame 2',
+    trackIndex: 4,
+    startTime: 0,
+    duration: 1.5,
+    scale: getDefaultVfx3dTimelineScale('screen'),
+    vfx3dConfig: screenCfg,
+  });
+  const screenLayout = computeVfx3dCanvasLayout(1080, 1920, screenClip, screenCfg);
+  assert.equal(Math.round(screenLayout.drawW), 1080);
+  assert.equal(Math.round(screenLayout.drawH), 1920);
 });

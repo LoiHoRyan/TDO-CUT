@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { getCutoutFrameSync } from '../utils/backgroundCutout';
 import { renderMotifToCanvas2D } from '../utils/motifRenderer';
-import { renderVfx3dClipToCanvas2D } from '../utils/vfx3dEngine';
+import { computeVfx3dCanvasLayout, renderVfx3dClipToCanvas2D } from '../utils/vfx3dEngine';
 import {
   formatCanvasFontDeclaration,
   needsCanvasFauxItalic,
@@ -2717,8 +2717,28 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
         renderMotifToCanvas2D(ctx, w, h, mc, playheadSec);
       }
       if (mc.vfx3dConfig) {
-        renderVfx3dClipToCanvas2D(ctx, w, h, mc, playheadSec, () =>
-          setVfx3dLoadTick((t) => (t + 1) % 1000000)
+        const vfxDragOverride =
+          liveDragTransform && liveDragTransform.clipId === mc.id ? liveDragTransform : null;
+        const vfxLayout = computeVfx3dCanvasLayout(w, h, mc, mc.vfx3dConfig, vfxDragOverride);
+        canvasItemsBoundsRef.current.push({
+          clipId: mc.id,
+          x: vfxLayout.xNorm,
+          y: vfxLayout.yNorm,
+          w: vfxLayout.wNorm,
+          h: vfxLayout.hNorm,
+          origPosX: mc.posX || 0,
+          origPosY: mc.posY || 0,
+          origScale: mc.scale ?? 55,
+        });
+        renderVfx3dClipToCanvas2D(
+          ctx,
+          w,
+          h,
+          mc,
+          playheadSec,
+          () => setVfx3dLoadTick((t) => (t + 1) % 1000000),
+          'preview',
+          vfxDragOverride
         );
       }
     });
@@ -4400,7 +4420,12 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
   const isLightMode = themeMode === 'light' && !isPreviewFullscreen;
   const activeCanvasTarget = getActiveSelectedCanvasClip();
   const cropTargetClip =
-    activeCanvasTarget && !activeCanvasTarget.subtitleText && !activeCanvasTarget.stickerEmoji && activeCanvasTarget.trackIndex !== 2 && activeCanvasTarget.trackIndex !== 6
+    activeCanvasTarget &&
+    !activeCanvasTarget.subtitleText &&
+    !activeCanvasTarget.stickerEmoji &&
+    !activeCanvasTarget.vfx3dConfig &&
+    activeCanvasTarget.trackIndex !== 2 &&
+    activeCanvasTarget.trackIndex !== 6
       ? activeCanvasTarget
       : activeVideoClip;
 
@@ -5147,7 +5172,13 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
 
           {/* Cyan Magnetic Snap Selection Frame & Corner + Edge Resize Handles (tightly wraps visible layer) */}
           {!effectiveCropMode && showCanvasBoundingBox && selectedClipId && activeCanvasTarget && previewMode !== 'SOURCE' && (() => {
-            const isTextOrSticker = Boolean(activeCanvasTarget.subtitleText || activeCanvasTarget.trackIndex === 2 || activeCanvasTarget.trackIndex === 6 || activeCanvasTarget.stickerEmoji);
+            const isTextOrSticker = Boolean(
+              activeCanvasTarget.subtitleText ||
+                activeCanvasTarget.trackIndex === 2 ||
+                activeCanvasTarget.trackIndex === 6 ||
+                activeCanvasTarget.stickerEmoji ||
+                activeCanvasTarget.vfx3dConfig
+            );
             const bBoxScale = (liveDragTransform?.clipId === activeCanvasTarget.id ? liveDragTransform.scale : activeCanvasTarget.scale) ?? 100;
             const bBoxPosX = (liveDragTransform?.clipId === activeCanvasTarget.id ? liveDragTransform.posX : activeCanvasTarget.posX) || 0;
             const bBoxPosY = (liveDragTransform?.clipId === activeCanvasTarget.id ? liveDragTransform.posY : activeCanvasTarget.posY) || 0;

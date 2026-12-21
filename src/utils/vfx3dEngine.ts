@@ -90,9 +90,11 @@ async function loadThreePostprocessing(): Promise<{ EffectComposer: any; RenderP
 
 function getOrCreateRenderer(THREE: any, surface: Vfx3dSurface, width: number, height: number): any | null {
   if (typeof document === 'undefined') return null;
-  const maxDim = surface === 'export' ? 1280 : 720;
-  const safeW = Math.max(128, Math.min(maxDim, Math.round(width)));
-  const safeH = Math.max(128, Math.min(maxDim, Math.round(height)));
+  const maxDim = surface === 'export' ? 1024 : 560;
+  const minDim = surface === 'export' ? 512 : 420;
+  const side = Math.max(minDim, Math.min(maxDim, Math.round(Math.min(width, height))));
+  const safeW = side;
+  const safeH = side;
 
   const existing = sharedRenderers[surface];
   if (existing?.renderer) {
@@ -426,35 +428,88 @@ function advanceAndRenderInstance(
   return renderer.domElement;
 }
 
+export interface Vfx3dCanvasLayout {
+  cx: number;
+  cy: number;
+  drawW: number;
+  drawH: number;
+  xNorm: number;
+  yNorm: number;
+  wNorm: number;
+  hNorm: number;
+  posX: number;
+  posY: number;
+  scale: number;
+  rotation: number;
+  opacity: number;
+  flipH: boolean;
+  blendMode: Vfx3dBlendMode;
+}
+
+export function computeVfx3dCanvasLayout(
+  canvasW: number,
+  canvasH: number,
+  clip: TimelineClip,
+  cfg: Vfx3dConfig,
+  override?: { posX?: number; posY?: number; scale?: number; rotation?: number } | null
+): Vfx3dCanvasLayout {
+  const dpiScale = canvasH / 1080;
+  const posX = override?.posX ?? clip.posX ?? 0;
+  const posY = override?.posY ?? clip.posY ?? 0;
+  const scalePct = override?.scale ?? clip.scale ?? 55;
+  const rotation = override?.rotation ?? clip.rotation ?? 0;
+  const cx = canvasW / 2 + posX * dpiScale;
+  const cy = canvasH / 2 + posY * dpiScale;
+  const overlayScale = clamp(scalePct / 100, 0.15, 4);
+  const isFullScreenFx = cfg.category === 'screen';
+  const baseSquare = Math.min(canvasW, canvasH) * 0.78;
+  const drawW = (isFullScreenFx ? canvasW : baseSquare) * overlayScale;
+  const drawH = (isFullScreenFx ? canvasH : baseSquare) * overlayScale;
+  const safeW = Math.max(1, canvasW);
+  const safeH = Math.max(1, canvasH);
+  return {
+    cx,
+    cy,
+    drawW,
+    drawH,
+    xNorm: (cx - drawW / 2) / safeW,
+    yNorm: (cy - drawH / 2) / safeH,
+    wNorm: drawW / safeW,
+    hNorm: drawH / safeH,
+    posX,
+    posY,
+    scale: scalePct,
+    rotation,
+    opacity: clamp((clip.opacity ?? 100) / 100, 0, 1),
+    flipH: Boolean(clip.flipH),
+    blendMode: cfg.blendMode || 'screen',
+  };
+}
+
 function compositeVfxCanvasOnto2D(
   ctx: CanvasRenderingContext2D,
   vfxCanvas: HTMLCanvasElement,
   canvasW: number,
   canvasH: number,
   clip: TimelineClip,
-  cfg: Vfx3dConfig
-) {
-  const dpiScale = canvasH / 1080;
-  const cx = canvasW / 2 + (clip.posX || 0) * dpiScale;
-  const cy = canvasH / 2 + (clip.posY || 0) * dpiScale;
-  const overlayScale = clamp((clip.scale ?? 100) / 100, 0.15, 4);
-  const drawW = canvasW * overlayScale;
-  const drawH = canvasH * overlayScale;
-  const opacity = clamp((clip.opacity ?? 100) / 100, 0, 1);
-  const blend: Vfx3dBlendMode = cfg.blendMode || 'screen';
+  cfg: Vfx3dConfig,
+  override?: { posX?: number; posY?: number; scale?: number; rotation?: number } | null
+): Vfx3dCanvasLayout {
+  const layout = computeVfx3dCanvasLayout(canvasW, canvasH, clip, cfg, override);
 
   ctx.save();
-  ctx.globalAlpha = opacity;
-  ctx.globalCompositeOperation = blend === 'normal' ? 'source-over' : blend;
-  ctx.translate(cx, cy);
-  if (clip.rotation) {
-    ctx.rotate((clip.rotation * Math.PI) / 180);
+  ctx.globalAlpha = layout.opacity;
+  ctx.globalCompositeOperation = layout.blendMode === 'normal' ? 'source-over' : layout.blendMode;
+  ctx.translate(layout.cx, layout.cy);
+  if (layout.rotation) {
+    ctx.rotate((layout.rotation * Math.PI) / 180);
   }
-  if (clip.flipH) {
+  if (layout.flipH) {
     ctx.scale(-1, 1);
   }
-  ctx.drawImage(vfxCanvas, -drawW / 2, -drawH / 2, drawW, drawH);
+  ctx.drawImage(vfxCanvas, -layout.drawW / 2, -layout.drawH / 2, layout.drawW, layout.drawH);
   ctx.restore();
+  return layout;
 }
 
 /**
@@ -468,7 +523,8 @@ export function renderVfx3dClipToCanvas2D(
   clip: TimelineClip,
   timelineSec: number,
   onAsyncReady?: () => void,
-  surface: Vfx3dSurface = 'preview'
+  surface: Vfx3dSurface = 'preview',
+  override?: { posX?: number; posY?: number; scale?: number; rotation?: number } | null
 ): boolean {
   const cfg = clip.vfx3dConfig;
   if (!cfg || clip.disabled || typeof window === 'undefined') return false;
@@ -481,7 +537,7 @@ export function renderVfx3dClipToCanvas2D(
   if (!inst || inst.disposed || inst.configHash !== expectedHash || !inst.ready || !threeCached) {
     if (!pendingInstanceKeys.has(key)) {
       pendingInstanceKeys.add(key);
-      const maxDim = surface === 'export' ? 1280 : 720;
+      const maxDim = surface === 'export' ? 1024 : 560;
       createOrRefreshInstance(surface, clip.id, cfg, Math.min(maxDim, canvasW), Math.min(maxDim, canvasH))
         .then((created) => {
           pendingInstanceKeys.delete(key);
@@ -511,7 +567,7 @@ export function renderVfx3dClipToCanvas2D(
   const vfxCanvas = advanceAndRenderInstance(THREE, renderer, inst, cfg, localSec);
   if (!vfxCanvas) return false;
 
-  compositeVfxCanvasOnto2D(ctx, vfxCanvas, canvasW, canvasH, clip, cfg);
+  compositeVfxCanvasOnto2D(ctx, vfxCanvas, canvasW, canvasH, clip, cfg, override);
   return true;
 }
 

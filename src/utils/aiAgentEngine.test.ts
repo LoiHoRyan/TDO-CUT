@@ -11,6 +11,7 @@ import {
   GEMINI_MODEL_CASCADE,
   discoverLiveGeminiModels,
   executeAgentToolPlan,
+  extractCaptionOptionsFromPrompt,
   extractGeminiNonThoughtText,
   generateAiImage,
   loadAiVaultConfig,
@@ -1101,6 +1102,99 @@ test('Gemini MCP-style multi-turn functionCall loop edits dynamic split IDs, upd
     assert.equal(track0Final[1].visualEffect, 'glitch', 'Deliberate visualEffect must not be stripped');
     assert.ok((track0Final[0].keyframes?.length || 0) > 0, 'Deliberate posX keyframe must not be stripped');
     assert.ok(res.proposedClips.some((c) => c.subtitleText === 'Phần kết'));
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test('planTimelineEditsOffline creates real add_sticker & add_audio clips without motif/colored PIP fallback', () => {
+  const base = [
+    createDefaultClip({ id: 'v_main', name: 'Main.mp4', trackIndex: 0, startTime: 0, duration: 10 }),
+  ];
+
+  const stickerPlan = planTimelineEditsOffline('Chèn nhãn dán ngọn lửa tại 2s', base, 2);
+  assert.ok(stickerPlan.toolCalls.some((tc) => tc.tool === 'add_sticker'));
+  assert.ok(!stickerPlan.toolCalls.some((tc) => tc.tool === 'add_motif'));
+  const stkRes = executeAgentToolPlan(base, [], stickerPlan.toolCalls, stickerPlan.replyText, 'Test');
+  const addedSticker = stkRes.proposedClips.find((c) => c.id !== 'v_main');
+  assert.ok(addedSticker, 'Sticker clip should be added');
+  assert.ok(Boolean(addedSticker?.stickerEmoji), 'Sticker must have stickerEmoji');
+  assert.equal(addedSticker?.motifConfig, undefined, 'Sticker must NOT create a Motif overlay');
+  assert.notEqual(addedSticker?.trackIndex, 3, 'Sticker must live on text/sticker overlay track, not Track 3 PIP');
+
+  const audioPlan = planTimelineEditsOffline('Thêm âm thanh whoosh tại 3s', base, 3);
+  assert.ok(audioPlan.toolCalls.some((tc) => tc.tool === 'add_audio'));
+  assert.ok(!audioPlan.toolCalls.some((tc) => tc.tool === 'add_motif'));
+  const audRes = executeAgentToolPlan(base, [], audioPlan.toolCalls, audioPlan.replyText, 'Test');
+  const addedAudio = audRes.proposedClips.find((c) => c.id !== 'v_main');
+  assert.ok(addedAudio, 'Audio clip should be added');
+  assert.equal(addedAudio?.trackIndex, 1, 'Audio SFX must sit on Track 1');
+  assert.equal(addedAudio?.mediaKind, 'audio');
+  assert.equal(addedAudio?.motifConfig, undefined, 'Audio SFX must NOT create a Motif overlay');
+});
+
+test('extractCaptionOptionsFromPrompt and AI MCP project_action preserve bilingual + cloud REST engineMode', async () => {
+  const opts = extractCaptionOptionsFromPrompt('Tạo phụ đề song ngữ tiếng Việt tiếng Anh bằng Cloud REST');
+  assert.equal(opts.bilingual, true);
+  assert.equal(opts.engineMode, 'cloud');
+
+  const base = [
+    createDefaultClip({ id: 'v_cap', name: 'Speech.mp4', trackIndex: 0, startTime: 0, duration: 8 }),
+  ];
+
+  // Offline / Local plan carries captionOptions cleanly
+  const offlinePlan = planTimelineEditsOffline('Tạo phụ đề tự động song ngữ bằng Cloud REST', base, 0);
+  const offlineRes = executeAgentToolPlan(base, [], offlinePlan.toolCalls, offlinePlan.replyText, 'Local');
+  assert.equal(offlineRes.projectAction?.runAutoCaptions, true);
+  assert.equal(offlineRes.projectAction?.captionOptions?.bilingual, true);
+  assert.equal(offlineRes.projectAction?.captionOptions?.engineMode, 'cloud');
+
+  // Even if Gemini MCP omits bilingual/engineMode on project_action, prompt enrichment restores them
+  const origFetch = globalThis.fetch;
+  let callNum = 0;
+  globalThis.fetch = (async () => {
+    callNum++;
+    if (callNum === 1) {
+      return new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              content: {
+                role: 'model',
+                parts: [{ functionCall: { name: 'project_action', args: { runAutoCaptions: true } } }],
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    return new Response(
+      JSON.stringify({
+        candidates: [
+          {
+            content: {
+              role: 'model',
+              parts: [{ text: 'Đang chạy tạo phụ đề.' }],
+            },
+          },
+        ],
+      }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } }
+    );
+  }) as typeof fetch;
+
+  try {
+    const res = await runAiDirectorAgent(
+      'Tạo phụ đề song ngữ dùng mô hình Cloud REST',
+      base,
+      [],
+      { activeProvider: 'gemini', keys: { gemini: 'AQ.TestCapKey' }, models: { gemini: 'gemini-3.1-flash-lite' } },
+      0
+    );
+    assert.equal(res.projectAction?.runAutoCaptions, true);
+    assert.equal(res.projectAction?.captionOptions?.bilingual, true);
+    assert.equal(res.projectAction?.captionOptions?.engineMode, 'cloud');
   } finally {
     globalThis.fetch = origFetch;
   }

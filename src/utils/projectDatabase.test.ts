@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createDefaultClip } from './timelineEngine.ts';
 import {
+  deleteProjectsBulkPermanently,
   getBrowserStorageEstimate,
   getWorkspaceSyncId,
   setWorkspaceSyncId,
@@ -463,5 +464,35 @@ test('sign-out purge preserves unsynced local projects, getAllProjects retries p
     } else {
       delete (globalThis as Record<string, unknown>).localStorage;
     }
+  }
+});
+
+test('deleteProjectsBulkPermanently dispatches parallel DELETE calls for all project IDs', async () => {
+  const origFetch = globalThis.fetch;
+  const deletedUrls: string[] = [];
+  setProjectDbAuthUser('usr_bulk_test');
+  resetPostgresAvailability();
+
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    if (init?.method === 'DELETE' && url.includes('/api/projects/')) {
+      deletedUrls.push(url);
+      return new Response(JSON.stringify({ ok: true }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    return new Response('{}', { status: 404 });
+  }) as typeof fetch;
+
+  try {
+    await deleteProjectsBulkPermanently(['proj_bulk_1', 'proj_bulk_2', 'proj_bulk_1']);
+    assert.equal(deletedUrls.length, 2, 'Deduplicated IDs deleted in parallel');
+    assert.ok(deletedUrls.some((u) => u.endsWith('/api/projects/proj_bulk_1')));
+    assert.ok(deletedUrls.some((u) => u.endsWith('/api/projects/proj_bulk_2')));
+  } finally {
+    setProjectDbAuthUser(null);
+    resetPostgresAvailability();
+    globalThis.fetch = origFetch;
   }
 });

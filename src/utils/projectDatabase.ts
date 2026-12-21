@@ -2043,10 +2043,10 @@ async function cleanupOrphanedMediaBlobs(): Promise<void> {
 }
 
 export async function deleteProjectPermanently(id: string): Promise<void> {
-  // 1. Delete from local cache & sweep orphaned media blobs
+  // 1. Delete from local cache & trigger background orphaned blob cleanup
   await deleteFromIndexedDb(id);
   await unmarkProjectKnownOnCloud(id);
-  await cleanupOrphanedMediaBlobs();
+  void cleanupOrphanedMediaBlobs().catch(() => {});
 
   if (!activeAuthUserId) return;
 
@@ -2058,6 +2058,32 @@ export async function deleteProjectPermanently(id: string): Promise<void> {
   } catch (err) {
     console.warn('[PostgreSQL Delete Warning]: Could not delete from PostgreSQL directly:', err);
   }
+}
+
+/**
+ * Permanently delete multiple projects in parallel, followed by a single background blob GC sweep.
+ */
+export async function deleteProjectsBulkPermanently(ids: string[]): Promise<void> {
+  const uniqueIds = Array.from(new Set(ids.filter(Boolean)));
+  if (uniqueIds.length === 0) return;
+
+  await Promise.allSettled(
+    uniqueIds.map(async (id) => {
+      await deleteFromIndexedDb(id);
+      await unmarkProjectKnownOnCloud(id);
+      if (activeAuthUserId) {
+        try {
+          await fetchApiWithTimeout(`/api/projects/${encodeURIComponent(id)}`, {
+            method: 'DELETE',
+          });
+        } catch (err) {
+          console.warn('[PostgreSQL Bulk Delete Warning]:', err);
+        }
+      }
+    })
+  );
+
+  void cleanupOrphanedMediaBlobs().catch(() => {});
 }
 
 /**

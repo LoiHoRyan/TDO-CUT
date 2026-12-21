@@ -4,17 +4,23 @@
  */
 
 import {
+  FACE_ICON_STICKERS,
+  GRAPHIC_BADGE_STICKERS,
+  TREND_EMOJI_STICKERS,
+  WORLD_FLAG_STICKERS,
   createDefaultClip,
   packTrackClipsContiguously,
   splitClipAtPlayhead,
   upsertKeyframePropertyAtTime,
   type FilterPresetType,
   type MotifPresetId,
+  type StickerCatalogItem,
   type TimelineClip,
   type TimelineTack,
   type TransitionPresetType,
   type VisualEffectType,
 } from './timelineEngine';
+import { SFX_LIBRARY, SOUND_CUE_DEFAULTS, webAudioEngine, type SfxLibraryItem } from './webAudioSynthesizer';
 import { MOTIF_PRESET_CATALOG } from './motifRenderer';
 import { computeTimelineDiff, type TimelineDiffSummary } from './timelineDiff';
 import {
@@ -488,6 +494,8 @@ export type TimelineToolName =
   | 'pack_track'
   | 'add_text'
   | 'update_text'
+  | 'add_sticker'
+  | 'add_audio'
   | 'add_effect'
   | 'add_keyframe'
   | 'add_motif'
@@ -501,9 +509,223 @@ export type TimelineToolName =
   | 'project_action'
   | 'add_tack';
 
+export interface AiCaptionRequestOptions {
+  bilingual?: boolean;
+  targetLang?: string;
+  sourceLang?: string;
+  engineMode?: 'auto' | 'local' | 'cloud' | 'live';
+  removeFillerWords?: boolean;
+}
+
 export interface AiProjectAction {
   aspectRatio?: '16:9' | '9:16' | '1:1' | '4:3' | 'original';
   runAutoCaptions?: boolean;
+  captionOptions?: AiCaptionRequestOptions;
+}
+
+function mergeProjectActionFromArgs(
+  prev: AiProjectAction | undefined,
+  args: Record<string, any>
+): AiProjectAction {
+  const prevCap = prev?.captionOptions || {};
+  const rawEngine = typeof args.engineMode === 'string' ? args.engineMode.trim().toLowerCase() : '';
+  const resolvedEngine =
+    rawEngine === 'cloud' || rawEngine === 'rest' || rawEngine === 'cloud_rest'
+      ? 'cloud'
+      : rawEngine === 'live' || rawEngine === 'local' || rawEngine === 'auto'
+      ? (rawEngine as 'live' | 'local' | 'auto')
+      : prevCap.engineMode;
+
+  const hasCaptionOpts =
+    typeof args.bilingual === 'boolean' ||
+    Boolean(args.targetLang) ||
+    Boolean(args.sourceLang) ||
+    Boolean(resolvedEngine) ||
+    typeof args.removeFillerWords === 'boolean';
+
+  const nextCaptionOpts: AiCaptionRequestOptions | undefined = hasCaptionOpts
+    ? {
+        ...prevCap,
+        ...(typeof args.bilingual === 'boolean' ? { bilingual: args.bilingual } : {}),
+        ...(args.targetLang ? { targetLang: String(args.targetLang).trim() } : {}),
+        ...(args.sourceLang ? { sourceLang: String(args.sourceLang).trim() } : {}),
+        ...(resolvedEngine ? { engineMode: resolvedEngine } : {}),
+        ...(typeof args.removeFillerWords === 'boolean'
+          ? { removeFillerWords: args.removeFillerWords }
+          : {}),
+      }
+    : prev?.captionOptions;
+
+  return {
+    ...(prev || {}),
+    ...(args.aspectRatio ? { aspectRatio: args.aspectRatio } : {}),
+    ...(typeof args.runAutoCaptions === 'boolean' ? { runAutoCaptions: args.runAutoCaptions } : {}),
+    ...(nextCaptionOpts ? { captionOptions: nextCaptionOpts } : {}),
+  };
+}
+
+export function extractCaptionOptionsFromPrompt(promptText: string): AiCaptionRequestOptions {
+  const lower = String(promptText || '').toLowerCase();
+  const wantsBilingual =
+    lower.includes('song ngữ') ||
+    lower.includes('2 ngôn ngữ') ||
+    lower.includes('hai ngôn ngữ') ||
+    lower.includes('bilingual') ||
+    lower.includes('dịch phụ đề');
+  const engineMode: AiCaptionRequestOptions['engineMode'] =
+    lower.includes('cloud rest') ||
+    lower.includes('rest api') ||
+    lower.includes('mô hình cloud') ||
+    /\bcloud\b/i.test(lower) ||
+    /\brest\b/i.test(lower)
+      ? 'cloud'
+      : lower.includes('live api') || lower.includes('live ws') || /\blive\b/i.test(lower)
+      ? 'live'
+      : lower.includes('whisper') || lower.includes('local') || lower.includes('offline')
+      ? 'local'
+      : undefined;
+  const targetLang =
+    lower.includes('tiếng nhật') || lower.includes('japanese')
+      ? 'ja'
+      : lower.includes('tiếng hàn') || lower.includes('korean')
+      ? 'ko'
+      : lower.includes('tiếng trung') || lower.includes('chinese')
+      ? 'zh'
+      : lower.includes('tiếng việt') && !lower.includes('tiếng anh')
+      ? 'vi'
+      : lower.includes('tiếng anh') && !lower.includes('tiếng việt')
+      ? 'en'
+      : undefined;
+  return {
+    ...(wantsBilingual ? { bilingual: true } : {}),
+    ...(engineMode ? { engineMode } : {}),
+    ...(targetLang ? { targetLang } : {}),
+  };
+}
+
+function enrichCaptionProjectActionFromPrompt(
+  action: AiProjectAction | undefined,
+  promptText: string
+): AiProjectAction | undefined {
+  if (!action?.runAutoCaptions) return action;
+  const inferred = extractCaptionOptionsFromPrompt(promptText);
+  const existing = action.captionOptions || {};
+  const merged: AiCaptionRequestOptions = {
+    ...(inferred.bilingual ? { bilingual: true } : {}),
+    ...(inferred.engineMode ? { engineMode: inferred.engineMode } : {}),
+    ...(inferred.targetLang ? { targetLang: inferred.targetLang } : {}),
+    ...existing,
+  };
+  return {
+    ...action,
+    ...(Object.keys(merged).length > 0 ? { captionOptions: merged } : {}),
+  };
+}
+
+function findBestStickerFromQuery(rawQuery?: string, rawEmoji?: string): StickerCatalogItem {
+  const allStickers: StickerCatalogItem[] = [
+    ...TREND_EMOJI_STICKERS,
+    ...FACE_ICON_STICKERS,
+    ...GRAPHIC_BADGE_STICKERS,
+    ...WORLD_FLAG_STICKERS,
+  ];
+  const q = String(rawQuery || rawEmoji || '').trim().toLowerCase();
+  const emoji = String(rawEmoji || '').trim();
+  if (emoji) {
+    const exactEmoji = allStickers.find((s) => s.icon === emoji);
+    if (exactEmoji) return exactEmoji;
+  }
+  const keywordAliases: Array<[RegExp, string]> = [
+    [/trái tim|tim|love|heart|yêu/i, '❤️'],
+    [/lửa|cháy|hot|fire/i, '🔥'],
+    [/cười|haha|lol|laugh/i, '😂'],
+    [/ngầu|cool|kính râm/i, '😎'],
+    [/vỗ tay|clap/i, '👏'],
+    [/ngạc nhiên|shock|wow|sốc/i, '🤯'],
+    [/sấm|sét|năng lượng|lightning/i, '⚡'],
+    [/ngôi sao|star|lấp lánh/i, '✨'],
+    [/tiền|đô la|rich|money/i, '💸'],
+    [/đăng ký|subscribe|sub/i, '🔔'],
+    [/like|thích|ngón tay/i, '👍'],
+    [/việt nam|vietnam|cờ đỏ/i, '🇻🇳'],
+    [/mỹ|hoa kỳ|usa/i, '🇺🇸'],
+    [/nhật|japan/i, '🇯🇵'],
+    [/hàn|korea/i, '🇰🇷'],
+  ];
+  if (q) {
+    const directMatch = allStickers.find(
+      (s) =>
+        s.label.toLowerCase().includes(q) ||
+        s.id.toLowerCase().includes(q) ||
+        (s.badgeText && s.badgeText.toLowerCase().includes(q))
+    );
+    if (directMatch) return directMatch;
+    for (const [rx, icon] of keywordAliases) {
+      if (rx.test(q)) {
+        const hit = allStickers.find((s) => s.icon === icon);
+        if (hit) return hit;
+      }
+    }
+  }
+  if (emoji) {
+    return {
+      ...TREND_EMOJI_STICKERS[0],
+      uid: `custom_emoji_${Date.now()}`,
+      icon: emoji,
+      label: emoji,
+      cat: 'emoji',
+    };
+  }
+  return TREND_EMOJI_STICKERS[0]; // '🔥'
+}
+
+function findBestAudioSfxFromQuery(rawQuery?: string, rawPresetId?: string): SfxLibraryItem {
+  const idClean = String(rawPresetId || '').trim().toLowerCase();
+  if (idClean) {
+    const exact = SFX_LIBRARY.find((s) => s.id.toLowerCase() === idClean);
+    if (exact) return exact;
+  }
+  const q = String(rawQuery || rawPresetId || '').trim().toLowerCase();
+  if (q) {
+    const direct = SFX_LIBRARY.find(
+      (s) => s.label.toLowerCase().includes(q) || s.id.toLowerCase().includes(q)
+    );
+    if (direct) return direct;
+    const aliases: Array<[RegExp, string]> = [
+      [/vỗ tay|applause|cheer/i, 'crowd_cheer'],
+      [/wow|ồ|ngạc nhiên/i, 'crowd_wow'],
+      [/whoosh|vút|chuyển cảnh|gió/i, 'whoosh'],
+      [/lofi|lo-fi|chill|cà phê|nhẹ nhàng|nhạc nền/i, 'bgm_lofi'],
+      [/phonk|tiktok|bass căng/i, 'bgm_phonk'],
+      [/điện ảnh|hùng tráng|epic|trailer/i, 'bgm_cinematic'],
+      [/vlog|tươi sáng|du lịch/i, 'bgm_upbeat'],
+      [/piano|buồn|cảm xúc/i, 'bgm_piano'],
+      [/acoustic|guitar/i, 'bgm_acoustic'],
+      [/nổ|boom|vine|bass|đập/i, 'vine_boom_hd'],
+      [/chuông|ding|tinh|sáng kiến/i, 'idea_bell'],
+      [/bíp|beep|censor|kiểm duyệt/i, 'censor_beep_hd'],
+      [/click|chuột/i, 'mouse_click'],
+      [/chụp ảnh|shutter|máy ảnh/i, 'camera_shutter'],
+      [/pop|bong bóng|bật/i, 'pop_bubble'],
+      [/tiền|cash|thu ngân|ting ting/i, 'cash_register'],
+      [/đấm|punch|va chạm/i, 'punch_impact'],
+      [/cốc|bonk|gõ đầu|hài/i, 'meme_bonk'],
+      [/sai|lỗi|error|buzzer|nope/i, 'wrong_buzzer'],
+      [/kiếm|sword|chém/i, 'sword_slash_hd'],
+      [/glitch|nhiễu|điện tử/i, 'cyber_glitch_hd'],
+      [/sấm|sét|thunder/i, 'thunder_clap'],
+      [/cười|laugh/i, 'meme_laugh_crowd'],
+      [/đồng hồ|tích tắc|tick|đếm ngược/i, 'timer_tick'],
+      [/cao trào|riser|hồi hộp/i, 'cinematic_riser_hd'],
+    ];
+    for (const [rx, targetId] of aliases) {
+      if (rx.test(q)) {
+        const hit = SFX_LIBRARY.find((s) => s.id === targetId);
+        if (hit) return hit;
+      }
+    }
+  }
+  return SFX_LIBRARY.find((s) => s.id === 'whoosh') || SFX_LIBRARY[0];
 }
 
 function resolveTargetClip(
@@ -1011,6 +1233,88 @@ export function executeTimelineToolCall(
     return { clips, tacks, log: `project_action (${parts.join(', ') || 'noop'})` };
   }
 
+  if (call.tool === 'add_sticker') {
+    const stk = findBestStickerFromQuery(args.query, args.stickerEmoji);
+    const startTime = Math.max(0, Number(args.startTime ?? 0));
+    const duration = Math.max(0.5, Number(args.duration ?? 3.5));
+    const collidesTrack2 = clips.some(
+      (c) => c.trackIndex === 2 && startTime < c.startTime + c.duration && startTime + duration > c.startTime
+    );
+    const targetTrack =
+      typeof args.trackIndex === 'number'
+        ? Math.max(2, Math.min(12, Math.floor(args.trackIndex)))
+        : collidesTrack2
+        ? 8
+        : 2;
+    const stickerClip = createDefaultClip({
+      id: `stk-ai-${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+      name: `${stk.icon} ${stk.label}`,
+      trackIndex: targetTrack as any,
+      startTime: Number(startTime.toFixed(2)),
+      duration: Number(duration.toFixed(2)),
+      scale: typeof args.scale === 'number' ? Math.max(20, Math.min(300, args.scale)) : 100,
+      posX: typeof args.posX === 'number' ? Number(args.posX) : 0,
+      posY: typeof args.posY === 'number' ? Number(args.posY) : -120,
+      stickerType: stk.id,
+      stickerEmoji: stk.icon,
+      stickerText: String(args.stickerText || stk.badgeText || ''),
+      stickerSubText: stk.badgeSubText || '',
+      textColor: stk.badgeColor || '#FFFFFF',
+      ...(stk.badgeBg ? { textBgColor: stk.badgeBg } : {}),
+      colorHex: '#6D28D9',
+    });
+    return {
+      clips: [...clips, stickerClip],
+      tacks,
+      log: `add_sticker ${stk.icon} ("${stk.label}") @ ${startTime.toFixed(1)}s`,
+    };
+  }
+
+  if (call.tool === 'add_audio') {
+    const sfx = findBestAudioSfxFromQuery(args.query, args.presetId);
+    const startTime = Math.max(0, Number(args.startTime ?? 0));
+    const duration = Math.max(0.3, Number(args.duration ?? sfx.durationSec ?? 2.0));
+    const isBgm = sfx.subCat === 'bgm' || sfx.id.startsWith('bgm_');
+    let mediaUrl = sfx.assetUrl || '';
+    if (!mediaUrl && typeof window !== 'undefined') {
+      try {
+        mediaUrl = webAudioEngine.generateSfxWavBlobUrl(sfx.id);
+      } catch {
+        mediaUrl = '';
+      }
+    }
+    const audioClip = createDefaultClip({
+      id: `sfx-ai-${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+      name: sfx.isRealAudio ? `${sfx.label}.mp3` : `SFX_${sfx.label}`,
+      filePath: mediaUrl || sfx.assetUrl || '',
+      mediaKind: 'audio',
+      trackIndex: 1,
+      startTime: Number(startTime.toFixed(2)),
+      duration: Number(duration.toFixed(2)),
+      sourceDuration: Number((sfx.durationSec || duration).toFixed(2)),
+      volume: typeof args.volume === 'number' ? Math.max(0, Math.min(200, args.volume)) : isBgm ? 55 : 100,
+      colorHex: sfx.isRealAudio ? '#0EA5E9' : '#0284C7',
+      ...(mediaUrl ? { mediaUrl } : {}),
+      sfxType: (['whoosh', 'beep', 'bassdrop', 'ding'].includes(sfx.id)
+        ? sfx.id
+        : undefined) as 'whoosh' | 'beep' | 'bassdrop' | 'ding' | undefined,
+      normalizeLoudness: true,
+      loudnessTargetLufs: SOUND_CUE_DEFAULTS.targetMasterLufs as -14,
+    });
+    if (typeof window !== 'undefined' && args.playPreview !== false && mediaUrl) {
+      try {
+        webAudioEngine.playSfx(sfx.id, isBgm ? 0.55 : 0.85, mediaUrl);
+      } catch {
+        // Ignore headless preview error
+      }
+    }
+    return {
+      clips: [...clips, audioClip],
+      tacks,
+      log: `add_audio "${sfx.label}" @ ${startTime.toFixed(1)}s`,
+    };
+  }
+
   if (call.tool === 'add_motif') {
     const presetId = (args.presetId || 'lower_third') as MotifPresetId;
     const presetMeta = MOTIF_PRESET_CATALOG.find((p) => p.id === presetId) || MOTIF_PRESET_CATALOG[0];
@@ -1100,11 +1404,7 @@ export function executeAgentToolPlan(
   for (const call of toolCalls) {
     if (call.tool === 'project_action') {
       const args = call.args || {};
-      projectAction = {
-        ...(projectAction || {}),
-        ...(args.aspectRatio ? { aspectRatio: args.aspectRatio } : {}),
-        ...(typeof args.runAutoCaptions === 'boolean' ? { runAutoCaptions: args.runAutoCaptions } : {}),
-      };
+      projectAction = mergeProjectActionFromArgs(projectAction, args);
     }
     const res = executeTimelineToolCall(workingClips, workingTacks, call);
     workingClips = res.clips;
@@ -1297,9 +1597,17 @@ export function planTimelineEditsOffline(
   if (
     lower.includes('tạo phụ đề') ||
     lower.includes('phụ đề tự động') ||
+    lower.includes('phụ đề song ngữ') ||
     lower.includes('auto caption')
   ) {
-    toolCalls.push({ tool: 'project_action', args: { runAutoCaptions: true } });
+    const inferredCapOpts = extractCaptionOptionsFromPrompt(prompt);
+    toolCalls.push({
+      tool: 'project_action',
+      args: {
+        runAutoCaptions: true,
+        ...inferredCapOpts,
+      },
+    });
   }
 
   // 2. Exact time range cut / trim / multi-cut / split
@@ -1659,13 +1967,52 @@ export function planTimelineEditsOffline(
     }
   }
 
+  // 7.5. Explicit Sticker or Audio / SFX / BGM insertion
+  if (
+    lower.includes('nhãn dán') ||
+    lower.includes('nhan dan') ||
+    lower.includes('sticker') ||
+    lower.includes('emoji') ||
+    lower.includes('biểu tượng')
+  ) {
+    const emojiMatch = prompt.match(/[\p{Extended_Pictographic}]/u);
+    toolCalls.push({
+      tool: 'add_sticker',
+      args: {
+        query: prompt,
+        ...(emojiMatch ? { stickerEmoji: emojiMatch[0] } : {}),
+        startTime: Number(Math.max(0, playheadSec).toFixed(2)),
+        duration: 3.5,
+      },
+    });
+  }
+
+  if (
+    lower.includes('chèn âm thanh') ||
+    lower.includes('thêm âm thanh') ||
+    lower.includes('chèn nhạc') ||
+    lower.includes('thêm nhạc') ||
+    lower.includes('hiệu ứng âm thanh') ||
+    lower.includes('sfx') ||
+    lower.includes('sound effect') ||
+    lower.includes('bgm')
+  ) {
+    toolCalls.push({
+      tool: 'add_audio',
+      args: {
+        query: prompt,
+        startTime: Number(Math.max(0, playheadSec).toFixed(2)),
+      },
+    });
+  }
+
   // 8. Color, filter, sharpness, transition, keyframe zoom (ONLY when video color/filter/effect is explicitly requested)
   const wantsVideoColor = hasExplicitVideoColorCommand(prompt, wantsExplicitTextOverlay);
   const wantsTransitionOrVisualFx =
     lower.includes('chuyển tiếp') ||
     lower.includes('transition') ||
     lower.includes('dissolve') ||
-    (!wantsExplicitTextOverlay && lower.includes('hiệu ứng'));
+    (!wantsExplicitTextOverlay && !lower.includes('âm thanh') && lower.includes('hiệu ứng'));
   const wantsZoomKeyframe = lower.includes('zoom') || lower.includes('keyframe');
 
   if (wantsVideoColor || wantsTransitionOrVisualFx || wantsZoomKeyframe) {
@@ -2136,8 +2483,41 @@ export const GEMINI_TIMELINE_FUNCTION_DECLARATIONS: Array<Record<string, any>> =
     },
   },
   {
+    name: 'add_sticker',
+    description:
+      'Insert a sticker / emoji / flag / badge overlay onto Track 2/8. ALWAYS use this (NEVER add_motif or add_text) when user asks to add a sticker / nhãn dán / emoji.',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        query: { type: 'STRING', description: 'Sticker name or description (e.g. "trái tim", "lửa", "cờ Việt Nam", "cười", "subscribe").' },
+        stickerEmoji: { type: 'STRING', description: 'Optional emoji character (e.g. "🔥", "❤️", "😂", "🇻🇳").' },
+        stickerText: { type: 'STRING', description: 'Optional badge text.' },
+        startTime: { type: 'NUMBER' },
+        duration: { type: 'NUMBER' },
+        scale: { type: 'NUMBER' },
+        posX: { type: 'NUMBER' },
+        posY: { type: 'NUMBER' },
+      },
+    },
+  },
+  {
+    name: 'add_audio',
+    description:
+      'Insert a playable SFX or background music audio clip onto Audio Track 1. ALWAYS use this (NEVER add_motif) when user asks to add audio / âm thanh / SFX / nhạc nền.',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        query: { type: 'STRING', description: 'Sound description (e.g. "vỗ tay", "whoosh", "nhạc nền lofi", "tiếng chuông", "vine boom").' },
+        presetId: { type: 'STRING', description: 'Optional preset ID from SFX_LIBRARY (e.g. whoosh, crowd_cheer, bgm_lofi, vine_boom_hd, idea_bell).' },
+        startTime: { type: 'NUMBER' },
+        duration: { type: 'NUMBER' },
+        volume: { type: 'NUMBER' },
+      },
+    },
+  },
+  {
     name: 'add_motif',
-    description: 'Add animated motion graphic motif (countdown, lower_third, breaking_ticker, progress_bar, audio_visualizer, kpi_card) ONLY when requested.',
+    description: 'Add animated HUD graphic motif (countdown, lower_third, breaking_ticker, progress_bar, audio_visualizer, kpi_card) ONLY when explicitly asked for a countdown/lower-third/HUD.',
     parameters: {
       type: 'OBJECT',
       properties: {
@@ -2153,12 +2533,18 @@ export const GEMINI_TIMELINE_FUNCTION_DECLARATIONS: Array<Record<string, any>> =
   },
   {
     name: 'project_action',
-    description: 'Change project aspectRatio (9:16, 16:9, 1:1, 4:3, original) or trigger auto captions.',
+    description:
+      'Change project aspectRatio OR trigger AI Auto Captions. When user asks for bilingual captions ("song ngữ") or a specific engine ("cloud rest" -> engineMode="cloud", "live" -> "live", "local/whisper" -> "local"), pass those options explicitly!',
     parameters: {
       type: 'OBJECT',
       properties: {
         aspectRatio: { type: 'STRING' },
         runAutoCaptions: { type: 'BOOLEAN' },
+        bilingual: { type: 'BOOLEAN', description: 'True when user asks for bilingual / song ngữ / dịch phụ đề.' },
+        targetLang: { type: 'STRING', description: 'Target translation language code ("vi", "en", "zh", "ja", "ko").' },
+        sourceLang: { type: 'STRING', description: 'Spoken audio language code ("auto", "vi", "en", "zh", "ja", "ko").' },
+        engineMode: { type: 'STRING', description: 'cloud (for Cloud REST), live, local, or auto.' },
+        removeFillerWords: { type: 'BOOLEAN' },
       },
     },
   },
@@ -2651,10 +3037,14 @@ For multi-step instructions (e.g. "cắt làm 3 đoạn rồi xóa đoạn giữ
 
 CRITICAL RULES:
 1. STRICTLY OBEY the user's exact request. Execute everything they asked for and NEVER invent unrequested edits (never apply set_adjustments / filterPreset "vivid" unless the user actually asks to adjust color/brightness/filter).
-2. TEXT REQUESTS ("thêm text", "thêm chữ", "sửa chữ", "đổi màu chữ"): Use add_text to create new text, or update_text to modify existing text clip(s) on Track 2. NEVER attach set_adjustments to video clips when the user only asked for text! Conversely, NEVER emit add_text unless the user asked for on-screen text/title.
-3. MULTI-PART SPLITS ("cắt làm N đoạn", "chia thành N phần"): Compute N - 1 evenly spaced timestamps across the clip/track and call split_clip N - 1 times (sorted ascending, omitting clipId so sequential cuts succeed on newly created pieces).
-4. FOLLOW-UP CUTS ("cắt nữa", "cắt tiếp"): Cut the clip strictly containing playheadSec (>= 0.25s margin from edges) or split the longest Track 0 clip at its midpoint (startTime + duration / 2). Never split on an existing seam.
-5. For pure greetings/questions/chat without edit intent, do not call edit tools and reply helpfully in concise Vietnamese.
+2. STICKERS & AUDIO REQUESTS:
+   - When asked to insert a sticker / nhãn dán / emoji: ALWAYS call add_sticker (NEVER add_motif, NEVER create empty Track 3/4 overlay clips).
+   - When asked to insert audio / âm thanh / SFX / nhạc nền: ALWAYS call add_audio onto Track 1 (NEVER add_motif).
+3. AUTO CAPTIONS REQUESTS ("tạo phụ đề", "song ngữ", "cloud rest"): Call project_action with runAutoCaptions: true, PLUS bilingual: true if "song ngữ"/"dịch", engineMode: "cloud" if "cloud rest"/"rest"/"cloud" ("live" if "live", "local" if "whisper"/"local"), and targetLang/sourceLang if mentioned!
+4. TEXT REQUESTS ("thêm text", "thêm chữ", "sửa chữ", "đổi màu chữ"): Use add_text to create new text, or update_text to modify existing text clip(s) on Track 2. NEVER attach set_adjustments to video clips when the user only asked for text! Conversely, NEVER emit add_text unless the user asked for on-screen text/title.
+5. MULTI-PART SPLITS ("cắt làm N đoạn", "chia thành N phần"): Compute N - 1 evenly spaced timestamps across the clip/track and call split_clip N - 1 times (sorted ascending, omitting clipId so sequential cuts succeed on newly created pieces).
+6. FOLLOW-UP CUTS ("cắt nữa", "cắt tiếp"): Cut the clip strictly containing playheadSec (>= 0.25s margin from edges) or split the longest Track 0 clip at its midpoint (startTime + duration / 2). Never split on an existing seam.
+7. For pure greetings/questions/chat without edit intent, do not call edit tools and reply helpfully in concise Vietnamese.
 Available playhead: ${playheadSec.toFixed(2)}s.
 Current timeline: ${buildTimelineSummaryForPrompt(clips, tacks)}${recentContext ? `\nRecent conversation:\n${recentContext}` : ''}`;
 
@@ -2684,8 +3074,10 @@ Exact tool schemas:
 - add_effect: {"clipId"?: string, "clipIndex"?: number, "targetScope"?: "all", "visualEffect"?: string, "filterPreset"?: string, "transitionType"?: string, "transitionDuration"?: number}
 - add_keyframe: {"clipId"?: string, "targetScope"?: "all", "relTimeSec": number, "property": "scale"|"posX"|"posY"|"rotation"|"opacity", "value": number}
 - set_audio: {"clipId"?: string, "clipIndex"?: number, "targetScope"?: "all", "volume"?: number, "muted"?: boolean, "fadeIn"?: number, "fadeOut"?: number, "normalizeLoudness"?: boolean}
+- add_sticker: {"query"?: string, "stickerEmoji"?: string, "startTime"?: number, "duration"?: number, "scale"?: number, "posX"?: number, "posY"?: number}
+- add_audio: {"query"?: string, "presetId"?: string, "startTime"?: number, "duration"?: number, "volume"?: number}
 - add_motif: {"presetId": string, "startTime"?: number, "duration"?: number, "title"?: string, "subtitle"?: string, "accentColor"?: string}
-- project_action: {"aspectRatio"?: "9:16"|"16:9"|"1:1"|"4:3"|"original", "runAutoCaptions"?: boolean}`;
+- project_action: {"aspectRatio"?: "9:16"|"16:9"|"1:1"|"4:3"|"original", "runAutoCaptions"?: boolean, "bilingual"?: boolean, "targetLang"?: string, "sourceLang"?: string, "engineMode"?: "cloud"|"live"|"local"|"auto"}`;
 
   const finalizeModelPlan = (
     parsed: { replyText: string; toolCalls: TimelineToolCall[] },
@@ -2766,7 +3158,14 @@ Exact tool schemas:
       }
     }
 
-    return executeAgentToolPlan(clips, tacks, finalCalls, finalReply, providerLabel);
+    const plannedResult = executeAgentToolPlan(clips, tacks, finalCalls, finalReply, providerLabel);
+    if (plannedResult.projectAction?.runAutoCaptions) {
+      plannedResult.projectAction = enrichCaptionProjectActionFromPrompt(
+        plannedResult.projectAction,
+        prompt
+      );
+    }
+    return plannedResult;
   };
 
   try {
@@ -2940,14 +3339,7 @@ Exact tool schemas:
               for (let idx = 0; idx < fnCalls.length; idx++) {
                 const fc = fnCalls[idx];
                 if (fc.tool === 'project_action') {
-                  const a = fc.args || {};
-                  executedProjectAction = {
-                    ...(executedProjectAction || {}),
-                    ...(a.aspectRatio ? { aspectRatio: a.aspectRatio } : {}),
-                    ...(typeof a.runAutoCaptions === 'boolean'
-                      ? { runAutoCaptions: a.runAutoCaptions }
-                      : {}),
-                  };
+                  executedProjectAction = mergeProjectActionFromArgs(executedProjectAction, fc.args || {});
                 }
                 const stepRes = executeTimelineToolCall(workingClips, workingTacks, fc);
                 workingClips = stepRes.clips;
@@ -2982,6 +3374,7 @@ Exact tool schemas:
                 liveDiscoveredModels.length > 0 ? liveDiscoveredModels : [candidateModel]
               );
               const baselineTackIds = new Set(tacks.map((t) => t.id));
+              const enrichedAction = enrichCaptionProjectActionFromPrompt(executedProjectAction, prompt);
               return {
                 replyText: finalReplyText,
                 providerUsed: `Gemini (${candidateModel})`,
@@ -2990,7 +3383,7 @@ Exact tool schemas:
                 proposedClips: workingClips,
                 addedTacks: workingTacks.filter((t) => !baselineTackIds.has(t.id)),
                 diff: computeTimelineDiff(clips, workingClips),
-                ...(executedProjectAction ? { projectAction: executedProjectAction } : {}),
+                ...(enrichedAction ? { projectAction: enrichedAction } : {}),
               };
             }
 
@@ -3011,6 +3404,10 @@ Exact tool schemas:
             liveDiscoveredModels.length > 0 ? liveDiscoveredModels : [candidateModel]
           );
           const baselineTackIds = new Set(tacks.map((t) => t.id));
+          const enrichedMaxTurnAction = enrichCaptionProjectActionFromPrompt(
+            executedProjectAction,
+            prompt
+          );
           return {
             replyText:
               finalReplyText ||
@@ -3021,7 +3418,7 @@ Exact tool schemas:
             proposedClips: workingClips,
             addedTacks: workingTacks.filter((t) => !baselineTackIds.has(t.id)),
             diff: computeTimelineDiff(clips, workingClips),
-            ...(executedProjectAction ? { projectAction: executedProjectAction } : {}),
+            ...(enrichedMaxTurnAction ? { projectAction: enrichedMaxTurnAction } : {}),
           };
         } catch (attemptErr: any) {
           if (abortSignal?.aborted || attemptErr?.name === 'AbortError') {

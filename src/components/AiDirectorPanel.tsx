@@ -32,6 +32,7 @@ import {
   runAiDirectorAgent,
   saveAiVaultConfig,
   testAiProviderConnection,
+  type AiCaptionRequestOptions,
   type AiImageGenerationResult,
   type AiProviderId,
   type AiVaultConfig,
@@ -76,7 +77,17 @@ interface AiDirectorPanelProps {
   playheadSec: number;
   onCommitTimelineClips: (nextClips: TimelineClip[], label?: string) => void;
   onChangeAspectRatio?: (ratio: '16:9' | '9:16' | '1:1' | '4:3' | 'original') => void;
-  onRunAutoCaptions?: () => void;
+  onRunAutoCaptions?: (
+    options?: AiCaptionRequestOptions
+  ) =>
+    | Promise<{
+        ok?: boolean;
+        count?: number;
+        engineUsed?: string;
+        bilingual?: boolean;
+        error?: string;
+      } | void>
+    | void;
   onInsertGeneratedImage?: (dataUrl: string, name: string) => void;
   projectAspectRatio?: string;
   language?: 'vi' | 'en';
@@ -117,6 +128,7 @@ export const AiDirectorPanel: React.FC<AiDirectorPanelProps> = ({
   const [tab, setTab] = useState<'agent' | 'image' | 'keys'>('agent');
   const [promptInput, setPromptInput] = useState('');
   const [isRunning, setIsRunning] = useState(false);
+  const [runningStatusText, setRunningStatusText] = useState('');
   const makeInitialWelcomeItem = (en: boolean): ChatLogItem => ({
     id: `welcome-${Date.now()}`,
     role: 'assistant',
@@ -449,20 +461,64 @@ function saveStoredAiImages(items: StoredGeneratedImage[]): void {
       if (result.projectAction?.aspectRatio) {
         onChangeAspectRatio?.(result.projectAction.aspectRatio);
       }
-      if (result.projectAction?.runAutoCaptions) {
-        onRunAutoCaptions?.();
-      }
       if (result.diff.hasChanges || result.toolCalls.some((tc) => tc.tool !== 'project_action')) {
         onCommitTimelineClips(result.proposedClips, `tdocut-ai:${Date.now()}`);
       }
+
+      let finalAssistantText = result.replyText;
+      const finalLogs = [...result.logs];
+
+      if (result.projectAction?.runAutoCaptions && onRunAutoCaptions) {
+        const capOpts = result.projectAction.captionOptions;
+        setRunningStatusText(
+          isEn
+            ? `Running Auto Captions${capOpts?.bilingual ? ' (Bilingual)' : ''}${
+                capOpts?.engineMode ? ` [${capOpts.engineMode}]` : ''
+              }...`
+            : `Đang tạo phụ đề${capOpts?.bilingual ? ' song ngữ' : ''}${
+                capOpts?.engineMode === 'cloud'
+                  ? ' (Cloud REST)'
+                  : capOpts?.engineMode === 'live'
+                  ? ' (Live API)'
+                  : capOpts?.engineMode === 'local'
+                  ? ' (Whisper Local)'
+                  : ''
+              } lên Timeline...`
+        );
+        const capOutcome = await onRunAutoCaptions(capOpts);
+        if (ac.signal.aborted || capturedEpoch !== requestEpochRef.current) {
+          return;
+        }
+        if (capOutcome && capOutcome.ok === false) {
+          finalAssistantText = isEn
+            ? `Auto-captions did not complete: ${capOutcome.error || 'Unknown error'}`
+            : `Tạo phụ đề chưa hoàn tất: ${capOutcome.error || 'Không xác định'}`;
+          finalLogs.push(`autoCaptions failed: ${capOutcome.error || 'error'}`);
+        } else if (capOutcome && capOutcome.ok === true) {
+          const engLabel = capOutcome.engineUsed || capOpts?.engineMode || 'Auto';
+          finalAssistantText = isEn
+            ? `Generated ${capOutcome.count} caption clip(s)${
+                capOutcome.bilingual ? ' with bilingual translation' : ''
+              } via ${engLabel}.`
+            : `Đã tạo xong ${capOutcome.count} câu phụ đề${
+                capOutcome.bilingual ? ' song ngữ' : ''
+              } lên Timeline (Engine: ${engLabel}).`;
+          finalLogs.push(
+            `autoCaptions completed (${capOutcome.count} clips, engine=${engLabel}, bilingual=${Boolean(
+              capOutcome.bilingual
+            )})`
+          );
+        }
+      }
+
       setChatHistory((prev) => [
         ...prev,
         {
           id: `a_${Date.now()}`,
           role: 'assistant',
-          text: result.replyText,
+          text: finalAssistantText,
           provider: result.providerUsed,
-          logs: result.logs,
+          logs: finalLogs,
         },
       ]);
     } catch (err) {
@@ -487,6 +543,7 @@ function saveStoredAiImages(items: StoredGeneratedImage[]): void {
       }
       if (capturedEpoch === requestEpochRef.current) {
         setIsRunning(false);
+        setRunningStatusText('');
       }
     }
   };
@@ -495,6 +552,7 @@ function saveStoredAiImages(items: StoredGeneratedImage[]): void {
     agentAbortRef.current?.abort();
     agentAbortRef.current = null;
     setIsRunning(false);
+    setRunningStatusText('');
     setChatHistory((prev) => [
       ...prev,
       {
@@ -693,7 +751,10 @@ function saveStoredAiImages(items: StoredGeneratedImage[]): void {
                 isLight ? 'bg-[#F8FAFC] border-[#CBD5E1] text-[#475569]' : 'bg-[#1B1D27] border-[#2C2F3E] text-[#9CA3AF]'
               }`}>
                 <Loader2 className="w-3.5 h-3.5 animate-spin text-[#00CAE0] shrink-0" />
-                <span>{isEn ? 'AI Agent is thinking...' : 'AI Agent đang phân tích & phản hồi...'}</span>
+                <span>
+                  {runningStatusText ||
+                    (isEn ? 'AI Agent is thinking...' : 'AI Agent đang phân tích & phản hồi...')}
+                </span>
               </div>
             )}
             <div ref={chatEndRef} />

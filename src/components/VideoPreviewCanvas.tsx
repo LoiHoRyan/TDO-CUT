@@ -2525,6 +2525,7 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
     );
     const isRealPipOverlay =
       activeOverlayClip &&
+      !activeOverlayClip.motifConfig &&
       !isAudioTimelineClip(activeOverlayClip) &&
       !isAudioTimelineTrackIndex(activeOverlayClip.trackIndex) &&
       !activeOverlayClip.id.startsWith('tts-aud-') &&
@@ -2534,6 +2535,9 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
       activeOverlayClip.id !== activeVideoClip?.id &&
       !activeOverlayClip.stickerEmoji &&
       !activeOverlayClip.subtitleText &&
+      (Boolean(activeOverlayClip.mediaUrl) ||
+        Boolean(activeOverlayClip.mediaStorageKey) ||
+        Boolean(activeOverlayClip.mediaWidth)) &&
       !(
         !activeOverlayClip.mediaUrl &&
         ((activeOverlayClip.visualEffect && activeOverlayClip.visualEffect !== 'none') ||

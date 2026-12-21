@@ -213,6 +213,7 @@ import {
   saveProject,
   getAllProjects,
   deleteProjectPermanently,
+  deleteProjectsBulkPermanently,
   setProjectTrashStatus,
   duplicateProject as duplicateDbProject,
   ensureInitialProjects,
@@ -254,6 +255,7 @@ import {
   syncAuthUrlPath,
   type AuthViewMode,
 } from './components/AuthViews';
+import type { AiCaptionRequestOptions } from './utils/aiAgentEngine';
 
 const MobileWorkstation = lazy(() =>
   import('./components/MobileWorkstation').then((m) => ({ default: m.MobileWorkstation }))
@@ -3844,6 +3846,10 @@ export default function App() {
         const tKind = timelineTracks.find((t) => t.index === c.trackIndex)?.kind;
         if (tKind === 'audio' || c.trackIndex === 7 || c.id.startsWith('tts-aud-')) return false;
         if (/\.(mp3|wav|m4a|aac|ogg|opus)$/i.test(c.filePath || c.name || '')) return false;
+        if (c.motifConfig) return false;
+        const hasRenderableMedia =
+          Boolean(c.mediaUrl) || Boolean(c.mediaStorageKey) || Boolean(c.mediaWidth);
+        if (!hasRenderableMedia) return false;
         return (
           !c.disabled &&
           c.trackIndex >= 3 &&
@@ -4989,18 +4995,34 @@ export default function App() {
   const handleGenerateAutoCaptions = async (
     modeOverride?: 'all' | 'bilingual' | 'lyrics' | 'filler',
     bilingualOverride?: boolean,
-    fillerOverride?: boolean
-  ) => {
+    fillerOverride?: boolean,
+    captionOptionsOverride?: AiCaptionRequestOptions
+  ): Promise<{
+    ok: boolean;
+    count: number;
+    engineUsed?: string;
+    bilingual?: boolean;
+    error?: string;
+  }> => {
     if (!currentAuthUser) {
-      showToast(
+      const authMsg =
         language === 'en'
           ? 'Sign in free to use AI Auto Captions.'
-          : 'Đăng nhập miễn phí để sử dụng Phụ đề tự động AI!'
-      );
+          : 'Đăng nhập miễn phí để sử dụng Phụ đề tự động AI!';
+      showToast(authMsg);
       openAuthView('login');
-      return;
+      return { ok: false, count: 0, error: authMsg };
     }
-    if (isGeneratingCaptions) return;
+    if (isGeneratingCaptions) {
+      return {
+        ok: false,
+        count: 0,
+        error:
+          language === 'en'
+            ? 'Another caption generation task is already running.'
+            : 'Đang có một tiến trình tạo phụ đề khác đang chạy.',
+      };
+    }
 
     const activeMode =
       modeOverride ||
@@ -5011,17 +5033,41 @@ export default function App() {
         ? (subCategoryFilter as 'bilingual' | 'lyrics' | 'filler')
         : 'all');
 
+    const effectiveEngineMode = captionOptionsOverride?.engineMode ?? captionEngineMode;
+    const effectiveSourceLang = captionOptionsOverride?.sourceLang ?? captionLanguage;
+    const effectiveTargetLangSetting = captionOptionsOverride?.targetLang ?? bilingualTargetLang;
+
     const useFillerFilter =
-      fillerOverride !== undefined
+      captionOptionsOverride?.removeFillerWords ??
+      (fillerOverride !== undefined
         ? fillerOverride
         : activeMode === 'filler'
         ? true
-        : removeFillerWords;
+        : removeFillerWords);
 
     const effectiveBilingual =
-      bilingualOverride !== undefined
+      captionOptionsOverride?.bilingual ??
+      (bilingualOverride !== undefined
         ? bilingualOverride
-        : activeMode === 'bilingual' || bilingualSubtitles;
+        : activeMode === 'bilingual' || bilingualSubtitles);
+
+    if (captionOptionsOverride) {
+      if (captionOptionsOverride.engineMode) {
+        setCaptionEngineMode(captionOptionsOverride.engineMode);
+      }
+      if (typeof captionOptionsOverride.bilingual === 'boolean') {
+        setBilingualSubtitles(captionOptionsOverride.bilingual);
+      }
+      if (captionOptionsOverride.targetLang) {
+        setBilingualTargetLang(captionOptionsOverride.targetLang);
+      }
+      if (captionOptionsOverride.sourceLang) {
+        setCaptionLanguage(captionOptionsOverride.sourceLang);
+      }
+      if (typeof captionOptionsOverride.removeFillerWords === 'boolean') {
+        setRemoveFillerWords(captionOptionsOverride.removeFillerWords);
+      }
+    }
 
     // Always read live timeline clips so all audible tracks (Video 0, Audio 1, Overlay 3, Custom 4+)
     // are captured even if an image, text clip, or muted clip is currently selected.
@@ -5062,7 +5108,11 @@ export default function App() {
         captionCtrl.signal
       );
       if (captionCtrl.signal.aborted) {
-        return;
+        return {
+          ok: false,
+          count: 0,
+          error: language === 'en' ? 'Auto-captions stopped.' : 'Đã dừng tạo phụ đề.',
+        };
       }
       const maxTargetClipEndSec = targetClips.reduce(
         (acc, clip) => Math.max(acc, clip.startTime + clip.duration),
@@ -5075,16 +5125,16 @@ export default function App() {
         ).toFixed(3)
       );
 
-      const srcLangBase = (captionLanguage || 'auto').toLowerCase().split('-')[0];
-      let targetBilingualCode = bilingualTargetLang || (srcLangBase === 'vi' ? 'en' : 'vi');
+      const srcLangBase = (effectiveSourceLang || 'auto').toLowerCase().split('-')[0];
+      let targetBilingualCode = effectiveTargetLangSetting || (srcLangBase === 'vi' ? 'en' : 'vi');
       const tgtLangBase = targetBilingualCode.toLowerCase().split('-')[0];
       if (srcLangBase !== 'auto' && tgtLangBase === srcLangBase) {
         targetBilingualCode = srcLangBase === 'vi' ? 'en' : 'vi';
       }
       const { segments, engineUsed, cloudError } = await transcribeAudioSmart(audio, startTimeOffset, {
-        language: captionLanguage,
+        language: effectiveSourceLang,
         isMobile,
-        engineMode: captionEngineMode,
+        engineMode: effectiveEngineMode,
         whisperModelSize: 'auto',
         bilingual: effectiveBilingual,
         translateToLang: effectiveBilingual ? targetBilingualCode : undefined,
@@ -5095,7 +5145,11 @@ export default function App() {
         },
       });
       if (captionCtrl.signal.aborted) {
-        return;
+        return {
+          ok: false,
+          count: 0,
+          error: language === 'en' ? 'Auto-captions stopped.' : 'Đã dừng tạo phụ đề.',
+        };
       }
 
       if (cloudError) {
@@ -5114,7 +5168,7 @@ export default function App() {
             : 'Không phát hiện thấy giọng nói rõ ràng trong video.';
         setCaptionErrorText(noSpeechMsg);
         showToast(noSpeechMsg);
-        return;
+        return { ok: false, count: 0, engineUsed, error: noSpeechMsg };
       }
 
       const normalizeSubForHygiene = (text: string): string =>
@@ -5185,10 +5239,17 @@ export default function App() {
 
       let translatedList: string[] = [];
       if (effectiveBilingual && cleanedEntries.length > 0) {
-        const hasAllInline = cleanedEntries.every((e) =>
-          Boolean(e.seg.translatedText && e.seg.translatedText.trim())
-        );
-        if (hasAllInline) {
+        const targetWasAutoSwapped =
+          resolvedTargetBilingualCode.toLowerCase().split('-')[0] !==
+          targetBilingualCode.toLowerCase().split('-')[0];
+        const hasAllDistinctInline =
+          !targetWasAutoSwapped &&
+          cleanedEntries.every((e) => {
+            const tr = String(e.seg.translatedText || '').trim();
+            if (!tr) return false;
+            return tr.toLowerCase() !== e.cleanedText.trim().toLowerCase();
+          });
+        if (hasAllDistinctInline) {
           translatedList = cleanedEntries.map((e) => String(e.seg.translatedText).trim());
         } else {
           setCaptionProgressPct(98);
@@ -5199,7 +5260,7 @@ export default function App() {
             translatedList = await translateSubtitlesBatch(
               cleanedEntries.map((e) => e.cleanedText),
               resolvedTargetBilingualCode,
-              captionLanguage,
+              effectiveSourceLang,
               (done, total) => {
                 const p = total > 0 ? Math.min(99, 96 + Math.round((done / total) * 3)) : 98;
                 setCaptionProgressPct(p);
@@ -5209,7 +5270,12 @@ export default function App() {
             );
           } catch (err) {
             if (captionCtrl.signal.aborted || (err instanceof Error && err.message === 'CANCELLED_BY_USER')) {
-              return;
+              return {
+                ok: false,
+                count: 0,
+                engineUsed,
+                error: language === 'en' ? 'Auto-captions stopped.' : 'Đã dừng tạo phụ đề.',
+              };
             }
             translatedList = cleanedEntries.map(
               (e) => String(e.seg.translatedText || e.cleanedText).trim()
@@ -5218,7 +5284,12 @@ export default function App() {
         }
       }
       if (captionCtrl.signal.aborted) {
-        return;
+        return {
+          ok: false,
+          count: 0,
+          engineUsed,
+          error: language === 'en' ? 'Auto-captions stopped.' : 'Đã dừng tạo phụ đề.',
+        };
       }
 
       const BILINGUAL_TRACK_IDX = 6;
@@ -5316,7 +5387,7 @@ export default function App() {
             : 'Không tạo được câu phụ đề hợp lệ từ giọng nói.';
         setCaptionErrorText(emptyGenMsg);
         showToast(emptyGenMsg);
-        return;
+        return { ok: false, count: 0, engineUsed, error: emptyGenMsg };
       }
 
       // Guarantee Track 2 (primary captions) and Track 6 (bilingual captions) exist and are unhidden
@@ -5385,11 +5456,18 @@ export default function App() {
           ? `Generated ${generated.length} captions via ${engineUsed}!`
           : `Đã tạo ${generated.length} câu phụ đề (${engineUsed})!`
       );
+      return {
+        ok: true,
+        count: generated.length,
+        engineUsed,
+        bilingual: effectiveBilingual,
+      };
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       if (/CANCELLED_BY_USER|AbortError/i.test(msg) || captionCtrl.signal.aborted) {
-        showToast(language === 'en' ? 'Auto-captions stopped.' : 'Đã dừng tạo phụ đề.');
-        return;
+        const stoppedMsg = language === 'en' ? 'Auto-captions stopped.' : 'Đã dừng tạo phụ đề.';
+        showToast(stoppedMsg);
+        return { ok: false, count: 0, error: stoppedMsg };
       }
       setCaptionErrorText(
         language === 'en' ? `Auto-caption error: ${msg}` : `Lỗi nhận diện phụ đề: ${msg}`
@@ -5397,6 +5475,7 @@ export default function App() {
       showToast(
         language === 'en' ? `Auto-caption error: ${msg}` : `Lỗi nhận diện phụ đề: ${msg}`
       );
+      return { ok: false, count: 0, error: msg };
     } finally {
       if (captionAbortRef.current === captionCtrl) {
         captionAbortRef.current = null;
@@ -7505,9 +7584,14 @@ export default function App() {
       onChangeAspectRatio={(nextRatio) => {
         setAspectRatio(nextRatio as AspectRatioOption);
       }}
-      onRunAutoCaptions={() => {
-        void handleGenerateAutoCaptions();
-      }}
+      onRunAutoCaptions={(captionOptions) =>
+        handleGenerateAutoCaptions(
+          undefined,
+          captionOptions?.bilingual,
+          captionOptions?.removeFillerWords,
+          captionOptions
+        )
+      }
       onInsertGeneratedImage={(dataUrl, label) => {
         const cleanName = `${label.replace(/[^\w\s-]/g, '').trim() || 'AI_Image'}.png`;
         const nowId = Date.now();
@@ -8617,9 +8701,7 @@ export default function App() {
           onEmptyTrash={async () => {
             const trashList = subProjects.filter((s) => s.isDeletedInTrash);
             const trashIds = new Set(trashList.map((s) => s.id));
-            for (const item of trashList) {
-              await deleteProjectPermanently(item.id).catch(() => {});
-            }
+            await deleteProjectsBulkPermanently(trashList.map((s) => s.id));
             setSubProjects((prev) => prev.filter((s) => !s.isDeletedInTrash));
             if (activeProjectId && trashIds.has(activeProjectId)) {
               exitSourcePreview();

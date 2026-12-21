@@ -204,10 +204,10 @@ interface HomeLauncherViewProps {
   onCreateNewProject: () => void;
   onRenameProject: (id: string, newName: string) => void;
   onDuplicateProject: (id: string) => void;
-  onDeleteProject: (id: string) => void;
-  onRestoreProject: (id: string) => void;
-  onPermanentDeleteProject?: (id: string) => void;
-  onEmptyTrash?: () => void;
+  onDeleteProject: (id: string) => Promise<void> | void;
+  onRestoreProject: (id: string) => Promise<void> | void;
+  onPermanentDeleteProject?: (id: string) => Promise<void> | void;
+  onEmptyTrash?: () => Promise<void> | void;
   onStartRecordScreen: () => void;
   onOpenMatrixBatch: () => void;
   onOpenSettings: () => void;
@@ -574,8 +574,65 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
     });
   }, [navTab, posterGradient, posterRatio, debouncedPosterHeadline]);
   const [confirmEmptyTrash, setConfirmEmptyTrash] = useState(false);
+  const [busyProjectActions, setBusyProjectActions] = useState<
+    Record<string, 'trashing' | 'deleting' | 'restoring'>
+  >({});
+  const [isEmptyingTrash, setIsEmptyingTrash] = useState(false);
+  const [projectActionBanner, setProjectActionBanner] = useState<string | null>(null);
   const [templateCat, setTemplateCat] = useState<'all' | 'tiktok' | 'youtube' | 'vlog' | 'ads'>('all');
   const trashCount = projects.filter((p) => Boolean(p.isDeletedInTrash)).length;
+
+  const runProjectActionWithStatus = async (
+    projectId: string,
+    kind: 'trashing' | 'deleting' | 'restoring',
+    bannerLabel: string,
+    fn: () => Promise<void> | void
+  ) => {
+    setBusyProjectActions((prev) => ({ ...prev, [projectId]: kind }));
+    setProjectActionBanner(bannerLabel);
+    try {
+      await Promise.resolve(fn());
+    } finally {
+      setBusyProjectActions((prev) => {
+        const next = { ...prev };
+        delete next[projectId];
+        return next;
+      });
+      setProjectActionBanner((cur) => (cur === bannerLabel ? null : cur));
+    }
+  };
+
+  const runRestoreAllTrashAction = async () => {
+    if (visibleProjects.length === 0 || isEmptyingTrash) return;
+    const bannerLabel = isEn
+      ? `Restoring ${visibleProjects.length} project(s) from Trash...`
+      : `Đang khôi phục ${visibleProjects.length} dự án từ Thùng rác...`;
+    setIsEmptyingTrash(true);
+    setProjectActionBanner(bannerLabel);
+    try {
+      await Promise.allSettled(visibleProjects.map((vp) => Promise.resolve(onRestoreProject(vp.id))));
+      setConfirmEmptyTrash(false);
+    } finally {
+      setIsEmptyingTrash(false);
+      setProjectActionBanner((cur) => (cur === bannerLabel ? null : cur));
+    }
+  };
+
+  const runEmptyTrashWithStatus = async () => {
+    if (!onEmptyTrash || isEmptyingTrash) return;
+    const bannerLabel = isEn
+      ? `Permanently deleting ${visibleProjects.length} project(s) in Trash...`
+      : `Đang xóa vĩnh viễn ${visibleProjects.length} dự án trong Thùng rác...`;
+    setIsEmptyingTrash(true);
+    setProjectActionBanner(bannerLabel);
+    try {
+      await Promise.resolve(onEmptyTrash());
+      setConfirmEmptyTrash(false);
+    } finally {
+      setIsEmptyingTrash(false);
+      setProjectActionBanner((cur) => (cur === bannerLabel ? null : cur));
+    }
+  };
 
   const visibleProjects = projects.filter((p) => {
     const inTrash = Boolean(p.isDeletedInTrash);
@@ -2309,12 +2366,11 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                 <div className="flex flex-wrap items-center gap-1.5 shrink-0">
                   <button
                     type="button"
-                    onClick={() => {
-                      visibleProjects.forEach((vp) => onRestoreProject(vp.id));
-                      setConfirmEmptyTrash(false);
-                    }}
-                    className="flex items-center gap-1 px-2.5 py-1 text-xs font-semibold bg-[#00CAE0]/15 hover:bg-[#00CAE0] text-[#00CAE0] hover:text-black border border-[#00CAE0]/40 rounded-lg cursor-pointer transition-colors whitespace-nowrap"
+                    disabled={isEmptyingTrash}
+                    onClick={() => void runRestoreAllTrashAction()}
+                    className="flex items-center gap-1 px-2.5 py-1 text-xs font-semibold bg-[#00CAE0]/15 hover:bg-[#00CAE0] text-[#00CAE0] hover:text-black border border-[#00CAE0]/40 rounded-lg cursor-pointer transition-colors whitespace-nowrap disabled:opacity-50"
                   >
+                    {isEmptyingTrash && <Loader2 className="w-3 h-3 animate-spin" />}
                     <span>{isEn ? `Restore All (${visibleProjects.length})` : `Khôi phục tất cả (${visibleProjects.length})`}</span>
                   </button>
                   {onEmptyTrash && (
@@ -2322,18 +2378,26 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                       <div className="flex items-center gap-1.5 shrink-0">
                         <button
                           type="button"
-                          onClick={() => {
-                            onEmptyTrash();
-                            setConfirmEmptyTrash(false);
-                          }}
-                          className="px-2.5 py-1 text-xs font-bold bg-[#EF4444] hover:bg-[#DC2626] text-white rounded-lg cursor-pointer shadow-xs shrink-0 whitespace-nowrap"
+                          disabled={isEmptyingTrash}
+                          onClick={() => void runEmptyTrashWithStatus()}
+                          className="flex items-center gap-1.5 px-2.5 py-1 text-xs font-bold bg-[#EF4444] hover:bg-[#DC2626] text-white rounded-lg cursor-pointer shadow-xs shrink-0 whitespace-nowrap disabled:opacity-60"
                         >
-                          {isEn ? `Confirm Delete (${visibleProjects.length})` : `Xác nhận xóa (${visibleProjects.length})`}
+                          {isEmptyingTrash && <Loader2 className="w-3 h-3 animate-spin" />}
+                          <span>
+                            {isEmptyingTrash
+                              ? isEn
+                                ? 'Emptying Trash...'
+                                : 'Đang dọn Thùng rác...'
+                              : isEn
+                              ? `Confirm Delete (${visibleProjects.length})`
+                              : `Xác nhận xóa (${visibleProjects.length})`}
+                          </span>
                         </button>
                         <button
                           type="button"
+                          disabled={isEmptyingTrash}
                           onClick={() => setConfirmEmptyTrash(false)}
-                          className={`px-2 py-1 text-xs font-medium rounded-lg cursor-pointer ${
+                          className={`px-2 py-1 text-xs font-medium rounded-lg cursor-pointer disabled:opacity-50 ${
                             themeMode === 'light'
                               ? 'bg-[#E2E8F0] hover:bg-[#CBD5E1] text-[#0F172A]'
                               : 'bg-[#272A36] text-[#D4D4D8]'
@@ -2345,8 +2409,9 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                     ) : (
                       <button
                         type="button"
+                        disabled={isEmptyingTrash}
                         onClick={() => setConfirmEmptyTrash(true)}
-                        className="flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold bg-[#EF4444]/15 hover:bg-[#EF4444] text-[#EF4444] hover:text-white border border-[#EF4444]/40 rounded-lg cursor-pointer transition-colors shadow-xs shrink-0 whitespace-nowrap"
+                        className="flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold bg-[#EF4444]/15 hover:bg-[#EF4444] text-[#EF4444] hover:text-white border border-[#EF4444]/40 rounded-lg cursor-pointer transition-colors shadow-xs shrink-0 whitespace-nowrap disabled:opacity-50"
                         title={isEn ? 'Empty Trash (Delete all)' : 'Dọn sạch thùng rác (Xóa tất cả)'}
                       >
                         <Trash2 className="w-3.5 h-3.5" />
@@ -2479,6 +2544,20 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
             </div>
           )}
 
+          {projectActionBanner && (
+            <div
+              role="status"
+              className={`flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl border text-xs font-medium ${
+                themeMode === 'light'
+                  ? 'bg-[#FEF2F2] border-[#FECACA] text-[#B91C1C]'
+                  : 'bg-[#EF4444]/10 border-[#EF4444]/30 text-[#FCA5A5]'
+              }`}
+            >
+              <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+              <span>{projectActionBanner}</span>
+            </div>
+          )}
+
           {isSyncingProjects && (
             <div
               role="status"
@@ -2569,6 +2648,8 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                 const isCloud = cloudSyncedIds.includes(proj.id);
                 const syncError = projectSyncErrors[proj.id];
                 const isSyncingThis = syncingProjectId === proj.id;
+                const busyActionKind = busyProjectActions[proj.id];
+                const isBusyThis = Boolean(busyActionKind) || (Boolean(proj.isDeletedInTrash) && isEmptyingTrash);
                 const openMenuOnLeft = viewMode === 'grid' && projIdx % 2 === 0;
 
                 return (
@@ -2576,7 +2657,7 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                     key={proj.id}
                     className={`group relative rounded-lg transition-all duration-200 hover:-translate-y-0.5 hover:shadow-md border ${
                       openMenuId === proj.id ? 'z-40' : 'z-0'
-                    } ${
+                    } ${isBusyThis ? 'opacity-70 pointer-events-none' : ''} ${
                       themeMode === 'light'
                         ? 'bg-[#FFFFFF] border-[#CBD5E1] hover:border-[#00CAE0] shadow-xs'
                         : 'bg-[#161820] border-[#272A36] hover:border-[#00CAE0]'
@@ -2616,7 +2697,22 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                           {proj.aspectRatio}
                         </span>
                         <div className="flex items-center gap-1">
-                          {isSyncingThis ? (
+                          {isBusyThis ? (
+                            <span className={`px-1.5 py-0.5 text-[9px] rounded flex items-center gap-1 font-medium ${
+                              themeMode === 'light'
+                                ? 'bg-rose-100 text-rose-800'
+                                : 'bg-rose-500/20 text-rose-300'
+                            }`}>
+                              <Loader2 className="w-2.5 h-2.5 animate-spin" />
+                              {busyActionKind === 'restoring'
+                                ? isEn
+                                  ? 'Restoring...'
+                                  : 'Đang khôi phục...'
+                                : isEn
+                                ? 'Deleting...'
+                                : 'Đang xóa...'}
+                            </span>
+                          ) : isSyncingThis ? (
                             <span className={`px-1.5 py-0.5 text-[9px] rounded flex items-center gap-1 ${
                               themeMode === 'light'
                                 ? 'bg-sky-100 text-sky-800 font-medium'
@@ -2737,20 +2833,53 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                         <div className="flex items-center gap-1.5">
                           <button
                             type="button"
-                            onClick={() => onRestoreProject(proj.id)}
+                            disabled={isBusyThis}
+                            onClick={() =>
+                              void runProjectActionWithStatus(
+                                proj.id,
+                                'restoring',
+                                isEn
+                                  ? `Restoring "${proj.name}"...`
+                                  : `Đang khôi phục "${proj.name}"...`,
+                                () => onRestoreProject(proj.id)
+                              )
+                            }
                             aria-label={isEn ? `Restore project ${proj.name}` : `Khôi phục dự án ${proj.name}`}
-                            className="px-2 py-1 text-[10px] font-semibold bg-[#00CAE0] text-black rounded cursor-pointer hover:bg-[#00D8EE] transition-colors"
+                            className="flex items-center gap-1 px-2 py-1 text-[10px] font-semibold bg-[#00CAE0] text-black rounded cursor-pointer hover:bg-[#00D8EE] transition-colors disabled:opacity-60"
                           >
-                            {isEn ? 'Restore' : 'Khôi phục'}
+                            {busyActionKind === 'restoring' && <Loader2 className="w-2.5 h-2.5 animate-spin" />}
+                            <span>
+                              {busyActionKind === 'restoring'
+                                ? isEn
+                                  ? 'Restoring...'
+                                  : 'Đang khôi phục...'
+                                : isEn
+                                ? 'Restore'
+                                : 'Khôi phục'}
+                            </span>
                           </button>
                           <button
                             type="button"
-                            onClick={() => onPermanentDeleteProject?.(proj.id)}
+                            disabled={isBusyThis}
+                            onClick={() =>
+                              void runProjectActionWithStatus(
+                                proj.id,
+                                'deleting',
+                                isEn
+                                  ? `Permanently deleting "${proj.name}"...`
+                                  : `Đang xóa vĩnh viễn "${proj.name}"...`,
+                                () => onPermanentDeleteProject?.(proj.id)
+                              )
+                            }
                             aria-label={isEn ? `Permanently delete ${proj.name}` : `Xóa vĩnh viễn ${proj.name}`}
                             title={isEn ? 'Permanently Delete' : 'Xóa vĩnh viễn'}
-                            className="p-1 text-[#EF4444] hover:bg-[#EF4444]/15 rounded cursor-pointer transition-colors"
+                            className="p-1 text-[#EF4444] hover:bg-[#EF4444]/15 rounded cursor-pointer transition-colors disabled:opacity-60"
                           >
-                            <Trash2 className="w-3.5 h-3.5" />
+                            {busyActionKind === 'deleting' || isEmptyingTrash ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            ) : (
+                              <Trash2 className="w-3.5 h-3.5" />
+                            )}
                           </button>
                         </div>
                       ) : (
@@ -2866,11 +2995,19 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                               <button
                                 type="button"
                                 role="menuitem"
+                                disabled={isBusyThis}
                                 onClick={() => {
-                                  onDeleteProject(proj.id);
                                   setOpenMenuId(null);
+                                  void runProjectActionWithStatus(
+                                    proj.id,
+                                    'trashing',
+                                    isEn
+                                      ? `Moving "${proj.name}" to Trash...`
+                                      : `Đang chuyển "${proj.name}" vào Thùng rác...`,
+                                    () => onDeleteProject(proj.id)
+                                  );
                                 }}
-                                className={`w-full px-3 py-1.5 text-left flex items-center gap-2 cursor-pointer ${
+                                className={`w-full px-3 py-1.5 text-left flex items-center gap-2 cursor-pointer disabled:opacity-50 ${
                                   themeMode === 'light'
                                     ? 'text-rose-600 hover:bg-rose-50'
                                     : 'text-[#F87171] hover:bg-[#2B2F3E]'

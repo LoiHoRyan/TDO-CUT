@@ -38,6 +38,23 @@ public struct TdoMotifFrameMetrics
     public int Pct;
 }
 
+[StructLayout(LayoutKind.Sequential)]
+public struct TdoVideoScopeSummary
+{
+    public int Valid;
+    public int PixelCount;
+    public double MeanLuma;
+    public double MeanR;
+    public double MeanG;
+    public double MeanB;
+    public double P5Luma;
+    public double P50Luma;
+    public double P95Luma;
+    public double ClippedWhitePct;
+    public double CrushedBlackPct;
+    public double BroadcastLegalPct;
+}
+
 public static class NativeCppCoreInterop
 {
     private const string EngineLib = "tdocut_core_engine";
@@ -179,6 +196,13 @@ public static class NativeCppCoreInterop
         double duration,
         double speed,
         double volume);
+
+    [DllImport(EngineLib, CallingConvention = CallingConvention.Cdecl)]
+    public static extern TdoVideoScopeSummary CoreEngine_AnalyzeRgbaScopes(
+        byte[] rgba,
+        int width,
+        int height,
+        uint[]? outLumaHist256);
 }
 
 public sealed class TdoMotifConfig
@@ -797,16 +821,20 @@ public static class ManagedEdlExporter
         var track2 = doc.Clips.Where(c => c.TrackIndex == 2 && !string.IsNullOrWhiteSpace(c.SubtitleText)).OrderBy(c => c.StartTime).ToList();
 
         var spine = new XElement("spine");
+        var spineAnchors = new List<(double Start, double End, XElement Element, double SourceIn)>();
         double cursor = 0.0;
         foreach (var clip in track0)
         {
             if (clip.StartTime > cursor + 0.001)
             {
                 var gapDur = clip.StartTime - cursor;
-                spine.Add(new XElement("gap",
+                var gapEl = new XElement("gap",
                     new XAttribute("name", "Gap"),
                     new XAttribute("offset", FormatFcpxmlTime(cursor, safeFps)),
-                    new XAttribute("duration", FormatFcpxmlTime(gapDur, safeFps))));
+                    new XAttribute("duration", FormatFcpxmlTime(gapDur, safeFps)));
+                spine.Add(gapEl);
+                spineAnchors.Add((cursor, cursor + gapDur, gapEl, 0.0));
+                cursor += gapDur;
             }
 
             var speed = FfmpegBatchLauncher.NormalizeSpeed(clip.Speed);
@@ -833,7 +861,8 @@ public static class ManagedEdlExporter
             }
 
             spine.Add(assetClip);
-            cursor = Math.Max(cursor, clip.StartTime + clip.Duration);
+            spineAnchors.Add((cursor, cursor + clip.Duration, assetClip, clip.SourceIn));
+            cursor += clip.Duration;
         }
 
         if (track2.Count > 0)
@@ -846,22 +875,35 @@ public static class ManagedEdlExporter
 
         if (track1.Count > 0 || track2.Count > 0)
         {
-            var anchor = spine.Elements().FirstOrDefault();
-            var anchorOffset = 0.0;
-            if (anchor is null)
+            if (spineAnchors.Count == 0)
             {
                 var maxEnd = doc.Clips.Select(c => c.StartTime + c.Duration).DefaultIfEmpty(1.0).Max();
-                anchor = new XElement("gap",
+                var rootGap = new XElement("gap",
                     new XAttribute("name", "Timeline"),
                     new XAttribute("offset", "0s"),
                     new XAttribute("duration", FormatFcpxmlTime(maxEnd, safeFps)));
-                spine.Add(anchor);
+                spine.Add(rootGap);
+                spineAnchors.Add((0.0, maxEnd, rootGap, 0.0));
+            }
+
+            (double AnchorStart, XElement AnchorEl, double AnchorSourceIn) ResolveAnchor(double clipStart)
+            {
+                var first = spineAnchors[0];
+                foreach (var node in spineAnchors)
+                {
+                    if (clipStart >= node.Start - 1e-3 && clipStart < node.End + 1e-3)
+                    {
+                        return (node.Start, node.Element, node.SourceIn);
+                    }
+                }
+                return (first.Start, first.Element, first.SourceIn);
             }
 
             foreach (var audioClip in track1)
             {
-                var relOffset = Math.Max(0.0, audioClip.StartTime - anchorOffset);
-                anchor.Add(new XElement("asset-clip",
+                var (anchorStart, anchorEl, anchorSourceIn) = ResolveAnchor(audioClip.StartTime);
+                var relOffset = Math.Max(0.0, audioClip.StartTime - anchorStart) + anchorSourceIn;
+                anchorEl.Add(new XElement("asset-clip",
                     new XAttribute("ref", assetIdByClipId[audioClip.Id]),
                     new XAttribute("lane", "-1"),
                     new XAttribute("offset", FormatFcpxmlTime(relOffset, safeFps)),
@@ -873,9 +915,10 @@ public static class ManagedEdlExporter
 
             foreach (var subClip in track2)
             {
-                var relOffset = Math.Max(0.0, subClip.StartTime - anchorOffset);
+                var (anchorStart, anchorEl, anchorSourceIn) = ResolveAnchor(subClip.StartTime);
+                var relOffset = Math.Max(0.0, subClip.StartTime - anchorStart) + anchorSourceIn;
                 var tsId = $"ts_{subClip.Id}";
-                anchor.Add(new XElement("title",
+                anchorEl.Add(new XElement("title",
                     new XAttribute("ref", "e1"),
                     new XAttribute("lane", "1"),
                     new XAttribute("offset", FormatFcpxmlTime(relOffset, safeFps)),
@@ -1172,5 +1215,76 @@ public static class CaptionClauseBalancer
             }
         }
         return phrases.Select(p => string.Join(' ', p)).ToList();
+    }
+}
+
+public static class VideoScopeAnalyzer
+{
+    public static TdoVideoScopeSummary AnalyzeRgbaManaged(
+        ReadOnlySpan<byte> rgba,
+        int width,
+        int height,
+        uint[]? outLumaHist = null)
+    {
+        var summary = new TdoVideoScopeSummary();
+        if (width <= 0 || height <= 0) return summary;
+        long total64 = (long)width * height;
+        if (total64 <= 0 || rgba.Length < total64 * 4) return summary;
+        int total = (int)total64;
+
+        var hist = new uint[256];
+        long sumR = 0, sumG = 0, sumB = 0, sumY = 0;
+        int clippedWhite = 0, crushedBlack = 0, legalCount = 0;
+
+        for (int i = 0; i < total; i++)
+        {
+            int off = i * 4;
+            byte r = rgba[off];
+            byte g = rgba[off + 1];
+            byte b = rgba[off + 2];
+            int y = Math.Clamp((int)Math.Round(0.2126 * r + 0.7152 * g + 0.0722 * b), 0, 255);
+
+            hist[y]++;
+            sumR += r;
+            sumG += g;
+            sumB += b;
+            sumY += y;
+
+            if (r >= 250 || g >= 250 || b >= 250 || y >= 250) clippedWhite++;
+            if (y <= 10) crushedBlack++;
+            if (y >= 16 && y <= 235 && r >= 16 && r <= 235 && g >= 16 && g <= 235 && b >= 16 && b <= 235) legalCount++;
+        }
+
+        if (outLumaHist is not null && outLumaHist.Length >= 256)
+        {
+            Array.Copy(hist, outLumaHist, 256);
+        }
+
+        double Percentile(double pct)
+        {
+            double target = Math.Clamp(pct, 0.0, 1.0) * (total - 1);
+            ulong cum = 0;
+            for (int bin = 0; bin < 256; bin++)
+            {
+                cum += hist[bin];
+                if (cum > target) return bin;
+            }
+            return 255.0;
+        }
+
+        double invPct = 100.0 / total;
+        summary.Valid = 1;
+        summary.PixelCount = total;
+        summary.MeanR = sumR / (double)total;
+        summary.MeanG = sumG / (double)total;
+        summary.MeanB = sumB / (double)total;
+        summary.MeanLuma = sumY / (double)total;
+        summary.P5Luma = Percentile(0.05);
+        summary.P50Luma = Percentile(0.50);
+        summary.P95Luma = Percentile(0.95);
+        summary.ClippedWhitePct = clippedWhite * invPct;
+        summary.CrushedBlackPct = crushedBlack * invPct;
+        summary.BroadcastLegalPct = legalCount * invPct;
+        return summary;
     }
 }

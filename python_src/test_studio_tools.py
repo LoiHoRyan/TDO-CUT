@@ -41,6 +41,7 @@ from thumbnail_strip import (  # noqa: E402
     build_webvtt_sprite_cues,
     compute_sprite_geometry,
 )
+from video_scopes import analyze_rgba_scopes, rec709_luma_u8  # noqa: E402
 from waveform_peaks import (  # noqa: E402
     WaveformExtractionError,
     build_pcm_extract_ffmpeg_command,
@@ -496,6 +497,28 @@ class OptionalFfmpeg9SmokeTests(unittest.TestCase):
             peaks = extract_media_peaks_with_ffmpeg(src, target_buckets=16, sample_rate=8000)
             self.assertEqual(peaks.bucket_count, 16)
             self.assertGreater(peaks.max_abs_peak, 0.05)
+
+
+class VideoScopesTests(unittest.TestCase):
+    def test_analyze_rgba_scopes_legal_clip_crush_and_parade(self) -> None:
+        pixels = bytearray()
+        for _ in range(4):
+            pixels.extend([128, 128, 128, 255])
+        for _ in range(2):
+            pixels.extend([255, 255, 255, 255])
+        for _ in range(2):
+            pixels.extend([4, 4, 4, 255])
+
+        analysis = analyze_rgba_scopes(pixels, width=4, height=2, parade_columns=4)
+        self.assertTrue(analysis.summary.valid)
+        self.assertEqual(analysis.summary.pixel_count, 8)
+        self.assertEqual(sum(analysis.luma_hist), 8)
+        self.assertAlmostEqual(analysis.summary.broadcast_legal_pct, 50.0, places=3)
+        self.assertAlmostEqual(analysis.summary.clipped_white_pct, 25.0, places=3)
+        self.assertAlmostEqual(analysis.summary.crushed_black_pct, 25.0, places=3)
+        self.assertEqual(len(analysis.parade), 4)
+        self.assertEqual(analysis.red_hist[128], 4)
+        self.assertEqual(analysis.luma_hist[rec709_luma_u8(128, 128, 128)], 4)
 
 
 if __name__ == "__main__":

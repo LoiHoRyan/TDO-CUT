@@ -1,4 +1,5 @@
 #include "tdocut_core_engine.hpp"
+#include "tdocut_video_scopes.hpp"
 
 #include <algorithm>
 #include <array>
@@ -281,6 +282,16 @@ TDOCUT_API TdoCubeLutSummary CoreEngine_ParseCubeLut(const char* cube_text) {
   if (out.entry_count <= 0) {
     return out;
   }
+  if (out.lut_size > 0) {
+    if (out.lut_size < 2 || out.lut_size > 128) {
+      return out;
+    }
+    const int64_t expected_entries =
+        static_cast<int64_t>(out.lut_size) * out.lut_size * out.lut_size;
+    if (static_cast<int64_t>(out.entry_count) != expected_entries) {
+      return out;
+    }
+  }
   const double n = static_cast<double>(out.entry_count);
   const double avg_r = sum_r / n;
   const double avg_b = sum_b / n;
@@ -300,11 +311,19 @@ TDOCUT_API double CoreEngine_ComputeRmsDbfs(const float* pcm, int32_t sample_cou
     return -96.0;
   }
   double sum_sq = 0.0;
+  int32_t valid_count = 0;
   for (int32_t i = 0; i < sample_count; ++i) {
-    const double s = static_cast<double>(pcm[i]);
-    sum_sq += s * s;
+    const float v = pcm[i];
+    if (std::isfinite(v)) {
+      const double s = static_cast<double>(v);
+      sum_sq += s * s;
+      ++valid_count;
+    }
   }
-  const double rms = std::sqrt(sum_sq / static_cast<double>(sample_count));
+  if (valid_count <= 0) {
+    return -96.0;
+  }
+  const double rms = std::sqrt(sum_sq / static_cast<double>(valid_count));
   if (rms <= 1e-5) {
     return -96.0;
   }
@@ -646,7 +665,7 @@ TDOCUT_API int32_t CoreEngine_ApplyBiquadEq3Band(
         x1 = x0;
         y2 = y1;
         y1 = y0;
-        pcm[i] = static_cast<float>(std::clamp(y0, -1.0, 1.0));
+        pcm[i] = static_cast<float>(y0);
       }
     }
   };
@@ -699,6 +718,10 @@ TDOCUT_API int32_t CoreEngine_ApplyBiquadEq3Band(
         (A + 1.0) - (A - 1.0) * cw + twoSqrtAAlpha,
         2.0 * ((A - 1.0) - (A + 1.0) * cw),
         (A + 1.0) - (A - 1.0) * cw - twoSqrtAAlpha);
+  }
+  const int32_t total = sample_count;
+  for (int32_t i = 0; i < total; ++i) {
+    pcm[i] = std::clamp(pcm[i], -1.0F, 1.0F);
   }
   return 1;
 }
@@ -864,6 +887,31 @@ TDOCUT_API uint64_t CoreEngine_ComputeClipHash64(
   mixBytes(reinterpret_cast<const uint8_t*>(&s_q), sizeof(s_q));
   mixBytes(reinterpret_cast<const uint8_t*>(&v_q), sizeof(v_q));
   return hash;
+}
+
+TDOCUT_API TdoVideoScopeSummary CoreEngine_AnalyzeRgbaScopes(
+    const uint8_t* rgba,
+    int32_t width,
+    int32_t height,
+    uint32_t* out_luma_hist_256) {
+  const auto res = tdocut::scopes::analyze_rgba_scopes(rgba, width, height);
+  if (out_luma_hist_256) {
+    std::copy(res.luma.begin(), res.luma.end(), out_luma_hist_256);
+  }
+  TdoVideoScopeSummary out{};
+  out.valid = res.summary.valid;
+  out.pixel_count = res.summary.pixel_count;
+  out.mean_luma = res.summary.mean_luma;
+  out.mean_r = res.summary.mean_r;
+  out.mean_g = res.summary.mean_g;
+  out.mean_b = res.summary.mean_b;
+  out.p5_luma = res.summary.p5_luma;
+  out.p50_luma = res.summary.p50_luma;
+  out.p95_luma = res.summary.p95_luma;
+  out.clipped_white_pct = res.summary.clipped_white_pct;
+  out.crushed_black_pct = res.summary.crushed_black_pct;
+  out.broadcast_legal_pct = res.summary.broadcast_legal_pct;
+  return out;
 }
 
 TDOCUT_API void CoreEngine_FreeBuffer(void* ptr) {

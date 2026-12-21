@@ -38,6 +38,21 @@ struct TdoMotifFrameMetrics {
   int32_t pct;
 };
 
+struct TdoVideoScopeSummary {
+  int32_t valid;
+  int32_t pixel_count;
+  double mean_luma;
+  double mean_r;
+  double mean_g;
+  double mean_b;
+  double p5_luma;
+  double p50_luma;
+  double p95_luma;
+  double clipped_white_pct;
+  double crushed_black_pct;
+  double broadcast_legal_pct;
+};
+
 TDOCUT_API int32_t CoreEngine_InitGpuContext(int32_t width, int32_t height, double fps);
 TDOCUT_API void CoreEngine_SeekPlayhead(double time_seconds);
 TDOCUT_API int32_t CoreEngine_UpdateClipCrop(const char* clip_id, TdoCropPayload crop);
@@ -145,6 +160,12 @@ TDOCUT_API uint64_t CoreEngine_ComputeClipHash64(
     double duration,
     double speed,
     double volume);
+
+TDOCUT_API TdoVideoScopeSummary CoreEngine_AnalyzeRgbaScopes(
+    const uint8_t* rgba,
+    int32_t width,
+    int32_t height,
+    uint32_t* out_luma_hist_256);
 
 TDOCUT_API void CoreEngine_FreeBuffer(void* ptr);
 

@@ -2,14 +2,19 @@
 #include <cstddef>
 #include <cstdint>
 #include <iostream>
+#include <limits>
+#include <string>
 #include <vector>
 
+#include "tdocut_audio_dsp.hpp"
 #include "tdocut_chroma_key.hpp"
 #include "tdocut_color_spaces.hpp"
 #include "tdocut_core_engine.hpp"
 #include "tdocut_keyframe_math.hpp"
+#include "tdocut_lut_loader.hpp"
 #include "tdocut_timecode.hpp"
 #include "tdocut_transition_blend.hpp"
+#include "tdocut_video_scopes.hpp"
 #include "tdocut_waveform_peaks.hpp"
 
 #define TDO_CHECK(cond)                                                          \
@@ -355,6 +360,60 @@ int main() {
     TDO_CHECK(resolved.size() == 4);
     TDO_CHECK(resolved[0].track_index == 0 && std::abs(resolved[1].start_sec - 3.05) < 1e-6);
     TDO_CHECK(resolved[2].track_index == 2 && std::abs(resolved[3].start_sec - 2.55) < 1e-6);
+  }
+
+  // 8) Audio DSP (K-weighting LUFS, soft limiter, non-finite RMS guard) & 3D LUT loader
+  {
+    using namespace tdocut::audio;
+    std::vector<float> sine(48000, 0.0F);
+    for (std::size_t i = 0; i < sine.size(); ++i) {
+      sine[i] = 0.5F * std::sin(2.0F * 3.14159265F * 997.0F * static_cast<float>(i) / 48000.0F);
+    }
+    KWeightingFilterBank kw(48000.0, 1);
+    const double lufs = kw.measure_integrated_lufs(sine.data(), sine.size(), 1);
+    TDO_CHECK(std::isfinite(lufs) && lufs > -16.0 && lufs < -3.0);
+
+    std::vector<float> nanPcm{0.5F, std::numeric_limits<float>::quiet_NaN(), -0.5F};
+    const double safeRms = CoreEngine_ComputeRmsDbfs(nanPcm.data(), static_cast<int32_t>(nanPcm.size()));
+    TDO_CHECK(std::isfinite(safeRms) && safeRms > -10.0 && safeRms <= 0.0);
+
+    std::vector<float> hot{1.8F, -1.8F};
+    soft_limit_interleaved(hot.data(), 2, 1);
+    TDO_CHECK(std::abs(hot[0]) <= 0.99F && std::abs(hot[1]) <= 0.99F);
+
+    const std::string badLut = "LUT_3D_SIZE 2\n0 0 0\n1 1 1\n";
+    TDO_CHECK(CoreEngine_ParseCubeLut(badLut.c_str()).valid == 0);
+
+    const std::string identityLut =
+        "LUT_3D_SIZE 2\n"
+        "0 0 0\n1 0 0\n0 1 0\n1 1 0\n"
+        "0 0 1\n1 0 1\n0 1 1\n1 1 1\n";
+    const auto parsedLut = tdocut::lut::parse_cube_lut(identityLut);
+    TDO_CHECK(parsedLut.ok);
+    const auto sampled = parsedLut.lut.sample_tetrahedral(0.25, 0.5, 0.75);
+    TDO_CHECK(std::abs(sampled.r - 0.25) < 1e-6 && std::abs(sampled.b - 0.75) < 1e-6);
+  }
+
+  // 9) RGBA Video Scopes & Broadcast Clipping Analyzer (C++ header + C ABI)
+  {
+    std::vector<uint8_t> rgba{
+        128, 128, 128, 255,
+        128, 128, 128, 255,
+        255, 255, 255, 255,
+        4, 4, 4, 255,
+    };
+    uint32_t lumaHist[256] = {0};
+    const TdoVideoScopeSummary scope = CoreEngine_AnalyzeRgbaScopes(rgba.data(), 2, 2, lumaHist);
+    TDO_CHECK(scope.valid == 1);
+    TDO_CHECK(scope.pixel_count == 4);
+    TDO_CHECK(std::abs(scope.broadcast_legal_pct - 50.0) < 1e-3);
+    TDO_CHECK(std::abs(scope.clipped_white_pct - 25.0) < 1e-3);
+    TDO_CHECK(std::abs(scope.crushed_black_pct - 25.0) < 1e-3);
+    TDO_CHECK(lumaHist[128] == 2);
+
+    const auto parade = tdocut::scopes::compute_rgb_parade(rgba.data(), 2, 2, 2);
+    TDO_CHECK(parade.size() == 2);
+    TDO_CHECK(parade[0].r_min == 128 && parade[0].r_max == 255);
   }
 
   std::cout << "tdocut_cpp_selftest passed all assertions.\n";

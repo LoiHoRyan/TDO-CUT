@@ -366,10 +366,32 @@ switch (args[0])
         if (Marshal.SizeOf<TdoCropPayload>() != 32 ||
             Marshal.SizeOf<TdoCubeLutSummary>() != 40 ||
             Marshal.SizeOf<TdoMotifFrameMetrics>() != 32 ||
+            Marshal.SizeOf<TdoVideoScopeSummary>() != 88 ||
             Marshal.OffsetOf<TdoCubeLutSummary>(nameof(TdoCubeLutSummary.WarmthShift)) != (nint)16 ||
-            Marshal.OffsetOf<TdoMotifFrameMetrics>(nameof(TdoMotifFrameMetrics.Pct)) != (nint)24)
+            Marshal.OffsetOf<TdoMotifFrameMetrics>(nameof(TdoMotifFrameMetrics.Pct)) != (nint)24 ||
+            Marshal.OffsetOf<TdoVideoScopeSummary>(nameof(TdoVideoScopeSummary.MeanLuma)) != (nint)8)
         {
             Console.Error.WriteLine("Self-test failed: P/Invoke struct layout mismatch.");
+            return 1;
+        }
+
+        var scopeFrame = new byte[]
+        {
+            128, 128, 128, 255,
+            128, 128, 128, 255,
+            255, 255, 255, 255,
+            4, 4, 4, 255,
+        };
+        var scopeHist = new uint[256];
+        var scopeSummary = VideoScopeAnalyzer.AnalyzeRgbaManaged(scopeFrame, 2, 2, scopeHist);
+        if (scopeSummary.Valid != 1 ||
+            scopeSummary.PixelCount != 4 ||
+            Math.Abs(scopeSummary.BroadcastLegalPct - 50.0) > 1e-3 ||
+            Math.Abs(scopeSummary.ClippedWhitePct - 25.0) > 1e-3 ||
+            Math.Abs(scopeSummary.CrushedBlackPct - 25.0) > 1e-3 ||
+            scopeHist[128] != 2)
+        {
+            Console.Error.WriteLine("Self-test failed: VideoScopeAnalyzer.AnalyzeRgbaManaged mismatch.");
             return 1;
         }
         var interopType = typeof(NativeCppCoreInterop);
@@ -383,6 +405,7 @@ switch (args[0])
             (nameof(NativeCppCoreInterop.CoreEngine_ApplyBoxBlurRgba), 4),
             (nameof(NativeCppCoreInterop.CoreEngine_ApplySharpenRgba), 4),
             (nameof(NativeCppCoreInterop.CoreEngine_ApplyFullCubeLutRgba), 5),
+            (nameof(NativeCppCoreInterop.CoreEngine_AnalyzeRgbaScopes), 4),
         };
         foreach (var (mName, pCount) in requiredInteropMethods)
         {
@@ -617,7 +640,7 @@ switch (args[0])
             return 1;
         }
 
-        Console.WriteLine("TdoCutHost self-test OK (Validator + EDL + FCPXML + Inspect + Stabilize + Volume + Atempo + Stereo + Progress + PInvoke + Diff + ClauseBalancer + FFprobe + Timecode + Subtitle + MediaProbe + RenderPreset + TimelineAudit).");
+        Console.WriteLine("TdoCutHost self-test OK (Validator + EDL + FCPXML + Inspect + Stabilize + Volume + Atempo + Stereo + Progress + PInvoke + Diff + ClauseBalancer + FFprobe + Timecode + Subtitle + MediaProbe + RenderPreset + TimelineAudit + VideoScopes).");
         return 0;
     }
 

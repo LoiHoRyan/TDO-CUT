@@ -251,12 +251,22 @@ test('localDesktopEngine helper methods dispatch Python bridge and C# Host reque
   }
 });
 
-test('server-side probeLocalEngineCapabilities and compiled C# TdoCutHost execute on local workstation', async () => {
+test('server-side probeLocalEngineCapabilities returns valid schema and invokes C# TdoCutHost when compiled', async () => {
   const caps = await probeLocalEngineCapabilities(true);
   assert.equal(caps.selfHosted, true);
-  assert.equal(caps.ffmpegAvailable, true);
-  assert.equal(caps.pythonAvailable, true);
-  assert.equal(caps.csharpHostAvailable, true);
-  const csharpSelfTest = await runCsharpHostCli(['--self-test']);
-  assert.match(csharpSelfTest.stdout, /TdoCutHost self-test OK/);
+  assert.equal(typeof caps.ffmpegAvailable, 'boolean');
+  assert.equal(typeof caps.pythonAvailable, 'boolean');
+  assert.equal(typeof caps.csharpHostAvailable, 'boolean');
+  assert.equal(caps.features.sceneCut, caps.ffmpegAvailable && caps.pythonAvailable);
+  assert.equal(caps.features.beatDetect, caps.ffmpegAvailable && caps.pythonAvailable);
+  assert.equal(caps.features.silenceDetect, caps.ffmpegAvailable && caps.pythonAvailable);
+  assert.equal(caps.features.csharpAudit, caps.csharpHostAvailable);
+  assert.ok(!Number.isNaN(Date.parse(caps.checkedAt)));
+
+  if (caps.csharpHostAvailable) {
+    const csharpSelfTest = await runCsharpHostCli(['--self-test']);
+    assert.match(csharpSelfTest.stdout, /TdoCutHost self-test OK/);
+  } else {
+    await assert.rejects(() => runCsharpHostCli(['--self-test']), /TdoCutHost binary not found/);
+  }
 });

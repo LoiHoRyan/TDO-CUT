@@ -12,7 +12,7 @@
       "memory": 256
     },
     "api/db/status.ts": {
-      "maxDuration": 10,
+      "maxDuration": 15,
       "memory": 256
     },
     "api/projects.ts": {

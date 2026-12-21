@@ -27,20 +27,36 @@ export default defineConfig(() => {
       rollupOptions: {
         output: {
           manualChunks(id) {
-            if (!id.includes('node_modules')) return;
-            if (id.includes('@huggingface/transformers') || id.includes('onnxruntime')) {
+            const norm = id.replace(/\\/g, '/');
+            if (norm.includes('/src/utils/whisperAutoCaptions')) {
+              return 'engine-captions';
+            }
+            if (norm.includes('/src/utils/projectDatabase') || norm.includes('/src/utils/storageSafety')) {
+              return 'engine-storage';
+            }
+            if (norm.includes('/src/components/HomeLauncherAndModals')) {
+              return 'ui-home';
+            }
+            if (norm.includes('/src/components/AuthViews')) {
+              return 'ui-auth';
+            }
+            if (norm.includes('/src/components/VideoPreviewCanvas') || norm.includes('/src/components/MultiTrackTimeline')) {
+              return 'ui-workstation';
+            }
+            if (!norm.includes('node_modules')) return;
+            if (norm.includes('@huggingface/transformers') || norm.includes('onnxruntime')) {
               return 'vendor-ai';
             }
-            if (id.includes('mp4box') || id.includes('mp4-muxer')) {
+            if (norm.includes('mp4box') || norm.includes('mp4-muxer')) {
               return 'vendor-media';
             }
-            if (id.includes('better-auth') || id.includes('@better-fetch') || id.includes('jose') || id.includes('zod')) {
+            if (norm.includes('better-auth') || norm.includes('@better-fetch') || norm.includes('jose') || norm.includes('zod')) {
               return 'vendor-auth';
             }
-            if (id.includes('lucide-react') || id.includes('motion')) {
+            if (norm.includes('lucide-react') || norm.includes('motion')) {
               return 'vendor-ui';
             }
-            if (id.includes('react-dom') || id.includes(`${path.sep}react${path.sep}`) || id.includes('/react/')) {
+            if (norm.includes('react-dom') || norm.includes('/react/')) {
               return 'vendor-react';
             }
           },

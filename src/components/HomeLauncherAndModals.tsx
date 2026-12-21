@@ -399,6 +399,7 @@ interface HomeLauncherViewProps {
   isSyncingProjects?: boolean;
   onRequireAuth?: () => void;
   onOpenAdmin?: () => void;
+  onOpenLegalPage?: (page: 'terms' | 'privacy') => void;
   onCacheCleared?: () => void;
 }
 
@@ -430,8 +431,8 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
   autoCloudBackup: autoCloudBackupProp,
   onAutoCloudBackupChange,
   authUserId = null,
-  language = 'vi',
-  onChangeLanguage: _onChangeLanguage,
+  language = 'en',
+  onChangeLanguage,
   themeMode = 'dark',
   onToggleTheme,
   authNavbarNode,
@@ -445,6 +446,7 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
   isSyncingProjects = false,
   onRequireAuth,
   onOpenAdmin,
+  onOpenLegalPage,
   onCacheCleared,
 }) => {
   const isEn = language === 'en';
@@ -1403,6 +1405,23 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
               </button>
             )}
             <div className="hidden sm:block">{authNavbarNode}</div>
+            {onChangeLanguage && (
+              <button
+                type="button"
+                onClick={() => onChangeLanguage(isEn ? 'vi' : 'en')}
+                data-testid="home-lang-toggle-btn"
+                aria-label={isEn ? 'Switch language (EN / VI)' : 'Chuyển ngôn ngữ (VI / EN)'}
+                title={isEn ? 'Switch to Tiếng Việt' : 'Switch to English'}
+                className={`flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg text-xs font-semibold border cursor-pointer transition-colors ${
+                  themeMode === 'light'
+                    ? 'bg-white hover:bg-[#F1F5F9] border-[#CBD5E1] text-[#0F172A]'
+                    : 'bg-[#181A22] hover:bg-[#20232E] border-[#2B2E3C] text-[#D1D5DB] hover:text-white'
+                }`}
+              >
+                <Globe className="w-3.5 h-3.5 text-[#00CAE0]" />
+                <span>{isEn ? 'EN' : 'VI'}</span>
+              </button>
+            )}
             {onToggleTheme && (
               <button
                 type="button"
@@ -4280,6 +4299,44 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
           )}
         </div>
         )}
+
+        {/* Legal & International Footer */}
+        <footer
+          className={`mt-6 pt-4 pb-2 border-t flex flex-wrap items-center justify-between gap-2 text-[11px] ${
+            themeMode === 'light'
+              ? 'border-[#E2E8F0] text-[#64748B]'
+              : 'border-[#1E212B] text-[#71717A]'
+          }`}
+        >
+          <span>© 2026 TDOCUT Studio · Web &amp; Windows Desktop</span>
+          <div className="flex flex-wrap items-center gap-3">
+            <a
+              href="/terms"
+              onClick={(e) => {
+                if (onOpenLegalPage) {
+                  e.preventDefault();
+                  onOpenLegalPage('terms');
+                }
+              }}
+              className="hover:text-[#00CAE0] transition-colors font-medium"
+            >
+              {isEn ? 'Terms of Service' : 'Điều khoản dịch vụ'}
+            </a>
+            <span aria-hidden="true">·</span>
+            <a
+              href="/privacy"
+              onClick={(e) => {
+                if (onOpenLegalPage) {
+                  e.preventDefault();
+                  onOpenLegalPage('privacy');
+                }
+              }}
+              className="hover:text-[#00CAE0] transition-colors font-medium"
+            >
+              {isEn ? 'Privacy Policy' : 'Chính sách bảo mật'}
+            </a>
+          </div>
+        </footer>
       </div>
 
       {/* Mobile Fixed Bottom Navigation Bar (Permanently fixed at bottom of screen, never scrolls away) */}

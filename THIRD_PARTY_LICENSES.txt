@@ -1,0 +1,114 @@
+TDOCUT STUDIO — THIRD-PARTY SOFTWARE NOTICES AND LICENSES
+=============================================================
+
+TDOCUT Studio incorporates and bundles or interfaces with the following open-source
+and third-party components. Each component remains subject to its own copyright and
+license terms listed below.
+
+-------------------------------------------------------------------------------
+1. mp4-muxer
+-------------------------------------------------------------------------------
+License: MIT License
+Copyright (c) Vanilagy
+Source: https://github.com/Vanilagy/mp4-muxer
+Summary: Client-side JavaScript/WebCodecs MP4 multiplexer with streaming
+FileSystemWritableFileStreamTarget support.
+
+-------------------------------------------------------------------------------
+2. better-auth
+-------------------------------------------------------------------------------
+License: MIT License
+Copyright (c) Better Auth Contributors
+Source: https://github.com/better-auth/better-auth
+Summary: Authentication framework with Email OTP, Bearer tokens, and OAuth.
+
+-------------------------------------------------------------------------------
+3. FFmpeg (LGPL v2.1+ / External CLI Integration)
+-------------------------------------------------------------------------------
+License: GNU Lesser General Public License (LGPL) version 2.1 or later
+Source: https://ffmpeg.org/
+Notice: FFmpeg is invoked as an external media processing utility or linked under
+LGPL-compatible configuration. Users retain the right to replace or upgrade the
+FFmpeg executable on their system. Complete FFmpeg source code and LGPL v2.1 license
+terms are available at https://ffmpeg.org/download.html and
+https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html.
+
+-------------------------------------------------------------------------------
+4. React & React DOM
+-------------------------------------------------------------------------------
+License: MIT License
+Copyright (c) Meta Platforms, Inc. and affiliates.
+Source: https://react.dev/
+
+-------------------------------------------------------------------------------
+5. Three.js
+-------------------------------------------------------------------------------
+License: MIT License
+Copyright (c) 2010-2026 three.js authors
+Source: https://threejs.org/
+
+-------------------------------------------------------------------------------
+6. Vite
+-------------------------------------------------------------------------------
+License: MIT License
+Copyright (c) 2019-present Yuxi (Evan) You and Vite contributors
+Source: https://vite.dev/
+
+-------------------------------------------------------------------------------
+7. Nodemailer
+-------------------------------------------------------------------------------
+License: MIT-0 (MIT No Attribution License)
+Copyright (c) Andris Reinman
+Source: https://nodemailer.com/
+
+-------------------------------------------------------------------------------
+8. Lucide React
+-------------------------------------------------------------------------------
+License: ISC License
+Copyright (c) Lucide Contributors
+Source: https://lucide.dev/
+
+-------------------------------------------------------------------------------
+9. @huggingface/transformers (Transformers.js)
+-------------------------------------------------------------------------------
+License: Apache License 2.0
+Copyright (c) Hugging Face Inc.
+Source: https://huggingface.co/docs/transformers.js
+
+-------------------------------------------------------------------------------
+10. Express & node-postgres (pg)
+-------------------------------------------------------------------------------
+- Express — License: MIT License (OpenJS Foundation / Express contributors)
+- pg (node-postgres) — License: MIT License (Brian Carlson)
+
+-------------------------------------------------------------------------------
+11. Tailwind CSS & Google GenAI SDK (@google/genai)
+-------------------------------------------------------------------------------
+- Tailwind CSS — License: MIT License (Tailwind Labs, Inc.)
+- @google/genai — License: Apache License 2.0 (Google LLC)
+
+-------------------------------------------------------------------------------
+12. msedge-tts & @vercel/analytics / @vercel/speed-insights
+-------------------------------------------------------------------------------
+- msedge-tts — License: MIT License
+- @vercel/analytics & @vercel/speed-insights — License: MIT / Apache-2.0
+
+-------------------------------------------------------------------------------
+STANDARD MIT LICENSE TEXT (for MIT-licensed components above)
+-------------------------------------------------------------------------------
+Permission is hereby granted, free of charge, to any person obtaining a copy of
+this software and associated documentation files (the "Software"), to deal in the
+Software without restriction, including without limitation the rights to use, copy,
+modify, merge, publish, distribute, sublicense, and/or sell copies of the
+Software, and to permit persons to whom the Software is furnished to do so,
+subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS
+FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
+COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN
+AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
+WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.

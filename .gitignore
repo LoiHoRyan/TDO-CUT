@@ -11,3 +11,6 @@ native/csharp/obj/
 native/cpp/build/
 __pycache__/
 *.pyc
+release/
+dist-desktop/
+.packaging/

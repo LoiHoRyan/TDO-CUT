@@ -4688,6 +4688,31 @@ export const STUDIO_TRANSLATIONS: Record<AppLanguage, StudioUiTranslations> = {
   },
 };
 
+export function resolveInitialAppLanguage(): AppLanguage {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      const saved = localStorage.getItem('tdo_cut_lang');
+      if (saved === 'vi' || saved === 'en') return saved;
+    }
+  } catch {
+    // Ignore storage error
+  }
+  try {
+    if (typeof navigator !== 'undefined') {
+      const candidates = [
+        ...(Array.isArray(navigator.languages) ? navigator.languages : []),
+        navigator.language,
+      ].filter((item): item is string => typeof item === 'string' && item.trim().length > 0);
+      if (candidates[0] && /^vi\b/i.test(candidates[0].trim())) {
+        return 'vi';
+      }
+    }
+  } catch {
+    // Ignore navigator access error
+  }
+  return 'en';
+}
+
 export function getStudioTranslations(lang: AppLanguage = 'vi'): StudioUiTranslations {
   return STUDIO_TRANSLATIONS[lang] || STUDIO_TRANSLATIONS.vi;
 }

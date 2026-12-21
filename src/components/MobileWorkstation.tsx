@@ -132,6 +132,7 @@ export interface MobileWorkstationProps {
   coverDataUrl?: string;
   themeMode: StudioThemeMode;
   language: AppLanguage;
+  onChangeLanguage?: (lang: AppLanguage) => void;
   projectName: string;
   onPlayheadChange: (sec: number) => void;
   onTogglePlay: () => void;
@@ -265,6 +266,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
   coverDataUrl,
   themeMode,
   language,
+  onChangeLanguage,
   projectName,
   onPlayheadChange,
   onTogglePlay,
@@ -2305,7 +2307,21 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
           >
             {aspectRatio === 'original' ? 'Gốc' : aspectRatio}
           </button>
-          {/* Theme Toggle Sun / Moon */}
+          {/* Theme Toggle Sun / Moon & Language EN/VI */}
+          {onChangeLanguage && (
+            <button
+              type="button"
+              onClick={() => onChangeLanguage(isEn ? 'vi' : 'en')}
+              aria-label={isEn ? 'Switch language' : 'Đổi ngôn ngữ'}
+              className={`px-2 py-1 rounded-full text-[11px] font-bold border cursor-pointer transition-colors shrink-0 ${
+                isLight
+                  ? 'bg-[#F1F5F9] border-[#CBD5E1] text-[#0F766E]'
+                  : 'bg-[#22242F] border-[#313543] text-[#00CAE0]'
+              }`}
+            >
+              {isEn ? 'EN' : 'VI'}
+            </button>
+          )}
           <button
             type="button"
             onClick={onToggleTheme}

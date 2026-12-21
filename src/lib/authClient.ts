@@ -36,6 +36,56 @@ export function clearStoredAuthBearerToken(): void {
   setStoredAuthBearerToken('');
 }
 
+const DESKTOP_AUTH_PENDING_KEY = 'tdocut_desktop_auth_pending_v1';
+
+export function isDesktopAuthFlowRequested(): boolean {
+  try {
+    if (typeof window === 'undefined') return false;
+    const params = new URLSearchParams(window.location.search || '');
+    if (params.get('desktop_auth') === '1' || params.get('desktop_auth_callback') === '1') {
+      return true;
+    }
+    return window.localStorage?.getItem(DESKTOP_AUTH_PENDING_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+export function markDesktopAuthFlowPending(active: boolean): void {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    if (active) {
+      localStorage.setItem(DESKTOP_AUTH_PENDING_KEY, '1');
+    } else {
+      localStorage.removeItem(DESKTOP_AUTH_PENDING_KEY);
+    }
+  } catch {
+    // Ignore storage error
+  }
+}
+
+export function parseTdocutDeepLinkTokenFromLocation(): string | undefined {
+  try {
+    if (typeof window === 'undefined') return undefined;
+    const searchParams = new URLSearchParams(window.location.search || '');
+    const fromQuery = (searchParams.get('tdocut_token') || searchParams.get('desktop_token') || '').trim();
+    if (fromQuery) return fromQuery;
+    const hash = (window.location.hash || '').replace(/^#/, '');
+    if (hash) {
+      const hashParams = new URLSearchParams(hash);
+      const fromHash = (hashParams.get('tdocut_token') || hashParams.get('token') || '').trim();
+      if (fromHash) return fromHash;
+    }
+  } catch {
+    // Ignore URL parse error
+  }
+  return undefined;
+}
+
+export function buildDesktopDeepLinkUrl(token: string): string {
+  return `tdocut://auth?token=${encodeURIComponent(token.trim())}`;
+}
+
 function resolveClientBaseUrl(): string {
   if (typeof window !== 'undefined' && window.location?.origin) {
     return window.location.origin;

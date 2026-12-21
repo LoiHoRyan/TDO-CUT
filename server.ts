@@ -4,10 +4,48 @@ import dotenv from 'dotenv';
 import { createServer as createViteServer } from 'vite';
 import { spawn, execSync } from 'node:child_process';
 import fs from 'node:fs/promises';
+import fsSync, { createReadStream } from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
-import { createReadStream } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+
+function resolveDesktopStoragePaths() {
+  const isWinDesktop = process.platform === 'win32' || process.env.TDOCUT_DESKTOP_MODE === '1';
+  if (!isWinDesktop) {
+    return {
+      isDesktopPersistent: false,
+      workspaceDir: '.',
+      userDataDir: process.env.TDOCUT_USER_DATA_DIR || path.join(os.tmpdir(), 'tdocut-userdata'),
+      webView2UserDataDir:
+        process.env.WEBVIEW2_USER_DATA_FOLDER ||
+        process.env.TDOCUT_USER_DATA_DIR ||
+        path.join(os.tmpdir(), 'tdocut-userdata'),
+      projectsDir: process.env.TDOCUT_PROJECTS_DIR || 'projects',
+      exportsDir: process.env.TDOCUT_EXPORTS_DIR || 'exports',
+    };
+  }
+
+  const localAppData =
+    process.env.LOCALAPPDATA ||
+    (process.platform === 'win32'
+      ? path.join(os.homedir(), 'AppData', 'Local')
+      : process.env.XDG_DATA_HOME || path.join(os.homedir(), '.local', 'share'));
+  const userDataDir =
+    process.env.TDOCUT_USER_DATA_DIR || path.join(localAppData, 'TDOCUT', 'UserData');
+  const videosBase = path.join(os.homedir(), 'Videos', 'TDOCUT');
+  const projectsDir = process.env.TDOCUT_PROJECTS_DIR || path.join(videosBase, 'Projects');
+  const exportsDir = process.env.TDOCUT_EXPORTS_DIR || path.join(videosBase, 'Exports');
+
+  return {
+    isDesktopPersistent: true,
+    workspaceDir: videosBase,
+    userDataDir,
+    webView2UserDataDir: process.env.WEBVIEW2_USER_DATA_FOLDER || userDataDir,
+    projectsDir,
+    exportsDir,
+  };
+}
 
 dotenv.config({ path: '.env.local', override: false });
 dotenv.config({ override: false });
@@ -534,14 +572,79 @@ async function startServer() {
     await translateHandler(req as any, res);
   });
 
+  const desktopPaths = resolveDesktopStoragePaths();
+  let pendingDesktopAuthToken: string | null = null;
+  if (desktopPaths.isDesktopPersistent) {
+    process.env.WEBVIEW2_USER_DATA_FOLDER = desktopPaths.webView2UserDataDir;
+    await Promise.all([
+      fs.mkdir(desktopPaths.userDataDir, { recursive: true }),
+      fs.mkdir(desktopPaths.projectsDir, { recursive: true }),
+      fs.mkdir(desktopPaths.exportsDir, { recursive: true }),
+    ]).catch(() => {});
+    try {
+      const savedSessionRaw = await fs.readFile(
+        path.join(desktopPaths.userDataDir, 'auth-session.json'),
+        'utf8'
+      );
+      const parsedSession = JSON.parse(savedSessionRaw);
+      if (typeof parsedSession?.token === 'string' && parsedSession.token.trim()) {
+        pendingDesktopAuthToken = parsedSession.token.trim();
+      }
+    } catch {
+      // No pre-existing desktop token file yet
+    }
+  }
+
   let ffmpegAvailableCache: boolean | null = null;
+  app.post('/api/desktop/auth-callback', async (req: express.Request, res: express.Response) => {
+    const token = typeof req.body?.token === 'string' ? req.body.token.trim() : '';
+    if (!token) {
+      res.status(400).json({ ok: false, error: 'Missing token' });
+      return;
+    }
+    pendingDesktopAuthToken = token;
+    if (desktopPaths.isDesktopPersistent) {
+      await fs.mkdir(desktopPaths.userDataDir, { recursive: true }).catch(() => {});
+      await fs
+        .writeFile(
+          path.join(desktopPaths.userDataDir, 'auth-session.json'),
+          JSON.stringify({ token, receivedAtUtc: new Date().toISOString() }, null, 2),
+          'utf8'
+        )
+        .catch(() => {});
+    }
+    res.json({ ok: true });
+  });
+
+  app.get('/api/desktop/auth-session', async (_req: express.Request, res: express.Response) => {
+    if (!pendingDesktopAuthToken && desktopPaths.isDesktopPersistent) {
+      try {
+        const raw = await fs.readFile(
+          path.join(desktopPaths.userDataDir, 'auth-session.json'),
+          'utf8'
+        );
+        const parsed = JSON.parse(raw);
+        if (typeof parsed?.token === 'string' && parsed.token.trim()) {
+          pendingDesktopAuthToken = parsed.token.trim();
+        }
+      } catch {
+        // Ignore missing session file
+      }
+    }
+    res.json({ ok: true, token: pendingDesktopAuthToken });
+  });
+
   app.get('/api/app-info', (_req: express.Request, res: express.Response) => {
     res.json({
       appName: 'TDOCUT',
       version: '1.0.0',
-      workspaceDir: '.',
-      projectsDir: 'projects',
-      exportsDir: 'exports',
+      workspaceDir: desktopPaths.workspaceDir,
+      userDataDir: desktopPaths.userDataDir,
+      webView2UserDataDir: desktopPaths.webView2UserDataDir,
+      projectsDir: desktopPaths.projectsDir,
+      exportsDir: desktopPaths.exportsDir,
+      protocolScheme: 'tdocut',
+      desktopAuthToken: pendingDesktopAuthToken,
     });
   });
 
@@ -1917,7 +2020,9 @@ async function startServer() {
     });
     app.use(vite.middlewares);
   } else {
-    const distPath = path.join(process.cwd(), 'dist');
+    const cwdDist = path.join(process.cwd(), 'dist');
+    const localDist = path.resolve(path.dirname(fileURLToPath(import.meta.url)), 'dist');
+    const distPath = fsSync.existsSync(cwdDist) ? cwdDist : localDist;
     app.use(express.static(distPath));
     app.get('*', (_req, res) => {
       res.sendFile(path.join(distPath, 'index.html'));
@@ -1925,6 +2030,24 @@ async function startServer() {
   }
 
   const actualPort = await startListening(httpServer, PORT, '0.0.0.0');
+  if (desktopPaths.isDesktopPersistent) {
+    await fs
+      .writeFile(
+        path.join(desktopPaths.userDataDir, 'runtime-port.json'),
+        JSON.stringify(
+          {
+            port: actualPort,
+            pid: process.pid,
+            url: `http://127.0.0.1:${actualPort}`,
+            startedAtUtc: new Date().toISOString(),
+          },
+          null,
+          2
+        ),
+        'utf8'
+      )
+      .catch(() => {});
+  }
   console.log(`TDOCUT Server running on http://localhost:${actualPort}`);
 }
 

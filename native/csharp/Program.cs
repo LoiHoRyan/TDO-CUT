@@ -18,6 +18,10 @@ if (args.Length == 0 || args[0] == "--help")
     Console.WriteLine("  TdoCutHost --diff <before.json> <after.json>");
     Console.WriteLine("  TdoCutHost --balance-captions \"<sentence>\"");
     Console.WriteLine("  TdoCutHost --ffprobe <media.mp4>");
+    Console.WriteLine("  TdoCutHost --desktop-paths");
+    Console.WriteLine("  TdoCutHost --register-protocol [exePath]");
+    Console.WriteLine("  TdoCutHost --handle-uri <tdocut://...>");
+    Console.WriteLine("  TdoCutHost --launch [url]");
     Console.WriteLine("  TdoCutHost --self-test");
     Console.WriteLine("  TdoCutHost --probe-native");
     return 0;
@@ -647,8 +651,87 @@ switch (args[0])
             return 1;
         }
 
-        Console.WriteLine("TdoCutHost self-test OK (Validator + EDL + FCPXML + Inspect + Stabilize + Volume + Atempo + Stereo + Progress + PInvoke + Diff + ClauseBalancer + FFprobe + Timecode + Subtitle + MediaProbe + RenderPreset + TimelineAudit + VideoScopes + VfxComposite).");
+        // 6) Verify DesktopPersistenceBridge paths + tdocut:// deep link parser
+        var desktopPaths = DesktopPersistenceBridge.ResolvePaths(
+            localAppDataOverride: Path.Combine(Path.GetTempPath(), "tdocut_test_local"),
+            videosRootOverride: Path.Combine(Path.GetTempPath(), "tdocut_test_videos")
+        );
+        if (!desktopPaths.UserDataFolder.EndsWith(Path.Combine("TDOCUT", "UserData"), StringComparison.OrdinalIgnoreCase) ||
+            !desktopPaths.ProjectsDir.EndsWith(Path.Combine("TDOCUT", "Projects"), StringComparison.OrdinalIgnoreCase) ||
+            !desktopPaths.ExportsDir.EndsWith(Path.Combine("TDOCUT", "Exports"), StringComparison.OrdinalIgnoreCase))
+        {
+            Console.Error.WriteLine("Self-test failed: DesktopPersistenceBridge path resolution mismatch.");
+            return 1;
+        }
+        var validDeepLink = DesktopPersistenceBridge.ParseDeepLinkUri("tdocut://auth?token=tok_live_987&state=ok");
+        var invalidDeepLink = DesktopPersistenceBridge.ParseDeepLinkUri("https://example.com/auth?token=tok");
+        if (!validDeepLink.IsValid || validDeepLink.Action != "auth" || validDeepLink.Token != "tok_live_987" || invalidDeepLink.IsValid)
+        {
+            Console.Error.WriteLine("Self-test failed: DesktopPersistenceBridge deep link parsing mismatch.");
+            return 1;
+        }
+
+        Console.WriteLine("TdoCutHost self-test OK (Validator + EDL + FCPXML + Inspect + Stabilize + Volume + Atempo + Stereo + Progress + PInvoke + Diff + ClauseBalancer + FFprobe + Timecode + Subtitle + MediaProbe + RenderPreset + TimelineAudit + VideoScopes + VfxComposite + DesktopPersistence).");
         return 0;
+    }
+
+    case "--desktop-paths":
+    {
+        var paths = DesktopPersistenceBridge.EnsurePersistentDirectories();
+        Console.WriteLine(JsonSerializer.Serialize(paths, new JsonSerializerOptions { WriteIndented = true }));
+        return 0;
+    }
+
+    case "--register-protocol":
+    {
+        var exeOverride = args.Length >= 2 ? args[1] : null;
+        var (ok, msg) = DesktopPersistenceBridge.RegisterWindowsUrlProtocol(exeOverride);
+        Console.WriteLine(msg);
+        return ok ? 0 : 1;
+    }
+
+    case "--handle-uri":
+    {
+        if (args.Length < 2 || string.IsNullOrWhiteSpace(args[1]))
+        {
+            Console.Error.WriteLine("Usage: TdoCutHost --handle-uri <tdocut://...>");
+            return 2;
+        }
+        var handled = await DesktopPersistenceBridge.HandleProtocolUriAsync(args[1]);
+        if (!handled)
+        {
+            Console.Error.WriteLine("Invalid tdocut:// URI payload.");
+            return 1;
+        }
+        Console.WriteLine("Handled tdocut:// protocol callback.");
+        return 0;
+    }
+
+    case "--launch":
+    {
+        var paths = DesktopPersistenceBridge.EnsurePersistentDirectories();
+        DesktopPersistenceBridge.RegisterWindowsUrlProtocol();
+        var targetUrl = args.Length >= 2 && !string.IsNullOrWhiteSpace(args[1])
+            ? args[1]
+            : "https://tdocut.vercel.app/?desktop_auth=1";
+        if (args.Length < 2 && File.Exists(paths.RuntimePortFile))
+        {
+            try
+            {
+                using var doc = JsonDocument.Parse(File.ReadAllText(paths.RuntimePortFile));
+                if (doc.RootElement.TryGetProperty("url", out var urlProp) &&
+                    !string.IsNullOrWhiteSpace(urlProp.GetString()))
+                {
+                    targetUrl = urlProp.GetString()!;
+                }
+            }
+            catch
+            {
+                // Fall back to default URL
+            }
+        }
+        var launched = DesktopPersistenceBridge.LaunchDesktopWebViewShell(targetUrl, paths);
+        return launched ? 0 : 1;
     }
 
     case "--probe-native":

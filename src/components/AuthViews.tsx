@@ -22,6 +22,8 @@ import {
   formatAuthErrorMessage,
   getAuthInitials,
   getStoredAuthBearerToken,
+  isDesktopAuthFlowRequested,
+  markDesktopAuthFlowPending,
   type StudioAuthUser,
 } from '../lib/authClient';
 import type { AppLanguage, StudioThemeMode } from '../utils/timelineEngine';
@@ -437,6 +439,7 @@ export interface AuthScreenModalProps {
   themeMode: StudioThemeMode;
   language: AppLanguage;
   onChangeView: (view: AuthViewMode, focusPassword?: boolean) => void;
+  onOpenLegalPage?: (page: 'terms' | 'privacy') => void;
   onClose: () => void;
   onAuthSuccess: (notice?: string) => Promise<void> | void;
 }
@@ -454,6 +457,7 @@ export const AuthScreenModal: React.FC<AuthScreenModalProps> = ({
   themeMode,
   language,
   onChangeView,
+  onOpenLegalPage,
   onClose,
   onAuthSuccess,
 }) => {
@@ -660,12 +664,33 @@ export const AuthScreenModal: React.FC<AuthScreenModalProps> = ({
     setBusy(true);
     try {
       const origin = typeof window !== 'undefined' ? window.location.origin : 'http://localhost:3000';
+      const desktopMode = isDesktopAuthFlowRequested();
+      if (desktopMode) {
+        markDesktopAuthFlowPending(true);
+      }
+      const isLocalLoopback = /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin);
+      const canUseWebOrigin = !isLocalLoopback || typeof window === 'undefined';
+      const callbackBase = desktopMode ? `${origin}/?desktop_auth_callback=1` : origin;
+      // When inside local Desktop bridge, redirect user through https://tdocut.vercel.app if local server has no Google OAuth keys
       const result = await authClient.signIn.social({
         provider: 'google',
-        callbackURL: origin,
+        callbackURL: callbackBase,
         errorCallbackURL: `${origin}/login`,
       });
       if (result?.error) {
+        if (!canUseWebOrigin) {
+          const cloudLoginUrl = 'https://tdocut.vercel.app/login?desktop_auth=1';
+          if (typeof window !== 'undefined') {
+            window.open(cloudLoginUrl, '_blank', 'noopener,noreferrer');
+          }
+          setSuccessMsg(
+            isEn
+              ? 'Opened TDOCUT Google Sign-In in your browser. Complete sign-in there to return directly to Desktop!'
+              : 'Đã mở trang Đăng nhập Google trên trình duyệt. Hãy hoàn tất để tự động quay lại TDOCUT Desktop!'
+          );
+          setBusy(false);
+          return;
+        }
         setErrorMsg(formatAuthErrorMessage(result.error, isEn));
         setBusy(false);
         return;
@@ -720,6 +745,35 @@ export const AuthScreenModal: React.FC<AuthScreenModalProps> = ({
         </svg>
         <span>{isEn ? 'Continue with Google' : 'Tiếp tục với Google'}</span>
       </button>
+      <p className={`text-[10.5px] text-center leading-relaxed pt-1 ${isLight ? 'text-[#64748B]' : 'text-[#9CA3AF]'}`}>
+        {isEn ? 'By continuing, you agree to our ' : 'Bằng việc tiếp tục, bạn đồng ý với '}
+        <a
+          href="/terms"
+          onClick={(e) => {
+            if (onOpenLegalPage) {
+              e.preventDefault();
+              onOpenLegalPage('terms');
+            }
+          }}
+          className="text-[#00CAE0] font-semibold hover:underline"
+        >
+          {isEn ? 'Terms of Service' : 'Điều khoản dịch vụ'}
+        </a>
+        {isEn ? ' and ' : ' và '}
+        <a
+          href="/privacy"
+          onClick={(e) => {
+            if (onOpenLegalPage) {
+              e.preventDefault();
+              onOpenLegalPage('privacy');
+            }
+          }}
+          className="text-[#00CAE0] font-semibold hover:underline"
+        >
+          {isEn ? 'Privacy Policy' : 'Chính sách bảo mật'}
+        </a>
+        .
+      </p>
     </div>
   );
 

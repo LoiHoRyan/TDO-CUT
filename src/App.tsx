@@ -124,6 +124,7 @@ import {
   parseTdoCutProject,
   AppLanguage,
   StudioThemeMode,
+  resolveInitialAppLanguage,
   getStudioTranslations,
   applyDomLanguageTranslation,
   translateViToEnText,
@@ -260,10 +261,15 @@ import {
 } from './utils/projectDatabase';
 import {
   authClient,
+  buildDesktopDeepLinkUrl,
   clearStoredAuthBearerToken,
+  isDesktopAuthFlowRequested,
+  markDesktopAuthFlowPending,
+  parseTdocutDeepLinkTokenFromLocation,
   setStoredAuthBearerToken,
   type StudioAuthUser,
 } from './lib/authClient';
+import { LegalPagesView, type LegalPageType } from './components/LegalPagesView';
 import {
   AuthScreenModal,
   isAdminAccountEmail,
@@ -1208,14 +1214,13 @@ export default function App() {
     return 'dark';
   });
 
-  const [language, setLanguage] = useState<AppLanguage>(() => {
-    try {
-      const saved = localStorage.getItem('tdo_cut_lang');
-      if (saved === 'vi' || saved === 'en') return saved;
-    } catch {
-      // Ignore storage error
-    }
-    return 'vi';
+  const [language, setLanguage] = useState<AppLanguage>(() => resolveInitialAppLanguage());
+  const [legalPage, setLegalPage] = useState<LegalPageType | null>(() => {
+    if (typeof window === 'undefined') return null;
+    const path = (window.location.pathname || '/').toLowerCase().replace(/\/+$/, '') || '/';
+    if (path === '/terms') return 'terms';
+    if (path === '/privacy') return 'privacy';
+    return null;
   });
 
   const uiText = useMemo(() => getStudioTranslations(language), [language]);
@@ -1242,6 +1247,21 @@ export default function App() {
   }, [themeMode]);
 
   useEffect(() => {
+    const deepLinkToken = parseTdocutDeepLinkTokenFromLocation();
+    if (deepLinkToken) {
+      setStoredAuthBearerToken(deepLinkToken);
+      void refetchAuthSession();
+      if (typeof window !== 'undefined' && window.history?.replaceState) {
+        const cleanUrl = new URL(window.location.href);
+        cleanUrl.searchParams.delete('tdocut_token');
+        cleanUrl.searchParams.delete('desktop_token');
+        cleanUrl.hash = '';
+        window.history.replaceState({}, '', `${cleanUrl.pathname}${cleanUrl.search}`);
+      }
+    }
+  }, []);
+
+  useEffect(() => {
     const ctrl = new AbortController();
     fetch('/api/app-info', { signal: ctrl.signal })
       .then((res) => {
@@ -1252,6 +1272,10 @@ export default function App() {
       .then((data) => {
         if (data?.projectsDir) {
           setProjectInstallDir(data.projectsDir);
+        }
+        if (typeof data?.desktopAuthToken === 'string' && data.desktopAuthToken.trim()) {
+          setStoredAuthBearerToken(data.desktopAuthToken.trim());
+          void refetchAuthSession();
         }
       })
       .catch(() => {});
@@ -1381,7 +1405,23 @@ export default function App() {
     });
   };
 
+  const openLegalPage = (page: LegalPageType) => {
+    setAuthModalView(null);
+    setLegalPage(page);
+    if (typeof window !== 'undefined' && window.history?.pushState) {
+      window.history.pushState({}, '', page === 'terms' ? '/terms' : '/privacy');
+    }
+  };
+
+  const closeLegalPage = () => {
+    setLegalPage(null);
+    if (typeof window !== 'undefined' && window.history?.pushState) {
+      window.history.pushState({}, '', '/');
+    }
+  };
+
   const openAuthView = (view: AuthViewMode, focusPassword: boolean = false) => {
+    setLegalPage(null);
     if (view !== 'verify-otp' && view !== 'forgot-password') {
       setAuthOtpEmail('');
       setAuthOtpCode('');
@@ -1555,9 +1595,20 @@ export default function App() {
           : null
       );
       if (parsed.isAdminRoute) {
+        setLegalPage(null);
         setActiveView('admin');
-      } else if (activeView === 'admin') {
-        setActiveView('home');
+      } else {
+        const curPath = (window.location.pathname || '/').toLowerCase().replace(/\/+$/, '') || '/';
+        if (curPath === '/terms') {
+          setLegalPage('terms');
+        } else if (curPath === '/privacy') {
+          setLegalPage('privacy');
+        } else {
+          setLegalPage(null);
+          if (activeView === 'admin') {
+            setActiveView('home');
+          }
+        }
       }
     };
     window.addEventListener('popstate', onPopState);
@@ -1581,6 +1632,20 @@ export default function App() {
     const sessionToken = (authSessionData?.session as { token?: string } | undefined)?.token;
     if (currentAuthUser?.id && typeof sessionToken === 'string' && sessionToken.trim()) {
       setStoredAuthBearerToken(sessionToken.trim());
+      if (isDesktopAuthFlowRequested() && typeof window !== 'undefined') {
+        const searchParams = new URLSearchParams(window.location.search || '');
+        if (searchParams.get('desktop_auth_callback') === '1' || searchParams.get('desktop_auth') === '1') {
+          markDesktopAuthFlowPending(false);
+          const deepLink = buildDesktopDeepLinkUrl(sessionToken.trim());
+          searchParams.delete('desktop_auth');
+          searchParams.delete('desktop_auth_callback');
+          const remaining = searchParams.toString();
+          if (window.history?.replaceState) {
+            window.history.replaceState({}, '', `${window.location.pathname}${remaining ? `?${remaining}` : ''}`);
+          }
+          window.location.assign(deepLink);
+        }
+      }
     }
     setProjectDbAuthUser(currentAuthUser?.id || null);
     if (!currentAuthUser?.id) {
@@ -9154,8 +9219,30 @@ export default function App() {
           )}
         </div>
 
-        {/* Right Actions: Theme Toggle (Light/Dark), Shortcuts, Settings — Save Project & Export ONLY shown in Workstation Editor */}
+        {/* Right Actions: Language EN/VI, Theme Toggle (Light/Dark), Shortcuts, Settings — Save Project & Export ONLY shown in Workstation Editor */}
         <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => {
+              const nextLang: AppLanguage = language === 'en' ? 'vi' : 'en';
+              setLanguage(nextLang);
+              showToast(
+                nextLang === 'en'
+                  ? 'Switched language to English'
+                  : 'Đã chuyển ngôn ngữ sang Tiếng Việt!'
+              );
+            }}
+            data-testid="editor-lang-toggle-btn"
+            title={language === 'en' ? 'Switch to Tiếng Việt' : 'Switch to English'}
+            aria-label={language === 'en' ? 'Switch Language (EN / VI)' : 'Đổi ngôn ngữ (VI / EN)'}
+            className={`flex items-center gap-1 px-2 py-1 rounded border text-[11px] font-bold transition-all cursor-pointer ${
+              themeMode === 'light'
+                ? 'bg-[#F1F5F9] hover:bg-[#E2E8F0] text-[#0F766E] border-[#CBD5E1]'
+                : 'bg-[#1A1B22] hover:bg-[#242630] text-[#00CAE0] border-[#2D303C] hover:border-[#383C48]'
+            }`}
+          >
+            <span>{language === 'en' ? 'EN' : 'VI'}</span>
+          </button>
           {/* LIGHT / DARK STUDIO THEME TOGGLE BUTTON */}
           <button
             type="button"
@@ -9315,8 +9402,18 @@ export default function App() {
       </header>
       )}
 
-      {/* MAIN BODY (HOME SCREEN LAUNCHER vs ADMIN vs 4-ZONE EDITOR) */}
-      {activeView === 'admin' && currentAuthUser && isEffectiveAdmin ? (
+      {/* MAIN BODY (LEGAL PAGES vs HOME SCREEN LAUNCHER vs ADMIN vs 4-ZONE EDITOR) */}
+      {legalPage ? (
+        <LegalPagesView
+          page={legalPage}
+          language={language}
+          themeMode={themeMode}
+          onChangeLanguage={setLanguage}
+          onToggleTheme={() => setThemeMode((t) => (t === 'dark' ? 'light' : 'dark'))}
+          onNavigatePage={(p) => openLegalPage(p)}
+          onBackToApp={closeLegalPage}
+        />
+      ) : activeView === 'admin' && currentAuthUser && isEffectiveAdmin ? (
         <Suspense fallback={null}>
           <AdminDashboardView
             currentUser={currentAuthUser}
@@ -9350,6 +9447,7 @@ export default function App() {
           isSyncingProjects={isCloudSyncingProjects || (isAuthPending && !currentAuthUser)}
           onRequireAuth={() => openAuthView('login')}
           onOpenAdmin={openAdminDashboard}
+          onOpenLegalPage={openLegalPage}
           authNavbarNode={
             <StudioAuthNavbarControl
               user={currentAuthUser}
@@ -10316,6 +10414,7 @@ export default function App() {
           coverDataUrl={coverDataUrl || undefined}
           themeMode={themeMode}
           language={language}
+          onChangeLanguage={setLanguage}
           projectName={projectName}
           onPlayheadChange={(sec) => {
             setActiveZoneFocus('timeline');
@@ -19035,6 +19134,7 @@ export default function App() {
         themeMode={themeMode}
         language={language}
         onChangeView={(nextView, focusPw) => openAuthView(nextView, Boolean(focusPw))}
+        onOpenLegalPage={openLegalPage}
         onClose={closeAuthView}
         onAuthSuccess={async (notice) => {
           await refetchAuthSession();

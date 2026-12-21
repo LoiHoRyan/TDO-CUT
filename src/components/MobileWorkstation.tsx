@@ -6,6 +6,10 @@
 import React, { useState, useMemo, useRef, useEffect, useCallback } from 'react';
 import { warmUpBackgroundSegmenter } from '../utils/backgroundCutout';
 import {
+  createDefaultVfx3dConfig,
+  filterVfx3dCatalog,
+} from '../utils/vfx3dCatalog';
+import {
   X,
   Upload,
   Play,
@@ -541,6 +545,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
               !c.mediaUrl &&
               !c.thumbnailUrl &&
               !c.motifConfig &&
+              !c.vfx3dConfig &&
               !c.visualEffect &&
               !c.filterPreset &&
               !c.name?.startsWith('Adjustment') &&
@@ -6439,6 +6444,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
             <div className="flex items-center gap-1.5 px-4 py-2 overflow-x-auto border-b border-inherit shrink-0">
               {[
                 { id: 'all', label: 'Tất cả' },
+                { id: 'vfx3d', label: 'VFX 3D (100)' },
                 { id: 'camera', label: 'Máy quay & Screen' },
                 { id: 'body', label: 'Cơ thể & Sci-Fi' },
                 { id: 'retro', label: 'Cổ điển & VHS' },
@@ -6461,7 +6467,60 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
               ))}
             </div>
             <div className="p-4 overflow-y-auto grid grid-cols-4 gap-2.5">
-              {VISUAL_EFFECT_CATALOG.filter(
+              {effectCategory === 'vfx3d' ? (
+                filterVfx3dCatalog('all', '', 'all').map((fx3d) => (
+                  <button
+                    key={fx3d.id}
+                    type="button"
+                    onClick={() => {
+                      onDropResource(
+                        {
+                          kind: 'vfx3d',
+                          name: `3D: ${fx3d.nameEn}`,
+                          duration: Math.max(2.0, Math.min(8.0, fx3d.defaultDuration || 4.0)),
+                          colorHex: fx3d.defaultColor || '#00CAE0',
+                          thumbnailUrl: fx3d.thumbUrl,
+                          vfx3dConfig: createDefaultVfx3dConfig(fx3d.id),
+                        },
+                        4,
+                        playheadSec
+                      );
+                      setActiveDrawer(null);
+                      triggerMobileToast(
+                        isEn ? `Added 3D VFX: ${fx3d.nameEn}` : `Đã thêm VFX 3D: ${fx3d.nameEn}`
+                      );
+                    }}
+                    className="flex flex-col items-center text-center cursor-pointer active:scale-95 transition-transform min-w-0"
+                  >
+                    <div
+                      className={`relative w-full aspect-square rounded-xl overflow-hidden border ${
+                        isLight ? 'border-[#CBD5E1] bg-[#0F172A]' : 'border-white/15 bg-[#0D0F14]'
+                      }`}
+                    >
+                      <img
+                        src={fx3d.thumbUrl}
+                        alt={fx3d.nameEn}
+                        loading="lazy"
+                        className="w-full h-full object-cover"
+                      />
+                      {fx3d.isFeatured && (
+                        <span className="absolute top-1 left-1 px-1 py-0.2 rounded bg-[#00CAE0] text-[#071013] text-[7.5px] font-bold">
+                          TOP
+                        </span>
+                      )}
+                      <span
+                        style={{ backgroundColor: fx3d.loadBadgeColor }}
+                        className="absolute bottom-1 right-1 px-1 py-0.2 rounded text-[7.5px] font-semibold text-white"
+                      >
+                        {fx3d.loadLabelVi}
+                      </span>
+                    </div>
+                    <span className="text-[9.5px] mt-1 font-medium truncate w-full leading-tight text-inherit">
+                      {fx3d.nameEn}
+                    </span>
+                  </button>
+                ))
+              ) : VISUAL_EFFECT_CATALOG.filter(
                 (fx) =>
                   effectCategory === 'all' ||
                   fx.id === 'none' ||

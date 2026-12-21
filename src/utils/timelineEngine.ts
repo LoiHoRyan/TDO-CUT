@@ -1,3 +1,5 @@
+import type { Vfx3dConfig } from './vfx3dCatalog';
+
 export type TrackIndex = number; // 0: Main Video, 1: Audio, 2: Text/Subtitle, 3: Overlay/PIP, 4+: Custom Layers
 
 export type TimelineTrackType = 'video' | 'overlay' | 'text' | 'audio' | 'effect';
@@ -21,8 +23,9 @@ export const DEFAULT_TIMELINE_TRACKS: TimelineTrackDef[] = [
 ];
 
 export interface TimelineDragPayload {
-  kind: 'media' | 'audio' | 'audio_sfx' | 'text' | 'sticker' | 'effect' | 'transition' | 'filter' | 'adjust' | 'adjustment' | 'motif';
+  kind: 'media' | 'audio' | 'audio_sfx' | 'text' | 'sticker' | 'effect' | 'transition' | 'filter' | 'adjust' | 'adjustment' | 'motif' | 'vfx3d';
   motifConfig?: MotifConfig;
+  vfx3dConfig?: Vfx3dConfig;
   name: string;
   duration?: number;
   sourceDuration?: number;
@@ -440,6 +443,8 @@ export interface TimelineClip {
   disabled?: boolean;
   // Motif (Code-as-Video frame-accurate dynamic overlay)
   motifConfig?: MotifConfig;
+  // 3D Procedural WebGL VFX (00GameDevs Three.js catalog)
+  vfx3dConfig?: Vfx3dConfig;
   metadata?: Record<string, any>;
 }
 

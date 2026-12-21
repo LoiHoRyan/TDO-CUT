@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { getCutoutFrameSync } from '../utils/backgroundCutout';
 import { renderMotifToCanvas2D } from '../utils/motifRenderer';
+import { renderVfx3dClipToCanvas2D } from '../utils/vfx3dEngine';
 import {
   formatCanvasFontDeclaration,
   needsCanvasFauxItalic,
@@ -481,6 +482,7 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
   const [canvasContextMenu, setCanvasContextMenu] = useState<{ x: number; y: number } | null>(null);
   const [flagTick, setFlagTick] = useState(0);
   const [stickerAnimSec, setStickerAnimSec] = useState(0);
+  const [vfx3dLoadTick, setVfx3dLoadTick] = useState(0);
   const previewContainerRef = useRef<HTMLDivElement | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
   const canvasFrameRef = useRef<HTMLDivElement | null>(null);
@@ -1285,10 +1287,11 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
     }
   }, [previewMode, sourcePreviewMedia?.id, sourcePreviewMedia?.triggerNonce, sourcePreviewMedia?.mediaUrl]);
 
-  // Continuous 60-FPS video frame repaint while playing a real video clip
+  // Continuous 60-FPS video / 3D VFX frame repaint while playing
+  const hasActiveVfx3dClip = activeClipsAtPlayhead.some((c) => !c.disabled && Boolean(c.vfx3dConfig));
   useEffect(() => {
     if (previewMode === 'SOURCE') return;
-    if ((!isPlaying && !exportDimensionsOverride) || !activeVideoClip?.mediaUrl) return;
+    if ((!isPlaying && !exportDimensionsOverride) || (!activeVideoClip?.mediaUrl && !hasActiveVfx3dClip)) return;
     let rafId = 0;
     const loop = () => {
       setVideoFrameReadyTick((t) => (t + 1) % 1000000);
@@ -1296,7 +1299,7 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
     };
     rafId = window.requestAnimationFrame(loop);
     return () => window.cancelAnimationFrame(rafId);
-  }, [isPlaying, exportDimensionsOverride, activeVideoClip?.mediaUrl, previewMode]);
+  }, [isPlaying, exportDimensionsOverride, activeVideoClip?.mediaUrl, hasActiveVfx3dClip, previewMode]);
 
   // Sync hidden <video> time, speed, and audio volume
   useEffect(() => {
@@ -2526,6 +2529,7 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
     const isRealPipOverlay =
       activeOverlayClip &&
       !activeOverlayClip.motifConfig &&
+      !activeOverlayClip.vfx3dConfig &&
       !isAudioTimelineClip(activeOverlayClip) &&
       !isAudioTimelineTrackIndex(activeOverlayClip.trackIndex) &&
       !activeOverlayClip.id.startsWith('tts-aud-') &&
@@ -2705,11 +2709,18 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
     const textAndStickerClipsToDraw: TimelineClip[] = [];
     const seenIds = new Set<string>();
 
-    // 0. Render Motif (Code-as-Video frame-accurate overlays, honoring per-track hidden state)
+    // 0. Render Motif & 3D Procedural VFX (honoring per-track hidden state)
     activeClipsAtPlayhead.forEach((mc) => {
-      if (mc.disabled || !mc.motifConfig) return;
+      if (mc.disabled) return;
       if (trackHiddenMap?.[mc.trackIndex]) return;
-      renderMotifToCanvas2D(ctx, w, h, mc, playheadSec);
+      if (mc.motifConfig) {
+        renderMotifToCanvas2D(ctx, w, h, mc, playheadSec);
+      }
+      if (mc.vfx3dConfig) {
+        renderVfx3dClipToCanvas2D(ctx, w, h, mc, playheadSec, () =>
+          setVfx3dLoadTick((t) => (t + 1) % 1000000)
+        );
+      }
     });
 
     // 1. All active text/sticker clips from activeClipsAtPlayhead (respecting per-track hidden state)
@@ -3416,6 +3427,7 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
     videoFrameReadyTick,
     flagTick,
     stickerAnimSec,
+    vfx3dLoadTick,
   ]);
 
   const handleCaptureStillFrame = () => {

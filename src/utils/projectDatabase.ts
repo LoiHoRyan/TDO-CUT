@@ -1708,7 +1708,7 @@ export async function uploadProjectAssetsToCloud(
   }
   const uniqueAssets = new Map<string, TimelineClip>();
   for (const clip of clips) {
-    if (clip.subtitleText !== undefined || clip.motifConfig) continue;
+    if (clip.subtitleText !== undefined || clip.motifConfig || clip.vfx3dConfig) continue;
     const anyClip = clip as TimelineClip & { mediaStorageKey?: string };
     const key = (anyClip.mediaStorageKey || '').trim();
     if (!key) continue;
@@ -2050,7 +2050,7 @@ export interface MissingProjectMediaInfo {
 export function inspectMissingProjectMedia(clips: TimelineClip[]): MissingProjectMediaInfo[] {
   const missing: MissingProjectMediaInfo[] = [];
   for (const c of clips) {
-    if (c.subtitleText !== undefined || c.motifConfig || c.stickerEmoji) continue;
+    if (c.subtitleText !== undefined || c.motifConfig || c.vfx3dConfig || c.stickerEmoji) continue;
     const anyClip = c as TimelineClip & { mediaCardId?: string; metadata?: Record<string, any> };
     const url = String(c.mediaUrl || '').trim();
     const candidateKeys = [
@@ -2157,7 +2157,7 @@ export async function relinkProjectMediaFiles(
   const missingSourceGroups = new Map<string, { category: 'video' | 'audio' | 'image'; clipIds: string[] }>();
 
   for (const c of clips) {
-    if (c.subtitleText !== undefined || c.motifConfig || c.stickerEmoji) continue;
+    if (c.subtitleText !== undefined || c.motifConfig || c.vfx3dConfig || c.stickerEmoji) continue;
     if (!isTargetedClip(c)) continue;
     const anyClip = c as TimelineClip & { mediaCardId?: string; metadata?: Record<string, any> };
     const cleanClipName = String(c.name || '').toLowerCase().trim();
@@ -2224,7 +2224,7 @@ export async function relinkProjectMediaFiles(
   const relinkStamp = Date.now().toString(36);
 
   for (const c of clips) {
-    if (c.subtitleText !== undefined || c.motifConfig || c.stickerEmoji) {
+    if (c.subtitleText !== undefined || c.motifConfig || c.vfx3dConfig || c.stickerEmoji) {
       nextClips.push(c);
       continue;
     }

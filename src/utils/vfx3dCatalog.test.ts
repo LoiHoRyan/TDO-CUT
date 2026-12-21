@@ -1,0 +1,67 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import {
+  VFX3D_CATALOG_ITEMS,
+  VFX3D_FEATURED_IDS,
+  VFX3D_CATEGORY_TABS,
+  createDefaultVfx3dConfig,
+  filterVfx3dCatalog,
+  getVfx3dCatalogItem,
+} from './vfx3dCatalog';
+import { VFX3D_MODULE_LOADERS } from './vfx3dLoaderMap';
+import { inspectMissingProjectMedia } from './projectDatabase';
+import { createDefaultClip } from './timelineEngine';
+
+test('VFX3D catalog includes all 100 effects with matching lazy loaders and thumbnails', () => {
+  assert.equal(VFX3D_CATALOG_ITEMS.length, 100);
+  const thumbDir = path.resolve(process.cwd(), 'public', 'assets', 'vfx-thumbs');
+
+  for (const item of VFX3D_CATALOG_ITEMS) {
+    assert.equal(typeof VFX3D_MODULE_LOADERS[item.id], 'function', `Missing lazy loader for ${item.id}`);
+    const thumbFile = path.join(thumbDir, `${item.id}.webp`);
+    assert.ok(fs.existsSync(thumbFile), `Missing thumbnail file for ${item.id}`);
+  }
+});
+
+test('filterVfx3dCatalog filters featured, categories, search queries, and GPU load accurately', () => {
+  const featured = filterVfx3dCatalog('featured');
+  assert.equal(featured.length, VFX3D_FEATURED_IDS.size);
+  assert.ok(featured.every((x) => x.isFeatured));
+
+  const all = filterVfx3dCatalog('all');
+  assert.equal(all.length, 100);
+  // Featured items are sorted first in 'all'
+  assert.ok(all[0].isFeatured);
+
+  const screenFx = filterVfx3dCatalog('screen');
+  assert.equal(screenFx.length, 2);
+
+  const lowOnly = filterVfx3dCatalog('all', 'lightning', 'low');
+  assert.ok(lowOnly.length >= 1);
+  assert.ok(lowOnly.every((x) => x.loadLevel === 'low'));
+
+  assert.equal(VFX3D_CATEGORY_TABS.length, 12);
+});
+
+test('createDefaultVfx3dConfig selects appropriate blendMode and inspectMissingProjectMedia skips 3D VFX clips', () => {
+  const explosionCfg = createDefaultVfx3dConfig('fire-explosion');
+  assert.equal(explosionCfg.blendMode, 'screen');
+  assert.equal(explosionCfg.loop, true);
+  assert.ok(getVfx3dCatalogItem('fire-explosion'));
+
+  const smokeCfg = createDefaultVfx3dConfig('smoke-column');
+  assert.equal(smokeCfg.blendMode, 'normal');
+
+  const vfxClip = createDefaultClip({
+    id: 'vfx-clip-1',
+    name: '3D: White-Hot Fireburst',
+    trackIndex: 4,
+    startTime: 1.0,
+    duration: 4.0,
+    vfx3dConfig: explosionCfg,
+  });
+  const missing = inspectMissingProjectMedia([vfxClip]);
+  assert.equal(missing.length, 0);
+});

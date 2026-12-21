@@ -2128,6 +2128,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
         payload.kind === 'text' ||
         payload.kind === 'sticker' ||
         payload.kind === 'motif' ||
+        payload.kind === 'vfx3d' ||
         (payload.kind === 'media' && payload.mediaType === 'audio'));
     if (trackLocks[trackId] && !autoRoutesAwayFromTrack0) return;
 

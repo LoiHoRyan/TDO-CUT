@@ -3,6 +3,11 @@ import { getCutoutFrameAsync } from '../utils/backgroundCutout';
 import { timeStretchChannelKeepPitch } from '../utils/audioMastering';
 import { renderMotifToCanvas2D } from '../utils/motifRenderer';
 import {
+  disposeVfx3dInstancesForSurface,
+  preloadVfx3dClips,
+  renderVfx3dClipToCanvas2D,
+} from '../utils/vfx3dEngine';
+import {
   ensureStudioFontsLoaded,
   formatCanvasFontDeclaration,
   needsCanvasFauxItalic,
@@ -3966,6 +3971,7 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
         }
       }
 
+      await preloadVfx3dClips(clips, 'export', renderExportW, renderExportH);
       setProgress(18);
 
       let activeVariantClipsForDraw = clips;
@@ -4488,18 +4494,22 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
 
         expCtx.restore();
 
-        // Draw active Motif (Code-as-Video frame-accurate overlays)
+        // Draw active Motif & 3D Procedural VFX overlays
         for (const mc of clips) {
           if (
             mc.disabled ||
-            !mc.motifConfig ||
             trackHidden[mc.trackIndex] ||
             timelineSec < mc.startTime ||
             timelineSec > mc.startTime + mc.duration
           ) {
             continue;
           }
-          renderMotifToCanvas2D(expCtx, w, h, mc, timelineSec);
+          if (mc.motifConfig) {
+            renderMotifToCanvas2D(expCtx, w, h, mc, timelineSec);
+          }
+          if (mc.vfx3dConfig) {
+            renderVfx3dClipToCanvas2D(expCtx, w, h, mc, timelineSec, undefined, 'export');
+          }
         }
 
         // Draw active text, subtitle, world flag, and sticker overlays respecting per-track visibility
@@ -5890,6 +5900,7 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
         setProgress(0);
       }
     } finally {
+      disposeVfx3dInstancesForSurface('export');
       cleanupPreloadedMedia();
       try {
         exportCanvas.width = 1;

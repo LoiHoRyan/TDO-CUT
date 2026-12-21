@@ -62,6 +62,7 @@ const INSPECTED_DIFF_FIELDS: Array<keyof TimelineClip> = [
   'fontFamily',
   'fontSize',
   'motifConfig',
+  'vfx3dConfig',
   'keyframes',
   'disabled',
 ];

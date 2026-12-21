@@ -55,6 +55,7 @@ import {
   Square,
   X,
   Bot,
+  Box,
 } from 'lucide-react';
 import {
   TimelineClip,
@@ -188,6 +189,13 @@ import { warmUpBackgroundSegmenter } from './utils/backgroundCutout';
 import { MultiTrackTimeline } from './components/MultiTrackTimeline';
 import type { MobileDrawerType } from './components/MobileWorkstation';
 import { NyPreviewThumb } from './components/NyPreviewThumb';
+import { Vfx3dLibraryPanel, Vfx3dInspectorSection } from './components/Vfx3dLibraryPanel';
+import {
+  VFX3D_CATEGORY_TABS,
+  VFX3D_CATALOG_ITEMS,
+  createDefaultVfx3dConfig,
+  type Vfx3dCatalogItem,
+} from './utils/vfx3dCatalog';
 import {
   VISUAL_EFFECT_CATALOG,
   TRANSITION_CATALOG,
@@ -1655,13 +1663,14 @@ export default function App() {
     new Date().toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' })
   );
 
-  // Zone 1: 9 Resource Tabs (Media, Audio, Text, Stickers, Effects, Transitions, Captions, Filters, Adjustment)
+  // Zone 1: 10 Resource Tabs (Media, Audio, Text, Stickers, Effects, 3D VFX, Transitions, Captions, Filters, Adjustment)
   const [topLeftCategory, setTopLeftCategory] = useState<
     | 'media'
     | 'audio'
     | 'text'
     | 'stickers'
     | 'effects'
+    | 'vfx3d'
     | 'transitions'
     | 'captions'
     | 'filters'
@@ -2379,7 +2388,7 @@ export default function App() {
     const activeCardIds = new Set<string>();
 
     for (const c of restoredClips) {
-      if (c.subtitleText || c.stickerEmoji || c.motifConfig) continue;
+      if (c.subtitleText || c.stickerEmoji || c.motifConfig || c.vfx3dConfig) continue;
       const cAny = c as TimelineClip & { mediaCardId?: string };
       if (!c.mediaUrl && !cAny.mediaStorageKey && !c.filePath) continue;
       if (cAny.mediaCardId) activeCardIds.add(cAny.mediaCardId);
@@ -2651,7 +2660,7 @@ export default function App() {
     const missingClipIdSet = new Set(missingMediaClips.map((m) => m.clipId));
     const currentClips = clipsRef.current;
     const nextClips = currentClips.filter((c) => {
-      if (c.subtitleText !== undefined || c.motifConfig || c.stickerEmoji) return true;
+      if (c.subtitleText !== undefined || c.motifConfig || c.vfx3dConfig || c.stickerEmoji) return true;
       if (missingClipIdSet.has(c.id)) return false;
       const cAny = c as TimelineClip & { mediaCardId?: string; mediaStorageKey?: string };
       if (
@@ -3221,6 +3230,45 @@ export default function App() {
       ]);
       setSelectedClipId(newId);
       setSelectedClipIds([newId]);
+      return;
+    }
+
+    if (payload.kind === 'vfx3d' && payload.vfx3dConfig) {
+      const newId = `drop-vfx3d-${Date.now()}`;
+      const trackToUse = targetTrackIndex >= 3 ? targetTrackIndex : 4;
+      setTimelineTracks((prev) => {
+        if (prev.some((t) => t.index === trackToUse)) return prev;
+        return [
+          {
+            id: trackToUse,
+            index: trackToUse,
+            name: 'VFX 3D / Lớp phủ',
+            label: 'VFX 3D / Lớp phủ',
+            type: 'overlay',
+            kind: 'overlay',
+            heightPx: 30,
+          },
+          ...prev,
+        ];
+      });
+      commitClips((prev) => [
+        ...prev,
+        createDefaultClip({
+          id: newId,
+          name: payload.name || `3D: ${payload.vfx3dConfig!.name}`,
+          trackIndex: trackToUse,
+          startTime: startSec,
+          duration: payload.duration || 4.0,
+          colorHex: payload.colorHex || '#0891B2',
+          thumbnailUrl: payload.thumbnailUrl,
+          vfx3dConfig: payload.vfx3dConfig,
+        }),
+      ]);
+      setSelectedClipId(newId);
+      setSelectedClipIds([newId]);
+      setInspectorMode('clip');
+      setInspectorTab('video');
+      setVideoSubTab('basic');
       return;
     }
 
@@ -4351,7 +4399,7 @@ export default function App() {
         const tKind = timelineTracks.find((t) => t.index === c.trackIndex)?.kind;
         if (tKind === 'audio' || c.trackIndex === 7 || c.id.startsWith('tts-aud-')) return false;
         if (/\.(mp3|wav|m4a|aac|ogg|opus)$/i.test(c.filePath || c.name || '')) return false;
-        if (c.motifConfig) return false;
+        if (c.motifConfig || c.vfx3dConfig) return false;
         const hasRenderableMedia =
           Boolean(c.mediaUrl) || Boolean(c.mediaStorageKey) || Boolean(c.mediaWidth);
         if (!hasRenderableMedia) return false;
@@ -7539,6 +7587,8 @@ export default function App() {
     if (pendingSubCategoryFilterRef.current) {
       setSubCategoryFilter(pendingSubCategoryFilterRef.current);
       pendingSubCategoryFilterRef.current = null;
+    } else if (topLeftCategory === 'vfx3d') {
+      setSubCategoryFilter('featured');
     } else {
       setSubCategoryFilter('all');
     }
@@ -7906,6 +7956,56 @@ export default function App() {
       setPlayheadSec(baseStart);
       setInspectorMode('clip');
       setInspectorTab('video');
+      return;
+    }
+
+    if (topLeftCategory === 'vfx3d') {
+      const matchedVfx = VFX3D_CATALOG_ITEMS.filter(
+        (v) => idSet.has(`vfx3d:${v.id}`) || idSet.has(v.id)
+      );
+      if (matchedVfx.length > 0) {
+        const trackToUse = targetTrackIdx && targetTrackIdx >= 3 ? targetTrackIdx : 4;
+        setTimelineTracks((prev) => {
+          if (prev.some((t) => t.index === trackToUse)) return prev;
+          return [
+            {
+              id: trackToUse,
+              index: trackToUse,
+              name: 'VFX 3D / Lớp phủ',
+              label: 'VFX 3D / Lớp phủ',
+              type: 'overlay',
+              kind: 'overlay',
+              heightPx: 30,
+            },
+            ...prev,
+          ];
+        });
+        let cursor = dropStartTimeSec ?? playheadSec;
+        const newIds: string[] = [];
+        const newClips = matchedVfx.map((item, idx) => {
+          const id = `vfx3d-batch-${Date.now()}-${idx}`;
+          newIds.push(id);
+          const dur = Math.max(2.0, Math.min(8.0, item.defaultDuration || 4.0));
+          const clip = createDefaultClip({
+            id,
+            name: `3D: ${item.nameEn}`,
+            trackIndex: trackToUse,
+            startTime: Number(cursor.toFixed(2)),
+            duration: dur,
+            colorHex: item.defaultColor || '#0891B2',
+            thumbnailUrl: item.thumbUrl,
+            vfx3dConfig: createDefaultVfx3dConfig(item.id),
+          });
+          cursor += dur;
+          return clip;
+        });
+        commitClips((prev) => [...prev, ...newClips]);
+        setSelectedClipIds(newIds);
+        setSelectedClipId(newIds[0] ?? null);
+        setInspectorMode('clip');
+        setInspectorTab('video');
+        setVideoSubTab('basic');
+      }
       return;
     }
 
@@ -10626,6 +10726,11 @@ export default function App() {
                       icon: Sparkles,
                     },
                     {
+                      id: 'vfx3d',
+                      label: language === 'en' ? '3D VFX' : 'VFX 3D',
+                      icon: Box,
+                    },
+                    {
                       id: 'transitions',
                       label: language === 'en' ? 'Transitions' : 'Chuyển tiếp',
                       icon: ArrowRightLeft,
@@ -10828,6 +10933,8 @@ export default function App() {
                           ? 'Kho Nhãn dán'
                           : topLeftCategory === 'effects'
                           ? 'Kho Hiệu ứng'
+                          : topLeftCategory === 'vfx3d'
+                          ? 'Kỹ xảo 3D (Three.js)'
                           : topLeftCategory === 'transitions'
                           ? 'Chuyển tiếp'
                           : topLeftCategory === 'captions'
@@ -10871,6 +10978,11 @@ export default function App() {
                             { id: 'retro', label: 'Cổ điển / VHS' },
                             { id: 'glow', label: 'Ánh sáng Neon' },
                           ]
+                        : topLeftCategory === 'vfx3d'
+                        ? VFX3D_CATEGORY_TABS.map((t) => ({
+                            id: t.id,
+                            label: language === 'en' ? t.labelEn : t.labelVi,
+                          }))
                         : topLeftCategory === 'transitions'
                         ? [
                             { id: 'all', label: 'Tất cả Chuyển tiếp' },
@@ -13158,6 +13270,33 @@ export default function App() {
                         })}
                       </div>
                     </div>
+                  )}
+
+                  {/* TAB 5B: 3D PROCEDURAL VFX (100 MIT Three.js VFX + Curated Video Presets) */}
+                  {topLeftCategory === 'vfx3d' && (
+                    <Vfx3dLibraryPanel
+                      themeMode={themeMode}
+                      language={language}
+                      subCategoryFilter={subCategoryFilter}
+                      selectedResourceIds={selectedResourceIds}
+                      onSelectResource={(uid) => setSelectedResourceIds([uid])}
+                      onStartDragPayload={writeTimelineDragPayload}
+                      onInsertVfx3dClip={(item: Vfx3dCatalogItem) => {
+                        handleDropResourceOnTimeline(
+                          {
+                            kind: 'vfx3d',
+                            name: `3D: ${item.nameEn}`,
+                            duration: Math.max(2.0, Math.min(8.0, item.defaultDuration || 4.0)),
+                            colorHex: item.defaultColor || '#0891B2',
+                            thumbnailUrl: item.thumbUrl,
+                            vfx3dConfig: createDefaultVfx3dConfig(item.id),
+                          },
+                          4,
+                          playheadSec
+                        );
+                      }}
+                      onSelectAllCurrentResources={handleSelectAllCurrentResources}
+                    />
                   )}
 
                   {/* TAB 6: TRANSITIONS (Chuyển tiếp — 16 items across Camera, MG, Glitch) */}
@@ -15475,6 +15614,16 @@ export default function App() {
 
                         {videoSubTab === 'basic' && currentClip && (
                           <div className="space-y-2.5">
+                            {Boolean(currentClip.vfx3dConfig) && (
+                              <Vfx3dInspectorSection
+                                clip={currentClip}
+                                themeMode={themeMode}
+                                language={language}
+                                onUpdateConfig={(nextCfg) => {
+                                  updateSelectedClipProp('vfx3dConfig', nextCfg);
+                                }}
+                              />
+                            )}
                             {/* Sticker & Icon Text + Quick Transform Editor when a Sticker/Icon clip is selected */}
                             {Boolean(currentClip.stickerEmoji) && (
                               <div

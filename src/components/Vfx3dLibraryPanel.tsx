@@ -1,16 +1,18 @@
-import React, { useMemo, useState } from 'react';
-import { Box, Plus, RotateCcw, Search, Sliders, Sparkles } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Box, Eye, Plus, RotateCcw, Search, Sliders, Sparkles } from 'lucide-react';
 import {
   createDefaultVfx3dConfig,
   filterVfx3dCatalog,
   getDefaultVfx3dTimelineScale,
+  getVfx3dCatalogItem,
   VFX3D_CATALOG_ITEMS,
   type Vfx3dBlendMode,
   type Vfx3dCatalogItem,
   type Vfx3dCategoryId,
   type Vfx3dConfig,
 } from '../utils/vfx3dCatalog';
-import type { TimelineClip, TimelineDragPayload } from '../utils/timelineEngine';
+import { disposeVfx3dInstancesForSurface, renderVfx3dClipToCanvas2D } from '../utils/vfx3dEngine';
+import { createDefaultClip, type TimelineClip, type TimelineDragPayload } from '../utils/timelineEngine';
 
 interface Vfx3dLibraryPanelProps {
   themeMode: 'dark' | 'light';
@@ -38,6 +40,75 @@ const VALID_VFX3D_CATEGORIES = new Set<Vfx3dCategoryId>([
   'environment',
 ]);
 
+const LiveVfx3dMiniStage: React.FC<{ item: Vfx3dCatalogItem }> = ({ item }) => {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const [renderFailed, setRenderFailed] = useState(false);
+
+  useEffect(() => {
+    setRenderFailed(false);
+    const cvs = canvasRef.current;
+    if (!cvs) return;
+    const ctx = cvs.getContext('2d');
+    if (!ctx) return;
+
+    const previewClip = createDefaultClip({
+      id: `vfx3d-preview-${item.id}`,
+      name: item.nameEn,
+      trackIndex: 4,
+      startTime: 0,
+      duration: 6.0,
+      scale: 100,
+      vfx3dConfig: createDefaultVfx3dConfig(item.id),
+    });
+
+    let rafId = 0;
+    const startedAt = performance.now();
+    const tick = (now: number) => {
+      const elapsedSec = ((now - startedAt) / 1000) % 4.5;
+      ctx.clearRect(0, 0, cvs.width, cvs.height);
+      const drew = renderVfx3dClipToCanvas2D(
+        ctx,
+        cvs.width,
+        cvs.height,
+        previewClip,
+        elapsedSec,
+        undefined,
+        'thumb'
+      );
+      if (!drew && now - startedAt > 3000) {
+        setRenderFailed(true);
+      }
+      rafId = window.requestAnimationFrame(tick);
+    };
+    rafId = window.requestAnimationFrame(tick);
+    return () => {
+      window.cancelAnimationFrame(rafId);
+    };
+  }, [item]);
+
+  useEffect(() => {
+    return () => {
+      disposeVfx3dInstancesForSurface('thumb');
+    };
+  }, []);
+
+  return (
+    <div className="relative w-16 h-16 rounded-lg overflow-hidden bg-[#090B10] border border-[#2C2F3A] shrink-0">
+      <img
+        src={item.thumbUrl}
+        alt={item.nameEn}
+        className={`absolute inset-0 w-full h-full object-cover ${renderFailed ? 'opacity-100' : 'opacity-35'}`}
+      />
+      <canvas
+        ref={canvasRef}
+        width={180}
+        height={180}
+        className="relative z-10 w-full h-full block"
+      />
+    </div>
+  );
+};
+
 export const Vfx3dLibraryPanel: React.FC<Vfx3dLibraryPanelProps> = ({
   themeMode,
   language,
@@ -50,6 +121,7 @@ export const Vfx3dLibraryPanel: React.FC<Vfx3dLibraryPanelProps> = ({
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
   const [loadFilter, setLoadFilter] = useState<'all' | 'low' | 'medium' | 'high'>('all');
+  const [previewEffectId, setPreviewEffectId] = useState<string | null>(null);
 
   const activeCat: Vfx3dCategoryId = VALID_VFX3D_CATEGORIES.has(subCategoryFilter as Vfx3dCategoryId)
     ? (subCategoryFilter as Vfx3dCategoryId)
@@ -59,6 +131,16 @@ export const Vfx3dLibraryPanel: React.FC<Vfx3dLibraryPanelProps> = ({
     () => filterVfx3dCatalog(activeCat, searchQuery, loadFilter),
     [activeCat, searchQuery, loadFilter]
   );
+
+  const selectedFromResource = useMemo(() => {
+    const vfxUid = selectedResourceIds.find((id) => id.startsWith('vfx3d:'));
+    return vfxUid ? vfxUid.slice('vfx3d:'.length) : null;
+  }, [selectedResourceIds]);
+
+  const previewItem = useMemo(() => {
+    const id = previewEffectId || selectedFromResource;
+    return id ? getVfx3dCatalogItem(id) || null : null;
+  }, [previewEffectId, selectedFromResource]);
 
   const isLight = themeMode === 'light';
 
@@ -129,6 +211,54 @@ export const Vfx3dLibraryPanel: React.FC<Vfx3dLibraryPanelProps> = ({
             <option value="high">{language === 'en' ? 'Heavy (2)' : 'Nặng (2)'}</option>
           </select>
         </div>
+
+        {/* Selected Effect Live Preview Bar — clicking card selects preview first, does NOT auto-insert */}
+        {previewItem ? (
+          <div
+            className={`p-2 rounded-lg border flex items-center gap-2.5 ${
+              isLight ? 'bg-white border-[#00B8CE]/50' : 'bg-[#12171F] border-[#00CAE0]/40'
+            }`}
+          >
+            <LiveVfx3dMiniStage item={previewItem} />
+            <div className="min-w-0 flex-1 space-y-1">
+              <div className="flex items-center justify-between gap-1.5">
+                <span className={`font-bold text-[11px] truncate ${isLight ? 'text-[#0F172A]' : 'text-white'}`}>
+                  {previewItem.nameEn}
+                </span>
+                <span
+                  style={{ backgroundColor: previewItem.loadBadgeColor }}
+                  className="px-1.5 py-0.5 rounded text-[8.5px] font-bold text-white shrink-0"
+                >
+                  {previewItem.loadLabelVi}
+                </span>
+              </div>
+              <div className={`text-[10px] truncate ${isLight ? 'text-[#475569]' : 'text-[#9CA3AF]'}`}>
+                {language === 'en' ? previewItem.categoryLabelEn : previewItem.categoryLabelVi} ·{' '}
+                {previewItem.recommendedBlendMode === 'normal' ? 'Normal' : 'Screen'} ·{' '}
+                {getDefaultVfx3dTimelineScale(previewItem.category)}%
+              </div>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => onInsertVfx3dClip(previewItem)}
+                  className="px-2.5 py-1 rounded bg-[#00CAE0] hover:bg-[#00D8EE] text-[#071013] font-bold text-[10.5px] inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <Plus className="w-3 h-3 stroke-[2.5]" />
+                  <span>{language === 'en' ? 'Add to Timeline' : 'Thêm vào Timeline'}</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        ) : (
+          <div className={`flex items-center gap-1.5 text-[10px] ${isLight ? 'text-[#64748B]' : 'text-[#8E929E]'}`}>
+            <Eye className="w-3 h-3 text-[#00CAE0] shrink-0" />
+            <span>
+              {language === 'en'
+                ? 'Click a card to preview 3D live; click +, double-click, or drag to insert.'
+                : 'Bấm thẻ để xem thử 3D trước; bấm +, nhấp đúp hoặc kéo thả để thêm vào Timeline.'}
+            </span>
+          </div>
+        )}
       </div>
 
       {/* Cards Grid */}
@@ -143,7 +273,7 @@ export const Vfx3dLibraryPanel: React.FC<Vfx3dLibraryPanelProps> = ({
           <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2.5 pb-6">
             {items.map((item) => {
               const uid = `vfx3d:${item.id}`;
-              const isSelected = selectedResourceIds.includes(uid);
+              const isSelected = selectedResourceIds.includes(uid) || previewEffectId === item.id;
               const cfg = createDefaultVfx3dConfig(item.id);
               const dragPayload: TimelineDragPayload = {
                 kind: 'vfx3d',
@@ -162,10 +292,15 @@ export const Vfx3dLibraryPanel: React.FC<Vfx3dLibraryPanelProps> = ({
                   draggable={true}
                   onDragStart={(e) => onStartDragPayload(e, dragPayload)}
                   onClick={() => {
+                    setPreviewEffectId(item.id);
+                    onSelectResource(uid);
+                  }}
+                  onDoubleClick={() => {
+                    setPreviewEffectId(item.id);
                     onSelectResource(uid);
                     onInsertVfx3dClip(item);
                   }}
-                  title={`${item.nameEn} (${item.categoryLabelVi}) — Bấm hoặc kéo xuống Timeline`}
+                  title={`${item.nameEn} (${item.categoryLabelVi}) — Bấm để xem thử, nhấp đúp hoặc bấm + để thêm`}
                   className="flex flex-col gap-1.5 group cursor-pointer"
                 >
                   <div
@@ -212,6 +347,7 @@ export const Vfx3dLibraryPanel: React.FC<Vfx3dLibraryPanelProps> = ({
                       type="button"
                       onClick={(e) => {
                         e.stopPropagation();
+                        setPreviewEffectId(item.id);
                         onSelectResource(uid);
                         onInsertVfx3dClip(item);
                       }}

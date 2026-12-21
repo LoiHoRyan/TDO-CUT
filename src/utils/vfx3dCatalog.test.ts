@@ -69,7 +69,7 @@ test('createDefaultVfx3dConfig selects appropriate blendMode and inspectMissingP
 });
 
 test('getDefaultVfx3dTimelineScale and computeVfx3dCanvasLayout frame portrait/landscape VFX compactly', () => {
-  assert.equal(getDefaultVfx3dTimelineScale('burst'), 55);
+  assert.equal(getDefaultVfx3dTimelineScale('burst'), 82);
   assert.equal(getDefaultVfx3dTimelineScale('screen'), 100);
 
   const cfg = createDefaultVfx3dConfig('fire-explosion');
@@ -83,11 +83,11 @@ test('getDefaultVfx3dTimelineScale and computeVfx3dCanvasLayout frame portrait/l
     vfx3dConfig: cfg,
   });
 
-  // On 9:16 portrait canvas (1080x1920), VFX overlay remains square and compact (~43% width)
+  // On 9:16 portrait canvas (1080x1920), VFX overlay remains square and comfortably framed (~75% width)
   const layout = computeVfx3dCanvasLayout(1080, 1920, vfxClip, cfg);
   assert.equal(Math.round(layout.drawW), Math.round(layout.drawH));
-  assert.ok(layout.wNorm > 0.35 && layout.wNorm < 0.55);
-  assert.ok(layout.xNorm > 0.2 && layout.xNorm < 0.35);
+  assert.ok(layout.wNorm > 0.7 && layout.wNorm < 0.85);
+  assert.ok(layout.xNorm > 0.08 && layout.xNorm < 0.2);
 
   // Full-screen impact flash keeps full canvas bounds when scale is 100
   const screenCfg = createDefaultVfx3dConfig('impact-frame-2');

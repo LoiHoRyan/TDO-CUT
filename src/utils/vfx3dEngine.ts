@@ -2,7 +2,7 @@ import { getVfx3dCatalogItem, type Vfx3dBlendMode, type Vfx3dConfig } from './vf
 import { VFX3D_MODULE_LOADERS } from './vfx3dLoaderMap';
 import type { TimelineClip } from './timelineEngine';
 
-export type Vfx3dSurface = 'preview' | 'export';
+export type Vfx3dSurface = 'preview' | 'export' | 'thumb';
 
 interface LoadedEffectEntry {
   status: 'loading' | 'ready' | 'error';
@@ -90,9 +90,10 @@ async function loadThreePostprocessing(): Promise<{ EffectComposer: any; RenderP
 
 function getOrCreateRenderer(THREE: any, surface: Vfx3dSurface, width: number, height: number): any | null {
   if (typeof document === 'undefined') return null;
-  const maxDim = surface === 'export' ? 1024 : 560;
-  const minDim = surface === 'export' ? 512 : 420;
-  const side = Math.max(minDim, Math.min(maxDim, Math.round(Math.min(width, height))));
+  const dpr = surface === 'preview' ? Math.min(2, window.devicePixelRatio || 1) : 1;
+  const maxDim = surface === 'export' ? 1080 : surface === 'thumb' ? 240 : 960;
+  const minDim = surface === 'export' ? 720 : surface === 'thumb' ? 180 : 680;
+  const side = Math.max(minDim, Math.min(maxDim, Math.round(Math.min(width, height) * dpr)));
   const safeW = side;
   const safeH = side;
 
@@ -122,7 +123,7 @@ function getOrCreateRenderer(THREE: any, surface: Vfx3dSurface, width: number, h
     const renderer = new THREE.WebGLRenderer({
       canvas,
       alpha: true,
-      antialias: surface === 'export',
+      antialias: surface !== 'thumb',
       premultipliedAlpha: true,
       preserveDrawingBuffer: true,
       powerPreference: 'high-performance',
@@ -456,13 +457,13 @@ export function computeVfx3dCanvasLayout(
   const dpiScale = canvasH / 1080;
   const posX = override?.posX ?? clip.posX ?? 0;
   const posY = override?.posY ?? clip.posY ?? 0;
-  const scalePct = override?.scale ?? clip.scale ?? 55;
+  const scalePct = override?.scale ?? clip.scale ?? 82;
   const rotation = override?.rotation ?? clip.rotation ?? 0;
   const cx = canvasW / 2 + posX * dpiScale;
   const cy = canvasH / 2 + posY * dpiScale;
   const overlayScale = clamp(scalePct / 100, 0.15, 4);
   const isFullScreenFx = cfg.category === 'screen';
-  const baseSquare = Math.min(canvasW, canvasH) * 0.78;
+  const baseSquare = Math.min(canvasW, canvasH) * 0.92;
   const drawW = (isFullScreenFx ? canvasW : baseSquare) * overlayScale;
   const drawH = (isFullScreenFx ? canvasH : baseSquare) * overlayScale;
   const safeW = Math.max(1, canvasW);
@@ -537,7 +538,7 @@ export function renderVfx3dClipToCanvas2D(
   if (!inst || inst.disposed || inst.configHash !== expectedHash || !inst.ready || !threeCached) {
     if (!pendingInstanceKeys.has(key)) {
       pendingInstanceKeys.add(key);
-      const maxDim = surface === 'export' ? 1024 : 560;
+      const maxDim = surface === 'export' ? 1080 : surface === 'thumb' ? 240 : 960;
       createOrRefreshInstance(surface, clip.id, cfg, Math.min(maxDim, canvasW), Math.min(maxDim, canvasH))
         .then((created) => {
           pendingInstanceKeys.delete(key);

@@ -6943,6 +6943,7 @@ const VALID_TIMELINE_DRAG_KINDS = new Set<TimelineDragPayload['kind']>([
   'adjust',
   'adjustment',
   'motif',
+  'vfx3d',
 ]);
 
 /**

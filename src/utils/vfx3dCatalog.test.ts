@@ -14,7 +14,7 @@ import {
 import { VFX3D_MODULE_LOADERS } from './vfx3dLoaderMap';
 import { computeVfx3dCanvasLayout } from './vfx3dEngine';
 import { inspectMissingProjectMedia } from './projectDatabase';
-import { createDefaultClip } from './timelineEngine';
+import { createDefaultClip, parseTimelineDragPayloadFromTransfer } from './timelineEngine';
 
 test('VFX3D catalog includes all 100 effects with matching lazy loaders and thumbnails', () => {
   assert.equal(VFX3D_CATALOG_ITEMS.length, 100);
@@ -104,4 +104,21 @@ test('getDefaultVfx3dTimelineScale and computeVfx3dCanvasLayout frame portrait/l
   const screenLayout = computeVfx3dCanvasLayout(1080, 1920, screenClip, screenCfg);
   assert.equal(Math.round(screenLayout.drawW), 1080);
   assert.equal(Math.round(screenLayout.drawH), 1920);
+});
+
+test('parseTimelineDragPayloadFromTransfer accepts vfx3d payloads across drag MIME channels', () => {
+  const cfg = createDefaultVfx3dConfig('charged-beam');
+  const raw = JSON.stringify({
+    kind: 'vfx3d',
+    name: '3D: Charged Light Cannon',
+    duration: 4.0,
+    scale: 100,
+    vfx3dConfig: cfg,
+  });
+  const parsed = parseTimelineDragPayloadFromTransfer((mime) =>
+    mime === 'application/x-tdocut-drag' ? raw : ''
+  );
+  assert.ok(parsed);
+  assert.equal(parsed?.kind, 'vfx3d');
+  assert.equal(parsed?.vfx3dConfig?.effectId, 'charged-beam');
 });

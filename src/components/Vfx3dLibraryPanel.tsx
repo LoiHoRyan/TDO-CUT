@@ -232,7 +232,19 @@ export const Vfx3dLibraryPanel: React.FC<Vfx3dLibraryPanelProps> = ({
         {/* Selected Effect Live Preview Bar — clicking card selects preview first, does NOT auto-insert */}
         {previewItem ? (
           <div
-            className={`relative p-2 rounded-lg border flex items-center gap-2.5 ${
+            draggable={true}
+            onDragStart={(e) =>
+              onStartDragPayload(e, {
+                kind: 'vfx3d',
+                name: `3D: ${previewItem.nameEn}`,
+                duration: Math.max(2.0, Math.min(8.0, previewItem.defaultDuration || 4.0)),
+                scale: getDefaultVfx3dTimelineScale(previewItem.category),
+                colorHex: previewItem.defaultColor || '#00CAE0',
+                thumbnailUrl: previewItem.thumbUrl,
+                vfx3dConfig: createDefaultVfx3dConfig(previewItem.id),
+              })
+            }
+            className={`relative p-2 rounded-lg border flex items-center gap-2.5 cursor-grab active:cursor-grabbing ${
               isLight ? 'bg-white border-[#00B8CE]/50' : 'bg-[#12171F] border-[#00CAE0]/40'
             }`}
           >
@@ -301,7 +313,7 @@ export const Vfx3dLibraryPanel: React.FC<Vfx3dLibraryPanelProps> = ({
               : 'Không tìm thấy hiệu ứng 3D phù hợp.'}
           </div>
         ) : (
-          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 pb-14">
+          <div className="grid grid-cols-4 gap-2 pb-14">
             {items.map((item) => {
               const uid = `vfx3d:${item.id}`;
               const isSelected = selectedResourceIds.includes(uid) || previewEffectId === item.id;
@@ -336,11 +348,11 @@ export const Vfx3dLibraryPanel: React.FC<Vfx3dLibraryPanelProps> = ({
                     onSelectResource(uid);
                     onInsertVfx3dClip(item);
                   }}
-                  title={`${item.nameEn} (${item.categoryLabelVi}) — Bấm để xem thử, nhấp đúp hoặc bấm + để thêm`}
-                  className="flex flex-col gap-1.5 group cursor-pointer"
+                  title={`${item.nameEn} (${item.categoryLabelVi}) — Bấm để xem thử, kéo thả hoặc bấm + để thêm`}
+                  className="flex flex-col gap-1 group cursor-grab active:cursor-grabbing"
                 >
                   <div
-                    className={`relative aspect-square rounded-xl overflow-hidden border transition-all ${
+                    className={`relative aspect-square rounded-lg overflow-hidden border transition-all ${
                       isSelected
                         ? 'border-2 border-[#00CAE0] shadow-lg shadow-[#00CAE0]/25 ring-1 ring-[#00CAE0]'
                         : isLight
@@ -353,15 +365,15 @@ export const Vfx3dLibraryPanel: React.FC<Vfx3dLibraryPanelProps> = ({
                       alt={item.nameEn}
                       loading="lazy"
                       draggable={false}
-                      className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-105"
+                      className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-105 pointer-events-none"
                     />
                     <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-transparent to-black/25 pointer-events-none" />
 
-                    {/* Top-Left Featured Star Badge (compact icon so it never overlaps load badge) */}
+                    {/* Top-Left Featured Star Badge */}
                     {item.isFeatured && (
                       <div
                         title={language === 'en' ? 'Featured' : 'Đề xuất cho Video'}
-                        className="absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded text-[8.5px] font-bold bg-[#00CAE0] text-[#071013] shadow-xs flex items-center gap-0.5"
+                        className="absolute top-1 left-1 w-4 h-4 rounded bg-[#00CAE0] text-[#071013] shadow-xs flex items-center justify-center pointer-events-none"
                       >
                         <Sparkles className="w-2.5 h-2.5" />
                       </div>
@@ -370,13 +382,13 @@ export const Vfx3dLibraryPanel: React.FC<Vfx3dLibraryPanelProps> = ({
                     {/* Top-Right GPU Load Badge */}
                     <div
                       style={{ backgroundColor: item.loadBadgeColor }}
-                      className="absolute top-1.5 right-1.5 px-1.5 py-0.5 rounded text-[8.5px] font-bold text-white shadow-xs"
+                      className="absolute top-1 right-1 px-1 py-0.5 rounded text-[7.5px] leading-none font-bold text-white shadow-xs pointer-events-none"
                     >
                       {item.loadLabelVi}
                     </div>
 
                     {/* Bottom-Left Category Tag */}
-                    <div className="absolute bottom-1.5 left-1.5 max-w-[calc(100%-32px)] truncate px-1.5 py-0.5 rounded text-[8.5px] font-medium bg-black/70 text-[#E5E7EB] backdrop-blur-xs">
+                    <div className="absolute bottom-1 left-1 max-w-[calc(100%-24px)] truncate px-1 py-0.5 rounded text-[7.5px] leading-none font-medium bg-black/75 text-[#E5E7EB] pointer-events-none">
                       {language === 'en' ? item.categoryLabelEn : item.categoryLabelVi}
                     </div>
 
@@ -390,14 +402,14 @@ export const Vfx3dLibraryPanel: React.FC<Vfx3dLibraryPanelProps> = ({
                         onInsertVfx3dClip(item);
                       }}
                       title={language === 'en' ? 'Add 3D VFX to Timeline' : 'Chèn hiệu ứng 3D vào Timeline'}
-                      className="absolute bottom-1.5 right-1.5 w-5 h-5 rounded-full bg-[#00CAE0] hover:bg-white text-[#071013] flex items-center justify-center transition-colors shadow-sm z-10 cursor-pointer"
+                      className="absolute bottom-1 right-1 w-4 h-4 rounded-full bg-[#00CAE0] hover:bg-white text-[#071013] flex items-center justify-center transition-colors shadow-sm z-10 cursor-pointer"
                     >
-                      <Plus className="w-3.5 h-3.5 stroke-[2.5]" />
+                      <Plus className="w-3 h-3 stroke-[2.5]" />
                     </button>
                   </div>
 
                   <span
-                    className={`text-[11px] text-center truncate px-0.5 transition-colors ${
+                    className={`text-[10.5px] text-center truncate px-0.5 transition-colors ${
                       isLight
                         ? 'text-[#334155] group-hover:text-[#0F172A]'
                         : 'text-[#D1D5DB] group-hover:text-white'

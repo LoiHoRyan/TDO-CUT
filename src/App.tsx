@@ -2604,9 +2604,6 @@ export default function App() {
             ];
           });
           void refreshStorageStats();
-          if (autoCloudBackupRef.current && getProjectDbAuthUserId()) {
-            return syncLocalProjectsToPostgres().catch(() => {});
-          }
         })
       ).catch(() => {});
     }, 600);

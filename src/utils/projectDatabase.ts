@@ -1093,22 +1093,33 @@ export function deduplicateAccountProjects(
   };
 }
 
+let inflightSyncLocalTask: {
+  userId: string;
+  promise: Promise<{ uploaded: number; skipped: number; failed: number }>;
+} | null = null;
+
 export async function syncLocalProjectsToPostgres(): Promise<{
   uploaded: number;
   skipped: number;
   failed: number;
 }> {
   if (!activeAuthUserId) return { uploaded: 0, skipped: 0, failed: 0 };
-  try {
-    const status = await getPostgresDbStatus();
-    if (!status.connected) return { uploaded: 0, skipped: 0, failed: 0 };
-    void registerWorkspaceUserProfile().catch(() => null);
-    const wsId = getWorkspaceSyncId();
-    const projectsUrl = wsId ? `/api/projects?workspaceId=${encodeURIComponent(wsId)}` : '/api/projects';
-    const [localList, remoteRes] = await Promise.all([
-      getIndexedDbProjects(),
-      fetchApiWithTimeout(projectsUrl, {}, 8000, true),
-    ]);
+  if (inflightSyncLocalTask && inflightSyncLocalTask.userId === activeAuthUserId) {
+    return inflightSyncLocalTask.promise;
+  }
+
+  const targetUserId = activeAuthUserId;
+  const task = (async () => {
+    try {
+      const wsId = getWorkspaceSyncId();
+      const projectsUrl = wsId ? `/api/projects?workspaceId=${encodeURIComponent(wsId)}` : '/api/projects';
+      const [status, localList, remoteRes] = await Promise.all([
+        getPostgresDbStatus(),
+        getIndexedDbProjects(),
+        fetchApiWithTimeout(projectsUrl, {}, 8000, true),
+      ]);
+      if (!status.connected) return { uploaded: 0, skipped: 0, failed: 0 };
+      void registerWorkspaceUserProfile().catch(() => null);
     if (!remoteRes || !remoteRes.ok) return { uploaded: 0, skipped: 0, failed: localList.length };
     const remoteJson = await remoteRes.json();
     const remoteMap = new Map<string, StoredProject>();
@@ -1185,7 +1196,7 @@ export async function syncLocalProjectsToPostgres(): Promise<{
               : promotedProj.updatedAt;
           await saveToIndexedDb({ ...promotedProj, updatedAt: serverUpdatedAt }).catch(() => undefined);
           await markProjectKnownOnCloud(promotedProj.id);
-          await uploadProjectAssetsToCloud(localProj.id, persistedClips).catch(() => undefined);
+          void uploadProjectAssetsToCloud(localProj.id, persistedClips).catch(() => undefined);
         } else {
           failed++;
         }
@@ -1201,8 +1212,18 @@ export async function syncLocalProjectsToPostgres(): Promise<{
       }
     }
     return { uploaded, skipped, failed };
-  } catch {
-    return { uploaded: 0, skipped: 0, failed: 1 };
+    } catch {
+      return { uploaded: 0, skipped: 0, failed: 1 };
+    }
+  })();
+
+  inflightSyncLocalTask = { userId: targetUserId, promise: task };
+  try {
+    return await task;
+  } finally {
+    if (inflightSyncLocalTask?.promise === task) {
+      inflightSyncLocalTask = null;
+    }
   }
 }
 
@@ -2364,7 +2385,7 @@ export async function saveProject(project: StoredProject): Promise<void> {
         await saveToIndexedDb({ ...projectToSave, updatedAt: saveJson.updatedAt }).catch(() => undefined);
       }
       await markProjectKnownOnCloud(projectToSave.id);
-      await uploadProjectAssetsToCloud(projectToSave.id, persistedClips).catch(() => undefined);
+      void uploadProjectAssetsToCloud(projectToSave.id, persistedClips).catch(() => undefined);
     }
   } catch (err) {
     console.warn('[PostgreSQL Save Warning]: Could not persist to PostgreSQL directly:', err);

@@ -715,11 +715,12 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
   const originBrowserUsedLabel =
     storageStats.usageMb > 0 ? formatStorageSize(storageStats.usageMb) : cloudUsedLabel;
 
+  const autoSyncKey = activeProjectsList.map((p) => `${p.id}:${p.clips.length}`).join('|');
+
   useEffect(() => {
-    if (!autoCloudBackup || !dbStatus?.connected || activeProjectsList.length === 0) return;
-    const syncKey = activeProjectsList.map((p) => `${p.id}:${p.clips.length}`).join('|');
-    if (lastAutoSyncKeyRef.current === syncKey) return;
-    lastAutoSyncKeyRef.current = syncKey;
+    if (!autoCloudBackup || !dbStatus?.connected || !autoSyncKey || isSyncingProjects) return;
+    if (lastAutoSyncKeyRef.current === autoSyncKey) return;
+    lastAutoSyncKeyRef.current = autoSyncKey;
     let cancelled = false;
     const autoBanner = isEn
       ? 'Auto-syncing your projects with Neon PostgreSQL...'
@@ -730,7 +731,9 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
         if (cancelled) return;
         if (res.failed === 0 && (res.uploaded > 0 || res.skipped > 0)) {
           setCloudSyncedIds(activeProjectsList.map((p) => p.id));
-          void onPullProjectsFromCloud?.();
+          if (res.uploaded > 0) {
+            void onPullProjectsFromCloud?.();
+          }
           setPruneNotice(
             isEn
               ? `Auto-synced ${res.uploaded} project(s) (${res.skipped} up to date).`
@@ -746,14 +749,13 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
       })
       .catch(() => {})
       .finally(() => {
-        if (!cancelled) {
-          setDbSyncBanner((cur) => (cur === autoBanner ? null : cur));
-        }
+        setDbSyncBanner((cur) => (cur === autoBanner ? null : cur));
       });
     return () => {
       cancelled = true;
+      setDbSyncBanner((cur) => (cur === autoBanner ? null : cur));
     };
-  }, [autoCloudBackup, dbStatus?.connected, activeProjectsList, isEn]);
+  }, [autoCloudBackup, dbStatus?.connected, autoSyncKey, isSyncingProjects, isEn]);
 
   const handleSyncSingleProject = async (proj: SubProjectItem) => {
     if (syncingProjectId === proj.id) return;

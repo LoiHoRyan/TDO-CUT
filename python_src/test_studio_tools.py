@@ -22,6 +22,7 @@ from edl_fcpxml_exporter import (  # noqa: E402
 )
 from project_validator import (  # noqa: E402
     ProjectValidationError,
+    repair_same_track_overlaps,
     validate_project_readiness,
 )
 from proxy_generator import (  # noqa: E402
@@ -427,6 +428,21 @@ class ProjectValidatorTests(unittest.TestCase):
 
         with self.assertRaises(ProjectValidationError):
             validate_project_readiness(bad_proj, max_caption_cps=-5)
+
+    def test_repair_same_track_overlaps_shifts_colliding_clips_per_track(self) -> None:
+        raw_clips = [
+            {"id": "v1", "trackIndex": 0, "startTime": 0.0, "duration": 3.0},
+            {"id": "v2", "trackIndex": 0, "startTime": 2.5, "duration": 2.0},
+            {"id": "t1", "trackIndex": 2, "startTime": 1.0, "duration": 1.5},
+            {"id": "t2", "trackIndex": 2, "startTime": 2.0, "duration": 1.0},
+        ]
+        repaired, adjusted = repair_same_track_overlaps(raw_clips, min_gap_sec=0.05)
+        self.assertEqual(adjusted, 2)
+        by_id = {c["id"]: c for c in repaired}
+        self.assertAlmostEqual(by_id["v2"]["startTime"], 3.05, places=3)
+        self.assertAlmostEqual(by_id["t2"]["startTime"], 2.55, places=3)
+        # Input clips must remain untouched
+        self.assertEqual(raw_clips[1]["startTime"], 2.5)
 
 
 class OptionalFfmpeg9SmokeTests(unittest.TestCase):

@@ -511,4 +511,64 @@ public static class ProjectBatchPlanner
         }
         return result;
     }
+
+    public sealed record OverlapAdjustedClip(
+        [property: JsonPropertyName("clipId")] string ClipId,
+        [property: JsonPropertyName("trackIndex")] int TrackIndex,
+        [property: JsonPropertyName("originalStartTimeSec")] double OriginalStartTimeSec,
+        [property: JsonPropertyName("resolvedStartTimeSec")] double ResolvedStartTimeSec,
+        [property: JsonPropertyName("durationSec")] double DurationSec,
+        [property: JsonPropertyName("wasShifted")] bool WasShifted
+    );
+
+    public static IReadOnlyList<OverlapAdjustedClip> ResolveSameTrackOverlaps(
+        IReadOnlyList<TdoClipRecord> clips,
+        double minGapSec = 0.0)
+    {
+        if (clips is null || clips.Count == 0)
+        {
+            return Array.Empty<OverlapAdjustedClip>();
+        }
+
+        var safeGap = Math.Max(0.0, minGapSec);
+        var ordered = clips
+            .Select((clip, originalIdx) => (clip, originalIdx))
+            .OrderBy(pair => pair.clip.TrackIndex)
+            .ThenBy(pair => pair.clip.StartTime)
+            .ThenBy(pair => pair.originalIdx)
+            .ToList();
+
+        var resolved = new List<OverlapAdjustedClip>(ordered.Count);
+        int? currentTrack = null;
+        var cursor = 0.0;
+
+        foreach (var (clip, _) in ordered)
+        {
+            var rawStart = Math.Max(0.0, clip.StartTime);
+            var start = rawStart;
+            var dur = Math.Round(Math.Max(0.01, clip.Duration), 3);
+            var shifted = false;
+
+            if (currentTrack != clip.TrackIndex)
+            {
+                currentTrack = clip.TrackIndex;
+                var firstStart = Math.Round(start, 3);
+                resolved.Add(new OverlapAdjustedClip(clip.Id, clip.TrackIndex, rawStart, firstStart, dur, false));
+                cursor = firstStart + dur;
+                continue;
+            }
+
+            var minStart = cursor + safeGap;
+            if (start + 1e-6 < minStart)
+            {
+                start = minStart;
+                shifted = true;
+            }
+            var roundedStart = Math.Round(start, 3);
+            resolved.Add(new OverlapAdjustedClip(clip.Id, clip.TrackIndex, rawStart, roundedStart, dur, shifted));
+            cursor = roundedStart + dur;
+        }
+
+        return resolved;
+    }
 }

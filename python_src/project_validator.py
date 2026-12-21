@@ -635,3 +635,57 @@ def _finalize_report(
         bilingual_caption_stats=bilingual_stats,
         issues=issues,
     )
+
+
+def repair_same_track_overlaps(
+    clips: List[Dict[str, Any]],
+    *,
+    min_gap_sec: float = 0.0,
+) -> Tuple[List[Dict[str, Any]], int]:
+    """
+    Non-destructively shift overlapping clips forward within each track
+    so sequential timelines never collide on the same track.
+    Returns `(repaired_clips, adjusted_count)`.
+    """
+    if not clips:
+        return ([], 0)
+
+    safe_gap = max(0.0, float(min_gap_sec))
+    indexed = [
+        (
+            int(_get_val(c, "trackIndex", "track_index", default=0) or 0),
+            float(_get_val(c, "startTime", "start_time", default=0.0) or 0.0),
+            idx,
+            dict(c),
+        )
+        for idx, c in enumerate(clips)
+    ]
+    indexed.sort(key=lambda item: (item[0], item[1], item[2]))
+
+    repaired: List[Dict[str, Any]] = []
+    adjusted = 0
+    current_track: Optional[int] = None
+    cursor = 0.0
+
+    for track_idx, raw_start, _, copy_clip in indexed:
+        start = max(0.0, raw_start)
+        dur = max(0.01, float(_get_val(copy_clip, "duration", "durationSec", default=0.1) or 0.1))
+        if current_track != track_idx:
+            current_track = track_idx
+            cursor = start + dur
+            repaired.append(copy_clip)
+            continue
+
+        min_start = cursor + safe_gap
+        if start + 1e-6 < min_start:
+            start = round(min_start, 3)
+            adjusted += 1
+            if "startTime" in copy_clip or "start_time" not in copy_clip:
+                copy_clip["startTime"] = start
+            if "start_time" in copy_clip:
+                copy_clip["start_time"] = start
+
+        cursor = start + dur
+        repaired.append(copy_clip)
+
+    return (repaired, adjusted)

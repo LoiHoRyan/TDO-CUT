@@ -393,6 +393,51 @@ struct EqualSplitSegment {
     return segments;
 }
 
+struct ClipInterval {
+    int index = 0;
+    int track_index = 0;
+    double start_sec = 0.0;
+    double duration_sec = 0.0;
+};
+
+[[nodiscard]] inline std::vector<ClipInterval> resolve_track_overlaps(
+    std::vector<ClipInterval> intervals,
+    double min_gap_sec = 0.0) {
+    const double safe_gap = std::max(0.0, min_gap_sec);
+    std::stable_sort(
+        intervals.begin(),
+        intervals.end(),
+        [](const ClipInterval& a, const ClipInterval& b) {
+            if (a.track_index != b.track_index) {
+                return a.track_index < b.track_index;
+            }
+            if (std::abs(a.start_sec - b.start_sec) > 1e-6) {
+                return a.start_sec < b.start_sec;
+            }
+            return a.index < b.index;
+        });
+
+    bool has_track = false;
+    int current_track = 0;
+    double track_cursor = 0.0;
+    for (auto& item : intervals) {
+        item.start_sec = std::max(0.0, item.start_sec);
+        item.duration_sec = std::max(0.01, item.duration_sec);
+        if (!has_track || item.track_index != current_track) {
+            has_track = true;
+            current_track = item.track_index;
+            track_cursor = item.start_sec + item.duration_sec;
+            continue;
+        }
+        const double min_start = track_cursor + safe_gap;
+        if (item.start_sec + 1e-6 < min_start) {
+            item.start_sec = std::round(min_start * 1000.0) / 1000.0;
+        }
+        track_cursor = item.start_sec + item.duration_sec;
+    }
+    return intervals;
+}
+
 }  // namespace tdocut::timecode
 
 #endif  // TDOCUT_TIMECODE_HPP

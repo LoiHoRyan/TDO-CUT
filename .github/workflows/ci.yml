@@ -78,3 +78,17 @@ jobs:
 
       - name: Run TdoCutHost self-test
         run: dotnet run --project native/csharp/TdoCutHost.csproj --no-build -- --self-test
+
+  native-cpp:
+    name: Native C++20 Core Engine
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure and build C++20 shared engine + selftest
+        run: |
+          cmake -S native/cpp -B native/cpp/build -DCMAKE_BUILD_TYPE=Release
+          cmake --build native/cpp/build --parallel
+
+      - name: Run C++20 CTest suite
+        run: ctest --test-dir native/cpp/build --output-on-failure

@@ -599,6 +599,24 @@ switch (args[0])
             return 1;
         }
 
+        var overlapInputs = new List<TdoClipRecord>
+        {
+            new() { Id = "v1", TrackIndex = 0, StartTime = 0.0, Duration = 3.0 },
+            new() { Id = "v2", TrackIndex = 0, StartTime = 2.5, Duration = 2.0 },
+            new() { Id = "t1", TrackIndex = 2, StartTime = 1.0, Duration = 1.5 },
+            new() { Id = "t2", TrackIndex = 2, StartTime = 2.0, Duration = 1.0 }
+        };
+        var resolvedOverlaps = ProjectBatchPlanner.ResolveSameTrackOverlaps(overlapInputs, minGapSec: 0.05);
+        if (resolvedOverlaps.Count != 4 ||
+            !resolvedOverlaps[1].WasShifted ||
+            Math.Abs(resolvedOverlaps[1].ResolvedStartTimeSec - 3.05) > 1e-3 ||
+            !resolvedOverlaps[3].WasShifted ||
+            Math.Abs(resolvedOverlaps[3].ResolvedStartTimeSec - 2.55) > 1e-3)
+        {
+            Console.Error.WriteLine("Self-test failed: ProjectBatchPlanner.ResolveSameTrackOverlaps mismatch.");
+            return 1;
+        }
+
         Console.WriteLine("TdoCutHost self-test OK (Validator + EDL + FCPXML + Inspect + Stabilize + Volume + Atempo + Stereo + Progress + PInvoke + Diff + ClauseBalancer + FFprobe + Timecode + Subtitle + MediaProbe + RenderPreset + TimelineAudit).");
         return 0;
     }

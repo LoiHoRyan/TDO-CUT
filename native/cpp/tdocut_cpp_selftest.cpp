@@ -344,6 +344,17 @@ int main() {
       sum_dur += seg.duration_sec;
     }
     TDO_CHECK(std::abs(sum_dur - 28.5) < 0.05);
+
+    const std::vector<ClipInterval> overlapping{
+        {0, 0, 0.0, 3.0},
+        {1, 0, 2.5, 2.0},
+        {2, 2, 1.0, 1.5},
+        {3, 2, 2.0, 1.0},
+    };
+    const auto resolved = resolve_track_overlaps(overlapping, 0.05);
+    TDO_CHECK(resolved.size() == 4);
+    TDO_CHECK(resolved[0].track_index == 0 && std::abs(resolved[1].start_sec - 3.05) < 1e-6);
+    TDO_CHECK(resolved[2].track_index == 2 && std::abs(resolved[3].start_sec - 2.55) < 1e-6);
   }
 
   std::cout << "tdocut_cpp_selftest passed all assertions.\n";

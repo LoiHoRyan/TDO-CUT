@@ -117,7 +117,7 @@ export const VFX3D_CATALOG_ITEMS: Vfx3dCatalogItem[] = RAW_VFX3D_CATALOG_ITEMS.m
   const catLabel = CATEGORY_LABEL_MAP[item.category] || { vi: item.category, en: item.category };
   const loadMeta = getLoadMeta(item.loadLevel);
   const recommendedBlendMode: Vfx3dBlendMode =
-    item.category === 'smoke' || item.category === 'environment' || item.category === 'screen'
+    item.category === 'smoke' || item.category === 'environment'
       ? 'normal'
       : 'screen';
   return {
@@ -136,8 +136,8 @@ export function getVfx3dCatalogItem(effectId: string): Vfx3dCatalogItem | undefi
   return VFX3D_CATALOG_ITEMS.find((item) => item.id === effectId);
 }
 
-export function getDefaultVfx3dTimelineScale(category: string): number {
-  return category === 'screen' ? 100 : 82;
+export function getDefaultVfx3dTimelineScale(_category: string): number {
+  return 100;
 }
 
 export function createDefaultVfx3dConfig(effectId: string): Vfx3dConfig {
@@ -152,7 +152,7 @@ export function createDefaultVfx3dConfig(effectId: string): Vfx3dConfig {
     scale: 1.0,
     density: 1.0,
     cameraAngleDeg: item?.category === 'smoke' || item?.category === 'environment' ? 12 : 18,
-    cameraDistance: item?.category === 'area' ? 11.5 : 9.5,
+    cameraDistance: item?.category === 'area' ? 14 : item?.category === 'screen' ? 9.5 : 12,
     blendMode: item?.recommendedBlendMode || 'screen',
     loop: true,
   };

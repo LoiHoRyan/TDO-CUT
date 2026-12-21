@@ -2729,7 +2729,7 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
           h: vfxLayout.hNorm,
           origPosX: mc.posX || 0,
           origPosY: mc.posY || 0,
-          origScale: mc.scale ?? 55,
+          origScale: mc.scale ?? 100,
         });
         renderVfx3dClipToCanvas2D(
           ctx,
@@ -5216,7 +5216,11 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
                     transform: bBoxRot ? `rotate(${bBoxRot}deg)` : undefined,
                     transformOrigin: 'center center',
                   }}
-                  className="border-[1.5px] border-[#00CAE0] z-20"
+                  className={`${
+                    activeCanvasTarget.vfx3dConfig
+                      ? 'border border-dashed border-[#00CAE0]/55'
+                      : 'border-[1.5px] border-[#00CAE0]'
+                  } z-20`}
                 >
                   {/* Single clean top rotation stem */}
                   <div className="absolute -top-4 left-1/2 -translate-x-1/2 w-[1.5px] h-4 bg-[#00CAE0] pointer-events-none">

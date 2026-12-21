@@ -43,9 +43,11 @@ const VALID_VFX3D_CATEGORIES = new Set<Vfx3dCategoryId>([
 const LiveVfx3dMiniStage: React.FC<{ item: Vfx3dCatalogItem }> = ({ item }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [renderFailed, setRenderFailed] = useState(false);
+  const [hasLiveFrame, setHasLiveFrame] = useState(false);
 
   useEffect(() => {
     setRenderFailed(false);
+    setHasLiveFrame(false);
     const cvs = canvasRef.current;
     if (!cvs) return;
     const ctx = cvs.getContext('2d');
@@ -62,6 +64,7 @@ const LiveVfx3dMiniStage: React.FC<{ item: Vfx3dCatalogItem }> = ({ item }) => {
     });
 
     let rafId = 0;
+    let markedLive = false;
     const startedAt = performance.now();
     const tick = (now: number) => {
       const elapsedSec = ((now - startedAt) / 1000) % 4.5;
@@ -75,7 +78,10 @@ const LiveVfx3dMiniStage: React.FC<{ item: Vfx3dCatalogItem }> = ({ item }) => {
         undefined,
         'thumb'
       );
-      if (!drew && now - startedAt > 3000) {
+      if (drew && !markedLive) {
+        markedLive = true;
+        setHasLiveFrame(true);
+      } else if (!drew && now - startedAt > 3000) {
         setRenderFailed(true);
       }
       rafId = window.requestAnimationFrame(tick);
@@ -97,7 +103,9 @@ const LiveVfx3dMiniStage: React.FC<{ item: Vfx3dCatalogItem }> = ({ item }) => {
       <img
         src={item.thumbUrl}
         alt={item.nameEn}
-        className={`absolute inset-0 w-full h-full object-cover ${renderFailed ? 'opacity-100' : 'opacity-35'}`}
+        className={`absolute inset-0 w-full h-full object-cover transition-opacity duration-200 ${
+          renderFailed ? 'opacity-100' : hasLiveFrame ? 'opacity-0' : 'opacity-60'
+        }`}
       />
       <canvas
         ref={canvasRef}

@@ -37,7 +37,32 @@ const pendingInstanceKeys = new Set<string>();
 let threeModulePromise: Promise<any> | null = null;
 let threeAddonsPromise: Promise<{ EffectComposer: any; RenderPass: any; OutputPass: any } | null> | null = null;
 
-const sharedRenderers: Partial<Record<Vfx3dSurface, { renderer: any; width: number; height: number }>> = {};
+const RADIAL_FEATHER_EFFECT_IDS = new Set<string>([
+  'interactive-ground-fog',
+  'ground-fog',
+  'smoke-column',
+  'painterly-grass',
+  'burning-ground',
+  'frost-field',
+  'black-hole',
+  'rainbow-black-hole',
+  'thunderstorm',
+  'impact-frame',
+  'impact-frame-2',
+]);
+
+interface SharedVfxRendererEntry {
+  renderer: any;
+  width: number;
+  height: number;
+  compositeRT: any;
+  postScene: any;
+  postCamera: any;
+  postQuad: any;
+  postMaterial: any;
+}
+
+const sharedRenderers: Partial<Record<Vfx3dSurface, SharedVfxRendererEntry>> = {};
 
 function clamp(v: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, v));
@@ -88,14 +113,31 @@ async function loadThreePostprocessing(): Promise<{ EffectComposer: any; RenderP
   return threeAddonsPromise;
 }
 
-function getOrCreateRenderer(THREE: any, surface: Vfx3dSurface, width: number, height: number): any | null {
+function disposeSharedRendererEntry(entry: SharedVfxRendererEntry) {
+  try {
+    entry.compositeRT?.dispose?.();
+    entry.postQuad?.geometry?.dispose?.();
+    entry.postMaterial?.dispose?.();
+    entry.renderer?.dispose?.();
+  } catch {
+    // ignore cleanup errors
+  }
+}
+
+function getOrCreateRendererEntry(
+  THREE: any,
+  surface: Vfx3dSurface,
+  width: number,
+  height: number
+): SharedVfxRendererEntry | null {
   if (typeof document === 'undefined') return null;
-  const dpr = surface === 'preview' ? Math.min(2, window.devicePixelRatio || 1) : 1;
-  const maxDim = surface === 'export' ? 1080 : surface === 'thumb' ? 240 : 960;
-  const minDim = surface === 'export' ? 720 : surface === 'thumb' ? 180 : 680;
-  const side = Math.max(minDim, Math.min(maxDim, Math.round(Math.min(width, height) * dpr)));
-  const safeW = side;
-  const safeH = side;
+  const safeAspect = clamp(width / Math.max(1, height), 0.35, 3.0);
+  const dpr = surface === 'preview' ? Math.min(1.5, window.devicePixelRatio || 1) : 1;
+  const maxDim = surface === 'export' ? 1280 : surface === 'thumb' ? 220 : 960;
+  const minDim = surface === 'export' ? 480 : surface === 'thumb' ? 180 : 420;
+  const targetMax = Math.max(minDim, Math.min(maxDim, Math.round(Math.max(width, height) * dpr)));
+  const safeW = safeAspect >= 1 ? targetMax : Math.max(200, Math.round(targetMax * safeAspect));
+  const safeH = safeAspect >= 1 ? Math.max(200, Math.round(targetMax / safeAspect)) : targetMax;
 
   const existing = sharedRenderers[surface];
   if (existing?.renderer) {
@@ -103,16 +145,13 @@ function getOrCreateRenderer(THREE: any, surface: Vfx3dSurface, width: number, h
     if (gl && !gl.isContextLost?.()) {
       if (existing.width !== safeW || existing.height !== safeH) {
         existing.renderer.setSize(safeW, safeH, false);
+        existing.compositeRT?.setSize?.(safeW, safeH);
         existing.width = safeW;
         existing.height = safeH;
       }
-      return existing.renderer;
+      return existing;
     }
-    try {
-      existing.renderer.dispose?.();
-    } catch {
-      // ignore
-    }
+    disposeSharedRendererEntry(existing);
     delete sharedRenderers[surface];
   }
 
@@ -124,7 +163,7 @@ function getOrCreateRenderer(THREE: any, surface: Vfx3dSurface, width: number, h
       canvas,
       alpha: true,
       antialias: surface !== 'thumb',
-      premultipliedAlpha: true,
+      premultipliedAlpha: false,
       preserveDrawingBuffer: true,
       powerPreference: 'high-performance',
     });
@@ -133,8 +172,78 @@ function getOrCreateRenderer(THREE: any, surface: Vfx3dSurface, width: number, h
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.NoToneMapping;
     renderer.setClearColor(0x000000, 0);
-    sharedRenderers[surface] = { renderer, width: safeW, height: safeH };
-    return renderer;
+
+    const hasFloat = Boolean(renderer.extensions?.has?.('EXT_color_buffer_float'));
+    const compositeRT = new THREE.WebGLRenderTarget(safeW, safeH, {
+      minFilter: THREE.LinearFilter,
+      magFilter: THREE.LinearFilter,
+      format: THREE.RGBAFormat,
+      type: hasFloat ? THREE.HalfFloatType : THREE.UnsignedByteType,
+      depthBuffer: true,
+      stencilBuffer: false,
+    });
+    compositeRT.texture.colorSpace = THREE.LinearSRGBColorSpace;
+
+    const postScene = new THREE.Scene();
+    const postCamera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+    const postMaterial = new THREE.ShaderMaterial({
+      uniforms: {
+        tSrc: { value: compositeRT.texture },
+        uUnblacken: { value: 0.0 },
+        uRadialFeather: { value: 0.0 },
+      },
+      vertexShader: `
+        varying vec2 vUv;
+        void main() {
+          vUv = uv;
+          gl_Position = vec4(position.xy, 0.0, 1.0);
+        }
+      `,
+      fragmentShader: `
+        varying vec2 vUv;
+        uniform sampler2D tSrc;
+        uniform float uUnblacken;
+        uniform float uRadialFeather;
+        void main() {
+          vec4 s = texture2D(tSrc, vUv);
+          float lum = max(s.r, max(s.g, s.b));
+          float edgeX = smoothstep(0.0, 0.045, min(vUv.x, 1.0 - vUv.x));
+          float edgeY = smoothstep(0.0, 0.045, min(vUv.y, 1.0 - vUv.y));
+          float rectEdge = edgeX * edgeY;
+          float radDist = length((vUv - 0.5) * 2.0);
+          float radMask = 1.0 - smoothstep(0.68, 0.99, radDist);
+          float edgeMask = mix(rectEdge, rectEdge * radMask, uRadialFeather);
+          float unblackAlpha = smoothstep(0.012, 0.18, lum);
+          float additiveRescue = smoothstep(0.006, 0.14, lum);
+          float rawAlpha = mix(max(s.a, additiveRescue), unblackAlpha, uUnblacken);
+          float outA = clamp(max(rawAlpha * edgeMask, min(1.0, lum * edgeMask)), 0.0, 1.0);
+          vec3 straightRgb = outA > 0.0015 ? clamp(s.rgb / max(outA, 0.0015), 0.0, 1.0) : vec3(0.0);
+          gl_FragColor = vec4(straightRgb, outA);
+          #include <colorspace_fragment>
+        }
+      `,
+      transparent: true,
+      depthTest: false,
+      depthWrite: false,
+      toneMapped: false,
+      blending: THREE.NoBlending,
+    });
+    const postQuad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), postMaterial);
+    postQuad.frustumCulled = false;
+    postScene.add(postQuad);
+
+    const entry: SharedVfxRendererEntry = {
+      renderer,
+      width: safeW,
+      height: safeH,
+      compositeRT,
+      postScene,
+      postCamera,
+      postQuad,
+      postMaterial,
+    };
+    sharedRenderers[surface] = entry;
+    return entry;
   } catch {
     return null;
   }
@@ -210,8 +319,9 @@ async function createOrRefreshInstance(
   const mod = await loadVfx3dModule(cfg.effectId);
   if (!THREE || !mod || typeof mod.default !== 'function') return null;
 
-  const renderer = getOrCreateRenderer(THREE, surface, renderW, renderH);
-  if (!renderer) return null;
+  const rendererEntry = getOrCreateRendererEntry(THREE, surface, renderW, renderH);
+  const renderer = rendererEntry?.renderer;
+  if (!renderer || !rendererEntry) return null;
 
   if (existing) {
     instanceCache.delete(key);
@@ -220,9 +330,9 @@ async function createOrRefreshInstance(
 
   const catalogMeta = getVfx3dCatalogItem(cfg.effectId);
   const scene = new THREE.Scene();
-  const aspect = Math.max(0.25, renderW / Math.max(1, renderH));
+  const aspect = Math.max(0.25, rendererEntry.width / Math.max(1, rendererEntry.height));
   const camera = new THREE.PerspectiveCamera(45, aspect, 0.1, 200);
-  camera.position.set(0, 3.2, clamp(cfg.cameraDistance ?? 10, 4, 24));
+  camera.position.set(0, 3.4, clamp(cfg.cameraDistance ?? 12, 4, 24));
   camera.lookAt(0, 0.6, 0);
 
   const ambient = new THREE.AmbientLight(0xffffff, 1.15);
@@ -271,21 +381,30 @@ async function createOrRefreshInstance(
     const pp = await loadThreePostprocessing();
     if (pp && typeof fx?.setSize === 'function') {
       try {
-        // Subtle radial burst geometry so post-process impact frames have visual ink contrast
-        const ringGeo = new THREE.TorusGeometry(2.1, 0.16, 12, 48);
-        const ringMat = new THREE.MeshBasicMaterial({
+        // Lightweight radial anime starburst spikes so Impact Frame produces sharp speed-streaks instead of a solid circle/box
+        const burstGroup = new THREE.Group();
+        const spikeGeo = new THREE.ConeGeometry(0.11, 2.9, 4);
+        const spikeMat = new THREE.MeshBasicMaterial({
           color: new THREE.Color(cfg.color || '#ffffff'),
           transparent: true,
-          opacity: 0.9,
+          opacity: 0.92,
         });
-        const ringMesh = new THREE.Mesh(ringGeo, ringMat);
-        ringMesh.position.set(0, 0.5, 0);
-        scene.add(ringMesh);
+        const spikeCount = 16;
+        for (let i = 0; i < spikeCount; i++) {
+          const spike = new THREE.Mesh(spikeGeo, spikeMat);
+          const angle = (i / spikeCount) * Math.PI * 2;
+          const dist = i % 2 === 0 ? 1.85 : 2.35;
+          spike.position.set(Math.cos(angle) * dist, Math.sin(angle) * dist + 0.5, 0);
+          spike.rotation.z = angle - Math.PI / 2;
+          burstGroup.add(spike);
+        }
+        scene.add(burstGroup);
 
         const composer = new pp.EffectComposer(renderer);
+        composer.renderToScreen = false;
+        composer.setSize(rendererEntry.width, rendererEntry.height);
         composer.addPass(new pp.RenderPass(scene, camera));
         composer.addPass(fx);
-        composer.addPass(new pp.OutputPass());
         inst.composer = composer;
         inst.isPostProcess = true;
         fx.trigger?.({ x: 0.5, y: 0.5 });
@@ -348,13 +467,38 @@ function updateInstanceCameraAndWeapon(THREE: any, inst: ActiveVfx3dInstance, cf
   void THREE;
 }
 
+function stepVfx3dInstance(inst: ActiveVfx3dInstance, cfg: Vfx3dConfig, dtSec: number) {
+  const id = inst.effectId;
+  if (id === 'fire-god-sword') {
+    inst.fx?.update?.(dtSec, cfg.loop !== false, inst.camera);
+    return;
+  }
+  if (id === 'flame-magic-bolt') {
+    inst.fx?.update?.(dtSec, inst.camera?.position, cfg.loop !== false);
+    return;
+  }
+  if (
+    id === 'rainbow-black-hole' ||
+    id === 'thunderstorm' ||
+    id === 'celestial-arrow-rain' ||
+    id === 'energy-sword-wave' ||
+    id === 'five-thunder-lances'
+  ) {
+    inst.fx?.update?.(dtSec, inst.camera);
+    return;
+  }
+  inst.fx?.setCamera?.(inst.camera);
+  inst.fx?.update?.(dtSec);
+}
+
 function advanceAndRenderInstance(
   THREE: any,
-  renderer: any,
+  rendererEntry: SharedVfxRendererEntry,
   inst: ActiveVfx3dInstance,
   cfg: Vfx3dConfig,
   targetLocalSec: number
 ): HTMLCanvasElement | null {
+  const renderer = rendererEntry.renderer;
   const safeTarget = Math.max(0, targetLocalSec);
   const speed = clamp(cfg.speed ?? 1, 0.25, 3);
   if (inst.fx?.settings && typeof inst.fx.settings.speed === 'number') {
@@ -374,6 +518,7 @@ function advanceAndRenderInstance(
     inst.simTimeSec = 0;
   }
 
+  const aspect = rendererEntry.width / Math.max(1, rendererEntry.height);
   const deltaTotal = safeTarget - inst.simTimeSec;
   if (deltaTotal > 0.001) {
     const maxSteps = 90;
@@ -384,9 +529,9 @@ function advanceAndRenderInstance(
     while (remaining > 0.0005 && steps < maxSteps) {
       const dt = Math.min(stepSize, remaining);
       inst.simTimeSec += dt;
-      updateInstanceCameraAndWeapon(THREE, inst, cfg, renderer.domElement.width / Math.max(1, renderer.domElement.height));
+      updateInstanceCameraAndWeapon(THREE, inst, cfg, aspect);
       try {
-        inst.fx?.update?.(dt * speed);
+        stepVfx3dInstance(inst, cfg, dt * speed);
         if (inst.fx?.finished && cfg.loop !== false) {
           inst.fx.reset?.();
           if (inst.isPostProcess) inst.fx.trigger?.({ x: 0.5, y: 0.5 });
@@ -398,11 +543,11 @@ function advanceAndRenderInstance(
       steps++;
     }
   } else {
-    updateInstanceCameraAndWeapon(THREE, inst, cfg, renderer.domElement.width / Math.max(1, renderer.domElement.height));
+    updateInstanceCameraAndWeapon(THREE, inst, cfg, aspect);
     // Ensure initial frame at t=0 evaluates materials cleanly
     if (inst.simTimeSec === 0) {
       try {
-        inst.fx?.update?.(1 / 60);
+        stepVfx3dInstance(inst, cfg, 1 / 60);
       } catch {
         // ignore
       }
@@ -410,18 +555,56 @@ function advanceAndRenderInstance(
     }
   }
 
-  renderer.setClearColor(0x000000, 0);
-  renderer.clear();
+  const hasRenderHook = typeof inst.fx?.render === 'function';
+  const catalogMeta = getVfx3dCatalogItem(inst.effectId);
+  const needsUnblacken =
+    Boolean(inst.isPostProcess) ||
+    hasRenderHook ||
+    Boolean(catalogMeta?.requiredRenderHook) ||
+    inst.effectId === 'black-hole';
+  const needsRadialFeather = RADIAL_FEATHER_EFFECT_IDS.has(inst.effectId);
 
   try {
     if (inst.isPostProcess && inst.composer) {
+      inst.composer.renderToScreen = false;
+      inst.composer.setSize(rendererEntry.width, rendererEntry.height);
       inst.composer.render();
-    } else if (typeof inst.fx?.render === 'function') {
-      inst.fx.render(renderer, inst.scene, inst.camera);
+      const postTex = inst.composer.readBuffer?.texture;
+      if (!postTex) return null;
+      renderer.setRenderTarget(null);
+      renderer.setViewport(0, 0, rendererEntry.width, rendererEntry.height);
+      renderer.setScissorTest(false);
+      renderer.setClearColor(0x000000, 0);
+      renderer.clear(true, true, true);
+      rendererEntry.postMaterial.uniforms.tSrc.value = postTex;
+      rendererEntry.postMaterial.uniforms.uUnblacken.value = 1.0;
+      rendererEntry.postMaterial.uniforms.uRadialFeather.value = 1.0;
+      renderer.render(rendererEntry.postScene, rendererEntry.postCamera);
     } else {
-      renderer.render(inst.scene, inst.camera);
+      renderer.setRenderTarget(rendererEntry.compositeRT);
+      renderer.setViewport(0, 0, rendererEntry.width, rendererEntry.height);
+      renderer.setScissorTest(false);
+      renderer.setClearColor(0x000000, 0);
+      renderer.clear(true, true, true);
+
+      if (hasRenderHook) {
+        inst.fx.render(renderer, inst.scene, inst.camera);
+      } else {
+        renderer.render(inst.scene, inst.camera);
+      }
+
+      renderer.setRenderTarget(null);
+      renderer.setViewport(0, 0, rendererEntry.width, rendererEntry.height);
+      renderer.setScissorTest(false);
+      renderer.setClearColor(0x000000, 0);
+      renderer.clear(true, true, true);
+      rendererEntry.postMaterial.uniforms.tSrc.value = rendererEntry.compositeRT.texture;
+      rendererEntry.postMaterial.uniforms.uUnblacken.value = needsUnblacken ? 1.0 : 0.0;
+      rendererEntry.postMaterial.uniforms.uRadialFeather.value = needsRadialFeather ? 1.0 : 0.0;
+      renderer.render(rendererEntry.postScene, rendererEntry.postCamera);
     }
   } catch {
+    renderer.setRenderTarget(null);
     return null;
   }
 
@@ -457,15 +640,14 @@ export function computeVfx3dCanvasLayout(
   const dpiScale = canvasH / 1080;
   const posX = override?.posX ?? clip.posX ?? 0;
   const posY = override?.posY ?? clip.posY ?? 0;
-  const scalePct = override?.scale ?? clip.scale ?? 82;
+  const scalePct = override?.scale ?? clip.scale ?? 100;
   const rotation = override?.rotation ?? clip.rotation ?? 0;
   const cx = canvasW / 2 + posX * dpiScale;
   const cy = canvasH / 2 + posY * dpiScale;
   const overlayScale = clamp(scalePct / 100, 0.15, 4);
-  const isFullScreenFx = cfg.category === 'screen';
-  const baseSquare = Math.min(canvasW, canvasH) * 0.92;
-  const drawW = (isFullScreenFx ? canvasW : baseSquare) * overlayScale;
-  const drawH = (isFullScreenFx ? canvasH : baseSquare) * overlayScale;
+  const drawW = canvasW * overlayScale;
+  const drawH = canvasH * overlayScale;
+  const handleSpan = Math.min(canvasW, canvasH) * 0.56 * overlayScale;
   const safeW = Math.max(1, canvasW);
   const safeH = Math.max(1, canvasH);
   return {
@@ -473,10 +655,10 @@ export function computeVfx3dCanvasLayout(
     cy,
     drawW,
     drawH,
-    xNorm: (cx - drawW / 2) / safeW,
-    yNorm: (cy - drawH / 2) / safeH,
-    wNorm: drawW / safeW,
-    hNorm: drawH / safeH,
+    xNorm: (cx - handleSpan / 2) / safeW,
+    yNorm: (cy - handleSpan / 2) / safeH,
+    wNorm: handleSpan / safeW,
+    hNorm: handleSpan / safeH,
     posX,
     posY,
     scale: scalePct,
@@ -538,8 +720,7 @@ export function renderVfx3dClipToCanvas2D(
   if (!inst || inst.disposed || inst.configHash !== expectedHash || !inst.ready || !threeCached) {
     if (!pendingInstanceKeys.has(key)) {
       pendingInstanceKeys.add(key);
-      const maxDim = surface === 'export' ? 1080 : surface === 'thumb' ? 240 : 960;
-      createOrRefreshInstance(surface, clip.id, cfg, Math.min(maxDim, canvasW), Math.min(maxDim, canvasH))
+      createOrRefreshInstance(surface, clip.id, cfg, canvasW, canvasH)
         .then((created) => {
           pendingInstanceKeys.delete(key);
           if (created) onAsyncReady?.();
@@ -551,9 +732,6 @@ export function renderVfx3dClipToCanvas2D(
     return false;
   }
 
-  const renderer = sharedRenderers[surface]?.renderer;
-  if (!renderer) return false;
-
   // Synchronous access to already-resolved Three namespace
   const THREE = cachedThreeSync;
   if (!THREE) {
@@ -564,8 +742,11 @@ export function renderVfx3dClipToCanvas2D(
     return false;
   }
 
+  const rendererEntry = getOrCreateRendererEntry(THREE, surface, canvasW, canvasH);
+  if (!rendererEntry) return false;
+
   const localSec = Math.max(0, timelineSec - clip.startTime);
-  const vfxCanvas = advanceAndRenderInstance(THREE, renderer, inst, cfg, localSec);
+  const vfxCanvas = advanceAndRenderInstance(THREE, rendererEntry, inst, cfg, localSec);
   if (!vfxCanvas) return false;
 
   compositeVfxCanvasOnto2D(ctx, vfxCanvas, canvasW, canvasH, clip, cfg, override);
@@ -607,16 +788,14 @@ export async function renderVfx3dClipToCanvas2DAsync(
   if (!THREE) return false;
   cachedThreeSync = THREE;
 
-  const targetW = surface === 'export' ? Math.min(1280, canvasW) : Math.min(720, canvasW);
-  const targetH = surface === 'export' ? Math.min(1280, canvasH) : Math.min(720, canvasH);
-  const renderer = getOrCreateRenderer(THREE, surface, targetW, targetH);
-  if (!renderer) return false;
+  const rendererEntry = getOrCreateRendererEntry(THREE, surface, canvasW, canvasH);
+  if (!rendererEntry) return false;
 
-  const inst = await createOrRefreshInstance(surface, clip.id, cfg, targetW, targetH);
+  const inst = await createOrRefreshInstance(surface, clip.id, cfg, canvasW, canvasH);
   if (!inst) return false;
 
   const localSec = Math.max(0, timelineSec - clip.startTime);
-  const vfxCanvas = advanceAndRenderInstance(THREE, renderer, inst, cfg, localSec);
+  const vfxCanvas = advanceAndRenderInstance(THREE, rendererEntry, inst, cfg, localSec);
   if (!vfxCanvas) return false;
 
   compositeVfxCanvasOnto2D(ctx, vfxCanvas, canvasW, canvasH, clip, cfg);
@@ -631,12 +810,8 @@ export function disposeVfx3dInstancesForSurface(surface: Vfx3dSurface) {
     }
   }
   const entry = sharedRenderers[surface];
-  if (entry?.renderer) {
-    try {
-      entry.renderer.dispose?.();
-    } catch {
-      // ignore
-    }
+  if (entry) {
+    disposeSharedRendererEntry(entry);
     delete sharedRenderers[surface];
   }
 }

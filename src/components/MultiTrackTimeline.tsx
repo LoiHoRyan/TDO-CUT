@@ -3956,16 +3956,16 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
                           Boolean(clip.filterPreset && clip.filterPreset !== 'none') &&
                           !clip.mediaUrl;
                         const bgClass = clip.stickerEmoji
-                          ? 'bg-[#6D28D9]'
+                          ? 'bg-[#154252]'
                           : isFxClip
-                          ? 'bg-[#463F6E]'
+                          ? 'bg-[#1A3348]'
                           : isFilterClip
-                          ? 'bg-[#2B5B6C]'
+                          ? 'bg-[#164454]'
                           : isTextOrSub
-                          ? 'bg-[#7A483B]'
+                          ? 'bg-[#16364A]'
                           : isAudio
-                          ? 'bg-[#1E4D5C]'
-                          : 'bg-[#136F72]';
+                          ? 'bg-[#154A58]'
+                          : 'bg-[#125C64]';
 
                         const diffBorderClass = '';
 
@@ -4329,7 +4329,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
                               {clip.visualEffect && clip.visualEffect !== 'none' && (
                                 <span
                                   title={`Hiệu ứng: ${clip.visualEffect}`}
-                                  className="px-1 py-0.2 bg-[#8B5CF6] text-white font-bold text-[8px] rounded-xs leading-tight shadow"
+                                  className="px-1 py-0.2 bg-[#0E7490] text-white font-bold text-[8px] rounded-xs leading-tight shadow"
                                 >
                                   ✨ {clip.visualEffect}
                                 </span>
@@ -4337,7 +4337,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
                               {clip.filterPreset && clip.filterPreset !== 'none' && (
                                 <span
                                   title={`Bộ lọc: ${clip.filterPreset}`}
-                                  className="px-1 py-0.2 bg-[#F59E0B] text-black font-bold text-[8px] rounded-xs leading-tight shadow"
+                                  className="px-1 py-0.2 bg-[#164E63] text-[#67E8F9] border border-[#00CAE0]/35 font-bold text-[8px] rounded-xs leading-tight shadow"
                                 >
                                   🎨 {clip.filterPreset}
                                 </span>
@@ -4345,7 +4345,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
                               {clip.lutLookId && (
                                 <span
                                   title={`LUT Look: ${clip.lutLookId}`}
-                                  className="px-1 py-0.2 bg-amber-300 text-black font-bold text-[8px] rounded-xs leading-tight shadow"
+                                  className="px-1 py-0.2 bg-[#0F172A] text-[#00CAE0] border border-[#00CAE0]/35 font-bold text-[8px] rounded-xs leading-tight shadow"
                                 >
                                   🎞 {clip.lutLookId}
                                 </span>
@@ -4353,7 +4353,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
                               {clip.audioDucking && (
                                 <span
                                   title="Auto Audio Ducking (Tự giảm nhạc khi có lời thoại)"
-                                  className="px-1 py-0.2 bg-emerald-400 text-black font-bold text-[8px] rounded-xs leading-tight shadow"
+                                  className="px-1 py-0.2 bg-[#0D9488] text-white font-bold text-[8px] rounded-xs leading-tight shadow"
                                 >
                                   📉 Duck
                                 </span>

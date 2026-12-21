@@ -12,6 +12,8 @@ import {
   serializeProjectBackup,
   syncLocalProjectsToPostgres,
   prepareProjectForPostgresUpload,
+  deduplicateAccountProjects,
+  isTrivialEmptyProjectStub,
   resetPostgresAvailability,
   setProjectDbAuthUser,
   type StoredProject,
@@ -284,4 +286,59 @@ test('prepareProjectForPostgresUpload keeps compact projects intact and strips o
   assert.ok(compactedJson.length < 100_000, `Expected compacted JSON < 100KB, got ${compactedJson.length}`);
   assert.equal((compacted.clips[0] as any).mediaStorageKey, 'media_clip_heavy');
   assert.equal((compacted.clips[0] as any).metadata.byteSize, 5_000_000);
+});
+
+test('deduplicateAccountProjects prunes redundant empty stubs and renames real cross-device collisions cleanly', () => {
+  const realClip = createDefaultClip({
+    id: 'clip_real_1',
+    name: 'video.mp4',
+    trackIndex: 0,
+    startTime: 0,
+    duration: 10,
+  });
+
+  const pcProj: StoredProject = {
+    id: 'proj_pc_1',
+    name: 'Dự án 1',
+    createdAt: '2026-12-20T01:00:00.000Z',
+    updatedAt: '2026-12-20T02:00:00.000Z',
+    aspectRatio: '9:16',
+    durationSec: 10,
+    clips: [realClip],
+    version: 2,
+  };
+
+  const mobileEmptyStub: StoredProject = {
+    id: 'proj_mob_empty',
+    name: 'Dự án 1',
+    createdAt: '2026-12-20T03:00:00.000Z',
+    updatedAt: '2026-12-20T03:00:00.000Z',
+    aspectRatio: '16:9',
+    durationSec: 0,
+    clips: [],
+    version: 1,
+  };
+
+  const mobileRealSameName: StoredProject = {
+    id: 'proj_mob_real',
+    name: 'dự án 1',
+    createdAt: '2026-12-20T04:00:00.000Z',
+    updatedAt: '2026-12-20T01:30:00.000Z',
+    aspectRatio: '16:9',
+    durationSec: 6,
+    clips: [{ ...realClip, id: 'clip_mob_1', duration: 6 }],
+    version: 1,
+  };
+
+  assert.equal(isTrivialEmptyProjectStub(mobileEmptyStub), true);
+  assert.equal(isTrivialEmptyProjectStub(pcProj), false);
+
+  const res = deduplicateAccountProjects([pcProj, mobileEmptyStub, mobileRealSameName], 'vi');
+  assert.deepEqual(res.prunedEmptyIds, ['proj_mob_empty']);
+  assert.equal(res.projects.length, 2);
+  assert.equal(res.renamedProjects.length, 1);
+  const keptWinner = res.projects.find((p) => p.id === 'proj_pc_1');
+  const renamedMob = res.projects.find((p) => p.id === 'proj_mob_real');
+  assert.equal(keptWinner?.name, 'Dự án 1');
+  assert.equal(renamedMob?.name, 'dự án 1 (2)');
 });

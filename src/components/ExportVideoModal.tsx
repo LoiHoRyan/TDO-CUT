@@ -96,7 +96,7 @@ import {
   resolveVerticalSubtitleLanes,
 } from '../utils/canvasEffects';
 import { AspectRatioOption } from './VideoPreviewCanvas';
-import { Muxer, ArrayBufferTarget } from 'mp4-muxer';
+import { Muxer, ArrayBufferTarget, FileSystemWritableFileStreamTarget } from 'mp4-muxer';
 import { createFile, DataStream } from 'mp4box';
 
 /**
@@ -1197,7 +1197,7 @@ async function detectSupportedAudioEncoderConfig(): Promise<SupportedAudioEncode
  */
 async function encodeAudioBufferToMuxer(
   audioBuffer: AudioBuffer,
-  muxer: Muxer<ArrayBufferTarget>,
+  muxer: Muxer<any>,
   abortSignal: React.MutableRefObject<boolean>,
   activeAudioEncoderRef?: React.MutableRefObject<AudioEncoder | null>,
   supportedConfig?: SupportedAudioEncoderConfig | null
@@ -2251,6 +2251,7 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
   const saveFileHandleRef = useRef<any>(null);
   const [pickedSaveFileName, setPickedSaveFileName] = useState<string | null>(null);
   const [saveDestinationNotice, setSaveDestinationNotice] = useState<string | null>(null);
+  const [directDiskStream, setDirectDiskStream] = useState<boolean>(false);
 
   // Sync default project name when projectName prop or language changes
   useEffect(() => {
@@ -2926,8 +2927,8 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
     }
   };
 
-  const handlePickSaveFileLocation = async () => {
-    if (!supportsFileSystemSavePicker) return;
+  const handlePickSaveFileLocation = async (): Promise<boolean> => {
+    if (!supportsFileSystemSavePicker) return false;
     const ext = !exportVideoChecked && exportAudioChecked
       ? resolvedAudioSpec.extension
       : format === 'gif'
@@ -2964,11 +2965,15 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
       });
       saveFileHandleRef.current = handle;
       setPickedSaveFileName(handle?.name || suggestedName);
+      if (ext === 'mp4' || ext === 'mov') {
+        setDirectDiskStream(true);
+      }
       setSaveDestinationNotice(
         isEn
-          ? `Ready to save directly to "${handle?.name || suggestedName}".`
-          : `Sẵn sàng lưu trực tiếp vào tệp "${handle?.name || suggestedName}".`
+          ? `Ready to stream chunks directly to "${handle?.name || suggestedName}" (low RAM).`
+          : `Sẵn sàng ghi từng đoạn thẳng vào tệp "${handle?.name || suggestedName}" (Không ngốn RAM).`
       );
+      return true;
     } catch (err) {
       if ((err as { name?: string })?.name !== 'AbortError') {
         setSaveDestinationNotice(
@@ -2977,6 +2982,7 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
             : 'Không mở được hộp thoại lưu tệp — sẽ tải vào thư mục Downloads.'
         );
       }
+      return false;
     }
   };
 
@@ -3026,6 +3032,23 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
 
     abortExportRef.current = false;
     setCancelNotice(null);
+
+    const wantsSingleDirectMp4 =
+      !isMobile &&
+      exportVideoChecked &&
+      (format === 'mp4' || format === 'mov') &&
+      Math.max(1, Math.min(50, batchVariantCount)) === 1;
+    if (wantsSingleDirectMp4 && directDiskStream && supportsFileSystemSavePicker && !saveFileHandleRef.current) {
+      const picked = await handlePickSaveFileLocation();
+      if (!picked) {
+        setCancelNotice(
+          isEn
+            ? 'Direct disk export paused because no destination file was chosen.'
+            : 'Đã hủy ghi thẳng ổ cứng do bạn chưa chọn tệp đích.'
+        );
+        return;
+      }
+    }
 
     exportStartedAtRef.current = Date.now();
     if (exportCaptionChecked) {
@@ -5010,45 +5033,12 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
                 ? 'av1'
                 : 'avc';
 
-            const muxerTarget = new ArrayBufferTarget();
-            const muxer = new Muxer({
-              target: muxerTarget,
-              video: {
-                codec: muxerVideoCodec,
-                width: activeEncodeW,
-                height: activeEncodeH,
-                frameRate: activeEncodeFps,
-              },
-              audio:
-                supportedAudioConfig !== null && renderedAudioBuffer
-                  ? {
-                      codec: supportedAudioConfig.muxerCodec,
-                      numberOfChannels: 2,
-                      sampleRate: renderedAudioBuffer.sampleRate,
-                    }
-                  : undefined,
-              fastStart: 'in-memory',
-              firstTimestampBehavior: 'offset',
-            });
-
-            if (supportedAudioConfig !== null && renderedAudioBuffer) {
-              await encodeAudioBufferToMuxer(
-                renderedAudioBuffer,
-                muxer,
-                abortExportRef,
-                activeAudioEncoderRef,
-                supportedAudioConfig
-              );
-            }
-
-            if (abortExportRef.current) break;
-            setProgress(25);
-
             let videoEncoderError: Error | null = null;
+            let muxerRef: Muxer<any> | null = null;
             const videoEncoder = new VideoEncoder({
               output: (chunk, meta) => {
                 try {
-                  muxer.addVideoChunk(chunk, meta);
+                  muxerRef?.addVideoChunk(chunk, meta);
                 } catch (e) {
                   console.error('[WebCodecs Muxer] addVideoChunk error:', e);
                 }
@@ -5069,6 +5059,76 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
               activeVideoEncoderRef.current = null;
               continue;
             }
+
+            // Use FileSystemWritableFileStreamTarget on Chrome/Edge whenever a disk file handle is active
+            // to stream encoded chunks straight to disk instead of accumulating in RAM.
+            let diskWritableStream: FileSystemWritableFileStream | null = null;
+            let streamTarget: FileSystemWritableFileStreamTarget | null = null;
+            let arrayTarget: ArrayBufferTarget | null = null;
+
+            const canUseDiskTarget =
+              !isMobile && totalVariants === 1 && vIdx === 1 && Boolean(saveFileHandleRef.current);
+            if (canUseDiskTarget) {
+              try {
+                diskWritableStream = await saveFileHandleRef.current.createWritable();
+                if (diskWritableStream) {
+                  streamTarget = new FileSystemWritableFileStreamTarget(diskWritableStream, {
+                    chunkSize: 8 * 1024 * 1024,
+                  });
+                }
+              } catch (fsErr) {
+                console.warn('[FileSystemWritableFileStreamTarget] Fallback to ArrayBufferTarget:', fsErr);
+                diskWritableStream = null;
+                streamTarget = null;
+              }
+            }
+
+            if (!streamTarget) {
+              arrayTarget = new ArrayBufferTarget();
+            }
+
+            const muxer = new Muxer({
+              target: streamTarget || arrayTarget!,
+              video: {
+                codec: muxerVideoCodec,
+                width: activeEncodeW,
+                height: activeEncodeH,
+                frameRate: activeEncodeFps,
+              },
+              audio:
+                supportedAudioConfig !== null && renderedAudioBuffer
+                  ? {
+                      codec: supportedAudioConfig.muxerCodec,
+                      numberOfChannels: 2,
+                      sampleRate: renderedAudioBuffer.sampleRate,
+                    }
+                  : undefined,
+              fastStart: streamTarget ? false : 'in-memory',
+              firstTimestampBehavior: 'offset',
+            });
+            muxerRef = muxer;
+
+            if (supportedAudioConfig !== null && renderedAudioBuffer) {
+              await encodeAudioBufferToMuxer(
+                renderedAudioBuffer,
+                muxer,
+                abortExportRef,
+                activeAudioEncoderRef,
+                supportedAudioConfig
+              );
+            }
+
+            if (abortExportRef.current) {
+              if (diskWritableStream) {
+                await diskWritableStream.abort().catch(() => {});
+              }
+              try {
+                if (videoEncoder.state !== 'closed') videoEncoder.close();
+              } catch {}
+              activeVideoEncoderRef.current = null;
+              break;
+            }
+            setProgress(25);
 
             // Deterministic frame-by-frame loop: frameIdx = 0 .. encodeTotalFrames - 1
             for (let frameIdx = 0; frameIdx < encodeTotalFrames; frameIdx++) {
@@ -5202,49 +5262,96 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
             activeVideoEncoderRef.current = null;
           }
 
-          if (abortExportRef.current) break;
+          if (abortExportRef.current) {
+            if (diskWritableStream) {
+              await diskWritableStream.abort().catch(() => {});
+            }
+            break;
+          }
           if (videoEncoderError) {
+            if (diskWritableStream) {
+              await diskWritableStream.abort().catch(() => {});
+            }
             rewindPreloadedVideos();
             continue;
           }
 
           muxer.finalize();
 
-          const mp4Blob = new Blob([muxerTarget.buffer], { type: 'video/mp4' });
-          if (mp4Blob.size < 1024) {
-            rewindPreloadedVideos();
-            continue;
-          }
-          const url = URL.createObjectURL(mp4Blob);
-          activeObjectUrlsRef.current.add(url);
-
           const suffix = totalVariants > 1 ? `_Var${String(vIdx).padStart(2, '0')}` : '';
           const ext = format === 'mov' ? 'mov' : 'mp4';
-          const outName = `${safeFileBaseTitle}${suffix}_${resolution}_${activeEncodeFps}fps.${ext}`;
-          const actualMb = Math.max(0.05, mp4Blob.size / (1024 * 1024)).toFixed(2);
-          const actualMbps = (
-            (mp4Blob.size * 8) /
-            Math.max(0.5, fullTimelineSec) /
-            1_000_000
-          ).toFixed(1);
+          const outName =
+            streamTarget && pickedSaveFileName
+              ? pickedSaveFileName
+              : `${safeFileBaseTitle}${suffix}_${resolution}_${activeEncodeFps}fps.${ext}`;
 
-          generatedList.push({
-            name: outName,
-            url,
-            qualitySummary: `${activeEncodeW}×${activeEncodeH} · ${activeEncodeFps} FPS · ${actualMbps} Mbps · ${fullTimelineSec.toFixed(1)}s · ${actualMb} MB`,
-          });
-          webCodecsVariantDone = true;
-
-          // Rewind preloaded videos for next variant
-          rewindPreloadedVideos();
-
-          if (!isMobile) {
-            await saveExportedBlobToDestination(
-              mp4Blob,
-              url,
-              outName,
-              totalVariants === 1 && vIdx === 1
+          if (streamTarget && diskWritableStream) {
+            await diskWritableStream.close();
+            const writtenFile = await saveFileHandleRef.current?.getFile?.().catch(() => null);
+            const writtenBytes = Number(writtenFile?.size || 0);
+            if (writtenBytes > 0 && writtenBytes < 1024) {
+              rewindPreloadedVideos();
+              continue;
+            }
+            const previewUrl =
+              writtenFile && writtenBytes > 0 && writtenBytes <= 350 * 1024 * 1024
+                ? URL.createObjectURL(writtenFile)
+                : '';
+            if (previewUrl) activeObjectUrlsRef.current.add(previewUrl);
+            const actualMb =
+              writtenBytes > 0
+                ? Math.max(0.05, writtenBytes / (1024 * 1024)).toFixed(2)
+                : estimatedSizeMb;
+            const actualMbps =
+              writtenBytes > 0
+                ? ((writtenBytes * 8) / Math.max(0.5, fullTimelineSec) / 1_000_000).toFixed(1)
+                : ((effectiveTargetBps / 1_000_000)).toFixed(1);
+            generatedList.push({
+              name: outName,
+              url: previewUrl,
+              qualitySummary: `${activeEncodeW}×${activeEncodeH} · ${activeEncodeFps} FPS · ${actualMbps} Mbps · ${fullTimelineSec.toFixed(1)}s · ${actualMb} MB · Disk Stream`,
+            });
+            setSaveDestinationNotice(
+              isEn
+                ? `Streamed directly to disk "${outName}" via FileSystemWritableFileStreamTarget (low RAM).`
+                : `Đã ghi từng đoạn thẳng ra ổ cứng "${outName}" (Tiết kiệm RAM).`
             );
+            webCodecsVariantDone = true;
+            rewindPreloadedVideos();
+          } else {
+            const mp4Blob = new Blob([arrayTarget!.buffer], { type: 'video/mp4' });
+            if (mp4Blob.size < 1024) {
+              rewindPreloadedVideos();
+              continue;
+            }
+            const url = URL.createObjectURL(mp4Blob);
+            activeObjectUrlsRef.current.add(url);
+
+            const actualMb = Math.max(0.05, mp4Blob.size / (1024 * 1024)).toFixed(2);
+            const actualMbps = (
+              (mp4Blob.size * 8) /
+              Math.max(0.5, fullTimelineSec) /
+              1_000_000
+            ).toFixed(1);
+
+            generatedList.push({
+              name: outName,
+              url,
+              qualitySummary: `${activeEncodeW}×${activeEncodeH} · ${activeEncodeFps} FPS · ${actualMbps} Mbps · ${fullTimelineSec.toFixed(1)}s · ${actualMb} MB`,
+            });
+            webCodecsVariantDone = true;
+
+            // Rewind preloaded videos for next variant
+            rewindPreloadedVideos();
+
+            if (!isMobile) {
+              await saveExportedBlobToDestination(
+                mp4Blob,
+                url,
+                outName,
+                totalVariants === 1 && vIdx === 1
+              );
+            }
           }
           } // end candidateEncoderConfigs loop
         }
@@ -6548,13 +6655,34 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
                       </button>
                     )}
                   </div>
+                  {supportsFileSystemSavePicker && (format === 'mp4' || format === 'mov') && batchVariantCount === 1 && (
+                    <label className="flex items-center gap-2 pt-1 text-[11px] text-[#E4E4E7] cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={directDiskStream || Boolean(pickedSaveFileName)}
+                        onChange={(e) => {
+                          const checked = e.target.checked;
+                          setDirectDiskStream(checked);
+                          if (!checked && saveFileHandleRef.current) {
+                            handleClearPickedSaveFile();
+                          }
+                        }}
+                        className="accent-[#00CAE0]"
+                      />
+                      <span>
+                        {isEn
+                          ? 'Stream directly to disk (Low RAM for heavy/1GB+ exports)'
+                          : 'Ghi từng đoạn thẳng ra ổ cứng (Không ngốn RAM cho video nặng)'}
+                      </span>
+                    </label>
+                  )}
                   <p className="text-[10px] text-[#9CA3AF] leading-snug">
                     {saveDestinationNotice
                       ? saveDestinationNotice
                       : supportsFileSystemSavePicker
                       ? isEn
-                        ? 'Use "Choose File..." to write directly via File System Access API, or export straight to your browser Downloads folder.'
-                        : 'Bấm "Chọn nơi lưu..." để ghi trực tiếp qua File System Access API, hoặc xuất thẳng vào thư mục Downloads của trình duyệt.'
+                        ? 'Use "Choose File..." or enable direct disk streaming to write chunks via FileSystemWritableFileStreamTarget without filling RAM.'
+                        : 'Bấm "Chọn nơi lưu..." hoặc bật ghi thẳng ổ cứng để ghi trực tiếp từng chunk, tránh tràn RAM khi xuất file nặng.'
                       : isEn
                       ? 'Files save to your browser Downloads folder (File System Access API picker is not supported in this browser).'
                       : 'Tệp sẽ được lưu vào thư mục Downloads của trình duyệt (trình duyệt này chưa hỗ trợ File System Access API).'}
@@ -7099,13 +7227,21 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
                       {exportedFiles[0].qualitySummary}
                     </span>
                   </div>
-                  <video
-                    src={exportedFiles[0].url}
-                    controls
-                    preload="auto"
-                    playsInline
-                    className="w-full max-h-36 rounded bg-black object-contain"
-                  />
+                  {exportedFiles[0].url ? (
+                    <video
+                      src={exportedFiles[0].url}
+                      controls
+                      preload="auto"
+                      playsInline
+                      className="w-full max-h-36 rounded bg-black object-contain"
+                    />
+                  ) : (
+                    <div className="p-2.5 rounded bg-[#0E131B] border border-[#00CAE0]/25 text-[11px] text-[#CBD5E1]">
+                      {isEn
+                        ? 'Large file was streamed directly to disk — open the saved file on your computer to play.'
+                        : 'Tệp dung lượng lớn đã được ghi thẳng ra ổ cứng (không nạp lại RAM) — hãy mở trực tiếp tệp đã lưu trên máy để xem.'}
+                    </div>
+                  )}
                 </div>
                 <div className="max-h-24 overflow-y-auto space-y-1.5">
                   {exportedFiles.map((item, idx) => (
@@ -7117,13 +7253,19 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
                         <CheckCircle2 className="w-3.5 h-3.5 text-[#00CAE0] shrink-0" />
                         <span className="truncate text-white font-mono text-[11px]">{item.name}</span>
                       </div>
-                      <a
-                        href={item.url}
-                        download={item.name}
-                        className="px-2.5 py-1 bg-[#00CAE0] text-[#090D12] font-semibold rounded whitespace-nowrap shrink-0"
-                      >
-                        {isEn ? 'Download' : 'Tải lại'}
-                      </a>
+                      {item.url ? (
+                        <a
+                          href={item.url}
+                          download={item.name}
+                          className="px-2.5 py-1 bg-[#00CAE0] text-[#090D12] font-semibold rounded whitespace-nowrap shrink-0"
+                        >
+                          {isEn ? 'Download' : 'Tải lại'}
+                        </a>
+                      ) : (
+                        <span className="px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-400 text-[10px] font-bold whitespace-nowrap shrink-0">
+                          {isEn ? 'Saved on Disk' : 'Đã ghi ổ cứng'}
+                        </span>
+                      )}
                     </div>
                   ))}
                 </div>

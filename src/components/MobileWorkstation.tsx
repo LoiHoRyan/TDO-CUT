@@ -2265,9 +2265,9 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
         </div>
       )}
 
-      {/* 1. TOP MOBILE HEADER BAR (CapCut Mobile style) */}
+      {/* 1. TOP MOBILE HEADER BAR (CapCut Mobile style, zero horizontal clipping on 360px+) */}
       <header
-        className={`flex items-center justify-between gap-1 px-2 sm:px-3 pt-[env(safe-area-inset-top)] min-h-11 shrink-0 border-b z-40 min-w-0 ${
+        className={`flex items-center justify-between gap-1 px-1.5 sm:px-3 pt-[env(safe-area-inset-top)] min-h-11 shrink-0 border-b z-40 min-w-0 ${
           isLight ? 'bg-white border-[#E2E8F0]' : 'bg-[#14151B] border-[#22242D]'
         }`}
       >
@@ -2284,7 +2284,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
         </button>
 
         {/* Right side group: [AI Studio] [Ratio Pill] [Theme Sun/Moon] [1080P ▾] [Xuất / Export] */}
-        <div className="flex items-center gap-1 sm:gap-1.5 min-w-0 shrink-0">
+        <div className="flex items-center gap-1 sm:gap-1.5 min-w-0 overflow-x-auto no-scrollbar py-0.5">
           {onOpenAiDirector && (
             <button
               type="button"
@@ -3264,7 +3264,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                     setActiveDrawer('text');
                   }}
                   title="Mở thư viện văn bản"
-                  className="w-7 h-7 rounded-lg border border-[#F97316]/40 bg-[#F97316]/15 flex items-center justify-center text-[#FB923C] hover:bg-[#F97316]/30 cursor-pointer active:scale-95 transition-all shadow-xs"
+                  className="w-7 h-7 rounded-lg border border-[#00CAE0]/40 bg-[#00CAE0]/12 flex items-center justify-center text-[#00CAE0] hover:bg-[#00CAE0]/25 cursor-pointer active:scale-95 transition-all shadow-xs"
                 >
                   <Type className="w-3.5 h-3.5" />
                 </button>
@@ -3313,12 +3313,12 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                         data-clip-item="true"
                         className={`absolute h-7 rounded-[3px] border px-1.5 flex items-center gap-1.5 text-[9px] font-semibold truncate cursor-grab active:cursor-grabbing shadow-xs select-none ${
                           activeLongPressClipId === clip.id
-                            ? 'scale-[1.02] ring-2 ring-[#00CAE0] shadow-xl shadow-cyan-500/40 z-30 bg-[#F97316] text-white transition-none'
+                            ? 'scale-[1.02] ring-2 ring-[#00CAE0] shadow-xl shadow-cyan-500/40 z-30 bg-[#0E7490] text-white transition-none'
                             : isSelected
-                            ? 'bg-[#F97316] text-white border-2 border-white ring-2 ring-[#F97316]/50 z-10 transition-transform duration-150'
+                            ? 'bg-[#0891B2] text-white border-2 border-white ring-2 ring-[#00CAE0]/50 z-10 transition-transform duration-150'
                             : isLight
-                            ? 'bg-[#F97316]/15 text-[#C2410C] border-[#EA580C] transition-transform duration-150'
-                            : 'bg-[#C2410C]/25 text-[#FB923C] border-[#F97316] transition-transform duration-150'
+                            ? 'bg-[#E0F2FE] text-[#0C4A6E] border-[#0284C7]/60 transition-transform duration-150'
+                            : 'bg-[#16364A] text-[#BAE6FD] border-[#0891B2]/80 transition-transform duration-150'
                         }`}
                       >
                         {/* Left Trim Handle for Text */}
@@ -3331,7 +3331,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                             onMouseDown={(e) => handleTextTrimMouseDown(clip, true, e)}
                             onClick={(e) => e.stopPropagation()}
                             title="Kéo mép trái để chỉnh điểm bắt đầu văn bản"
-                            className="absolute left-0 inset-y-0 w-3 bg-white text-black flex items-center justify-center cursor-ew-resize z-20 shadow-md rounded-l-[3px] touch-none select-none active:bg-[#FB923C]"
+                            className="absolute left-0 inset-y-0 w-3 bg-white text-black flex items-center justify-center cursor-ew-resize z-20 shadow-md rounded-l-[3px] touch-none select-none active:bg-[#00CAE0]"
                           >
                             <div className="w-[1px] h-2.5 bg-black/80 pointer-events-none" />
                           </div>
@@ -3350,7 +3350,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                             onMouseDown={(e) => handleTextTrimMouseDown(clip, false, e)}
                             onClick={(e) => e.stopPropagation()}
                             title="Kéo mép phải để kéo dài hoặc thu ngắn thời lượng văn bản"
-                            className="absolute right-0 inset-y-0 w-3 bg-white text-black flex items-center justify-center cursor-ew-resize z-20 shadow-md rounded-r-[3px] touch-none select-none active:bg-[#FB923C]"
+                            className="absolute right-0 inset-y-0 w-3 bg-white text-black flex items-center justify-center cursor-ew-resize z-20 shadow-md rounded-r-[3px] touch-none select-none active:bg-[#00CAE0]"
                           >
                             <div className="w-[1px] h-2.5 bg-black/80 pointer-events-none" />
                           </div>
@@ -3370,9 +3370,9 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                     left: `${halfWidth}px`,
                     width: `${Math.max(160, totalTimelineDuration * pxPerSec)}px`,
                   }}
-                  className="absolute h-7 px-3 rounded-[3px] border border-dashed border-[#F97316]/60 text-[#FB923C] bg-[#EA580C]/10 hover:bg-[#EA580C]/20 flex items-center gap-1.5 text-[9.5px] font-bold cursor-pointer transition-colors shadow-xs"
+                  className="absolute h-7 px-3 rounded-[3px] border border-dashed border-[#00CAE0]/50 text-[#00CAE0] bg-[#00CAE0]/8 hover:bg-[#00CAE0]/15 flex items-center gap-1.5 text-[9.5px] font-bold cursor-pointer transition-colors shadow-xs"
                 >
-                  <Plus className="w-3.5 h-3.5 text-[#FB923C] shrink-0" />
+                  <Plus className="w-3.5 h-3.5 text-[#00CAE0] shrink-0" />
                   <span>{isEn ? 'Add text' : 'Thêm văn bản'}</span>
                 </button>
               )}

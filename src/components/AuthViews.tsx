@@ -226,13 +226,17 @@ export const StudioAuthNavbarControl: React.FC<StudioAuthNavbarControlProps> = (
 
   useEffect(() => {
     if (!menuOpen) return;
-    const handleOutside = (e: MouseEvent) => {
+    const handleOutside = (e: MouseEvent | TouchEvent) => {
       if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
         setMenuOpen(false);
       }
     };
     window.addEventListener('mousedown', handleOutside);
-    return () => window.removeEventListener('mousedown', handleOutside);
+    window.addEventListener('touchstart', handleOutside);
+    return () => {
+      window.removeEventListener('mousedown', handleOutside);
+      window.removeEventListener('touchstart', handleOutside);
+    };
   }, [menuOpen]);
 
   if (isPending && !user) {
@@ -301,114 +305,120 @@ export const StudioAuthNavbarControl: React.FC<StudioAuthNavbarControlProps> = (
       </button>
 
       {menuOpen && (
-        <div
-          role="menu"
-          className={`absolute right-0 mt-1.5 w-60 rounded-xl border shadow-xl z-[120] overflow-hidden ${
-            isLight
-              ? 'bg-white border-[#CBD5E1] text-[#0F172A]'
-              : 'bg-[#161822] border-[#2B2F3E] text-white'
-          }`}
-        >
+        <>
           <div
-            className={`px-3.5 py-2.5 border-b ${
-              isLight ? 'bg-[#F8FAFC] border-[#E2E8F0]' : 'bg-[#11131B] border-[#232735]'
+            onClick={() => setMenuOpen(false)}
+            className="fixed inset-0 z-[190] bg-black/45 backdrop-blur-[1px] sm:hidden"
+          />
+          <div
+            role="menu"
+            className={`fixed inset-x-3 top-14 sm:inset-auto sm:absolute sm:right-0 sm:top-full sm:mt-1.5 w-auto sm:w-64 max-w-[calc(100vw-24px)] max-h-[calc(100dvh-76px)] overflow-y-auto rounded-2xl sm:rounded-xl border shadow-2xl z-[200] ${
+              isLight
+                ? 'bg-white border-[#CBD5E1] text-[#0F172A]'
+                : 'bg-[#161822] border-[#2B2F3E] text-white'
             }`}
           >
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-bold truncate">{user.name || 'Creator'}</span>
-              {user.emailVerified ? (
-                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[9.5px] font-semibold bg-emerald-500/15 text-emerald-500 shrink-0">
-                  <ShieldCheck className="w-3 h-3" />
-                  {isEn ? 'Verified' : 'Đã xác thực'}
-                </span>
-              ) : (
-                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[9.5px] font-semibold bg-amber-500/15 text-amber-500 shrink-0">
-                  {isEn ? 'Unverified' : 'Chưa xác thực'}
-                </span>
-              )}
-            </div>
-            <div className={`text-[11px] truncate mt-0.5 ${isLight ? 'text-[#64748B]' : 'text-[#9CA3AF]'}`}>
-              {user.email}
-            </div>
-          </div>
-
-          <div className="p-1.5 space-y-0.5 text-xs">
-            <button
-              type="button"
-              role="menuitem"
-              onClick={() => {
-                setMenuOpen(false);
-                onOpenAuthView('profile', false);
-              }}
-              className={`w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-left transition-colors cursor-pointer ${
-                isLight ? 'hover:bg-[#F1F5F9]' : 'hover:bg-[#222634]'
+            <div
+              className={`px-3.5 py-3 sm:py-2.5 border-b ${
+                isLight ? 'bg-[#F8FAFC] border-[#E2E8F0]' : 'bg-[#11131B] border-[#232735]'
               }`}
             >
-              <User className="w-3.5 h-3.5 text-[#00CAE0]" />
-              <span>{isEn ? 'Account Profile' : 'Hồ sơ tài khoản'}</span>
-            </button>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-bold truncate">{user.name || 'Creator'}</span>
+                {user.emailVerified ? (
+                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[9.5px] font-semibold bg-emerald-500/15 text-emerald-500 shrink-0">
+                    <ShieldCheck className="w-3 h-3" />
+                    {isEn ? 'Verified' : 'Đã xác thực'}
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[9.5px] font-semibold bg-amber-500/15 text-amber-500 shrink-0">
+                    {isEn ? 'Unverified' : 'Chưa xác thực'}
+                  </span>
+                )}
+              </div>
+              <div className={`text-[11px] break-all mt-0.5 ${isLight ? 'text-[#64748B]' : 'text-[#9CA3AF]'}`}>
+                {user.email}
+              </div>
+            </div>
 
-            <button
-              type="button"
-              role="menuitem"
-              onClick={() => {
-                setMenuOpen(false);
-                onOpenAuthView('profile', true);
-              }}
-              className={`w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-left transition-colors cursor-pointer ${
-                isLight ? 'hover:bg-[#F1F5F9]' : 'hover:bg-[#222634]'
-              }`}
-            >
-              <KeyRound className="w-3.5 h-3.5 text-[#00CAE0]" />
-              <span>{isEn ? 'Change Password' : 'Đổi mật khẩu'}</span>
-            </button>
-
-            {(isAdminOverride !== undefined ? isAdminOverride : isAdminAccountEmail(user.email)) && onOpenAdmin && (
+            <div className="p-2 sm:p-1.5 space-y-1 sm:space-y-0.5 text-xs">
               <button
                 type="button"
                 role="menuitem"
                 onClick={() => {
                   setMenuOpen(false);
-                  onOpenAdmin();
+                  onOpenAuthView('profile', false);
                 }}
-                data-testid="auth-navbar-admin-btn"
-                className={`w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-left font-semibold transition-colors cursor-pointer ${
-                  isLight ? 'hover:bg-[#ECFEFF] text-[#0E7490]' : 'hover:bg-[#00CAE0]/15 text-[#00CAE0]'
+                className={`w-full flex items-center gap-2.5 px-3 py-2.5 sm:px-2.5 sm:py-2 rounded-lg text-left transition-colors cursor-pointer ${
+                  isLight ? 'hover:bg-[#F1F5F9]' : 'hover:bg-[#222634]'
                 }`}
               >
-                <Shield className="w-3.5 h-3.5 text-[#00CAE0]" />
-                <span>{isEn ? 'Admin Console (/admin)' : 'Quản trị hệ thống (/admin)'}</span>
+                <User className="w-4 h-4 sm:w-3.5 sm:h-3.5 text-[#00CAE0] shrink-0" />
+                <span>{isEn ? 'Account Profile' : 'Hồ sơ tài khoản'}</span>
               </button>
-            )}
 
-            <div className={`my-1 border-t ${isLight ? 'border-[#E2E8F0]' : 'border-[#252936]'}`} />
-
-            <button
-              type="button"
-              role="menuitem"
-              disabled={signingOut}
-              onClick={async () => {
-                setSigningOut(true);
-                try {
-                  await onSignOut();
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
                   setMenuOpen(false);
-                } finally {
-                  setSigningOut(false);
-                }
-              }}
-              className={`w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-left font-medium transition-colors cursor-pointer ${
-                isLight ? 'text-rose-600 hover:bg-rose-50' : 'text-rose-400 hover:bg-rose-500/10'
-              }`}
-            >
-              {signingOut ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-              ) : (
-                <LogOut className="w-3.5 h-3.5" />
+                  onOpenAuthView('profile', true);
+                }}
+                className={`w-full flex items-center gap-2.5 px-3 py-2.5 sm:px-2.5 sm:py-2 rounded-lg text-left transition-colors cursor-pointer ${
+                  isLight ? 'hover:bg-[#F1F5F9]' : 'hover:bg-[#222634]'
+                }`}
+              >
+                <KeyRound className="w-4 h-4 sm:w-3.5 sm:h-3.5 text-[#00CAE0] shrink-0" />
+                <span>{isEn ? 'Change Password' : 'Đổi mật khẩu'}</span>
+              </button>
+
+              {(isAdminOverride !== undefined ? isAdminOverride : isAdminAccountEmail(user.email)) && onOpenAdmin && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    onOpenAdmin();
+                  }}
+                  data-testid="auth-navbar-admin-btn"
+                  className={`w-full flex items-center gap-2.5 px-3 py-2.5 sm:px-2.5 sm:py-2 rounded-lg text-left font-semibold transition-colors cursor-pointer ${
+                    isLight ? 'hover:bg-[#ECFEFF] text-[#0E7490]' : 'hover:bg-[#00CAE0]/15 text-[#00CAE0]'
+                  }`}
+                >
+                  <Shield className="w-4 h-4 sm:w-3.5 sm:h-3.5 text-[#00CAE0] shrink-0" />
+                  <span>{isEn ? 'Admin Console (/admin)' : 'Quản trị hệ thống (/admin)'}</span>
+                </button>
               )}
-              <span>{isEn ? 'Sign Out' : 'Đăng xuất'}</span>
-            </button>
+
+              <div className={`my-1 border-t ${isLight ? 'border-[#E2E8F0]' : 'border-[#252936]'}`} />
+
+              <button
+                type="button"
+                role="menuitem"
+                disabled={signingOut}
+                onClick={async () => {
+                  setSigningOut(true);
+                  try {
+                    await onSignOut();
+                    setMenuOpen(false);
+                  } finally {
+                    setSigningOut(false);
+                  }
+                }}
+                className={`w-full flex items-center gap-2.5 px-3 py-2.5 sm:px-2.5 sm:py-2 rounded-lg text-left font-medium transition-colors cursor-pointer ${
+                  isLight ? 'text-rose-600 hover:bg-rose-50' : 'text-rose-400 hover:bg-rose-500/10'
+                }`}
+              >
+                {signingOut ? (
+                  <Loader2 className="w-4 h-4 sm:w-3.5 sm:h-3.5 animate-spin shrink-0" />
+                ) : (
+                  <LogOut className="w-4 h-4 sm:w-3.5 sm:h-3.5 shrink-0" />
+                )}
+                <span>{isEn ? 'Sign Out' : 'Đăng xuất'}</span>
+              </button>
+            </div>
           </div>
-        </div>
+        </>
       )}
     </div>
   );
@@ -1125,7 +1135,7 @@ export const AuthScreenModal: React.FC<AuthScreenModalProps> = ({
       >
         {/* Top Modal Header */}
         <div
-          className={`flex items-center justify-between px-5 py-3.5 border-b ${
+          className={`flex items-center justify-between px-4 sm:px-5 py-3 sm:py-3.5 border-b shrink-0 ${
             isLight ? 'bg-[#F8FAFC] border-[#E2E8F0]' : 'bg-[#10121A] border-[#232735]'
           }`}
         >
@@ -1164,7 +1174,7 @@ export const AuthScreenModal: React.FC<AuthScreenModalProps> = ({
         {/* Switch Tabs for Login / Register */}
         {(activeMode === 'login' || activeMode === 'register') && (
           <div
-            className={`grid grid-cols-2 p-1 mx-5 mt-4 rounded-xl border ${
+            className={`grid grid-cols-2 p-1 mx-4 sm:mx-5 mt-3 sm:mt-4 rounded-xl border shrink-0 ${
               isLight ? 'bg-[#F1F5F9] border-[#E2E8F0]' : 'bg-[#0F1118] border-[#252836]'
             }`}
           >
@@ -1199,7 +1209,7 @@ export const AuthScreenModal: React.FC<AuthScreenModalProps> = ({
           </div>
         )}
 
-        <div className="flex-1 min-h-0 overflow-y-auto p-5 space-y-4">
+        <div className="flex-1 min-h-0 overflow-y-auto p-4 sm:p-5 space-y-3.5 sm:space-y-4">
           {errorMsg && (
             <div
               className={`flex items-start gap-2 p-3 rounded-xl border border-rose-500/40 bg-rose-500/10 text-xs leading-relaxed ${

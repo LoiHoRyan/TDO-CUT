@@ -422,13 +422,13 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
 
   return (
     <div
-      className={`flex-1 flex flex-col min-h-0 overflow-y-auto p-3 sm:p-6 ${
+      className={`flex-1 flex flex-col min-h-0 overflow-y-auto overflow-x-hidden p-3 sm:p-6 ${
         isLight ? 'bg-[#F1F5F9] text-[#0F172A]' : 'bg-[#0E1016] text-white'
       }`}
     >
-      <div className="max-w-7xl w-full mx-auto space-y-5">
+      <div className="max-w-7xl w-full mx-auto space-y-4 sm:space-y-5 min-w-0">
         {/* Top Admin Header */}
-        <div className={`flex flex-wrap items-center justify-between gap-3 p-4 rounded-2xl border ${cardSurface}`}>
+        <div className={`flex flex-wrap items-center justify-between gap-3 p-3.5 sm:p-4 rounded-2xl border ${cardSurface}`}>
           <div className="flex items-center gap-3 min-w-0">
             <button
               type="button"
@@ -515,8 +515,8 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
           </div>
         )}
 
-        {/* 4 Overview Stat Cards */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+        {/* 4 Overview Stat Cards (2-col on mobile so never crammed) */}
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-3.5">
           <div className={`p-4 rounded-2xl border ${cardSurface}`}>
             <div className={`flex items-center justify-between text-xs font-semibold ${subText}`}>
               <span>{isEn ? 'Total Users' : 'Tổng người dùng'}</span>
@@ -741,7 +741,155 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                 {isEn ? 'No matching users found.' : 'Không tìm thấy người dùng phù hợp.'}
               </div>
             ) : (
-              <div className="overflow-x-auto">
+              <>
+                {/* Mobile Card List (readable with zero horizontal overflow on phones) */}
+                <div className="md:hidden divide-y divide-current/10">
+                  {filteredUsers.map((u) => {
+                    const isSelfAdmin = u.id === currentUser.id;
+                    const isPrimaryTarget =
+                      u.adminRole === 'primary' ||
+                      (Boolean(data?.primaryOwnerEmail) &&
+                        u.email.trim().toLowerCase() === String(data?.primaryOwnerEmail || '').toLowerCase());
+                    const isProtectedFromActor = isPrimaryTarget && !access.isPrimaryAdmin;
+                    const isUserBusy = busyUserId === u.id;
+                    return (
+                      <div key={`mob-${u.id}`} className="p-3.5 space-y-2.5 text-xs">
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            {u.image ? (
+                              <img
+                                src={u.image}
+                                alt={u.name}
+                                className="w-9 h-9 rounded-full object-cover border border-[#00CAE0]/50 shrink-0"
+                              />
+                            ) : (
+                              <span className="w-9 h-9 rounded-full bg-[#00CAE0] text-[#071013] font-bold text-xs flex items-center justify-center shrink-0">
+                                {getAuthInitials(u.name, u.email)}
+                              </span>
+                            )}
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                <span className="font-bold truncate">{u.name}</span>
+                                {isPrimaryTarget ? (
+                                  <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full text-[9.5px] font-bold bg-[#00CAE0]/15 text-[#00CAE0]">
+                                    <Crown className="w-2.5 h-2.5" />
+                                    {isEn ? 'Owner' : 'Admin chính'}
+                                  </span>
+                                ) : u.adminRole === 'co_admin' ? (
+                                  <span className="px-1.5 py-0.5 rounded-full text-[9.5px] font-bold bg-emerald-500/15 text-emerald-400">
+                                    Co-Admin
+                                  </span>
+                                ) : null}
+                              </div>
+                              <div className={`text-[11px] font-mono break-all ${mutedText}`}>{u.email}</div>
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            disabled={isUserBusy || !canManageUsers || isProtectedFromActor}
+                            onClick={() => void handleToggleVerifyUser(u)}
+                            className="shrink-0 text-[11px] font-semibold cursor-pointer disabled:opacity-50"
+                          >
+                            {u.emailVerified ? (
+                              <span className={`inline-flex items-center gap-1 ${isLight ? 'text-emerald-700' : 'text-emerald-400'}`}>
+                                <CheckCircle2 className="w-3.5 h-3.5" />
+                                {isEn ? 'Verified' : 'Đã XM'}
+                              </span>
+                            ) : (
+                              <span className={`inline-flex items-center gap-1 ${isLight ? 'text-amber-700' : 'text-amber-400'}`}>
+                                <UserCheck className="w-3.5 h-3.5" />
+                                {isEn ? 'Unverified' : 'Chưa XM'}
+                              </span>
+                            )}
+                          </button>
+                        </div>
+
+                        <div className={`flex flex-wrap items-center gap-2 text-[11px] ${subText}`}>
+                          <span>{u.providers.includes('google') ? 'Google' : 'Email'}</span>
+                          <span>·</span>
+                          <button
+                            type="button"
+                            disabled={!canManageProjects}
+                            onClick={() => {
+                              if (!canManageProjects) return;
+                              setProjectOwnerFilterId(u.id);
+                              setProjectFilter('all');
+                              setActiveTab('projects');
+                            }}
+                            className="font-mono font-bold text-[#00CAE0]"
+                          >
+                            {u.projectCount} {isEn ? 'projects' : 'dự án'}
+                          </button>
+                          <span>·</span>
+                          <span className="font-mono">{formatBytesHuman(u.storageBytes)}</span>
+                          <span>·</span>
+                          <span>{u.sessionCount || 0} {isEn ? 'sessions' : 'phiên'}</span>
+                        </div>
+
+                        {isProtectedFromActor ? (
+                          <div className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[10.5px] font-semibold bg-emerald-500/10 text-emerald-400 border border-emerald-500/25">
+                            <Lock className="w-3 h-3" />
+                            {isEn ? 'Primary Account Protected' : 'Admin chính — Khóa bảo vệ'}
+                          </div>
+                        ) : (
+                          <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                            {canResetPasswords && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setResetTarget(u);
+                                  setResetPasswordInput('');
+                                  setResetModalError(null);
+                                }}
+                                className={`px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer ${
+                                  isLight
+                                    ? 'bg-[#F8FAFC] border-[#CBD5E1] text-[#0E7490]'
+                                    : 'bg-[#1D2130] border-[#2E3449] text-[#00CAE0]'
+                                }`}
+                              >
+                                <KeyRound className="w-3 h-3" />
+                                <span>{isEn ? 'Reset PW' : 'Đặt mật khẩu'}</span>
+                              </button>
+                            )}
+                            {canManageUsers && (
+                              <button
+                                type="button"
+                                disabled={isUserBusy || isSelfAdmin || (u.sessionCount || 0) === 0}
+                                onClick={() => void handleRevokeSessions(u)}
+                                className={`px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-40 ${
+                                  isLight
+                                    ? 'bg-[#F8FAFC] border-[#CBD5E1] text-amber-700'
+                                    : 'bg-[#1D2130] border-[#2E3449] text-amber-300'
+                                }`}
+                              >
+                                <LogOut className="w-3 h-3" />
+                                <span>{isEn ? 'Sign Out' : 'Thu hồi phiên'}</span>
+                              </button>
+                            )}
+                            {canDeleteUsers && (
+                              <button
+                                type="button"
+                                disabled={isSelfAdmin || isPrimaryTarget || isUserBusy}
+                                onClick={() => {
+                                  setDeleteTarget(u);
+                                  setDeleteModalError(null);
+                                }}
+                                className={`px-2.5 py-1.5 rounded-lg border border-rose-500/40 bg-rose-500/10 text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-40 ${
+                                  isLight ? 'text-rose-700' : 'text-rose-400'
+                                }`}
+                              >
+                                <Trash2 className="w-3 h-3" />
+                                <span>{isEn ? 'Delete' : 'Xóa'}</span>
+                              </button>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+
+                <div className="hidden md:block overflow-x-auto">
                 <table className="w-full text-left border-collapse text-xs">
                   <thead>
                     <tr
@@ -970,6 +1118,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                   </tbody>
                 </table>
               </div>
+              </>
             )}
           </div>
         )}
@@ -1056,7 +1205,43 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                 {isEn ? 'No matching projects on Neon DB.' : 'Không có dự án phù hợp trên Neon DB.'}
               </div>
             ) : (
-              <div className="overflow-x-auto">
+              <>
+                <div className="md:hidden divide-y divide-current/10">
+                  {filteredProjects.map((pr) => (
+                    <div key={`mob-pr-${pr.id}`} className="p-3.5 space-y-2 text-xs">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="font-bold truncate">{pr.name}</div>
+                          <div className={`text-[10.5px] font-mono break-all ${mutedText}`}>
+                            {pr.ownerEmail || (isEn ? 'Unowned' : 'Chưa gán chủ')}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setDeleteProjectTarget(pr);
+                            setDeleteProjectModalError(null);
+                          }}
+                          className={`px-2.5 py-1 rounded-lg border border-rose-500/40 bg-rose-500/10 text-[11px] font-semibold inline-flex items-center gap-1 shrink-0 cursor-pointer ${
+                            isLight ? 'text-rose-700' : 'text-rose-400'
+                          }`}
+                        >
+                          <Trash2 className="w-3 h-3" />
+                          <span>{isEn ? 'Delete' : 'Xóa'}</span>
+                        </button>
+                      </div>
+                      <div className={`flex flex-wrap items-center gap-2 text-[11px] font-mono ${subText}`}>
+                        <span>{pr.aspectRatio}</span>
+                        <span>·</span>
+                        <span>{formatHumanDuration(pr.durationSec, language)}</span>
+                        <span>·</span>
+                        <span>{formatBytesHuman(pr.chunkBytes)}</span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+
+                <div className="hidden md:block overflow-x-auto">
                 <table className="w-full text-left border-collapse text-xs">
                   <thead>
                     <tr
@@ -1141,6 +1326,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                   </tbody>
                 </table>
               </div>
+              </>
             )}
           </div>
         )}

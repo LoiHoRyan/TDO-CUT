@@ -114,7 +114,7 @@ const STUDIO_TEMPLATES: HomeTemplatePreset[] = [
     aspectRatio: '9:16',
     durationSec: 15,
     clipsCount: 6,
-    gradient: 'linear-gradient(135deg, #FF0055 0%, #7000FF 100%)',
+    gradient: 'linear-gradient(135deg, #00CAE0 0%, #0E7490 100%)',
     badgeText: 'HOT 9:16',
     effect: 'neon_glow',
     filter: 'vivid',
@@ -129,7 +129,7 @@ const STUDIO_TEMPLATES: HomeTemplatePreset[] = [
     aspectRatio: '16:9',
     durationSec: 18,
     clipsCount: 8,
-    gradient: 'linear-gradient(135deg, #EF4444 0%, #F59E0B 100%)',
+    gradient: 'linear-gradient(135deg, #0284C7 0%, #1E293B 100%)',
     badgeText: 'SUBSCRIBE',
     effect: 'rgb_split',
     filter: 'cyberpunk',
@@ -159,7 +159,7 @@ const STUDIO_TEMPLATES: HomeTemplatePreset[] = [
     aspectRatio: '9:16',
     durationSec: 30,
     clipsCount: 9,
-    gradient: 'linear-gradient(135deg, #8B5CF6 0%, #EC4899 100%)',
+    gradient: 'linear-gradient(135deg, #0F766E 0%, #164E63 100%)',
     badgeText: 'VOICE',
     effect: 'split_screen_2',
     filter: 'kodak_2383',
@@ -174,7 +174,7 @@ const STUDIO_TEMPLATES: HomeTemplatePreset[] = [
     aspectRatio: '9:16',
     durationSec: 12,
     clipsCount: 5,
-    gradient: 'linear-gradient(135deg, #F97316 0%, #DC2626 100%)',
+    gradient: 'linear-gradient(135deg, #0891B2 0%, #0F172A 100%)',
     badgeText: 'SALE -50%',
     effect: 'bass_impact',
     filter: 'imax_hdr',
@@ -962,50 +962,53 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
       {/* Center & Right Launcher Area (Flex column with permanently fixed bottom navigation on mobile) */}
       <div className="flex-1 flex flex-col min-w-0 min-h-0 h-full overflow-hidden relative">
         {/* Scrollable Launcher Content */}
-        <div className="flex-1 min-h-0 overflow-y-auto p-3 sm:p-4 md:p-6 pb-6 space-y-4 md:space-y-6">
+        <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden p-3 sm:p-4 md:p-6 pb-6 space-y-4 md:space-y-6">
           {/* Top Launcher Header */}
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div className="flex items-center gap-3 min-w-0">
-            <img
-              src="/assets/logo.png"
-              alt="TDOCUT"
-              className="w-10 h-10 rounded-xl object-contain bg-white p-0.5 shadow-sm shrink-0"
-            />
-            <div className="min-w-0 flex-1">
-              <h1 className={`text-base font-bold tracking-tight ${
-                themeMode === 'light' ? 'text-[#0F172A]' : 'text-white'
-              }`}>
-                {isEn ? 'Projects' : 'Dự án'}
-              </h1>
-              <p className={`text-xs leading-normal font-normal truncate sm:whitespace-normal ${
-                themeMode === 'light' ? 'text-[#475569]' : 'text-[#9CA3AF]'
-              }`}>
-                {isEn
-                  ? 'Start a new project or manage recent video edits'
-                  : 'Khởi tạo dự án mới hoặc quản lý các bản dựng gần đây'}
-              </p>
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-3">
+          <div className="flex items-center justify-between gap-2.5 min-w-0">
+            <div className="flex items-center gap-2.5 min-w-0 flex-1">
+              <img
+                src="/assets/logo.png"
+                alt="TDOCUT"
+                className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl object-contain bg-white p-0.5 shadow-sm shrink-0"
+              />
+              <div className="min-w-0 flex-1">
+                <h1 className={`text-sm sm:text-base font-bold tracking-tight truncate ${
+                  themeMode === 'light' ? 'text-[#0F172A]' : 'text-white'
+                }`}>
+                  {isEn ? 'Projects' : 'Dự án'}
+                </h1>
+                <p className={`text-[11px] sm:text-xs leading-normal font-normal truncate sm:whitespace-normal ${
+                  themeMode === 'light' ? 'text-[#475569]' : 'text-[#9CA3AF]'
+                }`}>
+                  {isEn
+                    ? 'Start a new project or manage recent video edits'
+                    : 'Khởi tạo dự án mới hoặc quản lý bản dựng'}
+                </p>
+              </div>
             </div>
+            <div className="sm:hidden shrink-0">{authNavbarNode}</div>
           </div>
-          <div className="flex flex-wrap items-center gap-2 self-stretch sm:self-auto justify-end">
+          <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 self-stretch sm:self-auto justify-end">
             {!isAuthenticated && (
               <button
                 type="button"
                 onClick={() => onRequireAuth?.()}
                 data-testid="guest-mode-badge"
-                className={`px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold flex items-center gap-1.5 cursor-pointer transition-colors ${
+                className={`w-full sm:w-auto justify-center px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold flex items-center gap-1.5 cursor-pointer transition-colors ${
                   themeMode === 'light'
                     ? 'bg-[#00CAE0]/12 hover:bg-[#00CAE0]/20 border-[#00CAE0]/50 text-[#0E7490]'
                     : 'bg-[#00CAE0]/12 hover:bg-[#00CAE0]/20 border-[#00CAE0]/40 text-[#00CAE0]'
                 }`}
               >
-                <span>
+                <span className="truncate">
                   {isEn
                     ? 'Guest mode — Sign in to sync cloud'
                     : 'Chế độ khách - Đăng nhập để đồng bộ đám mây'}
                 </span>
               </button>
             )}
-            {authNavbarNode}
+            <div className="hidden sm:block">{authNavbarNode}</div>
             {onToggleTheme && (
               <button
                 type="button"
@@ -1013,7 +1016,7 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                 aria-pressed={themeMode === 'light'}
                 aria-label={isEn ? 'Switch Dark or Light Theme' : 'Chuyển đổi giao diện Sáng / Tối'}
                 title={isEn ? 'Switch Dark / Light Theme' : 'Chuyển đổi Giao diện Tối / Sáng'}
-                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border cursor-pointer transition-colors ${
+                className={`flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg text-xs font-semibold border cursor-pointer transition-colors ${
                   themeMode === 'light'
                     ? 'bg-white hover:bg-[#F1F5F9] border-[#CBD5E1] text-[#0F172A]'
                     : 'bg-[#181A22] hover:bg-[#20232E] border-[#2B2E3C] text-[#D1D5DB] hover:text-white'
@@ -1022,12 +1025,12 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                 {themeMode === 'light' ? (
                   <>
                     <Sun className="w-3.5 h-3.5 text-amber-500" />
-                    <span>{isEn ? 'Light' : 'Sáng'}</span>
+                    <span className="hidden sm:inline">{isEn ? 'Light' : 'Sáng'}</span>
                   </>
                 ) : (
                   <>
                     <Moon className="w-3.5 h-3.5 text-[#00CAE0]" />
-                    <span>{isEn ? 'Dark' : 'Tối'}</span>
+                    <span className="hidden sm:inline">{isEn ? 'Dark' : 'Tối'}</span>
                   </>
                 )}
               </button>
@@ -1037,7 +1040,7 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
               onClick={onOpenSettings}
               aria-label={isEn ? 'Open System Settings' : 'Mở cài đặt hệ thống'}
               title={isEn ? 'System Settings' : 'Cài đặt hệ thống'}
-              className={`flex items-center gap-1.5 px-3 py-1.5 text-xs rounded-lg border cursor-pointer transition-colors ${
+              className={`flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 text-xs rounded-lg border cursor-pointer transition-colors ${
                 themeMode === 'light'
                   ? 'bg-white hover:bg-[#F1F5F9] text-[#0F172A] border-[#CBD5E1]'
                   : 'bg-[#181A22] hover:bg-[#20232E] text-[#D1D5DB] hover:text-white border-[#2B2E3C]'
@@ -1051,7 +1054,7 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
               onClick={activeProjectsList.length > 0 ? onBackToEditor : onCreateNewProject}
               aria-label={isEn ? 'Open Video Editor' : 'Mở trình dựng video'}
               title={isEn ? 'Open Video Editor' : 'Mở trình dựng video'}
-              className="flex-1 sm:flex-initial flex items-center justify-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold bg-[#00CAE0] hover:bg-[#00D8EE] text-[#090D12] rounded-lg cursor-pointer transition-colors shadow-xs"
+              className="flex-1 sm:flex-initial flex items-center justify-center gap-1.5 px-3 sm:px-3.5 py-1.5 text-xs font-semibold bg-[#00CAE0] hover:bg-[#00D8EE] text-[#090D12] rounded-lg cursor-pointer transition-colors shadow-xs"
             >
               <Play className="w-3.5 h-3.5 fill-current" />
               <span>{isEn ? 'Open Editor' : 'Mở trình dựng'}</span>
@@ -2904,7 +2907,9 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                 : (idx - 1 + btns.length) % btns.length;
             btns[nextIdx]?.focus();
           }}
-          className={`md:hidden shrink-0 z-50 flex items-center justify-around px-2 pt-2 pb-[max(0.75rem,env(safe-area-inset-bottom))] border-t select-none backdrop-blur-xl ${
+          className={`md:hidden shrink-0 z-50 grid ${
+            isAuthenticated && isAdmin ? 'grid-cols-6' : 'grid-cols-5'
+          } items-center px-1 pt-1.5 pb-[max(0.65rem,env(safe-area-inset-bottom))] border-t select-none backdrop-blur-xl ${
             themeMode === 'light'
               ? 'bg-white/95 border-[#E2E8F0] text-[#0F172A] shadow-[0_-4px_16px_rgba(0,0,0,0.06)]'
               : 'bg-[#14151B]/95 border-[#22242D] text-white shadow-[0_-4px_16px_rgba(0,0,0,0.5)]'
@@ -2914,7 +2919,7 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
             [
               { id: 'home', label: isEn ? 'Edit' : 'Chỉnh sửa', icon: Scissors, badge: 0 },
               { id: 'templates', label: isEn ? 'Templates' : 'Mẫu', icon: LayoutTemplate, badge: 0 },
-              { id: 'spaces', label: isEn ? 'Spaces' : 'Không gian', icon: Cloud, badge: 0 },
+              { id: 'spaces', label: isEn ? 'Cloud' : 'Lưu trữ', icon: Cloud, badge: 0 },
               { id: 'ai_design', label: isEn ? 'Cover' : 'Ảnh bìa', icon: ImageIcon, badge: 0 },
               { id: 'trash', label: isEn ? 'Trash' : 'Thùng rác', icon: Trash2, badge: trashCount },
               ...(isAuthenticated && isAdmin
@@ -2933,7 +2938,7 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                 aria-current={active ? 'page' : undefined}
                 aria-label={item.label}
                 onClick={() => setNavTab(item.id)}
-                className={`relative flex flex-col items-center justify-center px-2 py-1 rounded-lg cursor-pointer transition-colors active:scale-95 ${
+                className={`relative flex flex-col items-center justify-center px-1 py-1 min-w-0 rounded-lg cursor-pointer transition-colors active:scale-95 ${
                   active
                     ? themeMode === 'light'
                       ? 'text-[#0E7490] font-bold'
@@ -2944,14 +2949,14 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                 }`}
               >
                 <div className="relative">
-                  <Icon className="w-5 h-5 mb-0.5" />
+                  <Icon className="w-[18px] h-[18px] mb-0.5" />
                   {item.badge > 0 && (
-                    <span className="absolute -top-1.5 -right-2.5 min-w-[16px] h-4 px-1 rounded-full bg-[#EF4444] text-white text-[9px] font-bold flex items-center justify-center leading-none">
+                    <span className="absolute -top-1.5 -right-2.5 min-w-[15px] h-4 px-1 rounded-full bg-[#EF4444] text-white text-[9px] font-bold flex items-center justify-center leading-none">
                       {item.badge > 99 ? '99+' : item.badge}
                     </span>
                   )}
                 </div>
-                <span className="text-[10px] leading-tight font-medium">{item.label}</span>
+                <span className="text-[9.5px] leading-tight font-medium truncate w-full text-center">{item.label}</span>
               </button>
             );
           })}

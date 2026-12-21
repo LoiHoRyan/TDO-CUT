@@ -9,7 +9,7 @@
  * Guarantees that user projects, clips, timelines, and metadata are persisted safely in PostgreSQL.
  */
 
-import { TimelineClip } from './timelineEngine';
+import { generateUniqueProjectName, TimelineClip } from './timelineEngine';
 import {
   computeSafeStorageQuotaMetrics,
   runIdbTransactionSafely,
@@ -935,6 +935,93 @@ export async function getAllCloudProjectsUnfiltered(): Promise<StoredProject[]> 
   return [];
 }
 
+export function isTrivialEmptyProjectStub(proj: StoredProject): boolean {
+  const hasClips = Array.isArray(proj.clips) && proj.clips.length > 0;
+  const hasThumb = Boolean(proj.thumbnailUrl && String(proj.thumbnailUrl).trim());
+  const hasMarkers = Array.isArray(proj.metadata?.markers) && proj.metadata.markers.length > 0;
+  return !hasClips && !hasThumb && !hasMarkers;
+}
+
+/**
+ * Resolves cross-device name collisions cleanly:
+ * - Redundant empty stubs colliding with an existing project of the same name are pruned.
+ * - Real non-empty projects colliding on name are deterministically renamed (never dropped).
+ */
+export function deduplicateAccountProjects(
+  projects: StoredProject[],
+  language: 'vi' | 'en' = 'vi'
+): {
+  projects: StoredProject[];
+  prunedEmptyIds: string[];
+  renamedProjects: StoredProject[];
+} {
+  const active = projects.filter((p) => !p.isDeletedInTrash);
+  const trashed = projects.filter((p) => Boolean(p.isDeletedInTrash));
+
+  const groups = new Map<string, StoredProject[]>();
+  for (const p of active) {
+    const key = String(p.name || '').trim().toLowerCase() || `__unnamed_${p.id}`;
+    const arr = groups.get(key);
+    if (arr) arr.push(p);
+    else groups.set(key, [p]);
+  }
+
+  const scoreProjectForKeep = (p: StoredProject): number => {
+    const nonEmptyBonus = isTrivialEmptyProjectStub(p) ? 0 : 1_000_000_000_000_000;
+    const clipBonus = (p.clips?.length || 0) * 1_000_000_000_000;
+    const ts = new Date(p.updatedAt || 0).getTime() || 0;
+    return nonEmptyBonus + clipBonus + ts;
+  };
+
+  const usedLowerNames = new Set<string>();
+  const winners = new Set<string>();
+  const losersById = new Map<string, StoredProject>();
+
+  for (const group of groups.values()) {
+    const sorted = group.slice().sort((a, b) => scoreProjectForKeep(b) - scoreProjectForKeep(a));
+    const winner = sorted[0];
+    winners.add(winner.id);
+    const wName = String(winner.name || '').trim();
+    if (wName) usedLowerNames.add(wName.toLowerCase());
+    for (let i = 1; i < sorted.length; i++) {
+      losersById.set(sorted[i].id, sorted[i]);
+    }
+  }
+
+  const prunedEmptyIds: string[] = [];
+  const renamedProjects: StoredProject[] = [];
+  const dedupedActive: StoredProject[] = [];
+
+  for (const p of active) {
+    if (winners.has(p.id)) {
+      dedupedActive.push(p);
+      continue;
+    }
+    const loser = losersById.get(p.id);
+    if (!loser) continue;
+    if (isTrivialEmptyProjectStub(loser)) {
+      prunedEmptyIds.push(loser.id);
+      continue;
+    }
+    const uniqueName = generateUniqueProjectName(Array.from(usedLowerNames), loser.name, language);
+    usedLowerNames.add(uniqueName.toLowerCase());
+    const renamed: StoredProject = {
+      ...loser,
+      name: uniqueName,
+    };
+    renamedProjects.push(renamed);
+    dedupedActive.push(renamed);
+  }
+
+  return {
+    projects: [...dedupedActive, ...trashed].sort(
+      (a, b) => new Date(b.updatedAt || 0).getTime() - new Date(a.updatedAt || 0).getTime()
+    ),
+    prunedEmptyIds,
+    renamedProjects,
+  };
+}
+
 export async function syncLocalProjectsToPostgres(): Promise<{
   uploaded: number;
   skipped: number;
@@ -954,9 +1041,16 @@ export async function syncLocalProjectsToPostgres(): Promise<{
     if (!remoteRes || !remoteRes.ok) return { uploaded: 0, skipped: 0, failed: localList.length };
     const remoteJson = await remoteRes.json();
     const remoteMap = new Map<string, StoredProject>();
+    const takenRemoteNames = new Set<string>();
+    let hasActiveRemoteProjects = false;
     if (remoteJson?.ok && Array.isArray(remoteJson.data)) {
       for (const item of remoteJson.data as StoredProject[]) {
         remoteMap.set(item.id, item);
+        if (!item.isDeletedInTrash) {
+          hasActiveRemoteProjects = true;
+          const nm = String(item.name || '').trim().toLowerCase();
+          if (nm) takenRemoteNames.add(nm);
+        }
       }
     }
     let uploaded = 0;
@@ -968,12 +1062,27 @@ export async function syncLocalProjectsToPostgres(): Promise<{
         continue;
       }
       const remoteProj = remoteMap.get(localProj.id);
+      if (!remoteProj && isTrivialEmptyProjectStub(localProj) && hasActiveRemoteProjects) {
+        // Avoid pushing an auto-generated empty local stub (e.g. "Dự án 1" on a new device) when account already has cloud projects
+        await deleteFromIndexedDb(localProj.id).catch(() => undefined);
+        skipped++;
+        continue;
+      }
       const localTs = new Date(localProj.updatedAt || 0).getTime();
       const remoteTs = remoteProj ? new Date(remoteProj.updatedAt || 0).getTime() : 0;
       if (!remoteProj || localTs > remoteTs) {
+        let resolvedName = localProj.name;
+        if (!remoteProj && !localProj.isDeletedInTrash) {
+          const lower = String(localProj.name || '').trim().toLowerCase();
+          if (lower && takenRemoteNames.has(lower)) {
+            resolvedName = generateUniqueProjectName(Array.from(takenRemoteNames), localProj.name, 'vi');
+          }
+          takenRemoteNames.add(resolvedName.trim().toLowerCase());
+        }
         const persistedClips = await persistProjectMediaBlobs(localProj.clips);
         const promotedProj: StoredProject = {
           ...localProj,
+          name: resolvedName,
           clips: persistedClips,
           metadata: {
             ...(localProj.metadata || {}),
@@ -1149,9 +1258,25 @@ export async function getAllProjects(): Promise<StoredProject[]> {
         if (removedStaleLocal) {
           void cleanupOrphanedMediaBlobs().catch(() => undefined);
         }
-        return Array.from(mergedMap.values()).sort(
-          (a, b) => new Date(b.updatedAt || 0).getTime() - new Date(a.updatedAt || 0).getTime()
-        );
+        const deduped = deduplicateAccountProjects(Array.from(mergedMap.values()));
+        for (const prunedId of deduped.prunedEmptyIds) {
+          await deleteProjectPermanently(prunedId).catch(() => undefined);
+        }
+        for (const renamed of deduped.renamedProjects) {
+          await saveToIndexedDb(renamed).catch(() => undefined);
+          const payload = prepareProjectForPostgresUpload(renamed);
+          void fetchApiWithTimeout(
+            '/api/projects',
+            {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(payload),
+            },
+            5000,
+            true
+          ).catch(() => undefined);
+        }
+        return deduped.projects;
       }
     }
   } catch {

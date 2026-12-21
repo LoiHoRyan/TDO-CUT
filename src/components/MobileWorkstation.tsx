@@ -9,7 +9,11 @@ import {
   createDefaultVfx3dConfig,
   filterVfx3dCatalog,
   getDefaultVfx3dTimelineScale,
+  VFX3D_CATEGORY_TABS,
+  type Vfx3dBlendMode,
+  type Vfx3dCategoryId,
 } from '../utils/vfx3dCatalog';
+import { Vfx3dInspectorSection } from './Vfx3dLibraryPanel';
 import {
   X,
   Upload,
@@ -222,6 +226,7 @@ export type MobileDrawerType =
   | 'stickers'
   | 'overlay'
   | 'effects'
+  | 'vfx3d_edit'
   | 'transitions'
   | 'ratio'
   | 'filters'
@@ -388,6 +393,9 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
   const [targetTransitionClipId, setTargetTransitionClipId] = useState<string | null>(null);
   const [transitionCategory, setTransitionCategory] = useState<'all' | 'camera' | 'mg' | 'glitch'>('all');
   const [effectCategory, setEffectCategory] = useState<string>('all');
+  const [vfx3dCategory, setVfx3dCategory] = useState<Vfx3dCategoryId>('featured');
+  const [vfx3dSearch, setVfx3dSearch] = useState('');
+  const [vfx3dLoadFilter, setVfx3dLoadFilter] = useState<'all' | 'low' | 'medium' | 'high'>('all');
   const [transitionDuration, setTransitionDuration] = useState<number>(0.6);
 
   // Resolution Menu Dropdown
@@ -412,6 +420,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
     setActiveDrawer(null);
     setAudioCategory('all');
     setEffectCategory('all');
+    setVfx3dSearch('');
     setTransitionCategory('all');
   }, [projectName]);
   const [audioSearch, setAudioSearch] = useState('');
@@ -474,7 +483,10 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
             !c.stickerEmoji &&
             !isAudioTimelineClip(c) &&
             !c.name?.startsWith('Adjustment') &&
-            (Boolean(c.motifConfig) || Boolean(c.mediaUrl) || Boolean(c.thumbnailUrl))
+            (Boolean(c.motifConfig) ||
+              Boolean(c.vfx3dConfig) ||
+              Boolean(c.mediaUrl) ||
+              Boolean(c.thumbnailUrl))
         )
         .sort((a, b) => a.trackIndex - b.trackIndex || a.startTime - b.startTime),
     [clips]
@@ -645,6 +657,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
       !c.subtitleText &&
       !c.stickerEmoji &&
       !c.stickerType &&
+      !c.vfx3dConfig &&
       !(c.trackIndex === 3 && !c.mediaUrl && !c.thumbnailUrl && !c.name?.startsWith('Adjustment'));
 
     if (selectedClipId) {
@@ -2690,7 +2703,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
 
       {/* 4. TOUCH-OPTIMIZED MOBILE TIMELINE (CapCut Mobile style with Stationary Center Playhead) */}
       <div
-        className={`relative min-h-[172px] max-h-[240px] shrink-0 border-b flex flex-col overflow-hidden select-none ${
+        className={`relative min-h-[148px] max-h-[34dvh] shrink-0 border-b flex flex-col overflow-hidden select-none ${
           isLight ? 'bg-[#F8FAFC] border-[#E2E8F0]' : 'bg-[#101116] border-[#22242D]'
         }`}
       >
@@ -3059,29 +3072,84 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
               )}
             </div>
 
-            {/* OPTIONAL OVERLAY / PIP / MOTIF LANE (Tracks 3, 4, 5, 15, 16) */}
+            {/* OPTIONAL OVERLAY / PIP / MOTIF / VFX 3D LANE (Tracks 3, 4, 5, 15, 16) */}
             {overlayMediaClips.length > 0 && (
-              <div className="h-7 relative flex items-center">
+              <div className="h-8 relative flex items-center">
+                <div
+                  style={{ width: `${halfWidth}px` }}
+                  className="absolute left-0 top-0 bottom-0 flex items-center justify-end pr-2 z-20 pointer-events-none"
+                >
+                  <span className="px-1.5 py-0.5 rounded border border-[#00CAE0]/35 bg-[#00CAE0]/10 text-[#00CAE0] text-[8.5px] font-bold">
+                    3D / PIP
+                  </span>
+                </div>
                 {overlayMediaClips.map((clip) => {
                   const clipLeft = halfWidth + clip.startTime * pxPerSec;
-                  const clipWidth = Math.max(36, clip.duration * pxPerSec);
+                  const clipWidth = Math.max(38, clip.duration * pxPerSec);
                   const isSelected = selectedClipId === clip.id;
+                  const isLongPressed = activeLongPressClipId === clip.id;
+                  const isVfx3d = Boolean(clip.vfx3dConfig);
                   return (
                     <div
                       key={clip.id}
                       style={{ left: `${clipLeft}px`, width: `${clipWidth}px` }}
+                      onTouchStart={(e) => handleTextDragTouchStart(clip, e)}
+                      onMouseDown={(e) => handleTextDragMouseDown(clip, e)}
                       onClick={(e) => {
                         e.stopPropagation();
-                        onSelectClip(clip.id);
+                        if (suppressTextClickRef.current) {
+                          suppressTextClickRef.current = false;
+                          return;
+                        }
+                        if (isSelected) {
+                          setActiveDrawer(isVfx3d ? 'vfx3d_edit' : 'pip_style');
+                        } else {
+                          onSelectClip(clip.id);
+                        }
                       }}
-                      className={`absolute h-7 rounded-[3px] border px-1.5 flex items-center gap-1 text-[9px] font-bold truncate cursor-pointer select-none ${
-                        isSelected
-                          ? 'bg-[#00CAE0] text-[#071013] border-white ring-2 ring-[#00CAE0]/60 z-20'
-                          : 'bg-[#00CAE0]/20 text-[#00CAE0] border-[#00CAE0]'
+                      data-clip-item="true"
+                      className={`absolute h-7 rounded-[4px] border px-1.5 flex items-center gap-1 text-[9px] font-bold cursor-grab active:cursor-grabbing select-none ${
+                        isLongPressed
+                          ? 'scale-[1.03] bg-[#00CAE0] text-[#071013] border-white ring-2 ring-[#00CAE0]/80 z-30'
+                          : isSelected
+                          ? 'bg-[#00CAE0] text-[#071013] border-2 border-white ring-2 ring-[#00CAE0]/50 z-20'
+                          : isVfx3d
+                          ? isLight
+                            ? 'bg-cyan-50 text-cyan-800 border-cyan-400'
+                            : 'bg-[#0B2A35] text-[#67E8F9] border-[#00CAE0]/70'
+                          : isLight
+                          ? 'bg-sky-50 text-sky-800 border-sky-300'
+                          : 'bg-[#172536] text-[#93C5FD] border-[#38BDF8]/60'
                       }`}
                     >
-                      <Layers className="w-3 h-3 shrink-0" />
-                      <span className="truncate">{clip.motifConfig ? `Motif: ${clip.motifConfig.title}` : clip.name}</span>
+                      {isSelected && (
+                        <div
+                          onTouchStart={(e) => handleTextTrimTouchStart(clip, true, e)}
+                          onMouseDown={(e) => handleTextTrimMouseDown(clip, true, e)}
+                          onClick={(e) => e.stopPropagation()}
+                          className="w-3 h-full shrink-0 -ml-1.5 bg-white text-black rounded-l-[3px] flex items-center justify-center cursor-ew-resize touch-none"
+                        >
+                          <div className="w-[1px] h-2.5 bg-black/80 pointer-events-none" />
+                        </div>
+                      )}
+                      {isVfx3d ? <Sparkles className="w-3 h-3 shrink-0" /> : <Layers className="w-3 h-3 shrink-0" />}
+                      <span className="truncate flex-1">
+                        {clip.vfx3dConfig
+                          ? `3D: ${clip.vfx3dConfig.name}`
+                          : clip.motifConfig
+                          ? `Motif: ${clip.motifConfig.title}`
+                          : clip.name}
+                      </span>
+                      {isSelected && (
+                        <div
+                          onTouchStart={(e) => handleTextTrimTouchStart(clip, false, e)}
+                          onMouseDown={(e) => handleTextTrimMouseDown(clip, false, e)}
+                          onClick={(e) => e.stopPropagation()}
+                          className="w-3 h-full shrink-0 -mr-1.5 bg-white text-black rounded-r-[3px] flex items-center justify-center cursor-ew-resize touch-none"
+                        >
+                          <div className="w-[1px] h-2.5 bg-black/80 pointer-events-none" />
+                        </div>
+                      )}
                     </div>
                   );
                 })}
@@ -3439,9 +3507,166 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                 isAudioTimelineClip(currentClip)
             );
             const isStickerSelected = Boolean(
-              currentClip.stickerEmoji ||
-                (currentClip.stickerType && currentClip.stickerType !== 'none')
+              !currentClip.vfx3dConfig &&
+                (currentClip.stickerEmoji ||
+                  (currentClip.stickerType && currentClip.stickerType !== 'none'))
             );
+            const isVfx3dSelected = Boolean(currentClip.vfx3dConfig);
+
+            if (isVfx3dSelected && currentClip.vfx3dConfig) {
+              const vfxCfg = currentClip.vfx3dConfig;
+              const curScale = computeNextMobileStickerScalePercent(currentClip.scale, 0);
+              const curRot = currentClip.rotation ?? 0;
+              const blendOrder: Vfx3dBlendMode[] = ['screen', 'lighter', 'normal'];
+              const curBlend = vfxCfg.blendMode || 'screen';
+              const nextBlend = blendOrder[(blendOrder.indexOf(curBlend) + 1) % blendOrder.length];
+              return (
+                /* SUB-ACTION DOCK FOR 3D VFX CLIPS */
+                <div className={`flex items-center gap-1 min-w-full ${subDockTextCls}`}>
+                  <button
+                    type="button"
+                    onClick={() => onSelectClip(null)}
+                    aria-label={isEn ? 'Back to main toolbar' : 'Quay lại thanh công cụ chính'}
+                    className={`flex flex-col items-center justify-center px-2.5 py-1 min-w-[50px] active:scale-90 transition-transform cursor-pointer ${subDockTextCls}`}
+                  >
+                    <div className={`w-7 h-7 rounded-full ${subDockBackCircleCls} flex items-center justify-center mb-0.5`}>
+                      <ChevronLeft className={`w-4 h-4 ${accentLabelCls}`} />
+                    </div>
+                    <span className={`text-[9.5px] font-semibold ${accentLabelCls} whitespace-nowrap`}>Quay lại</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setActiveDrawer('vfx3d_edit')}
+                    aria-label={isEn ? 'Customize 3D VFX' : 'Tùy chỉnh hiệu ứng 3D'}
+                    className="flex flex-col items-center justify-center px-2.5 py-1 min-w-[54px] cursor-pointer active:scale-95 transition-transform"
+                  >
+                    <div className={`w-7 h-7 rounded-lg bg-[#00CAE0]/20 border border-[#00CAE0] flex items-center justify-center mb-0.5 ${accentLabelCls}`}>
+                      <Sliders className="w-4 h-4" />
+                    </div>
+                    <span className={`text-[9.5px] font-medium ${accentLabelCls} whitespace-nowrap`}>
+                      {isEn ? '3D Props' : 'Tùy chỉnh 3D'}
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onUpdateClipProp('vfx3dConfig', { ...vfxCfg, blendMode: nextBlend }, currentClip.id);
+                      triggerHapticFeedback(8);
+                      triggerMobileToast(
+                        isEn
+                          ? `Blend: ${nextBlend}`
+                          : `Hòa trộn: ${nextBlend === 'screen' ? 'Screen (Sáng)' : nextBlend === 'lighter' ? 'Add (Rực)' : 'Normal (Gốc)'}`
+                      );
+                    }}
+                    aria-label={isEn ? 'Cycle 3D blend mode' : 'Đổi chế độ hòa trộn'}
+                    className="flex flex-col items-center justify-center px-2.5 py-1 min-w-[52px] cursor-pointer active:scale-95 transition-transform"
+                  >
+                    <div className={`w-7 h-7 rounded-lg border flex items-center justify-center mb-0.5 ${subDockTileAccentCls}`}>
+                      <Sparkles className="w-4 h-4" />
+                    </div>
+                    <span className="text-[9.5px] font-medium whitespace-nowrap">
+                      {curBlend === 'lighter' ? 'Add' : curBlend === 'normal' ? 'Normal' : 'Screen'}
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const nextScale = computeNextMobileStickerScalePercent(currentClip.scale, -MOBILE_STICKER_SCALE_STEP_PCT);
+                      onUpdateClipProp('scale', nextScale, currentClip.id);
+                      triggerHapticFeedback(8);
+                      triggerMobileToast(`${nextScale}%`);
+                    }}
+                    aria-label={isEn ? `Zoom out (${curScale}%)` : `Thu nhỏ (${curScale}%)`}
+                    className="flex flex-col items-center justify-center px-2.5 py-1 min-w-[48px] cursor-pointer active:scale-95 transition-transform"
+                  >
+                    <div className={`w-7 h-7 rounded-lg border flex items-center justify-center mb-0.5 ${subDockTileAccentCls}`}>
+                      <ZoomOut className="w-4 h-4" />
+                    </div>
+                    <span className="text-[9.5px] font-medium whitespace-nowrap">Thu nhỏ</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const nextScale = computeNextMobileStickerScalePercent(currentClip.scale, MOBILE_STICKER_SCALE_STEP_PCT);
+                      onUpdateClipProp('scale', nextScale, currentClip.id);
+                      triggerHapticFeedback(8);
+                      triggerMobileToast(`${nextScale}%`);
+                    }}
+                    aria-label={isEn ? `Zoom in (${curScale}%)` : `Phóng to (${curScale}%)`}
+                    className="flex flex-col items-center justify-center px-2.5 py-1 min-w-[48px] cursor-pointer active:scale-95 transition-transform"
+                  >
+                    <div className={`w-7 h-7 rounded-lg border flex items-center justify-center mb-0.5 ${subDockTileAccentCls}`}>
+                      <ZoomIn className="w-4 h-4" />
+                    </div>
+                    <span className="text-[9.5px] font-medium whitespace-nowrap">Phóng to</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => onUpdateClipProp('rotation', (curRot + 45) % 360, currentClip.id)}
+                    aria-label={isEn ? 'Rotate 45 degrees' : 'Xoay 45 độ'}
+                    className="flex flex-col items-center justify-center px-2.5 py-1 min-w-[48px] cursor-pointer active:scale-95 transition-transform"
+                  >
+                    <div className={`w-7 h-7 rounded-lg border flex items-center justify-center mb-0.5 ${subDockTileNeutralCls}`}>
+                      <RotateCw className="w-4 h-4" />
+                    </div>
+                    <span className="text-[9.5px] font-medium whitespace-nowrap">Xoay 45°</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => onUpdateClipProp('flipH', !currentClip.flipH, currentClip.id)}
+                    aria-label={isEn ? 'Flip horizontally' : 'Lật ngang'}
+                    className="flex flex-col items-center justify-center px-2.5 py-1 min-w-[48px] cursor-pointer active:scale-95 transition-transform"
+                  >
+                    <div className={`w-7 h-7 rounded-lg border flex items-center justify-center mb-0.5 ${currentClip.flipH ? 'bg-[#00CAE0]/20 border-[#00CAE0]' : subDockTileNeutralCls}`}>
+                      <FlipHorizontal2 className="w-4 h-4" />
+                    </div>
+                    <span className="text-[9.5px] font-medium whitespace-nowrap">Lật ngang</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={onSplitClip}
+                    aria-label={isEn ? 'Split 3D VFX clip' : 'Tách clip hiệu ứng'}
+                    className="flex flex-col items-center justify-center px-2.5 py-1 min-w-[48px] cursor-pointer active:scale-95 transition-transform"
+                  >
+                    <div className={`w-7 h-7 rounded-lg border flex items-center justify-center mb-0.5 ${subDockTileAccentCls}`}>
+                      <Split className="w-4 h-4" />
+                    </div>
+                    <span className="text-[9.5px] font-medium whitespace-nowrap">Tách</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => onDuplicateClip?.(currentClip.id)}
+                    aria-label={isEn ? 'Duplicate 3D VFX clip' : 'Nhân bản clip hiệu ứng'}
+                    className="flex flex-col items-center justify-center px-2.5 py-1 min-w-[50px] cursor-pointer active:scale-95 transition-transform"
+                  >
+                    <div className={`w-7 h-7 rounded-lg border flex items-center justify-center mb-0.5 ${isLight ? 'bg-slate-100 border-slate-200 text-teal-600' : 'bg-white/5 border-white/10 text-teal-400'}`}>
+                      <Copy className="w-4 h-4" />
+                    </div>
+                    <span className="text-[9.5px] font-medium whitespace-nowrap">Nhân bản</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={onDeleteSelected}
+                    aria-label={isEn ? 'Delete 3D VFX clip' : 'Xóa clip hiệu ứng'}
+                    className="flex flex-col items-center justify-center px-2.5 py-1 min-w-[48px] text-rose-500 cursor-pointer active:scale-95 transition-transform"
+                  >
+                    <div className="w-7 h-7 rounded-lg bg-rose-500/10 border border-rose-500/30 flex items-center justify-center mb-0.5">
+                      <Trash2 className="w-4 h-4 text-rose-500" />
+                    </div>
+                    <span className="text-[9.5px] font-medium whitespace-nowrap">Xóa</span>
+                  </button>
+                </div>
+              );
+            }
 
             if (isTextSelected) {
               return (
@@ -5826,11 +6051,11 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
             }}
           />
           <div
-            className={`relative z-10 w-full max-h-[54dvh] p-4 pb-[max(1rem,env(safe-area-inset-bottom))] rounded-t-3xl border-t shadow-2xl flex flex-col overflow-hidden animate-in slide-in-from-bottom duration-200 ${
+            className={`relative z-10 w-full max-h-[66dvh] p-4 pb-[max(1rem,env(safe-area-inset-bottom))] rounded-t-3xl border-t shadow-2xl flex flex-col overflow-hidden animate-in slide-in-from-bottom duration-200 ${
               isLight ? 'bg-white border-[#CBD5E1] text-[#0F172A]' : 'bg-[#161720] border-[#2C2E3C] text-white'
             }`}
           >
-            <div className="flex items-center justify-between pb-3 border-b border-inherit">
+            <div className="flex items-center justify-between pb-3 border-b border-inherit shrink-0">
               <span className="font-bold text-sm">Chọn Tỷ lệ khung hình</span>
               <button
                 type="button"
@@ -5841,7 +6066,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <div className="grid grid-cols-4 gap-2 pt-3 max-h-[34vh] overflow-y-auto">
+            <div className="grid grid-cols-4 gap-2 pt-3 flex-1 min-h-0 overflow-y-auto">
               {(
                 [
                   { id: 'original', label: 'Gốc', sub: 'Tự động' },
@@ -6376,7 +6601,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
             className="absolute inset-0 bg-transparent"
             onClick={() => setActiveDrawer(null)}
           />
-          <div className={`relative z-10 rounded-t-2xl border-t max-h-[54dvh] pb-[env(safe-area-inset-bottom)] flex flex-col ${
+          <div className={`relative z-10 rounded-t-2xl border-t max-h-[68dvh] pb-[env(safe-area-inset-bottom)] flex flex-col overflow-hidden ${
             isLight ? 'bg-white border-[#CBD5E1] text-[#0F172A]' : 'bg-[#181920] border-[#2D303B] text-white'
           }`}>
             <div className="flex items-center justify-between px-4 py-3 border-b border-inherit shrink-0">
@@ -6392,7 +6617,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                 {isEn ? 'Done' : 'Xong'}
               </button>
             </div>
-            <div className="flex items-center gap-1.5 px-4 py-2 overflow-x-auto border-b border-inherit shrink-0">
+            <div className="flex items-center gap-1.5 px-4 py-2 overflow-x-auto no-scrollbar border-b border-inherit shrink-0">
               {[
                 { id: 'all', label: 'Tất cả' },
                 { id: 'vfx3d', label: 'VFX 3D (100)' },
@@ -6417,9 +6642,63 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                 </button>
               ))}
             </div>
-            <div className="p-4 overflow-y-auto grid grid-cols-4 gap-2.5">
+            {effectCategory === 'vfx3d' && (
+              <div className="px-3 pt-2 pb-1.5 space-y-1.5 border-b border-inherit shrink-0">
+                <div className="flex items-center gap-1.5">
+                  <div
+                    className={`flex-1 flex items-center gap-1.5 px-2.5 py-1 rounded-lg border ${
+                      isLight ? 'bg-[#F1F5F9] border-[#CBD5E1]' : 'bg-[#101219] border-white/10'
+                    }`}
+                  >
+                    <Search className="w-3.5 h-3.5 text-[#94A3B8] shrink-0" />
+                    <input
+                      type="text"
+                      value={vfx3dSearch}
+                      onChange={(e) => setVfx3dSearch(e.target.value)}
+                      placeholder={isEn ? 'Search 100 3D VFX...' : 'Tìm trong 100 hiệu ứng 3D...'}
+                      className="bg-transparent border-none outline-none text-[11px] flex-1 min-w-0 text-inherit placeholder:text-[#94A3B8]"
+                    />
+                    {vfx3dSearch && (
+                      <button type="button" onClick={() => setVfx3dSearch('')} className="cursor-pointer">
+                        <X className="w-3 h-3 text-[#94A3B8]" />
+                      </button>
+                    )}
+                  </div>
+                  <select
+                    aria-label="Lọc tải GPU VFX 3D"
+                    value={vfx3dLoadFilter}
+                    onChange={(e) => setVfx3dLoadFilter(e.target.value as 'all' | 'low' | 'medium' | 'high')}
+                    className={`px-2 py-1 rounded-lg border text-[10.5px] font-semibold outline-none ${drawerInputSurfaceCls}`}
+                  >
+                    <option value="all">{isEn ? 'All GPU' : 'Mọi GPU'}</option>
+                    <option value="low">{isEn ? 'Light' : 'Nhẹ'}</option>
+                    <option value="medium">{isEn ? 'Medium' : 'Vừa'}</option>
+                    <option value="high">{isEn ? 'Heavy' : 'Nặng'}</option>
+                  </select>
+                </div>
+                <div className="flex items-center gap-1 overflow-x-auto no-scrollbar pb-0.5">
+                  {VFX3D_CATEGORY_TABS.map((tab) => (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      onClick={() => setVfx3dCategory(tab.id)}
+                      className={`px-2.5 py-0.5 rounded-full text-[10px] font-semibold whitespace-nowrap cursor-pointer border ${
+                        vfx3dCategory === tab.id
+                          ? 'bg-[#00CAE0]/20 border-[#00CAE0] text-[#00CAE0]'
+                          : isLight
+                          ? 'bg-slate-100 border-slate-200 text-slate-600'
+                          : 'bg-white/5 border-white/10 text-[#94A3B8]'
+                      }`}
+                    >
+                      {isEn ? tab.labelEn : tab.labelVi}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+            <div className="p-3 flex-1 min-h-0 overflow-y-auto grid grid-cols-4 gap-2">
               {effectCategory === 'vfx3d' ? (
-                filterVfx3dCatalog('all', '', 'all').map((fx3d) => (
+                filterVfx3dCatalog(vfx3dCategory, vfx3dSearch, vfx3dLoadFilter).map((fx3d) => (
                   <button
                     key={fx3d.id}
                     type="button"
@@ -6522,6 +6801,71 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
         </div>
       )}
 
+      {/* DRAWER: 3D VFX INSPECTOR */}
+      {activeDrawer === 'vfx3d_edit' && currentClip?.vfx3dConfig && (
+        <div className="fixed inset-0 z-50 flex flex-col justify-end">
+          <div
+            className="absolute inset-0 bg-transparent"
+            onClick={() => setActiveDrawer(null)}
+          />
+          <div
+            className={`relative z-10 w-full max-h-[72dvh] p-4 pb-[max(1rem,env(safe-area-inset-bottom))] rounded-t-3xl border-t shadow-2xl flex flex-col overflow-hidden animate-in slide-in-from-bottom duration-200 ${
+              isLight ? 'bg-white border-[#CBD5E1] text-[#0F172A]' : 'bg-[#161720] border-[#2C2E3C] text-white'
+            }`}
+          >
+            <div className="flex items-center justify-between pb-3 border-b border-inherit shrink-0">
+              <div className="flex items-center gap-2 font-bold text-sm min-w-0">
+                <Sparkles className="w-4 h-4 text-[#00CAE0] shrink-0" />
+                <span className="truncate">{currentClip.vfx3dConfig.name}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setActiveDrawer(null)}
+                className="px-3 py-1 rounded-full bg-[#00CAE0] text-black font-bold text-xs cursor-pointer shrink-0"
+              >
+                {isEn ? 'Done' : 'Xong'}
+              </button>
+            </div>
+            <div className="pt-3 space-y-3 flex-1 min-h-0 overflow-y-auto pr-0.5">
+              <Vfx3dInspectorSection
+                clip={currentClip}
+                themeMode={themeMode}
+                language={language}
+                onUpdateConfig={(nextCfg) => onUpdateClipProp('vfx3dConfig', nextCfg, currentClip.id)}
+              />
+              <div className={`p-3 rounded-xl border space-y-2 ${drawerCardSurfaceCls}`}>
+                <div className="flex items-center justify-between text-xs">
+                  <span className="text-[#94A3B8]">{isEn ? 'Layer Opacity' : 'Độ mờ lớp 3D'}</span>
+                  <span className="font-mono font-bold text-[#00CAE0]">{currentClip.opacity ?? 100}%</span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={100}
+                  step={5}
+                  value={currentClip.opacity ?? 100}
+                  onChange={(e) => onUpdateClipProp('opacity', Number(e.target.value), currentClip.id)}
+                  className="w-full accent-[#00CAE0] h-1.5 cursor-pointer"
+                />
+                <div className="flex items-center justify-between text-xs pt-1">
+                  <span className="text-[#94A3B8]">{isEn ? 'Frame Scale' : 'Tỷ lệ trên khung hình'}</span>
+                  <span className="font-mono font-bold text-[#00CAE0]">{Math.round(currentClip.scale ?? 100)}%</span>
+                </div>
+                <input
+                  type="range"
+                  min={25}
+                  max={250}
+                  step={5}
+                  value={Math.round(currentClip.scale ?? 100)}
+                  onChange={(e) => onUpdateClipProp('scale', Number(e.target.value), currentClip.id)}
+                  className="w-full accent-[#00CAE0] h-1.5 cursor-pointer"
+                />
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
       {activeDrawer === 'filters' && (
         <div className="fixed inset-0 z-50 flex flex-col justify-end">
           <div
@@ -6537,11 +6881,11 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
             }}
           />
           <div
-            className={`relative z-10 w-full max-h-[54dvh] p-4 pb-[max(1rem,env(safe-area-inset-bottom))] rounded-t-3xl border-t shadow-2xl flex flex-col overflow-hidden animate-in slide-in-from-bottom duration-200 ${
+            className={`relative z-10 w-full max-h-[66dvh] p-4 pb-[max(1rem,env(safe-area-inset-bottom))] rounded-t-3xl border-t shadow-2xl flex flex-col overflow-hidden animate-in slide-in-from-bottom duration-200 ${
               isLight ? 'bg-white border-[#CBD5E1] text-[#0F172A]' : 'bg-[#161720] border-[#2C2E3C] text-white'
             }`}
           >
-            <div className="flex items-center justify-between pb-3 border-b border-inherit">
+            <div className="flex items-center justify-between pb-3 border-b border-inherit shrink-0">
               <div className="flex items-center gap-2">
                 <span className="font-bold text-sm">Kho Bộ lọc màu (LUT)</span>
                 {activeAdjustmentClip?.filterPreset && activeAdjustmentClip.filterPreset !== 'none' && (
@@ -6570,7 +6914,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                 </button>
               </div>
             </div>
-            <div className="grid grid-cols-4 gap-2.5 pt-3 max-h-[34vh] overflow-y-auto">
+            <div className="grid grid-cols-4 gap-2.5 pt-3 flex-1 min-h-0 overflow-y-auto">
               {FILTER_CATALOG.map((f) => {
                 const targetFilterClip = activeAdjustmentClip || videoClips[0];
                 const isSelectedFilter = (targetFilterClip?.filterPreset || 'none') === f.id;
@@ -6635,11 +6979,11 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
             }}
           />
           <div
-            className={`relative z-10 w-full max-h-[54dvh] p-4 pb-[max(1rem,env(safe-area-inset-bottom))] rounded-t-3xl border-t shadow-2xl flex flex-col overflow-hidden animate-in slide-in-from-bottom duration-200 ${
+            className={`relative z-10 w-full max-h-[68dvh] p-4 pb-[max(1rem,env(safe-area-inset-bottom))] rounded-t-3xl border-t shadow-2xl flex flex-col overflow-hidden animate-in slide-in-from-bottom duration-200 ${
               isLight ? 'bg-white border-[#CBD5E1] text-[#0F172A]' : 'bg-[#161720] border-[#2C2E3C] text-white'
             }`}
           >
-            <div className="flex items-center justify-between pb-3 border-b border-inherit">
+            <div className="flex items-center justify-between pb-3 border-b border-inherit shrink-0">
               <span className="font-bold text-sm">Điều chỉnh ánh sáng & Màu sắc</span>
               <div className="flex items-center gap-2">
                 <button
@@ -6687,7 +7031,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                 </button>
               </div>
             </div>
-            <div className="py-3 space-y-3.5 max-h-[34vh] overflow-y-auto pr-1">
+            <div className="py-3 space-y-3.5 flex-1 min-h-0 overflow-y-auto pr-1">
               {activeAdjustmentClip && (
                 <div className={`p-2.5 rounded-xl border flex items-center justify-between gap-2 ${
                   isLight ? 'bg-slate-50 border-slate-200' : 'bg-white/5 border-white/10'

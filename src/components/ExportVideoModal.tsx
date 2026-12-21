@@ -7473,7 +7473,7 @@ export const MatrixBatchGeneratorModal: React.FC<MatrixBatchGeneratorModalProps>
       }}
       className="fixed inset-0 z-[110] flex items-center justify-center bg-black/75 p-4"
     >
-      <div className="w-full max-w-[540px] bg-[#1E1E24] border border-[#32323C] rounded-lg shadow-2xl overflow-hidden text-xs text-[#E4E4E7]">
+      <div className="w-full max-w-[540px] max-h-[90dvh] flex flex-col bg-[#1E1E24] border border-[#32323C] rounded-lg shadow-2xl overflow-hidden text-xs text-[#E4E4E7]">
         <div className="flex items-center justify-between px-4 py-3 bg-[#25252C] border-b border-[#32323C]">
           <div className="flex items-center gap-2 font-semibold text-sm text-white">
             <Sparkles className="w-4 h-4 text-[#00CAE0]" />
@@ -7490,7 +7490,7 @@ export const MatrixBatchGeneratorModal: React.FC<MatrixBatchGeneratorModalProps>
           </button>
         </div>
 
-        <div className="p-4 space-y-3.5">
+        <div className="p-4 space-y-3.5 flex-1 min-h-0 overflow-y-auto">
           {/* Range X..Y */}
           <div className="grid grid-cols-2 gap-3">
             <div>
@@ -7730,7 +7730,7 @@ export const AiSceneCutModal: React.FC<AiSceneCutModalProps> = ({
       }}
       className="fixed inset-0 z-[110] flex items-center justify-center bg-black/75 p-4"
     >
-      <div className="w-full max-w-[480px] bg-[#1E1E24] border border-[#32323C] rounded-lg shadow-2xl overflow-hidden text-xs text-[#E4E4E7]">
+      <div className="w-full max-w-[480px] max-h-[90dvh] flex flex-col bg-[#1E1E24] border border-[#32323C] rounded-lg shadow-2xl overflow-hidden text-xs text-[#E4E4E7]">
         <div className="flex items-center justify-between px-4 py-3 bg-[#25252C] border-b border-[#32323C]">
           <div className="flex items-center gap-2 font-semibold text-sm text-white">
             <Scissors className="w-4 h-4 text-[#00CAE0]" />
@@ -7747,7 +7747,7 @@ export const AiSceneCutModal: React.FC<AiSceneCutModalProps> = ({
           </button>
         </div>
 
-        <div className="p-4 space-y-3.5">
+        <div className="p-4 space-y-3.5 flex-1 min-h-0 overflow-y-auto">
           <div className="grid grid-cols-2 gap-2">
             <button
               type="button"

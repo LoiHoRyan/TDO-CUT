@@ -5218,7 +5218,7 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
                   }}
                   className={`${
                     activeCanvasTarget.vfx3dConfig
-                      ? 'border border-dashed border-[#00CAE0]/55'
+                      ? 'border border-dashed border-[#00CAE0]/25'
                       : 'border-[1.5px] border-[#00CAE0]'
                   } z-20`}
                 >

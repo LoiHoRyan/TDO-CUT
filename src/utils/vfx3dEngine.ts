@@ -37,19 +37,40 @@ const pendingInstanceKeys = new Set<string>();
 let threeModulePromise: Promise<any> | null = null;
 let threeAddonsPromise: Promise<{ EffectComposer: any; RenderPass: any; OutputPass: any } | null> | null = null;
 
-const RADIAL_FEATHER_EFFECT_IDS = new Set<string>([
-  'interactive-ground-fog',
-  'ground-fog',
-  'smoke-column',
-  'painterly-grass',
-  'burning-ground',
-  'frost-field',
-  'black-hole',
-  'rainbow-black-hole',
-  'thunderstorm',
-  'impact-frame',
-  'impact-frame-2',
+const RADIAL_FEATHER_CATEGORIES = new Set<string>([
+  'burst',
+  'area',
+  'vortex',
+  'smoke',
+  'shield',
+  'portal',
+  'environment',
+  'screen',
 ]);
+
+interface VfxRuntimeProfile {
+  worldScale?: number;
+  timeOffsetSec?: number;
+  hideCollisionProps?: boolean;
+}
+
+const VFX3D_RUNTIME_PROFILES: Record<string, VfxRuntimeProfile> = {
+  'stellar-explosion': { worldScale: 0.042, timeOffsetSec: 5.0 },
+  'doomsday-meteor': { worldScale: 0.42, timeOffsetSec: 4.5 },
+  'fire-god-sword': { worldScale: 0.36, timeOffsetSec: 5.6 },
+  'five-thunder-lances': { worldScale: 0.65, timeOffsetSec: 2.6 },
+  'dark-annihilation-beam': { worldScale: 0.82, timeOffsetSec: 1.9 },
+  'hyperdimensional-meteor-arrow': { worldScale: 0.72, timeOffsetSec: 1.3 },
+  'dark-gravity-sphere': { worldScale: 0.62 },
+  'energy-sword-wave': { worldScale: 0.68 },
+  'rainbow-flame': { worldScale: 0.68 },
+  'starblade-explosion': { worldScale: 0.72 },
+  'meteor-strike': { worldScale: 0.72 },
+  'dimensional-rend': { worldScale: 0.72 },
+  'colorful-big-explosion': { worldScale: 0.75 },
+  thunderstorm: { worldScale: 0.72 },
+  'anime-flame-shield': { worldScale: 0.85, hideCollisionProps: true },
+};
 
 interface SharedVfxRendererEntry {
   renderer: any;
@@ -207,17 +228,20 @@ function getOrCreateRendererEntry(
         void main() {
           vec4 s = texture2D(tSrc, vUv);
           float lum = max(s.r, max(s.g, s.b));
-          float edgeX = smoothstep(0.0, 0.045, min(vUv.x, 1.0 - vUv.x));
-          float edgeY = smoothstep(0.0, 0.045, min(vUv.y, 1.0 - vUv.y));
+          float edgeX = smoothstep(0.015, 0.14, min(vUv.x, 1.0 - vUv.x));
+          float edgeY = smoothstep(0.015, 0.14, min(vUv.y, 1.0 - vUv.y));
           float rectEdge = edgeX * edgeY;
           float radDist = length((vUv - 0.5) * 2.0);
-          float radMask = 1.0 - smoothstep(0.68, 0.99, radDist);
+          float radMask = 1.0 - smoothstep(0.56, 0.94, radDist);
           float edgeMask = mix(rectEdge, rectEdge * radMask, uRadialFeather);
-          float unblackAlpha = smoothstep(0.012, 0.18, lum);
-          float additiveRescue = smoothstep(0.006, 0.14, lum);
-          float rawAlpha = mix(max(s.a, additiveRescue), unblackAlpha, uUnblacken);
+          float unblackAlpha = smoothstep(0.012, 0.16, lum);
+          float additiveRescue = smoothstep(0.008, 0.14, lum);
+          float normalBlackGuard = (s.a > 0.94 && lum < 0.018) ? smoothstep(0.004, 0.025, lum) : 1.0;
+          float nonBlackGuard = mix(normalBlackGuard, smoothstep(0.010, 0.045, lum), uUnblacken);
+          float rawAlpha = mix(max(s.a, additiveRescue), unblackAlpha, uUnblacken) * nonBlackGuard;
           float outA = clamp(max(rawAlpha * edgeMask, min(1.0, lum * edgeMask)), 0.0, 1.0);
-          vec3 straightRgb = outA > 0.0015 ? clamp(s.rgb / max(outA, 0.0015), 0.0, 1.0) : vec3(0.0);
+          float denom = max(outA, 0.045);
+          vec3 straightRgb = outA > 0.002 ? clamp(s.rgb / denom, 0.0, 1.0) : vec3(0.0);
           gl_FragColor = vec4(straightRgb, outA);
           #include <colorspace_fragment>
         }
@@ -331,7 +355,7 @@ async function createOrRefreshInstance(
   const catalogMeta = getVfx3dCatalogItem(cfg.effectId);
   const scene = new THREE.Scene();
   const aspect = Math.max(0.25, rendererEntry.width / Math.max(1, rendererEntry.height));
-  const camera = new THREE.PerspectiveCamera(45, aspect, 0.1, 200);
+  const camera = new THREE.PerspectiveCamera(45, aspect, 0.1, 1600);
   camera.position.set(0, 3.4, clamp(cfg.cameraDistance ?? 12, 4, 24));
   camera.lookAt(0, 0.6, 0);
 
@@ -346,10 +370,12 @@ async function createOrRefreshInstance(
   const baseSize = typeof defaultOpts.size === 'number' ? defaultOpts.size : 1;
   const baseDensity = typeof defaultOpts.density === 'number' ? defaultOpts.density : 1;
 
+  const profile = VFX3D_RUNTIME_PROFILES[cfg.effectId];
+  const worldScale = profile?.worldScale ?? 1;
   const fxOptions: Record<string, any> = {
     ...defaultOpts,
     speed: clamp(cfg.speed ?? 1, 0.25, 3),
-    size: baseSize * scaleFactor,
+    size: baseSize * scaleFactor * worldScale,
     density: clamp(baseDensity * (cfg.density ?? 1), 0.15, 3),
   };
   if (cfg.color) fxOptions.color = cfg.color;
@@ -414,6 +440,17 @@ async function createOrRefreshInstance(
     }
   } else {
     if (fx?.group) {
+      if (profile?.worldScale && typeof defaultOpts.size !== 'number') {
+        fx.group.scale.multiplyScalar(profile.worldScale);
+      }
+      if (profile?.hideCollisionProps && typeof fx.group.traverse === 'function') {
+        fx.group.traverse((obj: any) => {
+          if (obj?.userData?.isCollisionProp && obj.material) {
+            obj.material.colorWrite = false;
+            obj.material.depthWrite = false;
+          }
+        });
+      }
       scene.add(fx.group);
     }
     if (typeof fx?.prepare === 'function') {
@@ -448,12 +485,30 @@ async function createOrRefreshInstance(
   return inst;
 }
 
+export function computeVfx3dCameraFraming(aspect: number, baseDistance = 10): {
+  safeAspect: number;
+  fovDeg: number;
+  distance: number;
+} {
+  const safeAspect = Math.max(0.35, aspect);
+  const portraitPullback = safeAspect < 1 ? 1 / Math.max(0.68, Math.sqrt(safeAspect)) : 1;
+  const distance = clamp(baseDistance * portraitPullback, 4, 34);
+  const baseFovRad = (45 * Math.PI) / 180;
+  const fovDeg =
+    safeAspect < 1
+      ? clamp((2 * Math.atan(Math.tan(baseFovRad / 2) / Math.max(0.64, Math.sqrt(safeAspect))) * 180) / Math.PI, 45, 70)
+      : 45;
+  return { safeAspect, fovDeg, distance };
+}
+
 function updateInstanceCameraAndWeapon(THREE: any, inst: ActiveVfx3dInstance, cfg: Vfx3dConfig, aspect: number) {
-  const dist = clamp(cfg.cameraDistance ?? 10, 4, 24);
+  const framing = computeVfx3dCameraFraming(aspect, cfg.cameraDistance ?? 10);
+  const dist = framing.distance;
   const pitchRad = (clamp(cfg.cameraAngleDeg ?? 18, -45, 65) * Math.PI) / 180;
   const camY = Math.sin(pitchRad) * dist + 0.6;
   const camZ = Math.cos(pitchRad) * dist;
-  inst.camera.aspect = Math.max(0.25, aspect);
+  inst.camera.fov = framing.fovDeg;
+  inst.camera.aspect = framing.safeAspect;
   inst.camera.position.set(0, camY, camZ);
   inst.camera.lookAt(0, 0.5, 0);
   inst.camera.updateProjectionMatrix();
@@ -499,10 +554,18 @@ function advanceAndRenderInstance(
   targetLocalSec: number
 ): HTMLCanvasElement | null {
   const renderer = rendererEntry.renderer;
-  const safeTarget = Math.max(0, targetLocalSec);
+  const profile = VFX3D_RUNTIME_PROFILES[inst.effectId];
+  const safeTarget = Math.max(0, targetLocalSec) + (profile?.timeOffsetSec ?? 0);
   const speed = clamp(cfg.speed ?? 1, 0.25, 3);
   if (inst.fx?.settings && typeof inst.fx.settings.speed === 'number') {
-    inst.fx.settings.speed = speed;
+    const desc = Object.getOwnPropertyDescriptor(inst.fx.settings, 'speed');
+    if (desc && desc.writable) {
+      try {
+        inst.fx.settings.speed = speed;
+      } catch {
+        // ignore read-only settings objects
+      }
+    }
   }
 
   // Rewind or large jump -> reset and step deterministically
@@ -521,7 +584,7 @@ function advanceAndRenderInstance(
   const aspect = rendererEntry.width / Math.max(1, rendererEntry.height);
   const deltaTotal = safeTarget - inst.simTimeSec;
   if (deltaTotal > 0.001) {
-    const maxSteps = 90;
+    const maxSteps = 120;
     const rawStep = 1 / 30;
     const stepSize = deltaTotal / maxSteps > rawStep ? deltaTotal / maxSteps : rawStep;
     let remaining = deltaTotal;
@@ -557,12 +620,16 @@ function advanceAndRenderInstance(
 
   const hasRenderHook = typeof inst.fx?.render === 'function';
   const catalogMeta = getVfx3dCatalogItem(inst.effectId);
+  const effectiveBlend = cfg.blendMode || catalogMeta?.recommendedBlendMode || 'screen';
   const needsUnblacken =
+    effectiveBlend !== 'normal' ||
     Boolean(inst.isPostProcess) ||
     hasRenderHook ||
     Boolean(catalogMeta?.requiredRenderHook) ||
     inst.effectId === 'black-hole';
-  const needsRadialFeather = RADIAL_FEATHER_EFFECT_IDS.has(inst.effectId);
+  const needsRadialFeather = Boolean(
+    catalogMeta?.category && RADIAL_FEATHER_CATEGORIES.has(catalogMeta.category)
+  );
 
   try {
     if (inst.isPostProcess && inst.composer) {

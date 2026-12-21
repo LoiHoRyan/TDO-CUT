@@ -12,7 +12,7 @@ import {
   getVfx3dCatalogItem,
 } from './vfx3dCatalog';
 import { VFX3D_MODULE_LOADERS } from './vfx3dLoaderMap';
-import { computeVfx3dCanvasLayout } from './vfx3dEngine';
+import { computeVfx3dCameraFraming, computeVfx3dCanvasLayout } from './vfx3dEngine';
 import { inspectMissingProjectMedia } from './projectDatabase';
 import { createDefaultClip, parseTimelineDragPayloadFromTransfer } from './timelineEngine';
 
@@ -121,4 +121,14 @@ test('parseTimelineDragPayloadFromTransfer accepts vfx3d payloads across drag MI
   assert.ok(parsed);
   assert.equal(parsed?.kind, 'vfx3d');
   assert.equal(parsed?.vfx3dConfig?.effectId, 'charged-beam');
+});
+
+test('computeVfx3dCameraFraming widens FOV and pulls camera back on portrait 9:16 ratios', () => {
+  const landscape = computeVfx3dCameraFraming(16 / 9, 12);
+  assert.equal(landscape.fovDeg, 45);
+  assert.equal(landscape.distance, 12);
+
+  const portrait = computeVfx3dCameraFraming(9 / 16, 12);
+  assert.ok(portrait.fovDeg > 50 && portrait.fovDeg <= 70);
+  assert.ok(portrait.distance > 14);
 });

@@ -879,6 +879,17 @@ a:focus-visible {
   .tdocut-split-bottom {
     flex: var(--tdocut-bottom-pct, 40) 1 0%;
   }
+  .tdocut-zone-row {
+    display: flex;
+    flex-direction: row;
+    gap: 0;
+  }
+  .tdocut-zone-left {
+    width: calc(var(--tdocut-left-pct, 33.3) * 1% - 6px);
+  }
+  .tdocut-zone-right {
+    width: calc(var(--tdocut-right-pct, 25) * 1% - 6px);
+  }
 }
 
 

@@ -1976,6 +1976,7 @@ export default function App() {
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [uniformScale, setUniformScale] = useState<boolean>(true);
   const workspaceMainRef = useRef<HTMLElement | null>(null);
+  const workspaceZoneRowRef = useRef<HTMLDivElement | null>(null);
   const [workspaceTopPct, setWorkspaceTopPct] = useState<number>(() => {
     try {
       const saved = Number(window.localStorage?.getItem('tdocut_workspace_top_pct'));
@@ -1985,6 +1986,52 @@ export default function App() {
     }
     return 60;
   });
+  const [workspaceCols, setWorkspaceCols] = useState<{ leftPct: number; rightPct: number }>(() => {
+    try {
+      const raw = window.localStorage?.getItem('tdocut_workspace_cols');
+      if (raw) {
+        const parsed = JSON.parse(raw) as { leftPct?: number; rightPct?: number };
+        const leftPct = Number(parsed?.leftPct);
+        const rightPct = Number(parsed?.rightPct);
+        if (
+          Number.isFinite(leftPct) &&
+          Number.isFinite(rightPct) &&
+          leftPct >= 20 &&
+          leftPct <= 48 &&
+          rightPct >= 18 &&
+          rightPct <= 40 &&
+          100 - leftPct - rightPct >= 26
+        ) {
+          return { leftPct, rightPct };
+        }
+      }
+    } catch {
+      // Ignore storage error
+    }
+    return { leftPct: 33.3, rightPct: 25 };
+  });
+  const saveWorkspaceCols = (next: { leftPct: number; rightPct: number }) => {
+    setWorkspaceCols(next);
+    try {
+      window.localStorage?.setItem('tdocut_workspace_cols', JSON.stringify(next));
+    } catch {
+      // Ignore storage error
+    }
+  };
+  const applyWorkspaceLayoutPreset = (preset: 'balanced' | 'focus_preview' | 'edit_timeline') => {
+    const map = {
+      balanced: { topPct: 60, leftPct: 33.3, rightPct: 25 },
+      focus_preview: { topPct: 66, leftPct: 24, rightPct: 22 },
+      edit_timeline: { topPct: 50, leftPct: 36, rightPct: 26 },
+    }[preset];
+    setWorkspaceTopPct(map.topPct);
+    saveWorkspaceCols({ leftPct: map.leftPct, rightPct: map.rightPct });
+    try {
+      window.localStorage?.setItem('tdocut_workspace_top_pct', String(map.topPct));
+    } catch {
+      // Ignore storage error
+    }
+  };
   const handleStartWorkspaceSplitDrag = (e: React.MouseEvent<HTMLDivElement>) => {
     e.preventDefault();
     const mainEl = workspaceMainRef.current;
@@ -2007,9 +2054,54 @@ export default function App() {
     const onUp = () => {
       window.removeEventListener('mousemove', onMove);
       window.removeEventListener('mouseup', onUp);
+      window.removeEventListener('blur', onUp);
     };
     window.addEventListener('mousemove', onMove);
     window.addEventListener('mouseup', onUp);
+    window.addEventListener('blur', onUp);
+  };
+  const handleStartHorizontalZoneSplit = (
+    side: 'left' | 'right',
+    e: React.MouseEvent<HTMLDivElement>
+  ) => {
+    e.preventDefault();
+    const rowEl = workspaceZoneRowRef.current;
+    if (!rowEl) return;
+    const rect = rowEl.getBoundingClientRect();
+    if (rect.width <= 0) return;
+
+    const updateFromClientX = (clientX: number) => {
+      const pctFromLeft = ((clientX - rect.left) / rect.width) * 100;
+      setWorkspaceCols((prev) => {
+        let nextLeft = prev.leftPct;
+        let nextRight = prev.rightPct;
+        if (side === 'left') {
+          const maxLeft = Math.min(48, 100 - prev.rightPct - 26);
+          nextLeft = Math.round(Math.max(20, Math.min(maxLeft, pctFromLeft)) * 10) / 10;
+        } else {
+          const pctFromRight = 100 - pctFromLeft;
+          const maxRight = Math.min(40, 100 - prev.leftPct - 26);
+          nextRight = Math.round(Math.max(18, Math.min(maxRight, pctFromRight)) * 10) / 10;
+        }
+        const next = { leftPct: nextLeft, rightPct: nextRight };
+        try {
+          window.localStorage?.setItem('tdocut_workspace_cols', JSON.stringify(next));
+        } catch {
+          // Ignore storage error
+        }
+        return next;
+      });
+    };
+
+    const onMove = (ev: MouseEvent) => updateFromClientX(ev.clientX);
+    const onUp = () => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+      window.removeEventListener('blur', onUp);
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+    window.addEventListener('blur', onUp);
   };
 
   // Track Controls & Timeline Toggles
@@ -8617,15 +8709,57 @@ export default function App() {
                   type="button"
                   onClick={() => {
                     const chapters = exportMarkersToYouTubeChapters(markers, clips);
-                    navigator.clipboard?.writeText(chapters).catch(() => {});
                     setIsTopMenuOpen(false);
-                    showToast('Đã sao chép mục lục YouTube Chapters vào Clipboard!');
+                    if (!chapters.trim()) {
+                      showToast(
+                        language === 'en'
+                          ? 'Add at least 1 marker or Track 0 video clip before copying chapters.'
+                          : 'Hãy thêm ít nhất 1 Marker hoặc clip trên rãnh chính trước khi sao chép Chapters.'
+                      );
+                      return;
+                    }
+                    navigator.clipboard?.writeText(chapters).catch(() => {});
+                    showToast(
+                      language === 'en'
+                        ? 'Copied YouTube Chapters to Clipboard!'
+                        : 'Đã sao chép mục lục YouTube Chapters vào Clipboard!'
+                    );
                   }}
                   className="w-full px-3 py-1.5 text-left hover:bg-[#00CAE0]/15 hover:text-[#00CAE0] flex items-center gap-1.5 cursor-pointer"
                 >
                   <FileText className="w-3.5 h-3.5 text-[#00CAE0]" />
                   <span>{language === 'en' ? 'Copy YouTube Chapters' : 'Sao chép YouTube Chapters'}</span>
                 </button>
+
+                <div className="my-1 border-t border-[#2E2E3A]" />
+                <div className="px-3 py-1 text-[9px] font-bold uppercase text-[#71717A]">
+                  {language === 'en' ? 'Workspace Layout' : 'Bố cục Không gian'}
+                </div>
+                <div className="px-2.5 pb-1.5 grid grid-cols-3 gap-1">
+                  {(
+                    [
+                      { id: 'balanced', label: language === 'en' ? 'Balanced' : 'Cân bằng' },
+                      { id: 'focus_preview', label: language === 'en' ? 'Preview' : 'Xem rộng' },
+                      { id: 'edit_timeline', label: language === 'en' ? 'Timeline' : 'Dựng dài' },
+                    ] as const
+                  ).map((lay) => (
+                    <button
+                      key={lay.id}
+                      type="button"
+                      onClick={() => {
+                        applyWorkspaceLayoutPreset(lay.id);
+                        setIsTopMenuOpen(false);
+                      }}
+                      className={`px-1.5 py-1 rounded text-[10px] font-medium border cursor-pointer text-center transition-colors ${
+                        themeMode === 'light'
+                          ? 'bg-[#F8FAFC] hover:bg-[#E0FBF8] text-[#334155] border-[#CBD5E1] hover:border-[#00CAE0]'
+                          : 'bg-[#22222A] hover:bg-[#00CAE0]/15 text-[#D4D4D8] border-[#32323E] hover:border-[#00CAE0]'
+                      }`}
+                    >
+                      {lay.label}
+                    </button>
+                  ))}
+                </div>
 
                 <div className="my-1 border-t border-[#2E2E3A]" />
                 <div className="px-3 py-1 text-[9px] font-bold uppercase text-[#71717A]">
@@ -10272,13 +10406,22 @@ export default function App() {
           className="flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden"
         >
           {/* UPPER HALF: 3 ZONES (Resource Pool | 60 FPS Preview Player | Context Inspector) */}
-          <div className="flex flex-col tdocut-split-top md:grid md:grid-cols-12 gap-1 md:gap-1.5 p-1 md:p-1.5 min-h-0 overflow-hidden shrink-0 md:shrink">
-            {/* ZONE 1: TOP-LEFT RESOURCE PANEL (4 cols — 9 Tabs) */}
+          <div
+            ref={workspaceZoneRowRef}
+            style={
+              {
+                '--tdocut-left-pct': String(workspaceCols.leftPct),
+                '--tdocut-right-pct': String(workspaceCols.rightPct),
+              } as React.CSSProperties
+            }
+            className="flex flex-col tdocut-split-top tdocut-zone-row gap-1 p-1 md:p-1.5 min-h-0 overflow-hidden shrink-0 md:shrink"
+          >
+            {/* ZONE 1: TOP-LEFT RESOURCE PANEL (Resizable — 9 Tabs) */}
             <section
               aria-label="Kho Tài Nguyên và Công cụ AI"
               data-zone-focus={activeZoneFocus === 'resource_pool' ? 'active' : 'inactive'}
               onMouseDownCapture={() => setActiveZoneFocus('resource_pool')}
-              className={`hidden md:flex col-span-4 flex-col rounded overflow-hidden min-h-0 transition-colors border ${
+              className={`hidden md:flex md:shrink-0 md:min-w-0 tdocut-zone-left flex-col rounded overflow-hidden min-h-0 transition-colors border ${
                 themeMode === 'light'
                   ? 'bg-[#FFFFFF] border-[#E2E8F0]'
                   : 'bg-[#18181C] border-[#2B2B30]'
@@ -14013,8 +14156,37 @@ export default function App() {
               </div>
             </section>
 
-            {/* ZONE 2: CENTER REAL-TIME VIDEO PREVIEW PLAYER (5 cols) */}
-            <div className="relative w-full h-[32vh] min-h-[190px] max-h-[290px] md:h-full md:max-h-none md:col-span-5 min-h-0 overflow-hidden shrink-0">
+            {/* VERTICAL SPLITTER 1: ZONE 1 <-> ZONE 2 */}
+            <div
+              role="separator"
+              aria-orientation="vertical"
+              aria-label={
+                language === 'en'
+                  ? 'Resize Resource and Preview width (double-click to reset)'
+                  : 'Kéo để chỉnh chiều rộng Kho tài nguyên và Preview (nhấp đúp đặt lại)'
+              }
+              title={
+                language === 'en'
+                  ? 'Drag to resize left panel • Double-click to reset'
+                  : 'Kéo trái/phải chỉnh chiều rộng • Nhấp đúp để đặt lại'
+              }
+              onMouseDown={(e) => handleStartHorizontalZoneSplit('left', e)}
+              onDoubleClick={() => saveWorkspaceCols({ leftPct: 33.3, rightPct: 25 })}
+              className={`hidden md:flex w-1.5 shrink-0 cursor-col-resize items-center justify-center group transition-colors ${
+                themeMode === 'light' ? 'hover:bg-[#00CAE0]/20' : 'hover:bg-[#00CAE0]/25'
+              }`}
+            >
+              <div
+                className={`w-0.5 h-12 rounded-full transition-colors ${
+                  themeMode === 'light'
+                    ? 'bg-[#CBD5E1] group-hover:bg-[#00CAE0]'
+                    : 'bg-[#2E303B] group-hover:bg-[#00CAE0]'
+                }`}
+              />
+            </div>
+
+            {/* ZONE 2: CENTER REAL-TIME VIDEO PREVIEW PLAYER (Flex fill) */}
+            <div className="relative w-full h-[32vh] min-h-[190px] max-h-[290px] md:h-full md:max-h-none md:flex-1 md:min-w-0 min-h-0 overflow-hidden shrink-0">
               {missingMediaClips.length > 0 && (
                 <div
                   className={`absolute top-10 left-3 right-3 z-40 px-3 py-2 rounded-xl border shadow-lg backdrop-blur-md flex flex-wrap items-center justify-between gap-2 text-xs ${
@@ -14061,7 +14233,11 @@ export default function App() {
                     <button
                       type="button"
                       onClick={handleRemoveMissingProjectMedia}
-                      className="px-2.5 py-1 rounded-lg bg-red-500/20 hover:bg-red-500/30 text-red-300 border border-red-400/35 font-semibold text-[11px] cursor-pointer"
+                      className={`px-2.5 py-1 rounded-lg border font-semibold text-[11px] cursor-pointer ${
+                        themeMode === 'light'
+                          ? 'bg-red-100 hover:bg-red-200 text-red-700 border-red-300'
+                          : 'bg-red-500/20 hover:bg-red-500/30 text-red-300 border-red-400/35'
+                      }`}
                     >
                       {language === 'en' ? 'Remove Missing' : 'Xóa tệp thiếu'}
                     </button>
@@ -14355,10 +14531,39 @@ export default function App() {
               />
             </div>
 
-            {/* ZONE 3: RIGHT CONTEXT-AWARE INSPECTOR PANEL (3 cols) */}
+            {/* VERTICAL SPLITTER 2: ZONE 2 <-> ZONE 3 */}
+            <div
+              role="separator"
+              aria-orientation="vertical"
+              aria-label={
+                language === 'en'
+                  ? 'Resize Preview and Inspector width (double-click to reset)'
+                  : 'Kéo để chỉnh chiều rộng Preview và Inspector (nhấp đúp đặt lại)'
+              }
+              title={
+                language === 'en'
+                  ? 'Drag to resize inspector panel • Double-click to reset'
+                  : 'Kéo trái/phải chỉnh chiều rộng • Nhấp đúp để đặt lại'
+              }
+              onMouseDown={(e) => handleStartHorizontalZoneSplit('right', e)}
+              onDoubleClick={() => saveWorkspaceCols({ leftPct: 33.3, rightPct: 25 })}
+              className={`hidden md:flex w-1.5 shrink-0 cursor-col-resize items-center justify-center group transition-colors ${
+                themeMode === 'light' ? 'hover:bg-[#00CAE0]/20' : 'hover:bg-[#00CAE0]/25'
+              }`}
+            >
+              <div
+                className={`w-0.5 h-12 rounded-full transition-colors ${
+                  themeMode === 'light'
+                    ? 'bg-[#CBD5E1] group-hover:bg-[#00CAE0]'
+                    : 'bg-[#2E303B] group-hover:bg-[#00CAE0]'
+                }`}
+              />
+            </div>
+
+            {/* ZONE 3: RIGHT CONTEXT-AWARE INSPECTOR PANEL (Resizable) */}
             <section
               aria-label="Bảng thuộc tính Inspector"
-              className={`hidden md:flex col-span-3 flex-col border rounded overflow-hidden text-xs min-h-0 ${
+              className={`hidden md:flex md:shrink-0 md:min-w-0 tdocut-zone-right flex-col border rounded overflow-hidden text-xs min-h-0 ${
                 themeMode === 'light'
                   ? 'bg-[#FFFFFF] border-[#E2E8F0] text-[#0F172A]'
                   : 'bg-[#18181C] border-[#2B2B30] text-[#EDEDF0]'

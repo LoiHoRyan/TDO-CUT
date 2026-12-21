@@ -160,6 +160,12 @@ export function getProjectDbAuthUserId(): string | null {
   return activeAuthUserId;
 }
 
+let lastCloudProjectsSyncOk = true;
+
+export function getLastCloudProjectsSyncOk(): boolean {
+  return lastCloudProjectsSyncOk;
+}
+
 export function resetPostgresAvailability(): void {
   postgresApiUnavailable = false;
   postgresUnavailableAtMs = 0;
@@ -743,17 +749,51 @@ async function unmarkProjectKnownOnCloud(projectId: string): Promise<void> {
 
 export async function purgeSignedInUserLocalCache(userId?: string | null): Promise<void> {
   const cleanTarget = typeof userId === 'string' ? userId.trim() : '';
+  const uid = cleanTarget.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 48);
+  const knownIdsForUser = new Set<string>();
+  try {
+    if (typeof localStorage !== 'undefined' && uid) {
+      const rawKnown = localStorage.getItem(`${KNOWN_CLOUD_IDS_KEY}:${uid}`);
+      if (rawKnown) {
+        const parsed = JSON.parse(rawKnown);
+        if (Array.isArray(parsed)) {
+          for (const id of parsed) knownIdsForUser.add(String(id));
+        }
+      }
+    }
+  } catch {
+    // Ignore storage read error
+  }
+
+  const purgedIds = new Set<string>();
   try {
     const allLocal = await getIndexedDbProjectsRaw();
     for (const p of allLocal) {
       const ownerId = typeof p.metadata?.userId === 'string' ? p.metadata.userId.trim() : '';
-      if (ownerId && (!cleanTarget || ownerId === cleanTarget)) {
+      const matchesTarget = ownerId && (!cleanTarget || ownerId === cleanTarget);
+      if (!matchesTarget) continue;
+      // Never delete a project from local IndexedDB unless it was confirmed synced to PostgreSQL;
+      // unsynced projects stay safely isolated under metadata.userId until next login.
+      const isSafeToPurge = knownIdsForUser.size > 0 && knownIdsForUser.has(p.id);
+      if (isSafeToPurge) {
         await deleteFromIndexedDb(p.id);
+        purgedIds.add(p.id);
       }
     }
-    if (typeof localStorage !== 'undefined' && cleanTarget) {
-      const uid = cleanTarget.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 48);
-      localStorage.removeItem(`${KNOWN_CLOUD_IDS_KEY}:${uid}`);
+    if (purgedIds.size > 0) {
+      const fallbackList = readLocalStorageFallback();
+      const remainingFallback = fallbackList.filter((p) => !purgedIds.has(p.id));
+      if (remainingFallback.length !== fallbackList.length) {
+        writeLocalStorageFallback(remainingFallback);
+      }
+    }
+    if (typeof localStorage !== 'undefined' && uid && purgedIds.size > 0) {
+      const remainingKnown = Array.from(knownIdsForUser).filter((id) => !purgedIds.has(id));
+      if (remainingKnown.length === 0) {
+        localStorage.removeItem(`${KNOWN_CLOUD_IDS_KEY}:${uid}`);
+      } else {
+        localStorage.setItem(`${KNOWN_CLOUD_IDS_KEY}:${uid}`, JSON.stringify(remainingKnown));
+      }
     }
     // Keep MEDIA_STORE_NAME blobs across quick sign-out/sign-in so large local MP4s
     // remain playable when signing back in on the same device without breaking timeline media.
@@ -1031,12 +1071,12 @@ export async function syncLocalProjectsToPostgres(): Promise<{
   try {
     const status = await getPostgresDbStatus();
     if (!status.connected) return { uploaded: 0, skipped: 0, failed: 0 };
-    await registerWorkspaceUserProfile().catch(() => null);
+    void registerWorkspaceUserProfile().catch(() => null);
     const wsId = getWorkspaceSyncId();
     const projectsUrl = wsId ? `/api/projects?workspaceId=${encodeURIComponent(wsId)}` : '/api/projects';
     const [localList, remoteRes] = await Promise.all([
       getIndexedDbProjects(),
-      fetchApiWithTimeout(projectsUrl, {}, 5000, true),
+      fetchApiWithTimeout(projectsUrl, {}, 8000, true),
     ]);
     if (!remoteRes || !remoteRes.ok) return { uploaded: 0, skipped: 0, failed: localList.length };
     const remoteJson = await remoteRes.json();
@@ -1062,8 +1102,12 @@ export async function syncLocalProjectsToPostgres(): Promise<{
         continue;
       }
       const remoteProj = remoteMap.get(localProj.id);
-      if (!remoteProj && isTrivialEmptyProjectStub(localProj) && hasActiveRemoteProjects) {
-        // Avoid pushing an auto-generated empty local stub (e.g. "Dự án 1" on a new device) when account already has cloud projects
+      const isUnownedGuestDefaultStub =
+        !localProj.metadata?.userId &&
+        isTrivialEmptyProjectStub(localProj) &&
+        /^(?:dự án|project)\s*\d+$/i.test(String(localProj.name || '').trim());
+      if (!remoteProj && isUnownedGuestDefaultStub && hasActiveRemoteProjects) {
+        // Avoid pushing an auto-generated empty guest stub (e.g. "Dự án 1" on a new device) when account already has cloud projects
         await deleteFromIndexedDb(localProj.id).catch(() => undefined);
         skipped++;
         continue;
@@ -1087,7 +1131,7 @@ export async function syncLocalProjectsToPostgres(): Promise<{
           metadata: {
             ...(localProj.metadata || {}),
             userId: activeAuthUserId,
-            ...(wsId && !localProj.metadata?.workspaceId ? { workspaceId: wsId } : {}),
+            ...(wsId ? { workspaceId: wsId } : {}),
           },
         };
         const payload = prepareProjectForPostgresUpload(promotedProj);
@@ -1098,7 +1142,7 @@ export async function syncLocalProjectsToPostgres(): Promise<{
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(payload),
           },
-          7000,
+          9000,
           true
         );
         if (res && res.ok) {
@@ -1219,16 +1263,23 @@ export async function loadStudioSetting<T = any>(key: string): Promise<T | null>
 export async function getAllProjects(): Promise<StoredProject[]> {
   const localList = await getIndexedDbProjects();
   if (!activeAuthUserId) {
+    lastCloudProjectsSyncOk = true;
     return localList;
   }
   const localById = new Map(localList.map((p) => [p.id, p]));
   try {
     const wsId = getWorkspaceSyncId();
     const url = wsId ? `/api/projects?workspaceId=${encodeURIComponent(wsId)}` : '/api/projects';
-    const res = await fetchApiWithTimeout(url, {}, 3500);
+    // Never skip primary project load due to an earlier transient cooldown on another endpoint
+    let res = await fetchApiWithTimeout(url, {}, 8000, true);
+    if (!res || (!res.ok && res.status >= 500)) {
+      await new Promise((resolve) => setTimeout(resolve, 450));
+      res = await fetchApiWithTimeout(url, {}, 8000, true);
+    }
     if (res && res.ok) {
       const json = await res.json();
       if (json.ok && Array.isArray(json.data)) {
+        lastCloudProjectsSyncOk = true;
         const remoteList = validateStoredProjectList(json.data);
         const remoteIdSet = new Set(remoteList.map((r) => r.id));
         const knownCloudIds = await getKnownCloudIds();
@@ -1279,7 +1330,9 @@ export async function getAllProjects(): Promise<StoredProject[]> {
         return deduped.projects;
       }
     }
+    lastCloudProjectsSyncOk = false;
   } catch {
+    lastCloudProjectsSyncOk = false;
     // API offline, fall through to cache
   }
 
@@ -1297,7 +1350,7 @@ export async function getProjectById(id: string): Promise<StoredProject | null> 
   }
 
   try {
-    const res = await fetchApiWithTimeout(`/api/projects/${encodeURIComponent(id)}`);
+    const res = await fetchApiWithTimeout(`/api/projects/${encodeURIComponent(id)}`, {}, 6000, true);
     if (res && res.ok) {
       const json = await res.json();
       if (json.ok && json.data) {

@@ -223,10 +223,13 @@ import {
   getLocalCacheStats,
   getBrowserStorageEstimate,
   getPostgresDbStatus,
+  getLastCloudProjectsSyncOk,
+  resetPostgresAvailability,
   syncLocalProjectsToPostgres,
   registerWorkspaceUserProfile,
   saveLocalWorkspaceProfile,
   setProjectDbAuthUser,
+  getProjectDbAuthUserId,
   resetWorkspaceIdentityOnSignOut,
   purgeSignedInUserLocalCache,
   GUEST_MAX_LOCAL_PROJECTS,
@@ -237,7 +240,12 @@ import {
   type PendingAdminActionItem,
   StoredProject,
 } from './utils/projectDatabase';
-import { authClient, clearStoredAuthBearerToken, type StudioAuthUser } from './lib/authClient';
+import {
+  authClient,
+  clearStoredAuthBearerToken,
+  setStoredAuthBearerToken,
+  type StudioAuthUser,
+} from './lib/authClient';
 import {
   AuthScreenModal,
   isAdminAccountEmail,
@@ -1277,6 +1285,13 @@ export default function App() {
         image: authSessionData.user.image ?? null,
       }
     : null;
+  const inflightProjectSavesRef = useRef<Set<Promise<unknown>>>(new Set());
+  const trackProjectSave = <T,>(promise: Promise<T>): Promise<T> => {
+    inflightProjectSavesRef.current.add(promise);
+    return promise.finally(() => {
+      inflightProjectSavesRef.current.delete(promise);
+    });
+  };
 
   const openAuthView = (view: AuthViewMode, focusPassword: boolean = false) => {
     if (view !== 'verify-otp' && view !== 'forgot-password') {
@@ -1347,6 +1362,41 @@ export default function App() {
 
   const handleAuthSignOut = async () => {
     const signingOutUserId = currentAuthUser?.id || null;
+    const openProjId = activeProjectIdRef.current;
+    const openProjName = projectName.trim();
+    const openClips = clipsRef.current;
+
+    // 1. Flush any in-flight save & active project edits BEFORE invalidating server session / clearing token
+    try {
+      if (inflightProjectSavesRef.current.size > 0) {
+        await Promise.allSettled(Array.from(inflightProjectSavesRef.current));
+      }
+      if (openProjId && (openProjName || openClips.length > 0)) {
+        const existingProj = subProjects.find((p) => p.id === openProjId);
+        await saveProject({
+          id: openProjId,
+          name: openProjName || existingProj?.name || 'Dự án 1',
+          createdAt: existingProj?.createdAt || new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+          aspectRatio,
+          durationSec: computeActiveTimelineDurationSec(openClips),
+          clips: openClips,
+          metadata: {
+            ...(existingProj?.metadata || {}),
+            markers,
+            ...(signingOutUserId ? { userId: signingOutUserId } : {}),
+          },
+          version: 1,
+        }).catch(() => {});
+      }
+      if (signingOutUserId) {
+        resetPostgresAvailability();
+        await syncLocalProjectsToPostgres().catch(() => null);
+      }
+    } catch {
+      // Never block sign-out if network flush fails; unsynced IDs remain safe in IndexedDB
+    }
+
     try {
       await authClient.signOut();
     } catch {
@@ -1436,14 +1486,19 @@ export default function App() {
     }
   }, [activeView, isAuthPending, isAdminAccessResolved, isEffectiveAdmin, currentAuthUser?.id, currentAuthUser?.email]);
 
-  // Sync authenticated userId into projectDatabase & Neon DB
+  // Sync authenticated userId & session bearer token into projectDatabase & Neon DB
   useEffect(() => {
+    const sessionToken = (authSessionData?.session as { token?: string } | undefined)?.token;
+    if (currentAuthUser?.id && typeof sessionToken === 'string' && sessionToken.trim()) {
+      setStoredAuthBearerToken(sessionToken.trim());
+    }
     setProjectDbAuthUser(currentAuthUser?.id || null);
     if (!currentAuthUser?.id) {
       setIsCloudSyncingProjects(false);
       return;
     }
 
+    resetPostgresAvailability();
     if (currentAuthUser.email) {
       saveLocalWorkspaceProfile({
         displayName: currentAuthUser.name,
@@ -1458,7 +1513,15 @@ export default function App() {
     let cancelled = false;
     setIsCloudSyncingProjects(true);
     void syncLocalProjectsToPostgres()
-      .then(() => getAllProjects())
+      .then(async () => {
+        let list = await getAllProjects();
+        if (!cancelled && !getLastCloudProjectsSyncOk()) {
+          await new Promise((r) => setTimeout(r, 900));
+          resetPostgresAvailability();
+          list = await getAllProjects();
+        }
+        return list;
+      })
       .then((list) => {
         if (cancelled) return;
         setSubProjects(
@@ -1474,6 +1537,13 @@ export default function App() {
             isDeletedInTrash: p.isDeletedInTrash,
           }))
         );
+        if (!getLastCloudProjectsSyncOk() && list.length === 0) {
+          showToast(
+            language === 'en'
+              ? 'Could not reach Cloud DB yet. Tap "Sync Now" in Cloud Storage to retry.'
+              : 'Mạng chậm khi tải dự án từ đám mây. Hãy vào "Bộ nhớ đám mây" bấm "Đồng bộ ngay" để tải lại.'
+          );
+        }
         const currentOpenId = activeProjectIdRef.current;
         if (currentOpenId) {
           const syncedCurrent = list.find((p) => p.id === currentOpenId);
@@ -1495,7 +1565,12 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [currentAuthUser?.id, currentAuthUser?.name, currentAuthUser?.email]);
+  }, [
+    currentAuthUser?.id,
+    currentAuthUser?.name,
+    currentAuthUser?.email,
+    (authSessionData?.session as { token?: string } | undefined)?.token,
+  ]);
   const [autoSaveTimeStr, setAutoSaveTimeStr] = useState<string>(() =>
     new Date().toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' })
   );
@@ -1643,12 +1718,13 @@ export default function App() {
     dur: number;
   } | null>(null);
 
-  // Load persisted projects from IndexedDB on startup
+  // Load persisted projects from IndexedDB on startup (only while auth scope hasn't switched)
   useEffect(() => {
     let isMounted = true;
+    const mountAuthScope = getProjectDbAuthUserId();
     ensureInitialProjects()
       .then((list) => {
-        if (!isMounted) return;
+        if (!isMounted || getProjectDbAuthUserId() !== mountAuthScope) return;
         const subItems: SubProjectItem[] = list.map((p) => ({
           id: p.id,
           name: p.name,
@@ -1691,17 +1767,6 @@ export default function App() {
         }
       })
       .catch(() => {});
-
-    // When authenticated & Neon/PostgreSQL is connected, register workspace & sync projects
-    if (currentAuthUser?.id) {
-      void getPostgresDbStatus()
-        .then(async (pg) => {
-          if (!isMounted || !pg?.connected) return;
-          await registerWorkspaceUserProfile().catch(() => null);
-          await syncLocalProjectsToPostgres().catch(() => null);
-        })
-        .catch(() => {});
-    }
 
     return () => {
       isMounted = false;
@@ -2159,47 +2224,49 @@ export default function App() {
       const existingProj = subProjects.find((p) => p.id === activeProjectId);
       const createdAtIso = existingProj?.createdAt || new Date().toISOString();
       const updatedAtIso = new Date().toISOString();
-      saveProject({
-        id: activeProjectId,
-        name: projectName,
-        createdAt: createdAtIso,
-        updatedAt: updatedAtIso,
-        aspectRatio,
-        durationSec: dur,
-        clips,
-        metadata: { markers },
-        version: 1,
-      }).then(() => {
-        setAutoSaveTimeStr(
-          new Date().toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' })
-        );
-        setSubProjects((prev) => {
-          const exists = prev.some((p) => p.id === activeProjectId);
-          if (exists) {
-            return prev.map((p) =>
-              p.id === activeProjectId
-                ? { ...p, name: projectName, aspectRatio, clips, durationSec: dur }
-                : p
-            );
+      void trackProjectSave(
+        saveProject({
+          id: activeProjectId,
+          name: projectName,
+          createdAt: createdAtIso,
+          updatedAt: updatedAtIso,
+          aspectRatio,
+          durationSec: dur,
+          clips,
+          metadata: { markers },
+          version: 1,
+        }).then(() => {
+          setAutoSaveTimeStr(
+            new Date().toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' })
+          );
+          setSubProjects((prev) => {
+            const exists = prev.some((p) => p.id === activeProjectId);
+            if (exists) {
+              return prev.map((p) =>
+                p.id === activeProjectId
+                  ? { ...p, name: projectName, aspectRatio, clips, durationSec: dur, updatedAt: updatedAtIso }
+                  : p
+              );
+            }
+            return [
+              {
+                id: activeProjectId,
+                name: projectName,
+                createdAt: createdAtIso,
+                updatedAt: updatedAtIso,
+                aspectRatio,
+                durationSec: dur,
+                clips,
+              },
+              ...prev,
+            ];
+          });
+          void refreshStorageStats();
+          if (autoCloudBackupRef.current && getProjectDbAuthUserId()) {
+            return syncLocalProjectsToPostgres().catch(() => {});
           }
-          return [
-            {
-              id: activeProjectId,
-              name: projectName,
-              createdAt: new Date().toISOString(),
-              updatedAt: new Date().toISOString(),
-              aspectRatio,
-              durationSec: dur,
-              clips,
-            },
-            ...prev,
-          ];
-        });
-        void refreshStorageStats();
-        if (autoCloudBackupRef.current) {
-          void syncLocalProjectsToPostgres().catch(() => {});
-        }
-      }).catch(() => {});
+        })
+      ).catch(() => {});
     }, 600);
     return () => clearTimeout(timer);
   }, [activeProjectId, projectName, aspectRatio, clips, markers]);
@@ -7705,7 +7772,7 @@ export default function App() {
                       clips: [],
                       version: 1,
                     };
-                    saveProject(newProj).then(() => refreshStorageStats()).catch(() => {});
+                    void trackProjectSave(saveProject(newProj).then(() => refreshStorageStats())).catch(() => {});
                     setActiveProjectId(newId);
                     setProjectName(newName);
                     setAspectRatio('original');
@@ -8362,7 +8429,7 @@ export default function App() {
               clips: [],
               version: 1,
             };
-            saveProject(newProj).then(() => refreshStorageStats()).catch(() => {});
+            void trackProjectSave(saveProject(newProj).then(() => refreshStorageStats())).catch(() => {});
             setActiveProjectId(newId);
             setProjectName(newName);
             setAspectRatio('original');
@@ -8883,7 +8950,7 @@ export default function App() {
             setSelectedResourceIds([]);
             setPlayheadSec(0);
             setSubProjects((prev) => [newProj, ...prev]);
-            saveProject(newProj).then(() => refreshStorageStats()).catch(() => {});
+            void trackProjectSave(saveProject(newProj).then(() => refreshStorageStats())).catch(() => {});
             resetAiDirectorSession();
             setActiveView('workstation');
             showToast(
@@ -8986,7 +9053,7 @@ export default function App() {
             setPlayheadSec(0);
             setInspectorMode('clip');
             setSubProjects((prev) => [newProj, ...prev]);
-            saveProject(newProj).then(() => refreshStorageStats()).catch(() => {});
+            void trackProjectSave(saveProject(newProj).then(() => refreshStorageStats())).catch(() => {});
             resetAiDirectorSession();
             setActiveView('workstation');
             showToast(`Đã tạo dự án Poster "${posterProjName}" (${poster.ratio}) kèm nền gradient lên Timeline!`);
@@ -9265,7 +9332,14 @@ export default function App() {
                 metadata: { markers },
                 version: 1,
               };
-              saveProject(snapProj).then(() => refreshStorageStats()).catch(() => {});
+              void trackProjectSave(
+                saveProject(snapProj).then(async () => {
+                  await refreshStorageStats();
+                  if (autoCloudBackupRef.current && getProjectDbAuthUserId()) {
+                    await syncLocalProjectsToPostgres().catch(() => null);
+                  }
+                })
+              ).catch(() => {});
               setSubProjects((prev) =>
                 prev.some((p) => p.id === targetId)
                   ? prev.map((p) =>

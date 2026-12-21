@@ -11,6 +11,9 @@ import {
   sanitizeProjectForLocalStorageFallback,
   serializeProjectBackup,
   syncLocalProjectsToPostgres,
+  getAllProjects,
+  getLastCloudProjectsSyncOk,
+  purgeSignedInUserLocalCache,
   prepareProjectForPostgresUpload,
   deduplicateAccountProjects,
   isTrivialEmptyProjectStub,
@@ -341,4 +344,124 @@ test('deduplicateAccountProjects prunes redundant empty stubs and renames real c
   const renamedMob = res.projects.find((p) => p.id === 'proj_mob_real');
   assert.equal(keptWinner?.name, 'Dự án 1');
   assert.equal(renamedMob?.name, 'dự án 1 (2)');
+});
+
+test('sign-out purge preserves unsynced local projects, getAllProjects retries past transient errors, and empty user projects survive sync', async () => {
+  const store = new Map<string, string>();
+  const origLs = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    value: {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        store.set(k, v);
+      },
+      removeItem: (k: string) => store.delete(k),
+    },
+  });
+  const origFetch = globalThis.fetch;
+
+  try {
+    const uid = 'user_logout_test_1';
+    const uidSanitized = uid.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 48);
+
+    // Seed local fallback with 1 confirmed cloud project and 1 unsynced offline project
+    const cloudConfirmed: StoredProject = {
+      id: 'proj_cloud_ok',
+      name: 'Synced Project',
+      createdAt: '2026-12-21T00:00:00.000Z',
+      updatedAt: '2026-12-21T00:01:00.000Z',
+      aspectRatio: '9:16',
+      durationSec: 5,
+      clips: [],
+      metadata: { userId: uid },
+      version: 1,
+    };
+    const unsyncedOffline: StoredProject = {
+      id: 'proj_unsynced_local',
+      name: 'Offline Draft',
+      createdAt: '2026-12-21T00:02:00.000Z',
+      updatedAt: '2026-12-21T00:03:00.000Z',
+      aspectRatio: '16:9',
+      durationSec: 0,
+      clips: [],
+      metadata: { userId: uid },
+      version: 1,
+    };
+    store.set('tdo_cut_projects_backup_v1', JSON.stringify([cloudConfirmed, unsyncedOffline]));
+    store.set(`tdo_cut_known_cloud_ids_v1:${uidSanitized}`, JSON.stringify(['proj_cloud_ok']));
+
+    // 1. Purge on sign out removes cloud-confirmed cache ONLY, preserving unsynced project
+    await purgeSignedInUserLocalCache(uid);
+    const afterPurge = JSON.parse(store.get('tdo_cut_projects_backup_v1') || '[]') as StoredProject[];
+    assert.equal(afterPurge.some((p) => p.id === 'proj_cloud_ok'), false);
+    assert.equal(afterPurge.some((p) => p.id === 'proj_unsynced_local'), true);
+
+    // 2. Guest scope after sign out sees 0 user projects (strict account isolation)
+    setProjectDbAuthUser(null);
+    const guestView = await getAllProjects();
+    assert.equal(guestView.length, 0);
+
+    // 3. Re-login: first GET /api/projects fails with 503 (transient cold-start), retry succeeds
+    setProjectDbAuthUser(uid);
+    let getCount = 0;
+    let postedIds: string[] = [];
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.includes('/api/db/status')) {
+        return new Response(
+          JSON.stringify({ ok: true, connected: true, engine: 'postgresql', provider: 'neon' }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url.includes('/api/projects') && init?.method === 'POST') {
+        const body = JSON.parse(String(init.body || '{}'));
+        if (body?.id) postedIds.push(body.id);
+        return new Response(
+          JSON.stringify({ ok: true, updatedAt: new Date().toISOString(), version: 1 }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url.includes('/api/projects')) {
+        getCount++;
+        if (getCount === 1) {
+          return new Response(JSON.stringify({ ok: false, error: 'Transient 503' }), {
+            status: 503,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        return new Response(
+          JSON.stringify({ ok: true, data: [cloudConfirmed] }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response('{}', { status: 404 });
+    }) as typeof fetch;
+
+    // syncLocalProjectsToPostgres must upload user-owned empty 'Offline Draft' instead of deleting it!
+    const syncRes = await syncLocalProjectsToPostgres();
+    // On first GET 503, sync returns failed: 1 without deleting anything; now test getAllProjects retry recovery!
+    assert.equal(syncRes.failed, 1);
+
+    getCount = 0;
+    const restoredOnRelogin = await getAllProjects();
+    assert.equal(getLastCloudProjectsSyncOk(), true);
+    assert.equal(getCount, 2, 'Expected getAllProjects to retry past transient 503');
+    assert.ok(restoredOnRelogin.some((p) => p.id === 'proj_cloud_ok'));
+    assert.ok(restoredOnRelogin.some((p) => p.id === 'proj_unsynced_local'));
+
+    // Next sync uploads 'proj_unsynced_local' even though clips: [] because it belongs to uid
+    const syncRes2 = await syncLocalProjectsToPostgres();
+    assert.equal(syncRes2.uploaded, 1);
+    assert.deepEqual(postedIds, ['proj_unsynced_local']);
+  } finally {
+    setProjectDbAuthUser(null);
+    resetPostgresAvailability();
+    globalThis.fetch = origFetch;
+    if (origLs) {
+      Object.defineProperty(globalThis, 'localStorage', origLs);
+    } else {
+      delete (globalThis as Record<string, unknown>).localStorage;
+    }
+  }
 });

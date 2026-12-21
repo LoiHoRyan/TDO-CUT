@@ -52,10 +52,11 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
         (Array.isArray(headerWs) ? headerWs[0] : headerWs);
       const requestedWs = typeof rawWs === 'string' ? rawWs.trim() : '';
       const accountWsId = `acct_${authUserId}`;
+      const isCrossWorkspaceAdminQuery = Boolean(isAdmin && requestedWs && requestedWs !== accountWsId);
       const workspaceId = includeAll
         ? requestedWs || undefined
-        : isAdmin
-        ? requestedWs || undefined
+        : isCrossWorkspaceAdminQuery
+        ? requestedWs
         : accountWsId;
       if (workspaceId && (isAdmin || workspaceId === accountWsId)) {
         void upsertWorkspaceUserInDb({
@@ -65,8 +66,8 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
         }).catch(() => {});
       }
       const projects = await getAllProjectsFromDb(
-        includeAll ? undefined : workspaceId || undefined,
-        includeAll || (isAdmin && Boolean(requestedWs)) ? undefined : authUserId
+        includeAll ? undefined : isCrossWorkspaceAdminQuery ? workspaceId : undefined,
+        includeAll || isCrossWorkspaceAdminQuery ? undefined : authUserId
       );
       sendJson(res, 200, { ok: true, data: projects, engine: 'postgresql' });
     } catch (err: unknown) {
@@ -107,11 +108,10 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
       }
       const ownerToPersist = isAdmin && existingOwner ? existingOwner : authUserId;
       const accountWsId = `acct_${ownerToPersist}`;
-      const headerWs = req.headers?.['x-tdocut-workspace'];
-      const headerWsStr = typeof (Array.isArray(headerWs) ? headerWs[0] : headerWs) === 'string'
-        ? String(Array.isArray(headerWs) ? headerWs[0] : headerWs).trim()
-        : '';
-      const resolvedWs = isAdmin ? project.metadata?.workspaceId || headerWsStr || accountWsId : accountWsId;
+      const isAdminEditingForeignProject = Boolean(isAdmin && existingOwner && existingOwner !== authUserId);
+      const resolvedWs = isAdminEditingForeignProject
+        ? existing?.metadata?.workspaceId || project.metadata?.workspaceId || accountWsId
+        : accountWsId;
       project.metadata = { ...(project.metadata || {}), workspaceId: resolvedWs, userId: ownerToPersist };
       const version = await upsertProjectToDb(project, ownerToPersist);
       sendJson(res, 200, {

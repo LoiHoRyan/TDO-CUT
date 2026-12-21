@@ -632,6 +632,7 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
         if (cancelled) return;
         if (res.failed === 0 && (res.uploaded > 0 || res.skipped > 0)) {
           setCloudSyncedIds(activeProjectsList.map((p) => p.id));
+          void onPullProjectsFromCloud?.();
           setPruneNotice(
             isEn
               ? `Auto-synced ${res.uploaded} project(s) (${res.skipped} up to date).`
@@ -1249,6 +1250,7 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                       setSyncingDb(true);
                       resetPostgresAvailability();
                       const res = await syncLocalProjectsToPostgres();
+                      await onPullProjectsFromCloud?.();
                       await refreshStorageTelemetry();
                       setSyncingDb(false);
                       if (res.failed === 0 && (res.uploaded > 0 || res.skipped > 0)) {

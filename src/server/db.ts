@@ -1906,148 +1906,191 @@ export async function getPendingAdminActionsForUserEmailFromDb(
 export async function getAdminDashboardFromDb(defaultOwnerEmail: string = ''): Promise<DbFullAdminDashboard> {
   const p = await ensureDbReady();
   const owner = await getPrimaryAdminIdentityFromDb(defaultOwnerEmail);
-  const [usersRes, totalProjRes, projectsRes, storageRes, auditsRes, adminRoles, pendingActions] = await Promise.all([
-    p.query(`
-      WITH acct_agg AS (
-        SELECT
-          "userId",
-          ARRAY_AGG(DISTINCT "providerId") FILTER (WHERE "providerId" IS NOT NULL) AS providers,
-          BOOL_OR("providerId" = 'credential' AND password IS NOT NULL AND password <> '') AS has_password
-        FROM "account"
-        GROUP BY "userId"
-      ),
-      sess_agg AS (
-        SELECT
-          "userId",
-          COUNT(*) FILTER (WHERE "expiresAt" > NOW())::int AS active_sessions,
-          MAX(COALESCE("updatedAt", "createdAt")) AS last_active_at
-        FROM "session"
-        GROUP BY "userId"
-      ),
-      chunk_by_proj AS (
+
+  // Scan project_asset_chunks once per dashboard refresh instead of 3 redundant blob-table scans
+  const [chunksRes, usersCoreRes, projectsAllRes, snapAndSessRes, auditsRes, adminRoles, pendingActions] =
+    await Promise.all([
+      p.query(`
         SELECT
           project_id,
           COALESCE(SUM(octet_length(chunk_data)), 0)::float AS chunk_bytes
         FROM project_asset_chunks
-        GROUP BY project_id
-      ),
-      proj_agg AS (
+        GROUP BY project_id;
+      `),
+      p.query(`
+        WITH acct_agg AS (
+          SELECT
+            "userId",
+            ARRAY_AGG(DISTINCT "providerId") FILTER (WHERE "providerId" IS NOT NULL) AS providers,
+            BOOL_OR("providerId" = 'credential' AND password IS NOT NULL AND password <> '') AS has_password
+          FROM "account"
+          GROUP BY "userId"
+        ),
+        sess_agg AS (
+          SELECT
+            "userId",
+            COUNT(*) FILTER (WHERE "expiresAt" > NOW())::int AS active_sessions,
+            MAX(COALESCE("updatedAt", "createdAt")) AS last_active_at
+          FROM "session"
+          GROUP BY "userId"
+        )
         SELECT
-          COALESCE(NULLIF(pr.user_id, ''), NULLIF(pr.metadata->>'userId', '')) AS uid,
-          COUNT(*) FILTER (WHERE COALESCE(pr.is_deleted_in_trash, FALSE) = FALSE)::int AS project_count,
-          COUNT(*) FILTER (WHERE COALESCE(pr.is_deleted_in_trash, FALSE) = TRUE)::int AS trash_count,
-          COALESCE(SUM(COALESCE(cb.chunk_bytes, 0) + octet_length(COALESCE(pr.clips::text, '[]'))), 0)::float AS storage_bytes,
-          MAX(pr.updated_at) AS latest_project_at
+          u.id,
+          u.name,
+          u.email,
+          u."emailVerified" AS "emailVerified",
+          u.image,
+          u."createdAt" AS "createdAt",
+          u."updatedAt" AS "updatedAt",
+          COALESCE(a.providers, ARRAY[]::text[]) AS providers,
+          COALESCE(a.has_password, FALSE) AS "hasPassword",
+          COALESCE(sa.active_sessions, 0)::int AS "sessionCount",
+          sa.last_active_at AS "lastSessionAt"
+        FROM "user" u
+        LEFT JOIN acct_agg a ON a."userId" = u.id
+        LEFT JOIN sess_agg sa ON sa."userId" = u.id
+        ORDER BY u."createdAt" DESC;
+      `),
+      p.query(`
+        SELECT
+          pr.id,
+          pr.name,
+          COALESCE(NULLIF(pr.user_id, ''), NULLIF(pr.metadata->>'userId', '')) AS "ownerId",
+          pr.aspect_ratio AS "aspectRatio",
+          pr.duration_sec::float AS "durationSec",
+          jsonb_array_length(COALESCE(pr.clips, '[]'::jsonb))::int AS "clipCount",
+          octet_length(COALESCE(pr.clips::text, '[]'))::float AS "clipsJsonBytes",
+          (octet_length(COALESCE(pr.clips::text, '[]')) + octet_length(COALESCE(pr.metadata::text, '{}')))::float AS "projectJsonBytes",
+          COALESCE(pr.is_deleted_in_trash, FALSE) AS "isDeletedInTrash",
+          COALESCE(pr.version, 1)::int AS version,
+          pr.updated_at AS "updatedAt"
         FROM projects pr
-        LEFT JOIN chunk_by_proj cb ON cb.project_id = pr.id
-        WHERE COALESCE(NULLIF(pr.user_id, ''), NULLIF(pr.metadata->>'userId', '')) IS NOT NULL
-        GROUP BY 1
-      )
-      SELECT
-        u.id,
-        u.name,
-        u.email,
-        u."emailVerified" AS "emailVerified",
-        u.image,
-        u."createdAt" AS "createdAt",
-        COALESCE(a.providers, ARRAY[]::text[]) AS providers,
-        COALESCE(a.has_password, FALSE) AS "hasPassword",
-        COALESCE(pr.project_count, 0)::int AS "projectCount",
-        COALESCE(pr.trash_count, 0)::int AS "trashCount",
-        COALESCE(sa.active_sessions, 0)::int AS "sessionCount",
-        COALESCE(pr.storage_bytes, 0)::float AS "storageBytes",
-        GREATEST(sa.last_active_at, pr.latest_project_at, u."updatedAt") AS "lastActiveAt"
-      FROM "user" u
-      LEFT JOIN acct_agg a ON a."userId" = u.id
-      LEFT JOIN sess_agg sa ON sa."userId" = u.id
-      LEFT JOIN proj_agg pr ON pr.uid = u.id
-      ORDER BY u."createdAt" DESC;
-    `),
-    p.query(`
-      SELECT
-        COUNT(*) FILTER (
-          WHERE COALESCE(projects.is_deleted_in_trash, FALSE) = FALSE
-            AND EXISTS (
-              SELECT 1 FROM "user" u
-              WHERE u.id = COALESCE(NULLIF(projects.user_id, ''), NULLIF(projects.metadata->>'userId', ''))
-            )
-        )::int AS active_projects,
-        COUNT(*) FILTER (WHERE COALESCE(projects.is_deleted_in_trash, FALSE) = TRUE)::int AS trash_projects,
-        COUNT(*) FILTER (
-          WHERE COALESCE(projects.is_deleted_in_trash, FALSE) = FALSE
-            AND NOT EXISTS (
-              SELECT 1 FROM "user" u
-              WHERE u.id = COALESCE(NULLIF(projects.user_id, ''), NULLIF(projects.metadata->>'userId', ''))
-            )
-        )::int AS orphan_projects,
-        COUNT(*)::int AS raw_projects
-      FROM projects;
-    `),
-    p.query(`
-      WITH chunk_by_proj AS (
+        ORDER BY pr.updated_at DESC;
+      `),
+      p.query(`
         SELECT
-          project_id,
-          COALESCE(SUM(octet_length(chunk_data)), 0)::float AS chunk_bytes
-        FROM project_asset_chunks
-        GROUP BY project_id
-      )
-      SELECT
-        pr.id,
-        pr.name,
-        COALESCE(NULLIF(pr.user_id, ''), NULLIF(pr.metadata->>'userId', '')) AS "ownerId",
-        u.name AS "ownerName",
-        u.email AS "ownerEmail",
-        pr.aspect_ratio AS "aspectRatio",
-        pr.duration_sec::float AS "durationSec",
-        jsonb_array_length(COALESCE(pr.clips, '[]'::jsonb))::int AS "clipCount",
-        COALESCE(cb.chunk_bytes, 0)::float AS "chunkBytes",
-        COALESCE(pr.is_deleted_in_trash, FALSE) AS "isDeletedInTrash",
-        COALESCE(pr.version, 1)::int AS version,
-        pr.updated_at AS "updatedAt"
-      FROM projects pr
-      LEFT JOIN "user" u
-        ON u.id = COALESCE(NULLIF(pr.user_id, ''), NULLIF(pr.metadata->>'userId', ''))
-      LEFT JOIN chunk_by_proj cb ON cb.project_id = pr.id
-      ORDER BY pr.updated_at DESC
-      LIMIT 200;
-    `),
-    p.query(`
-      SELECT
-        (SELECT COUNT(*)::int FROM "session" WHERE "expiresAt" > NOW()) AS active_sessions,
-        (SELECT COALESCE(SUM(octet_length(chunk_data)), 0)::float FROM project_asset_chunks) AS chunk_bytes,
-        (SELECT COALESCE(SUM(octet_length(COALESCE(clips::text, '[]')) + octet_length(COALESCE(metadata::text, '{}'))), 0)::float FROM projects) AS project_json_bytes,
-        (SELECT COALESCE(SUM(octet_length(COALESCE(clips::text, '[]'))), 0)::float FROM project_snapshots) AS snapshot_bytes;
-    `),
-    p.query(`
-      SELECT
-        id,
-        project_id AS "projectId",
-        actor,
-        action,
-        entity_type AS "entityType",
-        entity_id AS "entityId",
-        severity,
-        snapshot_version AS "snapshotVersion",
-        details,
-        created_at AS "createdAt"
-      FROM project_audit_logs
-      ORDER BY created_at DESC
-      LIMIT 30;
-    `),
-    listAdminRolesFromDb(defaultOwnerEmail),
-    listPendingAdminActionsFromDb(),
-  ]);
+          (SELECT COUNT(*)::int FROM "session" WHERE "expiresAt" > NOW()) AS active_sessions,
+          (SELECT COALESCE(SUM(octet_length(COALESCE(clips::text, '[]'))), 0)::float FROM project_snapshots) AS snapshot_bytes;
+      `),
+      p.query(`
+        SELECT
+          id,
+          project_id AS "projectId",
+          actor,
+          action,
+          entity_type AS "entityType",
+          entity_id AS "entityId",
+          severity,
+          snapshot_version AS "snapshotVersion",
+          details,
+          created_at AS "createdAt"
+        FROM project_audit_logs
+        ORDER BY created_at DESC
+        LIMIT 30;
+      `),
+      listAdminRolesFromDb(defaultOwnerEmail),
+      listPendingAdminActionsFromDb(),
+    ]);
+
+  const chunkBytesByProject = new Map<string, number>();
+  let chunkBytes = 0;
+  for (const row of chunksRes.rows) {
+    const pid = String(row.project_id || '');
+    const cb = Number(row.chunk_bytes || 0);
+    if (pid) chunkBytesByProject.set(pid, cb);
+    chunkBytes += cb;
+  }
+
+  const userMetaById = new Map<string, { name: string; email: string }>();
+  for (const u of usersCoreRes.rows) {
+    userMetaById.set(String(u.id), {
+      name: String(u.name || 'Creator'),
+      email: String(u.email || ''),
+    });
+  }
+
+  const perUserAgg = new Map<
+    string,
+    { projectCount: number; trashCount: number; storageBytes: number; latestProjectAtMs: number }
+  >();
+  let totalProjects = 0;
+  let trashProjects = 0;
+  let orphanProjects = 0;
+  let projectJsonBytes = 0;
+  const projects: DbAdminProjectRow[] = [];
+
+  for (const r of projectsAllRes.rows) {
+    const pid = String(r.id);
+    const ownerId = r.ownerId ? String(r.ownerId) : null;
+    const isDeletedInTrash = Boolean(r.isDeletedInTrash);
+    const pJsonBytes = Number(r.projectJsonBytes || 0);
+    const clipsJsonBytes = Number(r.clipsJsonBytes || 0);
+    const pChunkBytes = chunkBytesByProject.get(pid) || 0;
+    const updatedAtIso = new Date(r.updatedAt).toISOString();
+    const updatedAtMs = new Date(r.updatedAt).getTime();
+
+    projectJsonBytes += pJsonBytes;
+    const ownerInfo = ownerId ? userMetaById.get(ownerId) : undefined;
+    if (isDeletedInTrash) {
+      trashProjects += 1;
+    } else if (ownerInfo) {
+      totalProjects += 1;
+    } else {
+      orphanProjects += 1;
+    }
+
+    if (ownerId) {
+      const agg = perUserAgg.get(ownerId) || {
+        projectCount: 0,
+        trashCount: 0,
+        storageBytes: 0,
+        latestProjectAtMs: 0,
+      };
+      if (isDeletedInTrash) agg.trashCount += 1;
+      else agg.projectCount += 1;
+      agg.storageBytes += pChunkBytes + clipsJsonBytes;
+      if (Number.isFinite(updatedAtMs) && updatedAtMs > agg.latestProjectAtMs) {
+        agg.latestProjectAtMs = updatedAtMs;
+      }
+      perUserAgg.set(ownerId, agg);
+    }
+
+    if (projects.length < 200) {
+      projects.push({
+        id: pid,
+        name: String(r.name || 'Untitled'),
+        ownerId,
+        ownerName: ownerInfo ? ownerInfo.name : null,
+        ownerEmail: ownerInfo ? ownerInfo.email : null,
+        aspectRatio: String(r.aspectRatio || '16:9'),
+        durationSec: Number(r.durationSec || 0),
+        clipCount: Number(r.clipCount || 0),
+        chunkBytes: pChunkBytes,
+        isDeletedInTrash,
+        version: Number(r.version || 1),
+        updatedAt: updatedAtIso,
+      });
+    }
+  }
 
   const roleByUserId = new Map(adminRoles.map((r) => [r.userId, r]));
 
-  const users: DbAdminUserRow[] = usersRes.rows.map((r) => {
+  const users: DbAdminUserRow[] = usersCoreRes.rows.map((r) => {
     const uid = String(r.id);
     const emailStr = String(r.email || '');
+    const uAgg = perUserAgg.get(uid);
     const matchedRole =
       roleByUserId.get(uid) ||
       (owner.email && emailStr.trim().toLowerCase() === owner.email
         ? { role: 'primary' as AdminRoleKind, permissions: [...ALL_ADMIN_PERMISSIONS] }
         : undefined);
+    const candidatesMs = [
+      r.lastSessionAt ? new Date(r.lastSessionAt).getTime() : 0,
+      uAgg?.latestProjectAtMs || 0,
+      r.updatedAt ? new Date(r.updatedAt).getTime() : 0,
+    ].filter((n) => Number.isFinite(n) && n > 0);
+    const lastActiveMs = candidatesMs.length > 0 ? Math.max(...candidatesMs) : 0;
+
     return {
       id: uid,
       name: String(r.name || 'Creator'),
@@ -2056,31 +2099,16 @@ export async function getAdminDashboardFromDb(defaultOwnerEmail: string = ''): P
       image: r.image ? String(r.image) : null,
       providers: Array.isArray(r.providers) ? r.providers.map((x: unknown) => String(x)) : [],
       hasPassword: Boolean(r.hasPassword),
-      projectCount: Number(r.projectCount || 0),
-      trashCount: Number(r.trashCount || 0),
+      projectCount: uAgg?.projectCount || 0,
+      trashCount: uAgg?.trashCount || 0,
       sessionCount: Number(r.sessionCount || 0),
-      storageBytes: Number(r.storageBytes || 0),
-      lastActiveAt: r.lastActiveAt ? new Date(r.lastActiveAt).toISOString() : null,
+      storageBytes: uAgg?.storageBytes || 0,
+      lastActiveAt: lastActiveMs > 0 ? new Date(lastActiveMs).toISOString() : null,
       createdAt: new Date(r.createdAt).toISOString(),
       adminRole: matchedRole ? matchedRole.role : null,
       adminPermissions: matchedRole ? matchedRole.permissions : [],
     };
   });
-
-  const projects: DbAdminProjectRow[] = projectsRes.rows.map((r) => ({
-    id: String(r.id),
-    name: String(r.name || 'Untitled'),
-    ownerId: r.ownerId ? String(r.ownerId) : null,
-    ownerName: r.ownerName ? String(r.ownerName) : null,
-    ownerEmail: r.ownerEmail ? String(r.ownerEmail) : null,
-    aspectRatio: String(r.aspectRatio || '16:9'),
-    durationSec: Number(r.durationSec || 0),
-    clipCount: Number(r.clipCount || 0),
-    chunkBytes: Number(r.chunkBytes || 0),
-    isDeletedInTrash: Boolean(r.isDeletedInTrash),
-    version: Number(r.version || 1),
-    updatedAt: new Date(r.updatedAt).toISOString(),
-  }));
 
   const recentAuditLogs: DbAuditLogRecord[] = auditsRes.rows.map((r) => ({
     id: String(r.id),
@@ -2098,14 +2126,9 @@ export async function getAdminDashboardFromDb(defaultOwnerEmail: string = ''): P
   const googleUsers = users.filter((u) => u.providers.includes('google')).length;
   const emailUsers = users.filter((u) => !u.providers.includes('google') || u.hasPassword).length;
   const verifiedUsers = users.filter((u) => u.emailVerified).length;
-  const totalProjects = Number(totalProjRes.rows[0]?.active_projects || 0);
-  const trashProjects = Number(totalProjRes.rows[0]?.trash_projects || 0);
-  const orphanProjects = Number(totalProjRes.rows[0]?.orphan_projects || 0);
-  const rawProjects = Number(totalProjRes.rows[0]?.raw_projects || 0);
-  const st = storageRes.rows[0] || {};
+  const rawProjects = projectsAllRes.rows.length;
+  const st = snapAndSessRes.rows[0] || {};
   const activeSessions = Number(st.active_sessions || 0);
-  const chunkBytes = Number(st.chunk_bytes || 0);
-  const projectJsonBytes = Number(st.project_json_bytes || 0);
   const snapshotBytes = Number(st.snapshot_bytes || 0);
 
   return {

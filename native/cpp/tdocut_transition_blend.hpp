@@ -231,10 +231,10 @@ inline void write_u8_pixel(std::uint8_t* buf, std::size_t off, const RgbaF& px) 
 
 namespace detail {
 
-template <typename Sampler>
+template <typename SamplerA, typename SamplerB>
 inline RgbaF eval_zoom_blur_pixel(
-    Sampler&& sample_a,
-    Sampler&& sample_b,
+    SamplerA&& sample_a,
+    SamplerB&& sample_b,
     double nx,
     double ny,
     const TransitionParams& params) noexcept {

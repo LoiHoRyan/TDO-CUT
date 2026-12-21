@@ -484,13 +484,18 @@ export type TimelineToolName =
   | 'delete_clips'
   | 'delete_time_range'
   | 'move_clip'
+  | 'duplicate_clip'
+  | 'pack_track'
   | 'add_text'
+  | 'update_text'
   | 'add_effect'
   | 'add_keyframe'
   | 'add_motif'
   | 'set_audio'
   | 'set_speed'
   | 'set_transform'
+  | 'set_crop'
+  | 'set_playback'
   | 'set_adjustments'
   | 'set_background_removal'
   | 'project_action'
@@ -501,11 +506,26 @@ export interface AiProjectAction {
   runAutoCaptions?: boolean;
 }
 
-function resolveTargetClip(clips: TimelineClip[], rawClipId?: unknown): TimelineClip | undefined {
+function resolveTargetClip(
+  clips: TimelineClip[],
+  rawClipId?: unknown,
+  clipIndex?: unknown,
+  trackIndex?: unknown
+): TimelineClip | undefined {
   const idStr = rawClipId ? String(rawClipId).trim() : '';
   if (idStr) {
     const exact = clips.find((c) => c.id === idStr);
     if (exact) return exact;
+    const byName = clips.find((c) => c.name.toLowerCase() === idStr.toLowerCase());
+    if (byName) return byName;
+  }
+  if (typeof clipIndex === 'number' && Number.isFinite(clipIndex) && clipIndex >= 1) {
+    const tIdx = typeof trackIndex === 'number' ? trackIndex : 0;
+    const onTrack = clips
+      .filter((c) => c.trackIndex === tIdx)
+      .sort((a, b) => a.startTime - b.startTime);
+    const byIdx = onTrack[Math.floor(clipIndex) - 1];
+    if (byIdx) return byIdx;
   }
   return (
     clips.find((c) => c.trackIndex === 0 && !c.disabled) ||
@@ -525,6 +545,10 @@ function resolveTargetClipIds(
   const scope = String(args.targetScope || '').toLowerCase();
   const rawId = args.clipId ? String(args.clipId).trim() : '';
   if (scope === 'all' || rawId.toLowerCase() === 'all') {
+    if (typeof args.trackIndex === 'number') {
+      const onTrack = clips.filter((c) => !c.disabled && c.trackIndex === args.trackIndex);
+      if (onTrack.length > 0) return new Set(onTrack.map((c) => c.id));
+    }
     const main = clips.filter((c) => !c.disabled && c.trackIndex === 0);
     if (preferAudio) {
       const audio = clips.filter((c) => !c.disabled && (c.trackIndex === 0 || c.trackIndex === 1));
@@ -534,9 +558,10 @@ function resolveTargetClipIds(
     return new Set(clips.filter((c) => !c.disabled).map((c) => c.id));
   }
   const single = preferAudio
-    ? (rawId ? resolveTargetClip(clips, rawId) : undefined) ||
-      clips.find((c) => c.trackIndex === 1 || c.trackIndex === 0)
-    : resolveTargetClip(clips, rawId);
+    ? (rawId || typeof args.clipIndex === 'number'
+        ? resolveTargetClip(clips, rawId, args.clipIndex, args.trackIndex)
+        : undefined) || clips.find((c) => c.trackIndex === 1 || c.trackIndex === 0)
+    : resolveTargetClip(clips, rawId, args.clipIndex, args.trackIndex);
   return single ? new Set([single.id]) : new Set();
 }
 
@@ -647,9 +672,19 @@ export function executeTimelineToolCall(
   if (call.tool === 'delete_clips') {
     const ids = new Set(Array.isArray(args.clipIds) ? args.clipIds.map(String) : []);
     if (args.clipId) ids.add(String(args.clipId));
+    if (typeof args.clipIndex === 'number' && args.clipIndex >= 1) {
+      const resolvedByIdx = resolveTargetClip(clips, undefined, args.clipIndex, args.trackIndex);
+      if (resolvedByIdx) ids.add(resolvedByIdx.id);
+    }
+    if (String(args.targetScope || '').toLowerCase() === 'all' && typeof args.trackIndex === 'number') {
+      for (const c of clips) {
+        if (c.trackIndex === args.trackIndex) ids.add(c.id);
+      }
+    }
     const filtered = clips.filter((c) => !ids.has(c.id));
-    const packed = args.closeGaps !== false ? packTrackClipsContiguously(filtered, 0) : filtered;
-    return { clips: packed, tacks, log: `delete_clips (${ids.size} items)` };
+    const trackToPack = typeof args.trackIndex === 'number' ? Number(args.trackIndex) : 0;
+    const packed = args.closeGaps !== false ? packTrackClipsContiguously(filtered, trackToPack as any) : filtered;
+    return { clips: packed, tacks, log: `delete_clips (${ids.size} mục)` };
   }
 
   if (call.tool === 'delete_time_range') {
@@ -706,6 +741,37 @@ export function executeTimelineToolCall(
     return { clips: next, tacks, log: `move_clip ${clipId} -> ${nextStart.toFixed(2)}s` };
   }
 
+  if (call.tool === 'duplicate_clip') {
+    const src = resolveTargetClip(clips, args.clipId, args.clipIndex, args.trackIndex);
+    if (!src) return { clips, tacks, log: 'duplicate_clip skipped (no clip)' };
+    const count = Math.max(1, Math.min(5, Math.floor(Number(args.count ?? 1))));
+    const nextTrack =
+      typeof args.trackIndex === 'number' ? (Math.max(0, Math.min(7, args.trackIndex)) as any) : src.trackIndex;
+    const clones: TimelineClip[] = [];
+    for (let i = 0; i < count; i++) {
+      const startTime =
+        typeof args.startTime === 'number' && i === 0
+          ? Math.max(0, Number(args.startTime))
+          : Number((src.startTime + src.duration * (i + 1)).toFixed(2));
+      clones.push({
+        ...src,
+        id: `${src.id}-dup-${Date.now()}_${i}_${Math.random().toString(36).slice(2, 5)}`,
+        name: `${src.name} (Copy)`,
+        trackIndex: nextTrack,
+        startTime,
+      });
+    }
+    const merged = [...clips, ...clones];
+    const packed = nextTrack === 0 ? packTrackClipsContiguously(merged, 0) : merged;
+    return { clips: packed, tacks, log: `duplicate_clip ${src.name} (x${count})` };
+  }
+
+  if (call.tool === 'pack_track') {
+    const trackIdx = typeof args.trackIndex === 'number' ? Math.max(0, Math.min(7, args.trackIndex)) : 0;
+    const packed = packTrackClipsContiguously(clips, trackIdx as any);
+    return { clips: packed, tacks, log: `pack_track ${trackIdx}` };
+  }
+
   if (call.tool === 'add_text') {
     const text = String(args.text || 'Tiêu đề AI').trim();
     const startTime = Math.max(0, Number(args.startTime ?? 0));
@@ -721,8 +787,14 @@ export function executeTimelineToolCall(
       fontSize: Number(args.fontSize ?? 32),
       textColor: String(args.textColor || '#FFFFFF'),
       textStrokeColor: String(args.textStrokeColor || '#000000'),
-      textStrokeWidth: 3,
+      textStrokeWidth: typeof args.textStrokeWidth === 'number' ? Number(args.textStrokeWidth) : 3,
       textBgColor: args.textBgColor ? String(args.textBgColor) : undefined,
+      ...(typeof args.textBold === 'boolean' ? { textBold: args.textBold } : {}),
+      ...(typeof args.textItalic === 'boolean' ? { textItalic: args.textItalic } : {}),
+      ...(typeof args.posX === 'number' ? { posX: Number(args.posX) } : {}),
+      ...(typeof args.posY === 'number' ? { posY: Number(args.posY) } : {}),
+      ...(args.animIn ? { animIn: args.animIn as any, animationIn: args.animIn as any } : {}),
+      ...(args.animOut ? { animationOut: args.animOut as any } : {}),
       colorHex: '#A45A49',
     });
     return {
@@ -730,6 +802,59 @@ export function executeTimelineToolCall(
       tacks,
       log: `add_text "${text.slice(0, 20)}" @ ${startTime.toFixed(1)}s`,
     };
+  }
+
+  if (call.tool === 'update_text') {
+    const textClips = clips.filter((c) => c.subtitleText !== undefined || c.trackIndex === 2);
+    if (textClips.length === 0) return { clips, tacks, log: 'update_text skipped (no text clips)' };
+    const scope = String(args.targetScope || '').toLowerCase();
+    const matchText = typeof args.matchText === 'string' ? args.matchText.trim().toLowerCase() : '';
+    const targetIds = new Set<string>();
+    if (Array.isArray(args.clipIds) && args.clipIds.length > 0) {
+      for (const id of args.clipIds) targetIds.add(String(id));
+    } else if (scope === 'all') {
+      for (const c of textClips) targetIds.add(c.id);
+    } else if (args.clipId) {
+      const found = textClips.find((c) => c.id === String(args.clipId));
+      if (found) targetIds.add(found.id);
+    } else if (matchText) {
+      for (const c of textClips) {
+        if ((c.subtitleText || c.name || '').toLowerCase().includes(matchText)) {
+          targetIds.add(c.id);
+        }
+      }
+    } else {
+      targetIds.add(textClips[0].id);
+    }
+    if (targetIds.size === 0) return { clips, tacks, log: 'update_text skipped (no matching text)' };
+    const next = clips.map((c) => {
+      if (!targetIds.has(c.id)) return c;
+      const nextText = typeof args.text === 'string' && args.text.trim() ? args.text.trim() : c.subtitleText;
+      return {
+        ...c,
+        ...(nextText !== undefined ? { subtitleText: nextText, name: nextText.slice(0, 28) } : {}),
+        ...(typeof args.startTime === 'number' && args.startTime >= 0
+          ? { startTime: Number(args.startTime.toFixed(2)) }
+          : {}),
+        ...(typeof args.duration === 'number' && args.duration >= 0.3
+          ? { duration: Number(args.duration.toFixed(2)) }
+          : {}),
+        ...(typeof args.fontSize === 'number' ? { fontSize: Math.max(10, Math.min(140, args.fontSize)) } : {}),
+        ...(args.fontFamily ? { fontFamily: String(args.fontFamily) } : {}),
+        ...(args.textColor ? { textColor: String(args.textColor) } : {}),
+        ...(args.textStrokeColor ? { textStrokeColor: String(args.textStrokeColor) } : {}),
+        ...(args.textBgColor !== undefined
+          ? { textBgColor: args.textBgColor ? String(args.textBgColor) : undefined }
+          : {}),
+        ...(typeof args.textBold === 'boolean' ? { textBold: args.textBold } : {}),
+        ...(typeof args.textItalic === 'boolean' ? { textItalic: args.textItalic } : {}),
+        ...(typeof args.posX === 'number' ? { posX: Number(args.posX) } : {}),
+        ...(typeof args.posY === 'number' ? { posY: Number(args.posY) } : {}),
+        ...(args.animIn ? { animIn: args.animIn as any, animationIn: args.animIn as any } : {}),
+        ...(args.animOut ? { animationOut: args.animOut as any } : {}),
+      };
+    });
+    return { clips: next, tacks, log: `update_text (${targetIds.size} text)` };
   }
 
   if (call.tool === 'add_effect') {
@@ -742,7 +867,10 @@ export function executeTimelineToolCall(
         ...(args.visualEffect ? { visualEffect: args.visualEffect as VisualEffectType } : {}),
         ...(args.filterPreset ? { filterPreset: args.filterPreset as FilterPresetType } : {}),
         ...(args.transitionType
-          ? { transitionType: args.transitionType as TransitionPresetType, transitionDuration: 0.6 }
+          ? {
+              transitionType: args.transitionType as TransitionPresetType,
+              transitionDuration: typeof args.transitionDuration === 'number' ? Math.max(0.1, Math.min(3, args.transitionDuration)) : 0.6,
+            }
           : {}),
       };
     });
@@ -750,15 +878,15 @@ export function executeTimelineToolCall(
   }
 
   if (call.tool === 'add_keyframe') {
-    const clipId = resolveTargetClip(clips, args.clipId)?.id || '';
-    if (!clipId) return { clips, tacks, log: 'add_keyframe skipped (no clip)' };
+    const targetIds = resolveTargetClipIds(clips, args);
+    if (targetIds.size === 0) return { clips, tacks, log: 'add_keyframe skipped (no clip)' };
     const relTimeSec = Math.max(0, Number(args.relTimeSec ?? 0));
     const property = String(args.property || 'scale') as any;
     const value = Number(args.value ?? 100);
     const next = clips.map((c) =>
-      c.id === clipId ? upsertKeyframePropertyAtTime(c, property, value, c.startTime + relTimeSec) : c
+      targetIds.has(c.id) ? upsertKeyframePropertyAtTime(c, property, value, c.startTime + relTimeSec) : c
     );
-    return { clips: next, tacks, log: `add_keyframe ${property}=${value} @ +${relTimeSec}s` };
+    return { clips: next, tacks, log: `add_keyframe ${property}=${value} @ +${relTimeSec}s (${targetIds.size} clip)` };
   }
 
   if (call.tool === 'set_speed') {
@@ -791,11 +919,48 @@ export function executeTimelineToolCall(
         ...(typeof args.posX === 'number' ? { posX: Number(args.posX) } : {}),
         ...(typeof args.posY === 'number' ? { posY: Number(args.posY) } : {}),
         ...(typeof args.rotation === 'number' ? { rotation: Number(args.rotation) } : {}),
+        ...(typeof args.opacity === 'number' ? { opacity: Math.max(0, Math.min(100, Number(args.opacity))) } : {}),
         ...(typeof args.flipH === 'boolean' ? { flipH: args.flipH } : {}),
         ...(typeof args.flipV === 'boolean' ? { flipV: args.flipV } : {}),
       };
     });
     return { clips: next, tacks, log: `set_transform (${targetIds.size} clip)` };
+  }
+
+  if (call.tool === 'set_crop') {
+    const targetIds = resolveTargetClipIds(clips, args);
+    if (targetIds.size === 0) return { clips, tacks, log: 'set_crop skipped (no clip)' };
+    const clampCrop = (v: unknown) => Math.max(0, Math.min(45, Number(v ?? 0)));
+    const next = clips.map((c) => {
+      if (!targetIds.has(c.id)) return c;
+      return {
+        ...c,
+        ...(typeof args.cropLeft === 'number' ? { cropLeft: clampCrop(args.cropLeft) } : {}),
+        ...(typeof args.cropTop === 'number' ? { cropTop: clampCrop(args.cropTop) } : {}),
+        ...(typeof args.cropRight === 'number' ? { cropRight: clampCrop(args.cropRight) } : {}),
+        ...(typeof args.cropBottom === 'number' ? { cropBottom: clampCrop(args.cropBottom) } : {}),
+        ...(typeof args.cropRotateDeg === 'number' ? { cropRotateDeg: Number(args.cropRotateDeg) } : {}),
+        ...(args.cropAspectPreset ? { cropAspectPreset: args.cropAspectPreset as any } : {}),
+      };
+    });
+    return { clips: next, tacks, log: `set_crop (${targetIds.size} clip)` };
+  }
+
+  if (call.tool === 'set_playback') {
+    const targetIds = resolveTargetClipIds(clips, args);
+    if (targetIds.size === 0) return { clips, tacks, log: 'set_playback skipped (no clip)' };
+    const next = clips.map((c) => {
+      if (!targetIds.has(c.id)) return c;
+      return {
+        ...c,
+        ...(typeof args.reversed === 'boolean' ? { reversed: args.reversed } : {}),
+        ...(typeof args.disabled === 'boolean' ? { disabled: args.disabled } : {}),
+        ...(typeof args.trackIndex === 'number'
+          ? { trackIndex: Math.max(0, Math.min(7, args.trackIndex)) as any }
+          : {}),
+      };
+    });
+    return { clips: next, tacks, log: `set_playback (${targetIds.size} clip)` };
   }
 
   if (call.tool === 'set_adjustments') {
@@ -1616,20 +1781,398 @@ export function planTimelineEditsOffline(
 }
 
 function buildTimelineSummaryForPrompt(clips: TimelineClip[], tacks: TimelineTack[]): string {
-  const briefClips = clips.slice(0, 40).map((c) => ({
+  const mainTrack = clips.filter((c) => !c.disabled && c.trackIndex === 0);
+  const totalDurationSec = Number(
+    clips.reduce((max, c) => Math.max(max, c.startTime + c.duration), 0).toFixed(2)
+  );
+  const briefClips = clips.slice(0, 50).map((c) => ({
     id: c.id,
     name: c.name,
     trackIndex: c.trackIndex,
-    startTime: c.startTime,
-    duration: c.duration,
-    subtitleText: c.subtitleText,
+    mediaKind:
+      c.mediaKind || (c.subtitleText !== undefined ? 'text' : c.trackIndex === 1 ? 'audio' : 'video'),
+    startTime: Number(c.startTime.toFixed(2)),
+    endTime: Number((c.startTime + c.duration).toFixed(2)),
+    duration: Number(c.duration.toFixed(2)),
+    speed: c.speed,
+    ...(c.reversed ? { reversed: true } : {}),
+    ...(c.disabled ? { disabled: true } : {}),
+    volume: c.volume,
+    ...(c.muted ? { muted: true } : {}),
+    scale: c.scale,
+    ...(c.posX ? { posX: c.posX } : {}),
+    ...(c.posY ? { posY: c.posY } : {}),
+    ...(c.rotation ? { rotation: c.rotation } : {}),
+    ...(c.opacity !== undefined && c.opacity !== 100 ? { opacity: c.opacity } : {}),
+    ...(c.flipH ? { flipH: true } : {}),
+    ...(c.flipV ? { flipV: true } : {}),
+    ...(c.brightness ? { brightness: c.brightness } : {}),
+    ...(c.contrast ? { contrast: c.contrast } : {}),
+    ...(c.saturation ? { saturation: c.saturation } : {}),
+    ...(c.warmth ? { warmth: c.warmth } : {}),
+    ...(c.sharpen ? { sharpen: c.sharpen } : {}),
+    ...(c.vignette ? { vignette: c.vignette } : {}),
     filterPreset: c.filterPreset,
     visualEffect: c.visualEffect,
-    volume: c.volume,
-    muted: c.muted,
-    speed: c.speed,
+    ...(c.transitionType && c.transitionType !== 'none' ? { transitionType: c.transitionType } : {}),
+    ...(c.cropLeft || c.cropRight || c.cropTop || c.cropBottom
+      ? {
+          crop: {
+            left: c.cropLeft || 0,
+            top: c.cropTop || 0,
+            right: c.cropRight || 0,
+            bottom: c.cropBottom || 0,
+          },
+        }
+      : {}),
+    ...(c.subtitleText !== undefined
+      ? {
+          subtitleText: c.subtitleText,
+          fontSize: c.fontSize,
+          textColor: c.textColor,
+          ...(c.textBold ? { textBold: true } : {}),
+          ...(c.textItalic ? { textItalic: true } : {}),
+        }
+      : {}),
+    ...(c.keyframes?.length ? { keyframesCount: c.keyframes.length } : {}),
   }));
-  return JSON.stringify({ clipCount: clips.length, clips: briefClips, tacksCount: tacks.length });
+  return JSON.stringify({
+    totalDurationSec,
+    mainTrackCount: mainTrack.length,
+    clipCount: clips.length,
+    clips: briefClips,
+    tacksCount: tacks.length,
+  });
+}
+
+export const GEMINI_TIMELINE_FUNCTION_DECLARATIONS: Array<Record<string, any>> = [
+  {
+    name: 'split_clip',
+    description:
+      'Split a clip cleanly at an exact timeline timestamp (seconds). Omit clipId when issuing multiple splits in a batch so sequential cuts succeed on newly split segments.',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        timeSec: { type: 'NUMBER', description: 'Timeline timestamp in seconds where the cut occurs.' },
+        clipId: { type: 'STRING', description: 'Optional clip ID to split.' },
+        trackIndex: { type: 'NUMBER', description: 'Target track index (default 0 for main video track).' },
+      },
+      required: ['timeSec'],
+    },
+  },
+  {
+    name: 'trim_clip',
+    description: 'Trim clip start/end deltas or directly adjust startTime, duration, or sourceIn.',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        clipId: { type: 'STRING' },
+        clipIndex: { type: 'NUMBER', description: '1-based index on track if clipId unknown.' },
+        trimStartDeltaSec: { type: 'NUMBER', description: 'Seconds to cut from the start of the clip.' },
+        trimEndDeltaSec: { type: 'NUMBER', description: 'Seconds to cut from the end of the clip.' },
+        startTime: { type: 'NUMBER' },
+        duration: { type: 'NUMBER' },
+        sourceIn: { type: 'NUMBER' },
+      },
+    },
+  },
+  {
+    name: 'delete_clips',
+    description: 'Delete one or more clips by clipIds, clipId, or 1-based clipIndex and optionally close gaps.',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        clipIds: { type: 'ARRAY', items: { type: 'STRING' } },
+        clipId: { type: 'STRING' },
+        clipIndex: { type: 'NUMBER', description: '1-based clip index on trackIndex (e.g. 2 for 2nd clip).' },
+        trackIndex: { type: 'NUMBER' },
+        targetScope: { type: 'STRING', description: 'Use "all" with trackIndex to delete all clips on a track.' },
+        closeGaps: { type: 'BOOLEAN' },
+      },
+    },
+  },
+  {
+    name: 'delete_time_range',
+    description: 'Cut and remove everything between startSec and endSec on target track, closing gaps by default.',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        startSec: { type: 'NUMBER' },
+        endSec: { type: 'NUMBER' },
+        trackIndex: { type: 'NUMBER' },
+        closeGaps: { type: 'BOOLEAN' },
+      },
+      required: ['startSec', 'endSec'],
+    },
+  },
+  {
+    name: 'move_clip',
+    description: 'Move a clip to a new startTime or trackIndex.',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        clipId: { type: 'STRING' },
+        startTime: { type: 'NUMBER' },
+        trackIndex: { type: 'NUMBER' },
+      },
+      required: ['clipId', 'startTime'],
+    },
+  },
+  {
+    name: 'duplicate_clip',
+    description: 'Duplicate an existing clip one or more times.',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        clipId: { type: 'STRING' },
+        clipIndex: { type: 'NUMBER' },
+        count: { type: 'NUMBER' },
+        startTime: { type: 'NUMBER' },
+        trackIndex: { type: 'NUMBER' },
+      },
+    },
+  },
+  {
+    name: 'pack_track',
+    description: 'Close all empty timeline gaps on a track by packing clips contiguously.',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        trackIndex: { type: 'NUMBER' },
+      },
+    },
+  },
+  {
+    name: 'add_text',
+    description: 'Add a new on-screen text/title clip on Track 2 ONLY when explicitly asked to add text.',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        text: { type: 'STRING' },
+        startTime: { type: 'NUMBER' },
+        duration: { type: 'NUMBER' },
+        fontSize: { type: 'NUMBER' },
+        fontFamily: { type: 'STRING' },
+        textColor: { type: 'STRING' },
+        textBgColor: { type: 'STRING' },
+        textStrokeColor: { type: 'STRING' },
+        textBold: { type: 'BOOLEAN' },
+        textItalic: { type: 'BOOLEAN' },
+        posX: { type: 'NUMBER' },
+        posY: { type: 'NUMBER' },
+        animIn: { type: 'STRING' },
+        animOut: { type: 'STRING' },
+      },
+      required: ['text'],
+    },
+  },
+  {
+    name: 'update_text',
+    description: 'Edit content, timing, size, color, bold/italic, or position of existing text/subtitle clip(s).',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        clipId: { type: 'STRING' },
+        matchText: { type: 'STRING', description: 'Case-insensitive substring to match existing text clip.' },
+        targetScope: { type: 'STRING', description: 'Set "all" to update all text clips.' },
+        text: { type: 'STRING' },
+        startTime: { type: 'NUMBER' },
+        duration: { type: 'NUMBER' },
+        fontSize: { type: 'NUMBER' },
+        textColor: { type: 'STRING' },
+        textBgColor: { type: 'STRING' },
+        textBold: { type: 'BOOLEAN' },
+        textItalic: { type: 'BOOLEAN' },
+        posX: { type: 'NUMBER' },
+        posY: { type: 'NUMBER' },
+      },
+    },
+  },
+  {
+    name: 'set_speed',
+    description: 'Change playback speed (0.25x to 4.0x) on target clip(s).',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        clipId: { type: 'STRING' },
+        clipIndex: { type: 'NUMBER' },
+        targetScope: { type: 'STRING', description: 'Set "all" for all main track clips.' },
+        speed: { type: 'NUMBER' },
+      },
+      required: ['speed'],
+    },
+  },
+  {
+    name: 'set_transform',
+    description: 'Adjust scale (10..400%), posX, posY, rotation, opacity (0..100), flipH, flipV.',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        clipId: { type: 'STRING' },
+        clipIndex: { type: 'NUMBER' },
+        targetScope: { type: 'STRING' },
+        scale: { type: 'NUMBER' },
+        posX: { type: 'NUMBER' },
+        posY: { type: 'NUMBER' },
+        rotation: { type: 'NUMBER' },
+        opacity: { type: 'NUMBER' },
+        flipH: { type: 'BOOLEAN' },
+        flipV: { type: 'BOOLEAN' },
+      },
+    },
+  },
+  {
+    name: 'set_crop',
+    description: 'Non-destructively crop edges (0..45%) or set crop aspect preset.',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        clipId: { type: 'STRING' },
+        clipIndex: { type: 'NUMBER' },
+        targetScope: { type: 'STRING' },
+        cropLeft: { type: 'NUMBER' },
+        cropTop: { type: 'NUMBER' },
+        cropRight: { type: 'NUMBER' },
+        cropBottom: { type: 'NUMBER' },
+        cropRotateDeg: { type: 'NUMBER' },
+        cropAspectPreset: { type: 'STRING' },
+      },
+    },
+  },
+  {
+    name: 'set_playback',
+    description: 'Toggle reversed playback, disabled state, or move clip between tracks (e.g. 0 main, 3 overlay).',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        clipId: { type: 'STRING' },
+        clipIndex: { type: 'NUMBER' },
+        targetScope: { type: 'STRING' },
+        reversed: { type: 'BOOLEAN' },
+        disabled: { type: 'BOOLEAN' },
+        trackIndex: { type: 'NUMBER' },
+      },
+    },
+  },
+  {
+    name: 'set_adjustments',
+    description: 'Adjust color grading (brightness, contrast, saturation, temperature, sharpness, vignette, filterPreset) ONLY when requested.',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        clipId: { type: 'STRING' },
+        clipIndex: { type: 'NUMBER' },
+        targetScope: { type: 'STRING' },
+        brightness: { type: 'NUMBER' },
+        contrast: { type: 'NUMBER' },
+        saturation: { type: 'NUMBER' },
+        temperature: { type: 'NUMBER' },
+        sharpness: { type: 'NUMBER' },
+        vignette: { type: 'NUMBER' },
+        filterPreset: { type: 'STRING' },
+      },
+    },
+  },
+  {
+    name: 'add_effect',
+    description: 'Apply visualEffect (blur, glitch, glow, retro, shake, etc.), filterPreset, or transitionType.',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        clipId: { type: 'STRING' },
+        clipIndex: { type: 'NUMBER' },
+        targetScope: { type: 'STRING' },
+        visualEffect: { type: 'STRING' },
+        filterPreset: { type: 'STRING' },
+        transitionType: { type: 'STRING' },
+        transitionDuration: { type: 'NUMBER' },
+      },
+    },
+  },
+  {
+    name: 'add_keyframe',
+    description: 'Insert/update an animation keyframe at relative time relTimeSec inside clip.',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        clipId: { type: 'STRING' },
+        targetScope: { type: 'STRING' },
+        relTimeSec: { type: 'NUMBER' },
+        property: { type: 'STRING', description: 'scale | posX | posY | rotation | opacity' },
+        value: { type: 'NUMBER' },
+      },
+      required: ['relTimeSec', 'property', 'value'],
+    },
+  },
+  {
+    name: 'set_background_removal',
+    description: 'Enable or disable smart portrait cutout or green-screen chroma removal.',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        clipId: { type: 'STRING' },
+        targetScope: { type: 'STRING' },
+        enabled: { type: 'BOOLEAN' },
+        mode: { type: 'STRING', description: 'smart | green_screen' },
+      },
+      required: ['enabled'],
+    },
+  },
+  {
+    name: 'set_audio',
+    description: 'Adjust volume (0..200), mute/unmute, fadeIn/fadeOut, or loudness normalization.',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        clipId: { type: 'STRING' },
+        clipIndex: { type: 'NUMBER' },
+        targetScope: { type: 'STRING' },
+        volume: { type: 'NUMBER' },
+        muted: { type: 'BOOLEAN' },
+        fadeIn: { type: 'NUMBER' },
+        fadeOut: { type: 'NUMBER' },
+        normalizeLoudness: { type: 'BOOLEAN' },
+      },
+    },
+  },
+  {
+    name: 'add_motif',
+    description: 'Add animated motion graphic motif (countdown, lower_third, breaking_ticker, progress_bar, audio_visualizer, kpi_card) ONLY when requested.',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        presetId: { type: 'STRING' },
+        startTime: { type: 'NUMBER' },
+        duration: { type: 'NUMBER' },
+        title: { type: 'STRING' },
+        subtitle: { type: 'STRING' },
+        accentColor: { type: 'STRING' },
+      },
+      required: ['presetId'],
+    },
+  },
+  {
+    name: 'project_action',
+    description: 'Change project aspectRatio (9:16, 16:9, 1:1, 4:3, original) or trigger auto captions.',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        aspectRatio: { type: 'STRING' },
+        runAutoCaptions: { type: 'BOOLEAN' },
+      },
+    },
+  },
+];
+
+export function extractGeminiFunctionCalls(data: any): TimelineToolCall[] {
+  const parts = data?.candidates?.[0]?.content?.parts;
+  if (!Array.isArray(parts)) return [];
+  return parts
+    .filter((p: any) => p?.functionCall && typeof p.functionCall.name === 'string')
+    .map((p: any) => ({
+      tool: p.functionCall.name as TimelineToolName,
+      args: p.functionCall.args && typeof p.functionCall.args === 'object' ? p.functionCall.args : {},
+    }));
 }
 
 export function extractGeminiNonThoughtText(data: any): string {
@@ -2102,70 +2645,78 @@ export async function runAiDirectorAgent(
     .map((m) => `${m.role === 'user' ? 'User' : 'Assistant'}: ${m.text.slice(0, 280)}`)
     .join('\n');
 
-  const systemInstruction = `You are TDOCUT AI, the direct Video Timeline Editor & AI Assistant of TDOCUT.
-You can BOTH hold helpful natural conversations (greetings, brainstorming hooks, script writing, editing advice) AND execute exact video timeline edits directly when asked.
+  const agentDirectiveCore = `You are TDOCUT AI, the autonomous MCP-style Video Timeline Editor & AI Assistant inside TDOCUT.
+When the user asks to edit the timeline, directly invoke the appropriate timeline tool(s) to execute EVERY part of their instruction accurately!
+For multi-step instructions (e.g. "cắt làm 3 đoạn rồi xóa đoạn giữa", "tách video ra rồi tăng tốc đoạn sau"), invoke the split/create tools first, inspect the updated clip IDs/timestamps returned in the tool response, and then execute the follow-up operations on the exact target clip IDs!
+
+CRITICAL RULES:
+1. STRICTLY OBEY the user's exact request. Execute everything they asked for and NEVER invent unrequested edits (never apply set_adjustments / filterPreset "vivid" unless the user actually asks to adjust color/brightness/filter).
+2. TEXT REQUESTS ("thêm text", "thêm chữ", "sửa chữ", "đổi màu chữ"): Use add_text to create new text, or update_text to modify existing text clip(s) on Track 2. NEVER attach set_adjustments to video clips when the user only asked for text! Conversely, NEVER emit add_text unless the user asked for on-screen text/title.
+3. MULTI-PART SPLITS ("cắt làm N đoạn", "chia thành N phần"): Compute N - 1 evenly spaced timestamps across the clip/track and call split_clip N - 1 times (sorted ascending, omitting clipId so sequential cuts succeed on newly created pieces).
+4. FOLLOW-UP CUTS ("cắt nữa", "cắt tiếp"): Cut the clip strictly containing playheadSec (>= 0.25s margin from edges) or split the longest Track 0 clip at its midpoint (startTime + duration / 2). Never split on an existing seam.
+5. For pure greetings/questions/chat without edit intent, do not call edit tools and reply helpfully in concise Vietnamese.
+Available playhead: ${playheadSec.toFixed(2)}s.
+Current timeline: ${buildTimelineSummaryForPrompt(clips, tacks)}${recentContext ? `\nRecent conversation:\n${recentContext}` : ''}`;
+
+  const systemInstruction = `${agentDirectiveCore}
+
 Respond ONLY with valid JSON:
 {
   "replyText": "concise Vietnamese confirmation of edits applied or conversational reply",
   "toolCalls": [ ... ]
 }
 Exact tool schemas:
-- split_clip: {"clipId"?: string, "timeSec": number}
-- trim_clip: {"clipId"?: string, "trimStartDeltaSec"?: number, "trimEndDeltaSec"?: number, "startTime"?: number, "duration"?: number}
+- split_clip: {"clipId"?: string, "timeSec": number, "trackIndex"?: number}
+- trim_clip: {"clipId"?: string, "clipIndex"?: number, "trimStartDeltaSec"?: number, "trimEndDeltaSec"?: number, "startTime"?: number, "duration"?: number}
 - delete_time_range: {"startSec": number, "endSec": number, "trackIndex"?: number, "closeGaps"?: boolean}
-- delete_clips: {"clipIds": string[], "closeGaps"?: boolean}
+- delete_clips: {"clipIds"?: string[], "clipId"?: string, "clipIndex"?: number, "trackIndex"?: number, "closeGaps"?: boolean}
 - move_clip: {"clipId": string, "startTime": number, "trackIndex"?: number}
-- set_speed: {"clipId"?: string, "targetScope"?: "all", "speed": number (0.25..4.0)}
-- set_transform: {"clipId"?: string, "targetScope"?: "all", "scale"?: number, "posX"?: number, "posY"?: number, "rotation"?: number, "flipH"?: boolean, "flipV"?: boolean}
-- set_adjustments: {"clipId"?: string, "targetScope"?: "all", "brightness"?: number, "contrast"?: number, "saturation"?: number, "temperature"?: number, "sharpness"?: number, "filterPreset"?: "vivid"|"cinematic"|"bw"|"warm"|"cool"|"vintage"|"none"}
+- duplicate_clip: {"clipId"?: string, "clipIndex"?: number, "count"?: number, "startTime"?: number, "trackIndex"?: number}
+- pack_track: {"trackIndex"?: number}
+- add_text: {"text": string, "startTime": number, "duration": number, "fontSize"?: number, "textColor"?: string, "textBold"?: boolean, "textItalic"?: boolean, "posX"?: number, "posY"?: number}
+- update_text: {"clipId"?: string, "matchText"?: string, "targetScope"?: "all", "text"?: string, "startTime"?: number, "duration"?: number, "fontSize"?: number, "textColor"?: string, "textBold"?: boolean, "textItalic"?: boolean, "posX"?: number, "posY"?: number}
+- set_speed: {"clipId"?: string, "clipIndex"?: number, "targetScope"?: "all", "speed": number}
+- set_transform: {"clipId"?: string, "clipIndex"?: number, "targetScope"?: "all", "scale"?: number, "posX"?: number, "posY"?: number, "rotation"?: number, "opacity"?: number, "flipH"?: boolean, "flipV"?: boolean}
+- set_crop: {"clipId"?: string, "clipIndex"?: number, "targetScope"?: "all", "cropLeft"?: number, "cropTop"?: number, "cropRight"?: number, "cropBottom"?: number}
+- set_playback: {"clipId"?: string, "clipIndex"?: number, "targetScope"?: "all", "reversed"?: boolean, "disabled"?: boolean, "trackIndex"?: number}
+- set_adjustments: {"clipId"?: string, "clipIndex"?: number, "targetScope"?: "all", "brightness"?: number, "contrast"?: number, "saturation"?: number, "temperature"?: number, "sharpness"?: number, "vignette"?: number, "filterPreset"?: "vivid"|"cinematic"|"bw"|"warm"|"cool"|"vintage"|"none"}
 - set_background_removal: {"clipId"?: string, "targetScope"?: "all", "enabled": boolean, "mode"?: "smart"|"green_screen"}
-- add_effect: {"clipId"?: string, "targetScope"?: "all", "visualEffect"?: string, "filterPreset"?: string, "transitionType"?: string}
-- add_keyframe: {"clipId"?: string, "relTimeSec": number, "property": "scale"|"posX"|"posY"|"rotation"|"opacity", "value": number}
-- set_audio: {"clipId"?: string, "targetScope"?: "all", "volume"?: number (0..200), "muted"?: boolean, "fadeIn"?: number, "fadeOut"?: number, "normalizeLoudness"?: boolean}
-- add_text: {"text": string, "startTime": number, "duration": number, "fontSize"?: number, "textColor"?: string}
-- project_action: {"aspectRatio"?: "9:16"|"16:9"|"1:1"|"4:3", "runAutoCaptions"?: boolean}
-
-CRITICAL RULES:
-1. STRICTLY OBEY the user's exact request. NEVER add unrequested edits (such as set_adjustments, filterPreset "vivid", add_effect, add_keyframe, or extra add_text) that the user did not ask for!
-2. TEXT REQUESTS ("thêm text", "thêm chữ", "viết chữ", "chèn chữ", "tiêu đề"): Emit ONLY add_text (with textColor/fontSize if requested). NEVER emit set_adjustments or add_keyframe on video clips when the user asks to add text! Conversely, NEVER emit add_text unless the user explicitly asks to add on-screen text/title.
-3. MULTI-PART SPLITS ("cắt làm N đoạn", "chia thành N phần"): Compute N - 1 evenly spaced cut timestamps from Current timeline and emit N - 1 separate split_clip calls (sorted ascending, omitting clipId so sequential cuts succeed across newly split pieces).
-4. FOLLOW-UP CUTS ("cắt nữa", "cắt tiếp", "chia tiếp"): Inspect Current timeline and Recent conversation. Cut the clip strictly containing playheadSec (with >= 0.25s margin from edges) or, if playheadSec is at 0 or on an existing cut boundary, split the longest main-track (trackIndex 0) clip at its midpoint (startTime + duration / 2). NEVER emit split_clip at a boundary that already matches startTime or startTime + duration!
-5. NEVER emit add_motif or add_tack. Execute direct timeline operations cleanly.
-6. If the user asks to apply a change across all clips / the whole video, set "targetScope": "all".
-7. For pure greetings/questions/chat without edit intent, or unclear instructions, return "toolCalls": [].
-Available playhead: ${playheadSec.toFixed(2)}s.
-Current timeline: ${buildTimelineSummaryForPrompt(clips, tacks)}${recentContext ? `\nRecent conversation:\n${recentContext}` : ''}`;
+- add_effect: {"clipId"?: string, "clipIndex"?: number, "targetScope"?: "all", "visualEffect"?: string, "filterPreset"?: string, "transitionType"?: string, "transitionDuration"?: number}
+- add_keyframe: {"clipId"?: string, "targetScope"?: "all", "relTimeSec": number, "property": "scale"|"posX"|"posY"|"rotation"|"opacity", "value": number}
+- set_audio: {"clipId"?: string, "clipIndex"?: number, "targetScope"?: "all", "volume"?: number, "muted"?: boolean, "fadeIn"?: number, "fadeOut"?: number, "normalizeLoudness"?: boolean}
+- add_motif: {"presetId": string, "startTime"?: number, "duration"?: number, "title"?: string, "subtitle"?: string, "accentColor"?: string}
+- project_action: {"aspectRatio"?: "9:16"|"16:9"|"1:1"|"4:3"|"original", "runAutoCaptions"?: boolean}`;
 
   const finalizeModelPlan = (
     parsed: { replyText: string; toolCalls: TimelineToolCall[] },
     providerLabel: string
   ): AgentProposalResult => {
-    const lowerPrompt = prompt.toLowerCase();
     const wantsTextOverlay = isExplicitTextOverlayCommand(prompt);
     const wantsVideoColor = hasExplicitVideoColorCommand(prompt, wantsTextOverlay);
-    const wantsZoom = lowerPrompt.includes('zoom') || lowerPrompt.includes('keyframe');
     const wantsCut = /(?:cắt|chia|split|trim|bỏ\s*(?:đầu|cuối|đuôi)|tách)/i.test(prompt);
     const wantsNonTextEdit =
       wantsCut ||
       wantsVideoColor ||
-      wantsZoom ||
-      /(?:tốc độ|tăng tốc|chậm|speed|âm lượng|tắt tiếng|bật tiếng|mute|fade|lật|xoay|xóa nền|tách nền|9:16|16:9|1:1|4:3|tỷ lệ|phụ đề)/i.test(
+      /(?:zoom|keyframe|tốc độ|tăng tốc|chậm|speed|âm lượng|tắt tiếng|bật tiếng|mute|fade|lật|xoay|xóa nền|tách nền|9:16|16:9|1:1|4:3|tỷ lệ|phụ đề|crop|cắt khung|đảo ngược|reverse|nhân đôi|duplicate|xóa)/i.test(
         prompt
       ) ||
       /(?:từ|đoạn)\s*\d+(?::\d{1,2})?\s*(?:s|giây|g)?\s*(?:đến|tới|-)/i.test(prompt);
 
-    let finalCalls = parsed.toolCalls.filter((tc) => tc.tool !== 'add_tack' && tc.tool !== 'add_motif');
+    let finalCalls = [...parsed.toolCalls];
     let finalReply = parsed.replyText;
 
-    // 1. Strip unsolicited color/filter/keyframe edits if the user didn't ask for color/effects/zoom
-    if (!wantsVideoColor && !wantsZoom) {
+    // Only strip hallucinated video color grading when the user specifically asked ONLY for text overlay
+    if (wantsTextOverlay && !wantsVideoColor && !wantsNonTextEdit) {
       finalCalls = finalCalls.filter(
         (tc) => tc.tool !== 'set_adjustments' && tc.tool !== 'add_effect' && tc.tool !== 'add_keyframe'
       );
     }
 
-    // 2. If user asked to add text (e.g. "thêm text ...") and model emitted nothing usable, apply clean add_text only
-    if (wantsTextOverlay && !finalCalls.some((tc) => tc.tool === 'add_text')) {
+    // If user asked to add text and model emitted nothing usable, apply clean add_text
+    if (
+      wantsTextOverlay &&
+      !finalCalls.some((tc) => tc.tool === 'add_text' || tc.tool === 'update_text')
+    ) {
       const localPlan = planTimelineEditsOffline(prompt, clips, playheadSec);
       const localTextCalls = localPlan.toolCalls.filter((tc) => tc.tool === 'add_text');
       if (localTextCalls.length > 0) {
@@ -2174,12 +2725,16 @@ Current timeline: ${buildTimelineSummaryForPrompt(clips, tacks)}${recentContext 
       }
     }
 
-    // 3. Rescue failed or incomplete cuts ("cắt làm 3 đoạn" that only returned 1 cut or 0 cuts, or "cắt nữa" hitting a seam)
+    // Rescue incomplete multi-cuts ("cắt làm 3 đoạn" -> 1 cut) or follow-up cuts ("cắt nữa" hitting a seam)
     const requestedParts = extractRequestedSplitPartCount(prompt);
     if (wantsCut && clips.length > 0) {
       const splitCalls = finalCalls.filter((tc) => tc.tool === 'split_clip');
       const hasCutTools = finalCalls.some(
-        (tc) => tc.tool === 'split_clip' || tc.tool === 'trim_clip' || tc.tool === 'delete_time_range' || tc.tool === 'delete_clips'
+        (tc) =>
+          tc.tool === 'split_clip' ||
+          tc.tool === 'trim_clip' ||
+          tc.tool === 'delete_time_range' ||
+          tc.tool === 'delete_clips'
       );
       const simulatedCutExec =
         splitCalls.length > 0
@@ -2188,7 +2743,8 @@ Current timeline: ${buildTimelineSummaryForPrompt(clips, tacks)}${recentContext 
       const producedClipDelta = simulatedCutExec ? simulatedCutExec.proposedClips.length - clips.length : 0;
       const needsMultiCutRescue = requestedParts >= 3 && producedClipDelta < requestedParts - 1;
       const needsFollowUpCutRescue =
-        !hasCutTools || (splitCalls.length > 0 && producedClipDelta <= 0 && !finalCalls.some((tc) => tc.tool !== 'split_clip'));
+        !hasCutTools ||
+        (splitCalls.length > 0 && producedClipDelta <= 0 && !finalCalls.some((tc) => tc.tool !== 'split_clip'));
 
       if (needsMultiCutRescue || needsFollowUpCutRescue) {
         const localPlan = planTimelineEditsOffline(prompt, clips, playheadSec);
@@ -2197,13 +2753,16 @@ Current timeline: ${buildTimelineSummaryForPrompt(clips, tacks)}${recentContext 
           finalReply = parsed.replyText || localPlan.replyText;
         }
       }
-    } else if (wantsNonTextEdit && !wantsTextOverlay && (clips.length > 0 || /(?:9:16|16:9|1:1|4:3|phụ đề)/i.test(prompt))) {
-      if (finalCalls.length === 0) {
-        const localPlan = planTimelineEditsOffline(prompt, clips, playheadSec);
-        if (localPlan.toolCalls.length > 0) {
-          finalCalls = localPlan.toolCalls;
-          finalReply = parsed.replyText || localPlan.replyText;
-        }
+    } else if (
+      wantsNonTextEdit &&
+      !wantsTextOverlay &&
+      (clips.length > 0 || /(?:9:16|16:9|1:1|4:3|phụ đề)/i.test(prompt)) &&
+      finalCalls.length === 0
+    ) {
+      const localPlan = planTimelineEditsOffline(prompt, clips, playheadSec);
+      if (localPlan.toolCalls.length > 0) {
+        finalCalls = localPlan.toolCalls;
+        finalReply = parsed.replyText || localPlan.replyText;
       }
     }
 
@@ -2278,7 +2837,11 @@ Current timeline: ${buildTimelineSummaryForPrompt(clips, tacks)}${recentContext 
       const startedAt = Date.now();
       let liveDiscoveredModels: string[] = [...vaultDiscovered];
 
-      const callGeminiAgent = async (candidateModel: string, timeoutMs: number) => {
+      const callGeminiAgent = async (
+        candidateModel: string,
+        timeoutMs: number,
+        payloadBody: Record<string, any>
+      ) => {
         if (abortSignal?.aborted) {
           throw new DOMException('Aborted', 'AbortError');
         }
@@ -2288,10 +2851,7 @@ Current timeline: ${buildTimelineSummaryForPrompt(clips, tacks)}${recentContext 
         const resp = await fetch(endpoint, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            contents: [{ role: 'user', parts: [{ text: `${systemInstruction}\n\nUser request: ${prompt}` }] }],
-            generationConfig: { temperature: 0.3, responseMimeType: 'application/json' },
-          }),
+          body: JSON.stringify(payloadBody),
           signal: withTimeoutAndAbort(timeoutMs),
         });
         const data: any = await resp.json().catch(() => null);
@@ -2305,30 +2865,164 @@ Current timeline: ${buildTimelineSummaryForPrompt(clips, tacks)}${recentContext 
         if (!candidateModel || tried.has(candidateModel)) return null;
         tried.add(candidateModel);
         try {
-          const { resp, data } = await callGeminiAgent(candidateModel, timeoutMs);
-          consecutiveTimeouts = 0;
-          if (!resp.ok) {
-            const apiMsg = data?.error?.message || '';
-            const errMsg = `Gemini HTTP ${resp.status}${apiMsg ? `: ${apiMsg}` : ''}`;
-            if (!primaryError) primaryError = errMsg;
-            lastGeminiError = errMsg;
-            const isModelNotSupported =
-              resp.status === 404 ||
-              (resp.status === 400 && /model.*not\s*(found|supported)|unknown model|invalid model/i.test(apiMsg));
-            if (isModelNotSupported) saw404 = true;
-            if (isModelNotSupported || resp.status === 429 || resp.status === 503) {
-              return null;
+          const isGemmaModel = /^gemma-/i.test(candidateModel);
+          let useNativeTools = !isGemmaModel;
+          const mcpTurns: Array<{ role: string; parts: any[] }> = [
+            { role: 'user', parts: [{ text: prompt }] },
+          ];
+          let workingClips = clips.map((c) => ({ ...c }));
+          let workingTacks = tacks.map((t) => ({ ...t }));
+          const executedCalls: TimelineToolCall[] = [];
+          const executedLogs: string[] = [];
+          let executedProjectAction: AiProjectAction | undefined;
+          let finalReplyText = '';
+
+          for (let turn = 0; turn < 4; turn++) {
+            const payloadBody = useNativeTools
+              ? {
+                  systemInstruction: { parts: [{ text: agentDirectiveCore }] },
+                  contents: mcpTurns,
+                  tools: [{ functionDeclarations: GEMINI_TIMELINE_FUNCTION_DECLARATIONS }],
+                  toolConfig: { functionCallingConfig: { mode: 'AUTO' } },
+                  generationConfig: { temperature: 0.2 },
+                }
+              : {
+                  contents: [
+                    { role: 'user', parts: [{ text: `${systemInstruction}\n\nUser request: ${prompt}` }] },
+                  ],
+                  generationConfig: { temperature: 0.25 },
+                };
+
+            let { resp, data } = await callGeminiAgent(candidateModel, timeoutMs, payloadBody);
+            consecutiveTimeouts = 0;
+
+            // If model rejects native tools / systemInstruction with HTTP 400 (e.g. Gemma), retry same model in plain JSON mode
+            if (!resp.ok && resp.status === 400 && useNativeTools) {
+              const apiMsg = String(data?.error?.message || '');
+              if (/tool|function|developer instruction|system instruction|json|mime/i.test(apiMsg)) {
+                useNativeTools = false;
+                const retryRes = await callGeminiAgent(candidateModel, timeoutMs, {
+                  contents: [
+                    { role: 'user', parts: [{ text: `${systemInstruction}\n\nUser request: ${prompt}` }] },
+                  ],
+                  generationConfig: { temperature: 0.25 },
+                });
+                resp = retryRes.resp;
+                data = retryRes.data;
+              }
             }
-            throw new Error(primaryError || lastGeminiError);
+
+            if (!resp.ok) {
+              const apiMsg = data?.error?.message || '';
+              const errMsg = `Gemini HTTP ${resp.status}${apiMsg ? `: ${apiMsg}` : ''}`;
+              if (!primaryError) primaryError = errMsg;
+              lastGeminiError = errMsg;
+              const isModelNotSupported =
+                resp.status === 404 ||
+                (resp.status === 400 &&
+                  /model.*not\s*(found|supported)|unknown model|invalid model/i.test(apiMsg));
+              if (isModelNotSupported) saw404 = true;
+              if (isModelNotSupported || resp.status === 429 || resp.status === 503) {
+                return null;
+              }
+              throw new Error(primaryError || lastGeminiError);
+            }
+
+            const fnCalls = extractGeminiFunctionCalls(data);
+            const rawText = extractGeminiNonThoughtText(data);
+
+            if (fnCalls.length > 0 && useNativeTools) {
+              const modelContent = data?.candidates?.[0]?.content;
+              if (modelContent && Array.isArray(modelContent.parts)) {
+                mcpTurns.push({ role: 'model', parts: modelContent.parts });
+              }
+              const responseParts: any[] = [];
+              for (let idx = 0; idx < fnCalls.length; idx++) {
+                const fc = fnCalls[idx];
+                if (fc.tool === 'project_action') {
+                  const a = fc.args || {};
+                  executedProjectAction = {
+                    ...(executedProjectAction || {}),
+                    ...(a.aspectRatio ? { aspectRatio: a.aspectRatio } : {}),
+                    ...(typeof a.runAutoCaptions === 'boolean'
+                      ? { runAutoCaptions: a.runAutoCaptions }
+                      : {}),
+                  };
+                }
+                const stepRes = executeTimelineToolCall(workingClips, workingTacks, fc);
+                workingClips = stepRes.clips;
+                workingTacks = stepRes.tacks;
+                executedCalls.push(fc);
+                executedLogs.push(stepRes.log);
+                const isLastCallInTurn = idx === fnCalls.length - 1;
+                responseParts.push({
+                  functionResponse: {
+                    name: fc.tool,
+                    response: {
+                      ok: true,
+                      log: stepRes.log,
+                      ...(isLastCallInTurn
+                        ? { timeline: JSON.parse(buildTimelineSummaryForPrompt(workingClips, workingTacks)) }
+                        : {}),
+                    },
+                  },
+                });
+              }
+              mcpTurns.push({ role: 'user', parts: responseParts });
+              continue;
+            }
+
+            if (executedCalls.length > 0) {
+              finalReplyText =
+                rawText ||
+                `TDOCUT AI (${candidateModel}) đã thực hiện ${executedCalls.length} thao tác trực tiếp lên Timeline.`;
+              persistGeminiRuntimeDiscovery(
+                apiKey,
+                candidateModel,
+                liveDiscoveredModels.length > 0 ? liveDiscoveredModels : [candidateModel]
+              );
+              const baselineTackIds = new Set(tacks.map((t) => t.id));
+              return {
+                replyText: finalReplyText,
+                providerUsed: `Gemini (${candidateModel})`,
+                toolCalls: executedCalls,
+                logs: executedLogs,
+                proposedClips: workingClips,
+                addedTacks: workingTacks.filter((t) => !baselineTackIds.has(t.id)),
+                diff: computeTimelineDiff(clips, workingClips),
+                ...(executedProjectAction ? { projectAction: executedProjectAction } : {}),
+              };
+            }
+
+            // Single-turn JSON or plain conversational response
+            const parsed = parseJsonToolResponse(rawText);
+            persistGeminiRuntimeDiscovery(
+              apiKey,
+              candidateModel,
+              liveDiscoveredModels.length > 0 ? liveDiscoveredModels : [candidateModel]
+            );
+            return finalizeModelPlan(parsed, `Gemini (${candidateModel})`);
           }
-          const rawText = extractGeminiNonThoughtText(data);
-          const parsed = parseJsonToolResponse(rawText);
+
+          // Max turns reached after executing MCP function calls
           persistGeminiRuntimeDiscovery(
             apiKey,
             candidateModel,
             liveDiscoveredModels.length > 0 ? liveDiscoveredModels : [candidateModel]
           );
-          return finalizeModelPlan(parsed, `Gemini (${candidateModel})`);
+          const baselineTackIds = new Set(tacks.map((t) => t.id));
+          return {
+            replyText:
+              finalReplyText ||
+              `TDOCUT AI (${candidateModel}) đã hoàn tất ${executedCalls.length} thao tác chỉnh sửa Timeline.`,
+            providerUsed: `Gemini (${candidateModel})`,
+            toolCalls: executedCalls,
+            logs: executedLogs,
+            proposedClips: workingClips,
+            addedTacks: workingTacks.filter((t) => !baselineTackIds.has(t.id)),
+            diff: computeTimelineDiff(clips, workingClips),
+            ...(executedProjectAction ? { projectAction: executedProjectAction } : {}),
+          };
         } catch (attemptErr: any) {
           if (abortSignal?.aborted || attemptErr?.name === 'AbortError') {
             throw attemptErr;
@@ -2349,8 +3043,8 @@ Current timeline: ${buildTimelineSummaryForPrompt(clips, tacks)}${recentContext 
         }
       };
 
-      // 1. Try selected model first (fast 6000ms probe timeout if unverified, 18000ms if verified)
-      const primaryHit = await attemptCandidate(model, verifiedSet.has(model) ? 18000 : 6000);
+      // 1. Try selected model first (generous 20s for verified, 12s for unverified thinking models)
+      const primaryHit = await attemptCandidate(model, verifiedSet.has(model) ? 20000 : 12000);
       if (primaryHit) return primaryHit;
 
       // 2. Immediately jump to verified workingModel & known discovered models before touching dead preview IDs
@@ -2362,29 +3056,29 @@ Current timeline: ${buildTimelineSummaryForPrompt(clips, tacks)}${recentContext 
       ).filter((m) => Boolean(m) && !tried.has(m));
 
       for (const m of priorityQueue) {
-        if (consecutiveTimeouts >= 2 || Date.now() - startedAt > 20000) break;
+        if (consecutiveTimeouts >= 2 || Date.now() - startedAt > 28000) break;
         const hit = await attemptCandidate(m, 16000);
         if (hit) return hit;
       }
 
       // 3. On first 404/timeout without a working hit, immediately discover real key-supported models (4000ms timeout)
-      if ((saw404 || consecutiveTimeouts > 0) && consecutiveTimeouts < 99 && Date.now() - startedAt < 20000) {
+      if ((saw404 || consecutiveTimeouts > 0) && consecutiveTimeouts < 99 && Date.now() - startedAt < 28000) {
         const discovered = await discoverLiveGeminiModels(apiKey);
         if (discovered.length > 0) {
           liveDiscoveredModels = Array.from(new Set([...discovered, ...liveDiscoveredModels]));
           persistGeminiRuntimeDiscovery(apiKey, undefined, liveDiscoveredModels);
           for (const rescueModel of discovered.filter((m) => !tried.has(m)).slice(0, 3)) {
-            if (consecutiveTimeouts >= 2 || Date.now() - startedAt > 20000) break;
+            if (consecutiveTimeouts >= 2 || Date.now() - startedAt > 28000) break;
             const hit = await attemptCandidate(rescueModel, 14000);
             if (hit) return hit;
           }
         }
       }
 
-      // 4. Static cascade fallback with fast 6000ms per-probe timeout
+      // 4. Static cascade fallback with fast 8000ms per-probe timeout
       for (const fallbackModel of GEMINI_MODEL_CASCADE) {
-        if (consecutiveTimeouts >= 2 || Date.now() - startedAt > 20000) break;
-        const hit = await attemptCandidate(fallbackModel, 6000);
+        if (consecutiveTimeouts >= 2 || Date.now() - startedAt > 28000) break;
+        const hit = await attemptCandidate(fallbackModel, 8000);
         if (hit) return hit;
       }
 
@@ -2406,8 +3100,14 @@ Current timeline: ${buildTimelineSummaryForPrompt(clips, tacks)}${recentContext 
             signal: withTimeoutAndAbort(24000),
           });
           const pj: any = await proxyResp.json().catch(() => null);
-          if (proxyResp.ok && pj?.ok && pj.text) {
-            const parsed = parseJsonToolResponse(pj.text);
+          if (proxyResp.ok && pj?.ok && (pj.text || (Array.isArray(pj.functionCalls) && pj.functionCalls.length > 0))) {
+            const parsed =
+              Array.isArray(pj.functionCalls) && pj.functionCalls.length > 0
+                ? {
+                    replyText: pj.text || `TDOCUT AI đã thực hiện ${pj.functionCalls.length} thao tác trực tiếp lên Timeline.`,
+                    toolCalls: pj.functionCalls as TimelineToolCall[],
+                  }
+                : parseJsonToolResponse(String(pj.text || ''));
             const resolvedModel = pj.model || model;
             const resolvedDiscovered = Array.isArray(pj.discoveredModels)
               ? pj.discoveredModels
@@ -2520,6 +3220,15 @@ Current timeline: ${buildTimelineSummaryForPrompt(clips, tacks)}${recentContext 
         [],
         `❌ Lỗi xác thực API Key ${provider.toUpperCase()} (${errMsg}). Vui lòng mở tab "API Keys & Model" kiểm tra lại Key.`,
         `${provider} (Auth Error)`
+      );
+    }
+    if (apiKey) {
+      return executeAgentToolPlan(
+        clips,
+        tacks,
+        [],
+        `⚠️ Không thể gọi ${provider.toUpperCase()} (${errMsg}). Hệ thống không tự ý sửa Timeline sai yêu cầu — hãy thử đổi sang model còn hạn mức (như Gemini 3.1 Flash Lite / Gemini 4 Hydrogen) hoặc bấm "Kiểm tra Key" trong tab API Key.`,
+        `${provider} (API Error)`
       );
     }
     const fallback = planTimelineEditsOffline(prompt, clips, playheadSec);

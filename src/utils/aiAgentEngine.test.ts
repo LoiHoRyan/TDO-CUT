@@ -972,3 +972,136 @@ test('adding text never triggers unsolicited vivid filter, both locally and via 
     globalThis.fetch = origFetch;
   }
 });
+
+test('Gemini MCP-style multi-turn functionCall loop edits dynamic split IDs, updates text, crops, duplicates, and preserves deliberate FX', async () => {
+  const base = [
+    createDefaultClip({ id: 'v1', name: 'Main.mp4', trackIndex: 0, startTime: 0, duration: 9 }),
+    createDefaultClip({
+      id: 'txt1',
+      name: 'OldTitle',
+      trackIndex: 2,
+      startTime: 0,
+      duration: 3,
+      subtitleText: 'Tiêu đề cũ',
+      fontSize: 28,
+      textColor: '#FFFFFF',
+    }),
+  ];
+
+  // 1. Verify new MCP tools: update_text, duplicate_clip, set_crop, set_playback, set_transform(opacity)
+  const toolBatch = executeAgentToolPlan(
+    base,
+    [],
+    [
+      { tool: 'update_text', args: { matchText: 'cũ', text: 'Tiêu đề mới', fontSize: 44, textColor: '#FDE047', textBold: true } },
+      { tool: 'set_crop', args: { clipId: 'v1', cropLeft: 10, cropRight: 10 } },
+      { tool: 'set_playback', args: { clipId: 'v1', reversed: true } },
+      { tool: 'set_transform', args: { clipId: 'v1', opacity: 75 } },
+      { tool: 'duplicate_clip', args: { clipId: 'v1', count: 1 } },
+    ],
+    'Done',
+    'Gemini'
+  );
+  const updatedTxt = toolBatch.proposedClips.find((c) => c.id === 'txt1')!;
+  assert.equal(updatedTxt.subtitleText, 'Tiêu đề mới');
+  assert.equal(updatedTxt.fontSize, 44);
+  assert.equal(updatedTxt.textColor, '#FDE047');
+  assert.equal(updatedTxt.textBold, true);
+  const editedMain = toolBatch.proposedClips.find((c) => c.id === 'v1')!;
+  assert.equal(editedMain.cropLeft, 10);
+  assert.equal(editedMain.cropRight, 10);
+  assert.equal(editedMain.reversed, true);
+  assert.equal(editedMain.opacity, 75);
+  assert.equal(toolBatch.proposedClips.filter((c) => c.trackIndex === 0).length, 2);
+
+  // 2. Multi-turn Gemini functionCall -> functionResponse loop:
+  // Turn 1: Gemini splits 9s clip into 3 parts (3s, 6s).
+  // Turn 2: Gemini inspects returned functionResponse timeline, finds the newly created middle clip ID, deletes it, and adds text + glitch FX.
+  // Turn 3: Gemini returns final Vietnamese confirmation.
+  const origFetch = globalThis.fetch;
+  let turnCall = 0;
+  let observedMiddleIdInTurn2 = '';
+  globalThis.fetch = (async (_url: RequestInfo | URL, init?: RequestInit) => {
+    turnCall++;
+    const reqBody = JSON.parse(String(init?.body || '{}'));
+    if (turnCall === 1) {
+      assert.ok(Array.isArray(reqBody.tools?.[0]?.functionDeclarations), 'Expected native Gemini functionDeclarations');
+      return new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              content: {
+                role: 'model',
+                parts: [
+                  { functionCall: { name: 'split_clip', args: { timeSec: 3 } } },
+                  { functionCall: { name: 'split_clip', args: { timeSec: 6 } } },
+                ],
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (turnCall === 2) {
+      const fnRespPart = reqBody.contents
+        ?.flatMap((c: any) => c.parts || [])
+        ?.find((p: any) => p.functionResponse?.response?.timeline);
+      const updatedClips = fnRespPart?.functionResponse?.response?.timeline?.clips || [];
+      const track0 = updatedClips.filter((c: any) => c.trackIndex === 0);
+      assert.equal(track0.length, 3, 'Expected Turn 1 splits to expose 3 Track 0 clips to Turn 2');
+      observedMiddleIdInTurn2 = track0[1].id;
+      return new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              content: {
+                role: 'model',
+                parts: [
+                  { functionCall: { name: 'delete_clips', args: { clipIds: [observedMiddleIdInTurn2], closeGaps: true } } },
+                  { functionCall: { name: 'add_effect', args: { clipId: track0[2].id, visualEffect: 'glitch' } } },
+                  { functionCall: { name: 'add_keyframe', args: { clipId: track0[0].id, relTimeSec: 1, property: 'posX', value: 25 } } },
+                  { functionCall: { name: 'add_text', args: { text: 'Phần kết', startTime: 3, duration: 3 } } },
+                ],
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    return new Response(
+      JSON.stringify({
+        candidates: [
+          {
+            content: {
+              role: 'model',
+              parts: [{ text: 'Đã cắt 3 đoạn, xóa đoạn giữa và thêm hiệu ứng glitch theo yêu cầu.' }],
+            },
+          },
+        ],
+      }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } }
+    );
+  }) as typeof fetch;
+
+  try {
+    const res = await runAiDirectorAgent(
+      'Cắt làm 3 đoạn, xóa đoạn giữa, đoạn cuối thêm glitch, đoạn đầu dịch sang phải một chút và thêm chữ Phần kết',
+      [base[0]],
+      [],
+      { activeProvider: 'gemini', keys: { gemini: 'AQ.TestMcpLoopKey' }, models: { gemini: 'gemini-3.1-flash-lite' } },
+      0
+    );
+    assert.equal(turnCall, 3);
+    assert.ok(observedMiddleIdInTurn2);
+    const track0Final = res.proposedClips.filter((c) => c.trackIndex === 0);
+    assert.equal(track0Final.length, 2, 'Middle clip deleted -> 2 main clips remain');
+    assert.ok(!track0Final.some((c) => c.id === observedMiddleIdInTurn2));
+    assert.equal(track0Final[1].visualEffect, 'glitch', 'Deliberate visualEffect must not be stripped');
+    assert.ok((track0Final[0].keyframes?.length || 0) > 0, 'Deliberate posX keyframe must not be stripped');
+    assert.ok(res.proposedClips.some((c) => c.subtitleText === 'Phần kết'));
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});

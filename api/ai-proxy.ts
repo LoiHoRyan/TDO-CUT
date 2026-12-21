@@ -23,6 +23,9 @@ interface AiProxyBody {
   baseUrl?: string;
   systemPrompt?: string;
   userPrompt?: string;
+  geminiContents?: Array<{ role: string; parts: any[] }>;
+  geminiTools?: any[];
+  geminiToolConfig?: Record<string, any>;
   imageAspectRatio?: '9:16' | '16:9' | '1:1';
   imageStyle?: string;
 }
@@ -473,17 +476,17 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
       };
 
       const tryGeminiCall = async (candidateModel: string, timeoutMs: number) => {
-        const upstream = await fetch(
-          `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
-            candidateModel
-          )}:generateContent`,
-          {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              'x-goog-api-key': apiKey,
-            },
-            body: JSON.stringify({
+        const hasStructuredTurns = Array.isArray(body?.geminiContents) && body.geminiContents.length > 0;
+        const hasTools = Array.isArray(body?.geminiTools) && body.geminiTools.length > 0;
+        const requestBody: Record<string, any> = hasStructuredTurns
+          ? {
+              ...(systemPrompt ? { systemInstruction: { parts: [{ text: systemPrompt }] } } : {}),
+              contents: body.geminiContents,
+              ...(hasTools ? { tools: body.geminiTools } : {}),
+              ...(body?.geminiToolConfig ? { toolConfig: body.geminiToolConfig } : {}),
+              generationConfig: { temperature: 0.2 },
+            }
+          : {
               contents: [
                 {
                   role: 'user',
@@ -494,8 +497,21 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
                   ],
                 },
               ],
+              ...(hasTools ? { tools: body.geminiTools } : {}),
+              ...(body?.geminiToolConfig ? { toolConfig: body.geminiToolConfig } : {}),
               generationConfig: { temperature: 0.25 },
-            }),
+            };
+        const upstream = await fetch(
+          `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
+            candidateModel
+          )}:generateContent`,
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'x-goog-api-key': apiKey,
+            },
+            body: JSON.stringify(requestBody),
             signal: AbortSignal.timeout(remainingTimeout(timeoutMs)),
           }
         );
@@ -533,9 +549,18 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
                 : '') ||
               json?.candidates?.[0]?.content?.parts?.[0]?.text ||
               '';
+            const functionCalls = Array.isArray(parts)
+              ? parts
+                  .filter((p: any) => p?.functionCall && typeof p.functionCall.name === 'string')
+                  .map((p: any) => ({
+                    tool: p.functionCall.name,
+                    args: p.functionCall.args || {},
+                  }))
+              : [];
             sendJson(res, 200, {
               ok: true,
               text,
+              ...(functionCalls.length > 0 ? { functionCalls, rawParts: parts } : {}),
               model: candidateModel,
               ...(discovered.length > 0 ? { discoveredModels: discovered } : {}),
             });

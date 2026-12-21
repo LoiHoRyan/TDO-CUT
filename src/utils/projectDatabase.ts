@@ -10,6 +10,7 @@
  */
 
 import { generateUniqueProjectName, TimelineClip } from './timelineEngine';
+import { isTrackedObjectUrl, registerObjectUrl } from './objectUrlRegistry';
 import {
   computeSafeStorageQuotaMetrics,
   runIdbTransactionSafely,
@@ -293,10 +294,31 @@ export function prepareProjectForPostgresUpload(project: StoredProject): StoredP
     }
     return next;
   });
+  const strippedMetaCards = Array.isArray(project.metadata?.mediaCards)
+    ? project.metadata.mediaCards.map((card: any) => {
+        if (!card || typeof card !== 'object') return card;
+        const nextCard = { ...card };
+        if (typeof nextCard.mediaUrl === 'string' && nextCard.mediaUrl.startsWith('data:') && nextCard.mediaUrl.length > 64 * 1024) {
+          nextCard.mediaUrl = '';
+        }
+        if (typeof nextCard.thumbnailUrl === 'string' && nextCard.thumbnailUrl.startsWith('data:') && nextCard.thumbnailUrl.length > 32 * 1024) {
+          nextCard.thumbnailUrl = undefined;
+        }
+        return nextCard;
+      })
+    : undefined;
   const compact: StoredProject = {
     ...project,
     ...(project.thumbnailUrl && project.thumbnailUrl.startsWith('data:') && project.thumbnailUrl.length > 64 * 1024
       ? { thumbnailUrl: undefined }
+      : {}),
+    ...(strippedMetaCards
+      ? {
+          metadata: {
+            ...(project.metadata || {}),
+            mediaCards: strippedMetaCards,
+          },
+        }
       : {}),
     clips: strippedClips,
   };
@@ -355,6 +377,7 @@ export async function getLocalCacheStats(): Promise<{
         db,
         storeName: MEDIA_STORE_NAME,
         mode: 'readonly',
+        timeoutMs: 60000,
         onInvalidState: resetDbOnInvalidState,
         execute: (store) => store.getAll(),
       }).catch(() => [])) ?? [];
@@ -385,6 +408,13 @@ export function collectReferencedMediaKeysFromProjects(projects: StoredProject[]
     for (const clip of proj.clips || []) {
       if (typeof clip.mediaStorageKey === 'string' && clip.mediaStorageKey.trim()) {
         keys.add(clip.mediaStorageKey.trim());
+      }
+    }
+    const metaCards = Array.isArray(proj.metadata?.mediaCards) ? proj.metadata.mediaCards : [];
+    for (const card of metaCards) {
+      if (card && typeof card === 'object') {
+        const storageKey = typeof card.mediaStorageKey === 'string' ? card.mediaStorageKey.trim() : '';
+        if (storageKey) keys.add(storageKey);
       }
     }
   }
@@ -465,6 +495,7 @@ export async function pruneOrphanedMediaBlobs(activeProjects?: StoredProject[]):
         db,
         storeName: MEDIA_STORE_NAME,
         mode: 'readonly',
+        timeoutMs: 60000,
         onInvalidState: resetDbOnInvalidState,
         execute: (store) => store.getAll(),
       }).catch(() => [])) ?? [];
@@ -1284,30 +1315,35 @@ export async function getAllProjects(): Promise<StoredProject[]> {
         const remoteIdSet = new Set(remoteList.map((r) => r.id));
         const knownCloudIds = await getKnownCloudIds();
         const mergedMap = new Map<string, StoredProject>();
-        let removedStaleLocal = false;
+        const staleLocalProjects: StoredProject[] = [];
         for (const lp of localList) {
           const ownerId = typeof lp.metadata?.userId === 'string' ? lp.metadata.userId.trim() : '';
           if (ownerId === activeAuthUserId && knownCloudIds.has(lp.id) && !remoteIdSet.has(lp.id)) {
             await deleteFromIndexedDb(lp.id).catch(() => undefined);
             knownCloudIds.delete(lp.id);
-            removedStaleLocal = true;
+            staleLocalProjects.push(lp);
             continue;
           }
           mergedMap.set(lp.id, lp);
         }
+        const pendingIdbSaves: Promise<void>[] = [];
         for (const remoteProj of remoteList) {
           knownCloudIds.add(remoteProj.id);
           const localMatch = localById.get(remoteProj.id);
           const remoteTs = new Date(remoteProj.updatedAt || 0).getTime();
           const localTs = localMatch ? new Date(localMatch.updatedAt || 0).getTime() : 0;
           if (!localMatch || remoteTs >= localTs) {
-            mergedMap.set(remoteProj.id, remoteProj);
-            saveToIndexedDb(remoteProj).catch(() => {});
+            const mergedProj = mergeLocalMediaKeysIntoRemoteProject(remoteProj, localMatch);
+            mergedMap.set(remoteProj.id, mergedProj);
+            pendingIdbSaves.push(saveToIndexedDb(mergedProj).catch(() => {}));
           }
         }
+        if (pendingIdbSaves.length > 0) {
+          await Promise.allSettled(pendingIdbSaves);
+        }
         await saveKnownCloudIds(knownCloudIds);
-        if (removedStaleLocal) {
-          void cleanupOrphanedMediaBlobs().catch(() => undefined);
+        if (staleLocalProjects.length > 0) {
+          void cleanupMediaBlobsForDeletedProjects(staleLocalProjects).catch(() => undefined);
         }
         const deduped = deduplicateAccountProjects(Array.from(mergedMap.values()));
         for (const prunedId of deduped.prunedEmptyIds) {
@@ -1359,8 +1395,9 @@ export async function getProjectById(id: string): Promise<StoredProject | null> 
           const remoteTs = new Date(proj.updatedAt || 0).getTime();
           const localTs = localMatch ? new Date(localMatch.updatedAt || 0).getTime() : 0;
           if (!localMatch || remoteTs >= localTs) {
-            saveToIndexedDb(proj).catch(() => {});
-            return proj;
+            const mergedProj = mergeLocalMediaKeysIntoRemoteProject(proj, localMatch);
+            saveToIndexedDb(mergedProj).catch(() => {});
+            return mergedProj;
           }
           return localMatch;
         }
@@ -1379,6 +1416,184 @@ export async function getProjectById(id: string): Promise<StoredProject | null> 
 
 const savedMediaUrlKeys = new Map<string, string>();
 const restoredBlobUrlCache = new Map<string, string>();
+
+export function mergeLocalMediaKeysIntoRemoteProject(
+  remoteProj: StoredProject,
+  localMatch?: StoredProject | null
+): StoredProject {
+  if (!localMatch) return remoteProj;
+  const localClipById = new Map<string, TimelineClip>();
+  for (const lc of localMatch.clips || []) {
+    if (lc?.id) localClipById.set(lc.id, lc);
+  }
+  const mergedClips = (remoteProj.clips || []).map((rc) => {
+    const lc = localClipById.get(rc.id);
+    if (!lc) return rc;
+    const rcAny = rc as TimelineClip & { metadata?: Record<string, any> };
+    const lcAny = lc as TimelineClip & { metadata?: Record<string, any> };
+    const storageKey = rcAny.mediaStorageKey || lcAny.mediaStorageKey;
+    const portableDataUrl = rcAny.metadata?.portableDataUrl || lcAny.metadata?.portableDataUrl;
+    const byteSize = rcAny.metadata?.byteSize ?? lcAny.metadata?.byteSize;
+    const mimeType = rcAny.metadata?.mimeType ?? lcAny.metadata?.mimeType;
+    const nextMeta =
+      rcAny.metadata || portableDataUrl || byteSize !== undefined || mimeType
+        ? {
+            ...(lcAny.metadata || {}),
+            ...(rcAny.metadata || {}),
+            ...(portableDataUrl ? { portableDataUrl } : {}),
+            ...(byteSize !== undefined ? { byteSize } : {}),
+            ...(mimeType ? { mimeType } : {}),
+          }
+        : undefined;
+    return {
+      ...rc,
+      ...(storageKey ? { mediaStorageKey: storageKey } : {}),
+      ...(rc.fileSizeBytes === undefined && lc.fileSizeBytes !== undefined
+        ? { fileSizeBytes: lc.fileSizeBytes }
+        : {}),
+      ...(nextMeta ? { metadata: nextMeta } : {}),
+    };
+  });
+  const localMetaCards = Array.isArray(localMatch.metadata?.mediaCards)
+    ? (localMatch.metadata.mediaCards as Array<Record<string, any>>)
+    : [];
+  const remoteMetaCards = Array.isArray(remoteProj.metadata?.mediaCards)
+    ? (remoteProj.metadata.mediaCards as Array<Record<string, any>>)
+    : [];
+  const mergedMetaCards =
+    remoteMetaCards.length > 0
+      ? remoteMetaCards.map((rc) => {
+          const lc = localMetaCards.find((x) => x?.id === rc?.id);
+          return lc && !rc?.mediaStorageKey && lc.mediaStorageKey
+            ? { ...rc, mediaStorageKey: lc.mediaStorageKey }
+            : rc;
+        })
+      : localMetaCards.length > 0
+        ? localMetaCards
+        : undefined;
+
+  return {
+    ...remoteProj,
+    clips: mergedClips,
+    ...(mergedMetaCards
+      ? {
+          metadata: {
+            ...(remoteProj.metadata || {}),
+            mediaCards: mergedMetaCards,
+          },
+        }
+      : {}),
+  };
+}
+
+export function isUsableMediaUrl(
+  url?: string | null,
+  storageKey?: string | null,
+  candidateKeys?: Array<string | undefined | null>
+): boolean {
+  const cleanUrl = String(url || '').trim();
+  if (!cleanUrl) return false;
+  if (
+    cleanUrl.startsWith('data:') ||
+    cleanUrl.startsWith('http://') ||
+    cleanUrl.startsWith('https://') ||
+    cleanUrl.startsWith('/')
+  ) {
+    return true;
+  }
+  if (!cleanUrl.startsWith('blob:')) return false;
+  if (isTrackedObjectUrl(cleanUrl)) return true;
+  if (storageKey && (restoredBlobUrlCache.get(storageKey) === cleanUrl || savedMediaUrlKeys.get(storageKey) === cleanUrl)) {
+    return true;
+  }
+  if (candidateKeys) {
+    for (const k of candidateKeys) {
+      if (k && (restoredBlobUrlCache.get(k) === cleanUrl || savedMediaUrlKeys.get(k) === cleanUrl)) {
+        return true;
+      }
+    }
+  }
+  for (const cached of restoredBlobUrlCache.values()) {
+    if (cached === cleanUrl) return true;
+  }
+  for (const saved of savedMediaUrlKeys.values()) {
+    if (saved === cleanUrl) return true;
+  }
+  return false;
+}
+
+export async function persistSingleMediaBlob(
+  storageKey: string,
+  blob: Blob,
+  blobUrl?: string
+): Promise<boolean> {
+  if (!storageKey || !blob || typeof window === 'undefined' || !window.indexedDB) return false;
+  try {
+    const db = await getDB();
+    const ok = await runIdbTransactionSafely<IDBValidKey>({
+      db,
+      storeName: MEDIA_STORE_NAME,
+      mode: 'readwrite',
+      timeoutMs: 60000,
+      onInvalidState: resetDbOnInvalidState,
+      execute: (store) => store.put({ key: storageKey, blob }),
+    })
+      .then(() => true)
+      .catch(() => false);
+    if (ok && blobUrl && blobUrl.startsWith('blob:')) {
+      registerObjectUrl(blobUrl);
+      savedMediaUrlKeys.set(storageKey, blobUrl);
+      restoredBlobUrlCache.set(storageKey, blobUrl);
+    }
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
+export async function restoreMediaBlobUrlByKeys(
+  candidateKeys: Array<string | undefined | null>
+): Promise<{ storageKey: string; mediaUrl: string; byteSize: number; mimeType: string } | null> {
+  const uniqueKeys = Array.from(
+    new Set(candidateKeys.map((k) => String(k || '').trim()).filter(Boolean))
+  );
+  if (uniqueKeys.length === 0) return null;
+  for (const k of uniqueKeys) {
+    const cached = restoredBlobUrlCache.get(k) || savedMediaUrlKeys.get(k);
+    if (cached && cached.startsWith('blob:')) {
+      return { storageKey: k, mediaUrl: cached, byteSize: 0, mimeType: '' };
+    }
+  }
+  if (typeof window === 'undefined' || !window.indexedDB) return null;
+  try {
+    const db = await getDB();
+    for (const k of uniqueKeys) {
+      const record = await runIdbTransactionSafely<{ key: string; blob: Blob } | undefined>({
+        db,
+        storeName: MEDIA_STORE_NAME,
+        mode: 'readonly',
+        timeoutMs: 60000,
+        onInvalidState: resetDbOnInvalidState,
+        execute: (store) => store.get(k),
+      }).catch(() => undefined);
+      if (record?.blob) {
+        const freshUrl = URL.createObjectURL(record.blob);
+        registerObjectUrl(freshUrl);
+        restoredBlobUrlCache.set(k, freshUrl);
+        savedMediaUrlKeys.set(k, freshUrl);
+        return {
+          storageKey: k,
+          mediaUrl: freshUrl,
+          byteSize: record.blob.size,
+          mimeType: record.blob.type || 'application/octet-stream',
+        };
+      }
+    }
+  } catch {
+    // Ignore IDB lookup failure
+  }
+  return null;
+}
 
 export function invalidateRestoredBlobUrls(revokedUrls: string[]): void {
   if (revokedUrls.length === 0) return;
@@ -1414,8 +1629,12 @@ export async function persistProjectMediaBlobs(clips: TimelineClip[]): Promise<T
       if (c.mediaUrl && c.mediaUrl.startsWith('blob:')) {
         const key = c.mediaStorageKey || `media_${c.id}`;
         let storedSuccessfully = savedMediaUrlKeys.get(key) === c.mediaUrl;
+        const knownSize = Number(c.fileSizeBytes || anyClip.metadata?.byteSize || 0);
+        const needsPortableCheck =
+          !anyClip.metadata?.portableDataUrl &&
+          (knownSize === 0 || knownSize <= MAX_PORTABLE_ASSET_BYTES);
         let fetchedBlob: Blob | null = null;
-        if (!storedSuccessfully || !anyClip.metadata?.portableDataUrl) {
+        if (!storedSuccessfully || needsPortableCheck) {
           try {
             const resp = await fetch(c.mediaUrl);
             fetchedBlob = await resp.blob();
@@ -1424,18 +1643,20 @@ export async function persistProjectMediaBlobs(clips: TimelineClip[]): Promise<T
                 db,
                 storeName: MEDIA_STORE_NAME,
                 mode: 'readwrite',
+                timeoutMs: 60000,
                 onInvalidState: resetDbOnInvalidState,
                 execute: (store) => store.put({ key, blob: fetchedBlob }),
               })
                 .then(() => true)
                 .catch(() => false);
               if (storedSuccessfully) {
+                registerObjectUrl(c.mediaUrl);
                 savedMediaUrlKeys.set(key, c.mediaUrl);
                 restoredBlobUrlCache.set(key, c.mediaUrl);
               }
             }
           } catch {
-            storedSuccessfully = false;
+            if (!storedSuccessfully) storedSuccessfully = false;
           }
         }
         let nextMeta = anyClip.metadata ? { ...anyClip.metadata } : undefined;
@@ -1473,6 +1694,7 @@ export async function persistProjectMediaBlobs(clips: TimelineClip[]): Promise<T
             db,
             storeName: MEDIA_STORE_NAME,
             mode: 'readwrite',
+            timeoutMs: 60000,
             onInvalidState: resetDbOnInvalidState,
             execute: (store) => store.put({ key, blob: dataBlob }),
           })
@@ -1588,6 +1810,7 @@ export async function uploadProjectAssetsToCloud(
           db,
           storeName: MEDIA_STORE_NAME,
           mode: 'readonly',
+          timeoutMs: 60000,
           onInvalidState: resetDbOnInvalidState,
           execute: (store) => store.get(key),
         }).catch(() => undefined);
@@ -1729,27 +1952,60 @@ export async function restoreProjectMediaBlobs(
     const db = await getDB();
     const restored: TimelineClip[] = [];
     for (const c of clips) {
-      const anyClip = c as TimelineClip & { mediaStorageKey?: string; metadata?: Record<string, any> };
-      const storageKey = anyClip.mediaStorageKey || `media_${c.id}`;
-      let freshUrl = restoredBlobUrlCache.get(storageKey);
-      if (!freshUrl && anyClip.mediaStorageKey) {
-        try {
-          const record = await runIdbTransactionSafely<{ key: string; blob: Blob } | undefined>({
-            db,
-            storeName: MEDIA_STORE_NAME,
-            mode: 'readonly',
-            onInvalidState: resetDbOnInvalidState,
-            execute: (store) => store.get(anyClip.mediaStorageKey!),
-          }).catch(() => undefined);
-          if (record?.blob) {
-            freshUrl = URL.createObjectURL(record.blob);
-            restoredBlobUrlCache.set(anyClip.mediaStorageKey, freshUrl);
-            savedMediaUrlKeys.set(anyClip.mediaStorageKey, freshUrl);
-          }
-        } catch {
-          // Ignore restore error
+      const anyClip = c as TimelineClip & {
+        mediaStorageKey?: string;
+        mediaCardId?: string;
+        metadata?: Record<string, any>;
+      };
+      const candidateKeys = Array.from(
+        new Set(
+          [
+            anyClip.mediaStorageKey,
+            `media_${c.id}`,
+            anyClip.mediaCardId ? `card_${anyClip.mediaCardId}` : '',
+            anyClip.mediaCardId ? `media_${anyClip.mediaCardId}` : '',
+          ]
+            .map((k) => String(k || '').trim())
+            .filter(Boolean)
+        )
+      );
+      let storageKey = candidateKeys[0] || `media_${c.id}`;
+      let freshUrl: string | undefined;
+
+      for (const ck of candidateKeys) {
+        const cached = restoredBlobUrlCache.get(ck) || savedMediaUrlKeys.get(ck);
+        if (cached && cached.startsWith('blob:')) {
+          freshUrl = cached;
+          storageKey = ck;
+          break;
         }
       }
+
+      if (!freshUrl) {
+        for (const ck of candidateKeys) {
+          try {
+            const record = await runIdbTransactionSafely<{ key: string; blob: Blob } | undefined>({
+              db,
+              storeName: MEDIA_STORE_NAME,
+              mode: 'readonly',
+              timeoutMs: 60000,
+              onInvalidState: resetDbOnInvalidState,
+              execute: (store) => store.get(ck),
+            }).catch(() => undefined);
+            if (record?.blob) {
+              freshUrl = URL.createObjectURL(record.blob);
+              registerObjectUrl(freshUrl);
+              storageKey = ck;
+              restoredBlobUrlCache.set(ck, freshUrl);
+              savedMediaUrlKeys.set(ck, freshUrl);
+              break;
+            }
+          } catch {
+            // Ignore restore error
+          }
+        }
+      }
+
       // Cross-device hydration: restore portable Data URL synced through Neon PostgreSQL into local IndexedDB
       if (!freshUrl && typeof anyClip.metadata?.portableDataUrl === 'string' && anyClip.metadata.portableDataUrl.startsWith('data:')) {
         try {
@@ -1759,36 +2015,50 @@ export async function restoreProjectMediaBlobs(
             db,
             storeName: MEDIA_STORE_NAME,
             mode: 'readwrite',
+            timeoutMs: 60000,
             onInvalidState: resetDbOnInvalidState,
             execute: (store) => store.put({ key: storageKey, blob }),
           }).catch(() => undefined);
           freshUrl = URL.createObjectURL(blob);
+          registerObjectUrl(freshUrl);
           restoredBlobUrlCache.set(storageKey, freshUrl);
           savedMediaUrlKeys.set(storageKey, freshUrl);
         } catch {
           freshUrl = anyClip.metadata.portableDataUrl;
         }
       }
+
       // Cross-device hydration (<= 25 MB): pull chunked binary asset from Neon PostgreSQL into local IndexedDB
-      if (!freshUrl && projectId && activeAuthUserId && anyClip.mediaStorageKey) {
+      const knownByteSize = Number(anyClip.metadata?.byteSize || c.fileSizeBytes || 0);
+      if (
+        !freshUrl &&
+        projectId &&
+        activeAuthUserId &&
+        anyClip.mediaStorageKey &&
+        (knownByteSize <= 0 || knownByteSize <= MAX_CLOUD_CHUNKED_ASSET_BYTES)
+      ) {
         const cloudBlob = await downloadProjectAssetFromCloud(projectId, anyClip.mediaStorageKey);
         if (cloudBlob && cloudBlob.size > 0) {
           await runIdbTransactionSafely<IDBValidKey>({
             db,
             storeName: MEDIA_STORE_NAME,
             mode: 'readwrite',
+            timeoutMs: 60000,
             onInvalidState: resetDbOnInvalidState,
             execute: (store) => store.put({ key: storageKey, blob: cloudBlob }),
           }).catch(() => undefined);
           freshUrl = URL.createObjectURL(cloudBlob);
+          registerObjectUrl(freshUrl);
           restoredBlobUrlCache.set(storageKey, freshUrl);
           savedMediaUrlKeys.set(storageKey, freshUrl);
         }
       }
+
       if (freshUrl) {
         restored.push({ ...c, mediaStorageKey: storageKey, mediaUrl: freshUrl });
         continue;
       }
+      // Keep live blob URL created in this session untouched; avoid clearing metadata for missing cross-device links
       restored.push(c);
     }
     return restored;
@@ -1802,6 +2072,8 @@ export interface MissingProjectMediaInfo {
   name: string;
   byteSize?: number;
   mediaKind?: string;
+  mediaStorageKey?: string;
+  mediaCardId?: string;
 }
 
 /**
@@ -1810,32 +2082,71 @@ export interface MissingProjectMediaInfo {
 export function inspectMissingProjectMedia(clips: TimelineClip[]): MissingProjectMediaInfo[] {
   const missing: MissingProjectMediaInfo[] = [];
   for (const c of clips) {
-    if (c.subtitleText !== undefined || c.motifConfig) continue;
-    const anyClip = c as TimelineClip & { metadata?: Record<string, any> };
+    if (c.subtitleText !== undefined || c.motifConfig || c.stickerEmoji) continue;
+    const anyClip = c as TimelineClip & { mediaCardId?: string; metadata?: Record<string, any> };
     const url = String(c.mediaUrl || '').trim();
-    const hasUsableUrl =
-      url.startsWith('data:') ||
-      url.startsWith('http://') ||
-      url.startsWith('https://') ||
-      (url.startsWith('blob:') && restoredBlobUrlCache.has(anyClip.mediaStorageKey || `media_${c.id}`));
+    const candidateKeys = [
+      anyClip.mediaStorageKey,
+      `media_${c.id}`,
+      anyClip.mediaCardId ? `card_${anyClip.mediaCardId}` : undefined,
+      anyClip.mediaCardId ? `media_${anyClip.mediaCardId}` : undefined,
+    ];
+    const hasUsableUrl = isUsableMediaUrl(url, anyClip.mediaStorageKey || `media_${c.id}`, candidateKeys);
     if (!hasUsableUrl && (anyClip.mediaStorageKey || c.filePath || url.startsWith('blob:'))) {
+      const byteSize =
+        typeof anyClip.metadata?.byteSize === 'number'
+          ? anyClip.metadata.byteSize
+          : typeof c.fileSizeBytes === 'number'
+            ? c.fileSizeBytes
+            : undefined;
       missing.push({
         clipId: c.id,
         name: c.name,
-        byteSize: typeof anyClip.metadata?.byteSize === 'number' ? anyClip.metadata.byteSize : undefined,
+        byteSize,
         mediaKind: c.mediaKind,
+        mediaStorageKey: anyClip.mediaStorageKey,
+        mediaCardId: anyClip.mediaCardId,
       });
     }
   }
   return missing;
 }
 
+export interface RelinkMediaOptions {
+  targetCardId?: string;
+  targetClipIds?: string[];
+  targetStorageKey?: string;
+  allowCompatibleFallback?: boolean;
+}
+
+function getClipMediaCategory(clip: TimelineClip): 'video' | 'audio' | 'image' {
+  if (clip.mediaKind === 'audio' || clip.trackIndex === 1) return 'audio';
+  if (clip.mediaKind === 'image') return 'image';
+  const nameLower = String(clip.name || '').toLowerCase();
+  if (/\.(mp3|wav|aac|m4a|ogg|flac|opus)$/i.test(nameLower)) return 'audio';
+  if (/\.(png|jpe?g|webp|gif|bmp|svg|avif)$/i.test(nameLower)) return 'image';
+  return 'video';
+}
+
+function isFileCompatibleWithCategory(file: File, category: 'video' | 'audio' | 'image'): boolean {
+  const mime = String(file.type || '').toLowerCase();
+  const name = String(file.name || '').toLowerCase();
+  if (category === 'audio') {
+    return mime.startsWith('audio/') || /\.(mp3|wav|aac|m4a|ogg|flac|opus|webm)$/i.test(name);
+  }
+  if (category === 'image') {
+    return mime.startsWith('image/') || /\.(png|jpe?g|webp|gif|bmp|svg|avif)$/i.test(name);
+  }
+  return mime.startsWith('video/') || mime.startsWith('image/') || /\.(mp4|mov|m4v|webm|mkv|avi)$/i.test(name);
+}
+
 /**
- * Re-link user-picked local files onto restored cross-device clips matching filename or byte size.
+ * Re-link user-picked local files onto missing or targeted clips by filename, byte size, stem, or compatible media type.
  */
 export async function relinkProjectMediaFiles(
   clips: TimelineClip[],
-  files: FileList | File[]
+  files: FileList | File[],
+  options: RelinkMediaOptions = {}
 ): Promise<{ clips: TimelineClip[]; relinkedCount: number }> {
   const fileArr = Array.from(files || []);
   if (fileArr.length === 0) return { clips, relinkedCount: 0 };
@@ -1849,30 +2160,142 @@ export async function relinkProjectMediaFiles(
     db = null;
   }
 
-  let relinkedCount = 0;
-  const nextClips: TimelineClip[] = [];
-  const fileUrlMap = new Map<File, string>();
+  const hasExplicitTarget = Boolean(
+    options.targetCardId ||
+      options.targetStorageKey ||
+      (options.targetClipIds && options.targetClipIds.length > 0)
+  );
+  const targetClipIdSet = new Set(options.targetClipIds || []);
+  const allowCompatibleFallback = options.allowCompatibleFallback !== false;
+
+  const isTargetedClip = (c: TimelineClip): boolean => {
+    const anyClip = c as TimelineClip & { mediaCardId?: string };
+    if (!hasExplicitTarget) {
+      return !isUsableMediaUrl(c.mediaUrl, anyClip.mediaStorageKey || `media_${c.id}`, [
+        anyClip.mediaStorageKey,
+        `media_${c.id}`,
+        anyClip.mediaCardId ? `card_${anyClip.mediaCardId}` : undefined,
+      ]);
+    }
+    if (options.targetClipIds && targetClipIdSet.has(c.id)) return true;
+    if (options.targetCardId && anyClip.mediaCardId === options.targetCardId) return true;
+    if (options.targetStorageKey && anyClip.mediaStorageKey === options.targetStorageKey) return true;
+    return false;
+  };
+
+  // First pass: direct match (exact name, filePath basename, byteSize, stem) + group unmatched missing clips by source
+  const directMatches = new Map<string, File>();
+  const unmatchedGroupFiles = new Map<string, File>();
+  const missingSourceGroups = new Map<string, { category: 'video' | 'audio' | 'image'; clipIds: string[] }>();
 
   for (const c of clips) {
-    const anyClip = c as TimelineClip & { metadata?: Record<string, any> };
+    if (c.subtitleText !== undefined || c.motifConfig || c.stickerEmoji) continue;
+    if (!isTargetedClip(c)) continue;
+    const anyClip = c as TimelineClip & { mediaCardId?: string; metadata?: Record<string, any> };
     const cleanClipName = String(c.name || '').toLowerCase().trim();
-    const expectedSize = Number(anyClip.metadata?.byteSize || 0);
+    const clipStem = cleanClipName.replace(/\.[^/.]+$/, '').trim();
+    const filePathBase = String(c.filePath || '')
+      .split(/[\\/]/)
+      .pop()
+      ?.toLowerCase()
+      .trim();
+    const expectedSize = Number(anyClip.metadata?.byteSize || c.fileSizeBytes || 0);
 
-    const matchedFile =
+    const directFile =
       fileArr.find((f) => f.name.toLowerCase().trim() === cleanClipName) ||
+      (filePathBase ? fileArr.find((f) => f.name.toLowerCase().trim() === filePathBase) : undefined) ||
       (expectedSize > 0 ? fileArr.find((f) => f.size === expectedSize) : undefined) ||
       fileArr.find((f) => {
         const stem = f.name.replace(/\.[^/.]+$/, '').toLowerCase().trim();
-        return stem && cleanClipName.includes(stem);
+        return Boolean(
+          stem &&
+            ((cleanClipName && cleanClipName.includes(stem)) ||
+              (clipStem.length >= 2 && stem.includes(clipStem)))
+        );
       });
 
-    if (matchedFile && c.subtitleText === undefined && !c.motifConfig) {
+    if (directFile) {
+      directMatches.set(c.id, directFile);
+      continue;
+    }
+
+    const groupKey =
+      anyClip.mediaStorageKey ||
+      anyClip.mediaCardId ||
+      `${cleanClipName}:${expectedSize}:${getClipMediaCategory(c)}`;
+    if (!missingSourceGroups.has(groupKey)) {
+      missingSourceGroups.set(groupKey, {
+        category: getClipMediaCategory(c),
+        clipIds: [c.id],
+      });
+    } else {
+      missingSourceGroups.get(groupKey)!.clipIds.push(c.id);
+    }
+  }
+
+  if (allowCompatibleFallback && missingSourceGroups.size > 0) {
+    const usedFiles = new Set<File>(directMatches.values());
+    const remainingFiles = fileArr.filter((f) => !usedFiles.has(f));
+    const pool = remainingFiles.length > 0 ? remainingFiles : fileArr;
+    for (const [groupKey, group] of missingSourceGroups.entries()) {
+      const compat = pool.find((f) => !usedFiles.has(f) && isFileCompatibleWithCategory(f, group.category)) ||
+        (missingSourceGroups.size === 1 || hasExplicitTarget
+          ? pool.find((f) => isFileCompatibleWithCategory(f, group.category))
+          : undefined);
+      if (compat) {
+        unmatchedGroupFiles.set(groupKey, compat);
+        usedFiles.add(compat);
+      }
+    }
+  }
+
+  let relinkedCount = 0;
+  const nextClips: TimelineClip[] = [];
+  const fileUrlMap = new Map<File, string>();
+  const fileStorageKeyMap = new Map<File, string>();
+  const relinkStamp = Date.now().toString(36);
+
+  for (const c of clips) {
+    if (c.subtitleText !== undefined || c.motifConfig || c.stickerEmoji) {
+      nextClips.push(c);
+      continue;
+    }
+    const anyClip = c as TimelineClip & { mediaCardId?: string; metadata?: Record<string, any> };
+    const cleanClipName = String(c.name || '').toLowerCase().trim();
+    const expectedSize = Number(anyClip.metadata?.byteSize || c.fileSizeBytes || 0);
+    const groupKey =
+      anyClip.mediaStorageKey ||
+      anyClip.mediaCardId ||
+      `${cleanClipName}:${expectedSize}:${getClipMediaCategory(c)}`;
+    const matchedFile = directMatches.get(c.id) || unmatchedGroupFiles.get(groupKey);
+
+    if (matchedFile && isTargetedClip(c)) {
       let blobUrl = fileUrlMap.get(matchedFile);
       if (!blobUrl) {
         blobUrl = URL.createObjectURL(matchedFile);
+        registerObjectUrl(blobUrl);
         fileUrlMap.set(matchedFile, blobUrl);
       }
-      const storageKey = `media_${c.id}_${Date.now().toString(36)}`;
+      let storageKey = fileStorageKeyMap.get(matchedFile);
+      if (!storageKey) {
+        storageKey =
+          anyClip.mediaCardId
+            ? `card_${anyClip.mediaCardId}_${relinkStamp}`
+            : `media_${c.id}_${relinkStamp}`;
+        fileStorageKeyMap.set(matchedFile, storageKey);
+        if (db) {
+          await runIdbTransactionSafely<IDBValidKey>({
+            db,
+            storeName: MEDIA_STORE_NAME,
+            mode: 'readwrite',
+            timeoutMs: 60000,
+            onInvalidState: resetDbOnInvalidState,
+            execute: (store) => store.put({ key: storageKey, blob: matchedFile }),
+          }).catch(() => undefined);
+        }
+        restoredBlobUrlCache.set(storageKey, blobUrl);
+        savedMediaUrlKeys.set(storageKey, blobUrl);
+      }
       if (anyClip.mediaStorageKey) {
         for (const cachedTag of Array.from(uploadedCloudAssetKeys)) {
           if (cachedTag.endsWith(`::${anyClip.mediaStorageKey}`)) {
@@ -1880,22 +2303,12 @@ export async function relinkProjectMediaFiles(
           }
         }
       }
-      if (db) {
-        await runIdbTransactionSafely<IDBValidKey>({
-          db,
-          storeName: MEDIA_STORE_NAME,
-          mode: 'readwrite',
-          onInvalidState: resetDbOnInvalidState,
-          execute: (store) => store.put({ key: storageKey, blob: matchedFile }),
-        }).catch(() => undefined);
-      }
-      restoredBlobUrlCache.set(storageKey, blobUrl);
-      savedMediaUrlKeys.set(storageKey, blobUrl);
       relinkedCount++;
       nextClips.push({
         ...c,
         mediaStorageKey: storageKey,
         mediaUrl: blobUrl,
+        fileSizeBytes: matchedFile.size,
         metadata: {
           ...(anyClip.metadata || {}),
           byteSize: matchedFile.size,
@@ -1992,30 +2405,21 @@ export async function getProjectAuditHistory(projectId: string, limit: number = 
 }
 
 /**
- * Permanently delete a project from PostgreSQL & local cache
+ * Permanently delete media blobs belonging exclusively to the deleted project(s),
+ * preserving blobs still referenced by any remaining project (or other signed-out accounts).
  */
-async function cleanupOrphanedMediaBlobs(): Promise<void> {
-  if (typeof window === 'undefined' || !window.indexedDB) return;
+async function cleanupMediaBlobsForDeletedProjects(deletedProjects: StoredProject[]): Promise<void> {
+  if (typeof window === 'undefined' || !window.indexedDB || deletedProjects.length === 0) return;
   try {
-    const projects = await getIndexedDbProjectsRaw();
-    const activeKeys = new Set<string>();
-    for (const p of projects) {
-      for (const c of p.clips) {
-        if (c.mediaStorageKey) activeKeys.add(c.mediaStorageKey);
-      }
-    }
-    const db = await getDB();
-    const storedKeys =
-      (await runIdbTransactionSafely<IDBValidKey[]>({
-        db,
-        storeName: MEDIA_STORE_NAME,
-        mode: 'readonly',
-        onInvalidState: resetDbOnInvalidState,
-        execute: (store) => store.getAllKeys(),
-      }).catch(() => []))?.map(String) ?? [];
-    const orphanKeys = storedKeys.filter((k) => !activeKeys.has(k));
-    if (orphanKeys.length === 0) return;
+    const candidateKeys = collectReferencedMediaKeysFromProjects(deletedProjects);
+    if (candidateKeys.size === 0) return;
 
+    const remainingProjects = await getIndexedDbProjectsRaw();
+    const stillActiveKeys = collectReferencedMediaKeysFromProjects(remainingProjects);
+    const keysToDelete = Array.from(candidateKeys).filter((k) => !stillActiveKeys.has(k));
+    if (keysToDelete.length === 0) return;
+
+    const db = await getDB();
     const urlsToRevoke: string[] = [];
     await runIdbTransactionSafely<void>({
       db,
@@ -2023,7 +2427,7 @@ async function cleanupOrphanedMediaBlobs(): Promise<void> {
       mode: 'readwrite',
       onInvalidState: resetDbOnInvalidState,
       execute: (store) => {
-        for (const k of orphanKeys) {
+        for (const k of keysToDelete) {
           store.delete(k);
           const cachedUrl = restoredBlobUrlCache.get(k);
           if (cachedUrl && cachedUrl.startsWith('blob:')) {
@@ -2032,21 +2436,24 @@ async function cleanupOrphanedMediaBlobs(): Promise<void> {
         }
       },
     });
-    for (const k of orphanKeys) {
+    for (const k of keysToDelete) {
       restoredBlobUrlCache.delete(k);
       savedMediaUrlKeys.delete(k);
     }
     safeRevokeBlobUrls(urlsToRevoke);
   } catch {
-    // Ignore orphan GC error
+    // Ignore blob cleanup error
   }
 }
 
 export async function deleteProjectPermanently(id: string): Promise<void> {
-  // 1. Delete from local cache & trigger background orphaned blob cleanup
+  const existingProjects = await getIndexedDbProjectsRaw().catch(() => []);
+  const deletedTargets = existingProjects.filter((p) => p.id === id);
+
+  // 1. Delete from local cache & trigger targeted cleanup of deleted project's exclusive blobs
   await deleteFromIndexedDb(id);
   await unmarkProjectKnownOnCloud(id);
-  void cleanupOrphanedMediaBlobs().catch(() => {});
+  void cleanupMediaBlobsForDeletedProjects(deletedTargets).catch(() => {});
 
   if (!activeAuthUserId) return;
 
@@ -2061,11 +2468,15 @@ export async function deleteProjectPermanently(id: string): Promise<void> {
 }
 
 /**
- * Permanently delete multiple projects in parallel, followed by a single background blob GC sweep.
+ * Permanently delete multiple projects in parallel, followed by targeted blob cleanup.
  */
 export async function deleteProjectsBulkPermanently(ids: string[]): Promise<void> {
   const uniqueIds = Array.from(new Set(ids.filter(Boolean)));
   if (uniqueIds.length === 0) return;
+
+  const existingProjects = await getIndexedDbProjectsRaw().catch(() => []);
+  const idSet = new Set(uniqueIds);
+  const deletedTargets = existingProjects.filter((p) => idSet.has(p.id));
 
   await Promise.allSettled(
     uniqueIds.map(async (id) => {
@@ -2083,7 +2494,7 @@ export async function deleteProjectsBulkPermanently(ids: string[]): Promise<void
     })
   );
 
-  void cleanupOrphanedMediaBlobs().catch(() => {});
+  void cleanupMediaBlobsForDeletedProjects(deletedTargets).catch(() => {});
 }
 
 /**

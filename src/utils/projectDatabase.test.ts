@@ -1,12 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createDefaultClip } from './timelineEngine.ts';
+import { registerObjectUrl, revokeDetachedBlobUrls } from './objectUrlRegistry.ts';
 import {
   deleteProjectsBulkPermanently,
   getBrowserStorageEstimate,
   getWorkspaceSyncId,
   setWorkspaceSyncId,
   inspectMissingProjectMedia,
+  isUsableMediaUrl,
+  mergeLocalMediaKeysIntoRemoteProject,
+  collectReferencedMediaKeysFromProjects,
   relinkProjectMediaFiles,
   parseProjectBackup,
   sanitizeProjectForLocalStorageFallback,
@@ -495,4 +499,136 @@ test('deleteProjectsBulkPermanently dispatches parallel DELETE calls for all pro
     resetPostgresAvailability();
     globalThis.fetch = origFetch;
   }
+});
+
+test('isUsableMediaUrl and inspectMissingProjectMedia treat session-tracked blobs as healthy and expired cross-device blobs as missing', () => {
+  const liveBlobUrl = 'blob:http://localhost:5173/live-local-clip-1';
+  const deadCrossDeviceUrl = 'blob:https://tdocut.vercel.app/dead-cross-device-2';
+  registerObjectUrl(liveBlobUrl);
+
+  try {
+    const liveClip = createDefaultClip({
+      id: 'clip_live_local',
+      name: 'LocalVideo.mp4',
+      trackIndex: 0,
+      startTime: 0,
+      duration: 8,
+    }) as any;
+    liveClip.mediaUrl = liveBlobUrl;
+    liveClip.filePath = 'imports/LocalVideo.mp4';
+
+    const deadClip = createDefaultClip({
+      id: 'clip_dead_remote',
+      name: 'RemoteVideo.mp4',
+      trackIndex: 0,
+      startTime: 8,
+      duration: 6,
+    }) as any;
+    deadClip.mediaUrl = deadCrossDeviceUrl;
+    deadClip.mediaStorageKey = 'card_media-99';
+    deadClip.mediaCardId = 'media-99';
+    deadClip.fileSizeBytes = 42_000_000;
+
+    assert.equal(isUsableMediaUrl(liveBlobUrl), true);
+    assert.equal(isUsableMediaUrl(deadCrossDeviceUrl, 'card_media-99'), false);
+
+    const missing = inspectMissingProjectMedia([liveClip, deadClip]);
+    assert.equal(missing.length, 1);
+    assert.equal(missing[0].clipId, 'clip_dead_remote');
+    assert.equal(missing[0].byteSize, 42_000_000);
+    assert.equal(missing[0].mediaCardId, 'media-99');
+  } finally {
+    revokeDetachedBlobUrls([liveBlobUrl], []);
+  }
+});
+
+test('relinkProjectMediaFiles supports renamed mobile files, split segments, and targeted card relinks', async () => {
+  const origCreate = URL.createObjectURL;
+  let seq = 0;
+  URL.createObjectURL = () => `blob:http://localhost:5173/relinked-${++seq}`;
+
+  try {
+    const splitA = createDefaultClip({
+      id: 'clip_split_a',
+      name: 'PC_Original_Douyin.mp4',
+      trackIndex: 0,
+      startTime: 0,
+      duration: 4,
+    }) as any;
+    splitA.mediaUrl = 'blob:https://tdocut.vercel.app/dead-1';
+    splitA.mediaStorageKey = 'card_media-1';
+    splitA.mediaCardId = 'media-1';
+
+    const splitB = createDefaultClip({
+      id: 'clip_split_b',
+      name: 'PC_Original_Douyin.mp4',
+      trackIndex: 0,
+      startTime: 4,
+      duration: 4,
+    }) as any;
+    splitB.mediaUrl = 'blob:https://tdocut.vercel.app/dead-1';
+    splitB.mediaStorageKey = 'card_media-1';
+    splitB.mediaCardId = 'media-1';
+
+    // Simulate mobile picker returning an opaque renamed filename like 1000045678.mp4
+    const mobilePickedFile = new File([new Uint8Array([1, 2, 3, 4])], '1000045678.mp4', {
+      type: 'video/mp4',
+    });
+
+    const result = await relinkProjectMediaFiles([splitA, splitB], [mobilePickedFile], {
+      targetCardId: 'media-1',
+      allowCompatibleFallback: true,
+    });
+
+    assert.equal(result.relinkedCount, 2);
+    assert.equal(result.clips[0].mediaUrl, 'blob:http://localhost:5173/relinked-1');
+    assert.equal(result.clips[1].mediaUrl, 'blob:http://localhost:5173/relinked-1');
+    assert.equal(result.clips[0].mediaStorageKey, result.clips[1].mediaStorageKey);
+    assert.equal(result.clips[0].fileSizeBytes, 4);
+    assert.equal(inspectMissingProjectMedia(result.clips).length, 0);
+  } finally {
+    URL.createObjectURL = origCreate;
+  }
+});
+
+test('mergeLocalMediaKeysIntoRemoteProject and collectReferencedMediaKeysFromProjects preserve mediaStorageKey and Media Pool cards', () => {
+  const localProj: StoredProject = {
+    id: 'proj_merge_1',
+    name: 'Local Master',
+    createdAt: '2026-12-21T00:00:00.000Z',
+    updatedAt: '2026-12-21T00:01:00.000Z',
+    aspectRatio: '9:16',
+    durationSec: 10,
+    clips: [
+      {
+        ...createDefaultClip({ id: 'c1', name: 'Clip1.mp4', trackIndex: 0, startTime: 0, duration: 10 }),
+        mediaStorageKey: 'card_media-10',
+        fileSizeBytes: 9_500_000,
+      } as any,
+    ],
+    metadata: {
+      mediaCards: [
+        { id: 'media-unused', name: 'Broll.mp4', mediaStorageKey: 'card_media-unused' },
+      ],
+    },
+    version: 1,
+  };
+
+  const remoteProj: StoredProject = {
+    ...localProj,
+    updatedAt: '2026-12-21T00:02:00.000Z',
+    clips: [
+      createDefaultClip({ id: 'c1', name: 'Clip1.mp4', trackIndex: 0, startTime: 0, duration: 10 }),
+    ],
+    metadata: {},
+  };
+
+  const merged = mergeLocalMediaKeysIntoRemoteProject(remoteProj, localProj);
+  assert.equal((merged.clips[0] as any).mediaStorageKey, 'card_media-10');
+  assert.equal(merged.clips[0].fileSizeBytes, 9_500_000);
+  assert.equal((merged.metadata?.mediaCards as any[])[0].mediaStorageKey, 'card_media-unused');
+
+  const keys = collectReferencedMediaKeysFromProjects([merged]);
+  assert.ok(keys.has('card_media-10'));
+  assert.ok(keys.has('card_media-unused'));
 });

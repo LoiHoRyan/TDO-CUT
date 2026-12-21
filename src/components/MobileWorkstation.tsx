@@ -206,6 +206,7 @@ export interface MobileWorkstationProps {
   onRequireAuth?: () => void;
   missingMediaClips?: Array<{ clipId: string; name: string; byteSize?: number; mediaKind?: string }>;
   onRelinkMediaFiles?: (files: FileList) => void;
+  onRemoveMissingMedia?: () => void;
   onDismissMissingMedia?: () => void;
 }
 
@@ -332,6 +333,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
   onRequireAuth,
   missingMediaClips = [],
   onRelinkMediaFiles,
+  onRemoveMissingMedia,
   onDismissMissingMedia,
 }) => {
   const isEn = language === 'en';
@@ -2505,6 +2507,15 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                         className="px-2 py-1 rounded-lg bg-[#00CAE0] text-[#071013] font-bold text-[10px] active:scale-95 cursor-pointer whitespace-nowrap"
                       >
                         {isEn ? 'Relink' : 'Chọn lại'}
+                      </button>
+                    )}
+                    {onRemoveMissingMedia && (
+                      <button
+                        type="button"
+                        onClick={onRemoveMissingMedia}
+                        className="px-2 py-1 rounded-lg bg-red-500/20 text-red-300 border border-red-400/35 font-semibold text-[10px] active:scale-95 cursor-pointer whitespace-nowrap"
+                      >
+                        {isEn ? 'Remove' : 'Xóa thiếu'}
                       </button>
                     )}
                     {onDismissMissingMedia && (

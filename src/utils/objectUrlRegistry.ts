@@ -32,6 +32,10 @@ export function revokeDetachedBlobUrls(
   return revokedCount;
 }
 
+export function isTrackedObjectUrl(url: string | undefined | null): boolean {
+  return Boolean(url && url.startsWith('blob:') && managedObjectUrls.has(url));
+}
+
 export function getTrackedObjectUrlCount(): number {
   return managedObjectUrls.size;
 }

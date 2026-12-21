@@ -218,9 +218,13 @@ import {
   duplicateProject as duplicateDbProject,
   ensureInitialProjects,
   restoreProjectMediaBlobs,
+  restoreMediaBlobUrlByKeys,
+  persistSingleMediaBlob,
+  isUsableMediaUrl,
   inspectMissingProjectMedia,
   relinkProjectMediaFiles,
   type MissingProjectMediaInfo,
+  type RelinkMediaOptions,
   getLocalCacheStats,
   getBrowserStorageEstimate,
   getPostgresDbStatus,
@@ -336,6 +340,7 @@ interface MediaCardItem {
   added: boolean;
   gradient: string;
   mediaUrl?: string;
+  mediaStorageKey?: string;
   thumbnailUrl?: string;
   mediaKind?: 'video' | 'image' | 'audio';
   motifConfig?: MotifConfig;
@@ -1277,6 +1282,7 @@ export default function App() {
   const [isCloudSyncingProjects, setIsCloudSyncingProjects] = useState<boolean>(false);
   const [missingMediaClips, setMissingMediaClips] = useState<MissingProjectMediaInfo[]>([]);
   const relinkMediaInputRef = useRef<HTMLInputElement | null>(null);
+  const pendingRelinkTargetRef = useRef<RelinkMediaOptions | null>(null);
 
   const {
     data: authSessionData,
@@ -1555,11 +1561,14 @@ export default function App() {
         if (currentOpenId) {
           const syncedCurrent = list.find((p) => p.id === currentOpenId);
           if (syncedCurrent?.clips?.length) {
+            const syncedCards = Array.isArray(syncedCurrent.metadata?.mediaCards)
+              ? (syncedCurrent.metadata.mediaCards as MediaCardItem[])
+              : [];
             void restoreProjectMediaBlobs(
               syncedCurrent.clips.map((c) => ({ ...c })),
               syncedCurrent.id
             ).then((hydrated) => {
-              if (!cancelled) applyHydratedCloudClips(syncedCurrent.id, hydrated);
+              if (!cancelled) applyHydratedCloudClips(syncedCurrent.id, hydrated, syncedCards);
             });
           }
         }
@@ -1759,11 +1768,17 @@ export default function App() {
           } else {
             setMarkers([]);
           }
-          restoreProjectMediaBlobs(activeProj.clips.map((c) => ({ ...c })), activeProj.id).then((restored) => {
+          restoreProjectMediaBlobs(activeProj.clips.map((c) => ({ ...c })), activeProj.id).then(async (restored) => {
             if (!isMounted || activeProjectIdRef.current !== activeProj.id) return;
             const integrity = repairOverlappingTrackClips(restored);
             setClips(integrity.clips);
             setMissingMediaClips(inspectMissingProjectMedia(integrity.clips));
+            const savedMetaCards = Array.isArray(activeProj.metadata?.mediaCards)
+              ? (activeProj.metadata.mediaCards as MediaCardItem[])
+              : [];
+            const cards = await buildRestoredMediaCards(integrity.clips, savedMetaCards);
+            if (!isMounted || activeProjectIdRef.current !== activeProj.id) return;
+            setMediaCards(cards);
           });
         } else {
           setActiveProjectId('');
@@ -2138,7 +2153,125 @@ export default function App() {
     }, 3200);
   };
 
-  const applyHydratedCloudClips = (targetProjectId: string, hydratedClips: TimelineClip[]) => {
+  const serializeMediaCardsForMetadata = (cards: MediaCardItem[]): MediaCardItem[] =>
+    cards
+      .filter((card) => card.type !== 'folder' && !card.motifConfig)
+      .slice(0, 80)
+      .map((card) => ({
+        id: card.id,
+        name: card.name,
+        duration: card.duration,
+        timeLabel: card.timeLabel,
+        type: card.type,
+        added: card.added,
+        gradient: card.gradient,
+        mediaStorageKey: card.mediaStorageKey || `card_${card.id}`,
+        mediaUrl: card.mediaUrl && card.mediaUrl.startsWith('data:') && card.mediaUrl.length <= 64 * 1024 ? card.mediaUrl : undefined,
+        thumbnailUrl:
+          card.thumbnailUrl && (!card.thumbnailUrl.startsWith('data:') || card.thumbnailUrl.length <= 48 * 1024)
+            ? card.thumbnailUrl
+            : undefined,
+        mediaKind: card.mediaKind,
+        mediaWidth: card.mediaWidth,
+        mediaHeight: card.mediaHeight,
+        nativeAspectRatio: card.nativeAspectRatio,
+        fileSizeBytes: card.fileSizeBytes,
+      }));
+
+  const buildRestoredMediaCards = async (
+    restoredClips: TimelineClip[],
+    savedMetaCards: MediaCardItem[] = []
+  ): Promise<MediaCardItem[]> => {
+    const cards: MediaCardItem[] = [];
+    const seenCardKeys = new Set<string>();
+    const activeCardIds = new Set<string>();
+
+    for (const c of restoredClips) {
+      if (c.subtitleText || c.stickerEmoji || c.motifConfig) continue;
+      const cAny = c as TimelineClip & { mediaCardId?: string };
+      if (!c.mediaUrl && !cAny.mediaStorageKey && !c.filePath) continue;
+      if (cAny.mediaCardId) activeCardIds.add(cAny.mediaCardId);
+
+      const dedupKey =
+        cAny.mediaStorageKey ||
+        cAny.mediaCardId ||
+        `${c.name}:${c.fileSizeBytes || 0}:${c.mediaKind || ''}`;
+      if (seenCardKeys.has(dedupKey)) continue;
+      seenCardKeys.add(dedupKey);
+
+      const metaCard = savedMetaCards.find(
+        (m) =>
+          (cAny.mediaCardId && m.id === cAny.mediaCardId) ||
+          (cAny.mediaStorageKey && m.mediaStorageKey === cAny.mediaStorageKey)
+      );
+      const storageKey = cAny.mediaStorageKey || metaCard?.mediaStorageKey || `media_${c.id}`;
+      const usableUrl = isUsableMediaUrl(c.mediaUrl, storageKey, [
+        storageKey,
+        `media_${c.id}`,
+        cAny.mediaCardId ? `card_${cAny.mediaCardId}` : undefined,
+      ])
+        ? c.mediaUrl
+        : undefined;
+
+      cards.push({
+        id: cAny.mediaCardId || metaCard?.id || `restored-${c.id}`,
+        name: c.name,
+        duration: c.sourceDuration || c.duration || metaCard?.duration || 5,
+        timeLabel: formatTimecode(c.sourceDuration || c.duration || metaCard?.duration || 5).slice(3, 8),
+        type: c.trackIndex === 1 || c.mediaKind === 'audio' ? 'audio' : 'video',
+        mediaKind: c.mediaKind || metaCard?.mediaKind,
+        added: true,
+        gradient: metaCard?.gradient || 'linear-gradient(135deg, #00CAE0 0%, #0F172A 100%)',
+        mediaUrl: usableUrl,
+        mediaStorageKey: storageKey,
+        thumbnailUrl: c.thumbnailUrl || metaCard?.thumbnailUrl,
+        mediaWidth: c.mediaWidth || metaCard?.mediaWidth,
+        mediaHeight: c.mediaHeight || metaCard?.mediaHeight,
+        nativeAspectRatio: (c.nativeAspectRatio || metaCard?.nativeAspectRatio) as AspectRatioOption | undefined,
+        fileSizeBytes: c.fileSizeBytes ?? metaCard?.fileSizeBytes,
+      });
+    }
+
+    for (const m of savedMetaCards) {
+      if (!m || m.type === 'folder' || m.motifConfig) continue;
+      const dedupKey = m.mediaStorageKey || m.id || `${m.name}:${m.fileSizeBytes || 0}:${m.mediaKind || ''}`;
+      if (activeCardIds.has(m.id) || seenCardKeys.has(dedupKey)) continue;
+      seenCardKeys.add(dedupKey);
+      let hydratedUrl = isUsableMediaUrl(m.mediaUrl, m.mediaStorageKey, [
+        m.mediaStorageKey,
+        `card_${m.id}`,
+        `media_${m.id}`,
+      ])
+        ? m.mediaUrl
+        : undefined;
+      let resolvedKey = m.mediaStorageKey || `card_${m.id}`;
+      if (!hydratedUrl) {
+        const recovered = await restoreMediaBlobUrlByKeys([
+          m.mediaStorageKey,
+          `card_${m.id}`,
+          `media_${m.id}`,
+        ]).catch(() => null);
+        if (recovered) {
+          hydratedUrl = recovered.mediaUrl;
+          resolvedKey = recovered.storageKey;
+        }
+      }
+      cards.push({
+        ...m,
+        added: false,
+        mediaStorageKey: resolvedKey,
+        mediaUrl: hydratedUrl,
+      });
+    }
+
+    return cards;
+  };
+
+  const applyHydratedCloudClips = (
+    targetProjectId: string,
+    hydratedClips: TimelineClip[],
+    savedMetaCards: MediaCardItem[] = []
+  ) => {
     if (!targetProjectId || activeProjectIdRef.current !== targetProjectId) return;
     const urlByClipId = new Map<string, { mediaUrl?: string; mediaStorageKey?: string }>();
     for (const hc of hydratedClips) {
@@ -2146,62 +2279,249 @@ export default function App() {
         urlByClipId.set(hc.id, { mediaUrl: hc.mediaUrl, mediaStorageKey: hc.mediaStorageKey });
       }
     }
-    if (urlByClipId.size === 0) return;
-    setClips((prev) => {
-      let changed = false;
-      const next = prev.map((c) => {
-        const patch = urlByClipId.get(c.id);
-        if (patch?.mediaUrl && patch.mediaUrl !== c.mediaUrl) {
-          changed = true;
-          return {
-            ...c,
-            mediaUrl: patch.mediaUrl,
-            ...(patch.mediaStorageKey ? { mediaStorageKey: patch.mediaStorageKey } : {}),
-          };
+    let nextMergedClips = clipsRef.current;
+    if (urlByClipId.size > 0) {
+      setClips((prev) => {
+        let changed = false;
+        const next = prev.map((c) => {
+          const patch = urlByClipId.get(c.id);
+          if (patch?.mediaUrl && patch.mediaUrl !== c.mediaUrl) {
+            changed = true;
+            return {
+              ...c,
+              mediaUrl: patch.mediaUrl,
+              ...(patch.mediaStorageKey ? { mediaStorageKey: patch.mediaStorageKey } : {}),
+            };
+          }
+          return c;
+        });
+        if (changed) {
+          clipsRef.current = next;
+          nextMergedClips = next;
+          setMissingMediaClips(inspectMissingProjectMedia(next));
         }
-        return c;
+        return changed ? next : prev;
       });
-      if (changed) {
-        setMissingMediaClips(inspectMissingProjectMedia(next));
+    }
+    void buildRestoredMediaCards(nextMergedClips, savedMetaCards).then((rebuiltCards) => {
+      if (activeProjectIdRef.current !== targetProjectId) return;
+      if (rebuiltCards.length > 0) {
+        setMediaCards(rebuiltCards);
       }
-      return changed ? next : prev;
     });
-    setMediaCards((prev) =>
-      prev.map((card) => {
-        const matched = hydratedClips.find((hc) => hc.mediaCardId === card.id || hc.name === card.name);
-        return matched?.mediaUrl && matched.mediaUrl !== card.mediaUrl
-          ? { ...card, mediaUrl: matched.mediaUrl }
-          : card;
-      })
-    );
   };
 
-  const handleRelinkProjectMediaFiles = async (files: FileList | null) => {
+  const handleRelinkProjectMediaFiles = async (
+    files: FileList | null,
+    explicitTarget?: RelinkMediaOptions | null
+  ) => {
+    const activeTarget = explicitTarget ?? pendingRelinkTargetRef.current ?? undefined;
+    pendingRelinkTargetRef.current = null;
     if (!files || files.length === 0) return;
-    const { clips: relinkedClips, relinkedCount } = await relinkProjectMediaFiles(clips, files);
-    if (relinkedCount > 0) {
-      setClips(relinkedClips);
-      setMediaCards((prev) =>
-        prev.map((card) => {
-          const matchedClip = relinkedClips.find(
-            (rc) => rc.mediaCardId === card.id || rc.name === card.name
-          );
-          return matchedClip?.mediaUrl ? { ...card, mediaUrl: matchedClip.mediaUrl } : card;
-        })
+
+    const currentClips = clipsRef.current;
+    const { clips: relinkedClips, relinkedCount } = await relinkProjectMediaFiles(
+      currentClips,
+      files,
+      {
+        ...(activeTarget || {}),
+        allowCompatibleFallback: true,
+      }
+    );
+
+    const fileArr = Array.from(files);
+    const updatedCardNames: string[] = [];
+    let cardOnlyRelinkedCount = 0;
+
+    // Build updated Media Pool cards (also handles unused missing cards not currently on timeline)
+    const nextMediaCards: MediaCardItem[] = [];
+    for (const card of mediaCards) {
+      const matchedClip = relinkedClips.find((rc) => {
+        const rcAny = rc as TimelineClip & { mediaCardId?: string; mediaStorageKey?: string };
+        return (
+          rcAny.mediaCardId === card.id ||
+          (card.mediaStorageKey && rcAny.mediaStorageKey === card.mediaStorageKey) ||
+          (rc.name === card.name && isUsableMediaUrl(rc.mediaUrl, rcAny.mediaStorageKey))
+        );
+      });
+      if (matchedClip?.mediaUrl && isUsableMediaUrl(matchedClip.mediaUrl, matchedClip.mediaStorageKey)) {
+        nextMediaCards.push({
+          ...card,
+          mediaUrl: matchedClip.mediaUrl,
+          mediaStorageKey: matchedClip.mediaStorageKey || card.mediaStorageKey,
+          fileSizeBytes: matchedClip.fileSizeBytes ?? card.fileSizeBytes,
+        });
+        continue;
+      }
+
+      const isTargetCard = Boolean(
+        (activeTarget?.targetCardId && card.id === activeTarget.targetCardId) ||
+          (activeTarget?.targetStorageKey && card.mediaStorageKey === activeTarget.targetStorageKey)
       );
+      const isCardMissing = card.type !== 'folder' && !isUsableMediaUrl(card.mediaUrl, card.mediaStorageKey);
+      if (isTargetCard || (!activeTarget && isCardMissing)) {
+        const cleanCardName = card.name.toLowerCase().trim();
+        const cardStem = cleanCardName.replace(/\.[^/.]+$/, '').trim();
+        const matchedFile =
+          fileArr.find((f) => f.name.toLowerCase().trim() === cleanCardName) ||
+          (card.fileSizeBytes ? fileArr.find((f) => f.size === card.fileSizeBytes) : undefined) ||
+          fileArr.find((f) => {
+            const stem = f.name.replace(/\.[^/.]+$/, '').toLowerCase().trim();
+            return Boolean(stem && (cleanCardName.includes(stem) || (cardStem.length >= 2 && stem.includes(cardStem))));
+          }) ||
+          (isTargetCard || mediaCards.filter((m) => m.type !== 'folder' && !isUsableMediaUrl(m.mediaUrl, m.mediaStorageKey)).length === 1
+            ? fileArr.find((f) => {
+                const mime = String(f.type || '').toLowerCase();
+                if (card.type === 'audio') return mime.startsWith('audio/');
+                if (card.mediaKind === 'image') return mime.startsWith('image/');
+                return mime.startsWith('video/') || mime.startsWith('image/');
+              })
+            : undefined);
+
+        if (matchedFile) {
+          const freshUrl = URL.createObjectURL(matchedFile);
+          registerObjectUrl(freshUrl);
+          const nextKey = card.mediaStorageKey || `card_${card.id}_${Date.now().toString(36)}`;
+          await persistSingleMediaBlob(nextKey, matchedFile, freshUrl);
+          cardOnlyRelinkedCount++;
+          updatedCardNames.push(card.name);
+          nextMediaCards.push({
+            ...card,
+            mediaUrl: freshUrl,
+            mediaStorageKey: nextKey,
+            fileSizeBytes: matchedFile.size,
+          });
+          continue;
+        }
+      }
+
+      nextMediaCards.push(card);
+    }
+
+    const totalRelinked = relinkedCount + cardOnlyRelinkedCount;
+    if (totalRelinked > 0) {
+      clipsRef.current = relinkedClips;
+      setClips(relinkedClips);
+      setMediaCards(nextMediaCards);
       setMissingMediaClips(inspectMissingProjectMedia(relinkedClips));
+
+      const pid = activeProjectIdRef.current;
+      if (pid) {
+        const dur = computeActiveTimelineDurationSec(relinkedClips);
+        const existingProj = subProjects.find((p) => p.id === pid);
+        const updatedAtIso = new Date().toISOString();
+        const savedPayload: StoredProject = {
+          id: pid,
+          name: projectName.trim() || existingProj?.name || 'Dự án 1',
+          createdAt: existingProj?.createdAt || updatedAtIso,
+          updatedAt: updatedAtIso,
+          aspectRatio,
+          durationSec: dur,
+          clips: relinkedClips,
+          metadata: {
+            ...(existingProj?.metadata || {}),
+            markers,
+            mediaCards: serializeMediaCardsForMetadata(nextMediaCards),
+          },
+          version: 1,
+        };
+        setSubProjects((prev) =>
+          prev.map((p) =>
+            p.id === pid
+              ? {
+                  ...p,
+                  clips: relinkedClips,
+                  durationSec: dur,
+                  updatedAt: updatedAtIso,
+                  metadata: savedPayload.metadata,
+                }
+              : p
+          )
+        );
+        void trackProjectSave(saveProject(savedPayload).then(() => refreshStorageStats())).catch(() => {});
+      }
+
       showToast(
         language === 'en'
-          ? `Relinked ${relinkedCount} media file(s)!`
-          : `Đã liên kết lại ${relinkedCount} tệp media thành công!`
+          ? `Relinked ${totalRelinked} media item(s)!`
+          : `Đã liên kết lại ${totalRelinked} tệp media thành công!`
       );
     } else {
       showToast(
         language === 'en'
-          ? 'Picked file name/size did not match missing clip.'
-          : 'Tệp vừa chọn chưa khớp tên hoặc dung lượng với clip đang thiếu.'
+          ? 'Could not match selected file with missing media type.'
+          : 'Không khớp định dạng tệp media đang thiếu. Hãy chọn đúng tệp video/âm thanh/ảnh gốc.'
       );
     }
+  };
+
+  const handleRemoveMissingProjectMedia = () => {
+    const missingClipIdSet = new Set(missingMediaClips.map((m) => m.clipId));
+    const currentClips = clipsRef.current;
+    const nextClips = currentClips.filter((c) => {
+      if (c.subtitleText !== undefined || c.motifConfig || c.stickerEmoji) return true;
+      if (missingClipIdSet.has(c.id)) return false;
+      const cAny = c as TimelineClip & { mediaCardId?: string; mediaStorageKey?: string };
+      if (
+        (cAny.mediaStorageKey || c.filePath || String(c.mediaUrl || '').startsWith('blob:')) &&
+        !isUsableMediaUrl(c.mediaUrl, cAny.mediaStorageKey || `media_${c.id}`, [
+          cAny.mediaStorageKey,
+          `media_${c.id}`,
+          cAny.mediaCardId ? `card_${cAny.mediaCardId}` : undefined,
+        ])
+      ) {
+        return false;
+      }
+      return true;
+    });
+    const packedClips = snapEnabled ? packTrackClipsContiguously(nextClips, 0) : nextClips;
+    const nextCards = mediaCards.filter(
+      (card) => card.type === 'folder' || isUsableMediaUrl(card.mediaUrl, card.mediaStorageKey)
+    );
+
+    if (previewMode === 'SOURCE' && sourcePreviewMedia && !isUsableMediaUrl(sourcePreviewMedia.mediaUrl)) {
+      exitSourcePreview();
+    }
+
+    commitClips(packedClips);
+    setMediaCards(nextCards);
+    setMissingMediaClips([]);
+
+    const pid = activeProjectIdRef.current;
+    if (pid) {
+      const dur = computeActiveTimelineDurationSec(packedClips);
+      const existingProj = subProjects.find((p) => p.id === pid);
+      const updatedAtIso = new Date().toISOString();
+      const savedPayload: StoredProject = {
+        id: pid,
+        name: projectName.trim() || existingProj?.name || 'Dự án 1',
+        createdAt: existingProj?.createdAt || updatedAtIso,
+        updatedAt: updatedAtIso,
+        aspectRatio,
+        durationSec: dur,
+        clips: packedClips,
+        metadata: {
+          ...(existingProj?.metadata || {}),
+          markers,
+          mediaCards: serializeMediaCardsForMetadata(nextCards),
+        },
+        version: 1,
+      };
+      setSubProjects((prev) =>
+        prev.map((p) =>
+          p.id === pid
+            ? { ...p, clips: packedClips, durationSec: dur, updatedAt: updatedAtIso, metadata: savedPayload.metadata }
+            : p
+        )
+      );
+      void trackProjectSave(saveProject(savedPayload).then(() => refreshStorageStats())).catch(() => {});
+    }
+
+    showToast(
+      language === 'en'
+        ? 'Removed unlinked missing media from project.'
+        : 'Đã xóa các tệp bị thiếu khỏi Tệp phương tiện & Timeline.'
+    );
   };
 
   // Auto-assign a persistent project ID as soon as the user starts editing
@@ -2231,6 +2551,12 @@ export default function App() {
       const existingProj = subProjects.find((p) => p.id === activeProjectId);
       const createdAtIso = existingProj?.createdAt || new Date().toISOString();
       const updatedAtIso = new Date().toISOString();
+      const serializedCards = serializeMediaCardsForMetadata(mediaCards);
+      const nextMetadata = {
+        ...(existingProj?.metadata || {}),
+        markers,
+        mediaCards: serializedCards,
+      };
       void trackProjectSave(
         saveProject({
           id: activeProjectId,
@@ -2240,7 +2566,7 @@ export default function App() {
           aspectRatio,
           durationSec: dur,
           clips,
-          metadata: { markers },
+          metadata: nextMetadata,
           version: 1,
         }).then(() => {
           setAutoSaveTimeStr(
@@ -2251,7 +2577,15 @@ export default function App() {
             if (exists) {
               return prev.map((p) =>
                 p.id === activeProjectId
-                  ? { ...p, name: projectName, aspectRatio, clips, durationSec: dur, updatedAt: updatedAtIso }
+                  ? {
+                      ...p,
+                      name: projectName,
+                      aspectRatio,
+                      clips,
+                      durationSec: dur,
+                      updatedAt: updatedAtIso,
+                      metadata: nextMetadata,
+                    }
                   : p
               );
             }
@@ -2264,6 +2598,7 @@ export default function App() {
                 aspectRatio,
                 durationSec: dur,
                 clips,
+                metadata: nextMetadata,
               },
               ...prev,
             ];
@@ -2276,7 +2611,7 @@ export default function App() {
       ).catch(() => {});
     }, 600);
     return () => clearTimeout(timer);
-  }, [activeProjectId, projectName, aspectRatio, clips, markers]);
+  }, [activeProjectId, projectName, aspectRatio, clips, markers, mediaCards]);
 
   useEffect(() => {
     void refreshStorageStats();
@@ -4457,15 +4792,19 @@ export default function App() {
         : undefined;
 
       const cardId = `media-${Date.now()}-${i}`;
+      const cardStorageKey = `card_${cardId}`;
+      void persistSingleMediaBlob(cardStorageKey, file, objectUrl);
       newMediaItems.push({
         id: cardId,
         name: file.name,
         duration: durRounded,
         timeLabel: `${mm}:${ss}`,
         type: isAudio ? 'audio' : 'video',
+        mediaKind: isImage ? 'image' : isAudio ? 'audio' : 'video',
         added: true,
         gradient: 'linear-gradient(135deg, #00CAE0 0%, #1E293B 100%)',
         mediaUrl: objectUrl,
+        mediaStorageKey: cardStorageKey,
         thumbnailUrl: meta.thumb,
         mediaWidth: meta.width,
         mediaHeight: meta.height,
@@ -4481,6 +4820,7 @@ export default function App() {
           name: file.name,
           filePath: `imports/${file.name}`,
           mediaCardId: cardId,
+          mediaStorageKey: cardStorageKey,
           mediaKind: 'audio',
           trackIndex: 1,
           startTime: Number(currentAudioEnd.toFixed(2)),
@@ -4503,6 +4843,7 @@ export default function App() {
           name: file.name,
           filePath: `imports/${file.name}`,
           mediaCardId: cardId,
+          mediaStorageKey: cardStorageKey,
           mediaKind: isImage ? 'image' : undefined,
           trackIndex: 0,
           startTime: Number(currentVideoEnd.toFixed(2)),
@@ -4689,15 +5030,19 @@ export default function App() {
       const ss = String(Math.floor(durRounded % 60)).padStart(2, '0');
 
       const ovCardId = `media-ov-${Date.now()}-${i}`;
+      const ovStorageKey = `card_${ovCardId}`;
+      void persistSingleMediaBlob(ovStorageKey, file, objectUrl);
       newMediaItems.push({
         id: ovCardId,
         name: file.name,
         duration: durRounded,
         timeLabel: `${mm}:${ss}`,
         type: 'video',
+        mediaKind: isImage ? 'image' : 'video',
         added: true,
         gradient: 'linear-gradient(135deg, #EC4899 0%, #1E293B 100%)',
         mediaUrl: objectUrl,
+        mediaStorageKey: ovStorageKey,
         thumbnailUrl: meta.thumb,
         fileSizeBytes: file.size,
       });
@@ -4708,6 +5053,7 @@ export default function App() {
         name: file.name,
         filePath: `imports/${file.name}`,
         mediaCardId: ovCardId,
+        mediaStorageKey: ovStorageKey,
         mediaKind: isImage ? 'image' : undefined,
         trackIndex: 3,
         startTime: Number(startCursor.toFixed(2)),
@@ -4795,9 +5141,13 @@ export default function App() {
         const dur = Number(Math.max(2.0, (Date.now() - startTs) / 1000).toFixed(1));
         const name = `ScreenRecord_${new Date().toLocaleTimeString('vi-VN').replace(/:/g, '')}.webm`;
 
+        const recCardId = `rec-${Date.now()}`;
+        const recStorageKey = `card_${recCardId}`;
+        void persistSingleMediaBlob(recStorageKey, blob, url);
+
         setMediaCards((prev) => [
           {
-            id: `rec-${Date.now()}`,
+            id: recCardId,
             name,
             duration: dur,
             timeLabel: `00:${String(Math.round(dur)).padStart(2, '0')}`,
@@ -4805,6 +5155,8 @@ export default function App() {
             added: true,
             gradient: 'linear-gradient(135deg, #EF4444 0%, #1E293B 100%)',
             mediaUrl: url,
+            mediaStorageKey: recStorageKey,
+            fileSizeBytes: blob.size,
           },
           ...prev,
         ]);
@@ -4819,6 +5171,8 @@ export default function App() {
               id: `v-rec-${Date.now()}`,
               name,
               filePath: `captures/${name}`,
+              mediaCardId: recCardId,
+              mediaStorageKey: recStorageKey,
               trackIndex: 0,
               startTime: endV,
               duration: dur,
@@ -4830,6 +5184,7 @@ export default function App() {
               scale: 100,
               colorHex: '#DC2626',
               mediaUrl: url,
+              fileSizeBytes: blob.size,
             },
           ];
         });
@@ -4893,6 +5248,7 @@ export default function App() {
           name: card.name,
           filePath: `media/${card.name}`,
           mediaCardId: card.id,
+          ...(card.mediaStorageKey ? { mediaStorageKey: card.mediaStorageKey } : {}),
           mediaKind: isImage ? 'image' : isAudio ? 'audio' : card.mediaKind,
           trackIndex: targetTrack as 0 | 1,
           startTime: Number(maxEnd.toFixed(2)),
@@ -7124,6 +7480,7 @@ export default function App() {
         name: card.name,
         filePath: `media/${card.name}`,
         mediaCardId: card.id,
+        ...(card.mediaStorageKey ? { mediaStorageKey: card.mediaStorageKey } : {}),
         mediaKind: isImageCard ? 'image' : isAudio ? 'audio' : card.mediaKind,
         trackIndex: trackToUse,
         startTime: Number(startSec.toFixed(2)),
@@ -8689,12 +9046,16 @@ export default function App() {
             setActiveProjectId(sub.id);
             activeProjectIdRef.current = sub.id;
             let restored = sub.clips.map((c) => ({ ...c }));
+            const subMeta = (sub as SubProjectItem & {
+              metadata?: { markers?: TimelineMarker[]; mediaCards?: MediaCardItem[] };
+            }).metadata;
+            const savedMetaCards = Array.isArray(subMeta?.mediaCards) ? subMeta.mediaCards : [];
             let fastResolved = false;
             const hydratePromise = restoreProjectMediaBlobs(restored, sub.id);
             void hydratePromise
               .then((lateRestored) => {
                 if (!fastResolved && activeProjectIdRef.current === sub.id) {
-                  applyHydratedCloudClips(sub.id, lateRestored);
+                  applyHydratedCloudClips(sub.id, lateRestored, savedMetaCards);
                   setMissingMediaClips(inspectMissingProjectMedia(lateRestored));
                 }
               })
@@ -8706,7 +9067,7 @@ export default function App() {
                   return resClips;
                 }),
                 new Promise<TimelineClip[]>((resolve) =>
-                  window.setTimeout(() => resolve(restored), 3200)
+                  window.setTimeout(() => resolve(restored), 6000)
                 ),
               ]);
             } catch {
@@ -8716,37 +9077,10 @@ export default function App() {
             setClips(integrity.clips);
             setTimelineTracks(DEFAULT_TIMELINE_TRACKS);
             ensureTracksForClips(integrity.clips);
-            const restoredCards: MediaCardItem[] = [];
-            const seenCardKeys = new Set<string>();
-            integrity.clips.forEach((c) => {
-              if (!c.mediaUrl || c.subtitleText || c.stickerEmoji || c.motifConfig) return;
-              const dedupKey =
-                c.mediaStorageKey ||
-                c.mediaCardId ||
-                `${c.name}:${c.fileSizeBytes || 0}:${c.mediaKind || ''}`;
-              if (seenCardKeys.has(dedupKey)) return;
-              seenCardKeys.add(dedupKey);
-              restoredCards.push({
-                id: c.mediaCardId || `restored-${c.id}`,
-                name: c.name,
-                duration: c.sourceDuration || c.duration || 5,
-                timeLabel: formatTimecode(c.sourceDuration || c.duration || 5).slice(3, 8),
-                type: c.trackIndex === 1 || c.mediaKind === 'audio' ? 'audio' : 'video',
-                mediaKind: c.mediaKind,
-                added: true,
-                gradient: 'linear-gradient(135deg, #00CAE0 0%, #0F172A 100%)',
-                mediaUrl: c.mediaUrl,
-                thumbnailUrl: c.thumbnailUrl,
-                mediaWidth: c.mediaWidth,
-                mediaHeight: c.mediaHeight,
-                nativeAspectRatio: c.nativeAspectRatio as AspectRatioOption | undefined,
-                fileSizeBytes: c.fileSizeBytes,
-              });
-            });
-            setMediaCards(restoredCards);
-            const subMeta = (sub as SubProjectItem & {
-              metadata?: { markers?: TimelineMarker[] };
-            }).metadata;
+            const restoredCards = await buildRestoredMediaCards(integrity.clips, savedMetaCards);
+            if (activeProjectIdRef.current === sub.id) {
+              setMediaCards(restoredCards);
+            }
             setMarkers(Array.isArray(subMeta?.markers) ? subMeta.markers : []);
             const missingMedia = fastResolved ? inspectMissingProjectMedia(integrity.clips) : [];
             setMissingMediaClips(missingMedia);
@@ -9311,6 +9645,7 @@ export default function App() {
               aspectRatio: proj.aspectRatio || '16:9',
               durationSec,
               clips: proj.clips,
+              metadata: proj.metadata,
               isDeletedInTrash: Boolean(proj.isDeletedInTrash),
               version: 1,
             };
@@ -9689,8 +10024,10 @@ export default function App() {
           onClearRequestedDrawer={() => setRequestedMobileDrawer(null)}
           missingMediaClips={missingMediaClips}
           onRelinkMediaFiles={(files) => {
+            pendingRelinkTargetRef.current = null;
             void handleRelinkProjectMediaFiles(files);
           }}
+          onRemoveMissingMedia={handleRemoveMissingProjectMedia}
           onDismissMissingMedia={() => setMissingMediaClips([])}
           renderPlayer={(helpers) => (
             <VideoPreviewCanvas
@@ -10683,12 +11020,17 @@ export default function App() {
                             <div className="grid grid-cols-3 gap-2 pb-6">
                               {filteredMediaCards.map((card) => {
                                 const isCardSelected = selectedResourceIds.includes(card.id);
+                                const isCardMissing =
+                                  card.type !== 'folder' &&
+                                  !isUsableMediaUrl(card.mediaUrl, card.mediaStorageKey);
                                 return (
                                   <div
                                     key={card.id}
                                     data-resource-id={card.id}
-                                    data-media-preview-card={card.type !== 'folder' ? 'true' : undefined}
-                                    draggable={card.type !== 'folder'}
+                                    data-media-preview-card={
+                                      card.type !== 'folder' && !isCardMissing ? 'true' : undefined
+                                    }
+                                    draggable={card.type !== 'folder' && !isCardMissing}
                                     onDragStart={(e) => {
                                       isDraggingMediaCardRef.current = true;
                                       if (card.type === 'folder') {
@@ -10786,6 +11128,14 @@ export default function App() {
                                       lastResourceAnchorIdRef.current = card.id;
                                       const startSourcePreview = () => {
                                         setSelectedResourceIds([card.id]);
+                                        if (isCardMissing) {
+                                          pendingRelinkTargetRef.current = {
+                                            targetCardId: card.id,
+                                            targetStorageKey: card.mediaStorageKey,
+                                          };
+                                          relinkMediaInputRef.current?.click();
+                                          return;
+                                        }
                                         if (card.type !== 'folder') {
                                           setIsPlaying(false);
                                           const session = enterSourcePreviewSession(
@@ -10821,6 +11171,14 @@ export default function App() {
                                         clearTimeout(singleClickPreviewTimerRef.current);
                                         singleClickPreviewTimerRef.current = null;
                                       }
+                                      if (isCardMissing) {
+                                        pendingRelinkTargetRef.current = {
+                                          targetCardId: card.id,
+                                          targetStorageKey: card.mediaStorageKey,
+                                        };
+                                        relinkMediaInputRef.current?.click();
+                                        return;
+                                      }
                                       if (isCardSelected && selectedResourceIds.length > 1) {
                                         const cardsToPush = orderItemsBySelectionSequence(
                                           selectedResourceIds,
@@ -10831,83 +11189,118 @@ export default function App() {
                                         handlePushCardToTimeline(card);
                                       }
                                     }}
-                                    title={`${card.name} — Kéo thả trực tiếp xuống Timeline hoặc nhấp đúp để thêm`}
-                                    className="group relative flex flex-col cursor-grab active:cursor-grabbing"
-                                  >
-                                    <div
-                                      style={
-                                        card.thumbnailUrl
-                                          ? {
-                                              backgroundImage: `url(${card.thumbnailUrl})`,
-                                              backgroundSize: 'cover',
-                                              backgroundPosition: 'center',
-                                            }
-                                          : { background: card.gradient || '#2A2B32' }
+                                      title={
+                                        isCardMissing
+                                          ? `${card.name} — Thiếu tệp gốc trên thiết bị. Nhấp để chọn lại tệp gốc hoặc bấm × để xóa`
+                                          : `${card.name} — Kéo thả trực tiếp xuống Timeline hoặc nhấp đúp để thêm`
                                       }
-                                      className={`relative aspect-video rounded overflow-hidden transition-all flex items-center justify-center ${
-                                        isCardSelected
-                                          ? 'border-2 border-[#00CAE0] ring-2 ring-[#00CAE0]/40 shadow-sm'
-                                          : 'border border-[#2E2E38] group-hover:border-[#00CAE0]'
+                                      className={`group relative flex flex-col ${
+                                        isCardMissing
+                                          ? 'cursor-pointer'
+                                          : 'cursor-grab active:cursor-grabbing'
                                       }`}
                                     >
-                                      {card.type === 'folder' && (
-                                        <Folder className="w-9 h-9 text-[#EAB308] fill-[#EAB308]" />
-                                      )}
-                                      {card.added && (
-                                        <span className="absolute top-1 left-1 px-1 py-0.2 bg-black/75 text-[9px] text-white rounded">
-                                          Đã thêm
-                                        </span>
-                                      )}
-                                      {isCardSelected && (
-                                        <span
-                                          data-testid={`selected-badge-${card.id}`}
-                                          className="absolute bottom-1 left-1 min-w-4 h-4 px-1 rounded-full bg-[#00CAE0] text-[#071013] font-black text-[10px] flex items-center justify-center shadow pointer-events-none z-10"
-                                        >
-                                          {Math.max(1, selectedResourceIds.indexOf(card.id) + 1)}
-                                        </span>
-                                      )}
-                                      {card.type !== 'folder' && (
-                                        <span className="absolute top-1 right-1 px-1 py-0.2 bg-black/70 font-mono text-[9px] text-white rounded">
-                                          {card.timeLabel}
-                                        </span>
-                                      )}
-
-                                      <button
-                                        type="button"
-                                        data-testid={`delete-media-card-${card.id}`}
-                                        onClick={(e) => {
-                                          e.stopPropagation();
-                                          handleDeleteMediaCardsAndClips([card.id], true);
-                                        }}
-                                        title="Xóa tệp này khỏi Kho phương tiện & Timeline"
-                                        className="opacity-0 group-hover:opacity-100 absolute bottom-1 right-7 w-4 h-4 rounded-full bg-black/80 hover:bg-[#EF4444] text-white flex items-center justify-center text-[10px] transition-opacity cursor-pointer z-10"
-                                      >
-                                        ×
-                                      </button>
-
-                                      <button
-                                        type="button"
-                                        onClick={(e) => {
-                                          e.stopPropagation();
-                                          if (isCardSelected && selectedResourceIds.length > 1) {
-                                            const cardsToPush = orderItemsBySelectionSequence(
-                                              selectedResourceIds,
-                                              filteredMediaCards
-                                            );
-                                            handlePushMultipleCardsToTimeline(cardsToPush);
-                                          } else {
-                                            handlePushCardToTimeline(card);
-                                          }
-                                        }}
-                                        title={
-                                          isCardSelected && selectedResourceIds.length > 1
-                                            ? `Đẩy tất cả ${selectedResourceIds.length} tệp đang chọn xuống Timeline`
-                                            : 'Đẩy xuống cuối Timeline'
+                                      <div
+                                        style={
+                                          card.thumbnailUrl
+                                            ? {
+                                                backgroundImage: `url(${card.thumbnailUrl})`,
+                                                backgroundSize: 'cover',
+                                                backgroundPosition: 'center',
+                                              }
+                                            : { background: card.gradient || '#2A2B32' }
                                         }
-                                        className="opacity-0 group-hover:opacity-100 absolute bottom-1 right-1 w-5 h-5 rounded-full bg-[#00CAE0] text-[#0A0E12] flex items-center justify-center shadow transition-opacity cursor-pointer"
+                                        className={`relative aspect-video rounded overflow-hidden transition-all flex items-center justify-center ${
+                                          isCardMissing
+                                            ? 'border-2 border-amber-500/80 ring-1 ring-amber-500/40'
+                                            : isCardSelected
+                                              ? 'border-2 border-[#00CAE0] ring-2 ring-[#00CAE0]/40 shadow-sm'
+                                              : 'border border-[#2E2E38] group-hover:border-[#00CAE0]'
+                                        }`}
                                       >
-                                        <Plus className="w-3.5 h-3.5 stroke-[2.5]" />
-                                      </button>
+                                        {isCardMissing && (
+                                          <div className="absolute inset-0 bg-black/65 flex flex-col items-center justify-center gap-1 p-1 z-10">
+                                            <span className="px-1.5 py-0.5 rounded bg-amber-500 text-[#0A0E12] font-bold text-[9px] leading-none">
+                                              {language === 'en' ? 'Missing File' : 'Thiếu tệp'}
+                                            </span>
+                                            <button
+                                              type="button"
+                                              onClick={(e) => {
+                                                e.stopPropagation();
+                                                pendingRelinkTargetRef.current = {
+                                                  targetCardId: card.id,
+                                                  targetStorageKey: card.mediaStorageKey,
+                                                };
+                                                relinkMediaInputRef.current?.click();
+                                              }}
+                                              className="px-1.5 py-0.5 rounded bg-[#00CAE0] hover:bg-[#1BE3F5] text-[#071013] font-bold text-[9px] cursor-pointer"
+                                            >
+                                              {language === 'en' ? 'Relink' : 'Chọn lại'}
+                                            </button>
+                                          </div>
+                                        )}
+                                        {card.type === 'folder' && (
+                                          <Folder className="w-9 h-9 text-[#EAB308] fill-[#EAB308]" />
+                                        )}
+                                        {card.added && !isCardMissing && (
+                                          <span className="absolute top-1 left-1 px-1 py-0.2 bg-black/75 text-[9px] text-white rounded">
+                                            Đã thêm
+                                          </span>
+                                        )}
+                                        {isCardSelected && (
+                                          <span
+                                            data-testid={`selected-badge-${card.id}`}
+                                            className="absolute bottom-1 left-1 min-w-4 h-4 px-1 rounded-full bg-[#00CAE0] text-[#071013] font-black text-[10px] flex items-center justify-center shadow pointer-events-none z-20"
+                                          >
+                                            {Math.max(1, selectedResourceIds.indexOf(card.id) + 1)}
+                                          </span>
+                                        )}
+                                        {card.type !== 'folder' && (
+                                          <span className="absolute top-1 right-1 px-1 py-0.2 bg-black/70 font-mono text-[9px] text-white rounded z-20">
+                                            {card.timeLabel}
+                                          </span>
+                                        )}
+
+                                        <button
+                                          type="button"
+                                          data-testid={`delete-media-card-${card.id}`}
+                                          onClick={(e) => {
+                                            e.stopPropagation();
+                                            handleDeleteMediaCardsAndClips([card.id], true);
+                                          }}
+                                          title="Xóa tệp này khỏi Kho phương tiện & Timeline"
+                                          className={`${
+                                            isCardMissing ? 'opacity-100 right-1.5' : 'opacity-0 group-hover:opacity-100 right-7'
+                                          } absolute bottom-1 w-4 h-4 rounded-full bg-black/80 hover:bg-[#EF4444] text-white flex items-center justify-center text-[10px] transition-opacity cursor-pointer z-20`}
+                                        >
+                                          ×
+                                        </button>
+
+                                      {!isCardMissing && (
+                                        <button
+                                          type="button"
+                                          onClick={(e) => {
+                                            e.stopPropagation();
+                                            if (isCardSelected && selectedResourceIds.length > 1) {
+                                              const cardsToPush = orderItemsBySelectionSequence(
+                                                selectedResourceIds,
+                                                filteredMediaCards
+                                              );
+                                              handlePushMultipleCardsToTimeline(cardsToPush);
+                                            } else {
+                                              handlePushCardToTimeline(card);
+                                            }
+                                          }}
+                                          title={
+                                            isCardSelected && selectedResourceIds.length > 1
+                                              ? `Đẩy tất cả ${selectedResourceIds.length} tệp đang chọn xuống Timeline`
+                                              : 'Đẩy xuống cuối Timeline'
+                                          }
+                                          className="opacity-0 group-hover:opacity-100 absolute bottom-1 right-1 w-5 h-5 rounded-full bg-[#00CAE0] text-[#0A0E12] flex items-center justify-center shadow transition-opacity cursor-pointer"
+                                        >
+                                          <Plus className="w-3.5 h-3.5 stroke-[2.5]" />
+                                        </button>
+                                      )}
                                     </div>
                                     <span
                                       title={card.name}
@@ -13456,10 +13849,20 @@ export default function App() {
                     />
                     <button
                       type="button"
-                      onClick={() => relinkMediaInputRef.current?.click()}
+                      onClick={() => {
+                        pendingRelinkTargetRef.current = null;
+                        relinkMediaInputRef.current?.click();
+                      }}
                       className="px-2.5 py-1 rounded-lg bg-[#00CAE0] hover:bg-[#1BE3F5] text-[#071013] font-bold text-[11px] cursor-pointer"
                     >
                       {language === 'en' ? 'Relink File' : 'Chọn lại tệp gốc'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleRemoveMissingProjectMedia}
+                      className="px-2.5 py-1 rounded-lg bg-red-500/20 hover:bg-red-500/30 text-red-300 border border-red-400/35 font-semibold text-[11px] cursor-pointer"
+                    >
+                      {language === 'en' ? 'Remove Missing' : 'Xóa tệp thiếu'}
                     </button>
                     <button
                       type="button"

@@ -31,7 +31,8 @@ function resolveAllowedCorsOrigin(req: IncomingMessage): { origin: string | null
   if (
     reqOriginUrl.hostname === 'localhost' ||
     reqOriginUrl.hostname === '127.0.0.1' ||
-    reqOriginUrl.hostname.endsWith('.local')
+    reqOriginUrl.hostname.endsWith('.local') ||
+    reqOriginUrl.protocol === 'app:'
   ) {
     return { origin: reqOriginUrl.origin, allowCredentials: true };
   }
@@ -78,7 +79,8 @@ export function applyApiCors(
     res.removeHeader('Access-Control-Allow-Credentials');
   }
   res.setHeader('Access-Control-Allow-Methods', methods);
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, x-tdocut-workspace');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, x-tdocut-workspace, x-tdocut-desktop');
+  res.setHeader('Access-Control-Expose-Headers', 'set-auth-token');
   res.setHeader('Cache-Control', 'no-store');
   if (req.method === 'OPTIONS') {
     res.statusCode = 204;

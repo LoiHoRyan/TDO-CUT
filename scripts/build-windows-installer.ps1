@@ -92,7 +92,7 @@ if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed with exit code $LASTEXIT
 Write-Host '[4/6] Staging standalone runtime assets (dist, server.mjs + deps, node.exe, ffmpeg, python, C++ DLL)...' -ForegroundColor Yellow
 Copy-Item -Path (Join-Path $RepoRoot 'dist') -Destination (Join-Path $StageDir 'dist') -Recurse -Force
 Copy-Item -Path (Join-Path $RepoRoot 'python_src') -Destination (Join-Path $StageDir 'python_src') -Recurse -Force
-foreach ($relFile in @('EULA.txt', 'THIRD_PARTY_LICENSES.txt', 'public\favicon.ico')) {
+foreach ($relFile in @('EULA.txt', 'THIRD_PARTY_LICENSES.txt', 'public\favicon.ico', 'native\csharp\app.ico')) {
   Copy-Item -Path (Join-Path $RepoRoot $relFile) -Destination $StageDir -Force
 }
 

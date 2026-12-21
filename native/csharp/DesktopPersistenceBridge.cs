@@ -2,14 +2,22 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.IO.Pipes;
 using System.Net;
 using System.Net.Http;
 using System.Net.Sockets;
 using System.Text;
 using System.Text.Json;
+using System.Threading;
 using System.Threading.Tasks;
 
 namespace TdoCut.DesktopHost;
+
+public sealed record DesktopServerStartupResult(
+    string Url,
+    Process? OwnedServerProcess,
+    bool IsLocalBundledServer
+);
 
 public sealed record DesktopStoragePaths(
     string UserDataFolder,
@@ -167,13 +175,10 @@ public static class DesktopPersistenceBridge
         var paths = EnsurePersistentDirectories(customPaths);
         if (!string.IsNullOrWhiteSpace(payload.Token))
         {
-            var sessionPayload = JsonSerializer.Serialize(new
-            {
-                token = payload.Token,
-                action = payload.Action,
-                receivedAtUtc = DateTime.UtcNow.ToString("O"),
-            });
-            await File.WriteAllTextAsync(paths.AuthSessionFile, sessionPayload, Encoding.UTF8);
+            await SaveAuthSessionTokenAsync(payload.Token, payload.Action, paths);
+
+            // Forward token over Windows Named Pipe to any running TDOCUT Desktop instance
+            await TryNotifyRunningDesktopInstanceAsync(payload.Token);
 
             // Forward token directly to an active local TDOCUT server if running
             if (File.Exists(paths.RuntimePortFile))
@@ -203,6 +208,54 @@ public static class DesktopPersistenceBridge
         }
 
         return true;
+    }
+
+    public const string DesktopIpcPipeName = "TDOCUT_DESKTOP_IPC_PIPE";
+
+    public static async Task SaveAuthSessionTokenAsync(
+        string token,
+        string action = "auth",
+        DesktopStoragePaths? customPaths = null)
+    {
+        var paths = EnsurePersistentDirectories(customPaths);
+        var clean = (token ?? string.Empty).Trim();
+        if (string.IsNullOrWhiteSpace(clean))
+        {
+            if (File.Exists(paths.AuthSessionFile))
+            {
+                File.Delete(paths.AuthSessionFile);
+            }
+            return;
+        }
+        var sessionPayload = JsonSerializer.Serialize(new
+        {
+            token = clean,
+            action,
+            receivedAtUtc = DateTime.UtcNow.ToString("O"),
+        });
+        await File.WriteAllTextAsync(paths.AuthSessionFile, sessionPayload, Encoding.UTF8);
+    }
+
+    public static async Task<bool> TryNotifyRunningDesktopInstanceAsync(string token)
+    {
+        if (!OperatingSystem.IsWindows() || string.IsNullOrWhiteSpace(token)) return false;
+        try
+        {
+            using var pipe = new NamedPipeClientStream(".", DesktopIpcPipeName, PipeDirection.Out);
+            await pipe.ConnectAsync(1200);
+            var payload = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new
+            {
+                type = "auth-token",
+                token = token.Trim(),
+            }));
+            await pipe.WriteAsync(payload);
+            await pipe.FlushAsync();
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     public static (bool Success, string Message) RegisterWindowsUrlProtocol(string? executablePath = null)
@@ -250,7 +303,9 @@ public static class DesktopPersistenceBridge
         return (true, $"Registered tdocut:// handler for {resolvedExe}");
     }
 
-    public static bool LaunchDesktopWebViewShell(string targetUrl, DesktopStoragePaths? customPaths = null)
+    public static DesktopServerStartupResult EnsureDesktopBackendRunning(
+        string? preferredUrl = null,
+        DesktopStoragePaths? customPaths = null)
     {
         var paths = EnsurePersistentDirectories(customPaths);
         Environment.SetEnvironmentVariable("WEBVIEW2_USER_DATA_FOLDER", paths.WebView2UserDataFolder);
@@ -273,42 +328,66 @@ public static class DesktopPersistenceBridge
         var mergedPath = string.Join(Path.PathSeparator, pathParts);
         Environment.SetEnvironmentVariable("PATH", mergedPath);
 
-        // If bundled self-contained Node server exists and no active desktop server is responding, start it locally
+        if (!string.IsNullOrWhiteSpace(preferredUrl))
+        {
+            return new DesktopServerStartupResult(preferredUrl.Trim(), null, false);
+        }
+
+        var existingLocalUrl = TryFindAliveRuntimeUrl(paths.RuntimePortFile);
+        if (!string.IsNullOrWhiteSpace(existingLocalUrl))
+        {
+            return new DesktopServerStartupResult(existingLocalUrl, null, true);
+        }
+
         var bundledNodeExe = Path.Combine(bundledRuntimeDir, OperatingSystem.IsWindows() ? "node.exe" : "node");
         var bundledServerMjs = Path.Combine(appDir, "server.mjs");
         if (File.Exists(bundledNodeExe) && File.Exists(bundledServerMjs))
         {
-            var existingLocalUrl = TryFindAliveRuntimeUrl(paths.RuntimePortFile);
-            if (!string.IsNullOrWhiteSpace(existingLocalUrl))
+            var freePort = AllocateLoopbackPort();
+            var serverPsi = new ProcessStartInfo(bundledNodeExe, $"\"{bundledServerMjs}\"")
             {
-                targetUrl = existingLocalUrl;
-            }
-            else
-            {
-                var freePort = AllocateLoopbackPort();
-                var serverPsi = new ProcessStartInfo(bundledNodeExe, $"\"{bundledServerMjs}\"")
-                {
-                    WorkingDirectory = appDir,
-                    UseShellExecute = false,
-                    CreateNoWindow = true,
-                };
-                serverPsi.Environment["NODE_ENV"] = "production";
-                serverPsi.Environment["PORT"] = freePort.ToString();
-                serverPsi.Environment["TDOCUT_DESKTOP_MODE"] = "1";
-                serverPsi.Environment["TDOCUT_USER_DATA_DIR"] = paths.UserDataFolder;
-                serverPsi.Environment["WEBVIEW2_USER_DATA_FOLDER"] = paths.WebView2UserDataFolder;
-                serverPsi.Environment["TDOCUT_PROJECTS_DIR"] = paths.ProjectsDir;
-                serverPsi.Environment["TDOCUT_EXPORTS_DIR"] = paths.ExportsDir;
-                serverPsi.Environment["PATH"] = mergedPath;
-                Process.Start(serverPsi);
+                WorkingDirectory = appDir,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+            };
+            serverPsi.Environment["NODE_ENV"] = "production";
+            serverPsi.Environment["PORT"] = freePort.ToString();
+            serverPsi.Environment["TDOCUT_DESKTOP_MODE"] = "1";
+            serverPsi.Environment["TDOCUT_USER_DATA_DIR"] = paths.UserDataFolder;
+            serverPsi.Environment["WEBVIEW2_USER_DATA_FOLDER"] = paths.WebView2UserDataFolder;
+            serverPsi.Environment["TDOCUT_PROJECTS_DIR"] = paths.ProjectsDir;
+            serverPsi.Environment["TDOCUT_EXPORTS_DIR"] = paths.ExportsDir;
+            serverPsi.Environment["PATH"] = mergedPath;
+            var proc = Process.Start(serverPsi);
 
-                var localBaseUrl = $"http://127.0.0.1:{freePort}";
-                if (WaitForServerReady(localBaseUrl, TimeSpan.FromSeconds(8)))
-                {
-                    targetUrl = localBaseUrl;
-                }
+            var localBaseUrl = $"http://127.0.0.1:{freePort}";
+            if (WaitForServerReady(localBaseUrl, TimeSpan.FromSeconds(10)))
+            {
+                return new DesktopServerStartupResult(localBaseUrl, proc, true);
+            }
+            try
+            {
+                if (proc is not null && !proc.HasExited) proc.Kill(entireProcessTree: true);
+            }
+            catch
+            {
+                // Ignore cleanup failure
             }
         }
+
+        return new DesktopServerStartupResult("https://tdocut.vercel.app/?desktop=1", null, false);
+    }
+
+    public static bool LaunchDesktopWebViewShell(string targetUrl, DesktopStoragePaths? customPaths = null)
+    {
+        var paths = EnsurePersistentDirectories(customPaths);
+        var startup = EnsureDesktopBackendRunning(
+            string.Equals(targetUrl, "https://tdocut.vercel.app/?desktop_auth=1", StringComparison.OrdinalIgnoreCase)
+                ? null
+                : targetUrl,
+            paths
+        );
+        targetUrl = startup.Url;
 
         if (!OperatingSystem.IsWindows())
         {

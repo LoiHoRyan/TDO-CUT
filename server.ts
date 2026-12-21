@@ -634,9 +634,13 @@ async function startServer() {
   });
 
   app.get('/api/app-info', (_req: express.Request, res: express.Response) => {
+    const hasLocalDatabase = Boolean((process.env.DATABASE_URL || process.env.POSTGRES_URL || '').trim());
     res.json({
       appName: 'TDOCUT',
       version: '1.0.0',
+      isDesktopApp: desktopPaths.isDesktopPersistent,
+      hasLocalDatabase,
+      cloudOrigin: 'https://tdocut.vercel.app',
       workspaceDir: desktopPaths.workspaceDir,
       userDataDir: desktopPaths.userDataDir,
       webView2UserDataDir: desktopPaths.webView2UserDataDir,

@@ -1,12 +1,11 @@
 ; TDOCUT Studio Windows Installer Script (Inno Setup 6)
 ; Outputs: release/TDOCUT-Setup.exe
 
-#define MyAppName "TDOCUT Studio"
+#define MyAppName "TDOCUT"
 #define MyAppVersion "1.0.0"
 #define MyAppPublisher "TDOCUT Studio"
 #define MyAppURL "https://tdocut.vercel.app"
 #define MyAppExeName "TdoCutHost.exe"
-#define MyAppLaunchCmd "TDOCUT.cmd"
 
 [Setup]
 AppId={{B4E8F17C-A1A0-417F-AB0A-08EFD6A47FEF}
@@ -62,9 +61,9 @@ Source: "..\..\THIRD_PARTY_LICENSES.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\public\favicon.ico"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
-Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Parameters: "--launch"; IconFilename: "{app}\favicon.ico"; WorkingDir: "{app}"
+Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{app}\favicon.ico"; WorkingDir: "{app}"
 Name: "{group}\{cm:UninstallProgram,{#MyAppName}}"; Filename: "{uninstallexe}"
-Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Parameters: "--launch"; IconFilename: "{app}\favicon.ico"; WorkingDir: "{app}"; Tasks: desktopicon
+Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{app}\favicon.ico"; WorkingDir: "{app}"; Tasks: desktopicon
 
 [Registry]
 ; Register tdocut:// custom URI protocol for Google OAuth desktop token handoff
@@ -75,4 +74,4 @@ Root: HKA; Subkey: "Software\Classes\tdocut\shell\open\command"; ValueType: stri
 
 [Run]
 Filename: "{app}\{#MyAppExeName}"; Parameters: "--desktop-paths"; Flags: runhidden waituntilterminated
-Filename: "{app}\{#MyAppExeName}"; Parameters: "--launch"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent

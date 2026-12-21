@@ -11,6 +11,7 @@
 
 import { generateUniqueProjectName, TimelineClip } from './timelineEngine';
 import { isTrackedObjectUrl, registerObjectUrl } from './objectUrlRegistry';
+import { resolveCloudApiUrl } from '../lib/apiBase';
 import {
   computeSafeStorageQuotaMetrics,
   runIdbTransactionSafely,
@@ -579,7 +580,8 @@ async function fetchApiWithTimeout(
         mergedHeaders.set('Authorization', `Bearer ${bearerToken}`);
       }
     }
-    const res = await fetch(url, {
+    const targetUrl = resolveCloudApiUrl(url);
+    const res = await fetch(targetUrl, {
       ...options,
       credentials: 'include',
       headers: mergedHeaders,

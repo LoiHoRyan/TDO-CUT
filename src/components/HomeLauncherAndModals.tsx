@@ -45,6 +45,8 @@ import {
   Server,
   UserCheck,
   Lock,
+  Info,
+  Scale,
 } from 'lucide-react';
 import {
   AdminTeamPermissionsPanel,
@@ -397,9 +399,10 @@ interface HomeLauncherViewProps {
   } | null;
   onRefreshAdminAccess?: () => Promise<void> | void;
   isSyncingProjects?: boolean;
+  isDesktopApp?: boolean;
   onRequireAuth?: () => void;
   onOpenAdmin?: () => void;
-  onOpenLegalPage?: (page: 'terms' | 'privacy') => void;
+  onOpenLegalPage?: (page: 'terms' | 'privacy' | 'licenses') => void;
   onCacheCleared?: () => void;
 }
 
@@ -444,6 +447,7 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
   initialAdminUrlAction = null,
   onRefreshAdminAccess,
   isSyncingProjects = false,
+  isDesktopApp = false,
   onRequireAuth,
   onOpenAdmin,
   onOpenLegalPage,
@@ -1357,8 +1361,10 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
 
       {/* Center & Right Launcher Area (Flex column with permanently fixed bottom navigation on mobile) */}
       <div className="flex-1 flex flex-col min-w-0 min-h-0 h-full overflow-hidden relative">
-        {/* Scrollable Launcher Content */}
-        <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden p-3 sm:p-4 md:p-6 pb-6 space-y-4 md:space-y-6">
+        {/* Scrollable Launcher Content (min-h-full flex-col keeps Legal Footer pinned cleanly at bottom) */}
+        <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden p-3 sm:p-4 md:p-6 pb-4">
+          <div className="min-h-full flex flex-col">
+            <div className="flex-1 space-y-4 md:space-y-6">
           {/* Top Launcher Header */}
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-3">
           <div className="flex items-center justify-between gap-2.5 min-w-0">
@@ -4299,44 +4305,48 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
           )}
         </div>
         )}
+            </div>
 
-        {/* Legal & International Footer */}
-        <footer
-          className={`mt-6 pt-4 pb-2 border-t flex flex-wrap items-center justify-between gap-2 text-[11px] ${
-            themeMode === 'light'
-              ? 'border-[#E2E8F0] text-[#64748B]'
-              : 'border-[#1E212B] text-[#71717A]'
-          }`}
-        >
-          <span>© 2026 TDOCUT Studio · Web &amp; Windows Desktop</span>
-          <div className="flex flex-wrap items-center gap-3">
-            <a
-              href="/terms"
-              onClick={(e) => {
-                if (onOpenLegalPage) {
-                  e.preventDefault();
-                  onOpenLegalPage('terms');
-                }
-              }}
-              className="hover:text-[#00CAE0] transition-colors font-medium"
-            >
-              {isEn ? 'Terms of Service' : 'Điều khoản dịch vụ'}
-            </a>
-            <span aria-hidden="true">·</span>
-            <a
-              href="/privacy"
-              onClick={(e) => {
-                if (onOpenLegalPage) {
-                  e.preventDefault();
-                  onOpenLegalPage('privacy');
-                }
-              }}
-              className="hover:text-[#00CAE0] transition-colors font-medium"
-            >
-              {isEn ? 'Privacy Policy' : 'Chính sách bảo mật'}
-            </a>
+        {/* Legal & International Footer (Web only — pinned cleanly at the bottom, hidden inside Desktop App) */}
+        {!isDesktopApp && (
+          <footer
+            className={`mt-auto pt-6 pb-2 border-t flex flex-wrap items-center justify-between gap-2 text-[11px] shrink-0 ${
+              themeMode === 'light'
+                ? 'border-[#E2E8F0] text-[#64748B]'
+                : 'border-[#1E212B] text-[#71717A]'
+            }`}
+          >
+            <span>© 2026 TDOCUT Studio · Web &amp; Windows Desktop</span>
+            <div className="flex flex-wrap items-center gap-3">
+              <a
+                href="/terms"
+                onClick={(e) => {
+                  if (onOpenLegalPage) {
+                    e.preventDefault();
+                    onOpenLegalPage('terms');
+                  }
+                }}
+                className="hover:text-[#F4F4F5] transition-colors font-medium"
+              >
+                {isEn ? 'Terms of Service' : 'Điều khoản dịch vụ'}
+              </a>
+              <span aria-hidden="true">·</span>
+              <a
+                href="/privacy"
+                onClick={(e) => {
+                  if (onOpenLegalPage) {
+                    e.preventDefault();
+                    onOpenLegalPage('privacy');
+                  }
+                }}
+                className="hover:text-[#F4F4F5] transition-colors font-medium"
+              >
+                {isEn ? 'Privacy Policy' : 'Chính sách bảo mật'}
+              </a>
+            </div>
+          </footer>
+        )}
           </div>
-        </footer>
       </div>
 
       {/* Mobile Fixed Bottom Navigation Bar (Permanently fixed at bottom of screen, never scrolls away) */}
@@ -4833,6 +4843,7 @@ interface SystemSettingsModalProps {
   onToggleTheme?: () => void;
   isAuthenticated?: boolean;
   isAdmin?: boolean;
+  onOpenLegalPage?: (page: 'terms' | 'privacy' | 'licenses') => void;
   onCacheCleared?: () => void;
 }
 
@@ -4849,10 +4860,11 @@ export const SystemSettingsModal: React.FC<SystemSettingsModalProps> = ({
   onToggleTheme,
   isAuthenticated = false,
   isAdmin = false,
+  onOpenLegalPage,
   onCacheCleared,
 }) => {
   const isLight = themeMode === 'light';
-  const [tab, setTab] = useState<'project' | 'performance' | 'cache' | 'env'>('project');
+  const [tab, setTab] = useState<'project' | 'performance' | 'cache' | 'env' | 'about'>('project');
   const [clearingCache, setClearingCache] = useState(false);
   const [hwEncode, setHwEncode] = useState<boolean>(() => {
     try {
@@ -5058,6 +5070,11 @@ export const SystemSettingsModal: React.FC<SystemSettingsModalProps> = ({
                 id: 'env',
                 label: 'Environment Test',
                 icon: Activity,
+              },
+              {
+                id: 'about',
+                label: language === 'en' ? 'About TDOCUT' : 'Giới thiệu',
+                icon: Info,
               },
             ] as const
           ).map((t) => {
@@ -5687,6 +5704,96 @@ export const SystemSettingsModal: React.FC<SystemSettingsModalProps> = ({
                       : 'Đang chạy trên trình duyệt/Cloud (WebCodecs + Cloud Gemini). Chạy "npm run dev" trên máy để kích hoạt xuất GPU FFmpeg, Python AI và C# .NET Host.'}
                   </div>
                 )}
+              </div>
+            </div>
+          )}
+
+          {tab === 'about' && (
+            <div className="space-y-3">
+              <div
+                className={`p-3.5 border rounded-lg space-y-2 ${
+                  isLight ? 'bg-[#F8FAFC] border-[#CBD5E1]' : 'bg-[#141418] border-[#2B2B34]'
+                }`}
+              >
+                <div className="flex items-center gap-2.5">
+                  <img
+                    src="/assets/logo.png"
+                    alt="TDOCUT"
+                    className="w-9 h-9 rounded-lg object-contain bg-white p-0.5 shrink-0"
+                  />
+                  <div>
+                    <div className={`font-bold text-sm ${isLight ? 'text-[#0F172A]' : 'text-white'}`}>
+                      TDOCUT Studio
+                    </div>
+                    <div className={`text-[11px] ${isLight ? 'text-[#475569]' : 'text-[#A1A1AA]'}`}>
+                      Version 1.0.0 · Multi-Track Web &amp; Windows Desktop Studio
+                    </div>
+                  </div>
+                </div>
+                <div className={`text-[11px] space-y-1 pt-1 ${isLight ? 'text-[#334155]' : 'text-[#D4D4D8]'}`}>
+                  <div>
+                    {language === 'en' ? 'UserData & Auth Cache:' : 'Thư mục UserData & Phiên đăng nhập:'}{' '}
+                    <code className="font-mono text-[10px]">%LocalAppData%\TDOCUT\UserData\</code>
+                  </div>
+                  <div>
+                    {language === 'en' ? 'Projects & Exports:' : 'Thư mục Dự án & Video xuất:'}{' '}
+                    <code className="font-mono text-[10px]">%UserProfile%\Videos\TDOCUT\</code>
+                  </div>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onOpenLegalPage?.('terms');
+                  }}
+                  className={`p-2.5 rounded-lg border text-left flex items-center gap-2 cursor-pointer transition-colors ${
+                    isLight
+                      ? 'bg-white hover:bg-[#F1F5F9] border-[#CBD5E1] text-[#0F172A]'
+                      : 'bg-[#141418] hover:bg-[#1E2028] border-[#2B2B34] text-[#F4F4F5]'
+                  }`}
+                >
+                  <FileText className="w-3.5 h-3.5 shrink-0" />
+                  <span className="font-semibold text-[11px]">
+                    {language === 'en' ? 'Terms of Service' : 'Điều khoản dịch vụ'}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onOpenLegalPage?.('privacy');
+                  }}
+                  className={`p-2.5 rounded-lg border text-left flex items-center gap-2 cursor-pointer transition-colors ${
+                    isLight
+                      ? 'bg-white hover:bg-[#F1F5F9] border-[#CBD5E1] text-[#0F172A]'
+                      : 'bg-[#141418] hover:bg-[#1E2028] border-[#2B2B34] text-[#F4F4F5]'
+                  }`}
+                >
+                  <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+                  <span className="font-semibold text-[11px]">
+                    {language === 'en' ? 'Privacy Policy' : 'Chính sách bảo mật'}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onOpenLegalPage?.('licenses');
+                  }}
+                  className={`p-2.5 rounded-lg border text-left flex items-center gap-2 cursor-pointer transition-colors ${
+                    isLight
+                      ? 'bg-white hover:bg-[#F1F5F9] border-[#CBD5E1] text-[#0F172A]'
+                      : 'bg-[#141418] hover:bg-[#1E2028] border-[#2B2B34] text-[#F4F4F5]'
+                  }`}
+                >
+                  <Scale className="w-3.5 h-3.5 shrink-0" />
+                  <span className="font-semibold text-[11px]">
+                    {language === 'en' ? 'EULA & Licenses' : 'EULA & Giấy phép'}
+                  </span>
+                </button>
               </div>
             </div>
           )}

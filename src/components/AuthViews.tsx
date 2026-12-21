@@ -26,6 +26,11 @@ import {
   markDesktopAuthFlowPending,
   type StudioAuthUser,
 } from '../lib/authClient';
+import {
+  isDesktopAppShell,
+  resolveCloudApiUrl,
+  sendDesktopHostCommand,
+} from '../lib/apiBase';
 import type { AppLanguage, StudioThemeMode } from '../utils/timelineEngine';
 
 export const ADMIN_OWNER_EMAIL = 'hophucloihpl@gmail.com';
@@ -611,7 +616,7 @@ export const AuthScreenModal: React.FC<AuthScreenModalProps> = ({
     const headers: Record<string, string> = {};
     if (token) headers.Authorization = `Bearer ${token}`;
 
-    fetch('/api/auth/account-status', { credentials: 'include', headers })
+    fetch(resolveCloudApiUrl('/api/auth/account-status'), { credentials: 'include', headers })
       .then(async (r) => (r.ok ? r.json() : null))
       .then((json) => {
         if (!active || !json?.ok) return;
@@ -664,14 +669,29 @@ export const AuthScreenModal: React.FC<AuthScreenModalProps> = ({
     setBusy(true);
     try {
       const origin = typeof window !== 'undefined' ? window.location.origin : 'http://localhost:3000';
+      const inDesktopShell = isDesktopAppShell();
+      if (inDesktopShell) {
+        const cloudDesktopLoginUrl = 'https://tdocut.vercel.app/login?desktop=1';
+        const openedNatively = sendDesktopHostCommand('open-external-url', { url: cloudDesktopLoginUrl });
+        if (!openedNatively && typeof window !== 'undefined') {
+          window.open(cloudDesktopLoginUrl, '_blank', 'noopener,noreferrer');
+        }
+        setSuccessMsg(
+          isEn
+            ? 'Opened Google Sign-In in your Windows browser. After signing in, Windows will return you directly to TDOCUT Desktop.'
+            : 'Đã mở trang Đăng nhập Google trên trình duyệt Windows. Sau khi đăng nhập xong, hệ thống sẽ tự động đưa bạn quay lại TDOCUT Desktop.'
+        );
+        setBusy(false);
+        return;
+      }
+
       const desktopMode = isDesktopAuthFlowRequested();
       if (desktopMode) {
         markDesktopAuthFlowPending(true);
       }
       const isLocalLoopback = /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin);
       const canUseWebOrigin = !isLocalLoopback || typeof window === 'undefined';
-      const callbackBase = desktopMode ? `${origin}/?desktop_auth_callback=1` : origin;
-      // When inside local Desktop bridge, redirect user through https://tdocut.vercel.app if local server has no Google OAuth keys
+      const callbackBase = desktopMode ? `${origin}/?desktop=1` : origin;
       const result = await authClient.signIn.social({
         provider: 'google',
         callbackURL: callbackBase,
@@ -679,7 +699,7 @@ export const AuthScreenModal: React.FC<AuthScreenModalProps> = ({
       });
       if (result?.error) {
         if (!canUseWebOrigin) {
-          const cloudLoginUrl = 'https://tdocut.vercel.app/login?desktop_auth=1';
+          const cloudLoginUrl = 'https://tdocut.vercel.app/login?desktop=1';
           if (typeof window !== 'undefined') {
             window.open(cloudLoginUrl, '_blank', 'noopener,noreferrer');
           }
@@ -1100,7 +1120,7 @@ export const AuthScreenModal: React.FC<AuthScreenModalProps> = ({
     setBusy(true);
     try {
       const token = getStoredAuthBearerToken();
-      const res = await fetch('/api/auth/set-password', {
+      const res = await fetch(resolveCloudApiUrl('/api/auth/set-password'), {
         method: 'POST',
         credentials: 'include',
         headers: {

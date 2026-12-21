@@ -269,6 +269,11 @@ import {
   setStoredAuthBearerToken,
   type StudioAuthUser,
 } from './lib/authClient';
+import {
+  isDesktopAppShell,
+  setDesktopRuntimeCapabilities,
+} from './lib/apiBase';
+import { DesktopFramelessTitleBar } from './components/DesktopFramelessTitleBar';
 import { LegalPagesView, type LegalPageType } from './components/LegalPagesView';
 import {
   AuthScreenModal,
@@ -1215,11 +1220,14 @@ export default function App() {
   });
 
   const [language, setLanguage] = useState<AppLanguage>(() => resolveInitialAppLanguage());
+  const [isDesktopApp, setIsDesktopApp] = useState<boolean>(() => isDesktopAppShell());
+  const [desktopDeepLinkHandoffUrl, setDesktopDeepLinkHandoffUrl] = useState<string | null>(null);
   const [legalPage, setLegalPage] = useState<LegalPageType | null>(() => {
     if (typeof window === 'undefined') return null;
     const path = (window.location.pathname || '/').toLowerCase().replace(/\/+$/, '') || '/';
     if (path === '/terms') return 'terms';
     if (path === '/privacy') return 'privacy';
+    if (path === '/licenses') return 'licenses';
     return null;
   });
 
@@ -1247,10 +1255,23 @@ export default function App() {
   }, [themeMode]);
 
   useEffect(() => {
+    const applyIncomingDesktopToken = (token: string) => {
+      const clean = token.trim();
+      if (!clean) return;
+      setStoredAuthBearerToken(clean);
+      setAuthModalView(null);
+      resetPostgresAvailability();
+      void refetchAuthSession();
+      showToast(
+        language === 'en'
+          ? 'Signed in to TDOCUT Desktop!'
+          : 'Đã đăng nhập thành công trên TDOCUT Desktop!'
+      );
+    };
+
     const deepLinkToken = parseTdocutDeepLinkTokenFromLocation();
     if (deepLinkToken) {
-      setStoredAuthBearerToken(deepLinkToken);
-      void refetchAuthSession();
+      applyIncomingDesktopToken(deepLinkToken);
       if (typeof window !== 'undefined' && window.history?.replaceState) {
         const cleanUrl = new URL(window.location.href);
         cleanUrl.searchParams.delete('tdocut_token');
@@ -1259,6 +1280,27 @@ export default function App() {
         window.history.replaceState({}, '', `${cleanUrl.pathname}${cleanUrl.search}`);
       }
     }
+
+    const onCustomAuthEvent = (e: Event) => {
+      const tok = (e as CustomEvent<{ token?: string }>)?.detail?.token;
+      if (typeof tok === 'string' && tok.trim()) applyIncomingDesktopToken(tok);
+    };
+    const onWebViewMessage = (e: any) => {
+      const msg = e?.data;
+      if (msg && typeof msg === 'object' && msg.type === 'auth-token' && typeof msg.token === 'string') {
+        applyIncomingDesktopToken(msg.token);
+      }
+    };
+    window.addEventListener('tdocut-desktop-auth-token', onCustomAuthEvent);
+    const wv = (window as unknown as { chrome?: { webview?: any } }).chrome?.webview;
+    wv?.addEventListener?.('message', onWebViewMessage);
+    (window as unknown as { __onTdocutDesktopAuthToken?: (t: string) => void }).__onTdocutDesktopAuthToken =
+      applyIncomingDesktopToken;
+
+    return () => {
+      window.removeEventListener('tdocut-desktop-auth-token', onCustomAuthEvent);
+      wv?.removeEventListener?.('message', onWebViewMessage);
+    };
   }, []);
 
   useEffect(() => {
@@ -1270,6 +1312,11 @@ export default function App() {
         return res.json();
       })
       .then((data) => {
+        if (!data) return;
+        setDesktopRuntimeCapabilities(data);
+        if (data.isDesktopApp || isDesktopAppShell()) {
+          setIsDesktopApp(true);
+        }
         if (data?.projectsDir) {
           setProjectInstallDir(data.projectsDir);
         }
@@ -1409,7 +1456,7 @@ export default function App() {
     setAuthModalView(null);
     setLegalPage(page);
     if (typeof window !== 'undefined' && window.history?.pushState) {
-      window.history.pushState({}, '', page === 'terms' ? '/terms' : '/privacy');
+      window.history.pushState({}, '', page === 'terms' ? '/terms' : page === 'privacy' ? '/privacy' : '/licenses');
     }
   };
 
@@ -1603,6 +1650,8 @@ export default function App() {
           setLegalPage('terms');
         } else if (curPath === '/privacy') {
           setLegalPage('privacy');
+        } else if (curPath === '/licenses') {
+          setLegalPage('licenses');
         } else {
           setLegalPage(null);
           if (activeView === 'admin') {
@@ -1632,11 +1681,17 @@ export default function App() {
     const sessionToken = (authSessionData?.session as { token?: string } | undefined)?.token;
     if (currentAuthUser?.id && typeof sessionToken === 'string' && sessionToken.trim()) {
       setStoredAuthBearerToken(sessionToken.trim());
-      if (isDesktopAuthFlowRequested() && typeof window !== 'undefined') {
+      if (isDesktopAuthFlowRequested() && !isDesktopApp && typeof window !== 'undefined') {
         const searchParams = new URLSearchParams(window.location.search || '');
-        if (searchParams.get('desktop_auth_callback') === '1' || searchParams.get('desktop_auth') === '1') {
+        if (
+          searchParams.get('desktop') === '1' ||
+          searchParams.get('desktop_auth_callback') === '1' ||
+          searchParams.get('desktop_auth') === '1'
+        ) {
           markDesktopAuthFlowPending(false);
           const deepLink = buildDesktopDeepLinkUrl(sessionToken.trim());
+          setDesktopDeepLinkHandoffUrl(deepLink);
+          searchParams.delete('desktop');
           searchParams.delete('desktop_auth');
           searchParams.delete('desktop_auth_callback');
           const remaining = searchParams.toString();
@@ -8631,8 +8686,119 @@ export default function App() {
         className="hidden"
       />
 
-      {/* TOP TDOCUT APPLICATION TITLE BAR (Desktop Workstation & Admin only, hidden on Home page) */}
-      {activeView !== 'home' && !isMobile && (
+      {/* CUSTOM FRAMELESS DESKTOP TITLE BAR (CapCut-style 36px dark bar when inside C# WebView2 Desktop App) */}
+      {isDesktopApp && (
+        <DesktopFramelessTitleBar
+          themeMode={themeMode}
+          language={language}
+          activeView={activeView}
+          projectName={projectName}
+          onChangeProjectName={setProjectName}
+          isSyncingProjects={isCloudSyncingProjects || (isAuthPending && !currentAuthUser)}
+          isAuthenticated={Boolean(currentAuthUser)}
+          authNavbarNode={
+            <StudioAuthNavbarControl
+              user={currentAuthUser}
+              isPending={isAuthPending}
+              isAdminOverride={isEffectiveAdmin}
+              themeMode={themeMode}
+              language={language}
+              compact
+              onOpenAuthView={openAuthView}
+              onOpenAdmin={openAdminDashboard}
+              onSignOut={handleAuthSignOut}
+            />
+          }
+          onGoHome={() => {
+            exitSourcePreview();
+            resetAiDirectorSession();
+            setLegalPage(null);
+            setActiveView('home');
+          }}
+          onNewProject={async () => {
+            exitSourcePreview();
+            const newId = `project_${Date.now()}`;
+            const newName = generateUniqueProjectName(
+              subProjects.map((p) => p.name),
+              undefined,
+              language
+            );
+            const newProj: StoredProject = {
+              id: newId,
+              name: newName,
+              createdAt: new Date().toISOString(),
+              updatedAt: new Date().toISOString(),
+              aspectRatio: 'original',
+              durationSec: 0,
+              clips: [],
+              version: 1,
+            };
+            void trackProjectSave(saveProject(newProj).then(() => refreshStorageStats())).catch(() => {});
+            setActiveProjectId(newId);
+            setProjectName(newName);
+            setAspectRatio('original');
+            setClips([]);
+            setMediaCards([]);
+            setMarkers([]);
+            setHistoryPast([]);
+            setHistoryFuture([]);
+            setSelectedClipId(null);
+            setSelectedClipIds([]);
+            setSelectedResourceIds([]);
+            setPlayheadSec(0);
+            setTimelineTracks(DEFAULT_TIMELINE_TRACKS);
+            resetAiDirectorSession();
+            setSubProjects((prev) => [newProj, ...prev.filter((p) => p.id !== newProj.id)]);
+            setLegalPage(null);
+            setActiveView('workstation');
+          }}
+          onImportMedia={() => {
+            setLegalPage(null);
+            setActiveView('workstation');
+            setTimeout(() => mediaInputRef.current?.click(), 50);
+          }}
+          onSaveProject={handleExportTdoCutProject}
+          onExportVideo={() => {
+            setLegalPage(null);
+            setActiveView('workstation');
+            setIsExportModalOpen(true);
+          }}
+          onUndo={handleUndo}
+          onToggleTheme={() => setThemeMode((t) => (t === 'dark' ? 'light' : 'dark'))}
+          onOpenSettings={() => setIsSettingsModalOpen(true)}
+          onOpenShortcuts={() => setIsShortcutsModalOpen(true)}
+          onOpenLegalPage={openLegalPage}
+        />
+      )}
+
+      {/* Browser Google OAuth -> Desktop Deep Link Banner when signed in via ?desktop=1 */}
+      {desktopDeepLinkHandoffUrl && !isDesktopApp && (
+        <div className="w-full bg-[#131722] border-b border-[#2A3145] px-4 py-2 flex flex-wrap items-center justify-between gap-2 text-xs text-white z-[130]">
+          <span>
+            {language === 'en'
+              ? 'Google sign-in complete! Opening TDOCUT Desktop with your session...'
+              : 'Đăng nhập Google thành công! Đang chuyển phiên đăng nhập về TDOCUT Desktop...'}
+          </span>
+          <div className="flex items-center gap-2">
+            <a
+              href={desktopDeepLinkHandoffUrl}
+              className="px-3 py-1 rounded bg-[#00CAE0] text-[#071013] font-bold hover:bg-[#00D8EE]"
+            >
+              {language === 'en' ? 'Open TDOCUT Desktop' : 'Mở TDOCUT Desktop ngay'}
+            </a>
+            <button
+              type="button"
+              onClick={() => setDesktopDeepLinkHandoffUrl(null)}
+              className="px-2 py-1 rounded border border-white/20 text-[#CBD5E1] hover:text-white cursor-pointer"
+            >
+              {language === 'en' ? 'Dismiss' : 'Đóng'}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* TOP TDOCUT APPLICATION TITLE BAR (Desktop Workstation & Admin only, hidden on Home page and Legal pages) */}
+      {!legalPage && activeView !== 'home' && !isMobile && (
         <header className={`relative flex items-center justify-between px-3 h-11 border-b shrink-0 z-[90] select-none ${
           themeMode === 'light'
             ? 'bg-[#FFFFFF] border-[#E2E8F0] text-[#0F172A]'
@@ -9219,30 +9385,8 @@ export default function App() {
           )}
         </div>
 
-        {/* Right Actions: Language EN/VI, Theme Toggle (Light/Dark), Shortcuts, Settings — Save Project & Export ONLY shown in Workstation Editor */}
+        {/* Right Actions: Theme Toggle (Light/Dark), Shortcuts, Settings — Save Project & Export ONLY shown in Workstation Editor */}
         <div className="flex items-center gap-1.5">
-          <button
-            type="button"
-            onClick={() => {
-              const nextLang: AppLanguage = language === 'en' ? 'vi' : 'en';
-              setLanguage(nextLang);
-              showToast(
-                nextLang === 'en'
-                  ? 'Switched language to English'
-                  : 'Đã chuyển ngôn ngữ sang Tiếng Việt!'
-              );
-            }}
-            data-testid="editor-lang-toggle-btn"
-            title={language === 'en' ? 'Switch to Tiếng Việt' : 'Switch to English'}
-            aria-label={language === 'en' ? 'Switch Language (EN / VI)' : 'Đổi ngôn ngữ (VI / EN)'}
-            className={`flex items-center gap-1 px-2 py-1 rounded border text-[11px] font-bold transition-all cursor-pointer ${
-              themeMode === 'light'
-                ? 'bg-[#F1F5F9] hover:bg-[#E2E8F0] text-[#0F766E] border-[#CBD5E1]'
-                : 'bg-[#1A1B22] hover:bg-[#242630] text-[#00CAE0] border-[#2D303C] hover:border-[#383C48]'
-            }`}
-          >
-            <span>{language === 'en' ? 'EN' : 'VI'}</span>
-          </button>
           {/* LIGHT / DARK STUDIO THEME TOGGLE BUTTON */}
           <button
             type="button"
@@ -9445,6 +9589,7 @@ export default function App() {
           initialAdminUrlAction={adminUrlAction}
           onRefreshAdminAccess={refreshLiveAdminAccess}
           isSyncingProjects={isCloudSyncingProjects || (isAuthPending && !currentAuthUser)}
+          isDesktopApp={isDesktopApp}
           onRequireAuth={() => openAuthView('login')}
           onOpenAdmin={openAdminDashboard}
           onOpenLegalPage={openLegalPage}
@@ -19088,6 +19233,7 @@ export default function App() {
           const nextTheme: StudioThemeMode = themeMode === 'dark' ? 'light' : 'dark';
           setThemeMode(nextTheme);
         }}
+        onOpenLegalPage={openLegalPage}
       />
 
       {/* Interactive Frame Crop Modal fallback */}

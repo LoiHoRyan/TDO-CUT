@@ -17,6 +17,7 @@ import {
   runGeminiLiveWithCascade,
 } from './geminiLiveClient';
 import { transcribeViaLocalPythonFasterWhisper } from './localDesktopEngine';
+import { resolveCloudApiUrl } from '../lib/apiBase';
 
 export interface TranscribedSubtitleSegment {
   text: string;
@@ -2362,7 +2363,7 @@ export async function transcribeAudioSmart(
     let serverHasKey = false;
     if (allCreds.length === 0) {
       try {
-        const probeResp = await fetch('/api/transcribe', {
+        const probeResp = await fetch(resolveCloudApiUrl('/api/transcribe'), {
           method: 'GET',
           signal: AbortSignal.timeout(3500),
         });
@@ -2486,7 +2487,7 @@ export async function transcribeAudioSmart(
                 const routeTimeout = cred?.provider === 'gemini' ? 9000 : 55000;
                 const routeCombined = createCombinedAbortSignal(routeTimeout, signal);
                 try {
-                  const resp = await fetch('/api/transcribe', {
+                  const resp = await fetch(resolveCloudApiUrl('/api/transcribe'), {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({
@@ -3337,7 +3338,7 @@ export async function translateSubtitlesBatch(
         } else {
           const proxySig = createCombinedAbortSignal(20000, signal);
           try {
-            const pResp = await fetch('/api/ai-proxy', {
+            const pResp = await fetch(resolveCloudApiUrl('/api/ai-proxy'), {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({
@@ -3411,7 +3412,7 @@ export async function translateSubtitlesBatch(
   // 2. Try server-side Vercel/Express /api/translate proxy (only unique lines sent)
   const srvSig = createCombinedAbortSignal(18000, signal);
   try {
-    const srvResp = await fetch('/api/translate', {
+    const srvResp = await fetch(resolveCloudApiUrl('/api/translate'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -3736,7 +3737,7 @@ export async function synthesizeCaptionToAudioClip(
   const onParentAbort = () => reqCtrl.abort();
   signal?.addEventListener('abort', onParentAbort, { once: true });
   try {
-    const resp = await fetch('/api/tts', {
+    const resp = await fetch(resolveCloudApiUrl('/api/tts'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({

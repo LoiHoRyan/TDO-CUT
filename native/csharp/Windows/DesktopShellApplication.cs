@@ -1,0 +1,634 @@
+using System;
+using System.Diagnostics;
+using System.IO;
+using System.IO.Pipes;
+using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Interop;
+using System.Windows.Media;
+using System.Windows.Media.Animation;
+using System.Windows.Media.Imaging;
+using System.Windows.Shell;
+using Microsoft.Web.WebView2.Core;
+using Microsoft.Web.WebView2.Wpf;
+
+namespace TdoCut.DesktopHost.Windows;
+
+internal static class DesktopShellApplication
+{
+    public static int Run(string? explicitUrl = null, string? initialDeepLinkToken = null)
+    {
+        var app = new Application
+        {
+            ShutdownMode = ShutdownMode.OnExplicitShutdown,
+        };
+
+        var paths = DesktopPersistenceBridge.EnsurePersistentDirectories();
+        DesktopPersistenceBridge.RegisterWindowsUrlProtocol();
+
+        var splash = new SplashWindow();
+        splash.Show();
+
+        var mainWindow = new MainDesktopWindow(paths, explicitUrl, initialDeepLinkToken, splash);
+        app.MainWindow = mainWindow;
+        mainWindow.Closed += (_, _) => app.Shutdown();
+
+        _ = mainWindow.InitializeAndShowAsync();
+        return app.Run();
+    }
+
+    internal static ImageSource? LoadEmbeddedLogoImage()
+    {
+        try
+        {
+            var asm = Assembly.GetExecutingAssembly();
+            using var stream = asm.GetManifestResourceStream("TDOCUT.logo.png");
+            if (stream is null) return null;
+            var bmp = new BitmapImage();
+            bmp.BeginInit();
+            bmp.CacheOption = BitmapCacheOption.OnLoad;
+            bmp.StreamSource = stream;
+            bmp.EndInit();
+            bmp.Freeze();
+            return bmp;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    internal static ImageSource? LoadAppIconImage()
+    {
+        try
+        {
+            var iconPath = Path.Combine(AppContext.BaseDirectory, "favicon.ico");
+            if (!File.Exists(iconPath))
+            {
+                iconPath = Path.Combine(AppContext.BaseDirectory, "app.ico");
+            }
+            if (File.Exists(iconPath))
+            {
+                var uri = new Uri(iconPath, UriKind.Absolute);
+                var decoder = BitmapDecoder.Create(
+                    uri,
+                    BitmapCreateOptions.PreservePixelFormat,
+                    BitmapCacheOption.OnLoad
+                );
+                if (decoder.Frames.Count > 0)
+                {
+                    var frame = decoder.Frames[^1];
+                    frame.Freeze();
+                    return frame;
+                }
+            }
+        }
+        catch
+        {
+            // Fall back to embedded logo PNG
+        }
+        return LoadEmbeddedLogoImage();
+    }
+}
+
+internal sealed class SplashWindow : Window
+{
+    private readonly Border _progressFill;
+
+    public SplashWindow()
+    {
+        Title = "TDOCUT Studio";
+        Width = 420;
+        Height = 280;
+        WindowStyle = WindowStyle.None;
+        AllowsTransparency = true;
+        Background = Brushes.Transparent;
+        ResizeMode = ResizeMode.NoResize;
+        WindowStartupLocation = WindowStartupLocation.CenterScreen;
+        Topmost = true;
+        ShowInTaskbar = true;
+        Icon = DesktopShellApplication.LoadAppIconImage();
+
+        var rootBorder = new Border
+        {
+            CornerRadius = new CornerRadius(18),
+            Background = new SolidColorBrush(Color.FromRgb(12, 14, 20)),
+            BorderBrush = new SolidColorBrush(Color.FromRgb(38, 44, 60)),
+            BorderThickness = new Thickness(1),
+            Padding = new Thickness(28),
+        };
+
+        var stack = new StackPanel
+        {
+            VerticalAlignment = VerticalAlignment.Center,
+            HorizontalAlignment = HorizontalAlignment.Center,
+        };
+
+        var logoCard = new Border
+        {
+            Width = 76,
+            Height = 76,
+            CornerRadius = new CornerRadius(18),
+            Background = Brushes.White,
+            Padding = new Thickness(6),
+            HorizontalAlignment = HorizontalAlignment.Center,
+            Margin = new Thickness(0, 0, 0, 16),
+        };
+        var logoImg = new Image
+        {
+            Source = DesktopShellApplication.LoadEmbeddedLogoImage(),
+            Stretch = Stretch.Uniform,
+        };
+        RenderOptions.SetBitmapScalingMode(logoImg, BitmapScalingMode.HighQuality);
+        logoCard.Child = logoImg;
+        stack.Children.Add(logoCard);
+
+        stack.Children.Add(new TextBlock
+        {
+            Text = "TDOCUT",
+            FontFamily = new FontFamily("Segoe UI"),
+            FontSize = 24,
+            FontWeight = FontWeights.ExtraBold,
+            Foreground = Brushes.White,
+            HorizontalAlignment = HorizontalAlignment.Center,
+        });
+
+        stack.Children.Add(new TextBlock
+        {
+            Text = "Multi-Track Desktop Studio · 1.0.0",
+            FontFamily = new FontFamily("Segoe UI"),
+            FontSize = 12,
+            Foreground = new SolidColorBrush(Color.FromRgb(161, 161, 170)),
+            HorizontalAlignment = HorizontalAlignment.Center,
+            Margin = new Thickness(0, 4, 0, 20),
+        });
+
+        var progressTrack = new Border
+        {
+            Width = 220,
+            Height = 4,
+            CornerRadius = new CornerRadius(2),
+            Background = new SolidColorBrush(Color.FromRgb(28, 32, 44)),
+            ClipToBounds = true,
+            HorizontalAlignment = HorizontalAlignment.Center,
+        };
+
+        _progressFill = new Border
+        {
+            Width = 90,
+            Height = 4,
+            CornerRadius = new CornerRadius(2),
+            Background = new SolidColorBrush(Color.FromRgb(0, 202, 224)),
+            HorizontalAlignment = HorizontalAlignment.Left,
+            RenderTransform = new TranslateTransform(-90, 0),
+        };
+        progressTrack.Child = _progressFill;
+        stack.Children.Add(progressTrack);
+
+        rootBorder.Child = stack;
+        Content = rootBorder;
+
+        Loaded += (_, _) =>
+        {
+            var anim = new DoubleAnimation(-90, 220, TimeSpan.FromSeconds(1.15))
+            {
+                RepeatBehavior = RepeatBehavior.Forever,
+                EasingFunction = new SineEase { EasingMode = EasingMode.EaseInOut },
+            };
+            if (_progressFill.RenderTransform is TranslateTransform tt)
+            {
+                tt.BeginAnimation(TranslateTransform.XProperty, anim);
+            }
+        };
+    }
+}
+
+internal sealed class MainDesktopWindow : Window
+{
+    private readonly DesktopStoragePaths _paths;
+    private readonly string? _explicitUrl;
+    private readonly SplashWindow _splash;
+    private readonly WebView2 _webView;
+    private readonly CancellationTokenSource _pipeCts = new();
+    private Process? _ownedServerProcess;
+    private string? _pendingToken;
+    private bool _splashDismissed;
+
+    public MainDesktopWindow(
+        DesktopStoragePaths paths,
+        string? explicitUrl,
+        string? initialDeepLinkToken,
+        SplashWindow splash)
+    {
+        _paths = paths;
+        _explicitUrl = explicitUrl;
+        _pendingToken = initialDeepLinkToken;
+        _splash = splash;
+
+        Title = "TDOCUT";
+        Width = 1440;
+        Height = 900;
+        MinWidth = 980;
+        MinHeight = 640;
+        WindowStyle = WindowStyle.None;
+        ResizeMode = ResizeMode.CanResize;
+        WindowStartupLocation = WindowStartupLocation.CenterScreen;
+        Background = new SolidColorBrush(Color.FromRgb(13, 14, 18));
+        Icon = DesktopShellApplication.LoadAppIconImage();
+
+        WindowChrome.SetWindowChrome(this, new WindowChrome
+        {
+            CaptionHeight = 0,
+            ResizeBorderThickness = new Thickness(6),
+            GlassFrameThickness = new Thickness(0),
+            CornerRadius = new CornerRadius(8),
+            UseAeroCaptionButtons = false,
+        });
+
+        _webView = new WebView2
+        {
+            DefaultBackgroundColor = System.Drawing.Color.FromArgb(255, 13, 14, 18),
+        };
+        Content = _webView;
+
+        SourceInitialized += OnWindowSourceInitialized;
+        StateChanged += (_, _) => NotifyWindowStateToWeb();
+        Closing += OnWindowClosing;
+    }
+
+    private void OnWindowSourceInitialized(object? sender, EventArgs e)
+    {
+        if (PresentationSource.FromVisual(this) is HwndSource source)
+        {
+            source.AddHook(WndProc);
+        }
+    }
+
+    private void OnWindowClosing(object? sender, System.ComponentModel.CancelEventArgs e)
+    {
+        _pipeCts.Cancel();
+        try
+        {
+            if (_ownedServerProcess is not null && !_ownedServerProcess.HasExited)
+            {
+                _ownedServerProcess.Kill(entireProcessTree: true);
+            }
+        }
+        catch
+        {
+            // Ignore cleanup errors on exit
+        }
+    }
+
+    public async Task InitializeAndShowAsync()
+    {
+        try
+        {
+            var startup = await Task.Run(() =>
+                DesktopPersistenceBridge.EnsureDesktopBackendRunning(_explicitUrl, _paths)
+            );
+            _ownedServerProcess = startup.OwnedServerProcess;
+
+            var envOptions = new CoreWebView2EnvironmentOptions(
+                "--enable-features=SharedArrayBuffer,WebCodecs --ignore-gpu-blocklist --enable-gpu-rasterization --enable-zero-copy --autoplay-policy=no-user-gesture-required"
+            );
+            var env = await CoreWebView2Environment.CreateAsync(
+                browserExecutableFolder: null,
+                userDataFolder: _paths.WebView2UserDataFolder,
+                options: envOptions
+            );
+
+            await _webView.EnsureCoreWebView2Async(env);
+            var core = _webView.CoreWebView2;
+
+            core.Settings.AreDefaultContextMenusEnabled = false;
+            core.Settings.AreBrowserAcceleratorKeysEnabled = false;
+            core.Settings.IsZoomControlEnabled = false;
+            core.Settings.IsStatusBarEnabled = false;
+            core.Settings.AreDevToolsEnabled = false;
+            core.Settings.AreDefaultScriptDialogsEnabled = true;
+
+            await core.AddScriptToExecuteOnDocumentCreatedAsync(
+                "window.__TDOCUT_DESKTOP__ = true; window.__TDOCUT_API_ORIGIN__ = 'https://tdocut.vercel.app';"
+            );
+
+            core.WebMessageReceived += OnWebMessageReceived;
+            core.NewWindowRequested += OnNewWindowRequested;
+            core.ProcessFailed += OnWebViewProcessFailed;
+            core.NavigationCompleted += OnNavigationCompleted;
+
+            StartDeepLinkNamedPipeListener();
+
+            // Safety fallback: reveal window even if external assets stall
+            _ = Task.Delay(5000).ContinueWith(_ => Dispatcher.Invoke(DismissSplashAndShowMain));
+
+            _webView.Source = new Uri(startup.Url, UriKind.Absolute);
+        }
+        catch (Exception ex)
+        {
+            DismissSplashAndShowMain();
+            MessageBox.Show(
+                $"TDOCUT Desktop failed to initialize WebView2:\n{ex.Message}",
+                "TDOCUT Studio",
+                MessageBoxButton.OK,
+                MessageBoxImage.Error
+            );
+            Application.Current?.Shutdown(1);
+        }
+    }
+
+    private void OnNavigationCompleted(object? sender, CoreWebView2NavigationCompletedEventArgs e)
+    {
+        DismissSplashAndShowMain();
+        NotifyWindowStateToWeb();
+
+        if (!string.IsNullOrWhiteSpace(_pendingToken))
+        {
+            var token = _pendingToken;
+            _pendingToken = null;
+            InjectAuthTokenIntoWebView(token);
+        }
+    }
+
+    private void DismissSplashAndShowMain()
+    {
+        if (_splashDismissed) return;
+        _splashDismissed = true;
+        try
+        {
+            if (!IsVisible) Show();
+            Activate();
+            _splash.Close();
+        }
+        catch
+        {
+            // Ignore splash close error
+        }
+    }
+
+    private void OnWebViewProcessFailed(object? sender, CoreWebView2ProcessFailedEventArgs e)
+    {
+        if (e.ProcessFailedKind == CoreWebView2ProcessFailedKind.BrowserProcessExited)
+        {
+            return;
+        }
+        Dispatcher.InvokeAsync(() =>
+        {
+            try
+            {
+                _webView.Reload();
+            }
+            catch
+            {
+                // Ignore reload error
+            }
+        });
+    }
+
+    private void OnNewWindowRequested(object? sender, CoreWebView2NewWindowRequestedEventArgs e)
+    {
+        if (!string.IsNullOrWhiteSpace(e.Uri) &&
+            Uri.TryCreate(e.Uri, UriKind.Absolute, out var target) &&
+            (target.Scheme == Uri.UriSchemeHttps || target.Scheme == Uri.UriSchemeHttp))
+        {
+            var isLoopback = target.Host.Equals("127.0.0.1", StringComparison.OrdinalIgnoreCase) ||
+                             target.Host.Equals("localhost", StringComparison.OrdinalIgnoreCase);
+            if (!isLoopback)
+            {
+                e.Handled = true;
+                OpenExternalUrl(target.AbsoluteUri);
+            }
+        }
+    }
+
+    private void OnWebMessageReceived(object? sender, CoreWebView2WebMessageReceivedEventArgs e)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(e.WebMessageAsJson);
+            if (!doc.RootElement.TryGetProperty("type", out var typeProp)) return;
+            var msgType = typeProp.GetString();
+
+            switch (msgType)
+            {
+                case "window-minimize":
+                    WindowState = WindowState.Minimized;
+                    break;
+
+                case "window-maximize":
+                    WindowState = WindowState == WindowState.Maximized
+                        ? WindowState.Normal
+                        : WindowState.Maximized;
+                    NotifyWindowStateToWeb();
+                    break;
+
+                case "window-close":
+                    Close();
+                    break;
+
+                case "start-drag":
+                    if (Mouse.LeftButton == MouseButtonState.Pressed)
+                    {
+                        try
+                        {
+                            DragMove();
+                        }
+                        catch
+                        {
+                            // Ignore transient drag errors
+                        }
+                    }
+                    break;
+
+                case "open-external-url":
+                    if (doc.RootElement.TryGetProperty("url", out var urlProp))
+                    {
+                        OpenExternalUrl(urlProp.GetString());
+                    }
+                    break;
+
+                case "save-auth-token":
+                    if (doc.RootElement.TryGetProperty("token", out var tokProp))
+                    {
+                        var tok = tokProp.GetString() ?? string.Empty;
+                        _ = DesktopPersistenceBridge.SaveAuthSessionTokenAsync(tok, "web", _paths);
+                    }
+                    break;
+
+                case "clear-auth-token":
+                    _ = DesktopPersistenceBridge.SaveAuthSessionTokenAsync(string.Empty, "signout", _paths);
+                    break;
+            }
+        }
+        catch
+        {
+            // Ignore malformed IPC messages
+        }
+    }
+
+    private void NotifyWindowStateToWeb()
+    {
+        try
+        {
+            _webView.CoreWebView2?.PostWebMessageAsJson(
+                JsonSerializer.Serialize(new
+                {
+                    type = "window-state",
+                    maximized = WindowState == WindowState.Maximized,
+                })
+            );
+        }
+        catch
+        {
+            // Ignore if WebView2 is not ready yet
+        }
+    }
+
+    private void InjectAuthTokenIntoWebView(string token)
+    {
+        if (string.IsNullOrWhiteSpace(token)) return;
+        Dispatcher.InvokeAsync(() =>
+        {
+            try
+            {
+                if (WindowState == WindowState.Minimized)
+                {
+                    WindowState = WindowState.Normal;
+                }
+                Show();
+                Activate();
+                _webView.CoreWebView2?.PostWebMessageAsJson(
+                    JsonSerializer.Serialize(new
+                    {
+                        type = "auth-token",
+                        token = token.Trim(),
+                    })
+                );
+            }
+            catch
+            {
+                // Ignore if WebView2 unavailable
+            }
+        });
+    }
+
+    private void StartDeepLinkNamedPipeListener()
+    {
+        _ = Task.Run(async () =>
+        {
+            while (!_pipeCts.IsCancellationRequested)
+            {
+                try
+                {
+                    using var server = new NamedPipeServerStream(
+                        DesktopPersistenceBridge.DesktopIpcPipeName,
+                        PipeDirection.In,
+                        1,
+                        PipeTransmissionMode.Byte,
+                        PipeOptions.Asynchronous
+                    );
+                    await server.WaitForConnectionAsync(_pipeCts.Token);
+                    using var ms = new MemoryStream();
+                    await server.CopyToAsync(ms, _pipeCts.Token);
+                    var raw = Encoding.UTF8.GetString(ms.ToArray());
+                    using var doc = JsonDocument.Parse(raw);
+                    if (doc.RootElement.TryGetProperty("token", out var tokProp))
+                    {
+                        var tok = tokProp.GetString();
+                        if (!string.IsNullOrWhiteSpace(tok))
+                        {
+                            InjectAuthTokenIntoWebView(tok);
+                        }
+                    }
+                }
+                catch (OperationCanceledException)
+                {
+                    break;
+                }
+                catch
+                {
+                    await Task.Delay(250, _pipeCts.Token).ConfigureAwait(false);
+                }
+            }
+        }, _pipeCts.Token);
+    }
+
+    private static void OpenExternalUrl(string? url)
+    {
+        if (string.IsNullOrWhiteSpace(url)) return;
+        if (!Uri.TryCreate(url.Trim(), UriKind.Absolute, out var uri)) return;
+        if (uri.Scheme != Uri.UriSchemeHttps && uri.Scheme != Uri.UriSchemeHttp) return;
+        Process.Start(new ProcessStartInfo(uri.AbsoluteUri) { UseShellExecute = true });
+    }
+
+    // Keep Maximized Frameless Window within Windows WorkArea (never covers Taskbar)
+    private IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
+    {
+        const int WM_GETMINMAXINFO = 0x0024;
+        if (msg == WM_GETMINMAXINFO)
+        {
+            WmGetMinMaxInfo(hwnd, lParam);
+            handled = true;
+        }
+        return IntPtr.Zero;
+    }
+
+    private static void WmGetMinMaxInfo(IntPtr hwnd, IntPtr lParam)
+    {
+        var mmi = Marshal.PtrToStructure<MINMAXINFO>(lParam);
+        const int MONITOR_DEFAULTTONEAREST = 0x00000002;
+        var monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        if (monitor != IntPtr.Zero)
+        {
+            var monitorInfo = new MONITORINFO { cbSize = Marshal.SizeOf<MONITORINFO>() };
+            if (GetMonitorInfo(monitor, ref monitorInfo))
+            {
+                var rcWork = monitorInfo.rcWork;
+                var rcMonitor = monitorInfo.rcMonitor;
+                mmi.ptMaxPosition.x = Math.Abs(rcWork.left - rcMonitor.left);
+                mmi.ptMaxPosition.y = Math.Abs(rcWork.top - rcMonitor.top);
+                mmi.ptMaxSize.x = Math.Abs(rcWork.right - rcWork.left);
+                mmi.ptMaxSize.y = Math.Abs(rcWork.bottom - rcWork.top);
+            }
+        }
+        Marshal.StructureToPtr(mmi, lParam, true);
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct POINT { public int x; public int y; }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MINMAXINFO
+    {
+        public POINT ptReserved;
+        public POINT ptMaxSize;
+        public POINT ptMaxPosition;
+        public POINT ptMinTrackSize;
+        public POINT ptMaxTrackSize;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct RECT { public int left; public int top; public int right; public int bottom; }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MONITORINFO
+    {
+        public int cbSize;
+        public RECT rcMonitor;
+        public RECT rcWork;
+        public int dwFlags;
+    }
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr MonitorFromWindow(IntPtr hwnd, int flags);
+
+    [DllImport("user32.dll", CharSet = CharSet.Auto)]
+    private static extern bool GetMonitorInfo(IntPtr hMonitor, ref MONITORINFO lpmi);
+}

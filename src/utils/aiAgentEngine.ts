@@ -29,6 +29,7 @@ import {
   runGeminiLiveWithCascade,
   discoverLiveBidiModels,
 } from './geminiLiveClient';
+import { resolveCloudApiUrl } from '../lib/apiBase';
 
 export { GEMINI_LIVE_MODELS, isGeminiLiveModel, runGeminiLiveWithCascade, discoverLiveBidiModels };
 
@@ -3353,7 +3354,7 @@ export async function testAiProviderConnection(
     // 3. Server-side proxy rescue when browser direct connection to Google stalls/times out
     if (typeof window !== 'undefined') {
       try {
-        const proxyResp = await fetch('/api/ai-proxy', {
+        const proxyResp = await fetch(resolveCloudApiUrl('/api/ai-proxy'), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -3409,7 +3410,7 @@ export async function testAiProviderConnection(
 
   if (shouldUseProxy) {
     try {
-      const proxyResp = await fetch('/api/ai-proxy', {
+      const proxyResp = await fetch(resolveCloudApiUrl('/api/ai-proxy'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -4024,7 +4025,7 @@ Exact tool schemas:
       // 5. Server-side edge proxy rescue when browser direct call stalls or times out
       if (typeof window !== 'undefined') {
         try {
-          const proxyResp = await fetch('/api/ai-proxy', {
+          const proxyResp = await fetch(resolveCloudApiUrl('/api/ai-proxy'), {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
@@ -4077,7 +4078,7 @@ Exact tool schemas:
       let proxyResp: Response | null = null;
       let pj: any = null;
       try {
-        proxyResp = await fetch('/api/ai-proxy', {
+        proxyResp = await fetch(resolveCloudApiUrl('/api/ai-proxy'), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -4266,7 +4267,7 @@ async function translateViaConnectedLlm(
         /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\]|0\.0\.0\.0)/i.test((baseForProxy || '').trim());
       if (!isLocalLoopback) {
         try {
-          const proxyResp = await fetch('/api/ai-proxy', {
+          const proxyResp = await fetch(resolveCloudApiUrl('/api/ai-proxy'), {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
@@ -4631,7 +4632,7 @@ export async function generateAiImage(options: {
 
     if (typeof window !== 'undefined') {
       try {
-        const resp = await fetch('/api/ai-proxy', {
+        const resp = await fetch(resolveCloudApiUrl('/api/ai-proxy'), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({

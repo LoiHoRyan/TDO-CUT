@@ -12,6 +12,22 @@
     letter-spacing: -0.011em;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
+    user-select: none;
+    -webkit-user-select: none;
+  }
+  input,
+  textarea,
+  select,
+  [contenteditable="true"],
+  .selectable-text {
+    user-select: text !important;
+    -webkit-user-select: text !important;
+  }
+  img,
+  svg,
+  a {
+    -webkit-user-drag: none;
+    user-drag: none;
   }
   code, pre, .font-mono {
     font-family: var(--font-mono);
@@ -48,20 +64,20 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* Subtle studio scrollbars (Dark default) */
+/* Subtle ultra-slim studio scrollbars (Dark default) */
 ::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
+  width: 5px;
+  height: 5px;
 }
 ::-webkit-scrollbar-track {
-  background: #12151C;
+  background: #0F1117;
 }
 ::-webkit-scrollbar-thumb {
-  background: #2A3040;
-  border-radius: 3px;
+  background: #2B3142;
+  border-radius: 9999px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: #3B445B;
+  background: #3E4760;
 }
 
 /* Light Studio Mode (TDOCUT Daylight Workstation) */

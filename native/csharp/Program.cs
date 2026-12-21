@@ -1,33 +1,86 @@
 using System.Globalization;
+using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
 using System.Xml.Linq;
 using TdoCut.DesktopHost;
 
-if (args.Length == 0 || args[0] == "--help")
+internal static class Program
 {
-    Console.WriteLine("TDO CUT Native C# Host Bridge CLI");
-    Console.WriteLine("Usage:");
-    Console.WriteLine("  TdoCutHost --validate <project.json>");
-    Console.WriteLine("  TdoCutHost --ffmpeg-dry <project.json> <outputDir>");
-    Console.WriteLine("  TdoCutHost --export-edl <project.json> <fps>");
-    Console.WriteLine("  TdoCutHost --export-fcpxml <project.json> [fps]");
-    Console.WriteLine("  TdoCutHost --inspect [project.json]");
-    Console.WriteLine("  TdoCutHost --chapters <project.json>");
-    Console.WriteLine("  TdoCutHost --diff <before.json> <after.json>");
-    Console.WriteLine("  TdoCutHost --balance-captions \"<sentence>\"");
-    Console.WriteLine("  TdoCutHost --ffprobe <media.mp4>");
-    Console.WriteLine("  TdoCutHost --desktop-paths");
-    Console.WriteLine("  TdoCutHost --register-protocol [exePath]");
-    Console.WriteLine("  TdoCutHost --handle-uri <tdocut://...>");
-    Console.WriteLine("  TdoCutHost --launch [url]");
-    Console.WriteLine("  TdoCutHost --self-test");
-    Console.WriteLine("  TdoCutHost --probe-native");
-    return 0;
-}
+    [DllImport("kernel32.dll")]
+    private static extern bool AttachConsole(int dwProcessId);
 
-switch (args[0])
+    [STAThread]
+    public static int Main(string[] args)
+    {
+        if (args.Length == 0 ||
+            string.Equals(args[0], "--launch", StringComparison.OrdinalIgnoreCase) ||
+            args[0].StartsWith("tdocut://", StringComparison.OrdinalIgnoreCase))
+        {
+#if TDOCUT_WINDOWS_SHELL
+            string? explicitUrl = null;
+            string? deepLinkToken = null;
+            if (args.Length >= 1 && args[0].StartsWith("tdocut://", StringComparison.OrdinalIgnoreCase))
+            {
+                var payload = DesktopPersistenceBridge.ParseDeepLinkUri(args[0]);
+                if (payload.IsValid && !string.IsNullOrWhiteSpace(payload.Token))
+                {
+                    deepLinkToken = payload.Token;
+                    DesktopPersistenceBridge.HandleProtocolUriAsync(args[0]).GetAwaiter().GetResult();
+                    if (DesktopPersistenceBridge.TryNotifyRunningDesktopInstanceAsync(payload.Token).GetAwaiter().GetResult())
+                    {
+                        return 0;
+                    }
+                }
+            }
+            else if (args.Length >= 2 && !string.IsNullOrWhiteSpace(args[1]))
+            {
+                explicitUrl = args[1];
+            }
+            return TdoCut.DesktopHost.Windows.DesktopShellApplication.Run(explicitUrl, deepLinkToken);
+#else
+            var paths = DesktopPersistenceBridge.EnsurePersistentDirectories();
+            var targetUrl = args.Length >= 2 && !string.IsNullOrWhiteSpace(args[1])
+                ? args[1]
+                : "https://tdocut.vercel.app/?desktop=1";
+            return DesktopPersistenceBridge.LaunchDesktopWebViewShell(targetUrl, paths) ? 0 : 1;
+#endif
+        }
+
+        if (OperatingSystem.IsWindows() && !Console.IsOutputRedirected)
+        {
+            AttachConsole(-1);
+        }
+
+        return RunCliCommandAsync(args).GetAwaiter().GetResult();
+    }
+
+    private static async Task<int> RunCliCommandAsync(string[] args)
+    {
+        if (args[0] == "--help")
+        {
+            Console.WriteLine("TDOCUT Native C# Host Bridge CLI");
+            Console.WriteLine("Usage:");
+            Console.WriteLine("  TdoCutHost --validate <project.json>");
+            Console.WriteLine("  TdoCutHost --ffmpeg-dry <project.json> <outputDir>");
+            Console.WriteLine("  TdoCutHost --export-edl <project.json> <fps>");
+            Console.WriteLine("  TdoCutHost --export-fcpxml <project.json> [fps]");
+            Console.WriteLine("  TdoCutHost --inspect [project.json]");
+            Console.WriteLine("  TdoCutHost --chapters <project.json>");
+            Console.WriteLine("  TdoCutHost --diff <before.json> <after.json>");
+            Console.WriteLine("  TdoCutHost --balance-captions \"<sentence>\"");
+            Console.WriteLine("  TdoCutHost --ffprobe <media.mp4>");
+            Console.WriteLine("  TdoCutHost --desktop-paths");
+            Console.WriteLine("  TdoCutHost --register-protocol [exePath]");
+            Console.WriteLine("  TdoCutHost --handle-uri <tdocut://...>");
+            Console.WriteLine("  TdoCutHost --launch [url]");
+            Console.WriteLine("  TdoCutHost --self-test");
+            Console.WriteLine("  TdoCutHost --probe-native");
+            return 0;
+        }
+
+        switch (args[0])
 {
     case "--validate":
     {
@@ -697,6 +750,7 @@ switch (args[0])
             Console.Error.WriteLine("Usage: TdoCutHost --handle-uri <tdocut://...>");
             return 2;
         }
+        var payload = DesktopPersistenceBridge.ParseDeepLinkUri(args[1]);
         var handled = await DesktopPersistenceBridge.HandleProtocolUriAsync(args[1]);
         if (!handled)
         {
@@ -704,34 +758,17 @@ switch (args[0])
             return 1;
         }
         Console.WriteLine("Handled tdocut:// protocol callback.");
-        return 0;
-    }
-
-    case "--launch":
-    {
-        var paths = DesktopPersistenceBridge.EnsurePersistentDirectories();
-        DesktopPersistenceBridge.RegisterWindowsUrlProtocol();
-        var targetUrl = args.Length >= 2 && !string.IsNullOrWhiteSpace(args[1])
-            ? args[1]
-            : "https://tdocut.vercel.app/?desktop_auth=1";
-        if (args.Length < 2 && File.Exists(paths.RuntimePortFile))
+#if TDOCUT_WINDOWS_SHELL
+        if (!string.IsNullOrWhiteSpace(payload.Token))
         {
-            try
+            var notifiedExisting = await DesktopPersistenceBridge.TryNotifyRunningDesktopInstanceAsync(payload.Token);
+            if (!notifiedExisting && !Console.IsOutputRedirected)
             {
-                using var doc = JsonDocument.Parse(File.ReadAllText(paths.RuntimePortFile));
-                if (doc.RootElement.TryGetProperty("url", out var urlProp) &&
-                    !string.IsNullOrWhiteSpace(urlProp.GetString()))
-                {
-                    targetUrl = urlProp.GetString()!;
-                }
-            }
-            catch
-            {
-                // Fall back to default URL
+                return TdoCut.DesktopHost.Windows.DesktopShellApplication.Run(null, payload.Token);
             }
         }
-        var launched = DesktopPersistenceBridge.LaunchDesktopWebViewShell(targetUrl, paths);
-        return launched ? 0 : 1;
+#endif
+        return 0;
     }
 
     case "--probe-native":
@@ -751,4 +788,6 @@ switch (args[0])
     default:
         Console.Error.WriteLine($"Unknown option: {args[0]}");
         return 2;
+        }
+    }
 }

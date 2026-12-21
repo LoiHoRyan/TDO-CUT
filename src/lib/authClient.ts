@@ -5,6 +5,12 @@
 
 import { createAuthClient } from 'better-auth/react';
 import { emailOTPClient } from 'better-auth/client/plugins';
+import {
+  isDesktopAppShell,
+  sendDesktopHostCommand,
+  shouldRouteCloudApisToVercel,
+  TDOCUT_CLOUD_ORIGIN,
+} from './apiBase';
 
 const AUTH_BEARER_STORAGE_KEY = 'tdocut_auth_bearer_token_v1';
 
@@ -24,6 +30,9 @@ export function setStoredAuthBearerToken(token?: string | null): void {
     const clean = (token || '').trim();
     if (clean) {
       localStorage.setItem(AUTH_BEARER_STORAGE_KEY, clean);
+      if (isDesktopAppShell()) {
+        sendDesktopHostCommand('save-auth-token', { token: clean });
+      }
     } else {
       localStorage.removeItem(AUTH_BEARER_STORAGE_KEY);
     }
@@ -34,6 +43,9 @@ export function setStoredAuthBearerToken(token?: string | null): void {
 
 export function clearStoredAuthBearerToken(): void {
   setStoredAuthBearerToken('');
+  if (isDesktopAppShell()) {
+    sendDesktopHostCommand('clear-auth-token');
+  }
 }
 
 const DESKTOP_AUTH_PENDING_KEY = 'tdocut_desktop_auth_pending_v1';
@@ -42,7 +54,11 @@ export function isDesktopAuthFlowRequested(): boolean {
   try {
     if (typeof window === 'undefined') return false;
     const params = new URLSearchParams(window.location.search || '');
-    if (params.get('desktop_auth') === '1' || params.get('desktop_auth_callback') === '1') {
+    if (
+      params.get('desktop') === '1' ||
+      params.get('desktop_auth') === '1' ||
+      params.get('desktop_auth_callback') === '1'
+    ) {
       return true;
     }
     return window.localStorage?.getItem(DESKTOP_AUTH_PENDING_KEY) === '1';
@@ -88,6 +104,9 @@ export function buildDesktopDeepLinkUrl(token: string): string {
 
 function resolveClientBaseUrl(): string {
   if (typeof window !== 'undefined' && window.location?.origin) {
+    if (shouldRouteCloudApisToVercel()) {
+      return TDOCUT_CLOUD_ORIGIN;
+    }
     return window.location.origin;
   }
   return 'http://localhost:3000';

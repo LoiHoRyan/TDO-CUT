@@ -64,7 +64,7 @@ export function resolveBetterAuthBaseUrl(requestOrigin?: string): string {
   return `http://localhost:${port}`;
 }
 
-export function resolveTrustedOrigins(): string[] {
+export function resolveTrustedOrigins(requestOrigin?: string): string[] {
   const set = new Set<string>([
     'http://localhost:3000',
     'http://localhost:5173',
@@ -72,7 +72,20 @@ export function resolveTrustedOrigins(): string[] {
     'http://127.0.0.1:5173',
     'https://tdocut.vercel.app',
     'https://tdo-cut.vercel.app',
+    'tdocut://auth',
   ]);
+
+  if (requestOrigin) {
+    try {
+      const parsed = new URL(requestOrigin);
+      const host = parsed.hostname.toLowerCase();
+      if (host === '127.0.0.1' || host === 'localhost' || parsed.protocol === 'app:') {
+        set.add(parsed.origin);
+      }
+    } catch {
+      // Ignore malformed origin
+    }
+  }
 
   const dynamicCandidates = [
     process.env.BETTER_AUTH_URL,
@@ -116,7 +129,10 @@ function createAuthOptions(requestOrigin?: string) {
     baseURL,
     secret: resolveBetterAuthSecret(),
     database: pool,
-    trustedOrigins: resolveTrustedOrigins(),
+    trustedOrigins: async (request?: Request) => {
+      const origin = request?.headers?.get?.('origin') || requestOrigin;
+      return resolveTrustedOrigins(origin);
+    },
     ...(googleClientId && googleClientSecret
       ? {
           socialProviders: {

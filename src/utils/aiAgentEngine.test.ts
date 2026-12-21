@@ -871,3 +871,104 @@ test('set_adjustments maps temperature/sharpness -> warmth/sharpen and set_backg
   assert.equal(greenClip.removeBg, true);
   assert.equal(greenClip.autoCutout, false);
 });
+
+test('multi-cut "cắt làm 3 đoạn" + sequential "cắt nữa" + same-clipId batch splits produce exact segments', () => {
+  const baseline = [
+    createDefaultClip({ id: 'v1', name: 'Main.mp4', trackIndex: 0, startTime: 0, duration: 9 }),
+  ];
+
+  // 1. "cắt làm 3 đoạn" -> 2 split_clip calls -> 3 segments on Track 0
+  const threePartsPlan = planTimelineEditsOffline('Cắt làm 3 đoạn', baseline, 0);
+  assert.equal(threePartsPlan.toolCalls.filter((t) => t.tool === 'split_clip').length, 2);
+  const afterThree = executeAgentToolPlan(baseline, [], threePartsPlan.toolCalls, threePartsPlan.replyText, 'Local');
+  const track0AfterThree = afterThree.proposedClips.filter((c) => c.trackIndex === 0);
+  assert.equal(track0AfterThree.length, 3);
+  assert.equal(Number(track0AfterThree[0].duration.toFixed(1)), 3);
+  assert.equal(Number(track0AfterThree[1].duration.toFixed(1)), 3);
+  assert.equal(Number(track0AfterThree[2].duration.toFixed(1)), 3);
+
+  // 2. Follow-up "cắt nữa" (even when playhead sits at 0 or on a seam 3.0s) -> splits into 4 segments
+  const morePlan = planTimelineEditsOffline('Cắt nữa', afterThree.proposedClips, 3.0);
+  assert.equal(morePlan.toolCalls.filter((t) => t.tool === 'split_clip').length, 1);
+  const afterMore = executeAgentToolPlan(afterThree.proposedClips, [], morePlan.toolCalls, morePlan.replyText, 'Local');
+  assert.equal(afterMore.proposedClips.filter((c) => c.trackIndex === 0).length, 4);
+
+  // 3. Batch executeAgentToolPlan with 2 split_clip calls referencing the same original clipId still cuts both points
+  const staleIdBatch = executeAgentToolPlan(
+    baseline,
+    [],
+    [
+      { tool: 'split_clip', args: { clipId: 'v1', timeSec: 3 } },
+      { tool: 'split_clip', args: { clipId: 'v1', timeSec: 6 } },
+    ],
+    'OK',
+    'Gemini'
+  );
+  assert.equal(staleIdBatch.proposedClips.filter((c) => c.trackIndex === 0).length, 3);
+});
+
+test('adding text never triggers unsolicited vivid filter, both locally and via Gemini guard', async () => {
+  const base = [
+    createDefaultClip({ id: 'v1', name: 'Main.mp4', trackIndex: 0, startTime: 0, duration: 10, filterPreset: 'none' }),
+  ];
+
+  for (const prompt of [
+    'Thêm text Xin chào',
+    'Thêm text màu trắng',
+    'Thêm chữ hiệu ứng đẹp',
+  ]) {
+    const plan = planTimelineEditsOffline(prompt, base, 2);
+    assert.ok(plan.toolCalls.some((t) => t.tool === 'add_text'), `Expected add_text for "${prompt}"`);
+    assert.ok(!plan.toolCalls.some((t) => t.tool === 'set_adjustments'), `Unexpected set_adjustments for "${prompt}"`);
+    assert.ok(!plan.toolCalls.some((t) => t.tool === 'add_keyframe'), `Unexpected add_keyframe for "${prompt}"`);
+    const exec = executeAgentToolPlan(base, [], plan.toolCalls, plan.replyText, 'Local');
+    const v1 = exec.proposedClips.find((c) => c.id === 'v1')!;
+    assert.equal(v1.filterPreset, 'none');
+  }
+
+  // Vague non-color command must NEVER silently slap vivid filter onto the video
+  const vaguePlan = planTimelineEditsOffline('Làm cho đẹp hơn đi', base, 0);
+  assert.equal(vaguePlan.toolCalls.length, 0);
+
+  // Cloud Gemini guard: strips unsolicited vivid set_adjustments when user only asked to add text,
+  // and keeps the valid add_text call instead of overwriting with fallback
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = (async () =>
+    new Response(
+      JSON.stringify({
+        candidates: [
+          {
+            content: {
+              parts: [
+                {
+                  text: JSON.stringify({
+                    replyText: 'Đã thêm chữ Xin chào.',
+                    toolCalls: [
+                      { tool: 'add_text', args: { text: 'Xin chào', startTime: 1, duration: 3 } },
+                      { tool: 'set_adjustments', args: { clipId: 'v1', filterPreset: 'vivid', saturation: 18 } },
+                    ],
+                  }),
+                },
+              ],
+            },
+          },
+        ],
+      }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } }
+    )) as typeof fetch;
+
+  try {
+    const cloudRes = await runAiDirectorAgent(
+      'Thêm text "Xin chào"',
+      base,
+      [],
+      { activeProvider: 'gemini', keys: { gemini: 'AQ.TestStrictKey' }, models: { gemini: 'gemini-3.1-flash-lite' } },
+      1
+    );
+    const v1Cloud = cloudRes.proposedClips.find((c) => c.id === 'v1')!;
+    assert.equal(v1Cloud.filterPreset, 'none');
+    assert.ok(cloudRes.proposedClips.some((c) => c.subtitleText === 'Xin chào'));
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});

@@ -567,16 +567,42 @@ export function executeTimelineToolCall(
   const args = call.args || {};
 
   if (call.tool === 'split_clip') {
-    const targetClip = resolveTargetClip(clips, args.clipId);
+    const requestedClipId = args.clipId ? String(args.clipId) : '';
+    const requestedClip = requestedClipId ? resolveTargetClip(clips, requestedClipId) : undefined;
+    const targetTrack =
+      typeof args.trackIndex === 'number'
+        ? Number(args.trackIndex)
+        : requestedClip?.trackIndex ?? 0;
+
     let timeSec = Number(args.timeSec ?? 0);
-    if ((!Number.isFinite(timeSec) || timeSec <= 0) && targetClip && targetClip.duration > 0.6) {
-      timeSec = Number((targetClip.startTime + targetClip.duration * 0.5).toFixed(2));
+    if ((!Number.isFinite(timeSec) || timeSec <= 0) && requestedClip && requestedClip.duration > 0.6) {
+      timeSec = Number((requestedClip.startTime + requestedClip.duration * 0.5).toFixed(2));
     }
     if (!Number.isFinite(timeSec) || timeSec <= 0) {
       return { clips, tacks, log: `split_clip skipped (invalid time ${timeSec})` };
     }
-    const targetClipId = args.clipId ? String(args.clipId) : targetClip?.id ?? null;
-    const splitRes = splitClipAtPlayhead(clips, timeSec, targetClipId);
+
+    const margin = 0.08;
+    const clipContainsTime = (c: TimelineClip | undefined) =>
+      Boolean(c && timeSec > c.startTime + margin && timeSec < c.startTime + c.duration - margin);
+
+    // If a prior split_clip in the same batch already cut requestedClipId, pick the segment currently spanning timeSec.
+    let effectiveClipId: string | null = null;
+    if (clipContainsTime(requestedClip)) {
+      effectiveClipId = requestedClip!.id;
+    } else {
+      const sameTrackMatch = clips.find(
+        (c) => !c.disabled && c.trackIndex === targetTrack && clipContainsTime(c)
+      );
+      const anyTrackMatch = sameTrackMatch || clips.find((c) => !c.disabled && clipContainsTime(c));
+      if (anyTrackMatch) {
+        effectiveClipId = anyTrackMatch.id;
+      } else if (requestedClipId) {
+        effectiveClipId = requestedClipId;
+      }
+    }
+
+    const splitRes = splitClipAtPlayhead(clips, timeSec, effectiveClipId);
     return {
       clips: splitRes.clips || clips,
       tacks,
@@ -950,6 +976,114 @@ function parseTimestampToken(raw: string): number {
   return Number.isFinite(num) ? num : 0;
 }
 
+function isExplicitTextOverlayCommand(prompt: string): boolean {
+  const lower = prompt.toLowerCase();
+  if (
+    lower.includes('thêm chữ') ||
+    lower.includes('viết chữ') ||
+    lower.includes('chèn chữ') ||
+    lower.includes('tạo chữ') ||
+    lower.includes('thêm text') ||
+    lower.includes('viết text') ||
+    lower.includes('chèn text') ||
+    lower.includes('tạo text') ||
+    lower.includes('đổi text') ||
+    lower.includes('thêm tiêu đề') ||
+    lower.includes('viết tiêu đề') ||
+    lower.includes('chèn tiêu đề') ||
+    lower.includes('tạo tiêu đề') ||
+    lower.includes('add text') ||
+    lower.includes('insert text')
+  ) {
+    return true;
+  }
+  return /(?:^|[\s,.;:!?("'“])(tiêu đề|hook)(?=$|[\s,.;:!?"'”\-:])/i.test(lower);
+}
+
+function extractRequestedTextColor(prompt: string): string | undefined {
+  const hexMatch = prompt.match(/#[0-9a-fA-F]{6}\b/);
+  if (hexMatch) return hexMatch[0].toUpperCase();
+  const lower = prompt.toLowerCase();
+  if (lower.includes('màu trắng') || lower.includes('chữ trắng') || lower.includes('white')) return '#FFFFFF';
+  if (lower.includes('màu vàng') || lower.includes('chữ vàng') || lower.includes('yellow')) return '#FDE047';
+  if (lower.includes('màu đỏ') || lower.includes('chữ đỏ') || lower.includes('red')) return '#EF4444';
+  if (lower.includes('màu xanh dương') || lower.includes('xanh lam') || lower.includes('blue')) return '#3B82F6';
+  if (lower.includes('màu xanh lá') || lower.includes('green')) return '#22C55E';
+  if (lower.includes('màu xanh') || lower.includes('cyan')) return '#06B6D4';
+  if (lower.includes('màu đen') || lower.includes('chữ đen') || lower.includes('black')) return '#111827';
+  if (lower.includes('màu hồng') || lower.includes('pink')) return '#EC4899';
+  if (lower.includes('màu cam') || lower.includes('orange')) return '#F97316';
+  if (lower.includes('màu tím') || lower.includes('purple')) return '#A855F7';
+  return undefined;
+}
+
+function hasExplicitVideoColorCommand(prompt: string, isTextOverlay: boolean): boolean {
+  const lower = prompt.toLowerCase();
+  const strongColorTerms =
+    lower.includes('điện ảnh') ||
+    lower.includes('cinematic') ||
+    lower.includes('đen trắng') ||
+    lower.includes('bộ lọc') ||
+    lower.includes('lọc màu') ||
+    lower.includes('chỉnh màu') ||
+    lower.includes('tông màu') ||
+    lower.includes('màu phim') ||
+    lower.includes('vivid') ||
+    lower.includes('vintage') ||
+    lower.includes('cổ điển') ||
+    lower.includes('tương phản') ||
+    lower.includes('làm đẹp') ||
+    /(?:^|[\s,.;])(filter|bw|warm|cool)(?=$|[\s,.;])/i.test(lower);
+
+  if (isTextOverlay) {
+    // Only grade the video when user asks for text AND explicitly mentions video color/filter terms.
+    return (
+      strongColorTerms ||
+      lower.includes('chỉnh màu video') ||
+      lower.includes('màu video') ||
+      lower.includes('sáng video') ||
+      lower.includes('làm nét video')
+    );
+  }
+
+  return (
+    strongColorTerms ||
+    lower.includes('màu sắc') ||
+    lower.includes('chỉnh màu') ||
+    lower.includes('màu') ||
+    lower.includes('chỉnh sáng') ||
+    lower.includes('ánh sáng') ||
+    lower.includes('độ sáng') ||
+    lower.includes('sáng hơn') ||
+    lower.includes('tối hơn') ||
+    lower.includes('làm nét') ||
+    lower.includes('rõ nét') ||
+    lower.includes('độ nét') ||
+    lower.includes('hiệu ứng') ||
+    lower.includes('chuyển tiếp') ||
+    lower.includes('zoom') ||
+    lower.includes('keyframe')
+  );
+}
+
+function extractRequestedSplitPartCount(prompt: string): number {
+  const partsMatch = prompt.match(
+    /(?:cắt|chia|tách)(?:\s+(?:video|clip|ra|làm|thành|vào))*?\s*(\d+)\s*(?:đoạn|phần|khúc|clip|mảnh|miếng|part|parts|segment|segments|piece|pieces)(?=$|[\s,.;:!?])/i
+  );
+  if (partsMatch) {
+    const n = Number(partsMatch[1]);
+    if (Number.isFinite(n) && n >= 2) return Math.min(24, Math.floor(n));
+  }
+  const cutsMatch = prompt.match(
+    /(?:cắt|chia|tách)(?:\s+(?:làm|thành|ra|thêm))?\s*(\d+)\s*(?:nhát|lần)(?=$|[\s,.;:!?])/i
+  );
+  if (cutsMatch) {
+    const cuts = Number(cutsMatch[1]);
+    if (Number.isFinite(cuts) && cuts >= 1) return Math.min(25, Math.floor(cuts) + 1);
+  }
+  return 0;
+}
+
 /**
  * Deterministic smart local planner (works offline or rescues malformed responses so TDOCUT AI obeys exact edits).
  */
@@ -960,11 +1094,13 @@ export function planTimelineEditsOffline(
 ): { replyText: string; toolCalls: TimelineToolCall[] } {
   const lower = prompt.toLowerCase();
   const toolCalls: TimelineToolCall[] = [];
-  const mainClips = clips.filter((c) => c.trackIndex === 0);
+  const mainClips = clips.filter((c) => !c.disabled && c.trackIndex === 0);
+  const activeClips = mainClips.length > 0 ? mainClips : clips.filter((c) => !c.disabled);
   const primaryClip =
-    mainClips.find((c) => playheadSec >= c.startTime && playheadSec < c.startTime + c.duration) ||
-    mainClips[0] ||
+    activeClips.find((c) => playheadSec >= c.startTime && playheadSec < c.startTime + c.duration) ||
+    activeClips[0] ||
     clips[0];
+  const wantsExplicitTextOverlay = isExplicitTextOverlayCommand(prompt);
   const applyAll =
     /\b(tất cả|toàn bộ|hết clip|all clips|every clip)\b/i.test(prompt) || mainClips.length > 1;
   const targetClipArgs = applyAll
@@ -1001,7 +1137,7 @@ export function planTimelineEditsOffline(
     toolCalls.push({ tool: 'project_action', args: { runAutoCaptions: true } });
   }
 
-  // 2. Exact time range cut / trim / split
+  // 2. Exact time range cut / trim / multi-cut / split
   const rangeMatch = prompt.match(
     /(?:từ|đoạn|khoảng)\s*(\d+(?::\d{1,2}){0,2}(?:[.,]\d+)?)\s*(?:s|giây|g)?\s*(?:đến|tới|-|->)\s*(\d+(?::\d{1,2}){0,2}(?:[.,]\d+)?)\s*(?:s|giây|g)?/i
   );
@@ -1017,7 +1153,7 @@ export function planTimelineEditsOffline(
         args: { startSec, endSec, trackIndex: 0, closeGaps: true },
       });
     }
-  } else if (lower.includes('cắt') || lower.includes('split') || lower.includes('trim') || lower.includes('bỏ đầu') || lower.includes('bỏ cuối')) {
+  } else if (lower.includes('cắt') || lower.includes('chia') || lower.includes('split') || lower.includes('trim') || lower.includes('bỏ đầu') || lower.includes('bỏ cuối')) {
     const isConversationalQuestion =
       /\?$/.test(prompt.trim()) ||
       /^(?:gợi ý|viết|hãy viết|tạo kịch bản|lên ý tưởng|viết hộ|giải thích|hướng dẫn|tại sao|như thế nào|làm sao|có thể)/i.test(
@@ -1026,12 +1162,101 @@ export function planTimelineEditsOffline(
     if (isConversationalQuestion) {
       return {
         replyText:
-          'Để tôi viết nội dung / giải đáp chi tiết theo yêu cầu của bạn, hãy kết nối hoặc kiểm tra API Key trong tab "API Keys & Model" nhé.\n' +
-          'Ngoài ra, nếu muốn chỉnh sửa trực tiếp lên Timeline ở chế độ Local, bạn có thể ra lệnh cụ thể như: "Cắt từ 2s đến 5s", "Tăng tốc 1.25x", "Đổi sang 9:16", "Tắt tiếng", hoặc "Thêm chữ Xin chào".',
+          'Để tôi giải đáp chi tiết theo yêu cầu của bạn, hãy kiểm tra API Key trong tab "API Keys & Model" nhé.\n' +
+          'Ngoài ra, nếu muốn cắt trực tiếp trên Timeline, bạn có thể ra lệnh như: "Cắt làm 3 đoạn", "Cắt từ 2s đến 5s", hoặc "Cắt tại 4s".',
         toolCalls: [],
       };
     }
-    if (primaryClip) {
+
+    const sortedActive = [...activeClips].sort((a, b) => a.startTime - b.startTime);
+    const requestedParts = extractRequestedSplitPartCount(prompt);
+
+    if (requestedParts >= 2 && sortedActive.length > 0) {
+      const cutsDesired = requestedParts - 1;
+      const targetSingleClip =
+        (lower.includes('clip này') || lower.includes('đoạn này')) && primaryClip && primaryClip.duration > 0.5
+          ? primaryClip
+          : null;
+
+      if (targetSingleClip || sortedActive.length === 1) {
+        const clipToDivide = targetSingleClip || sortedActive[0];
+        const minSeg = 0.15;
+        if (clipToDivide.duration > minSeg * 2) {
+          for (let i = 1; i <= cutsDesired; i++) {
+            const t = Number((clipToDivide.startTime + (clipToDivide.duration * i) / requestedParts).toFixed(2));
+            if (
+              t > clipToDivide.startTime + minSeg &&
+              t < clipToDivide.startTime + clipToDivide.duration - minSeg
+            ) {
+              toolCalls.push({
+                tool: 'split_clip',
+                args: { timeSec: t, trackIndex: clipToDivide.trackIndex },
+              });
+            }
+          }
+        }
+      } else {
+        const spanStart = sortedActive[0].startTime;
+        const lastClip = sortedActive[sortedActive.length - 1];
+        const spanEnd = lastClip.startTime + lastClip.duration;
+        const spanDur = spanEnd - spanStart;
+        const minMargin = 0.12;
+        const plannedTimes: number[] = [];
+
+        for (let i = 1; i <= cutsDesired; i++) {
+          const t = Number((spanStart + (spanDur * i) / requestedParts).toFixed(2));
+          const hitsInside = sortedActive.some(
+            (c) => t > c.startTime + minMargin && t < c.startTime + c.duration - minMargin
+          );
+          if (hitsInside && !plannedTimes.some((p) => Math.abs(p - t) < minMargin)) {
+            plannedTimes.push(t);
+          }
+        }
+
+        // If some even divisions landed directly on existing clip seams, subdivide longest segments to honor cut count.
+        if (plannedTimes.length < cutsDesired) {
+          const workingSegments = sortedActive.map((c) => ({
+            start: c.startTime,
+            end: c.startTime + c.duration,
+            trackIndex: c.trackIndex,
+          }));
+          for (const t of plannedTimes) {
+            const idx = workingSegments.findIndex((s) => t > s.start + minMargin && t < s.end - minMargin);
+            if (idx >= 0) {
+              const seg = workingSegments[idx];
+              workingSegments.splice(
+                idx,
+                1,
+                { start: seg.start, end: t, trackIndex: seg.trackIndex },
+                { start: t, end: seg.end, trackIndex: seg.trackIndex }
+              );
+            }
+          }
+          while (plannedTimes.length < cutsDesired) {
+            const longestIdx = workingSegments
+              .map((s, idx) => ({ idx, dur: s.end - s.start }))
+              .sort((a, b) => b.dur - a.dur)[0];
+            if (!longestIdx || longestIdx.dur <= minMargin * 2.5) break;
+            const seg = workingSegments[longestIdx.idx];
+            const mid = Number(((seg.start + seg.end) * 0.5).toFixed(2));
+            plannedTimes.push(mid);
+            workingSegments.splice(
+              longestIdx.idx,
+              1,
+              { start: seg.start, end: mid, trackIndex: seg.trackIndex },
+              { start: mid, end: seg.end, trackIndex: seg.trackIndex }
+            );
+          }
+        }
+
+        for (const t of plannedTimes.sort((a, b) => a - b)) {
+          toolCalls.push({
+            tool: 'split_clip',
+            args: { timeSec: t, trackIndex: sortedActive[0].trackIndex },
+          });
+        }
+      }
+    } else if (primaryClip) {
       const trimSecMatch = prompt.match(/(\d+(?:[.,]\d+)?)\s*(?:s|giây)\b/i);
       const trimSec = trimSecMatch ? Math.max(0.5, Number(trimSecMatch[1].replace(',', '.'))) : 2;
       if ((lower.includes('cắt đầu') || lower.includes('bỏ đầu')) && primaryClip.duration > trimSec + 0.5) {
@@ -1044,19 +1269,41 @@ export function planTimelineEditsOffline(
           tool: 'trim_clip',
           args: { clipId: primaryClip.id, trimEndDeltaSec: trimSec },
         });
-      } else if (primaryClip.duration > 1.2) {
+      } else {
         const atMatch = prompt.match(/(?:tại|ở)\s*(\d+(?::\d{1,2}){0,2}(?:[.,]\d+)?)\s*(?:s|giây)?/i);
         const explicitSec = atMatch ? parseTimestampToken(atMatch[1]) : 0;
-        const cutAt =
-          explicitSec > primaryClip.startTime + 0.2 && explicitSec < primaryClip.startTime + primaryClip.duration - 0.2
-            ? explicitSec
-            : playheadSec > primaryClip.startTime + 0.3 && playheadSec < primaryClip.startTime + primaryClip.duration - 0.3
-            ? playheadSec
-            : Number((primaryClip.startTime + primaryClip.duration * 0.5).toFixed(2));
-        toolCalls.push({
-          tool: 'split_clip',
-          args: { timeSec: cutAt, clipId: primaryClip.id },
-        });
+        const isFollowUpMoreCut = /(?:cắt\s*(?:nữa|tiếp|thêm)|chia\s*(?:nữa|tiếp|thêm)|cut\s*(?:again|more))/i.test(
+          lower
+        );
+        const clipUnderPlayhead = sortedActive.find(
+          (c) => playheadSec > c.startTime + 0.25 && playheadSec < c.startTime + c.duration - 0.25
+        );
+        const longestClip = [...sortedActive]
+          .filter((c) => c.duration > 0.5)
+          .sort((a, b) => b.duration - a.duration)[0];
+
+        if (explicitSec > 0) {
+          const explicitTarget = sortedActive.find(
+            (c) => explicitSec > c.startTime + 0.15 && explicitSec < c.startTime + c.duration - 0.15
+          );
+          if (explicitTarget) {
+            toolCalls.push({
+              tool: 'split_clip',
+              args: { timeSec: Number(explicitSec.toFixed(2)), clipId: explicitTarget.id },
+            });
+          }
+        } else if (!isFollowUpMoreCut && clipUnderPlayhead) {
+          toolCalls.push({
+            tool: 'split_clip',
+            args: { timeSec: Number(playheadSec.toFixed(2)), clipId: clipUnderPlayhead.id },
+          });
+        } else if (longestClip) {
+          const midSec = Number((longestClip.startTime + longestClip.duration * 0.5).toFixed(2));
+          toolCalls.push({
+            tool: 'split_clip',
+            args: { timeSec: midSec, clipId: longestClip.id },
+          });
+        }
       }
     }
   } else if (
@@ -1072,7 +1319,16 @@ export function planTimelineEditsOffline(
   }
 
   // 3. Speed
-  if (lower.includes('tốc độ') || lower.includes('tăng tốc') || lower.includes('nhanh') || lower.includes('chậm') || lower.includes('slow') || lower.includes('speed')) {
+  if (
+    lower.includes('tốc độ') ||
+    lower.includes('tăng tốc') ||
+    lower.includes('chạy nhanh') ||
+    lower.includes('nhanh hơn') ||
+    lower.includes('chậm lại') ||
+    lower.includes('chậm hơn') ||
+    lower.includes('slow') ||
+    lower.includes('speed')
+  ) {
     const isConversationalQuestion =
       /\?$/.test(prompt.trim()) ||
       /^(?:gợi ý|viết|hãy viết|tạo kịch bản|lên ý tưởng|viết hộ|giải thích|hướng dẫn|tại sao|như thế nào|làm sao|có thể)/i.test(
@@ -1082,7 +1338,7 @@ export function planTimelineEditsOffline(
       return {
         replyText:
           'Để tôi viết nội dung / giải đáp chi tiết theo yêu cầu của bạn, hãy kết nối hoặc kiểm tra API Key trong tab "API Keys & Model" nhé.\n' +
-          'Ngoài ra, nếu muốn chỉnh sửa trực tiếp lên Timeline ở chế độ Local, bạn có thể ra lệnh cụ thể như: "Cắt từ 2s đến 5s", "Tăng tốc 1.25x", "Đổi sang 9:16", "Tắt tiếng", hoặc "Thêm chữ Xin chào".',
+          'Ngoài ra, nếu muốn chỉnh sửa trực tiếp lên Timeline ở chế độ Local, bạn có thể ra lệnh cụ thể như: "Cắt làm 3 đoạn", "Cắt từ 2s đến 5s", "Tăng tốc 1.25x", "Đổi sang 9:16", "Tắt tiếng", hoặc "Thêm text Xin chào".',
         toolCalls: [],
       };
     }
@@ -1107,8 +1363,8 @@ export function planTimelineEditsOffline(
     lower.includes('mở tiếng') ||
     lower.includes('mute') ||
     lower.includes('âm lượng') ||
+    lower.includes('âm thanh') ||
     lower.includes('volume') ||
-    lower.includes('tiếng') ||
     lower.includes('fade')
   ) {
     const isConversationalQuestion =
@@ -1120,7 +1376,7 @@ export function planTimelineEditsOffline(
       return {
         replyText:
           'Để tôi viết nội dung / giải đáp chi tiết theo yêu cầu của bạn, hãy kết nối hoặc kiểm tra API Key trong tab "API Keys & Model" nhé.\n' +
-          'Ngoài ra, nếu muốn chỉnh sửa trực tiếp lên Timeline ở chế độ Local, bạn có thể ra lệnh cụ thể như: "Cắt từ 2s đến 5s", "Tăng tốc 1.25x", "Đổi sang 9:16", "Tắt tiếng", hoặc "Thêm chữ Xin chào".',
+          'Ngoài ra, nếu muốn chỉnh sửa trực tiếp lên Timeline ở chế độ Local, bạn có thể ra lệnh cụ thể như: "Cắt làm 3 đoạn", "Cắt từ 2s đến 5s", "Tăng tốc 1.25x", "Đổi sang 9:16", "Tắt tiếng", hoặc "Thêm text Xin chào".',
         toolCalls: [],
       };
     }
@@ -1205,50 +1461,49 @@ export function planTimelineEditsOffline(
   }
 
   // 7. Explicit text overlay (only when explicitly commanded)
-  const wantsExplicitTextOverlay =
-    lower.includes('thêm chữ') ||
-    lower.includes('viết chữ') ||
-    lower.includes('chèn chữ') ||
-    lower.includes('tiêu đề') ||
-    lower.includes('hook') ||
-    lower.includes('add text');
   if (wantsExplicitTextOverlay) {
-    const quotedMatch = prompt.match(/[""'「]([^""'」]{1,80})[""'」]/);
-    const extractedText = quotedMatch
-      ? quotedMatch[1].trim()
-      : prompt
-          .replace(/^.*?(?:thêm chữ|viết chữ|chèn chữ|tiêu đề|add text)\s*[:\-]?\s*/i, '')
-          .trim() || 'TIÊU ĐỀ NỔI BẬT';
-    toolCalls.push({
-      tool: 'add_text',
-      args: {
-        text: extractedText,
-        startTime: Number(playheadSec.toFixed(2)),
-        duration: 3.5,
-        fontSize: 34,
-        textColor: '#FDE047',
-        textBgColor: 'rgba(15, 23, 42, 0.78)',
-      },
-    });
+    const isConversationalTextQuestion =
+      /\?$/.test(prompt.trim()) ||
+      /^(?:gợi ý|hãy gợi ý|viết hộ|giải thích|hướng dẫn|tại sao|như thế nào|làm sao|có thể)/i.test(
+        prompt.trim()
+      );
+    if (!isConversationalTextQuestion) {
+      const quotedMatch = prompt.match(/[""'「]([^""'」]{1,100})[""'」]/);
+      const extractedText = quotedMatch
+        ? quotedMatch[1].trim()
+        : prompt
+            .replace(
+              /^.*?(?:thêm|viết|chèn|tạo|đổi)\s*(?:chữ|text|tiêu\s*đề)\s*(?:là|nội\s*dung)?\s*[:\-]?\s*/i,
+              ''
+            )
+            .replace(/^.*?(?:add|insert)\s*text\s*[:\-]?\s*/i, '')
+            .replace(/^.*?(?:tiêu\s*đề)\s*[:\-]?\s*/i, '')
+            .trim() || 'TIÊU ĐỀ NỔI BẬT';
+      const requestedColor = extractRequestedTextColor(prompt);
+      toolCalls.push({
+        tool: 'add_text',
+        args: {
+          text: extractedText,
+          startTime: Number(Math.max(0, playheadSec).toFixed(2)),
+          duration: 3.5,
+          fontSize: 34,
+          textColor: requestedColor || '#FFFFFF',
+          textBgColor: 'rgba(15, 23, 42, 0.72)',
+        },
+      });
+    }
   }
 
-  // 8. Color, filter, sharpness, transition, keyframe zoom
-  if (
-    lower.includes('zoom') ||
-    lower.includes('keyframe') ||
-    lower.includes('màu') ||
-    lower.includes('filter') ||
-    lower.includes('lọc') ||
-    lower.includes('điện ảnh') ||
-    lower.includes('sáng') ||
-    lower.includes('tối') ||
-    lower.includes('tương phản') ||
-    lower.includes('nét') ||
-    lower.includes('hiệu ứng') ||
+  // 8. Color, filter, sharpness, transition, keyframe zoom (ONLY when video color/filter/effect is explicitly requested)
+  const wantsVideoColor = hasExplicitVideoColorCommand(prompt, wantsExplicitTextOverlay);
+  const wantsTransitionOrVisualFx =
     lower.includes('chuyển tiếp') ||
-    lower.includes('chỉnh sửa') ||
-    lower.includes('làm đẹp')
-  ) {
+    lower.includes('transition') ||
+    lower.includes('dissolve') ||
+    (!wantsExplicitTextOverlay && lower.includes('hiệu ứng'));
+  const wantsZoomKeyframe = lower.includes('zoom') || lower.includes('keyframe');
+
+  if (wantsVideoColor || wantsTransitionOrVisualFx || wantsZoomKeyframe) {
     const isConversationalQuestion =
       /\?$/.test(prompt.trim()) ||
       /^(?:gợi ý|viết|hãy viết|tạo kịch bản|lên ý tưởng|viết hộ|giải thích|hướng dẫn|tại sao|như thế nào|làm sao|có thể)/i.test(
@@ -1258,24 +1513,24 @@ export function planTimelineEditsOffline(
       return {
         replyText:
           'Để tôi viết nội dung / giải đáp chi tiết theo yêu cầu của bạn, hãy kết nối hoặc kiểm tra API Key trong tab "API Keys & Model" nhé.\n' +
-          'Ngoài ra, nếu muốn chỉnh sửa trực tiếp lên Timeline ở chế độ Local, bạn có thể ra lệnh cụ thể như: "Cắt từ 2s đến 5s", "Tăng tốc 1.25x", "Đổi sang 9:16", "Tắt tiếng", hoặc "Thêm chữ Xin chào".',
+          'Ngoài ra, nếu muốn chỉnh sửa trực tiếp lên Timeline ở chế độ Local, bạn có thể ra lệnh cụ thể như: "Cắt làm 3 đoạn", "Cắt từ 2s đến 5s", "Tăng tốc 1.25x", "Đổi sang 9:16", "Tắt tiếng", hoặc "Thêm text Xin chào".',
         toolCalls: [],
       };
     }
     if (primaryClip) {
-      if (lower.includes('chuyển tiếp')) {
+      if (wantsTransitionOrVisualFx && !wantsVideoColor) {
         toolCalls.push({
           tool: 'add_effect',
           args: { ...targetClipArgs, transitionType: 'dissolve' },
         });
-      } else {
+      } else if (wantsVideoColor) {
         const preset = lower.includes('điện ảnh') || lower.includes('cinematic')
           ? 'cinematic'
-          : lower.includes('đen trắng') || lower.includes('bw')
+          : lower.includes('đen trắng') || /\bbw\b/i.test(lower)
           ? 'bw'
-          : lower.includes('ấm') || lower.includes('warm')
+          : lower.includes('ấm') || /\bwarm\b/i.test(lower)
           ? 'warm'
-          : lower.includes('lạnh') || lower.includes('cool')
+          : lower.includes('lạnh') || /\bcool\b/i.test(lower)
           ? 'cool'
           : lower.includes('cổ điển') || lower.includes('vintage')
           ? 'vintage'
@@ -1292,7 +1547,7 @@ export function planTimelineEditsOffline(
           },
         });
       }
-      if (lower.includes('zoom') || lower.includes('keyframe')) {
+      if (wantsZoomKeyframe) {
         toolCalls.push({
           tool: 'add_keyframe',
           args: { clipId: primaryClip.id, relTimeSec: 0, property: 'scale', value: 100 },
@@ -1313,13 +1568,17 @@ export function planTimelineEditsOffline(
   // Conversational Q&A / greeting without edit command -> respond helpfully without forcing unsolicited timeline edits
   const hasExplicitEditIntent =
     toolCalls.length > 0 ||
-    /\b(cắt|split|trim|tốc độ|tăng tốc|chậm|speed|âm lượng|tắt tiếng|bật tiếng|mute|fade|lật|xoay|zoom|keyframe|màu|filter|điện ảnh|sáng|tối|nét|hiệu ứng|chuyển tiếp|chỉnh sửa|sửa video|làm đẹp|tách nền|xóa nền|tỷ lệ|xóa)\b/i.test(
+    wantsExplicitTextOverlay ||
+    wantsVideoColor ||
+    wantsTransitionOrVisualFx ||
+    wantsZoomKeyframe ||
+    /(?:cắt|chia|split|trim|tốc độ|tăng tốc|chậm|speed|âm lượng|tắt tiếng|bật tiếng|mute|fade|lật|xoay|tách nền|xóa nền|tỷ lệ|xóa)/i.test(
       prompt
     );
 
   const isConversationalQuestion =
     !hasExplicitEditIntent &&
-    (/\b(xin chào|chào bạn|hello|hi|hey|bạn là ai|làm được gì|có thể làm gì|giúp gì|hướng dẫn|tư vấn|kịch bản|ý tưởng)\b/i.test(
+    (/(?:xin chào|chào bạn|hello|hi|hey|bạn là ai|làm được gì|có thể làm gì|giúp gì|hướng dẫn|tư vấn|kịch bản|ý tưởng)/i.test(
       prompt
     ) ||
       prompt.trim().endsWith('?'));
@@ -1329,57 +1588,25 @@ export function planTimelineEditsOffline(
       replyText:
         'Xin chào! Tôi là **TDOCUT AI**. Tôi có thể:\n' +
         '- Trò chuyện, lên kịch bản, viết hook mở đầu & tiêu đề YouTube/TikTok.\n' +
-        '- Chỉnh sửa trực tiếp lên Timeline: cắt đoạn `từ Xs đến Ys`, bỏ đầu/đuôi, tách tại playhead, đổi tốc độ (`1.25x`), chỉnh màu/độ sáng/nét, tắt tiếng/fade, xoay/lật/zoom, xóa nền, đổi tỷ lệ `9:16` / `16:9`.\n' +
+        '- Chỉnh sửa trực tiếp lên Timeline: `Cắt làm 3 đoạn`, `Cắt nữa`, cắt đoạn `từ Xs đến Ys`, `Thêm text ...`, đổi tốc độ (`1.25x`), chỉnh màu/độ sáng/nét, tắt tiếng/fade, xoay/lật/zoom, xóa nền, đổi tỷ lệ `9:16` / `16:9`.\n' +
         '- Tạo ảnh AI trong tab **Tạo ảnh** để đưa thẳng vào Timeline.\n\nHãy nhập yêu cầu chỉnh sửa bạn muốn nhé!',
       toolCalls: [],
     };
   }
 
   if (toolCalls.length === 0) {
-    const isConversationalQuestion =
-      /\?$/.test(prompt.trim()) ||
-      /^(?:gợi ý|viết|hãy viết|tạo kịch bản|lên ý tưởng|viết hộ|giải thích|hướng dẫn|tại sao|như thế nào|làm sao|có thể)/i.test(
-        prompt.trim()
-      );
-    if (isConversationalQuestion) {
-      return {
-        replyText:
-          'Để tôi viết nội dung / giải đáp chi tiết theo yêu cầu của bạn, hãy kết nối hoặc kiểm tra API Key trong tab "API Keys & Model" nhé.\n' +
-          'Ngoài ra, nếu muốn chỉnh sửa trực tiếp lên Timeline ở chế độ Local, bạn có thể ra lệnh cụ thể như: "Cắt từ 2s đến 5s", "Tăng tốc 1.25x", "Đổi sang 9:16", "Tắt tiếng", hoặc "Thêm chữ Xin chào".',
-        toolCalls: [],
-      };
-    }
-    if (primaryClip) {
-      toolCalls.push({
-        tool: 'set_adjustments',
-        args: {
-          ...targetClipArgs,
-          filterPreset: 'vivid',
-          contrast: 10,
-          saturation: 14,
-          sharpness: 18,
-        },
-      });
-      toolCalls.push({
-        tool: 'add_keyframe',
-        args: { clipId: primaryClip.id, relTimeSec: 0, property: 'scale', value: 100 },
-      });
-      toolCalls.push({
-        tool: 'add_keyframe',
-        args: {
-          clipId: primaryClip.id,
-          relTimeSec: Number(Math.min(3, primaryClip.duration).toFixed(2)),
-          property: 'scale',
-          value: 108,
-        },
-      });
-    } else {
+    if (!primaryClip) {
       return {
         replyText:
           'Timeline hiện chưa có clip video nào để chỉnh sửa. Hãy thêm hoặc kéo video vào dòng thời gian trước rồi ra lệnh lại nhé!',
         toolCalls: [],
       };
     }
+    return {
+      replyText:
+        'TDOCUT AI chưa áp dụng thay đổi tự động để tránh làm lệch ý của bạn. Hãy nêu rõ thao tác muốn làm (ví dụ: "Cắt làm 3 đoạn", "Cắt nữa", "Cắt từ 2s đến 5s", "Thêm text Xin chào", "Tăng tốc 1.5x", hoặc "Chỉnh màu điện ảnh").',
+      toolCalls: [],
+    };
   }
 
   return {
@@ -1899,10 +2126,13 @@ Exact tool schemas:
 - project_action: {"aspectRatio"?: "9:16"|"16:9"|"1:1"|"4:3", "runAutoCaptions"?: boolean}
 
 CRITICAL RULES:
-1. NEVER emit add_text unless the user explicitly asks to add on-screen text/title! Never write user prompts or explanations onto the timeline as text clips.
-2. NEVER emit add_motif or add_tack. Execute the exact requested video operation directly (e.g. delete_time_range for "cắt bỏ đoạn từ Xs đến Ys", set_speed for speed changes, set_adjustments for color grading, set_audio for mute/volume, project_action for aspect ratio or auto captions).
-3. If the user asks to apply a change across all clips / the whole video, set "targetScope": "all".
-4. For pure greetings/questions/chat without edit intent, return "toolCalls": [].
+1. STRICTLY OBEY the user's exact request. NEVER add unrequested edits (such as set_adjustments, filterPreset "vivid", add_effect, add_keyframe, or extra add_text) that the user did not ask for!
+2. TEXT REQUESTS ("thêm text", "thêm chữ", "viết chữ", "chèn chữ", "tiêu đề"): Emit ONLY add_text (with textColor/fontSize if requested). NEVER emit set_adjustments or add_keyframe on video clips when the user asks to add text! Conversely, NEVER emit add_text unless the user explicitly asks to add on-screen text/title.
+3. MULTI-PART SPLITS ("cắt làm N đoạn", "chia thành N phần"): Compute N - 1 evenly spaced cut timestamps from Current timeline and emit N - 1 separate split_clip calls (sorted ascending, omitting clipId so sequential cuts succeed across newly split pieces).
+4. FOLLOW-UP CUTS ("cắt nữa", "cắt tiếp", "chia tiếp"): Inspect Current timeline and Recent conversation. Cut the clip strictly containing playheadSec (with >= 0.25s margin from edges) or, if playheadSec is at 0 or on an existing cut boundary, split the longest main-track (trackIndex 0) clip at its midpoint (startTime + duration / 2). NEVER emit split_clip at a boundary that already matches startTime or startTime + duration!
+5. NEVER emit add_motif or add_tack. Execute direct timeline operations cleanly.
+6. If the user asks to apply a change across all clips / the whole video, set "targetScope": "all".
+7. For pure greetings/questions/chat without edit intent, or unclear instructions, return "toolCalls": [].
 Available playhead: ${playheadSec.toFixed(2)}s.
 Current timeline: ${buildTimelineSummaryForPrompt(clips, tacks)}${recentContext ? `\nRecent conversation:\n${recentContext}` : ''}`;
 
@@ -1910,17 +2140,65 @@ Current timeline: ${buildTimelineSummaryForPrompt(clips, tacks)}${recentContext 
     parsed: { replyText: string; toolCalls: TimelineToolCall[] },
     providerLabel: string
   ): AgentProposalResult => {
-    const wantsTextOverlay =
-      /\b(thêm chữ|viết chữ|chèn chữ|tiêu đề|hook|add text)\b/i.test(prompt);
-    const wantsVideoEdit =
-      /\b(cắt|bỏ|split|trim|tốc độ|tăng tốc|chậm|speed|âm lượng|tắt tiếng|bật tiếng|mute|fade|lật|xoay|zoom|keyframe|màu|filter|lọc|sáng|tối|nét|hiệu ứng|chuyển tiếp|chỉnh sửa|sửa video|làm đẹp|xóa nền|tách nền|tỷ lệ|phụ đề|xóa)\b/i.test(
+    const lowerPrompt = prompt.toLowerCase();
+    const wantsTextOverlay = isExplicitTextOverlayCommand(prompt);
+    const wantsVideoColor = hasExplicitVideoColorCommand(prompt, wantsTextOverlay);
+    const wantsZoom = lowerPrompt.includes('zoom') || lowerPrompt.includes('keyframe');
+    const wantsCut = /(?:cắt|chia|split|trim|bỏ\s*(?:đầu|cuối|đuôi)|tách)/i.test(prompt);
+    const wantsNonTextEdit =
+      wantsCut ||
+      wantsVideoColor ||
+      wantsZoom ||
+      /(?:tốc độ|tăng tốc|chậm|speed|âm lượng|tắt tiếng|bật tiếng|mute|fade|lật|xoay|xóa nền|tách nền|9:16|16:9|1:1|4:3|tỷ lệ|phụ đề)/i.test(
         prompt
-      ) || /(?:từ|đoạn)\s*\d+(?::\d{1,2})?\s*(?:s|giây|g)?\s*(?:đến|tới|-)/i.test(prompt);
+      ) ||
+      /(?:từ|đoạn)\s*\d+(?::\d{1,2})?\s*(?:s|giây|g)?\s*(?:đến|tới|-)/i.test(prompt);
+
     let finalCalls = parsed.toolCalls.filter((tc) => tc.tool !== 'add_tack' && tc.tool !== 'add_motif');
     let finalReply = parsed.replyText;
-    if (wantsVideoEdit && !wantsTextOverlay && (clips.length > 0 || /\b(9:16|16:9|1:1|4:3|phụ đề)\b/i.test(prompt))) {
-      const realEdits = finalCalls.filter((tc) => tc.tool !== 'add_text');
-      if (realEdits.length === 0) {
+
+    // 1. Strip unsolicited color/filter/keyframe edits if the user didn't ask for color/effects/zoom
+    if (!wantsVideoColor && !wantsZoom) {
+      finalCalls = finalCalls.filter(
+        (tc) => tc.tool !== 'set_adjustments' && tc.tool !== 'add_effect' && tc.tool !== 'add_keyframe'
+      );
+    }
+
+    // 2. If user asked to add text (e.g. "thêm text ...") and model emitted nothing usable, apply clean add_text only
+    if (wantsTextOverlay && !finalCalls.some((tc) => tc.tool === 'add_text')) {
+      const localPlan = planTimelineEditsOffline(prompt, clips, playheadSec);
+      const localTextCalls = localPlan.toolCalls.filter((tc) => tc.tool === 'add_text');
+      if (localTextCalls.length > 0) {
+        finalCalls = [...finalCalls, ...localTextCalls];
+        if (!finalReply) finalReply = localPlan.replyText;
+      }
+    }
+
+    // 3. Rescue failed or incomplete cuts ("cắt làm 3 đoạn" that only returned 1 cut or 0 cuts, or "cắt nữa" hitting a seam)
+    const requestedParts = extractRequestedSplitPartCount(prompt);
+    if (wantsCut && clips.length > 0) {
+      const splitCalls = finalCalls.filter((tc) => tc.tool === 'split_clip');
+      const hasCutTools = finalCalls.some(
+        (tc) => tc.tool === 'split_clip' || tc.tool === 'trim_clip' || tc.tool === 'delete_time_range' || tc.tool === 'delete_clips'
+      );
+      const simulatedCutExec =
+        splitCalls.length > 0
+          ? executeAgentToolPlan(clips, tacks, finalCalls, finalReply, providerLabel)
+          : null;
+      const producedClipDelta = simulatedCutExec ? simulatedCutExec.proposedClips.length - clips.length : 0;
+      const needsMultiCutRescue = requestedParts >= 3 && producedClipDelta < requestedParts - 1;
+      const needsFollowUpCutRescue =
+        !hasCutTools || (splitCalls.length > 0 && producedClipDelta <= 0 && !finalCalls.some((tc) => tc.tool !== 'split_clip'));
+
+      if (needsMultiCutRescue || needsFollowUpCutRescue) {
+        const localPlan = planTimelineEditsOffline(prompt, clips, playheadSec);
+        if (localPlan.toolCalls.length > 0) {
+          finalCalls = localPlan.toolCalls;
+          finalReply = parsed.replyText || localPlan.replyText;
+        }
+      }
+    } else if (wantsNonTextEdit && !wantsTextOverlay && (clips.length > 0 || /(?:9:16|16:9|1:1|4:3|phụ đề)/i.test(prompt))) {
+      if (finalCalls.length === 0) {
         const localPlan = planTimelineEditsOffline(prompt, clips, playheadSec);
         if (localPlan.toolCalls.length > 0) {
           finalCalls = localPlan.toolCalls;
@@ -1928,6 +2206,7 @@ Current timeline: ${buildTimelineSummaryForPrompt(clips, tacks)}${recentContext 
         }
       }
     }
+
     return executeAgentToolPlan(clips, tacks, finalCalls, finalReply, providerLabel);
   };
 

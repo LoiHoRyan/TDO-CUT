@@ -2734,7 +2734,6 @@ export default function App() {
     setTimelineTracks((prev) =>
       kind === 'audio' ? [...prev, newTrack] : [newTrack, ...prev]
     );
-    /* toast removed */
   };
 
   // Delete a custom Layer/Track from Timeline (Recorded in Undo History)
@@ -2999,7 +2998,6 @@ export default function App() {
         setSelectedClipId(null);
         setSelectedClipIds([]);
       }
-      /* toast removed */
       return;
     }
 
@@ -3031,7 +3029,6 @@ export default function App() {
       ]);
       setSelectedClipId(newId);
       setSelectedClipIds([newId]);
-      /* toast removed */
       return;
     }
 
@@ -3105,7 +3102,6 @@ export default function App() {
       ]);
       setSelectedClipId(newId);
       setSelectedClipIds([newId]);
-      /* toast removed */
       return;
     }
 
@@ -3176,7 +3172,6 @@ export default function App() {
       setPlayheadSec(startSec);
       setInspectorMode('clip');
       setInspectorTab('video');
-      /* toast removed */
       return;
     }
 
@@ -3221,7 +3216,6 @@ export default function App() {
           setPlayheadSec(Number((clipAtDrop.startTime + 0.2).toFixed(2)));
         }
       }
-      /* toast removed */
       return;
     }
 
@@ -3300,7 +3294,6 @@ export default function App() {
           setPlayheadSec(Number((clipAtDrop.startTime + 0.2).toFixed(2)));
         }
       }
-      /* toast removed */
       return;
     }
 
@@ -3326,13 +3319,11 @@ export default function App() {
       ]);
       setSelectedClipId(newId);
       setSelectedClipIds([newId]);
-      /* toast removed */
     }
   };
 
   const handleUndo = () => {
     if (historyPast.length === 0) {
-      /* toast removed */
       return;
     }
     lastUndoCommitRef.current = { key: null, ts: 0 };
@@ -3370,12 +3361,10 @@ export default function App() {
     setMediaCards(previous.mediaCards);
     setSelectedClipId(previous.selectedClipId);
     setSelectedClipIds(previous.selectedClipIds);
-    /* toast removed */
   };
 
   const handleRedo = () => {
     if (historyFuture.length === 0) {
-      /* toast removed */
       return;
     }
     lastUndoCommitRef.current = { key: null, ts: 0 };
@@ -3413,7 +3402,6 @@ export default function App() {
     setMediaCards(next.mediaCards);
     setSelectedClipId(next.selectedClipId);
     setSelectedClipIds(next.selectedClipIds);
-    /* toast removed */
   };
 
   // Copy / Cut / Paste / Disable / Group / Ungroup Clip Handlers
@@ -3430,7 +3418,6 @@ export default function App() {
     const copied = clips.filter((c) => targetIds.has(c.id)).map((c) => ({ ...c }));
     if (copied.length === 0) return;
     setClipboardClips(copied);
-    /* toast removed */
   };
 
   const handleCutSelectedClips = (fallbackClipId?: string) => {
@@ -3452,12 +3439,10 @@ export default function App() {
     });
     setSelectedClipId(null);
     setSelectedClipIds([]);
-    /* toast removed */
   };
 
   const handlePasteClipboardClips = (targetTimeSec?: number, targetTrackIndex?: number) => {
     if (clipboardClips.length === 0) {
-      /* toast removed */
       return;
     }
     const baseStart = Math.min(...clipboardClips.map((c) => c.startTime));
@@ -3480,7 +3465,6 @@ export default function App() {
     commitClips((prev) => [...prev, ...pasted]);
     setSelectedClipIds(newIds);
     setSelectedClipId(newIds[0] ?? null);
-    /* toast removed */
   };
 
   const handleToggleDisableClip = (targetClipId?: string) => {
@@ -3497,7 +3481,6 @@ export default function App() {
     commitClips((prev) =>
       prev.map((c) => (targetIds.has(c.id) ? { ...c, disabled: !c.disabled } : c))
     );
-    /* toast removed */
   };
 
   const handleGroupSelectedClips = () => {
@@ -3509,7 +3492,6 @@ export default function App() {
     const gid = `grp-${Date.now()}`;
     const idSet = new Set(ids);
     commitClips((prev) => prev.map((c) => (idSet.has(c.id) ? { ...c, groupId: gid } : c)));
-    /* toast removed */
   };
 
   const handleUngroupSelectedClips = () => {
@@ -3526,7 +3508,6 @@ export default function App() {
           : c
       )
     );
-    /* toast removed */
   };
 
   // Smooth 60-FPS Hardware-Synced Playback Loop via requestAnimationFrame (Zero interval drift / lag)
@@ -3987,7 +3968,6 @@ export default function App() {
                 : c
             )
           );
-          /* toast removed */
         }
       } else if (e.code === 'KeyB' && (e.ctrlKey || e.metaKey) && e.shiftKey) {
         e.preventDefault();
@@ -3998,7 +3978,6 @@ export default function App() {
         const targetsForSplit =
           selectedClipIds.length > 0 ? selectedClipIds : selectedClipId;
         commitClips((prev) => splitClipAtPlayhead(prev, playheadSec, targetsForSplit));
-        /* toast removed */
       } else if (e.shiftKey && e.code === 'KeyB') {
         e.preventDefault();
         commitClips((prev) => freezeFrameAtPlayhead(prev, playheadSec));
@@ -4026,11 +4005,9 @@ export default function App() {
       } else if (e.code === 'KeyQ') {
         e.preventDefault();
         commitClips((prev) => trimClipStartToPlayhead(prev, playheadSec, selectedClipId, snapEnabled));
-        /* toast removed */
       } else if (e.code === 'KeyW') {
         e.preventDefault();
         commitClips((prev) => trimClipEndToPlayhead(prev, playheadSec, selectedClipId, snapEnabled));
-        /* toast removed */
       } else if (e.code === 'KeyM') {
         e.preventDefault();
         const newMarker: TimelineMarker = {
@@ -4040,7 +4017,6 @@ export default function App() {
           color: '#00CAE0',
         };
         setMarkers((prev) => [...prev, newMarker]);
-        /* toast removed */
       } else if (!e.ctrlKey && !e.metaKey && !e.altKey && e.code === 'BracketLeft') {
         if (markers.length > 0) {
           e.preventDefault();
@@ -4346,7 +4322,6 @@ export default function App() {
     commitClips((prev) =>
       prev.map((c) => (c.id === currentClip.id ? addOrToggleKeyframeAtTime(c, playheadSec) : c))
     );
-    /* toast removed */
   };
 
   type Wave4MotionPresetId =
@@ -5102,7 +5077,6 @@ export default function App() {
         setSelectedClipIds([]);
       }
     }
-    /* toast removed */
     e.target.value = '';
   };
 
@@ -5190,9 +5164,7 @@ export default function App() {
 
       recorder.start(200);
       setIsRecordingMedia(true);
-      /* toast removed */
     } catch {
-      /* toast removed */
     }
   };
 
@@ -5220,7 +5192,6 @@ export default function App() {
     } catch {
       // Ignore storage error
     }
-    /* toast removed */
   };
 
   // Push media card to timeline
@@ -5276,7 +5247,6 @@ export default function App() {
     setSelectedClipId(newId);
     setSelectedClipIds([newId]);
     setMediaCards((prev) => prev.map((m) => (m.id === card.id ? { ...m, added: true } : m)));
-    /* toast removed */
   };
 
   // Add Web Audio / Real MP3 SFX to Audio Track (peak-aligned to cut/playhead)
@@ -5344,7 +5314,6 @@ export default function App() {
       commitClips((prev) => [...prev, ...parsedSubs]);
       setSelectedClipId(parsedSubs[0].id);
       setSelectedClipIds([parsedSubs[0].id]);
-      /* toast removed */
     }
     e.target.value = '';
   };
@@ -6533,7 +6502,6 @@ export default function App() {
       a.click();
       showToast('Đã chụp ảnh tĩnh .PNG, lưu vào Kho Phương tiện và tải xuống!');
     } catch {
-      /* toast removed */
     }
   };
 
@@ -6583,10 +6551,8 @@ export default function App() {
             : `Đã mở dự án TDOCUT "${parsed.projectName}" (${parsed.clips.length} clips)!`
         );
       } else {
-        /* toast removed */
       }
     } catch {
-      /* toast removed */
     }
     e.target.value = '';
   };
@@ -6596,7 +6562,6 @@ export default function App() {
     const inT = markInSec ?? 0;
     const outT = markOutSec ?? Math.max(inT + 2, playheadSec);
     if (Math.abs(outT - inT) < 0.1) {
-      /* toast removed */
       return;
     }
     commitClips((prev) => rippleTrimTimelineRange(prev, inT, outT, mode, trackLocks));
@@ -6785,7 +6750,6 @@ export default function App() {
     setSubProjects((prev) => [...generatedSubs, ...prev]);
     setSidebarFolder('subproject');
     setTopLeftCategory('media');
-    /* toast removed */
   };
 
   // Live Microphone Voiceover Recorder (Track 1 Audio)
@@ -7415,7 +7379,6 @@ export default function App() {
       setSelectedClipId(allIds[0] ?? null);
     }
     if (allIds.length > 0) {
-      /* toast removed */
     }
   };
 
@@ -7519,7 +7482,6 @@ export default function App() {
     setMediaCards((prev) =>
       prev.map((m) => (pushedCardIds.has(m.id) ? { ...m, added: true } : m))
     );
-    /* toast removed */
   };
 
   // Push or apply any set of selected resource IDs from the active Zone 1 tab onto the Timeline
@@ -7569,7 +7531,6 @@ export default function App() {
             }))
           );
           commitClips(mergedClips);
-          /* toast removed */
         }
         return;
       }
@@ -7617,7 +7578,6 @@ export default function App() {
       commitClips((prev) => [...prev, ...newAudioClips]);
       setSelectedClipIds(newIds);
       setSelectedClipId(newIds[0] ?? null);
-      /* toast removed */
       return;
     }
 
@@ -7662,7 +7622,6 @@ export default function App() {
       commitClips((prev) => [...prev, ...newTextClips]);
       setSelectedClipIds(newIds);
       setSelectedClipId(newIds[0] ?? null);
-      /* toast removed */
       return;
     }
 
@@ -7755,7 +7714,6 @@ export default function App() {
       setPlayheadSec(baseStart);
       setInspectorMode('clip');
       setInspectorTab('video');
-      /* toast removed */
       return;
     }
 
@@ -9857,7 +9815,6 @@ export default function App() {
                 ? packTrackClipsContiguously([...prev, copy], 0)
                 : [...prev, copy]
             );
-            /* toast removed */
           }}
           onSetAspectRatio={setAspectRatio}
           onSetPreviewQuality={setPreviewQuality}
@@ -10521,7 +10478,6 @@ export default function App() {
                               setInspectorTab('adjust');
                               setAdjustSubTab('hsl');
                             }
-                            /* toast removed */
                           }}
                           className={`w-full text-left px-2 py-1.5 rounded transition-colors cursor-pointer ${
                             subCategoryFilter === item.id
@@ -10562,7 +10518,9 @@ export default function App() {
                   {selectedResourceIds.length > 0 && (
                     <div
                       data-no-marquee="true"
-                      className="absolute bottom-11 left-2 right-2 flex items-center justify-between gap-1 px-2 py-1 bg-[#18181C]/95 backdrop-blur-xs border border-[#00CAE0]/60 rounded shadow-lg z-30"
+                      className={`absolute bottom-11 left-2 right-2 flex items-center justify-between gap-1 px-2 py-1 backdrop-blur-xs border border-[#00CAE0]/60 rounded shadow-lg z-30 ${
+                        themeMode === 'light' ? 'bg-white/95' : 'bg-[#18181C]/95'
+                      }`}
                     >
                       <div className="flex items-center gap-1 min-w-0">
                         <span className="px-1.5 py-0.5 text-[10px] font-bold bg-[#00CAE0] text-[#071013] rounded whitespace-nowrap shrink-0">
@@ -10571,14 +10529,22 @@ export default function App() {
                         <button
                           type="button"
                           onClick={handleSelectAllCurrentResources}
-                          className="px-1.5 py-0.5 text-[10px] font-medium bg-[#25262C] hover:bg-[#2F3038] text-[#00CAE0] border border-[#00CAE0]/30 rounded cursor-pointer whitespace-nowrap shrink-0"
+                          className={`px-1.5 py-0.5 text-[10px] font-medium border border-[#00CAE0]/30 rounded cursor-pointer whitespace-nowrap shrink-0 ${
+                            themeMode === 'light'
+                              ? 'bg-[#ECFEFF] hover:bg-[#CFFAFE] text-[#0F766E]'
+                              : 'bg-[#25262C] hover:bg-[#2F3038] text-[#00CAE0]'
+                          }`}
                         >
                           Tất cả
                         </button>
                         <button
                           type="button"
                           onClick={() => setSelectedResourceIds([])}
-                          className="px-1.5 py-0.5 text-[10px] text-[#A1A1AA] hover:text-white bg-[#1B1B22] rounded cursor-pointer whitespace-nowrap shrink-0"
+                          className={`px-1.5 py-0.5 text-[10px] rounded cursor-pointer whitespace-nowrap shrink-0 ${
+                            themeMode === 'light'
+                              ? 'text-[#64748B] hover:text-[#0F172A] bg-[#F1F5F9]'
+                              : 'text-[#A1A1AA] hover:text-white bg-[#1B1B22]'
+                          }`}
                         >
                           Bỏ
                         </button>
@@ -10699,14 +10665,18 @@ export default function App() {
                       {sidebarFolder === 'subproject' ? (
                         <div className="flex-1 overflow-y-auto p-2.5 space-y-2">
                           <div className="flex items-center justify-between">
-                            <span className="text-[11px] font-semibold text-white">
+                            <span className={`text-[11px] font-semibold ${themeMode === 'light' ? 'text-[#0F172A]' : 'text-white'}`}>
                               Danh sách Dự án con ({subProjects.length})
                             </span>
                             <div className="flex items-center gap-1.5">
                               <button
                                 type="button"
                                 onClick={handleSelectAllCurrentResources}
-                                className="px-2 py-1 text-[10px] font-medium bg-[#25252E] hover:bg-[#30303C] text-[#00CAE0] border border-[#383846] rounded cursor-pointer"
+                                className={`px-2 py-1 text-[10px] font-medium border rounded cursor-pointer ${
+                                  themeMode === 'light'
+                                    ? 'bg-white hover:bg-[#F1F5F9] text-[#0F766E] border-[#CBD5E1]'
+                                    : 'bg-[#25252E] hover:bg-[#30303C] text-[#00CAE0] border-[#383846]'
+                                }`}
                               >
                                 Chọn tất cả
                               </button>
@@ -10741,24 +10711,29 @@ export default function App() {
                                 className={`p-2 rounded flex items-center justify-between gap-2 cursor-pointer transition-colors ${
                                   isSubSelected
                                     ? 'bg-[#00CAE0]/15 border-2 border-[#00CAE0] shadow-sm'
-                                    : 'bg-[#22222A] border border-[#32323E] hover:border-[#00CAE0]/50'
+                                    : themeMode === 'light'
+                                      ? 'bg-white border border-[#E2E8F0] hover:border-[#00CAE0]/70'
+                                      : 'bg-[#22222A] border border-[#32323E] hover:border-[#00CAE0]/50'
                                 }`}
                               >
                                 <div className="min-w-0">
-                                  <div className="text-xs font-medium text-white truncate">
+                                  <div className={`text-xs font-medium truncate ${themeMode === 'light' ? 'text-[#0F172A]' : 'text-white'}`}>
                                     {sub.name}
                                   </div>
-                                  <div className="text-[10px] text-[#9CA3AF]">
+                                  <div className={`text-[10px] ${themeMode === 'light' ? 'text-[#64748B]' : 'text-[#9CA3AF]'}`}>
                                     {sub.clips.filter((c) => c.trackIndex === 0).length} video clips ·{' '}
                                     {sub.createdAt}
                                   </div>
                                 </div>
                                 <button
                                   type="button"
-                                  onClick={(e) => {
+                                  onClick={async (e) => {
                                     e.stopPropagation();
-                                    commitClips(sub.clips.map((c) => ({ ...c })));
-                                    /* toast removed */
+                                    const cloned = sub.clips.map((c) => ({ ...c }));
+                                    const hydrated = await restoreProjectMediaBlobs(cloned, sub.id).catch(() => cloned);
+                                    const repaired = repairOverlappingTrackClips(hydrated);
+                                    commitClips(repaired.clips);
+                                    setMissingMediaClips(inspectMissingProjectMedia(repaired.clips));
                                   }}
                                   className="px-2.5 py-1 text-[10px] font-semibold bg-[#00CAE0] text-black rounded shrink-0 cursor-pointer"
                                 >
@@ -10840,7 +10815,7 @@ export default function App() {
                         sidebarFolder === 'cloud' ? (
                         <div className="flex-1 overflow-y-auto p-2.5 space-y-2 text-xs">
                           <div className="flex items-center justify-between">
-                            <span className="font-semibold text-white">
+                            <span className={`font-semibold ${themeMode === 'light' ? 'text-[#0F172A]' : 'text-white'}`}>
                               {sidebarFolder === 'brand'
                                 ? 'Bộ Tài sản Thương hiệu Kênh (Logo, Intro, Lower Third)'
                                 : sidebarFolder === 'cloud'
@@ -10920,7 +10895,9 @@ export default function App() {
                                   className={`relative p-2.5 rounded text-left cursor-grab active:cursor-grabbing transition-all ${
                                     isStockSelected
                                       ? 'bg-[#00CAE0]/15 border-2 border-[#00CAE0] shadow-sm'
-                                      : 'bg-[#22222A] hover:border-[#00CAE0] border border-[#32323E]'
+                                      : themeMode === 'light'
+                                        ? 'bg-white hover:border-[#00CAE0] border border-[#E2E8F0]'
+                                        : 'bg-[#22222A] hover:border-[#00CAE0] border border-[#32323E]'
                                   }`}
                                 >
                                   {isStockSelected && (
@@ -10928,7 +10905,9 @@ export default function App() {
                                       ✓
                                     </span>
                                   )}
-                                  <div className="relative mb-1.5 h-12 w-full rounded overflow-hidden bg-[#14141A] border border-[#2C2C38]">
+                                  <div className={`relative mb-1.5 h-12 w-full rounded overflow-hidden border ${
+                                    themeMode === 'light' ? 'bg-[#F1F5F9] border-[#E2E8F0]' : 'bg-[#14141A] border-[#2C2C38]'
+                                  }`}>
                                     <img
                                       src={stock.thumbnailUrl}
                                       alt={stock.name}
@@ -10945,13 +10924,15 @@ export default function App() {
                                       style={{ backgroundColor: stock.color }}
                                       className="w-2 h-2 rounded-full shrink-0"
                                     />
-                                    <span className="text-[9px] uppercase font-bold text-[#9CA3AF]">
+                                    <span className={`text-[9px] uppercase font-bold ${themeMode === 'light' ? 'text-[#64748B]' : 'text-[#9CA3AF]'}`}>
                                       {stock.tag}
                                     </span>
                                   </div>
                                   <div
                                     title={stock.name}
-                                    className="font-medium text-white text-[11px] leading-snug line-clamp-2 pr-3"
+                                    className={`font-medium text-[11px] leading-snug line-clamp-2 pr-3 ${
+                                      themeMode === 'light' ? 'text-[#0F172A]' : 'text-white'
+                                    }`}
                                   >
                                     {stock.name}
                                   </div>
@@ -10984,7 +10965,7 @@ export default function App() {
                         <div className="flex-1 overflow-y-auto p-2.5">
                           <div className="flex items-center justify-between mb-2">
                             <div className="flex items-center gap-2">
-                              <span className="text-[11px] font-semibold text-[#D4D4D8]">
+                              <span className={`text-[11px] font-semibold ${themeMode === 'light' ? 'text-[#0F172A]' : 'text-[#D4D4D8]'}`}>
                                 Tất cả ({filteredMediaCards.length})
                               </span>
                               {filteredMediaCards.length > 0 && (
@@ -11006,10 +10987,12 @@ export default function App() {
                           {filteredMediaCards.length === 0 ? (
                             <div
                               onClick={() => mediaInputRef.current?.click()}
-                              className="h-40 border border-dashed border-[#383844] rounded flex flex-col items-center justify-center gap-2 text-center p-4 cursor-pointer hover:border-[#00CAE0]"
+                              className={`h-40 border border-dashed rounded flex flex-col items-center justify-center gap-2 text-center p-4 cursor-pointer hover:border-[#00CAE0] ${
+                                themeMode === 'light' ? 'border-[#CBD5E1] bg-white' : 'border-[#383844]'
+                              }`}
                             >
                               <Upload className="w-6 h-6 text-[#00CAE0]" />
-                              <span className="text-xs text-[#D4D4D8]">
+                              <span className={`text-xs ${themeMode === 'light' ? 'text-[#475569]' : 'text-[#D4D4D8]'}`}>
                                 Bấm &ldquo;+ Nhập&rdquo; để tải nhiều file Video / Audio thật từ máy tính
                               </span>
                             </div>
@@ -11304,7 +11287,9 @@ export default function App() {
                                       className={`mt-1 text-[10.5px] leading-tight line-clamp-2 ${
                                         isCardSelected
                                           ? 'text-[#00CAE0] font-semibold'
-                                          : 'text-[#A1A1AA] group-hover:text-white'
+                                          : themeMode === 'light'
+                                            ? 'text-[#475569] group-hover:text-[#0F172A]'
+                                            : 'text-[#A1A1AA] group-hover:text-white'
                                       }`}
                                     >
                                       {card.name}
@@ -12452,7 +12437,6 @@ export default function App() {
                                         )
                                     );
                                   }
-                                  /* toast removed */
                                   return;
                                 }
 
@@ -12889,7 +12873,9 @@ export default function App() {
                           />
                           <span>Lọc từ thừa</span>
                         </label>
-                        <div className="p-2 rounded bg-[#141418] border border-[#2B2D3A] space-y-1.5 text-[10.5px]">
+                        <div className={`p-2 rounded border space-y-1.5 text-[10.5px] ${
+                          themeMode === 'light' ? 'bg-white border-[#CBD5E1]' : 'bg-[#141418] border-[#2B2D3A]'
+                        }`}>
                           <div className="grid grid-cols-2 sm:grid-cols-4 gap-1 text-[9.5px]">
                             {[
                               { id: 'auto' as const, label: 'Tự động' },
@@ -12904,7 +12890,9 @@ export default function App() {
                                 className={`py-1 px-1 rounded border font-semibold transition-colors cursor-pointer ${
                                   captionEngineMode === mode.id
                                     ? 'bg-[#00CAE0]/20 border-[#00CAE0] text-[#00CAE0]'
-                                    : 'bg-[#1B1C24] border-[#2C2D3A] text-[#9CA3AF] hover:text-white'
+                                    : themeMode === 'light'
+                                      ? 'bg-[#F8FAFC] border-[#CBD5E1] text-[#475569] hover:text-[#0F172A]'
+                                      : 'bg-[#1B1C24] border-[#2C2D3A] text-[#9CA3AF] hover:text-white'
                                 }`}
                               >
                                 {mode.label}
@@ -13178,7 +13166,6 @@ export default function App() {
                                     return c;
                                   })
                                 );
-                                /* toast removed */
                               }}
                               className="p-2 rounded bg-[#22222A] border border-[#30303C] hover:border-[#00CAE0] text-left cursor-pointer"
                             >
@@ -13672,7 +13659,6 @@ export default function App() {
                                   vignette: cube.v,
                                   lutName: cube.name,
                                 });
-                                /* toast removed */
                               }}
                               className={`p-2 rounded border text-left cursor-pointer ${
                                 globalAdjustments.lutName === cube.name
@@ -13715,7 +13701,6 @@ export default function App() {
                                   warmth: hslPreset.w,
                                   vignette: hslPreset.v,
                                 }));
-                                /* toast removed */
                               }}
                               className="p-2 rounded border bg-[#22222A] border-[#30303C] text-[#D4D4D8] hover:border-[#00CAE0] text-left cursor-pointer"
                             >
@@ -13979,7 +13964,6 @@ export default function App() {
                 onPreviewQualityChange={setPreviewQuality}
                 onJumpToTimecode={(sec) => {
                   setPlayheadSec(sec);
-                  /* toast removed */
                 }}
                 onSelectClipFromCanvas={(clipId) => {
                   const normId = clipId || null;
@@ -14600,7 +14584,6 @@ export default function App() {
                                   : c
                               )
                             );
-                            /* toast removed */
                           }}
                           className="w-full py-1.5 px-2 bg-[#00CAE0]/15 hover:bg-[#00CAE0] hover:text-black text-[#00CAE0] border border-[#00CAE0]/40 font-semibold rounded transition-colors cursor-pointer"
                         >
@@ -16093,7 +16076,9 @@ export default function App() {
                                   className={`py-1 rounded text-[10px] font-mono border cursor-pointer ${
                                     (currentClip.loudnessTargetLufs ?? -14) === opt.lufs
                                       ? 'bg-[#00CAE0]/20 border-[#00CAE0] text-[#00CAE0] font-bold'
-                                      : 'bg-[#181920] border-[#30303C] text-[#A1A1AA]'
+                                      : themeMode === 'light'
+                                        ? 'bg-[#F8FAFC] border-[#CBD5E1] text-[#475569]'
+                                        : 'bg-[#181920] border-[#30303C] text-[#A1A1AA]'
                                   }`}
                                 >
                                   {opt.label}
@@ -16103,7 +16088,11 @@ export default function App() {
                           )}
                         </div>
 
-                        <label className="flex items-center justify-between p-1.5 bg-[#222228] rounded cursor-pointer">
+                        <label className={`flex items-center justify-between p-1.5 rounded cursor-pointer border ${
+                          themeMode === 'light'
+                            ? 'bg-white border-[#E2E8F0] text-[#0F172A]'
+                            : 'bg-[#222228] border-transparent'
+                        }`}>
                           <span>Giảm tiếng ồn (Reduce Noise)</span>
                           <input
                             type="checkbox"
@@ -16115,7 +16104,11 @@ export default function App() {
                           />
                         </label>
 
-                        <label className="flex items-center justify-between p-1.5 bg-[#222228] rounded cursor-pointer">
+                        <label className={`flex items-center justify-between p-1.5 rounded cursor-pointer border ${
+                          themeMode === 'light'
+                            ? 'bg-white border-[#E2E8F0] text-[#0F172A]'
+                            : 'bg-[#222228] border-transparent'
+                        }`}>
                           <span>Tự động giảm nhạc nền (Audio Ducking)</span>
                           <input
                             type="checkbox"
@@ -16246,7 +16239,9 @@ export default function App() {
                                   className={`px-1.5 py-0.5 rounded text-[9.5px] border cursor-pointer ${
                                     isActive
                                       ? 'bg-[#00CAE0]/20 border-[#00CAE0] text-[#00CAE0] font-semibold'
-                                      : 'bg-[#181920] border-[#30303C] text-[#A1A1AA] hover:text-white'
+                                      : themeMode === 'light'
+                                        ? 'bg-white border-[#CBD5E1] text-[#475569] hover:text-[#0F172A]'
+                                        : 'bg-[#181920] border-[#30303C] text-[#A1A1AA] hover:text-white'
                                   }`}
                                 >
                                   {preset.label}
@@ -16264,7 +16259,7 @@ export default function App() {
                             const val = currentClip[band.key] ?? 0;
                             return (
                               <div key={band.key} className="flex items-center justify-between gap-2">
-                                <span className="text-[10px] text-[#A1A1AA] w-20 shrink-0">{band.label}</span>
+                                <span className={`text-[10px] w-20 shrink-0 ${themeMode === 'light' ? 'text-[#475569]' : 'text-[#A1A1AA]'}`}>{band.label}</span>
                                 <input
                                   type="range"
                                   min={-12}
@@ -16418,7 +16413,6 @@ export default function App() {
                                   type="button"
                                   onClick={() => {
                                     updateSelectedClipProp('speedCurve', preset.id);
-                                    /* toast removed */
                                   }}
                                   className={`p-2 rounded border text-left cursor-pointer ${
                                     (currentClip.speedCurve || 'none') === preset.id
@@ -16586,8 +16580,12 @@ export default function App() {
                               onClick={() => setAdjustSubTab(st.id)}
                               className={`py-1 text-[10px] font-medium rounded cursor-pointer ${
                                 adjustSubTab === st.id
-                                  ? 'bg-[#26262F] text-white'
-                                  : 'text-[#8E8E93]'
+                                  ? themeMode === 'light'
+                                    ? 'bg-white text-[#0F172A] shadow-xs border border-[#CBD5E1]'
+                                    : 'bg-[#26262F] text-white'
+                                  : themeMode === 'light'
+                                    ? 'text-[#64748B]'
+                                    : 'text-[#8E8E93]'
                               }`}
                             >
                               {st.label}
@@ -16597,8 +16595,12 @@ export default function App() {
 
                         {adjustSubTab === 'basic' && (
                           <div className="space-y-2">
-                            <div className="p-2 rounded bg-[#181920] border border-[#27272F] space-y-1.5">
-                              <div className="flex items-center justify-between text-[10px] text-[#A1A1AA]">
+                            <div className={`p-2 rounded border space-y-1.5 ${
+                              themeMode === 'light' ? 'bg-white border-[#CBD5E1]' : 'bg-[#181920] border-[#27272F]'
+                            }`}>
+                              <div className={`flex items-center justify-between text-[10px] ${
+                                themeMode === 'light' ? 'text-[#475569]' : 'text-[#A1A1AA]'
+                              }`}>
                                 <span>Mẫu màu điện ảnh (.CUBE LUT Looks)</span>
                                 {currentClip.lutLookId && (
                                   <button
@@ -16656,8 +16658,12 @@ export default function App() {
                                       }}
                                       className={`px-1.5 py-1 rounded text-[9px] font-medium border truncate flex items-center gap-1 cursor-pointer ${
                                         active
-                                          ? 'bg-[#00CAE0]/20 border-[#00CAE0] text-white'
-                                          : 'bg-[#22222A] border-[#30303B] text-[#D4D4D8] hover:border-[#4A4A5A]'
+                                          ? themeMode === 'light'
+                                            ? 'bg-[#ECFEFF] border-[#00CAE0] text-[#0F172A]'
+                                            : 'bg-[#00CAE0]/20 border-[#00CAE0] text-white'
+                                          : themeMode === 'light'
+                                            ? 'bg-[#F8FAFC] border-[#CBD5E1] text-[#334155] hover:border-[#00CAE0]'
+                                            : 'bg-[#22222A] border-[#30303B] text-[#D4D4D8] hover:border-[#4A4A5A]'
                                       }`}
                                     >
                                       <span
@@ -16670,8 +16676,12 @@ export default function App() {
                                 })}
                               </div>
                             </div>
-                            <div className="p-2 rounded bg-[#181920] border border-[#27272F] space-y-1.5">
-                              <div className="flex items-center justify-between text-[10px] text-[#A1A1AA]">
+                            <div className={`p-2 rounded border space-y-1.5 ${
+                              themeMode === 'light' ? 'bg-white border-[#CBD5E1]' : 'bg-[#181920] border-[#27272F]'
+                            }`}>
+                              <div className={`flex items-center justify-between text-[10px] ${
+                                themeMode === 'light' ? 'text-[#475569]' : 'text-[#A1A1AA]'
+                              }`}>
                                 <span>
                                   {language === 'en'
                                     ? '3D Film LUTs (.cube Presets)'
@@ -16694,8 +16704,12 @@ export default function App() {
                                       onClick={() => handleApplyFilmLutPreset(preset.id)}
                                       className={`px-2 py-1 rounded text-[9.5px] font-medium border flex items-center gap-1 cursor-pointer transition-colors ${
                                         active
-                                          ? 'bg-[#00CAE0]/20 border-[#00CAE0] text-white'
-                                          : 'bg-[#22222A] border-[#30303B] text-[#D4D4D8] hover:border-[#00CAE0]'
+                                          ? themeMode === 'light'
+                                            ? 'bg-[#ECFEFF] border-[#00CAE0] text-[#0F172A]'
+                                            : 'bg-[#00CAE0]/20 border-[#00CAE0] text-white'
+                                          : themeMode === 'light'
+                                            ? 'bg-[#F8FAFC] border-[#CBD5E1] text-[#334155] hover:border-[#00CAE0]'
+                                            : 'bg-[#22222A] border-[#30303B] text-[#D4D4D8] hover:border-[#00CAE0]'
                                       }`}
                                     >
                                       <span
@@ -16727,7 +16741,7 @@ export default function App() {
                                 key={adj.key}
                                 className="flex items-center justify-between gap-1.5"
                               >
-                                <span className="text-[#A1A1AA] w-24 shrink-0 truncate">{adj.label}</span>
+                                <span className={`w-24 shrink-0 truncate ${themeMode === 'light' ? 'text-[#475569]' : 'text-[#A1A1AA]'}`}>{adj.label}</span>
                                 <input
                                   type="range"
                                   min={adj.min}
@@ -17162,7 +17176,6 @@ export default function App() {
                   type="button"
                   onClick={() => {
                     updateSelectedClipProp('flipH', !currentClip.flipH);
-                    /* toast removed */
                   }}
                   title="Lật ngang (Mirror)"
                   className={`p-1.5 rounded border cursor-pointer transition-all ${
@@ -17336,11 +17349,9 @@ export default function App() {
               onSplitAtPlayhead={() => {
                 const splitTarget = selectedClipIds.length > 0 ? selectedClipIds : selectedClipId;
                 commitClips((prev) => splitClipAtPlayhead(prev, playheadSec, splitTarget));
-                /* toast removed */
               }}
               onSplitAtExactTime={(clipId, timeSec) => {
                 commitClips((prev) => splitClipAtPlayhead(prev, timeSec, clipId));
-                /* toast removed */
               }}
               onDeleteSelected={(overrideClipId) => {
                 handleDeleteMediaCardsAndClips(overrideClipId ? [overrideClipId] : undefined);
@@ -17514,7 +17525,6 @@ export default function App() {
               }
               onFreezeFrame={() => {
                 commitClips((prev) => freezeFrameAtPlayhead(prev, playheadSec));
-                /* toast removed */
               }}
               onReverseSelected={() => {
                 if (!currentClip) return;
@@ -17578,11 +17588,9 @@ export default function App() {
               }}
               onCloseGapAtTime={(trackIndex, timeSec) => {
                 commitClips((prev) => closeGapAtTimeOnTrack(prev, trackIndex, timeSec));
-                /* toast removed */
               }}
               onCloseAllGapsOnTrack={(trackIndex) => {
                 commitClips((prev) => closeAllGapsOnTrack(prev, trackIndex));
-                /* toast removed */
               }}
               onCopySelectedClips={handleCopySelectedClips}
               onCutSelectedClips={handleCutSelectedClips}
@@ -17598,7 +17606,6 @@ export default function App() {
                       : c
                   )
                 );
-                /* toast removed */
               }}
               onSyncVideoAudio={(clipId) => {
                 const target = clips.find((c) => c.id === clipId);
@@ -17619,7 +17626,6 @@ export default function App() {
                     c.id === matchId ? { ...c, startTime: target.startTime } : c
                   );
                 });
-                /* toast removed */
               }}
               onExportSelectedClip={(clipId) => {
                 setSelectedClipId(clipId);
@@ -17648,7 +17654,6 @@ export default function App() {
                         : c
                     )
                   );
-                  /* toast removed */
                 } else if (action === 'auto_cutout') {
                   commitClips((prev) =>
                     prev.map((c) =>
@@ -17658,7 +17663,6 @@ export default function App() {
                   setInspectorMode('clip');
                   setInspectorTab('video');
                   setVideoSubTab('cutout');
-                  /* toast removed */
                 } else if (action === 'retouch' || action === 'enhance') {
                   commitClips((prev) =>
                     prev.map((c) =>
@@ -17680,7 +17684,6 @@ export default function App() {
                   setInspectorMode('clip');
                   setInspectorTab('video');
                   setVideoSubTab('enhance');
-                  /* toast removed */
                 } else if (action === 'voice_clean') {
                   handleRemoveDeadAirSilence();
                 } else if (action === 'hd_upscale') {
@@ -17692,7 +17695,6 @@ export default function App() {
                     )
                   );
                   setPreviewQuality('full');
-                  /* toast removed */
                 } else if (action === 'prerender') {
                   if (currentClip?.autoCutout) warmUpBackgroundSegmenter();
                   setPreviewQuality('full');
@@ -17718,14 +17720,12 @@ export default function App() {
                 } else if (action === 'open_location') {
                   setTopLeftCategory('media');
                   setSidebarFolder('all');
-                  /* toast removed */
                 } else if (action === 'edit_effects') {
                   setTopLeftCategory('effects');
                 } else if (action === 'speed_ramp') {
                   setInspectorMode('clip');
                   setInspectorTab('speed');
                   setSpeedSubTab('curve');
-                  /* toast removed */
                 }
               }}
               onCaptureCover={handleCaptureCover}
@@ -17756,7 +17756,6 @@ export default function App() {
                   color: '#00CAE0',
                 };
                 setMarkers((prev) => [...prev, newMarker]);
-                /* toast removed */
               }}
               onCycleMarkerColor={(markerId) => {
                 const palette: TimelineMarker['color'][] = [
@@ -17783,7 +17782,6 @@ export default function App() {
                     )
                   );
                   setMarkers((prev) => prev.filter((m) => !m.id.startsWith('beat-')));
-                  /* toast removed */
                   return;
                 }
                 const isAudClip = (c: TimelineClip) =>
@@ -17826,7 +17824,6 @@ export default function App() {
                 const c = clips.find((item) => item.id === clipId);
                 if (!c) return;
                 setClipboardAttrs(copyClipAttributes(c));
-                /* toast removed */
               }}
               onPasteAttributes={(clipId) => {
                 if (!clipboardAttrs) return;
@@ -17835,7 +17832,6 @@ export default function App() {
                     c.id === clipId ? pasteClipAttributes(c, clipboardAttrs) : c
                   )
                 );
-                /* toast removed */
               }}
               onDuplicateClip={(clipId) => {
                 const target = clips.find((c) => c.id === clipId);
@@ -17851,7 +17847,6 @@ export default function App() {
                     ? packTrackClipsContiguously([...prev, copy], 0)
                     : [...prev, copy]
                 );
-                /* toast removed */
               }}
               onCreateCompoundClip={(clipId) => {
                 const targetIds = new Set(
@@ -17908,7 +17903,6 @@ export default function App() {
                     return { ...c, keyframes: existing };
                   })
                 );
-                /* toast removed */
               }}
               onDeleteKeyframe={(clipId, kfId) => {
                 commitClips((prev) =>
@@ -17925,18 +17919,15 @@ export default function App() {
               onSetMarkIn={() => {
                 const pt = Number(playheadSec.toFixed(2));
                 setMarkInSec(pt);
-                /* toast removed */
               }}
               onSetMarkOut={() => {
                 const pt = Number(playheadSec.toFixed(2));
                 setMarkOutSec(pt);
-                /* toast removed */
               }}
               onClearMarkInOut={() => {
                 setMarkInSec(null);
                 setMarkOutSec(null);
                 setLoopRangeEnabled(false);
-                /* toast removed */
               }}
               onToggleLoopRange={() => {
                 setLoopRangeEnabled((l) => !l);
@@ -18042,7 +18033,6 @@ export default function App() {
         defaultImageDuration={defaultImageDuration}
         onChangeDefaultImageDuration={(sec) => {
           setDefaultImageDuration(sec);
-          /* toast removed */
         }}
         language={language}
         onChangeLanguage={(lang) => {

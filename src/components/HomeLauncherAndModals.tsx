@@ -76,6 +76,8 @@ import {
   saveStudioSetting,
   resetPostgresAvailability,
   getFullAdminDashboard,
+  readCachedAdminDashboard,
+  writeCachedAdminDashboard,
   verifyCoAdminOtp,
   confirmPrimaryTransferOtp,
   cancelPendingAdminAction,
@@ -335,6 +337,7 @@ interface HomeLauncherViewProps {
   onOpenQuickTool?: (toolId: HomeQuickToolId) => void;
   onUseTemplatePreset?: (template: HomeTemplatePreset) => void;
   onSetCurrentProjectCover?: (coverDataUrl: string) => void;
+  onCaptureProjectFrame?: () => string | null;
   onApplyPosterDesign?: (poster: {
     headline: string;
     subheadline?: string;
@@ -411,6 +414,7 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
   onOpenQuickTool,
   onUseTemplatePreset,
   onSetCurrentProjectCover,
+  onCaptureProjectFrame,
   onApplyPosterDesign,
   onBackupProjectsJson,
   onImportProjectFile,
@@ -441,7 +445,9 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
   const [navTab, setNavTab] = useState<
     'home' | 'templates' | 'spaces' | 'ai_design' | 'trash' | 'admin_hub' | 'admin_team'
   >('home');
-  const [adminHubData, setAdminHubData] = useState<FullAdminDashboardResponse | null>(null);
+  const [adminHubData, setAdminHubData] = useState<FullAdminDashboardResponse | null>(() =>
+    authUserId ? readCachedAdminDashboard(authUserId) : null
+  );
   const [adminHubLoading, setAdminHubLoading] = useState(false);
   const [adminHubError, setAdminHubError] = useState<string | null>(null);
   const [adminHubSubTab, setAdminHubSubTab] = useState<'overview' | 'users' | 'projects' | 'system'>('overview');
@@ -680,9 +686,9 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
     const res = await getFullAdminDashboard();
     if (!res.ok) {
       setAdminHubError(res.error || (isEn ? 'Could not load Admin overview.' : 'Không thể tải dữ liệu Admin.'));
-      setAdminHubData(null);
     } else {
       setAdminHubData(res);
+      writeCachedAdminDashboard(authUserId, res);
     }
     setAdminHubLoading(false);
     setDbSyncBanner((cur) => (cur === bannerText ? null : cur));
@@ -2122,7 +2128,7 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                     reader.readAsDataURL(file);
                   }}
                 />
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-1.5">
                   <button
                     type="button"
                     onClick={() => coverPhotoInputRef.current?.click()}
@@ -2135,6 +2141,23 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                     <Upload className="w-3.5 h-3.5 text-[#00CAE0]" />
                     <span>{coverPhotoDataUrl ? (isEn ? 'Change Photo' : 'Đổi ảnh nền') : (isEn ? 'Upload Photo' : 'Tải ảnh từ máy')}</span>
                   </button>
+                  {onCaptureProjectFrame && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const frameUrl = onCaptureProjectFrame();
+                        if (frameUrl) setCoverPhotoDataUrl(frameUrl);
+                      }}
+                      className={`py-1.5 px-2.5 rounded border text-xs font-semibold flex items-center justify-center gap-1 cursor-pointer ${
+                        themeMode === 'light'
+                          ? 'bg-[#ECFEFF] hover:bg-[#CFFAFE] border-[#A5F3FC] text-[#0E7490]'
+                          : 'bg-[#00CAE0]/10 hover:bg-[#00CAE0]/20 border-[#00CAE0]/35 text-[#00CAE0]'
+                      }`}
+                    >
+                      <Video className="w-3.5 h-3.5" />
+                      <span>{isEn ? 'From Project' : 'Lấy từ Dự án'}</span>
+                    </button>
+                  )}
                   {coverPhotoDataUrl && (
                     <button
                       type="button"

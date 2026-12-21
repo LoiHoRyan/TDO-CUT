@@ -34,12 +34,15 @@ import {
   adminRevokeUserSessions,
   adminToggleVerifyUser,
   getFullAdminDashboard,
+  readCachedAdminDashboard,
+  writeCachedAdminDashboard,
   type AdminAccessInfo,
   type AdminPermissionKey,
   type AdminProjectItem,
   type AdminUserItem,
   type FullAdminDashboardResponse,
 } from '../utils/projectDatabase';
+import { isAdminAccountEmail } from './AuthViews';
 import { getAuthInitials, type StudioAuthUser } from '../lib/authClient';
 import { formatHumanDuration, type AppLanguage, type StudioThemeMode } from '../utils/timelineEngine';
 
@@ -47,6 +50,7 @@ interface AdminDashboardViewProps {
   currentUser: StudioAuthUser;
   themeMode: StudioThemeMode;
   language: AppLanguage;
+  initialAccess?: AdminAccessInfo | null;
   initialUrlAction?: AdminTeamPermissionsPanelProps['initialUrlAction'];
   onAdminAccessChanged?: () => Promise<void> | void;
   onBackHome: () => void;
@@ -70,6 +74,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   currentUser,
   themeMode,
   language,
+  initialAccess = null,
   initialUrlAction = null,
   onAdminAccessChanged,
   onBackHome,
@@ -78,8 +83,10 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   const isEn = language === 'en';
   const isLight = themeMode === 'light';
 
+  const [data, setData] = useState<FullAdminDashboardResponse | null>(() =>
+    readCachedAdminDashboard(currentUser.id)
+  );
   const [loading, setLoading] = useState(true);
-  const [data, setData] = useState<FullAdminDashboardResponse | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<AdminTab>(
     initialUrlAction?.acceptInvite || initialUrlAction?.confirmTransfer ? 'team' : 'users'
@@ -126,9 +133,9 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
     const res = await getFullAdminDashboard();
     if (!res.ok) {
       setErrorMsg(res.error || (isEn ? 'Failed to load admin overview.' : 'Không thể tải dữ liệu quản trị.'));
-      setData(null);
     } else {
       setData(res);
+      writeCachedAdminDashboard(currentUser.id, res);
       const acc = res.access;
       if (acc) {
         const hasPerm = (p: AdminPermissionKey) => acc.isPrimaryAdmin || acc.permissions.includes(p);
@@ -176,14 +183,17 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [resetTarget, deleteTarget, deleteProjectTarget, resetBusy, deleteBusy, deleteProjectBusy]);
 
-  const access: AdminAccessInfo = data?.access || {
+  const resolvedAccess = data?.access || initialAccess;
+  const isPendingOwnerHint = !resolvedAccess && isAdminAccountEmail(currentUser.email);
+  const access: AdminAccessInfo = resolvedAccess || {
     isAdmin: true,
-    isPrimaryAdmin: false,
-    role: 'co_admin',
-    permissions: [],
+    isPrimaryAdmin: isPendingOwnerHint,
+    role: isPendingOwnerHint ? 'primary' : 'co_admin',
+    permissions: isPendingOwnerHint ? ['view_users', 'manage_projects', 'view_system', 'appoint_admins'] : ['view_users'],
     ownerEmail: data?.primaryOwnerEmail || '',
     ownerUserId: data?.primaryOwnerUserId || null,
   };
+  const isInitialColdLoad = loading && !data;
   const hasPerm = (p: AdminPermissionKey): boolean =>
     access.isPrimaryAdmin || access.permissions.includes(p);
   const canViewUsers = hasPerm('view_users');
@@ -479,13 +489,19 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                 </h1>
                 <span
                   className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] font-bold ${
-                    access.isPrimaryAdmin
+                    !resolvedAccess && loading
+                      ? 'bg-[#00CAE0]/10 text-[#00CAE0] border border-[#00CAE0]/30'
+                      : access.isPrimaryAdmin
                       ? 'bg-[#00CAE0]/15 text-[#00CAE0] border border-[#00CAE0]/35'
                       : 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/35'
                   }`}
                 >
                   {access.isPrimaryAdmin ? <Crown className="w-3 h-3" /> : <Shield className="w-3 h-3" />}
-                  {access.isPrimaryAdmin
+                  {!resolvedAccess && loading && !isPendingOwnerHint
+                    ? isEn
+                      ? 'Verifying role...'
+                      : 'Đang xác thực quyền...'
+                    : access.isPrimaryAdmin
                     ? isEn
                       ? 'Primary Admin'
                       : 'Admin chính'
@@ -566,22 +582,31 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
           </div>
         )}
 
-        {/* 4 Overview Stat Cards (2-col on mobile so never crammed) */}
+        {/* 4 Overview Stat Cards (2-col on mobile so never crammed; skeleton on cold load) */}
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-3.5">
           <div className={`p-4 rounded-2xl border ${cardSurface}`}>
             <div className={`flex items-center justify-between text-xs font-semibold ${subText}`}>
               <span>{isEn ? 'Total Users' : 'Tổng người dùng'}</span>
               <Users className="w-4 h-4 text-[#00CAE0]" />
             </div>
-            <div className="mt-2 flex items-baseline gap-2">
-              <span className="text-2xl font-extrabold font-mono">{stats.totalUsers}</span>
-              <span className={`text-[11px] font-mono ${mutedText}`}>
-                · {stats.activeSessions || 0} {isEn ? 'active sessions' : 'phiên đang bật'}
-              </span>
-            </div>
-            <div className={`mt-1 text-[11px] font-medium ${isLight ? 'text-emerald-700' : 'text-emerald-400'}`}>
-              {stats.verifiedUsers} {isEn ? 'email verified' : 'tài khoản đã xác thực'}
-            </div>
+            {isInitialColdLoad ? (
+              <div className="mt-2.5 space-y-2 animate-pulse">
+                <div className={`h-7 w-24 rounded-md ${isLight ? 'bg-slate-200' : 'bg-white/10'}`} />
+                <div className={`h-3.5 w-32 rounded ${isLight ? 'bg-slate-200' : 'bg-white/10'}`} />
+              </div>
+            ) : (
+              <>
+                <div className="mt-2 flex items-baseline gap-2">
+                  <span className="text-2xl font-extrabold font-mono">{stats.totalUsers}</span>
+                  <span className={`text-[11px] font-mono ${mutedText}`}>
+                    · {stats.activeSessions || 0} {isEn ? 'active sessions' : 'phiên đang bật'}
+                  </span>
+                </div>
+                <div className={`mt-1 text-[11px] font-medium ${isLight ? 'text-emerald-700' : 'text-emerald-400'}`}>
+                  {stats.verifiedUsers} {isEn ? 'email verified' : 'tài khoản đã xác thực'}
+                </div>
+              </>
+            )}
           </div>
 
           <div className={`p-4 rounded-2xl border ${cardSurface}`}>
@@ -589,16 +614,25 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
               <span>{isEn ? 'Google vs Email' : 'Google vs Email'}</span>
               <ShieldCheck className="w-4 h-4 text-[#00CAE0]" />
             </div>
-            <div className="mt-2 flex items-baseline gap-2.5 font-mono">
-              <span className={`text-2xl font-extrabold ${isLight ? 'text-blue-600' : 'text-blue-400'}`}>{stats.googleUsers}</span>
-              <span className={`text-xs ${subText}`}>Google</span>
-              <span className="text-[#64748B]">/</span>
-              <span className={`text-2xl font-extrabold ${isLight ? 'text-[#0E7490]' : 'text-[#00CAE0]'}`}>{stats.emailUsers}</span>
-              <span className={`text-xs ${subText}`}>Email</span>
-            </div>
-            <div className={`mt-1 text-[11px] ${mutedText}`}>
-              {isEn ? 'Auth providers distribution' : 'Phân bố phương thức đăng nhập'}
-            </div>
+            {isInitialColdLoad ? (
+              <div className="mt-2.5 space-y-2 animate-pulse">
+                <div className={`h-7 w-28 rounded-md ${isLight ? 'bg-slate-200' : 'bg-white/10'}`} />
+                <div className={`h-3.5 w-36 rounded ${isLight ? 'bg-slate-200' : 'bg-white/10'}`} />
+              </div>
+            ) : (
+              <>
+                <div className="mt-2 flex items-baseline gap-2.5 font-mono">
+                  <span className={`text-2xl font-extrabold ${isLight ? 'text-blue-600' : 'text-blue-400'}`}>{stats.googleUsers}</span>
+                  <span className={`text-xs ${subText}`}>Google</span>
+                  <span className="text-[#64748B]">/</span>
+                  <span className={`text-2xl font-extrabold ${isLight ? 'text-[#0E7490]' : 'text-[#00CAE0]'}`}>{stats.emailUsers}</span>
+                  <span className={`text-xs ${subText}`}>Email</span>
+                </div>
+                <div className={`mt-1 text-[11px] ${mutedText}`}>
+                  {isEn ? 'Auth providers distribution' : 'Phân bố phương thức đăng nhập'}
+                </div>
+              </>
+            )}
           </div>
 
           <div className={`p-4 rounded-2xl border ${cardSurface}`}>
@@ -606,31 +640,40 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
               <span>{isEn ? 'Neon Projects' : 'Dự án trên Neon DB'}</span>
               <FolderKanban className="w-4 h-4 text-[#00CAE0]" />
             </div>
-            <div className="mt-2 flex items-center justify-between gap-2">
-              <div className="text-2xl font-extrabold font-mono">{stats.totalProjects}</div>
-              {staleProjectsCount > 0 && canManageProjects && (
-                <button
-                  type="button"
-                  disabled={purgeBusy}
-                  onClick={handlePurgeStaleProjects}
-                  className={`px-2.5 py-1 rounded-lg bg-[#00CAE0]/15 hover:bg-[#00CAE0]/25 border border-[#00CAE0]/40 text-[10.5px] font-bold flex items-center gap-1 cursor-pointer disabled:opacity-60 ${
-                    isLight ? 'text-[#0E7490]' : 'text-[#00CAE0]'
-                  }`}
-                >
-                  {purgeBusy ? <Loader2 className="w-3 h-3 animate-spin" /> : <Trash2 className="w-3 h-3" />}
-                  <span>{isEn ? `Clean ${staleProjectsCount}` : `Dọn ${staleProjectsCount} rác`}</span>
-                </button>
-              )}
-            </div>
-            <div className={`mt-1 text-[11px] ${mutedText}`}>
-              {staleProjectsCount > 0
-                ? isEn
-                  ? `Trash: ${stats.trashProjects || 0} · Unowned: ${stats.orphanProjects || 0}`
-                  : `Thùng rác: ${stats.trashProjects || 0} · Mồ côi: ${stats.orphanProjects || 0}`
-                : isEn
-                ? 'Zero trashed or orphaned records'
-                : 'Sạch sẽ · Không có dự án rác'}
-            </div>
+            {isInitialColdLoad ? (
+              <div className="mt-2.5 space-y-2 animate-pulse">
+                <div className={`h-7 w-20 rounded-md ${isLight ? 'bg-slate-200' : 'bg-white/10'}`} />
+                <div className={`h-3.5 w-36 rounded ${isLight ? 'bg-slate-200' : 'bg-white/10'}`} />
+              </div>
+            ) : (
+              <>
+                <div className="mt-2 flex items-center justify-between gap-2">
+                  <div className="text-2xl font-extrabold font-mono">{stats.totalProjects}</div>
+                  {staleProjectsCount > 0 && canManageProjects && (
+                    <button
+                      type="button"
+                      disabled={purgeBusy}
+                      onClick={handlePurgeStaleProjects}
+                      className={`px-2.5 py-1 rounded-lg bg-[#00CAE0]/15 hover:bg-[#00CAE0]/25 border border-[#00CAE0]/40 text-[10.5px] font-bold flex items-center gap-1 cursor-pointer disabled:opacity-60 ${
+                        isLight ? 'text-[#0E7490]' : 'text-[#00CAE0]'
+                      }`}
+                    >
+                      {purgeBusy ? <Loader2 className="w-3 h-3 animate-spin" /> : <Trash2 className="w-3 h-3" />}
+                      <span>{isEn ? `Clean ${staleProjectsCount}` : `Dọn ${staleProjectsCount} rác`}</span>
+                    </button>
+                  )}
+                </div>
+                <div className={`mt-1 text-[11px] ${mutedText}`}>
+                  {staleProjectsCount > 0
+                    ? isEn
+                      ? `Trash: ${stats.trashProjects || 0} · Unowned: ${stats.orphanProjects || 0}`
+                      : `Thùng rác: ${stats.trashProjects || 0} · Mồ côi: ${stats.orphanProjects || 0}`
+                    : isEn
+                    ? 'Zero trashed or orphaned records'
+                    : 'Sạch sẽ · Không có dự án rác'}
+                </div>
+              </>
+            )}
           </div>
 
           <div className={`p-4 rounded-2xl border ${cardSurface}`}>
@@ -638,14 +681,44 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
               <span>{isEn ? 'Neon Storage Used' : 'Dung lượng Neon DB'}</span>
               <HardDrive className="w-4 h-4 text-[#00CAE0]" />
             </div>
-            <div className="mt-2 text-2xl font-extrabold font-mono">
-              {formatBytesHuman(stats.totalDbBytes)}
-            </div>
-            <div className={`mt-1 text-[11px] font-mono ${mutedText}`}>
-              {isEn ? 'Media' : 'Media'}: {formatBytesHuman(stats.chunkBytes)} · JSON: {formatBytesHuman((stats.projectJsonBytes || 0) + (stats.snapshotBytes || 0))}
-            </div>
+            {isInitialColdLoad ? (
+              <div className="mt-2.5 space-y-2 animate-pulse">
+                <div className={`h-7 w-24 rounded-md ${isLight ? 'bg-slate-200' : 'bg-white/10'}`} />
+                <div className={`h-3.5 w-36 rounded ${isLight ? 'bg-slate-200' : 'bg-white/10'}`} />
+              </div>
+            ) : (
+              <>
+                <div className="mt-2 text-2xl font-extrabold font-mono">
+                  {formatBytesHuman(stats.totalDbBytes)}
+                </div>
+                <div className={`mt-1 text-[11px] font-mono ${mutedText}`}>
+                  {isEn ? 'Media' : 'Media'}: {formatBytesHuman(stats.chunkBytes)} · JSON: {formatBytesHuman((stats.projectJsonBytes || 0) + (stats.snapshotBytes || 0))}
+                </div>
+              </>
+            )}
           </div>
         </div>
+
+        {/* Cold-Load Retry Banner when DB request fails before any snapshot is available */}
+        {!loading && !data && errorMsg && (
+          <div className={`rounded-2xl border p-8 flex flex-col items-center justify-center text-center gap-3 ${cardSurface}`}>
+            <AlertCircle className="w-7 h-7 text-rose-400" />
+            <div className="space-y-1">
+              <div className="text-sm font-bold">
+                {isEn ? 'Could not sync Admin Dashboard' : 'Chưa tải được dữ liệu Quản trị từ Neon DB'}
+              </div>
+              <p className={`text-xs ${mutedText}`}>{errorMsg}</p>
+            </div>
+            <button
+              type="button"
+              onClick={() => void loadDashboard(true)}
+              className="px-4 py-2 rounded-xl bg-[#00CAE0] hover:bg-[#00D8EE] text-[#071013] text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              <span>{isEn ? 'Retry Sync' : 'Thử đồng bộ lại'}</span>
+            </button>
+          </div>
+        )}
 
         {/* Clean Permission-Scoped Tab Bar */}
         <div className={`flex flex-wrap items-center gap-2 p-1.5 rounded-xl border ${cardSurface}`}>
@@ -782,10 +855,26 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
               </div>
             </div>
 
-            {loading ? (
-              <div className={`p-10 flex items-center justify-center gap-2 text-xs ${subText}`}>
-                <Loader2 className="w-4 h-4 animate-spin text-[#00CAE0]" />
-                <span>{isEn ? 'Loading Neon DB records...' : 'Đang tải danh sách từ Neon DB...'}</span>
+            {loading && !data ? (
+              <div className="p-4 space-y-3 animate-pulse">
+                {[0, 1, 2, 3, 4].map((idx) => (
+                  <div
+                    key={`skel-u-${idx}`}
+                    className={`flex items-center justify-between gap-3 p-3 rounded-xl border ${
+                      isLight ? 'border-[#E2E8F0] bg-[#F8FAFC]' : 'border-white/5 bg-white/[0.02]'
+                    }`}
+                  >
+                    <div className="flex items-center gap-3 min-w-0 flex-1">
+                      <div className={`w-9 h-9 rounded-full shrink-0 ${isLight ? 'bg-slate-200' : 'bg-white/10'}`} />
+                      <div className="space-y-1.5 flex-1">
+                        <div className={`h-3.5 w-36 rounded ${isLight ? 'bg-slate-200' : 'bg-white/10'}`} />
+                        <div className={`h-3 w-48 rounded ${isLight ? 'bg-slate-200' : 'bg-white/10'}`} />
+                      </div>
+                    </div>
+                    <div className={`hidden sm:block h-6 w-20 rounded-lg ${isLight ? 'bg-slate-200' : 'bg-white/10'}`} />
+                    <div className={`h-7 w-24 rounded-lg ${isLight ? 'bg-slate-200' : 'bg-white/10'}`} />
+                  </div>
+                ))}
               </div>
             ) : filteredUsers.length === 0 ? (
               <div className={`p-10 text-center text-xs ${subText}`}>

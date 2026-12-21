@@ -9138,6 +9138,7 @@ export default function App() {
             currentUser={currentAuthUser}
             themeMode={themeMode}
             language={language}
+            initialAccess={adminAccess}
             initialUrlAction={adminUrlAction}
             onAdminAccessChanged={refreshLiveAdminAccess}
             onBackHome={() => {
@@ -9783,6 +9784,30 @@ export default function App() {
                 ? 'Applied custom cover thumbnail to the current project!'
                 : 'Đã gắn ảnh bìa vừa thiết kế làm Ảnh bìa dự án hiện tại!'
             );
+          }}
+          onCaptureProjectFrame={() => {
+            const track0Thumb =
+              clips.find((c) => c.trackIndex === 0 && !c.disabled && (c.thumbnailUrl || c.thumbnailDataUrl || (c.mediaKind === 'image' && c.mediaUrl))) ||
+              clips.find((c) => c.trackIndex === 0);
+            const candidate =
+              track0Thumb?.thumbnailUrl ||
+              track0Thumb?.thumbnailDataUrl ||
+              (track0Thumb?.mediaKind === 'image' ? track0Thumb.mediaUrl : undefined) ||
+              coverDataUrl;
+            if (!candidate) {
+              showToast(
+                language === 'en'
+                  ? 'Open a video/image clip in your project first to pull its frame.'
+                  : 'Hãy thêm video hoặc ảnh vào dự án hiện tại để lấy ảnh nền.'
+              );
+              return null;
+            }
+            showToast(
+              language === 'en'
+                ? 'Loaded frame thumbnail from the current project!'
+                : 'Đã lấy hình nền từ dự án hiện tại vào trình thiết kế ảnh bìa!'
+            );
+            return candidate;
           }}
           onApplyPosterDesign={(poster) => {
             const activeLocalCount = subProjects.filter((p) => !p.isDeletedInTrash).length;

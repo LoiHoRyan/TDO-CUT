@@ -2700,8 +2700,34 @@ export async function fetchMyAdminAccess(): Promise<{
   };
 }
 
+const ADMIN_DASH_CACHE_PREFIX = 'tdocut_admin_dash_cache_v1:';
+
+export function readCachedAdminDashboard(userId?: string | null): FullAdminDashboardResponse | null {
+  if (!userId || typeof window === 'undefined' || !window.sessionStorage) return null;
+  try {
+    const raw = window.sessionStorage.getItem(`${ADMIN_DASH_CACHE_PREFIX}${userId}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as FullAdminDashboardResponse;
+    return parsed && parsed.ok ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+export function writeCachedAdminDashboard(
+  userId: string | null | undefined,
+  payload: FullAdminDashboardResponse
+): void {
+  if (!userId || !payload?.ok || typeof window === 'undefined' || !window.sessionStorage) return;
+  try {
+    window.sessionStorage.setItem(`${ADMIN_DASH_CACHE_PREFIX}${userId}`, JSON.stringify(payload));
+  } catch {
+    // Ignore quota errors
+  }
+}
+
 export async function getFullAdminDashboard(): Promise<FullAdminDashboardResponse> {
-  const res = await fetchApiWithTimeout('/api/admin/overview', {}, 7000, true);
+  const res = await fetchApiWithTimeout('/api/admin/overview', {}, 14000, true);
   if (!res) {
     return { ok: false, error: 'Không thể kết nối máy chủ quản trị.' };
   }

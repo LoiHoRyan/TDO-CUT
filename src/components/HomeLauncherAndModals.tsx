@@ -4754,28 +4754,8 @@ interface SystemSettingsModalProps {
   onChangeLanguage?: (lang: AppLanguage) => void;
   themeMode?: StudioThemeMode;
   onToggleTheme?: () => void;
-  authNavbarNode?: React.ReactNode;
   isAuthenticated?: boolean;
   isAdmin?: boolean;
-  adminAccess?: AdminAccessInfo | null;
-  pendingAdminActionsForMe?: PendingAdminActionItem[];
-  currentAuthUser?: {
-    id: string;
-    name: string;
-    email: string;
-    emailVerified: boolean;
-    image?: string | null;
-  } | null;
-  initialAdminUrlAction?: {
-    acceptInvite?: string;
-    confirmTransfer?: string;
-    side?: 'source' | 'target';
-    otp?: string;
-  } | null;
-  onRefreshAdminAccess?: () => Promise<void> | void;
-  isSyncingProjects?: boolean;
-  onRequireAuth?: () => void;
-  onOpenAdmin?: () => void;
   onCacheCleared?: () => void;
 }
 
@@ -4790,12 +4770,8 @@ export const SystemSettingsModal: React.FC<SystemSettingsModalProps> = ({
   onChangeLanguage,
   themeMode = 'dark',
   onToggleTheme,
-  authNavbarNode,
   isAuthenticated = false,
   isAdmin = false,
-  isSyncingProjects = false,
-  onRequireAuth,
-  onOpenAdmin,
   onCacheCleared,
 }) => {
   const isLight = themeMode === 'light';

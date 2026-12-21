@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { getCutoutFrameSync } from '../utils/backgroundCutout';
+import { analyzeFrameColorScopes } from '../utils/colorScopes';
 import { renderMotifToCanvas2D } from '../utils/motifRenderer';
 import { computeVfx3dCanvasLayout, renderVfx3dClipToCanvas2D } from '../utils/vfx3dEngine';
 import {
@@ -3381,20 +3382,25 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
         if (sCtx) {
           sCtx.drawImage(canvas, 0, 0, sc.width, sc.height);
           const pixels = sCtx.getImageData(0, 0, sc.width, sc.height).data;
+          const scopeRes = analyzeFrameColorScopes(pixels, sc.width, sc.height, {
+            stride: 1,
+            paradeColumns: 8,
+            maxVectorPoints: 64,
+          });
           const bins = new Float32Array(24);
-          let lumSum = 0;
-          let lumPeak = 0;
-          const totalPx = sc.width * sc.height;
-          for (let i = 0; i < pixels.length; i += 4) {
-            const r = pixels[i];
-            const g = pixels[i + 1];
-            const b = pixels[i + 2];
-            bins[Math.min(7, (r >> 5))] += 1;
-            bins[8 + Math.min(7, (g >> 5))] += 1;
-            bins[16 + Math.min(7, (b >> 5))] += 1;
-            const pxLum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-            lumSum += pxLum;
-            if (pxLum > lumPeak) lumPeak = pxLum;
+          for (let i = 0; i < 8; i++) {
+            let rSum = 0;
+            let gSum = 0;
+            let bSum = 0;
+            for (let k = 0; k < 32; k++) {
+              const binIdx = i * 32 + k;
+              rSum += scopeRes.histogram.red[binIdx] || 0;
+              gSum += scopeRes.histogram.green[binIdx] || 0;
+              bSum += scopeRes.histogram.blue[binIdx] || 0;
+            }
+            bins[i] = rSum;
+            bins[8 + i] = gSum;
+            bins[16 + i] = bSum;
           }
           const maxBin = Math.max(1, ...bins);
           for (let bIdx = 0; bIdx < 24; bIdx++) {
@@ -3405,9 +3411,10 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
             }
           }
           if (scopeIreLabelRef.current) {
-            const avgIre = Math.max(0, Math.min(100, Math.round(((lumSum / Math.max(1, totalPx)) / 255) * 100)));
-            const peakIre = Math.max(0, Math.min(100, Math.round((lumPeak / 255) * 100)));
-            scopeIreLabelRef.current.textContent = `IRE ${avgIre} · Pk ${peakIre}`;
+            const avgIre = Math.max(0, Math.min(100, Math.round((scopeRes.histogram.stats.luma.mean / 255) * 100)));
+            const clipPct = Math.round(scopeRes.clipping.highlightClippedPct);
+            const crushPct = Math.round(scopeRes.clipping.shadowClippedPct);
+            scopeIreLabelRef.current.textContent = `IRE ${avgIre} · C:${clipPct}% · B:${crushPct}%`;
           }
         }
       } catch {

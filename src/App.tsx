@@ -2909,7 +2909,7 @@ export default function App() {
     const activeTrackIndices = new Set(next.map((c) => c.trackIndex));
     setTimelineTracks((prevTracks) => {
       const pruned = prevTracks.filter(
-        (tr) => tr.index < 6 || Boolean(tr.userCreated) || activeTrackIndices.has(tr.index)
+        (tr) => tr.index <= 3 || Boolean(tr.userCreated) || activeTrackIndices.has(tr.index)
       );
       return pruned.length === prevTracks.length ? prevTracks : pruned;
     });
@@ -8613,12 +8613,57 @@ export default function App() {
                 />
                 <div
                   ref={topMenuPopoverRef}
-                  className={`absolute left-0 top-9 w-64 max-h-[calc(100dvh-56px)] overflow-y-auto overscroll-contain rounded-lg shadow-2xl pt-1.5 pb-0 z-[95] text-xs backdrop-blur-md border ${
+                  className={`absolute left-0 top-9 w-64 max-h-[calc(100dvh-64px)] overflow-y-auto overscroll-contain rounded-lg shadow-2xl py-1.5 z-[95] text-xs backdrop-blur-md border ${
                     themeMode === 'light'
                       ? 'bg-[#FFFFFF] border-[#CBD5E1] text-[#0F172A]'
                       : 'bg-[#181920] border-[#2D303B] text-[#E5E7EB]'
                   }`}
                 >
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (activeProjectId && projectName.trim()) {
+                      const currentDur = totalTimelineDuration;
+                      const existingProj = subProjects.find((p) => p.id === activeProjectId);
+                      const nowIso = new Date().toISOString();
+                      const snapshot: StoredProject = {
+                        id: activeProjectId,
+                        name: projectName,
+                        createdAt: existingProj?.createdAt || nowIso,
+                        updatedAt: nowIso,
+                        aspectRatio,
+                        durationSec: currentDur,
+                        thumbnailUrl: existingProj?.thumbnailUrl || coverDataUrl || undefined,
+                        clips,
+                        metadata: {
+                          ...(existingProj?.metadata || {}),
+                          markers,
+                          mediaCards: serializeMediaCardsForMetadata(mediaCards),
+                        },
+                        version: 1,
+                      };
+                      void saveProject(snapshot).then(() => refreshStorageStats()).catch(() => {});
+                      setSubProjects((prev) =>
+                        prev.map((p) =>
+                          p.id === activeProjectId
+                            ? { ...p, name: projectName, aspectRatio, clips, durationSec: currentDur, updatedAt: nowIso }
+                            : p
+                        )
+                      );
+                    }
+                    exitSourcePreview();
+                    resetAiDirectorSession();
+                    setActiveView('home');
+                    setIsTopMenuOpen(false);
+                  }}
+                  className="w-full px-3 py-2 text-left text-[#00CAE0] hover:bg-[#00CAE0]/15 font-semibold cursor-pointer"
+                >
+                  <span className="flex items-center gap-1.5">
+                    <Home className="w-3.5 h-3.5 text-[#00CAE0]" />
+                    <span>{language === 'en' ? 'Back to Home Hub' : 'Về màn hình Trang chủ'}</span>
+                  </span>
+                </button>
+                <div className="my-1 border-t border-[#2E2E3A]" />
                 <div className="px-3 py-1 text-[9px] font-bold uppercase text-[#71717A]">
                   {language === 'en' ? 'File & Project' : 'Tệp & Dự án TDOCUT'}
                 </div>
@@ -8728,125 +8773,146 @@ export default function App() {
                   </span>
                   <span className="font-mono text-[10px] text-[#71717A]">Ctrl+E</span>
                 </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    const xml = exportTimelineToXml(clips, projectName, 30);
-                    downloadTextSidecarFile(
-                      `${projectName.replace(/\s+/g, '_')}_Premiere.xml`,
-                      xml,
-                      'application/xml;charset=utf-8'
-                    );
-                    setIsTopMenuOpen(false);
-                    showToast('Đã xuất file XML tương thích Adobe Premiere & DaVinci Resolve!');
-                  }}
-                  className="w-full px-3 py-1.5 text-left hover:bg-[#00CAE0]/15 hover:text-[#00CAE0] flex items-center gap-1.5 cursor-pointer"
-                >
-                  <FileCode className="w-3.5 h-3.5 text-[#00CAE0]" />
-                  <span>{language === 'en' ? 'Export XML (Premiere / DaVinci)' : 'Xuất XML (Premiere / DaVinci)'}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    const edl = exportTimelineToEdl(clips, projectName, 30);
-                    downloadTextSidecarFile(
-                      `${projectName.replace(/\s+/g, '_')}.edl`,
-                      edl,
-                      'text/plain;charset=utf-8'
-                    );
-                    setIsTopMenuOpen(false);
-                    showToast('Đã xuất file CMX 3600 EDL!');
-                  }}
-                  className="w-full px-3 py-1.5 text-left hover:bg-[#00CAE0]/15 hover:text-[#00CAE0] flex items-center gap-1.5 cursor-pointer"
-                >
-                  <FileCode className="w-3.5 h-3.5 text-[#00CAE0]" />
-                  <span>{language === 'en' ? 'Export EDL (CMX 3600)' : 'Xuất EDL (CMX 3600)'}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    const vtt = exportSubtitlesToVtt(clips);
-                    downloadTextSidecarFile(
-                      `${projectName.replace(/\s+/g, '_')}_subtitles.vtt`,
-                      vtt,
-                      'text/vtt;charset=utf-8'
-                    );
-                    setIsTopMenuOpen(false);
-                    showToast('Đã xuất phụ đề WebVTT (.vtt)!');
-                  }}
-                  className="w-full px-3 py-1.5 text-left hover:bg-[#00CAE0]/15 hover:text-[#00CAE0] flex items-center gap-1.5 cursor-pointer"
-                >
-                  <FileText className="w-3.5 h-3.5 text-[#00CAE0]" />
-                  <span>{language === 'en' ? 'Export Subtitles (.VTT)' : 'Xuất phụ đề (.VTT)'}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    const srt = serializeSubtitlesToSrt(clips);
-                    setIsTopMenuOpen(false);
-                    if (!srt.trim()) {
+                <div className="px-3 pt-1 pb-0.5 text-[9px] font-bold uppercase text-[#71717A]">
+                  {language === 'en' ? 'Quick Sidecar Exports' : 'Xuất nhanh XML / EDL / Phụ đề'}
+                </div>
+                <div className="px-2.5 pb-1 grid grid-cols-5 gap-1">
+                  <button
+                    type="button"
+                    title={language === 'en' ? 'Export Premiere / DaVinci XML' : 'Xuất XML (Premiere / DaVinci)'}
+                    onClick={() => {
+                      const xml = exportTimelineToXml(clips, projectName, 30);
+                      downloadTextSidecarFile(
+                        `${projectName.replace(/\s+/g, '_')}_Premiere.xml`,
+                        xml,
+                        'application/xml;charset=utf-8'
+                      );
+                      setIsTopMenuOpen(false);
+                      showToast('Đã xuất file XML tương thích Adobe Premiere & DaVinci Resolve!');
+                    }}
+                    className={`py-1 rounded text-[10px] font-semibold border cursor-pointer text-center ${
+                      themeMode === 'light'
+                        ? 'bg-[#F8FAFC] hover:bg-[#E0FBF8] text-[#334155] border-[#CBD5E1] hover:border-[#00CAE0]'
+                        : 'bg-[#22222A] hover:bg-[#00CAE0]/15 text-[#D4D4D8] border-[#32323E] hover:border-[#00CAE0]'
+                    }`}
+                  >
+                    XML
+                  </button>
+                  <button
+                    type="button"
+                    title={language === 'en' ? 'Export CMX 3600 EDL' : 'Xuất EDL (CMX 3600)'}
+                    onClick={() => {
+                      const edl = exportTimelineToEdl(clips, projectName, 30);
+                      downloadTextSidecarFile(
+                        `${projectName.replace(/\s+/g, '_')}.edl`,
+                        edl,
+                        'text/plain;charset=utf-8'
+                      );
+                      setIsTopMenuOpen(false);
+                      showToast('Đã xuất file CMX 3600 EDL!');
+                    }}
+                    className={`py-1 rounded text-[10px] font-semibold border cursor-pointer text-center ${
+                      themeMode === 'light'
+                        ? 'bg-[#F8FAFC] hover:bg-[#E0FBF8] text-[#334155] border-[#CBD5E1] hover:border-[#00CAE0]'
+                        : 'bg-[#22222A] hover:bg-[#00CAE0]/15 text-[#D4D4D8] border-[#32323E] hover:border-[#00CAE0]'
+                    }`}
+                  >
+                    EDL
+                  </button>
+                  <button
+                    type="button"
+                    title={language === 'en' ? 'Export Subtitles (.SRT)' : 'Xuất phụ đề (.SRT)'}
+                    onClick={() => {
+                      const srt = serializeSubtitlesToSrt(clips);
+                      setIsTopMenuOpen(false);
+                      if (!srt.trim()) {
+                        showToast(
+                          language === 'en'
+                            ? 'No subtitle clips found on Track 2/6 to export .SRT.'
+                            : 'Chưa có phụ đề nào trên Track 2/6 để xuất .SRT!'
+                        );
+                        return;
+                      }
+                      downloadTextSidecarFile(
+                        `${projectName.replace(/\s+/g, '_')}_subtitles.srt`,
+                        srt,
+                        'text/plain;charset=utf-8'
+                      );
                       showToast(
                         language === 'en'
-                          ? 'No subtitle clips found on Track 2/6 to export .SRT.'
-                          : 'Chưa có phụ đề nào trên Track 2/6 để xuất .SRT!'
+                          ? 'Exported UTF-8 SubRip subtitles (.srt)!'
+                          : 'Đã xuất phụ đề SubRip (.srt) chuẩn UTF-8!'
                       );
-                      return;
-                    }
-                    downloadTextSidecarFile(
-                      `${projectName.replace(/\s+/g, '_')}_subtitles.srt`,
-                      srt,
-                      'text/plain;charset=utf-8'
-                    );
-                    showToast(
-                      language === 'en'
-                        ? 'Exported UTF-8 SubRip subtitles (.srt)!'
-                        : 'Đã xuất phụ đề SubRip (.srt) chuẩn UTF-8!'
-                    );
-                  }}
-                  className="w-full px-3 py-1.5 text-left hover:bg-[#00CAE0]/15 hover:text-[#00CAE0] flex items-center gap-1.5 cursor-pointer"
-                >
-                  <FileText className="w-3.5 h-3.5 text-[#00CAE0]" />
-                  <span>{language === 'en' ? 'Export Subtitles (.SRT)' : 'Xuất phụ đề (.SRT)'}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    const hasSubtitles = clips.some(
-                      (c) =>
-                        !c.stickerEmoji &&
-                        Boolean(c.subtitleText?.trim()) &&
-                        (c.trackIndex === 2 || c.trackIndex === 6)
-                    );
-                    setIsTopMenuOpen(false);
-                    if (!hasSubtitles) {
+                    }}
+                    className={`py-1 rounded text-[10px] font-semibold border cursor-pointer text-center ${
+                      themeMode === 'light'
+                        ? 'bg-[#F8FAFC] hover:bg-[#E0FBF8] text-[#334155] border-[#CBD5E1] hover:border-[#00CAE0]'
+                        : 'bg-[#22222A] hover:bg-[#00CAE0]/15 text-[#D4D4D8] border-[#32323E] hover:border-[#00CAE0]'
+                    }`}
+                  >
+                    SRT
+                  </button>
+                  <button
+                    type="button"
+                    title={language === 'en' ? 'Export Bilingual Subtitles (.ASS)' : 'Xuất phụ đề song ngữ (.ASS)'}
+                    onClick={() => {
+                      const hasSubtitles = clips.some(
+                        (c) =>
+                          !c.stickerEmoji &&
+                          Boolean(c.subtitleText?.trim()) &&
+                          (c.trackIndex === 2 || c.trackIndex === 6)
+                      );
+                      setIsTopMenuOpen(false);
+                      if (!hasSubtitles) {
+                        showToast(
+                          language === 'en'
+                            ? 'No subtitle clips found on Track 2/6 to export .ASS.'
+                            : 'Chưa có phụ đề nào trên Track 2/6 để xuất .ASS!'
+                        );
+                        return;
+                      }
+                      const ass = serializeBilingualAss(clips, { title: projectName });
+                      downloadTextSidecarFile(
+                        `${projectName.replace(/\s+/g, '_')}_bilingual.ass`,
+                        ass,
+                        'text/plain;charset=utf-8'
+                      );
                       showToast(
                         language === 'en'
-                          ? 'No subtitle clips found on Track 2/6 to export .ASS.'
-                          : 'Chưa có phụ đề nào trên Track 2/6 để xuất .ASS!'
+                          ? 'Exported Bilingual SubStation Alpha (.ass)!'
+                          : 'Đã xuất phụ đề song ngữ SubStation Alpha (.ass)!'
                       );
-                      return;
-                    }
-                    const ass = serializeBilingualAss(clips, { title: projectName });
-                    downloadTextSidecarFile(
-                      `${projectName.replace(/\s+/g, '_')}_bilingual.ass`,
-                      ass,
-                      'text/plain;charset=utf-8'
-                    );
-                    showToast(
-                      language === 'en'
-                        ? 'Exported Bilingual SubStation Alpha (.ass)!'
-                        : 'Đã xuất phụ đề song ngữ SubStation Alpha (.ass)!'
-                    );
-                  }}
-                  className="w-full px-3 py-1.5 text-left hover:bg-[#00CAE0]/15 hover:text-[#00CAE0] flex items-center gap-1.5 cursor-pointer"
-                >
-                  <Subtitles className="w-3.5 h-3.5 text-[#00CAE0]" />
-                  <span>
-                    {language === 'en'
-                      ? 'Export Bilingual Subtitles (.ASS)'
-                      : 'Xuất phụ đề song ngữ (.ASS)'}
-                  </span>
-                </button>
+                    }}
+                    className={`py-1 rounded text-[10px] font-semibold border cursor-pointer text-center ${
+                      themeMode === 'light'
+                        ? 'bg-[#F8FAFC] hover:bg-[#E0FBF8] text-[#334155] border-[#CBD5E1] hover:border-[#00CAE0]'
+                        : 'bg-[#22222A] hover:bg-[#00CAE0]/15 text-[#D4D4D8] border-[#32323E] hover:border-[#00CAE0]'
+                    }`}
+                  >
+                    ASS
+                  </button>
+                  <button
+                    type="button"
+                    title={language === 'en' ? 'Export Subtitles (.VTT)' : 'Xuất phụ đề (.VTT)'}
+                    onClick={() => {
+                      const vtt = exportSubtitlesToVtt(clips);
+                      downloadTextSidecarFile(
+                        `${projectName.replace(/\s+/g, '_')}_subtitles.vtt`,
+                        vtt,
+                        'text/vtt;charset=utf-8'
+                      );
+                      setIsTopMenuOpen(false);
+                      showToast('Đã xuất phụ đề WebVTT (.vtt)!');
+                    }}
+                    className={`py-1 rounded text-[10px] font-semibold border cursor-pointer text-center ${
+                      themeMode === 'light'
+                        ? 'bg-[#F8FAFC] hover:bg-[#E0FBF8] text-[#334155] border-[#CBD5E1] hover:border-[#00CAE0]'
+                        : 'bg-[#22222A] hover:bg-[#00CAE0]/15 text-[#D4D4D8] border-[#32323E] hover:border-[#00CAE0]'
+                    }`}
+                  >
+                    VTT
+                  </button>
+                </div>
                 <button
                   type="button"
                   onClick={() => {
@@ -9013,69 +9079,6 @@ export default function App() {
                 >
                   <Info className="w-3.5 h-3.5 text-[#00CAE0]" />
                   <span>{language === 'en' ? 'Project Info' : 'Chi tiết dự án (Project Info)'}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setActiveView((v) => (v === 'pyqt_source' ? 'workstation' : 'pyqt_source'));
-                    setIsTopMenuOpen(false);
-                  }}
-                  className="w-full px-3 py-1.5 text-left hover:bg-[#00CAE0]/15 hover:text-[#00CAE0] flex items-center gap-1.5 cursor-pointer"
-                >
-                  <Code2 className="w-3.5 h-3.5 text-[#00CAE0]" />
-                  <span>
-                    {language === 'en'
-                      ? 'Desktop Native Engine (C++ / C# / Python)'
-                      : 'Mã nguồn Engine Desktop (C++ / C# / Python)'}
-                  </span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (activeProjectId && projectName.trim()) {
-                      const currentDur = totalTimelineDuration;
-                      const existingProj = subProjects.find((p) => p.id === activeProjectId);
-                      const nowIso = new Date().toISOString();
-                      const snapshot: StoredProject = {
-                        id: activeProjectId,
-                        name: projectName,
-                        createdAt: existingProj?.createdAt || nowIso,
-                        updatedAt: nowIso,
-                        aspectRatio,
-                        durationSec: currentDur,
-                        thumbnailUrl: existingProj?.thumbnailUrl || coverDataUrl || undefined,
-                        clips,
-                        metadata: {
-                          ...(existingProj?.metadata || {}),
-                          markers,
-                          mediaCards: serializeMediaCardsForMetadata(mediaCards),
-                        },
-                        version: 1,
-                      };
-                      void saveProject(snapshot).then(() => refreshStorageStats()).catch(() => {});
-                      setSubProjects((prev) =>
-                        prev.map((p) =>
-                          p.id === activeProjectId
-                            ? { ...p, name: projectName, aspectRatio, clips, durationSec: currentDur, updatedAt: nowIso }
-                            : p
-                        )
-                      );
-                    }
-                    exitSourcePreview();
-                    resetAiDirectorSession();
-                    setActiveView('home');
-                    setIsTopMenuOpen(false);
-                  }}
-                  className={`sticky bottom-0 z-10 w-full px-3 py-2 text-left text-[#00CAE0] hover:bg-[#00CAE0]/15 font-semibold cursor-pointer border-t ${
-                    themeMode === 'light'
-                      ? 'bg-[#FFFFFF] border-[#E2E8F0]'
-                      : 'bg-[#181920] border-[#2D303B]'
-                  }`}
-                >
-                  <span className="flex items-center gap-1.5">
-                    <Home className="w-3.5 h-3.5 text-[#00CAE0]" />
-                    <span>{language === 'en' ? 'Back to Home Hub' : 'Về màn hình Trang chủ (Back to Home)'}</span>
-                  </span>
                 </button>
               </div>
             </>
@@ -18923,7 +18926,6 @@ export default function App() {
         }}
         isAuthenticated={Boolean(currentAuthUser)}
         isAdmin={isEffectiveAdmin}
-        onRequireAuth={() => openAuthView('login')}
         proxyEnabled={proxyEnabled}
         onToggleProxy={(val) => {
           setProxyEnabled(val);

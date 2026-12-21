@@ -2464,9 +2464,10 @@ test('resolveVisibleTimelineTracks auto-synthesizes Track 2 & Track 6 subtitle t
   });
   assert.ok(hoverOverlay.some((t) => t.index === 3));
 
-  // Once all text clips are deleted from Track 2 & Track 6 (auto-synthesized), both text rows collapse
+  // Once all text/overlay/3D VFX clips are deleted from auto-created tracks (2, 4, 6), all non-main empty rows collapse
   const tracksWithEmptyAutoText = [
     ...DEFAULT_TIMELINE_TRACKS,
+    { id: 4, index: 4, name: 'VFX 3D / Lớp phủ', label: 'VFX 3D / Lớp phủ', type: 'overlay' as const, kind: 'overlay' as const, heightPx: 30 },
     { id: 6, index: 6, name: 'Phụ đề Song ngữ', label: 'Phụ đề Song ngữ', type: 'text' as const, kind: 'text' as const, heightPx: 26 },
   ];
   const collapsedAfterDelete = resolveVisibleTimelineTracks(tracksWithEmptyAutoText, [

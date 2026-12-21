@@ -7202,8 +7202,8 @@ export function resolveVisibleTimelineTracks(
       return true;
     }
     if (tr.index >= 4) {
-      // Collapse auto-created subtitle/stacked tracks (6, 7..18) when empty so deleted text/audio doesn't leave phantom lanes
-      return Boolean(tr.userCreated) || (tr.index !== 6 && !(tr.index >= 7 && tr.index <= 18));
+      // Collapse auto-created attribute/overlay/subtitle/audio tracks (4, 5, 6, 7..18) when empty
+      return Boolean(tr.userCreated);
     }
     return false;
   });

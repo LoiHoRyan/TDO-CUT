@@ -862,27 +862,6 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
   };
 
   // Mobile Touch & Mouse Drag Trimming on Selected Clip Edge (Hard capped by source duration)
-  const touchTrimRef = useRef<{
-    clipId: string;
-    startX: number;
-    origDuration: number;
-    sourceDuration?: number;
-    sourceIn?: number;
-    speed?: number;
-    hasMoved: boolean;
-  } | null>(null);
-
-  const touchLeftTrimRef = useRef<{
-    clipId: string;
-    startX: number;
-    origStartTime: number;
-    origDuration: number;
-    sourceIn: number;
-    sourceDuration?: number;
-    speed: number;
-    hasMoved: boolean;
-  } | null>(null);
-
   const handleRightHandleTouchStart = (clip: TimelineClip, e: React.TouchEvent) => {
     e.stopPropagation();
     isDraggingTimeline.current = false;
@@ -914,10 +893,6 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
     window.addEventListener('touchend', onTouchEnd);
     window.addEventListener('touchcancel', onTouchEnd);
   };
-
-  const handleRightHandleTouchMove = () => {};
-
-  const handleRightHandleTouchEnd = () => {};
 
   const handleRightHandleMouseDown = (clip: TimelineClip, e: React.MouseEvent) => {
     e.stopPropagation();
@@ -1028,10 +1003,6 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
     window.addEventListener('touchend', onTouchEnd);
     window.addEventListener('touchcancel', onTouchEnd);
   };
-
-  const handleLeftHandleTouchMove = () => {};
-
-  const handleLeftHandleTouchEnd = () => {};
 
   const handleLeftHandleMouseDown = (clip: TimelineClip, e: React.MouseEvent) => {
     e.stopPropagation();
@@ -1508,9 +1479,6 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
     window.addEventListener('mouseup', onMouseUp);
   };
 
-  const handleAudioDragTouchMove = () => {};
-  const handleAudioDragTouchEnd = () => {};
-
   // Audio Left & Right Trim Handlers (clamps strictly up to maximum source duration)
   const handleAudioTrimTouchStart = (clip: TimelineClip, isLeft: boolean, e: React.TouchEvent) => {
     e.stopPropagation();
@@ -1598,9 +1566,6 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
     window.addEventListener('touchend', onTouchEnd);
     window.addEventListener('touchcancel', onTouchEnd);
   };
-
-  const handleAudioTrimTouchMove = () => {};
-  const handleAudioTrimTouchEnd = () => {};
 
   const handleAudioTrimMouseDown = (clip: TimelineClip, isLeft: boolean, e: React.MouseEvent) => {
     e.stopPropagation();
@@ -1852,9 +1817,6 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
     window.addEventListener('mouseup', onMouseUp);
   };
 
-  const handleTextDragTouchMove = () => {};
-  const handleTextDragTouchEnd = () => {};
-
   const handleTextTrimTouchStart = (clip: TimelineClip, isLeft: boolean, e: React.TouchEvent) => {
     e.stopPropagation();
     isDraggingTimeline.current = false;
@@ -2003,10 +1965,6 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
     window.addEventListener('mousemove', onMouseMove);
     window.addEventListener('mouseup', onMouseUp);
   };
-
-  const handleTextTrimTouchMove = () => {};
-
-  const handleTextTrimTouchEnd = () => {};
 
   // Mouse dragging on desktop with window listeners so mouse release is never lost
   const handleMouseDown = (e: React.MouseEvent) => {
@@ -3006,9 +2964,6 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                           {isSelected && (
                             <div
                               onTouchStart={(e) => handleLeftHandleTouchStart(clip, e)}
-                              onTouchMove={handleLeftHandleTouchMove}
-                              onTouchEnd={handleLeftHandleTouchEnd}
-                              onTouchCancel={handleLeftHandleTouchEnd}
                               onMouseDown={(e) => handleLeftHandleMouseDown(clip, e)}
                               onClick={(e) => {
                                 e.stopPropagation();
@@ -3046,9 +3001,6 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                           {isSelected && (
                             <div
                               onTouchStart={(e) => handleRightHandleTouchStart(clip, e)}
-                              onTouchMove={handleRightHandleTouchMove}
-                              onTouchEnd={handleRightHandleTouchEnd}
-                              onTouchCancel={handleRightHandleTouchEnd}
                               onMouseDown={(e) => handleRightHandleMouseDown(clip, e)}
                               onClick={(e) => {
                                 e.stopPropagation();
@@ -3217,9 +3169,6 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                         {isSelected && (
                           <div
                             onTouchStart={(e) => handleAudioTrimTouchStart(clip, true, e)}
-                            onTouchMove={handleAudioTrimTouchMove}
-                            onTouchEnd={handleAudioTrimTouchEnd}
-                            onTouchCancel={handleAudioTrimTouchEnd}
                             onMouseDown={(e) => handleAudioTrimMouseDown(clip, true, e)}
                             onClick={(e) => e.stopPropagation()}
                             title="Kéo mép trái để cắt đầu âm thanh"
@@ -3240,9 +3189,6 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                         {isSelected && (
                           <div
                             onTouchStart={(e) => handleAudioTrimTouchStart(clip, false, e)}
-                            onTouchMove={handleAudioTrimTouchMove}
-                            onTouchEnd={handleAudioTrimTouchEnd}
-                            onTouchCancel={handleAudioTrimTouchEnd}
                             onMouseDown={(e) => handleAudioTrimMouseDown(clip, false, e)}
                             onClick={(e) => e.stopPropagation()}
                             title="Kéo mép phải để thu ngắn / kéo dài âm thanh"
@@ -3314,9 +3260,6 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                           top: `${topPos}px`,
                         }}
                         onTouchStart={(e) => handleTextDragTouchStart(clip, e)}
-                        onTouchMove={handleTextDragTouchMove}
-                        onTouchEnd={handleTextDragTouchEnd}
-                        onTouchCancel={handleTextDragTouchEnd}
                         onMouseDown={(e) => handleTextDragMouseDown(clip, e)}
                         onClick={(e) => {
                           e.stopPropagation();
@@ -3352,9 +3295,6 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                         {isSelected && (
                           <div
                             onTouchStart={(e) => handleTextTrimTouchStart(clip, true, e)}
-                            onTouchMove={handleTextTrimTouchMove}
-                            onTouchEnd={handleTextTrimTouchEnd}
-                            onTouchCancel={handleTextTrimTouchEnd}
                             onMouseDown={(e) => handleTextTrimMouseDown(clip, true, e)}
                             onClick={(e) => e.stopPropagation()}
                             title="Kéo mép trái để chỉnh điểm bắt đầu văn bản"
@@ -3371,9 +3311,6 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                         {isSelected && (
                           <div
                             onTouchStart={(e) => handleTextTrimTouchStart(clip, false, e)}
-                            onTouchMove={handleTextTrimTouchMove}
-                            onTouchEnd={handleTextTrimTouchEnd}
-                            onTouchCancel={handleTextTrimTouchEnd}
                             onMouseDown={(e) => handleTextTrimMouseDown(clip, false, e)}
                             onClick={(e) => e.stopPropagation()}
                             title="Kéo mép phải để kéo dài hoặc thu ngắn thời lượng văn bản"
@@ -3422,9 +3359,6 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                         transform: isLongPressed ? 'scale(1.03)' : undefined,
                       }}
                       onTouchStart={(e) => handleTextDragTouchStart(clip, e)}
-                      onTouchMove={handleTextDragTouchMove}
-                      onTouchEnd={handleTextDragTouchEnd}
-                      onTouchCancel={handleTextDragTouchEnd}
                       onMouseDown={(e) => handleTextDragMouseDown(clip, e)}
                       onClick={(e) => {
                         e.stopPropagation();

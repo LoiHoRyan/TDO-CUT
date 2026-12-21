@@ -38,13 +38,13 @@ export const LegalPagesView: React.FC<LegalPagesViewProps> = ({
 
   return (
     <div
-      className={`min-h-screen w-full flex flex-col font-sans ${
+      className={`flex-1 min-h-0 w-full flex flex-col overflow-y-auto overflow-x-hidden overscroll-contain font-sans ${
         isLight ? 'bg-[#F8FAFC] text-[#0F172A]' : 'bg-[#090B10] text-[#F4F4F5]'
       }`}
     >
       {/* Full-page Top Header */}
       <header
-        className={`sticky top-0 z-20 border-b backdrop-blur-md ${
+        className={`sticky top-0 shrink-0 z-20 border-b backdrop-blur-md ${
           isLight ? 'bg-white/95 border-[#E2E8F0]' : 'bg-[#0E1118]/95 border-[#222634]'
         }`}
       >
@@ -111,7 +111,7 @@ export const LegalPagesView: React.FC<LegalPagesViewProps> = ({
       </header>
 
       {/* Wide Full-Screen Document Container */}
-      <main className="flex-1 max-w-5xl w-full mx-auto px-4 sm:px-8 py-8 space-y-6">
+      <main className="flex-1 max-w-5xl w-full mx-auto px-4 sm:px-8 pt-8 pb-16 space-y-6 shrink-0">
         {/* Clean Neutral Tab Bar */}
         <div className="flex flex-wrap items-center gap-2">
           {(

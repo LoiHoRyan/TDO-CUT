@@ -37,6 +37,8 @@ import {
   Keyboard,
   Settings,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   Smile,
   ArrowRightLeft,
   Subtitles,
@@ -1884,6 +1886,7 @@ export default function App() {
     label: string;
   } | null>(null);
   const resourcePaneRef = useRef<HTMLDivElement | null>(null);
+  const topTabsScrollRef = useRef<HTMLDivElement | null>(null);
   const resourceDragSessionRef = useRef<{
     mode: 'marquee' | 'timeline_drag';
     startClientX: number;
@@ -10773,12 +10776,28 @@ export default function App() {
                   : 'bg-[#18181C] border-[#2B2B30]'
               }`}
             >
-              {/* Top 9 Category Icon Tabs (Bilingual VI / EN, compact spacing so more tabs fit cleanly) */}
-              <div className={`flex items-center justify-between gap-0.5 px-1.5 py-1 border-b overflow-x-auto no-scrollbar shrink-0 ${
+              {/* Top 9 Category Icon Tabs with Left/Right Scroll Steppers (Bilingual VI / EN) */}
+              <div className={`relative flex items-center border-b shrink-0 ${
                 themeMode === 'light'
                   ? 'bg-[#F8FAFC] border-[#E2E8F0]'
                   : 'bg-[#141418] border-[#2B2B30]'
               }`}>
+                <button
+                  type="button"
+                  aria-label={language === 'en' ? 'Scroll tabs left' : 'Cuộn danh mục sang trái'}
+                  onClick={() => topTabsScrollRef.current?.scrollBy({ left: -140, behavior: 'smooth' })}
+                  className={`px-1 py-2 shrink-0 cursor-pointer border-r ${
+                    themeMode === 'light'
+                      ? 'text-[#64748B] hover:text-[#0F172A] hover:bg-[#E2E8F0] border-[#E2E8F0]'
+                      : 'text-[#8E929E] hover:text-white hover:bg-[#22222B] border-[#26262E]'
+                  }`}
+                >
+                  <ChevronLeft className="w-3.5 h-3.5" />
+                </button>
+                <div
+                  ref={topTabsScrollRef}
+                  className="flex-1 flex items-center justify-between gap-0.5 px-1 py-1 overflow-x-auto no-scrollbar"
+                >
                 {(
                   [
                     {
@@ -10855,6 +10874,19 @@ export default function App() {
                     </button>
                   );
                 })}
+                </div>
+                <button
+                  type="button"
+                  aria-label={language === 'en' ? 'Scroll tabs right' : 'Cuộn danh mục sang phải'}
+                  onClick={() => topTabsScrollRef.current?.scrollBy({ left: 140, behavior: 'smooth' })}
+                  className={`px-1 py-2 shrink-0 cursor-pointer border-l ${
+                    themeMode === 'light'
+                      ? 'text-[#64748B] hover:text-[#0F172A] hover:bg-[#E2E8F0] border-[#E2E8F0]'
+                      : 'text-[#8E929E] hover:text-white hover:bg-[#22222B] border-[#26262E]'
+                  }`}
+                >
+                  <ChevronRight className="w-3.5 h-3.5" />
+                </button>
               </div>
 
               {/* Inner Split: Dynamic Context-Aware Far-Left Tree Sidebar + Content Area */}

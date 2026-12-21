@@ -106,6 +106,11 @@ import {
   probeLocalDesktopCapabilities,
   type LocalDesktopCapabilities,
 } from '../utils/localDesktopEngine';
+import {
+  DEFAULT_SHORTCUT_CATALOG,
+  formatShortcutCombo,
+  type ShortcutPlatform,
+} from '../utils/shortcutRegistry';
 
 export type HomeQuickToolId =
   | 'long_to_shorts'
@@ -4372,6 +4377,14 @@ export const ShortcutsWindowModal: React.FC<ShortcutsWindowModalProps> = ({
   const isLight = themeMode === 'light';
   const [tab, setTab] = useState<'timeline' | 'player' | 'basic' | 'other'>('timeline');
   const [shortcutQuery, setShortcutQuery] = useState('');
+  const platform: ShortcutPlatform =
+    typeof navigator !== 'undefined' && /mac|iphone|ipad/i.test(navigator.platform || navigator.userAgent)
+      ? 'mac'
+      : 'windows';
+  const saveBinding = DEFAULT_SHORTCUT_CATALOG.find((item) => item.commandId === 'project.save');
+  const saveComboLabel = saveBinding?.defaultCombos[0]
+    ? formatShortcutCombo(saveBinding.defaultCombos[0], platform, { separator: ' + ', macSymbols: false })
+    : 'Ctrl + S';
 
   useEffect(() => {
     if (!isOpen) return;
@@ -4511,6 +4524,13 @@ export const ShortcutsWindowModal: React.FC<ShortcutsWindowModalProps> = ({
         name: isEn ? 'New Project' : 'New project',
         keys: 'Ctrl + N',
         desc: isEn ? 'Create a new timeline project' : 'Tạo dự án mới',
+      },
+      {
+        name: isEn ? 'Save Project' : 'Lưu dự án tức thì',
+        keys: saveComboLabel,
+        desc: isEn
+          ? saveBinding?.description || 'Persist current project timeline state'
+          : 'Lưu nhanh trạng thái Timeline và đồng bộ lên Neon PostgreSQL',
       },
     ],
     other: [

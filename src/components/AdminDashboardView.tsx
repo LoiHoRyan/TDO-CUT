@@ -1395,12 +1395,32 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                           <span>{isEn ? 'Delete' : 'Xóa'}</span>
                         </button>
                       </div>
-                      <div className={`flex flex-wrap items-center gap-2 text-[11px] font-mono ${subText}`}>
+                      <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono ${subText}">
                         <span>{pr.aspectRatio}</span>
                         <span>·</span>
                         <span>{formatHumanDuration(pr.durationSec, language)}</span>
                         <span>·</span>
+                        <span>{pr.clipCount} clips</span>
+                        <span>·</span>
+                        <span>v{pr.version}</span>
+                        <span>·</span>
                         <span>{formatBytesHuman(pr.chunkBytes)}</span>
+                      </div>
+                      <div className="flex items-center justify-between gap-2 text-[10.5px]">
+                        {pr.isDeletedInTrash ? (
+                          <span className="px-2 py-0.5 rounded-full bg-rose-500/15 text-rose-500 font-semibold">
+                            {isEn ? 'In Trash' : 'Thùng rác'}
+                          </span>
+                        ) : !pr.ownerId ? (
+                          <span className="px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-500 font-semibold">
+                            {isEn ? 'Orphan' : 'Mồ côi'}
+                          </span>
+                        ) : (
+                          <span className={`px-2 py-0.5 rounded-full bg-emerald-500/15 font-semibold ${isLight ? 'text-emerald-700' : 'text-emerald-400'}`}>
+                            {isEn ? 'Active' : 'Hoạt động'}
+                          </span>
+                        )}
+                        <span className={mutedText}>{new Date(pr.updatedAt).toLocaleString('vi-VN')}</span>
                       </div>
                     </div>
                   ))}
@@ -1632,8 +1652,9 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
               </h3>
               <button
                 type="button"
+                disabled={resetBusy}
                 onClick={() => setResetTarget(null)}
-                className={`p-1 rounded-lg cursor-pointer ${
+                className={`p-1 rounded-lg cursor-pointer disabled:opacity-50 ${
                   isLight ? 'hover:bg-[#F1F5F9] text-[#475569]' : 'hover:bg-white/10 text-white'
                 }`}
               >
@@ -1672,8 +1693,9 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
               <div className="flex justify-end gap-2">
                 <button
                   type="button"
+                  disabled={resetBusy}
                   onClick={() => setResetTarget(null)}
-                  className={`px-3 py-1.5 rounded-lg border text-xs font-semibold cursor-pointer ${
+                  className={`px-3 py-1.5 rounded-lg border text-xs font-semibold cursor-pointer disabled:opacity-50 ${
                     isLight
                       ? 'border-[#CBD5E1] text-[#334155] hover:bg-[#F1F5F9]'
                       : 'border-[#323648] text-white hover:bg-white/5'
@@ -1732,8 +1754,9 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
             <div className="flex justify-end gap-2">
               <button
                 type="button"
+                disabled={deleteBusy}
                 onClick={() => setDeleteTarget(null)}
-                className={`px-3 py-1.5 rounded-lg border text-xs font-semibold cursor-pointer ${
+                className={`px-3 py-1.5 rounded-lg border text-xs font-semibold cursor-pointer disabled:opacity-50 ${
                   isLight
                     ? 'border-[#CBD5E1] text-[#334155] hover:bg-[#F1F5F9]'
                     : 'border-[#323648] text-white hover:bg-white/5'
@@ -1792,8 +1815,9 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
             <div className="flex justify-end gap-2">
               <button
                 type="button"
+                disabled={deleteProjectBusy}
                 onClick={() => setDeleteProjectTarget(null)}
-                className={`px-3 py-1.5 rounded-lg border text-xs font-semibold cursor-pointer ${
+                className={`px-3 py-1.5 rounded-lg border text-xs font-semibold cursor-pointer disabled:opacity-50 ${
                   isLight
                     ? 'border-[#CBD5E1] text-[#334155] hover:bg-[#F1F5F9]'
                     : 'border-[#323648] text-white hover:bg-white/5'

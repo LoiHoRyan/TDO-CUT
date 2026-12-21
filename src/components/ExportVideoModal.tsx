@@ -3706,8 +3706,16 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
       string,
       { el: HTMLAudioElement; gainNode: GainNode | null }
     >();
+    let slowMoTrail: { clipId: string; canvas: HTMLCanvasElement; ctx: CanvasRenderingContext2D } | null = null;
 
     const cleanupPreloadedMedia = () => {
+      if (slowMoTrail) {
+        try {
+          slowMoTrail.canvas.width = 1;
+          slowMoTrail.canvas.height = 1;
+        } catch {}
+        slowMoTrail = null;
+      }
       preloadedVideos.forEach((entry) => {
         try {
           if (entry.activeFrame) {
@@ -4304,6 +4312,12 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
               activeClip
             );
             const crispSource = retouchedSrc || gradedSrc || chromaKeyed || rawSrc;
+            const slowMode = activeClip.smoothSlowMo || 'none';
+            const isSlowMoBlend =
+              slowMode !== 'none' &&
+              (activeClip.speed || 1) < 0.95 &&
+              activeClip.mediaKind !== 'image' &&
+              crispSource;
             expCtx.drawImage(
               crispSource,
               -drawRawW / 2,
@@ -4311,6 +4325,40 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
               drawRawW,
               drawRawH
             );
+            if (isSlowMoBlend && crispSource) {
+              const targetW = Math.max(2, Math.round(drawRawW));
+              const targetH = Math.max(2, Math.round(drawRawH));
+              if (!slowMoTrail || slowMoTrail.clipId !== activeClip.id) {
+                const trailCvs = document.createElement('canvas');
+                trailCvs.width = targetW;
+                trailCvs.height = targetH;
+                const trailCtx = trailCvs.getContext('2d');
+                if (trailCtx) {
+                  trailCtx.drawImage(crispSource, 0, 0, targetW, targetH);
+                  slowMoTrail = { clipId: activeClip.id, canvas: trailCvs, ctx: trailCtx };
+                }
+              } else {
+                if (slowMoTrail.canvas.width !== targetW || slowMoTrail.canvas.height !== targetH) {
+                  slowMoTrail.canvas.width = targetW;
+                  slowMoTrail.canvas.height = targetH;
+                }
+                expCtx.save();
+                expCtx.globalAlpha = slowMode === 'optical_flow' ? 0.42 : 0.32;
+                if (slowMode === 'optical_flow') {
+                  expCtx.filter = 'blur(0.6px)';
+                }
+                expCtx.drawImage(
+                  slowMoTrail.canvas,
+                  -drawRawW / 2,
+                  -drawRawH / 2,
+                  drawRawW,
+                  drawRawH
+                );
+                expCtx.restore();
+                slowMoTrail.ctx.clearRect(0, 0, targetW, targetH);
+                slowMoTrail.ctx.drawImage(crispSource, 0, 0, targetW, targetH);
+              }
+            }
             const gSharpen =
               (globalAdjustments?.enabled ? globalAdjustments.sharpen : 0) +
               (track3AdjustClip?.sharpen || 0);

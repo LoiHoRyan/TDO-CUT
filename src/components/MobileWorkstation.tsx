@@ -695,10 +695,13 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
     }
   }, []);
 
-  // Selected Transition Clip
+  // Selected Transition Clip (falls back to currentClip when opened from bottom dock)
   const transitionClip = useMemo(
-    () => (targetTransitionClipId ? clips.find((c) => c.id === targetTransitionClipId) : null),
-    [clips, targetTransitionClipId]
+    () =>
+      targetTransitionClipId
+        ? clips.find((c) => c.id === targetTransitionClipId)
+        : currentClip || null,
+    [clips, targetTransitionClipId, currentClip]
   );
 
   // Keep transitionDuration in sync with target clip
@@ -1388,6 +1391,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
       // 500ms held: lock timeline scroll and drag clip
       if (ev.cancelable) ev.preventDefault();
       isDraggingTimeline.current = false;
+      suppressTextClickRef.current = true;
       curFingerDx = curX - startX;
       const totalDx = curFingerDx + accumulatedScrollDeltaPx;
       const deltaSec = totalDx / pxPerSec;
@@ -1455,6 +1459,9 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
 
     const onMouseMove = (ev: MouseEvent) => {
       curMouseDx = ev.clientX - startX;
+      if (Math.abs(curMouseDx) > 4) {
+        suppressTextClickRef.current = true;
+      }
       const totalDx = curMouseDx + accumulatedScrollDeltaPx;
       const deltaSec = totalDx / pxPerSec;
       let newStart = Math.max(0, origStartTime + deltaSec);
@@ -1729,6 +1736,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
       // 500ms held: lock timeline scroll and drag clip
       if (ev.cancelable) ev.preventDefault();
       isDraggingTimeline.current = false;
+      suppressTextClickRef.current = true;
       curFingerDx = curX - startX;
       const totalDx = curFingerDx + accumulatedScrollDeltaPx;
       const deltaSec = totalDx / pxPerSec;
@@ -1795,6 +1803,9 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
 
     const onMouseMove = (ev: MouseEvent) => {
       curMouseDx = ev.clientX - startX;
+      if (Math.abs(curMouseDx) > 4) {
+        suppressTextClickRef.current = true;
+      }
       const totalDx = curMouseDx + accumulatedScrollDeltaPx;
       const deltaSec = totalDx / pxPerSec;
       let newStart = Math.max(0, origStartTime + deltaSec);
@@ -3187,15 +3198,14 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                         <div className="absolute inset-x-1 bottom-0.5 h-3 flex items-end gap-[1px] pointer-events-none opacity-65 overflow-hidden">
                           {(() => {
                             const barCount = Math.min(80, Math.max(8, Math.floor(clipWidth / 3)));
-                            return computeClipWaveformBars(clip, barCount, Boolean(clip.muted), 0, barCount).map(
+                            const isAudioMuted = Boolean(clip.muted || trackMuted[1] || (clip.volume ?? 100) === 0);
+                            return computeClipWaveformBars(clip, barCount, isAudioMuted, 0, barCount).map(
                               (amp, bIdx) => (
                                 <span
                                   key={bIdx}
                                   style={{ height: `${Math.max(10, Math.round(amp * 100))}%` }}
                                   className={`w-[1.5px] shrink-0 rounded-t-[0.5px] ${
-                                    clip.muted || (clip.volume ?? 100) === 0
-                                      ? 'bg-slate-400/45'
-                                      : 'bg-sky-300'
+                                    isAudioMuted ? 'bg-slate-400/45' : 'bg-sky-300'
                                   }`}
                                 />
                               )
@@ -3414,6 +3424,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                       onTouchStart={(e) => handleTextDragTouchStart(clip, e)}
                       onTouchMove={handleTextDragTouchMove}
                       onTouchEnd={handleTextDragTouchEnd}
+                      onTouchCancel={handleTextDragTouchEnd}
                       onMouseDown={(e) => handleTextDragMouseDown(clip, e)}
                       onClick={(e) => {
                         e.stopPropagation();
@@ -5227,8 +5238,9 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                     </button>
                     <button
                       type="button"
+                      disabled={!isGeneratingTts}
                       onClick={() => onStopTts?.()}
-                      className={`py-2 px-2 rounded-lg border font-semibold text-xs cursor-pointer ${
+                      className={`py-2 px-2 rounded-lg border font-semibold text-xs cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
                         isLight
                           ? 'bg-white text-[#0F172A] border-slate-300 hover:bg-slate-100'
                           : 'bg-[#25262C] text-white border-white/15'
@@ -5248,10 +5260,10 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                 <div className="grid grid-cols-2 gap-2">
                   {(
                     [
-                      { title: '🔥 TikTok Viral Hook', bg: 'linear-gradient(135deg, #FF0055 0%, #7000FF 100%)', text: 'XEM ĐẾN CUỐI NHÉ 🔥' },
-                      { title: '⚡ Cyberpunk Neon', bg: 'linear-gradient(135deg, #00CAE0 0%, #0284C7 100%)', text: 'NEON CYBERPUNK 2077' },
-                      { title: '🎬 Điện ảnh Cinema', bg: 'linear-gradient(135deg, #F59E0B 0%, #EF4444 100%)', text: 'CINEMATIC TRAILER' },
-                      { title: '📰 Tin tức Breaking', bg: 'linear-gradient(135deg, #DC2626 0%, #991B1B 100%)', text: 'BREAKING NEWS 24/7' },
+                      { title: '🔥 TikTok Viral Hook', bg: 'linear-gradient(135deg, #FF0055 0%, #7000FF 100%)', text: 'XEM ĐẾN CUỐI NHÉ 🔥', textColor: '#FFFFFF', textBgColor: '#FF0055', textStrokeColor: '#111827' },
+                      { title: '⚡ Cyberpunk Neon', bg: 'linear-gradient(135deg, #00CAE0 0%, #0284C7 100%)', text: 'NEON CYBERPUNK 2077', textColor: '#00CAE0', textBgColor: '#090D12', textStrokeColor: '#0284C7' },
+                      { title: '🎬 Điện ảnh Cinema', bg: 'linear-gradient(135deg, #F59E0B 0%, #EF4444 100%)', text: 'CINEMATIC TRAILER', textColor: '#FDE68A', textBgColor: '#7C2D12', textStrokeColor: '#000000' },
+                      { title: '📰 Tin tức Breaking', bg: 'linear-gradient(135deg, #DC2626 0%, #991B1B 100%)', text: 'BREAKING NEWS 24/7', textColor: '#FFFFFF', textBgColor: '#DC2626', textStrokeColor: '#7F1D1D' },
                     ] as const
                   ).map((tpl) => (
                     <button
@@ -5265,6 +5277,10 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                             name: tpl.title,
                             subtitleText: tpl.text,
                             fontSize: initialFontSize,
+                            textColor: tpl.textColor,
+                            textBgColor: tpl.textBgColor,
+                            textStrokeColor: tpl.textStrokeColor,
+                            textBold: true,
                             duration: 4.0,
                           },
                           2,

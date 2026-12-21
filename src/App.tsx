@@ -1466,10 +1466,12 @@ export default function App() {
           updatedAt: new Date().toISOString(),
           aspectRatio,
           durationSec: computeActiveTimelineDurationSec(openClips),
+          thumbnailUrl: existingProj?.thumbnailUrl || coverDataUrl || undefined,
           clips: openClips,
           metadata: {
             ...(existingProj?.metadata || {}),
             markers,
+            mediaCards: serializeMediaCardsForMetadata(mediaCards),
             ...(signingOutUserId ? { userId: signingOutUserId } : {}),
           },
           version: 1,
@@ -2767,6 +2769,7 @@ export default function App() {
           updatedAt: updatedAtIso,
           aspectRatio,
           durationSec: dur,
+          thumbnailUrl: existingProj?.thumbnailUrl || coverDataUrl || undefined,
           clips,
           metadata: nextMetadata,
           version: 1,
@@ -6749,6 +6752,7 @@ export default function App() {
       a.click();
       showToast('Đã chụp ảnh tĩnh .PNG, lưu vào Kho Phương tiện và tải xuống!');
     } catch {
+      showToast('Không thể chụp ảnh bìa từ khung hình hiện tại (thử bật video trước).');
     }
   };
 
@@ -6798,8 +6802,18 @@ export default function App() {
             : `Đã mở dự án TDOCUT "${parsed.projectName}" (${parsed.clips.length} clips)!`
         );
       } else {
+        showToast(
+          language === 'en'
+            ? 'Selected .tdocut.json file contains no clips or is invalid.'
+            : 'Tệp .tdocut.json không hợp lệ hoặc chưa có clip nào.'
+        );
       }
     } catch {
+      showToast(
+        language === 'en'
+          ? 'Could not read .tdocut.json project file.'
+          : 'Không thể đọc tệp dự án .tdocut.json (sai định dạng JSON).'
+      );
     }
     e.target.value = '';
   };
@@ -6945,16 +6959,28 @@ export default function App() {
 
   // Save current timeline as a Sub-project ("Dự án con")
   const handleSaveSubProject = (customName?: string) => {
+    const nowIso = new Date().toISOString();
+    const activeCount = subProjects.filter((s) => !s.isDeletedInTrash).length;
     const newSub: SubProjectItem = {
       id: `sub-${Date.now()}`,
       name:
         customName ||
-        `Dự án #${subProjects.length + 1} (${clips.filter((c) => c.trackIndex === 0).length} clips)`,
-      createdAt: new Date().toLocaleTimeString('vi-VN'),
+        `Dự án #${activeCount + 1} (${clips.filter((c) => c.trackIndex === 0).length} clips)`,
+      createdAt: nowIso,
+      updatedAt: nowIso,
       aspectRatio: aspectRatio === '9:16' ? '9:16' : '16:9',
+      durationSec: totalTimelineDuration,
+      thumbnailUrl: coverDataUrl || undefined,
       clips: clips.map((c) => ({ ...c })),
+      metadata: {
+        markers,
+        mediaCards: serializeMediaCardsForMetadata(mediaCards),
+      },
     };
     setSubProjects((prev) => [newSub, ...prev]);
+    void trackProjectSave(
+      saveProject(newSub as StoredProject).then(() => refreshStorageStats())
+    ).catch(() => {});
     showToast(`Đã lưu "${newSub.name}" vào danh sách Dự án!`);
   };
 
@@ -9017,8 +9043,13 @@ export default function App() {
                         updatedAt: nowIso,
                         aspectRatio,
                         durationSec: currentDur,
+                        thumbnailUrl: existingProj?.thumbnailUrl || coverDataUrl || undefined,
                         clips,
-                        metadata: { ...(existingProj?.metadata || {}), markers },
+                        metadata: {
+                          ...(existingProj?.metadata || {}),
+                          markers,
+                          mediaCards: serializeMediaCardsForMetadata(mediaCards),
+                        },
                         version: 1,
                       };
                       void saveProject(snapshot).then(() => refreshStorageStats()).catch(() => {});
@@ -9920,9 +9951,34 @@ export default function App() {
           onSetCurrentProjectCover={(newCoverUrl) => {
             setCoverDataUrl(newCoverUrl);
             if (activeProjectId) {
+              const nowIso = new Date().toISOString();
+              const existingProj = subProjects.find((p) => p.id === activeProjectId);
               setSubProjects((prev) =>
-                prev.map((p) => (p.id === activeProjectId ? { ...p, thumbnailUrl: newCoverUrl } : p))
+                prev.map((p) =>
+                  p.id === activeProjectId
+                    ? { ...p, thumbnailUrl: newCoverUrl, updatedAt: nowIso }
+                    : p
+                )
               );
+              const coverSnap: StoredProject = {
+                id: activeProjectId,
+                name: projectName || existingProj?.name || 'Dự án 1',
+                createdAt: existingProj?.createdAt || nowIso,
+                updatedAt: nowIso,
+                aspectRatio,
+                durationSec: totalTimelineDuration,
+                thumbnailUrl: newCoverUrl,
+                clips,
+                metadata: {
+                  ...(existingProj?.metadata || {}),
+                  markers,
+                  mediaCards: serializeMediaCardsForMetadata(mediaCards),
+                },
+                version: 1,
+              };
+              void trackProjectSave(
+                saveProject(coverSnap).then(() => refreshStorageStats())
+              ).catch(() => {});
             }
             setActiveView('workstation');
             showToast(
@@ -10366,8 +10422,13 @@ export default function App() {
                 updatedAt: new Date().toISOString(),
                 aspectRatio,
                 durationSec: dur,
+                thumbnailUrl: existingSavedProj?.thumbnailUrl || coverDataUrl || undefined,
                 clips,
-                metadata: { markers },
+                metadata: {
+                  ...(existingSavedProj?.metadata || {}),
+                  markers,
+                  mediaCards: serializeMediaCardsForMetadata(mediaCards),
+                },
                 version: 1,
               };
               void trackProjectSave(
@@ -10865,7 +10926,7 @@ export default function App() {
                           <span className={`text-[9px] font-mono px-1 rounded ${
                             themeMode === 'light' ? 'bg-[#E2E8F0] text-[#0F766E]' : 'bg-[#272730] text-[#00CAE0]'
                           }`}>
-                            {subProjects.length}
+                            {subProjects.filter((s) => !s.isDeletedInTrash).length}
                           </span>
                         </button>
                       </div>
@@ -11248,7 +11309,7 @@ export default function App() {
                             </div>
                           </div>
 
-                          {subProjects.map((sub) => {
+                          {subProjects.filter((sub) => !sub.isDeletedInTrash).map((sub) => {
                             const isSubSelected = selectedResourceIds.includes(sub.id);
                             return (
                               <div
@@ -11289,8 +11350,29 @@ export default function App() {
                                     const cloned = sub.clips.map((c) => ({ ...c }));
                                     const hydrated = await restoreProjectMediaBlobs(cloned, sub.id).catch(() => cloned);
                                     const repaired = repairOverlappingTrackClips(hydrated);
+                                    resetAiDirectorSession();
+                                    ensureTracksForClips(repaired.clips);
                                     commitClips(repaired.clips);
+                                    setActiveProjectId(sub.id);
+                                    setProjectName(sub.name);
+                                    if (sub.aspectRatio) {
+                                      setAspectRatio(sub.aspectRatio as AspectRatioOption);
+                                    }
+                                    if (sub.thumbnailUrl) {
+                                      setCoverDataUrl(sub.thumbnailUrl);
+                                    }
+                                    const restoredCards = await buildRestoredMediaCards(
+                                      repaired.clips,
+                                      Array.isArray(sub.metadata?.mediaCards)
+                                        ? (sub.metadata!.mediaCards as MediaCardItem[])
+                                        : []
+                                    );
+                                    if (restoredCards.length > 0) setMediaCards(restoredCards);
+                                    if (Array.isArray(sub.metadata?.markers)) {
+                                      setMarkers(sub.metadata!.markers);
+                                    }
                                     setMissingMediaClips(inspectMissingProjectMedia(repaired.clips));
+                                    showToast(`Đã nạp dự án "${sub.name}"!`);
                                   }}
                                   className="px-2.5 py-1 text-[10px] font-semibold bg-[#00CAE0] text-black rounded shrink-0 cursor-pointer"
                                 >
@@ -18390,12 +18472,38 @@ export default function App() {
               onGroupSelectedClips={handleGroupSelectedClips}
               onUngroupSelectedClips={handleUngroupSelectedClips}
               onAiExtendClip={(clipId) => {
+                const target = clips.find((c) => c.id === clipId);
+                if (!target) return;
+                const nextDuration = Number((target.duration + 2.0).toFixed(2));
+                const maxSource = target.sourceDuration;
+                const isVideoClip =
+                  target.mediaKind === 'video' ||
+                  (target.trackIndex === 0 && !target.subtitleText && !target.stickerEmoji && target.mediaKind !== 'image');
+
+                if (isVideoClip && maxSource && target.sourceIn + target.duration * (target.speed || 1) + 0.05 >= maxSource) {
+                  // Video already reached source EOF: stretch speed cleanly (with smoothSlowMo) instead of freezing past EOF
+                  const currentPlayedSpan = target.duration * (target.speed || 1);
+                  const newSpeed = Math.max(0.25, Number((currentPlayedSpan / nextDuration).toFixed(2)));
+                  commitClips((prev) =>
+                    prev.map((c) =>
+                      c.id === clipId
+                        ? { ...c, duration: nextDuration, speed: newSpeed, smoothSlowMo: 'frame_blending' }
+                        : c
+                    )
+                  );
+                  showToast(
+                    language === 'en'
+                      ? `Extended clip +2.0s via smooth slow-motion (${newSpeed}x) without freezing EOF.`
+                      : `Đã kéo dài +2.0s bằng làm mượt Slow-mo (${newSpeed}x) để không bị đứng hình cuối video!`
+                  );
+                  return;
+                }
+
                 commitClips((prev) =>
-                  prev.map((c) =>
-                    c.id === clipId
-                      ? { ...c, duration: Number((c.duration + 2.0).toFixed(2)) }
-                      : c
-                  )
+                  prev.map((c) => (c.id === clipId ? { ...c, duration: nextDuration } : c))
+                );
+                showToast(
+                  language === 'en' ? 'Extended clip by +2.0s.' : 'Đã kéo dài clip thêm +2.0 giây!'
                 );
               }}
               onSyncVideoAudio={(clipId) => {

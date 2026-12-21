@@ -538,6 +538,7 @@ export interface SubProjectItem {
   createdAt: string;
   updatedAt?: string;
   durationSec?: number;
+  thumbnailUrl?: string;
   aspectRatio: '16:9' | '9:16' | '1:1' | '4:3' | '21:9' | string;
   clips: TimelineClip[];
   metadata?: Record<string, any>;

@@ -601,6 +601,9 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
       if (typeof raw.photoScrim === 'number' && Number.isFinite(raw.photoScrim)) {
         setCoverPhotoScrim(Math.max(0, Math.min(85, raw.photoScrim)));
       }
+      if (typeof raw.photoDataUrl === 'string' && raw.photoDataUrl.startsWith('data:image/')) {
+        setCoverPhotoDataUrl(raw.photoDataUrl);
+      }
     };
     try {
       const localRaw = localStorage.getItem(coverDraftStorageKey);
@@ -634,6 +637,9 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
       subheadline: coverSubheadline,
       badgeText: coverBadgeText,
       photoScrim: coverPhotoScrim,
+      ...(coverPhotoDataUrl && coverPhotoDataUrl.length <= 260_000
+        ? { photoDataUrl: coverPhotoDataUrl }
+        : {}),
     };
     try {
       localStorage.setItem(coverDraftStorageKey, JSON.stringify(payload));
@@ -657,6 +663,7 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
     coverSubheadline,
     coverBadgeText,
     coverPhotoScrim,
+    coverPhotoDataUrl,
   ]);
   useEffect(() => {
     if (!coverPhotoDataUrl) {
@@ -2821,8 +2828,15 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                                 setAdminPurgeBusy(true);
                                 setDbSyncBanner(msg);
                                 try {
-                                  await adminPurgeStaleProjects();
+                                  const res = await adminPurgeStaleProjects();
+                                  if (res && res.ok === false) {
+                                    setAdminHubError(res.error || (isEn ? 'Purge failed' : 'Dọn Neon DB thất bại.'));
+                                  } else {
+                                    setAdminHubError(null);
+                                  }
                                   await loadAdminHubData();
+                                } catch (err: any) {
+                                  setAdminHubError(err?.message || (isEn ? 'Purge failed' : 'Dọn Neon DB thất bại.'));
                                 } finally {
                                   setAdminPurgeBusy(false);
                                   setDbSyncBanner((cur) => (cur === msg ? null : cur));
@@ -2937,8 +2951,15 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                                             setAdminHubBusyUserId(u.id);
                                             setDbSyncBanner(msg);
                                             try {
-                                              await adminToggleVerifyUser(u.id, !u.emailVerified);
+                                              const res = await adminToggleVerifyUser(u.id, !u.emailVerified);
+                                              if (res && res.ok === false) {
+                                                setAdminHubError(res.error || (isEn ? 'Update failed' : 'Cập nhật xác thực thất bại.'));
+                                              } else {
+                                                setAdminHubError(null);
+                                              }
                                               await loadAdminHubData();
+                                            } catch (err: any) {
+                                              setAdminHubError(err?.message || (isEn ? 'Update failed' : 'Cập nhật xác thực thất bại.'));
                                             } finally {
                                               setAdminHubBusyUserId(null);
                                               setDbSyncBanner((cur) => (cur === msg ? null : cur));
@@ -2965,8 +2986,15 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                                             setAdminHubBusyUserId(u.id);
                                             setDbSyncBanner(msg);
                                             try {
-                                              await adminRevokeUserSessions(u.id);
+                                              const res = await adminRevokeUserSessions(u.id);
+                                              if (res && res.ok === false) {
+                                                setAdminHubError(res.error || (isEn ? 'Revoke failed' : 'Thu hồi phiên thất bại.'));
+                                              } else {
+                                                setAdminHubError(null);
+                                              }
                                               await loadAdminHubData();
+                                            } catch (err: any) {
+                                              setAdminHubError(err?.message || (isEn ? 'Revoke failed' : 'Thu hồi phiên thất bại.'));
                                             } finally {
                                               setAdminHubBusyUserId(null);
                                               setDbSyncBanner((cur) => (cur === msg ? null : cur));
@@ -3071,8 +3099,15 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                                   setAdminHubDeletingProjectId(pr.id);
                                   setDbSyncBanner(msg);
                                   try {
-                                    await adminDeleteProject(pr.id);
+                                    const res = await adminDeleteProject(pr.id);
+                                    if (res && res.ok === false) {
+                                      setAdminHubError(res.error || (isEn ? 'Delete failed' : 'Xóa dự án thất bại.'));
+                                    } else {
+                                      setAdminHubError(null);
+                                    }
                                     await loadAdminHubData();
+                                  } catch (err: any) {
+                                    setAdminHubError(err?.message || (isEn ? 'Delete failed' : 'Xóa dự án thất bại.'));
                                   } finally {
                                     setAdminHubDeletingProjectId(null);
                                     setDbSyncBanner((cur) => (cur === msg ? null : cur));
@@ -3339,11 +3374,24 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                           </button>
                           <button
                             type="button"
+                            disabled={homePendingBusyId === act.id}
                             onClick={async () => {
-                              await cancelPendingAdminAction(act.id);
-                              await onRefreshAdminAccess?.();
+                              setHomePendingBusyId(act.id);
+                              setHomePendingFeedback(null);
+                              try {
+                                const res = await cancelPendingAdminAction(act.id);
+                                if (res && res.ok === false) {
+                                  setHomePendingFeedback(res.error || 'Không thể từ chối yêu cầu này.');
+                                } else {
+                                  await onRefreshAdminAccess?.();
+                                }
+                              } catch (err: any) {
+                                setHomePendingFeedback(err?.message || 'Lỗi từ chối yêu cầu.');
+                              } finally {
+                                setHomePendingBusyId(null);
+                              }
                             }}
-                            className="px-2 py-1.5 rounded-lg text-xs text-rose-400 hover:bg-rose-500/10 cursor-pointer"
+                            className="px-2 py-1.5 rounded-lg text-xs text-rose-400 hover:bg-rose-500/10 cursor-pointer disabled:opacity-50"
                           >
                             {isEn ? 'Decline' : 'Từ chối'}
                           </button>
@@ -3870,8 +3918,19 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                           onOpenProject(proj);
                         }
                       }}
+                      style={
+                        proj.thumbnailUrl
+                          ? {
+                              backgroundImage: `linear-gradient(180deg, rgba(8,12,20,0.45) 0%, rgba(8,12,20,0.68) 100%), url(${proj.thumbnailUrl})`,
+                              backgroundSize: 'cover',
+                              backgroundPosition: 'center',
+                            }
+                          : undefined
+                      }
                       className={`h-24 sm:h-28 p-2.5 sm:p-3 rounded-t-lg overflow-hidden flex flex-col justify-between cursor-pointer transition-colors ${
-                        themeMode === 'light'
+                        proj.thumbnailUrl
+                          ? 'text-white'
+                          : themeMode === 'light'
                           ? 'bg-gradient-to-br from-[#E0F2FE] via-[#F0FDFA] to-[#CCFBF1] text-[#0F172A] border-b border-[#CBD5E1]'
                           : 'bg-gradient-to-br from-[#0F172A] via-[#1E293B] to-[#0D9488] text-white/90'
                       }`}
@@ -4741,6 +4800,7 @@ export const SystemSettingsModal: React.FC<SystemSettingsModalProps> = ({
 }) => {
   const isLight = themeMode === 'light';
   const [tab, setTab] = useState<'project' | 'performance' | 'cache' | 'env'>('project');
+  const [clearingCache, setClearingCache] = useState(false);
   const [hwEncode, setHwEncode] = useState<boolean>(() => {
     try {
       const saved = localStorage.getItem('tdo_cut_perf_settings_v1');
@@ -5323,25 +5383,38 @@ export const SystemSettingsModal: React.FC<SystemSettingsModalProps> = ({
               </div>
               <button
                 type="button"
+                disabled={clearingCache}
                 onClick={async () => {
-                  await clearMediaBlobCache();
-                  const next = await getLocalCacheStats();
-                  setCacheStats(next);
-                  onCacheCleared?.();
+                  setClearingCache(true);
+                  try {
+                    await clearMediaBlobCache();
+                    const next = await getLocalCacheStats();
+                    setCacheStats(next);
+                    onCacheCleared?.();
+                  } finally {
+                    setClearingCache(false);
+                  }
                 }}
-                className={`px-3 py-1.5 border font-semibold rounded cursor-pointer ${
+                className={`px-3 py-1.5 border font-semibold rounded cursor-pointer disabled:opacity-60 inline-flex items-center gap-1.5 ${
                   isLight
                     ? 'bg-rose-50 hover:bg-rose-100 text-rose-700 border-rose-200'
                     : 'bg-[#2E1D22] hover:bg-[#3F232B] text-[#F87171] border-[#F87171]/40'
                 }`}
               >
-                {cacheStats.estimatedMb === 0
-                  ? language === 'en'
-                    ? 'Media Cache Empty (0 MB)'
-                    : 'Bộ nhớ đệm trống (0 MB)'
-                  : language === 'en'
-                  ? 'Clear Media Blob Cache'
-                  : 'Xóa bộ nhớ đệm Media'}
+                {clearingCache && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                <span>
+                  {clearingCache
+                    ? language === 'en'
+                      ? 'Clearing Cache...'
+                      : 'Đang xóa bộ nhớ đệm...'
+                    : cacheStats.estimatedMb === 0
+                    ? language === 'en'
+                      ? 'Media Cache Empty (0 MB)'
+                      : 'Bộ nhớ đệm trống (0 MB)'
+                    : language === 'en'
+                    ? 'Clear Media Blob Cache'
+                    : 'Xóa bộ nhớ đệm Media'}
+                </span>
               </button>
             </div>
           )}
@@ -5414,6 +5487,7 @@ export const SystemSettingsModal: React.FC<SystemSettingsModalProps> = ({
               )}
               <button
                 type="button"
+                disabled={checkingLocalEngine}
                 onClick={async () => {
                   const testCvs = document.createElement('canvas');
                   const hasWebgl2 = Boolean(testCvs.getContext('webgl2'));
@@ -5457,9 +5531,18 @@ export const SystemSettingsModal: React.FC<SystemSettingsModalProps> = ({
                     apiLatencyMs: apiOnline ? latency : null,
                   }));
                 }}
-                className="px-3.5 py-1.5 bg-[#00CAE0] hover:bg-[#00D8EE] text-[#090D12] font-semibold rounded cursor-pointer transition-colors"
+                className="px-3.5 py-1.5 bg-[#00CAE0] hover:bg-[#00D8EE] text-[#090D12] font-semibold rounded cursor-pointer transition-colors disabled:opacity-60 inline-flex items-center gap-1.5"
               >
-                {language === 'en' ? 'Run Real Browser Check' : 'Kiểm tra thiết bị ngay'}
+                {checkingLocalEngine && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                <span>
+                  {checkingLocalEngine
+                    ? language === 'en'
+                      ? 'Probing Browser & Engine...'
+                      : 'Đang kiểm tra thiết bị...'
+                    : language === 'en'
+                    ? 'Run Real Browser Check'
+                    : 'Kiểm tra thiết bị ngay'}
+                </span>
               </button>
 
               {/* Self-Hosted Desktop Companion Engine Status (Python AI + C# .NET + FFmpeg GPU) */}

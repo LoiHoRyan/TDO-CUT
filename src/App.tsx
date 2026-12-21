@@ -8043,6 +8043,7 @@ export default function App() {
         setInspectorMode('clip');
         setInspectorTab('video');
         setVideoSubTab('basic');
+        setSelectedResourceIds([]);
       }
       return;
     }
@@ -10772,8 +10773,8 @@ export default function App() {
                   : 'bg-[#18181C] border-[#2B2B30]'
               }`}
             >
-              {/* Top 9 Category Icon Tabs (Bilingual VI / EN) */}
-              <div className={`flex items-center justify-between px-1 py-1 border-b overflow-x-auto no-scrollbar shrink-0 ${
+              {/* Top 9 Category Icon Tabs (Bilingual VI / EN, compact spacing so more tabs fit cleanly) */}
+              <div className={`flex items-center justify-between gap-0.5 px-1.5 py-1 border-b overflow-x-auto no-scrollbar shrink-0 ${
                 themeMode === 'light'
                   ? 'bg-[#F8FAFC] border-[#E2E8F0]'
                   : 'bg-[#141418] border-[#2B2B30]'
@@ -10839,7 +10840,7 @@ export default function App() {
                       key={tab.id}
                       type="button"
                       onClick={() => setTopLeftCategory(tab.id)}
-                      className={`flex flex-col items-center gap-1 px-2.5 py-1.5 rounded-md text-[10px] font-medium transition-colors duration-75 whitespace-nowrap shrink-0 cursor-pointer ${
+                      className={`flex flex-col items-center gap-0.5 px-2 py-1 rounded-md text-[10px] font-medium transition-colors duration-75 whitespace-nowrap shrink-0 cursor-pointer ${
                         active
                           ? themeMode === 'light'
                             ? 'text-[#00A89A] font-semibold bg-[#E6FFFA] shadow-xs border border-[#99F6E4]'
@@ -11092,6 +11093,8 @@ export default function App() {
                           type="button"
                           onClick={() => {
                             setSubCategoryFilter(item.id);
+                            setSelectedResourceIds([]);
+                            setResourceMarqueeBox(null);
                             if (topLeftCategory === 'text' && item.id === 'srt') {
                               srtInputRef.current?.click();
                             } else if (topLeftCategory === 'adjust' && item.id === 'hsl') {
@@ -11135,11 +11138,11 @@ export default function App() {
                   }}
                   className="relative flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden select-none"
                 >
-                  {/* Floating Selection Bar when 1+ resource items are selected (Absolute so it never shifts card layout during marquee drag) */}
+                  {/* Floating Selection Bar when 1+ resource items are selected (Docked cleanly at bottom edge so it never covers cards mid-panel) */}
                   {selectedResourceIds.length > 0 && (
                     <div
                       data-no-marquee="true"
-                      className={`absolute bottom-11 left-2 right-2 flex items-center justify-between gap-1 px-2 py-1 backdrop-blur-xs border border-[#00CAE0]/60 rounded shadow-lg z-30 ${
+                      className={`absolute bottom-2 left-2 right-2 flex items-center justify-between gap-1 px-2 py-1 backdrop-blur-xs border border-[#00CAE0]/60 rounded-md shadow-lg z-30 ${
                         themeMode === 'light' ? 'bg-white/95' : 'bg-[#18181C]/95'
                       }`}
                     >
@@ -11472,7 +11475,7 @@ export default function App() {
                               Chọn tất cả
                             </button>
                           </div>
-                          <div className="grid grid-cols-2 gap-2 pb-6">
+                          <div className="grid grid-cols-2 gap-2 pb-14">
                             {STOCK_LIBRARY_ITEMS.filter(
                               (s) =>
                                 s.folder === sidebarFolder &&
@@ -13109,7 +13112,7 @@ export default function App() {
                       </div>
 
                       {/* Stickers 4-Column Square Cards Grid (Image 4 - CapCut PC Style, Static Previews Without UI Lag) */}
-                      <div className="grid grid-cols-4 gap-2.5 pb-6">
+                      <div className="grid grid-cols-4 gap-2.5 pb-14">
                         {STICKER_CATALOG_ITEMS.filter((stk) => {
                           const matchesCat =
                             subCategoryFilter === 'all' ||
@@ -13275,7 +13278,7 @@ export default function App() {
                         </button>
                       </div>
                       {/* Visual Effects 4-Column Square Thumbnail Cards Grid (Image 3 - CapCut PC Style) */}
-                      <div className="grid grid-cols-4 gap-2.5 pb-6">
+                      <div className="grid grid-cols-4 gap-2.5 pb-14">
                         {VISUAL_EFFECT_CATALOG_ITEMS.filter(
                           (fx) =>
                             subCategoryFilter === 'all' ||
@@ -13381,6 +13384,7 @@ export default function App() {
                       subCategoryFilter={subCategoryFilter}
                       selectedResourceIds={selectedResourceIds}
                       onSelectResource={(uid) => setSelectedResourceIds([uid])}
+                      onClearSelection={() => setSelectedResourceIds([])}
                       onStartDragPayload={writeTimelineDragPayload}
                       onInsertVfx3dClip={(item: Vfx3dCatalogItem) => {
                         handleDropResourceOnTimeline(
@@ -13439,7 +13443,7 @@ export default function App() {
                         </button>
                       </div>
 
-                      <div className="grid grid-cols-4 gap-2.5 pb-6">
+                      <div className="grid grid-cols-4 gap-2.5 pb-14">
                         {TRANSITION_CATALOG_ITEMS.filter(
                           (tr) =>
                             subCategoryFilter === 'all' ||
@@ -14276,7 +14280,7 @@ export default function App() {
                           Chọn tất cả
                         </button>
                       </div>
-                      <div className="grid grid-cols-2 gap-2 pb-6">
+                      <div className="grid grid-cols-2 gap-2 pb-14">
                         {FILTER_CATALOG_ITEMS.filter(
                           (lut) =>
                             subCategoryFilter === 'all' ||
@@ -18693,8 +18697,12 @@ export default function App() {
                 const aud =
                   clips.find((c) => c.id === selectedClipId && isAudClip(c)) ||
                   clips.find((c) => c.trackIndex === 1) ||
-                  clips.find(isAudClip);
-                if (!aud) return;
+                  clips.find(isAudClip) ||
+                  clips.find((c) => c.trackIndex === 0 && !c.disabled && !c.muted);
+                if (!aud) {
+                  showToast('Chưa có clip âm thanh hoặc video có tiếng trên Timeline để bắt nhịp.');
+                  return;
+                }
                 const updatedClip = generateAutoBeatsForAudioClip(aud, mode);
                 const relativeBeatSecs = updatedClip.beatMarkers || [];
                 const beatTimelineMarkers: TimelineMarker[] = relativeBeatSecs.map(

@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Box, Eye, Plus, RotateCcw, Search, Sliders, Sparkles } from 'lucide-react';
+import { Box, Eye, Plus, RotateCcw, Search, Sliders, Sparkles, X } from 'lucide-react';
 import {
   createDefaultVfx3dConfig,
   filterVfx3dCatalog,
@@ -20,6 +20,7 @@ interface Vfx3dLibraryPanelProps {
   subCategoryFilter: string;
   selectedResourceIds: string[];
   onSelectResource: (uid: string) => void;
+  onClearSelection?: () => void;
   onStartDragPayload: (e: React.DragEvent<HTMLElement>, payload: TimelineDragPayload) => void;
   onInsertVfx3dClip: (item: Vfx3dCatalogItem) => void;
   onSelectAllCurrentResources: () => void;
@@ -123,6 +124,7 @@ export const Vfx3dLibraryPanel: React.FC<Vfx3dLibraryPanelProps> = ({
   subCategoryFilter,
   selectedResourceIds,
   onSelectResource,
+  onClearSelection,
   onStartDragPayload,
   onInsertVfx3dClip,
   onSelectAllCurrentResources,
@@ -134,6 +136,11 @@ export const Vfx3dLibraryPanel: React.FC<Vfx3dLibraryPanelProps> = ({
   const activeCat: Vfx3dCategoryId = VALID_VFX3D_CATEGORIES.has(subCategoryFilter as Vfx3dCategoryId)
     ? (subCategoryFilter as Vfx3dCategoryId)
     : 'featured';
+
+  // Reset active preview card whenever switching sub-tabs so stale previews from another tab disappear immediately
+  useEffect(() => {
+    setPreviewEffectId(null);
+  }, [activeCat]);
 
   const items = useMemo(
     () => filterVfx3dCatalog(activeCat, searchQuery, loadFilter),
@@ -147,8 +154,10 @@ export const Vfx3dLibraryPanel: React.FC<Vfx3dLibraryPanelProps> = ({
 
   const previewItem = useMemo(() => {
     const id = previewEffectId || selectedFromResource;
-    return id ? getVfx3dCatalogItem(id) || null : null;
-  }, [previewEffectId, selectedFromResource]);
+    if (!id) return null;
+    // Only display preview if the effect belongs to the currently visible category/filter
+    return items.find((item) => item.id === id) || null;
+  }, [previewEffectId, selectedFromResource, items]);
 
   const isLight = themeMode === 'light';
 
@@ -223,12 +232,12 @@ export const Vfx3dLibraryPanel: React.FC<Vfx3dLibraryPanelProps> = ({
         {/* Selected Effect Live Preview Bar — clicking card selects preview first, does NOT auto-insert */}
         {previewItem ? (
           <div
-            className={`p-2 rounded-lg border flex items-center gap-2.5 ${
+            className={`relative p-2 rounded-lg border flex items-center gap-2.5 ${
               isLight ? 'bg-white border-[#00B8CE]/50' : 'bg-[#12171F] border-[#00CAE0]/40'
             }`}
           >
             <LiveVfx3dMiniStage item={previewItem} />
-            <div className="min-w-0 flex-1 space-y-1">
+            <div className="min-w-0 flex-1 space-y-1 pr-4">
               <div className="flex items-center justify-between gap-1.5">
                 <span className={`font-bold text-[11px] truncate ${isLight ? 'text-[#0F172A]' : 'text-white'}`}>
                   {previewItem.nameEn}
@@ -256,6 +265,20 @@ export const Vfx3dLibraryPanel: React.FC<Vfx3dLibraryPanelProps> = ({
                 </button>
               </div>
             </div>
+            <button
+              type="button"
+              aria-label={language === 'en' ? 'Close preview' : 'Đóng xem trước'}
+              title={language === 'en' ? 'Close preview' : 'Đóng khung xem trước'}
+              onClick={() => {
+                setPreviewEffectId(null);
+                onClearSelection?.();
+              }}
+              className={`absolute top-1.5 right-1.5 p-0.5 rounded cursor-pointer ${
+                isLight ? 'text-[#64748B] hover:text-[#0F172A] hover:bg-[#F1F5F9]' : 'text-[#9CA3AF] hover:text-white hover:bg-[#232734]'
+              }`}
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
           </div>
         ) : (
           <div className={`flex items-center gap-1.5 text-[10px] ${isLight ? 'text-[#64748B]' : 'text-[#8E929E]'}`}>
@@ -278,7 +301,7 @@ export const Vfx3dLibraryPanel: React.FC<Vfx3dLibraryPanelProps> = ({
               : 'Không tìm thấy hiệu ứng 3D phù hợp.'}
           </div>
         ) : (
-          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2.5 pb-6">
+          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 pb-14">
             {items.map((item) => {
               const uid = `vfx3d:${item.id}`;
               const isSelected = selectedResourceIds.includes(uid) || previewEffectId === item.id;
@@ -300,8 +323,13 @@ export const Vfx3dLibraryPanel: React.FC<Vfx3dLibraryPanelProps> = ({
                   draggable={true}
                   onDragStart={(e) => onStartDragPayload(e, dragPayload)}
                   onClick={() => {
-                    setPreviewEffectId(item.id);
-                    onSelectResource(uid);
+                    if (isSelected) {
+                      setPreviewEffectId(null);
+                      onClearSelection?.();
+                    } else {
+                      setPreviewEffectId(item.id);
+                      onSelectResource(uid);
+                    }
                   }}
                   onDoubleClick={() => {
                     setPreviewEffectId(item.id);
@@ -329,11 +357,13 @@ export const Vfx3dLibraryPanel: React.FC<Vfx3dLibraryPanelProps> = ({
                     />
                     <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-transparent to-black/25 pointer-events-none" />
 
-                    {/* Top-Left Featured Star Badge */}
+                    {/* Top-Left Featured Star Badge (compact icon so it never overlaps load badge) */}
                     {item.isFeatured && (
-                      <div className="absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded text-[8.5px] font-bold bg-[#00CAE0] text-[#071013] shadow-xs flex items-center gap-0.5">
+                      <div
+                        title={language === 'en' ? 'Featured' : 'Đề xuất cho Video'}
+                        className="absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded text-[8.5px] font-bold bg-[#00CAE0] text-[#071013] shadow-xs flex items-center gap-0.5"
+                      >
                         <Sparkles className="w-2.5 h-2.5" />
-                        <span>{language === 'en' ? 'TOP' : 'Đề xuất'}</span>
                       </div>
                     )}
 
@@ -346,7 +376,7 @@ export const Vfx3dLibraryPanel: React.FC<Vfx3dLibraryPanelProps> = ({
                     </div>
 
                     {/* Bottom-Left Category Tag */}
-                    <div className="absolute bottom-1.5 left-1.5 max-w-[68%] truncate px-1.5 py-0.5 rounded text-[8.5px] font-medium bg-black/65 text-[#E5E7EB] backdrop-blur-xs">
+                    <div className="absolute bottom-1.5 left-1.5 max-w-[calc(100%-32px)] truncate px-1.5 py-0.5 rounded text-[8.5px] font-medium bg-black/70 text-[#E5E7EB] backdrop-blur-xs">
                       {language === 'en' ? item.categoryLabelEn : item.categoryLabelVi}
                     </div>
 

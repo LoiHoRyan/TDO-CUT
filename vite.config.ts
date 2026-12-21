@@ -53,6 +53,9 @@ export default defineConfig(() => {
             if (norm.includes('better-auth') || norm.includes('@better-fetch') || norm.includes('jose') || norm.includes('zod')) {
               return 'vendor-auth';
             }
+            if (norm.includes('node_modules/three') || norm.includes('/node_modules/three/')) {
+              return 'vendor-three';
+            }
             if (norm.includes('lucide-react') || norm.includes('motion')) {
               return 'vendor-ui';
             }

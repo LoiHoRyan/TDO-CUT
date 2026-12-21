@@ -23,15 +23,16 @@ Source: https://github.com/better-auth/better-auth
 Summary: Authentication framework with Email OTP, Bearer tokens, and OAuth.
 
 -------------------------------------------------------------------------------
-3. FFmpeg (LGPL v2.1+ / External CLI Integration)
+3. FFmpeg / FFprobe (External CLI Executables — GPL v3 / LGPL v2.1+ Notice)
 -------------------------------------------------------------------------------
-License: GNU Lesser General Public License (LGPL) version 2.1 or later
-Source: https://ffmpeg.org/
-Notice: FFmpeg is invoked as an external media processing utility or linked under
-LGPL-compatible configuration. Users retain the right to replace or upgrade the
-FFmpeg executable on their system. Complete FFmpeg source code and LGPL v2.1 license
-terms are available at https://ffmpeg.org/download.html and
-https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html.
+License: GNU General Public License (GPL) v3 / GNU Lesser GPL (LGPL) v2.1+
+Source: https://ffmpeg.org/ | Windows Builds: https://www.gyan.dev/ffmpeg/builds/
+Notice: TDOCUT Desktop invokes bundled bin\ffmpeg.exe and bin\ffprobe.exe strictly
+as standalone external CLI subprocesses (never statically linked into proprietary
+host binaries). Users retain the full right to replace or upgrade ffmpeg.exe /
+ffprobe.exe in the application bin\ directory. Source code and license terms are
+available at https://ffmpeg.org/download.html and
+https://www.gnu.org/licenses/gpl-3.0.html.
 
 -------------------------------------------------------------------------------
 4. React & React DOM

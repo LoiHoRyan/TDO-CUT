@@ -2,7 +2,9 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.Net;
 using System.Net.Http;
+using System.Net.Sockets;
 using System.Text;
 using System.Text.Json;
 using System.Threading.Tasks;
@@ -257,6 +259,57 @@ public static class DesktopPersistenceBridge
         Environment.SetEnvironmentVariable("TDOCUT_PROJECTS_DIR", paths.ProjectsDir);
         Environment.SetEnvironmentVariable("TDOCUT_EXPORTS_DIR", paths.ExportsDir);
 
+        var appDir = AppContext.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        var bundledBinDir = Path.Combine(appDir, "bin");
+        var bundledRuntimeDir = Path.Combine(appDir, "runtime");
+        var bundledPythonDir = Path.Combine(appDir, "python");
+        var pathParts = new List<string>();
+        if (Directory.Exists(bundledBinDir)) pathParts.Add(bundledBinDir);
+        if (Directory.Exists(bundledRuntimeDir)) pathParts.Add(bundledRuntimeDir);
+        if (Directory.Exists(bundledPythonDir)) pathParts.Add(bundledPythonDir);
+        pathParts.Add(appDir);
+        var existingPath = Environment.GetEnvironmentVariable("PATH") ?? string.Empty;
+        if (!string.IsNullOrWhiteSpace(existingPath)) pathParts.Add(existingPath);
+        var mergedPath = string.Join(Path.PathSeparator, pathParts);
+        Environment.SetEnvironmentVariable("PATH", mergedPath);
+
+        // If bundled self-contained Node server exists and no active desktop server is responding, start it locally
+        var bundledNodeExe = Path.Combine(bundledRuntimeDir, OperatingSystem.IsWindows() ? "node.exe" : "node");
+        var bundledServerMjs = Path.Combine(appDir, "server.mjs");
+        if (File.Exists(bundledNodeExe) && File.Exists(bundledServerMjs))
+        {
+            var existingLocalUrl = TryFindAliveRuntimeUrl(paths.RuntimePortFile);
+            if (!string.IsNullOrWhiteSpace(existingLocalUrl))
+            {
+                targetUrl = existingLocalUrl;
+            }
+            else
+            {
+                var freePort = AllocateLoopbackPort();
+                var serverPsi = new ProcessStartInfo(bundledNodeExe, $"\"{bundledServerMjs}\"")
+                {
+                    WorkingDirectory = appDir,
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                };
+                serverPsi.Environment["NODE_ENV"] = "production";
+                serverPsi.Environment["PORT"] = freePort.ToString();
+                serverPsi.Environment["TDOCUT_DESKTOP_MODE"] = "1";
+                serverPsi.Environment["TDOCUT_USER_DATA_DIR"] = paths.UserDataFolder;
+                serverPsi.Environment["WEBVIEW2_USER_DATA_FOLDER"] = paths.WebView2UserDataFolder;
+                serverPsi.Environment["TDOCUT_PROJECTS_DIR"] = paths.ProjectsDir;
+                serverPsi.Environment["TDOCUT_EXPORTS_DIR"] = paths.ExportsDir;
+                serverPsi.Environment["PATH"] = mergedPath;
+                Process.Start(serverPsi);
+
+                var localBaseUrl = $"http://127.0.0.1:{freePort}";
+                if (WaitForServerReady(localBaseUrl, TimeSpan.FromSeconds(8)))
+                {
+                    targetUrl = localBaseUrl;
+                }
+            }
+        }
+
         if (!OperatingSystem.IsWindows())
         {
             return false;
@@ -284,6 +337,62 @@ public static class DesktopPersistenceBridge
 
         Process.Start(new ProcessStartInfo(targetUrl) { UseShellExecute = true });
         return true;
+    }
+
+    private static string? TryFindAliveRuntimeUrl(string runtimePortFile)
+    {
+        if (!File.Exists(runtimePortFile)) return null;
+        try
+        {
+            using var doc = JsonDocument.Parse(File.ReadAllText(runtimePortFile, Encoding.UTF8));
+            if (doc.RootElement.TryGetProperty("url", out var urlProp))
+            {
+                var candidate = urlProp.GetString();
+                if (!string.IsNullOrWhiteSpace(candidate) && IsHttpEndpointAlive(candidate))
+                {
+                    return candidate;
+                }
+            }
+        }
+        catch
+        {
+            // Ignore stale runtime-port.json
+        }
+        return null;
+    }
+
+    private static int AllocateLoopbackPort()
+    {
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        listener.Stop();
+        return port;
+    }
+
+    private static bool WaitForServerReady(string baseUrl, TimeSpan timeout)
+    {
+        var deadline = DateTime.UtcNow + timeout;
+        while (DateTime.UtcNow < deadline)
+        {
+            if (IsHttpEndpointAlive(baseUrl)) return true;
+            System.Threading.Thread.Sleep(200);
+        }
+        return false;
+    }
+
+    private static bool IsHttpEndpointAlive(string baseUrl)
+    {
+        try
+        {
+            using var client = new HttpClient { Timeout = TimeSpan.FromMilliseconds(800) };
+            using var res = client.GetAsync($"{baseUrl.TrimEnd('/')}/api/app-info").GetAwaiter().GetResult();
+            return res.IsSuccessStatusCode;
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     private static Dictionary<string, string> ParseQueryString(string rawQuery)

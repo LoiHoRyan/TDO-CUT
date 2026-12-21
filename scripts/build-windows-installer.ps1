@@ -11,58 +11,160 @@ $StageDir = Join-Path $RepoRoot 'dist-desktop'
 $ReleaseDir = Join-Path $RepoRoot 'release'
 $IssScript = Join-Path $RepoRoot 'scripts\installer\tdocut-setup.iss'
 
-Write-Host '=== TDOCUT Studio Windows Release Packaging ===' -ForegroundColor Cyan
+# Add freshly installed CMake & WinLibs GCC/MinGW tools into PATH for this session
+$ExtraToolDirs = @('C:\Program Files\CMake\bin')
+$WinLibsRoots = Get-ChildItem -Path (Join-Path $env:LOCALAPPDATA 'Microsoft\WinGet\Packages') -Filter 'BrechtSanders.WinLibs*' -Directory -ErrorAction SilentlyContinue
+foreach ($pkgDir in $WinLibsRoots) {
+  $mingwBin = Get-ChildItem -Path $pkgDir.FullName -Filter 'g++.exe' -Recurse -File -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty DirectoryName
+  if ($mingwBin) { $ExtraToolDirs += $mingwBin }
+}
+foreach ($d in $ExtraToolDirs) {
+  if ((Test-Path $d) -and ($env:PATH -notlike "*$d*")) {
+    $env:PATH = "$d;$env:PATH"
+  }
+}
+
+Write-Host '=== TDOCUT Studio Full Standalone Windows Release Packaging ===' -ForegroundColor Cyan
 
 # 1. Build Frontend Vite Bundle
 if (-not $SkipFrontendBuild) {
-  Write-Host '[1/5] Building Frontend (npm run build)...' -ForegroundColor Yellow
+  Write-Host '[1/6] Building Frontend (npm run build)...' -ForegroundColor Yellow
   npm run build
   if ($LASTEXITCODE -ne 0) { throw "Vite frontend build failed with exit code $LASTEXITCODE" }
 }
 
-# 2. Build Native C++20 Engine if CMake/Compiler available
+# 2. Build Native C++20 Engine DLL + CTest (stage to ASCII temp path if repo path contains non-ASCII characters)
 $CmakeCmd = Get-Command cmake -ErrorAction SilentlyContinue
-if ($CmakeCmd) {
-  Write-Host '[2/5] Building Native C++20 Core Engine...' -ForegroundColor Yellow
-  cmake -S native/cpp -B native/cpp/build -DCMAKE_BUILD_TYPE=Release
-  if ($LASTEXITCODE -eq 0) {
-    cmake --build native/cpp/build --config Release --parallel
+$GxxCmd = Get-Command g++ -ErrorAction SilentlyContinue
+$ClCmd = Get-Command cl -ErrorAction SilentlyContinue
+$BuiltCppDll = $null
+if ($CmakeCmd -and ($GxxCmd -or $ClCmd)) {
+  Write-Host '[2/6] Building Native C++20 Core Engine DLL...' -ForegroundColor Yellow
+  $CppSrcTemp = Join-Path $env:TEMP 'tdocut-cpp-src'
+  $CppBuildDir = Join-Path $env:TEMP 'tdocut-cpp-build'
+  if (Test-Path $CppSrcTemp) { Remove-Item -Path $CppSrcTemp -Recurse -Force }
+  if (Test-Path $CppBuildDir) { Remove-Item -Path $CppBuildDir -Recurse -Force }
+  New-Item -ItemType Directory -Path $CppSrcTemp -Force | Out-Null
+  Copy-Item -Path (Join-Path $RepoRoot 'native\cpp\*') -Destination $CppSrcTemp -Exclude 'build' -Recurse -Force
+
+  if ($GxxCmd -and -not $ClCmd) {
+    $MakeCmd = Get-Command mingw32-make -ErrorAction SilentlyContinue
+    if ($MakeCmd) {
+      cmake -S $CppSrcTemp -B $CppBuildDir -G "MinGW Makefiles" -DCMAKE_BUILD_TYPE=Release
+    } else {
+      cmake -S $CppSrcTemp -B $CppBuildDir -DCMAKE_BUILD_TYPE=Release
+    }
+  } else {
+    cmake -S $CppSrcTemp -B $CppBuildDir -DCMAKE_BUILD_TYPE=Release
   }
+  if ($LASTEXITCODE -ne 0) { throw "CMake configure failed with exit code $LASTEXITCODE" }
+  cmake --build $CppBuildDir --config Release --parallel
+  if ($LASTEXITCODE -ne 0) { throw "CMake build failed with exit code $LASTEXITCODE" }
+  ctest --test-dir $CppBuildDir --build-config Release --output-on-failure
+  if ($LASTEXITCODE -ne 0) { throw "C++20 CTest suite failed with exit code $LASTEXITCODE" }
+
+  $FoundDll = @(
+    (Join-Path $CppBuildDir 'tdocut_core_engine.dll'),
+    (Join-Path $CppBuildDir 'Release\tdocut_core_engine.dll'),
+    (Join-Path $CppBuildDir 'libtdocut_core_engine.dll')
+  ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+  if (-not $FoundDll) { throw 'tdocut_core_engine.dll was not produced by CMake build.' }
+
+  $LocalCppBuild = Join-Path $RepoRoot 'native\cpp\build'
+  New-Item -ItemType Directory -Path $LocalCppBuild -Force | Out-Null
+  $BuiltCppDll = Join-Path $LocalCppBuild 'tdocut_core_engine.dll'
+  Copy-Item -Path $FoundDll -Destination $BuiltCppDll -Force
 } else {
-  Write-Host '[2/5] Skipping local C++20 build (cmake not installed on host; C# host runs managed fallback cleanly).' -ForegroundColor DarkYellow
+  Write-Host '[2/6] Skipping C++20 DLL build (cmake or C++ compiler missing).' -ForegroundColor DarkYellow
 }
 
-# 3. Publish Native C# Host Bridge (Release)
-Write-Host '[3/5] Publishing Native C# Host Bridge (Release)...' -ForegroundColor Yellow
+# 3. Publish Self-Contained Native C# Host Bridge (win-x64, zero .NET install needed for user)
+Write-Host '[3/6] Publishing Self-Contained Native C# Host Bridge (win-x64)...' -ForegroundColor Yellow
 if (Test-Path $StageDir) {
   Remove-Item -Path $StageDir -Recurse -Force
 }
 New-Item -ItemType Directory -Path $StageDir -Force | Out-Null
 
-dotnet publish 'native\csharp\TdoCutHost.csproj' -c Release -o $StageDir
+dotnet publish 'native\csharp\TdoCutHost.csproj' -c Release -r win-x64 --self-contained true -o $StageDir
 if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed with exit code $LASTEXITCODE" }
 
-# 4. Stage Runtime Assets, Python Engine, Legal Notices, and Launcher Wrapper
-Write-Host '[4/5] Staging dist/, python_src/, legal files, and launcher...' -ForegroundColor Yellow
-if (Test-Path (Join-Path $RepoRoot 'dist')) {
-  Copy-Item -Path (Join-Path $RepoRoot 'dist') -Destination (Join-Path $StageDir 'dist') -Recurse -Force
+# 4. Stage Frontend, Native C++ DLL, Bundled Node Runtime + Production Server, FFmpeg, Python, and Legal Files
+Write-Host '[4/6] Staging standalone runtime assets (dist, server.mjs + deps, node.exe, ffmpeg, python, C++ DLL)...' -ForegroundColor Yellow
+Copy-Item -Path (Join-Path $RepoRoot 'dist') -Destination (Join-Path $StageDir 'dist') -Recurse -Force
+Copy-Item -Path (Join-Path $RepoRoot 'python_src') -Destination (Join-Path $StageDir 'python_src') -Recurse -Force
+foreach ($relFile in @('EULA.txt', 'THIRD_PARTY_LICENSES.txt', 'public\favicon.ico')) {
+  Copy-Item -Path (Join-Path $RepoRoot $relFile) -Destination $StageDir -Force
 }
-if (Test-Path (Join-Path $RepoRoot 'python_src')) {
-  Copy-Item -Path (Join-Path $RepoRoot 'python_src') -Destination (Join-Path $StageDir 'python_src') -Recurse -Force
+
+$CppDllCandidates = @(
+  (Join-Path $RepoRoot 'native\cpp\build\tdocut_core_engine.dll'),
+  (Join-Path $RepoRoot 'native\cpp\build\Release\tdocut_core_engine.dll'),
+  (Join-Path $RepoRoot 'native\cpp\build\libtdocut_core_engine.dll')
+) | Where-Object { Test-Path $_ }
+if ($CppDllCandidates) {
+  Copy-Item -Path ($CppDllCandidates | Select-Object -First 1) -Destination (Join-Path $StageDir 'tdocut_core_engine.dll') -Force
 }
-foreach ($relFile in @('EULA.txt', 'THIRD_PARTY_LICENSES.txt', 'package.json', 'public\favicon.ico')) {
-  $srcPath = Join-Path $RepoRoot $relFile
-  if (Test-Path $srcPath) {
-    Copy-Item -Path $srcPath -Destination $StageDir -Force
-  }
-}
+
+# Bundle standalone Node.js runtime + production server.mjs
+$RuntimeDir = Join-Path $StageDir 'runtime'
+New-Item -ItemType Directory -Path $RuntimeDir -Force | Out-Null
+$NodeExe = (Get-Command node).Source
+Copy-Item -Path $NodeExe -Destination (Join-Path $RuntimeDir 'node.exe') -Force
+
 $BundleOut = Join-Path $StageDir 'server.mjs'
 npx esbuild server.ts --bundle --platform=node --format=esm --packages=external --outfile="$BundleOut"
 if ($LASTEXITCODE -ne 0) { throw "esbuild desktop server bundle failed with exit code $LASTEXITCODE" }
-if (Test-Path (Join-Path $RepoRoot 'native\cpp\build\Release\tdocut_core_engine.dll')) {
-  Copy-Item -Path (Join-Path $RepoRoot 'native\cpp\build\Release\tdocut_core_engine.dll') -Destination $StageDir -Force
-} elseif (Test-Path (Join-Path $RepoRoot 'native\cpp\build\tdocut_core_engine.dll')) {
-  Copy-Item -Path (Join-Path $RepoRoot 'native\cpp\build\tdocut_core_engine.dll') -Destination $StageDir -Force
+
+$RuntimePkg = @{
+  name = 'tdocut-desktop-server'
+  private = $true
+  version = '1.0.0'
+  type = 'module'
+  dependencies = @{
+    'better-auth' = '^1.7.30'
+    'dotenv' = '^17.2.3'
+    'express' = '^4.21.2'
+    'nodemailer' = '^10.6.7'
+    'pg' = '^8.23.1'
+  }
+} | ConvertTo-Json -Depth 4
+Set-Content -Path (Join-Path $StageDir 'package.json') -Value $RuntimePkg -Encoding UTF8
+
+Push-Location $StageDir
+try {
+  npm install --omit=dev --no-audit --no-fund --prefer-offline
+  if ($LASTEXITCODE -ne 0) { throw "Production runtime npm install failed with exit code $LASTEXITCODE" }
+} finally {
+  Pop-Location
+}
+
+# Bundle FFmpeg & FFprobe executables
+$BinDir = Join-Path $StageDir 'bin'
+New-Item -ItemType Directory -Path $BinDir -Force | Out-Null
+$FfmpegCmd = Get-Command ffmpeg -ErrorAction SilentlyContinue
+if ($FfmpegCmd) { Copy-Item -Path $FfmpegCmd.Source -Destination (Join-Path $BinDir 'ffmpeg.exe') -Force }
+$FfprobeCmd = Get-Command ffprobe -ErrorAction SilentlyContinue
+if ($FfprobeCmd) { Copy-Item -Path $FfprobeCmd.Source -Destination (Join-Path $BinDir 'ffprobe.exe') -Force }
+
+# Bundle standalone Python stdlib runtime (excluding site-packages/test/cache) for python_src/ scripts
+$PythonCmd = Get-Command python -ErrorAction SilentlyContinue
+if ($PythonCmd) {
+  $PyRoot = Split-Path $PythonCmd.Source -Parent
+  $StagePyDir = Join-Path $StageDir 'python'
+  New-Item -ItemType Directory -Path $StagePyDir -Force | Out-Null
+  foreach ($pyRootFile in Get-ChildItem -Path $PyRoot -File | Where-Object { $_.Extension -in '.exe','.dll','.cat' -and $_.Name -match '^python|^vcruntime' }) {
+    Copy-Item -Path $pyRootFile.FullName -Destination $StagePyDir -Force
+  }
+  foreach ($sub in @('DLLs', 'Lib')) {
+    $srcSub = Join-Path $PyRoot $sub
+    $dstSub = Join-Path $StagePyDir $sub
+    if (Test-Path $srcSub) {
+      # robocopy cleanly excludes site-packages, test, tkinter, __pycache__
+      $null = robocopy $srcSub $dstSub /E /XD site-packages test idlelib tkinter turtledemo __pycache__ /XF *.pyc *.pyo /NFL /NDL /NJH /NJS /nc /ns /np
+      if ($LASTEXITCODE -ge 8) { throw "robocopy python/$sub failed with code $LASTEXITCODE" }
+      $global:LASTEXITCODE = 0
+    }
+  }
 }
 
 $LauncherBat = @'
@@ -70,42 +172,48 @@ $LauncherBat = @'
 setlocal
 set "TDOCUT_APP_DIR=%~dp0"
 set "TDOCUT_DESKTOP_MODE=1"
-if "%LOCALAPPDATA%" NEQ "" (
-  set "WEBVIEW2_USER_DATA_FOLDER=%LOCALAPPDATA%\TDOCUT\UserData"
-)
 "%TDOCUT_APP_DIR%TdoCutHost.exe" --desktop-paths >nul 2>nul
 "%TDOCUT_APP_DIR%TdoCutHost.exe" --launch %*
 '@
 Set-Content -Path (Join-Path $StageDir 'TDOCUT.cmd') -Value $LauncherBat -Encoding ASCII
 
-# 5. Compile Inno Setup Installer -> release/TDOCUT-Setup.exe
+# 5. Locate Inno Setup 6 (ISCC.exe)
 New-Item -ItemType Directory -Path $ReleaseDir -Force | Out-Null
-$IsccPaths = @(
-  (Get-Command ISCC.exe -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -ErrorAction SilentlyContinue),
-  (Get-Command iscc -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -ErrorAction SilentlyContinue),
-  'C:\Program Files (x86)\Inno Setup 6\ISCC.exe',
-  'C:\Program Files\Inno Setup 6\ISCC.exe',
-  (Join-Path $env:LOCALAPPDATA 'Programs\Inno Setup 6\ISCC.exe')
-) | Where-Object { $_ -and (Test-Path $_) }
+$LocalAppDataDir = [Environment]::GetFolderPath('LocalApplicationData')
+$CandidateIscc = New-Object System.Collections.Generic.List[string]
+foreach ($cmdName in @('ISCC.exe', 'iscc')) {
+  $cmdInfo = Get-Command $cmdName -ErrorAction SilentlyContinue
+  if ($cmdInfo -and $cmdInfo.Source) { $CandidateIscc.Add($cmdInfo.Source) }
+}
+if ($LocalAppDataDir) { $CandidateIscc.Add((Join-Path $LocalAppDataDir 'Programs\Inno Setup 6\ISCC.exe')) }
+if ($env:LOCALAPPDATA) { $CandidateIscc.Add((Join-Path $env:LOCALAPPDATA 'Programs\Inno Setup 6\ISCC.exe')) }
+$CandidateIscc.Add('C:\Program Files (x86)\Inno Setup 6\ISCC.exe')
+$CandidateIscc.Add('C:\Program Files\Inno Setup 6\ISCC.exe')
 
-$IsccExe = $IsccPaths | Select-Object -First 1
+$IsccExe = $null
+foreach ($candPath in $CandidateIscc) {
+  if (-not [string]::IsNullOrWhiteSpace($candPath) -and (Test-Path -LiteralPath $candPath)) {
+    $IsccExe = $candPath
+    break
+  }
+}
+
 if (-not $IsccExe) {
-  Write-Host '[5/5] MISSING TOOL: Inno Setup 6 (ISCC.exe) is not installed.' -ForegroundColor Red
+  Write-Host '[5/6] MISSING TOOL: Inno Setup 6 (ISCC.exe) is not installed.' -ForegroundColor Red
   Write-Host '  -> Install with: winget install JRSoftware.InnoSetup' -ForegroundColor Yellow
-  Write-Host '  -> Then run:     powershell -ExecutionPolicy Bypass -File scripts/build-windows-installer.ps1' -ForegroundColor Yellow
-  Write-Host "  -> Release stage is ready at: $StageDir" -ForegroundColor Cyan
   if ($RequireInstallerCompiler) { exit 2 }
   exit 0
 }
 
-Write-Host "[5/5] Compiling Installer via $IsccExe..." -ForegroundColor Yellow
+# 6. Compile release/TDOCUT-Setup.exe
+Write-Host "[6/6] Compiling release\TDOCUT-Setup.exe via $IsccExe..." -ForegroundColor Yellow
 & $IsccExe $IssScript
 if ($LASTEXITCODE -ne 0) { throw "ISCC failed with exit code $LASTEXITCODE" }
 
 $ExeOutput = Join-Path $ReleaseDir 'TDOCUT-Setup.exe'
 if (Test-Path $ExeOutput) {
   $Info = Get-Item $ExeOutput
-  Write-Host ("SUCCESS: Built installer -> {0} ({1:N2} MB)" -f $Info.FullName, ($Info.Length / 1MB)) -ForegroundColor Green
+  Write-Host ("SUCCESS: Built standalone installer -> {0} ({1:N2} MB)" -f $Info.FullName, ($Info.Length / 1MB)) -ForegroundColor Green
 } else {
   throw "Expected installer not found at $ExeOutput"
 }

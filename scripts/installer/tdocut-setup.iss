@@ -62,16 +62,16 @@ Source: "..\..\THIRD_PARTY_LICENSES.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\public\favicon.ico"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
-Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppLaunchCmd}"; IconFilename: "{app}\favicon.ico"; WorkingDir: "{app}"
+Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Parameters: "--launch"; IconFilename: "{app}\favicon.ico"; WorkingDir: "{app}"
 Name: "{group}\{cm:UninstallProgram,{#MyAppName}}"; Filename: "{uninstallexe}"
-Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppLaunchCmd}"; IconFilename: "{app}\favicon.ico"; WorkingDir: "{app}"; Tasks: desktopicon
+Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Parameters: "--launch"; IconFilename: "{app}\favicon.ico"; WorkingDir: "{app}"; Tasks: desktopicon
 
 [Registry]
 ; Register tdocut:// custom URI protocol for Google OAuth desktop token handoff
-Root: HKCU; Subkey: "Software\Classes\tdocut"; ValueType: string; ValueName: ""; ValueData: "URL:TDOCUT Protocol"; Flags: uninsdeletekey; Tasks: protocolhandler
-Root: HKCU; Subkey: "Software\Classes\tdocut"; ValueType: string; ValueName: "URL Protocol"; ValueData: ""; Tasks: protocolhandler
-Root: HKCU; Subkey: "Software\Classes\tdocut\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\favicon.ico,0"; Tasks: protocolhandler
-Root: HKCU; Subkey: "Software\Classes\tdocut\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#MyAppExeName}"" --handle-uri ""%1"""; Tasks: protocolhandler
+Root: HKA; Subkey: "Software\Classes\tdocut"; ValueType: string; ValueName: ""; ValueData: "URL:TDOCUT Protocol"; Flags: uninsdeletekey; Tasks: protocolhandler
+Root: HKA; Subkey: "Software\Classes\tdocut"; ValueType: string; ValueName: "URL Protocol"; ValueData: ""; Tasks: protocolhandler
+Root: HKA; Subkey: "Software\Classes\tdocut\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\favicon.ico,0"; Tasks: protocolhandler
+Root: HKA; Subkey: "Software\Classes\tdocut\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#MyAppExeName}"" --handle-uri ""%1"""; Tasks: protocolhandler
 
 [Run]
 Filename: "{app}\{#MyAppExeName}"; Parameters: "--desktop-paths"; Flags: runhidden waituntilterminated

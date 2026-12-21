@@ -114,6 +114,8 @@ export async function resolvePythonRunner(): Promise<{ bin: string; prefixArgs: 
   if (process.env.TDOCUT_PYTHON_BIN) {
     candidates.push({ bin: process.env.TDOCUT_PYTHON_BIN, prefixArgs: [] });
   }
+  const bundledWinPy = path.join(root, 'python', 'python.exe');
+  if (existsSync(bundledWinPy)) candidates.push({ bin: bundledWinPy, prefixArgs: [] });
   const venvWin = path.join(root, '.venv', 'Scripts', 'python.exe');
   const venvPosix = path.join(root, '.venv', 'bin', 'python');
   if (existsSync(venvWin)) candidates.push({ bin: venvWin, prefixArgs: [] });
@@ -144,6 +146,10 @@ export function resolveCsharpHostInvocation(): {
   mode: 'exe' | 'dll';
 } | null {
   const root = process.cwd();
+  const bundledExe = path.join(root, 'TdoCutHost.exe');
+  if (existsSync(bundledExe)) {
+    return { bin: bundledExe, prefixArgs: [], mode: 'exe' };
+  }
   const relExe = path.join(root, 'native', 'csharp', 'bin', 'Release', 'net11.0', 'TdoCutHost.exe');
   const dbgExe = path.join(root, 'native', 'csharp', 'bin', 'Debug', 'net11.0', 'TdoCutHost.exe');
   if (existsSync(relExe)) {

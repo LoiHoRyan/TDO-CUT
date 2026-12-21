@@ -102,6 +102,20 @@ async function synthesizeWithEdgeTts(
     const mod: any = await import('msedge-tts');
     const { MsEdgeTTS, OUTPUT_FORMAT, ProsodyOptions } = mod;
     const tts = new MsEdgeTTS();
+    let activeAudioStream: any = null;
+    const detachStream = () => {
+      try {
+        if (activeAudioStream) {
+          activeAudioStream.removeAllListeners?.('data');
+          activeAudioStream.removeAllListeners?.('end');
+          activeAudioStream.removeAllListeners?.('error');
+          activeAudioStream.on?.('error', () => {});
+        }
+      } catch {
+        // Ignore cleanup errors
+      }
+    };
+
     const synthesisPromise = (async (): Promise<Buffer | null> => {
       await tts.setMetadata(voiceName, OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3);
       let streamOpts: any = undefined;
@@ -114,6 +128,7 @@ async function synthesizeWithEdgeTts(
         streamOpts = { rate: prosody.rate || '+0%', pitch: prosody.pitch || '+0Hz' };
       }
       const { audioStream } = tts.toStream(text, streamOpts);
+      activeAudioStream = audioStream;
       const bufs: Buffer[] = [];
       await new Promise<void>((resolve, reject) => {
         audioStream.on('data', (chunk: Buffer) => bufs.push(Buffer.from(chunk)));
@@ -126,6 +141,7 @@ async function synthesizeWithEdgeTts(
 
     const timeoutPromise = new Promise<null>((resolve) => {
       timer = setTimeout(() => {
+        detachStream();
         try {
           (tts as { close?: () => void }).close?.();
         } catch {
@@ -135,7 +151,9 @@ async function synthesizeWithEdgeTts(
       }, EDGE_TTS_TIMEOUT_MS);
     });
 
-    return await Promise.race([synthesisPromise, timeoutPromise]);
+    const result = await Promise.race([synthesisPromise, timeoutPromise]);
+    detachStream();
+    return result;
   } catch {
     return null;
   } finally {

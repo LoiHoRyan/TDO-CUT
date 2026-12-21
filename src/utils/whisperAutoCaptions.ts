@@ -1956,7 +1956,7 @@ async function fetchGeminiGenerateContentWithCascade(options: {
       tried.add(modelId);
       const combined = createCombinedAbortSignal(reqTimeoutMs, options.signal);
       try {
-        const resp = await fetch(
+        let resp = await fetch(
           `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
             modelId
           )}:generateContent?key=${encodeURIComponent(options.apiKey)}`,
@@ -1967,6 +1967,22 @@ async function fetchGeminiGenerateContentWithCascade(options: {
             signal: combined.signal,
           }
         );
+        if (resp.status === 503 && modelId === primary && !options.signal?.aborted) {
+          await new Promise((r) => setTimeout(r, 550));
+          if (!options.signal?.aborted) {
+            resp = await fetch(
+              `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
+                modelId
+              )}:generateContent?key=${encodeURIComponent(options.apiKey)}`,
+              {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(options.body),
+                signal: combined.signal,
+              }
+            );
+          }
+        }
 
         const json: any = await resp.json().catch(() => null);
         consecutiveTimeouts = 0;
@@ -2496,6 +2512,7 @@ export async function transcribeAudioSmart(
                     cred?.provider === 'gemini' &&
                     (resp.status === 404 ||
                       resp.status === 413 ||
+                      resp.status === 429 ||
                       resp.status === 500 ||
                       resp.status === 502 ||
                       resp.status === 503 ||
@@ -2552,7 +2569,7 @@ export async function transcribeAudioSmart(
                 } catch (restErr) {
                   if (signal?.aborted) throw new Error('CANCELLED_BY_USER');
                   const restMsg = restErr instanceof Error ? restErr.message : String(restErr);
-                  if (engineMode !== 'cloud' && /429|timed out|timeout|limit/i.test(restMsg) && typeof WebSocket !== 'undefined') {
+                  if (engineMode !== 'cloud' && /429|503|timed out|timeout|limit/i.test(restMsg) && typeof WebSocket !== 'undefined') {
                     const liveRescue = await transcribeChunkWithGeminiLive(
                       pcmSlice,
                       cred.apiKey,

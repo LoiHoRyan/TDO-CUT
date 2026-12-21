@@ -133,10 +133,8 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
         }
         const modelId = candidates[i];
         const perModelTimeout = Math.max(4000, Math.min(remainingMs, i === 0 ? 15000 : 8000));
-        let upstream: Response;
-        let json: any = null;
-        try {
-          upstream = await fetch(
+        const doFetch = async () => {
+          const r = await fetch(
             `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
               modelId
             )}:generateContent`,
@@ -164,7 +162,17 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
               signal: AbortSignal.timeout(perModelTimeout),
             }
           );
-          json = await upstream.json().catch(() => null);
+          const j = await r.json().catch(() => null);
+          return { r, j };
+        };
+        let upstream: Response;
+        let json: any = null;
+        try {
+          ({ r: upstream, j: json } = await doFetch());
+          if (upstream.status === 503 && i === 0 && cascadeDeadline - Date.now() > 8000) {
+            await new Promise((resWait) => setTimeout(resWait, 550));
+            ({ r: upstream, j: json } = await doFetch());
+          }
         } catch (netErr: any) {
           const msg = netErr?.message || 'Gemini transcription network error';
           if (!primaryError) primaryError = msg;
@@ -174,7 +182,7 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
         }
         if (!upstream.ok) {
           const errMsg = json?.error?.message || `Gemini HTTP ${upstream.status}`;
-          if (!primaryError) {
+          if (!primaryStatus) {
             primaryStatus = upstream.status;
             primaryError = errMsg;
           }

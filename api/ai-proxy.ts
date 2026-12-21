@@ -261,6 +261,8 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
       const fullPrompt = `${styleNote}${englishPrompt}. High-resolution visual artwork suited for ${ratio} aspect ratio.`;
 
       if (provider === 'gemini') {
+        const imgStartedAt = Date.now();
+        const TOTAL_IMAGE_BUDGET_MS = 23000;
         const customImgModels = /image|imagen/i.test(rawModel) ? [rawModel] : [];
         const genModels = Array.from(
           new Set([...customImgModels.filter((m) => !/imagen/i.test(m)), ...GEMINI_IMAGE_MODELS])
@@ -274,6 +276,8 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
         let tierQuotaZero = false;
 
         for (const imgModel of genModels) {
+          const imgRemaining = TOTAL_IMAGE_BUDGET_MS - (Date.now() - imgStartedAt);
+          if (imgRemaining < 2500) break;
           try {
             const supportsImageConfig = !/gemini-2\.0-flash-exp/i.test(imgModel);
             const upstream = await fetch(
@@ -290,7 +294,7 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
                     ...(supportsImageConfig ? { imageConfig: { aspectRatio: ratio } } : {}),
                   },
                 }),
-                signal: AbortSignal.timeout(22000),
+                signal: AbortSignal.timeout(Math.min(20000, imgRemaining)),
               }
             );
             const json: any = await upstream.json().catch(() => null);
@@ -323,6 +327,8 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
 
         if (!tierQuotaZero) {
           for (const imagenModel of predictModels) {
+            const imgRemaining = TOTAL_IMAGE_BUDGET_MS - (Date.now() - imgStartedAt);
+            if (imgRemaining < 2500) break;
             try {
               const imagenResp = await fetch(
                 `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
@@ -335,7 +341,7 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
                     instances: [{ prompt: fullPrompt }],
                     parameters: { sampleCount: 1, aspectRatio: ratio },
                   }),
-                  signal: AbortSignal.timeout(22000),
+                  signal: AbortSignal.timeout(Math.min(20000, imgRemaining)),
                 }
               );
               const ij: any = await imagenResp.json().catch(() => null);
@@ -527,7 +533,15 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
         if (Date.now() - startedAt > TOTAL_BUDGET_MS || consecutiveTimeouts >= 2) return 'fatal';
         tried.add(candidateModel);
         try {
-          const { upstream, json } = await tryGeminiCall(candidateModel, timeoutMs);
+          let { upstream, json } = await tryGeminiCall(candidateModel, timeoutMs);
+          if (
+            upstream.status === 503 &&
+            candidateModel === startModel &&
+            TOTAL_BUDGET_MS - (Date.now() - startedAt) > 6500
+          ) {
+            await new Promise((r) => setTimeout(r, 550));
+            ({ upstream, json } = await tryGeminiCall(candidateModel, timeoutMs));
+          }
           consecutiveTimeouts = 0;
           if (upstream.ok) {
             const parts = json?.candidates?.[0]?.content?.parts;

@@ -6,7 +6,11 @@ import {
   sendJson,
   type VercelRequest,
 } from '../../_lib/http.js';
-import { isAdminOwnerEmail, resolveAuthSessionFromRequest } from '../../../src/server/auth.js';
+import {
+  hasAdminPermission,
+  resolveAdminAccessForSession,
+  resolveAuthSessionFromRequest,
+} from '../../../src/server/auth.js';
 import {
   getProjectByIdFromDb,
   resolveDatabaseConnectionInfo,
@@ -48,7 +52,9 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
       return;
     }
     const ownerId = (project.userId || project.metadata?.userId || '').trim();
-    if (!isAdminOwnerEmail(session.user.email) && ownerId !== session.user.id) {
+    const adminAccess = await resolveAdminAccessForSession(session.user.id, session.user.email).catch(() => null);
+    const isAdmin = hasAdminPermission(adminAccess, 'manage_projects');
+    if (!isAdmin && ownerId !== session.user.id) {
       sendJson(res, 403, { ok: false, error: 'Forbidden: Project belongs to another account' });
       return;
     }

@@ -78,7 +78,7 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
 
   if (req.method === 'POST') {
     try {
-      const project = await readJsonBody<any>(req, 12 * 1024 * 1024, res);
+      const project = await readJsonBody<any>(req, 4.4 * 1024 * 1024, res);
       if (res.writableEnded) return;
       if (!project || typeof project !== 'object' || !project.id || !project.name) {
         sendJson(res, 400, { ok: false, error: 'Invalid project payload' });

@@ -195,7 +195,7 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
           label?: string;
           source?: string;
           clips?: any[];
-        }>(req, 12 * 1024 * 1024, res);
+        }>(req, 4.4 * 1024 * 1024, res);
         if (res.writableEnded) return;
         if (!body || typeof body !== 'object') {
           sendJson(res, 400, { ok: false, error: 'Invalid snapshot payload' });

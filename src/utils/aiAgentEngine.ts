@@ -3807,6 +3807,10 @@ Exact tool schemas:
                 };
 
             let { resp, data } = await callGeminiAgent(candidateModel, timeoutMs, payloadBody);
+            if (resp.status === 503 && candidateModel === model && turn === 0) {
+              await new Promise((r) => setTimeout(r, 550));
+              ({ resp, data } = await callGeminiAgent(candidateModel, timeoutMs, payloadBody));
+            }
             consecutiveTimeouts = 0;
 
             // If model rejects native tools / systemInstruction with HTTP 400 (e.g. Gemma), retry same model in plain JSON mode

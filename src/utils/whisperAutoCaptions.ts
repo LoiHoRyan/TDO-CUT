@@ -3481,53 +3481,6 @@ export const TTS_VOICE_PRESETS: TtsVoicePreset[] = [
   { id: 'male_energetic', label: 'Nam - Viral Hook nhiệt huyết (Hype)', gender: 'male', pitch: 1.05, rate: 1.12, style: 'energetic', ssmlRate: '+12%', ssmlPitch: '+5Hz' },
 ];
 
-export function speakCaptionsSequentially(
-  texts: string[],
-  langCode: string,
-  presetId: string,
-  onDone?: () => void
-): void {
-  if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
-    onDone?.();
-    return;
-  }
-  window.speechSynthesis.cancel();
-  const cleanTexts = texts.map((t) => t.trim()).filter(Boolean);
-  if (cleanTexts.length === 0) {
-    onDone?.();
-    return;
-  }
-
-  const preset = TTS_VOICE_PRESETS.find((p) => p.id === presetId) || TTS_VOICE_PRESETS[0];
-  const baseLang = langCode.split('-')[0].toLowerCase();
-  const voices = window.speechSynthesis.getVoices();
-  const langVoices = voices.filter((v) => v.lang.toLowerCase().startsWith(baseLang));
-  const genderMatch = langVoices.find((v) => {
-    const n = v.name.toLowerCase();
-    return preset.gender === 'female'
-      ? n.includes('female') || n.includes('nu') || n.includes('linh') || n.includes('mai') || n.includes('zira') || n.includes('samantha') || n.includes('aria')
-      : n.includes('male') || n.includes('nam') || n.includes('minh') || n.includes('david') || n.includes('alex') || n.includes('guy');
-  });
-  const chosenVoice = genderMatch || langVoices[0] || null;
-
-  let idx = 0;
-  const speakNext = () => {
-    if (idx >= cleanTexts.length) {
-      onDone?.();
-      return;
-    }
-    const utter = new SpeechSynthesisUtterance(cleanTexts[idx++]);
-    utter.lang = langCode.includes('-') ? langCode : baseLang === 'vi' ? 'vi-VN' : baseLang === 'en' ? 'en-US' : langCode;
-    if (chosenVoice) utter.voice = chosenVoice;
-    utter.pitch = preset.pitch;
-    utter.rate = preset.rate;
-    utter.onend = speakNext;
-    utter.onerror = speakNext;
-    window.speechSynthesis.speak(utter);
-  };
-  speakNext();
-}
-
 function encodePcmToWavBlob(samples: Float32Array, sampleRate: number): Blob {
   const buf = new ArrayBuffer(44 + samples.length * 2);
   const view = new DataView(buf);

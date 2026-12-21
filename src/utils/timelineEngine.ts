@@ -538,8 +538,6 @@ export interface SubProjectItem {
   isDeletedInTrash?: boolean;
 }
 
-export type SubProjectVariant = SubProjectItem;
-
 const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
 
 export function naturalSortByName<T extends { name: string }>(items: T[]): T[] {
@@ -3319,8 +3317,6 @@ export function getDefaultWorkspaceProjectsDir(): string {
   }
   return '~/TDOCUT/projects';
 }
-
-export const DEFAULT_TDO_INSTALL_DIR = '~/TDOCUT/projects';
 
 export function getProjectInstallDir(): string {
   try {

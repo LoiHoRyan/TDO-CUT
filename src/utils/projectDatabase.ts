@@ -131,7 +131,6 @@ function base64ToUint8Array(base64: string): Uint8Array<ArrayBuffer> {
 let dbInstance: IDBDatabase | null = null;
 let postgresApiUnavailable = false;
 let postgresUnavailableAtMs = 0;
-let localServerBackendState: 'unknown' | 'available' | 'unavailable' = 'unknown';
 let activeAuthUserId: string | null = null;
 
 export function setProjectDbAuthUser(userId?: string | null): void {
@@ -326,8 +325,6 @@ export function prepareProjectForPostgresUpload(project: StoredProject): StoredP
 }
 
 export function isStaticBrowserDeployment(): boolean {
-  if (localServerBackendState === 'available') return false;
-  if (localServerBackendState === 'unavailable') return true;
   if (typeof window !== 'undefined') {
     const h = window.location.hostname;
     if (h !== 'localhost' && h !== '127.0.0.1' && !h.endsWith('.local')) {
@@ -335,10 +332,6 @@ export function isStaticBrowserDeployment(): boolean {
     }
   }
   return false;
-}
-
-export function markLocalServerBackendState(state: 'available' | 'unavailable'): void {
-  localServerBackendState = state;
 }
 
 const resetDbOnInvalidState = () => {
@@ -975,37 +968,6 @@ export async function getPostgresAdminOverview(): Promise<DbStatusResponse> {
   };
 }
 
-export async function deleteWorkspaceUserFromCloud(
-  workspaceId: string,
-  purgeProjects: boolean = false
-): Promise<boolean> {
-  try {
-    const res = await fetchApiWithTimeout(
-      `/api/db/status?workspaceId=${encodeURIComponent(workspaceId)}&purgeProjects=${purgeProjects ? '1' : '0'}`,
-      { method: 'DELETE' },
-      5000,
-      true
-    );
-    return Boolean(res && res.ok);
-  } catch {
-    return false;
-  }
-}
-
-export async function getAllCloudProjectsUnfiltered(): Promise<StoredProject[]> {
-  try {
-    const res = await fetchApiWithTimeout('/api/projects?all=1', {}, 5000, true);
-    if (!res || !res.ok) return [];
-    const json = await res.json().catch(() => null);
-    if (json?.ok && Array.isArray(json.data)) {
-      return validateStoredProjectList(json.data);
-    }
-  } catch {
-    // Offline
-  }
-  return [];
-}
-
 export function isTrivialEmptyProjectStub(proj: StoredProject): boolean {
   const hasClips = Array.isArray(proj.clips) && proj.clips.length > 0;
   const hasThumb = Boolean(proj.thumbnailUrl && String(proj.thumbnailUrl).trim());
@@ -1614,21 +1576,6 @@ export async function restoreMediaBlobUrlByKeys(
     // Ignore IDB lookup failure
   }
   return null;
-}
-
-export function invalidateRestoredBlobUrls(revokedUrls: string[]): void {
-  if (revokedUrls.length === 0) return;
-  const revokedSet = new Set(revokedUrls);
-  for (const [key, url] of restoredBlobUrlCache.entries()) {
-    if (revokedSet.has(url)) {
-      restoredBlobUrlCache.delete(key);
-    }
-  }
-  for (const [key, url] of savedMediaUrlKeys.entries()) {
-    if (revokedSet.has(url)) {
-      savedMediaUrlKeys.delete(key);
-    }
-  }
 }
 
 function blobToDataUrl(blob: Blob): Promise<string> {
@@ -2390,39 +2337,6 @@ export async function saveProject(project: StoredProject): Promise<void> {
   } catch (err) {
     console.warn('[PostgreSQL Save Warning]: Could not persist to PostgreSQL directly:', err);
   }
-}
-
-export async function getProjectSnapshotsFromCloud(projectId: string, limit: number = 20): Promise<any[]> {
-  const res = await fetchApiWithTimeout(
-    `/api/projects/${encodeURIComponent(projectId)}?snapshots=1&limit=${limit}`,
-    {},
-    3500
-  );
-  if (!res || !res.ok) return [];
-  const json = await res.json().catch(() => null);
-  return json?.ok && Array.isArray(json.data) ? json.data : [];
-}
-
-export async function getProjectSyncedAssets(projectId: string): Promise<any[]> {
-  const res = await fetchApiWithTimeout(
-    `/api/projects/${encodeURIComponent(projectId)}?assets=1`,
-    {},
-    3500
-  );
-  if (!res || !res.ok) return [];
-  const json = await res.json().catch(() => null);
-  return json?.ok && Array.isArray(json.data) ? json.data : [];
-}
-
-export async function getProjectAuditHistory(projectId: string, limit: number = 30): Promise<any[]> {
-  const res = await fetchApiWithTimeout(
-    `/api/projects/${encodeURIComponent(projectId)}?audit=1&limit=${limit}`,
-    {},
-    3500
-  );
-  if (!res || !res.ok) return [];
-  const json = await res.json().catch(() => null);
-  return json?.ok && Array.isArray(json.data) ? json.data : [];
 }
 
 /**

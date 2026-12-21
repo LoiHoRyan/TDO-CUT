@@ -1,6 +1,10 @@
+<img width="88" height="88" align="left" alt="TDOCUT Logo" src="https://github.com/user-attachments/assets/5aed6702-6218-402e-8bd9-b22f4cc6c730" />
+
 # TDO-CUT — Multi-Track Web & Desktop Video Editing Studio
 
 TDO-CUT is a multi-layered video editing studio featuring a 4-zone Desktop Workstation, a touch-friendly Mobile Workstation, 9 resource tabs, keyframe animation, speed curves, 3D LUT and selective HSL grading, offline WebCodecs rendering, and optional native desktop companions.
+
+<br clear="left"/>
 
 ## Key Features
 
@@ -56,5 +60,3 @@ npm run dev
 - [Keyboard Shortcuts](docs/KEYBOARD_SHORTCUTS.md)
 - [MCP Timeline Server](docs/MCP_PROTOCOL.md)
 - [Native Engines (C++20, C# .NET, Python)](docs/NATIVE_ENGINES.md) | [native/README.md](native/README.md) | [python_src/README.md](python_src/README.md)
-
-<img width="1254" height="1254" alt="logo" src="https://github.com/user-attachments/assets/5aed6702-6218-402e-8bd9-b22f4cc6c730" />

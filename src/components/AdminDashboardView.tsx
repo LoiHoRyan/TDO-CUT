@@ -115,10 +115,14 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   const [deleteProjectModalError, setDeleteProjectModalError] = useState<string | null>(null);
 
   const [purgeBusy, setPurgeBusy] = useState(false);
+  const [dbActionStatusText, setDbActionStatusText] = useState<string | null>(null);
 
   const loadDashboard = async (notifyParent: boolean = false) => {
     setLoading(true);
     setErrorMsg(null);
+    setDbActionStatusText(
+      isEn ? 'Syncing & refreshing Neon PostgreSQL records...' : 'Đang đồng bộ & tải dữ liệu từ Neon PostgreSQL...'
+    );
     const res = await getFullAdminDashboard();
     if (!res.ok) {
       setErrorMsg(res.error || (isEn ? 'Failed to load admin overview.' : 'Không thể tải dữ liệu quản trị.'));
@@ -142,6 +146,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
       }
     }
     setLoading(false);
+    setDbActionStatusText(null);
     if (notifyParent && onAdminAccessChanged) {
       await onAdminAccessChanged();
     }
@@ -271,9 +276,13 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
     }
     setResetBusy(true);
     setResetModalError(null);
+    setDbActionStatusText(
+      isEn ? `Updating password in Neon DB for ${resetTarget.email}...` : `Đang cập nhật mật khẩu trên Neon DB cho ${resetTarget.email}...`
+    );
     const res = await adminResetUserPassword(resetTarget.id, resetPasswordInput);
     setResetBusy(false);
     if (!res.ok) {
+      setDbActionStatusText(null);
       setResetModalError(res.error || (isEn ? 'Failed to reset password.' : 'Đặt lại mật khẩu thất bại.'));
       return;
     }
@@ -292,9 +301,13 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
     if (!deleteTarget) return;
     setDeleteBusy(true);
     setDeleteModalError(null);
+    setDbActionStatusText(
+      isEn ? `Deleting user ${deleteTarget.email} from Neon DB...` : `Đang xóa tài khoản ${deleteTarget.email} khỏi Neon DB...`
+    );
     const res = await adminDeleteUser(deleteTarget.id);
     setDeleteBusy(false);
     if (!res.ok) {
+      setDbActionStatusText(null);
       setDeleteModalError(res.error || (isEn ? 'Failed to delete user.' : 'Xóa tài khoản thất bại.'));
       return;
     }
@@ -312,9 +325,13 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
     if (!deleteProjectTarget) return;
     setDeleteProjectBusy(true);
     setDeleteProjectModalError(null);
+    setDbActionStatusText(
+      isEn ? `Deleting "${deleteProjectTarget.name}" from Neon DB...` : `Đang xóa dự án "${deleteProjectTarget.name}" khỏi Neon DB...`
+    );
     const res = await adminDeleteProject(deleteProjectTarget.id);
     setDeleteProjectBusy(false);
     if (!res.ok) {
+      setDbActionStatusText(null);
       setDeleteProjectModalError(
         res.error || (isEn ? 'Failed to delete project.' : 'Xóa dự án thất bại.')
       );
@@ -334,9 +351,13 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
     if (busyUserId) return;
     setBusyUserId(u.id);
     const nextVal = !u.emailVerified;
+    setDbActionStatusText(
+      isEn ? `Updating verification for ${u.email} on Neon DB...` : `Đang cập nhật xác thực cho ${u.email} trên Neon DB...`
+    );
     const res = await adminToggleVerifyUser(u.id, nextVal);
     setBusyUserId(null);
     if (!res.ok) {
+      setDbActionStatusText(null);
       setErrorMsg(res.error || (isEn ? 'Failed to update verification.' : 'Không thể đổi trạng thái xác thực.'));
       return;
     }
@@ -351,9 +372,13 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   const handleRevokeSessions = async (u: AdminUserItem) => {
     if (busyUserId) return;
     setBusyUserId(u.id);
+    setDbActionStatusText(
+      isEn ? `Revoking active sessions for ${u.email}...` : `Đang thu hồi phiên đăng nhập trên Neon DB cho ${u.email}...`
+    );
     const res = await adminRevokeUserSessions(u.id);
     setBusyUserId(null);
     if (!res.ok) {
+      setDbActionStatusText(null);
       setErrorMsg(res.error || (isEn ? 'Failed to revoke sessions.' : 'Không thể thu hồi phiên đăng nhập.'));
       return;
     }
@@ -368,9 +393,13 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   const handlePurgeStaleProjects = async () => {
     setPurgeBusy(true);
     setErrorMsg(null);
+    setDbActionStatusText(
+      isEn ? 'Cleaning trashed & unowned records from Neon DB...' : 'Đang dọn sạch dự án thùng rác & mồ côi trên Neon DB...'
+    );
     const res = await adminPurgeStaleProjects();
     setPurgeBusy(false);
     if (!res.ok) {
+      setDbActionStatusText(null);
       setErrorMsg(res.error || (isEn ? 'Failed to clean up stale projects.' : 'Không thể dọn dự án cũ.'));
       return;
     }
@@ -494,10 +523,32 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
               className="px-3.5 py-2 rounded-xl bg-[#00CAE0] hover:bg-[#00D8EE] text-[#071013] font-bold text-xs flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-              <span>{isEn ? 'Refresh' : 'Làm mới'}</span>
+              <span>
+                {loading
+                  ? isEn
+                    ? 'Syncing DB...'
+                    : 'Đang đồng bộ DB...'
+                  : isEn
+                  ? 'Refresh'
+                  : 'Làm mới'}
+              </span>
             </button>
           </div>
         </div>
+
+        {dbActionStatusText && (
+          <div
+            role="status"
+            className={`p-3 rounded-xl border text-xs font-medium flex items-center gap-2.5 ${
+              isLight
+                ? 'bg-[#ECFEFF] border-[#A5F3FC] text-[#0E7490]'
+                : 'bg-[#00CAE0]/10 border-[#00CAE0]/35 text-[#67E8F9]'
+            }`}
+          >
+            <Loader2 className="w-4 h-4 animate-spin text-[#00CAE0] shrink-0" />
+            <span>{dbActionStatusText}</span>
+          </div>
+        )}
 
         {errorMsg && (
           <div
@@ -1184,19 +1235,44 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                 )}
               </div>
 
-              <div className="relative w-full sm:w-80">
-                <Search className="w-3.5 h-3.5 text-[#9CA3AF] absolute left-3 top-1/2 -translate-y-1/2" />
-                <input
-                  type="text"
-                  value={projectSearchQuery}
-                  onChange={(e) => setProjectSearchQuery(e.target.value)}
-                  placeholder={isEn ? 'Search project, owner name or email...' : 'Tìm tên dự án, chủ sở hữu hoặc email...'}
-                  className={`w-full pl-9 pr-3 py-2 rounded-xl border text-xs outline-none ${
-                    isLight
-                      ? 'bg-[#F8FAFC] border-[#CBD5E1] focus:border-[#00CAE0] text-[#0F172A]'
-                      : 'bg-[#0F1118] border-[#2C303F] focus:border-[#00CAE0] text-white'
-                  }`}
-                />
+              <div className="flex items-center gap-2 flex-wrap">
+                {staleProjectsCount > 0 && (
+                  <button
+                    type="button"
+                    disabled={purgeBusy}
+                    onClick={handlePurgeStaleProjects}
+                    className={`px-3 py-2 rounded-xl border text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-60 ${
+                      isLight
+                        ? 'bg-rose-50 hover:bg-rose-100 border-rose-200 text-rose-700'
+                        : 'bg-rose-500/15 hover:bg-rose-500/25 border-rose-500/35 text-rose-400'
+                    }`}
+                  >
+                    {purgeBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Trash2 className="w-3.5 h-3.5" />}
+                    <span>
+                      {purgeBusy
+                        ? isEn
+                          ? 'Cleaning...'
+                          : 'Đang dọn...'
+                        : isEn
+                        ? `Clean ${staleProjectsCount} Stale`
+                        : `Dọn ${staleProjectsCount} dự án rác`}
+                    </span>
+                  </button>
+                )}
+                <div className="relative w-full sm:w-72">
+                  <Search className="w-3.5 h-3.5 text-[#9CA3AF] absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={projectSearchQuery}
+                    onChange={(e) => setProjectSearchQuery(e.target.value)}
+                    placeholder={isEn ? 'Search project, owner name or email...' : 'Tìm tên dự án, chủ sở hữu hoặc email...'}
+                    className={`w-full pl-9 pr-3 py-2 rounded-xl border text-xs outline-none ${
+                      isLight
+                        ? 'bg-[#F8FAFC] border-[#CBD5E1] focus:border-[#00CAE0] text-[#0F172A]'
+                        : 'bg-[#0F1118] border-[#2C303F] focus:border-[#00CAE0] text-white'
+                    }`}
+                  />
+                </div>
               </div>
             </div>
 

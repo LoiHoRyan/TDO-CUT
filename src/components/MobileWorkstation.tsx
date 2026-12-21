@@ -399,7 +399,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
   const [stickerSearch, setStickerSearch] = useState('');
 
   // Audio Drawer Category & Search & Active Playing SFX
-  const [audioCategory, setAudioCategory] = useState<'all' | 'tiktok' | 'meme' | 'youtube' | 'bgm' | 'sfx'>('all');
+  const [audioCategory, setAudioCategory] = useState<'all' | 'tiktok' | 'meme' | 'youtube' | 'bgm' | 'sfx' | 'synth'>('all');
 
   useEffect(() => {
     setActiveDrawer(null);
@@ -4692,13 +4692,14 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
             <div className="flex items-center gap-2 overflow-x-auto no-scrollbar px-3 py-2 border-b border-inherit shrink-0">
               {(
                 [
-                  { id: 'all', label: 'Tất cả' },
+                  { id: 'all', label: 'Âm thanh thật (MP3)' },
                   { id: 'device', label: '📱 Bộ nhớ máy' },
                   { id: 'tiktok', label: '🔥 Sound Hook & TikTok' },
                   { id: 'meme', label: '😂 Meme & Tiếng cười' },
                   { id: 'youtube', label: '▶️ YouTube / IG / FB' },
-                  { id: 'bgm', label: '🎵 Nhạc nền BGM' },
                   { id: 'sfx', label: 'Hiệu ứng SFX' },
+                  { id: 'bgm', label: '🎵 Nhạc nền BGM' },
+                  { id: 'synth', label: '🎹 Tự tạo (Synth)' },
                 ] as const
               ).map((cat) => (
                 <button
@@ -4728,7 +4729,10 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
             {/* Audio Items List (Image 1 right) */}
             <div className="flex-1 overflow-y-auto p-3 space-y-2">
               {SFX_LIBRARY.filter((s) => {
-                const catMatch = audioCategory === 'all' || s.subCat === audioCategory;
+                const catMatch =
+                  audioCategory === 'synth'
+                    ? !s.isRealAudio
+                    : Boolean(s.isRealAudio) && (audioCategory === 'all' || s.subCat === audioCategory);
                 const q = audioSearch.trim().toLowerCase();
                 if (!q) return catMatch;
                 return (
@@ -4761,7 +4765,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                           } else {
                             webAudioEngine.stopSfxPreview();
                             setActivePlayingAudioId(sfx.id);
-                            webAudioEngine.playSfx(sfx.id, 0.7);
+                            webAudioEngine.playSfx(sfx.id, 0.7, sfx.assetUrl);
                             sfxPreviewTimerRef.current = window.setTimeout(() => {
                               setActivePlayingAudioId(null);
                               sfxPreviewTimerRef.current = null;
@@ -4777,7 +4781,18 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                         )}
                       </button>
                       <div className="min-w-0">
-                        <div className="text-xs font-bold truncate">{sfx.label}</div>
+                        <div className="text-xs font-bold truncate flex items-center gap-1.5">
+                          <span className="truncate">{sfx.label}</span>
+                          {sfx.isRealAudio ? (
+                            <span className="px-1 py-0.2 rounded bg-emerald-500/20 text-emerald-400 text-[9px] font-mono shrink-0">
+                              MP3
+                            </span>
+                          ) : (
+                            <span className="px-1 py-0.2 rounded bg-amber-500/20 text-amber-400 text-[9px] font-mono shrink-0">
+                              Synth
+                            </span>
+                          )}
+                        </div>
                         <div className="text-[10px] text-[#94A3B8] font-mono">
                           {sfx.category} · {sfx.durationSec.toFixed(1)}s
                         </div>
@@ -4795,6 +4810,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                             duration: sfx.durationSec,
                             sourceDuration: sfx.durationSec,
                             sfxPresetId: sfx.id,
+                            mediaUrl: sfx.assetUrl,
                           },
                           1,
                           playheadSec

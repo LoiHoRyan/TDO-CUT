@@ -33,10 +33,17 @@ import {
   Star,
   AlertCircle,
   Loader2,
+  LogOut,
+  RefreshCw,
   Shield,
   ShieldCheck,
   Crown,
   KeyRound,
+  Users,
+  FolderKanban,
+  Server,
+  UserCheck,
+  Lock,
 } from 'lucide-react';
 import {
   AdminTeamPermissionsPanel,
@@ -72,6 +79,9 @@ import {
   confirmPrimaryTransferOtp,
   cancelPendingAdminAction,
   adminPurgeStaleProjects,
+  adminDeleteProject,
+  adminToggleVerifyUser,
+  adminRevokeUserSessions,
   type AdminAccessInfo,
   type FullAdminDashboardResponse,
   type PendingAdminActionItem,
@@ -318,6 +328,12 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
   const [adminHubData, setAdminHubData] = useState<FullAdminDashboardResponse | null>(null);
   const [adminHubLoading, setAdminHubLoading] = useState(false);
   const [adminHubError, setAdminHubError] = useState<string | null>(null);
+  const [adminHubSubTab, setAdminHubSubTab] = useState<'overview' | 'users' | 'projects' | 'system'>('overview');
+  const [adminHubUserQuery, setAdminHubUserQuery] = useState('');
+  const [adminHubProjectQuery, setAdminHubProjectQuery] = useState('');
+  const [adminHubProjectFilter, setAdminHubProjectFilter] = useState<'all' | 'active' | 'stale'>('all');
+  const [adminHubBusyUserId, setAdminHubBusyUserId] = useState<string | null>(null);
+  const [adminHubDeletingProjectId, setAdminHubDeletingProjectId] = useState<string | null>(null);
   const [homePendingOtps, setHomePendingOtps] = useState<Record<string, string>>({});
   const [homePendingBusyId, setHomePendingBusyId] = useState<string | null>(null);
   const [homePendingFeedback, setHomePendingFeedback] = useState<string | null>(null);
@@ -437,15 +453,26 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
   const [dbOverview, setDbOverview] = useState<DbAdminOverviewResponse | null>(null);
   const [loadingOverview, setLoadingOverview] = useState(false);
   const [syncingDb, setSyncingDb] = useState(false);
+  const [pullingCloudDb, setPullingCloudDb] = useState(false);
+  const [backingUpCloudDb, setBackingUpCloudDb] = useState(false);
+  const [pruningMediaCache, setPruningMediaCache] = useState(false);
   const [clearingAiCache, setClearingAiCache] = useState(false);
+  const [deletingDbProjectId, setDeletingDbProjectId] = useState<string | null>(null);
+  const [dbSyncBanner, setDbSyncBanner] = useState<string | null>(null);
   const [syncingProjectId, setSyncingProjectId] = useState<string | null>(null);
   const [projectSyncErrors, setProjectSyncErrors] = useState<Record<string, string>>({});
   const [cloudNotice, setCloudNotice] = useState<{ ok: boolean; text: string } | null>(null);
   const lastAutoSyncKeyRef = useRef<string>('');
 
-  const refreshStorageTelemetry = async () => {
+  const refreshStorageTelemetry = async (showBanner: boolean = false) => {
     const wantsFullOverview = navTab === 'spaces' && isAuthenticated && isAdmin;
     if (wantsFullOverview) setLoadingOverview(true);
+    const bannerLabel = isEn
+      ? 'Refreshing Neon DB stats & storage telemetry...'
+      : 'Đang làm mới dữ liệu & thống kê từ Neon PostgreSQL...';
+    if (showBanner || wantsFullOverview) {
+      setDbSyncBanner(bannerLabel);
+    }
     try {
       const [est, idb, pg] = await Promise.all([
         getBrowserStorageEstimate(),
@@ -469,6 +496,7 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
       }
     } finally {
       if (wantsFullOverview) setLoadingOverview(false);
+      setDbSyncBanner((cur) => (cur === bannerLabel ? null : cur));
     }
   };
 
@@ -491,6 +519,10 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
     if (!isAuthenticated || !isAdmin) return;
     setAdminHubLoading(true);
     setAdminHubError(null);
+    const bannerText = isEn
+      ? 'Syncing Admin Dashboard records from Neon DB...'
+      : 'Đang tải danh sách người dùng, dự án và nhật ký từ Neon DB...';
+    setDbSyncBanner(bannerText);
     const res = await getFullAdminDashboard();
     if (!res.ok) {
       setAdminHubError(res.error || (isEn ? 'Could not load Admin overview.' : 'Không thể tải dữ liệu Admin.'));
@@ -499,6 +531,7 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
       setAdminHubData(res);
     }
     setAdminHubLoading(false);
+    setDbSyncBanner((cur) => (cur === bannerText ? null : cur));
   };
 
   useEffect(() => {
@@ -688,6 +721,10 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
     if (lastAutoSyncKeyRef.current === syncKey) return;
     lastAutoSyncKeyRef.current = syncKey;
     let cancelled = false;
+    const autoBanner = isEn
+      ? 'Auto-syncing your projects with Neon PostgreSQL...'
+      : 'Đang tự động đồng bộ dự án với Neon PostgreSQL...';
+    setDbSyncBanner(autoBanner);
     void syncLocalProjectsToPostgres()
       .then((res) => {
         if (cancelled) return;
@@ -707,7 +744,12 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
           );
         }
       })
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) {
+          setDbSyncBanner((cur) => (cur === autoBanner ? null : cur));
+        }
+      });
     return () => {
       cancelled = true;
     };
@@ -716,6 +758,10 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
   const handleSyncSingleProject = async (proj: SubProjectItem) => {
     if (syncingProjectId === proj.id) return;
     setSyncingProjectId(proj.id);
+    const singleBanner = isEn
+      ? `Syncing "${proj.name}" to Neon PostgreSQL...`
+      : `Đang đồng bộ dự án "${proj.name}" lên Neon PostgreSQL...`;
+    setDbSyncBanner(singleBanner);
     setProjectSyncErrors((prev) => {
       const next = { ...prev };
       delete next[proj.id];
@@ -806,6 +852,7 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
       setCloudNotice({ ok: false, text: `${proj.name}: ${errMsg}` });
     } finally {
       setSyncingProjectId(null);
+      setDbSyncBanner((cur) => (cur === singleBanner ? null : cur));
     }
   };
 
@@ -1124,6 +1171,21 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
           </div>
         </div>
 
+        {/* Global Live Database Sync Status Banner across Home, Cloud Storage, Trash & Admin */}
+        {dbSyncBanner && (
+          <div
+            role="status"
+            className={`flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl border text-xs font-medium ${
+              themeMode === 'light'
+                ? 'bg-[#ECFEFF] border-[#A5F3FC] text-[#0E7490]'
+                : 'bg-[#00CAE0]/10 border-[#00CAE0]/35 text-[#67E8F9]'
+            }`}
+          >
+            <Loader2 className="w-4 h-4 animate-spin text-[#00CAE0] shrink-0" />
+            <span>{dbSyncBanner}</span>
+          </div>
+        )}
+
         {/* TAB 2: TEMPLATES GALLERY */}
         {navTab === 'templates' && (
           <div className="space-y-4">
@@ -1306,35 +1368,97 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                 {isAuthenticated && dbStatus?.connected && (
                   <button
                     type="button"
-                    disabled={syncingDb}
+                    disabled={syncingDb || pullingCloudDb}
                     onClick={async () => {
+                      const msg = isEn
+                        ? 'Syncing local projects and cloud assets to Neon PostgreSQL...'
+                        : 'Đang đồng bộ dự án & tài sản lên Neon PostgreSQL...';
                       setSyncingDb(true);
-                      resetPostgresAvailability();
-                      const res = await syncLocalProjectsToPostgres();
-                      await onPullProjectsFromCloud?.();
-                      await refreshStorageTelemetry();
-                      setSyncingDb(false);
-                      if (res.failed === 0 && (res.uploaded > 0 || res.skipped > 0)) {
-                        setCloudSyncedIds(activeProjectsList.map((p) => p.id));
+                      setDbSyncBanner(msg);
+                      try {
+                        resetPostgresAvailability();
+                        const res = await syncLocalProjectsToPostgres();
+                        await onPullProjectsFromCloud?.();
+                        await refreshStorageTelemetry();
+                        if (res.failed === 0 && (res.uploaded > 0 || res.skipped > 0)) {
+                          setCloudSyncedIds(activeProjectsList.map((p) => p.id));
+                        }
+                        setPruneNotice(
+                          res.failed > 0
+                            ? isEn
+                              ? `Synced ${res.uploaded}, skipped ${res.skipped}, failed ${res.failed}.`
+                              : `Đã tải ${res.uploaded}, khớp ${res.skipped}, lỗi ${res.failed} dự án.`
+                            : isEn
+                            ? `Synced ${res.uploaded} project(s) to cloud (${res.skipped} up to date).`
+                            : `Đã đồng bộ ${res.uploaded} dự án lên đám mây (${res.skipped} bản đã khớp).`
+                        );
+                      } finally {
+                        setSyncingDb(false);
+                        setDbSyncBanner((cur) => (cur === msg ? null : cur));
                       }
-                      setPruneNotice(
-                        res.failed > 0
-                          ? isEn
-                            ? `Synced ${res.uploaded}, skipped ${res.skipped}, failed ${res.failed}.`
-                            : `Đã tải ${res.uploaded}, khớp ${res.skipped}, lỗi ${res.failed} dự án.`
-                          : isEn
-                          ? `Synced ${res.uploaded} project(s) to cloud (${res.skipped} up to date).`
-                          : `Đã đồng bộ ${res.uploaded} dự án lên đám mây (${res.skipped} bản đã khớp).`
-                      );
                     }}
-                    className={`flex items-center gap-1.5 px-3 py-1.5 border font-bold text-xs rounded-md cursor-pointer ${
+                    className={`flex items-center gap-1.5 px-3 py-1.5 border font-bold text-xs rounded-md cursor-pointer disabled:opacity-60 ${
                       themeMode === 'light'
                         ? 'bg-[#ECFEFF] hover:bg-[#CFFAFE] border-[#67E8F9] text-[#0E7490]'
                         : 'bg-[#00CAE0]/20 hover:bg-[#00CAE0]/30 border-[#00CAE0]/40 text-[#00CAE0]'
                     }`}
                   >
-                    <Globe className="w-3.5 h-3.5" />
-                    <span>{syncingDb ? (isEn ? 'Syncing...' : 'Đang đồng bộ...') : (isEn ? 'Sync Now' : 'Đồng bộ ngay')}</span>
+                    {syncingDb ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Globe className="w-3.5 h-3.5" />}
+                    <span>
+                      {syncingDb
+                        ? isEn
+                          ? 'Syncing Neon DB...'
+                          : 'Đang đồng bộ DB...'
+                        : isEn
+                        ? 'Sync Now'
+                        : 'Đồng bộ ngay'}
+                    </span>
+                  </button>
+                )}
+                {isAuthenticated && dbStatus?.connected && onPullProjectsFromCloud && (
+                  <button
+                    type="button"
+                    disabled={pullingCloudDb || syncingDb}
+                    onClick={async () => {
+                      const msg = isEn
+                        ? 'Downloading latest projects from Neon PostgreSQL...'
+                        : 'Đang tải danh sách dự án mới nhất từ Neon PostgreSQL...';
+                      setPullingCloudDb(true);
+                      setDbSyncBanner(msg);
+                      try {
+                        resetPostgresAvailability();
+                        const count = await onPullProjectsFromCloud();
+                        await refreshStorageTelemetry();
+                        setPruneNotice(
+                          isEn
+                            ? `Downloaded ${count ?? 0} project(s) from Neon DB.`
+                            : `Đã tải về ${count ?? 0} dự án từ Neon PostgreSQL.`
+                        );
+                      } finally {
+                        setPullingCloudDb(false);
+                        setDbSyncBanner((cur) => (cur === msg ? null : cur));
+                      }
+                    }}
+                    className={`flex items-center gap-1.5 px-3 py-1.5 border font-semibold text-xs rounded-md cursor-pointer disabled:opacity-60 ${
+                      themeMode === 'light'
+                        ? 'bg-white hover:bg-[#F1F5F9] border-[#CBD5E1] text-[#0F172A]'
+                        : 'bg-[#1E2230] hover:bg-[#272B3C] border-[#31364A] text-white'
+                    }`}
+                  >
+                    {pullingCloudDb ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin text-[#00CAE0]" />
+                    ) : (
+                      <Download className="w-3.5 h-3.5 text-[#00CAE0]" />
+                    )}
+                    <span>
+                      {pullingCloudDb
+                        ? isEn
+                          ? 'Loading Cloud...'
+                          : 'Đang tải từ DB...'
+                        : isEn
+                        ? 'Pull from Cloud'
+                        : 'Tải về từ Cloud'}
+                    </span>
                   </button>
                 )}
                 {isAuthenticated && (
@@ -1360,23 +1484,42 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                 )}
                 <button
                   type="button"
+                  disabled={backingUpCloudDb}
                   onClick={async () => {
-                    onBackupProjectsJson?.();
-                    if (isAuthenticated && activeProjectsList.length > 0) {
-                      try {
-                        const res = await syncLocalProjectsToPostgres();
-                        if (res.failed === 0 && (res.uploaded > 0 || res.skipped > 0)) {
-                          setCloudSyncedIds(activeProjectsList.map((p) => p.id));
+                    const msg = isEn
+                      ? 'Syncing database & generating .json backup...'
+                      : 'Đang đồng bộ DB & tạo tệp sao lưu (.json)...';
+                    setBackingUpCloudDb(true);
+                    setDbSyncBanner(msg);
+                    try {
+                      onBackupProjectsJson?.();
+                      if (isAuthenticated && activeProjectsList.length > 0) {
+                        try {
+                          const res = await syncLocalProjectsToPostgres();
+                          if (res.failed === 0 && (res.uploaded > 0 || res.skipped > 0)) {
+                            setCloudSyncedIds(activeProjectsList.map((p) => p.id));
+                          }
+                        } catch {
+                          // Local JSON downloaded
                         }
-                      } catch {
-                        // Local JSON downloaded
                       }
+                    } finally {
+                      setBackingUpCloudDb(false);
+                      setDbSyncBanner((cur) => (cur === msg ? null : cur));
                     }
                   }}
-                  className="flex items-center gap-1.5 px-3 py-1.5 bg-[#00CAE0] text-[#090D12] font-bold text-xs rounded-md cursor-pointer"
+                  className="flex items-center gap-1.5 px-3 py-1.5 bg-[#00CAE0] text-[#090D12] font-bold text-xs rounded-md cursor-pointer disabled:opacity-60"
                 >
-                  <UploadCloud className="w-3.5 h-3.5" />
-                  <span>{isEn ? 'Download Backup (.json)' : 'Tải sao lưu (.json)'}</span>
+                  {backingUpCloudDb ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <UploadCloud className="w-3.5 h-3.5" />}
+                  <span>
+                    {backingUpCloudDb
+                      ? isEn
+                        ? 'Backing up...'
+                        : 'Đang đồng bộ & sao lưu...'
+                      : isEn
+                      ? 'Download Backup (.json)'
+                      : 'Tải sao lưu (.json)'}
+                  </span>
                 </button>
               </div>
             </div>
@@ -1432,17 +1575,20 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                   )}
                   <button
                     type="button"
-                    onClick={() => void refreshStorageTelemetry()}
+                    onClick={() => void refreshStorageTelemetry(true)}
                     disabled={loadingOverview}
-                    className={`px-2.5 py-1 rounded border text-[11px] font-semibold cursor-pointer ${
+                    className={`px-2.5 py-1 rounded border text-[11px] font-semibold flex items-center gap-1 cursor-pointer disabled:opacity-60 ${
                       themeMode === 'light'
                         ? 'bg-[#F8FAFC] hover:bg-[#E2E8F0] border-[#CBD5E1] text-[#0F172A]'
                         : 'bg-[#20232E] hover:bg-[#2A2E3D] border-[#323748] text-white'
                     }`}
                   >
-                    {loadingOverview
-                      ? isEn ? 'Refreshing...' : 'Đang tải...'
-                      : isEn ? 'Refresh DB' : 'Làm mới DB'}
+                    {loadingOverview && <Loader2 className="w-3 h-3 animate-spin text-[#00CAE0]" />}
+                    <span>
+                      {loadingOverview
+                        ? isEn ? 'Loading DB...' : 'Đang tải DB...'
+                        : isEn ? 'Refresh DB' : 'Làm mới DB'}
+                    </span>
                   </button>
                 </div>
               </div>
@@ -1515,15 +1661,27 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                             </div>
                             <button
                               type="button"
+                              disabled={deletingDbProjectId === p.id}
                               onClick={async () => {
-                                await deleteProjectPermanently(p.id);
-                                await refreshStorageTelemetry();
+                                const msg = isEn
+                                  ? `Deleting "${p.name}" from Neon PostgreSQL...`
+                                  : `Đang xóa dự án "${p.name}" khỏi Neon PostgreSQL...`;
+                                setDeletingDbProjectId(p.id);
+                                setDbSyncBanner(msg);
+                                try {
+                                  await deleteProjectPermanently(p.id);
+                                  await refreshStorageTelemetry(true);
+                                } finally {
+                                  setDeletingDbProjectId(null);
+                                  setDbSyncBanner((cur) => (cur === msg ? null : cur));
+                                }
                               }}
-                              className={`px-2 py-1 rounded bg-rose-500/15 hover:bg-rose-500/25 text-[10px] font-semibold cursor-pointer shrink-0 ${
+                              className={`px-2 py-1 rounded bg-rose-500/15 hover:bg-rose-500/25 text-[10px] font-semibold cursor-pointer shrink-0 flex items-center gap-1 disabled:opacity-60 ${
                                 themeMode === 'light' ? 'text-rose-700' : 'text-rose-400'
                               }`}
                             >
-                              Xóa DB
+                              {deletingDbProjectId === p.id && <Loader2 className="w-3 h-3 animate-spin" />}
+                              <span>{deletingDbProjectId === p.id ? (isEn ? 'Deleting...' : 'Đang xóa...') : 'Xóa DB'}</span>
                             </button>
                           </div>
                         ))}
@@ -1576,55 +1734,82 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                       type="button"
                       disabled={clearingAiCache}
                       onClick={async () => {
+                        const msg = isEn
+                          ? 'Clearing AI/WASM cache storage...'
+                          : 'Đang dọn bộ nhớ đệm AI / WASM của trình duyệt...';
                         setClearingAiCache(true);
-                        const { clearedCaches } = await clearBrowserOriginCacheStorage();
-                        await refreshStorageTelemetry();
-                        setHasPrunedTelemetryOverride(true);
-                        setClearingAiCache(false);
-                        setPruneNotice(
-                          clearedCaches > 0
-                            ? isEn
-                              ? `Cleared ${clearedCaches} browser AI/WASM cache bucket(s).`
-                              : `Đã dọn ${clearedCaches} vùng cache AI/WASM của trình duyệt.`
-                            : isEn
-                            ? 'No external CacheStorage entries left to clear.'
-                            : 'Không còn CacheStorage AI/WASM để dọn (phần còn lại do trình duyệt giữ tạm).'
-                        );
+                        setDbSyncBanner(msg);
+                        try {
+                          const { clearedCaches } = await clearBrowserOriginCacheStorage();
+                          await refreshStorageTelemetry();
+                          setHasPrunedTelemetryOverride(true);
+                          setPruneNotice(
+                            clearedCaches > 0
+                              ? isEn
+                                ? `Cleared ${clearedCaches} browser AI/WASM cache bucket(s).`
+                                : `Đã dọn ${clearedCaches} vùng cache AI/WASM của trình duyệt.`
+                              : isEn
+                              ? 'No external CacheStorage entries left to clear.'
+                              : 'Không còn CacheStorage AI/WASM để dọn (phần còn lại do trình duyệt giữ tạm).'
+                          );
+                        } finally {
+                          setClearingAiCache(false);
+                          setDbSyncBanner((cur) => (cur === msg ? null : cur));
+                        }
                       }}
-                      className={`px-2.5 py-1 rounded border text-[11px] font-semibold cursor-pointer disabled:opacity-60 ${
+                      className={`px-2.5 py-1 rounded border text-[11px] font-semibold cursor-pointer disabled:opacity-60 flex items-center gap-1 ${
                         themeMode === 'light'
                           ? 'bg-[#F8FAFC] hover:bg-[#E2E8F0] border-[#CBD5E1] text-[#334155]'
                           : 'bg-[#1D202C] hover:bg-[#272B3B] border-[#303548] text-[#CBD5E1]'
                       }`}
                     >
-                      {clearingAiCache
-                        ? isEn ? 'Clearing...' : 'Đang dọn...'
-                        : isEn ? 'Clear AI/WASM Cache' : 'Dọn cache AI/WASM'}
+                      {clearingAiCache && <Loader2 className="w-3 h-3 animate-spin" />}
+                      <span>
+                        {clearingAiCache
+                          ? isEn ? 'Clearing cache...' : 'Đang dọn cache...'
+                          : isEn ? 'Clear AI/WASM Cache' : 'Dọn cache AI/WASM'}
+                      </span>
                     </button>
                   )}
                   <button
                     type="button"
+                    disabled={pruningMediaCache}
                     onClick={async () => {
-                      const res = await pruneOrphanedMediaBlobs();
-                      await refreshStorageTelemetry();
-                      setHasPrunedTelemetryOverride(true);
-                      setPruneNotice(
-                        res.removedCount > 0
-                          ? isEn
-                            ? `Removed ${res.removedCount} orphaned blobs (${res.freedMb} MB freed)`
-                            : `Đã dọn ${res.removedCount} tệp đệm thừa (Giải phóng ${res.freedMb} MB)`
-                          : isEn
-                          ? 'Media cache is already clean — 0 orphaned blobs found'
-                          : 'Bộ nhớ media đã tối ưu — Không có tệp đệm thừa'
-                      );
+                      const msg = isEn
+                        ? 'Scanning & pruning orphaned IndexedDB media blobs...'
+                        : 'Đang quét & dọn tệp đệm media thừa trong IndexedDB...';
+                      setPruningMediaCache(true);
+                      setDbSyncBanner(msg);
+                      try {
+                        const res = await pruneOrphanedMediaBlobs();
+                        await refreshStorageTelemetry();
+                        setHasPrunedTelemetryOverride(true);
+                        setPruneNotice(
+                          res.removedCount > 0
+                            ? isEn
+                              ? `Removed ${res.removedCount} orphaned blobs (${res.freedMb} MB freed)`
+                              : `Đã dọn ${res.removedCount} tệp đệm thừa (Giải phóng ${res.freedMb} MB)`
+                            : isEn
+                            ? 'Media cache is already clean — 0 orphaned blobs found'
+                            : 'Bộ nhớ media đã tối ưu — Không có tệp đệm thừa'
+                        );
+                      } finally {
+                        setPruningMediaCache(false);
+                        setDbSyncBanner((cur) => (cur === msg ? null : cur));
+                      }
                     }}
-                    className={`px-2.5 py-1 rounded border text-[11px] font-semibold cursor-pointer ${
+                    className={`px-2.5 py-1 rounded border text-[11px] font-semibold cursor-pointer disabled:opacity-60 flex items-center gap-1 ${
                       themeMode === 'light'
                         ? 'bg-[#F1F5F9] hover:bg-[#E2E8F0] border-[#CBD5E1] text-[#0F766E]'
                         : 'bg-[#232634] hover:bg-[#2F3346] border-[#343848] text-[#00CAE0]'
                     }`}
                   >
-                    {isEn ? 'Prune Orphaned Cache' : 'Dọn tệp đệm thừa'}
+                    {pruningMediaCache && <Loader2 className="w-3 h-3 animate-spin" />}
+                    <span>
+                      {pruningMediaCache
+                        ? isEn ? 'Pruning cache...' : 'Đang dọn tệp đệm...'
+                        : isEn ? 'Prune Orphaned Cache' : 'Dọn tệp đệm thừa'}
+                    </span>
                   </button>
                 </div>
               </div>
@@ -1865,13 +2050,22 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                   type="button"
                   onClick={() => void loadAdminHubData()}
                   disabled={adminHubLoading}
-                  className={`px-3 py-1.5 rounded-xl border text-xs font-semibold cursor-pointer ${
+                  className={`px-3 py-1.5 rounded-xl border text-xs font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-60 ${
                     themeMode === 'light'
                       ? 'bg-[#F8FAFC] hover:bg-[#E2E8F0] border-[#CBD5E1]'
                       : 'bg-[#1C202E] hover:bg-[#252A3C] border-[#2F3548]'
                   }`}
                 >
-                  {adminHubLoading ? (isEn ? 'Refreshing...' : 'Đang tải...') : isEn ? 'Refresh' : 'Làm mới'}
+                  <RefreshCw className={`w-3.5 h-3.5 text-[#00CAE0] ${adminHubLoading ? 'animate-spin' : ''}`} />
+                  <span>
+                    {adminHubLoading
+                      ? isEn
+                        ? 'Syncing DB...'
+                        : 'Đang tải Neon DB...'
+                      : isEn
+                      ? 'Refresh'
+                      : 'Làm mới'}
+                  </span>
                 </button>
                 <button
                   type="button"
@@ -1902,88 +2096,521 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
               </div>
             )}
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
-              {[
-                {
-                  title: isEn ? 'Registered Users' : 'Tổng tài khoản',
-                  val: String(adminHubData?.stats?.totalUsers ?? 0),
-                  sub: `${adminHubData?.stats?.googleUsers ?? 0} Google · ${adminHubData?.stats?.emailUsers ?? 0} Email`,
-                },
-                {
-                  title: isEn ? 'Cloud Projects' : 'Dự án Cloud',
-                  val: String(adminHubData?.stats?.totalProjects ?? 0),
-                  sub: isEn
-                    ? `Trash/Orphan: ${(adminHubData?.stats?.trashProjects || 0) + (adminHubData?.stats?.orphanProjects || 0)}`
-                    : `Rác/Mồ côi: ${(adminHubData?.stats?.trashProjects || 0) + (adminHubData?.stats?.orphanProjects || 0)}`,
-                },
-                {
-                  title: isEn ? 'Neon DB Footprint' : 'Dung lượng Neon DB',
-                  val: `${((adminHubData?.stats?.totalDbBytes || 0) / (1024 * 1024)).toFixed(2)} MB`,
-                  sub: isEn
-                    ? `${adminHubData?.stats?.activeSessions ?? 0} active sessions`
-                    : `${adminHubData?.stats?.activeSessions ?? 0} phiên đang hoạt động`,
-                },
-                {
-                  title: isEn ? 'Admin Team & Pending' : 'Quản trị & Chờ OTP',
-                  val: String((adminHubData?.adminRoles || []).length),
-                  sub: isEn
-                    ? `${(adminHubData?.pendingActions || []).length} pending confirmation(s)`
-                    : `${(adminHubData?.pendingActions || []).length} yêu cầu chờ xác thực`,
-                },
-              ].map((stat) => (
-                <div
-                  key={stat.title}
-                  className={`rounded-2xl border p-4 space-y-1 ${
-                    themeMode === 'light'
-                      ? 'bg-white border-[#CBD5E1] text-[#0F172A]'
-                      : 'bg-[#151822] border-[#272A36] text-white'
-                  }`}
-                >
-                  <div className={`text-xs font-semibold ${themeMode === 'light' ? 'text-[#64748B]' : 'text-[#9CA3AF]'}`}>
-                    {stat.title}
-                  </div>
-                  <div className="text-2xl font-extrabold font-mono text-[#00CAE0]">{stat.val}</div>
-                  <div className={`text-[11px] ${themeMode === 'light' ? 'text-[#64748B]' : 'text-[#9CA3AF]'}`}>
-                    {stat.sub}
-                  </div>
-                </div>
-              ))}
-            </div>
+            {/* Inline Admin Section Switcher (so all Admin tools work directly in Home & Mobile!) */}
+            {(() => {
+              const effAcc = adminHubData?.access || adminAccess;
+              const canViewUsersHome = Boolean(effAcc?.isPrimaryAdmin || effAcc?.permissions?.includes('view_users'));
+              const canManageUsersHome = Boolean(effAcc?.isPrimaryAdmin || effAcc?.permissions?.includes('manage_users'));
+              const canManageProjectsHome = Boolean(effAcc?.isPrimaryAdmin || effAcc?.permissions?.includes('manage_projects'));
+              const canViewSystemHome = Boolean(effAcc?.isPrimaryAdmin || effAcc?.permissions?.includes('view_system'));
+              const hubUsers = (adminHubData?.users || []).filter((u) => {
+                const q = adminHubUserQuery.trim().toLowerCase();
+                if (!q) return true;
+                return u.name.toLowerCase().includes(q) || u.email.toLowerCase().includes(q);
+              });
+              const hubProjects = (adminHubData?.projects || []).filter((p) => {
+                const isStale = p.isDeletedInTrash || !p.ownerId;
+                if (adminHubProjectFilter === 'active' && isStale) return false;
+                if (adminHubProjectFilter === 'stale' && !isStale) return false;
+                const q = adminHubProjectQuery.trim().toLowerCase();
+                if (!q) return true;
+                return (
+                  p.name.toLowerCase().includes(q) ||
+                  p.id.toLowerCase().includes(q) ||
+                  (p.ownerEmail || '').toLowerCase().includes(q)
+                );
+              });
+              const hubLogs = adminHubData?.recentAuditLogs || [];
+              const hubSys = adminHubData?.systemStatus;
 
-            <div
-              className={`rounded-2xl border p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
-                themeMode === 'light'
-                  ? 'bg-white border-[#CBD5E1] text-[#0F172A]'
-                  : 'bg-[#151822] border-[#272A36] text-white'
-              }`}
-            >
-              <div className="space-y-1">
-                <div className="text-xs font-bold">
-                  {isEn ? '1 GB+ Heavy Project Architecture' : 'Cơ chế Dự án Video Lớn (>= 1 GB)'}
-                </div>
-                <p className={`text-[11px] leading-relaxed ${themeMode === 'light' ? 'text-[#475569]' : 'text-[#9CA3AF]'}`}>
-                  {isEn
-                    ? 'Projects >= 1 GB run and save locally in browser IndexedDB (quota-based). Neon PostgreSQL syncs timeline metadata + media <= 25 MB/asset; larger files auto-relink across devices.'
-                    : 'Dự án >= 1 GB hoạt động & lưu cục bộ đầy đủ trong IndexedDB theo dung lượng ổ cứng. Neon PostgreSQL đồng bộ cấu trúc timeline + tệp <= 25 MB/tệp; tệp lớn hơn liên kết lại nhanh khi mở máy khác.'}
-                </p>
-              </div>
-              {(adminAccess?.isPrimaryAdmin || adminAccess?.permissions.includes('manage_projects')) &&
-                ((adminHubData?.stats?.trashProjects || 0) + (adminHubData?.stats?.orphanProjects || 0) > 0) && (
-                  <button
-                    type="button"
-                    disabled={adminPurgeBusy}
-                    onClick={async () => {
-                      setAdminPurgeBusy(true);
-                      await adminPurgeStaleProjects();
-                      setAdminPurgeBusy(false);
-                      await loadAdminHubData();
-                    }}
-                    className="px-3 py-1.5 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/35 text-rose-400 text-xs font-bold shrink-0 cursor-pointer disabled:opacity-50"
+              return (
+                <>
+                  <div
+                    className={`flex flex-wrap items-center gap-1.5 p-1.5 rounded-xl border ${
+                      themeMode === 'light'
+                        ? 'bg-white border-[#CBD5E1]'
+                        : 'bg-[#151822] border-[#272A36]'
+                    }`}
                   >
-                    {adminPurgeBusy ? '...' : isEn ? 'Clean Stale Records' : 'Dọn dự án rác trên Neon'}
-                  </button>
-                )}
-            </div>
+                    {(
+                      [
+                        { id: 'overview' as const, label: isEn ? 'Overview' : 'Tổng quan', icon: ShieldCheck, show: true },
+                        {
+                          id: 'users' as const,
+                          label: isEn
+                            ? `Users (${adminHubData?.users?.length ?? 0})`
+                            : `Người dùng (${adminHubData?.users?.length ?? 0})`,
+                          icon: Users,
+                          show: canViewUsersHome,
+                        },
+                        {
+                          id: 'projects' as const,
+                          label: isEn
+                            ? `Cloud Projects (${adminHubData?.projects?.length ?? 0})`
+                            : `Dự án Cloud (${adminHubData?.projects?.length ?? 0})`,
+                          icon: FolderKanban,
+                          show: canManageProjectsHome,
+                        },
+                        {
+                          id: 'system' as const,
+                          label: isEn
+                            ? `System & Logs (${hubLogs.length})`
+                            : `Hạ tầng & Nhật ký (${hubLogs.length})`,
+                          icon: Server,
+                          show: canViewSystemHome,
+                        },
+                      ] as const
+                    )
+                      .filter((t) => t.show)
+                      .map((t) => {
+                        const Icon = t.icon;
+                        const active = adminHubSubTab === t.id;
+                        return (
+                          <button
+                            key={t.id}
+                            type="button"
+                            onClick={() => setAdminHubSubTab(t.id)}
+                            className={`px-3 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-colors ${
+                              active
+                                ? 'bg-[#00CAE0] text-[#071013]'
+                                : themeMode === 'light'
+                                ? 'text-[#475569] hover:bg-[#F1F5F9]'
+                                : 'text-[#9CA3AF] hover:bg-white/5 hover:text-white'
+                            }`}
+                          >
+                            <Icon className="w-3.5 h-3.5" />
+                            <span>{t.label}</span>
+                          </button>
+                        );
+                      })}
+                  </div>
+
+                  {adminHubSubTab === 'overview' && (
+                    <>
+                      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                        {[
+                          {
+                            title: isEn ? 'Registered Users' : 'Tổng tài khoản',
+                            val: String(adminHubData?.stats?.totalUsers ?? 0),
+                            sub: `${adminHubData?.stats?.googleUsers ?? 0} Google · ${adminHubData?.stats?.emailUsers ?? 0} Email`,
+                          },
+                          {
+                            title: isEn ? 'Cloud Projects' : 'Dự án Cloud',
+                            val: String(adminHubData?.stats?.totalProjects ?? 0),
+                            sub: isEn
+                              ? `Trash/Orphan: ${(adminHubData?.stats?.trashProjects || 0) + (adminHubData?.stats?.orphanProjects || 0)}`
+                              : `Rác/Mồ côi: ${(adminHubData?.stats?.trashProjects || 0) + (adminHubData?.stats?.orphanProjects || 0)}`,
+                          },
+                          {
+                            title: isEn ? 'Neon DB Footprint' : 'Dung lượng Neon DB',
+                            val: `${((adminHubData?.stats?.totalDbBytes || 0) / (1024 * 1024)).toFixed(2)} MB`,
+                            sub: isEn
+                              ? `${adminHubData?.stats?.activeSessions ?? 0} active sessions`
+                              : `${adminHubData?.stats?.activeSessions ?? 0} phiên đang hoạt động`,
+                          },
+                          {
+                            title: isEn ? 'Admin Team & Pending' : 'Quản trị & Chờ OTP',
+                            val: String((adminHubData?.adminRoles || []).length),
+                            sub: isEn
+                              ? `${(adminHubData?.pendingActions || []).length} pending confirmation(s)`
+                              : `${(adminHubData?.pendingActions || []).length} yêu cầu chờ xác thực`,
+                          },
+                        ].map((stat) => (
+                          <div
+                            key={stat.title}
+                            className={`rounded-2xl border p-4 space-y-1 ${
+                              themeMode === 'light'
+                                ? 'bg-white border-[#CBD5E1] text-[#0F172A]'
+                                : 'bg-[#151822] border-[#272A36] text-white'
+                            }`}
+                          >
+                            <div className={`text-xs font-semibold ${themeMode === 'light' ? 'text-[#64748B]' : 'text-[#9CA3AF]'}`}>
+                              {stat.title}
+                            </div>
+                            <div className="text-2xl font-extrabold font-mono text-[#00CAE0]">{stat.val}</div>
+                            <div className={`text-[11px] ${themeMode === 'light' ? 'text-[#64748B]' : 'text-[#9CA3AF]'}`}>
+                              {stat.sub}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+
+                      <div
+                        className={`rounded-2xl border p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+                          themeMode === 'light'
+                            ? 'bg-white border-[#CBD5E1] text-[#0F172A]'
+                            : 'bg-[#151822] border-[#272A36] text-white'
+                        }`}
+                      >
+                        <div className="space-y-1">
+                          <div className="text-xs font-bold">
+                            {isEn ? '1 GB+ Heavy Project Architecture' : 'Cơ chế Dự án Video Lớn (>= 1 GB)'}
+                          </div>
+                          <p className={`text-[11px] leading-relaxed ${themeMode === 'light' ? 'text-[#475569]' : 'text-[#9CA3AF]'}`}>
+                            {isEn
+                              ? 'Projects >= 1 GB run and save locally in browser IndexedDB (quota-based). Neon PostgreSQL syncs timeline metadata + media <= 25 MB/asset; larger files auto-relink across devices.'
+                              : 'Dự án >= 1 GB hoạt động & lưu cục bộ đầy đủ trong IndexedDB theo dung lượng ổ cứng. Neon PostgreSQL đồng bộ cấu trúc timeline + tệp <= 25 MB/tệp; tệp lớn hơn liên kết lại nhanh khi mở máy khác.'}
+                          </p>
+                        </div>
+                        {canManageProjectsHome &&
+                          ((adminHubData?.stats?.trashProjects || 0) + (adminHubData?.stats?.orphanProjects || 0) > 0) && (
+                            <button
+                              type="button"
+                              disabled={adminPurgeBusy}
+                              onClick={async () => {
+                                const msg = isEn
+                                  ? 'Purging trashed & orphaned records from Neon DB...'
+                                  : 'Đang dọn dự án thùng rác / mồ côi trên Neon DB...';
+                                setAdminPurgeBusy(true);
+                                setDbSyncBanner(msg);
+                                try {
+                                  await adminPurgeStaleProjects();
+                                  await loadAdminHubData();
+                                } finally {
+                                  setAdminPurgeBusy(false);
+                                  setDbSyncBanner((cur) => (cur === msg ? null : cur));
+                                }
+                              }}
+                              className="px-3 py-1.5 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/35 text-rose-400 text-xs font-bold shrink-0 cursor-pointer disabled:opacity-50 flex items-center gap-1.5"
+                            >
+                              {adminPurgeBusy && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                              <span>
+                                {adminPurgeBusy
+                                  ? isEn
+                                    ? 'Cleaning DB...'
+                                    : 'Đang dọn Neon DB...'
+                                  : isEn
+                                  ? 'Clean Stale Records'
+                                  : 'Dọn dự án rác trên Neon'}
+                              </span>
+                            </button>
+                          )}
+                      </div>
+                    </>
+                  )}
+
+                  {adminHubSubTab === 'users' && canViewUsersHome && (
+                    <div
+                      className={`rounded-2xl border overflow-hidden ${
+                        themeMode === 'light'
+                          ? 'bg-white border-[#CBD5E1] text-[#0F172A]'
+                          : 'bg-[#151822] border-[#272A36] text-white'
+                      }`}
+                    >
+                      <div className={`p-3.5 border-b flex flex-wrap items-center justify-between gap-2 ${themeMode === 'light' ? 'border-[#E2E8F0]' : 'border-[#272A36]'}`}>
+                        <div className="relative flex-1 min-w-[200px] max-w-sm">
+                          <Search className="w-3.5 h-3.5 text-[#9CA3AF] absolute left-3 top-1/2 -translate-y-1/2" />
+                          <input
+                            type="text"
+                            value={adminHubUserQuery}
+                            onChange={(e) => setAdminHubUserQuery(e.target.value)}
+                            placeholder={isEn ? 'Search user by name or email...' : 'Tìm người dùng theo tên hoặc email...'}
+                            className={`w-full pl-8 pr-3 py-1.5 rounded-lg border text-xs outline-none ${
+                              themeMode === 'light'
+                                ? 'bg-[#F8FAFC] border-[#CBD5E1] text-[#0F172A]'
+                                : 'bg-[#0F1118] border-[#2C303F] text-white'
+                            }`}
+                          />
+                        </div>
+                        {onOpenAdmin && (
+                          <button
+                            type="button"
+                            onClick={onOpenAdmin}
+                            className="px-3 py-1.5 rounded-lg bg-[#00CAE0]/15 text-[#00CAE0] border border-[#00CAE0]/40 text-xs font-semibold cursor-pointer"
+                          >
+                            {isEn ? 'Reset PW / Delete in /admin' : 'Đặt mật khẩu / Xóa user trong /admin'}
+                          </button>
+                        )}
+                      </div>
+                      <div className="divide-y divide-current/10 max-h-[420px] overflow-y-auto">
+                        {hubUsers.length === 0 ? (
+                          <div className="p-6 text-center text-xs text-[#9CA3AF]">
+                            {adminHubLoading
+                              ? isEn
+                                ? 'Loading users from Neon DB...'
+                                : 'Đang tải danh sách người dùng từ Neon DB...'
+                              : isEn
+                              ? 'No matching users.'
+                              : 'Không tìm thấy tài khoản phù hợp.'}
+                          </div>
+                        ) : (
+                          hubUsers.map((u) => {
+                            const isPrimaryTarget =
+                              u.adminRole === 'primary' ||
+                              (Boolean(adminHubData?.primaryOwnerEmail) &&
+                                u.email.trim().toLowerCase() === String(adminHubData?.primaryOwnerEmail || '').toLowerCase());
+                            const isProtected = isPrimaryTarget && !effAcc?.isPrimaryAdmin;
+                            const isBusy = adminHubBusyUserId === u.id;
+                            return (
+                              <div key={u.id} className="p-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+                                <div className="min-w-0">
+                                  <div className="font-bold flex items-center gap-1.5 flex-wrap">
+                                    <span>{u.name}</span>
+                                    {isPrimaryTarget ? (
+                                      <span className="px-1.5 py-0.5 rounded-full text-[9.5px] font-bold bg-[#00CAE0]/15 text-[#00CAE0] inline-flex items-center gap-0.5">
+                                        <Crown className="w-2.5 h-2.5" />
+                                        {isEn ? 'Owner' : 'Admin chính'}
+                                      </span>
+                                    ) : u.adminRole === 'co_admin' ? (
+                                      <span className="px-1.5 py-0.5 rounded-full text-[9.5px] font-bold bg-emerald-500/15 text-emerald-400">
+                                        Co-Admin
+                                      </span>
+                                    ) : null}
+                                  </div>
+                                  <div className="text-[11px] font-mono text-[#9CA3AF] break-all">
+                                    {u.email} · {u.projectCount} {isEn ? 'projects' : 'dự án'} · {u.providers.includes('google') ? 'Google' : 'Email'}
+                                  </div>
+                                </div>
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  {isProtected ? (
+                                    <span className="inline-flex items-center gap-1 px-2 py-1 rounded bg-emerald-500/10 text-emerald-400 text-[10.5px] font-semibold">
+                                      <Lock className="w-3 h-3" />
+                                      {isEn ? 'Protected' : 'Đã bảo vệ'}
+                                    </span>
+                                  ) : (
+                                    <>
+                                      {canManageUsersHome && (
+                                        <button
+                                          type="button"
+                                          disabled={isBusy}
+                                          onClick={async () => {
+                                            const msg = isEn
+                                              ? `Updating verification for ${u.email}...`
+                                              : `Đang cập nhật xác thực cho ${u.email} trên Neon DB...`;
+                                            setAdminHubBusyUserId(u.id);
+                                            setDbSyncBanner(msg);
+                                            try {
+                                              await adminToggleVerifyUser(u.id, !u.emailVerified);
+                                              await loadAdminHubData();
+                                            } finally {
+                                              setAdminHubBusyUserId(null);
+                                              setDbSyncBanner((cur) => (cur === msg ? null : cur));
+                                            }
+                                          }}
+                                          className={`px-2 py-1 rounded border text-[10.5px] font-semibold cursor-pointer inline-flex items-center gap-1 disabled:opacity-50 ${
+                                            u.emailVerified
+                                              ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-500'
+                                              : 'border-amber-500/35 bg-amber-500/10 text-amber-500'
+                                          }`}
+                                        >
+                                          {isBusy ? <Loader2 className="w-3 h-3 animate-spin" /> : <UserCheck className="w-3 h-3" />}
+                                          <span>{u.emailVerified ? (isEn ? 'Verified' : 'Đã xác thực') : isEn ? 'Verify' : 'Xác thực ngay'}</span>
+                                        </button>
+                                      )}
+                                      {canManageUsersHome && (u.sessionCount || 0) > 0 && u.id !== currentAuthUser?.id && (
+                                        <button
+                                          type="button"
+                                          disabled={isBusy}
+                                          onClick={async () => {
+                                            const msg = isEn
+                                              ? `Revoking sessions for ${u.email}...`
+                                              : `Đang thu hồi phiên đăng nhập của ${u.email}...`;
+                                            setAdminHubBusyUserId(u.id);
+                                            setDbSyncBanner(msg);
+                                            try {
+                                              await adminRevokeUserSessions(u.id);
+                                              await loadAdminHubData();
+                                            } finally {
+                                              setAdminHubBusyUserId(null);
+                                              setDbSyncBanner((cur) => (cur === msg ? null : cur));
+                                            }
+                                          }}
+                                          className="px-2 py-1 rounded border border-amber-500/35 bg-amber-500/10 text-amber-400 text-[10.5px] font-semibold cursor-pointer inline-flex items-center gap-1 disabled:opacity-50"
+                                        >
+                                          <LogOut className="w-3 h-3" />
+                                          <span>{isEn ? 'Sign Out' : 'Thu hồi phiên'}</span>
+                                        </button>
+                                      )}
+                                    </>
+                                  )}
+                                </div>
+                              </div>
+                            );
+                          })
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  {adminHubSubTab === 'projects' && canManageProjectsHome && (
+                    <div
+                      className={`rounded-2xl border overflow-hidden ${
+                        themeMode === 'light'
+                          ? 'bg-white border-[#CBD5E1] text-[#0F172A]'
+                          : 'bg-[#151822] border-[#272A36] text-white'
+                      }`}
+                    >
+                      <div className={`p-3.5 border-b flex flex-wrap items-center justify-between gap-2 ${themeMode === 'light' ? 'border-[#E2E8F0]' : 'border-[#272A36]'}`}>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {(
+                            [
+                              { id: 'all', label: isEn ? 'All' : 'Tất cả' },
+                              { id: 'active', label: isEn ? 'Active' : 'Hoạt động' },
+                              { id: 'stale', label: isEn ? 'Trash/Orphan' : 'Thùng rác / Mồ côi' },
+                            ] as const
+                          ).map((chip) => (
+                            <button
+                              key={chip.id}
+                              type="button"
+                              onClick={() => setAdminHubProjectFilter(chip.id)}
+                              className={`px-2.5 py-1 rounded-full text-[11px] font-semibold cursor-pointer ${
+                                adminHubProjectFilter === chip.id
+                                  ? 'bg-[#00CAE0]/20 text-[#00CAE0] border border-[#00CAE0]/50'
+                                  : themeMode === 'light'
+                                  ? 'bg-[#F8FAFC] text-[#475569] border border-[#CBD5E1]'
+                                  : 'bg-[#10121A] text-[#9CA3AF] border border-[#282C3D]'
+                              }`}
+                            >
+                              {chip.label}
+                            </button>
+                          ))}
+                        </div>
+                        <div className="relative flex-1 min-w-[180px] max-w-xs">
+                          <Search className="w-3.5 h-3.5 text-[#9CA3AF] absolute left-3 top-1/2 -translate-y-1/2" />
+                          <input
+                            type="text"
+                            value={adminHubProjectQuery}
+                            onChange={(e) => setAdminHubProjectQuery(e.target.value)}
+                            placeholder={isEn ? 'Search project or owner...' : 'Tìm dự án hoặc email chủ...'}
+                            className={`w-full pl-8 pr-3 py-1.5 rounded-lg border text-xs outline-none ${
+                              themeMode === 'light'
+                                ? 'bg-[#F8FAFC] border-[#CBD5E1] text-[#0F172A]'
+                                : 'bg-[#0F1118] border-[#2C303F] text-white'
+                            }`}
+                          />
+                        </div>
+                      </div>
+                      <div className="divide-y divide-current/10 max-h-[420px] overflow-y-auto">
+                        {hubProjects.length === 0 ? (
+                          <div className="p-6 text-center text-xs text-[#9CA3AF]">
+                            {isEn ? 'No matching projects in Neon DB.' : 'Không có dự án nào trên Neon DB.'}
+                          </div>
+                        ) : (
+                          hubProjects.map((pr) => (
+                            <div key={pr.id} className="p-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+                              <div className="min-w-0">
+                                <div className="font-bold flex items-center gap-1.5 flex-wrap">
+                                  <span>{pr.name}</span>
+                                  <span className="px-1.5 py-0.5 rounded bg-[#00CAE0]/15 text-[#00CAE0] font-mono text-[10px]">
+                                    v{pr.version}
+                                  </span>
+                                  {pr.isDeletedInTrash && (
+                                    <span className="px-1.5 py-0.5 rounded bg-rose-500/15 text-rose-400 text-[10px]">
+                                      {isEn ? 'Trash' : 'Thùng rác'}
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="text-[11px] font-mono text-[#9CA3AF]">
+                                  {pr.ownerEmail || (isEn ? 'Unowned' : 'Mồ côi')} · {pr.aspectRatio} · {formatHumanDuration(pr.durationSec, language)} · {pr.clipCount} clips
+                                </div>
+                              </div>
+                              <button
+                                type="button"
+                                disabled={adminHubDeletingProjectId === pr.id}
+                                onClick={async () => {
+                                  const msg = isEn
+                                    ? `Deleting "${pr.name}" permanently from Neon DB...`
+                                    : `Đang xóa dự án "${pr.name}" khỏi Neon DB...`;
+                                  setAdminHubDeletingProjectId(pr.id);
+                                  setDbSyncBanner(msg);
+                                  try {
+                                    await adminDeleteProject(pr.id);
+                                    await loadAdminHubData();
+                                  } finally {
+                                    setAdminHubDeletingProjectId(null);
+                                    setDbSyncBanner((cur) => (cur === msg ? null : cur));
+                                  }
+                                }}
+                                className="px-2.5 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/35 text-rose-400 text-[11px] font-semibold cursor-pointer flex items-center gap-1 disabled:opacity-50"
+                              >
+                                {adminHubDeletingProjectId === pr.id ? (
+                                  <Loader2 className="w-3 h-3 animate-spin" />
+                                ) : (
+                                  <Trash2 className="w-3 h-3" />
+                                )}
+                                <span>
+                                  {adminHubDeletingProjectId === pr.id
+                                    ? isEn
+                                      ? 'Deleting...'
+                                      : 'Đang xóa...'
+                                    : isEn
+                                    ? 'Delete DB'
+                                    : 'Xóa DB'}
+                                </span>
+                              </button>
+                            </div>
+                          ))
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  {adminHubSubTab === 'system' && canViewSystemHome && (
+                    <div className="space-y-3">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 text-xs">
+                        {[
+                          { label: 'PostgreSQL / Neon DB', ok: Boolean(hubSys?.databaseConfigured), detail: hubSys?.databaseProvider || '—' },
+                          { label: 'Better Auth Secret', ok: Boolean(hubSys?.betterAuthSecretConfigured), detail: hubSys?.betterAuthSecretConfigured ? 'Configured' : 'Missing' },
+                          { label: 'Google OAuth', ok: Boolean(hubSys?.googleOAuthConfigured), detail: hubSys?.googleOAuthConfigured ? 'Enabled' : 'Off' },
+                          { label: 'Gmail SMTP (OTP)', ok: Boolean(hubSys?.gmailSmtpConfigured), detail: hubSys?.gmailSmtpConfigured ? 'Ready' : 'Off' },
+                          { label: 'Server Gemini Key', ok: Boolean(hubSys?.geminiServerKeyConfigured), detail: hubSys?.geminiServerKeyConfigured ? 'Set' : 'BYOK only' },
+                          { label: 'Runtime', ok: true, detail: String(hubSys?.runtimeEnv || 'unknown') },
+                        ].map((row) => (
+                          <div
+                            key={row.label}
+                            className={`p-3 rounded-xl border flex items-center justify-between gap-2 ${
+                              themeMode === 'light'
+                                ? 'bg-white border-[#CBD5E1] text-[#0F172A]'
+                                : 'bg-[#151822] border-[#272A36] text-white'
+                            }`}
+                          >
+                            <div>
+                              <div className="font-semibold">{row.label}</div>
+                              <div className="text-[10.5px] font-mono text-[#9CA3AF]">{row.detail}</div>
+                            </div>
+                            <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${row.ok ? 'bg-emerald-500/15 text-emerald-500' : 'bg-amber-500/15 text-amber-500'}`}>
+                              {row.ok ? (isEn ? 'OK' : 'Sẵn sàng') : (isEn ? 'Off' : 'Chưa bật')}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                      <div
+                        className={`rounded-2xl border overflow-hidden ${
+                          themeMode === 'light'
+                            ? 'bg-white border-[#CBD5E1] text-[#0F172A]'
+                            : 'bg-[#151822] border-[#272A36] text-white'
+                        }`}
+                      >
+                        <div className={`p-3 border-b text-xs font-bold ${themeMode === 'light' ? 'border-[#E2E8F0]' : 'border-[#272A36]'}`}>
+                          {isEn ? 'Recent Neon DB Audit Logs' : 'Nhật ký hoạt động Neon DB gần nhất'}
+                        </div>
+                        <div className="divide-y divide-current/10 max-h-60 overflow-y-auto text-[11px]">
+                          {hubLogs.length === 0 ? (
+                            <div className="p-4 text-center text-[#9CA3AF]">
+                              {isEn ? 'No audit events recorded.' : 'Chưa có nhật ký hoạt động.'}
+                            </div>
+                          ) : (
+                            hubLogs.slice(0, 20).map((lg) => (
+                              <div key={lg.id} className="p-2.5 flex flex-wrap items-center justify-between gap-2">
+                                <div className="flex items-center gap-2 min-w-0">
+                                  <span className="px-1.5 py-0.5 rounded bg-[#00CAE0]/15 text-[#00CAE0] font-mono text-[10px] font-bold">
+                                    {lg.action}
+                                  </span>
+                                  <span className="font-mono truncate">{lg.projectId}</span>
+                                </div>
+                                <span className="font-mono text-[10px] text-[#9CA3AF]">
+                                  {new Date(lg.createdAt).toLocaleString('vi-VN')}
+                                </span>
+                              </div>
+                            ))
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                </>
+              );
+            })()}
           </div>
         )}
 
@@ -4077,13 +4704,22 @@ export const SystemSettingsModal: React.FC<SystemSettingsModalProps> = ({
                       setSysDbStatus(res);
                       setCheckingDb(false);
                     }}
-                    className={`px-2 py-0.5 rounded text-[10px] font-semibold cursor-pointer border ${
+                    className={`px-2 py-0.5 rounded text-[10px] font-semibold cursor-pointer border inline-flex items-center gap-1 ${
                       isLight
                         ? 'bg-white hover:bg-[#F1F5F9] border-[#CBD5E1] text-[#0F766E]'
                         : 'bg-[#252832] hover:bg-[#303442] border-transparent text-[#00CAE0]'
                     }`}
                   >
-                    {checkingDb ? '...' : language === 'en' ? 'Recheck DB' : 'Kiểm tra lại'}
+                    {checkingDb && <Loader2 className="w-3 h-3 animate-spin" />}
+                    <span>
+                      {checkingDb
+                        ? language === 'en'
+                          ? 'Checking Neon DB...'
+                          : 'Đang kiểm tra DB...'
+                        : language === 'en'
+                        ? 'Recheck DB'
+                        : 'Kiểm tra lại'}
+                    </span>
                   </button>
                 </div>
                 <p className={`text-[11px] ${isLight ? 'text-[#475569]' : 'text-[#A1A1AA]'}`}>

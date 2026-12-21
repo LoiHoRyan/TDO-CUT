@@ -10118,12 +10118,13 @@ export default function App() {
                       </div>
                       {(topLeftCategory === 'audio'
                         ? [
-                            { id: 'all', label: 'Âm nhạc & SFX' },
-                            { id: 'bgm', label: 'Nhạc nền Studio' },
+                            { id: 'all', label: 'Âm thanh thật (MP3)' },
                             { id: 'sfx', label: 'Hiệu ứng tiếng động' },
                             { id: 'tiktok', label: 'Sound Hook & TikTok' },
                             { id: 'meme', label: 'Meme & Tiếng cười' },
                             { id: 'youtube', label: 'YouTube / IG / FB' },
+                            { id: 'bgm', label: 'Nhạc nền BGM (MP3)' },
+                            { id: 'synth', label: 'Âm thanh tự tạo (Synth)' },
                             { id: 'extract', label: 'Đã trích xuất' },
                           ]
                         : topLeftCategory === 'text'
@@ -11102,19 +11103,30 @@ export default function App() {
                         </div>
                       ) : (
                         <>
+                          {(() => {
+                            const filteredAudioItems = HYDRATED_SFX_LIBRARY.filter((sfx) => {
+                              if (subCategoryFilter === 'synth') return !sfx.isRealAudio;
+                              if (!sfx.isRealAudio) return false;
+                              if (subCategoryFilter === 'all') return true;
+                              return sfx.subCat === subCategoryFilter;
+                            });
+                            return (
+                              <>
                           <div className="flex items-center justify-between pt-1">
                             <span className="font-semibold text-white">
                               {subCategoryFilter === 'bgm'
-                                ? 'Nhạc Nền Studio Không Bản Quyền'
+                                ? `Nhạc Nền BGM (MP3 Thật · ${filteredAudioItems.length})`
                                 : subCategoryFilter === 'sfx'
-                                ? 'Hiệu Ứng Tiếng Động Chuyển Cảnh (SFX)'
+                                ? `Hiệu Ứng Tiếng Động Thật (${filteredAudioItems.length})`
                                 : subCategoryFilter === 'tiktok'
-                                ? 'Sound Hook & Xu Hướng TikTok'
+                                ? `Sound Hook & TikTok (${filteredAudioItems.length})`
                                 : subCategoryFilter === 'meme'
-                                ? 'Meme, Tiếng Cười & Phản Ứng Hài'
+                                ? `Meme, Tiếng Cười & Phản Ứng Hài (${filteredAudioItems.length})`
                                 : subCategoryFilter === 'youtube'
-                                ? 'Âm Thanh YouTube, IG, Facebook'
-                                : `Kho Nhạc Nền & Hiệu Ứng Âm Thanh (${HYDRATED_SFX_LIBRARY.length} mẫu)`}
+                                ? `Âm Thanh YouTube, IG, Facebook (${filteredAudioItems.length})`
+                                : subCategoryFilter === 'synth'
+                                ? `Âm Thanh Tự Tạo (WebAudio Synth · ${filteredAudioItems.length})`
+                                : `Kho Âm Thanh Thật MP3 (${filteredAudioItems.length} mẫu)`}
                             </span>
                             <button
                               type="button"
@@ -11124,11 +11136,22 @@ export default function App() {
                               Chọn tất cả
                             </button>
                           </div>
+                          {filteredAudioItems.length === 0 ? (
+                            <div className="p-4 rounded bg-[#1D1E26] border border-[#2C2E3C] text-center space-y-2 text-[11px] text-[#9CA3AF]">
+                              <div>Chưa có file nhạc nền MP3 thật nào trong danh mục này.</div>
+                              <div className="flex items-center justify-center gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => setSubCategoryFilter('synth')}
+                                  className="px-2.5 py-1 rounded bg-[#00CAE0]/15 text-[#00CAE0] border border-[#00CAE0]/40 font-semibold cursor-pointer"
+                                >
+                                  Mở Âm thanh tự tạo (Synth)
+                                </button>
+                              </div>
+                            </div>
+                          ) : (
                           <div className="space-y-1.5 pb-4">
-                            {HYDRATED_SFX_LIBRARY.filter((sfx) => {
-                              if (subCategoryFilter === 'all') return true;
-                              return sfx.subCat === subCategoryFilter;
-                            }).map((sfx) => {
+                            {filteredAudioItems.map((sfx) => {
                               const isSfxSelected = selectedResourceIds.includes(sfx.id);
                               return (
                                 <div
@@ -11180,9 +11203,13 @@ export default function App() {
                                   <div className="min-w-0">
                                     <div className="font-medium text-white leading-snug flex items-center gap-1.5 flex-wrap">
                                       <span>{isSfxSelected ? `✓ ${sfx.label}` : sfx.label}</span>
-                                      {sfx.isRealAudio && (
+                                      {sfx.isRealAudio ? (
                                         <span className="px-1 py-0.2 rounded bg-emerald-500/20 text-emerald-300 text-[9px] font-mono">
                                           HD MP3
+                                        </span>
+                                      ) : (
+                                        <span className="px-1 py-0.2 rounded bg-amber-500/20 text-amber-300 text-[9px] font-mono">
+                                          Synth
                                         </span>
                                       )}
                                     </div>
@@ -11226,6 +11253,10 @@ export default function App() {
                               );
                             })}
                           </div>
+                          )}
+                              </>
+                            );
+                          })()}
                         </>
                       )}
                     </div>

@@ -1125,11 +1125,12 @@ async function mixProjectAudioOffline(
   }
 
   try {
-    const rendered = await offlineCtx.startRendering();
-    return rendered;
+    return await offlineCtx.startRendering();
   } catch (err) {
     console.error('[mixProjectAudioOffline] startRendering failed:', err);
     return null;
+  } finally {
+    audioBufferCache.clear();
   }
 }
 
@@ -2256,7 +2257,9 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
   const saveFileHandleRef = useRef<any>(null);
   const [pickedSaveFileName, setPickedSaveFileName] = useState<string | null>(null);
   const [saveDestinationNotice, setSaveDestinationNotice] = useState<string | null>(null);
-  const [directDiskStream, setDirectDiskStream] = useState<boolean>(false);
+  const [directDiskStream, setDirectDiskStream] = useState<boolean>(
+    () => !isMobile && supportsFileSystemSavePicker
+  );
 
   // Sync default project name when projectName prop or language changes
   useEffect(() => {
@@ -2932,8 +2935,8 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
     }
   };
 
-  const handlePickSaveFileLocation = async (): Promise<boolean> => {
-    if (!supportsFileSystemSavePicker) return false;
+  const pickSaveFileDestination = async (): Promise<'picked' | 'cancelled' | 'unavailable'> => {
+    if (!supportsFileSystemSavePicker) return 'unavailable';
     const ext = !exportVideoChecked && exportAudioChecked
       ? resolvedAudioSpec.extension
       : format === 'gif'
@@ -2978,17 +2981,23 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
           ? `Ready to stream chunks directly to "${handle?.name || suggestedName}" (low RAM).`
           : `Sẵn sàng ghi từng đoạn thẳng vào tệp "${handle?.name || suggestedName}" (Không ngốn RAM).`
       );
-      return true;
+      return 'picked';
     } catch (err) {
-      if ((err as { name?: string })?.name !== 'AbortError') {
-        setSaveDestinationNotice(
-          isEn
-            ? 'Save picker unavailable here — using Browser Downloads folder.'
-            : 'Không mở được hộp thoại lưu tệp — sẽ tải vào thư mục Downloads.'
-        );
+      if ((err as { name?: string })?.name === 'AbortError') {
+        return 'cancelled';
       }
-      return false;
+      setSaveDestinationNotice(
+        isEn
+          ? 'Save picker unavailable here — falling back to ArrayBufferTarget / Browser Downloads.'
+          : 'Trình duyệt hoặc khung hiện tại chưa mở được hộp thoại lưu tệp — tự động chuyển về ArrayBufferTarget / Downloads.'
+      );
+      return 'unavailable';
     }
+  };
+
+  const handlePickSaveFileLocation = async (): Promise<boolean> => {
+    const status = await pickSaveFileDestination();
+    return status === 'picked';
   };
 
   const handleClearPickedSaveFile = () => {
@@ -3044,15 +3053,16 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
       (format === 'mp4' || format === 'mov') &&
       Math.max(1, Math.min(50, batchVariantCount)) === 1;
     if (wantsSingleDirectMp4 && directDiskStream && supportsFileSystemSavePicker && !saveFileHandleRef.current) {
-      const picked = await handlePickSaveFileLocation();
-      if (!picked) {
+      const pickStatus = await pickSaveFileDestination();
+      if (pickStatus === 'cancelled') {
         setCancelNotice(
           isEn
-            ? 'Direct disk export paused because no destination file was chosen.'
-            : 'Đã hủy ghi thẳng ổ cứng do bạn chưa chọn tệp đích.'
+            ? 'Export cancelled: no destination file selected.'
+            : 'Đã hủy xuất video vì bạn đóng hộp thoại chọn nơi lưu.'
         );
         return;
       }
+      // If pickStatus === 'unavailable', proceed seamlessly with ArrayBufferTarget fallback.
     }
 
     exportStartedAtRef.current = Date.now();
@@ -4839,6 +4849,9 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
               try {
                 const vf = await entry.mp4Decoder.getFrameAtTime(clampedMediaTime);
                 if (vf) {
+                  if (entry.activeFrame && entry.activeFrame !== vf) {
+                    try { entry.activeFrame.close(); } catch {}
+                  }
                   entry.activeFrame = vf;
                   gotFrame = true;
                 }
@@ -4869,6 +4882,9 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
               try {
                 const pvf = await pipEntry.mp4Decoder.getFrameAtTime(pTime);
                 if (pvf) {
+                  if (pipEntry.activeFrame && pipEntry.activeFrame !== pvf) {
+                    try { pipEntry.activeFrame.close(); } catch {}
+                  }
                   pipEntry.activeFrame = pvf;
                   gotPip = true;
                 }
@@ -4919,6 +4935,9 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
                 try {
                   const vf = await prevEntry.mp4Decoder.getFrameAtTime(clampedPrevEndTime);
                   if (vf) {
+                    if (prevEntry.activeFrame && prevEntry.activeFrame !== vf) {
+                      try { prevEntry.activeFrame.close(); } catch {}
+                    }
                     prevEntry.activeFrame = vf;
                     gotPrevFrame = true;
                   }
@@ -5017,7 +5036,7 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
                 c.name?.startsWith('TTS:'))
           );
           const audioSampleRate = supportedAudioConfig?.sampleRate || 48000;
-          const renderedAudioBuffer = hasTimelineAudio
+          let renderedAudioBuffer = hasTimelineAudio
             ? await mixProjectAudioOffline(
                 allAudioClips,
                 fullTimelineSec,
@@ -5084,7 +5103,8 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
             });
           };
 
-          for (const encCfg of candidateEncoderConfigs) {
+          for (let encIdx = 0; encIdx < candidateEncoderConfigs.length; encIdx++) {
+            const encCfg = candidateEncoderConfigs[encIdx];
             if (abortExportRef.current || webCodecsVariantDone) break;
 
             const muxerVideoCodec: 'avc' | 'hevc' | 'av1' =
@@ -5141,6 +5161,8 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
                 console.warn('[FileSystemWritableFileStreamTarget] Fallback to ArrayBufferTarget:', fsErr);
                 diskWritableStream = null;
                 streamTarget = null;
+                saveFileHandleRef.current = null;
+                setPickedSaveFileName(null);
               }
             }
 
@@ -5177,6 +5199,9 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
                 activeAudioEncoderRef,
                 supportedAudioConfig
               );
+              if (encIdx === candidateEncoderConfigs.length - 1) {
+                renderedAudioBuffer = null;
+              }
             }
 
             if (abortExportRef.current) {
@@ -5289,6 +5314,9 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
           }
 
           if (abortExportRef.current) {
+            if (diskWritableStream) {
+              await diskWritableStream.abort().catch(() => {});
+            }
             try {
               if (videoEncoder.state !== 'closed') videoEncoder.close();
             } catch {}
@@ -5298,6 +5326,9 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
 
           if (videoEncoderError) {
             console.warn('[WebCodecs] Runtime VideoEncoder error, trying next fallback:', videoEncoderError);
+            if (diskWritableStream) {
+              await diskWritableStream.abort().catch(() => {});
+            }
             try {
               if (videoEncoder.state !== 'closed') videoEncoder.close();
             } catch {}
@@ -5415,6 +5446,7 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
             }
           }
           } // end candidateEncoderConfigs loop
+          renderedAudioBuffer = null;
         }
 
         if (!abortExportRef.current && !webCodecsVariantDone && format === 'gif') {
@@ -5877,7 +5909,10 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
                 entry.activeBitmap.close();
                 entry.activeBitmap = null;
               }
-              entry.activeFrame = null;
+              if (entry.activeFrame) {
+                try { entry.activeFrame.close(); } catch {}
+                entry.activeFrame = null;
+              }
               entry.el.pause();
               entry.el.currentTime = 0;
             } catch {

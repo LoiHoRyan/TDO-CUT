@@ -1143,3 +1143,41 @@ class FFmpegRenderEngine:
                 "transition_duration": safe_dur,
             })
         return out
+
+    @staticmethod
+    def build_vfx_overlay_filtergraph(
+        blend_mode: str = "screen",
+        opacity: float = 1.0,
+        canvas_width: int = 1920,
+        canvas_height: int = 1080,
+        scale_pct: float = 100.0,
+        pos_x: float = 0.0,
+        pos_y: float = 0.0,
+        start_sec: float = 0.0,
+        end_sec: Optional[float] = None,
+    ) -> str:
+        """Build an FFmpeg filtergraph that composites a 3D/transparent VFX layer cleanly."""
+        w = max(64, int(canvas_width))
+        h = max(64, int(canvas_height))
+        op = round(max(0.0, min(1.0, float(opacity))), 3)
+        scale_factor = max(0.15, min(4.0, float(scale_pct) / 100.0))
+        scaled_w = max(2, int(round(w * scale_factor)) & ~1)
+        scaled_h = max(2, int(round(h * scale_factor)) & ~1)
+        ox = int(round((w - scaled_w) / 2.0 + float(pos_x)))
+        oy = int(round((h - scaled_h) / 2.0 + float(pos_y)))
+
+        mode_raw = str(blend_mode or "screen").strip().lower()
+        enable_expr = ""
+        if end_sec is not None and float(end_sec) > float(start_sec):
+            enable_expr = f":enable='between(t,{float(start_sec):.3f},{float(end_sec):.3f})'"
+
+        if mode_raw in ("screen", "lighter", "addition", "add"):
+            ff_mode = "addition" if mode_raw in ("lighter", "addition", "add") else "screen"
+            return (
+                f"[1:v]scale={scaled_w}:{scaled_h},format=rgba[vfx];"
+                f"[0:v][vfx]blend=all_mode={ff_mode}:all_opacity={op}:shortest=1{enable_expr}[vout]"
+            )
+        return (
+            f"[1:v]scale={scaled_w}:{scaled_h},format=rgba,colorchannelmixer=aa={op}[vfx];"
+            f"[0:v][vfx]overlay=x={ox}:y={oy}:shortest=1{enable_expr}[vout]"
+        )

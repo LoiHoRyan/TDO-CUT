@@ -17,6 +17,7 @@ add_library(tdocut_core_engine SHARED
   tdocut_color_spaces.hpp
   tdocut_waveform_peaks.hpp
   tdocut_video_scopes.hpp
+  tdocut_vfx_composite.hpp
 )
 
 target_include_directories(tdocut_core_engine PUBLIC
@@ -36,6 +37,7 @@ add_executable(tdocut_cpp_selftest
   tdocut_color_spaces.hpp
   tdocut_waveform_peaks.hpp
   tdocut_video_scopes.hpp
+  tdocut_vfx_composite.hpp
 )
 
 target_include_directories(tdocut_cpp_selftest PRIVATE

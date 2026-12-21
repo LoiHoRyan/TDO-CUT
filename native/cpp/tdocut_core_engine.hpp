@@ -167,6 +167,20 @@ TDOCUT_API TdoVideoScopeSummary CoreEngine_AnalyzeRgbaScopes(
     int32_t height,
     uint32_t* out_luma_hist_256);
 
+TDOCUT_API int32_t CoreEngine_UnblackenRgba(
+    uint8_t* rgba,
+    int32_t width,
+    int32_t height,
+    double luma_threshold,
+    double radial_feather);
+
+TDOCUT_API int32_t CoreEngine_CompositeScreenRgba(
+    uint8_t* dst_rgba,
+    const uint8_t* src_rgba,
+    int32_t width,
+    int32_t height,
+    double opacity);
+
 TDOCUT_API void CoreEngine_FreeBuffer(void* ptr);
 
 }  // extern "C"

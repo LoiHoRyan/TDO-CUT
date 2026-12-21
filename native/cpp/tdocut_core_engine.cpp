@@ -1,5 +1,6 @@
 #include "tdocut_core_engine.hpp"
 #include "tdocut_video_scopes.hpp"
+#include "tdocut_vfx_composite.hpp"
 
 #include <algorithm>
 #include <array>
@@ -912,6 +913,24 @@ TDOCUT_API TdoVideoScopeSummary CoreEngine_AnalyzeRgbaScopes(
   out.crushed_black_pct = res.summary.crushed_black_pct;
   out.broadcast_legal_pct = res.summary.broadcast_legal_pct;
   return out;
+}
+
+TDOCUT_API int32_t CoreEngine_UnblackenRgba(
+    uint8_t* rgba,
+    int32_t width,
+    int32_t height,
+    double luma_threshold,
+    double radial_feather) {
+  return tdocut::vfx::unblacken_rgba(rgba, width, height, luma_threshold, radial_feather) ? 1 : 0;
+}
+
+TDOCUT_API int32_t CoreEngine_CompositeScreenRgba(
+    uint8_t* dst_rgba,
+    const uint8_t* src_rgba,
+    int32_t width,
+    int32_t height,
+    double opacity) {
+  return tdocut::vfx::composite_screen_rgba(dst_rgba, src_rgba, width, height, opacity) ? 1 : 0;
 }
 
 TDOCUT_API void CoreEngine_FreeBuffer(void* ptr) {

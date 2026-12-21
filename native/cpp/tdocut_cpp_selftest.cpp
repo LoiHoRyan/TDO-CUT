@@ -416,6 +416,29 @@ int main() {
     TDO_CHECK(parade[0].r_min == 128 && parade[0].r_max == 255);
   }
 
+  // 10) VFX Unblacken Alpha Extraction & Screen Composite
+  {
+    std::vector<uint8_t> fx(4 * 4 * 4, 0);
+    // Center bright orange pixel + edge black pixel (originally opaque alpha=255)
+    for (int i = 0; i < 16; ++i) {
+      fx[static_cast<std::size_t>(i) * 4 + 3] = 255;
+    }
+    const std::size_t centerIdx = (1 * 4 + 1) * 4;
+    fx[centerIdx] = 255;
+    fx[centerIdx + 1] = 128;
+    fx[centerIdx + 2] = 0;
+
+    TDO_CHECK(CoreEngine_UnblackenRgba(fx.data(), 4, 4, 0.012, 0.5) == 1);
+    TDO_CHECK(fx[3] == 0);  // Corner black pixel becomes transparent
+    TDO_CHECK(fx[centerIdx + 3] > 200);
+
+    std::vector<uint8_t> dst(4 * 4 * 4, 128);
+    for (int i = 0; i < 16; ++i) dst[static_cast<std::size_t>(i) * 4 + 3] = 255;
+    TDO_CHECK(CoreEngine_CompositeScreenRgba(dst.data(), fx.data(), 4, 4, 1.0) == 1);
+    TDO_CHECK(dst[0] == 128);  // Transparent pixel leaves base untouched
+    TDO_CHECK(dst[centerIdx] > 220);  // Screened bright orange lifts red channel
+  }
+
   std::cout << "tdocut_cpp_selftest passed all assertions.\n";
   return 0;
 }

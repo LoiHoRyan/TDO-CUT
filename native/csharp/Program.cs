@@ -640,7 +640,14 @@ switch (args[0])
             return 1;
         }
 
-        Console.WriteLine("TdoCutHost self-test OK (Validator + EDL + FCPXML + Inspect + Stabilize + Volume + Atempo + Stereo + Progress + PInvoke + Diff + ClauseBalancer + FFprobe + Timecode + Subtitle + MediaProbe + RenderPreset + TimelineAudit + VideoScopes).");
+        var vfxScreenFilter = FfmpegBatchLauncher.BuildVfxCompositeFiltergraph("screen", 0.9, 1080, 1920);
+        if (!vfxScreenFilter.Contains("blend=all_mode=screen") || !vfxScreenFilter.Contains("1080:1920"))
+        {
+            Console.Error.WriteLine("Self-test failed: FfmpegBatchLauncher.BuildVfxCompositeFiltergraph mismatch.");
+            return 1;
+        }
+
+        Console.WriteLine("TdoCutHost self-test OK (Validator + EDL + FCPXML + Inspect + Stabilize + Volume + Atempo + Stereo + Progress + PInvoke + Diff + ClauseBalancer + FFprobe + Timecode + Subtitle + MediaProbe + RenderPreset + TimelineAudit + VideoScopes + VfxComposite).");
         return 0;
     }
 

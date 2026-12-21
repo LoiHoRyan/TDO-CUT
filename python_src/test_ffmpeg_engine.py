@@ -515,6 +515,27 @@ class StudioCliBridgeTests(unittest.TestCase):
         self.assertTrue(all(t["transition_duration"] == 0.5 for t in trans))
         self.assertNotIn("seg_0", [t["clip_id"] for t in trans])
 
+    def test_build_vfx_overlay_filtergraph_screen_addition_and_normal(self):
+        fg_screen = FFmpegRenderEngine.build_vfx_overlay_filtergraph(
+            blend_mode="screen",
+            opacity=0.85,
+            canvas_width=1080,
+            canvas_height=1920,
+            start_sec=1.0,
+            end_sec=4.5,
+        )
+        self.assertIn("blend=all_mode=screen:all_opacity=0.85", fg_screen)
+        self.assertIn("enable='between(t,1.000,4.500)'", fg_screen)
+
+        fg_add = FFmpegRenderEngine.build_vfx_overlay_filtergraph(blend_mode="lighter", opacity=1.0)
+        self.assertIn("blend=all_mode=addition", fg_add)
+
+        fg_norm = FFmpegRenderEngine.build_vfx_overlay_filtergraph(
+            blend_mode="normal", opacity=0.75, scale_pct=80.0, pos_x=40, pos_y=-20
+        )
+        self.assertIn("colorchannelmixer=aa=0.75", fg_norm)
+        self.assertIn("overlay=x=", fg_norm)
+
 
 if __name__ == "__main__":
     unittest.main()

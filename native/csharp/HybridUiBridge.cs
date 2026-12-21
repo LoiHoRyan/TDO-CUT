@@ -166,6 +166,22 @@ public static class NativeCppCoreInterop
         double amount);
 
     [DllImport(EngineLib, CallingConvention = CallingConvention.Cdecl)]
+    public static extern int CoreEngine_UnblackenRgba(
+        byte[] rgba,
+        int width,
+        int height,
+        double lumaThreshold,
+        double radialFeather);
+
+    [DllImport(EngineLib, CallingConvention = CallingConvention.Cdecl)]
+    public static extern int CoreEngine_CompositeScreenRgba(
+        byte[] dstRgba,
+        byte[] srcRgba,
+        int width,
+        int height,
+        double opacity);
+
+    [DllImport(EngineLib, CallingConvention = CallingConvention.Cdecl)]
     public static extern int CoreEngine_ApplyFullCubeLutRgba(
         byte[] rgba,
         int width,
@@ -576,6 +592,29 @@ public static class FfmpegBatchLauncher
             "most_stable" => 1.12,
             _ => 1.0
         };
+    }
+
+    public static string BuildVfxCompositeFiltergraph(
+        string? blendMode,
+        double opacity = 1.0,
+        int width = 1920,
+        int height = 1080)
+    {
+        var inv = CultureInfo.InvariantCulture;
+        var safeW = Math.Max(64, width);
+        var safeH = Math.Max(64, height);
+        var safeOpacity = Math.Clamp(double.IsFinite(opacity) ? opacity : 1.0, 0.0, 1.0);
+        var mode = (blendMode ?? "screen").Trim().ToLowerInvariant() switch
+        {
+            "lighter" or "add" => "addition",
+            "normal" => "normal",
+            _ => "screen"
+        };
+        if (mode == "normal")
+        {
+            return $"[1:v]scale={safeW}:{safeH}:force_original_aspect_ratio=decrease,format=rgba,colorchannelmixer=aa={safeOpacity.ToString("0.###", inv)}[vfx];[0:v][vfx]overlay=(W-w)/2:(H-h)/2:shortest=1[vout]";
+        }
+        return $"[1:v]scale={safeW}:{safeH}:force_original_aspect_ratio=decrease,format=rgba[vfx];[0:v][vfx]blend=all_mode={mode}:all_opacity={safeOpacity.ToString("0.###", inv)}:shortest=1[vout]";
     }
 
     public static bool TryParseFfmpegTimeSeconds(string? line, out double seconds)

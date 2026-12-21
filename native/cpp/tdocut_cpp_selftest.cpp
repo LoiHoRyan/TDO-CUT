@@ -334,6 +334,18 @@ int main() {
     TDO_CHECK(transients[0].frame_index >= 3950 && transients[0].frame_index <= 4100);
   }
 
+  // 7) Frame-aligned equal split planner
+  {
+    using namespace tdocut::timecode;
+    const auto splits = compute_equal_split_segments(0.0, 28.5, 10);
+    TDO_CHECK(splits.size() == 10);
+    double sum_dur = 0.0;
+    for (const auto& seg : splits) {
+      sum_dur += seg.duration_sec;
+    }
+    TDO_CHECK(std::abs(sum_dur - 28.5) < 0.05);
+  }
+
   std::cout << "tdocut_cpp_selftest passed all assertions.\n";
   return 0;
 }

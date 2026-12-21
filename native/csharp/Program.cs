@@ -592,6 +592,13 @@ switch (args[0])
             }
         }
 
+        var splitIntervals = ProjectBatchPlanner.PlanEqualSplitIntervals(0.0, 28.5, 10);
+        if (splitIntervals.Count != 10 || Math.Abs(splitIntervals.Sum(s => s.DurationSec) - 28.5) > 0.05)
+        {
+            Console.Error.WriteLine("Self-test failed: ProjectBatchPlanner.PlanEqualSplitIntervals mismatch.");
+            return 1;
+        }
+
         Console.WriteLine("TdoCutHost self-test OK (Validator + EDL + FCPXML + Inspect + Stabilize + Volume + Atempo + Stereo + Progress + PInvoke + Diff + ClauseBalancer + FFprobe + Timecode + Subtitle + MediaProbe + RenderPreset + TimelineAudit).");
         return 0;
     }

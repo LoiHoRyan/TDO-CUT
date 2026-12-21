@@ -476,4 +476,39 @@ public static class ProjectBatchPlanner
         }
         return sb.Length > 0 ? sb.ToString() : "clip";
     }
+
+    public sealed record EqualSplitSegment(
+        [property: JsonPropertyName("index")] int Index,
+        [property: JsonPropertyName("startTimeSec")] double StartTimeSec,
+        [property: JsonPropertyName("durationSec")] double DurationSec
+    );
+
+    public static IReadOnlyList<EqualSplitSegment> PlanEqualSplitIntervals(
+        double startTimeSec,
+        double totalDurationSec,
+        int parts,
+        double minSegmentSec = 0.08)
+    {
+        if (totalDurationSec <= 0)
+        {
+            return Array.Empty<EqualSplitSegment>();
+        }
+        var safeMin = Math.Max(0.02, minSegmentSec);
+        var reqParts = Math.Clamp(parts, 2, 50);
+        var feasible = totalDurationSec >= safeMin * 2.0
+            ? Math.Clamp(reqParts, 2, Math.Max(2, (int)Math.Floor(totalDurationSec / safeMin)))
+            : 1;
+        var result = new List<EqualSplitSegment>(feasible);
+        var prevEdge = startTimeSec;
+        for (var i = 1; i <= feasible; i++)
+        {
+            var nextEdge = i < feasible
+                ? Math.Round(startTimeSec + (totalDurationSec * i) / feasible, 2)
+                : Math.Round(startTimeSec + totalDurationSec, 2);
+            var segDur = Math.Round(Math.Max(0.01, nextEdge - prevEdge), 2);
+            result.Add(new EqualSplitSegment(i, Math.Round(prevEdge, 2), segDur));
+            prevEdge = nextEdge;
+        }
+        return result;
+    }
 }

@@ -504,6 +504,17 @@ class StudioCliBridgeTests(unittest.TestCase):
             self.assertAlmostEqual(parsed_sil["keep_segments"][0]["end_sec"], 1.25)
             self.assertAlmostEqual(parsed_sil["keep_segments"][1]["start_sec"], 2.5)
 
+    def test_plan_equal_split_segments_and_batch_transitions(self):
+        segs = FFmpegRenderEngine.plan_equal_split_segments(28.5, 10)
+        self.assertEqual(len(segs), 10)
+        self.assertAlmostEqual(sum(d for _, d in segs), 28.5, places=2)
+        self.assertEqual(segs[0][0], 0.0)
+        clip_ids = [f"seg_{i}" for i in range(len(segs))]
+        trans = FFmpegRenderEngine.assign_batch_transitions(clip_ids, mode="random", duration_sec=0.5, seed=42)
+        self.assertEqual(len(trans), 9)
+        self.assertTrue(all(t["transition_duration"] == 0.5 for t in trans))
+        self.assertNotIn("seg_0", [t["clip_id"] for t in trans])
+
 
 if __name__ == "__main__":
     unittest.main()

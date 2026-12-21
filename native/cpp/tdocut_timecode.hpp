@@ -9,6 +9,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace tdocut::timecode {
 
@@ -358,6 +359,38 @@ struct SmpteTimecode {
     const std::int64_t s0 = frame_to_sample(f_floor, rate, sample_rate_hz);
     const std::int64_t s1 = frame_to_sample(f_floor + 1, rate, sample_rate_hz);
     return (std::abs(sample_index - s0) <= std::abs(s1 - sample_index)) ? s0 : s1;
+}
+
+struct EqualSplitSegment {
+    int index = 0;
+    double start_sec = 0.0;
+    double duration_sec = 0.0;
+};
+
+[[nodiscard]] inline std::vector<EqualSplitSegment> compute_equal_split_segments(
+    double start_sec,
+    double total_duration_sec,
+    int parts,
+    double min_segment_sec = 0.08) {
+    std::vector<EqualSplitSegment> segments;
+    if (total_duration_sec <= 0.0) {
+        return segments;
+    }
+    const double safe_min = std::max(0.02, min_segment_sec);
+    const int req_parts = std::clamp(parts, 2, 50);
+    const int max_by_min = std::max(2, static_cast<int>(std::floor(total_duration_sec / safe_min)));
+    const int feasible = (total_duration_sec >= safe_min * 2.0) ? std::clamp(req_parts, 2, max_by_min) : 1;
+    segments.reserve(static_cast<std::size_t>(feasible));
+    double prev_edge = start_sec;
+    for (int i = 1; i <= feasible; ++i) {
+        const double next_edge = (i < feasible)
+            ? std::round((start_sec + (total_duration_sec * static_cast<double>(i)) / static_cast<double>(feasible)) * 100.0) / 100.0
+            : std::round((start_sec + total_duration_sec) * 100.0) / 100.0;
+        const double seg_dur = std::round(std::max(0.01, next_edge - prev_edge) * 100.0) / 100.0;
+        segments.push_back(EqualSplitSegment{i, std::round(prev_edge * 100.0) / 100.0, seg_dur});
+        prev_edge = next_edge;
+    }
+    return segments;
 }
 
 }  // namespace tdocut::timecode

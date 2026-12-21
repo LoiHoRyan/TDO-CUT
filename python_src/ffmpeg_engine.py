@@ -12,12 +12,13 @@ Cross-platform FFmpeg command builder and renderer for desktop companion exports
 
 import math
 import os
+import random
 import shutil
 import subprocess
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 
 class FFmpegValidationError(ValueError):
@@ -1070,3 +1071,75 @@ class FFmpegRenderEngine:
             "-pix_fmt", pix_fmt,
             *extra_flags,
         ]
+
+    @staticmethod
+    def plan_equal_split_segments(
+        total_duration_sec: float,
+        parts: int,
+        start_sec: float = 0.0,
+        min_segment_sec: float = 0.08,
+    ) -> List[Tuple[float, float]]:
+        """Divide a clip or continuous track span cleanly into N equal (start, duration) segments."""
+        dur = float(total_duration_sec)
+        if dur <= 0:
+            raise FFmpegValidationError(f"total_duration_sec must be > 0, got {total_duration_sec!r}")
+        req_parts = max(2, min(50, int(parts)))
+        min_seg = max(0.02, float(min_segment_sec))
+        feasible = max(2, min(req_parts, int(dur / min_seg))) if dur >= min_seg * 2 else 1
+        base = float(start_sec)
+        segments: List[Tuple[float, float]] = []
+        prev_edge = base
+        for idx in range(1, feasible + 1):
+            next_edge = round(base + (dur * idx) / feasible, 2) if idx < feasible else round(base + dur, 2)
+            seg_dur = round(max(0.01, next_edge - prev_edge), 2)
+            segments.append((round(prev_edge, 2), seg_dur))
+            prev_edge = next_edge
+        return segments
+
+    @staticmethod
+    def assign_batch_transitions(
+        clip_ids: Sequence[str],
+        mode: str = "random",
+        preset: str = "cross_dissolve",
+        duration_sec: float = 0.5,
+        include_first: bool = False,
+        seed: Optional[int] = None,
+    ) -> List[Dict[str, Any]]:
+        """Assign varied non-repeating transitions across adjacent cut boundaries in a sequence."""
+        pool = [
+            "cross_dissolve",
+            "light_flash",
+            "glitch_transition",
+            "zoom_in",
+            "slide_left",
+            "spin",
+            "whip_pan",
+            "roll_shutter",
+            "pull_out",
+            "wipe_split",
+            "clock_sweep",
+            "push_up",
+            "film_burn",
+            "rgb_split",
+        ]
+        safe_dur = round(max(0.1, min(3.0, float(duration_sec))), 2)
+        items = list(clip_ids)
+        if not items:
+            return []
+        rng = random.Random(seed)
+        shuffled = list(pool)
+        rng.shuffle(shuffled)
+        is_random = str(mode or "random").strip().lower() == "random"
+        out: List[Dict[str, Any]] = []
+        pick_idx = 0
+        for idx, cid in enumerate(items):
+            if idx == 0 and len(items) > 1 and not include_first:
+                continue
+            chosen = shuffled[pick_idx % len(shuffled)] if is_random else (str(preset or "cross_dissolve").strip())
+            pick_idx += 1
+            out.append({
+                "clip_id": cid,
+                "transition_type": chosen,
+                "transition_duration": safe_dur,
+            })
+        return out

@@ -405,7 +405,7 @@ function NumericBoxWithSteppers({
 
   return (
     <div
-      className={`flex items-center justify-between bg-[#222228] border border-[#32323C] focus-within:border-[#00CAE0] rounded px-1 py-0.5 ${widthClass} shrink-0`}
+      className={`tdo-numeric-stepper flex items-center justify-between bg-[#222228] border border-[#32323C] focus-within:border-[#00CAE0] rounded px-1 py-0.5 ${widthClass} shrink-0`}
     >
       {prefix && <span className="text-[10px] text-[#71717A] mr-0.5 select-none">{prefix}</span>}
       <input
@@ -486,6 +486,7 @@ type CropRatioPreset = 'free' | '1:1' | '3:4' | '4:3' | '16:9' | '9:16';
 
 interface CapCutCropModalProps {
   clip: TimelineClip | null;
+  themeMode?: StudioThemeMode;
   onClose: () => void;
   onConfirm: (cropData: {
     cropLeft: number;
@@ -497,7 +498,8 @@ interface CapCutCropModalProps {
   }) => void;
 }
 
-function CapCutCropModal({ clip, onClose, onConfirm }: CapCutCropModalProps) {
+function CapCutCropModal({ clip, themeMode = 'dark', onClose, onConfirm }: CapCutCropModalProps) {
+  const isLight = themeMode === 'light';
   const stageRef = useRef<HTMLDivElement | null>(null);
   const cropVideoRef = useRef<HTMLVideoElement | null>(null);
   const [cropLeft, setCropLeft] = useState<number>(clip?.cropLeft ?? 0);
@@ -767,30 +769,53 @@ function CapCutCropModal({ clip, onClose, onConfirm }: CapCutCropModalProps) {
       role="dialog"
       aria-modal="true"
       aria-label="Cửa sổ Cắt xén Video"
-      className="fixed inset-0 z-[110] flex items-center justify-center bg-black/75 backdrop-blur-xs select-none"
+      className={`fixed inset-0 z-[110] flex items-center justify-center backdrop-blur-xs select-none ${
+        isLight ? 'bg-slate-900/45' : 'bg-black/75'
+      }`}
     >
-      <div className="w-[820px] max-w-[95vw] max-h-[92vh] bg-[#16161B] border border-[#2C2C35] rounded-lg shadow-2xl flex flex-col overflow-hidden">
+      <div
+        className={`w-[820px] max-w-[95vw] max-h-[92vh] border rounded-lg shadow-2xl flex flex-col overflow-hidden ${
+          isLight
+            ? 'bg-white border-[#CBD5E1] text-[#0F172A]'
+            : 'bg-[#16161B] border-[#2C2C35] text-[#E4E4E7]'
+        }`}
+      >
         {/* Top Modal Header */}
-        <div className="flex items-center justify-between px-4 h-10 bg-[#1B1B22] border-b border-[#2A2A34]">
+        <div
+          className={`flex items-center justify-between px-4 h-10 border-b ${
+            isLight
+              ? 'bg-[#F8FAFC] border-[#E2E8F0]'
+              : 'bg-[#1B1B22] border-[#2A2A34]'
+          }`}
+        >
           <div className="flex items-center gap-2">
-            <span className="text-xs font-semibold text-[#E4E4E7]">Cắt xén</span>
-            <span className="text-[10.5px] font-mono text-[#71717A]">
+            <span className={`text-xs font-semibold ${isLight ? 'text-[#0F172A]' : 'text-[#E4E4E7]'}`}>
+              Cắt xén
+            </span>
+            <span className={`text-[10.5px] font-mono ${isLight ? 'text-[#64748B]' : 'text-[#71717A]'}`}>
               ({nativeVideoDims.width}×{nativeVideoDims.height})
             </span>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="text-[#9CA3AF] hover:text-white text-base leading-none cursor-pointer px-1"
+            className={`text-base leading-none cursor-pointer px-1 ${
+              isLight ? 'text-[#64748B] hover:text-[#0F172A]' : 'text-[#9CA3AF] hover:text-white'
+            }`}
           >
             ×
           </button>
         </div>
 
         {/* Center Interactive Crop Stage matching the Original Video's Exact Aspect Ratio */}
-        <div className="p-3 sm:p-6 flex flex-col items-center justify-center bg-[#0C0D10] relative">
+        <div
+          className={`p-3 sm:p-6 flex flex-col items-center justify-center relative ${
+            isLight ? 'bg-[#E2E8F0]' : 'bg-[#0C0D10]'
+          }`}
+        >
           <div
             ref={stageRef}
+            data-keep-dark="true"
             data-testid="crop-stage-container"
             data-native-width={nativeVideoDims.width}
             data-native-height={nativeVideoDims.height}
@@ -973,21 +998,32 @@ function CapCutCropModal({ clip, onClose, onConfirm }: CapCutCropModalProps) {
           </div>
 
           {/* Interactive Playback & Scrubber Bar below Stage */}
-          <div className="mt-4 px-4 py-2 rounded-md bg-[#14151A] border border-[#24252E] flex items-center gap-3 text-[11px] font-mono w-[560px] max-w-full">
+          <div
+            className={`mt-4 px-4 py-2 rounded-md border flex items-center gap-3 text-[11px] font-mono w-[560px] max-w-full ${
+              isLight
+                ? 'bg-white border-[#CBD5E1] shadow-xs'
+                : 'bg-[#14151A] border-[#24252E]'
+            }`}
+          >
             <button
               type="button"
               data-testid="crop-modal-play-toggle"
               title={isCropPlaying ? 'Tạm dừng' : 'Phát thử video'}
               onClick={() => setIsCropPlaying((p) => !p)}
-              className="w-6 h-6 rounded bg-[#232530] hover:bg-[#00CAE0] hover:text-black text-white flex items-center justify-center cursor-pointer shrink-0 transition-colors"
+              className={`w-6 h-6 rounded hover:bg-[#00CAE0] hover:text-black flex items-center justify-center cursor-pointer shrink-0 transition-colors ${
+                isLight ? 'bg-[#F1F5F9] text-[#0F172A]' : 'bg-[#232530] text-white'
+              }`}
             >
               {isCropPlaying ? '⏸' : '▶'}
             </button>
             <span data-testid="crop-modal-current-timecode" className="text-[#00CAE0] shrink-0">
               {formatTimecode(cropPlayheadSec, 30)}
             </span>
-            <span className="text-[#52525B] shrink-0">/</span>
-            <span data-testid="crop-modal-total-timecode" className="text-[#9CA3AF] shrink-0">
+            <span className={`shrink-0 ${isLight ? 'text-[#94A3B8]' : 'text-[#52525B]'}`}>/</span>
+            <span
+              data-testid="crop-modal-total-timecode"
+              className={`shrink-0 ${isLight ? 'text-[#475569]' : 'text-[#9CA3AF]'}`}
+            >
               {formatTimecode(clipTotalDuration, 30)}
             </span>
             <input
@@ -1002,16 +1038,24 @@ function CapCutCropModal({ clip, onClose, onConfirm }: CapCutCropModalProps) {
                 if (isCropPlaying) setIsCropPlaying(false);
                 seekCropVideoTo(Number(e.target.value));
               }}
-              className="flex-1 h-1.5 accent-[#00CAE0] bg-[#272730] rounded-lg cursor-pointer"
+              className={`flex-1 h-1.5 accent-[#00CAE0] rounded-lg cursor-pointer ${
+                isLight ? 'bg-[#CBD5E1]' : 'bg-[#272730]'
+              }`}
             />
           </div>
         </div>
 
         {/* Bottom Controls Bar (Xoay slider + stepper | Cắt xén Ratio Dropdown | Đặt lại | Xác nhận) */}
-        <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2 min-h-12 bg-[#1B1B22] border-t border-[#2A2A34] text-xs">
+        <div
+          className={`flex flex-wrap items-center justify-between gap-2 px-4 py-2 min-h-12 border-t text-xs ${
+            isLight
+              ? 'bg-[#F8FAFC] border-[#E2E8F0]'
+              : 'bg-[#1B1B22] border-[#2A2A34]'
+          }`}
+        >
           {/* Left: Xoay Slider + Degree Stepper Input */}
           <div className="flex items-center gap-2.5">
-            <span className="text-[#A1A1AA]">Xoay</span>
+            <span className={isLight ? 'text-[#475569]' : 'text-[#A1A1AA]'}>Xoay</span>
             <input
               type="range"
               aria-label="Xoay khung cắt xén"
@@ -1035,27 +1079,39 @@ function CapCutCropModal({ clip, onClose, onConfirm }: CapCutCropModalProps) {
 
           {/* Center: Aspect Ratio Selector (Tự do, 1:1, 3:4, 4:3, 16:9, 9:16) */}
           <div className="relative flex items-center gap-2">
-            <span className="text-[#A1A1AA]">Cắt xén</span>
+            <span className={isLight ? 'text-[#475569]' : 'text-[#A1A1AA]'}>Cắt xén</span>
             <button
               type="button"
               onClick={() => setRatioMenuOpen((o) => !o)}
-              className="flex items-center justify-between gap-2 px-3 py-1 bg-[#262630] hover:bg-[#30303C] border border-[#383846] rounded text-white text-xs min-w-24 cursor-pointer"
+              className={`flex items-center justify-between gap-2 px-3 py-1 border rounded text-xs min-w-24 cursor-pointer ${
+                isLight
+                  ? 'bg-white hover:bg-[#F1F5F9] border-[#CBD5E1] text-[#0F172A]'
+                  : 'bg-[#262630] hover:bg-[#30303C] border-[#383846] text-white'
+              }`}
             >
               <span>{ratioLabels[cropAspectPreset]}</span>
               <span className="text-[10px] text-[#9CA3AF]">▴</span>
             </button>
 
             {ratioMenuOpen && (
-              <div className="absolute bottom-9 right-0 w-28 bg-[#22222A] border border-[#383846] rounded-md shadow-xl py-1 z-30">
+              <div
+                className={`absolute bottom-9 right-0 w-28 border rounded-md shadow-xl py-1 z-30 ${
+                  isLight ? 'bg-white border-[#CBD5E1]' : 'bg-[#22222A] border-[#383846]'
+                }`}
+              >
                 {(['free', '1:1', '3:4', '4:3', '16:9', '9:16'] as CropRatioPreset[]).map(
                   (preset) => (
                     <button
                       key={preset}
                       type="button"
                       onClick={() => applyAspectPreset(preset)}
-                      className={`w-full px-3 py-1.5 text-left text-xs flex items-center justify-between hover:bg-[#2E2E3A] cursor-pointer ${
+                      className={`w-full px-3 py-1.5 text-left text-xs flex items-center justify-between cursor-pointer ${
+                        isLight ? 'hover:bg-[#F1F5F9]' : 'hover:bg-[#2E2E3A]'
+                      } ${
                         cropAspectPreset === preset
                           ? 'text-[#00CAE0] font-semibold'
+                          : isLight
+                          ? 'text-[#0F172A]'
                           : 'text-[#E4E4E7]'
                       }`}
                     >
@@ -1080,7 +1136,11 @@ function CapCutCropModal({ clip, onClose, onConfirm }: CapCutCropModalProps) {
                 setCropRotateDeg(0);
                 setCropAspectPreset('free');
               }}
-              className="px-3.5 py-1 bg-[#2A2A34] hover:bg-[#343440] text-[#D4D4D8] rounded font-medium cursor-pointer"
+              className={`px-3.5 py-1 rounded font-medium cursor-pointer border ${
+                isLight
+                  ? 'bg-white hover:bg-[#F1F5F9] text-[#334155] border-[#CBD5E1]'
+                  : 'bg-[#2A2A34] hover:bg-[#343440] text-[#D4D4D8] border-transparent'
+              }`}
             >
               Đặt lại
             </button>
@@ -1915,6 +1975,42 @@ export default function App() {
   const [pixelsPerSecond, setPixelsPerSecond] = useState<number>(28);
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [uniformScale, setUniformScale] = useState<boolean>(true);
+  const workspaceMainRef = useRef<HTMLElement | null>(null);
+  const [workspaceTopPct, setWorkspaceTopPct] = useState<number>(() => {
+    try {
+      const saved = Number(window.localStorage?.getItem('tdocut_workspace_top_pct'));
+      if (Number.isFinite(saved) && saved >= 40 && saved <= 76) return saved;
+    } catch {
+      // Ignore storage error
+    }
+    return 60;
+  });
+  const handleStartWorkspaceSplitDrag = (e: React.MouseEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    const mainEl = workspaceMainRef.current;
+    if (!mainEl) return;
+    const rect = mainEl.getBoundingClientRect();
+    if (rect.height <= 0) return;
+
+    const updateFromClientY = (clientY: number) => {
+      const rawPct = ((clientY - rect.top) / rect.height) * 100;
+      const clamped = Math.round(Math.max(40, Math.min(76, rawPct)) * 10) / 10;
+      setWorkspaceTopPct(clamped);
+      try {
+        window.localStorage?.setItem('tdocut_workspace_top_pct', String(clamped));
+      } catch {
+        // Ignore storage error
+      }
+    };
+
+    const onMove = (ev: MouseEvent) => updateFromClientY(ev.clientY);
+    const onUp = () => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  };
 
   // Track Controls & Timeline Toggles
   const [snapEnabled, setSnapEnabled] = useState<boolean>(true);
@@ -8094,7 +8190,11 @@ export default function App() {
   return (
     <div
       data-theme={themeMode}
-      className="flex flex-col h-screen h-[100dvh] max-h-[100dvh] w-screen max-w-[100vw] bg-[#111114] text-[#E4E4E7] font-sans overflow-hidden select-none transition-colors duration-150"
+      className={`flex flex-col h-screen h-[100dvh] max-h-[100dvh] w-screen max-w-[100vw] font-sans overflow-hidden select-none transition-colors duration-150 ${
+        themeMode === 'light'
+          ? 'bg-[#F1F5F9] text-[#0F172A]'
+          : 'bg-[#111114] text-[#E4E4E7]'
+      }`}
     >
       {/* Hidden File Inputs */}
       <input
@@ -8724,7 +8824,11 @@ export default function App() {
           )}
 
           {statusToast && (
-            <span className="px-2 py-0.5 text-[10px] font-medium bg-[#25262C] text-[#D4D4D8] border border-[#343640] rounded">
+            <span className={`px-2 py-0.5 text-[10px] font-medium border rounded ${
+              themeMode === 'light'
+                ? 'bg-[#ECFEFF] text-[#0F766E] border-[#A5F3FC]'
+                : 'bg-[#25262C] text-[#D4D4D8] border-[#343640]'
+            }`}>
               {language === 'en' ? translateViToEnText(statusToast) : statusToast}
             </span>
           )}
@@ -9677,22 +9781,30 @@ export default function App() {
           onToggleTheme={() => setThemeMode((t) => (t === 'dark' ? 'light' : 'dark'))}
         />
       ) : activeView === 'pyqt_source' ? (
-        <main className="flex-1 flex flex-col min-h-0 overflow-y-auto p-4 bg-[#111114]">
+        <main className={`flex-1 flex flex-col min-h-0 overflow-y-auto p-4 ${
+          themeMode === 'light' ? 'bg-[#F1F5F9]' : 'bg-[#111114]'
+        }`}>
           <div className="max-w-6xl w-full mx-auto flex flex-col gap-3">
             <div className="flex items-center justify-between">
               <div>
-                <h2 className="text-sm font-bold text-white flex items-center gap-2">
+                <h2 className={`text-sm font-bold flex items-center gap-2 ${
+                  themeMode === 'light' ? 'text-[#0F172A]' : 'text-white'
+                }`}>
                   <Code2 className="w-4 h-4 text-[#00CAE0]" />
-                  <span>Kiến trúc Mã nguồn PyQt6 Desktop &amp; FFmpeg Filter Complex</span>
+                  <span>Kiến trúc Mã nguồn C++ / C# / Python Desktop &amp; FFmpeg Filter Complex</span>
                 </h2>
-                <p className="text-xs text-[#A1A1AA]">
-                  Đồng bộ trực tiếp cấu hình Timeline hiện tại sang JSON dự án TDOCUT và lệnh CLI FFmpeg chống bản quyền.
+                <p className={`text-xs ${themeMode === 'light' ? 'text-[#475569]' : 'text-[#A1A1AA]'}`}>
+                  Đồng bộ trực tiếp cấu hình Timeline hiện tại sang JSON dự án TDOCUT và lệnh CLI FFmpeg chuyên dụng.
                 </p>
               </div>
               <button
                 type="button"
                 onClick={() => setActiveView('workstation')}
-                className="px-3 py-1.5 text-xs font-semibold bg-[#222228] hover:bg-[#2C2C36] text-[#00CAE0] border border-[#00CAE0]/40 rounded cursor-pointer"
+                className={`px-3 py-1.5 text-xs font-semibold border border-[#00CAE0]/40 rounded cursor-pointer ${
+                  themeMode === 'light'
+                    ? 'bg-white hover:bg-[#F8FAFC] text-[#0F766E]'
+                    : 'bg-[#222228] hover:bg-[#2C2C36] text-[#00CAE0]'
+                }`}
               >
                 ← Quay lại Bàn dựng Timeline
               </button>
@@ -10149,9 +10261,18 @@ export default function App() {
         </>
       ) : (
         <div className="flex-1 flex min-h-0 overflow-hidden">
-        <main className="flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden">
+        <main
+          ref={workspaceMainRef}
+          style={
+            {
+              '--tdocut-top-pct': String(workspaceTopPct),
+              '--tdocut-bottom-pct': String(Number((100 - workspaceTopPct).toFixed(1))),
+            } as React.CSSProperties
+          }
+          className="flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden"
+        >
           {/* UPPER HALF: 3 ZONES (Resource Pool | 60 FPS Preview Player | Context Inspector) */}
-          <div className="flex flex-col md:flex-[60] md:grid md:grid-cols-12 gap-1 md:gap-1.5 p-1 md:p-1.5 min-h-0 overflow-hidden shrink-0 md:shrink">
+          <div className="flex flex-col tdocut-split-top md:grid md:grid-cols-12 gap-1 md:gap-1.5 p-1 md:p-1.5 min-h-0 overflow-hidden shrink-0 md:shrink">
             {/* ZONE 1: TOP-LEFT RESOURCE PANEL (4 cols — 9 Tabs) */}
             <section
               aria-label="Kho Tài Nguyên và Công cụ AI"
@@ -11350,7 +11471,11 @@ export default function App() {
                           type="button"
                           onClick={() => audioFolderInputRef.current?.click()}
                           title="Chọn thư mục chứa tệp âm thanh SFX trên máy tính (.mp3, .wav, .ogg)"
-                          className="py-2 px-1.5 bg-[#25252E] hover:bg-[#30303C] text-[#00CAE0] border border-[#00CAE0]/40 font-semibold rounded flex items-center justify-center gap-1 cursor-pointer text-[11px]"
+                          className={`py-2 px-1.5 border border-[#00CAE0]/40 font-semibold rounded flex items-center justify-center gap-1 cursor-pointer text-[11px] ${
+                            themeMode === 'light'
+                              ? 'bg-white hover:bg-[#F1F5F9] text-[#0F766E]'
+                              : 'bg-[#25252E] hover:bg-[#30303C] text-[#00CAE0]'
+                          }`}
                         >
                           <Folder className="w-3.5 h-3.5 shrink-0" />
                           <span className="truncate">Nạp thư mục</span>
@@ -11359,13 +11484,23 @@ export default function App() {
                         <button
                           type="button"
                           onClick={() => {
-                            if (!currentClip || currentClip.trackIndex !== 0) return;
-                            commitClips((prev) => extractAudioFromVideoClip(prev, currentClip.id));
+                            const targetVid =
+                              (currentClip && currentClip.trackIndex === 0 ? currentClip : null) ||
+                              clips.find((c) => c.trackIndex === 0 && !c.disabled);
+                            if (!targetVid) {
+                              showToast('Chưa có video trên Timeline để tách tiếng.');
+                              return;
+                            }
+                            commitClips((prev) => extractAudioFromVideoClip(prev, targetVid.id));
                             showToast(
-                              `Đã trích xuất âm thanh rời từ "${currentClip.name}" xuống Track Âm thanh!`
+                              `Đã trích xuất âm thanh rời từ "${targetVid.name}" xuống Track Âm thanh!`
                             );
                           }}
-                          className="py-2 px-1.5 bg-[#25252E] hover:bg-[#30303C] text-white border border-[#383846] font-medium rounded flex items-center justify-center gap-1 cursor-pointer text-[11px]"
+                          className={`py-2 px-1.5 border font-medium rounded flex items-center justify-center gap-1 cursor-pointer text-[11px] ${
+                            themeMode === 'light'
+                              ? 'bg-white hover:bg-[#F1F5F9] text-[#0F172A] border-[#CBD5E1]'
+                              : 'bg-[#25252E] hover:bg-[#30303C] text-white border-[#383846]'
+                          }`}
                         >
                           <Volume2 className="w-3.5 h-3.5 text-[#00CAE0] shrink-0" />
                           <span className="truncate">Tách tiếng</span>
@@ -11373,7 +11508,9 @@ export default function App() {
                       </div>
 
                       {localSfxPack.length > 0 && (
-                        <div className="space-y-1.5 p-2 rounded-lg bg-[#161922] border border-[#00CAE0]/30">
+                        <div className={`space-y-1.5 p-2 rounded-lg border border-[#00CAE0]/30 ${
+                          themeMode === 'light' ? 'bg-white' : 'bg-[#161922]'
+                        }`}>
                           <div className="flex items-center justify-between">
                             <span className="font-semibold text-[#00CAE0] text-[11px]">
                               Kho SFX Từ Máy ({localSfxPack.length} tệp thật)
@@ -11381,7 +11518,11 @@ export default function App() {
                             <button
                               type="button"
                               onClick={() => webAudioEngine.stopSfxPreview()}
-                              className="text-[10px] text-[#9CA3AF] hover:text-white cursor-pointer"
+                              className={`text-[10px] cursor-pointer ${
+                                themeMode === 'light'
+                                  ? 'text-[#64748B] hover:text-[#0F172A]'
+                                  : 'text-[#9CA3AF] hover:text-white'
+                              }`}
                             >
                               Dừng phát
                             </button>
@@ -11396,17 +11537,29 @@ export default function App() {
                               .map((item) => (
                                 <div
                                   key={item.id}
-                                  className="p-1.5 rounded bg-[#22222A] border border-[#30303C] flex items-center justify-between gap-2"
+                                  className={`p-1.5 rounded border flex items-center justify-between gap-2 ${
+                                    themeMode === 'light'
+                                      ? 'bg-[#F8FAFC] border-[#E2E8F0]'
+                                      : 'bg-[#22222A] border-[#30303C]'
+                                  }`}
                                 >
                                   <div className="min-w-0">
-                                    <div className="font-medium text-white truncate text-[11px]">{item.label}</div>
-                                    <div className="text-[9.5px] text-[#9CA3AF] truncate">{item.category}</div>
+                                    <div className={`font-medium truncate text-[11px] ${
+                                      themeMode === 'light' ? 'text-[#0F172A]' : 'text-white'
+                                    }`}>{item.label}</div>
+                                    <div className={`text-[9.5px] truncate ${
+                                      themeMode === 'light' ? 'text-[#64748B]' : 'text-[#9CA3AF]'
+                                    }`}>{item.category}</div>
                                   </div>
                                   <div className="flex items-center gap-1 shrink-0">
                                     <button
                                       type="button"
                                       onClick={() => webAudioEngine.playSfx(item.id, 0.9, item.url)}
-                                      className="px-2 py-0.5 text-[10px] bg-[#2E2E3A] hover:bg-[#3A3A48] text-white rounded cursor-pointer"
+                                      className={`px-2 py-0.5 text-[10px] rounded cursor-pointer ${
+                                        themeMode === 'light'
+                                          ? 'bg-white border border-[#CBD5E1] hover:bg-[#F1F5F9] text-[#0F172A]'
+                                          : 'bg-[#2E2E3A] hover:bg-[#3A3A48] text-white'
+                                      }`}
                                     >
                                       Nghe
                                     </button>
@@ -11429,7 +11582,7 @@ export default function App() {
                       {subCategoryFilter === 'extract' ? (
                         <div className="space-y-2">
                           <div className="flex items-center justify-between">
-                            <span className="font-semibold text-white">
+                            <span className={`font-semibold ${themeMode === 'light' ? 'text-[#0F172A]' : 'text-white'}`}>
                               Âm thanh trên Timeline &amp; Đã trích xuất (
                               {clips.filter((c) => c.trackIndex === 1).length})
                             </span>
@@ -11459,18 +11612,24 @@ export default function App() {
                                   setSelectedClipIds([aud.id]);
                                   setPlayheadSec(aud.startTime);
                                 }}
-                                className="p-2 rounded bg-[#22222A] border border-[#30303C] hover:border-[#00CAE0] flex items-center justify-between gap-2 cursor-pointer"
+                                className={`p-2 rounded border hover:border-[#00CAE0] flex items-center justify-between gap-2 cursor-pointer ${
+                                  themeMode === 'light'
+                                    ? 'bg-white border-[#E2E8F0]'
+                                    : 'bg-[#22222A] border-[#30303C]'
+                                }`}
                               >
                                 <div className="min-w-0">
-                                  <div className="font-medium text-white truncate">
+                                  <div className={`font-medium truncate ${themeMode === 'light' ? 'text-[#0F172A]' : 'text-white'}`}>
                                     ♫ {aud.name}
                                   </div>
-                                  <div className="text-[10px] text-[#9CA3AF]">
+                                  <div className={`text-[10px] ${themeMode === 'light' ? 'text-[#64748B]' : 'text-[#9CA3AF]'}`}>
                                     Bắt đầu: {aud.startTime.toFixed(1)}s · Thời lượng:{' '}
                                     {aud.duration.toFixed(1)}s · Âm lượng: {aud.volume}%
                                   </div>
                                 </div>
-                                <span className="px-2 py-0.5 text-[10px] font-mono bg-[#26272E] text-[#00CAE0] rounded">
+                                <span className={`px-2 py-0.5 text-[10px] font-mono rounded ${
+                                  themeMode === 'light' ? 'bg-[#ECFEFF] text-[#0F766E]' : 'bg-[#26272E] text-[#00CAE0]'
+                                }`}>
                                   Track 1
                                 </span>
                               </div>
@@ -11488,7 +11647,7 @@ export default function App() {
                             return (
                               <>
                           <div className="flex items-center justify-between pt-1">
-                            <span className="font-semibold text-white">
+                            <span className={`font-semibold ${themeMode === 'light' ? 'text-[#0F172A]' : 'text-white'}`}>
                               {subCategoryFilter === 'bgm'
                                 ? `Nhạc Nền BGM (MP3 Thật · ${filteredAudioItems.length})`
                                 : subCategoryFilter === 'sfx'
@@ -11512,7 +11671,11 @@ export default function App() {
                             </button>
                           </div>
                           {filteredAudioItems.length === 0 ? (
-                            <div className="p-4 rounded bg-[#1D1E26] border border-[#2C2E3C] text-center space-y-2 text-[11px] text-[#9CA3AF]">
+                            <div className={`p-4 rounded border text-center space-y-2 text-[11px] ${
+                              themeMode === 'light'
+                                ? 'bg-white border-[#CBD5E1] text-[#475569]'
+                                : 'bg-[#1D1E26] border-[#2C2E3C] text-[#9CA3AF]'
+                            }`}>
                               <div>Chưa có file nhạc nền MP3 thật nào trong danh mục này.</div>
                               <div className="flex items-center justify-center gap-2">
                                 <button
@@ -11572,23 +11735,31 @@ export default function App() {
                                   className={`p-2 rounded flex items-center justify-between gap-2 cursor-grab active:cursor-grabbing transition-all ${
                                     isSfxSelected
                                       ? 'bg-[#00CAE0]/15 border-2 border-[#00CAE0] shadow-sm'
-                                      : 'bg-[#22222A] hover:border-[#00CAE0] border border-[#30303C]'
+                                      : themeMode === 'light'
+                                        ? 'bg-white hover:border-[#00CAE0] border border-[#E2E8F0]'
+                                        : 'bg-[#22222A] hover:border-[#00CAE0] border border-[#30303C]'
                                   }`}
                                 >
                                   <div className="min-w-0">
-                                    <div className="font-medium text-white leading-snug flex items-center gap-1.5 flex-wrap">
+                                    <div className={`font-medium leading-snug flex items-center gap-1.5 flex-wrap ${
+                                      themeMode === 'light' ? 'text-[#0F172A]' : 'text-white'
+                                    }`}>
                                       <span>{isSfxSelected ? `✓ ${sfx.label}` : sfx.label}</span>
                                       {sfx.isRealAudio ? (
-                                        <span className="px-1 py-0.2 rounded bg-emerald-500/20 text-emerald-300 text-[9px] font-mono">
+                                        <span className={`px-1 py-0.2 rounded text-[9px] font-mono ${
+                                          themeMode === 'light' ? 'bg-emerald-100 text-emerald-700' : 'bg-emerald-500/20 text-emerald-300'
+                                        }`}>
                                           HD MP3
                                         </span>
                                       ) : (
-                                        <span className="px-1 py-0.2 rounded bg-amber-500/20 text-amber-300 text-[9px] font-mono">
+                                        <span className={`px-1 py-0.2 rounded text-[9px] font-mono ${
+                                          themeMode === 'light' ? 'bg-amber-100 text-amber-800' : 'bg-amber-500/20 text-amber-300'
+                                        }`}>
                                           Synth
                                         </span>
                                       )}
                                     </div>
-                                    <div className="text-[10px] text-[#9CA3AF]">
+                                    <div className={`text-[10px] ${themeMode === 'light' ? 'text-[#64748B]' : 'text-[#9CA3AF]'}`}>
                                       {sfx.category} · {sfx.durationSec}s
                                       {sfx.peakOffsetSec ? ` · Peak ${sfx.peakOffsetSec}s` : ''} · Kéo thả vào Track ♫
                                     </div>
@@ -11600,7 +11771,11 @@ export default function App() {
                                         e.stopPropagation();
                                         webAudioEngine.playSfx(sfx.id, 0.85, sfx.mediaUrl);
                                       }}
-                                      className="px-2 py-1 text-[10px] bg-[#2E2E3A] hover:bg-[#3A3A48] text-white rounded cursor-pointer"
+                                      className={`px-2 py-1 text-[10px] rounded cursor-pointer ${
+                                        themeMode === 'light'
+                                          ? 'bg-[#F8FAFC] border border-[#CBD5E1] hover:bg-[#F1F5F9] text-[#0F172A]'
+                                          : 'bg-[#2E2E3A] hover:bg-[#3A3A48] text-white'
+                                      }`}
                                     >
                                       Nghe thử
                                     </button>
@@ -11762,7 +11937,11 @@ export default function App() {
                         return (
                           <div
                             data-no-marquee="true"
-                            className="p-2.5 rounded-lg bg-[#1A1B23] border border-[#2D303D] space-y-2.5"
+                            className={`p-2.5 rounded-lg border space-y-2.5 ${
+                              themeMode === 'light'
+                                ? 'bg-[#F8FAFC] border-[#CBD5E1]'
+                                : 'bg-[#1A1B23] border-[#2D303D]'
+                            }`}
                           >
                             <div className="flex items-center justify-between">
                               <span className="text-[11px] font-bold text-[#00CAE0]">
@@ -11779,7 +11958,11 @@ export default function App() {
                                 aria-label="Chọn phông chữ nhanh"
                                 value={activeTextClip?.fontFamily || STUDIO_FONT_CATALOG[0].cssFamily}
                                 onChange={(e) => applyOrCreateTextPatch({ fontFamily: e.target.value })}
-                                className="flex-1 min-w-0 bg-[#111218] border border-[#303341] rounded px-2 py-1 text-[11px] text-white cursor-pointer"
+                                className={`flex-1 min-w-0 border rounded px-2 py-1 text-[11px] cursor-pointer ${
+                                  themeMode === 'light'
+                                    ? 'bg-white border-[#CBD5E1] text-[#0F172A]'
+                                    : 'bg-[#111218] border-[#303341] text-white'
+                                }`}
                               >
                                 {STUDIO_FONT_CATALOG.map((f) => (
                                   <option key={f.id} value={f.cssFamily}>
@@ -11797,6 +11980,8 @@ export default function App() {
                                 className={`px-2 py-1 rounded border text-[11px] font-bold cursor-pointer ${
                                   (activeTextClip ? activeTextClip.textBold !== false : true)
                                     ? 'bg-[#00CAE0]/20 border-[#00CAE0] text-[#00CAE0]'
+                                    : themeMode === 'light'
+                                    ? 'bg-white border-[#CBD5E1] text-[#475569]'
                                     : 'bg-[#111218] border-[#303341] text-[#A1A1AA]'
                                 }`}
                                 title="In đậm (Bold)"
@@ -11813,6 +11998,8 @@ export default function App() {
                                 className={`px-2 py-1 rounded border text-[11px] italic font-serif cursor-pointer ${
                                   activeTextClip?.textItalic
                                     ? 'bg-[#00CAE0]/20 border-[#00CAE0] text-[#00CAE0]'
+                                    : themeMode === 'light'
+                                    ? 'bg-white border-[#CBD5E1] text-[#475569]'
                                     : 'bg-[#111218] border-[#303341] text-[#A1A1AA]'
                                 }`}
                                 title="In nghiêng (Italic)"
@@ -11829,6 +12016,8 @@ export default function App() {
                                 className={`px-2 py-1 rounded border text-[10px] font-semibold cursor-pointer ${
                                   activeTextClip?.textShadow
                                     ? 'bg-[#00CAE0]/20 border-[#00CAE0] text-[#00CAE0]'
+                                    : themeMode === 'light'
+                                    ? 'bg-white border-[#CBD5E1] text-[#475569]'
                                     : 'bg-[#111218] border-[#303341] text-[#A1A1AA]'
                                 }`}
                                 title="Đổ bóng chữ"
@@ -12055,7 +12244,11 @@ export default function App() {
                       {/* Text-to-Audio (Chuyển văn bản thành giọng nói) */}
                       <div
                         data-no-marquee="true"
-                        className="p-2.5 bg-[#22222A] border border-[#32323E] rounded space-y-2"
+                        className={`p-2.5 border rounded space-y-2 ${
+                          themeMode === 'light'
+                            ? 'bg-[#F8FAFC] border-[#CBD5E1]'
+                            : 'bg-[#22222A] border-[#32323E]'
+                        }`}
                       >
                         <div className="flex items-center justify-between">
                           <span className="font-semibold text-[#00CAE0]">
@@ -12069,6 +12262,8 @@ export default function App() {
                             className={`py-1 px-2 rounded border font-semibold cursor-pointer ${
                               ttsSourceTrack === 'primary'
                                 ? 'bg-[#00CAE0]/20 border-[#00CAE0] text-[#00CAE0]'
+                                : themeMode === 'light'
+                                ? 'bg-white border-[#CBD5E1] text-[#475569]'
                                 : 'bg-[#141418] border-[#32323C] text-[#A1A1AA]'
                             }`}
                           >
@@ -12080,6 +12275,8 @@ export default function App() {
                             className={`py-1 px-2 rounded border font-semibold cursor-pointer ${
                               ttsSourceTrack === 'bilingual'
                                 ? 'bg-[#00CAE0]/20 border-[#00CAE0] text-[#00CAE0]'
+                                : themeMode === 'light'
+                                ? 'bg-white border-[#CBD5E1] text-[#475569]'
                                 : 'bg-[#141418] border-[#32323C] text-[#A1A1AA]'
                             }`}
                           >
@@ -12090,7 +12287,11 @@ export default function App() {
                           <select
                             value={ttsLang}
                             onChange={(e) => setTtsLang(e.target.value)}
-                            className="px-2 py-1 bg-[#141418] border border-[#32323C] rounded text-white outline-none"
+                            className={`px-2 py-1 border rounded outline-none ${
+                              themeMode === 'light'
+                                ? 'bg-white border-[#CBD5E1] text-[#0F172A]'
+                                : 'bg-[#141418] border-[#32323C] text-white'
+                            }`}
                           >
                             {WHISPER_243_LANGUAGES.filter((l) => l.code !== 'auto').map((l) => (
                               <option key={`pc-tts-l-${l.code}`} value={l.code}>
@@ -12106,7 +12307,11 @@ export default function App() {
                               const firstMatch = TTS_VOICE_PRESETS.find((p) => g === 'all' || p.gender === g);
                               if (firstMatch) setTtsPresetId(firstMatch.id);
                             }}
-                            className="px-2 py-1 bg-[#141418] border border-[#32323C] rounded text-white outline-none"
+                            className={`px-2 py-1 border rounded outline-none ${
+                              themeMode === 'light'
+                                ? 'bg-white border-[#CBD5E1] text-[#0F172A]'
+                                : 'bg-[#141418] border-[#32323C] text-white'
+                            }`}
                           >
                             <option value="all">Tất cả giới tính</option>
                             <option value="female">Giọng Nữ</option>
@@ -12116,7 +12321,11 @@ export default function App() {
                         <select
                           value={ttsPresetId}
                           onChange={(e) => setTtsPresetId(e.target.value)}
-                          className="w-full px-2 py-1 bg-[#141418] border border-[#32323C] rounded text-white text-[11px] outline-none"
+                          className={`w-full px-2 py-1 border rounded text-[11px] outline-none ${
+                            themeMode === 'light'
+                              ? 'bg-white border-[#CBD5E1] text-[#0F172A]'
+                              : 'bg-[#141418] border-[#32323C] text-white'
+                          }`}
                         >
                           {TTS_VOICE_PRESETS.filter((p) => ttsGender === 'all' || p.gender === ttsGender).map((p) => (
                             <option key={`pc-vp-${p.id}`} value={p.id}>
@@ -12128,7 +12337,11 @@ export default function App() {
                           aria-label="Chế độ khớp tốc độ giọng đọc"
                           value={ttsSyncMode}
                           onChange={(e) => setTtsSyncMode(e.target.value as DubbingSyncMode)}
-                          className="w-full px-2 py-1 bg-[#141418] border border-[#32323C] rounded text-white text-[11px] outline-none"
+                          className={`w-full px-2 py-1 border rounded text-[11px] outline-none ${
+                            themeMode === 'light'
+                              ? 'bg-white border-[#CBD5E1] text-[#0F172A]'
+                              : 'bg-[#141418] border-[#32323C] text-white'
+                          }`}
                         >
                           <option value="fit">Khớp theo chữ & Không chồng câu (Tự chỉnh tốc độ)</option>
                           <option value="natural">Tốc độ gốc (1.0x)</option>
@@ -12149,7 +12362,11 @@ export default function App() {
                           <button
                             type="button"
                             onClick={handleStopBatchTts}
-                            className="py-1.5 bg-[#141418] hover:bg-[#2A2B34] text-white border border-[#32323C] font-semibold rounded cursor-pointer"
+                            className={`py-1.5 border font-semibold rounded cursor-pointer ${
+                              themeMode === 'light'
+                                ? 'bg-white hover:bg-[#F1F5F9] text-[#0F172A] border-[#CBD5E1]'
+                                : 'bg-[#141418] hover:bg-[#2A2B34] text-white border-[#32323C]'
+                            }`}
                           >
                             Dừng
                           </button>
@@ -12349,11 +12566,13 @@ export default function App() {
                               key={pill.id}
                               type="button"
                               onClick={() => setSubCategoryFilter(pill.id)}
-                              className={`flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-medium transition-colors cursor-pointer ${
+                              className={`py-0.5 text-[10px] font-semibold rounded border cursor-pointer ${
                                 subCategoryFilter === pill.id
-                                  ? 'bg-[#00CAE0] text-[#071013] font-bold'
-                                  : 'bg-[#22222A] text-[#A1A1AA] hover:text-white border border-[#30303C]'
-                              }`}
+                                  ? 'bg-[#00CAE0] text-[#071013] font-bold border-[#00CAE0]'
+                                  : themeMode === 'light'
+                                    ? 'bg-white text-[#475569] hover:text-[#0F172A] border-[#CBD5E1]'
+                                    : 'bg-[#22222A] text-[#A1A1AA] hover:text-white border border-[#30303C]'
+                              } flex items-center gap-1 px-2`}
                             >
                               {pill.flagUrl && (
                                 <img
@@ -17207,6 +17426,42 @@ export default function App() {
             </div>
           </div>
 
+          {/* DESKTOP HORIZONTAL WORKSPACE SPLITTER (Upper Zones 1-3 vs Lower Timeline) */}
+          <div
+            role="separator"
+            aria-orientation="horizontal"
+            aria-label={
+              language === 'en'
+                ? 'Resize Timeline panel height (double-click to reset)'
+                : 'Kéo để chỉnh chiều cao Timeline (nhấp đúp đặt lại)'
+            }
+            title={
+              language === 'en'
+                ? 'Drag to resize Timeline height • Double-click to reset (60/40)'
+                : 'Kéo lên/xuống chỉnh chiều cao Timeline • Nhấp đúp để đặt lại (60/40)'
+            }
+            onMouseDown={handleStartWorkspaceSplitDrag}
+            onDoubleClick={() => {
+              setWorkspaceTopPct(60);
+              try {
+                window.localStorage?.removeItem('tdocut_workspace_top_pct');
+              } catch {
+                // Ignore storage error
+              }
+            }}
+            className={`hidden md:flex h-1.5 shrink-0 cursor-row-resize items-center justify-center group transition-colors ${
+              themeMode === 'light' ? 'hover:bg-[#00CAE0]/20' : 'hover:bg-[#00CAE0]/25'
+            }`}
+          >
+            <div
+              className={`w-14 h-0.5 rounded-full transition-colors ${
+                themeMode === 'light'
+                  ? 'bg-[#CBD5E1] group-hover:bg-[#00CAE0]'
+                  : 'bg-[#2E303B] group-hover:bg-[#00CAE0]'
+              }`}
+            />
+          </div>
+
           {/* LOWER HALF: ZONE 4 (CAPCUT PC MULTI-TRACK TIMELINE) */}
           <div
             data-zone-focus={activeZoneFocus === 'timeline' ? 'active' : 'inactive'}
@@ -17217,7 +17472,7 @@ export default function App() {
                 exitSourcePreview();
               }
             }}
-            className="flex-1 md:flex-[40] min-h-0 overflow-hidden"
+            className="flex-1 tdocut-split-bottom min-h-0 overflow-hidden"
           >
             <MultiTrackTimeline
               clips={effectiveTimelineClips}
@@ -18053,6 +18308,7 @@ export default function App() {
       {/* Interactive Frame Crop Modal fallback */}
       <CapCutCropModal
         clip={cropModalClip}
+        themeMode={themeMode}
         onClose={() => setCropModalClipId(null)}
         onConfirm={(cropData) => {
           if (!cropModalClipId) return;

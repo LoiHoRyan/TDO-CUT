@@ -819,6 +819,33 @@ html.light .modal-container,
   color: #0F172A !important;
 }
 
+/* Numeric stepper inputs & nested dark panels in Light Mode */
+html.light .tdo-numeric-stepper,
+[data-theme="light"] .tdo-numeric-stepper {
+  background-color: #FFFFFF !important;
+  border-color: #CBD5E1 !important;
+  color: #0F172A !important;
+}
+html.light .tdo-numeric-stepper input,
+[data-theme="light"] .tdo-numeric-stepper input {
+  background-color: transparent !important;
+  color: #0F172A !important;
+}
+html.light .bg-\[\#161922\]:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
+[data-theme="light"] .bg-\[\#161922\]:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
+html.light .bg-\[\#1D1E26\]:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
+[data-theme="light"] .bg-\[\#1D1E26\]:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
+html.light .bg-\[\#25252E\]:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
+[data-theme="light"] .bg-\[\#25252E\]:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
+html.light .bg-\[\#25262C\]:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
+[data-theme="light"] .bg-\[\#25262C\]:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
+html.light .bg-\[\#2E2E3A\]:not([data-keep-dark="true"]):not([data-keep-dark="true"] *),
+[data-theme="light"] .bg-\[\#2E2E3A\]:not([data-keep-dark="true"]):not([data-keep-dark="true"] *) {
+  background-color: #FFFFFF !important;
+  border-color: #CBD5E1 !important;
+  color: #0F172A !important;
+}
+
 /* Eliminate flashing square focus outlines on pointer clicks while preserving accessible keyboard :focus-visible ring */
 button:focus:not(:focus-visible),
 [role="button"]:focus:not(:focus-visible),
@@ -843,6 +870,15 @@ summary:focus-visible,
 a:focus-visible {
   outline: 2px solid #00CAE0 !important;
   outline-offset: 1px !important;
+}
+
+@media (min-width: 768px) {
+  .tdocut-split-top {
+    flex: var(--tdocut-top-pct, 60) 1 0%;
+  }
+  .tdocut-split-bottom {
+    flex: var(--tdocut-bottom-pct, 40) 1 0%;
+  }
 }
 
 

@@ -75,6 +75,55 @@ export const TDO_MCP_TOOLS: McpToolDefinition[] = [
     },
   },
   {
+    name: 'split_equal_parts',
+    description: 'Split a clip or entire Track 0 span cleanly into N equal segments in one call.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        clips: { type: 'array' },
+        parts: { type: 'number' },
+        clipId: { type: 'string' },
+        trackIndex: { type: 'number' },
+      },
+      required: ['clips', 'parts'],
+    },
+  },
+  {
+    name: 'apply_transitions_batch',
+    description: 'Apply random or preset transitions across cut boundaries on a track in one call.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        clips: { type: 'array' },
+        mode: { type: 'string' },
+        transitionType: { type: 'string' },
+        durationSec: { type: 'number' },
+        trackIndex: { type: 'number' },
+        clipIds: { type: 'array' },
+        includeFirst: { type: 'boolean' },
+      },
+      required: ['clips'],
+    },
+  },
+  {
+    name: 'add_audio_batch',
+    description: 'Insert N playable SFX or background audio clips onto Track 1 at cuts or evenly.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        clips: { type: 'array' },
+        count: { type: 'number' },
+        category: { type: 'string' },
+        placement: { type: 'string' },
+        queries: { type: 'array' },
+        startTime: { type: 'number' },
+        duration: { type: 'number' },
+        volume: { type: 'number' },
+      },
+      required: ['clips', 'count'],
+    },
+  },
+  {
     name: 'trim_clip',
     description: 'Trim clip startTime, duration, or sourceIn offset.',
     inputSchema: {

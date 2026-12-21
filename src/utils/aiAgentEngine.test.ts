@@ -1199,3 +1199,116 @@ test('extractCaptionOptionsFromPrompt and AI MCP project_action preserve bilingu
     globalThis.fetch = origFetch;
   }
 });
+
+test('composable batch tools split_equal_parts, apply_transitions_batch, and add_audio_batch execute 10-part + transitions + 10 SFX cleanly', () => {
+  const base = [
+    createDefaultClip({
+      id: 'v_28',
+      name: 'Sample28s.mp4',
+      trackIndex: 0,
+      startTime: 0,
+      duration: 28.5,
+      sourceDuration: 28.5,
+    }),
+  ];
+
+  const plan = executeAgentToolPlan(
+    base,
+    [],
+    [
+      { tool: 'split_equal_parts', args: { parts: 10, trackIndex: 0 } },
+      { tool: 'apply_transitions_batch', args: { mode: 'random', durationSec: 0.5, trackIndex: 0 } },
+      { tool: 'add_audio_batch', args: { count: 10, category: 'sfx', placement: 'at_cuts' } },
+    ],
+    'Đã cắt 10 đoạn, gắn chuyển tiếp ngẫu nhiên và thêm 10 âm thanh.',
+    'MCP Batch'
+  );
+
+  const vClips = plan.proposedClips.filter((c) => c.trackIndex === 0);
+  const aClips = plan.proposedClips.filter((c) => c.trackIndex === 1);
+  assert.equal(vClips.length, 10);
+  assert.equal(aClips.length, 10);
+  const transitionedCount = vClips.filter((c) => c.transitionType && c.transitionType !== 'none').length;
+  assert.equal(transitionedCount, 9);
+  assert.equal(vClips.some((c) => c.filterPreset === 'vivid'), false);
+});
+
+test('runAiDirectorAgent MCP loop rejects unsolicited set_adjustments(vivid) and reconciles fabricated replies honestly', async () => {
+  const base = [
+    createDefaultClip({
+      id: 'v_src',
+      name: 'Dinner.mp4',
+      trackIndex: 0,
+      startTime: 0,
+      duration: 28.5,
+      sourceDuration: 28.5,
+    }),
+  ];
+
+  const origFetch = globalThis.fetch;
+  let turn = 0;
+  let sawRejectionFeedback = false;
+  globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+    turn++;
+    const body = JSON.parse(String(init?.body || '{}'));
+    if (turn === 1) {
+      // Turn 1: model mistakenly emits vivid filter + partial single split
+      return new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              content: {
+                role: 'model',
+                parts: [
+                  { functionCall: { name: 'split_clip', args: { timeSec: 7.25 } } },
+                  { functionCall: { name: 'set_adjustments', args: { filterPreset: 'vivid' } } },
+                ],
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (turn === 2) {
+      // Verify Turn 1 sent ok: false rejection for unsolicited set_adjustments
+      const contentsStr = JSON.stringify(body.contents || []);
+      sawRejectionFeedback = contentsStr.includes('Rejected set_adjustments');
+      // Model corrects using composable batch tools, or returns a fabricated summary
+      return new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              content: {
+                role: 'model',
+                parts: [
+                  {
+                    text: 'Đã chia video thành 10 đoạn bằng nhau, áp dụng hiệu ứng chuyển tiếp và thêm 10 đoạn âm thanh ngẫu nhiên vào timeline.',
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    return new Response('{}', { status: 500 });
+  }) as typeof fetch;
+
+  try {
+    const res = await runAiDirectorAgent(
+      'cắt ra làm 10 đoạn bằng nhau sau đó cho hiệu ứng chuyển tiếp ngẫu nhiên và cho thêm 10 âm thanh ngẫu nhiên trong timeline',
+      base,
+      [],
+      { activeProvider: 'gemini', keys: { gemini: 'AQ.TestMcpKey' }, models: { gemini: 'gemini-3.1-flash-lite' } },
+      0
+    );
+    assert.equal(sawRejectionFeedback, true);
+    assert.equal(res.proposedClips.some((c) => c.filterPreset === 'vivid'), false);
+    assert.ok(!res.replyText.includes('Đã chia video thành 10 đoạn'), 'Must never leave fabricated count unchallenged');
+    assert.ok(res.replyText.includes('2 đoạn'), `Expected honest count (2 đoạn), got: ${res.replyText}`);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});

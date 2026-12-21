@@ -486,6 +486,7 @@ export function maskApiKey(key?: string): string {
 
 export type TimelineToolName =
   | 'split_clip'
+  | 'split_equal_parts'
   | 'trim_clip'
   | 'delete_clips'
   | 'delete_time_range'
@@ -496,7 +497,9 @@ export type TimelineToolName =
   | 'update_text'
   | 'add_sticker'
   | 'add_audio'
+  | 'add_audio_batch'
   | 'add_effect'
+  | 'apply_transitions_batch'
   | 'add_keyframe'
   | 'add_motif'
   | 'set_audio'
@@ -508,6 +511,25 @@ export type TimelineToolName =
   | 'set_background_removal'
   | 'project_action'
   | 'add_tack';
+
+export const RANDOM_TRANSITION_POOL: TransitionPresetType[] = [
+  'cross_dissolve',
+  'light_flash',
+  'glitch_transition',
+  'zoom_in',
+  'slide_left',
+  'spin',
+  'whip_pan',
+  'roll_shutter',
+  'pull_out',
+  'wipe_split',
+  'clock_sweep',
+  'push_up',
+  'film_burn',
+  'rgb_split',
+  'blur',
+  'black_fade',
+];
 
 export interface AiCaptionRequestOptions {
   bilingual?: boolean;
@@ -810,8 +832,310 @@ export function executeTimelineToolCall(
   clips: TimelineClip[],
   tacks: TimelineTack[],
   call: TimelineToolCall
-): { clips: TimelineClip[]; tacks: TimelineTack[]; log: string } {
+): { clips: TimelineClip[]; tacks: TimelineTack[]; log: string; ok?: boolean } {
   const args = call.args || {};
+
+  if (call.tool === 'split_equal_parts') {
+    const requestedParts = Math.max(2, Math.min(50, Math.round(Number(args.parts ?? 2))));
+    const targetTrack = typeof args.trackIndex === 'number' ? Number(args.trackIndex) : 0;
+    const requestedClipId = args.clipId ? String(args.clipId).trim() : '';
+    const minSeg = 0.08;
+
+    let working = clips.map((c) => ({ ...c }));
+    let totalCuts = 0;
+
+    if (requestedClipId) {
+      const targetClip = resolveTargetClip(working, requestedClipId, undefined, targetTrack);
+      if (!targetClip || targetClip.duration < minSeg * 2) {
+        return {
+          clips,
+          tacks,
+          ok: false,
+          log: 'split_equal_parts skipped (clip not found or too short)',
+        };
+      }
+      const spanStart = targetClip.startTime;
+      const spanDur = targetClip.duration;
+      const maxFeasibleParts = Math.max(2, Math.min(requestedParts, Math.floor(spanDur / minSeg)));
+      for (let i = 1; i < maxFeasibleParts; i++) {
+        const t = Number((spanStart + (spanDur * i) / maxFeasibleParts).toFixed(2));
+        const host = working.find(
+          (c) =>
+            !c.disabled &&
+            c.trackIndex === targetClip.trackIndex &&
+            t > c.startTime + minSeg &&
+            t < c.startTime + c.duration - minSeg
+        );
+        if (host) {
+          const splitRes = splitClipAtPlayhead(working, t, host.id);
+          if (splitRes.splitCount > 0) {
+            working = splitRes.clips;
+            totalCuts += splitRes.splitCount;
+          }
+        }
+      }
+      const resultingCount = working.filter(
+        (c) =>
+          !c.disabled &&
+          c.trackIndex === targetClip.trackIndex &&
+          c.startTime >= spanStart - 0.02 &&
+          c.startTime + c.duration <= spanStart + spanDur + 0.02
+      ).length;
+      return {
+        clips: working,
+        tacks,
+        ok: totalCuts > 0,
+        log: `split_equal_parts -> ${resultingCount} đoạn (${(spanDur / Math.max(1, resultingCount)).toFixed(2)}s/đoạn)`,
+      };
+    }
+
+    const trackClips = working
+      .filter((c) => !c.disabled && c.trackIndex === targetTrack)
+      .sort((a, b) => a.startTime - b.startTime);
+    if (trackClips.length === 0) {
+      return {
+        clips,
+        tacks,
+        ok: false,
+        log: `split_equal_parts skipped (no clips on track ${targetTrack})`,
+      };
+    }
+    const spanStart = trackClips[0].startTime;
+    const lastClip = trackClips[trackClips.length - 1];
+    const spanEnd = lastClip.startTime + lastClip.duration;
+    const spanDur = Math.max(0, spanEnd - spanStart);
+    if (spanDur < minSeg * 2) {
+      return { clips, tacks, ok: false, log: 'split_equal_parts skipped (timeline too short)' };
+    }
+
+    const maxFeasibleParts = Math.max(2, Math.min(requestedParts, Math.floor(spanDur / minSeg)));
+    for (let i = 1; i < maxFeasibleParts; i++) {
+      const t = Number((spanStart + (spanDur * i) / maxFeasibleParts).toFixed(2));
+      const host = working.find(
+        (c) =>
+          !c.disabled &&
+          c.trackIndex === targetTrack &&
+          t > c.startTime + minSeg &&
+          t < c.startTime + c.duration - minSeg
+      );
+      if (host) {
+        const splitRes = splitClipAtPlayhead(working, t, host.id);
+        if (splitRes.splitCount > 0) {
+          working = splitRes.clips;
+          totalCuts += splitRes.splitCount;
+        }
+      }
+    }
+
+    // If some equal cut points landed on pre-existing clip seams, subdivide longest segments until desired segment count is reached
+    let currentOnTrack = working
+      .filter((c) => !c.disabled && c.trackIndex === targetTrack)
+      .sort((a, b) => a.startTime - b.startTime);
+    let safety = 0;
+    while (currentOnTrack.length < maxFeasibleParts && safety < maxFeasibleParts) {
+      safety++;
+      const longest = [...currentOnTrack].sort((a, b) => b.duration - a.duration)[0];
+      if (!longest || longest.duration < minSeg * 2.2) break;
+      const mid = Number((longest.startTime + longest.duration * 0.5).toFixed(2));
+      const splitRes = splitClipAtPlayhead(working, mid, longest.id);
+      if (splitRes.splitCount <= 0) break;
+      working = splitRes.clips;
+      totalCuts += splitRes.splitCount;
+      currentOnTrack = working
+        .filter((c) => !c.disabled && c.trackIndex === targetTrack)
+        .sort((a, b) => a.startTime - b.startTime);
+    }
+
+    return {
+      clips: working,
+      tacks,
+      ok: currentOnTrack.length >= maxFeasibleParts || totalCuts > 0,
+      log: `split_equal_parts -> ${currentOnTrack.length} đoạn trên Track ${targetTrack} (${(
+        spanDur / Math.max(1, currentOnTrack.length)
+      ).toFixed(2)}s/đoạn)`,
+    };
+  }
+
+  if (call.tool === 'apply_transitions_batch') {
+    const targetTrack = typeof args.trackIndex === 'number' ? Number(args.trackIndex) : 0;
+    const rawMode = String(args.mode || '').toLowerCase();
+    const rawPreset = String(args.transitionType || '').trim();
+    const isRandom = rawMode === 'random' || !rawPreset || rawPreset.toLowerCase() === 'random';
+    const durationSec = Number(
+      Math.max(0.1, Math.min(3.0, Number(args.durationSec ?? 0.5))).toFixed(2)
+    );
+    const trackClips = clips
+      .filter((c) => !c.disabled && c.trackIndex === targetTrack && c.subtitleText === undefined)
+      .sort((a, b) => a.startTime - b.startTime);
+
+    if (trackClips.length === 0) {
+      return { clips, tacks, ok: false, log: 'apply_transitions_batch skipped (no clips)' };
+    }
+
+    const explicitClipIdSet =
+      Array.isArray(args.clipIds) && args.clipIds.length > 0
+        ? new Set(args.clipIds.map(String))
+        : null;
+    const includeFirst = Boolean(args.includeFirst) || trackClips.length === 1;
+    const targetIds = new Set<string>();
+    trackClips.forEach((c, idx) => {
+      if (explicitClipIdSet) {
+        if (explicitClipIdSet.has(c.id)) targetIds.add(c.id);
+      } else if (idx > 0 || includeFirst) {
+        targetIds.add(c.id);
+      }
+    });
+
+    if (targetIds.size === 0) {
+      return { clips, tacks, ok: false, log: 'apply_transitions_batch skipped (no cut boundaries)' };
+    }
+
+    const shuffledPool = [...RANDOM_TRANSITION_POOL].sort(() => Math.random() - 0.5);
+    let pickSeq = 0;
+    const chosenSummary: string[] = [];
+    const next = clips.map((c) => {
+      if (!targetIds.has(c.id)) return c;
+      const chosenType: TransitionPresetType = isRandom
+        ? shuffledPool[pickSeq++ % shuffledPool.length]
+        : (rawPreset as TransitionPresetType);
+      if (chosenSummary.length < 4 && !chosenSummary.includes(chosenType)) {
+        chosenSummary.push(chosenType);
+      }
+      return {
+        ...c,
+        transitionType: chosenType,
+        transitionDuration: durationSec,
+      };
+    });
+
+    return {
+      clips: next,
+      tacks,
+      ok: true,
+      log: `apply_transitions_batch (${targetIds.size} đoạn: ${
+        isRandom ? `ngẫu nhiên [${chosenSummary.join(', ')}...]` : rawPreset
+      })`,
+    };
+  }
+
+  if (call.tool === 'add_audio_batch') {
+    const count = Math.max(1, Math.min(40, Math.round(Number(args.count ?? 1))));
+    const category = String(args.category || 'sfx').toLowerCase();
+    const queries = Array.isArray(args.queries)
+      ? args.queries.map((q) => String(q || '').trim()).filter(Boolean)
+      : [];
+
+    const mainTrack = clips
+      .filter((c) => !c.disabled && c.trackIndex === 0)
+      .sort((a, b) => a.startTime - b.startTime);
+    const totalDur = mainTrack.reduce((acc, c) => Math.max(acc, c.startTime + c.duration), 0);
+    const rawPlacement = String(args.placement || '').toLowerCase();
+    const placement =
+      rawPlacement ||
+      (mainTrack.length >= 2 && count >= mainTrack.length - 1 ? 'at_cuts' : 'even');
+
+    let pool = SFX_LIBRARY.filter((item) => {
+      if (category === 'bgm') return item.subCat === 'bgm' || item.id.startsWith('bgm_');
+      if (category === 'all' || category === 'random') return true;
+      return item.subCat !== 'bgm' && !item.id.startsWith('bgm_');
+    });
+    if (pool.length === 0) pool = [...SFX_LIBRARY];
+    const shuffledPool = [...pool].sort(() => Math.random() - 0.5);
+
+    const anchorTimes: number[] = [];
+    if (placement === 'sequential') {
+      let cursor = Math.max(0, Number(args.startTime ?? 0));
+      for (let i = 0; i < count; i++) {
+        anchorTimes.push(Number(cursor.toFixed(2)));
+        cursor += Math.max(0.5, Number(args.duration ?? 1.5));
+      }
+    } else if (placement === 'playhead') {
+      const base = Math.max(0, Number(args.startTime ?? 0));
+      for (let i = 0; i < count; i++) {
+        anchorTimes.push(Number((base + i * 1.2).toFixed(2)));
+      }
+    } else if (placement === 'at_cuts' && mainTrack.length >= 2) {
+      const cutStarts = mainTrack.map((c) => c.startTime);
+      for (let i = 0; i < count; i++) {
+        if (i < cutStarts.length) {
+          anchorTimes.push(Number(cutStarts[i].toFixed(2)));
+        } else {
+          const span = Math.max(2, totalDur || count * 1.5);
+          anchorTimes.push(Number(((span * i) / count).toFixed(2)));
+        }
+      }
+      anchorTimes.sort((a, b) => a - b);
+    } else {
+      const span = Math.max(count * 1.2, totalDur || count * 1.5);
+      for (let i = 0; i < count; i++) {
+        anchorTimes.push(Number(((span * i) / count).toFixed(2)));
+      }
+    }
+
+    const createdAudioClips: TimelineClip[] = [];
+    const chosenLabels: string[] = [];
+    const slotDurationCap =
+      totalDur > 0 && count > 1 ? Math.max(0.6, Math.min(2.5, totalDur / count - 0.05)) : undefined;
+
+    for (let i = 0; i < count; i++) {
+      const sfx =
+        queries[i]
+          ? findBestAudioSfxFromQuery(queries[i], undefined)
+          : shuffledPool[i % shuffledPool.length];
+      const isBgm = sfx.subCat === 'bgm' || sfx.id.startsWith('bgm_');
+      const rawDur =
+        typeof args.duration === 'number'
+          ? Math.max(0.3, args.duration)
+          : slotDurationCap && !isBgm
+            ? Math.min(sfx.durationSec || 1.5, slotDurationCap)
+            : sfx.durationSec || 2.0;
+      const duration = Number(Math.max(0.3, rawDur).toFixed(2));
+      let mediaUrl = sfx.assetUrl || '';
+      if (!mediaUrl && typeof window !== 'undefined') {
+        try {
+          mediaUrl = webAudioEngine.generateSfxWavBlobUrl(sfx.id);
+        } catch {
+          mediaUrl = '';
+        }
+      }
+      const startTime = anchorTimes[i] ?? 0;
+      if (chosenLabels.length < 4) chosenLabels.push(sfx.label);
+      createdAudioClips.push(
+        createDefaultClip({
+          id: `sfx-ai-${Date.now()}-${i}_${Math.random().toString(36).slice(2, 5)}`,
+          name: sfx.isRealAudio ? `${sfx.label}.mp3` : `SFX_${sfx.label}`,
+          filePath: mediaUrl || sfx.assetUrl || '',
+          mediaKind: 'audio',
+          trackIndex: 1,
+          startTime,
+          duration,
+          sourceDuration: Number((sfx.durationSec || duration).toFixed(2)),
+          volume:
+            typeof args.volume === 'number'
+              ? Math.max(0, Math.min(200, args.volume))
+              : isBgm
+                ? 55
+                : 95,
+          colorHex: sfx.isRealAudio ? '#0EA5E9' : '#0284C7',
+          ...(mediaUrl ? { mediaUrl } : {}),
+          sfxType: (['whoosh', 'beep', 'bassdrop', 'ding'].includes(sfx.id)
+            ? sfx.id
+            : undefined) as 'whoosh' | 'beep' | 'bassdrop' | 'ding' | undefined,
+          normalizeLoudness: true,
+          loudnessTargetLufs: SOUND_CUE_DEFAULTS.targetMasterLufs as -14,
+        })
+      );
+    }
+
+    return {
+      clips: [...clips, ...createdAudioClips],
+      tacks,
+      ok: createdAudioClips.length > 0,
+      log: `add_audio_batch (${createdAudioClips.length} âm thanh: ${chosenLabels.join(', ')}${
+        createdAudioClips.length > chosenLabels.length ? '...' : ''
+      })`,
+    };
+  }
 
   if (call.tool === 'split_clip') {
     const requestedClipId = args.clipId ? String(args.clipId) : '';
@@ -826,7 +1150,7 @@ export function executeTimelineToolCall(
       timeSec = Number((requestedClip.startTime + requestedClip.duration * 0.5).toFixed(2));
     }
     if (!Number.isFinite(timeSec) || timeSec <= 0) {
-      return { clips, tacks, log: `split_clip skipped (invalid time ${timeSec})` };
+      return { clips, tacks, ok: false, log: `split_clip skipped (invalid time ${timeSec})` };
     }
 
     const margin = 0.08;
@@ -853,6 +1177,7 @@ export function executeTimelineToolCall(
     return {
       clips: splitRes.clips || clips,
       tacks,
+      ok: splitRes.splitCount > 0,
       log: `split_clip @ ${timeSec.toFixed(2)}s (${splitRes.splitCount} cut)`,
     };
   }
@@ -1081,22 +1406,27 @@ export function executeTimelineToolCall(
 
   if (call.tool === 'add_effect') {
     const targetIds = resolveTargetClipIds(clips, args);
-    if (targetIds.size === 0) return { clips, tacks, log: 'add_effect skipped (no clip)' };
-    const next = clips.map((c) => {
+    if (targetIds.size === 0) return { clips, tacks, ok: false, log: 'add_effect skipped (no clip)' };
+    const rawTrans = String(args.transitionType || '').trim();
+    const wantsRandomTrans = rawTrans.toLowerCase() === 'random' || String(args.transitionMode || '').toLowerCase() === 'random';
+    const next = clips.map((c, idx) => {
       if (!targetIds.has(c.id)) return c;
+      const resolvedTrans = wantsRandomTrans
+        ? RANDOM_TRANSITION_POOL[idx % RANDOM_TRANSITION_POOL.length]
+        : (rawTrans as TransitionPresetType);
       return {
         ...c,
         ...(args.visualEffect ? { visualEffect: args.visualEffect as VisualEffectType } : {}),
         ...(args.filterPreset ? { filterPreset: args.filterPreset as FilterPresetType } : {}),
-        ...(args.transitionType
+        ...(rawTrans || wantsRandomTrans
           ? {
-              transitionType: args.transitionType as TransitionPresetType,
+              transitionType: resolvedTrans,
               transitionDuration: typeof args.transitionDuration === 'number' ? Math.max(0.1, Math.min(3, args.transitionDuration)) : 0.6,
             }
           : {}),
       };
     });
-    return { clips: next, tacks, log: `add_effect (${targetIds.size} clip)` };
+    return { clips: next, tacks, ok: true, log: `add_effect (${targetIds.size} clip)` };
   }
 
   if (call.tool === 'add_keyframe') {
@@ -1515,7 +1845,8 @@ function hasExplicitVideoColorCommand(prompt: string, isTextOverlay: boolean): b
     strongColorTerms ||
     lower.includes('màu sắc') ||
     lower.includes('chỉnh màu') ||
-    lower.includes('màu') ||
+    lower.includes('độ bão hòa') ||
+    lower.includes('bão hòa') ||
     lower.includes('chỉnh sáng') ||
     lower.includes('ánh sáng') ||
     lower.includes('độ sáng') ||
@@ -1524,11 +1855,95 @@ function hasExplicitVideoColorCommand(prompt: string, isTextOverlay: boolean): b
     lower.includes('làm nét') ||
     lower.includes('rõ nét') ||
     lower.includes('độ nét') ||
-    lower.includes('hiệu ứng') ||
-    lower.includes('chuyển tiếp') ||
-    lower.includes('zoom') ||
-    lower.includes('keyframe')
+    /(?:^|[\s,.;])(color\s*grade|saturation|brightness|contrast|sharpen|vignette|temperature|lut)(?=$|[\s,.;])/i.test(
+      lower
+    )
   );
+}
+
+function isToolCallPermittedForPrompt(
+  call: TimelineToolCall,
+  prompt: string
+): { allowed: boolean; reason?: string } {
+  if (call.tool === 'set_adjustments') {
+    const wantsText = isExplicitTextOverlayCommand(prompt);
+    if (!hasExplicitVideoColorCommand(prompt, wantsText)) {
+      return {
+        allowed: false,
+        reason:
+          'Rejected set_adjustments: user did not request color grading or filter presets. Use apply_transitions_batch/add_effect for transitions or visual effects.',
+      };
+    }
+  }
+  return { allowed: true };
+}
+
+function reconcileAgentReplyWithExecution(
+  rawReplyText: string,
+  baselineClips: TimelineClip[],
+  workingClips: TimelineClip[],
+  executedCalls: TimelineToolCall[],
+  executedLogs: string[],
+  modelLabel: string
+): string {
+  const beforeVideo = baselineClips.filter((c) => c.trackIndex === 0 && !c.disabled).length;
+  const afterVideo = workingClips.filter((c) => c.trackIndex === 0 && !c.disabled).length;
+  const beforeAudio = baselineClips.filter(
+    (c) => !c.disabled && (c.trackIndex === 1 || c.mediaKind === 'audio')
+  ).length;
+  const afterAudio = workingClips.filter(
+    (c) => !c.disabled && (c.trackIndex === 1 || c.mediaKind === 'audio')
+  ).length;
+  const addedAudioCount = Math.max(0, afterAudio - beforeAudio);
+  const transitionCount = workingClips.filter(
+    (c) => c.trackIndex === 0 && !c.disabled && c.transitionType && c.transitionType !== 'none'
+  ).length;
+
+  const cleanRaw = String(rawReplyText || '').trim();
+  const claimedPartsMatch = cleanRaw.match(/(?:chia|cắt|tách)[^.\n]{0,40}?(\d+)\s*(?:đoạn|phần)/i);
+  const claimedParts = claimedPartsMatch ? Number(claimedPartsMatch[1]) : 0;
+  const claimedAudioMatch = cleanRaw.match(/(?:thêm|chèn)[^.\n]{0,40}?(\d+)\s*(?:đoạn\s*)?(?:âm thanh|sfx|nhạc)/i);
+  const claimedAudio = claimedAudioMatch ? Number(claimedAudioMatch[1]) : 0;
+  const claimsAudioText = /(?:đã|hoàn tất)[^.\n]{0,50}(?:thêm|chèn)[^.\n]{0,30}(?:âm thanh|sfx|nhạc)/i.test(cleanRaw);
+
+  const hasMismatch =
+    (claimedParts >= 2 && afterVideo !== claimedParts) ||
+    (claimedAudio >= 1 && addedAudioCount !== claimedAudio) ||
+    (claimsAudioText && addedAudioCount === 0);
+
+  if (cleanRaw && !hasMismatch) {
+    return cleanRaw;
+  }
+
+  const summaryParts: string[] = [];
+  if (afterVideo !== beforeVideo) {
+    summaryParts.push(`chia Track chính thành ${afterVideo} đoạn`);
+  }
+  if (
+    executedCalls.some((c) => c.tool === 'apply_transitions_batch' || (c.tool === 'add_effect' && c.args?.transitionType)) &&
+    transitionCount > 0
+  ) {
+    summaryParts.push(`gắn chuyển tiếp cho ${transitionCount} đoạn`);
+  }
+  if (addedAudioCount > 0) {
+    summaryParts.push(`thêm ${addedAudioCount} âm thanh lên Track Audio`);
+  }
+  const otherTools = executedCalls.filter(
+    (c) =>
+      !['split_equal_parts', 'split_clip', 'apply_transitions_batch', 'add_audio_batch', 'add_audio'].includes(
+        c.tool
+      )
+  );
+  if (summaryParts.length === 0 && executedLogs.length > 0) {
+    return `TDOCUT AI (${modelLabel}) đã thực hiện: ${executedLogs.join('; ')}.`;
+  }
+  if (otherTools.length > 0) {
+    summaryParts.push(`${otherTools.length} thao tác khác`);
+  }
+  if (summaryParts.length === 0) {
+    return cleanRaw || `TDOCUT AI (${modelLabel}) chưa thực hiện thay đổi nào trên Timeline.`;
+  }
+  return `TDOCUT AI (${modelLabel}) đã thực hiện thực tế trên Timeline: ${summaryParts.join(', ')}.`;
 }
 
 function extractRequestedSplitPartCount(prompt: string): number {
@@ -1990,6 +2405,7 @@ export function planTimelineEditsOffline(
   if (
     lower.includes('chèn âm thanh') ||
     lower.includes('thêm âm thanh') ||
+    lower.includes('âm thanh ngẫu nhiên') ||
     lower.includes('chèn nhạc') ||
     lower.includes('thêm nhạc') ||
     lower.includes('hiệu ứng âm thanh') ||
@@ -1997,13 +2413,26 @@ export function planTimelineEditsOffline(
     lower.includes('sound effect') ||
     lower.includes('bgm')
   ) {
-    toolCalls.push({
-      tool: 'add_audio',
-      args: {
-        query: prompt,
-        startTime: Number(Math.max(0, playheadSec).toFixed(2)),
-      },
-    });
+    const audioCountMatch = prompt.match(/(\d+)\s*(?:đoạn\s*)?(?:âm thanh|sfx|tiếng động|sound)/i);
+    const requestedAudioCount = audioCountMatch ? Math.max(1, Math.min(40, Number(audioCountMatch[1]))) : 0;
+    if (requestedAudioCount >= 2 || lower.includes('ngẫu nhiên')) {
+      toolCalls.push({
+        tool: 'add_audio_batch',
+        args: {
+          count: Math.max(1, requestedAudioCount || extractRequestedSplitPartCount(prompt) || 3),
+          category: lower.includes('nhạc nền') || lower.includes('bgm') ? 'bgm' : 'sfx',
+          placement: 'at_cuts',
+        },
+      });
+    } else {
+      toolCalls.push({
+        tool: 'add_audio',
+        args: {
+          query: prompt,
+          startTime: Number(Math.max(0, playheadSec).toFixed(2)),
+        },
+      });
+    }
   }
 
   // 8. Color, filter, sharpness, transition, keyframe zoom (ONLY when video color/filter/effect is explicitly requested)
@@ -2031,10 +2460,24 @@ export function planTimelineEditsOffline(
     }
     if (primaryClip) {
       if (wantsTransitionOrVisualFx && !wantsVideoColor) {
-        toolCalls.push({
-          tool: 'add_effect',
-          args: { ...targetClipArgs, transitionType: 'dissolve' },
-        });
+        if (lower.includes('chuyển tiếp') || lower.includes('transition')) {
+          toolCalls.push({
+            tool: 'apply_transitions_batch',
+            args: {
+              mode: lower.includes('ngẫu nhiên') || lower.includes('random') ? 'random' : 'preset',
+              ...(lower.includes('ngẫu nhiên') || lower.includes('random')
+                ? {}
+                : { transitionType: 'cross_dissolve' }),
+              durationSec: 0.5,
+              trackIndex: 0,
+            },
+          });
+        } else {
+          toolCalls.push({
+            tool: 'add_effect',
+            args: { ...targetClipArgs, transitionType: 'cross_dissolve' },
+          });
+        }
       } else if (wantsVideoColor) {
         const preset = lower.includes('điện ảnh') || lower.includes('cinematic')
           ? 'cinematic'
@@ -2193,6 +2636,61 @@ function buildTimelineSummaryForPrompt(clips: TimelineClip[], tacks: TimelineTac
 }
 
 export const GEMINI_TIMELINE_FUNCTION_DECLARATIONS: Array<Record<string, any>> = [
+  {
+    name: 'split_equal_parts',
+    description:
+      'Divide a clip or the entire continuous track cleanly into N equal segments in ONE atomic call. ALWAYS use this whenever the user asks to split/cut/divide into N equal parts ("cắt làm 10 đoạn", "chia 5 phần bằng nhau").',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        parts: { type: 'NUMBER', description: 'Number of equal parts (2 to 50).' },
+        clipId: { type: 'STRING', description: 'Optional clip ID to subdivide; omit to split across entire Track 0.' },
+        trackIndex: { type: 'NUMBER', description: 'Target track index (default 0).' },
+      },
+      required: ['parts'],
+    },
+  },
+  {
+    name: 'apply_transitions_batch',
+    description:
+      'Apply transitions across all cut segments on Track 0 (or specific clipIds) in ONE call. Use mode="random" for varied random transitions across cuts, or mode="preset" with a transitionType.',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        mode: { type: 'STRING', description: 'random | preset' },
+        transitionType: {
+          type: 'STRING',
+          description:
+            'Optional transition preset when mode="preset": cross_dissolve, light_flash, glitch_transition, zoom_in, slide_left, spin, whip_pan, roll_shutter, pull_out, wipe_split, clock_sweep, push_up, film_burn, rgb_split, blur, black_fade.',
+        },
+        durationSec: { type: 'NUMBER', description: 'Transition duration in seconds (default 0.5).' },
+        trackIndex: { type: 'NUMBER', description: 'Target track index (default 0).' },
+        clipIds: { type: 'ARRAY', items: { type: 'STRING' } },
+        includeFirst: { type: 'BOOLEAN' },
+      },
+    },
+  },
+  {
+    name: 'add_audio_batch',
+    description:
+      'Insert N playable SFX or background audio clips onto Audio Track 1 in ONE call. ALWAYS use this when asked to insert multiple or random sounds ("thêm 10 âm thanh ngẫu nhiên", "chèn hiệu ứng âm thanh vào các đoạn cắt"). NEVER use set_audio to insert new sounds.',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        count: { type: 'NUMBER', description: 'Number of audio clips to insert (1 to 40).' },
+        category: { type: 'STRING', description: 'sfx | bgm | all | random (default sfx).' },
+        placement: {
+          type: 'STRING',
+          description: 'at_cuts (align with video cut points) | even (spread across timeline) | sequential | playhead.',
+        },
+        queries: { type: 'ARRAY', items: { type: 'STRING' }, description: 'Optional list of sound descriptions.' },
+        startTime: { type: 'NUMBER' },
+        duration: { type: 'NUMBER' },
+        volume: { type: 'NUMBER' },
+      },
+      required: ['count'],
+    },
+  },
   {
     name: 'split_clip',
     description:
@@ -2467,7 +2965,8 @@ export const GEMINI_TIMELINE_FUNCTION_DECLARATIONS: Array<Record<string, any>> =
   },
   {
     name: 'set_audio',
-    description: 'Adjust volume (0..200), mute/unmute, fadeIn/fadeOut, or loudness normalization.',
+    description:
+      'ONLY adjust volume (0..200), mute/unmute, or fadeIn/fadeOut of EXISTING clips. NEVER use this to insert/add new sounds (use add_audio or add_audio_batch instead).',
     parameters: {
       type: 'OBJECT',
       properties: {
@@ -3036,15 +3535,18 @@ When the user asks to edit the timeline, directly invoke the appropriate timelin
 For multi-step instructions (e.g. "cắt làm 3 đoạn rồi xóa đoạn giữa", "tách video ra rồi tăng tốc đoạn sau"), invoke the split/create tools first, inspect the updated clip IDs/timestamps returned in the tool response, and then execute the follow-up operations on the exact target clip IDs!
 
 CRITICAL RULES:
-1. STRICTLY OBEY the user's exact request. Execute everything they asked for and NEVER invent unrequested edits (never apply set_adjustments / filterPreset "vivid" unless the user actually asks to adjust color/brightness/filter).
-2. STICKERS & AUDIO REQUESTS:
+1. STRICTLY OBEY the user's exact request. Execute EVERY part requested and NEVER invent unrequested edits (NEVER call set_adjustments / filterPreset "vivid" unless the user explicitly asks to grade color, brightness, contrast, saturation, sharpness, or color LUTs; transitions use apply_transitions_batch/add_effect, NOT set_adjustments).
+2. COMPOSABLE BATCH TOOLS (ALWAYS PREFER THESE FOR MULTI-ITEM OPS):
+   - Splitting into N equal parts ("cắt làm 10 đoạn", "chia đều N phần"): ALWAYS call split_equal_parts({"parts": N}) instead of emitting N-1 separate split_clip calls.
+   - Adding transitions across cuts ("hiệu ứng chuyển tiếp ngẫu nhiên", "gắn transition cho các đoạn"): ALWAYS call apply_transitions_batch({"mode": "random"}) or apply_transitions_batch({"mode": "preset", "transitionType": "..."}).
+   - Adding multiple or random sounds ("thêm 10 âm thanh ngẫu nhiên"): ALWAYS call add_audio_batch({"count": 10, "category": "sfx", "placement": "at_cuts"}). For a single named sound use add_audio. NEVER use set_audio to add new sound files — set_audio ONLY edits volume/mute on existing clips!
+3. STICKERS & AUDIO REQUESTS:
    - When asked to insert a sticker / nhãn dán / emoji: ALWAYS call add_sticker (NEVER add_motif, NEVER create empty Track 3/4 overlay clips).
-   - When asked to insert audio / âm thanh / SFX / nhạc nền: ALWAYS call add_audio onto Track 1 (NEVER add_motif).
-3. AUTO CAPTIONS REQUESTS ("tạo phụ đề", "song ngữ", "cloud rest"): Call project_action with runAutoCaptions: true, PLUS bilingual: true if "song ngữ"/"dịch", engineMode: "cloud" if "cloud rest"/"rest"/"cloud" ("live" if "live", "local" if "whisper"/"local"), and targetLang/sourceLang if mentioned!
-4. TEXT REQUESTS ("thêm text", "thêm chữ", "sửa chữ", "đổi màu chữ"): Use add_text to create new text, or update_text to modify existing text clip(s) on Track 2. NEVER attach set_adjustments to video clips when the user only asked for text! Conversely, NEVER emit add_text unless the user asked for on-screen text/title.
-5. MULTI-PART SPLITS ("cắt làm N đoạn", "chia thành N phần"): Compute N - 1 evenly spaced timestamps across the clip/track and call split_clip N - 1 times (sorted ascending, omitting clipId so sequential cuts succeed on newly created pieces).
+   - When asked to insert audio / âm thanh / SFX / nhạc nền: ALWAYS call add_audio or add_audio_batch onto Track 1 (NEVER add_motif, NEVER set_audio).
+4. AUTO CAPTIONS REQUESTS ("tạo phụ đề", "song ngữ", "cloud rest"): Call project_action with runAutoCaptions: true, PLUS bilingual: true if "song ngữ"/"dịch", engineMode: "cloud" if "cloud rest"/"rest"/"cloud" ("live" if "live", "local" if "whisper"/"local"), and targetLang/sourceLang if mentioned!
+5. TEXT REQUESTS ("thêm text", "thêm chữ", "sửa chữ", "đổi màu chữ"): Use add_text to create new text, or update_text to modify existing text clip(s) on Track 2. NEVER attach set_adjustments to video clips when the user only asked for text! Conversely, NEVER emit add_text unless the user asked for on-screen text/title.
 6. FOLLOW-UP CUTS ("cắt nữa", "cắt tiếp"): Cut the clip strictly containing playheadSec (>= 0.25s margin from edges) or split the longest Track 0 clip at its midpoint (startTime + duration / 2). Never split on an existing seam.
-7. For pure greetings/questions/chat without edit intent, do not call edit tools and reply helpfully in concise Vietnamese.
+7. NEVER report an edit as completed unless the tool response returned ok: true and the timeline state reflects it. For pure greetings/questions/chat without edit intent, do not call edit tools and reply helpfully in concise Vietnamese.
 Available playhead: ${playheadSec.toFixed(2)}s.
 Current timeline: ${buildTimelineSummaryForPrompt(clips, tacks)}${recentContext ? `\nRecent conversation:\n${recentContext}` : ''}`;
 
@@ -3052,10 +3554,13 @@ Current timeline: ${buildTimelineSummaryForPrompt(clips, tacks)}${recentContext 
 
 Respond ONLY with valid JSON:
 {
-  "replyText": "concise Vietnamese confirmation of edits applied or conversational reply",
+  "replyText": "concise Vietnamese confirmation of edits ACTUALLY applied or conversational reply",
   "toolCalls": [ ... ]
 }
 Exact tool schemas:
+- split_equal_parts: {"parts": number, "clipId"?: string, "trackIndex"?: number}
+- apply_transitions_batch: {"mode"?: "random"|"preset", "transitionType"?: string, "durationSec"?: number, "trackIndex"?: number, "clipIds"?: string[], "includeFirst"?: boolean}
+- add_audio_batch: {"count": number, "category"?: "sfx"|"bgm"|"all"|"random", "placement"?: "at_cuts"|"even"|"sequential"|"playhead", "queries"?: string[], "startTime"?: number, "duration"?: number, "volume"?: number}
 - split_clip: {"clipId"?: string, "timeSec": number, "trackIndex"?: number}
 - trim_clip: {"clipId"?: string, "clipIndex"?: number, "trimStartDeltaSec"?: number, "trimEndDeltaSec"?: number, "startTime"?: number, "duration"?: number}
 - delete_time_range: {"startSec": number, "endSec": number, "trackIndex"?: number, "closeGaps"?: boolean}
@@ -3094,10 +3599,10 @@ Exact tool schemas:
       ) ||
       /(?:từ|đoạn)\s*\d+(?::\d{1,2})?\s*(?:s|giây|g)?\s*(?:đến|tới|-)/i.test(prompt);
 
-    let finalCalls = [...parsed.toolCalls];
+    let finalCalls = parsed.toolCalls.filter((tc) => isToolCallPermittedForPrompt(tc, prompt).allowed);
     let finalReply = parsed.replyText;
 
-    // Only strip hallucinated video color grading when the user specifically asked ONLY for text overlay
+    // Only strip hallucinated video effects/keyframes when the user specifically asked ONLY for text overlay
     if (wantsTextOverlay && !wantsVideoColor && !wantsNonTextEdit) {
       finalCalls = finalCalls.filter(
         (tc) => tc.tool !== 'set_adjustments' && tc.tool !== 'add_effect' && tc.tool !== 'add_keyframe'
@@ -3120,10 +3625,11 @@ Exact tool schemas:
     // Rescue incomplete multi-cuts ("cắt làm 3 đoạn" -> 1 cut) or follow-up cuts ("cắt nữa" hitting a seam)
     const requestedParts = extractRequestedSplitPartCount(prompt);
     if (wantsCut && clips.length > 0) {
-      const splitCalls = finalCalls.filter((tc) => tc.tool === 'split_clip');
+      const splitCalls = finalCalls.filter((tc) => tc.tool === 'split_clip' || tc.tool === 'split_equal_parts');
       const hasCutTools = finalCalls.some(
         (tc) =>
           tc.tool === 'split_clip' ||
+          tc.tool === 'split_equal_parts' ||
           tc.tool === 'trim_clip' ||
           tc.tool === 'delete_time_range' ||
           tc.tool === 'delete_clips'
@@ -3136,7 +3642,7 @@ Exact tool schemas:
       const needsMultiCutRescue = requestedParts >= 3 && producedClipDelta < requestedParts - 1;
       const needsFollowUpCutRescue =
         !hasCutTools ||
-        (splitCalls.length > 0 && producedClipDelta <= 0 && !finalCalls.some((tc) => tc.tool !== 'split_clip'));
+        (splitCalls.length > 0 && producedClipDelta <= 0 && !finalCalls.some((tc) => tc.tool !== 'split_clip' && tc.tool !== 'split_equal_parts'));
 
       if (needsMultiCutRescue || needsFollowUpCutRescue) {
         const localPlan = planTimelineEditsOffline(prompt, clips, playheadSec);
@@ -3159,6 +3665,14 @@ Exact tool schemas:
     }
 
     const plannedResult = executeAgentToolPlan(clips, tacks, finalCalls, finalReply, providerLabel);
+    plannedResult.replyText = reconcileAgentReplyWithExecution(
+      plannedResult.replyText,
+      clips,
+      plannedResult.proposedClips,
+      finalCalls,
+      plannedResult.logs,
+      providerLabel
+    );
     if (plannedResult.projectAction?.runAutoCaptions) {
       plannedResult.projectAction = enrichCaptionProjectActionFromPrompt(
         plannedResult.projectAction,
@@ -3276,7 +3790,7 @@ Exact tool schemas:
           let executedProjectAction: AiProjectAction | undefined;
           let finalReplyText = '';
 
-          for (let turn = 0; turn < 4; turn++) {
+          for (let turn = 0; turn < 6; turn++) {
             const payloadBody = useNativeTools
               ? {
                   systemInstruction: { parts: [{ text: agentDirectiveCore }] },
@@ -3338,21 +3852,40 @@ Exact tool schemas:
               const responseParts: any[] = [];
               for (let idx = 0; idx < fnCalls.length; idx++) {
                 const fc = fnCalls[idx];
+                const isLastCallInTurn = idx === fnCalls.length - 1;
+                const permission = isToolCallPermittedForPrompt(fc, prompt);
+                if (!permission.allowed) {
+                  responseParts.push({
+                    functionResponse: {
+                      name: fc.tool,
+                      response: {
+                        ok: false,
+                        error: permission.reason || 'Tool call rejected for this prompt.',
+                        ...(isLastCallInTurn
+                          ? { timeline: JSON.parse(buildTimelineSummaryForPrompt(workingClips, workingTacks)) }
+                          : {}),
+                      },
+                    },
+                  });
+                  continue;
+                }
                 if (fc.tool === 'project_action') {
                   executedProjectAction = mergeProjectActionFromArgs(executedProjectAction, fc.args || {});
                 }
                 const stepRes = executeTimelineToolCall(workingClips, workingTacks, fc);
-                workingClips = stepRes.clips;
-                workingTacks = stepRes.tacks;
-                executedCalls.push(fc);
-                executedLogs.push(stepRes.log);
-                const isLastCallInTurn = idx === fnCalls.length - 1;
+                const stepOk = stepRes.ok !== false;
+                if (stepOk) {
+                  workingClips = stepRes.clips;
+                  workingTacks = stepRes.tacks;
+                  executedCalls.push(fc);
+                  executedLogs.push(stepRes.log);
+                }
                 responseParts.push({
                   functionResponse: {
                     name: fc.tool,
                     response: {
-                      ok: true,
-                      log: stepRes.log,
+                      ok: stepOk,
+                      ...(stepOk ? { log: stepRes.log } : { error: stepRes.log }),
                       ...(isLastCallInTurn
                         ? { timeline: JSON.parse(buildTimelineSummaryForPrompt(workingClips, workingTacks)) }
                         : {}),
@@ -3365,9 +3898,14 @@ Exact tool schemas:
             }
 
             if (executedCalls.length > 0) {
-              finalReplyText =
-                rawText ||
-                `TDOCUT AI (${candidateModel}) đã thực hiện ${executedCalls.length} thao tác trực tiếp lên Timeline.`;
+              finalReplyText = reconcileAgentReplyWithExecution(
+                rawText,
+                clips,
+                workingClips,
+                executedCalls,
+                executedLogs,
+                candidateModel
+              );
               persistGeminiRuntimeDiscovery(
                 apiKey,
                 candidateModel,

@@ -6755,6 +6755,73 @@ export function compactSequenceRemoveGaps(
   );
 }
 
+/**
+ * Non-destructively shifts overlapping clips forward within each unlocked track
+ * while preserving intentional empty gaps before non-overlapping clips.
+ */
+export function resolveNonDestructiveTrackOverlaps(
+  clips: TimelineClip[],
+  trackLocks: Record<number, boolean> = {},
+  minGapSec: number = 0
+): { clips: TimelineClip[]; adjustedCount: number } {
+  const safeGap = Math.max(0, Number.isFinite(minGapSec) ? minGapSec : 0);
+  const byTrack = new Map<number, Array<{ clip: TimelineClip; idx: number }>>();
+  clips.forEach((clip, idx) => {
+    const list = byTrack.get(clip.trackIndex) || [];
+    list.push({ clip, idx });
+    byTrack.set(clip.trackIndex, list);
+  });
+
+  const nextStartMap = new Map<string, number>();
+  let adjustedCount = 0;
+
+  for (const [trackIdx, entries] of byTrack.entries()) {
+    if (trackLocks[trackIdx]) continue;
+    const sorted = [...entries].sort((a, b) => {
+      if (Math.abs(a.clip.startTime - b.clip.startTime) > 1e-6) {
+        return a.clip.startTime - b.clip.startTime;
+      }
+      return a.idx - b.idx;
+    });
+
+    let cursor = 0;
+    let hasPrev = false;
+    for (const { clip } of sorted) {
+      const rawStart = Math.max(0, Number.isFinite(clip.startTime) ? clip.startTime : 0);
+      const dur = Math.max(0.05, Number.isFinite(clip.duration) ? clip.duration : 0.1);
+      if (clip.locked) {
+        cursor = Math.max(cursor, rawStart + dur);
+        hasPrev = true;
+        continue;
+      }
+      if (!hasPrev) {
+        if (Math.abs(rawStart - clip.startTime) > 1e-6) {
+          nextStartMap.set(clip.id, Number(rawStart.toFixed(3)));
+          adjustedCount++;
+        }
+        cursor = rawStart + dur;
+        hasPrev = true;
+        continue;
+      }
+
+      const minStart = cursor + safeGap;
+      if (rawStart + 1e-6 < minStart) {
+        const shifted = Number(minStart.toFixed(3));
+        nextStartMap.set(clip.id, shifted);
+        adjustedCount++;
+        cursor = shifted + dur;
+      } else {
+        cursor = rawStart + dur;
+      }
+    }
+  }
+
+  return {
+    clips: clips.map((c) => (nextStartMap.has(c.id) ? { ...c, startTime: nextStartMap.get(c.id)! } : c)),
+    adjustedCount,
+  };
+}
+
 export type KeyframeMotionPresetId =
   | 'ken_burns_in'
   | 'ken_burns_out'

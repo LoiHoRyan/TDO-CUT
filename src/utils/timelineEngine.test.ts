@@ -84,6 +84,7 @@ import {
   nudgeClipsByFrames,
   computeSequenceDiagnostics,
   compactSequenceRemoveGaps,
+  resolveNonDestructiveTrackOverlaps,
   resolveOverlappingSubtitles,
   buildKeyframePresetSequence,
   computeClipSoloEffectiveMutedTracks,
@@ -2313,6 +2314,18 @@ test('computeSequenceDiagnostics & compactSequenceRemoveGaps summarize tracks an
   const compacted = compactSequenceRemoveGaps(clips, { 3: true });
   assert.equal(compacted[1].startTime, 2);
   assert.equal(compacted[2].startTime, 4, 'Locked track 3 keeps original startTime');
+
+  const overlapClips = [
+    createDefaultClip({ id: 'a1', name: 'BGM 1', trackIndex: 1, startTime: 1.0, duration: 3.0 }),
+    createDefaultClip({ id: 'a2', name: 'BGM 2', trackIndex: 1, startTime: 3.2, duration: 2.0 }),
+    createDefaultClip({ id: 'o1', name: 'Locked', trackIndex: 3, startTime: 0.0, duration: 2.0 }),
+    createDefaultClip({ id: 'o2', name: 'Locked2', trackIndex: 3, startTime: 1.0, duration: 2.0 }),
+  ];
+  const resolvedTracks = resolveNonDestructiveTrackOverlaps(overlapClips, { 3: true }, 0.05);
+  assert.equal(resolvedTracks.adjustedCount, 1);
+  assert.equal(resolvedTracks.clips[0].startTime, 1.0, 'Intentional initial gap preserved');
+  assert.equal(resolvedTracks.clips[1].startTime, 4.05, 'Colliding audio clip shifted cleanly');
+  assert.equal(resolvedTracks.clips[3].startTime, 1.0, 'Locked track remains untouched');
 });
 
 test('resolveOverlappingSubtitles eliminates overlaps & buildKeyframePresetSequence spans clip duration', () => {

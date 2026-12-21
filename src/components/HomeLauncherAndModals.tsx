@@ -73,6 +73,7 @@ import {
   syncLocalProjectsToPostgres,
   deleteProjectPermanently,
   saveProject,
+  loadStudioSetting,
   saveStudioSetting,
   resetPostgresAvailability,
   getFullAdminDashboard,
@@ -552,6 +553,10 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
       );
     } catch {}
   }, [cloudSpaceStorageKey, cloudSyncedIds, autoCloudBackup]);
+  const coverDraftStorageKey = authUserId
+    ? `tdocut_cover_draft_v1:${authUserId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 48)}`
+    : 'tdocut_cover_draft_v1:guest';
+  const [coverDraftHydrated, setCoverDraftHydrated] = useState(false);
   const [coverLayoutId, setCoverLayoutId] = useState<CoverLayoutId>('creator_bold');
   const [coverPaletteId, setCoverPaletteId] = useState<string>('sun_yellow');
   const [coverFontId, setCoverFontId] = useState<CoverFontId>('oswald');
@@ -581,6 +586,78 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
     return () => window.clearTimeout(timer);
   }, [posterHeadline]);
   const [posterRatio, setPosterRatio] = useState<'16:9' | '9:16' | '1:1'>('16:9');
+  useEffect(() => {
+    let active = true;
+    const applyDraft = (raw: any) => {
+      if (!raw || typeof raw !== 'object') return;
+      if (typeof raw.layoutId === 'string') setCoverLayoutId(raw.layoutId as CoverLayoutId);
+      if (typeof raw.paletteId === 'string') setCoverPaletteId(raw.paletteId);
+      if (typeof raw.fontId === 'string') setCoverFontId(raw.fontId as CoverFontId);
+      if (raw.ratio === '16:9' || raw.ratio === '9:16' || raw.ratio === '1:1') setPosterRatio(raw.ratio);
+      if (typeof raw.eyebrow === 'string') setCoverEyebrow(raw.eyebrow);
+      if (typeof raw.headline === 'string') setPosterHeadline(raw.headline);
+      if (typeof raw.subheadline === 'string') setCoverSubheadline(raw.subheadline);
+      if (typeof raw.badgeText === 'string') setCoverBadgeText(raw.badgeText);
+      if (typeof raw.photoScrim === 'number' && Number.isFinite(raw.photoScrim)) {
+        setCoverPhotoScrim(Math.max(0, Math.min(85, raw.photoScrim)));
+      }
+    };
+    try {
+      const localRaw = localStorage.getItem(coverDraftStorageKey);
+      if (localRaw) applyDraft(JSON.parse(localRaw));
+    } catch {}
+    if (isAuthenticated) {
+      loadStudioSetting<Record<string, unknown>>('cover_studio_draft')
+        .then((remote) => {
+          if (active && remote) applyDraft(remote);
+        })
+        .catch(() => {})
+        .finally(() => {
+          if (active) setCoverDraftHydrated(true);
+        });
+    } else {
+      setCoverDraftHydrated(true);
+    }
+    return () => {
+      active = false;
+    };
+  }, [coverDraftStorageKey, isAuthenticated]);
+  useEffect(() => {
+    if (!coverDraftHydrated) return;
+    const payload = {
+      layoutId: coverLayoutId,
+      paletteId: coverPaletteId,
+      fontId: coverFontId,
+      ratio: posterRatio,
+      eyebrow: coverEyebrow,
+      headline: posterHeadline,
+      subheadline: coverSubheadline,
+      badgeText: coverBadgeText,
+      photoScrim: coverPhotoScrim,
+    };
+    try {
+      localStorage.setItem(coverDraftStorageKey, JSON.stringify(payload));
+    } catch {}
+    if (!isAuthenticated || navTab !== 'ai_design') return;
+    const timer = window.setTimeout(() => {
+      void saveStudioSetting('cover_studio_draft', payload).catch(() => {});
+    }, 600);
+    return () => window.clearTimeout(timer);
+  }, [
+    coverDraftHydrated,
+    coverDraftStorageKey,
+    isAuthenticated,
+    navTab,
+    coverLayoutId,
+    coverPaletteId,
+    coverFontId,
+    posterRatio,
+    coverEyebrow,
+    posterHeadline,
+    coverSubheadline,
+    coverBadgeText,
+    coverPhotoScrim,
+  ]);
   useEffect(() => {
     if (!coverPhotoDataUrl) {
       setCoverPhotoElement(null);

@@ -7,6 +7,7 @@ import React, { Suspense, lazy, useState, useEffect, useMemo, useRef } from 'rea
 import {
   Plus,
   Film,
+  Layers,
   Music,
   Type,
   Sparkles,
@@ -142,6 +143,7 @@ import {
   computeClipSoloEffectiveMutedTracks,
   nudgeClipsByFrames,
   compactSequenceRemoveGaps,
+  resolveNonDestructiveTrackOverlaps,
   resolveOverlappingSubtitles,
   KeyframeMotionPresetId,
   buildKeyframePresetSequence,
@@ -8767,6 +8769,34 @@ export default function App() {
                 <div className="px-3 py-1 text-[9px] font-bold uppercase text-[#71717A]">
                   {language === 'en' ? 'Studio Tools & System' : 'Công cụ & Hệ thống'}
                 </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const { clips: repaired, adjustedCount } = resolveNonDestructiveTrackOverlaps(
+                      clips,
+                      trackLocks
+                    );
+                    setIsTopMenuOpen(false);
+                    if (adjustedCount === 0) {
+                      showToast(
+                        language === 'en'
+                          ? 'No overlapping clips detected on unlocked tracks.'
+                          : 'Không có clip nào bị chồng lấn trên các rãnh đang mở khóa.'
+                      );
+                      return;
+                    }
+                    commitClips(repaired, 'repair-overlaps');
+                    showToast(
+                      language === 'en'
+                        ? `Resolved ${adjustedCount} overlapping clip(s) across tracks!`
+                        : `Đã tách & căn lại ${adjustedCount} clip bị chồng lấn trên các rãnh!`
+                    );
+                  }}
+                  className="w-full px-3 py-1.5 text-left hover:bg-[#00CAE0]/15 hover:text-[#00CAE0] flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Layers className="w-3.5 h-3.5 text-[#00CAE0]" />
+                  <span>{language === 'en' ? 'Fix Track Overlaps' : 'Dọn chồng lấn các rãnh'}</span>
+                </button>
                 <button
                   type="button"
                   onClick={() => {

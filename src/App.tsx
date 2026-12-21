@@ -289,10 +289,12 @@ const AdminDashboardView = lazy(() =>
 );
 import { Analytics } from '@vercel/analytics/react';
 import { SpeedInsights } from '@vercel/speed-insights/react';
+import { synthesizeStockArtworkDataUrl } from './utils/templateArtwork';
 import {
-  renderTemplateSceneDataUrl,
-  synthesizeStockArtworkDataUrl,
-} from './utils/templateArtwork';
+  COVER_FONTS,
+  renderEditorialCoverDataUrl,
+  renderTemplateStoryboardSlideDataUrl,
+} from './utils/editorialDesigns';
 import {
   buildProceduralAudioCueUrl,
   hydrateSfxLibraryWithProceduralCues,
@@ -9593,73 +9595,96 @@ export default function App() {
               rawTplName,
               language
             );
-            const totalTplDur = Math.max(3, tpl.durationSec || 12);
-            const slotsCount = Math.max(1, Math.min(12, tpl.clipsCount || 4));
+            const scenes = tpl.scenes && tpl.scenes.length > 0 ? tpl.scenes : [];
+            const slotsCount = scenes.length > 0 ? scenes.length : Math.max(1, Math.min(12, tpl.clipsCount || 4));
+            const totalTplDur =
+              scenes.length > 0
+                ? Number(scenes.reduce((sum, s) => sum + s.durationSec, 0).toFixed(2))
+                : Math.max(3, tpl.durationSec || 12);
             const perClipDur = Number((totalTplDur / slotsCount).toFixed(2));
             const baseTs = Date.now();
             const newProjId = `project_tpl_${baseTs}`;
+            const titleText = language === 'en' ? tpl.titleEn : tpl.titleVi;
+            const lowerThirdText = language === 'en' ? tpl.lowerThirdEn : tpl.lowerThirdVi;
             const starterTitle: TimelineClip = {
               id: `tpl-txt-${baseTs}`,
-              name: `Mẫu: ${rawTplName}`,
-              subtitleText: rawTplName,
+              name: `Tiêu đề: ${rawTplName}`,
+              subtitleText: titleText,
               filePath: '',
               trackIndex: 2,
               startTime: 0,
-              duration: Math.min(totalTplDur, Math.max(3.0, Number((totalTplDur * 0.45).toFixed(2)))),
+              duration: scenes.length > 0 ? scenes[0].durationSec : Math.min(totalTplDur, Math.max(3.0, Number((totalTplDur * 0.4).toFixed(2)))),
               sourceIn: 0,
               speed: 1.0,
               volume: 0,
               flipH: false,
               cropRatio: 1.0,
               scale: 100,
+              posY: -12,
               colorHex: '#00CAE0',
               textColor: '#FFFFFF',
+              textBold: true,
               fontSize: resolveDefaultTextFontSizeByAspectRatio(tpl.aspectRatio),
               textStrokeWidth: 3,
               textStrokeColor: '#000000',
               animIn: 'zoom_in',
-              visualEffect: tpl.effect,
-              filterPreset: tpl.filter,
             };
-            const starterAdj: TimelineClip = {
-              id: `tpl-adj-${baseTs}`,
-              name: `Adjustment: ${tpl.filter}`,
+            const lowerThirdClip: TimelineClip = {
+              id: `tpl-lt-${baseTs}`,
+              name: 'Lower-Third Ghi chú',
+              subtitleText: lowerThirdText,
               filePath: '',
-              trackIndex: 3,
-              startTime: 0,
-              duration: totalTplDur,
+              trackIndex: 2,
+              startTime: scenes.length > 0 ? scenes[0].durationSec : 3.5,
+              duration: Math.max(2.5, Number((totalTplDur * 0.35).toFixed(2))),
               sourceIn: 0,
               speed: 1.0,
               volume: 0,
               flipH: false,
               cropRatio: 1.0,
               scale: 100,
+              posY: 30,
               colorHex: '#0EA5E9',
-              filterPreset: tpl.filter,
-              visualEffect: tpl.effect,
+              textColor: '#FFFFFF',
+              textBgColor: 'rgba(15, 23, 42, 0.78)',
+              fontSize: Math.max(20, resolveDefaultTextFontSizeByAspectRatio(tpl.aspectRatio) - 8),
+              textStrokeWidth: 0,
             };
+            let cursorSec = 0;
+            const tplMarkers: TimelineMarker[] = [];
             const templateScenes: TimelineClip[] = Array.from({ length: slotsCount }).map((_, idx) => {
-              const startT = Number((idx * perClipDur).toFixed(2));
-              const cardUrl = renderTemplateSceneDataUrl({
-                id: tpl.id,
-                gradient: tpl.gradient,
-                badgeText: tpl.badgeText,
-                aspectRatio: tpl.aspectRatio,
-                title: rawTplName,
-                subtitle: `${tpl.categoryEn} · ${perClipDur.toFixed(1)}s`,
+              const slot = scenes[idx];
+              const segDur = slot ? slot.durationSec : perClipDur;
+              const startT = Number(cursorSec.toFixed(2));
+              cursorSec += segDur;
+              const sceneTitle = slot ? (language === 'en' ? slot.titleEn : slot.titleVi) : `${tpl.badgeText} · ${idx + 1}`;
+              const sceneHint = slot ? (language === 'en' ? slot.hintEn : slot.hintVi) : rawTplName;
+              tplMarkers.push({
+                id: `tpl-mk-${baseTs}-${idx}`,
+                timeSec: startT,
+                label: sceneTitle,
+                color: '#00CAE0',
+              });
+              const cardUrl = renderTemplateStoryboardSlideDataUrl({
                 sceneIndex: idx,
                 totalScenes: slotsCount,
+                aspectRatio: tpl.aspectRatio,
+                paletteId: tpl.paletteId || 'mint_charcoal',
+                layoutId: tpl.layoutId || 'creator_bold',
+                sceneTitle,
+                sceneHint,
+                templateTag: tpl.badgeText,
               });
               return {
                 id: `tpl-scene-${baseTs}-${idx}`,
-                name: `${tpl.badgeText} Scene ${idx + 1}`,
+                name: sceneTitle,
                 filePath: cardUrl,
                 mediaKind: 'image',
                 mediaUrl: cardUrl,
                 thumbnailUrl: cardUrl,
                 trackIndex: 0,
                 startTime: startT,
-                duration: perClipDur,
+                duration: segDur,
                 sourceIn: 0,
                 speed: 1.0,
                 volume: 0,
@@ -9667,13 +9692,47 @@ export default function App() {
                 cropRatio: 1.0,
                 scale: 100,
                 colorHex: '#00CAE0',
-                visualEffect: tpl.effect,
+                visualEffect: idx === 0 && tpl.effect && tpl.effect !== 'none' ? tpl.effect : undefined,
                 filterPreset: tpl.filter,
-                transitionType: idx > 0 ? tpl.transition : 'none',
-                transitionDuration: 0.6,
+                transitionType: idx > 0 ? ((slot?.transition as any) || tpl.transition) : 'none',
+                transitionDuration: 0.5,
               };
             });
-            const tplClips = [...templateScenes, starterAdj, starterTitle];
+            const sfxClips: TimelineClip[] = (tpl.sfxCues || []).map((cue, cIdx) => {
+              const sfxItem = HYDRATED_SFX_LIBRARY.find((s) => s.id === cue.presetId) || HYDRATED_SFX_LIBRARY[0];
+              const wavUrl =
+                sfxItem?.mediaUrl ||
+                (sfxItem ? webAudioEngine.generateSfxWavBlobUrl(sfxItem.id) : undefined);
+              const cueDur = sfxItem?.durationSec || 1.2;
+              return {
+                id: `tpl-sfx-${baseTs}-${cIdx}`,
+                name: `SFX_${cue.label}.wav`,
+                filePath: `audio/SFX_${cue.label}.wav`,
+                trackIndex: 1,
+                startTime: Number(Math.max(0, Math.min(totalTplDur - 0.5, cue.offsetSec)).toFixed(2)),
+                duration: cueDur,
+                sourceDuration: cueDur,
+                sourceIn: 0,
+                speed: 1.0,
+                volume: 90,
+                flipH: false,
+                cropRatio: 1.0,
+                colorHex: '#0284C7',
+                mediaUrl: wavUrl,
+              };
+            });
+            const tplCoverUrl = renderEditorialCoverDataUrl({
+              layoutId: tpl.layoutId || 'creator_bold',
+              paletteId: tpl.paletteId || 'mint_charcoal',
+              fontId: tpl.layoutId === 'film_minimal' ? 'serif' : 'vietnam',
+              aspectRatio: tpl.aspectRatio,
+              eyebrow: language === 'en' ? tpl.eyebrowEn : tpl.eyebrowVi,
+              headline: titleText,
+              subheadline: lowerThirdText,
+              badgeText: tpl.badgeText,
+              includeText: true,
+            });
+            const tplClips = [...templateScenes, ...sfxClips, starterTitle, lowerThirdClip];
             const newProj: StoredProject = {
               id: newProjId,
               name: tplName,
@@ -9682,6 +9741,8 @@ export default function App() {
               aspectRatio: tpl.aspectRatio,
               durationSec: computeActiveTimelineDurationSec(tplClips),
               clips: tplClips,
+              thumbnailUrl: tplCoverUrl || undefined,
+              metadata: { markers: tplMarkers },
               version: 1,
             };
             setActiveProjectId(newProjId);
@@ -9691,7 +9752,8 @@ export default function App() {
             setTimelineTracks(DEFAULT_TIMELINE_TRACKS);
             ensureTracksForClips(tplClips);
             setMediaCards([]);
-            setMarkers([]);
+            setMarkers(tplMarkers);
+            setCoverDataUrl(tplCoverUrl || null);
             setHistoryPast([]);
             setHistoryFuture([]);
             setSelectedClipId(starterTitle.id);
@@ -9704,8 +9766,22 @@ export default function App() {
             setActiveView('workstation');
             showToast(
               language === 'en'
-                ? `Created template project "${tplName}" (${slotsCount} scenes · ${totalTplDur}s · ${tpl.aspectRatio})!`
-                : `Đã tạo dự án mẫu "${tplName}" (${slotsCount} cảnh · ${totalTplDur}s · ${tpl.aspectRatio})!`
+                ? `Created template "${tplName}" (${slotsCount} editable scenes · ${totalTplDur}s · ${tpl.aspectRatio})!`
+                : `Đã tạo mẫu "${tplName}" (${slotsCount} cảnh riêng biệt · ${totalTplDur}s · ${tpl.aspectRatio}) — nhấp phải lên cảnh Track 0 để thay video thật!`
+            );
+          }}
+          onSetCurrentProjectCover={(newCoverUrl) => {
+            setCoverDataUrl(newCoverUrl);
+            if (activeProjectId) {
+              setSubProjects((prev) =>
+                prev.map((p) => (p.id === activeProjectId ? { ...p, thumbnailUrl: newCoverUrl } : p))
+              );
+            }
+            setActiveView('workstation');
+            showToast(
+              language === 'en'
+                ? 'Applied custom cover thumbnail to the current project!'
+                : 'Đã gắn ảnh bìa vừa thiết kế làm Ảnh bìa dự án hiện tại!'
             );
           }}
           onApplyPosterDesign={(poster) => {
@@ -9723,21 +9799,27 @@ export default function App() {
             const nowTs = Date.now();
             const posterProjName = generateUniqueProjectName(
               subProjects.map((p) => p.name),
-              poster.headline || 'Poster AI',
+              poster.headline || 'Cover Design',
               language
             );
             const newProjId = `project_poster_${nowTs}`;
-            const backdropUrl = renderTemplateSceneDataUrl({
-              id: 'poster',
-              gradient: poster.gradient,
-              badgeText: 'TDOCUT COVER',
-              aspectRatio: poster.ratio,
-              title: poster.headline || 'TDOCUT',
-              subtitle: `${poster.ratio} STUDIO COVER`,
-            });
+            const backdropUrl =
+              poster.cleanBackdropDataUrl ||
+              renderEditorialCoverDataUrl({
+                layoutId: poster.layoutId || 'creator_bold',
+                paletteId: poster.paletteId || 'sun_yellow',
+                fontId: poster.fontId || 'vietnam',
+                aspectRatio: poster.ratio,
+                eyebrow: poster.eyebrow || '',
+                headline: poster.headline || 'TDOCUT',
+                subheadline: poster.subheadline || '',
+                badgeText: poster.badgeText || '',
+                includeText: false,
+              });
+            const fontSpec = COVER_FONTS.find((f) => f.id === poster.fontId) || COVER_FONTS[0];
             const backdropClip: TimelineClip = {
               id: `poster-bg-${nowTs}`,
-              name: `Poster BG (${poster.ratio})`,
+              name: `Nền Bìa (${poster.ratio})`,
               filePath: backdropUrl,
               mediaKind: 'image',
               mediaUrl: backdropUrl,
@@ -9755,7 +9837,7 @@ export default function App() {
             };
             const posterClip: TimelineClip = {
               id: `poster-txt-${nowTs}`,
-              name: `Poster: ${poster.headline}`,
+              name: `Tiêu đề: ${poster.headline}`,
               subtitleText: poster.headline,
               filePath: '',
               trackIndex: 2,
@@ -9768,15 +9850,41 @@ export default function App() {
               cropRatio: 1.0,
               scale: 100,
               colorHex: '#EC4899',
+              fontFamily: fontSpec.cssFamily,
               textColor: '#FFFFFF',
               textBold: true,
               fontSize: resolveDefaultTextFontSizeByAspectRatio(poster.ratio) + 4,
-              textStrokeWidth: 4,
+              textStrokeWidth: 3,
               textStrokeColor: '#000000',
               textShadow: true,
-              animIn: 'bounce_combo',
+              animIn: 'zoom_in',
             };
-            const posterClips = [backdropClip, posterClip];
+            const eyebrowClip: TimelineClip | null = poster.eyebrow?.trim()
+              ? {
+                  id: `poster-eye-${nowTs}`,
+                  name: `Nhãn: ${poster.eyebrow}`,
+                  subtitleText: poster.eyebrow.trim().toUpperCase(),
+                  filePath: '',
+                  trackIndex: 2,
+                  startTime: 0.2,
+                  duration: 4.8,
+                  sourceIn: 0,
+                  speed: 1.0,
+                  volume: 0,
+                  flipH: false,
+                  cropRatio: 1.0,
+                  scale: 100,
+                  posY: -26,
+                  colorHex: '#00CAE0',
+                  fontFamily: fontSpec.cssFamily,
+                  textColor: '#FACC15',
+                  textBold: true,
+                  fontSize: Math.max(20, resolveDefaultTextFontSizeByAspectRatio(poster.ratio) - 8),
+                  textStrokeWidth: 2,
+                  textStrokeColor: '#000000',
+                }
+              : null;
+            const posterClips = eyebrowClip ? [backdropClip, posterClip, eyebrowClip] : [backdropClip, posterClip];
             const newProj: StoredProject = {
               id: newProjId,
               name: posterProjName,
@@ -9785,6 +9893,7 @@ export default function App() {
               aspectRatio: poster.ratio,
               durationSec: 5.0,
               clips: posterClips,
+              thumbnailUrl: poster.coverDataUrl || backdropUrl,
               version: 1,
             };
             setActiveProjectId(newProjId);
@@ -9794,6 +9903,7 @@ export default function App() {
             setTimelineTracks(DEFAULT_TIMELINE_TRACKS);
             setMediaCards([]);
             setMarkers([]);
+            setCoverDataUrl(poster.coverDataUrl || backdropUrl || null);
             setHistoryPast([]);
             setHistoryFuture([]);
             setSelectedClipId(posterClip.id);
@@ -9805,7 +9915,7 @@ export default function App() {
             void trackProjectSave(saveProject(newProj).then(() => refreshStorageStats())).catch(() => {});
             resetAiDirectorSession();
             setActiveView('workstation');
-            showToast(`Đã tạo dự án Poster "${posterProjName}" (${poster.ratio}) kèm nền gradient lên Timeline!`);
+            showToast(`Đã tạo dự án "${posterProjName}" (${poster.ratio}) với nền tách lớp và chữ chỉnh sửa được!`);
           }}
           onBackupProjectsJson={() => {
             const backupPayload = {

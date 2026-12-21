@@ -28,6 +28,7 @@ import {
   Sun,
   Moon,
   UploadCloud,
+  Upload,
   Image as ImageIcon,
   Download,
   Star,
@@ -88,7 +89,16 @@ import {
   type DbAdminOverviewResponse,
   type DbStatusResponse,
 } from '../utils/projectDatabase';
-import { renderTemplateSceneDataUrl } from '../utils/templateArtwork';
+import {
+  COVER_FONTS,
+  COVER_LAYOUTS,
+  COVER_PALETTES,
+  renderEditorialCoverDataUrl,
+  resolveCoverLayout,
+  resolveCoverPalette,
+  type CoverFontId,
+  type CoverLayoutId,
+} from '../utils/editorialDesigns';
 import {
   probeLocalDesktopCapabilities,
   type LocalDesktopCapabilities,
@@ -100,6 +110,15 @@ export type HomeQuickToolId =
   | 'tts_ai'
   | 'auto_cutout'
   | 'batch_edit';
+
+export interface HomeTemplateSceneSlot {
+  titleVi: string;
+  titleEn: string;
+  hintVi: string;
+  hintEn: string;
+  durationSec: number;
+  transition?: string;
+}
 
 export interface HomeTemplatePreset {
   id: string;
@@ -113,6 +132,14 @@ export interface HomeTemplatePreset {
   clipsCount: number;
   gradient: string;
   badgeText: string;
+  layoutId: CoverLayoutId;
+  paletteId: string;
+  eyebrowVi: string;
+  eyebrowEn: string;
+  lowerThirdVi: string;
+  lowerThirdEn: string;
+  scenes: HomeTemplateSceneSlot[];
+  sfxCues?: Array<{ presetId: string; offsetSec: number; label: string }>;
   effect?: any;
   filter?: any;
   transition?: any;
@@ -120,94 +147,173 @@ export interface HomeTemplatePreset {
 
 const STUDIO_TEMPLATES: HomeTemplatePreset[] = [
   {
+    id: 'tpl-vlog-cinema',
+    titleVi: 'Nhật Ký Du Lịch 24H · Film 35mm',
+    titleEn: '24H Travel Diary · 35mm Film',
+    categoryVi: 'Vlog / Cinema 16:9',
+    categoryEn: 'Vlog / Cinema 16:9',
+    aspectRatio: '16:9',
+    durationSec: 20,
+    clipsCount: 4,
+    gradient: 'linear-gradient(135deg, #EFECE4 0%, #9A3412 100%)',
+    badgeText: '35MM VLOG',
+    layoutId: 'film_minimal',
+    paletteId: 'warm_cream',
+    eyebrowVi: 'HÀNH TRÌNH · 24 GIỜ',
+    eyebrowEn: 'TRAVEL DIARY · 24H',
+    lowerThirdVi: 'Quay tại Đà Lạt · Màu Kodak 2383',
+    lowerThirdEn: 'Shot on Location · Kodak 2383 Grade',
+    scenes: [
+      { titleVi: '01 · Mở Đầu & Tiêu Đề', titleEn: '01 · Title Card', hintVi: 'Thay bằng cảnh mở đầu toàn cảnh 4s', hintEn: 'Replace with establishing wide shot', durationSec: 4, transition: 'none' },
+      { titleVi: '02 · Điểm Đến Chính', titleEn: '02 · Destination', hintVi: 'Chèn cảnh di chuyển hoặc đường phố', hintEn: 'Insert street or arrival B-roll', durationSec: 6, transition: 'cross_dissolve' },
+      { titleVi: '03 · Khoảnh Khắc Cận Cảnh', titleEn: '03 · Close-up Moments', hintVi: 'Chèn cảnh cà phê, ẩm thực hoặc chi tiết', hintEn: 'Insert coffee, food, or detail clips', durationSec: 6, transition: 'cross_dissolve' },
+      { titleVi: '04 · Kết & Lời Nhắn', titleEn: '04 · Closing Note', hintVi: 'Chèn cảnh hoàng hôn hoặc outro kênh', hintEn: 'Insert sunset shot or channel outro', durationSec: 4, transition: 'fade_black' },
+    ],
+    sfxCues: [{ presetId: 'sfx-whoosh', offsetSec: 3.7, label: 'Chuyển cảnh 1' }],
+    effect: 'cinema_bars',
+    filter: 'kodak_2383',
+    transition: 'cross_dissolve',
+  },
+  {
     id: 'tpl-tiktok-hook',
-    titleVi: 'TikTok Viral Hook & Phụ Đề Karaoke',
-    titleEn: 'TikTok Viral Hook & Karaoke Captions',
-    categoryVi: 'Reels / TikTok 9:16',
-    categoryEn: 'Reels / TikTok 9:16',
+    titleVi: 'Shorts / Reels Bắt Hook Băng Dán 3 Giây',
+    titleEn: 'Shorts / Reels 3s Tape Hook',
+    categoryVi: 'TikTok / Reels 9:16',
+    categoryEn: 'TikTok / Reels 9:16',
     aspectRatio: '9:16',
     durationSec: 15,
-    clipsCount: 6,
-    gradient: 'linear-gradient(135deg, #00CAE0 0%, #0E7490 100%)',
-    badgeText: 'HOT 9:16',
-    effect: 'neon_glow',
+    clipsCount: 4,
+    gradient: 'linear-gradient(135deg, #FACC15 0%, #141519 100%)',
+    badgeText: 'HOOK 3S',
+    layoutId: 'shorts_hook',
+    paletteId: 'sun_yellow',
+    eyebrowVi: 'MẸO DỰNG VIDEO DỌC',
+    eyebrowEn: 'VERTICAL EDIT TIP',
+    lowerThirdVi: 'Lưu lại để áp dụng ngay cho video sau',
+    lowerThirdEn: 'Save this structure for your next Short',
+    scenes: [
+      { titleVi: '01 · Hook Câu Hỏi (3s)', titleEn: '01 · 3s Pattern Interrupt', hintVi: 'Cận mặt nói câu mở đầu gây tò mò', hintEn: 'Close-up opening hook statement', durationSec: 3, transition: 'none' },
+      { titleVi: '02 · Vấn Đề Thực Tế', titleEn: '02 · The Problem', hintVi: 'Đưa ví dụ lỗi người xem hay gặp', hintEn: 'Show common mistake or issue', durationSec: 4, transition: 'zoom_in' },
+      { titleVi: '03 · Cách Khắc Phục', titleEn: '03 · The Solution', hintVi: 'Quay màn hình hoặc thao tác trực tiếp', hintEn: 'Screen demo or direct solution', durationSec: 5, transition: 'whip_pan' },
+      { titleVi: '04 · Kết Quả & Follow', titleEn: '04 · Result & CTA', hintVi: 'Hiển thị kết quả trước/sau + kêu gọi', hintEn: 'Before/After result + follow CTA', durationSec: 3, transition: 'zoom_in' },
+    ],
+    sfxCues: [
+      { presetId: 'sfx-pop', offsetSec: 0.1, label: 'Hook Pop' },
+      { presetId: 'sfx-whoosh', offsetSec: 6.7, label: 'Whip Whoosh' },
+    ],
+    effect: 'none',
     filter: 'vivid',
     transition: 'zoom_in',
   },
   {
-    id: 'tpl-yt-outro',
-    titleVi: 'YouTube Gaming Intro + Nút Subscribe',
-    titleEn: 'YouTube Gaming Intro + Subscribe CTA',
-    categoryVi: 'YouTube 16:9',
-    categoryEn: 'YouTube 16:9',
-    aspectRatio: '16:9',
-    durationSec: 18,
-    clipsCount: 8,
-    gradient: 'linear-gradient(135deg, #0284C7 0%, #1E293B 100%)',
-    badgeText: 'SUBSCRIBE',
-    effect: 'rgb_split',
-    filter: 'cyberpunk',
-    transition: 'whip_pan',
-  },
-  {
-    id: 'tpl-vlog-cinema',
-    titleVi: 'Travel Vlog Điện Ảnh & Chuyển Cảnh Mượt',
-    titleEn: 'Cinematic Travel Vlog & Smooth Transitions',
-    categoryVi: 'Cinematic 16:9',
-    categoryEn: 'Cinematic 16:9',
-    aspectRatio: '16:9',
-    durationSec: 24,
-    clipsCount: 10,
-    gradient: 'linear-gradient(135deg, #00CAE0 0%, #0284C7 100%)',
-    badgeText: '4K LUT',
-    effect: 'cinema_bars',
-    filter: 'teal_orange',
-    transition: 'cross_dissolve',
-  },
-  {
     id: 'tpl-podcast-shorts',
-    titleVi: 'Podcast Chia Đôi Màn Hình & Lọc Từ Thừa',
-    titleEn: 'Split-Screen Podcast & Filler Removal',
-    categoryVi: 'Podcast Shorts 9:16',
-    categoryEn: 'Podcast Shorts 9:16',
+    titleVi: 'Podcast Tạp Chí · Trích Dẫn Góc Nhìn',
+    titleEn: 'Editorial Podcast · Quote Highlight',
+    categoryVi: 'Podcast 9:16',
+    categoryEn: 'Podcast 9:16',
     aspectRatio: '9:16',
-    durationSec: 30,
-    clipsCount: 9,
-    gradient: 'linear-gradient(135deg, #0F766E 0%, #164E63 100%)',
-    badgeText: 'VOICE',
-    effect: 'split_screen_2',
+    durationSec: 24,
+    clipsCount: 3,
+    gradient: 'linear-gradient(135deg, #F8F5EE 0%, #DC2626 100%)',
+    badgeText: 'PODCAST',
+    layoutId: 'split_editorial',
+    paletteId: 'editorial_paper',
+    eyebrowVi: 'TẬP #18 · GÓC NHÌN SÁNG TẠO',
+    eyebrowEn: 'EP #18 · CREATOR MINDSET',
+    lowerThirdVi: 'Host: Minh Quân · Khách mời: Lan Anh',
+    lowerThirdEn: 'Host: Minh Quan · Guest: Lan Anh',
+    scenes: [
+      { titleVi: '01 · Đặt Vấn Đề Tập Mới', titleEn: '01 · Episode Setup', hintVi: 'Góc quay host giới thiệu chủ đề', hintEn: 'Host camera introducing the topic', durationSec: 7, transition: 'none' },
+      { titleVi: '02 · Câu Nói Đắt Giá', titleEn: '02 · Key Takeaway Quote', hintVi: 'Góc khách mời chia sẻ quan điểm chính', hintEn: 'Guest reaction & core quote clip', durationSec: 11, transition: 'slide_left' },
+      { titleVi: '03 · Câu Hỏi Thảo Luận', titleEn: '03 · Discussion Prompt', hintVi: 'Cảnh kết gợi mở bình luận bên dưới', hintEn: 'Closing prompt for viewer comments', durationSec: 6, transition: 'cross_dissolve' },
+    ],
+    sfxCues: [{ presetId: 'sfx-chime', offsetSec: 7.0, label: 'Quote Accent' }],
+    effect: 'none',
     filter: 'kodak_2383',
     transition: 'slide_left',
   },
   {
-    id: 'tpl-flash-sale',
-    titleVi: 'Video Quảng Cáo Flash Sale -50% Thương Mại',
-    titleEn: 'E-Commerce Flash Sale -50% Promo',
-    categoryVi: 'Quảng cáo 9:16',
-    categoryEn: 'Promo Ads 9:16',
-    aspectRatio: '9:16',
-    durationSec: 12,
-    clipsCount: 5,
-    gradient: 'linear-gradient(135deg, #0891B2 0%, #0F172A 100%)',
-    badgeText: 'SALE -50%',
-    effect: 'bass_impact',
-    filter: 'imax_hdr',
-    transition: 'white_flash',
+    id: 'tpl-review-vs',
+    titleVi: 'Review Công Nghệ & So Sánh Thực Tế (VS)',
+    titleEn: 'Tech Review & Real Comparison (VS)',
+    categoryVi: 'YouTube 16:9',
+    categoryEn: 'YouTube 16:9',
+    aspectRatio: '16:9',
+    durationSec: 20,
+    clipsCount: 4,
+    gradient: 'linear-gradient(135deg, #0F1B2D 0%, #F59E0B 100%)',
+    badgeText: 'REVIEW VS',
+    layoutId: 'versus_split',
+    paletteId: 'navy_gold',
+    eyebrowVi: 'ĐÁNH GIÁ SAU 30 NGÀY',
+    eyebrowEn: '30-DAY HANDS-ON TEST',
+    lowerThirdVi: 'Kiểm tra pin, màn hình & hiệu năng thực tế',
+    lowerThirdEn: 'Real-world battery, display & benchmark test',
+    scenes: [
+      { titleVi: '01 · Mở Hộp & Cảm Nhận', titleEn: '01 · First Impressions', hintVi: 'Cảnh mở hộp hoặc giới thiệu 2 máy', hintEn: 'Unboxing or dual product intro', durationSec: 4, transition: 'none' },
+      { titleVi: '02 · Điểm Mạnh Vượt Trội', titleEn: '02 · Key Strengths', hintVi: 'Cận cảnh chi tiết thiết kế, màn hình', hintEn: 'Close-up build & display B-roll', durationSec: 6, transition: 'slide_left' },
+      { titleVi: '03 · So Sánh A vs B', titleEn: '03 · Side-by-Side Test', hintVi: 'Đo tốc độ, camera hoặc benchmark', hintEn: 'Camera & speed side-by-side clip', durationSec: 6, transition: 'whip_pan' },
+      { titleVi: '04 · Chấm Điểm & Kết Luận', titleEn: '04 · Final Verdict', hintVi: 'Nói trực diện kết luận nên mua mẫu nào', hintEn: 'Direct verdict & buying advice', durationSec: 4, transition: 'cross_dissolve' },
+    ],
+    sfxCues: [{ presetId: 'sfx-impact', offsetSec: 9.8, label: 'VS Drop' }],
+    effect: 'none',
+    filter: 'teal_orange',
+    transition: 'slide_left',
   },
   {
-    id: 'tpl-beat-sync',
-    titleVi: 'Remix Nhịp Beat Tự Động & Hiệu Ứng Clone Trail',
-    titleEn: 'Auto Beat-Sync Remix & Clone Trail FX',
-    categoryVi: 'Music Edit 16:9',
-    categoryEn: 'Music Edit 16:9',
+    id: 'tpl-yt-outro',
+    titleVi: 'Bản Tin Nhanh 60s & Lower-Third Chuẩn Studio',
+    titleEn: '60s Fast News & Studio Lower-Third',
+    categoryVi: 'YouTube 16:9',
+    categoryEn: 'YouTube 16:9',
     aspectRatio: '16:9',
     durationSec: 18,
-    clipsCount: 12,
-    gradient: 'linear-gradient(135deg, #00CAE0 0%, #0D9488 100%)',
-    badgeText: 'AUTO BEAT',
-    effect: 'clone_trail',
-    filter: 'tokyo_night',
-    transition: 'glitch_transition',
+    clipsCount: 3,
+    gradient: 'linear-gradient(135deg, #1C0D12 0%, #DC2626 100%)',
+    badgeText: 'TIN NÓNG',
+    layoutId: 'creator_bold',
+    paletteId: 'crimson_news',
+    eyebrowVi: 'BẢN TIN CẬP NHẬT',
+    eyebrowEn: 'NEWS BRIEFING',
+    lowerThirdVi: 'Tổng hợp thông tin chính xác · Cập nhật hôm nay',
+    lowerThirdEn: 'Verified summary · Today briefing',
+    scenes: [
+      { titleVi: '01 · Tiêu Điểm Chính', titleEn: '01 · Top Headline', hintVi: 'Giới thiệu sự kiện nổi bật nhất', hintEn: 'Lead headline announcement clip', durationSec: 5, transition: 'none' },
+      { titleVi: '02 · Số Liệu & Diễn Biến', titleEn: '02 · Facts & Context', hintVi: 'Chèn ảnh chụp số liệu / tư liệu', hintEn: 'Insert charts or footage', durationSec: 8, transition: 'slide_left' },
+      { titleVi: '03 · Nhận Định & Đăng Ký', titleEn: '03 · Takeaway & Subscribe', hintVi: 'Tóm tắt điểm chốt + nhắc đăng ký kênh', hintEn: 'Closing summary + channel CTA', durationSec: 5, transition: 'cross_dissolve' },
+    ],
+    sfxCues: [{ presetId: 'sfx-whoosh', offsetSec: 4.8, label: 'News Swipe' }],
+    effect: 'none',
+    filter: 'imax_hdr',
+    transition: 'slide_left',
+  },
+  {
+    id: 'tpl-flash-sale',
+    titleVi: 'Giới Thiệu Sản Phẩm & Ưu Đãi Thương Mại 1:1',
+    titleEn: 'Product Spotlight & Promo Card 1:1',
+    categoryVi: 'Quảng cáo 1:1',
+    categoryEn: 'Promo Ads 1:1',
+    aspectRatio: '1:1',
+    durationSec: 12,
+    clipsCount: 4,
+    gradient: 'linear-gradient(135deg, #16191F 0%, #00CAE0 100%)',
+    badgeText: 'GIẢM -50%',
+    layoutId: 'tutorial_card',
+    paletteId: 'mint_charcoal',
+    eyebrowVi: 'ƯU ĐÃI CUỐI TUẦN',
+    eyebrowEn: 'WEEKEND PROMO',
+    lowerThirdVi: 'Miễn phí giao hàng toàn quốc · Bảo hành 12 tháng',
+    lowerThirdEn: 'Free shipping · 12-month warranty included',
+    scenes: [
+      { titleVi: '01 · Nỗi Đau Thường Gặp', titleEn: '01 · Customer Pain Point', hintVi: 'Tình huống bất tiện trước khi dùng sản phẩm', hintEn: 'Before-scenario clip', durationSec: 3, transition: 'none' },
+      { titleVi: '02 · Sản Phẩm Giải Quyết', titleEn: '02 · Product Hero Shot', hintVi: 'Quay sản phẩm rõ nét ở ánh sáng tốt', hintEn: 'Clean product hero footage', durationSec: 3, transition: 'zoom_in' },
+      { titleVi: '03 · Điểm Khác Biệt', titleEn: '03 · Key Features', hintVi: 'Thử độ bền hoặc tính năng chính', hintEn: 'Feature demonstration clip', durationSec: 3, transition: 'slide_left' },
+      { titleVi: '04 · Giá Ưu Đãi & Đặt Hàng', titleEn: '04 · Offer & Order CTA', hintVi: 'Hiện bảng giá ưu đãi + hướng dẫn mua', hintEn: 'Price offer + order instructions', durationSec: 3, transition: 'white_flash' },
+    ],
+    sfxCues: [{ presetId: 'sfx-pop', offsetSec: 6.0, label: 'Offer Pop' }],
+    effect: 'none',
+    filter: 'vivid',
+    transition: 'zoom_in',
   },
 ];
 
@@ -228,10 +334,19 @@ interface HomeLauncherViewProps {
   onBackToEditor: () => void;
   onOpenQuickTool?: (toolId: HomeQuickToolId) => void;
   onUseTemplatePreset?: (template: HomeTemplatePreset) => void;
+  onSetCurrentProjectCover?: (coverDataUrl: string) => void;
   onApplyPosterDesign?: (poster: {
     headline: string;
+    subheadline?: string;
+    eyebrow?: string;
+    badgeText?: string;
     ratio: '16:9' | '9:16' | '1:1';
     gradient: string;
+    layoutId?: CoverLayoutId;
+    paletteId?: string;
+    fontId?: CoverFontId;
+    coverDataUrl?: string;
+    cleanBackdropDataUrl?: string;
   }) => void;
   onBackupProjectsJson?: () => void;
   onImportProjectFile?: () => void;
@@ -295,6 +410,7 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
   onBackToEditor,
   onOpenQuickTool,
   onUseTemplatePreset,
+  onSetCurrentProjectCover,
   onApplyPosterDesign,
   onBackupProjectsJson,
   onImportProjectFile,
@@ -430,17 +546,55 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
       );
     } catch {}
   }, [cloudSpaceStorageKey, cloudSyncedIds, autoCloudBackup]);
-  const [posterHeadline, setPosterHeadline] = useState(
-    isEn ? 'WATCH TILL THE END 🔥' : 'XEM ĐẾN CUỐI NHÉ 🔥'
+  const [coverLayoutId, setCoverLayoutId] = useState<CoverLayoutId>('creator_bold');
+  const [coverPaletteId, setCoverPaletteId] = useState<string>('sun_yellow');
+  const [coverFontId, setCoverFontId] = useState<CoverFontId>('oswald');
+  const [coverEyebrow, setCoverEyebrow] = useState<string>(
+    isEn ? '30-DAY HANDS-ON TEST' : 'TRẢI NGHIỆM 30 NGÀY'
   );
+  const [posterHeadline, setPosterHeadline] = useState(
+    isEn ? 'UPGRADE OR KEEP IT?' : 'CẦN NÂNG CẤP HAY GIỮ NGUYÊN?'
+  );
+  const [coverSubheadline, setCoverSubheadline] = useState<string>(
+    isEn ? 'Real pros & cons from everyday creator use' : 'Đánh giá ưu nhược điểm thực tế từ góc nhìn người dùng'
+  );
+  const [coverBadgeText, setCoverBadgeText] = useState<string>('REVIEW 2026');
+  const [coverPhotoScrim, setCoverPhotoScrim] = useState<number>(42);
+  const [coverPhotoDataUrl, setCoverPhotoDataUrl] = useState<string | null>(null);
+  const [coverPhotoElement, setCoverPhotoElement] = useState<{
+    element: HTMLImageElement;
+    width: number;
+    height: number;
+  } | null>(null);
+  const coverPhotoInputRef = useRef<HTMLInputElement | null>(null);
   const [debouncedPosterHeadline, setDebouncedPosterHeadline] = useState(posterHeadline);
   useEffect(() => {
     const timer = window.setTimeout(() => {
       setDebouncedPosterHeadline(posterHeadline);
-    }, 180);
+    }, 140);
     return () => window.clearTimeout(timer);
   }, [posterHeadline]);
   const [posterRatio, setPosterRatio] = useState<'16:9' | '9:16' | '1:1'>('16:9');
+  useEffect(() => {
+    if (!coverPhotoDataUrl) {
+      setCoverPhotoElement(null);
+      return;
+    }
+    let active = true;
+    const img = new Image();
+    img.onload = () => {
+      if (active && img.naturalWidth > 0 && img.naturalHeight > 0) {
+        setCoverPhotoElement({ element: img, width: img.naturalWidth, height: img.naturalHeight });
+      }
+    };
+    img.onerror = () => {
+      if (active) setCoverPhotoElement(null);
+    };
+    img.src = coverPhotoDataUrl;
+    return () => {
+      active = false;
+    };
+  }, [coverPhotoDataUrl]);
   const [internalStorageStats, setInternalStorageStats] = useState<{
     usageMb: number;
     quotaMb: number;
@@ -596,20 +750,54 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
     [storageStatsProp, internalStorageStats, hasPrunedTelemetryOverride]
   );
 
-  const [posterGradient, setPosterGradient] = useState(
-    'linear-gradient(135deg, #00CAE0 0%, #1E1B4B 60%, #7000FF 100%)'
-  );
   const livePosterUrl = useMemo(() => {
     if (navTab !== 'ai_design') return '';
-    return renderTemplateSceneDataUrl({
-      id: 'poster-live',
-      gradient: posterGradient,
-      badgeText: 'TDOCUT COVER',
-      aspectRatio: posterRatio,
-      title: debouncedPosterHeadline || 'TDOCUT',
-      subtitle: `${posterRatio} STUDIO EDITION`,
-    });
-  }, [navTab, posterGradient, posterRatio, debouncedPosterHeadline]);
+    return renderEditorialCoverDataUrl(
+      {
+        layoutId: coverLayoutId,
+        paletteId: coverPaletteId,
+        fontId: coverFontId,
+        aspectRatio: posterRatio,
+        eyebrow: coverEyebrow,
+        headline: debouncedPosterHeadline || 'TDOCUT STUDIO',
+        subheadline: coverSubheadline,
+        badgeText: coverBadgeText,
+        photoScrimOpacity: coverPhotoScrim / 100,
+        includeText: true,
+      },
+      coverPhotoElement
+    );
+  }, [
+    navTab,
+    coverLayoutId,
+    coverPaletteId,
+    coverFontId,
+    posterRatio,
+    coverEyebrow,
+    debouncedPosterHeadline,
+    coverSubheadline,
+    coverBadgeText,
+    coverPhotoScrim,
+    coverPhotoElement,
+  ]);
+  const templateCardThumbs = useMemo(() => {
+    if (navTab !== 'templates') return {} as Record<string, string>;
+    const map: Record<string, string> = {};
+    for (const tpl of STUDIO_TEMPLATES) {
+      map[tpl.id] = renderEditorialCoverDataUrl({
+        layoutId: tpl.layoutId,
+        paletteId: tpl.paletteId,
+        fontId: tpl.layoutId === 'film_minimal' ? 'serif' : tpl.layoutId === 'versus_split' ? 'montserrat' : 'vietnam',
+        aspectRatio: tpl.aspectRatio,
+        eyebrow: isEn ? tpl.eyebrowEn : tpl.eyebrowVi,
+        headline: isEn ? tpl.titleEn : tpl.titleVi,
+        subheadline: isEn ? tpl.lowerThirdEn : tpl.lowerThirdVi,
+        badgeText: tpl.badgeText,
+        includeText: true,
+      });
+    }
+    return map;
+  }, [navTab, isEn]);
   const [confirmEmptyTrash, setConfirmEmptyTrash] = useState(false);
   const [busyProjectActions, setBusyProjectActions] = useState<
     Record<string, 'trashing' | 'deleting' | 'restoring'>
@@ -1248,7 +1436,10 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                 if (templateCat === 'youtube') return haystack.includes('youtube');
                 if (templateCat === 'vlog') return haystack.includes('vlog') || haystack.includes('cinematic');
                 return haystack.includes('promo') || haystack.includes('ads') || haystack.includes('music');
-              }).map((tpl) => (
+              }).map((tpl) => {
+                const thumbUrl = templateCardThumbs[tpl.id];
+                const pal = resolveCoverPalette(tpl.paletteId);
+                return (
                 <div
                   key={tpl.id}
                   onClick={() => handleApplyTemplate(tpl)}
@@ -1261,65 +1452,61 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                   <div
                     data-keep-dark="true"
                     data-keep-white-text="true"
-                    className="h-36 p-3.5 flex flex-col justify-between relative overflow-hidden bg-[#0B0D14]"
+                    style={{ background: pal.bgPrimary }}
+                    className="h-40 relative overflow-hidden flex items-center justify-center"
                   >
-                    {/* Layered Ambient Backdrop + Architectural Grid */}
-                    <div
-                      style={{ background: tpl.gradient, opacity: 0.42 }}
-                      className="absolute inset-0 transition-transform duration-300 group-hover:scale-105"
-                    />
-                    <div
-                      className="absolute inset-0 opacity-25 pointer-events-none"
-                      style={{
-                        backgroundImage:
-                          'radial-gradient(rgba(255,255,255,0.28) 1px, transparent 1px)',
-                        backgroundSize: '14px 14px',
-                      }}
-                    />
-                    {/* Mock Inner Frame Silhouette matching 9:16 or 16:9 */}
-                    <div
-                      className={`absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 rounded-lg border border-white/25 bg-black/35 backdrop-blur-[1px] pointer-events-none flex flex-col items-center justify-end p-1.5 ${
-                        tpl.aspectRatio === '9:16' ? 'w-14 h-24' : 'w-32 h-20'
-                      }`}
-                    >
-                      <div className="w-full h-1.5 rounded-full bg-[#00CAE0]/70 mb-1" />
-                      <div className="w-3/4 h-1 rounded-full bg-white/60" />
-                    </div>
-                    <div className="relative z-10 flex items-center justify-between">
-                      <span className="px-2 py-0.5 text-[10px] font-bold tracking-wider bg-black/75 border border-[#00CAE0]/40 text-[#00CAE0] rounded-md">
-                        {tpl.badgeText}
-                      </span>
-                      <span className="px-1.5 py-0.5 text-[10px] font-mono bg-black/70 text-white/90 rounded border border-white/10">
+                    {thumbUrl ? (
+                      <img
+                        src={thumbUrl}
+                        alt={isEn ? tpl.titleEn : tpl.titleVi}
+                        className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-105"
+                      />
+                    ) : (
+                      <div className="p-3.5 w-full h-full flex flex-col justify-between">
+                        <span
+                          style={{ background: pal.accent, color: pal.accentText }}
+                          className="self-start px-2 py-0.5 text-[10px] font-bold rounded"
+                        >
+                          {tpl.badgeText}
+                        </span>
+                        <div style={{ color: pal.textPrimary }} className="text-xs font-bold line-clamp-2">
+                          {isEn ? tpl.titleEn : tpl.titleVi}
+                        </div>
+                      </div>
+                    )}
+                    <div className="absolute top-2.5 right-2.5 z-10 flex items-center gap-1">
+                      <span className="px-1.5 py-0.5 text-[10px] font-mono bg-black/75 text-white rounded border border-white/15">
                         {tpl.aspectRatio}
                       </span>
                     </div>
-                    <div className="relative z-10 pt-4 bg-gradient-to-t from-black/85 via-black/45 to-transparent -mx-3.5 -mb-3.5 px-3.5 pb-2.5">
-                      <div className="text-[12px] font-semibold text-white leading-snug line-clamp-2">
-                        {isEn ? tpl.titleEn : tpl.titleVi}
-                      </div>
-                    </div>
                   </div>
-                  <div className={`p-3 flex items-center justify-between border-t ${
+                  <div className={`p-3 flex flex-col gap-2 border-t ${
                     themeMode === 'light'
                       ? 'bg-[#F8FAFC] border-[#E2E8F0]'
                       : 'bg-[#181A22] border-white/5'
                   }`}>
-                    <div className={`text-[11px] ${themeMode === 'light' ? 'text-[#475569]' : 'text-[#9CA3AF]'}`}>
-                      {isEn ? tpl.categoryEn : tpl.categoryVi} · {tpl.clipsCount} clips · {formatHumanDuration(tpl.durationSec, language)}
+                    <div className={`text-xs font-bold line-clamp-1 ${themeMode === 'light' ? 'text-[#0F172A]' : 'text-white'}`}>
+                      {isEn ? tpl.titleEn : tpl.titleVi}
                     </div>
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        handleApplyTemplate(tpl);
-                      }}
-                      className="px-2.5 py-1 bg-[#00CAE0] hover:bg-[#00D8EE] text-[#090D12] font-bold text-[11px] rounded cursor-pointer"
-                    >
-                      {isEn ? 'Use Template' : 'Dùng mẫu'}
-                    </button>
+                    <div className="flex items-center justify-between gap-2">
+                      <div className={`text-[11px] truncate ${themeMode === 'light' ? 'text-[#475569]' : 'text-[#9CA3AF]'}`}>
+                        {isEn ? tpl.categoryEn : tpl.categoryVi} · {tpl.clipsCount} cảnh · {formatHumanDuration(tpl.durationSec, language)}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleApplyTemplate(tpl);
+                        }}
+                        className="px-2.5 py-1 bg-[#00CAE0] hover:bg-[#00D8EE] text-[#090D12] font-bold text-[11px] rounded cursor-pointer shrink-0"
+                      >
+                        {isEn ? 'Use Template' : 'Dùng mẫu'}
+                      </button>
+                    </div>
                   </div>
                 </div>
-              ))}
+                );
+              })}
             </div>
           </div>
         )}
@@ -1832,149 +2019,406 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
           </div>
         )}
 
-        {/* TAB 4: AI DESIGN & POSTER STUDIO */}
+        {/* TAB 4: EDITORIAL COVER STUDIO */}
         {navTab === 'ai_design' && (
-          <div className={`grid grid-cols-1 md:grid-cols-12 gap-5 rounded-xl p-5 border ${
+          <div className={`grid grid-cols-1 lg:grid-cols-12 gap-5 rounded-xl p-4 sm:p-5 border ${
             themeMode === 'light'
               ? 'bg-white border-[#CBD5E1] text-[#0F172A]'
               : 'bg-[#161820] border-[#272A36] text-white'
           }`}>
-            <div className="md:col-span-5 space-y-3">
-              <h2 className={`text-sm font-bold flex items-center gap-2 ${
-                themeMode === 'light' ? 'text-[#0F172A]' : 'text-white'
-              }`}>
-                <ImageIcon className="w-4 h-4 text-[#00CAE0]" />
-                <span>
-                  {isEn
-                    ? 'Thumbnail & Viral Poster Generator'
-                    : 'Thiết Kế Ảnh Bìa & Poster'}
-                </span>
-              </h2>
+            <div className="lg:col-span-5 space-y-3.5">
+              <div className="flex items-center justify-between gap-2">
+                <h2 className={`text-sm font-bold flex items-center gap-2 ${
+                  themeMode === 'light' ? 'text-[#0F172A]' : 'text-white'
+                }`}>
+                  <ImageIcon className="w-4 h-4 text-[#00CAE0]" />
+                  <span>
+                    {isEn
+                      ? 'Cover & Thumbnail Studio'
+                      : 'Thiết Kế Ảnh Bìa & Thumbnail'}
+                  </span>
+                </h2>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const meta = resolveCoverLayout(coverLayoutId);
+                    setCoverEyebrow(meta.sampleEyebrow);
+                    setPosterHeadline(meta.sampleHeadline);
+                    setCoverSubheadline(meta.sampleSubheadline);
+                    setCoverBadgeText(meta.sampleBadge);
+                    setCoverPaletteId(meta.defaultPaletteId);
+                    setCoverFontId(meta.defaultFontId);
+                    setPosterRatio(meta.defaultRatio);
+                  }}
+                  className={`px-2 py-1 rounded border text-[10.5px] font-semibold cursor-pointer ${
+                    themeMode === 'light'
+                      ? 'bg-[#F8FAFC] hover:bg-[#E2E8F0] border-[#CBD5E1] text-[#334155]'
+                      : 'bg-[#20232E] hover:bg-[#2A2E3C] border-[#323646] text-[#CBD5E1]'
+                  }`}
+                >
+                  {isEn ? 'Load Sample Copy' : 'Nạp chữ mẫu'}
+                </button>
+              </div>
+
+              {/* 1. 6 Real-Designer Layouts */}
               <div className="space-y-1.5">
-                <label className={`block text-xs ${themeMode === 'light' ? 'text-[#475569]' : 'text-[#A1A1AA]'}`}>
-                  {isEn ? 'Poster Headline Text:' : 'Tiêu đề Poster / Ảnh bìa:'}
+                <label className={`block text-[11px] font-semibold ${themeMode === 'light' ? 'text-[#475569]' : 'text-[#A1A1AA]'}`}>
+                  {isEn ? '1. Graphic Layout Style:' : '1. Bố cục mẫu thiết kế:'}
+                </label>
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
+                  {COVER_LAYOUTS.map((lay) => {
+                    const isSelected = coverLayoutId === lay.id;
+                    return (
+                      <button
+                        key={lay.id}
+                        type="button"
+                        onClick={() => {
+                          setCoverLayoutId(lay.id);
+                          setCoverPaletteId(lay.defaultPaletteId);
+                          setCoverFontId(lay.defaultFontId);
+                          setPosterRatio(lay.defaultRatio);
+                        }}
+                        title={isEn ? lay.descEn : lay.descVi}
+                        className={`p-2 rounded-lg border text-left cursor-pointer transition-colors ${
+                          isSelected
+                            ? 'bg-[#00CAE0]/15 border-[#00CAE0] text-[#00CAE0]'
+                            : themeMode === 'light'
+                            ? 'bg-[#F8FAFC] border-[#CBD5E1] text-[#334155] hover:border-[#94A3B8]'
+                            : 'bg-[#101218] border-[#2E3240] text-[#D4D4D8] hover:border-[#475569]'
+                        }`}
+                      >
+                        <div className="text-[11px] font-bold truncate">
+                          {isEn ? lay.labelEn : lay.labelVi}
+                        </div>
+                        <div className="text-[9.5px] opacity-75 truncate mt-0.5">
+                          {lay.defaultRatio}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* 2. Background Photo Upload + Scrim */}
+              <div className="space-y-1.5">
+                <label className={`block text-[11px] font-semibold ${themeMode === 'light' ? 'text-[#475569]' : 'text-[#A1A1AA]'}`}>
+                  {isEn ? '2. Background Photo (Optional):' : '2. Ảnh nền chụp thật (Tùy chọn):'}
                 </label>
                 <input
-                  type="text"
-                  value={posterHeadline}
-                  onChange={(e) => setPosterHeadline(e.target.value)}
-                  className={`w-full px-3 py-1.5 border rounded text-xs ${
-                    themeMode === 'light'
-                      ? 'bg-[#F8FAFC] border-[#CBD5E1] text-[#0F172A]'
-                      : 'bg-[#101218] border-[#2E3240] text-white'
-                  }`}
+                  ref={coverPhotoInputRef}
+                  type="file"
+                  accept="image/*"
+                  className="hidden"
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    e.target.value = '';
+                    if (!file) return;
+                    const reader = new FileReader();
+                    reader.onload = () => {
+                      if (typeof reader.result === 'string') {
+                        setCoverPhotoDataUrl(reader.result);
+                      }
+                    };
+                    reader.readAsDataURL(file);
+                  }}
                 />
-              </div>
-              <div className="space-y-1.5">
-                <label className={`block text-xs ${themeMode === 'light' ? 'text-[#475569]' : 'text-[#A1A1AA]'}`}>
-                  {isEn ? 'Aspect Ratio:' : 'Tỷ lệ khung hình:'}
-                </label>
-                <div className="grid grid-cols-3 gap-2">
-                  {(['16:9', '9:16', '1:1'] as const).map((r) => (
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => coverPhotoInputRef.current?.click()}
+                    className={`flex-1 py-1.5 px-3 rounded border text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer ${
+                      themeMode === 'light'
+                        ? 'bg-[#F8FAFC] hover:bg-[#E2E8F0] border-[#CBD5E1] text-[#0F172A]'
+                        : 'bg-[#101218] hover:bg-[#1D202C] border-[#2E3240] text-white'
+                    }`}
+                  >
+                    <Upload className="w-3.5 h-3.5 text-[#00CAE0]" />
+                    <span>{coverPhotoDataUrl ? (isEn ? 'Change Photo' : 'Đổi ảnh nền') : (isEn ? 'Upload Photo' : 'Tải ảnh từ máy')}</span>
+                  </button>
+                  {coverPhotoDataUrl && (
                     <button
-                      key={r}
                       type="button"
-                      aria-pressed={posterRatio === r}
-                      aria-label={isEn ? `Poster aspect ratio ${r}` : `Tỷ lệ ảnh bìa ${r}`}
-                      onClick={() => setPosterRatio(r)}
-                      className={`py-1.5 rounded text-xs font-mono font-bold border cursor-pointer ${
-                        posterRatio === r
-                          ? themeMode === 'light'
-                            ? 'bg-[#00CAE0]/20 border-[#00CAE0] text-[#0E7490]'
-                            : 'bg-[#00CAE0]/20 border-[#00CAE0] text-[#00CAE0]'
-                          : themeMode === 'light'
-                          ? 'bg-[#F8FAFC] border-[#CBD5E1] text-[#475569] hover:text-[#0F172A]'
-                          : 'bg-[#101218] border-[#2E3240] text-[#A1A1AA]'
+                      onClick={() => setCoverPhotoDataUrl(null)}
+                      className={`px-2.5 py-1.5 rounded border text-xs font-semibold cursor-pointer ${
+                        themeMode === 'light'
+                          ? 'bg-red-50 hover:bg-red-100 border-red-200 text-red-700'
+                          : 'bg-red-500/15 hover:bg-red-500/25 border-red-500/40 text-red-300'
                       }`}
                     >
-                      {r}
+                      {isEn ? 'Remove' : 'Gỡ ảnh'}
                     </button>
-                  ))}
+                  )}
+                </div>
+                {coverPhotoDataUrl && (
+                  <div className="flex items-center gap-2 pt-0.5">
+                    <span className={`text-[10.5px] shrink-0 ${themeMode === 'light' ? 'text-[#475569]' : 'text-[#9CA3AF]'}`}>
+                      {isEn ? `Scrim ${coverPhotoScrim}%` : `Làm tối nền ${coverPhotoScrim}%`}
+                    </span>
+                    <input
+                      type="range"
+                      min={0}
+                      max={85}
+                      value={coverPhotoScrim}
+                      onChange={(e) => setCoverPhotoScrim(Number(e.target.value))}
+                      className="flex-1 h-1 accent-[#00CAE0] cursor-pointer"
+                    />
+                  </div>
+                )}
+              </div>
+
+              {/* 3. Multi-field Typography Inputs */}
+              <div className="space-y-2">
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label className={`block text-[10.5px] mb-1 ${themeMode === 'light' ? 'text-[#475569]' : 'text-[#A1A1AA]'}`}>
+                      {isEn ? 'Eyebrow Tag:' : 'Nhãn góc trên:'}
+                    </label>
+                    <input
+                      type="text"
+                      value={coverEyebrow}
+                      onChange={(e) => setCoverEyebrow(e.target.value)}
+                      className={`w-full px-2.5 py-1 border rounded text-xs ${
+                        themeMode === 'light'
+                          ? 'bg-[#F8FAFC] border-[#CBD5E1] text-[#0F172A]'
+                          : 'bg-[#101218] border-[#2E3240] text-white'
+                      }`}
+                    />
+                  </div>
+                  <div>
+                    <label className={`block text-[10.5px] mb-1 ${themeMode === 'light' ? 'text-[#475569]' : 'text-[#A1A1AA]'}`}>
+                      {isEn ? 'Corner Stamp:' : 'Tem nổi bật:'}
+                    </label>
+                    <input
+                      type="text"
+                      value={coverBadgeText}
+                      onChange={(e) => setCoverBadgeText(e.target.value)}
+                      className={`w-full px-2.5 py-1 border rounded text-xs ${
+                        themeMode === 'light'
+                          ? 'bg-[#F8FAFC] border-[#CBD5E1] text-[#0F172A]'
+                          : 'bg-[#101218] border-[#2E3240] text-white'
+                      }`}
+                    />
+                  </div>
+                </div>
+                <div>
+                  <label className={`block text-[10.5px] mb-1 ${themeMode === 'light' ? 'text-[#475569]' : 'text-[#A1A1AA]'}`}>
+                    {isEn ? 'Poster Headline Text:' : 'Tiêu đề Poster / Ảnh bìa:'}
+                  </label>
+                  <textarea
+                    rows={2}
+                    value={posterHeadline}
+                    onChange={(e) => setPosterHeadline(e.target.value)}
+                    className={`w-full px-2.5 py-1.5 border rounded text-xs resize-none ${
+                      themeMode === 'light'
+                        ? 'bg-[#F8FAFC] border-[#CBD5E1] text-[#0F172A]'
+                        : 'bg-[#101218] border-[#2E3240] text-white'
+                    }`}
+                  />
+                </div>
+                <div>
+                  <label className={`block text-[10.5px] mb-1 ${themeMode === 'light' ? 'text-[#475569]' : 'text-[#A1A1AA]'}`}>
+                    {isEn ? 'Subtitle:' : 'Phụ đề mô tả:'}
+                  </label>
+                  <input
+                    type="text"
+                    value={coverSubheadline}
+                    onChange={(e) => setCoverSubheadline(e.target.value)}
+                    className={`w-full px-2.5 py-1 border rounded text-xs ${
+                      themeMode === 'light'
+                        ? 'bg-[#F8FAFC] border-[#CBD5E1] text-[#0F172A]'
+                        : 'bg-[#101218] border-[#2E3240] text-white'
+                    }`}
+                  />
                 </div>
               </div>
+
+              {/* 4. Ratio + Font + Palette */}
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className={`block text-[10.5px] mb-1 ${themeMode === 'light' ? 'text-[#475569]' : 'text-[#A1A1AA]'}`}>
+                    {isEn ? 'Aspect Ratio:' : 'Tỷ lệ:'}
+                  </label>
+                  <div className="grid grid-cols-3 gap-1">
+                    {(['16:9', '9:16', '1:1'] as const).map((r) => (
+                      <button
+                        key={r}
+                        type="button"
+                        aria-pressed={posterRatio === r}
+                        aria-label={isEn ? `Poster aspect ratio ${r}` : `Tỷ lệ ảnh bìa ${r}`}
+                        onClick={() => setPosterRatio(r)}
+                        className={`py-1 rounded text-[11px] font-mono font-bold border cursor-pointer ${
+                          posterRatio === r
+                            ? themeMode === 'light'
+                              ? 'bg-[#00CAE0]/20 border-[#00CAE0] text-[#0E7490]'
+                              : 'bg-[#00CAE0]/20 border-[#00CAE0] text-[#00CAE0]'
+                            : themeMode === 'light'
+                            ? 'bg-[#F8FAFC] border-[#CBD5E1] text-[#475569] hover:text-[#0F172A]'
+                            : 'bg-[#101218] border-[#2E3240] text-[#A1A1AA]'
+                        }`}
+                      >
+                        {r}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div>
+                  <label className={`block text-[10.5px] mb-1 ${themeMode === 'light' ? 'text-[#475569]' : 'text-[#A1A1AA]'}`}>
+                    {isEn ? 'Typography:' : 'Phông chữ:'}
+                  </label>
+                  <select
+                    aria-label={isEn ? 'Cover font family' : 'Phông chữ ảnh bìa'}
+                    value={coverFontId}
+                    onChange={(e) => setCoverFontId(e.target.value as CoverFontId)}
+                    className={`w-full px-2 py-1 border rounded text-[11px] ${
+                      themeMode === 'light'
+                        ? 'bg-[#F8FAFC] border-[#CBD5E1] text-[#0F172A]'
+                        : 'bg-[#101218] border-[#2E3240] text-white'
+                    }`}
+                  >
+                    {COVER_FONTS.map((f) => (
+                      <option key={f.id} value={f.id}>
+                        {f.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
               <div className="space-y-1.5">
-                <label className={`block text-xs ${themeMode === 'light' ? 'text-[#475569]' : 'text-[#A1A1AA]'}`}>
-                  {isEn ? 'Color Theme:' : 'Phối màu nền:'}
+                <label className={`block text-[10.5px] ${themeMode === 'light' ? 'text-[#475569]' : 'text-[#A1A1AA]'}`}>
+                  {isEn ? 'Designer Color Palette:' : 'Bảng màu thiết kế:'}
                 </label>
-                <div className="grid grid-cols-3 gap-2">
-                  {[
-                    {
-                      label: 'Cyber Teal',
-                      bg: 'linear-gradient(135deg, #00CAE0 0%, #1E1B4B 60%, #7000FF 100%)',
-                    },
-                    {
-                      label: 'Viral Crimson',
-                      bg: 'linear-gradient(135deg, #FF0055 0%, #7F1D1D 55%, #F59E0B 100%)',
-                    },
-                    {
-                      label: 'Gold Cinema',
-                      bg: 'linear-gradient(135deg, #FBBF24 0%, #0F172A 65%, #0284C7 100%)',
-                    },
-                  ].map((preset) => (
+                <div className="grid grid-cols-3 gap-1.5">
+                  {COVER_PALETTES.map((pal) => (
                     <button
-                      key={preset.label}
+                      key={pal.id}
                       type="button"
-                      data-keep-white-text="true"
-                      onClick={() => setPosterGradient(preset.bg)}
-                      className="p-2 rounded border border-[#2E3240] text-[10px] font-semibold text-white cursor-pointer"
-                      style={{ background: preset.bg }}
+                      onClick={() => setCoverPaletteId(pal.id)}
+                      className={`px-2 py-1.5 rounded border text-[10px] font-semibold flex items-center gap-1.5 cursor-pointer transition-colors ${
+                        coverPaletteId === pal.id
+                          ? 'border-[#00CAE0] ring-1 ring-[#00CAE0]/50'
+                          : themeMode === 'light'
+                          ? 'border-[#CBD5E1]'
+                          : 'border-[#2E3240]'
+                      }`}
+                      style={{ background: pal.bgPrimary, color: pal.textPrimary }}
                     >
-                      {preset.label}
+                      <span
+                        className="w-2.5 h-2.5 rounded-full shrink-0 border border-white/25"
+                        style={{ background: pal.accent }}
+                      />
+                      <span className="truncate">{isEn ? pal.labelEn : pal.labelVi}</span>
                     </button>
                   ))}
                 </div>
               </div>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (onApplyPosterDesign) {
-                      onApplyPosterDesign({
-                        headline: posterHeadline,
-                        ratio: posterRatio,
-                        gradient: posterGradient,
-                      });
-                    } else {
-                      onBackToEditor();
-                    }
-                  }}
-                  className="flex-1 py-2 bg-[#00CAE0] hover:bg-[#00D8EE] text-[#090D12] font-bold text-xs rounded-md flex items-center justify-center gap-1.5 cursor-pointer"
-                >
-                  <ImageIcon className="w-4 h-4" />
-                  <span>
-                    {isEn ? 'Apply Cover & Open in Editor' : 'Áp dụng vào Bàn dựng'}
-                  </span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    const dataUrl = renderTemplateSceneDataUrl({
-                      id: 'poster',
-                      gradient: posterGradient,
-                      badgeText: 'TDOCUT COVER',
-                      aspectRatio: posterRatio,
-                      title: posterHeadline || 'TDOCUT',
-                      subtitle: `${posterRatio} STUDIO EDITION`,
-                    });
-                    if (!dataUrl) return;
-                    const a = document.createElement('a');
-                    a.href = dataUrl;
-                    a.download = `TDOCUT_Poster_${posterRatio.replace(':', 'x')}.png`;
-                    a.click();
-                  }}
-                  className={`px-3 py-2 font-bold text-xs rounded-md flex items-center gap-1 cursor-pointer border ${
-                    themeMode === 'light'
-                      ? 'bg-[#F8FAFC] hover:bg-[#E2E8F0] text-[#0F172A] border-[#CBD5E1]'
-                      : 'bg-[#232532] hover:bg-[#2E3142] text-white border-[#343848]'
-                  }`}
-                >
-                  <Download className="w-3.5 h-3.5 text-[#00CAE0]" />
-                  <span>PNG</span>
-                </button>
+
+              {/* 5. Usable Action Buttons */}
+              <div className="space-y-2 pt-1">
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const pal = resolveCoverPalette(coverPaletteId);
+                      const cleanBgUrl = renderEditorialCoverDataUrl(
+                        {
+                          layoutId: coverLayoutId,
+                          paletteId: coverPaletteId,
+                          fontId: coverFontId,
+                          aspectRatio: posterRatio,
+                          eyebrow: coverEyebrow,
+                          headline: posterHeadline || 'TDOCUT STUDIO',
+                          subheadline: coverSubheadline,
+                          badgeText: coverBadgeText,
+                          photoScrimOpacity: coverPhotoScrim / 100,
+                          includeText: false,
+                        },
+                        coverPhotoElement
+                      );
+                      if (onApplyPosterDesign) {
+                        onApplyPosterDesign({
+                          headline: posterHeadline,
+                          subheadline: coverSubheadline,
+                          eyebrow: coverEyebrow,
+                          badgeText: coverBadgeText,
+                          ratio: posterRatio,
+                          gradient: `linear-gradient(135deg, ${pal.bgPrimary} 0%, ${pal.accent} 100%)`,
+                          layoutId: coverLayoutId,
+                          paletteId: coverPaletteId,
+                          fontId: coverFontId,
+                          coverDataUrl: livePosterUrl,
+                          cleanBackdropDataUrl: cleanBgUrl,
+                        });
+                      } else {
+                        onBackToEditor();
+                      }
+                    }}
+                    className="flex-1 py-2 bg-[#00CAE0] hover:bg-[#00D8EE] text-[#090D12] font-bold text-xs rounded-md flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    <ImageIcon className="w-4 h-4" />
+                    <span>
+                      {isEn ? 'Apply Cover & Open in Editor' : 'Áp dụng vào Bàn dựng'}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const dataUrl =
+                        livePosterUrl ||
+                        renderEditorialCoverDataUrl(
+                          {
+                            layoutId: coverLayoutId,
+                            paletteId: coverPaletteId,
+                            fontId: coverFontId,
+                            aspectRatio: posterRatio,
+                            eyebrow: coverEyebrow,
+                            headline: posterHeadline || 'TDOCUT STUDIO',
+                            subheadline: coverSubheadline,
+                            badgeText: coverBadgeText,
+                            photoScrimOpacity: coverPhotoScrim / 100,
+                            includeText: true,
+                          },
+                          coverPhotoElement
+                        );
+                      if (!dataUrl) return;
+                      const a = document.createElement('a');
+                      a.href = dataUrl;
+                      a.download = `TDOCUT_Cover_${coverLayoutId}_${posterRatio.replace(':', 'x')}.png`;
+                      a.click();
+                    }}
+                    className={`px-3 py-2 font-bold text-xs rounded-md flex items-center gap-1 cursor-pointer border ${
+                      themeMode === 'light'
+                        ? 'bg-[#F8FAFC] hover:bg-[#E2E8F0] text-[#0F172A] border-[#CBD5E1]'
+                        : 'bg-[#232532] hover:bg-[#2E3142] text-white border-[#343848]'
+                    }`}
+                  >
+                    <Download className="w-3.5 h-3.5 text-[#00CAE0]" />
+                    <span>PNG</span>
+                  </button>
+                </div>
+                {onSetCurrentProjectCover && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (livePosterUrl) {
+                        onSetCurrentProjectCover(livePosterUrl);
+                      }
+                    }}
+                    className={`w-full py-1.5 rounded-md border text-xs font-semibold cursor-pointer transition-colors ${
+                      themeMode === 'light'
+                        ? 'bg-[#F8FAFC] hover:bg-[#E0FBF8] border-[#CBD5E1] hover:border-[#00CAE0] text-[#0F172A]'
+                        : 'bg-[#1D202A] hover:bg-[#00CAE0]/15 border-[#323646] hover:border-[#00CAE0] text-[#E4E4E7]'
+                    }`}
+                  >
+                    {isEn
+                      ? `Set as Cover for Current Project ("${activeProjectName}")`
+                      : `Gắn làm Ảnh bìa cho dự án đang mở ("${activeProjectName}")`}
+                  </button>
+                )}
               </div>
             </div>
 
-            <div className={`md:col-span-7 flex items-center justify-center rounded-xl p-4 md:p-6 border ${
+            <div className={`lg:col-span-7 flex flex-col items-center justify-center rounded-xl p-4 md:p-6 border ${
               themeMode === 'light'
                 ? 'bg-[#F8FAFC] border-[#CBD5E1]'
                 : 'bg-[#0C0D12] border-[#252834]'
@@ -1982,35 +2426,46 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
               {(() => {
                 const sizeClass =
                   posterRatio === '9:16'
-                    ? 'w-48 h-72'
+                    ? 'w-56 h-[398px]'
                     : posterRatio === '1:1'
-                    ? 'w-60 h-60'
-                    : 'w-full max-w-md aspect-video';
+                    ? 'w-72 h-72'
+                    : 'w-full max-w-xl aspect-video';
                 if (livePosterUrl) {
                   return (
                     <img
                       src={livePosterUrl}
                       alt={posterHeadline || 'Cover Poster Preview'}
-                      className={`${sizeClass} object-cover rounded-xl border-2 border-white/20 shadow-2xl`}
+                      className={`${sizeClass} object-cover rounded-xl border border-black/20 dark:border-white/15 shadow-2xl`}
                     />
                   );
                 }
+                const pal = resolveCoverPalette(coverPaletteId);
                 return (
                   <div
                     data-keep-dark="true"
                     data-keep-white-text="true"
-                    style={{ background: posterGradient }}
-                    className={`rounded-xl border-2 border-white/20 shadow-2xl flex flex-col items-center justify-center p-6 text-center ${sizeClass}`}
+                    style={{ background: pal.bgPrimary }}
+                    className={`rounded-xl border border-white/15 shadow-2xl flex flex-col items-center justify-center p-6 text-center ${sizeClass}`}
                   >
-                    <span className="px-2 py-0.5 text-[10px] font-mono bg-black/60 text-[#00CAE0] rounded mb-3">
-                      TDOCUT COVER DESIGN · {posterRatio}
+                    <span
+                      style={{ background: pal.accent, color: pal.accentText }}
+                      className="px-2 py-0.5 text-[10px] font-bold rounded mb-3"
+                    >
+                      {coverBadgeText} · {posterRatio}
                     </span>
-                    <div className="text-lg font-extrabold text-white uppercase tracking-wide drop-shadow-md px-3 py-1.5 bg-black/55 rounded-lg border border-white/15">
+                    <div style={{ color: pal.textPrimary }} className="text-lg font-extrabold uppercase tracking-wide">
                       {posterHeadline}
                     </div>
                   </div>
                 );
               })()}
+              <div className={`mt-3 text-[11px] font-mono ${themeMode === 'light' ? 'text-[#64748B]' : 'text-[#71717A]'}`}>
+                {posterRatio === '9:16'
+                  ? '1080 × 1920 px · TikTok / Reels / Shorts'
+                  : posterRatio === '1:1'
+                  ? '1080 × 1080 px · Square Feed'
+                  : '1280 × 720 px · YouTube HD Thumbnail'}
+              </div>
             </div>
           </div>
         )}

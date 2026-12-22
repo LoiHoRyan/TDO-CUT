@@ -2245,9 +2245,10 @@ async function allocateUniqueDesktopPath(dir: string, fileName: string): Promise
         });
       });
 
-      await fs.rename(tmpOutPath, cachedOutPath).catch(async () => {
-        await fs.copyFile(tmpOutPath, cachedOutPath);
-        await fs.unlink(tmpOutPath).catch(() => {});
+      const builtOutPath = tmpOutPath;
+      await fs.rename(builtOutPath, cachedOutPath).catch(async () => {
+        await fs.copyFile(builtOutPath, cachedOutPath);
+        await fs.unlink(builtOutPath).catch(() => {});
       });
 
       const outStat = await fs.stat(cachedOutPath);

@@ -78,6 +78,12 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
 
   if (req.method === 'POST') {
     try {
+      const project = await readJsonBody<any>(req, 4.4 * 1024 * 1024, res);
+      if (res.writableEnded) return;
+      if (!project || typeof project !== 'object' || !project.id || !project.name) {
+        sendJson(res, 400, { ok: false, error: 'Invalid project payload' });
+        return;
+      }
       const { configured } = resolveDatabaseConnectionInfo();
       if (!configured) {
         sendJson(res, 503, { ok: false, error: 'Database unavailable', code: 'DB_NOT_CONFIGURED', engine: 'fallback' });
@@ -86,12 +92,6 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
       const authSession = await resolveAuthSessionFromRequest(req).catch(() => null);
       if (!authSession?.user?.id) {
         sendJson(res, 401, { ok: false, error: 'Unauthorized: Sign in required' });
-        return;
-      }
-      const project = await readJsonBody<any>(req, 4.4 * 1024 * 1024, res);
-      if (res.writableEnded) return;
-      if (!project || typeof project !== 'object' || !project.id || !project.name) {
-        sendJson(res, 400, { ok: false, error: 'Invalid project payload' });
         return;
       }
       const authUserId = authSession.user.id;

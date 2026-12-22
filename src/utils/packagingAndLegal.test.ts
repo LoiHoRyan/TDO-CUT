@@ -196,3 +196,20 @@ test('allocateNonOverlappingTextTrackIndex pushes overlapping text clips onto fr
   assert.equal(allocateNonOverlappingTextTrackIndex(existing, 2.0, 3.0, 2), 8);
   assert.equal(allocateNonOverlappingTextTrackIndex(existing, 6.0, 3.0, 2), 2);
 });
+
+test('UI dropdowns, Admin access guard, and backend security regressions stay hardened', () => {
+  const titleBarSrc = fs.readFileSync(path.join(ROOT, 'src', 'components', 'DesktopFramelessTitleBar.tsx'), 'utf8');
+  assert.match(titleBarSrc, /data-testid="desktop-frameless-titlebar"[\s\S]*overflow-visible/);
+
+  const adminViewSrc = fs.readFileSync(path.join(ROOT, 'src', 'components', 'AdminDashboardView.tsx'), 'utf8');
+  assert.doesNotMatch(adminViewSrc, /className="[^"]*\$\{subText\}[^"]*"/);
+  assert.match(adminViewSrc, /isAdmin:\s*isPendingOwnerHint/);
+
+  const dbSrc = fs.readFileSync(path.join(ROOT, 'src', 'server', 'db.ts'), 'utf8');
+  assert.match(dbSrc, /metadata\s*\)\?\.mediaCards|mediaCards[\s\S]*seenKeys\.add\(cardKey\)/);
+
+  const serverSrc = fs.readFileSync(path.join(ROOT, 'server.ts'), 'utf8');
+  assert.match(serverSrc, /isSafeDesktopExportTargetPath/);
+  assert.match(serverSrc, /reapStaleDesktopExportStreams/);
+  assert.match(serverSrc, /desktopPaths\.isDesktopPersistent\s*\|\|\s*process\.platform\s*===\s*'win32'\s*\?\s*'127\.0\.0\.1'/);
+});

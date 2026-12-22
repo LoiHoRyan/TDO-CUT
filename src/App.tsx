@@ -3012,12 +3012,21 @@ export default function App() {
       }
     }
     if (keys.size === 0) return;
-    void restoreMediaBlobUrlByKeys(Array.from(keys))
-      .then((restoredMap) => {
-        if (!restoredMap || restoredMap.size === 0) return;
-        for (const u of restoredMap.values()) {
-          registerObjectUrl(u);
+    void Promise.all(
+      Array.from(keys).map(async (k) => {
+        const hit = await restoreMediaBlobUrlByKeys([k]).catch(() => null);
+        return hit?.mediaUrl ? ([k, hit.mediaUrl] as const) : null;
+      })
+    )
+      .then((entries) => {
+        const restoredMap = new Map<string, string>();
+        for (const entry of entries) {
+          if (entry) {
+            registerObjectUrl(entry[1]);
+            restoredMap.set(entry[0], entry[1]);
+          }
         }
+        if (restoredMap.size === 0) return;
         setClips((cur) => {
           let changed = false;
           const next = cur.map((c) => {
@@ -5009,6 +5018,14 @@ export default function App() {
       .filter((c) => c.trackIndex === 1)
       .reduce((acc, c) => Math.max(acc, c.startTime + c.duration), 0);
 
+    const AudioCtx =
+      typeof window !== 'undefined'
+        ? window.AudioContext ||
+          (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
+        : undefined;
+    let sharedAudioCtx: AudioContext | null = null;
+
+    try {
     for (let i = 0; i < sortedFiles.length; i++) {
       let file = sortedFiles[i];
       let objectUrl = URL.createObjectURL(file);
@@ -5089,21 +5106,16 @@ export default function App() {
         }
       }
 
-      // Extract real audio amplitude peaks via Web Audio API if available
+      // Extract real audio amplitude peaks via Web Audio API if available (reuse 1 AudioContext across batch)
       let extractedPeaks: number[] | undefined;
       try {
-        const AudioCtx =
-          window.AudioContext ||
-          (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
         if (AudioCtx && file.size > 0 && file.size <= 120 * 1024 * 1024) {
-          const actx = new AudioCtx();
-          try {
-            const arrBuf = await file.arrayBuffer();
-            const audioBuf = await actx.decodeAudioData(arrBuf);
-            extractedPeaks = generateWaveformPeaksFromChannelData(audioBuf.getChannelData(0), 120);
-          } finally {
-            actx.close().catch(() => {});
+          if (!sharedAudioCtx || sharedAudioCtx.state === 'closed') {
+            sharedAudioCtx = new AudioCtx();
           }
+          const arrBuf = await file.arrayBuffer();
+          const audioBuf = await sharedAudioCtx.decodeAudioData(arrBuf);
+          extractedPeaks = generateWaveformPeaksFromChannelData(audioBuf.getChannelData(0), 120);
         }
       } catch {
         // Fallback to deterministic multi-harmonic waveform if media has no audio stream

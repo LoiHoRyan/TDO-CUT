@@ -58,6 +58,9 @@ export interface TimelineDragPayload {
   mediaHeight?: number;
   nativeAspectRatio?: string;
   waveformPeaks?: number[];
+  mediaCardId?: string;
+  mediaStorageKey?: string;
+  fileSizeBytes?: number;
   batchItems?: TimelineDragPayload[];
 }
 

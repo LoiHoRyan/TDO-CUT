@@ -66,6 +66,12 @@
   button::-moz-focus-inner {
     border: 0 !important;
   }
+  input[type="password"]::-ms-reveal,
+  input[type="password"]::-ms-clear {
+    display: none !important;
+    width: 0;
+    height: 0;
+  }
 }
 
 .tabular-nums {
@@ -907,12 +913,20 @@ a:focus-visible {
     display: flex;
     flex-direction: row;
     gap: 0;
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+    overflow: hidden;
   }
   .tdocut-zone-left {
     width: calc(var(--tdocut-left-pct, 33.3) * 1% - 6px);
+    min-width: 0;
+    overflow: hidden;
   }
   .tdocut-zone-right {
     width: calc(var(--tdocut-right-pct, 25) * 1% - 6px);
+    min-width: 0;
+    overflow: hidden;
   }
 }
 

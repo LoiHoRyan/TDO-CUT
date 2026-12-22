@@ -163,10 +163,21 @@ test('Desktop shell C# host and server.ts expose native export dialog, Open Fold
   assert.match(serverSrc, /\/api\/desktop\/projects\/save/);
   assert.match(serverSrc, /\/api\/desktop\/export-stream\/open/);
   assert.match(serverSrc, /\/api\/desktop\/export-save-file/);
+  assert.match(serverSrc, /\/api\/desktop\/media\/put/);
+  assert.match(serverSrc, /\/api\/desktop\/media\/get/);
+  assert.match(serverSrc, /\/api\/desktop\/projects\/list/);
 
   const csWinSrc = fs.readFileSync(path.join(ROOT, 'native', 'csharp', 'Windows', 'DesktopShellApplication.cs'), 'utf8');
   assert.match(csWinSrc, /"pick-export-save-path"/);
   assert.match(csWinSrc, /"open-path-in-explorer"/);
   assert.match(csWinSrc, /"open-media-file"/);
+  assert.match(csWinSrc, /IsPinchZoomEnabled\s*=\s*false/);
+  assert.match(csWinSrc, /ZoomFactorChanged/);
   assert.match(csWinSrc, /SaveFileDialog/);
+
+  const csBridgeSrc = fs.readFileSync(path.join(ROOT, 'native', 'csharp', 'DesktopPersistenceBridge.cs'), 'utf8');
+  assert.match(csBridgeSrc, /47920/);
+
+  const cssSrc = fs.readFileSync(path.join(ROOT, 'src', 'index.css'), 'utf8');
+  assert.match(cssSrc, /::-ms-reveal/);
 });

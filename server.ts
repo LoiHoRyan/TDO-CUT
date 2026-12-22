@@ -22,6 +22,7 @@ function resolveDesktopStoragePaths() {
         path.join(os.tmpdir(), 'tdocut-userdata'),
       projectsDir: process.env.TDOCUT_PROJECTS_DIR || 'projects',
       exportsDir: process.env.TDOCUT_EXPORTS_DIR || 'exports',
+      mediaDir: process.env.TDOCUT_MEDIA_DIR || path.join(os.tmpdir(), 'tdocut-media'),
     };
   }
 
@@ -35,6 +36,7 @@ function resolveDesktopStoragePaths() {
   const videosBase = path.join(os.homedir(), 'Videos', 'TDOCUT');
   const projectsDir = process.env.TDOCUT_PROJECTS_DIR || path.join(videosBase, 'Projects');
   const exportsDir = process.env.TDOCUT_EXPORTS_DIR || path.join(videosBase, 'Exports');
+  const mediaDir = process.env.TDOCUT_MEDIA_DIR || path.join(videosBase, 'Media');
 
   return {
     isDesktopPersistent: true,
@@ -43,6 +45,7 @@ function resolveDesktopStoragePaths() {
     webView2UserDataDir: process.env.WEBVIEW2_USER_DATA_FOLDER || userDataDir,
     projectsDir,
     exportsDir,
+    mediaDir,
   };
 }
 
@@ -579,6 +582,7 @@ async function startServer() {
       fs.mkdir(desktopPaths.userDataDir, { recursive: true }),
       fs.mkdir(desktopPaths.projectsDir, { recursive: true }),
       fs.mkdir(desktopPaths.exportsDir, { recursive: true }),
+      fs.mkdir(desktopPaths.mediaDir, { recursive: true }),
     ]).catch(() => {});
     try {
       const savedSessionRaw = await fs.readFile(
@@ -646,6 +650,7 @@ async function startServer() {
       webView2UserDataDir: desktopPaths.webView2UserDataDir,
       projectsDir: desktopPaths.projectsDir,
       exportsDir: desktopPaths.exportsDir,
+      mediaDir: desktopPaths.mediaDir,
       protocolScheme: 'tdocut',
       desktopAuthToken: pendingDesktopAuthToken,
     });
@@ -2236,6 +2241,111 @@ async function allocateUniqueDesktopPath(dir: string, fileName: string): Promise
       }
     } finally {
       await fs.unlink(tmpInPath).catch(() => {});
+    }
+  });
+
+  // List all projects saved locally in %UserProfile%\Videos\TDOCUT\Projects\
+  app.get('/api/desktop/projects/list', async (_req: express.Request, res: express.Response) => {
+    try {
+      await fs.mkdir(desktopPaths.projectsDir, { recursive: true });
+      const entries = await fs.readdir(desktopPaths.projectsDir, { withFileTypes: true });
+      const projects: any[] = [];
+      for (const ent of entries) {
+        if (!ent.isFile() || !ent.name.endsWith('.tdocut.json')) continue;
+        try {
+          const raw = await fs.readFile(path.join(desktopPaths.projectsDir, ent.name), 'utf8');
+          const parsed = JSON.parse(raw);
+          if (parsed && typeof parsed.id === 'string' && typeof parsed.name === 'string') {
+            projects.push(parsed);
+          }
+        } catch {
+          // Ignore corrupted partial project file
+        }
+      }
+      res.json({ ok: true, data: projects, projectsDir: desktopPaths.projectsDir });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Failed to list local desktop projects',
+      });
+    }
+  });
+
+  // Persist & restore original media files in %UserProfile%\Videos\TDOCUT\Media\ across sign-outs & restarts
+  app.post('/api/desktop/media/put', async (req: express.Request, res: express.Response) => {
+    const rawKey = String(req.query.key || '').trim();
+    if (!rawKey) {
+      res.status(400).json({ ok: false, error: 'Missing media storageKey' });
+      return;
+    }
+    const safeKey = rawKey.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 140);
+    const mimeType = String(req.query.mime || req.headers['content-type'] || 'application/octet-stream').split(';')[0].trim();
+    const rawName = String(req.query.name || '').trim();
+    try {
+      await fs.mkdir(desktopPaths.mediaDir, { recursive: true });
+      const binPath = path.join(desktopPaths.mediaDir, `${safeKey}.bin`);
+      const metaPath = path.join(desktopPaths.mediaDir, `${safeKey}.meta.json`);
+      const tmpPath = `${binPath}.tmp_${Date.now()}`;
+      let byteSize = 0;
+      await new Promise<void>((resolve, reject) => {
+        const ws = createWriteStream(tmpPath);
+        req.on('data', (chunk: Buffer) => {
+          byteSize += chunk.length;
+        });
+        req.on('error', reject);
+        ws.on('error', reject);
+        ws.on('finish', () => resolve());
+        req.pipe(ws);
+      });
+      if (byteSize <= 0) {
+        await fs.unlink(tmpPath).catch(() => {});
+        res.status(400).json({ ok: false, error: 'Empty media stream' });
+        return;
+      }
+      await fs.rename(tmpPath, binPath).catch(async () => {
+        await fs.copyFile(tmpPath, binPath);
+        await fs.unlink(tmpPath).catch(() => {});
+      });
+      await fs.writeFile(
+        metaPath,
+        JSON.stringify({ key: rawKey, safeKey, mimeType, fileName: rawName, byteSize, savedAt: new Date().toISOString() }, null, 2),
+        'utf8'
+      );
+      res.json({ ok: true, key: rawKey, byteSize, mediaDir: desktopPaths.mediaDir });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Failed caching media to local Windows disk',
+      });
+    }
+  });
+
+  app.get('/api/desktop/media/get', async (req: express.Request, res: express.Response) => {
+    const rawKey = String(req.query.key || '').trim();
+    if (!rawKey) {
+      res.status(400).json({ ok: false, error: 'Missing media storageKey' });
+      return;
+    }
+    const safeKey = rawKey.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 140);
+    const binPath = path.join(desktopPaths.mediaDir, `${safeKey}.bin`);
+    const metaPath = path.join(desktopPaths.mediaDir, `${safeKey}.meta.json`);
+    try {
+      await fs.access(binPath);
+      let mimeType = 'application/octet-stream';
+      try {
+        const rawMeta = await fs.readFile(metaPath, 'utf8');
+        const parsedMeta = JSON.parse(rawMeta);
+        if (typeof parsedMeta?.mimeType === 'string' && parsedMeta.mimeType.trim()) {
+          mimeType = parsedMeta.mimeType.trim();
+        }
+      } catch {
+        // Use fallback content type
+      }
+      res.setHeader('Content-Type', mimeType);
+      res.setHeader('Cache-Control', 'private, max-age=3600');
+      res.sendFile(binPath);
+    } catch {
+      res.status(404).json({ ok: false, error: 'Local desktop media not found' });
     }
   });
 

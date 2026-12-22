@@ -478,6 +478,9 @@ export const AuthScreenModal: React.FC<AuthScreenModalProps> = ({
   const [confirmNewPassword, setConfirmNewPassword] = useState('');
   const [revokeOtherSessions, setRevokeOtherSessions] = useState(true);
   const [profileName, setProfileName] = useState(user?.name || '');
+  const [profileTab, setProfileTab] = useState<'info' | 'password'>(() =>
+    focusPassword ? 'password' : 'info'
+  );
   const [otpEmail, setOtpEmail] = useState(initialOtpEmail || '');
   const [otpCode, setOtpCode] = useState(initialOtpCode || '');
   const [forgotOtpSent, setForgotOtpSent] = useState(
@@ -642,11 +645,14 @@ export const AuthScreenModal: React.FC<AuthScreenModalProps> = ({
   }, [user?.name]);
 
   useEffect(() => {
-    if (isOpen && view === 'profile' && focusPassword) {
-      const t = setTimeout(() => {
-        passwordInputRef.current?.focus();
-      }, 120);
-      return () => clearTimeout(t);
+    if (isOpen && view === 'profile') {
+      setProfileTab(focusPassword ? 'password' : 'info');
+      if (focusPassword) {
+        const t = setTimeout(() => {
+          passwordInputRef.current?.focus();
+        }, 120);
+        return () => clearTimeout(t);
+      }
     }
   }, [isOpen, view, focusPassword]);
 
@@ -1229,7 +1235,14 @@ export const AuthScreenModal: React.FC<AuthScreenModalProps> = ({
                 {activeMode === 'verify-otp' && (isEn ? 'Enter the 6-digit verification code' : 'Nhập mã xác thực 6 chữ số từ Email')}
                 {activeMode === 'forgot-password' && (isEn ? 'Recover access via 6-digit Gmail OTP' : 'Khôi phục mật khẩu qua mã OTP Gmail')}
                 {activeMode === 'reset-password' && (isEn ? 'Choose a new strong password' : 'Thiết lập mật khẩu mới')}
-                {activeMode === 'profile' && (isEn ? 'Profile details & security settings' : 'Thông tin cá nhân & Đổi mật khẩu')}
+                {activeMode === 'profile' &&
+                  (profileTab === 'password'
+                    ? isEn
+                      ? 'Password & account security'
+                      : 'Đổi mật khẩu & Bảo mật tài khoản'
+                    : isEn
+                    ? 'Account profile & display name'
+                    : 'Hồ sơ tài khoản & Tên hiển thị')}
               </div>
             </div>
           </div>
@@ -1702,99 +1715,144 @@ export const AuthScreenModal: React.FC<AuthScreenModalProps> = ({
             </form>
           )}
 
-          {/* VIEW 5: PROFILE & CHANGE PASSWORD */}
+          {/* VIEW 5: PROFILE (INFO TAB) OR CHANGE PASSWORD (PASSWORD TAB) */}
           {activeMode === 'profile' && user && (
             <div className="space-y-4">
-              {/* Account Card */}
+              {/* Clean 2-tab switcher so Account Profile and Change Password are distinct */}
               <div
-                className={`p-3.5 rounded-xl border flex items-center gap-3 ${
-                  isLight ? 'bg-[#F8FAFC] border-[#E2E8F0]' : 'bg-[#10121A] border-[#252936]'
+                className={`grid grid-cols-2 gap-1 p-1 rounded-xl border ${
+                  isLight ? 'bg-[#F1F5F9] border-[#E2E8F0]' : 'bg-[#0E1017] border-[#252936]'
                 }`}
               >
-                {user.image ? (
-                  <img
-                    src={user.image}
-                    alt={user.name}
-                    className="w-11 h-11 rounded-full object-cover border border-[#00CAE0]/60 shrink-0"
-                  />
-                ) : (
-                  <span className="w-11 h-11 rounded-full bg-[#00CAE0] text-[#071013] font-extrabold text-sm flex items-center justify-center shrink-0">
-                    {getAuthInitials(user.name, user.email)}
-                  </span>
-                )}
-                <div className="min-w-0 flex-1">
-                  <div className="text-sm font-bold truncate">{user.name || 'Creator'}</div>
-                  <div className={`text-xs truncate ${isLight ? 'text-[#64748B]' : 'text-[#9CA3AF]'}`}>
-                    {user.email}
-                  </div>
-                  <div className="mt-1 flex flex-wrap items-center gap-2">
-                    {linkedProviders.includes('google') && (
-                      <span
-                        className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-blue-500/15 text-[10px] font-semibold ${
-                          isLight ? 'text-blue-700' : 'text-blue-400'
-                        }`}
-                      >
-                        Google
-                      </span>
-                    )}
-                    {(hasCredentialPassword || linkedProviders.includes('credential')) && (
-                      <span
-                        className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#00CAE0]/15 text-[10px] font-semibold ${
-                          isLight ? 'text-[#0E7490]' : 'text-[#00CAE0]'
-                        }`}
-                      >
-                        Email
-                      </span>
-                    )}
-                    {user.emailVerified ? (
-                      <span className="inline-flex items-center gap-1 text-[10.5px] font-semibold text-emerald-500">
-                        <ShieldCheck className="w-3.5 h-3.5" />
-                        {isEn ? 'Email Verified' : 'Email đã xác thực'}
-                      </span>
-                    ) : (
-                      <>
-                        <span className="text-[10.5px] font-semibold text-amber-500">
-                          {isEn ? 'Email not verified' : 'Chưa xác thực email'}
-                        </span>
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={handleResendVerification}
-                          className="text-[10.5px] font-bold text-[#00CAE0] hover:underline cursor-pointer"
-                        >
-                          {isEn ? 'Send verification link' : 'Gửi lại mã xác thực'}
-                        </button>
-                      </>
-                    )}
-                  </div>
-                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setProfileTab('info');
+                    setErrorMsg(null);
+                    setSuccessMsg(null);
+                  }}
+                  className={`py-1.5 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+                    profileTab === 'info'
+                      ? 'bg-[#00CAE0] text-[#071013] shadow-xs'
+                      : isLight
+                      ? 'text-[#475569] hover:text-[#0F172A]'
+                      : 'text-[#9CA3AF] hover:text-white'
+                  }`}
+                >
+                  <User className="w-3.5 h-3.5" />
+                  <span>{isEn ? 'Account Profile' : 'Hồ sơ tài khoản'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setProfileTab('password');
+                    setErrorMsg(null);
+                    setSuccessMsg(null);
+                  }}
+                  className={`py-1.5 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+                    profileTab === 'password'
+                      ? 'bg-[#00CAE0] text-[#071013] shadow-xs'
+                      : isLight
+                      ? 'text-[#475569] hover:text-[#0F172A]'
+                      : 'text-[#9CA3AF] hover:text-white'
+                  }`}
+                >
+                  <KeyRound className="w-3.5 h-3.5" />
+                  <span>{isEn ? 'Change Password' : 'Đổi mật khẩu'}</span>
+                </button>
               </div>
 
-              {/* Update Display Name */}
-              <form onSubmit={handleUpdateProfileName} className="space-y-2">
-                <label className={labelClass}>{isEn ? 'Display Name' : 'Tên hiển thị'}</label>
-                <div className="flex gap-2">
-                  <input
-                    type="text"
-                    required
-                    value={profileName}
-                    onChange={(e) => setProfileName(e.target.value)}
-                    className={inputClass}
-                  />
-                  <button
-                    type="submit"
-                    disabled={busy || !profileName.trim() || profileName.trim() === user.name}
-                    className="px-3.5 py-2 rounded-lg bg-[#00CAE0] hover:bg-[#00D8EE] text-[#071013] font-bold text-xs shrink-0 cursor-pointer disabled:opacity-50"
+              {profileTab === 'info' && (
+                <>
+                  {/* Account Card */}
+                  <div
+                    className={`p-3.5 rounded-xl border flex items-center gap-3 ${
+                      isLight ? 'bg-[#F8FAFC] border-[#E2E8F0]' : 'bg-[#10121A] border-[#252936]'
+                    }`}
                   >
-                    {isEn ? 'Save' : 'Lưu'}
-                  </button>
-                </div>
-              </form>
+                    {user.image ? (
+                      <img
+                        src={user.image}
+                        alt={user.name}
+                        className="w-11 h-11 rounded-full object-cover border border-[#00CAE0]/60 shrink-0"
+                      />
+                    ) : (
+                      <span className="w-11 h-11 rounded-full bg-[#00CAE0] text-[#071013] font-extrabold text-sm flex items-center justify-center shrink-0">
+                        {getAuthInitials(user.name, user.email)}
+                      </span>
+                    )}
+                    <div className="min-w-0 flex-1">
+                      <div className="text-sm font-bold truncate">{user.name || 'Creator'}</div>
+                      <div className={`text-xs truncate ${isLight ? 'text-[#64748B]' : 'text-[#9CA3AF]'}`}>
+                        {user.email}
+                      </div>
+                      <div className="mt-1 flex flex-wrap items-center gap-2">
+                        {linkedProviders.includes('google') && (
+                          <span
+                            className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-blue-500/15 text-[10px] font-semibold ${
+                              isLight ? 'text-blue-700' : 'text-blue-400'
+                            }`}
+                          >
+                            Google
+                          </span>
+                        )}
+                        {(hasCredentialPassword || linkedProviders.includes('credential')) && (
+                          <span
+                            className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#00CAE0]/15 text-[10px] font-semibold ${
+                              isLight ? 'text-[#0E7490]' : 'text-[#00CAE0]'
+                            }`}
+                          >
+                            Email
+                          </span>
+                        )}
+                        {user.emailVerified ? (
+                          <span className="inline-flex items-center gap-1 text-[10.5px] font-semibold text-emerald-500">
+                            <ShieldCheck className="w-3.5 h-3.5" />
+                            {isEn ? 'Email Verified' : 'Email đã xác thực'}
+                          </span>
+                        ) : (
+                          <>
+                            <span className="text-[10.5px] font-semibold text-amber-500">
+                              {isEn ? 'Email not verified' : 'Chưa xác thực email'}
+                            </span>
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={handleResendVerification}
+                              className="text-[10.5px] font-bold text-[#00CAE0] hover:underline cursor-pointer"
+                            >
+                              {isEn ? 'Send verification code' : 'Gửi lại mã xác thực'}
+                            </button>
+                          </>
+                        )}
+                      </div>
+                    </div>
+                  </div>
 
-              <div className={`border-t ${isLight ? 'border-[#E2E8F0]' : 'border-[#252936]'}`} />
+                  {/* Update Display Name */}
+                  <form onSubmit={handleUpdateProfileName} className="space-y-2">
+                    <label className={labelClass}>{isEn ? 'Display Name' : 'Tên hiển thị'}</label>
+                    <div className="flex gap-2">
+                      <input
+                        type="text"
+                        required
+                        value={profileName}
+                        onChange={(e) => setProfileName(e.target.value)}
+                        className={inputClass}
+                      />
+                      <button
+                        type="submit"
+                        disabled={busy || !profileName.trim() || profileName.trim() === user.name}
+                        className="px-3.5 py-2 rounded-lg bg-[#00CAE0] hover:bg-[#00D8EE] text-[#071013] font-bold text-xs shrink-0 cursor-pointer disabled:opacity-50"
+                      >
+                        {isEn ? 'Save' : 'Lưu'}
+                      </button>
+                    </div>
+                  </form>
+                </>
+              )}
 
-              {/* Set Password (for Google OAuth accounts) vs Change Password (for credential accounts) */}
-              {accountStatusLoading ? (
+              {profileTab === 'password' && (accountStatusLoading ? (
                 <div className={`py-4 flex items-center gap-2 text-xs ${isLight ? 'text-[#64748B]' : 'text-[#9CA3AF]'}`}>
                   <Loader2 className="w-4 h-4 animate-spin text-[#00CAE0]" />
                   <span>{isEn ? 'Checking account security settings...' : 'Đang kiểm tra trạng thái mật khẩu tài khoản...'}</span>
@@ -1940,7 +1998,7 @@ export const AuthScreenModal: React.FC<AuthScreenModalProps> = ({
                   <span>{isEn ? 'Update Password' : 'Xác nhận đổi mật khẩu'}</span>
                 </button>
               </form>
-              )}
+              ))}
             </div>
           )}
         </div>

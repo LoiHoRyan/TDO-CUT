@@ -3140,7 +3140,7 @@ export default function App() {
               : isImageBatch
               ? 'image'
               : item.mediaKind;
-          const itemMediaCardId = (item as TimelineDragPayload & { mediaCardId?: string }).mediaCardId;
+          const itemMediaCardId = item.mediaCardId;
           batchIds.push(newId);
           batchClips.push({
             id: newId,
@@ -3148,6 +3148,8 @@ export default function App() {
             filePath: `media://${item.name}`,
             mediaKind: inferredKind,
             mediaCardId: itemMediaCardId,
+            ...(item.mediaStorageKey ? { mediaStorageKey: item.mediaStorageKey } : {}),
+            ...(typeof item.fileSizeBytes === 'number' ? { fileSizeBytes: item.fileSizeBytes } : {}),
             trackIndex: trackToUse,
             startTime: itemStart,
             duration: dur,
@@ -3298,6 +3300,8 @@ export default function App() {
         filePath: `media/${payload.name}`,
         mediaKind: inferredKind,
         mediaCardId: payloadMediaCardId,
+        ...(payload.mediaStorageKey ? { mediaStorageKey: payload.mediaStorageKey } : {}),
+        ...(typeof payload.fileSizeBytes === 'number' ? { fileSizeBytes: payload.fileSizeBytes } : {}),
         trackIndex: trackToUse,
         startTime: startSec,
         duration: dur,
@@ -4039,6 +4043,7 @@ export default function App() {
 
     setMediaCards(syncedMediaCards);
     commitClips(remainingClips);
+    setMissingMediaClips(inspectMissingProjectMedia(remainingClips));
 
     if (remainingClips.length === 0) {
       setIsPlaying(false);
@@ -11884,6 +11889,8 @@ export default function App() {
                                             mediaType: c.type === 'audio' ? 'audio' : 'video',
                                             mediaKind: c.mediaKind,
                                             mediaUrl: c.mediaUrl,
+                                            mediaStorageKey: c.mediaStorageKey,
+                                            fileSizeBytes: c.fileSizeBytes,
                                             thumbnailUrl: c.thumbnailUrl,
                                             mediaWidth: c.mediaWidth,
                                             mediaHeight: c.mediaHeight,
@@ -11900,6 +11907,8 @@ export default function App() {
                                         mediaType: card.type === 'audio' ? 'audio' : 'video',
                                         mediaKind: card.mediaKind,
                                         mediaUrl: card.mediaUrl,
+                                        mediaStorageKey: card.mediaStorageKey,
+                                        fileSizeBytes: card.fileSizeBytes,
                                         thumbnailUrl: card.thumbnailUrl,
                                         mediaWidth: card.mediaWidth,
                                         mediaHeight: card.mediaHeight,
@@ -14798,10 +14807,10 @@ export default function App() {
             </div>
 
             {/* ZONE 2: CENTER REAL-TIME VIDEO PREVIEW PLAYER (Flex fill) */}
-            <div className="relative w-full h-[32vh] min-h-[190px] max-h-[290px] md:h-full md:max-h-none md:flex-1 md:min-w-0 min-h-0 overflow-hidden shrink-0">
+            <div className="relative w-full max-w-full h-[32vh] min-h-[190px] max-h-[290px] md:h-full md:max-h-none md:flex-1 md:min-w-0 min-h-0 overflow-hidden shrink-0">
               {missingMediaClips.length > 0 && (
                 <div
-                  className={`absolute top-10 left-3 right-3 z-40 px-3 py-2 rounded-xl border shadow-lg backdrop-blur-md flex flex-wrap items-center justify-between gap-2 text-xs ${
+                  className={`absolute top-10 left-3 right-3 max-w-[calc(100%-24px)] z-40 px-3 py-2 rounded-xl border shadow-lg backdrop-blur-md flex flex-wrap items-center justify-between gap-2 text-xs overflow-hidden ${
                     themeMode === 'light'
                       ? 'bg-amber-50/95 border-amber-300 text-amber-950'
                       : 'bg-[#1D1710]/95 border-amber-500/45 text-amber-200'

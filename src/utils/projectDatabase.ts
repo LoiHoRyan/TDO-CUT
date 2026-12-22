@@ -1273,11 +1273,69 @@ export async function loadStudioSetting<T = any>(key: string): Promise<T | null>
   return null;
 }
 
+async function mirrorMediaBlobToDesktopDisk(storageKey: string, blob: Blob, fileName?: string): Promise<void> {
+  if (!isDesktopAppShell() && !isLocalDesktopServerOrigin()) return;
+  if (!storageKey || !blob || blob.size <= 0) return;
+  try {
+    const mime = blob.type || 'application/octet-stream';
+    const url = `/api/desktop/media/put?key=${encodeURIComponent(storageKey)}&mime=${encodeURIComponent(mime)}${
+      fileName ? `&name=${encodeURIComponent(fileName)}` : ''
+    }`;
+    await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/octet-stream' },
+      body: blob,
+    }).catch(() => {});
+  } catch {
+    // Non-fatal if desktop media mirror fails
+  }
+}
+
+async function restoreMediaBlobFromDesktopDisk(storageKey: string): Promise<Blob | null> {
+  if (!isDesktopAppShell() && !isLocalDesktopServerOrigin()) return null;
+  if (!storageKey) return null;
+  try {
+    const res = await fetch(`/api/desktop/media/get?key=${encodeURIComponent(storageKey)}`);
+    if (!res.ok) return null;
+    const blob = await res.blob();
+    return blob && blob.size > 0 ? blob : null;
+  } catch {
+    return null;
+  }
+}
+
+async function loadDesktopDiskProjectsForActiveScope(): Promise<StoredProject[]> {
+  if (!isDesktopAppShell() && !isLocalDesktopServerOrigin()) return [];
+  try {
+    const res = await fetch('/api/desktop/projects/list');
+    if (!res.ok) return [];
+    const json = await res.json().catch(() => null);
+    if (!json?.ok || !Array.isArray(json.data)) return [];
+    const validated = validateStoredProjectList(json.data);
+    return validated.filter((p) => belongsToActiveAccountScope(p, activeAuthUserId));
+  } catch {
+    return [];
+  }
+}
+
 /**
- * Load all projects (PostgreSQL primary for authenticated users -> IndexedDB local storage for guests)
+ * Load all projects (PostgreSQL primary for authenticated users -> IndexedDB & Desktop disk fallback)
  */
 export async function getAllProjects(): Promise<StoredProject[]> {
-  const localList = await getIndexedDbProjects();
+  const idbList = await getIndexedDbProjects();
+  const diskList = await loadDesktopDiskProjectsForActiveScope();
+  const mergedLocalById = new Map<string, StoredProject>();
+  for (const p of idbList) mergedLocalById.set(p.id, p);
+  for (const dp of diskList) {
+    const cur = mergedLocalById.get(dp.id);
+    const curTs = cur ? new Date(cur.updatedAt || 0).getTime() : -1;
+    const dpTs = new Date(dp.updatedAt || 0).getTime();
+    if (!cur || dpTs > curTs) {
+      mergedLocalById.set(dp.id, dp);
+      await saveToIndexedDb(dp).catch(() => {});
+    }
+  }
+  const localList = Array.from(mergedLocalById.values());
   if (!activeAuthUserId) {
     lastCloudProjectsSyncOk = true;
     return localList;
@@ -1530,6 +1588,7 @@ export async function persistSingleMediaBlob(
       savedMediaUrlKeys.set(storageKey, blobUrl);
       restoredBlobUrlCache.set(storageKey, blobUrl);
     }
+    void mirrorMediaBlobToDesktopDisk(storageKey, blob, (blob as File).name);
     return ok;
   } catch {
     return false;
@@ -1571,6 +1630,27 @@ export async function restoreMediaBlobUrlByKeys(
           mediaUrl: freshUrl,
           byteSize: record.blob.size,
           mimeType: record.blob.type || 'application/octet-stream',
+        };
+      }
+      const diskBlob = await restoreMediaBlobFromDesktopDisk(k);
+      if (diskBlob) {
+        await runIdbTransactionSafely<IDBValidKey>({
+          db,
+          storeName: MEDIA_STORE_NAME,
+          mode: 'readwrite',
+          timeoutMs: 60000,
+          onInvalidState: resetDbOnInvalidState,
+          execute: (store) => store.put({ key: k, blob: diskBlob }),
+        }).catch(() => undefined);
+        const freshUrl = URL.createObjectURL(diskBlob);
+        registerObjectUrl(freshUrl);
+        restoredBlobUrlCache.set(k, freshUrl);
+        savedMediaUrlKeys.set(k, freshUrl);
+        return {
+          storageKey: k,
+          mediaUrl: freshUrl,
+          byteSize: diskBlob.size,
+          mimeType: diskBlob.type || 'application/octet-stream',
         };
       }
     }
@@ -1623,6 +1703,9 @@ export async function persistProjectMediaBlobs(clips: TimelineClip[]): Promise<T
                 registerObjectUrl(c.mediaUrl);
                 savedMediaUrlKeys.set(key, c.mediaUrl);
                 restoredBlobUrlCache.set(key, c.mediaUrl);
+                if (fetchedBlob) {
+                  void mirrorMediaBlobToDesktopDisk(key, fetchedBlob, c.name);
+                }
               }
             }
           } catch {
@@ -1972,6 +2055,29 @@ export async function restoreProjectMediaBlobs(
             }
           } catch {
             // Ignore restore error
+          }
+        }
+      }
+
+      // Desktop Windows filesystem recovery (%UserProfile%\Videos\TDOCUT\Media\) across sign-outs & restarts
+      if (!freshUrl && (isDesktopAppShell() || isLocalDesktopServerOrigin())) {
+        for (const ck of candidateKeys) {
+          const diskBlob = await restoreMediaBlobFromDesktopDisk(ck);
+          if (diskBlob) {
+            await runIdbTransactionSafely<IDBValidKey>({
+              db,
+              storeName: MEDIA_STORE_NAME,
+              mode: 'readwrite',
+              timeoutMs: 60000,
+              onInvalidState: resetDbOnInvalidState,
+              execute: (store) => store.put({ key: ck, blob: diskBlob }),
+            }).catch(() => undefined);
+            freshUrl = URL.createObjectURL(diskBlob);
+            registerObjectUrl(freshUrl);
+            storageKey = ck;
+            restoredBlobUrlCache.set(ck, freshUrl);
+            savedMediaUrlKeys.set(ck, freshUrl);
+            break;
           }
         }
       }

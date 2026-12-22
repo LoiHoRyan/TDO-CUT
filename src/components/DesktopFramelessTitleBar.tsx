@@ -152,7 +152,7 @@ export const DesktopFramelessTitleBar: React.FC<DesktopFramelessTitleBarProps> =
   return (
     <div
       data-testid="desktop-frameless-titlebar"
-      className={`h-10 w-full shrink-0 flex items-center justify-between pl-2.5 pr-0 border-b select-none z-[120] ${
+      className={`h-10 w-full max-w-full overflow-hidden shrink-0 flex items-center justify-between pl-2.5 pr-0 border-b select-none z-[120] ${
         isLight
           ? 'bg-[#F8FAFC] border-[#CBD5E1] text-[#0F172A]'
           : 'bg-[#0C0D12] border-[#1D202A] text-[#E4E4E7]'

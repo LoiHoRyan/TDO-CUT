@@ -348,12 +348,29 @@ internal sealed class MainDesktopWindow : Window
                 core.Settings.AreDefaultContextMenusEnabled = false;
                 core.Settings.AreBrowserAcceleratorKeysEnabled = false;
                 core.Settings.IsZoomControlEnabled = false;
+                core.Settings.IsPinchZoomEnabled = false;
                 core.Settings.IsStatusBarEnabled = false;
                 core.Settings.AreDevToolsEnabled = false;
                 core.Settings.AreDefaultScriptDialogsEnabled = true;
 
+                _webView.ZoomFactor = 1.0;
+                _webView.ZoomFactorChanged += (_, _) =>
+                {
+                    if (Math.Abs(_webView.ZoomFactor - 1.0) > 0.001)
+                    {
+                        _webView.ZoomFactor = 1.0;
+                    }
+                };
+
                 await core.AddScriptToExecuteOnDocumentCreatedAsync(
-                    "window.__TDOCUT_DESKTOP__ = true; window.__TDOCUT_API_ORIGIN__ = 'https://tdocut.vercel.app';"
+                    @"window.__TDOCUT_DESKTOP__ = true;
+window.__TDOCUT_API_ORIGIN__ = 'https://tdocut.vercel.app';
+window.addEventListener('wheel', function(e) { if (e.ctrlKey) { e.preventDefault(); } }, { passive: false });
+window.addEventListener('keydown', function(e) {
+  if ((e.ctrlKey || e.metaKey) && (e.key === '+' || e.key === '-' || e.key === '=' || e.key === '0')) {
+    e.preventDefault();
+  }
+}, { capture: true });"
                 );
 
                 core.WebMessageReceived += OnWebMessageReceived;

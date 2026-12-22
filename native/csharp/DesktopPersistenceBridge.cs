@@ -442,6 +442,22 @@ public static class DesktopPersistenceBridge
 
     private static int AllocateLoopbackPort()
     {
+        // Prefer a deterministic local port so IndexedDB/localStorage stay on the same origin across restarts
+        int[] preferredPorts = { 47920, 47921, 47922, 47923 };
+        foreach (var candidate in preferredPorts)
+        {
+            try
+            {
+                using var preferred = new TcpListener(IPAddress.Loopback, candidate);
+                preferred.Start();
+                preferred.Stop();
+                return candidate;
+            }
+            catch
+            {
+                // Port busy, try next preferred or dynamic fallback
+            }
+        }
         using var listener = new TcpListener(IPAddress.Loopback, 0);
         listener.Start();
         var port = ((IPEndPoint)listener.LocalEndpoint).Port;

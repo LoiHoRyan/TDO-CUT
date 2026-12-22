@@ -1178,8 +1178,8 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
           : 'bg-[#14151A] border-[#262730] text-[#E4E4E7]'
       }`}>
         <div className="space-y-4">
-          {/* Account & TDOCUT Brand Card (Web only — Desktop already displays single logo in top frameless titlebar) */}
-          {!isDesktopApp ? (
+          {/* Account & TDOCUT Brand Card (Web only — Desktop removes redundant sidebar logo & create button) */}
+          {!isDesktopApp && (
             <div className={`p-3 rounded-xl space-y-2.5 border ${
               themeMode === 'light'
                 ? 'bg-[#F8FAFC] border-[#E2E8F0]'
@@ -1209,15 +1209,6 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                 </span>
               </div>
             </div>
-          ) : (
-            <button
-              type="button"
-              onClick={onCreateNewProject}
-              className="w-full py-2.5 px-3 rounded-xl bg-[#00CAE0] hover:bg-[#00D8EE] text-[#071013] font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer transition-colors shadow-xs"
-            >
-              <Plus className="w-4 h-4" />
-              <span>{isEn ? 'Create Project' : 'Tạo dự án mới'}</span>
-            </button>
           )}
 
           {/* Navigation Links */}
@@ -1389,28 +1380,10 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                 themeMode === 'light' ? 'text-[#475569]' : 'text-[#9CA3AF]'
               }`}>
                 {isEn
-                  ? 'Projects sync to Neon Cloud and save locally in Videos\\TDOCUT\\Projects'
+                  ? 'Projects save locally in Videos\\TDOCUT\\Projects and sync to Neon Cloud when signed in'
                   : 'Dự án lưu trên máy tại Videos\\TDOCUT\\Projects và đồng bộ Neon DB khi đăng nhập'}
               </p>
             </div>
-            {!isAuthenticated && (
-              <button
-                type="button"
-                onClick={() => onRequireAuth?.()}
-                data-testid="guest-mode-badge"
-                className={`px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold flex items-center gap-1.5 cursor-pointer transition-colors ${
-                  themeMode === 'light'
-                    ? 'bg-[#00CAE0]/12 hover:bg-[#00CAE0]/20 border-[#00CAE0]/50 text-[#0E7490]'
-                    : 'bg-[#00CAE0]/12 hover:bg-[#00CAE0]/20 border-[#00CAE0]/40 text-[#00CAE0]'
-                }`}
-              >
-                <span className="truncate">
-                  {isEn
-                    ? 'Guest mode — Sign in to sync cloud'
-                    : 'Chế độ khách - Đăng nhập để đồng bộ đám mây'}
-                </span>
-              </button>
-            )}
           </div>
         ) : (
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-3">

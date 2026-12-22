@@ -186,7 +186,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   const resolvedAccess = data?.access || initialAccess;
   const isPendingOwnerHint = !resolvedAccess && isAdminAccountEmail(currentUser.email);
   const access: AdminAccessInfo = resolvedAccess || {
-    isAdmin: true,
+    isAdmin: isPendingOwnerHint,
     isPrimaryAdmin: isPendingOwnerHint,
     role: isPendingOwnerHint ? 'primary' : 'co_admin',
     permissions: isPendingOwnerHint ? ['view_users', 'manage_projects', 'view_system', 'appoint_admins'] : ['view_users'],
@@ -1395,7 +1395,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                           <span>{isEn ? 'Delete' : 'Xóa'}</span>
                         </button>
                       </div>
-                      <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono ${subText}">
+                      <div className={`flex flex-wrap items-center gap-2 text-[11px] font-mono ${subText}`}>
                         <span>{pr.aspectRatio}</span>
                         <span>·</span>
                         <span>{formatHumanDuration(pr.durationSec, language)}</span>

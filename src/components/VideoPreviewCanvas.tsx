@@ -325,7 +325,6 @@ interface VideoPreviewCanvasProps {
   soloTrackIdx?: number | null;
   globalAdjustments?: GlobalAdjustmentLayer;
   blurredPadding916?: boolean;
-  antiDetectSpoof?: boolean;
   onTogglePlay: () => void;
   onStepFrame: (deltaFrames: number) => void;
   onSeekPlayhead?: (sec: number) => void;
@@ -482,18 +481,11 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
   const audioElRef = useRef<HTMLAudioElement | null>(null);
   const [canvasContextMenu, setCanvasContextMenu] = useState<{ x: number; y: number } | null>(null);
   const [flagTick, setFlagTick] = useState(0);
-  const [stickerAnimSec, setStickerAnimSec] = useState(0);
   const [vfx3dLoadTick, setVfx3dLoadTick] = useState(0);
   const previewContainerRef = useRef<HTMLDivElement | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
   const canvasFrameRef = useRef<HTMLDivElement | null>(null);
-  const subtitleBoundsRef = useRef<{
-    clipId: string;
-    x: number;
-    y: number;
-    w: number;
-    h: number;
-  } | null>(null);
+  const wipeCleanupRef = useRef<(() => void) | null>(null);
   const canvasItemsBoundsRef = useRef<
     Array<{
       clipId: string;
@@ -908,14 +900,17 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
       }
     });
     observer.observe(el);
+    let fsResizeRafId: number | null = null;
     const handleFsOrResize = () => {
       updateSize();
-      requestAnimationFrame(updateSize);
+      if (fsResizeRafId !== null) cancelAnimationFrame(fsResizeRafId);
+      fsResizeRafId = requestAnimationFrame(updateSize);
     };
     window.addEventListener('resize', handleFsOrResize);
     document.addEventListener('fullscreenchange', handleFsOrResize);
     return () => {
       cancelAnimationFrame(rafId);
+      if (fsResizeRafId !== null) cancelAnimationFrame(fsResizeRafId);
       observer.disconnect();
       window.removeEventListener('resize', handleFsOrResize);
       document.removeEventListener('fullscreenchange', handleFsOrResize);
@@ -1520,6 +1515,7 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
         }
       });
       extraAudioPoolRef.current.clear();
+      wipeCleanupRef.current?.();
     };
   }, []);
 
@@ -1647,21 +1643,6 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
     });
   }, [playheadSec, isPlaying, previewMode, sourcePreviewMedia, activeClipsAtPlayhead, activeAudioClip?.id, activeVideoClip?.id, audioTrackMuted, monitorSpeed, trackMutedMap, soloTrackIdx, effectiveTrackMutedMap]);
 
-  useEffect(() => {
-    const pool = extraAudioPoolRef.current;
-    return () => {
-      pool.forEach((el) => {
-        try {
-          el.pause();
-          el.removeAttribute('src');
-        } catch {
-          // Ignore
-        }
-      });
-      pool.clear();
-    };
-  }, []);
-
   const primaryTrack0Clip =
     (allClips || []).find(
       (c) =>
@@ -1682,32 +1663,6 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
     primaryTrack0Clip,
     activeClipsAtPlayhead
   );
-
-  const getAspectNumericRatio = (): number => {
-    switch (effectiveAspectRatio) {
-      case '9:16':
-        return 9 / 16;
-      case '1:1':
-        return 1;
-      case '4:3':
-        return 4 / 3;
-      case '3:4':
-        return 3 / 4;
-      case '21:9':
-        return 21 / 9;
-      case '2.35:1':
-        return 2.35;
-      case '1.85:1':
-        return 1.85;
-      case '2:1':
-        return 2;
-      case '5.8"':
-        return 9 / 19.5;
-      case '16:9':
-      default:
-        return 16 / 9;
-    }
-  };
 
   const getCanvasDimensions = () => {
     if (
@@ -1770,7 +1725,6 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
   const availW = Math.max(120, stageSize.w - stagePadPx);
   const availH = Math.max(90, stageSize.h - stagePadPx);
   const containedStageRect = computeObjectFitContainRect(availW, availH, canvasW, canvasH);
-  const useWideStageFill = false;
   const fittedBoxW = Math.max(64, containedStageRect.width);
   const fittedBoxH = Math.max(36, containedStageRect.height);
   const viewScale = viewportState.preset === 'fit' ? 1 : viewportState.viewScale;
@@ -2704,7 +2658,6 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
     }
 
     // Render ALL Active Subtitles, Text Clips, and Stickers at Playhead (plus any sticker attached directly to activeVideoClip)
-    subtitleBoundsRef.current = null;
     canvasItemsBoundsRef.current = [];
 
     const textAndStickerClipsToDraw: TimelineClip[] = [];
@@ -2872,6 +2825,9 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
           }
         }
         lineCount = Math.max(1, lineCount);
+        if ('letterSpacing' in ctx) {
+          pass1CtxWithSpacing.letterSpacing = '0px';
+        }
         const effScale = maxMeasuredW > mMaxW && maxMeasuredW > 0 ? mMaxW / maxMeasuredW : 1;
         const effFont = Math.max(12, Math.round(mFont * effScale));
         const lh = Math.round(effFont * Math.max(0.8, Math.min(2.5, itemClip.lineHeight ?? 1.25)));
@@ -3155,7 +3111,6 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
             origScale: itemClip.scale ?? 100,
           };
           canvasItemsBoundsRef.current.push(boundEntry);
-          subtitleBoundsRef.current = boundEntry;
         } else {
           if (itemClip.fontFamily) {
             void ensureStudioFontsLoaded([itemClip.fontFamily]);
@@ -3334,7 +3289,6 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
             origScale: itemClip.scale ?? 100,
           };
           canvasItemsBoundsRef.current.push(boundEntry);
-          subtitleBoundsRef.current = boundEntry;
         }
         ctx.restore();
       });
@@ -3453,7 +3407,6 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
     isPlaying,
     videoFrameReadyTick,
     flagTick,
-    stickerAnimSec,
     vfx3dLoadTick,
   ]);
 
@@ -4017,8 +3970,10 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
       }
     }
 
-    if (selectedClipId) {
-      onSelectClipFromCanvas?.('');
+    if (!activeCanvasTarget) {
+      if (selectedClipId) {
+        onSelectClipFromCanvas?.('');
+      }
       setShowCanvasBoundingBox(false);
       return;
     }
@@ -4394,33 +4349,6 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
     };
   }, [fittedBoxW, fittedBoxH, viewportState.viewScale, selectedClipId, selectedClip, activeVideoClip, activeSubtitleClip, activeOverlayClip, activeClipsAtPlayhead]);
 
-  // Mouse wheel directly on Canvas (only when Alt is held; normal wheel falls through to Viewport Zoom/Pan)
-  const handleCanvasWheel = (e: React.WheelEvent<HTMLDivElement>) => {
-    if (!e.altKey || e.ctrlKey || e.metaKey) return;
-    const targetClip = getActiveSelectedCanvasClip();
-    if (!targetClip) return;
-    e.preventDefault();
-    const curScale = targetClip.scale ?? 100;
-    const step = e.deltaY < 0 ? 5 : -5;
-    const rawNextScale = Math.max(10, Math.min(500, curScale + step));
-    const snapped = snapPreviewScaleToFrame(
-      rawNextScale,
-      targetClip.posX || 0,
-      targetClip.posY || 0,
-      8,
-      24
-    );
-    setShowCanvasBoundingBox(true);
-    triggerSnapFrameFeedback(snapped.snappedScale);
-    applyClipTransform(
-      targetClip.id,
-      snapped.posX,
-      snapped.posY,
-      snapped.scale,
-      targetClip.rotation
-    );
-  };
-
   const qualityLabel =
     previewQuality === 'full' ? 'Đầy đủ' : previewQuality === 'half' ? '1/2' : '1/4';
 
@@ -4652,8 +4580,8 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
           const relY = rect ? Math.min(rect.height - 260, Math.max(8, e.clientY - rect.top)) : 24;
           setCanvasContextMenu({ x: relX, y: relY });
         }}
-        onMouseMove={handleStageMouseMove}
-        onMouseUp={handleCanvasMouseUp}
+        onMouseMove={undefined}
+        onMouseUp={undefined}
         style={{
           cursor: isPanningViewport
             ? 'grabbing'
@@ -4880,11 +4808,10 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
             ref={canvasFrameRef}
             data-testid="preview-composition-frame"
             data-keep-dark="true"
-            onWheel={handleCanvasWheel}
             style={{
               width: `${fittedBoxW}px`,
               height: `${fittedBoxH}px`,
-              aspectRatio: useWideStageFill ? undefined : `${canvasW} / ${canvasH}`,
+              aspectRatio: `${canvasW} / ${canvasH}`,
               transform: `translate3d(${viewOffsetX}px, ${viewOffsetY}px, 0) scale(${viewScale})`,
               transformOrigin: 'center center',
               backgroundColor: '#000000',
@@ -5170,8 +5097,8 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
                 zIndex: 1,
                 width: '100%',
                 height: '100%',
-                aspectRatio: useWideStageFill ? undefined : `${canvasW} / ${canvasH}`,
-                objectFit: useWideStageFill ? 'fill' : 'contain',
+                aspectRatio: `${canvasW} / ${canvasH}`,
+                objectFit: 'contain',
                 touchAction: 'none',
               }}
               className="w-full h-full block cursor-move select-none"
@@ -5535,7 +5462,10 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
                 const handleUp = () => {
                   window.removeEventListener('mousemove', handleMove);
                   window.removeEventListener('mouseup', handleUp);
+                  wipeCleanupRef.current = null;
                 };
+                wipeCleanupRef.current?.();
+                wipeCleanupRef.current = handleUp;
                 window.addEventListener('mousemove', handleMove);
                 window.addEventListener('mouseup', handleUp);
               }}

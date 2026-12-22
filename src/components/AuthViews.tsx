@@ -1199,6 +1199,17 @@ export const AuthScreenModal: React.FC<AuthScreenModalProps> = ({
     }
   };
 
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !busy) {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [busy, onClose]);
+
   const activeMode: AuthViewMode = view === 'profile' && !user ? 'login' : view;
 
   return (
@@ -1576,15 +1587,25 @@ export const AuthScreenModal: React.FC<AuthScreenModalProps> = ({
                   </div>
                   <div>
                     <label className={labelClass}>{isEn ? 'New Password (min 8 chars)' : 'Mật khẩu mới (tối thiểu 8 ký tự)'}</label>
-                    <input
-                      type={showPass ? 'text' : 'password'}
-                      required
-                      minLength={8}
-                      value={newPassword}
-                      onChange={(e) => setNewPassword(e.target.value)}
-                      placeholder="••••••••"
-                      className={inputClass}
-                    />
+                    <div className="relative">
+                      <input
+                        type={showPass ? 'text' : 'password'}
+                        required
+                        minLength={8}
+                        value={newPassword}
+                        onChange={(e) => setNewPassword(e.target.value)}
+                        placeholder="••••••••"
+                        className={`${inputClass} pr-9`}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowPass((v) => !v)}
+                        aria-label={showPass ? 'Hide password' : 'Show password'}
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#9CA3AF] hover:text-[#00CAE0] cursor-pointer"
+                      >
+                        {showPass ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                      </button>
+                    </div>
                   </div>
                   <div>
                     <label className={labelClass}>{isEn ? 'Confirm New Password' : 'Xác nhận mật khẩu mới'}</label>
@@ -1671,15 +1692,25 @@ export const AuthScreenModal: React.FC<AuthScreenModalProps> = ({
             <form onSubmit={handleResetPassword} className="space-y-3.5">
               <div>
                 <label className={labelClass}>{isEn ? 'New Password (min 8 chars)' : 'Mật khẩu mới (tối thiểu 8 ký tự)'}</label>
-                <input
-                  type={showPass ? 'text' : 'password'}
-                  required
-                  minLength={8}
-                  value={newPassword}
-                  onChange={(e) => setNewPassword(e.target.value)}
-                  placeholder="••••••••"
-                  className={inputClass}
-                />
+                <div className="relative">
+                  <input
+                    type={showPass ? 'text' : 'password'}
+                    required
+                    minLength={8}
+                    value={newPassword}
+                    onChange={(e) => setNewPassword(e.target.value)}
+                    placeholder="••••••••"
+                    className={`${inputClass} pr-9`}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPass((v) => !v)}
+                    aria-label={showPass ? 'Hide password' : 'Show password'}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#9CA3AF] hover:text-[#00CAE0] cursor-pointer"
+                  >
+                    {showPass ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                  </button>
+                </div>
               </div>
 
               <div>

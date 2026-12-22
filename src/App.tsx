@@ -10804,7 +10804,6 @@ export default function App() {
               soloTrackIdx={soloTrackIdx}
               globalAdjustments={globalAdjustments}
               blurredPadding916={blurredPadding916}
-              antiDetectSpoof={antiDetect.spoofIphoneMeta}
               previewMode={previewMode}
               sourcePreviewMedia={sourcePreviewMedia}
               onExitSourcePreview={exitSourcePreview}
@@ -14980,7 +14979,6 @@ export default function App() {
                 soloTrackIdx={soloTrackIdx}
                 globalAdjustments={globalAdjustments}
                 blurredPadding916={blurredPadding916}
-                antiDetectSpoof={antiDetect.spoofIphoneMeta}
                 previewMode={previewMode}
                 sourcePreviewMedia={sourcePreviewMedia}
                 onExitSourcePreview={exitSourcePreview}

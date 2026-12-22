@@ -101,7 +101,6 @@ interface MultiTrackTimelineProps {
   isPlaying?: boolean;
   toolMode?: 'select' | 'razor';
   markers?: TimelineMarker[];
-  diffByClipId?: Record<string, 'added' | 'modified' | 'removed'>;
   hasCopiedAttributes?: boolean;
   hasClipboardAttributes?: boolean;
   trackLocks: Record<number, boolean>;
@@ -568,7 +567,6 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
   onDragSessionEndRef.current = onDragSessionEnd;
   const timelineDragRafRef = useRef<number | null>(null);
   const clips = dragPreviewClips ?? incomingClips;
-  const [dragOffsetSec, setDragOffsetSec] = useState(0);
   const [dragHoverTrackId, setDragHoverTrackId] = useState<number | null>(null);
   // Stacked text / video / audio layers created on the fly while dragging (kept visible until drop)
   const [dragStackedTextTrackIds, setDragStackedTextTrackIds] = useState<number[]>([]);
@@ -1863,7 +1861,6 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
       hasMovedThreshold: false,
     };
     setDraggingClipId(clip.id);
-    setDragOffsetSec(grabOffsetSec);
   };
 
   // Double-click on a clip to pick it up into 2D floating drag mode (move mouse freely anywhere, click to drop)
@@ -2201,10 +2198,6 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
         setShowEditPilotPopover(false);
       }}
       onMouseMove={handlePointerMoveTimeline}
-      onMouseUp={() => {
-        if (dragSessionRef.current?.isDoubleClickPickup) return;
-        handlePointerUpTimeline();
-      }}
       onWheel={handleWheelTimeline}
       className={`flex flex-col h-full select-none overflow-hidden relative border-t ${
         isLight
@@ -2234,14 +2227,14 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
               : (idx - 1 + buttons.length) % buttons.length;
           buttons[nextIdx]?.focus();
         }}
-        className={`flex items-center justify-between gap-2 px-3 h-9 border-b shrink-0 select-none ${
+        className={`flex items-center justify-between gap-2 px-3 min-h-9 border-b shrink-0 select-none ${
           isLight
             ? 'bg-[#FFFFFF] border-[#E2E8F0] text-[#0F172A]'
             : 'bg-[#15161A] border-[#24262C] text-[#D1D5DB]'
         }`}
       >
         {/* Left: Tools, Operations, and Smart Actions */}
-        <div className="flex items-center gap-1 overflow-x-auto no-scrollbar py-0.5">
+        <div className="flex items-center flex-wrap gap-1 py-0.5">
           {/* 1. Quick Add (+) */}
           <button
             type="button"
@@ -3808,7 +3801,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
                             : 'bg-black/30 text-[#D4D4D8]'
                         }`}>
                           <Edit3 className="w-2.5 h-2.5" />
-                          <span className="leading-tight">Ảnh bìa</span>
+                          <span className="leading-tight">{language === 'en' ? 'Cover' : 'Ảnh bìa'}</span>
                         </div>
                       </button>
                     )}
@@ -3968,8 +3961,6 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
                           ? 'bg-[#154A58]'
                           : 'bg-[#125C64]';
 
-                        const diffBorderClass = '';
-
                         return (
                           <div
                             key={clip.id}
@@ -4009,7 +4000,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
                               toolMode === 'razor'
                                 ? 'cursor-crosshair'
                                 : 'cursor-grab active:cursor-grabbing'
-                            } ${bgClass} ${diffBorderClass} ${isHidden || isMuted || clip.disabled ? 'opacity-35 grayscale' : ''} ${
+                            } ${bgClass} ${isHidden || isMuted || clip.disabled ? 'opacity-35 grayscale' : ''} ${
                               isSelected
                                 ? 'border-2 border-white shadow-sm brightness-125 z-20 after:absolute after:inset-0 after:bg-white/10 after:pointer-events-none'
                                 : 'border border-[#1E3A40] opacity-90 hover:brightness-110 z-10'
@@ -4882,7 +4873,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
             </button>
           )}
 
-          <div className="my-1 border-t border-[#2D303E]" />
+          <div className={`my-1 border-t ${isLight ? 'border-[#E2E8F0]' : 'border-[#2D303E]'}`} />
 
           {/* Select submenu items */}
           <div className="group/select relative">
@@ -4947,7 +4938,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
             <span className="text-[10px] font-mono text-[#8E929F]">Ctrl+V</span>
           </button>
 
-          <div className="my-1 border-t border-[#2D303E]" />
+          <div className={`my-1 border-t ${isLight ? 'border-[#E2E8F0]' : 'border-[#2D303E]'}`} />
 
           <button
             type="button"
@@ -5057,7 +5048,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
           aria-label={language === 'en' ? 'Clip Context Menu' : 'Menu ngữ cảnh Clip'}
           style={{ left: `${contextMenu.x}px`, top: `${contextMenu.y}px` }}
           onClick={(e) => e.stopPropagation()}
-          className="fixed z-50 w-64 max-h-[84vh] overflow-y-auto bg-[#1E1F26] border border-[#363948] rounded-lg shadow-2xl py-1.5 text-xs text-[#E4E4E7]"
+          className={`fixed z-50 w-64 max-h-[84vh] overflow-y-auto border rounded-lg shadow-2xl py-1.5 text-xs ${isLight ? 'bg-white border-[#CBD5E1] text-[#0F172A]' : 'bg-[#1E1F26] border-[#363948] text-[#E4E4E7]'}`}
         >
           <button
             type="button"
@@ -5070,7 +5061,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
             <span>{language === 'en' ? 'Functions' : 'Chức năng'}</span>
           </button>
 
-          <div className="my-1 border-t border-[#2D303E]" />
+          <div className={`my-1 border-t ${isLight ? 'border-[#E2E8F0]' : 'border-[#2D303E]'}`} />
 
           <button
             type="button"
@@ -5078,10 +5069,10 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
               onCopySelectedClips?.(contextMenu.clip.id);
               setContextMenu(null);
             }}
-            className="w-full px-3 py-1.5 text-left hover:bg-[#2B2F3E] flex items-center justify-between cursor-pointer"
+            className={`w-full px-3 py-1.5 text-left ${isLight ? 'hover:bg-[#F1F5F9]' : 'hover:bg-[#2B2F3E]'} flex items-center justify-between cursor-pointer`}
           >
             <span>{language === 'en' ? 'Copy Clip' : 'Sao chép'}</span>
-            <span className="text-[10px] font-mono bg-[#2A2D3A] px-1.5 py-0.5 rounded text-[#A1A1AA]">
+            <span className={`text-[10px] font-mono px-1.5 py-0.5 rounded ${isLight ? 'bg-[#F1F5F9] text-[#475569]' : 'bg-[#2A2D3A] text-[#A1A1AA]'}`}>
               Ctrl + C
             </span>
           </button>
@@ -5092,10 +5083,10 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
               onCutSelectedClips?.(contextMenu.clip.id);
               setContextMenu(null);
             }}
-            className="w-full px-3 py-1.5 text-left hover:bg-[#2B2F3E] flex items-center justify-between cursor-pointer"
+            className={`w-full px-3 py-1.5 text-left ${isLight ? 'hover:bg-[#F1F5F9]' : 'hover:bg-[#2B2F3E]'} flex items-center justify-between cursor-pointer`}
           >
             <span>{language === 'en' ? 'Cut' : 'Cắt'}</span>
-            <span className="text-[10px] font-mono bg-[#2A2D3A] px-1.5 py-0.5 rounded text-[#A1A1AA]">
+            <span className={`text-[10px] font-mono px-1.5 py-0.5 rounded ${isLight ? 'bg-[#F1F5F9] text-[#475569]' : 'bg-[#2A2D3A] text-[#A1A1AA]'}`}>
               Ctrl + X
             </span>
           </button>
@@ -5106,10 +5097,10 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
               onCopyAttributes?.(contextMenu.clip.id);
               setContextMenu(null);
             }}
-            className="w-full px-3 py-1.5 text-left hover:bg-[#2B2F3E] flex items-center justify-between cursor-pointer"
+            className={`w-full px-3 py-1.5 text-left ${isLight ? 'hover:bg-[#F1F5F9]' : 'hover:bg-[#2B2F3E]'} flex items-center justify-between cursor-pointer`}
           >
             <span>{language === 'en' ? 'Copy Attributes' : 'Sao chép thuộc tính'}</span>
-            <span className="text-[10px] font-mono bg-[#2A2D3A] px-1.5 py-0.5 rounded text-[#A1A1AA]">
+            <span className={`text-[10px] font-mono px-1.5 py-0.5 rounded ${isLight ? 'bg-[#F1F5F9] text-[#475569]' : 'bg-[#2A2D3A] text-[#A1A1AA]'}`}>
               Ctrl + Shift + C
             </span>
           </button>
@@ -5124,7 +5115,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
             className="w-full px-3 py-1.5 text-left hover:bg-[#2B2F3E] disabled:opacity-40 flex items-center justify-between cursor-pointer"
           >
             <span>{language === 'en' ? 'Paste Attributes' : 'Dán thuộc tính'}</span>
-            <span className="text-[10px] font-mono bg-[#2A2D3A] px-1.5 py-0.5 rounded text-[#A1A1AA]">
+            <span className={`text-[10px] font-mono px-1.5 py-0.5 rounded ${isLight ? 'bg-[#F1F5F9] text-[#475569]' : 'bg-[#2A2D3A] text-[#A1A1AA]'}`}>
               Ctrl + Shift + V
             </span>
           </button>
@@ -5138,12 +5129,12 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
             className="w-full px-3 py-1.5 text-left hover:bg-[#2E1D22] text-[#F87171] flex items-center justify-between cursor-pointer"
           >
             <span>{language === 'en' ? 'Delete' : 'Xóa'}</span>
-            <span className="text-[10px] font-mono bg-[#2A2D3A] px-1.5 py-0.5 rounded text-[#A1A1AA]">
+            <span className={`text-[10px] font-mono px-1.5 py-0.5 rounded ${isLight ? 'bg-[#F1F5F9] text-[#475569]' : 'bg-[#2A2D3A] text-[#A1A1AA]'}`}>
               Backspace
             </span>
           </button>
 
-          <div className="my-1 border-t border-[#2D303E]" />
+          <div className={`my-1 border-t ${isLight ? 'border-[#E2E8F0]' : 'border-[#2D303E]'}`} />
 
           <button
             type="button"
@@ -5152,7 +5143,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
               onQuickFlipSelected();
               setContextMenu(null);
             }}
-            className="w-full px-3 py-1.5 text-left hover:bg-[#2B2F3E] flex items-center justify-between cursor-pointer"
+            className={`w-full px-3 py-1.5 text-left ${isLight ? 'hover:bg-[#F1F5F9]' : 'hover:bg-[#2B2F3E]'} flex items-center justify-between cursor-pointer`}
           >
             <span>
               {language === 'en'
@@ -5168,7 +5159,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
               onQuickRotateSelected();
               setContextMenu(null);
             }}
-            className="w-full px-3 py-1.5 text-left hover:bg-[#2B2F3E] flex items-center justify-between cursor-pointer"
+            className={`w-full px-3 py-1.5 text-left ${isLight ? 'hover:bg-[#F1F5F9]' : 'hover:bg-[#2B2F3E]'} flex items-center justify-between cursor-pointer`}
           >
             <span>{language === 'en' ? 'Rotate 90° Clockwise' : 'Xoay 90° chiều kim đồng hồ'}</span>
           </button>
@@ -5179,7 +5170,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
               onDuplicateClip?.(contextMenu.clip.id);
               setContextMenu(null);
             }}
-            className="w-full px-3 py-1.5 text-left hover:bg-[#2B2F3E] flex items-center justify-between cursor-pointer"
+            className={`w-full px-3 py-1.5 text-left ${isLight ? 'hover:bg-[#F1F5F9]' : 'hover:bg-[#2B2F3E]'} flex items-center justify-between cursor-pointer`}
           >
             <span>{language === 'en' ? 'Duplicate Clip' : 'Tạo video (Nhân bản nhanh)'}</span>
           </button>
@@ -5190,7 +5181,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
               onQuickAiAction?.('ai_edit', contextMenu.clip.id);
               setContextMenu(null);
             }}
-            className="w-full px-3 py-1.5 text-left hover:bg-[#2B2F3E] flex items-center justify-between cursor-pointer"
+            className={`w-full px-3 py-1.5 text-left ${isLight ? 'hover:bg-[#F1F5F9]' : 'hover:bg-[#2B2F3E]'} flex items-center justify-between cursor-pointer`}
           >
             <span>{language === 'en' ? 'AI Smart Edit' : 'Chỉnh sửa bằng AI'}</span>
           </button>
@@ -5201,7 +5192,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
               onAiExtendClip?.(contextMenu.clip.id);
               setContextMenu(null);
             }}
-            className="w-full px-3 py-1.5 text-left hover:bg-[#2B2F3E] flex items-center justify-between cursor-pointer"
+            className={`w-full px-3 py-1.5 text-left ${isLight ? 'hover:bg-[#F1F5F9]' : 'hover:bg-[#2B2F3E]'} flex items-center justify-between cursor-pointer`}
           >
             <span>{language === 'en' ? 'AI Extend Clip (+2.0s)' : 'Kéo dài bằng AI (+2.0s)'}</span>
           </button>
@@ -5213,7 +5204,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
               else onOpenAiSceneSplit?.();
               setContextMenu(null);
             }}
-            className="w-full px-3 py-1.5 text-left hover:bg-[#2B2F3E] flex items-center justify-between cursor-pointer"
+            className={`w-full px-3 py-1.5 text-left ${isLight ? 'hover:bg-[#F1F5F9]' : 'hover:bg-[#2B2F3E]'} flex items-center justify-between cursor-pointer`}
           >
             <span>{language === 'en' ? 'Scene Split' : 'Tách cảnh'}</span>
             <span className="text-[10px] font-mono text-[#00CAE0]">Ctrl+Shift+B</span>
@@ -5225,7 +5216,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
               onQuickAiAction?.('transcript', contextMenu.clip.id);
               setContextMenu(null);
             }}
-            className="w-full px-3 py-1.5 text-left hover:bg-[#2B2F3E] flex items-center justify-between cursor-pointer"
+            className={`w-full px-3 py-1.5 text-left ${isLight ? 'hover:bg-[#F1F5F9]' : 'hover:bg-[#2B2F3E]'} flex items-center justify-between cursor-pointer`}
           >
             <span>
               {language === 'en'
@@ -5240,7 +5231,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
               onVocalIsolation?.(contextMenu.clip.id, 'keep_vocal');
               setContextMenu(null);
             }}
-            className="w-full px-3 py-1.5 text-left hover:bg-[#2B2F3E] flex items-center justify-between cursor-pointer"
+            className={`w-full px-3 py-1.5 text-left ${isLight ? 'hover:bg-[#F1F5F9]' : 'hover:bg-[#2B2F3E]'} flex items-center justify-between cursor-pointer`}
           >
             <span>
               {language === 'en'
@@ -5256,10 +5247,10 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
               onExtractAudio?.(contextMenu.clip.id);
               setContextMenu(null);
             }}
-            className="w-full px-3 py-1.5 text-left hover:bg-[#2B2F3E] flex items-center justify-between cursor-pointer"
+            className={`w-full px-3 py-1.5 text-left ${isLight ? 'hover:bg-[#F1F5F9]' : 'hover:bg-[#2B2F3E]'} flex items-center justify-between cursor-pointer`}
           >
             <span>{language === 'en' ? 'Extract Audio' : 'Trích xuất âm thanh'}</span>
-            <span className="text-[10px] font-mono bg-[#2A2D3A] px-1.5 py-0.5 rounded text-[#A1A1AA]">
+            <span className={`text-[10px] font-mono px-1.5 py-0.5 rounded ${isLight ? 'bg-[#F1F5F9] text-[#475569]' : 'bg-[#2A2D3A] text-[#A1A1AA]'}`}>
               Ctrl + Shift + S
             </span>
           </button>
@@ -5270,12 +5261,12 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
               onSyncVideoAudio?.(contextMenu.clip.id);
               setContextMenu(null);
             }}
-            className="w-full px-3 py-1.5 text-left hover:bg-[#2B2F3E] flex items-center justify-between cursor-pointer"
+            className={`w-full px-3 py-1.5 text-left ${isLight ? 'hover:bg-[#F1F5F9]' : 'hover:bg-[#2B2F3E]'} flex items-center justify-between cursor-pointer`}
           >
             <span>{language === 'en' ? 'Align Video & Audio' : 'Đồng bộ video và âm thanh'}</span>
           </button>
 
-          <div className="my-1 border-t border-[#2D303E]" />
+          <div className={`my-1 border-t ${isLight ? 'border-[#E2E8F0]' : 'border-[#2D303E]'}`} />
 
           <button
             type="button"
@@ -5283,14 +5274,14 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
               onCreateCompoundClip?.(contextMenu.clip.id);
               setContextMenu(null);
             }}
-            className="w-full px-3 py-1.5 text-left hover:bg-[#2B2F3E] flex items-center justify-between cursor-pointer"
+            className={`w-full px-3 py-1.5 text-left ${isLight ? 'hover:bg-[#F1F5F9]' : 'hover:bg-[#2B2F3E]'} flex items-center justify-between cursor-pointer`}
           >
             <span>
               {language === 'en'
                 ? 'Create Compound Clip'
                 : 'Tạo clip ghép (dự án con)'}
             </span>
-            <span className="text-[10px] font-mono bg-[#2A2D3A] px-1.5 py-0.5 rounded text-[#A1A1AA]">
+            <span className={`text-[10px] font-mono px-1.5 py-0.5 rounded ${isLight ? 'bg-[#F1F5F9] text-[#475569]' : 'bg-[#2A2D3A] text-[#A1A1AA]'}`}>
               Alt + G
             </span>
           </button>
@@ -5301,7 +5292,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
               onQuickAiAction?.('multicam', contextMenu.clip.id);
               setContextMenu(null);
             }}
-            className="w-full px-3 py-1.5 text-left hover:bg-[#2B2F3E] flex items-center justify-between cursor-pointer"
+            className={`w-full px-3 py-1.5 text-left ${isLight ? 'hover:bg-[#F1F5F9]' : 'hover:bg-[#2B2F3E]'} flex items-center justify-between cursor-pointer`}
           >
             <span>
               {language === 'en'
@@ -5316,7 +5307,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
               onQuickAiAction?.('save_preset', contextMenu.clip.id);
               setContextMenu(null);
             }}
-            className="w-full px-3 py-1.5 text-left hover:bg-[#2B2F3E] flex items-center justify-between cursor-pointer"
+            className={`w-full px-3 py-1.5 text-left ${isLight ? 'hover:bg-[#F1F5F9]' : 'hover:bg-[#2B2F3E]'} flex items-center justify-between cursor-pointer`}
           >
             <span>{language === 'en' ? 'Save as Preset' : 'Lưu kiểu cài sẵn'}</span>
           </button>
@@ -5327,10 +5318,10 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
               onGroupSelectedClips?.();
               setContextMenu(null);
             }}
-            className="w-full px-3 py-1.5 text-left hover:bg-[#2B2F3E] flex items-center justify-between cursor-pointer"
+            className={`w-full px-3 py-1.5 text-left ${isLight ? 'hover:bg-[#F1F5F9]' : 'hover:bg-[#2B2F3E]'} flex items-center justify-between cursor-pointer`}
           >
             <span>{language === 'en' ? 'Group' : 'Nhóm'}</span>
-            <span className="text-[10px] font-mono bg-[#2A2D3A] px-1.5 py-0.5 rounded text-[#A1A1AA]">
+            <span className={`text-[10px] font-mono px-1.5 py-0.5 rounded ${isLight ? 'bg-[#F1F5F9] text-[#475569]' : 'bg-[#2A2D3A] text-[#A1A1AA]'}`}>
               Ctrl + G
             </span>
           </button>
@@ -5341,15 +5332,15 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
               onUngroupSelectedClips?.();
               setContextMenu(null);
             }}
-            className="w-full px-3 py-1.5 text-left hover:bg-[#2B2F3E] flex items-center justify-between cursor-pointer"
+            className={`w-full px-3 py-1.5 text-left ${isLight ? 'hover:bg-[#F1F5F9]' : 'hover:bg-[#2B2F3E]'} flex items-center justify-between cursor-pointer`}
           >
             <span>{language === 'en' ? 'Ungroup' : 'Bỏ nhóm'}</span>
-            <span className="text-[10px] font-mono bg-[#2A2D3A] px-1.5 py-0.5 rounded text-[#A1A1AA]">
+            <span className={`text-[10px] font-mono px-1.5 py-0.5 rounded ${isLight ? 'bg-[#F1F5F9] text-[#475569]' : 'bg-[#2A2D3A] text-[#A1A1AA]'}`}>
               Ctrl + Shift + G
             </span>
           </button>
 
-          <div className="my-1 border-t border-[#2D303E]" />
+          <div className={`my-1 border-t ${isLight ? 'border-[#E2E8F0]' : 'border-[#2D303E]'}`} />
 
           <button
             type="button"
@@ -5357,7 +5348,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
               onExportSelectedClip?.(contextMenu.clip.id);
               setContextMenu(null);
             }}
-            className="w-full px-3 py-1.5 text-left hover:bg-[#2B2F3E] flex items-center justify-between cursor-pointer"
+            className={`w-full px-3 py-1.5 text-left ${isLight ? 'hover:bg-[#F1F5F9]' : 'hover:bg-[#2B2F3E]'} flex items-center justify-between cursor-pointer`}
           >
             <span>{language === 'en' ? 'Export Selected Clips' : 'Xuất các clip đã chọn'}</span>
           </button>
@@ -5368,7 +5359,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
               onToggleClipLock?.(contextMenu.clip.id);
               setContextMenu(null);
             }}
-            className="w-full px-3 py-1.5 text-left hover:bg-[#2B2F3E] flex items-center justify-between cursor-pointer"
+            className={`w-full px-3 py-1.5 text-left ${isLight ? 'hover:bg-[#F1F5F9]' : 'hover:bg-[#2B2F3E]'} flex items-center justify-between cursor-pointer`}
           >
             <span>
               {contextMenu.clip.locked
@@ -5387,7 +5378,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
               onToggleDisableClip?.(contextMenu.clip.id);
               setContextMenu(null);
             }}
-            className="w-full px-3 py-1.5 text-left hover:bg-[#2B2F3E] flex items-center justify-between cursor-pointer"
+            className={`w-full px-3 py-1.5 text-left ${isLight ? 'hover:bg-[#F1F5F9]' : 'hover:bg-[#2B2F3E]'} flex items-center justify-between cursor-pointer`}
           >
             <span>
               {contextMenu.clip.disabled
@@ -5398,7 +5389,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
                 ? 'Disable Clip'
                 : 'Vô hiệu hoá clip'}
             </span>
-            <span className="text-[10px] font-mono bg-[#2A2D3A] px-1.5 py-0.5 rounded text-[#A1A1AA]">
+            <span className={`text-[10px] font-mono px-1.5 py-0.5 rounded ${isLight ? 'bg-[#F1F5F9] text-[#475569]' : 'bg-[#2A2D3A] text-[#A1A1AA]'}`}>
               V
             </span>
           </button>
@@ -5414,10 +5405,10 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
               }
               setContextMenu(null);
             }}
-            className="w-full px-3 py-1.5 text-left hover:bg-[#2B2F3E] flex items-center justify-between cursor-pointer"
+            className={`w-full px-3 py-1.5 text-left ${isLight ? 'hover:bg-[#F1F5F9]' : 'hover:bg-[#2B2F3E]'} flex items-center justify-between cursor-pointer`}
           >
             <span>{language === 'en' ? 'Split Clip' : 'Cắt đoạn video'}</span>
-            <span className="text-[10px] font-mono bg-[#2A2D3A] px-1.5 py-0.5 rounded text-[#A1A1AA]">
+            <span className={`text-[10px] font-mono px-1.5 py-0.5 rounded ${isLight ? 'bg-[#F1F5F9] text-[#475569]' : 'bg-[#2A2D3A] text-[#A1A1AA]'}`}>
               Ctrl + B
             </span>
           </button>
@@ -5428,7 +5419,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
               onReplaceClipMedia?.(contextMenu.clip.id);
               setContextMenu(null);
             }}
-            className="w-full px-3 py-1.5 text-left hover:bg-[#2B2F3E] flex items-center justify-between cursor-pointer"
+            className={`w-full px-3 py-1.5 text-left ${isLight ? 'hover:bg-[#F1F5F9]' : 'hover:bg-[#2B2F3E]'} flex items-center justify-between cursor-pointer`}
           >
             <span>{language === 'en' ? 'Replace Clip' : 'Thay thế clip'}</span>
           </button>
@@ -5439,12 +5430,12 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
               onQuickAiAction?.('open_location', contextMenu.clip.id);
               setContextMenu(null);
             }}
-            className="w-full px-3 py-1.5 text-left hover:bg-[#2B2F3E] flex items-center justify-between cursor-pointer"
+            className={`w-full px-3 py-1.5 text-left ${isLight ? 'hover:bg-[#F1F5F9]' : 'hover:bg-[#2B2F3E]'} flex items-center justify-between cursor-pointer`}
           >
             <span>{language === 'en' ? 'Reveal in Media Pool' : 'Liên kết với phương tiện'}</span>
           </button>
 
-          <div className="my-1 border-t border-[#2D303E]" />
+          <div className={`my-1 border-t ${isLight ? 'border-[#E2E8F0]' : 'border-[#2D303E]'}`} />
 
           <button
             type="button"
@@ -5452,7 +5443,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
               onQuickAiAction?.('edit_effects', contextMenu.clip.id);
               setContextMenu(null);
             }}
-            className="w-full px-3 py-1.5 text-left hover:bg-[#2B2F3E] flex items-center justify-between cursor-pointer"
+            className={`w-full px-3 py-1.5 text-left ${isLight ? 'hover:bg-[#F1F5F9]' : 'hover:bg-[#2B2F3E]'} flex items-center justify-between cursor-pointer`}
           >
             <span>{language === 'en' ? 'Edit Visual Effects' : 'Chỉnh sửa hiệu ứng'}</span>
           </button>
@@ -5463,7 +5454,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
               onQuickAiAction?.('speed_ramp', contextMenu.clip.id);
               setContextMenu(null);
             }}
-            className="w-full px-3 py-1.5 text-left hover:bg-[#2B2F3E] flex items-center justify-between cursor-pointer"
+            className={`w-full px-3 py-1.5 text-left ${isLight ? 'hover:bg-[#F1F5F9]' : 'hover:bg-[#2B2F3E]'} flex items-center justify-between cursor-pointer`}
           >
             <span>
               {language === 'en'
@@ -5474,7 +5465,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
 
           {onUpdateClipQuickFields && (
             <>
-              <div className="my-1 border-t border-[#2D303E]" />
+              <div className={`my-1 border-t ${isLight ? 'border-[#E2E8F0]' : 'border-[#2D303E]'}`} />
               <button
                 type="button"
                 onClick={() => {
@@ -5485,7 +5476,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
                   );
                   setContextMenu(null);
                 }}
-                className="w-full px-3 py-1.5 text-left hover:bg-[#2B2F3E] flex items-center justify-between cursor-pointer"
+                className={`w-full px-3 py-1.5 text-left ${isLight ? 'hover:bg-[#F1F5F9]' : 'hover:bg-[#2B2F3E]'} flex items-center justify-between cursor-pointer`}
               >
                 <span>{language === 'en' ? '⊡ Reset Transform (100%)' : '⊡ Đặt lại vị trí & Tỷ lệ (100%)'}</span>
               </button>
@@ -5500,7 +5491,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
                   );
                   setContextMenu(null);
                 }}
-                className="w-full px-3 py-1.5 text-left hover:bg-[#2B2F3E] flex items-center justify-between cursor-pointer"
+                className={`w-full px-3 py-1.5 text-left ${isLight ? 'hover:bg-[#F1F5F9]' : 'hover:bg-[#2B2F3E]'} flex items-center justify-between cursor-pointer`}
               >
                 <span>{language === 'en' ? '⚡ Reset Speed (1.0x)' : '⚡ Khôi phục tốc độ gốc (1.0x)'}</span>
               </button>

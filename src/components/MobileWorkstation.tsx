@@ -1269,6 +1269,17 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
     edgeAutoScrollStateRef.current = null;
   };
 
+  useEffect(() => {
+    return () => {
+      cancelReorderTimer();
+      stopEdgeAutoScroll();
+      if (reorderRafIdRef.current !== null) {
+        cancelAnimationFrame(reorderRafIdRef.current);
+        reorderRafIdRef.current = null;
+      }
+    };
+  }, []);
+
   const checkAndUpdateEdgeAutoScroll = (
     clientX: number,
     clipId: string,
@@ -2305,7 +2316,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                 : 'bg-[#22242F] border-[#313543] text-[#00CAE0]'
             }`}
           >
-            {aspectRatio === 'original' ? 'Gốc' : aspectRatio}
+            {aspectRatio === 'original' ? (isEn ? 'Orig' : 'Gốc') : aspectRatio}
           </button>
           {/* Theme Toggle Sun / Moon */}
           <button
@@ -2342,11 +2353,11 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
             {isResolutionMenuOpen && (
               <>
                 <div
-                  className="fixed inset-0 z-40 bg-black/40 backdrop-blur-xs"
+                  className="fixed inset-0 z-[124] bg-black/40 backdrop-blur-xs"
                   onClick={() => setIsResolutionMenuOpen(false)}
                 />
                 <div
-                  className={`absolute right-0 top-10 w-48 max-w-[calc(100vw-16px)] p-2 rounded-xl shadow-2xl z-50 text-xs border ${
+                  className={`fixed right-2 top-[calc(env(safe-area-inset-top)+46px)] w-52 max-w-[calc(100vw-16px)] p-2 rounded-xl shadow-2xl z-[125] text-xs border ${
                     isLight
                       ? 'bg-white border-[#CBD5E1] text-[#0F172A]'
                       : 'bg-[#1B1D26] border-[#313543] text-white'

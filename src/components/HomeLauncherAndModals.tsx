@@ -4404,6 +4404,7 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
               ...(isAuthenticated && isAdmin
                 ? [
                     { id: 'admin_hub' as const, label: 'Admin', icon: ShieldCheck, badge: 0 },
+                    { id: 'admin_team' as const, label: isEn ? 'Roles' : 'Phân quyền', icon: Crown, badge: 0 },
                   ]
                 : []),
             ] as const
@@ -4864,6 +4865,7 @@ interface SystemSettingsModalProps {
   onToggleTheme?: () => void;
   isAuthenticated?: boolean;
   isAdmin?: boolean;
+  isDesktopApp?: boolean;
   onOpenLegalPage?: (page: 'terms' | 'privacy' | 'licenses') => void;
   onCacheCleared?: () => void;
 }
@@ -4881,6 +4883,7 @@ export const SystemSettingsModal: React.FC<SystemSettingsModalProps> = ({
   onToggleTheme,
   isAuthenticated = false,
   isAdmin = false,
+  isDesktopApp = false,
   onOpenLegalPage,
   onCacheCleared,
 }) => {
@@ -5751,16 +5754,18 @@ export const SystemSettingsModal: React.FC<SystemSettingsModalProps> = ({
                     </div>
                   </div>
                 </div>
-                <div className={`text-[11px] space-y-1 pt-1 ${isLight ? 'text-[#334155]' : 'text-[#D4D4D8]'}`}>
-                  <div>
-                    {language === 'en' ? 'UserData & Auth Cache:' : 'Thư mục UserData & Phiên đăng nhập:'}{' '}
-                    <code className="font-mono text-[10px]">%LocalAppData%\TDOCUT\UserData\</code>
+                {isDesktopApp && (
+                  <div className={`text-[11px] space-y-1 pt-1 ${isLight ? 'text-[#334155]' : 'text-[#D4D4D8]'}`}>
+                    <div>
+                      {language === 'en' ? 'UserData & Auth Cache:' : 'Thư mục UserData & Phiên đăng nhập:'}{' '}
+                      <code className="font-mono text-[10px]">%LocalAppData%\TDOCUT\UserData\</code>
+                    </div>
+                    <div>
+                      {language === 'en' ? 'Projects & Exports:' : 'Thư mục Dự án & Video xuất:'}{' '}
+                      <code className="font-mono text-[10px]">%UserProfile%\Videos\TDOCUT\</code>
+                    </div>
                   </div>
-                  <div>
-                    {language === 'en' ? 'Projects & Exports:' : 'Thư mục Dự án & Video xuất:'}{' '}
-                    <code className="font-mono text-[10px]">%UserProfile%\Videos\TDOCUT\</code>
-                  </div>
-                </div>
+                )}
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">

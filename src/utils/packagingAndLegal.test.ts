@@ -171,12 +171,14 @@ test('Desktop shell C# host and server.ts expose native export dialog, Open Fold
   assert.match(csWinSrc, /"pick-export-save-path"/);
   assert.match(csWinSrc, /"open-path-in-explorer"/);
   assert.match(csWinSrc, /"open-media-file"/);
-  assert.match(csWinSrc, /IsPinchZoomEnabled\s*=\s*false/);
+  assert.match(csWinSrc, /IsPinchZoomEnabled\s*=\s*true/);
+  assert.match(csWinSrc, /DownloadStarting/);
   assert.match(csWinSrc, /ZoomFactorChanged/);
   assert.match(csWinSrc, /SaveFileDialog/);
 
   const csBridgeSrc = fs.readFileSync(path.join(ROOT, 'native', 'csharp', 'DesktopPersistenceBridge.cs'), 'utf8');
   assert.match(csBridgeSrc, /47920/);
+  assert.match(csBridgeSrc, /MinimumDesktopBridgeVersion/);
 
   const cssSrc = fs.readFileSync(path.join(ROOT, 'src', 'index.css'), 'utf8');
   assert.match(cssSrc, /::-ms-reveal/);

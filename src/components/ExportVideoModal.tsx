@@ -3156,10 +3156,40 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
         setPickedSaveFileName(null);
       }
     }
+    let downloadWaitPromise: Promise<string | undefined> | null = null;
+    if (isNativeWpfHost) {
+      const wv = (window as unknown as { chrome?: { webview?: any } }).chrome?.webview;
+      if (wv?.addEventListener) {
+        downloadWaitPromise = new Promise<string | undefined>((resolve) => {
+          const t = window.setTimeout(() => {
+            wv.removeEventListener('message', onDone);
+            resolve(undefined);
+          }, 5000);
+          const onDone = (ev: any) => {
+            const d = ev?.data;
+            if (d && d.type === 'desktop-download-completed' && typeof d.path === 'string') {
+              window.clearTimeout(t);
+              wv.removeEventListener('message', onDone);
+              resolve(d.path);
+            }
+          };
+          wv.addEventListener('message', onDone);
+        });
+      }
+    }
     const a = document.createElement('a');
     a.href = blobUrl;
     a.download = fileName;
     a.click();
+    if (downloadWaitPromise) {
+      const interceptedPath = await downloadWaitPromise;
+      if (interceptedPath) {
+        setSaveDestinationNotice(
+          isEn ? `Saved to: ${interceptedPath}` : `Đã lưu tại: ${interceptedPath}`
+        );
+        return interceptedPath;
+      }
+    }
     setSaveDestinationNotice(
       isEn
         ? `Downloaded "${fileName}" to your browser Downloads folder.`
@@ -5309,7 +5339,7 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
                   activeDesktopStreamIdRef.current = sid;
                   desktopStreamTarget = new StreamTarget({
                     chunked: true,
-                    chunkSize: 4 * 1024 * 1024,
+                    chunkSize: 16 * 1024 * 1024,
                     onData: (data, position) => {
                       const copy = new Uint8Array(data.byteLength);
                       copy.set(data);
@@ -5540,6 +5570,7 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
             continue;
           }
 
+          setProgress(97);
           try {
             await Promise.race([
               videoEncoder.flush(),
@@ -5587,6 +5618,7 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
             continue;
           }
 
+          setProgress(98);
           muxer.finalize();
 
           const outName =
@@ -5597,6 +5629,7 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
               : plannedDesktopOutName;
 
           if (desktopStreamTarget && desktopStreamId) {
+            setProgress(99);
             await desktopWriteChain;
             if (desktopWriteFailed) {
               activeDesktopStreamIdRef.current = null;
@@ -7094,63 +7127,6 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
                       : 'Tệp sẽ được lưu vào thư mục Downloads của trình duyệt (trình duyệt này chưa hỗ trợ File System Access API).'}
                   </p>
                 </div>
-              </div>
-            </div>
-
-            {/* Quick Social Platform Export Presets */}
-            <div className="space-y-1.5 pb-3 border-b border-[#2B2B34]">
-              <span className="text-[11px] font-medium text-[#A1A1AA] block">
-                {isEn ? 'One-Click Export Presets:' : 'Mẫu cấu hình Nhanh Nền tảng (1-Click):'}
-              </span>
-              <div className="flex flex-wrap gap-1.5">
-                {(
-                  [
-                    { label: 'TikTok 1080p 60fps', res: '1080p', f: '60fps', bm: 'higher', fmt: 'mp4', cd: 'h264' },
-                    { label: 'YouTube 1080p', res: '1080p', f: '30fps', bm: 'recommended', fmt: 'mp4', cd: 'h264' },
-                    { label: 'YouTube 4K', res: '4K', f: '60fps', bm: 'higher', fmt: 'mp4', cd: 'h264' },
-                    { label: 'Reels 9:16 HQ', res: '1080p', f: '30fps', bm: 'higher', fmt: 'mp4', cd: 'h264' },
-                    { label: 'Nhẹ <25MB', res: '720p', f: '30fps', bm: 'lower', fmt: 'mp4', cd: 'h264' },
-                  ] as const
-                ).map((preset) => {
-                  const lockedPreset = !isAuthenticated && preset.res !== '720p';
-                  const isActivePreset =
-                    !lockedPreset &&
-                    resolution === preset.res &&
-                    fps === preset.f &&
-                    bitrateMode === preset.bm &&
-                    format === preset.fmt;
-                  return (
-                  <button
-                    key={preset.label}
-                    type="button"
-                    aria-pressed={isActivePreset}
-                    aria-label={isEn ? `Apply export preset ${preset.label}` : `Chọn mẫu cấu hình ${preset.label}`}
-                    title={isEn ? `Apply preset ${preset.label}` : `Áp dụng nhanh ${preset.label}`}
-                    onClick={() => {
-                      if (lockedPreset) {
-                        onClose();
-                        onRequireAuth?.();
-                        return;
-                      }
-                      setExportVideoChecked(true);
-                      setResolution(preset.res);
-                      setFps(preset.f);
-                      setBitrateMode(preset.bm);
-                      setFormat(preset.fmt);
-                      setCodec(preset.cd);
-                    }}
-                    className={`px-2 py-1 rounded text-[10.5px] font-semibold border cursor-pointer transition-colors ${
-                      isActivePreset
-                        ? 'bg-[#00CAE0]/20 border-[#00CAE0] text-[#00CAE0]'
-                        : lockedPreset
-                        ? 'bg-[#141418] border-[#2C2C36] text-[#71717A] opacity-80 hover:border-[#00CAE0]/50'
-                        : 'bg-[#141418] border-[#32323C] text-[#D4D4D8] hover:border-[#00CAE0]/60'
-                    }`}
-                  >
-                    {lockedPreset ? `${preset.label} 🔒` : preset.label}
-                  </button>
-                  );
-                })}
               </div>
             </div>
 

@@ -4,7 +4,6 @@ import {
   Check,
   CheckCircle2,
   Cloud,
-  Code2,
   Copy,
   Download,
   FileText,
@@ -53,7 +52,6 @@ interface DesktopFramelessTitleBarProps {
   onUndo: () => void;
   onToggleTheme: () => void;
   onToggleAiDirector?: () => void;
-  onToggleNativeSource?: () => void;
   onOpenMatrixBatch?: () => void;
   onOpenProjectDetails?: () => void;
   onOpenSettings: () => void;
@@ -84,7 +82,6 @@ export const DesktopFramelessTitleBar: React.FC<DesktopFramelessTitleBarProps> =
   onUndo,
   onToggleTheme,
   onToggleAiDirector,
-  onToggleNativeSource,
   onOpenMatrixBatch,
   onOpenProjectDetails,
   onOpenSettings,
@@ -589,24 +586,6 @@ export const DesktopFramelessTitleBar: React.FC<DesktopFramelessTitleBarProps> =
         >
           {isLight ? <Sun className="w-3.5 h-3.5 text-amber-500" /> : <Moon className="w-3.5 h-3.5 text-[#00CAE0]" />}
         </button>
-
-        {(activeView === 'workstation' || activeView === 'pyqt_source') && onToggleNativeSource && (
-          <button
-            type="button"
-            onClick={onToggleNativeSource}
-            title={isEn ? 'Native Engine Architecture (C++ / C# / Python)' : 'Kiến trúc Engine C++ / C# / Python'}
-            aria-label="Mã nguồn C++ C# Python"
-            className={`hidden md:flex p-1.5 rounded border cursor-pointer transition-colors ${
-              activeView === 'pyqt_source'
-                ? 'bg-[#00CAE0]/20 text-[#00CAE0] border-[#00CAE0]/50'
-                : isLight
-                ? 'bg-white hover:bg-[#E2E8F0] text-[#334155] border-[#CBD5E1]'
-                : 'bg-[#171922] hover:bg-[#222532] text-[#D1D5DB] border-[#292D3A]'
-            }`}
-          >
-            <Code2 className="w-3.5 h-3.5" />
-          </button>
-        )}
 
         {(activeView === 'workstation' || activeView === 'pyqt_source') && (
           <button

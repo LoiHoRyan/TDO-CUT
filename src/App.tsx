@@ -8685,9 +8685,6 @@ export default function App() {
           onUndo={handleUndo}
           onToggleTheme={() => setThemeMode((t) => (t === 'dark' ? 'light' : 'dark'))}
           onToggleAiDirector={() => setIsAiDirectorOpen((v) => !v)}
-          onToggleNativeSource={() =>
-            setActiveView((v) => (v === 'pyqt_source' ? 'workstation' : 'pyqt_source'))
-          }
           onOpenMatrixBatch={() => {
             setActiveView('workstation');
             setIsMatrixModalOpen(true);
@@ -9361,26 +9358,6 @@ export default function App() {
 
           {activeView !== 'admin' && (
             <>
-              <button
-                type="button"
-                onClick={() => setActiveView((v) => (v === 'pyqt_source' ? 'workstation' : 'pyqt_source'))}
-                title={
-                  language === 'en'
-                    ? 'Native Engine Architecture (C++ / C# / Python)'
-                    : 'Xem Mã nguồn Kiến trúc C++ / C# / Python'
-                }
-                aria-label="Mã nguồn C++ C# Python"
-                className={`p-1.5 rounded border transition-all cursor-pointer ${
-                  activeView === 'pyqt_source'
-                    ? 'bg-[#00CAE0]/20 text-[#00CAE0] border-[#00CAE0]/50'
-                    : themeMode === 'light'
-                    ? 'bg-[#F1F5F9] hover:bg-[#E2E8F0] text-[#475569] hover:text-[#0F172A] border-[#CBD5E1]'
-                    : 'bg-[#1A1B22] hover:bg-[#242630] text-[#D1D5DB] hover:text-white border-[#2D303C] hover:border-[#383C48]'
-                }`}
-              >
-                <Code2 className="w-3.5 h-3.5" />
-              </button>
-
               <button
                 type="button"
                 onClick={() => setIsShortcutsModalOpen(true)}

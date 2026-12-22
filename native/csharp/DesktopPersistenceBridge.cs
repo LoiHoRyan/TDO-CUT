@@ -361,7 +361,7 @@ public static class DesktopPersistenceBridge
             var proc = Process.Start(serverPsi);
 
             var localBaseUrl = $"http://127.0.0.1:{freePort}";
-            if (WaitForServerReady(localBaseUrl, TimeSpan.FromSeconds(10)))
+            if (WaitForServerReady(localBaseUrl, TimeSpan.FromSeconds(25)))
             {
                 return new DesktopServerStartupResult(localBaseUrl, proc, true);
             }
@@ -418,18 +418,37 @@ public static class DesktopPersistenceBridge
         return true;
     }
 
+    private const int MinimumDesktopBridgeVersion = 3;
+
     private static string? TryFindAliveRuntimeUrl(string runtimePortFile)
     {
         if (!File.Exists(runtimePortFile)) return null;
         try
         {
             using var doc = JsonDocument.Parse(File.ReadAllText(runtimePortFile, Encoding.UTF8));
-            if (doc.RootElement.TryGetProperty("url", out var urlProp))
+            var candidate = doc.RootElement.TryGetProperty("url", out var urlProp) ? urlProp.GetString() : null;
+            var oldPid = doc.RootElement.TryGetProperty("pid", out var pidProp) && pidProp.TryGetInt32(out var parsedPid)
+                ? parsedPid
+                : 0;
+            if (!string.IsNullOrWhiteSpace(candidate) && IsDesktopServerCurrent(candidate))
             {
-                var candidate = urlProp.GetString();
-                if (!string.IsNullOrWhiteSpace(candidate) && IsHttpEndpointAlive(candidate))
+                return candidate;
+            }
+            // Terminate stale background server from an older build so the bundled server.mjs binds cleanly
+            if (oldPid > 0 && oldPid != Environment.ProcessId)
+            {
+                try
                 {
-                    return candidate;
+                    using var oldProc = Process.GetProcessById(oldPid);
+                    if (!oldProc.HasExited && oldProc.ProcessName.Contains("node", StringComparison.OrdinalIgnoreCase))
+                    {
+                        oldProc.Kill(entireProcessTree: true);
+                        oldProc.WaitForExit(2000);
+                    }
+                }
+                catch
+                {
+                    // Ignore inaccessible or already exited process
                 }
             }
         }
@@ -438,6 +457,28 @@ public static class DesktopPersistenceBridge
             // Ignore stale runtime-port.json
         }
         return null;
+    }
+
+    private static bool IsDesktopServerCurrent(string baseUrl)
+    {
+        try
+        {
+            using var client = new HttpClient { Timeout = TimeSpan.FromMilliseconds(1200) };
+            using var res = client.GetAsync($"{baseUrl.TrimEnd('/')}/api/app-info").GetAwaiter().GetResult();
+            if (!res.IsSuccessStatusCode) return false;
+            var json = res.Content.ReadAsStringAsync().GetAwaiter().GetResult();
+            using var doc = JsonDocument.Parse(json);
+            if (doc.RootElement.TryGetProperty("desktopBridgeVersion", out var verProp) &&
+                verProp.TryGetInt32(out var ver))
+            {
+                return ver >= MinimumDesktopBridgeVersion;
+            }
+            return false;
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     private static int AllocateLoopbackPort()

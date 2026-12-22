@@ -642,6 +642,8 @@ async function startServer() {
     res.json({
       appName: 'TDOCUT',
       version: '1.0.0',
+      desktopBridgeVersion: 3,
+      pid: process.pid,
       isDesktopApp: desktopPaths.isDesktopPersistent,
       hasLocalDatabase,
       cloudOrigin: 'https://tdocut.vercel.app',

@@ -348,7 +348,9 @@ internal sealed class MainDesktopWindow : Window
                 core.Settings.AreDefaultContextMenusEnabled = false;
                 core.Settings.AreBrowserAcceleratorKeysEnabled = false;
                 core.Settings.IsZoomControlEnabled = false;
-                core.Settings.IsPinchZoomEnabled = false;
+                // Keep IsPinchZoomEnabled = true so Precision Touchpad emits ctrlKey wheel events to Timeline zoom,
+                // while window wheel preventDefault + ZoomFactorChanged locks browser page zoom at 1.0.
+                core.Settings.IsPinchZoomEnabled = true;
                 core.Settings.IsStatusBarEnabled = false;
                 core.Settings.AreDevToolsEnabled = false;
                 core.Settings.AreDefaultScriptDialogsEnabled = true;
@@ -374,6 +376,7 @@ window.addEventListener('keydown', function(e) {
                 );
 
                 core.WebMessageReceived += OnWebMessageReceived;
+                core.DownloadStarting += OnDownloadStarting;
                 core.NewWindowRequested += OnNewWindowRequested;
                 core.ProcessFailed += OnWebViewProcessFailed;
                 core.DOMContentLoaded += (_, _) => Dispatcher.InvokeAsync(DismissSplashAndShowMain);
@@ -450,6 +453,57 @@ window.addEventListener('keydown', function(e) {
                 // Ignore reload error
             }
         });
+    }
+
+    private void OnDownloadStarting(object? sender, CoreWebView2DownloadStartingEventArgs e)
+    {
+        try
+        {
+            Directory.CreateDirectory(_paths.ExportsDir);
+            var rawName = Path.GetFileName(e.ResultFilePath);
+            if (string.IsNullOrWhiteSpace(rawName))
+            {
+                rawName = $"tdocut_export_{DateTime.Now:yyyyMMdd_HHmmss}.mp4";
+            }
+            var targetPath = Path.Combine(_paths.ExportsDir, rawName);
+            if (File.Exists(targetPath))
+            {
+                var stem = Path.GetFileNameWithoutExtension(rawName);
+                var ext = Path.GetExtension(rawName);
+                for (int i = 1; i < 100; i++)
+                {
+                    var candidate = Path.Combine(_paths.ExportsDir, $"{stem} ({i}){ext}");
+                    if (!File.Exists(candidate))
+                    {
+                        targetPath = candidate;
+                        break;
+                    }
+                }
+            }
+            e.ResultFilePath = targetPath;
+            e.Handled = true;
+            var op = e.DownloadOperation;
+            op.StateChanged += (_, _) =>
+            {
+                if (op.State == CoreWebView2DownloadState.Completed)
+                {
+                    Dispatcher.InvokeAsync(() =>
+                    {
+                        _webView.CoreWebView2?.PostWebMessageAsJson(
+                            JsonSerializer.Serialize(new
+                            {
+                                type = "desktop-download-completed",
+                                path = targetPath,
+                            })
+                        );
+                    });
+                }
+            };
+        }
+        catch
+        {
+            // Keep default download behavior if interception fails
+        }
     }
 
     private void OnNewWindowRequested(object? sender, CoreWebView2NewWindowRequestedEventArgs e)

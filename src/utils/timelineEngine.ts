@@ -1605,6 +1605,45 @@ export function resolveNextStackedTextTrackIndex(occupiedTrackIndices: Iterable<
 }
 
 /**
+ * Finds the first text timeline track (preferring preferredTrackIndex / 2, then STACKED_TEXT_TRACK_CANDIDATES)
+ * that has no existing clip overlapping `[startTime, startTime + duration]`, pushing overlapping text onto a new text track.
+ */
+export function allocateNonOverlappingTextTrackIndex(
+  existingClips: readonly TimelineClip[],
+  startTime: number,
+  duration: number,
+  preferredTrackIndex: number = 2
+): number {
+  const safeStart = Math.max(0, Number.isFinite(startTime) ? startTime : 0);
+  const safeEnd = safeStart + Math.max(0.1, Number.isFinite(duration) ? duration : 0.1);
+  const eps = 0.02;
+
+  const hasOverlapOnTrack = (tIdx: number) =>
+    existingClips.some((c) => {
+      if (c.trackIndex !== tIdx || c.disabled) return false;
+      const cStart = c.startTime;
+      const cEnd = c.startTime + Math.max(0.1, c.duration);
+      return cStart < safeEnd - eps && cEnd > safeStart + eps;
+    });
+
+  const candidates = Array.from(
+    new Set([preferredTrackIndex, 2, ...STACKED_TEXT_TRACK_CANDIDATES])
+  );
+  for (const cand of candidates) {
+    if (!hasOverlapOnTrack(cand)) return cand;
+  }
+  let next = STACKED_TEXT_TRACK_CANDIDATES[STACKED_TEXT_TRACK_CANDIDATES.length - 1] + 1;
+  while (
+    STACKED_VIDEO_TRACK_SET.has(next) ||
+    STACKED_AUDIO_TRACK_SET.has(next) ||
+    hasOverlapOnTrack(next)
+  ) {
+    next += 1;
+  }
+  return next;
+}
+
+/**
  * Picks the next free stacked video / overlay layer index (`3, 4, 5, 15, 16`, then counting up).
  */
 export function resolveNextStackedVideoTrackIndex(occupiedTrackIndices: Iterable<number>): number {

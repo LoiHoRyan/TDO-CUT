@@ -88,6 +88,8 @@ import {
   packTrackClipsContiguously,
   isAudioTimelineClip,
   isImageMediaClip,
+  isTextTimelineTrackIndex,
+  allocateNonOverlappingTextTrackIndex,
   generateCapCutDraftJson,
   buildFfmpegMatrixCommand,
   extractAudioFromVideoClip,
@@ -1821,6 +1823,13 @@ export default function App() {
   const [speedSubTab, setSpeedSubTab] = useState<'standard' | 'curve'>('standard');
   const [adjustSubTab, setAdjustSubTab] = useState<'basic' | 'hsl' | 'curves' | 'wheel'>('basic');
   const [activeHslColor, setActiveHslColor] = useState<HslChannelColor>('red');
+  const [quickTextFontFamily, setQuickTextFontFamily] = useState<string>(
+    STUDIO_FONT_CATALOG[0]?.cssFamily || '"Plus Jakarta Sans", sans-serif'
+  );
+  const [quickTextBold, setQuickTextBold] = useState<boolean>(false);
+  const [quickTextItalic, setQuickTextItalic] = useState<boolean>(false);
+  const [quickTextShadow, setQuickTextShadow] = useState<boolean>(false);
+  const [quickTextColor, setQuickTextColor] = useState<string>('#FFFFFF');
 
   // Project Name & Inline Edit (Saved to LocalStorage)
   const [projectName, setProjectName] = useState<string>(() => {
@@ -3434,53 +3443,46 @@ export default function App() {
 
     if (payload.kind === 'text') {
       const newId = `drop-txt-${Date.now()}`;
-      const trackToUse = targetTrackIndex === 0 || targetTrackIndex === 1 ? 2 : targetTrackIndex;
-      if (trackToUse >= 6) {
-        setTimelineTracks((prev) => {
-          if (prev.some((t) => t.index === trackToUse)) return prev;
-          return [
-            {
-              id: trackToUse,
-              index: trackToUse,
-              name: `Chữ T${trackToUse}`,
-              label: `Chữ T${trackToUse}`,
-              type: 'text',
-              kind: 'text',
-              heightPx: 26,
-            },
-            ...prev,
-          ];
-        });
-      }
-      commitClips((prev) => [
-        ...prev,
-        {
-          id: newId,
-          name: payload.subtitleText || payload.name,
-          filePath: '',
-          trackIndex: trackToUse,
-          startTime: startSec,
-          duration: payload.duration || 4.0,
-          sourceIn: 0,
-          speed: 1.0,
-          volume: 100,
-          flipH: false,
-          cropRatio: 1.0,
-          subtitleText: payload.subtitleText || payload.name,
-          fontSize:
-            payload.fontSize || resolveDefaultTextFontSizeByAspectRatio(aspectRatio),
-          textColor: payload.textColor || '#FFFFFF',
-          textStrokeColor: payload.textStrokeColor || '#000000',
-          ...(payload.textStrokeWidth !== undefined ? { textStrokeWidth: payload.textStrokeWidth } : {}),
-          fontFamily: payload.fontFamily || '"Plus Jakarta Sans", sans-serif',
-          ...(payload.textBold !== undefined ? { textBold: payload.textBold } : { textBold: true }),
-          ...(payload.textItalic !== undefined ? { textItalic: payload.textItalic } : {}),
-          ...(payload.textShadow !== undefined ? { textShadow: payload.textShadow } : {}),
-          ...(payload.textShadowColor ? { textShadowColor: payload.textShadowColor } : {}),
-          ...(payload.textBgColor ? { textBgColor: payload.textBgColor } : {}),
-          colorHex: '#A45A49',
-        },
-      ]);
+      const textDur = payload.duration || 4.0;
+      const preferredTrack = isTextTimelineTrackIndex(targetTrackIndex) ? targetTrackIndex : 2;
+      const allocatedTrack = allocateNonOverlappingTextTrackIndex(
+        clipsRef.current,
+        startSec,
+        textDur,
+        preferredTrack
+      );
+      const newTextClip: TimelineClip = {
+        id: newId,
+        name: payload.subtitleText || payload.name,
+        filePath: '',
+        trackIndex: allocatedTrack,
+        startTime: startSec,
+        duration: textDur,
+        sourceIn: 0,
+        speed: 1.0,
+        volume: 100,
+        flipH: false,
+        cropRatio: 1.0,
+        subtitleText: payload.subtitleText || payload.name,
+        fontSize:
+          payload.fontSize || resolveDefaultTextFontSizeByAspectRatio(aspectRatio),
+        textColor: payload.textColor || '#FFFFFF',
+        textStrokeColor: payload.textStrokeColor || '#000000',
+        ...(payload.textStrokeWidth !== undefined ? { textStrokeWidth: payload.textStrokeWidth } : {}),
+        fontFamily: payload.fontFamily || '"Plus Jakarta Sans", sans-serif',
+        textBold: payload.textBold !== undefined ? Boolean(payload.textBold) : false,
+        ...(payload.textItalic !== undefined ? { textItalic: payload.textItalic } : {}),
+        ...(payload.textShadow !== undefined ? { textShadow: payload.textShadow } : {}),
+        ...(payload.textShadowColor ? { textShadowColor: payload.textShadowColor } : {}),
+        ...(payload.textBgColor ? { textBgColor: payload.textBgColor } : {}),
+        colorHex: '#A45A49',
+      };
+      ensureTracksForClips([newTextClip]);
+      commitClips((prev) => {
+        const finalTrack = allocateNonOverlappingTextTrackIndex(prev, startSec, textDur, preferredTrack);
+        const placed = finalTrack === newTextClip.trackIndex ? newTextClip : { ...newTextClip, trackIndex: finalTrack };
+        return [...prev, placed];
+      });
       setSelectedClipId(newId);
       setSelectedClipIds([newId]);
       return;
@@ -7896,6 +7898,11 @@ export default function App() {
       if (matchedTpls.length === 0) return;
       let cursor = dropStartTimeSec !== undefined ? dropStartTimeSec : playheadSec;
       const newIds: string[] = [];
+      const simulatedClips: TimelineClip[] = [...clipsRef.current];
+      const preferredTrack =
+        targetTrackIdx !== undefined && isTextTimelineTrackIndex(targetTrackIdx)
+          ? targetTrackIdx
+          : 2;
       const newTextClips: TimelineClip[] = matchedTpls.map((tpl, idx) => {
         const id = `txt-batch-${Date.now()}-${idx}`;
         newIds.push(id);
@@ -7904,11 +7911,17 @@ export default function App() {
         if (tpl.fontFamily) {
           void ensureStudioFontsLoaded([tpl.fontFamily]);
         }
-        return {
+        const trackIndex = allocateNonOverlappingTextTrackIndex(
+          simulatedClips,
+          start,
+          4.0,
+          preferredTrack
+        );
+        const built: TimelineClip = {
           id,
           name: tpl.label,
           filePath: '',
-          trackIndex: 2,
+          trackIndex,
           startTime: start,
           duration: 4.0,
           sourceIn: 0,
@@ -7922,13 +7935,16 @@ export default function App() {
           textColor: tpl.color || '#FFFFFF',
           textStrokeColor: tpl.stroke || '#000000',
           ...(tpl.textStrokeWidth !== undefined ? { textStrokeWidth: tpl.textStrokeWidth } : {}),
-          ...(tpl.textBold !== undefined ? { textBold: tpl.textBold } : { textBold: true }),
+          textBold: tpl.textBold !== undefined ? Boolean(tpl.textBold) : false,
           ...(tpl.textItalic !== undefined ? { textItalic: tpl.textItalic } : {}),
           ...(tpl.textShadowColor ? { textShadow: true, textShadowColor: tpl.textShadowColor } : {}),
           ...(tpl.textBgColor ? { textBgColor: tpl.textBgColor } : {}),
           colorHex: '#A45A49',
         };
+        simulatedClips.push(built);
+        return built;
       });
+      ensureTracksForClips(newTextClips);
       commitClips((prev) => [...prev, ...newTextClips]);
       setSelectedClipIds(newIds);
       setSelectedClipId(newIds[0] ?? null);
@@ -12537,34 +12553,56 @@ export default function App() {
                               name: 'Văn bản mặc định',
                               duration: 4.5,
                               subtitleText: 'Nhập văn bản mới...',
+                              fontFamily: quickTextFontFamily,
+                              textBold: quickTextBold,
+                              textItalic: quickTextItalic,
+                              textShadow: quickTextShadow,
+                              textColor: quickTextColor,
                             };
                             writeTimelineDragPayload(e, payload);
                           }}
                           onClick={() => {
                             const newId = `txt-${Date.now()}`;
-                            commitClips((prev) => [
-                              ...prev,
-                              {
-                                id: newId,
-                                name: 'Phụ đề mới',
-                                filePath: '',
-                                trackIndex: 2,
-                                startTime: playheadSec,
-                                duration: 4.5,
-                                sourceIn: 0,
-                                speed: 1,
-                                volume: 100,
-                                flipH: false,
-                                cropRatio: 1,
-                                subtitleText: 'Nhập phụ đề tại đây...',
-                                fontSize: 28,
-                                textColor: '#FFFFFF',
-                                textStrokeColor: '#000000',
-                                colorHex: '#A45A49',
-                              },
-                            ]);
+                            const startAt = Number(playheadSec.toFixed(2));
+                            const allocatedTrack = allocateNonOverlappingTextTrackIndex(
+                              clipsRef.current,
+                              startAt,
+                              4.5,
+                              2
+                            );
+                            const newClip: TimelineClip = {
+                              id: newId,
+                              name: 'Phụ đề mới',
+                              filePath: '',
+                              trackIndex: allocatedTrack,
+                              startTime: startAt,
+                              duration: 4.5,
+                              sourceIn: 0,
+                              speed: 1,
+                              volume: 100,
+                              flipH: false,
+                              cropRatio: 1,
+                              subtitleText: 'Nhập phụ đề tại đây...',
+                              fontFamily: quickTextFontFamily,
+                              fontSize: Math.max(
+                                28,
+                                resolveDefaultTextFontSizeByAspectRatio(aspectRatio)
+                              ),
+                              textColor: quickTextColor,
+                              textStrokeColor: '#000000',
+                              textBold: quickTextBold,
+                              textItalic: quickTextItalic,
+                              textShadow: quickTextShadow,
+                              colorHex: '#A45A49',
+                            };
+                            ensureTracksForClips([newClip]);
+                            commitClips((prev) => {
+                              const safeTrack = allocateNonOverlappingTextTrackIndex(prev, startAt, 4.5, 2);
+                              return [...prev, safeTrack === newClip.trackIndex ? newClip : { ...newClip, trackIndex: safeTrack }];
+                            });
                             setSelectedClipId(newId);
                             setSelectedClipIds([newId]);
+                            setInspectorMode('clip');
                           }}
                           className="py-2 px-2 bg-[#00CAE0] text-black font-semibold rounded flex items-center justify-center gap-1 cursor-grab active:cursor-grabbing"
                         >
@@ -12584,13 +12622,34 @@ export default function App() {
 
                       {/* Inline Font, Color, Style & Speech Bubble Customizer */}
                       {(() => {
-                        const activeTextClip =
-                          clips.find(
-                            (c) =>
-                              c.id === selectedClipId &&
-                              (c.trackIndex === 2 || Boolean(c.subtitleText))
-                          ) ||
-                          clips.find((c) => c.trackIndex === 2 || Boolean(c.subtitleText));
+                        const activeTextClip = clips.find(
+                          (c) =>
+                            c.id === selectedClipId &&
+                            (isTextTimelineTrackIndex(c.trackIndex) || Boolean(c.subtitleText))
+                        );
+
+                        const applyDraftOrSelectedTextPatch = (patch: Partial<TimelineClip>) => {
+                          if (patch.fontFamily) {
+                            void ensureStudioFontsLoaded([patch.fontFamily]);
+                            setQuickTextFontFamily(patch.fontFamily);
+                          }
+                          if (patch.textBold !== undefined) setQuickTextBold(Boolean(patch.textBold));
+                          if (patch.textItalic !== undefined) setQuickTextItalic(Boolean(patch.textItalic));
+                          if (patch.textShadow !== undefined) setQuickTextShadow(Boolean(patch.textShadow));
+                          if (patch.textColor !== undefined) setQuickTextColor(patch.textColor);
+                          if (!activeTextClip) {
+                            // Never auto-create a text clip when user only toggles Bold/Italic/Font/Color
+                            return;
+                          }
+                          commitClips((prev) =>
+                            prev.map((c) =>
+                              c.id === activeTextClip.id ? { ...c, ...patch } : c
+                            )
+                          );
+                          setSelectedClipId(activeTextClip.id);
+                          setSelectedClipIds([activeTextClip.id]);
+                          setInspectorMode('clip');
+                        };
 
                         const applyOrCreateTextPatch = (patch: Partial<TimelineClip>, fallbackText?: string) => {
                           if (patch.fontFamily) {
@@ -12611,40 +12670,57 @@ export default function App() {
                             setInspectorMode('clip');
                           } else {
                             const newId = `txt-${Date.now()}`;
+                            const startAt = Number(playheadSec.toFixed(2));
+                            const allocatedTrack = allocateNonOverlappingTextTrackIndex(
+                              clipsRef.current,
+                              startAt,
+                              4.0,
+                              2
+                            );
                             const defaultBaseSize = Math.max(
                               32,
                               resolveDefaultTextFontSizeByAspectRatio(aspectRatio)
                             );
-                            commitClips((prev) => [
-                              ...prev,
-                              {
-                                id: newId,
-                                name: fallbackText || 'Văn bản mới',
-                                filePath: '',
-                                trackIndex: 2,
-                                startTime: playheadSec,
-                                duration: 4.0,
-                                sourceIn: 0,
-                                speed: 1,
-                                volume: 0,
-                                flipH: false,
-                                cropRatio: 1,
-                                subtitleText: fallbackText || 'Nhập chữ của bạn...',
-                                fontFamily: '"Plus Jakarta Sans", sans-serif',
-                                fontSize: patch.fontSize ?? defaultBaseSize,
-                                textColor: '#FFFFFF',
-                                textStrokeColor: '#000000',
-                                textStrokeWidth: 2,
-                                textBold: true,
-                                colorHex: '#A45A49',
-                                ...patch,
-                              },
-                            ]);
+                            const newClip: TimelineClip = {
+                              id: newId,
+                              name: fallbackText || 'Văn bản mới',
+                              filePath: '',
+                              trackIndex: allocatedTrack,
+                              startTime: startAt,
+                              duration: 4.0,
+                              sourceIn: 0,
+                              speed: 1,
+                              volume: 0,
+                              flipH: false,
+                              cropRatio: 1,
+                              subtitleText: fallbackText || 'Nhập chữ của bạn...',
+                              fontFamily: quickTextFontFamily,
+                              fontSize: patch.fontSize ?? defaultBaseSize,
+                              textColor: quickTextColor,
+                              textStrokeColor: '#000000',
+                              textStrokeWidth: 2,
+                              textBold: quickTextBold,
+                              textItalic: quickTextItalic,
+                              textShadow: quickTextShadow,
+                              colorHex: '#A45A49',
+                              ...patch,
+                            };
+                            ensureTracksForClips([newClip]);
+                            commitClips((prev) => {
+                              const safeTrack = allocateNonOverlappingTextTrackIndex(prev, startAt, 4.0, 2);
+                              return [...prev, safeTrack === newClip.trackIndex ? newClip : { ...newClip, trackIndex: safeTrack }];
+                            });
                             setSelectedClipId(newId);
                             setSelectedClipIds([newId]);
                             setInspectorMode('clip');
                           }
                         };
+
+                        const effectiveFont = activeTextClip?.fontFamily || quickTextFontFamily;
+                        const effectiveBold = activeTextClip ? Boolean(activeTextClip.textBold) : quickTextBold;
+                        const effectiveItalic = activeTextClip ? Boolean(activeTextClip.textItalic) : quickTextItalic;
+                        const effectiveShadow = activeTextClip ? Boolean(activeTextClip.textShadow) : quickTextShadow;
+                        const effectiveColor = (activeTextClip?.textColor || quickTextColor).toUpperCase();
 
                         return (
                           <div
@@ -12660,7 +12736,7 @@ export default function App() {
                                 Tùy chỉnh Phông, Màu &amp; Bong bóng Chữ
                               </span>
                               <span className="text-[10px] text-[#71717A] font-mono">
-                                {activeTextClip ? activeTextClip.name.slice(0, 14) : 'Tạo mới khi chọn'}
+                                {activeTextClip ? activeTextClip.name.slice(0, 14) : 'Thiết lập trước'}
                               </span>
                             </div>
 
@@ -12668,8 +12744,8 @@ export default function App() {
                             <div className="flex items-center gap-1.5">
                               <select
                                 aria-label="Chọn phông chữ nhanh"
-                                value={activeTextClip?.fontFamily || STUDIO_FONT_CATALOG[0].cssFamily}
-                                onChange={(e) => applyOrCreateTextPatch({ fontFamily: e.target.value })}
+                                value={effectiveFont}
+                                onChange={(e) => applyDraftOrSelectedTextPatch({ fontFamily: e.target.value })}
                                 className={`flex-1 min-w-0 border rounded px-2 py-1 text-[11px] cursor-pointer ${
                                   themeMode === 'light'
                                     ? 'bg-white border-[#CBD5E1] text-[#0F172A]'
@@ -12685,12 +12761,12 @@ export default function App() {
                               <button
                                 type="button"
                                 onClick={() =>
-                                  applyOrCreateTextPatch({
-                                    textBold: !(activeTextClip?.textBold ?? true),
+                                  applyDraftOrSelectedTextPatch({
+                                    textBold: !effectiveBold,
                                   })
                                 }
                                 className={`px-2 py-1 rounded border text-[11px] font-bold cursor-pointer ${
-                                  (activeTextClip ? activeTextClip.textBold !== false : true)
+                                  effectiveBold
                                     ? 'bg-[#00CAE0]/20 border-[#00CAE0] text-[#00CAE0]'
                                     : themeMode === 'light'
                                     ? 'bg-white border-[#CBD5E1] text-[#475569]'
@@ -12703,12 +12779,12 @@ export default function App() {
                               <button
                                 type="button"
                                 onClick={() =>
-                                  applyOrCreateTextPatch({
-                                    textItalic: !activeTextClip?.textItalic,
+                                  applyDraftOrSelectedTextPatch({
+                                    textItalic: !effectiveItalic,
                                   })
                                 }
                                 className={`px-2 py-1 rounded border text-[11px] italic font-serif cursor-pointer ${
-                                  activeTextClip?.textItalic
+                                  effectiveItalic
                                     ? 'bg-[#00CAE0]/20 border-[#00CAE0] text-[#00CAE0]'
                                     : themeMode === 'light'
                                     ? 'bg-white border-[#CBD5E1] text-[#475569]'
@@ -12721,12 +12797,12 @@ export default function App() {
                               <button
                                 type="button"
                                 onClick={() =>
-                                  applyOrCreateTextPatch({
-                                    textShadow: !(activeTextClip?.textShadow ?? true),
+                                  applyDraftOrSelectedTextPatch({
+                                    textShadow: !effectiveShadow,
                                   })
                                 }
                                 className={`px-2 py-1 rounded border text-[10px] font-semibold cursor-pointer ${
-                                  activeTextClip?.textShadow
+                                  effectiveShadow
                                     ? 'bg-[#00CAE0]/20 border-[#00CAE0] text-[#00CAE0]'
                                     : themeMode === 'light'
                                     ? 'bg-white border-[#CBD5E1] text-[#475569]'
@@ -12747,10 +12823,10 @@ export default function App() {
                                     key={hex}
                                     type="button"
                                     aria-label={`Chọn màu chữ ${hex}`}
-                                    onClick={() => applyOrCreateTextPatch({ textColor: hex })}
+                                    onClick={() => applyDraftOrSelectedTextPatch({ textColor: hex })}
                                     style={{ backgroundColor: hex }}
                                     className={`w-4 h-4 rounded-full border cursor-pointer transition-transform hover:scale-110 ${
-                                      (activeTextClip?.textColor || '').toUpperCase() === hex
+                                      effectiveColor === hex
                                         ? 'border-[#00CAE0] ring-2 ring-[#00CAE0]/40'
                                         : 'border-white/25'
                                     }`}
@@ -14468,7 +14544,7 @@ export default function App() {
                           Chọn tất cả
                         </button>
                       </div>
-                      <div className="grid grid-cols-2 gap-2 pb-14">
+                      <div className="grid grid-cols-4 gap-1.5 pb-14">
                         {FILTER_CATALOG_ITEMS.filter(
                           (lut) =>
                             subCategoryFilter === 'all' ||
@@ -14506,17 +14582,17 @@ export default function App() {
                                   currentClip?.trackIndex === 0 ? currentClip.id : undefined
                                 );
                               }}
-                              className={`p-2.5 rounded border text-left transition-all cursor-grab active:cursor-grabbing ${
+                              className={`p-1.5 rounded border text-left transition-all cursor-grab active:cursor-grabbing ${
                                 isLutSelected
                                   ? 'bg-[#00CAE0]/15 border-2 border-[#00CAE0] text-[#00CAE0] font-semibold'
                                   : 'bg-[#22222A] border-[#30303C] text-[#D4D4D8] hover:border-[#00CAE0]/50'
                               }`}
                             >
-                              <div className="aspect-square w-full rounded-lg overflow-hidden mb-1.5 border border-white/15">
+                              <div className="aspect-square w-full rounded overflow-hidden mb-1 border border-white/15">
                                 <NyPreviewThumb spec={getFilterPreview(lut.id)} />
                               </div>
-                              <div className="text-[11px] leading-snug line-clamp-2">
-                                🎨 {lut.label}
+                              <div className="text-[10px] leading-tight line-clamp-2">
+                                {lut.label}
                               </div>
                             </div>
                           );
@@ -15090,27 +15166,40 @@ export default function App() {
                 onQuickAddText={() => {
                   const newId = `txt-quick-${Date.now()}`;
                   const defaultText = language === 'en' ? 'Enter text' : 'Nhập văn bản';
-                  commitClips((prev) => [
-                    ...prev,
-                    {
-                      id: newId,
-                      name: defaultText,
-                      filePath: '',
-                      trackIndex: 2,
-                      startTime: Number(playheadSec.toFixed(2)),
-                      duration: 4.0,
-                      sourceIn: 0,
-                      speed: 1.0,
-                      volume: 100,
-                      flipH: false,
-                      cropRatio: 1.0,
-                      subtitleText: defaultText,
-                      fontSize: 30,
-                      textColor: '#FFFFFF',
-                      textStrokeColor: '#000000',
-                      colorHex: '#A45A49',
-                    },
-                  ]);
+                  const startAt = Number(playheadSec.toFixed(2));
+                  const allocatedTrack = allocateNonOverlappingTextTrackIndex(
+                    clipsRef.current,
+                    startAt,
+                    4.0,
+                    2
+                  );
+                  const newClip: TimelineClip = {
+                    id: newId,
+                    name: defaultText,
+                    filePath: '',
+                    trackIndex: allocatedTrack,
+                    startTime: startAt,
+                    duration: 4.0,
+                    sourceIn: 0,
+                    speed: 1.0,
+                    volume: 100,
+                    flipH: false,
+                    cropRatio: 1.0,
+                    subtitleText: defaultText,
+                    fontFamily: quickTextFontFamily,
+                    fontSize: 30,
+                    textColor: quickTextColor,
+                    textStrokeColor: '#000000',
+                    textBold: quickTextBold,
+                    textItalic: quickTextItalic,
+                    textShadow: quickTextShadow,
+                    colorHex: '#A45A49',
+                  };
+                  ensureTracksForClips([newClip]);
+                  commitClips((prev) => {
+                    const safeTrack = allocateNonOverlappingTextTrackIndex(prev, startAt, 4.0, 2);
+                    return [...prev, safeTrack === newClip.trackIndex ? newClip : { ...newClip, trackIndex: safeTrack }];
+                  });
                   setSelectedClipId(newId);
                   setSelectedClipIds([newId]);
                   setInspectorMode('clip');
@@ -15401,9 +15490,9 @@ export default function App() {
                         <div className="grid grid-cols-4 gap-1.5">
                           <button
                             type="button"
-                            onClick={() => updateSelectedClipProp('textBold', !(currentClip.textBold ?? true))}
+                            onClick={() => updateSelectedClipProp('textBold', !currentClip.textBold)}
                             className={`py-1 rounded border text-[11px] font-bold cursor-pointer ${
-                              currentClip.textBold !== false
+                              currentClip.textBold
                                 ? 'bg-[#00CAE0]/20 border-[#00CAE0] text-[#00CAE0]'
                                 : 'bg-[#222228] border-[#30303A] text-[#A1A1AA]'
                             }`}
@@ -15437,9 +15526,9 @@ export default function App() {
                           </button>
                           <button
                             type="button"
-                            onClick={() => updateSelectedClipProp('textShadow', currentClip.textShadow === false)}
+                            onClick={() => updateSelectedClipProp('textShadow', !currentClip.textShadow)}
                             className={`py-1 rounded border text-[11px] font-semibold cursor-pointer ${
-                              currentClip.textShadow !== false
+                              currentClip.textShadow
                                 ? 'bg-[#00CAE0]/20 border-[#00CAE0] text-[#00CAE0]'
                                 : 'bg-[#222228] border-[#30303A] text-[#A1A1AA]'
                             }`}

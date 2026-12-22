@@ -16,13 +16,6 @@ export function setDesktopRuntimeCapabilities(info?: {
   if (!info) return;
   if (typeof info.isDesktopApp === 'boolean') {
     cachedDesktopModeFromServer = info.isDesktopApp;
-    if (info.isDesktopApp && typeof localStorage !== 'undefined') {
-      try {
-        localStorage.setItem('tdocut_desktop_shell', '1');
-      } catch {
-        // Ignore storage error
-      }
-    }
   }
   if (typeof info.hasLocalDatabase === 'boolean') {
     cachedHasLocalDatabase = info.hasLocalDatabase;
@@ -38,15 +31,7 @@ export function isDesktopAppShell(): boolean {
   if (w.__TDOCUT_DESKTOP__ === true || Boolean(w.chrome?.webview?.postMessage)) {
     return true;
   }
-  if (cachedDesktopModeFromServer) return true;
-  try {
-    if (typeof localStorage !== 'undefined' && localStorage.getItem('tdocut_desktop_shell') === '1') {
-      return /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/i.test(window.location.origin);
-    }
-  } catch {
-    // Ignore storage error
-  }
-  return false;
+  return cachedDesktopModeFromServer;
 }
 
 export function isDesktopNativeHost(): boolean {

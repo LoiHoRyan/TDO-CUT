@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { resolveInitialAppLanguage } from './timelineEngine';
+import { allocateNonOverlappingTextTrackIndex, resolveInitialAppLanguage } from './timelineEngine';
 import {
   isDesktopNativeHost,
   resolveCloudApiUrl,
@@ -182,4 +182,17 @@ test('Desktop shell C# host and server.ts expose native export dialog, Open Fold
 
   const cssSrc = fs.readFileSync(path.join(ROOT, 'src', 'index.css'), 'utf8');
   assert.match(cssSrc, /::-ms-reveal/);
+
+  // Ensure server.ts separates TDOCUT_DESKTOP_MODE from plain Windows browser dev
+  assert.match(serverSrc, /isDesktopAppRuntime\s*=\s*process\.env\.TDOCUT_DESKTOP_MODE\s*===\s*'1'/);
+  assert.match(serverSrc, /isDesktopApp:\s*desktopPaths\.isDesktopApp/);
+});
+
+test('allocateNonOverlappingTextTrackIndex pushes overlapping text clips onto fresh stacked text tracks', () => {
+  const existing = [
+    { id: 't1', name: 'Text 1', filePath: '', trackIndex: 2, startTime: 0, duration: 4.5, sourceIn: 0, speed: 1, volume: 100, flipH: false, cropRatio: 1, colorHex: '#A45A49' },
+    { id: 't2', name: 'Text 2', filePath: '', trackIndex: 6, startTime: 1, duration: 4.0, sourceIn: 0, speed: 1, volume: 100, flipH: false, cropRatio: 1, colorHex: '#A45A49' },
+  ];
+  assert.equal(allocateNonOverlappingTextTrackIndex(existing, 2.0, 3.0, 2), 8);
+  assert.equal(allocateNonOverlappingTextTrackIndex(existing, 6.0, 3.0, 2), 2);
 });

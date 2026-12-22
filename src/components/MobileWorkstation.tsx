@@ -5478,9 +5478,9 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
         const currentStrokeColor = targetTextClip.textStrokeColor || 'rgba(0,0,0,0.95)';
         const currentStrokeWidth = targetTextClip.textStrokeWidth ?? 2;
         const currentBgColor = targetTextClip.textBgColor || 'transparent';
-        const isBold = targetTextClip.textBold !== false;
+        const isBold = Boolean(targetTextClip.textBold);
         const isItalic = Boolean(targetTextClip.textItalic);
-        const hasShadow = targetTextClip.textShadow !== false;
+        const hasShadow = Boolean(targetTextClip.textShadow);
         const currentCurve = targetTextClip.textCurveDeg || 0;
 
         return (

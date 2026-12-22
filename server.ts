@@ -10,9 +10,11 @@ import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 
 function resolveDesktopStoragePaths() {
-  const isWinDesktop = process.platform === 'win32' || process.env.TDOCUT_DESKTOP_MODE === '1';
-  if (!isWinDesktop) {
+  const isDesktopAppRuntime = process.env.TDOCUT_DESKTOP_MODE === '1';
+  const isWinLocal = process.platform === 'win32' || isDesktopAppRuntime;
+  if (!isWinLocal) {
     return {
+      isDesktopApp: false,
       isDesktopPersistent: false,
       workspaceDir: '.',
       userDataDir: process.env.TDOCUT_USER_DATA_DIR || path.join(os.tmpdir(), 'tdocut-userdata'),
@@ -39,6 +41,7 @@ function resolveDesktopStoragePaths() {
   const mediaDir = process.env.TDOCUT_MEDIA_DIR || path.join(videosBase, 'Media');
 
   return {
+    isDesktopApp: isDesktopAppRuntime,
     isDesktopPersistent: true,
     workspaceDir: videosBase,
     userDataDir,
@@ -644,7 +647,7 @@ async function startServer() {
       version: '1.0.0',
       desktopBridgeVersion: 3,
       pid: process.pid,
-      isDesktopApp: desktopPaths.isDesktopPersistent,
+      isDesktopApp: desktopPaths.isDesktopApp,
       hasLocalDatabase,
       cloudOrigin: 'https://tdocut.vercel.app',
       workspaceDir: desktopPaths.workspaceDir,

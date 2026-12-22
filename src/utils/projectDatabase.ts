@@ -133,14 +133,40 @@ let dbInstance: IDBDatabase | null = null;
 let postgresApiUnavailable = false;
 let postgresUnavailableAtMs = 0;
 let activeAuthUserId: string | null = null;
+let authScopeEpoch = 0;
+
+function readLastCloudSyncTimestamp(userId: string): number {
+  try {
+    if (typeof localStorage === 'undefined' || !userId) return 0;
+    const raw = Number(localStorage.getItem(`tdo_cut_last_cloud_sync:${userId}`) || '0');
+    return Number.isFinite(raw) && raw > 0 ? raw : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function writeLastCloudSyncTimestamp(userId: string, tsMs: number): void {
+  try {
+    if (typeof localStorage === 'undefined' || !userId) return;
+    localStorage.setItem(`tdo_cut_last_cloud_sync:${userId}`, String(tsMs));
+  } catch {
+    // Ignore storage error
+  }
+}
 
 export function setProjectDbAuthUser(userId?: string | null): void {
   const clean = typeof userId === 'string' ? userId.trim() : '';
-  activeAuthUserId = clean || null;
+  const next = clean || null;
+  if (next !== activeAuthUserId) {
+    authScopeEpoch++;
+    activeAuthUserId = next;
+  }
 }
 
 export function resetWorkspaceIdentityOnSignOut(): void {
+  authScopeEpoch++;
   activeAuthUserId = null;
+  inflightSyncLocalTask = null;
   uploadedCloudAssetKeys.clear();
   safeRevokeBlobUrls(restoredBlobUrlCache.values());
   restoredBlobUrlCache.clear();
@@ -1073,6 +1099,7 @@ export async function syncLocalProjectsToPostgres(): Promise<{
   }
 
   const targetUserId = activeAuthUserId;
+  const epochAtStart = authScopeEpoch;
   const task = (async () => {
     try {
       const wsId = getWorkspaceSyncId();
@@ -1082,6 +1109,9 @@ export async function syncLocalProjectsToPostgres(): Promise<{
         getIndexedDbProjects(),
         fetchApiWithTimeout(projectsUrl, {}, 8000, true),
       ]);
+      if (authScopeEpoch !== epochAtStart || activeAuthUserId !== targetUserId) {
+        return { uploaded: 0, skipped: 0, failed: 0 };
+      }
       if (!status.connected) return { uploaded: 0, skipped: 0, failed: 0 };
       void registerWorkspaceUserProfile().catch(() => null);
     if (!remoteRes || !remoteRes.ok) return { uploaded: 0, skipped: 0, failed: localList.length };
@@ -1103,7 +1133,10 @@ export async function syncLocalProjectsToPostgres(): Promise<{
     let skipped = 0;
     let failed = 0;
     for (const localProj of localList) {
-      if (!belongsToActiveAccountScope(localProj, activeAuthUserId)) {
+      if (authScopeEpoch !== epochAtStart || activeAuthUserId !== targetUserId) {
+        return { uploaded, skipped, failed };
+      }
+      if (!belongsToActiveAccountScope(localProj, targetUserId)) {
         skipped++;
         continue;
       }
@@ -1336,7 +1369,9 @@ export async function getAllProjects(): Promise<StoredProject[]> {
     }
   }
   const localList = Array.from(mergedLocalById.values());
-  if (!activeAuthUserId) {
+  const targetUserId = activeAuthUserId;
+  const epochAtStart = authScopeEpoch;
+  if (!targetUserId) {
     lastCloudProjectsSyncOk = true;
     return localList;
   }
@@ -1348,20 +1383,37 @@ export async function getAllProjects(): Promise<StoredProject[]> {
     let res = await fetchApiWithTimeout(url, {}, 8000, true);
     if (!res || (!res.ok && res.status >= 500)) {
       await new Promise((resolve) => setTimeout(resolve, 450));
+      if (authScopeEpoch !== epochAtStart || activeAuthUserId !== targetUserId) {
+        return [];
+      }
       res = await fetchApiWithTimeout(url, {}, 8000, true);
+    }
+    if (authScopeEpoch !== epochAtStart || activeAuthUserId !== targetUserId) {
+      return [];
     }
     if (res && res.ok) {
       const json = await res.json();
+      if (authScopeEpoch !== epochAtStart || activeAuthUserId !== targetUserId) {
+        return [];
+      }
       if (json.ok && Array.isArray(json.data)) {
         lastCloudProjectsSyncOk = true;
         const remoteList = validateStoredProjectList(json.data);
         const remoteIdSet = new Set(remoteList.map((r) => r.id));
         const knownCloudIds = await getKnownCloudIds();
+        const lastCloudSyncTs = readLastCloudSyncTimestamp(targetUserId);
         const mergedMap = new Map<string, StoredProject>();
         const staleLocalProjects: StoredProject[] = [];
         for (const lp of localList) {
           const ownerId = typeof lp.metadata?.userId === 'string' ? lp.metadata.userId.trim() : '';
-          if (ownerId === activeAuthUserId && knownCloudIds.has(lp.id) && !remoteIdSet.has(lp.id)) {
+          const localTs = new Date(lp.updatedAt || 0).getTime();
+          const editedOfflineAfterLastSync = lastCloudSyncTs > 0 && localTs > lastCloudSyncTs;
+          if (
+            ownerId === targetUserId &&
+            knownCloudIds.has(lp.id) &&
+            !remoteIdSet.has(lp.id) &&
+            !editedOfflineAfterLastSync
+          ) {
             await deleteFromIndexedDb(lp.id).catch(() => undefined);
             knownCloudIds.delete(lp.id);
             staleLocalProjects.push(lp);
@@ -1385,6 +1437,7 @@ export async function getAllProjects(): Promise<StoredProject[]> {
           await Promise.allSettled(pendingIdbSaves);
         }
         await saveKnownCloudIds(knownCloudIds);
+        writeLastCloudSyncTimestamp(targetUserId, Date.now());
         if (staleLocalProjects.length > 0) {
           void cleanupMediaBlobsForDeletedProjects(staleLocalProjects).catch(() => undefined);
         }
@@ -1726,6 +1779,18 @@ export async function persistProjectMediaBlobs(clips: TimelineClip[]): Promise<T
               // Ignore portable encoding failure
             }
           }
+        } else if (storedSuccessfully && knownSize > 0 && (!nextMeta?.byteSize || !nextMeta?.mimeType)) {
+          nextMeta = {
+            ...(nextMeta || {}),
+            byteSize: nextMeta?.byteSize || knownSize,
+            mimeType:
+              nextMeta?.mimeType ||
+              (c.mediaKind === 'audio' || c.trackIndex === 1
+                ? 'audio/mpeg'
+                : c.mediaKind === 'image'
+                ? 'image/png'
+                : 'video/mp4'),
+          };
         }
         updated.push(
           storedSuccessfully || nextMeta
@@ -2371,6 +2436,7 @@ export async function relinkProjectMediaFiles(
         }
         restoredBlobUrlCache.set(storageKey, blobUrl);
         savedMediaUrlKeys.set(storageKey, blobUrl);
+        void mirrorMediaBlobToDesktopDisk(storageKey, matchedFile, matchedFile.name || c.name);
       }
       if (anyClip.mediaStorageKey) {
         for (const cachedTag of Array.from(uploadedCloudAssetKeys)) {

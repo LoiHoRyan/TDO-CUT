@@ -189,7 +189,7 @@ import {
   CINEMATIC_LUT_LOOKS,
   generateWaveformPeaksFromChannelData,
 } from './utils/canvasEffects';
-import { registerObjectUrl, revokeDetachedBlobUrls } from './utils/objectUrlRegistry';
+import { isTrackedObjectUrl, registerObjectUrl, revokeDetachedBlobUrls } from './utils/objectUrlRegistry';
 import { warmUpBackgroundSegmenter } from './utils/backgroundCutout';
 import { MultiTrackTimeline } from './components/MultiTrackTimeline';
 import type { MobileDrawerType } from './components/MobileWorkstation';
@@ -629,24 +629,37 @@ function CapCutCropModal({ clip, themeMode = 'dark', onClose, onConfirm }: CapCu
       let nextB = dragHandle.origBottom;
 
       if (dragHandle.mode === 'move') {
+        const effDx = clip?.flipH ? -dxPct : dxPct;
+        const effDy = clip?.flipV ? -dyPct : dyPct;
         const wPct = 100 - dragHandle.origLeft - dragHandle.origRight;
         const hPct = 100 - dragHandle.origTop - dragHandle.origBottom;
-        nextL = Math.max(0, Math.min(100 - wPct, dragHandle.origLeft + dxPct));
-        nextR = Math.max(0, 100 - wPct - nextL);
-        nextT = Math.max(0, Math.min(100 - hPct, dragHandle.origTop + dyPct));
-        nextB = Math.max(0, 100 - hPct - nextT);
+        nextL = Math.max(0, Math.min(100 - wPct, dragHandle.origLeft + effDx));
+        nextR = Math.max(0, Math.min(100 - wPct, 100 - wPct - nextL));
+        nextT = Math.max(0, Math.min(100 - hPct, dragHandle.origTop + effDy));
+        nextB = Math.max(0, Math.min(100 - hPct, 100 - hPct - nextT));
       } else {
-        if (dragHandle.mode.includes('l')) {
-          nextL = Math.max(0, Math.min(85 - nextR, dragHandle.origLeft + dxPct));
+        const effDx = clip?.flipH ? -dxPct : dxPct;
+        const effDy = clip?.flipV ? -dyPct : dyPct;
+        const rawMode = dragHandle.mode;
+        const hasVisL = rawMode.includes('l');
+        const hasVisR = rawMode.includes('r');
+        const hasVisT = rawMode.includes('t');
+        const hasVisB = rawMode.includes('b');
+        const editL = clip?.flipH ? hasVisR : hasVisL;
+        const editR = clip?.flipH ? hasVisL : hasVisR;
+        const editT = clip?.flipV ? hasVisB : hasVisT;
+        const editB = clip?.flipV ? hasVisT : hasVisB;
+        if (editL) {
+          nextL = Math.max(0, Math.min(85 - nextR, dragHandle.origLeft + effDx));
         }
-        if (dragHandle.mode.includes('r')) {
-          nextR = Math.max(0, Math.min(85 - nextL, dragHandle.origRight - dxPct));
+        if (editR) {
+          nextR = Math.max(0, Math.min(85 - nextL, dragHandle.origRight - effDx));
         }
-        if (dragHandle.mode.includes('t')) {
-          nextT = Math.max(0, Math.min(85 - nextB, dragHandle.origTop + dyPct));
+        if (editT) {
+          nextT = Math.max(0, Math.min(85 - nextB, dragHandle.origTop + effDy));
         }
-        if (dragHandle.mode.includes('b')) {
-          nextB = Math.max(0, Math.min(85 - nextT, dragHandle.origBottom - dyPct));
+        if (editB) {
+          nextB = Math.max(0, Math.min(85 - nextT, dragHandle.origBottom - effDy));
         }
       }
 
@@ -932,44 +945,51 @@ function CapCutCropModal({ clip, themeMode = 'dark', onClose, onConfirm }: CapCu
               )}
             </div>
 
-            {/* Darkened Exterior Mask outside Crop Box */}
-            <div
-              style={{ height: `${cropTop}%` }}
-              className="absolute top-0 left-0 right-0 bg-black/65 pointer-events-none"
-            />
-            <div
-              style={{ height: `${cropBottom}%` }}
-              className="absolute bottom-0 left-0 right-0 bg-black/65 pointer-events-none"
-            />
-            <div
-              style={{
-                top: `${cropTop}%`,
-                bottom: `${cropBottom}%`,
-                width: `${cropLeft}%`,
-              }}
-              className="absolute left-0 bg-black/65 pointer-events-none"
-            />
-            <div
-              style={{
-                top: `${cropTop}%`,
-                bottom: `${cropBottom}%`,
-                width: `${cropRight}%`,
-              }}
-              className="absolute right-0 bg-black/65 pointer-events-none"
-            />
+            {/* Darkened Exterior Mask outside Crop Box (flip-aware parity with VideoPreviewCanvas) */}
+            {(() => {
+              const dispLeft = clip.flipH ? cropRight : cropLeft;
+              const dispRight = clip.flipH ? cropLeft : cropRight;
+              const dispTop = clip.flipV ? cropBottom : cropTop;
+              const dispBottom = clip.flipV ? cropTop : cropBottom;
+              return (
+                <>
+                  <div
+                    style={{ height: `${dispTop}%` }}
+                    className="absolute top-0 left-0 right-0 bg-black/65 pointer-events-none"
+                  />
+                  <div
+                    style={{ height: `${dispBottom}%` }}
+                    className="absolute bottom-0 left-0 right-0 bg-black/65 pointer-events-none"
+                  />
+                  <div
+                    style={{
+                      top: `${dispTop}%`,
+                      bottom: `${dispBottom}%`,
+                      width: `${dispLeft}%`,
+                    }}
+                    className="absolute left-0 bg-black/65 pointer-events-none"
+                  />
+                  <div
+                    style={{
+                      top: `${dispTop}%`,
+                      bottom: `${dispBottom}%`,
+                      width: `${dispRight}%`,
+                    }}
+                    className="absolute right-0 bg-black/65 pointer-events-none"
+                  />
 
-            {/* Active Draggable Crop Box with 3x3 Grid, 4 Corner Circles, and 4 Edge Pills */}
-            <div
-              onMouseDown={(e) => startDrag(e, 'move')}
-              onTouchStart={(e) => startDrag(e, 'move')}
-              style={{
-                left: `${cropLeft}%`,
-                top: `${cropTop}%`,
-                right: `${cropRight}%`,
-                bottom: `${cropBottom}%`,
-              }}
-              className="absolute border-2 border-white cursor-move touch-none"
-            >
+                  {/* Active Draggable Crop Box with 3x3 Grid, 4 Corner Circles, and 4 Edge Pills */}
+                  <div
+                    onMouseDown={(e) => startDrag(e, 'move')}
+                    onTouchStart={(e) => startDrag(e, 'move')}
+                    style={{
+                      left: `${dispLeft}%`,
+                      top: `${dispTop}%`,
+                      right: `${dispRight}%`,
+                      bottom: `${dispBottom}%`,
+                    }}
+                    className="absolute border-2 border-white cursor-move touch-none"
+                  >
               {/* 3x3 Dashed Rule-of-Thirds Grid */}
               <div className="absolute inset-0 grid grid-cols-3 grid-rows-3 pointer-events-none">
                 <div className="border-r border-b border-dashed border-white/60" />
@@ -1021,12 +1041,15 @@ function CapCutCropModal({ clip, themeMode = 'dark', onClose, onConfirm }: CapCu
                 onTouchStart={(e) => startDrag(e, 'l')}
                 className="absolute top-1/2 -left-1.5 -translate-y-1/2 w-3 h-8 rounded-full bg-white shadow-md cursor-ew-resize touch-none"
               />
-              <div
-                onMouseDown={(e) => startDrag(e, 'r')}
-                onTouchStart={(e) => startDrag(e, 'r')}
-                className="absolute top-1/2 -right-1.5 -translate-y-1/2 w-3 h-8 rounded-full bg-white shadow-md cursor-ew-resize touch-none"
-              />
-            </div>
+                <div
+                  onMouseDown={(e) => startDrag(e, 'r')}
+                  onTouchStart={(e) => startDrag(e, 'r')}
+                  className="absolute top-1/2 -right-1.5 -translate-y-1/2 w-3 h-8 rounded-full bg-white shadow-md cursor-ew-resize touch-none"
+                />
+              </div>
+                </>
+              );
+            })()}
           </div>
 
           {/* Interactive Playback & Scrubber Bar below Stage */}
@@ -1790,9 +1813,6 @@ export default function App() {
     currentAuthUser?.email,
     (authSessionData?.session as { token?: string } | undefined)?.token,
   ]);
-  const [autoSaveTimeStr, setAutoSaveTimeStr] = useState<string>(() =>
-    new Date().toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' })
-  );
 
   // Zone 1: 10 Resource Tabs (Media, Audio, Text, Stickers, Effects, 3D VFX, Transitions, Captions, Filters, Adjustment)
   const [topLeftCategory, setTopLeftCategory] = useState<
@@ -1834,9 +1854,6 @@ export default function App() {
   // Project Name & Inline Edit (Saved to LocalStorage)
   const [projectName, setProjectName] = useState<string>(() => {
     try {
-      localStorage.removeItem('trendopsis_cut_project_v3');
-      localStorage.removeItem('trendopsis_cut_project_v2');
-      localStorage.removeItem('trendopsis_cut_project_v1');
       localStorage.removeItem('tdo_cut_project_v1');
       localStorage.removeItem('tdo_cut_project_v2');
       localStorage.removeItem('tdo_cut_project_v3');
@@ -2126,7 +2143,6 @@ export default function App() {
   const [previewQuality, setPreviewQuality] = useState<PreviewQualityOption>('full');
   const [pixelsPerSecond, setPixelsPerSecond] = useState<number>(28);
   const [searchQuery, setSearchQuery] = useState<string>('');
-  const [uniformScale, setUniformScale] = useState<boolean>(true);
   const workspaceMainRef = useRef<HTMLElement | null>(null);
   const workspaceZoneRowRef = useRef<HTMLDivElement | null>(null);
   const [workspaceTopPct, setWorkspaceTopPct] = useState<number>(() => {
@@ -2470,24 +2486,18 @@ export default function App() {
     setResourceTimelineDragGhost(null);
     const serialized = JSON.stringify(payload);
     e.dataTransfer.setData('application/x-tdocut-drag', serialized);
-    e.dataTransfer.setData('application/x-trendopsis-drag', serialized);
     e.dataTransfer.setData('application/json', serialized);
     e.dataTransfer.setData('text/plain', serialized);
     e.dataTransfer.effectAllowed = 'copyMove';
   };
-  const [aiFilterPrompt, setAiFilterPrompt] = useState<string>(
-    'Giữ lại các cảnh chuyển động nhanh, kịch tính và tự động tạo phụ đề song ngữ Việt - Anh'
-  );
   const [statusToast, setStatusToast] = useState<string | null>(null);
   const [mobileExternalToast, setMobileExternalToast] = useState<{ id: number; text: string } | null>(null);
   const [requestedMobileDrawer, setRequestedMobileDrawer] = useState<MobileDrawerType>(null);
 
+  const panelDragCleanupRef = useRef<(() => void) | null>(null);
   const showToast = (msg: string) => {
     setStatusToast(msg);
     setMobileExternalToast({ id: Date.now() + Math.random(), text: msg });
-    setAutoSaveTimeStr(
-      new Date().toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit', second: '2-digit' })
-    );
     setTimeout(() => {
       setStatusToast((prev) => (prev === msg ? null : prev));
     }, 3200);
@@ -2910,9 +2920,6 @@ export default function App() {
           metadata: nextMetadata,
           version: 1,
         }).then(() => {
-          setAutoSaveTimeStr(
-            new Date().toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' })
-          );
           setSubProjects((prev) => {
             const exists = prev.some((p) => p.id === activeProjectId);
             if (exists) {
@@ -2957,6 +2964,93 @@ export default function App() {
 
   const effectiveTimelineClips = clips;
 
+  const cloneSnapshotData = <T,>(val: T): T => {
+    try {
+      if (typeof structuredClone === 'function') {
+        return structuredClone(val);
+      }
+    } catch {
+      // Fallback to JSON clone below
+    }
+    try {
+      return JSON.parse(JSON.stringify(val)) as T;
+    } catch {
+      return val;
+    }
+  };
+
+  const makeWorkspaceSnapshot = (overrideClips?: TimelineClip[]): WorkspaceSnapshot => {
+    const sourceClips = overrideClips ?? clipsRef.current;
+    return {
+      clips: cloneSnapshotData(sourceClips),
+      tracks: cloneSnapshotData(timelineTracks),
+      trackLocks: { ...trackLocks },
+      trackHidden: { ...trackHidden },
+      trackMuted: { ...trackMuted },
+      aspectRatio,
+      globalAdjustments: cloneSnapshotData(globalAdjustments),
+      antiDetect: cloneSnapshotData(antiDetect),
+      blurredPadding916,
+      projectColorSpace,
+      markers: cloneSnapshotData(markers),
+      mediaCards: cloneSnapshotData(mediaCards),
+      selectedClipId,
+      selectedClipIds: [...selectedClipIds],
+    };
+  };
+
+  const rehydrateSnapshotMediaBlobs = (snapClips: TimelineClip[], snapCards: MediaCardItem[]) => {
+    const keys = new Set<string>();
+    for (const c of snapClips) {
+      if (c.mediaStorageKey && (!c.mediaUrl || (c.mediaUrl.startsWith('blob:') && !isTrackedObjectUrl(c.mediaUrl)))) {
+        keys.add(c.mediaStorageKey);
+      }
+    }
+    for (const m of snapCards) {
+      if (m.mediaStorageKey && (!m.mediaUrl || (m.mediaUrl.startsWith('blob:') && !isTrackedObjectUrl(m.mediaUrl)))) {
+        keys.add(m.mediaStorageKey);
+      }
+    }
+    if (keys.size === 0) return;
+    void restoreMediaBlobUrlByKeys(Array.from(keys))
+      .then((restoredMap) => {
+        if (!restoredMap || restoredMap.size === 0) return;
+        for (const u of restoredMap.values()) {
+          registerObjectUrl(u);
+        }
+        setClips((cur) => {
+          let changed = false;
+          const next = cur.map((c) => {
+            if (!c.mediaStorageKey) return c;
+            const fresh = restoredMap.get(c.mediaStorageKey);
+            if (!fresh || fresh === c.mediaUrl) return c;
+            if (!c.mediaUrl || (c.mediaUrl.startsWith('blob:') && !isTrackedObjectUrl(c.mediaUrl))) {
+              changed = true;
+              return { ...c, mediaUrl: fresh };
+            }
+            return c;
+          });
+          if (changed) clipsRef.current = next;
+          return changed ? next : cur;
+        });
+        setMediaCards((cur) => {
+          let changed = false;
+          const next = cur.map((m) => {
+            if (!m.mediaStorageKey) return m;
+            const fresh = restoredMap.get(m.mediaStorageKey);
+            if (!fresh || fresh === m.mediaUrl) return m;
+            if (!m.mediaUrl || (m.mediaUrl.startsWith('blob:') && !isTrackedObjectUrl(m.mediaUrl))) {
+              changed = true;
+              return { ...m, mediaUrl: fresh };
+            }
+            return m;
+          });
+          return changed ? next : cur;
+        });
+      })
+      .catch(() => {});
+  };
+
   // Helper to push current workspace state into Undo history (coalesces continuous slider/drag ticks on the same commitKey)
   const pushUndoSnapshot = (overrideClips?: TimelineClip[], commitKey?: string) => {
     const now = Date.now();
@@ -2974,23 +3068,7 @@ export default function App() {
       return;
     }
     lastUndoCommitRef.current = { key: commitKey ?? null, ts: now };
-    const sourceClips = overrideClips ?? clipsRef.current;
-    const snap: WorkspaceSnapshot = {
-      clips: sourceClips.map((c) => ({ ...c })),
-      tracks: timelineTracks.map((t) => ({ ...t })),
-      trackLocks: { ...trackLocks },
-      trackHidden: { ...trackHidden },
-      trackMuted: { ...trackMuted },
-      aspectRatio,
-      globalAdjustments: { ...globalAdjustments },
-      antiDetect: { ...antiDetect },
-      blurredPadding916,
-      projectColorSpace,
-      markers: markers.map((m) => ({ ...m })),
-      mediaCards: mediaCards.map((m) => ({ ...m })),
-      selectedClipId,
-      selectedClipIds: [...selectedClipIds],
-    };
+    const snap = makeWorkspaceSnapshot(overrideClips);
     setHistoryPast((h) => [...h.slice(-39), snap]);
     setHistoryFuture([]);
   };
@@ -3019,22 +3097,7 @@ export default function App() {
 
     const prevClips = clipsRef.current;
     if (!shouldCoalesce) {
-      const snap: WorkspaceSnapshot = {
-        clips: prevClips.map((c) => ({ ...c })),
-        tracks: timelineTracks.map((t) => ({ ...t })),
-        trackLocks: { ...trackLocks },
-        trackHidden: { ...trackHidden },
-        trackMuted: { ...trackMuted },
-        aspectRatio,
-        globalAdjustments: { ...globalAdjustments },
-        antiDetect: { ...antiDetect },
-        blurredPadding916,
-        projectColorSpace,
-        markers: markers.map((m) => ({ ...m })),
-        mediaCards: mediaCards.map((m) => ({ ...m })),
-        selectedClipId,
-        selectedClipIds: [...selectedClipIds],
-      };
+      const snap = makeWorkspaceSnapshot(prevClips);
       setHistoryPast((h) => [...h.slice(-39), snap]);
       setHistoryFuture([]);
     }
@@ -3081,8 +3144,10 @@ export default function App() {
   const handleDeleteTrackLayer = (trackIndex: number) => {
     if (trackIndex < 4) return;
     pushUndoSnapshot();
+    const remainingClips = clipsRef.current.filter((c) => c.trackIndex !== trackIndex);
+    clipsRef.current = remainingClips;
     setTimelineTracks((prev) => prev.filter((t) => t.index !== trackIndex));
-    setClips((prev) => prev.filter((c) => c.trackIndex !== trackIndex));
+    setClips(remainingClips);
     showToast(`Đã xóa tầng Layer #${trackIndex} (Bấm Ctrl+Z để khôi phục)!`);
   };
 
@@ -3711,39 +3776,27 @@ export default function App() {
     }
     lastUndoCommitRef.current = { key: null, ts: 0 };
     const previous = historyPast[historyPast.length - 1];
-    const currentSnap: WorkspaceSnapshot = {
-      clips: clipsRef.current.map((c) => ({ ...c })),
-      tracks: timelineTracks.map((t) => ({ ...t })),
-      trackLocks: { ...trackLocks },
-      trackHidden: { ...trackHidden },
-      trackMuted: { ...trackMuted },
-      aspectRatio,
-      globalAdjustments: { ...globalAdjustments },
-      antiDetect: { ...antiDetect },
-      blurredPadding916,
-      projectColorSpace,
-      markers: markers.map((m) => ({ ...m })),
-      mediaCards: mediaCards.map((m) => ({ ...m })),
-      selectedClipId,
-      selectedClipIds: [...selectedClipIds],
-    };
+    const currentSnap = makeWorkspaceSnapshot();
     setHistoryPast((h) => h.slice(0, -1));
     setHistoryFuture((f) => [currentSnap, ...f]);
-    clipsRef.current = previous.clips;
-    setClips(previous.clips);
-    setTimelineTracks(previous.tracks);
-    setTrackLocks(previous.trackLocks);
-    setTrackHidden(previous.trackHidden);
-    setTrackMuted(previous.trackMuted);
+    const restoredClips = cloneSnapshotData(previous.clips);
+    const restoredCards = cloneSnapshotData(previous.mediaCards);
+    clipsRef.current = restoredClips;
+    setClips(restoredClips);
+    setTimelineTracks(cloneSnapshotData(previous.tracks));
+    setTrackLocks({ ...previous.trackLocks });
+    setTrackHidden({ ...previous.trackHidden });
+    setTrackMuted({ ...previous.trackMuted });
     setAspectRatio(previous.aspectRatio);
-    setGlobalAdjustments(previous.globalAdjustments);
-    setAntiDetect(previous.antiDetect);
+    setGlobalAdjustments(cloneSnapshotData(previous.globalAdjustments));
+    setAntiDetect(cloneSnapshotData(previous.antiDetect));
     setBlurredPadding916(previous.blurredPadding916);
     setProjectColorSpace(previous.projectColorSpace);
-    setMarkers(previous.markers);
-    setMediaCards(previous.mediaCards);
+    setMarkers(cloneSnapshotData(previous.markers));
+    setMediaCards(restoredCards);
     setSelectedClipId(previous.selectedClipId);
-    setSelectedClipIds(previous.selectedClipIds);
+    setSelectedClipIds([...previous.selectedClipIds]);
+    rehydrateSnapshotMediaBlobs(restoredClips, restoredCards);
   };
 
   const handleRedo = () => {
@@ -3752,39 +3805,27 @@ export default function App() {
     }
     lastUndoCommitRef.current = { key: null, ts: 0 };
     const next = historyFuture[0];
-    const currentSnap: WorkspaceSnapshot = {
-      clips: clipsRef.current.map((c) => ({ ...c })),
-      tracks: timelineTracks.map((t) => ({ ...t })),
-      trackLocks: { ...trackLocks },
-      trackHidden: { ...trackHidden },
-      trackMuted: { ...trackMuted },
-      aspectRatio,
-      globalAdjustments: { ...globalAdjustments },
-      antiDetect: { ...antiDetect },
-      blurredPadding916,
-      projectColorSpace,
-      markers: markers.map((m) => ({ ...m })),
-      mediaCards: mediaCards.map((m) => ({ ...m })),
-      selectedClipId,
-      selectedClipIds: [...selectedClipIds],
-    };
+    const currentSnap = makeWorkspaceSnapshot();
     setHistoryFuture((f) => f.slice(1));
     setHistoryPast((h) => [...h, currentSnap]);
-    clipsRef.current = next.clips;
-    setClips(next.clips);
-    setTimelineTracks(next.tracks);
-    setTrackLocks(next.trackLocks);
-    setTrackHidden(next.trackHidden);
-    setTrackMuted(next.trackMuted);
+    const restoredClips = cloneSnapshotData(next.clips);
+    const restoredCards = cloneSnapshotData(next.mediaCards);
+    clipsRef.current = restoredClips;
+    setClips(restoredClips);
+    setTimelineTracks(cloneSnapshotData(next.tracks));
+    setTrackLocks({ ...next.trackLocks });
+    setTrackHidden({ ...next.trackHidden });
+    setTrackMuted({ ...next.trackMuted });
     setAspectRatio(next.aspectRatio);
-    setGlobalAdjustments(next.globalAdjustments);
-    setAntiDetect(next.antiDetect);
+    setGlobalAdjustments(cloneSnapshotData(next.globalAdjustments));
+    setAntiDetect(cloneSnapshotData(next.antiDetect));
     setBlurredPadding916(next.blurredPadding916);
     setProjectColorSpace(next.projectColorSpace);
-    setMarkers(next.markers);
-    setMediaCards(next.mediaCards);
+    setMarkers(cloneSnapshotData(next.markers));
+    setMediaCards(restoredCards);
     setSelectedClipId(next.selectedClipId);
-    setSelectedClipIds(next.selectedClipIds);
+    setSelectedClipIds([...next.selectedClipIds]);
+    rehydrateSnapshotMediaBlobs(restoredClips, restoredCards);
   };
 
   // Copy / Cut / Paste / Disable / Group / Ungroup Clip Handlers
@@ -4081,6 +4122,7 @@ export default function App() {
   // Global Keyboard Shortcuts (NLE PC Standard) — bound once in capture phase via ref so 30fps playback never drops Spacebar
   const globalKeyDownHandlerRef = useRef<((e: KeyboardEvent) => void) | null>(null);
   globalKeyDownHandlerRef.current = (e: KeyboardEvent) => {
+    if (activeView !== 'workstation' || Boolean(legalPage)) return;
     const targetEl = e.target as HTMLElement | null;
     const tag = targetEl?.tagName?.toLowerCase();
     const inputType = (targetEl as HTMLInputElement | null)?.type?.toLowerCase();
@@ -4158,7 +4200,7 @@ export default function App() {
     }
 
     if (hasModalOpen) return;
-    if (tag === 'input' || tag === 'textarea' || tag === 'select' || targetEl?.isContentEditable) return;
+    if (isTextTypingInput || tag === 'input' || tag === 'textarea' || tag === 'select' || targetEl?.isContentEditable) return;
 
       if ((e.ctrlKey || e.metaKey) && e.code === 'KeyN') {
         e.preventDefault();
@@ -4453,6 +4495,13 @@ export default function App() {
 
   useEffect(() => {
     void ensureStudioFontsLoaded();
+    return () => {
+      panelDragCleanupRef.current?.();
+      panelDragCleanupRef.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
     const onGlobalKeyDown = (e: KeyboardEvent) => {
       globalKeyDownHandlerRef.current?.(e);
     };
@@ -5149,6 +5198,11 @@ export default function App() {
           waveformPeaks: extractedPeaks,
         } as TimelineClip);
         currentVideoEnd += durRounded;
+      }
+    }
+    } finally {
+      if (sharedAudioCtx && sharedAudioCtx.state !== 'closed') {
+        await sharedAudioCtx.close().catch(() => {});
       }
     }
 

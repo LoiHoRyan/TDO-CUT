@@ -1521,6 +1521,9 @@ async function encodeStandaloneAudioBlob(
       spec.mimeType,
       abortSignal
     );
+    if (abortSignal.current) {
+      throw new DOMException('Aborted', 'AbortError');
+    }
     if (recordedBlob && recordedBlob.size > 0) {
       return {
         blob: recordedBlob,
@@ -1530,6 +1533,9 @@ async function encodeStandaloneAudioBlob(
     }
   }
 
+  if (abortSignal.current) {
+    throw new DOMException('Aborted', 'AbortError');
+  }
   const wavBlob = encodeAudioBufferToWavBlob(audioBuffer);
   return {
     blob: wavBlob,
@@ -2335,7 +2341,10 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
   const [localCapturedCoverUrl, setLocalCapturedCoverUrl] = useState<string | null>(null);
   const [mediaSizeMap, setMediaSizeMap] = useState<Record<string, number>>({});
   const probedUrlsRef = useRef<Set<string>>(new Set());
-  const serverFfmpegCheckRef = useRef<'unknown' | 'available' | 'unavailable'>('unknown');
+  const serverFfmpegCheckRef = useRef<{
+    status: 'unknown' | 'available' | 'unavailable';
+    checkedAt: number;
+  }>({ status: 'unknown', checkedAt: 0 });
 
   // Sync default cover text when switching language if still at default value
   useEffect(() => {
@@ -2671,18 +2680,21 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
     onClose();
   };
 
+  const handleModalCloseRef = useRef(handleModalClose);
+  handleModalCloseRef.current = handleModalClose;
+
   useEffect(() => {
     if (!isOpen) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
         e.stopPropagation();
-        handleModalClose();
+        handleModalCloseRef.current();
       }
     };
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
-  });
+  }, [isOpen]);
 
   if (!isOpen) return null;
 
@@ -3367,19 +3379,35 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
         const primaryClip = streamCopyCheck.primaryClip;
         const checkpoints = [18, 42, 68, 88, 96];
         for (const pt of checkpoints) {
-          if (abortExportRef.current) return;
+          if (abortExportRef.current) {
+            setIsRendering(false);
+            setProgress(0);
+            return;
+          }
           setProgress(pt);
           await new Promise((r) => setTimeout(r, 70));
         }
-        if (abortExportRef.current) return;
+        if (abortExportRef.current) {
+          setIsRendering(false);
+          setProgress(0);
+          return;
+        }
 
         if (!primaryClip.mediaUrl) {
           throw new Error('Primary clip has no media URL');
         }
         const resp = await fetch(primaryClip.mediaUrl);
-        if (abortExportRef.current) return;
+        if (abortExportRef.current) {
+          setIsRendering(false);
+          setProgress(0);
+          return;
+        }
         const sourceBlob = await resp.blob();
-        if (abortExportRef.current) return;
+        if (abortExportRef.current) {
+          setIsRendering(false);
+          setProgress(0);
+          return;
+        }
 
         const outName = `${safeFileBaseTitle}_${resolution}_${exportSpec.fps}fps.mp4`;
         const outUrl = URL.createObjectURL(sourceBlob);
@@ -3416,10 +3444,17 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
     // with continuous audio across all clips (even if Clip 2 has no audio) and never runs twice!
     const v1WithMedia = activeV1Clips.filter((c) => Boolean(c.mediaUrl));
     let serverFfmpegAvailable = false;
+    const ffmpegNowMs = Date.now();
+    const isFfmpegStatusStale =
+      serverFfmpegCheckRef.current.status === 'unknown' ||
+      (serverFfmpegCheckRef.current.status === 'unavailable' &&
+        ffmpegNowMs - serverFfmpegCheckRef.current.checkedAt >= 20000);
     if (isStaticBrowserDeployment()) {
-      serverFfmpegCheckRef.current = 'unavailable';
+      serverFfmpegCheckRef.current = { status: 'unavailable', checkedAt: ffmpegNowMs };
+    } else if (serverFfmpegCheckRef.current.status === 'available') {
+      serverFfmpegAvailable = true;
     }
-    if (v1WithMedia.length > 0 && format !== 'gif' && serverFfmpegCheckRef.current !== 'unavailable') {
+    if (v1WithMedia.length > 0 && format !== 'gif' && !isStaticBrowserDeployment() && isFfmpegStatusStale) {
       try {
         const healthCtrl = new AbortController();
         const healthTimer = window.setTimeout(() => healthCtrl.abort(), 900);
@@ -3435,13 +3470,16 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
           serverFfmpegAvailable = Boolean(
             healthData?.ok && healthData?.ffmpegAvailable && healthData?.endpoints?.exportVideo
           );
-          serverFfmpegCheckRef.current = serverFfmpegAvailable ? 'available' : 'unavailable';
+          serverFfmpegCheckRef.current = {
+            status: serverFfmpegAvailable ? 'available' : 'unavailable',
+            checkedAt: Date.now(),
+          };
         } else {
-          serverFfmpegCheckRef.current = 'unavailable';
+          serverFfmpegCheckRef.current = { status: 'unavailable', checkedAt: Date.now() };
         }
       } catch {
         serverFfmpegAvailable = false;
-        serverFfmpegCheckRef.current = 'unavailable';
+        serverFfmpegCheckRef.current = { status: 'unavailable', checkedAt: Date.now() };
       }
     }
 
@@ -3827,8 +3865,11 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
           setIsRendering(false);
           return;
         }
-        setIsRendering(false);
-        return;
+        if (abortExportRef.current) {
+          setIsRendering(false);
+          setProgress(0);
+          return;
+        }
       } catch {
         if (abortExportRef.current) {
           setIsRendering(false);
@@ -5559,6 +5600,14 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
 
           if (videoEncoderError) {
             console.warn('[WebCodecs] Runtime VideoEncoder error, trying next fallback:', videoEncoderError);
+            if (desktopStreamId) {
+              activeDesktopStreamIdRef.current = null;
+              await fetch('/api/desktop/export-stream/finish', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ streamId: desktopStreamId, abort: true }),
+              }).catch(() => {});
+            }
             if (diskWritableStream) {
               await diskWritableStream.abort().catch(() => {});
             }

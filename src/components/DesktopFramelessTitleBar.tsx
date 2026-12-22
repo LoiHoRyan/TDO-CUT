@@ -1,23 +1,28 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  Bot,
   Check,
   CheckCircle2,
   Cloud,
+  Code2,
   Copy,
+  Download,
   FileText,
   FolderOpen,
   HelpCircle,
   Home,
+  Info,
   Keyboard,
   Loader2,
   Maximize2,
-  Minimize2,
   Minus,
   Moon,
+  Play,
   Plus,
   Scale,
   Settings,
   ShieldCheck,
+  Sparkles,
   Square,
   Sun,
   Undo2,
@@ -33,16 +38,24 @@ interface DesktopFramelessTitleBarProps {
   activeView: 'home' | 'workstation' | 'pyqt_source' | 'admin';
   projectName: string;
   onChangeProjectName: (name: string) => void;
+  statusToast?: string | null;
   isSyncingProjects: boolean;
   isAuthenticated: boolean;
+  isAiDirectorOpen?: boolean;
+  hasProjects?: boolean;
   authNavbarNode?: React.ReactNode;
   onGoHome: () => void;
+  onOpenEditor?: () => void;
   onNewProject: () => void;
   onImportMedia: () => void;
   onSaveProject: () => void;
   onExportVideo: () => void;
   onUndo: () => void;
   onToggleTheme: () => void;
+  onToggleAiDirector?: () => void;
+  onToggleNativeSource?: () => void;
+  onOpenMatrixBatch?: () => void;
+  onOpenProjectDetails?: () => void;
   onOpenSettings: () => void;
   onOpenShortcuts: () => void;
   onOpenLegalPage: (page: 'terms' | 'privacy' | 'licenses') => void;
@@ -56,16 +69,24 @@ export const DesktopFramelessTitleBar: React.FC<DesktopFramelessTitleBarProps> =
   activeView,
   projectName,
   onChangeProjectName,
+  statusToast,
   isSyncingProjects,
   isAuthenticated,
+  isAiDirectorOpen = false,
+  hasProjects = false,
   authNavbarNode,
   onGoHome,
+  onOpenEditor,
   onNewProject,
   onImportMedia,
   onSaveProject,
   onExportVideo,
   onUndo,
   onToggleTheme,
+  onToggleAiDirector,
+  onToggleNativeSource,
+  onOpenMatrixBatch,
+  onOpenProjectDetails,
   onOpenSettings,
   onOpenShortcuts,
   onOpenLegalPage,
@@ -131,7 +152,7 @@ export const DesktopFramelessTitleBar: React.FC<DesktopFramelessTitleBarProps> =
   return (
     <div
       data-testid="desktop-frameless-titlebar"
-      className={`h-9 w-full shrink-0 flex items-center justify-between pl-2.5 pr-0 border-b select-none z-[120] ${
+      className={`h-10 w-full shrink-0 flex items-center justify-between pl-2.5 pr-0 border-b select-none z-[120] ${
         isLight
           ? 'bg-[#F8FAFC] border-[#CBD5E1] text-[#0F172A]'
           : 'bg-[#0C0D12] border-[#1D202A] text-[#E4E4E7]'
@@ -237,6 +258,36 @@ export const DesktopFramelessTitleBar: React.FC<DesktopFramelessTitleBarProps> =
                       </span>
                       <span className="text-[10px] opacity-60 font-mono">Ctrl+E</span>
                     </button>
+                    {onOpenMatrixBatch && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setOpenMenu(null);
+                          onOpenMatrixBatch();
+                        }}
+                        className={menuItemCls}
+                      >
+                        <span className="flex items-center gap-2">
+                          <Sparkles className="w-3.5 h-3.5" />
+                          <span>{isEn ? 'Matrix Batch Generator' : 'Công cụ AI hàng loạt'}</span>
+                        </span>
+                      </button>
+                    )}
+                    {onOpenProjectDetails && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setOpenMenu(null);
+                          onOpenProjectDetails();
+                        }}
+                        className={menuItemCls}
+                      >
+                        <span className="flex items-center gap-2">
+                          <Info className="w-3.5 h-3.5" />
+                          <span>{isEn ? 'Project Info' : 'Chi tiết dự án'}</span>
+                        </span>
+                      </button>
+                    )}
                   </>
                 )}
               </div>
@@ -412,9 +463,9 @@ export const DesktopFramelessTitleBar: React.FC<DesktopFramelessTitleBarProps> =
           </div>
         </div>
 
-        {/* Inline Editable Project Name inside Editor */}
-        {activeView === 'workstation' && (
-          <div className="flex items-center gap-1 pl-2 border-l border-[#232735]/40 min-w-0">
+        {/* Inline Editable Project Name & Toast inside Editor */}
+        {(activeView === 'workstation' || activeView === 'pyqt_source') && (
+          <div className="flex items-center gap-1.5 pl-2 border-l border-[#232735]/40 min-w-0">
             {isEditingTitle ? (
               <div className="flex items-center gap-1">
                 <input
@@ -445,14 +496,32 @@ export const DesktopFramelessTitleBar: React.FC<DesktopFramelessTitleBarProps> =
                 type="button"
                 onClick={() => setIsEditingTitle(true)}
                 title={isEn ? 'Click to rename project' : 'Bấm để đổi tên dự án'}
-                className={`px-2 py-0.5 rounded text-[11px] font-semibold truncate max-w-[180px] cursor-pointer ${
+                className={`px-2 py-0.5 rounded text-[11px] font-semibold truncate max-w-[170px] cursor-pointer ${
                   isLight ? 'hover:bg-[#E2E8F0] text-[#0F172A]' : 'hover:bg-[#1B1E28] text-[#D4D4D8]'
                 }`}
               >
-                {projectName || (isEn ? 'Untitled Project' : 'Dự án mới')}
+                <span data-testid="top-header-project-title">
+                  {projectName || (isEn ? 'Untitled Project' : 'Dự án mới')}
+                </span>
               </button>
             )}
+            {statusToast && (
+              <span
+                className={`hidden xl:inline-block px-2 py-0.5 text-[10px] font-medium border rounded truncate max-w-[240px] ${
+                  isLight
+                    ? 'bg-[#ECFEFF] text-[#0F766E] border-[#A5F3FC]'
+                    : 'bg-[#1A1C24] text-[#D4D4D8] border-[#2B2E3C]'
+                }`}
+              >
+                {statusToast}
+              </span>
+            )}
           </div>
+        )}
+        {activeView === 'admin' && (
+          <span className="px-2 py-0.5 rounded bg-[#00CAE0]/15 text-[#00CAE0] border border-[#00CAE0]/30 text-[10px] font-bold uppercase tracking-wider">
+            Admin
+          </span>
         )}
       </div>
 
@@ -465,14 +534,14 @@ export const DesktopFramelessTitleBar: React.FC<DesktopFramelessTitleBarProps> =
           }
         }}
         onDoubleClick={() => sendDesktopHostCommand('window-maximize')}
-        className="flex-1 h-full min-w-[40px]"
+        className="flex-1 h-full min-w-[24px]"
         aria-hidden="true"
       />
 
-      {/* Right: Cloud Sync + Account + Native Windows Caption Controls */}
-      <div className="flex items-center h-full gap-1.5 shrink-0" style={noDragStyle}>
+      {/* Right: Cloud Sync + Unified Workspace Actions + Account + Native Windows Caption Controls */}
+      <div className="flex items-center h-full gap-1 shrink-0" style={noDragStyle}>
         <div
-          className={`hidden md:flex items-center gap-1 px-2 py-0.5 rounded text-[10.5px] font-medium ${
+          className={`hidden lg:flex items-center gap-1 px-1.5 py-0.5 rounded text-[10.5px] font-medium ${
             isLight ? 'text-[#475569]' : 'text-[#9CA3AF]'
           }`}
           title={
@@ -507,7 +576,138 @@ export const DesktopFramelessTitleBar: React.FC<DesktopFramelessTitleBarProps> =
           )}
         </div>
 
-        {authNavbarNode && <div className="pr-1">{authNavbarNode}</div>}
+        <button
+          type="button"
+          onClick={onToggleTheme}
+          aria-label={isEn ? 'Switch Dark / Light Theme' : 'Đổi giao diện Sáng / Tối'}
+          title={isEn ? 'Switch Dark / Light Theme' : 'Đổi giao diện Sáng / Tối'}
+          className={`p-1.5 rounded border cursor-pointer transition-colors ${
+            isLight
+              ? 'bg-white hover:bg-[#E2E8F0] text-[#334155] border-[#CBD5E1]'
+              : 'bg-[#171922] hover:bg-[#222532] text-[#D1D5DB] border-[#292D3A]'
+          }`}
+        >
+          {isLight ? <Sun className="w-3.5 h-3.5 text-amber-500" /> : <Moon className="w-3.5 h-3.5 text-[#00CAE0]" />}
+        </button>
+
+        {(activeView === 'workstation' || activeView === 'pyqt_source') && onToggleNativeSource && (
+          <button
+            type="button"
+            onClick={onToggleNativeSource}
+            title={isEn ? 'Native Engine Architecture (C++ / C# / Python)' : 'Kiến trúc Engine C++ / C# / Python'}
+            aria-label="Mã nguồn C++ C# Python"
+            className={`hidden md:flex p-1.5 rounded border cursor-pointer transition-colors ${
+              activeView === 'pyqt_source'
+                ? 'bg-[#00CAE0]/20 text-[#00CAE0] border-[#00CAE0]/50'
+                : isLight
+                ? 'bg-white hover:bg-[#E2E8F0] text-[#334155] border-[#CBD5E1]'
+                : 'bg-[#171922] hover:bg-[#222532] text-[#D1D5DB] border-[#292D3A]'
+            }`}
+          >
+            <Code2 className="w-3.5 h-3.5" />
+          </button>
+        )}
+
+        {(activeView === 'workstation' || activeView === 'pyqt_source') && (
+          <button
+            type="button"
+            onClick={onOpenShortcuts}
+            title={isEn ? 'Keyboard Shortcuts' : 'Phím tắt'}
+            aria-label="Phím tắt"
+            className={`hidden md:flex p-1.5 rounded border cursor-pointer transition-colors ${
+              isLight
+                ? 'bg-white hover:bg-[#E2E8F0] text-[#334155] border-[#CBD5E1]'
+                : 'bg-[#171922] hover:bg-[#222532] text-[#D1D5DB] border-[#292D3A]'
+            }`}
+          >
+            <Keyboard className="w-3.5 h-3.5" />
+          </button>
+        )}
+
+        {activeView !== 'admin' && (
+          <button
+            type="button"
+            onClick={onOpenSettings}
+            title={isEn ? 'Settings' : 'Cài đặt hệ thống'}
+            aria-label={isEn ? 'Settings' : 'Cài đặt hệ thống'}
+            className={`p-1.5 rounded border cursor-pointer transition-colors ${
+              isLight
+                ? 'bg-white hover:bg-[#E2E8F0] text-[#334155] border-[#CBD5E1]'
+                : 'bg-[#171922] hover:bg-[#222532] text-[#D1D5DB] border-[#292D3A]'
+            }`}
+          >
+            <Settings className="w-3.5 h-3.5" />
+          </button>
+        )}
+
+        {authNavbarNode && <div className="px-0.5">{authNavbarNode}</div>}
+
+        {activeView === 'home' && onOpenEditor && (
+          <button
+            type="button"
+            onClick={hasProjects ? onOpenEditor : onNewProject}
+            className="flex items-center gap-1 px-2.5 py-1 text-[11px] font-bold bg-[#00CAE0] hover:bg-[#00D8EE] text-[#071013] rounded cursor-pointer transition-colors shadow-xs"
+          >
+            <Play className="w-3 h-3 fill-current" />
+            <span>{isEn ? 'Open Editor' : 'Mở trình dựng'}</span>
+          </button>
+        )}
+
+        {(activeView === 'workstation' || activeView === 'pyqt_source') && (
+          <>
+            {onToggleAiDirector && (
+              <button
+                type="button"
+                onClick={onToggleAiDirector}
+                title="TDOCUT AI"
+                className={`flex items-center gap-1 px-2 py-1 text-[11px] font-semibold rounded border cursor-pointer transition-colors ${
+                  isAiDirectorOpen
+                    ? isLight
+                      ? 'bg-[#00CAE0] border-[#00B4CC] text-[#071013]'
+                      : 'bg-[#00CAE0]/20 border-[#00CAE0] text-[#00CAE0]'
+                    : isLight
+                    ? 'bg-white hover:bg-[#E2E8F0] text-[#0F172A] border-[#CBD5E1]'
+                    : 'bg-[#171922] hover:bg-[#222532] text-[#E4E4E7] border-[#292D3A]'
+                }`}
+              >
+                <Bot className="w-3.5 h-3.5 text-[#00CAE0]" />
+                <span className="hidden sm:inline">TDOCUT AI</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onSaveProject}
+              title={isEn ? 'Save Project (.tdocut.json)' : 'Lưu dự án (.tdocut.json)'}
+              className={`hidden md:flex items-center gap-1 px-2 py-1 text-[11px] font-semibold rounded border cursor-pointer transition-colors ${
+                isLight
+                  ? 'bg-white hover:bg-[#E2E8F0] text-[#0F172A] border-[#CBD5E1]'
+                  : 'bg-[#171922] hover:bg-[#222532] text-[#E4E4E7] border-[#292D3A]'
+              }`}
+            >
+              <Download className="w-3 h-3 text-[#00CAE0]" />
+              <span>{isEn ? 'Save' : 'Lưu'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={onExportVideo}
+              className="flex items-center gap-1 px-3 py-1 text-[11px] font-bold bg-[#00CAE0] hover:bg-[#00D8EE] active:bg-[#00B8CE] text-[#071013] rounded cursor-pointer transition-colors shadow-xs"
+            >
+              <Upload className="w-3 h-3" />
+              <span>{isEn ? 'Export' : 'Xuất'}</span>
+            </button>
+          </>
+        )}
+
+        {activeView === 'admin' && (
+          <button
+            type="button"
+            onClick={onGoHome}
+            className="flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold rounded bg-[#181B24] hover:bg-[#232734] text-white border border-[#2D3142] cursor-pointer"
+          >
+            <Home className="w-3 h-3 text-[#00CAE0]" />
+            <span>{isEn ? 'Home' : 'Trang chủ'}</span>
+          </button>
+        )}
 
         {/* Standard Windows Caption Buttons */}
         <div className="flex items-center h-full">

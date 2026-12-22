@@ -11,7 +11,7 @@
 
 import { generateUniqueProjectName, TimelineClip } from './timelineEngine';
 import { isTrackedObjectUrl, registerObjectUrl } from './objectUrlRegistry';
-import { resolveCloudApiUrl } from '../lib/apiBase';
+import { resolveCloudApiUrl, isDesktopAppShell, isLocalDesktopServerOrigin } from '../lib/apiBase';
 import {
   computeSafeStorageQuotaMetrics,
   runIdbTransactionSafely,
@@ -2310,6 +2310,20 @@ export async function saveProject(project: StoredProject): Promise<void> {
   // 1. Always update local cache immediately for zero latency
   await saveToIndexedDb(projectToSave);
 
+  // 1b. On Desktop / local host, mirror project manifest JSON into %UserProfile%\Videos\TDOCUT\Projects\
+  if (isDesktopAppShell() || isLocalDesktopServerOrigin()) {
+    try {
+      const diskPayload = prepareProjectForPostgresUpload(projectToSave);
+      void fetch('/api/desktop/projects/save', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(diskPayload),
+      }).catch(() => {});
+    } catch {
+      // Non-fatal if local mirror unavailable
+    }
+  }
+
   // 2. Guest accounts only keep drafts locally on device
   if (!activeAuthUserId) {
     return;
@@ -2392,6 +2406,10 @@ export async function deleteProjectPermanently(id: string): Promise<void> {
   await unmarkProjectKnownOnCloud(id);
   void cleanupMediaBlobsForDeletedProjects(deletedTargets).catch(() => {});
 
+  if (isDesktopAppShell() || isLocalDesktopServerOrigin()) {
+    void fetch(`/api/desktop/projects/${encodeURIComponent(id)}`, { method: 'DELETE' }).catch(() => {});
+  }
+
   if (!activeAuthUserId) return;
 
   // 2. Delete from PostgreSQL
@@ -2419,6 +2437,9 @@ export async function deleteProjectsBulkPermanently(ids: string[]): Promise<void
     uniqueIds.map(async (id) => {
       await deleteFromIndexedDb(id);
       await unmarkProjectKnownOnCloud(id);
+      if (isDesktopAppShell() || isLocalDesktopServerOrigin()) {
+        void fetch(`/api/desktop/projects/${encodeURIComponent(id)}`, { method: 'DELETE' }).catch(() => {});
+      }
       if (activeAuthUserId) {
         try {
           await fetchApiWithTimeout(`/api/projects/${encodeURIComponent(id)}`, {

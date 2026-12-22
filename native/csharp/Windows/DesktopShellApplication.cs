@@ -508,6 +508,102 @@ internal sealed class MainDesktopWindow : Window
                 case "clear-auth-token":
                     _ = DesktopPersistenceBridge.SaveAuthSessionTokenAsync(string.Empty, "signout", _paths);
                     break;
+
+                case "pick-export-save-path":
+                {
+                    var requestId = doc.RootElement.TryGetProperty("requestId", out var reqProp)
+                        ? reqProp.GetString() ?? string.Empty
+                        : string.Empty;
+                    var suggestedName = doc.RootElement.TryGetProperty("suggestedName", out var nameProp)
+                        ? nameProp.GetString() ?? "tdocut_export.mp4"
+                        : "tdocut_export.mp4";
+                    var initialDir = doc.RootElement.TryGetProperty("initialDir", out var dirProp)
+                        ? dirProp.GetString()
+                        : null;
+                    if (string.IsNullOrWhiteSpace(initialDir) || !Directory.Exists(initialDir))
+                    {
+                        Directory.CreateDirectory(_paths.ExportsDir);
+                        initialDir = _paths.ExportsDir;
+                    }
+                    var ext = Path.GetExtension(suggestedName).TrimStart('.').ToLowerInvariant();
+                    if (string.IsNullOrWhiteSpace(ext)) ext = "mp4";
+                    var dlg = new Microsoft.Win32.SaveFileDialog
+                    {
+                        Title = "TDOCUT - Save Exported File",
+                        InitialDirectory = initialDir,
+                        FileName = Path.GetFileName(suggestedName),
+                        DefaultExt = "." + ext,
+                        Filter = $"{ext.ToUpperInvariant()} Media (*.{ext})|*.{ext}|All Files (*.*)|*.*",
+                        AddExtension = true,
+                        OverwritePrompt = true,
+                    };
+                    var confirmed = dlg.ShowDialog(this) == true;
+                    _webView.CoreWebView2?.PostWebMessageAsJson(
+                        JsonSerializer.Serialize(new
+                        {
+                            type = "export-save-path-selected",
+                            requestId,
+                            cancelled = !confirmed,
+                            path = confirmed ? dlg.FileName : null,
+                        })
+                    );
+                    break;
+                }
+
+                case "open-path-in-explorer":
+                {
+                    var targetPath = doc.RootElement.TryGetProperty("path", out var pathProp)
+                        ? pathProp.GetString()
+                        : null;
+                    if (string.IsNullOrWhiteSpace(targetPath))
+                    {
+                        Directory.CreateDirectory(_paths.ExportsDir);
+                        targetPath = _paths.ExportsDir;
+                    }
+                    if (File.Exists(targetPath))
+                    {
+                        Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{targetPath}\"")
+                        {
+                            UseShellExecute = true,
+                        });
+                    }
+                    else if (Directory.Exists(targetPath))
+                    {
+                        Process.Start(new ProcessStartInfo("explorer.exe", $"\"{targetPath}\"")
+                        {
+                            UseShellExecute = true,
+                        });
+                    }
+                    else
+                    {
+                        var parentDir = Path.GetDirectoryName(targetPath);
+                        if (!string.IsNullOrWhiteSpace(parentDir) && Directory.Exists(parentDir))
+                        {
+                            Process.Start(new ProcessStartInfo("explorer.exe", $"\"{parentDir}\"")
+                            {
+                                UseShellExecute = true,
+                            });
+                        }
+                    }
+                    break;
+                }
+
+                case "open-media-file":
+                {
+                    var mediaPath = doc.RootElement.TryGetProperty("path", out var mediaProp)
+                        ? mediaProp.GetString()
+                        : null;
+                    if (!string.IsNullOrWhiteSpace(mediaPath) && File.Exists(mediaPath))
+                    {
+                        var ext = Path.GetExtension(mediaPath).ToLowerInvariant();
+                        var allowed = ext is ".mp4" or ".mov" or ".webm" or ".mkv" or ".gif" or ".mp3" or ".wav" or ".png" or ".jpg" or ".jpeg" or ".srt";
+                        if (allowed)
+                        {
+                            Process.Start(new ProcessStartInfo(mediaPath) { UseShellExecute = true });
+                        }
+                    }
+                    break;
+                }
             }
         }
         catch

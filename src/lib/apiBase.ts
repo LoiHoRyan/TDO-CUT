@@ -49,6 +49,15 @@ export function isDesktopAppShell(): boolean {
   return false;
 }
 
+export function isDesktopNativeHost(): boolean {
+  if (typeof window === 'undefined') return false;
+  const w = window as unknown as {
+    __TDOCUT_DESKTOP__?: boolean;
+    chrome?: { webview?: { postMessage?: (msg: unknown) => void; addEventListener?: any; removeEventListener?: any } };
+  };
+  return w.__TDOCUT_DESKTOP__ === true || Boolean(w.chrome?.webview?.postMessage);
+}
+
 export function isLocalDesktopServerOrigin(): boolean {
   if (typeof window === 'undefined') return false;
   return /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/i.test(window.location.origin);
@@ -94,7 +103,10 @@ export type DesktopHostCommandType =
   | 'start-drag'
   | 'open-external-url'
   | 'save-auth-token'
-  | 'clear-auth-token';
+  | 'clear-auth-token'
+  | 'pick-export-save-path'
+  | 'open-path-in-explorer'
+  | 'open-media-file';
 
 export function sendDesktopHostCommand(
   type: DesktopHostCommandType,

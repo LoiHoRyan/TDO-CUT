@@ -3,7 +3,13 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { resolveInitialAppLanguage } from './timelineEngine';
-import { resolveCloudApiUrl, setDesktopRuntimeCapabilities, TDOCUT_CLOUD_ORIGIN } from '../lib/apiBase';
+import {
+  isDesktopNativeHost,
+  resolveCloudApiUrl,
+  setDesktopRuntimeCapabilities,
+  TDOCUT_CLOUD_ORIGIN,
+} from '../lib/apiBase';
+import { isSampledCanvasFrameEmptyOrPitchBlack } from './videoCompat';
 
 const ROOT = process.cwd();
 
@@ -107,4 +113,60 @@ test('resolveInitialAppLanguage defaults to English internationally and auto-det
       Object.defineProperty(globalThis, 'navigator', originalDescriptor);
     }
   }
+});
+
+test('isDesktopNativeHost checks real C# WebView2 host bridges and separates them from plain browser', () => {
+  const prevWin = (globalThis as any).window;
+  try {
+    (globalThis as any).window = { location: { origin: 'http://localhost:3000' } };
+    assert.equal(isDesktopNativeHost(), false);
+
+    (globalThis as any).window = { __TDOCUT_DESKTOP__: true };
+    assert.equal(isDesktopNativeHost(), true);
+
+    (globalThis as any).window = {
+      chrome: { webview: { postMessage: () => {} } },
+    };
+    assert.equal(isDesktopNativeHost(), true);
+  } finally {
+    if (prevWin === undefined) {
+      delete (globalThis as any).window;
+    } else {
+      (globalThis as any).window = prevWin;
+    }
+  }
+});
+
+test('isSampledCanvasFrameEmptyOrPitchBlack distinguishes undecoded black video frames from valid video frames', () => {
+  const pitchBlack = new Uint8ClampedArray(64);
+  for (let i = 0; i < pitchBlack.length; i += 4) {
+    pitchBlack[i] = 0;
+    pitchBlack[i + 1] = 0;
+    pitchBlack[i + 2] = 0;
+    pitchBlack[i + 3] = 255;
+  }
+  assert.equal(isSampledCanvasFrameEmptyOrPitchBlack(pitchBlack), true);
+
+  const visibleFrame = new Uint8ClampedArray(64);
+  for (let i = 0; i < visibleFrame.length; i += 4) {
+    visibleFrame[i] = 48;
+    visibleFrame[i + 1] = 120;
+    visibleFrame[i + 2] = 200;
+    visibleFrame[i + 3] = 255;
+  }
+  assert.equal(isSampledCanvasFrameEmptyOrPitchBlack(visibleFrame), false);
+});
+
+test('Desktop shell C# host and server.ts expose native export dialog, Open Folder, local projects mirror, and HEVC compat transcode', () => {
+  const serverSrc = fs.readFileSync(path.join(ROOT, 'server.ts'), 'utf8');
+  assert.match(serverSrc, /\/api\/local\/transcode-compat/);
+  assert.match(serverSrc, /\/api\/desktop\/projects\/save/);
+  assert.match(serverSrc, /\/api\/desktop\/export-stream\/open/);
+  assert.match(serverSrc, /\/api\/desktop\/export-save-file/);
+
+  const csWinSrc = fs.readFileSync(path.join(ROOT, 'native', 'csharp', 'Windows', 'DesktopShellApplication.cs'), 'utf8');
+  assert.match(csWinSrc, /"pick-export-save-path"/);
+  assert.match(csWinSrc, /"open-path-in-explorer"/);
+  assert.match(csWinSrc, /"open-media-file"/);
+  assert.match(csWinSrc, /SaveFileDialog/);
 });

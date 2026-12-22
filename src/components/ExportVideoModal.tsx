@@ -41,7 +41,15 @@ import {
   Music,
   Ban,
   AlertTriangle,
+  FolderOpen,
+  ExternalLink,
 } from 'lucide-react';
+import {
+  isDesktopAppShell,
+  isDesktopNativeHost,
+  isLocalDesktopServerOrigin,
+  sendDesktopHostCommand,
+} from '../lib/apiBase';
 import {
   AntiDetectConfig,
   GpuEncoderOption,
@@ -101,7 +109,12 @@ import {
   resolveVerticalSubtitleLanes,
 } from '../utils/canvasEffects';
 import { AspectRatioOption } from './VideoPreviewCanvas';
-import { Muxer, ArrayBufferTarget, FileSystemWritableFileStreamTarget } from 'mp4-muxer';
+import {
+  Muxer,
+  ArrayBufferTarget,
+  FileSystemWritableFileStreamTarget,
+  StreamTarget,
+} from 'mp4-muxer';
 import { createFile, DataStream } from 'mp4box';
 
 /**
@@ -2251,15 +2264,36 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
   }, []);
 
   const [title, setTitle] = useState(() => resolveDefaultProjectTitle(projectName, language));
+  const isNativeWpfHost = isDesktopNativeHost();
+  const isDesktopEnv = isNativeWpfHost || isDesktopAppShell() || isLocalDesktopServerOrigin();
   const supportsFileSystemSavePicker =
+    !isNativeWpfHost &&
     typeof window !== 'undefined' &&
     typeof (window as unknown as { showSaveFilePicker?: unknown }).showSaveFilePicker === 'function';
   const saveFileHandleRef = useRef<any>(null);
   const [pickedSaveFileName, setPickedSaveFileName] = useState<string | null>(null);
+  const [pickedDesktopCustomPath, setPickedDesktopCustomPath] = useState<string | null>(null);
+  const [desktopExportsDir, setDesktopExportsDir] = useState<string | null>(null);
   const [saveDestinationNotice, setSaveDestinationNotice] = useState<string | null>(null);
   const [directDiskStream, setDirectDiskStream] = useState<boolean>(
-    () => !isMobile && supportsFileSystemSavePicker
+    () => !isMobile && (supportsFileSystemSavePicker || isDesktopEnv)
   );
+
+  useEffect(() => {
+    if (!isOpen || !isDesktopEnv) return;
+    let cancelled = false;
+    fetch('/api/app-info')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((info) => {
+        if (!cancelled && typeof info?.exportsDir === 'string' && info.exportsDir.trim()) {
+          setDesktopExportsDir(info.exportsDir.trim());
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, isDesktopEnv]);
 
   // Sync default project name when projectName prop or language changes
   useEffect(() => {
@@ -2515,8 +2549,9 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
   const exportStartedAtRef = useRef<number>(0);
   const [cancelNotice, setCancelNotice] = useState<string | null>(null);
   const [exportedFiles, setExportedFiles] = useState<
-    Array<{ name: string; url: string; qualitySummary?: string }>
+    Array<{ name: string; url: string; localPath?: string; qualitySummary?: string }>
   >([]);
+  const activeDesktopStreamIdRef = useRef<string | null>(null);
   const mobileDoneBoxRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -2539,6 +2574,15 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
   const cleanupActiveExportResources = () => {
     abortExportRef.current = true;
     exportStartedAtRef.current = 0;
+    if (activeDesktopStreamIdRef.current) {
+      const deadStreamId = activeDesktopStreamIdRef.current;
+      activeDesktopStreamIdRef.current = null;
+      fetch('/api/desktop/export-stream/finish', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ streamId: deadStreamId, abort: true }),
+      }).catch(() => {});
+    }
     if (activeJobIdRef.current) {
       const cancelJobId = activeJobIdRef.current;
       activeJobIdRef.current = null;
@@ -2958,6 +3002,60 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
     const suggestedName = !exportVideoChecked && exportAudioChecked
       ? `${safeFileBaseTitle}_AudioMix.${ext}`
       : `${safeFileBaseTitle}_${resolution}_${exportSpec.fps}fps.${ext}`;
+
+    // Native C# Windows SaveFileDialog (no browser WebView2 "trang web" warning popup)
+    if (isNativeWpfHost) {
+      const picked = await new Promise<{ cancelled: boolean; path?: string }>((resolve) => {
+        const requestId = `exp_pick_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+        const wv = (window as unknown as { chrome?: { webview?: any } }).chrome?.webview;
+        if (!wv?.addEventListener) {
+          resolve({ cancelled: true });
+          return;
+        }
+        const timer = window.setTimeout(() => {
+          wv.removeEventListener('message', onMsg);
+          resolve({ cancelled: true });
+        }, 120_000);
+        const onMsg = (ev: any) => {
+          const d = ev?.data;
+          if (!d || typeof d !== 'object') return;
+          if (d.type === 'export-save-path-selected' && d.requestId === requestId) {
+            window.clearTimeout(timer);
+            wv.removeEventListener('message', onMsg);
+            resolve({
+              cancelled: Boolean(d.cancelled) || !d.path,
+              path: typeof d.path === 'string' ? d.path : undefined,
+            });
+          }
+        };
+        wv.addEventListener('message', onMsg);
+        const sent = sendDesktopHostCommand('pick-export-save-path', {
+          requestId,
+          suggestedName,
+          initialDir: desktopExportsDir || undefined,
+        });
+        if (!sent) {
+          window.clearTimeout(timer);
+          wv.removeEventListener('message', onMsg);
+          resolve({ cancelled: true });
+        }
+      });
+      if (picked.cancelled || !picked.path) {
+        return 'cancelled';
+      }
+      setPickedDesktopCustomPath(picked.path);
+      setPickedSaveFileName(picked.path);
+      if (ext === 'mp4' || ext === 'mov') {
+        setDirectDiskStream(true);
+      }
+      setSaveDestinationNotice(
+        isEn
+          ? `Ready to export directly to: ${picked.path}`
+          : `Sẵn sàng xuất thẳng vào: ${picked.path}`
+      );
+      return 'picked';
+    }
+
     try {
       const picker = (window as unknown as {
         showSaveFilePicker: (opts?: unknown) => Promise<any>;
@@ -3002,6 +3100,7 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
 
   const handleClearPickedSaveFile = () => {
     saveFileHandleRef.current = null;
+    setPickedDesktopCustomPath(null);
     setPickedSaveFileName(null);
     setSaveDestinationNotice(null);
   };
@@ -3011,7 +3110,35 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
     blobUrl: string,
     fileName: string,
     allowPickedHandle: boolean
-  ): Promise<void> => {
+  ): Promise<string | undefined> => {
+    if (isDesktopEnv) {
+      try {
+        const customParam =
+          allowPickedHandle && pickedDesktopCustomPath
+            ? `&customPath=${encodeURIComponent(pickedDesktopCustomPath)}`
+            : '';
+        const res = await fetch(
+          `/api/desktop/export-save-file?fileName=${encodeURIComponent(fileName)}${customParam}`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/octet-stream' },
+            body: blob,
+          }
+        );
+        if (res.ok) {
+          const json = await res.json().catch(() => null);
+          const savedPath = typeof json?.targetPath === 'string' ? json.targetPath : undefined;
+          if (savedPath) {
+            setSaveDestinationNotice(
+              isEn ? `Saved to: ${savedPath}` : `Đã lưu tại: ${savedPath}`
+            );
+            return savedPath;
+          }
+        }
+      } catch {
+        // Fall through to browser handle/download fallback if local save route failed
+      }
+    }
     if (allowPickedHandle && saveFileHandleRef.current) {
       try {
         const writable = await saveFileHandleRef.current.createWritable();
@@ -3022,7 +3149,7 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
             ? `Saved "${pickedSaveFileName || fileName}" via File System Access API.`
             : `Đã lưu "${pickedSaveFileName || fileName}" qua File System Access API.`
         );
-        return;
+        return undefined;
       } catch {
         // Fall back to standard browser download if handle permission expired or write failed
         saveFileHandleRef.current = null;
@@ -3038,6 +3165,7 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
         ? `Downloaded "${fileName}" to your browser Downloads folder.`
         : `Đã tải "${fileName}" về thư mục Downloads của trình duyệt.`
     );
+    return undefined;
   };
 
   const handleStartRealVideoExport = async () => {
@@ -3175,7 +3303,7 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
     setExportedFiles([]);
 
     const totalVariants = Math.max(1, Math.min(50, batchVariantCount));
-    const generatedList: Array<{ name: string; url: string; qualitySummary?: string }> = [];
+    const generatedList: Array<{ name: string; url: string; localPath?: string; qualitySummary?: string }> = [];
 
     // PATH 1: Direct Lossless Native Stream Copy (Remux) ONLY when exporting a single unmodified uploaded video clip
     // whose native resolution already meets or exceeds the target export resolution and bitrateMode is 'recommended'.
@@ -3230,13 +3358,19 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
         const nativeW = primaryClip.mediaWidth || targetExportW;
         const nativeH = primaryClip.mediaHeight || targetExportH;
 
+        const savedLocalPath = await saveExportedBlobToDestination(
+          sourceBlob,
+          outUrl,
+          outName,
+          totalVariants === 1
+        );
+
         generatedList.push({
           name: outName,
           url: outUrl,
+          localPath: savedLocalPath,
           qualitySummary: `${nativeW}×${nativeH} Full HD · ${exportSpec.fps} FPS · ${primaryClip.duration.toFixed(1)}s · ${actualMb} MB`,
         });
-
-        await saveExportedBlobToDestination(sourceBlob, outUrl, outName, totalVariants === 1);
 
         setExportedFiles(generatedList);
         setProgress(100);
@@ -3642,18 +3776,19 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
             finalStatus.resolution || `${targetExportW}×${targetExportH}`;
           const encoderBadge = finalStatus.encoderUsed ? ` · ${finalStatus.encoderUsed}` : '';
 
-          generatedList.push({
-            name: outName,
-            url: outUrl,
-            qualitySummary: `${finalResLabel} · ${exportSpec.fps} FPS · ${actualMbps} Mbps · ${exactOutDurationSec.toFixed(1)}s · ${actualMb} MB${encoderBadge}`,
-          });
-
-          await saveExportedBlobToDestination(
+          const savedLocalPath = await saveExportedBlobToDestination(
             outBlob,
             outUrl,
             outName,
             totalVariants === 1 && vIdx === 1
           );
+
+          generatedList.push({
+            name: outName,
+            url: outUrl,
+            localPath: savedLocalPath,
+            qualitySummary: `${finalResLabel} · ${exportSpec.fps} FPS · ${actualMbps} Mbps · ${exactOutDurationSec.toFixed(1)}s · ${actualMb} MB${encoderBadge}`,
+          });
         }
 
         if (!abortExportRef.current && generatedList.length > 0) {
@@ -5141,15 +5276,75 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
               continue;
             }
 
-            // Use FileSystemWritableFileStreamTarget on Chrome/Edge whenever a disk file handle is active
+            // Use native Desktop disk streaming (no WebView2 warning popup) or browser FileSystemWritableFileStreamTarget
             // to stream encoded chunks straight to disk instead of accumulating in RAM.
             let diskWritableStream: FileSystemWritableFileStream | null = null;
             let streamTarget: FileSystemWritableFileStreamTarget | null = null;
+            let desktopStreamTarget: StreamTarget | null = null;
+            let desktopStreamId: string | null = null;
+            let desktopTargetPath: string | null = null;
+            let desktopWriteChain: Promise<void> = Promise.resolve();
+            let desktopWriteFailed: Error | null = null;
             let arrayTarget: ArrayBufferTarget | null = null;
 
-            const canUseDiskTarget =
-              !isMobile && totalVariants === 1 && vIdx === 1 && Boolean(saveFileHandleRef.current);
-            if (canUseDiskTarget) {
+            const ext = format === 'mov' ? 'mov' : 'mp4';
+            const suffix = totalVariants > 1 ? `_Var${String(vIdx).padStart(2, '0')}` : '';
+            const plannedDesktopOutName = `${safeFileBaseTitle}${suffix}_${resolution}_${activeEncodeFps}fps.${ext}`;
+
+            if (isDesktopEnv && !isMobile && (directDiskStream || Boolean(pickedDesktopCustomPath))) {
+              try {
+                const openRes = await fetch('/api/desktop/export-stream/open', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({
+                    suggestedName: plannedDesktopOutName,
+                    customPath: totalVariants === 1 && vIdx === 1 ? pickedDesktopCustomPath : undefined,
+                  }),
+                });
+                const openJson = await openRes.json().catch(() => null);
+                if (openRes.ok && openJson?.ok && typeof openJson?.streamId === 'string') {
+                  const sid: string = openJson.streamId;
+                  desktopStreamId = sid;
+                  desktopTargetPath = typeof openJson.targetPath === 'string' ? openJson.targetPath : null;
+                  activeDesktopStreamIdRef.current = sid;
+                  desktopStreamTarget = new StreamTarget({
+                    chunked: true,
+                    chunkSize: 4 * 1024 * 1024,
+                    onData: (data, position) => {
+                      const copy = new Uint8Array(data.byteLength);
+                      copy.set(data);
+                      desktopWriteChain = desktopWriteChain.then(async () => {
+                        if (desktopWriteFailed) return;
+                        const wr = await fetch(
+                          `/api/desktop/export-stream/chunk?streamId=${encodeURIComponent(sid)}&position=${Math.max(0, Math.floor(position))}`,
+                          {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/octet-stream' },
+                            body: copy,
+                          }
+                        );
+                        if (!wr.ok) {
+                          desktopWriteFailed = new Error(`Desktop disk chunk write failed (${wr.status})`);
+                        }
+                      });
+                    },
+                  });
+                }
+              } catch (dErr) {
+                console.warn('[DesktopStreamTarget] Falling back to ArrayBufferTarget:', dErr);
+                desktopStreamTarget = null;
+                desktopStreamId = null;
+                activeDesktopStreamIdRef.current = null;
+              }
+            }
+
+            const canUseBrowserDiskTarget =
+              !desktopStreamTarget &&
+              !isMobile &&
+              totalVariants === 1 &&
+              vIdx === 1 &&
+              Boolean(saveFileHandleRef.current);
+            if (canUseBrowserDiskTarget) {
               try {
                 diskWritableStream = await saveFileHandleRef.current.createWritable();
                 if (diskWritableStream) {
@@ -5166,12 +5361,12 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
               }
             }
 
-            if (!streamTarget) {
+            if (!desktopStreamTarget && !streamTarget) {
               arrayTarget = new ArrayBufferTarget();
             }
 
             const muxer = new Muxer({
-              target: streamTarget || arrayTarget!,
+              target: desktopStreamTarget || streamTarget || arrayTarget!,
               video: {
                 codec: muxerVideoCodec,
                 width: activeEncodeW,
@@ -5186,7 +5381,7 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
                       sampleRate: renderedAudioBuffer.sampleRate,
                     }
                   : undefined,
-              fastStart: streamTarget ? false : 'in-memory',
+              fastStart: desktopStreamTarget || streamTarget ? false : 'in-memory',
               firstTimestampBehavior: 'offset',
             });
             muxerRef = muxer;
@@ -5205,6 +5400,14 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
             }
 
             if (abortExportRef.current) {
+              if (desktopStreamId) {
+                activeDesktopStreamIdRef.current = null;
+                await fetch('/api/desktop/export-stream/finish', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ streamId: desktopStreamId, abort: true }),
+                }).catch(() => {});
+              }
               if (diskWritableStream) {
                 await diskWritableStream.abort().catch(() => {});
               }
@@ -5355,12 +5558,28 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
           }
 
           if (abortExportRef.current) {
+            if (desktopStreamId) {
+              activeDesktopStreamIdRef.current = null;
+              await fetch('/api/desktop/export-stream/finish', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ streamId: desktopStreamId, abort: true }),
+              }).catch(() => {});
+            }
             if (diskWritableStream) {
               await diskWritableStream.abort().catch(() => {});
             }
             break;
           }
           if (videoEncoderError) {
+            if (desktopStreamId) {
+              activeDesktopStreamIdRef.current = null;
+              await fetch('/api/desktop/export-stream/finish', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ streamId: desktopStreamId, abort: true }),
+              }).catch(() => {});
+            }
             if (diskWritableStream) {
               await diskWritableStream.abort().catch(() => {});
             }
@@ -5370,14 +5589,58 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
 
           muxer.finalize();
 
-          const suffix = totalVariants > 1 ? `_Var${String(vIdx).padStart(2, '0')}` : '';
-          const ext = format === 'mov' ? 'mov' : 'mp4';
           const outName =
-            streamTarget && pickedSaveFileName
+            desktopTargetPath
+              ? desktopTargetPath.split(/[\\/]/).pop() || plannedDesktopOutName
+              : streamTarget && pickedSaveFileName
               ? pickedSaveFileName
-              : `${safeFileBaseTitle}${suffix}_${resolution}_${activeEncodeFps}fps.${ext}`;
+              : plannedDesktopOutName;
 
-          if (streamTarget && diskWritableStream) {
+          if (desktopStreamTarget && desktopStreamId) {
+            await desktopWriteChain;
+            if (desktopWriteFailed) {
+              activeDesktopStreamIdRef.current = null;
+              await fetch('/api/desktop/export-stream/finish', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ streamId: desktopStreamId, abort: true }),
+              }).catch(() => {});
+              throw desktopWriteFailed;
+            }
+            const finRes = await fetch('/api/desktop/export-stream/finish', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ streamId: desktopStreamId, abort: false }),
+            });
+            activeDesktopStreamIdRef.current = null;
+            const finJson = await finRes.json().catch(() => null);
+            const writtenBytes = Number(finJson?.fileSize || 0);
+            const finalDiskPath =
+              typeof finJson?.targetPath === 'string' ? finJson.targetPath : desktopTargetPath || outName;
+            if (writtenBytes > 0 && writtenBytes < 1024) {
+              rewindPreloadedVideos();
+              continue;
+            }
+            const actualMb =
+              writtenBytes > 0
+                ? Math.max(0.05, writtenBytes / (1024 * 1024)).toFixed(2)
+                : estimatedSizeMb;
+            const actualMbps =
+              writtenBytes > 0
+                ? ((writtenBytes * 8) / Math.max(0.5, fullTimelineSec) / 1_000_000).toFixed(1)
+                : ((effectiveTargetBps / 1_000_000)).toFixed(1);
+            generatedList.push({
+              name: outName,
+              url: '',
+              localPath: finalDiskPath,
+              qualitySummary: `${activeEncodeW}×${activeEncodeH} · ${activeEncodeFps} FPS · ${actualMbps} Mbps · ${fullTimelineSec.toFixed(1)}s · ${actualMb} MB · Desktop Disk`,
+            });
+            setSaveDestinationNotice(
+              isEn ? `Saved directly to: ${finalDiskPath}` : `Đã xuất trực tiếp vào: ${finalDiskPath}`
+            );
+            webCodecsVariantDone = true;
+            rewindPreloadedVideos();
+          } else if (streamTarget && diskWritableStream) {
             await diskWritableStream.close();
             const writtenFile = await saveFileHandleRef.current?.getFile?.().catch(() => null);
             const writtenBytes = Number(writtenFile?.size || 0);
@@ -5426,24 +5689,25 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
               1_000_000
             ).toFixed(1);
 
+            const savedLocalPath = !isMobile
+              ? await saveExportedBlobToDestination(
+                  mp4Blob,
+                  url,
+                  outName,
+                  totalVariants === 1 && vIdx === 1
+                )
+              : undefined;
+
             generatedList.push({
               name: outName,
               url,
+              localPath: savedLocalPath,
               qualitySummary: `${activeEncodeW}×${activeEncodeH} · ${activeEncodeFps} FPS · ${actualMbps} Mbps · ${fullTimelineSec.toFixed(1)}s · ${actualMb} MB`,
             });
             webCodecsVariantDone = true;
 
             // Rewind preloaded videos for next variant
             rewindPreloadedVideos();
-
-            if (!isMobile) {
-              await saveExportedBlobToDestination(
-                mp4Blob,
-                url,
-                outName,
-                totalVariants === 1 && vIdx === 1
-              );
-            }
           }
           } // end candidateEncoderConfigs loop
           renderedAudioBuffer = null;
@@ -5486,20 +5750,21 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
               const suffix = totalVariants > 1 ? `_Var${String(vIdx).padStart(2, '0')}` : '';
               const outName = `${safeFileBaseTitle}${suffix}_${gifFps}fps.gif`;
               const actualMb = Math.max(0.05, gifBlob.size / (1024 * 1024)).toFixed(2);
+              const savedLocalPath = !isMobile
+                ? await saveExportedBlobToDestination(
+                    gifBlob,
+                    gifUrl,
+                    outName,
+                    totalVariants === 1 && vIdx === 1
+                  )
+                : undefined;
               generatedList.push({
                 name: outName,
                 url: gifUrl,
+                localPath: savedLocalPath,
                 qualitySummary: `${gifW}×${gifH} GIF89a · ${gifFps} FPS · ${gifFrames.length} frames · ${actualMb} MB`,
               });
               webCodecsVariantDone = true;
-              if (!isMobile) {
-                await saveExportedBlobToDestination(
-                  gifBlob,
-                  gifUrl,
-                  outName,
-                  totalVariants === 1 && vIdx === 1
-                );
-              }
             }
           }
         }
@@ -5944,20 +6209,20 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
             Math.max(0.5, fullTimelineSec) /
             1_000_000
           ).toFixed(1);
+          const savedLocalPath = !isMobile
+            ? await saveExportedBlobToDestination(
+                videoBlob,
+                url,
+                outName,
+                totalVariants === 1 && vIdx === 1
+              )
+            : undefined;
           generatedList.push({
             name: outName,
             url,
+            localPath: savedLocalPath,
             qualitySummary: `${renderExportW}×${renderExportH} · ${exportSpec.fps} FPS · ${actualMbps} Mbps · ${fullTimelineSec.toFixed(1)}s · ${actualMb} MB`,
           });
-
-          if (!isMobile) {
-            await saveExportedBlobToDestination(
-              videoBlob,
-              url,
-              outName,
-              totalVariants === 1 && vIdx === 1
-            );
-          }
         }
       }
 
@@ -6717,14 +6982,24 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
                 </span>
                 <div className="col-span-2 space-y-1">
                   <div className="flex items-center gap-1.5">
-                    <div className="flex-1 min-w-0 px-2.5 py-1.5 bg-[#141418] border border-[#32323C] rounded text-[#D4D4D8] font-mono text-[11px] truncate">
+                    <div
+                      title={
+                        pickedSaveFileName ||
+                        (isDesktopEnv
+                          ? desktopExportsDir || '%UserProfile%\\Videos\\TDOCUT\\Exports'
+                          : undefined)
+                      }
+                      className="flex-1 min-w-0 px-2.5 py-1.5 bg-[#141418] border border-[#32323C] rounded text-[#D4D4D8] font-mono text-[11px] truncate"
+                    >
                       {pickedSaveFileName
                         ? pickedSaveFileName
+                        : isDesktopEnv
+                        ? desktopExportsDir || '%UserProfile%\\Videos\\TDOCUT\\Exports'
                         : isEn
                         ? 'Browser Downloads (Default)'
                         : 'Thư mục Downloads của trình duyệt'}
                     </div>
-                    {supportsFileSystemSavePicker && (
+                    {(isNativeWpfHost || supportsFileSystemSavePicker) && (
                       <button
                         type="button"
                         onClick={handlePickSaveFileLocation}
@@ -6736,23 +7011,53 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
                             ? 'Change...'
                             : 'Đổi tệp...'
                           : isEn
-                          ? 'Choose File...'
+                          ? 'Browse...'
                           : 'Chọn nơi lưu...'}
+                      </button>
+                    )}
+                    {isNativeWpfHost && !pickedSaveFileName && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          sendDesktopHostCommand('open-path-in-explorer', {
+                            path: desktopExportsDir || '',
+                          })
+                        }
+                        title={isEn ? 'Open Exports Folder' : 'Mở thư mục lưu video'}
+                        className="p-1.5 bg-[#25252E] hover:bg-[#32323E] text-[#CBD5E1] hover:text-white border border-[#383846] rounded text-[11px] cursor-pointer shrink-0"
+                      >
+                        <FolderOpen className="w-3.5 h-3.5" />
                       </button>
                     )}
                     {pickedSaveFileName && (
                       <button
                         type="button"
                         onClick={handleClearPickedSaveFile}
-                        aria-label={isEn ? 'Reset save destination to Browser Downloads' : 'Đặt lại nơi lưu về thư mục Downloads mặc định'}
-                        title={isEn ? 'Reset to Browser Downloads' : 'Quay lại Downloads mặc định'}
+                        aria-label={
+                          isDesktopEnv
+                            ? isEn
+                              ? 'Reset to default Exports folder'
+                              : 'Đặt lại về thư mục Exports mặc định'
+                            : isEn
+                            ? 'Reset save destination to Browser Downloads'
+                            : 'Đặt lại nơi lưu về thư mục Downloads mặc định'
+                        }
+                        title={
+                          isDesktopEnv
+                            ? isEn
+                              ? 'Reset to default Exports folder'
+                              : 'Quay lại thư mục Exports mặc định'
+                            : isEn
+                            ? 'Reset to Browser Downloads'
+                            : 'Quay lại Downloads mặc định'
+                        }
                         className="px-2 py-1.5 bg-[#25252E] hover:bg-[#32323E] text-[#A1A1AA] hover:text-white border border-[#383846] rounded text-[11px] cursor-pointer shrink-0"
                       >
                         ×
                       </button>
                     )}
                   </div>
-                  {supportsFileSystemSavePicker && (format === 'mp4' || format === 'mov') && batchVariantCount === 1 && (
+                  {(isDesktopEnv || supportsFileSystemSavePicker) && (format === 'mp4' || format === 'mov') && batchVariantCount === 1 && (
                     <label className="flex items-center gap-2 pt-1 text-[11px] text-[#E4E4E7] cursor-pointer select-none">
                       <input
                         type="checkbox"
@@ -6776,6 +7081,10 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
                   <p className="text-[10px] text-[#9CA3AF] leading-snug">
                     {saveDestinationNotice
                       ? saveDestinationNotice
+                      : isDesktopEnv
+                      ? isEn
+                        ? 'Exports directly to your TDOCUT Exports folder on Windows (no browser prompts).'
+                        : 'Xuất trực tiếp thành tệp trên máy tính vào thư mục TDOCUT\\Exports (không qua trình duyệt).'
                       : supportsFileSystemSavePicker
                       ? isEn
                         ? 'Use "Choose File..." or enable direct disk streaming to write chunks via FileSystemWritableFileStreamTarget without filling RAM.'
@@ -7340,17 +7649,51 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
                     </div>
                   )}
                 </div>
-                <div className="max-h-24 overflow-y-auto space-y-1.5">
+                <div className="max-h-28 overflow-y-auto space-y-1.5">
                   {exportedFiles.map((item, idx) => (
                     <div
                       key={idx}
-                      className="p-2 bg-[#141418] border border-[#00CAE0]/40 rounded flex items-center justify-between gap-3"
+                      className="p-2 bg-[#141418] border border-[#00CAE0]/40 rounded flex items-center justify-between gap-2"
                     >
-                      <div className="flex items-center gap-2 min-w-0">
-                        <CheckCircle2 className="w-3.5 h-3.5 text-[#00CAE0] shrink-0" />
-                        <span className="truncate text-white font-mono text-[11px]">{item.name}</span>
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <CheckCircle2 className="w-3.5 h-3.5 text-[#00CAE0] shrink-0" />
+                          <span className="truncate text-white font-mono text-[11px]">{item.name}</span>
+                        </div>
+                        {item.localPath && (
+                          <div className="pl-5 text-[10px] font-mono text-[#9CA3AF] truncate" title={item.localPath}>
+                            {item.localPath}
+                          </div>
+                        )}
                       </div>
-                      {item.url ? (
+                      {item.localPath && isNativeWpfHost ? (
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              sendDesktopHostCommand('open-path-in-explorer', { path: item.localPath })
+                            }
+                            className="flex items-center gap-1 px-2.5 py-1 bg-[#00CAE0] hover:bg-[#00D8EE] text-[#090D12] font-bold rounded text-[11px] cursor-pointer whitespace-nowrap"
+                          >
+                            <FolderOpen className="w-3 h-3" />
+                            <span>{isEn ? 'Open Folder' : 'Mở thư mục'}</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              sendDesktopHostCommand('open-media-file', { path: item.localPath })
+                            }
+                            className="flex items-center gap-1 px-2 py-1 bg-[#25252E] hover:bg-[#32323E] text-white border border-[#383846] rounded text-[11px] font-semibold cursor-pointer whitespace-nowrap"
+                          >
+                            <ExternalLink className="w-3 h-3 text-[#00CAE0]" />
+                            <span>{isEn ? 'Play' : 'Mở video'}</span>
+                          </button>
+                        </div>
+                      ) : item.localPath ? (
+                        <span className="px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-400 text-[10px] font-bold whitespace-nowrap shrink-0">
+                          {isEn ? 'Saved on Disk' : 'Đã lưu trên máy'}
+                        </span>
+                      ) : item.url ? (
                         <a
                           href={item.url}
                           download={item.name}

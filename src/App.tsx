@@ -289,6 +289,10 @@ import {
   detectScenesViaLocalPython,
   detectSilenceViaLocalPython,
 } from './utils/localDesktopEngine';
+import {
+  resolvePlayableVideoImport,
+  type ProbedBrowserVideoMeta,
+} from './utils/videoCompat';
 
 const MobileWorkstation = lazy(() =>
   import('./components/MobileWorkstation').then((m) => ({ default: m.MobileWorkstation }))
@@ -4950,8 +4954,8 @@ export default function App() {
       .reduce((acc, c) => Math.max(acc, c.startTime + c.duration), 0);
 
     for (let i = 0; i < sortedFiles.length; i++) {
-      const file = sortedFiles[i];
-      const objectUrl = URL.createObjectURL(file);
+      let file = sortedFiles[i];
+      let objectUrl = URL.createObjectURL(file);
       registerObjectUrl(objectUrl);
       const isAudioInput = e.target === audioInputRef.current;
       const isAudio =
@@ -4962,149 +4966,72 @@ export default function App() {
         !isAudio &&
         (file.type.startsWith('image/') || /\.(png|jpe?g|webp|gif|bmp|svg)$/i.test(file.name));
 
-      const meta = await new Promise<{
-        duration: number;
-        thumb?: string;
-        width?: number;
-        height?: number;
-      }>((resolve) => {
-        let settled = false;
-        let detectedDuration = 5.0;
-        let detectedW = 1920;
-        let detectedH = 1080;
-
-        const safeResolve = (val: {
-          duration: number;
-          thumb?: string;
-          width?: number;
-          height?: number;
-        }) => {
-          if (settled) return;
-          settled = true;
-          clearTimeout(timeoutId);
-          resolve(val);
-        };
-        const timeoutId = setTimeout(() => {
-          safeResolve({ duration: detectedDuration, width: detectedW, height: detectedH });
-        }, 3200);
-
-        if (isImage) {
-          const img = new Image();
-          img.onload = () => {
-            safeResolve({
-              duration: defaultImageDuration || 5.0,
-              thumb: objectUrl,
-              width: img.naturalWidth || 1920,
-              height: img.naturalHeight || 1080,
-            });
+      let meta: ProbedBrowserVideoMeta;
+      if (isImage || isAudio) {
+        meta = await new Promise<ProbedBrowserVideoMeta>((resolve) => {
+          let settled = false;
+          const safeResolve = (val: ProbedBrowserVideoMeta) => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timeoutId);
+            resolve(val);
           };
-          img.onerror = () =>
-            safeResolve({
-              duration: defaultImageDuration || 5.0,
-              thumb: objectUrl,
-              width: 1920,
-              height: 1080,
-            });
-          img.src = objectUrl;
-        } else if (isAudio) {
-          const aud = document.createElement('audio');
-          aud.preload = 'metadata';
-          aud.src = objectUrl;
-          aud.onloadedmetadata = () => {
-            safeResolve({
-              duration:
-                Number.isFinite(aud.duration) && aud.duration > 0 ? aud.duration : 12.0,
-            });
-          };
-          aud.onerror = () => safeResolve({ duration: 12.0 });
-        } else {
-          const vid = document.createElement('video');
-          vid.preload = 'auto';
-          vid.muted = true;
-          vid.playsInline = true;
-          vid.src = objectUrl;
-          let retriedBrightFrame = false;
-
-          vid.onloadedmetadata = () => {
-            if (Number.isFinite(vid.duration) && vid.duration > 0) {
-              detectedDuration = vid.duration;
-            }
-            if (vid.videoWidth > 0 && vid.videoHeight > 0) {
-              detectedW = vid.videoWidth;
-              detectedH = vid.videoHeight;
-            }
-            const safeSeek = Math.min(
-              Math.max(0.1, detectedDuration * 0.18),
-              Math.max(0.05, detectedDuration - 0.1)
-            );
-            try {
-              vid.currentTime = safeSeek;
-            } catch {
-              // Ignore initial seek
-            }
-          };
-
-          vid.onloadeddata = () => {
-            if (Number.isFinite(vid.duration) && vid.duration > 0) {
-              detectedDuration = vid.duration;
-              const safeMax = Math.max(0.05, detectedDuration - 0.1);
-              vid.currentTime = Math.min(Math.max(0.1, detectedDuration * 0.18), safeMax);
-            }
-          };
-
-          vid.onseeked = () => {
-            try {
-              const dur =
-                Number.isFinite(vid.duration) && vid.duration > 0
-                  ? vid.duration
-                  : detectedDuration;
-              const vw = vid.videoWidth || detectedW;
-              const vh = vid.videoHeight || detectedH;
-              const c = document.createElement('canvas');
-              c.width = vw >= vh ? 320 : 180;
-              c.height = vw >= vh ? 180 : 320;
-              const ctx = c.getContext('2d');
-              if (ctx) {
-                ctx.drawImage(vid, 0, 0, c.width, c.height);
-                // If initial frame is nearly black (fade-in intro), seek deeper into the video once
-                if (!retriedBrightFrame && Number.isFinite(vid.duration) && vid.duration > 2.0) {
-                  const sample = ctx.getImageData(0, 0, c.width, c.height).data;
-                  let lumaSum = 0;
-                  let count = 0;
-                  for (let p = 0; p < sample.length; p += 64) {
-                    lumaSum += (sample[p] + sample[p + 1] + sample[p + 2]) / 3;
-                    count++;
-                  }
-                  const avgLuma = count > 0 ? lumaSum / count : 100;
-                  if (avgLuma < 24) {
-                    retriedBrightFrame = true;
-                    vid.currentTime = Math.min(vid.duration * 0.42, Math.max(0.5, vid.duration - 0.3));
-                    return;
-                  }
-                }
-              }
+          const timeoutId = setTimeout(
+            () => safeResolve(isImage ? { duration: defaultImageDuration || 5.0, thumb: objectUrl, width: 1920, height: 1080 } : { duration: 12.0 }),
+            3200
+          );
+          if (isImage) {
+            const img = new Image();
+            img.onload = () =>
               safeResolve({
-                duration: dur,
-                thumb: c.toDataURL('image/jpeg', 0.85),
-                width: vw,
-                height: vh,
+                duration: defaultImageDuration || 5.0,
+                thumb: objectUrl,
+                width: img.naturalWidth || 1920,
+                height: img.naturalHeight || 1080,
               });
-            } catch {
+            img.onerror = () =>
               safeResolve({
-                duration: detectedDuration,
-                width: detectedW,
-                height: detectedH,
+                duration: defaultImageDuration || 5.0,
+                thumb: objectUrl,
+                width: 1920,
+                height: 1080,
               });
-            }
-          };
-          vid.onerror = () => safeResolve({ duration: detectedDuration, width: detectedW, height: detectedH });
-          try {
-            vid.load();
-          } catch {
-            // Ignore load error
+            img.src = objectUrl;
+          } else {
+            const aud = document.createElement('audio');
+            aud.preload = 'metadata';
+            aud.src = objectUrl;
+            aud.onloadedmetadata = () => {
+              safeResolve({
+                duration: Number.isFinite(aud.duration) && aud.duration > 0 ? aud.duration : 12.0,
+              });
+            };
+            aud.onerror = () => safeResolve({ duration: 12.0 });
           }
+        });
+      } else {
+        const resolved = await resolvePlayableVideoImport({
+          file,
+          objectUrl,
+          registerObjectUrl,
+          onTranscodeStart: () =>
+            showToast(
+              language === 'en'
+                ? `Auto-transcoding HEVC/H.265 "${file.name}" to H.264 for playback...`
+                : `Đang chuyển mã "${file.name}" (HEVC/H.265 -> H.264) để hiển thị...`
+            ),
+        });
+        file = resolved.file;
+        objectUrl = resolved.objectUrl;
+        meta = resolved.meta;
+        if (resolved.codecWarning) {
+          showToast(
+            language === 'en'
+              ? `"${file.name}" uses an unsupported video codec (HEVC/H.265) in browser. Use TDOCUT Desktop for auto-transcode.`
+              : `Tệp "${file.name}" dùng codec HEVC/H.265 chưa giải mã được trên trình duyệt. Hãy dùng TDOCUT Desktop hoặc kiểm tra FFmpeg.`
+          );
         }
-      });
+      }
 
       // Extract real audio amplitude peaks via Web Audio API if available
       let extractedPeaks: number[] | undefined;
@@ -5325,50 +5252,30 @@ export default function App() {
     let startCursor = Number(playheadSec.toFixed(2));
 
     for (let i = 0; i < sortedFiles.length; i++) {
-      const file = sortedFiles[i];
-      const objectUrl = registerObjectUrl(URL.createObjectURL(file)) || URL.createObjectURL(file);
+      let file = sortedFiles[i];
+      let objectUrl = registerObjectUrl(URL.createObjectURL(file)) || URL.createObjectURL(file);
       const isImage =
         file.type.startsWith('image/') || /\.(png|jpe?g|webp|gif|bmp|svg)$/i.test(file.name);
 
-      const meta = await new Promise<{ duration: number; thumb?: string }>((resolve) => {
-        let settled = false;
-        const done = (val: { duration: number; thumb?: string }) => {
-          if (settled) return;
-          settled = true;
-          clearTimeout(metaTimer);
-          resolve(val);
-        };
-        const metaTimer = window.setTimeout(() => done({ duration: 5.0 }), 4000);
-
-        if (isImage) {
-          done({ duration: defaultImageDuration, thumb: objectUrl });
-        } else {
-          const vid = document.createElement('video');
-          vid.preload = 'metadata';
-          vid.muted = true;
-          vid.src = objectUrl;
-          vid.onloadeddata = () => {
-            const dur = Number.isFinite(vid.duration) && vid.duration > 0 ? vid.duration : 5.0;
-            vid.currentTime = Math.min(1.0, dur * 0.25);
-          };
-          vid.onseeked = () => {
-            try {
-              const c = document.createElement('canvas');
-              c.width = 160;
-              c.height = 90;
-              const ctx = c.getContext('2d');
-              if (ctx) ctx.drawImage(vid, 0, 0, c.width, c.height);
-              done({
-                duration: Number.isFinite(vid.duration) && vid.duration > 0 ? vid.duration : 5.0,
-                thumb: c.toDataURL('image/jpeg', 0.7),
-              });
-            } catch {
-              done({ duration: 5.0 });
-            }
-          };
-          vid.onerror = () => done({ duration: 5.0 });
-        }
-      });
+      let meta: { duration: number; thumb?: string };
+      if (isImage) {
+        meta = { duration: defaultImageDuration, thumb: objectUrl };
+      } else {
+        const resolved = await resolvePlayableVideoImport({
+          file,
+          objectUrl,
+          registerObjectUrl,
+          onTranscodeStart: () =>
+            showToast(
+              language === 'en'
+                ? `Auto-transcoding overlay "${file.name}" to H.264...`
+                : `Đang chuyển mã lớp phủ "${file.name}" sang H.264...`
+            ),
+        });
+        file = resolved.file;
+        objectUrl = resolved.objectUrl;
+        meta = resolved.meta;
+      }
 
       const durRounded = Number(Math.max(1.0, meta.duration).toFixed(2));
       const mm = String(Math.floor(durRounded / 60)).padStart(2, '0');
@@ -8686,7 +8593,7 @@ export default function App() {
         className="hidden"
       />
 
-      {/* CUSTOM FRAMELESS DESKTOP TITLE BAR (CapCut-style 36px dark bar when inside C# WebView2 Desktop App) */}
+      {/* UNIFIED CAPCUT-STYLE DESKTOP TITLE BAR (replaces double web header when inside Desktop App) */}
       {isDesktopApp && (
         <DesktopFramelessTitleBar
           themeMode={themeMode}
@@ -8694,8 +8601,11 @@ export default function App() {
           activeView={activeView}
           projectName={projectName}
           onChangeProjectName={setProjectName}
+          statusToast={statusToast ? (language === 'en' ? translateViToEnText(statusToast) : statusToast) : null}
           isSyncingProjects={isCloudSyncingProjects || (isAuthPending && !currentAuthUser)}
           isAuthenticated={Boolean(currentAuthUser)}
+          isAiDirectorOpen={isAiDirectorOpen}
+          hasProjects={subProjects.some((p) => !p.isDeletedInTrash)}
           authNavbarNode={
             <StudioAuthNavbarControl
               user={currentAuthUser}
@@ -8714,6 +8624,10 @@ export default function App() {
             resetAiDirectorSession();
             setLegalPage(null);
             setActiveView('home');
+          }}
+          onOpenEditor={() => {
+            setLegalPage(null);
+            setActiveView('workstation');
           }}
           onNewProject={async () => {
             exitSourcePreview();
@@ -8765,6 +8679,18 @@ export default function App() {
           }}
           onUndo={handleUndo}
           onToggleTheme={() => setThemeMode((t) => (t === 'dark' ? 'light' : 'dark'))}
+          onToggleAiDirector={() => setIsAiDirectorOpen((v) => !v)}
+          onToggleNativeSource={() =>
+            setActiveView((v) => (v === 'pyqt_source' ? 'workstation' : 'pyqt_source'))
+          }
+          onOpenMatrixBatch={() => {
+            setActiveView('workstation');
+            setIsMatrixModalOpen(true);
+          }}
+          onOpenProjectDetails={() => {
+            setActiveView('workstation');
+            setInspectorMode('project_details');
+          }}
           onOpenSettings={() => setIsSettingsModalOpen(true)}
           onOpenShortcuts={() => setIsShortcutsModalOpen(true)}
           onOpenLegalPage={openLegalPage}
@@ -8797,8 +8723,8 @@ export default function App() {
         </div>
       )}
 
-      {/* TOP TDOCUT APPLICATION TITLE BAR (Desktop Workstation & Admin only, hidden on Home page and Legal pages) */}
-      {!legalPage && activeView !== 'home' && !isMobile && (
+      {/* TOP TDOCUT APPLICATION TITLE BAR (Web Workstation & Admin only — hidden on Desktop where DesktopFramelessTitleBar is unified) */}
+      {!isDesktopApp && !legalPage && activeView !== 'home' && !isMobile && (
         <header className={`relative flex items-center justify-between px-3 h-11 border-b shrink-0 z-[90] select-none ${
           themeMode === 'light'
             ? 'bg-[#FFFFFF] border-[#E2E8F0] text-[#0F172A]'

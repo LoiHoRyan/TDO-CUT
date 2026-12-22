@@ -3,7 +3,7 @@ import http from 'node:http';
 import dotenv from 'dotenv';
 import { spawn, execSync } from 'node:child_process';
 import fs from 'node:fs/promises';
-import fsSync, { createReadStream } from 'node:fs';
+import fsSync, { createReadStream, createWriteStream } from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
@@ -2006,6 +2006,398 @@ async function startServer() {
       }
     }
   );
+
+function resolveMediaBinary(binName: 'ffmpeg' | 'ffprobe'): string {
+  const envKey = binName === 'ffmpeg' ? 'TDOCUT_FFMPEG_PATH' : 'TDOCUT_FFPROBE_PATH';
+  const envVal = (process.env[envKey] || '').trim();
+  if (envVal && fsSync.existsSync(envVal)) return envVal;
+  const ext = process.platform === 'win32' ? '.exe' : '';
+  const bundled = path.join(process.cwd(), 'bin', `${binName}${ext}`);
+  if (fsSync.existsSync(bundled)) return bundled;
+  return binName;
+}
+
+function sanitizeExportBaseName(rawName: string, fallback = 'tdocut_export.mp4'): string {
+  const base = path.basename(String(rawName || '').trim() || fallback);
+  const cleaned = base.replace(/[<>:"/\\|?*\x00-\x1f]+/g, '_').replace(/\s+/g, ' ').trim();
+  return cleaned || fallback;
+}
+
+const ALLOWED_DESKTOP_EXPORT_EXTS = new Set([
+  '.mp4',
+  '.mov',
+  '.webm',
+  '.mkv',
+  '.gif',
+  '.mp3',
+  '.wav',
+  '.png',
+  '.jpg',
+  '.jpeg',
+  '.srt',
+]);
+
+async function allocateUniqueDesktopPath(dir: string, fileName: string): Promise<string> {
+  await fs.mkdir(dir, { recursive: true });
+  const safe = sanitizeExportBaseName(fileName);
+  const parsed = path.parse(safe);
+  let candidate = path.join(dir, safe);
+  for (let i = 1; i < 100; i++) {
+    try {
+      await fs.access(candidate);
+      candidate = path.join(dir, `${parsed.name} (${i})${parsed.ext}`);
+    } catch {
+      return candidate;
+    }
+  }
+  return path.join(dir, `${parsed.name}_${Date.now()}${parsed.ext}`);
+}
+
+  const activeDesktopExportStreams = new Map<
+    string,
+    { fh: fs.FileHandle; targetPath: string; createdAt: number }
+  >();
+
+  // Transcode HEVC / 10-bit / non-WebView2-playable clips into cached fast H.264 MP4
+  app.post('/api/local/transcode-compat', async (req: express.Request, res: express.Response) => {
+    const extRaw = String(req.query.ext || 'mp4')
+      .toLowerCase()
+      .replace(/[^a-z0-9]/g, '');
+    const ext = extRaw || 'mp4';
+    const forceTranscode = req.query.force === '1' || req.query.force === 'true';
+    const tmpId = `${Date.now()}_${crypto.randomBytes(5).toString('hex')}`;
+    const tmpInPath = path.join(os.tmpdir(), `tdocut_compat_in_${tmpId}.${ext}`);
+    const cacheDir = path.join(desktopPaths.userDataDir, 'TranscodeCache');
+
+    try {
+      await fs.mkdir(cacheDir, { recursive: true });
+      const hash = crypto.createHash('sha1');
+      let totalBytes = 0;
+
+      await new Promise<void>((resolve, reject) => {
+        const ws = createWriteStream(tmpInPath);
+        req.on('data', (chunk: Buffer) => {
+          totalBytes += chunk.length;
+          hash.update(chunk);
+        });
+        req.on('error', reject);
+        ws.on('error', reject);
+        ws.on('finish', () => resolve());
+        req.pipe(ws);
+      });
+
+      if (totalBytes < 32) {
+        res.status(400).json({ ok: false, error: 'Empty media payload' });
+        return;
+      }
+
+      const fileDigest = hash.digest('hex').slice(0, 24);
+      const cachedOutPath = path.join(cacheDir, `${fileDigest}_h264.mp4`);
+
+      // Check cached H.264 file first for instant re-import
+      try {
+        const st = await fs.stat(cachedOutPath);
+        if (st.size > 512) {
+          res.setHeader('Content-Type', 'video/mp4');
+          res.setHeader('Content-Length', String(st.size));
+          res.setHeader('X-Transcode-Cache', 'hit');
+          await new Promise<void>((resolve, reject) => {
+            const rs = createReadStream(cachedOutPath);
+            rs.on('error', reject);
+            res.on('finish', resolve);
+            res.on('close', resolve);
+            rs.pipe(res);
+          });
+          return;
+        }
+      } catch {
+        // Cache miss
+      }
+
+      const ffprobeBin = resolveMediaBinary('ffprobe');
+      const probeJson = await new Promise<{
+        codecName: string;
+        pixFmt: string;
+        width: number;
+        height: number;
+        hasAudio: boolean;
+      }>((resolve) => {
+        const p = spawn(
+          ffprobeBin,
+          [
+            '-v',
+            'error',
+            '-show_entries',
+            'stream=codec_type,codec_name,pix_fmt,width,height',
+            '-of',
+            'json',
+            tmpInPath,
+          ],
+          { windowsHide: true }
+        );
+        let out = '';
+        p.stdout?.on('data', (d: Buffer) => {
+          out += d.toString();
+        });
+        p.on('close', () => {
+          try {
+            const parsed = JSON.parse(out) as { streams?: Array<any> };
+            const v = (parsed.streams || []).find((s) => s.codec_type === 'video');
+            const a = (parsed.streams || []).find((s) => s.codec_type === 'audio');
+            resolve({
+              codecName: String(v?.codec_name || '').toLowerCase(),
+              pixFmt: String(v?.pix_fmt || '').toLowerCase(),
+              width: Number(v?.width || 0),
+              height: Number(v?.height || 0),
+              hasAudio: Boolean(a),
+            });
+          } catch {
+            resolve({ codecName: '', pixFmt: '', width: 0, height: 0, hasAudio: false });
+          }
+        });
+        p.on('error', () => resolve({ codecName: '', pixFmt: '', width: 0, height: 0, hasAudio: false }));
+      });
+
+      if (probeJson.width <= 0 || probeJson.height <= 0) {
+        res.status(422).json({ ok: false, error: 'No decodable video stream found in file.' });
+        return;
+      }
+
+      const alreadyBrowserSafe = probeJson.codecName === 'h264' && probeJson.pixFmt === 'yuv420p';
+      if (alreadyBrowserSafe && !forceTranscode) {
+        res.status(204).end();
+        return;
+      }
+
+      const ffmpegBin = resolveMediaBinary('ffmpeg');
+      const tmpOutPath = path.join(cacheDir, `${fileDigest}_tmp_${Date.now()}.mp4`);
+      const ffArgs = [
+        '-y',
+        '-i',
+        tmpInPath,
+        '-map',
+        '0:v:0',
+        ...(probeJson.hasAudio ? ['-map', '0:a:0?'] : []),
+        '-c:v',
+        'libx264',
+        '-preset',
+        'veryfast',
+        '-crf',
+        '19',
+        '-pix_fmt',
+        'yuv420p',
+        '-vf',
+        'scale=trunc(iw/2)*2:trunc(ih/2)*2',
+        ...(probeJson.hasAudio ? ['-c:a', 'aac', '-b:a', '192k'] : ['-an']),
+        '-movflags',
+        '+faststart',
+        tmpOutPath,
+      ];
+
+      await new Promise<void>((resolve, reject) => {
+        const proc = spawn(ffmpegBin, ffArgs, { windowsHide: true });
+        let stderrTail = '';
+        proc.stderr?.on('data', (d: Buffer) => {
+          stderrTail = (stderrTail + d.toString()).slice(-1000);
+        });
+        proc.on('error', reject);
+        proc.on('close', (code) => {
+          if (code === 0) resolve();
+          else reject(new Error(`FFmpeg compat transcode failed (${code}): ${stderrTail.slice(-260)}`));
+        });
+      });
+
+      await fs.rename(tmpOutPath, cachedOutPath).catch(async () => {
+        await fs.copyFile(tmpOutPath, cachedOutPath);
+        await fs.unlink(tmpOutPath).catch(() => {});
+      });
+
+      const outStat = await fs.stat(cachedOutPath);
+      const evenW = Math.max(2, Math.floor(probeJson.width / 2) * 2);
+      const evenH = Math.max(2, Math.floor(probeJson.height / 2) * 2);
+      res.setHeader('Content-Type', 'video/mp4');
+      res.setHeader('Content-Length', String(outStat.size));
+      res.setHeader('X-Transcoded-From', `${probeJson.codecName || 'unknown'}/${probeJson.pixFmt || 'unknown'}`);
+      res.setHeader('X-Video-Width', String(evenW));
+      res.setHeader('X-Video-Height', String(evenH));
+      await new Promise<void>((resolve, reject) => {
+        const rs = createReadStream(cachedOutPath);
+        rs.on('error', reject);
+        res.on('finish', resolve);
+        res.on('close', resolve);
+        rs.pipe(res);
+      });
+    } catch (err) {
+      if (!res.headersSent) {
+        res.status(500).json({
+          ok: false,
+          error: err instanceof Error ? err.message : 'Compat transcode error',
+        });
+      }
+    } finally {
+      await fs.unlink(tmpInPath).catch(() => {});
+    }
+  });
+
+  // Mirror Desktop project manifest JSON under %UserProfile%\Videos\TDOCUT\Projects\
+  app.post('/api/desktop/projects/save', async (req: express.Request, res: express.Response) => {
+    try {
+      const proj = req.body;
+      const rawId = typeof proj?.id === 'string' ? proj.id.trim() : '';
+      if (!rawId) {
+        res.status(400).json({ ok: false, error: 'Missing project id' });
+        return;
+      }
+      const safeId = rawId.replace(/[^a-zA-Z0-9_-]/g, '_');
+      await fs.mkdir(desktopPaths.projectsDir, { recursive: true });
+      const filePath = path.join(desktopPaths.projectsDir, `${safeId}.tdocut.json`);
+      await fs.writeFile(filePath, JSON.stringify(proj, null, 2), 'utf8');
+      res.json({ ok: true, filePath, projectsDir: desktopPaths.projectsDir });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Failed to save local project file',
+      });
+    }
+  });
+
+  app.delete('/api/desktop/projects/:id', async (req: express.Request, res: express.Response) => {
+    try {
+      const safeId = String(req.params.id || '').replace(/[^a-zA-Z0-9_-]/g, '_');
+      if (!safeId) {
+        res.status(400).json({ ok: false, error: 'Invalid project id' });
+        return;
+      }
+      const filePath = path.join(desktopPaths.projectsDir, `${safeId}.tdocut.json`);
+      await fs.unlink(filePath).catch(() => {});
+      res.json({ ok: true });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Failed to remove local project file',
+      });
+    }
+  });
+
+  // Native Desktop streaming file export (random-access writes directly to %UserProfile%\Videos\TDOCUT\Exports or user-picked path)
+  app.post('/api/desktop/export-stream/open', async (req: express.Request, res: express.Response) => {
+    try {
+      const suggestedName = sanitizeExportBaseName(String(req.body?.suggestedName || 'tdocut_export.mp4'));
+      const customPathRaw = typeof req.body?.customPath === 'string' ? req.body.customPath.trim() : '';
+      let targetPath = '';
+      if (customPathRaw) {
+        const resolved = path.resolve(customPathRaw);
+        const ext = path.extname(resolved).toLowerCase();
+        if (!ALLOWED_DESKTOP_EXPORT_EXTS.has(ext)) {
+          res.status(400).json({ ok: false, error: 'Unsupported export file extension.' });
+          return;
+        }
+        await fs.mkdir(path.dirname(resolved), { recursive: true });
+        targetPath = resolved;
+      } else {
+        targetPath = await allocateUniqueDesktopPath(desktopPaths.exportsDir, suggestedName);
+      }
+      const fh = await fs.open(targetPath, 'w+');
+      const streamId = `dexp_${Date.now()}_${crypto.randomBytes(5).toString('hex')}`;
+      activeDesktopExportStreams.set(streamId, { fh, targetPath, createdAt: Date.now() });
+      res.json({ ok: true, streamId, targetPath, exportsDir: desktopPaths.exportsDir });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Cannot open desktop export stream',
+      });
+    }
+  });
+
+  app.post('/api/desktop/export-stream/chunk', async (req: express.Request, res: express.Response) => {
+    const streamId = String(req.query.streamId || '').trim();
+    const pos = Math.max(0, Number(req.query.position || 0));
+    const entry = activeDesktopExportStreams.get(streamId);
+    if (!entry) {
+      res.status(404).json({ ok: false, error: 'Export stream session not found.' });
+      return;
+    }
+    try {
+      const chunks: Buffer[] = [];
+      await new Promise<void>((resolve, reject) => {
+        req.on('data', (c: Buffer) => chunks.push(c));
+        req.on('error', reject);
+        req.on('end', () => resolve());
+      });
+      const buf = Buffer.concat(chunks);
+      if (buf.length > 0) {
+        await entry.fh.write(buf, 0, buf.length, pos);
+      }
+      res.json({ ok: true, bytesWritten: buf.length });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Failed writing chunk to disk',
+      });
+    }
+  });
+
+  app.post('/api/desktop/export-stream/finish', async (req: express.Request, res: express.Response) => {
+    const streamId = String(req.body?.streamId || '').trim();
+    const abort = Boolean(req.body?.abort);
+    const entry = activeDesktopExportStreams.get(streamId);
+    if (!entry) {
+      res.json({ ok: true, missing: true });
+      return;
+    }
+    activeDesktopExportStreams.delete(streamId);
+    try {
+      await entry.fh.sync().catch(() => {});
+      await entry.fh.close();
+      if (abort) {
+        await fs.unlink(entry.targetPath).catch(() => {});
+        res.json({ ok: true, aborted: true });
+        return;
+      }
+      const stat = await fs.stat(entry.targetPath);
+      res.json({ ok: true, targetPath: entry.targetPath, fileSize: stat.size });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Failed finalizing desktop export file',
+      });
+    }
+  });
+
+  app.post('/api/desktop/export-save-file', async (req: express.Request, res: express.Response) => {
+    const fileName = sanitizeExportBaseName(String(req.query.fileName || 'tdocut_export.mp4'));
+    const customPathRaw = typeof req.query.customPath === 'string' ? req.query.customPath.trim() : '';
+    try {
+      let targetPath = '';
+      if (customPathRaw) {
+        const resolved = path.resolve(customPathRaw);
+        const ext = path.extname(resolved).toLowerCase();
+        if (!ALLOWED_DESKTOP_EXPORT_EXTS.has(ext)) {
+          res.status(400).json({ ok: false, error: 'Unsupported export file extension.' });
+          return;
+        }
+        await fs.mkdir(path.dirname(resolved), { recursive: true });
+        targetPath = resolved;
+      } else {
+        targetPath = await allocateUniqueDesktopPath(desktopPaths.exportsDir, fileName);
+      }
+
+      await new Promise<void>((resolve, reject) => {
+        const ws = createWriteStream(targetPath);
+        req.on('error', reject);
+        ws.on('error', reject);
+        ws.on('finish', () => resolve());
+        req.pipe(ws);
+      });
+      const st = await fs.stat(targetPath);
+      res.json({ ok: true, targetPath, fileSize: st.size, exportsDir: desktopPaths.exportsDir });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Failed saving exported file on disk',
+      });
+    }
+  });
 
   app.all('/api/*', (_req, res) => {
     res.status(404).json({ ok: false, error: 'API route not found' });

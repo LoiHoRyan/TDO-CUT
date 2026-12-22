@@ -241,6 +241,9 @@ internal sealed class MainDesktopWindow : Window
     private string? _pendingToken;
     private bool _splashDismissed;
 
+    private readonly double _savedLeft;
+    private readonly double _savedTop;
+
     public MainDesktopWindow(
         DesktopStoragePaths paths,
         string? explicitUrl,
@@ -253,13 +256,19 @@ internal sealed class MainDesktopWindow : Window
         _splash = splash;
 
         Title = "TDOCUT";
-        Width = 1440;
-        Height = 900;
+        Width = Math.Min(1440, SystemParameters.WorkArea.Width * 0.92);
+        Height = Math.Min(900, SystemParameters.WorkArea.Height * 0.92);
         MinWidth = 980;
         MinHeight = 640;
         WindowStyle = WindowStyle.None;
         ResizeMode = ResizeMode.CanResize;
-        WindowStartupLocation = WindowStartupLocation.CenterScreen;
+        WindowStartupLocation = WindowStartupLocation.Manual;
+        _savedLeft = SystemParameters.WorkArea.Left + (SystemParameters.WorkArea.Width - Width) / 2.0;
+        _savedTop = SystemParameters.WorkArea.Top + (SystemParameters.WorkArea.Height - Height) / 2.0;
+        Left = -32000;
+        Top = -32000;
+        ShowActivated = false;
+        ShowInTaskbar = false;
         Background = new SolidColorBrush(Color.FromRgb(13, 14, 18));
         Icon = DesktopShellApplication.LoadAppIconImage();
 
@@ -318,8 +327,11 @@ internal sealed class MainDesktopWindow : Window
 
             await Dispatcher.InvokeAsync(async () =>
             {
-                // Ensure main window HWND exists on STA thread before initializing WebView2
-                new WindowInteropHelper(this).EnsureHandle();
+                // Start MainDesktopWindow offscreen so WebView2 HwndHost initializes cleanly under SplashWindow
+                if (!IsVisible) Show();
+
+                // Safety fallback: reveal window even if WebView2 navigation takes >5s
+                _ = Task.Delay(5000).ContinueWith(_ => Dispatcher.InvokeAsync(DismissSplashAndShowMain));
 
                 var envOptions = new CoreWebView2EnvironmentOptions(
                     "--enable-features=SharedArrayBuffer,WebCodecs --ignore-gpu-blocklist --enable-gpu-rasterization --enable-zero-copy --autoplay-policy=no-user-gesture-required"
@@ -347,12 +359,10 @@ internal sealed class MainDesktopWindow : Window
                 core.WebMessageReceived += OnWebMessageReceived;
                 core.NewWindowRequested += OnNewWindowRequested;
                 core.ProcessFailed += OnWebViewProcessFailed;
+                core.DOMContentLoaded += (_, _) => Dispatcher.InvokeAsync(DismissSplashAndShowMain);
                 core.NavigationCompleted += OnNavigationCompleted;
 
                 StartDeepLinkNamedPipeListener();
-
-                // Safety fallback: reveal window even if external assets stall
-                _ = Task.Delay(5000).ContinueWith(_ => Dispatcher.InvokeAsync(DismissSplashAndShowMain));
 
                 _webView.Source = new Uri(startup.Url, UriKind.Absolute);
             }).Task.Unwrap();
@@ -393,6 +403,9 @@ internal sealed class MainDesktopWindow : Window
         _splashDismissed = true;
         try
         {
+            Left = _savedLeft;
+            Top = _savedTop;
+            ShowInTaskbar = true;
             if (!IsVisible) Show();
             Activate();
             _splash.Close();

@@ -25,6 +25,23 @@ internal static class DesktopShellApplication
 {
     public static int Run(string? explicitUrl = null, string? initialDeepLinkToken = null)
     {
+        if (Thread.CurrentThread.GetApartmentState() != ApartmentState.STA)
+        {
+            var exitCode = 0;
+            var staThread = new Thread(() =>
+            {
+                exitCode = RunOnStaThread(explicitUrl, initialDeepLinkToken);
+            });
+            staThread.SetApartmentState(ApartmentState.STA);
+            staThread.Start();
+            staThread.Join();
+            return exitCode;
+        }
+        return RunOnStaThread(explicitUrl, initialDeepLinkToken);
+    }
+
+    private static int RunOnStaThread(string? explicitUrl, string? initialDeepLinkToken)
+    {
         var app = new Application
         {
             ShutdownMode = ShutdownMode.OnExplicitShutdown,
@@ -34,13 +51,16 @@ internal static class DesktopShellApplication
         DesktopPersistenceBridge.RegisterWindowsUrlProtocol();
 
         var splash = new SplashWindow();
-        splash.Show();
-
         var mainWindow = new MainDesktopWindow(paths, explicitUrl, initialDeepLinkToken, splash);
         app.MainWindow = mainWindow;
         mainWindow.Closed += (_, _) => app.Shutdown();
 
-        _ = mainWindow.InitializeAndShowAsync();
+        app.Startup += (_, _) =>
+        {
+            splash.Show();
+            _ = mainWindow.InitializeAndShowAsync();
+        };
+
         return app.Run();
     }
 
@@ -293,54 +313,64 @@ internal sealed class MainDesktopWindow : Window
         {
             var startup = await Task.Run(() =>
                 DesktopPersistenceBridge.EnsureDesktopBackendRunning(_explicitUrl, _paths)
-            );
+            ).ConfigureAwait(false);
             _ownedServerProcess = startup.OwnedServerProcess;
 
-            var envOptions = new CoreWebView2EnvironmentOptions(
-                "--enable-features=SharedArrayBuffer,WebCodecs --ignore-gpu-blocklist --enable-gpu-rasterization --enable-zero-copy --autoplay-policy=no-user-gesture-required"
-            );
-            var env = await CoreWebView2Environment.CreateAsync(
-                browserExecutableFolder: null,
-                userDataFolder: _paths.WebView2UserDataFolder,
-                options: envOptions
-            );
+            await Dispatcher.InvokeAsync(async () =>
+            {
+                // Ensure main window HWND exists on STA thread before initializing WebView2
+                new WindowInteropHelper(this).EnsureHandle();
 
-            await _webView.EnsureCoreWebView2Async(env);
-            var core = _webView.CoreWebView2;
+                var envOptions = new CoreWebView2EnvironmentOptions(
+                    "--enable-features=SharedArrayBuffer,WebCodecs --ignore-gpu-blocklist --enable-gpu-rasterization --enable-zero-copy --autoplay-policy=no-user-gesture-required"
+                );
+                var env = await CoreWebView2Environment.CreateAsync(
+                    browserExecutableFolder: null,
+                    userDataFolder: _paths.WebView2UserDataFolder,
+                    options: envOptions
+                );
 
-            core.Settings.AreDefaultContextMenusEnabled = false;
-            core.Settings.AreBrowserAcceleratorKeysEnabled = false;
-            core.Settings.IsZoomControlEnabled = false;
-            core.Settings.IsStatusBarEnabled = false;
-            core.Settings.AreDevToolsEnabled = false;
-            core.Settings.AreDefaultScriptDialogsEnabled = true;
+                await _webView.EnsureCoreWebView2Async(env);
+                var core = _webView.CoreWebView2;
 
-            await core.AddScriptToExecuteOnDocumentCreatedAsync(
-                "window.__TDOCUT_DESKTOP__ = true; window.__TDOCUT_API_ORIGIN__ = 'https://tdocut.vercel.app';"
-            );
+                core.Settings.AreDefaultContextMenusEnabled = false;
+                core.Settings.AreBrowserAcceleratorKeysEnabled = false;
+                core.Settings.IsZoomControlEnabled = false;
+                core.Settings.IsStatusBarEnabled = false;
+                core.Settings.AreDevToolsEnabled = false;
+                core.Settings.AreDefaultScriptDialogsEnabled = true;
 
-            core.WebMessageReceived += OnWebMessageReceived;
-            core.NewWindowRequested += OnNewWindowRequested;
-            core.ProcessFailed += OnWebViewProcessFailed;
-            core.NavigationCompleted += OnNavigationCompleted;
+                await core.AddScriptToExecuteOnDocumentCreatedAsync(
+                    "window.__TDOCUT_DESKTOP__ = true; window.__TDOCUT_API_ORIGIN__ = 'https://tdocut.vercel.app';"
+                );
 
-            StartDeepLinkNamedPipeListener();
+                core.WebMessageReceived += OnWebMessageReceived;
+                core.NewWindowRequested += OnNewWindowRequested;
+                core.ProcessFailed += OnWebViewProcessFailed;
+                core.NavigationCompleted += OnNavigationCompleted;
 
-            // Safety fallback: reveal window even if external assets stall
-            _ = Task.Delay(5000).ContinueWith(_ => Dispatcher.Invoke(DismissSplashAndShowMain));
+                StartDeepLinkNamedPipeListener();
 
-            _webView.Source = new Uri(startup.Url, UriKind.Absolute);
+                // Safety fallback: reveal window even if external assets stall
+                _ = Task.Delay(5000).ContinueWith(_ => Dispatcher.InvokeAsync(DismissSplashAndShowMain));
+
+                _webView.Source = new Uri(startup.Url, UriKind.Absolute);
+            }).Task.Unwrap();
         }
         catch (Exception ex)
         {
-            DismissSplashAndShowMain();
-            MessageBox.Show(
-                $"TDOCUT Desktop failed to initialize WebView2:\n{ex.Message}",
-                "TDOCUT Studio",
-                MessageBoxButton.OK,
-                MessageBoxImage.Error
-            );
-            Application.Current?.Shutdown(1);
+            await Dispatcher.InvokeAsync(() =>
+            {
+                DismissSplashAndShowMain();
+                MessageBox.Show(
+                    this,
+                    $"TDOCUT Desktop failed to initialize WebView2:\n{ex.Message}",
+                    "TDOCUT Studio",
+                    MessageBoxButton.OK,
+                    MessageBoxImage.Error
+                );
+                Close();
+            });
         }
     }
 

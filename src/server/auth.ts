@@ -105,7 +105,11 @@ function resolveBetterAuthSecret(): string {
   const envSecret = (process.env.BETTER_AUTH_SECRET || process.env.AUTH_SECRET || '').trim();
   if (envSecret.length >= 32) return envSecret;
 
-  if (process.env.VERCEL_ENV === 'production' || process.env.NODE_ENV === 'production') {
+  const isLocalDesktopServer = process.env.TDOCUT_DESKTOP_MODE === '1';
+  if (
+    !isLocalDesktopServer &&
+    (process.env.VERCEL_ENV === 'production' || process.env.NODE_ENV === 'production')
+  ) {
     throw new Error('BETTER_AUTH_SECRET must be at least 32 characters in production');
   }
   if (process.env.VERCEL) {

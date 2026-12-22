@@ -39,6 +39,11 @@ public sealed record TdocutDeepLinkPayload(
 
 public static class DesktopPersistenceBridge
 {
+    private static readonly HttpClient SharedHttpClient = new()
+    {
+        Timeout = TimeSpan.FromSeconds(4),
+    };
+
     public static DesktopStoragePaths ResolvePaths(
         string? localAppDataOverride = null,
         string? videosRootOverride = null)
@@ -191,13 +196,13 @@ public static class DesktopPersistenceBridge
                         portProp.TryGetInt32(out var port) &&
                         port > 0 && port <= 65535)
                     {
-                        using var client = new HttpClient { Timeout = TimeSpan.FromSeconds(3) };
                         using var content = new StringContent(
                             JsonSerializer.Serialize(new { token = payload.Token }),
                             Encoding.UTF8,
                             "application/json"
                         );
-                        await client.PostAsync($"http://127.0.0.1:{port}/api/desktop/auth-callback", content);
+                        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+                        await SharedHttpClient.PostAsync($"http://127.0.0.1:{port}/api/desktop/auth-callback", content, cts.Token);
                     }
                 }
                 catch
@@ -440,7 +445,13 @@ public static class DesktopPersistenceBridge
                 try
                 {
                     using var oldProc = Process.GetProcessById(oldPid);
-                    if (!oldProc.HasExited && oldProc.ProcessName.Contains("node", StringComparison.OrdinalIgnoreCase))
+                    var baseDir = AppContext.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                    var exePath = oldProc.MainModule?.FileName ?? string.Empty;
+                    var isBundledNode = !string.IsNullOrWhiteSpace(exePath) &&
+                        exePath.StartsWith(baseDir, StringComparison.OrdinalIgnoreCase);
+                    if (!oldProc.HasExited &&
+                        oldProc.ProcessName.Contains("node", StringComparison.OrdinalIgnoreCase) &&
+                        isBundledNode)
                     {
                         oldProc.Kill(entireProcessTree: true);
                         oldProc.WaitForExit(2000);
@@ -463,8 +474,8 @@ public static class DesktopPersistenceBridge
     {
         try
         {
-            using var client = new HttpClient { Timeout = TimeSpan.FromMilliseconds(1200) };
-            using var res = client.GetAsync($"{baseUrl.TrimEnd('/')}/api/app-info").GetAwaiter().GetResult();
+            using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(1200));
+            using var res = SharedHttpClient.GetAsync($"{baseUrl.TrimEnd('/')}/api/app-info", cts.Token).GetAwaiter().GetResult();
             if (!res.IsSuccessStatusCode) return false;
             var json = res.Content.ReadAsStringAsync().GetAwaiter().GetResult();
             using var doc = JsonDocument.Parse(json);
@@ -521,8 +532,8 @@ public static class DesktopPersistenceBridge
     {
         try
         {
-            using var client = new HttpClient { Timeout = TimeSpan.FromMilliseconds(800) };
-            using var res = client.GetAsync($"{baseUrl.TrimEnd('/')}/api/app-info").GetAwaiter().GetResult();
+            using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(800));
+            using var res = SharedHttpClient.GetAsync($"{baseUrl.TrimEnd('/')}/api/app-info", cts.Token).GetAwaiter().GetResult();
             return res.IsSuccessStatusCode;
         }
         catch

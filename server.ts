@@ -163,6 +163,26 @@ interface ExportRequestPayload {
   overlays: OverlayPngMeta[];
 }
 
+function resolveMediaBinary(binName: 'ffmpeg' | 'ffprobe'): string {
+  const envKey = binName === 'ffmpeg' ? 'TDOCUT_FFMPEG_PATH' : 'TDOCUT_FFPROBE_PATH';
+  const envVal = (process.env[envKey] || '').trim();
+  if (envVal && fsSync.existsSync(envVal)) return envVal;
+  const ext = process.platform === 'win32' ? '.exe' : '';
+  const bundled = path.join(process.cwd(), 'bin', `${binName}${ext}`);
+  if (fsSync.existsSync(bundled)) return bundled;
+  return binName;
+}
+
+function isSafeDesktopExportTargetPath(resolvedPath: string): boolean {
+  if (!resolvedPath || resolvedPath.includes('\0')) return false;
+  const normalized = path.resolve(resolvedPath).toLowerCase();
+  const forbiddenPrefixes =
+    process.platform === 'win32'
+      ? ['c:\\windows', 'c:\\program files', 'c:\\program files (x86)', 'c:\\programdata']
+      : ['/etc', '/usr', '/bin', '/sbin', '/boot', '/sys', '/proc'];
+  return !forbiddenPrefixes.some((p) => normalized === p || normalized.startsWith(`${p}${path.sep}`));
+}
+
 interface ProbedMediaInfo {
   hasAudio: boolean;
   width: number;
@@ -177,15 +197,19 @@ interface ProbedMediaInfo {
 
 async function probeMediaStreamInfo(filePath: string): Promise<ProbedMediaInfo> {
   return new Promise<ProbedMediaInfo>((resolve) => {
-    const proc = spawn('ffprobe', [
-      '-v',
-      'error',
-      '-show_entries',
-      'format=duration:stream=codec_type,width,height,channels,sample_rate,duration,pix_fmt,color_space,color_transfer,color_primaries,color_range',
-      '-of',
-      'json',
-      filePath,
-    ]);
+    const proc = spawn(
+      resolveMediaBinary('ffprobe'),
+      [
+        '-v',
+        'error',
+        '-show_entries',
+        'format=duration:stream=codec_type,width,height,channels,sample_rate,duration,pix_fmt,color_space,color_transfer,color_primaries,color_range',
+        '-of',
+        'json',
+        filePath,
+      ],
+      { windowsHide: true }
+    );
     let out = '';
     proc.stdout.on('data', (chunk: Buffer) => {
       out += chunk.toString();
@@ -668,7 +692,7 @@ async function startServer() {
     if (available === null || available === undefined) {
       available = await new Promise<boolean>((resolve) => {
         try {
-          const proc = spawn('ffmpeg', ['-version']);
+          const proc = spawn(resolveMediaBinary('ffmpeg'), ['-version'], { windowsHide: true });
           proc.on('close', (code) => resolve(code === 0));
           proc.on('error', () => resolve(false));
         } catch {
@@ -1871,20 +1895,33 @@ async function startServer() {
 
         const runFfmpeg = (args: string[]) =>
           new Promise<void>((resolve, reject) => {
-            const proc = spawn('ffmpeg', args);
+            const proc = spawn(resolveMediaBinary('ffmpeg'), args, { windowsHide: true });
             jobState.activeProc = proc;
             let stderrLog = '';
-            proc.stderr.on('data', (chunk: Buffer) => {
-              const text = chunk.toString();
-              stderrLog = (stderrLog + text).slice(-2000);
-              const tSec = parseFfmpegTimeSec(text);
+            let stderrLineBuffer = '';
+            const processStderrLine = (line: string) => {
+              const tSec = parseFfmpegTimeSec(line);
               if (tSec !== null && totalTargetDur > 0) {
                 jobState.encodedSec = Number(Math.min(totalTargetDur, tSec).toFixed(2));
                 const ratio = Math.min(1, tSec / totalTargetDur);
                 jobState.progressPct = Math.min(99, Math.max(8, Math.round(8 + ratio * 90)));
               }
+            };
+            proc.stderr.on('data', (chunk: Buffer) => {
+              const text = chunk.toString();
+              stderrLog = (stderrLog + text).slice(-2000);
+              stderrLineBuffer += text;
+              const parts = stderrLineBuffer.split(/[\r\n]+/);
+              stderrLineBuffer = parts.pop() || '';
+              for (const line of parts) {
+                if (line) processStderrLine(line);
+              }
             });
             proc.on('close', (code) => {
+              if (stderrLineBuffer) {
+                processStderrLine(stderrLineBuffer);
+                stderrLineBuffer = '';
+              }
               jobState.activeProc = null;
               if (jobState.aborted) {
                 reject(new Error('Export cancelled by client'));
@@ -2017,16 +2054,6 @@ async function startServer() {
     }
   );
 
-function resolveMediaBinary(binName: 'ffmpeg' | 'ffprobe'): string {
-  const envKey = binName === 'ffmpeg' ? 'TDOCUT_FFMPEG_PATH' : 'TDOCUT_FFPROBE_PATH';
-  const envVal = (process.env[envKey] || '').trim();
-  if (envVal && fsSync.existsSync(envVal)) return envVal;
-  const ext = process.platform === 'win32' ? '.exe' : '';
-  const bundled = path.join(process.cwd(), 'bin', `${binName}${ext}`);
-  if (fsSync.existsSync(bundled)) return bundled;
-  return binName;
-}
-
 function sanitizeExportBaseName(rawName: string, fallback = 'tdocut_export.mp4'): string {
   const base = path.basename(String(rawName || '').trim() || fallback);
   const cleaned = base.replace(/[<>:"/\\|?*\x00-\x1f]+/g, '_').replace(/\s+/g, ' ').trim();
@@ -2078,6 +2105,7 @@ async function allocateUniqueDesktopPath(dir: string, fileName: string): Promise
     const tmpId = `${Date.now()}_${crypto.randomBytes(5).toString('hex')}`;
     const tmpInPath = path.join(os.tmpdir(), `tdocut_compat_in_${tmpId}.${ext}`);
     const cacheDir = path.join(desktopPaths.userDataDir, 'TranscodeCache');
+    let tmpOutPath: string | null = null;
 
     try {
       await fs.mkdir(cacheDir, { recursive: true });
@@ -2180,7 +2208,7 @@ async function allocateUniqueDesktopPath(dir: string, fileName: string): Promise
       }
 
       const ffmpegBin = resolveMediaBinary('ffmpeg');
-      const tmpOutPath = path.join(cacheDir, `${fileDigest}_tmp_${Date.now()}.mp4`);
+      tmpOutPath = path.join(cacheDir, `${fileDigest}_tmp_${Date.now()}.mp4`);
       const ffArgs = [
         '-y',
         '-i',
@@ -2246,6 +2274,9 @@ async function allocateUniqueDesktopPath(dir: string, fileName: string): Promise
       }
     } finally {
       await fs.unlink(tmpInPath).catch(() => {});
+      if (tmpOutPath) {
+        await fs.unlink(tmpOutPath).catch(() => {});
+      }
     }
   });
 
@@ -2394,17 +2425,29 @@ async function allocateUniqueDesktopPath(dir: string, fileName: string): Promise
     }
   });
 
+  const reapStaleDesktopExportStreams = async () => {
+    const cutoffMs = Date.now() - 30 * 60 * 1000;
+    for (const [sid, entry] of Array.from(activeDesktopExportStreams.entries())) {
+      if (entry.createdAt < cutoffMs) {
+        activeDesktopExportStreams.delete(sid);
+        await entry.fh.close().catch(() => {});
+        await fs.unlink(entry.targetPath).catch(() => {});
+      }
+    }
+  };
+
   // Native Desktop streaming file export (random-access writes directly to %UserProfile%\Videos\TDOCUT\Exports or user-picked path)
   app.post('/api/desktop/export-stream/open', async (req: express.Request, res: express.Response) => {
     try {
+      await reapStaleDesktopExportStreams();
       const suggestedName = sanitizeExportBaseName(String(req.body?.suggestedName || 'tdocut_export.mp4'));
       const customPathRaw = typeof req.body?.customPath === 'string' ? req.body.customPath.trim() : '';
       let targetPath = '';
       if (customPathRaw) {
         const resolved = path.resolve(customPathRaw);
         const ext = path.extname(resolved).toLowerCase();
-        if (!ALLOWED_DESKTOP_EXPORT_EXTS.has(ext)) {
-          res.status(400).json({ ok: false, error: 'Unsupported export file extension.' });
+        if (!ALLOWED_DESKTOP_EXPORT_EXTS.has(ext) || !isSafeDesktopExportTargetPath(resolved)) {
+          res.status(400).json({ ok: false, error: 'Unsupported or unsafe export file path.' });
           return;
         }
         await fs.mkdir(path.dirname(resolved), { recursive: true });
@@ -2487,8 +2530,8 @@ async function allocateUniqueDesktopPath(dir: string, fileName: string): Promise
       if (customPathRaw) {
         const resolved = path.resolve(customPathRaw);
         const ext = path.extname(resolved).toLowerCase();
-        if (!ALLOWED_DESKTOP_EXPORT_EXTS.has(ext)) {
-          res.status(400).json({ ok: false, error: 'Unsupported export file extension.' });
+        if (!ALLOWED_DESKTOP_EXPORT_EXTS.has(ext) || !isSafeDesktopExportTargetPath(resolved)) {
+          res.status(400).json({ ok: false, error: 'Unsupported or unsafe export file path.' });
           return;
         }
         await fs.mkdir(path.dirname(resolved), { recursive: true });
@@ -2540,7 +2583,23 @@ async function allocateUniqueDesktopPath(dir: string, fileName: string): Promise
     });
   }
 
-  const actualPort = await startListening(httpServer, PORT, '0.0.0.0');
+  const closeOpenExportStreams = async () => {
+    for (const [sid, entry] of Array.from(activeDesktopExportStreams.entries())) {
+      activeDesktopExportStreams.delete(sid);
+      await entry.fh.close().catch(() => {});
+    }
+  };
+  process.once('SIGINT', () => {
+    void closeOpenExportStreams().finally(() => process.exit(0));
+  });
+  process.once('SIGTERM', () => {
+    void closeOpenExportStreams().finally(() => process.exit(0));
+  });
+
+  const listenHost =
+    (process.env.HOST || '').trim() ||
+    (desktopPaths.isDesktopPersistent || process.platform === 'win32' ? '127.0.0.1' : '0.0.0.0');
+  const actualPort = await startListening(httpServer, PORT, listenHost);
   if (desktopPaths.isDesktopPersistent) {
     await fs
       .writeFile(

@@ -190,6 +190,8 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
 
     if (req.method === 'POST') {
       try {
+        const access = await authorizeProjectAccess(req, res, id);
+        if (!access) return;
         const body = await readJsonBody<{
           id?: string;
           label?: string;
@@ -201,8 +203,6 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
           sendJson(res, 400, { ok: false, error: 'Invalid snapshot payload' });
           return;
         }
-        const access = await authorizeProjectAccess(req, res, id);
-        if (!access) return;
         const snapId =
           typeof body.id === 'string' && body.id.trim()
             ? body.id.trim()

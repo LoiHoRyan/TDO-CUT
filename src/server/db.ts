@@ -1127,6 +1127,33 @@ export async function syncProjectAssetsFromProjectInDb(proj: DbProjectRecord): P
     });
   }
 
+  // Also preserve assets/chunks referenced by Media Pool cards stored in project metadata
+  const rawMediaCards = Array.isArray((proj.metadata as any)?.mediaCards)
+    ? ((proj.metadata as any).mediaCards as Array<Record<string, any>>)
+    : [];
+  for (const card of rawMediaCards) {
+    if (!card || typeof card !== 'object') continue;
+    const cardKey = String(card.mediaStorageKey || (card.id ? `card_${card.id}` : '') || card.mediaUrl || '').trim();
+    if (!cardKey) continue;
+    if (seenKeys.has(cardKey)) continue;
+    seenKeys.add(cardKey);
+    const kind: DbProjectAssetRecord['assetKind'] =
+      card.type === 'audio' ? 'audio' : card.type === 'image' ? 'image' : 'video';
+    assetEntries.push({
+      id: `asset_${proj.id}_${cardKey.replace(/[^a-zA-Z0-9_-]/g, '_').slice(-48)}`,
+      assetKind: kind,
+      name: String(card.name || cardKey).trim() || 'media',
+      storageKey: cardKey,
+      mimeType: kind === 'audio' ? 'audio/mpeg' : kind === 'image' ? 'image/png' : 'video/mp4',
+      byteSize: Math.max(0, Math.floor(Number(card.fileSizeBytes ?? 0) || 0)),
+      durationSec: Math.max(0, Number(card.duration || 0) || 0),
+      width: Number(card.mediaWidth) > 0 ? Math.floor(Number(card.mediaWidth)) : null,
+      height: Number(card.mediaHeight) > 0 ? Math.floor(Number(card.mediaHeight)) : null,
+      proxyStatus: 'none',
+      metadata: { mediaCardId: card.id || null },
+    });
+  }
+
   for (const entry of assetEntries) {
     await p.query(
       `

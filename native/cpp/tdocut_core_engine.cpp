@@ -9,6 +9,8 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <mutex>
+#include <new>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -24,6 +26,7 @@ struct EngineState {
 };
 
 EngineState g_state;
+std::mutex g_state_mutex;
 
 inline uint8_t ClampByte(double value) {
   return static_cast<uint8_t>(std::clamp<long>(std::lround(value), 0L, 255L));
@@ -123,6 +126,7 @@ TDOCUT_API int32_t CoreEngine_InitGpuContext(int32_t width, int32_t height, doub
   if (width <= 0 || height <= 0 || !std::isfinite(fps) || fps <= 0.0) {
     return 0;
   }
+  std::lock_guard<std::mutex> lock(g_state_mutex);
   g_state.width = width;
   g_state.height = height;
   g_state.fps = fps;
@@ -135,6 +139,7 @@ TDOCUT_API void CoreEngine_SeekPlayhead(double time_seconds) {
   if (!std::isfinite(time_seconds)) {
     return;
   }
+  std::lock_guard<std::mutex> lock(g_state_mutex);
   g_state.playhead_sec = time_seconds < 0.0 ? 0.0 : time_seconds;
 }
 
@@ -402,72 +407,76 @@ TDOCUT_API int32_t CoreEngine_ApplyFullCubeLutRgba(
     return 0;
   }
 
-  std::istringstream iss(cube_text);
-  std::string line;
-  int32_t lut_size = 0;
-  std::array<double, 3> domain_min{0.0, 0.0, 0.0};
-  std::array<double, 3> domain_max{1.0, 1.0, 1.0};
-  std::vector<float> lut_rgb;
+  try {
+    std::istringstream iss(cube_text);
+    std::string line;
+    int32_t lut_size = 0;
+    std::array<double, 3> domain_min{0.0, 0.0, 0.0};
+    std::array<double, 3> domain_max{1.0, 1.0, 1.0};
+    std::vector<float> lut_rgb;
 
-  while (std::getline(iss, line)) {
-    const auto first = line.find_first_not_of(" \t\r\n");
-    if (first == std::string::npos || line[first] == '#') {
-      continue;
-    }
-    const std::string trimmed = line.substr(first);
-    if (trimmed.rfind("LUT_3D_SIZE", 0) == 0) {
-      std::istringstream szs(trimmed.substr(11));
-      if (!(szs >> lut_size) || lut_size < 2 || lut_size > 256) {
-        return 0;
+    while (std::getline(iss, line)) {
+      const auto first = line.find_first_not_of(" \t\r\n");
+      if (first == std::string::npos || line[first] == '#') {
+        continue;
       }
-      const std::size_t expected =
-          static_cast<std::size_t>(lut_size) * static_cast<std::size_t>(lut_size) *
-          static_cast<std::size_t>(lut_size) * 3;
-      lut_rgb.reserve(expected);
-      continue;
-    }
-    if (trimmed.rfind("DOMAIN_MIN", 0) == 0) {
-      std::istringstream ds(trimmed.substr(10));
-      double r = 0.0, g = 0.0, b = 0.0;
-      if (ds >> r >> g >> b) {
-        domain_min = {r, g, b};
+      const std::string trimmed = line.substr(first);
+      if (trimmed.rfind("LUT_3D_SIZE", 0) == 0) {
+        std::istringstream szs(trimmed.substr(11));
+        if (!(szs >> lut_size) || lut_size < 2 || lut_size > 256) {
+          return 0;
+        }
+        const std::size_t expected =
+            static_cast<std::size_t>(lut_size) * static_cast<std::size_t>(lut_size) *
+            static_cast<std::size_t>(lut_size) * 3;
+        lut_rgb.reserve(expected);
+        continue;
       }
-      continue;
-    }
-    if (trimmed.rfind("DOMAIN_MAX", 0) == 0) {
-      std::istringstream ds(trimmed.substr(10));
-      double r = 1.0, g = 1.0, b = 1.0;
-      if (ds >> r >> g >> b) {
-        domain_max = {r, g, b};
+      if (trimmed.rfind("DOMAIN_MIN", 0) == 0) {
+        std::istringstream ds(trimmed.substr(10));
+        double r = 0.0, g = 0.0, b = 0.0;
+        if (ds >> r >> g >> b) {
+          domain_min = {r, g, b};
+        }
+        continue;
       }
-      continue;
+      if (trimmed.rfind("DOMAIN_MAX", 0) == 0) {
+        std::istringstream ds(trimmed.substr(10));
+        double r = 1.0, g = 1.0, b = 1.0;
+        if (ds >> r >> g >> b) {
+          domain_max = {r, g, b};
+        }
+        continue;
+      }
+      if (trimmed.rfind("TITLE", 0) == 0 || trimmed.rfind("LUT_1D_SIZE", 0) == 0) {
+        continue;
+      }
+      std::istringstream ls(trimmed);
+      float r = 0.0f;
+      float g = 0.0f;
+      float b = 0.0f;
+      if (ls >> r >> g >> b) {
+        lut_rgb.push_back(r);
+        lut_rgb.push_back(g);
+        lut_rgb.push_back(b);
+      }
     }
-    if (trimmed.rfind("TITLE", 0) == 0 || trimmed.rfind("LUT_1D_SIZE", 0) == 0) {
-      continue;
-    }
-    std::istringstream ls(trimmed);
-    float r = 0.0f;
-    float g = 0.0f;
-    float b = 0.0f;
-    if (ls >> r >> g >> b) {
-      lut_rgb.push_back(r);
-      lut_rgb.push_back(g);
-      lut_rgb.push_back(b);
-    }
-  }
 
-  if (lut_size < 2) {
+    if (lut_size < 2) {
+      return 0;
+    }
+    const std::size_t expected =
+        static_cast<std::size_t>(lut_size) * static_cast<std::size_t>(lut_size) *
+        static_cast<std::size_t>(lut_size) * 3;
+    if (lut_rgb.size() != expected) {
+      return 0;
+    }
+
+    return ApplyCubeLutRgbaWithDomain(
+        rgba, width, height, lut_rgb.data(), lut_size, domain_min, domain_max, intensity);
+  } catch (...) {
     return 0;
   }
-  const std::size_t expected =
-      static_cast<std::size_t>(lut_size) * static_cast<std::size_t>(lut_size) *
-      static_cast<std::size_t>(lut_size) * 3;
-  if (lut_rgb.size() != expected) {
-    return 0;
-  }
-
-  return ApplyCubeLutRgbaWithDomain(
-      rgba, width, height, lut_rgb.data(), lut_size, domain_min, domain_max, intensity);
 }
 
 // In-place RGBA color grading: exposure (EV -5..+5), brightness/contrast/saturation/warmth (-100..+100).
@@ -541,7 +550,12 @@ TDOCUT_API int32_t CoreEngine_ApplyBoxBlurRgba(
   const int32_t r = std::min(radius, 128);
   const int32_t win = 2 * r + 1;
   const int32_t half_win = win / 2;
-  std::vector<uint8_t> temp(static_cast<std::size_t>(width) * static_cast<std::size_t>(height) * 4);
+  std::vector<uint8_t> temp;
+  try {
+    temp.resize(static_cast<std::size_t>(width) * static_cast<std::size_t>(height) * 4);
+  } catch (...) {
+    return 0;
+  }
 
   // Horizontal pass: rgba -> temp
   for (int32_t y = 0; y < height; ++y) {
@@ -614,7 +628,12 @@ TDOCUT_API int32_t CoreEngine_ApplySharpenRgba(
 
   const double strength = std::clamp(amount, 0.0, 100.0) / 50.0;
   const std::size_t byte_len = static_cast<std::size_t>(width) * static_cast<std::size_t>(height) * 4;
-  std::vector<uint8_t> blurred(rgba, rgba + byte_len);
+  std::vector<uint8_t> blurred;
+  try {
+    blurred.assign(rgba, rgba + byte_len);
+  } catch (...) {
+    return 0;
+  }
   if (CoreEngine_ApplyBoxBlurRgba(blurred.data(), width, height, 1) == 0) {
     return 0;
   }

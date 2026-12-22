@@ -468,7 +468,14 @@ def _handle_scene_cut(args: argparse.Namespace) -> Tuple[Dict[str, Any], List[st
         "null",
         "-",
     ]
-    res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, check=False)
+    res = subprocess.run(
+        cmd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        check=False,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
     if res.returncode != 0:
         raise BridgeCliError(
             "FFMPEG_SCENE_CUT_FAILED",
@@ -513,7 +520,13 @@ def _handle_beat_detect(args: argparse.Namespace) -> Tuple[Dict[str, Any], List[
         "s16le",
         "pipe:1",
     ]
-    res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False)
+    res = subprocess.run(
+        cmd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        check=False,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
     if res.returncode != 0:
         raise BridgeCliError(
             "FFMPEG_BEAT_DETECT_FAILED",
@@ -753,7 +766,14 @@ def _handle_silence_detect(args: argparse.Namespace) -> Tuple[Dict[str, Any], Li
         "null",
         "-",
     ]
-    res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, check=False)
+    res = subprocess.run(
+        cmd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        check=False,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
     if res.returncode != 0:
         raise BridgeCliError(
             "FFMPEG_SILENCE_DETECT_FAILED",

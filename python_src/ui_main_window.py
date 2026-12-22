@@ -99,6 +99,15 @@ class AsyncTaskWorker(QThread):
         self.payload = payload
 
     def run(self) -> None:
+        try:
+            self._run_impl()
+        except Exception as exc:
+            self.payload["error"] = str(exc)
+            self.progressUpdated.emit(100, f"[{self.task_type}] Lỗi: {exc}")
+            self.taskCompleted.emit(self.task_type, self.payload)
+
+    def _run_impl(self) -> None:
+        win_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         if "Matrix Render" in self.task_type:
             clips = self.payload.get("clips") or []
             out_dir = Path(self.payload.get("out_dir") or "./TDO_Renders").resolve()
@@ -138,6 +147,7 @@ class AsyncTaskWorker(QThread):
                     stderr=subprocess.PIPE,
                     text=True,
                     check=False,
+                    creationflags=win_flags,
                 )
                 self.payload["stdout"] = res.stdout
             else:
@@ -165,7 +175,7 @@ class AsyncTaskWorker(QThread):
 
         if "yt-dlp" in self.task_type.lower() and self.payload.get("url") and shutil.which("yt-dlp"):
             self.progressUpdated.emit(40, f"[yt-dlp] Đang tải: {self.payload['url']}")
-            subprocess.run(["yt-dlp", "-f", "mp4", str(self.payload["url"])], check=False)
+            subprocess.run(["yt-dlp", "-f", "mp4", str(self.payload["url"])], check=False, creationflags=win_flags)
 
         self.progressUpdated.emit(100, f"[{self.task_type}] Hoàn tất tác vụ thành công!")
         self.taskCompleted.emit(self.task_type, self.payload)
@@ -975,18 +985,39 @@ class TDOCutMainWindow(QMainWindow):
                 "SceneCut_Auto_07.mp4", str(media_dir / "SceneCut_Auto_07.mp4"), 2.8, 0
             )
         elif task_type == "Faster-Whisper":
-            self.timeline_widget.add_clip(
-                ClipData(
-                    clip_id=uuid.uuid4().hex[:8],
-                    name="SRT #Auto",
-                    file_path="",
-                    track_index=2,
-                    start_time=13.2,
-                    duration=4.2,
-                    subtitle_text="Phụ đề tự động nhận diện bằng Faster-Whisper GPU.",
-                    color_hex="#C2410C",
+            segments = payload.get("segments") or []
+            if segments:
+                for seg in segments:
+                    s_t = max(0.0, float(seg.get("start") or 0.0))
+                    e_t = max(s_t + 0.5, float(seg.get("end") or s_t + 2.0))
+                    txt = str(seg.get("text") or "").strip()
+                    if not txt:
+                        continue
+                    self.timeline_widget.add_clip(
+                        ClipData(
+                            clip_id=uuid.uuid4().hex[:8],
+                            name="SRT #Auto",
+                            file_path="",
+                            track_index=2,
+                            start_time=s_t,
+                            duration=e_t - s_t,
+                            subtitle_text=txt,
+                            color_hex="#C2410C",
+                        )
+                    )
+            else:
+                self.timeline_widget.add_clip(
+                    ClipData(
+                        clip_id=uuid.uuid4().hex[:8],
+                        name="SRT #Auto",
+                        file_path="",
+                        track_index=2,
+                        start_time=13.2,
+                        duration=4.2,
+                        subtitle_text="Phụ đề tự động nhận diện bằng Faster-Whisper GPU.",
+                        color_hex="#C2410C",
+                    )
                 )
-            )
 
     def _on_run_matrix_render(self) -> None:
         n_variants = self.spin_matrix_count.value()

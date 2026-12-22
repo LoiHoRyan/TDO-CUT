@@ -827,14 +827,20 @@ class FFmpegRenderEngine:
                     check=True,
                     stdout=subprocess.PIPE,
                     stderr=subprocess.PIPE,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                 )
             except subprocess.CalledProcessError:
-                subprocess.run(
-                    [*cmd_final, *_build_encode_tail("libx264")],
-                    check=True,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE,
-                )
+                try:
+                    subprocess.run(
+                        [*cmd_final, *_build_encode_tail("libx264")],
+                        check=True,
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.PIPE,
+                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                    )
+                except subprocess.CalledProcessError as fallback_exc:
+                    err_msg = (fallback_exc.stderr or b"").decode("utf-8", errors="replace").strip()[-400:]
+                    raise RuntimeError(f"FFmpeg MP4 finalize failed: {err_msg}") from fallback_exc
 
             if progress_callback:
                 progress_callback(100, f"Exported MP4: {output_mp4.name}")

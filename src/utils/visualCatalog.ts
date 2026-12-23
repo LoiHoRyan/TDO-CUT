@@ -2,106 +2,10 @@ import type { CSSProperties } from 'react';
 import type { TransitionType, VisualEffectType, FilterPresetType } from './timelineEngine';
 
 /**
- * Crisp inline SVG illustration of New York City on a bright blue-sky morning.
- * Used as the unified reference thumbnail across Effects, Transitions, and Filters
- * on both PC and Mobile so users immediately see each visual effect in action.
+ * Real CC0 daylight waterfront skyline photograph used as the unified preview
+ * sample across Filters, Visual Effects, and Transitions on PC and Mobile.
  */
-const NY_MORNING_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 240">
-  <defs>
-    <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0%" stop-color="#0284C7"/>
-      <stop offset="48%" stop-color="#38BDF8"/>
-      <stop offset="100%" stop-color="#BAE6FD"/>
-    </linearGradient>
-    <radialGradient id="sun" cx="0.78" cy="0.22" r="0.35">
-      <stop offset="0%" stop-color="#FEF08A" stop-opacity="1"/>
-      <stop offset="35%" stop-color="#FDE047" stop-opacity="0.65"/>
-      <stop offset="100%" stop-color="#38BDF8" stop-opacity="0"/>
-    </radialGradient>
-    <linearGradient id="river" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0%" stop-color="#0369A1"/>
-      <stop offset="100%" stop-color="#0EA5E9"/>
-    </linearGradient>
-    <linearGradient id="bldg1" x1="0" y1="0" x2="1" y2="0">
-      <stop offset="0%" stop-color="#334155"/>
-      <stop offset="50%" stop-color="#64748B"/>
-      <stop offset="100%" stop-color="#1E293B"/>
-    </linearGradient>
-    <linearGradient id="bldg2" x1="0" y1="0" x2="1" y2="0">
-      <stop offset="0%" stop-color="#475569"/>
-      <stop offset="50%" stop-color="#94A3B8"/>
-      <stop offset="100%" stop-color="#334155"/>
-    </linearGradient>
-  </defs>
-  <!-- Bright Morning Blue Sky -->
-  <rect width="240" height="240" fill="url(#sky)"/>
-  <rect width="240" height="240" fill="url(#sun)"/>
-  <!-- Morning Sun -->
-  <circle cx="187" cy="52" r="17" fill="#FEF9C3"/>
-  <!-- Soft Morning Clouds -->
-  <g fill="#FFFFFF" opacity="0.88">
-    <ellipse cx="52" cy="44" rx="26" ry="9"/>
-    <ellipse cx="66" cy="40" rx="18" ry="11"/>
-    <ellipse cx="38" cy="45" rx="14" ry="8"/>
-    <ellipse cx="136" cy="64" rx="22" ry="7"/>
-    <ellipse cx="148" cy="60" rx="14" ry="8"/>
-  </g>
-  <!-- Distant Skyline Silhouette -->
-  <g fill="#64748B" opacity="0.55">
-    <rect x="8" y="118" width="18" height="62"/>
-    <rect x="30" y="106" width="22" height="74"/>
-    <rect x="58" y="122" width="16" height="58"/>
-    <rect x="148" y="110" width="20" height="70"/>
-    <rect x="174" y="100" width="24" height="80"/>
-    <rect x="204" y="116" width="26" height="64"/>
-  </g>
-  <!-- Main Manhattan Skyscrapers -->
-  <!-- Left Tower -->
-  <rect x="14" y="126" width="24" height="58" fill="url(#bldg1)"/>
-  <rect x="42" y="102" width="22" height="82" fill="url(#bldg2)"/>
-  <!-- One WTC-style Glass Spire -->
-  <polygon points="74,184 78,66 86,66 90,184" fill="#38BDF8" opacity="0.9"/>
-  <polygon points="78,66 82,66 82,184 74,184" fill="#0284C7" opacity="0.85"/>
-  <rect x="81" y="42" width="2" height="24" fill="#E2E8F0"/>
-  <!-- Mid-town Blocks -->
-  <rect x="94" y="118" width="20" height="66" fill="url(#bldg1)"/>
-  <!-- Empire State Building -->
-  <rect x="120" y="104" width="22" height="80" fill="url(#bldg2)"/>
-  <rect x="124" y="84" width="14" height="20" fill="#94A3B8"/>
-  <rect x="127" y="70" width="8" height="14" fill="#CBD5E1"/>
-  <rect x="130" y="46" width="2" height="24" fill="#F8FAFC"/>
-  <!-- Chrysler-style Tower -->
-  <rect x="150" y="96" width="18" height="88" fill="url(#bldg1)"/>
-  <polygon points="151,96 159,74 167,96" fill="#CBD5E1"/>
-  <rect x="158" y="64" width="2" height="12" fill="#F8FAFC"/>
-  <!-- Right Glass Towers -->
-  <rect x="174" y="112" width="26" height="72" fill="#1E3A8A"/>
-  <rect x="174" y="112" width="13" height="72" fill="#3B82F6" opacity="0.65"/>
-  <rect x="205" y="124" width="25" height="60" fill="url(#bldg2)"/>
-  <!-- Lit Windows Grid -->
-  <g fill="#E0F2FE" opacity="0.72">
-    <rect x="46" y="108" width="3" height="4"/><rect x="52" y="108" width="3" height="4"/><rect x="58" y="108" width="3" height="4"/>
-    <rect x="46" y="116" width="3" height="4"/><rect x="52" y="116" width="3" height="4"/><rect x="58" y="116" width="3" height="4"/>
-    <rect x="124" y="110" width="3" height="4"/><rect x="130" y="110" width="3" height="4"/><rect x="136" y="110" width="3" height="4"/>
-    <rect x="124" y="120" width="3" height="4"/><rect x="130" y="120" width="3" height="4"/><rect x="136" y="120" width="3" height="4"/>
-    <rect x="180" y="120" width="4" height="5"/><rect x="188" y="120" width="4" height="5"/>
-    <rect x="180" y="130" width="4" height="5"/><rect x="188" y="130" width="4" height="5"/>
-  </g>
-  <!-- Hudson River & Morning Reflection -->
-  <rect x="0" y="184" width="240" height="36" fill="url(#river)"/>
-  <g fill="#BAE6FD" opacity="0.5">
-    <rect x="76" y="190" width="14" height="2" rx="1"/>
-    <rect x="122" y="195" width="20" height="2" rx="1"/>
-    <rect x="176" y="192" width="18" height="2" rx="1"/>
-    <rect x="40" y="202" width="24" height="2" rx="1"/>
-    <rect x="150" y="206" width="22" height="2" rx="1"/>
-  </g>
-  <!-- Central Park / Waterfront Trees -->
-  <path d="M0,220 Q20,206 42,216 Q65,204 92,217 Q122,205 150,218 Q182,204 212,215 Q228,208 240,216 L240,240 L0,240 Z" fill="#15803D"/>
-  <path d="M0,226 Q35,216 74,226 Q116,214 162,226 Q200,216 240,225 L240,240 L0,240 Z" fill="#166534"/>
-</svg>`;
-
-export const NEW_YORK_MORNING_IMG = `data:image/svg+xml;utf8,${encodeURIComponent(NY_MORNING_SVG)}`;
+export const NEW_YORK_MORNING_IMG = '/assets/filter-preview.jpg';
 
 export interface VisualEffectCatalogEntry {
   id: VisualEffectType | string;

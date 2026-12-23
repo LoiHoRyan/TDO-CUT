@@ -121,10 +121,11 @@ test('resolveAudioCueUrl & hydrateSfxLibraryWithProceduralCues replace dead/miss
   assert.equal(stockAudio.isProceduralCue, true);
   assert.ok(stockAudio.mediaUrl.startsWith('data:audio/wav;base64,'));
 
-  const hydratedLib = hydrateSfxLibraryWithProceduralCues(SFX_LIBRARY.slice(0, 25), knownAssets);
-  assert.equal(hydratedLib.length, 25);
-  assert.equal(hydratedLib[0].mediaUrl, '/assets/sfx/pop-bubble.mp3');
-  assert.equal(hydratedLib[0].isProceduralCue, false);
+  const hydratedLib = hydrateSfxLibraryWithProceduralCues(SFX_LIBRARY, knownAssets);
+  assert.equal(hydratedLib.length, SFX_LIBRARY.length);
+  const bundledFirst = hydratedLib.find((x) => x.mediaUrl === '/assets/sfx/pop-bubble.mp3');
+  assert.ok(bundledFirst);
+  assert.equal(bundledFirst.isProceduralCue, false);
   const unbundledEntry = hydratedLib.find((x) => !x.isRealAudio);
   assert.ok(unbundledEntry);
   assert.equal(unbundledEntry.isProceduralCue, true);

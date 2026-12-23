@@ -136,6 +136,8 @@ import {
   GRAPHIC_BADGE_STICKERS,
   StickerCatalogItem,
   getFlagGraphicDataUrl,
+  getFlagAssetUrl,
+  getEmojiAssetUrl,
   extractFlagIsoCode,
   findGraphicBadgeByIconOrText,
   detectAspectRatioFromDimensions,
@@ -13410,7 +13412,7 @@ export default function App() {
                             {
                               id: 'flags',
                               label: `🌐 Cờ Thế Giới (${WORLD_FLAG_STICKERS.length})`,
-                              flagUrl: getFlagGraphicDataUrl('VN'),
+                              flagUrl: getFlagAssetUrl('VN'),
                             },
                             { id: 'emoji', label: `🔥 Cảm xúc (${TREND_EMOJI_STICKERS.length})` },
                             { id: 'neon', label: '➔ Khung/Mũi tên (12)' },
@@ -13463,7 +13465,9 @@ export default function App() {
                           const displayLabel =
                             language === 'en' && stk.labelEn ? stk.labelEn : stk.label;
                           const flagGraphicUrl =
-                            stk.cat === 'flags' ? getFlagGraphicDataUrl(stk.icon) : null;
+                            stk.cat === 'flags' ? (stk.flagAssetUrl || getFlagAssetUrl(stk.icon)) : null;
+                          const emojiAssetUrl =
+                            !flagGraphicUrl && !stk.badgeText ? (stk.emojiAssetUrl || getEmojiAssetUrl(stk.icon)) : null;
                           return (
                             <div
                               key={stk.uid}
@@ -13537,7 +13541,15 @@ export default function App() {
                                     <img
                                       src={flagGraphicUrl}
                                       alt={displayLabel}
+                                      loading="lazy"
+                                      decoding="async"
                                       draggable={false}
+                                      onError={(ev) => {
+                                        const fallback = getFlagGraphicDataUrl(stk.icon);
+                                        if (ev.currentTarget.src !== fallback) {
+                                          ev.currentTarget.src = fallback;
+                                        }
+                                      }}
                                       className="w-10 h-7 object-cover rounded shadow-xs"
                                     />
                                   ) : stk.badgeText ? (
@@ -13551,6 +13563,15 @@ export default function App() {
                                       <span>{stk.icon}</span>
                                       <span className="truncate">{stk.badgeText}</span>
                                     </div>
+                                  ) : emojiAssetUrl ? (
+                                    <img
+                                      src={emojiAssetUrl}
+                                      alt={displayLabel}
+                                      loading="lazy"
+                                      decoding="async"
+                                      draggable={false}
+                                      className="w-10 h-10 object-contain drop-shadow-xs"
+                                    />
                                   ) : (
                                     <span className="text-3xl leading-none">
                                       {stk.icon}
@@ -16085,9 +16106,23 @@ export default function App() {
                                   <span className="font-semibold text-[#00CAE0] flex items-center gap-1.5">
                                     {extractFlagIsoCode(currentClip.stickerEmoji) ? (
                                       <img
-                                        src={getFlagGraphicDataUrl(extractFlagIsoCode(currentClip.stickerEmoji)!)}
+                                        src={getFlagAssetUrl(extractFlagIsoCode(currentClip.stickerEmoji)!)}
                                         alt="Flag"
+                                        onError={(ev) => {
+                                          const fallback = getFlagGraphicDataUrl(
+                                            extractFlagIsoCode(currentClip.stickerEmoji!) || 'VN'
+                                          );
+                                          if (ev.currentTarget.src !== fallback) {
+                                            ev.currentTarget.src = fallback;
+                                          }
+                                        }}
                                         className="w-5 h-3.5 object-cover rounded shadow-xs"
+                                      />
+                                    ) : getEmojiAssetUrl(currentClip.stickerEmoji) ? (
+                                      <img
+                                        src={getEmojiAssetUrl(currentClip.stickerEmoji)!}
+                                        alt="Sticker"
+                                        className="w-5 h-5 object-contain"
                                       />
                                     ) : (
                                       <span className="text-base leading-none">

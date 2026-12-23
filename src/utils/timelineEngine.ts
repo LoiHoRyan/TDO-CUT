@@ -5386,6 +5386,8 @@ export interface StickerCatalogItem {
   cat: 'all' | 'cta' | 'faces' | 'emoji' | 'flags' | 'neon' | (string & {});
   isoCode?: string;
   flagSvgDataUrl?: string;
+  flagAssetUrl?: string;
+  emojiAssetUrl?: string;
   badgeText?: string;
   badgeSubText?: string;
   badgeBg?: string;
@@ -5798,6 +5800,14 @@ export function computeStickerMotionTransform(
   };
 }
 
+/**
+ * Resolves the crisp PNG flag asset bundled under public/assets/flags/{iso}.png (MIT yammadev/flag-icons + UN).
+ */
+export function getFlagAssetUrl(isoOrEmoji: string): string {
+  const code = (extractFlagIsoCode(isoOrEmoji) || isoOrEmoji || 'VN').toLowerCase().slice(0, 2);
+  return `/assets/flags/${code}.png`;
+}
+
 export const WORLD_FLAG_STICKERS: StickerCatalogItem[] = RAW_WORLD_COUNTRIES.map(
   ([code, flag, label]) => ({
     id: 'world_flag',
@@ -5806,6 +5816,7 @@ export const WORLD_FLAG_STICKERS: StickerCatalogItem[] = RAW_WORLD_COUNTRIES.map
     icon: flag,
     cat: 'flags',
     isoCode: code,
+    flagAssetUrl: getFlagAssetUrl(code),
     flagSvgDataUrl: getFlagGraphicDataUrl(code),
   })
 );
@@ -6194,6 +6205,171 @@ const RAW_FACE_ICONS: Array<[string, string, string]> = [
   ['face-shaking', '🫨', 'Mặt Rung Lắc Chấn Động (Shaking)'],
 ];
 
+export const EMOJI_PNG_ASSET_MAP: Record<string, string> = {
+  '😀': '/assets/emojis/1f600.png',
+  '😂': '/assets/emojis/1f602.png',
+  '🤣': '/assets/emojis/1f923.png',
+  '🥰': '/assets/emojis/1f970.png',
+  '😍': '/assets/emojis/1f60d.png',
+  '🤩': '/assets/emojis/1f929.png',
+  '😘': '/assets/emojis/1f618.png',
+  '😉': '/assets/emojis/1f609.png',
+  '😎': '/assets/emojis/1f60e.png',
+  '🤓': '/assets/emojis/1f913.png',
+  '🧐': '/assets/emojis/1f9d0.png',
+  '🥳': '/assets/emojis/1f973.png',
+  '😏': '/assets/emojis/1f60f.png',
+  '😋': '/assets/emojis/1f60b.png',
+  '🤪': '/assets/emojis/1f92a.png',
+  '🤑': '/assets/emojis/1f911.png',
+  '🤗': '/assets/emojis/1f917.png',
+  '🤭': '/assets/emojis/1f92d.png',
+  '🤫': '/assets/emojis/1f92b.png',
+  '🤔': '/assets/emojis/1f914.png',
+  '🫡': '/assets/emojis/1fae1.png',
+  '🤨': '/assets/emojis/1f928.png',
+  '😐': '/assets/emojis/1f610.png',
+  '😒': '/assets/emojis/1f612.png',
+  '🙄': '/assets/emojis/1f644.png',
+  '😬': '/assets/emojis/1f62c.png',
+  '🤥': '/assets/emojis/1f925.png',
+  '😌': '/assets/emojis/1f60c.png',
+  '😴': '/assets/emojis/1f634.png',
+  '🤤': '/assets/emojis/1f924.png',
+  '😷': '/assets/emojis/1f637.png',
+  '🤒': '/assets/emojis/1f912.png',
+  '😵‍💫': '/assets/emojis/1f635-200d-1f4ab.png',
+  '🤯': '/assets/emojis/1f92f.png',
+  '🤠': '/assets/emojis/1f920.png',
+  '🥸': '/assets/emojis/1f978.png',
+  '🥺': '/assets/emojis/1f97a.png',
+  '🥹': '/assets/emojis/1f979.png',
+  '😱': '/assets/emojis/1f631.png',
+  '😨': '/assets/emojis/1f628.png',
+  '😰': '/assets/emojis/1f630.png',
+  '😭': '/assets/emojis/1f62d.png',
+  '😤': '/assets/emojis/1f624.png',
+  '😠': '/assets/emojis/1f620.png',
+  '😡': '/assets/emojis/1f621.png',
+  '🤬': '/assets/emojis/1f92c.png',
+  '😈': '/assets/emojis/1f608.png',
+  '🤡': '/assets/emojis/1f921.png',
+  '💀': '/assets/emojis/1f480.png',
+  '👻': '/assets/emojis/1f47b.png',
+  '👽': '/assets/emojis/1f47d.png',
+  '🤖': '/assets/emojis/1f916.png',
+  '💩': '/assets/emojis/1f4a9.png',
+  '😹': '/assets/emojis/1f639.png',
+  '😻': '/assets/emojis/1f63b.png',
+  '🙀': '/assets/emojis/1f640.png',
+  '🙈': '/assets/emojis/1f648.png',
+  '🙉': '/assets/emojis/1f649.png',
+  '🙊': '/assets/emojis/1f64a.png',
+  '🫠': '/assets/emojis/1fae0.png',
+  '🫣': '/assets/emojis/1fae3.png',
+  '🫨': '/assets/emojis/1fae8.png',
+  '🔥': '/assets/emojis/1f525.png',
+  '🎉': '/assets/emojis/1f389.png',
+  '💯': '/assets/emojis/1f4af.png',
+  '🌟': '/assets/emojis/1f31f.png',
+  '👑': '/assets/emojis/1f451.png',
+  '👏': '/assets/emojis/1f44f.png',
+  '🙏': '/assets/emojis/1f64f.png',
+  '💪': '/assets/emojis/1f4aa.png',
+  '👌': '/assets/emojis/1f44c.png',
+  '✌️': '/assets/emojis/270c.png',
+  '🫰': '/assets/emojis/1faf0.png',
+  '🫶': '/assets/emojis/1faf6.png',
+  '✍️': '/assets/emojis/270d.png',
+  '👀': '/assets/emojis/1f440.png',
+  '🧠': '/assets/emojis/1f9e0.png',
+  '⚡': '/assets/emojis/26a1.png',
+  '💥': '/assets/emojis/1f4a5.png',
+  '✨': '/assets/emojis/2728.png',
+  '🌈': '/assets/emojis/1f308.png',
+  '🚀': '/assets/emojis/1f680.png',
+  '🏆': '/assets/emojis/1f3c6.png',
+  '🥇': '/assets/emojis/1f947.png',
+  '💎': '/assets/emojis/1f48e.png',
+  '💸': '/assets/emojis/1f4b8.png',
+  '💰': '/assets/emojis/1f4b0.png',
+  '🎁': '/assets/emojis/1f381.png',
+  '🎈': '/assets/emojis/1f388.png',
+  '🎶': '/assets/emojis/1f3b6.png',
+  '🎧': '/assets/emojis/1f3a7.png',
+  '🎙️': '/assets/emojis/1f399.png',
+  '🎬': '/assets/emojis/1f3ac.png',
+  '🎮': '/assets/emojis/1f3ae.png',
+  '☕': '/assets/emojis/2615.png',
+  '🧋': '/assets/emojis/1f9cb.png',
+  '🍕': '/assets/emojis/1f355.png',
+  '🌹': '/assets/emojis/1f339.png',
+  '🌸': '/assets/emojis/1f338.png',
+  '🍀': '/assets/emojis/1f340.png',
+  '🐉': '/assets/emojis/1f409.png',
+  '🦋': '/assets/emojis/1f98b.png',
+  '⬆️': '/assets/emojis/2b06.png',
+  '⬇️': '/assets/emojis/2b07.png',
+  '➡️': '/assets/emojis/27a1.png',
+  '⬅️': '/assets/emojis/2b05.png',
+  '↪️': '/assets/emojis/21aa.png',
+  '👇': '/assets/emojis/1f447.png',
+  '👆': '/assets/emojis/1f446.png',
+  '🎯': '/assets/emojis/1f3af.png',
+  '📌': '/assets/emojis/1f4cc.png',
+  '🔔': '/assets/emojis/1f514.png',
+  '📣': '/assets/emojis/1f4e3.png',
+  '⚠️': '/assets/emojis/26a0.png',
+  '❓': '/assets/emojis/2753.png',
+  '❗': '/assets/emojis/2757.png',
+  '✅': '/assets/emojis/2705.png',
+  '❌': '/assets/emojis/274c.png',
+  '🗿': '/assets/emojis/1f5ff.png',
+  '💦': '/assets/emojis/1f4a6.png',
+  '💢': '/assets/emojis/1f4a2.png',
+  '💤': '/assets/emojis/1f4a4.png',
+  '💭': '/assets/emojis/1f4ad.png',
+  '📸': '/assets/emojis/1f4f8.png',
+  '🛍️': '/assets/emojis/1f6cd.png',
+  '💖': '/assets/emojis/1f496.png',
+  '❤️‍🔥': '/assets/emojis/2764-fe0f-200d-1f525.png',
+  '💔': '/assets/emojis/1f494.png',
+  '☀️': '/assets/emojis/2600.png',
+  '🌙': '/assets/emojis/1f319.png',
+  '⭕': '/assets/emojis/2b55.png',
+  '▶️': '/assets/emojis/25b6.png',
+  '👍': '/assets/emojis/1f44d.png',
+  '➕': '/assets/emojis/2795.png',
+  '🤐': '/assets/emojis/1f910.png',
+  '🤌': '/assets/emojis/1f90c.png',
+  '🤢': '/assets/emojis/1f922.png',
+  '🥶': '/assets/emojis/1f976.png',
+  '🥵': '/assets/emojis/1f975.png',
+  '👾': '/assets/emojis/1f47e.png',
+  '💣': '/assets/emojis/1f4a3.png',
+  '💫': '/assets/emojis/1f4ab.png',
+  '🎤': '/assets/emojis/1f3a4.png',
+  '🚨': '/assets/emojis/1f6a8.png',
+  '🧨': '/assets/emojis/1f9e8.png',
+  '🍿': '/assets/emojis/1f37f.png',
+  '🥤': '/assets/emojis/1f964.png',
+  '🚫': '/assets/emojis/1f6ab.png',
+  '🔍': '/assets/emojis/1f50d.png',
+  '📍': '/assets/emojis/1f4cd.png',
+  '❤️': '/assets/emojis/2764.png',
+};
+
+export function getEmojiAssetUrl(emojiOrText?: string | null): string | null {
+  if (!emojiOrText) return null;
+  const trimmed = emojiOrText.trim();
+  if (EMOJI_PNG_ASSET_MAP[trimmed]) return EMOJI_PNG_ASSET_MAP[trimmed];
+  const stripped = trimmed.replace(/\uFE0F/g, '');
+  for (const [k, url] of Object.entries(EMOJI_PNG_ASSET_MAP)) {
+    if (k.replace(/\uFE0F/g, '') === stripped) return url;
+  }
+  return null;
+}
+
 export const FACE_ICON_STICKERS: StickerCatalogItem[] = RAW_FACE_ICONS.map(
   ([key, icon, label]) => ({
     id: 'face_icon',
@@ -6201,6 +6377,7 @@ export const FACE_ICON_STICKERS: StickerCatalogItem[] = RAW_FACE_ICONS.map(
     label,
     icon,
     cat: 'faces',
+    emojiAssetUrl: getEmojiAssetUrl(icon) || undefined,
   })
 );
 
@@ -6280,6 +6457,19 @@ const RAW_TREND_EMOJI_AND_HANDS: Array<[StickerOverlayType, string, string, stri
   ['confetti', 'stk-broken-heart', 'Trái Tim Tan Vỡ', '💔'],
   ['confetti', 'stk-sun-shine', 'Mặt Trời Tỏa Nắng', '☀️'],
   ['confetti', 'stk-moon-night', 'Trăng Khuyết Đêm Khuya', '🌙'],
+  ['fire_trend', 'stk-chef-kiss', 'Chuẩn Đét Tuyệt Hảo (Chef Kiss)', '🤌'],
+  ['fire_trend', 'stk-zipped-secret', 'Giữ Bí Mật Tuyệt Đối', '🤐'],
+  ['fire_trend', 'stk-nauseated-ew', 'Ngán Ngẩm / Chê Mạnh', '🤢'],
+  ['fire_trend', 'stk-freezing-cold', 'Lạnh Giá Cóng (Cold)', '🥶'],
+  ['fire_trend', 'stk-hot-fire-face', 'Nóng Bỏng Cháy (Hot)', '🥵'],
+  ['fire_trend', 'stk-pixel-alien', 'Quái Vật Game 8-Bit', '👾'],
+  ['fire_trend', 'stk-bomb-explode', 'Bom Nổ Bùng Cháy', '💣'],
+  ['confetti', 'stk-dizzy-stars', 'Ngôi Sao Xoay Vòng', '💫'],
+  ['fire_trend', 'stk-karaoke-mic', 'Micro Ca Hát / Phỏng Vấn', '🎤'],
+  ['fire_trend', 'stk-police-siren', 'Đèn Báo Động Khẩn Cấp', '🚨'],
+  ['confetti', 'stk-firecracker', 'Pháo Hoa Đỏ Tết / Lễ', '🧨'],
+  ['confetti', 'stk-popcorn-cinema', 'Bắp Rang Bơ Rạp Chiếu', '🍿'],
+  ['confetti', 'stk-soda-cup', 'Ly Nước Ngọt Mát Lạnh', '🥤'],
 ];
 
 export const TREND_EMOJI_STICKERS: StickerCatalogItem[] = RAW_TREND_EMOJI_AND_HANDS.map(
@@ -6289,6 +6479,7 @@ export const TREND_EMOJI_STICKERS: StickerCatalogItem[] = RAW_TREND_EMOJI_AND_HA
     label,
     icon,
     cat: 'emoji',
+    emojiAssetUrl: getEmojiAssetUrl(icon) || undefined,
   })
 );
 

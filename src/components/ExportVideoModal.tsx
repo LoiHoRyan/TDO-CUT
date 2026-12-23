@@ -69,6 +69,8 @@ import {
   canUseDirectStreamCopyForExport,
   extractFlagIsoCode,
   getFlagGraphicDataUrl,
+  getFlagAssetUrl,
+  getEmojiAssetUrl,
   findGraphicBadgeByIconOrText,
   resolveEffectiveClipAspectRatio,
   collectSequentialExportVideoClips,
@@ -1615,16 +1617,36 @@ async function renderOverlayClipToSpriteData(
         findGraphicBadgeByIconOrText(itemClip.name)
       : null;
 
-    // Preload flag SVG image once if this is a world flag
+    // Preload PNG flag image (fallback to SVG) or OpenMoji transparent PNG sticker
     let loadedFlagImg: HTMLImageElement | null = null;
     if (flagIso) {
-      const flagDataUrl = getFlagGraphicDataUrl(flagIso);
-      if (flagDataUrl) {
-        loadedFlagImg = await new Promise<HTMLImageElement | null>((resolve) => {
+      const flagUrl = getFlagAssetUrl(flagIso);
+      loadedFlagImg = await new Promise<HTMLImageElement | null>((resolve) => {
+        const img = new Image();
+        img.crossOrigin = 'anonymous';
+        img.onload = () => resolve(img);
+        img.onerror = () => {
+          const fallbackUrl = getFlagGraphicDataUrl(flagIso);
+          if (img.src !== fallbackUrl && fallbackUrl) {
+            img.onerror = () => resolve(null);
+            img.src = fallbackUrl;
+          } else {
+            resolve(null);
+          }
+        };
+        img.src = flagUrl;
+      });
+    }
+    let loadedEmojiImg: HTMLImageElement | null = null;
+    if (!flagIso && !badgeDef && itemClip.stickerEmoji) {
+      const emojiUrl = getEmojiAssetUrl(itemClip.stickerEmoji);
+      if (emojiUrl) {
+        loadedEmojiImg = await new Promise<HTMLImageElement | null>((resolve) => {
           const img = new Image();
+          img.crossOrigin = 'anonymous';
           img.onload = () => resolve(img);
           img.onerror = () => resolve(null);
-          img.src = flagDataUrl;
+          img.src = emojiUrl;
         });
       }
     }
@@ -1801,6 +1823,8 @@ async function renderOverlayClipToSpriteData(
           });
           ctx.fillText(subTextToDraw, 0, pillH * 0.24);
         }
+      } else if (loadedEmojiImg && loadedEmojiImg.naturalWidth > 0) {
+        ctx.drawImage(loadedEmojiImg, -emojiSize / 2, -emojiSize / 2, emojiSize, emojiSize);
       } else {
         ctx.font = `${emojiSize}px "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif`;
         ctx.textAlign = 'center';

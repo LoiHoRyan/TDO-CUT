@@ -56,6 +56,8 @@ import {
   snapPreviewScaleToFrame,
   extractFlagIsoCode,
   getFlagGraphicDataUrl,
+  getFlagAssetUrl,
+  getEmojiAssetUrl,
   findGraphicBadgeByIconOrText,
   detectAspectRatioFromDimensions,
   resolveEffectiveClipAspectRatio,
@@ -210,11 +212,38 @@ function getOrCreateFlagCanvasImage(
   }
   const img = new Image();
   img.crossOrigin = 'anonymous';
+  img.onerror = () => {
+    if (img.dataset.fallbackUsed !== '1') {
+      img.dataset.fallbackUsed = '1';
+      img.src = getFlagGraphicDataUrl(iso);
+    }
+  };
   if (onLoadCallback) {
     img.onload = onLoadCallback;
   }
-  img.src = getFlagGraphicDataUrl(iso);
+  img.src = getFlagAssetUrl(iso);
   flagCanvasImageCache[iso] = img;
+  return img;
+}
+
+const emojiCanvasImageCache: Record<string, HTMLImageElement> = {};
+function getOrCreateEmojiCanvasImage(
+  emoji: string,
+  onLoadCallback?: () => void
+): HTMLImageElement | null {
+  if (typeof Image === 'undefined') return null;
+  const assetUrl = getEmojiAssetUrl(emoji);
+  if (!assetUrl) return null;
+  if (emojiCanvasImageCache[assetUrl]) {
+    return emojiCanvasImageCache[assetUrl];
+  }
+  const img = new Image();
+  img.crossOrigin = 'anonymous';
+  if (onLoadCallback) {
+    img.onload = onLoadCallback;
+  }
+  img.src = assetUrl;
+  emojiCanvasImageCache[assetUrl] = img;
   return img;
 }
 
@@ -3062,12 +3091,19 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
             }
           } else {
             // 3. Standard Emoji / Face Icon / Symbol Sticker (+ optional editable stickerText badge)
+            const emojiImg = getOrCreateEmojiCanvasImage(itemClip.stickerEmoji, () =>
+              setFlagTick((t) => t + 1)
+            );
             ctx.shadowColor = 'rgba(0, 0, 0, 0.65)';
             ctx.shadowBlur = Math.max(6, Math.round(12 * dpiScale));
-            ctx.font = `${emojiSize}px "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif`;
-            ctx.textAlign = 'center';
-            ctx.textBaseline = 'middle';
-            ctx.fillText(itemClip.stickerEmoji, 0, 0);
+            if (emojiImg && emojiImg.complete && emojiImg.naturalWidth > 0) {
+              ctx.drawImage(emojiImg, -emojiSize / 2, -emojiSize / 2, emojiSize, emojiSize);
+            } else {
+              ctx.font = `${emojiSize}px "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif`;
+              ctx.textAlign = 'center';
+              ctx.textBaseline = 'middle';
+              ctx.fillText(itemClip.stickerEmoji, 0, 0);
+            }
 
             const customEmojiText = (itemClip.stickerText || '').trim();
             if (customEmojiText) {

@@ -84,6 +84,8 @@ import {
   GRAPHIC_BADGE_STICKERS,
   StickerCatalogItem,
   getFlagGraphicDataUrl,
+  getFlagAssetUrl,
+  getEmojiAssetUrl,
   extractFlagIsoCode,
   resolveDefaultTextFontSizeByAspectRatio,
   computeClipWaveformBars,
@@ -4759,7 +4761,8 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
             <div className="flex-1 overflow-y-auto p-3 grid grid-cols-4 gap-2">
               {filteredStickers.map((stk) => {
                 const flagCode = stk.cat === 'flags' ? extractFlagIsoCode(stk.icon) : null;
-                const flagUrl = flagCode ? getFlagGraphicDataUrl(flagCode) : null;
+                const flagUrl = flagCode ? (stk.flagAssetUrl || getFlagAssetUrl(flagCode)) : null;
+                const emojiImgUrl = !flagUrl && !stk.badgeText ? (stk.emojiAssetUrl || getEmojiAssetUrl(stk.icon)) : null;
                 const emojiMatch = stk.icon.match(/[\p{Emoji}\u200d]+/u);
                 const emojiPart = emojiMatch ? emojiMatch[0] : '✨';
                 const badgeText =
@@ -4791,7 +4794,20 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                     }`}
                   >
                     {flagUrl ? (
-                      <img src={flagUrl} alt={stk.label} className="w-8 h-8 rounded object-cover shadow-xs" />
+                      <img
+                        src={flagUrl}
+                        alt={stk.label}
+                        loading="lazy"
+                        decoding="async"
+                        onError={(ev) => {
+                          if (!flagCode) return;
+                          const fallback = getFlagGraphicDataUrl(flagCode);
+                          if (ev.currentTarget.src !== fallback) {
+                            ev.currentTarget.src = fallback;
+                          }
+                        }}
+                        className="w-8 h-6 rounded object-cover shadow-xs"
+                      />
                     ) : badgeText ? (
                       <div className="flex flex-col items-center justify-center gap-0.5 max-w-full">
                         <span className="text-lg leading-none">{emojiPart}</span>
@@ -4805,6 +4821,14 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                           {badgeText}
                         </span>
                       </div>
+                    ) : emojiImgUrl ? (
+                      <img
+                        src={emojiImgUrl}
+                        alt={stk.label}
+                        loading="lazy"
+                        decoding="async"
+                        className="w-9 h-9 object-contain"
+                      />
                     ) : (
                       <span className="text-2xl leading-none">{stk.icon}</span>
                     )}

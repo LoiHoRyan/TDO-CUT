@@ -2,7 +2,17 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { allocateNonOverlappingTextTrackIndex, resolveInitialAppLanguage } from './timelineEngine';
+import {
+  allocateNonOverlappingTextTrackIndex,
+  FACE_ICON_STICKERS,
+  getEmojiAssetUrl,
+  getFlagAssetUrl,
+  resolveInitialAppLanguage,
+  TREND_EMOJI_STICKERS,
+  WORLD_FLAG_STICKERS,
+} from './timelineEngine';
+import { NEW_YORK_MORNING_IMG } from './visualCatalog';
+import { SFX_LIBRARY } from './webAudioSynthesizer';
 import {
   isDesktopNativeHost,
   resolveCloudApiUrl,
@@ -212,4 +222,31 @@ test('UI dropdowns, Admin access guard, and backend security regressions stay ha
   assert.match(serverSrc, /isSafeDesktopExportTargetPath/);
   assert.match(serverSrc, /reapStaleDesktopExportStreams/);
   assert.match(serverSrc, /desktopPaths\.isDesktopPersistent\s*\|\|\s*process\.platform\s*===\s*'win32'\s*\?\s*'127\.0\.0\.1'/);
+});
+
+test('all flags, face/trend emojis, filter preview photo, and non-BGM SFX use real bundled files on disk', () => {
+  assert.equal(NEW_YORK_MORNING_IMG, '/assets/filter-preview.jpg');
+  const previewAbs = path.join(ROOT, 'public', NEW_YORK_MORNING_IMG.replace(/^\//, ''));
+  assert.equal(fs.existsSync(previewAbs), true, 'Missing real filter-preview.jpg photo');
+
+  for (const f of WORLD_FLAG_STICKERS) {
+    const rel = (f.flagAssetUrl || getFlagAssetUrl(f.isoCode || f.icon)).replace(/^\//, '');
+    const abs = path.join(ROOT, 'public', rel);
+    assert.equal(fs.existsSync(abs), true, `Missing real flag PNG for ${f.label}: ${abs}`);
+  }
+
+  for (const e of [...FACE_ICON_STICKERS, ...TREND_EMOJI_STICKERS]) {
+    const rel = (e.emojiAssetUrl || getEmojiAssetUrl(e.icon) || '').replace(/^\//, '');
+    assert.ok(rel.startsWith('assets/emojis/'), `Expected PNG emoji asset for ${e.label}`);
+    const abs = path.join(ROOT, 'public', rel);
+    assert.equal(fs.existsSync(abs), true, `Missing real emoji PNG for ${e.label}: ${abs}`);
+  }
+
+  const nonBgm = SFX_LIBRARY.filter((s) => s.subCat !== 'bgm');
+  for (const sfx of nonBgm) {
+    assert.equal(sfx.isRealAudio, true, `Expected real audio for non-BGM SFX ${sfx.id}`);
+    assert.ok(sfx.assetUrl && sfx.assetUrl.endsWith('.mp3'), `Expected .mp3 assetUrl for ${sfx.id}`);
+    const abs = path.join(ROOT, 'public', sfx.assetUrl.replace(/^\//, ''));
+    assert.equal(fs.existsSync(abs), true, `Missing SFX MP3 file on disk: ${abs}`);
+  }
 });

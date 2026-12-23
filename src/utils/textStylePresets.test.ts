@@ -4,6 +4,7 @@ import { createDefaultClip } from './timelineEngine.ts';
 import {
   STUDIO_FONT_CATALOG,
   TEXT_COLOR_SWATCHES,
+  TEXT_QUICK_STYLE_PRESETS,
   TEXT_BUBBLE_PRESETS,
   TEXT_TYPOGRAPHY_STYLES,
   MOBILE_STICKER_SCALE_MIN_PCT,
@@ -17,6 +18,7 @@ import {
   resolveCanvasFontFamily,
   formatCanvasFontDeclaration,
   needsCanvasFauxItalic,
+  resolveColorWithAlpha,
 } from './textStylePresets.ts';
 
 test('STUDIO_FONT_CATALOG exposes unique fonts with CSS family definitions', () => {
@@ -205,4 +207,10 @@ test('formatCanvasFontDeclaration avoids nested quotes, distinguishes bold/norma
   for (const st of TEXT_TYPOGRAPHY_STYLES) {
     assert.ok((st.patch.fontSize ?? 0) >= 34, `Typography style ${st.id} should default to readable size >= 34`);
   }
+
+  assert.ok(STUDIO_FONT_CATALOG.length >= 25, 'Expected rich 25+ studio font catalog');
+  assert.ok(TEXT_QUICK_STYLE_PRESETS.length >= 10, 'Expected Aa quick color & outline presets');
+  assert.equal(resolveColorWithAlpha('#0F172A', 50), 'rgba(15, 23, 42, 0.50)');
+  assert.equal(resolveColorWithAlpha('#0F172A', 0), 'transparent');
+  assert.equal(resolveColorWithAlpha('transparent', 80), 'transparent');
 });

@@ -4337,7 +4337,7 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                 : 'border-[#1E212B] text-[#71717A]'
             }`}
           >
-            <span>© 2026 TDOCUT Studio · Web &amp; Windows Desktop</span>
+            <span>© 2026 TDOCUT Studio · Web App &amp; Windows Desktop</span>
             <div className="flex flex-wrap items-center gap-3">
               <a
                 href="/terms"
@@ -5750,7 +5750,7 @@ export const SystemSettingsModal: React.FC<SystemSettingsModalProps> = ({
                       TDOCUT Studio
                     </div>
                     <div className={`text-[11px] ${isLight ? 'text-[#475569]' : 'text-[#A1A1AA]'}`}>
-                      Version 1.0.0 · Multi-Track Web &amp; Windows Desktop Studio
+                      Version 1.0.0 · Multi-Track Web App &amp; Windows Desktop Studio
                     </div>
                   </div>
                 </div>

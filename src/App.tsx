@@ -334,6 +334,7 @@ import {
 import {
   STUDIO_FONT_CATALOG,
   TEXT_COLOR_SWATCHES,
+  TEXT_QUICK_STYLE_PRESETS,
   TEXT_BUBBLE_PRESETS,
   TEXT_TYPOGRAPHY_STYLES,
   ensureStudioFontsLoaded,
@@ -1848,10 +1849,20 @@ export default function App() {
   const [quickTextFontFamily, setQuickTextFontFamily] = useState<string>(
     STUDIO_FONT_CATALOG[0]?.cssFamily || '"Plus Jakarta Sans", sans-serif'
   );
-  const [quickTextBold, setQuickTextBold] = useState<boolean>(false);
+  const [quickTextFontSize, setQuickTextFontSize] = useState<number>(34);
+  const [quickTextBold, setQuickTextBold] = useState<boolean>(true);
   const [quickTextItalic, setQuickTextItalic] = useState<boolean>(false);
-  const [quickTextShadow, setQuickTextShadow] = useState<boolean>(false);
+  const [quickTextUnderline, setQuickTextUnderline] = useState<boolean>(false);
+  const [quickTextShadow, setQuickTextShadow] = useState<boolean>(true);
+  const [quickTextShadowColor, setQuickTextShadowColor] = useState<string>('rgba(0,0,0,0.88)');
   const [quickTextColor, setQuickTextColor] = useState<string>('#FFFFFF');
+  const [quickTextStrokeColor, setQuickTextStrokeColor] = useState<string>('#000000');
+  const [quickTextStrokeWidth, setQuickTextStrokeWidth] = useState<number>(3);
+  const [quickTextOpacity, setQuickTextOpacity] = useState<number>(100);
+  const [quickTextBgColor, setQuickTextBgColor] = useState<string>('');
+  const [quickTextBgOpacity, setQuickTextBgOpacity] = useState<number>(85);
+  const [quickTextAlign, setQuickTextAlign] = useState<'left' | 'center' | 'right'>('center');
+  const inspectorScrollRef = useRef<HTMLDivElement | null>(null);
 
   // Project Name & Inline Edit (Saved to LocalStorage)
   const [projectName, setProjectName] = useState<string>(() => {
@@ -7735,10 +7746,28 @@ export default function App() {
   }, [topLeftCategory, sidebarFolder]);
 
   useEffect(() => {
-    if (leftPanelScrollRef.current) {
-      leftPanelScrollRef.current.scrollTop = 0;
-    }
+    const resetLeftScroll = () => {
+      if (leftPanelScrollRef.current) {
+        leftPanelScrollRef.current.scrollTop = 0;
+      }
+      const paneEl = resourcePaneRef.current;
+      if (paneEl) {
+        paneEl.scrollTop = 0;
+        paneEl.querySelectorAll<HTMLElement>('[class*="overflow-y-auto"]').forEach((el) => {
+          el.scrollTop = 0;
+        });
+      }
+    };
+    resetLeftScroll();
+    const rafId = window.requestAnimationFrame(resetLeftScroll);
+    return () => window.cancelAnimationFrame(rafId);
   }, [topLeftCategory, sidebarFolder, subCategoryFilter]);
+
+  useEffect(() => {
+    if (inspectorScrollRef.current) {
+      inspectorScrollRef.current.scrollTop = 0;
+    }
+  }, [selectedClipId, inspectorTab, textSubTab]);
 
   // Select all visible items in the active Zone 1 resource pane
   const handleSelectAllCurrentResources = () => {
@@ -11333,10 +11362,11 @@ export default function App() {
                           }))
                         : topLeftCategory === 'transitions'
                         ? [
-                            { id: 'all', label: 'Tất cả Chuyển tiếp' },
+                            { id: 'all', label: `Tất cả (${TRANSITION_CATALOG_ITEMS.length})` },
+                            { id: 'basic', label: 'Cơ bản & Mờ dần' },
                             { id: 'camera', label: 'Máy ảnh & Zoom' },
-                            { id: 'mg', label: 'Chuyển động MG' },
-                            { id: 'glitch', label: 'Glitch & Flash' },
+                            { id: 'mg', label: 'Trượt & Hình học' },
+                            { id: 'glitch', label: 'Glitch & Ánh sáng' },
                           ]
                         : topLeftCategory === 'captions'
                         ? [
@@ -11344,9 +11374,10 @@ export default function App() {
                           ]
                         : topLeftCategory === 'filters'
                         ? [
-                            { id: 'all', label: 'Tất cả Bộ lọc' },
-                            { id: 'cinema', label: 'Điện ảnh (LUT)' },
-                            { id: 'life', label: 'Đời thường & Ẩm thực' },
+                            { id: 'all', label: `Tất cả (${FILTER_CATALOG_ITEMS.length})` },
+                            { id: 'cinema', label: 'Điện ảnh 3D LUT' },
+                            { id: 'film', label: 'Phim 35mm (Film)' },
+                            { id: 'life', label: 'Đời thường & Du lịch' },
                             { id: 'retro', label: 'Retro & Đen trắng' },
                           ]
                         : [
@@ -12647,19 +12678,26 @@ export default function App() {
                               sourceIn: 0,
                               speed: 1,
                               volume: 100,
+                              opacity: quickTextOpacity,
                               flipH: false,
                               cropRatio: 1,
                               subtitleText: 'Nhập phụ đề tại đây...',
                               fontFamily: quickTextFontFamily,
                               fontSize: Math.max(
-                                28,
-                                resolveDefaultTextFontSizeByAspectRatio(aspectRatio)
+                                18,
+                                quickTextFontSize || resolveDefaultTextFontSizeByAspectRatio(aspectRatio)
                               ),
                               textColor: quickTextColor,
-                              textStrokeColor: '#000000',
+                              textStrokeColor: quickTextStrokeColor,
+                              textStrokeWidth: quickTextStrokeWidth,
+                              textBgColor: quickTextBgColor,
+                              textBgOpacity: quickTextBgOpacity,
+                              textAlign: quickTextAlign,
                               textBold: quickTextBold,
                               textItalic: quickTextItalic,
+                              textUnderline: quickTextUnderline,
                               textShadow: quickTextShadow,
+                              textShadowColor: quickTextShadowColor,
                               colorHex: '#A45A49',
                             };
                             ensureTracksForClips([newClip]);
@@ -12700,12 +12738,21 @@ export default function App() {
                             void ensureStudioFontsLoaded([patch.fontFamily]);
                             setQuickTextFontFamily(patch.fontFamily);
                           }
+                          if (patch.fontSize !== undefined) setQuickTextFontSize(patch.fontSize);
                           if (patch.textBold !== undefined) setQuickTextBold(Boolean(patch.textBold));
                           if (patch.textItalic !== undefined) setQuickTextItalic(Boolean(patch.textItalic));
+                          if (patch.textUnderline !== undefined) setQuickTextUnderline(Boolean(patch.textUnderline));
                           if (patch.textShadow !== undefined) setQuickTextShadow(Boolean(patch.textShadow));
+                          if (patch.textShadowColor !== undefined) setQuickTextShadowColor(patch.textShadowColor);
                           if (patch.textColor !== undefined) setQuickTextColor(patch.textColor);
+                          if (patch.textStrokeColor !== undefined) setQuickTextStrokeColor(patch.textStrokeColor);
+                          if (patch.textStrokeWidth !== undefined) setQuickTextStrokeWidth(patch.textStrokeWidth);
+                          if (patch.opacity !== undefined) setQuickTextOpacity(patch.opacity);
+                          if (patch.textBgColor !== undefined) setQuickTextBgColor(patch.textBgColor);
+                          if (patch.textBgOpacity !== undefined) setQuickTextBgOpacity(patch.textBgOpacity);
+                          if (patch.textAlign !== undefined) setQuickTextAlign(patch.textAlign);
                           if (!activeTextClip) {
-                            // Never auto-create a text clip when user only toggles Bold/Italic/Font/Color
+                            // Never auto-create a text clip when user only adjusts style controls
                             return;
                           }
                           commitClips((prev) =>
@@ -12722,6 +12769,14 @@ export default function App() {
                           if (patch.fontFamily) {
                             void ensureStudioFontsLoaded([patch.fontFamily]);
                           }
+                          if (patch.textColor !== undefined) setQuickTextColor(patch.textColor);
+                          if (patch.textStrokeColor !== undefined) setQuickTextStrokeColor(patch.textStrokeColor);
+                          if (patch.textStrokeWidth !== undefined) setQuickTextStrokeWidth(patch.textStrokeWidth);
+                          if (patch.textBgColor !== undefined) setQuickTextBgColor(patch.textBgColor);
+                          if (patch.textBgOpacity !== undefined) setQuickTextBgOpacity(patch.textBgOpacity);
+                          if (patch.textShadow !== undefined) setQuickTextShadow(Boolean(patch.textShadow));
+                          if (patch.textShadowColor !== undefined) setQuickTextShadowColor(patch.textShadowColor);
+                          if (patch.textBold !== undefined) setQuickTextBold(Boolean(patch.textBold));
                           if (activeTextClip) {
                             const boostedPatch =
                               patch.fontSize && (activeTextClip.fontSize ?? 28) < patch.fontSize
@@ -12745,8 +12800,8 @@ export default function App() {
                               2
                             );
                             const defaultBaseSize = Math.max(
-                              32,
-                              resolveDefaultTextFontSizeByAspectRatio(aspectRatio)
+                              28,
+                              quickTextFontSize || resolveDefaultTextFontSizeByAspectRatio(aspectRatio)
                             );
                             const newClip: TimelineClip = {
                               id: newId,
@@ -12758,17 +12813,23 @@ export default function App() {
                               sourceIn: 0,
                               speed: 1,
                               volume: 0,
+                              opacity: quickTextOpacity,
                               flipH: false,
                               cropRatio: 1,
                               subtitleText: fallbackText || 'Nhập chữ của bạn...',
                               fontFamily: quickTextFontFamily,
                               fontSize: patch.fontSize ?? defaultBaseSize,
                               textColor: quickTextColor,
-                              textStrokeColor: '#000000',
-                              textStrokeWidth: 2,
+                              textStrokeColor: quickTextStrokeColor,
+                              textStrokeWidth: quickTextStrokeWidth,
+                              textBgColor: quickTextBgColor,
+                              textBgOpacity: quickTextBgOpacity,
+                              textAlign: quickTextAlign,
                               textBold: quickTextBold,
                               textItalic: quickTextItalic,
+                              textUnderline: quickTextUnderline,
                               textShadow: quickTextShadow,
+                              textShadowColor: quickTextShadowColor,
                               colorHex: '#A45A49',
                               ...patch,
                             };
@@ -12784,10 +12845,19 @@ export default function App() {
                         };
 
                         const effectiveFont = activeTextClip?.fontFamily || quickTextFontFamily;
+                        const effectiveFontSize = activeTextClip?.fontSize ?? quickTextFontSize;
+                        const effectiveOpacity = activeTextClip?.opacity ?? quickTextOpacity;
                         const effectiveBold = activeTextClip ? Boolean(activeTextClip.textBold) : quickTextBold;
                         const effectiveItalic = activeTextClip ? Boolean(activeTextClip.textItalic) : quickTextItalic;
-                        const effectiveShadow = activeTextClip ? Boolean(activeTextClip.textShadow) : quickTextShadow;
+                        const effectiveUnderline = activeTextClip ? Boolean(activeTextClip.textUnderline) : quickTextUnderline;
+                        const effectiveShadow = activeTextClip ? activeTextClip.textShadow !== false : quickTextShadow;
+                        const effectiveShadowColor = activeTextClip?.textShadowColor || quickTextShadowColor;
                         const effectiveColor = (activeTextClip?.textColor || quickTextColor).toUpperCase();
+                        const effectiveStrokeColor = activeTextClip?.textStrokeColor ?? quickTextStrokeColor;
+                        const effectiveStrokeWidth = activeTextClip?.textStrokeWidth ?? quickTextStrokeWidth;
+                        const effectiveBgColor = activeTextClip?.textBgColor ?? quickTextBgColor;
+                        const effectiveBgOpacity = activeTextClip?.textBgOpacity ?? quickTextBgOpacity;
+                        const effectiveAlign = activeTextClip?.textAlign || quickTextAlign;
 
                         return (
                           <div
@@ -12800,90 +12870,185 @@ export default function App() {
                           >
                             <div className="flex items-center justify-between">
                               <span className="text-[11px] font-bold text-[#00CAE0]">
-                                Tùy chỉnh Phông, Màu &amp; Bong bóng Chữ
+                                Bộ chỉnh Chữ &amp; Kiểu dáng Chuẩn
                               </span>
-                              <span className="text-[10px] text-[#71717A] font-mono">
-                                {activeTextClip ? activeTextClip.name.slice(0, 14) : 'Thiết lập trước'}
+                              <span className="text-[10px] text-[#71717A] font-mono truncate max-w-28">
+                                {activeTextClip ? activeTextClip.name : 'Cài đặt mặc định'}
                               </span>
                             </div>
 
-                            {/* Font & Size Row */}
-                            <div className="flex items-center gap-1.5">
+                            {/* Live Font Preview + 27-Font Selector */}
+                            <div className="space-y-1.5">
+                              <div
+                                data-keep-dark="true"
+                                className="px-2.5 py-1.5 rounded bg-[#101218] border border-[#2B2E3C] text-center overflow-hidden"
+                              >
+                                <span
+                                  style={{
+                                    fontFamily: effectiveFont,
+                                    fontWeight: effectiveBold ? 800 : 400,
+                                    fontStyle: effectiveItalic ? 'italic' : 'normal',
+                                    textDecoration: effectiveUnderline ? 'underline' : 'none',
+                                    color: effectiveColor,
+                                    opacity: effectiveOpacity / 100,
+                                    WebkitTextStroke:
+                                      effectiveStrokeWidth > 0 && effectiveStrokeColor !== 'transparent'
+                                        ? `${Math.min(2, effectiveStrokeWidth * 0.45)}px ${effectiveStrokeColor}`
+                                        : undefined,
+                                    textShadow: effectiveShadow
+                                      ? `0 1px 4px ${effectiveShadowColor}`
+                                      : undefined,
+                                    backgroundColor:
+                                      effectiveBgColor && effectiveBgColor !== 'transparent'
+                                        ? effectiveBgColor
+                                        : 'transparent',
+                                  }}
+                                  className="inline-block px-2 py-0.5 rounded text-[14px] truncate max-w-full"
+                                >
+                                  TDOCUT · Mẫu chữ Tiếng Việt Aa
+                                </span>
+                              </div>
                               <select
                                 aria-label="Chọn phông chữ nhanh"
                                 value={effectiveFont}
                                 onChange={(e) => applyDraftOrSelectedTextPatch({ fontFamily: e.target.value })}
-                                className={`flex-1 min-w-0 border rounded px-2 py-1 text-[11px] cursor-pointer ${
+                                style={{ fontFamily: effectiveFont }}
+                                className={`w-full border rounded px-2 py-1.5 text-[11px] font-medium cursor-pointer ${
                                   themeMode === 'light'
                                     ? 'bg-white border-[#CBD5E1] text-[#0F172A]'
                                     : 'bg-[#111218] border-[#303341] text-white'
                                 }`}
                               >
                                 {STUDIO_FONT_CATALOG.map((f) => (
-                                  <option key={f.id} value={f.cssFamily}>
-                                    {f.label} ({f.tag})
+                                  <option key={f.id} value={f.cssFamily} style={{ fontFamily: f.cssFamily }}>
+                                    {f.label} — {f.tag}
                                   </option>
                                 ))}
                               </select>
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  applyDraftOrSelectedTextPatch({
-                                    textBold: !effectiveBold,
-                                  })
-                                }
-                                className={`px-2 py-1 rounded border text-[11px] font-bold cursor-pointer ${
-                                  effectiveBold
-                                    ? 'bg-[#00CAE0]/20 border-[#00CAE0] text-[#00CAE0]'
-                                    : themeMode === 'light'
-                                    ? 'bg-white border-[#CBD5E1] text-[#475569]'
-                                    : 'bg-[#111218] border-[#303341] text-[#A1A1AA]'
-                                }`}
-                                title="In đậm (Bold)"
-                              >
-                                B
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  applyDraftOrSelectedTextPatch({
-                                    textItalic: !effectiveItalic,
-                                  })
-                                }
-                                className={`px-2 py-1 rounded border text-[11px] italic font-serif cursor-pointer ${
-                                  effectiveItalic
-                                    ? 'bg-[#00CAE0]/20 border-[#00CAE0] text-[#00CAE0]'
-                                    : themeMode === 'light'
-                                    ? 'bg-white border-[#CBD5E1] text-[#475569]'
-                                    : 'bg-[#111218] border-[#303341] text-[#A1A1AA]'
-                                }`}
-                                title="In nghiêng (Italic)"
-                              >
-                                I
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  applyDraftOrSelectedTextPatch({
-                                    textShadow: !effectiveShadow,
-                                  })
-                                }
-                                className={`px-2 py-1 rounded border text-[10px] font-semibold cursor-pointer ${
-                                  effectiveShadow
-                                    ? 'bg-[#00CAE0]/20 border-[#00CAE0] text-[#00CAE0]'
-                                    : themeMode === 'light'
-                                    ? 'bg-white border-[#CBD5E1] text-[#475569]'
-                                    : 'bg-[#111218] border-[#303341] text-[#A1A1AA]'
-                                }`}
-                                title="Đổ bóng chữ"
-                              >
-                                S
-                              </button>
                             </div>
 
-                            {/* Color Swatches */}
+                            {/* Format Toggles + Alignment Row */}
+                            <div className="flex items-center justify-between gap-1">
+                              <div className="flex items-center gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() => applyDraftOrSelectedTextPatch({ textBold: !effectiveBold })}
+                                  className={`px-2 py-1 rounded border text-[11px] font-bold cursor-pointer ${
+                                    effectiveBold
+                                      ? 'bg-[#00CAE0]/20 border-[#00CAE0] text-[#00CAE0]'
+                                      : themeMode === 'light'
+                                      ? 'bg-white border-[#CBD5E1] text-[#475569]'
+                                      : 'bg-[#111218] border-[#303341] text-[#A1A1AA]'
+                                  }`}
+                                  title="In đậm (Bold)"
+                                >
+                                  B
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => applyDraftOrSelectedTextPatch({ textItalic: !effectiveItalic })}
+                                  className={`px-2 py-1 rounded border text-[11px] italic font-serif cursor-pointer ${
+                                    effectiveItalic
+                                      ? 'bg-[#00CAE0]/20 border-[#00CAE0] text-[#00CAE0]'
+                                      : themeMode === 'light'
+                                      ? 'bg-white border-[#CBD5E1] text-[#475569]'
+                                      : 'bg-[#111218] border-[#303341] text-[#A1A1AA]'
+                                  }`}
+                                  title="In nghiêng (Italic)"
+                                >
+                                  I
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => applyDraftOrSelectedTextPatch({ textUnderline: !effectiveUnderline })}
+                                  className={`px-2 py-1 rounded border text-[11px] underline cursor-pointer ${
+                                    effectiveUnderline
+                                      ? 'bg-[#00CAE0]/20 border-[#00CAE0] text-[#00CAE0]'
+                                      : themeMode === 'light'
+                                      ? 'bg-white border-[#CBD5E1] text-[#475569]'
+                                      : 'bg-[#111218] border-[#303341] text-[#A1A1AA]'
+                                  }`}
+                                  title="Gạch chân (Underline)"
+                                >
+                                  U
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => applyDraftOrSelectedTextPatch({ textShadow: !effectiveShadow })}
+                                  className={`px-2 py-1 rounded border text-[10px] font-semibold cursor-pointer ${
+                                    effectiveShadow
+                                      ? 'bg-[#00CAE0]/20 border-[#00CAE0] text-[#00CAE0]'
+                                      : themeMode === 'light'
+                                      ? 'bg-white border-[#CBD5E1] text-[#475569]'
+                                      : 'bg-[#111218] border-[#303341] text-[#A1A1AA]'
+                                  }`}
+                                  title="Đổ bóng chữ"
+                                >
+                                  S
+                                </button>
+                              </div>
+                              <div className="flex items-center gap-0.5">
+                                {(
+                                  [
+                                    { id: 'left', label: 'Trái', text: '⫷' },
+                                    { id: 'center', label: 'Giữa', text: '≡' },
+                                    { id: 'right', label: 'Phải', text: '⫸' },
+                                  ] as const
+                                ).map((al) => (
+                                  <button
+                                    key={al.id}
+                                    type="button"
+                                    title={`Căn ${al.label}`}
+                                    onClick={() => applyDraftOrSelectedTextPatch({ textAlign: al.id })}
+                                    className={`px-1.5 py-1 rounded border text-[10px] font-bold cursor-pointer ${
+                                      effectiveAlign === al.id
+                                        ? 'bg-[#00CAE0]/20 border-[#00CAE0] text-[#00CAE0]'
+                                        : themeMode === 'light'
+                                        ? 'bg-white border-[#CBD5E1] text-[#475569]'
+                                        : 'bg-[#111218] border-[#303341] text-[#A1A1AA]'
+                                    }`}
+                                  >
+                                    {al.text}
+                                  </button>
+                                ))}
+                              </div>
+                            </div>
+
+                            {/* Size & Opacity Sliders */}
+                            <div className="space-y-1.5">
+                              <div className="flex items-center gap-2">
+                                <span className="text-[10px] text-[#9CA3AF] w-14 shrink-0">Cỡ chữ</span>
+                                <input
+                                  type="range"
+                                  min={14}
+                                  max={120}
+                                  value={effectiveFontSize}
+                                  onChange={(e) => applyDraftOrSelectedTextPatch({ fontSize: Number(e.target.value) })}
+                                  className="flex-1 min-w-0 accent-[#00CAE0] h-1 cursor-pointer"
+                                />
+                                <span className="text-[10px] font-mono text-[#00CAE0] w-9 text-right">
+                                  {effectiveFontSize}px
+                                </span>
+                              </div>
+                              <div className="flex items-center gap-2">
+                                <span className="text-[10px] text-[#9CA3AF] w-14 shrink-0">Độ mờ</span>
+                                <input
+                                  type="range"
+                                  min={5}
+                                  max={100}
+                                  value={effectiveOpacity}
+                                  onChange={(e) => applyDraftOrSelectedTextPatch({ opacity: Number(e.target.value) })}
+                                  className="flex-1 min-w-0 accent-[#00CAE0] h-1 cursor-pointer"
+                                />
+                                <span className="text-[10px] font-mono text-[#00CAE0] w-9 text-right">
+                                  {effectiveOpacity}%
+                                </span>
+                              </div>
+                            </div>
+
+                            {/* Text Color Swatches + Custom Color Picker */}
                             <div className="flex items-center justify-between gap-1.5">
-                              <span className="text-[10.5px] text-[#9CA3AF] shrink-0">Màu:</span>
+                              <span className="text-[10px] text-[#9CA3AF] shrink-0">Màu chữ:</span>
                               <div className="flex items-center gap-1 flex-wrap flex-1">
                                 {TEXT_COLOR_SWATCHES.map((hex) => (
                                   <button
@@ -12899,6 +13064,188 @@ export default function App() {
                                     }`}
                                   />
                                 ))}
+                                <input
+                                  type="color"
+                                  aria-label="Chọn màu chữ tùy chỉnh"
+                                  value={/^#[0-9a-fA-F]{6}$/.test(effectiveColor) ? effectiveColor : '#FFFFFF'}
+                                  onChange={(e) => applyDraftOrSelectedTextPatch({ textColor: e.target.value.toUpperCase() })}
+                                  className="w-5 h-4 p-0 border-0 bg-transparent cursor-pointer"
+                                  title="Chọn bảng màu chữ tự do"
+                                />
+                              </div>
+                            </div>
+
+                            {/* Outline (Viền chữ) Color + Width + Background Opacity */}
+                            <div className="grid grid-cols-2 gap-2 pt-0.5">
+                              <div className="p-1.5 rounded bg-[#121319] border border-[#2B2E3C] space-y-1">
+                                <div className="flex items-center justify-between">
+                                  <span className="text-[10px] text-[#9CA3AF]">Viền chữ</span>
+                                  <div className="flex items-center gap-1">
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        applyDraftOrSelectedTextPatch({
+                                          textStrokeWidth: effectiveStrokeWidth > 0 ? 0 : 3,
+                                          textStrokeColor: effectiveStrokeWidth > 0 ? 'transparent' : '#000000',
+                                        })
+                                      }
+                                      className={`px-1 py-0.2 rounded text-[9px] cursor-pointer ${
+                                        effectiveStrokeWidth === 0 ? 'bg-rose-500/20 text-rose-300' : 'bg-[#252836] text-[#94A3B8]'
+                                      }`}
+                                    >
+                                      {effectiveStrokeWidth === 0 ? 'Tắt' : 'Bật'}
+                                    </button>
+                                    <input
+                                      type="color"
+                                      aria-label="Màu viền chữ"
+                                      value={/^#[0-9a-fA-F]{6}$/.test(effectiveStrokeColor) ? effectiveStrokeColor : '#000000'}
+                                      onChange={(e) =>
+                                        applyDraftOrSelectedTextPatch({
+                                          textStrokeColor: e.target.value,
+                                          textStrokeWidth: Math.max(1, effectiveStrokeWidth),
+                                        })
+                                      }
+                                      className="w-5 h-4 bg-transparent cursor-pointer"
+                                    />
+                                  </div>
+                                </div>
+                                <div className="flex items-center gap-1.5">
+                                  <input
+                                    type="range"
+                                    min={0}
+                                    max={16}
+                                    step={0.5}
+                                    value={effectiveStrokeWidth}
+                                    onChange={(e) =>
+                                      applyDraftOrSelectedTextPatch({
+                                        textStrokeWidth: Number(e.target.value),
+                                        textStrokeColor:
+                                          Number(e.target.value) === 0
+                                            ? 'transparent'
+                                            : effectiveStrokeColor === 'transparent'
+                                            ? '#000000'
+                                            : effectiveStrokeColor,
+                                      })
+                                    }
+                                    className="flex-1 min-w-0 accent-[#00CAE0] h-1 cursor-pointer"
+                                  />
+                                  <span className="text-[9.5px] font-mono text-[#00CAE0] w-7 text-right">
+                                    {effectiveStrokeWidth}
+                                  </span>
+                                </div>
+                              </div>
+
+                              <div className="p-1.5 rounded bg-[#121319] border border-[#2B2E3C] space-y-1">
+                                <div className="flex items-center justify-between">
+                                  <span className="text-[10px] text-[#9CA3AF]">Nền hộp</span>
+                                  <div className="flex items-center gap-1">
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        applyDraftOrSelectedTextPatch({
+                                          textBgColor: effectiveBgColor && effectiveBgColor !== 'transparent' ? '' : '#0F172A',
+                                        })
+                                      }
+                                      className={`px-1 py-0.2 rounded text-[9px] cursor-pointer ${
+                                        !effectiveBgColor || effectiveBgColor === 'transparent'
+                                          ? 'bg-rose-500/20 text-rose-300'
+                                          : 'bg-[#252836] text-[#94A3B8]'
+                                      }`}
+                                    >
+                                      {!effectiveBgColor || effectiveBgColor === 'transparent' ? 'Tắt' : 'Bật'}
+                                    </button>
+                                    <input
+                                      type="color"
+                                      aria-label="Màu nền chữ"
+                                      value={/^#[0-9a-fA-F]{6}$/.test(effectiveBgColor) ? effectiveBgColor : '#0F172A'}
+                                      onChange={(e) =>
+                                        applyDraftOrSelectedTextPatch({ textBgColor: e.target.value })
+                                      }
+                                      className="w-5 h-4 bg-transparent cursor-pointer"
+                                    />
+                                  </div>
+                                </div>
+                                <div className="flex items-center gap-1.5">
+                                  <input
+                                    type="range"
+                                    min={0}
+                                    max={100}
+                                    step={5}
+                                    value={effectiveBgOpacity}
+                                    onChange={(e) =>
+                                      applyDraftOrSelectedTextPatch({
+                                        textBgOpacity: Number(e.target.value),
+                                        textBgColor:
+                                          effectiveBgColor && effectiveBgColor !== 'transparent'
+                                            ? effectiveBgColor
+                                            : '#0F172A',
+                                      })
+                                    }
+                                    className="flex-1 min-w-0 accent-[#00CAE0] h-1 cursor-pointer"
+                                  />
+                                  <span className="text-[9.5px] font-mono text-[#00CAE0] w-8 text-right">
+                                    {effectiveBgOpacity}%
+                                  </span>
+                                </div>
+                              </div>
+                            </div>
+
+                            {/* Quick Aa Presets (Text Color + Border Outline Visible on Aa) */}
+                            <div className="space-y-1">
+                              <div className="flex items-center justify-between">
+                                <span className="text-[10.5px] font-semibold text-[#D4D4D8]">
+                                  Mẫu chữ nhanh (Màu &amp; Viền sẵn):
+                                </span>
+                              </div>
+                              <div className="grid grid-cols-4 gap-1.5">
+                                {TEXT_QUICK_STYLE_PRESETS.map((st) => {
+                                  const hasOutline = st.textStrokeWidth > 0 && st.textStrokeColor !== 'transparent';
+                                  const isMatch =
+                                    effectiveColor === st.textColor.toUpperCase() &&
+                                    (effectiveStrokeColor || '').toUpperCase() === st.textStrokeColor.toUpperCase() &&
+                                    (effectiveBgColor || '') === (st.textBgColor || '');
+                                  return (
+                                    <button
+                                      key={st.id}
+                                      type="button"
+                                      data-keep-dark="true"
+                                      title={st.labelVi}
+                                      onClick={() =>
+                                        applyOrCreateTextPatch({
+                                          textColor: st.textColor,
+                                          textStrokeColor: st.textStrokeColor,
+                                          textStrokeWidth: st.textStrokeWidth,
+                                          textShadow: st.textShadow,
+                                          textShadowColor: st.textShadowColor,
+                                          textBgColor: st.textBgColor,
+                                          textBgOpacity: st.textBgOpacity,
+                                          textBold: st.textBold,
+                                        })
+                                      }
+                                      className={`py-1.5 px-1 rounded-md border bg-[#121319] flex items-center justify-center cursor-pointer transition-all hover:scale-[1.03] ${
+                                        isMatch ? 'border-[#00CAE0] ring-1 ring-[#00CAE0]/50' : 'border-[#2C2F3D] hover:border-[#00CAE0]/60'
+                                      }`}
+                                    >
+                                      <span
+                                        style={{
+                                          color: st.textColor,
+                                          backgroundColor: st.textBgColor || 'transparent',
+                                          fontWeight: st.textBold === false ? 500 : 800,
+                                          WebkitTextStroke: hasOutline
+                                            ? `${Math.max(1, Math.min(2, st.textStrokeWidth * 0.45))}px ${st.textStrokeColor}`
+                                            : undefined,
+                                          paintOrder: 'stroke fill',
+                                          textShadow: st.textShadow
+                                            ? `0 1px 4px ${st.textShadowColor}`
+                                            : undefined,
+                                        }}
+                                        className="text-[14px] leading-none px-1.5 py-0.5 rounded"
+                                      >
+                                        Aa
+                                      </span>
+                                    </button>
+                                  );
+                                })}
                               </div>
                             </div>
 
@@ -12914,6 +13261,7 @@ export default function App() {
                                       applyOrCreateTextPatch(
                                         {
                                           textBgColor: b.textBgColor,
+                                          textBgOpacity: 100,
                                           textColor: b.textColor,
                                           textStrokeColor: b.textStrokeColor,
                                           textStrokeWidth: b.textStrokeWidth,
@@ -12929,8 +13277,13 @@ export default function App() {
                                         (activeTextClip?.textBgColor || '') === b.textBgColor
                                           ? '#00CAE0'
                                           : b.previewBorder,
+                                      WebkitTextStroke:
+                                        b.textStrokeWidth > 0 && b.textStrokeColor !== 'transparent'
+                                          ? `1px ${b.textStrokeColor}`
+                                          : undefined,
+                                      paintOrder: 'stroke fill',
                                     }}
-                                    className="px-1.5 py-1 rounded border text-[9.5px] font-bold truncate cursor-pointer text-center"
+                                    className="px-1.5 py-1 rounded border text-[11px] font-extrabold truncate cursor-pointer text-center"
                                   >
                                     Aa
                                   </button>
@@ -12955,6 +13308,11 @@ export default function App() {
                                         fontFamily: st.patch.fontFamily,
                                         color: st.patch.textColor,
                                         backgroundColor: st.patch.textBgColor || 'transparent',
+                                        WebkitTextStroke:
+                                          st.patch.textStrokeWidth && st.patch.textStrokeColor
+                                            ? `1px ${st.patch.textStrokeColor}`
+                                            : undefined,
+                                        paintOrder: 'stroke fill',
                                         textShadow: st.patch.textShadowColor
                                           ? `0 1px 4px ${st.patch.textShadowColor}`
                                           : undefined,
@@ -13760,13 +14118,15 @@ export default function App() {
                     <div className="flex-1 overflow-y-auto p-3 space-y-3 text-xs">
                       <div className="flex items-center justify-between gap-2">
                         <span className="font-semibold text-white">
-                          {subCategoryFilter === 'camera'
+                          {subCategoryFilter === 'basic'
+                            ? 'Chuyển tiếp Cơ bản & Hòa tan Mờ'
+                            : subCategoryFilter === 'camera'
                             ? 'Chuyển tiếp Máy ảnh, Xoay & Zoom 3D'
                             : subCategoryFilter === 'mg'
-                            ? 'Chuyển tiếp Đồ họa Chuyển động (Motion Graphics)'
+                            ? 'Chuyển tiếp Trượt & Hình học (MG)'
                             : subCategoryFilter === 'glitch'
                             ? 'Chuyển tiếp Glitch, Cháy sáng & Chớp trắng'
-                            : 'Kho Hiệu ứng Chuyển Tiếp (16 mẫu)'}
+                            : `Kho Hiệu ứng Chuyển Tiếp (${TRANSITION_CATALOG_ITEMS.length} mẫu)`}
                         </span>
                         <button
                           type="button"
@@ -13850,13 +14210,11 @@ export default function App() {
                                 </div>
 
                                 {/* Subtle Dark Vignette Overlay */}
-                                <div className="absolute inset-0 bg-gradient-to-t from-black/60 via-transparent to-black/20" />
+                                <div className="absolute inset-0 bg-gradient-to-t from-black/65 via-transparent to-black/15" />
 
-                                {/* Center: Transition Icon Graphic */}
-                                <div className="absolute inset-0 flex items-center justify-center select-none pointer-events-none">
-                                  <span className="text-2xl drop-shadow-md text-white/95">
-                                    {tr.icon}
-                                  </span>
+                                {/* Top-Left Micro Glyph Pill (clean, never blocks center preview) */}
+                                <div className="absolute top-1.5 left-1.5 px-1.5 py-0.2 rounded text-[9px] font-bold bg-black/65 text-[#00CAE0] backdrop-blur-xs pointer-events-none">
+                                  {tr.icon}
                                 </div>
 
                                 {/* Top-Right Duration Badge Tag */}
@@ -14609,18 +14967,20 @@ export default function App() {
                     </div>
                   )}
 
-                  {/* TAB 8: COLOR FILTERS (Bộ lọc — 16 items across Cinema, Life & Noir B&W) */}
+                  {/* TAB 8: COLOR FILTERS (Bộ lọc — 38 items with real MIT .cube 3D Film LUTs) */}
                   {topLeftCategory === 'filters' && (
                     <div className="flex-1 overflow-y-auto p-3 space-y-2.5 text-xs">
                       <div className="flex items-center justify-between gap-2">
                         <span className="font-semibold text-white">
                           {subCategoryFilter === 'cinema'
-                            ? 'Bộ lọc Màu Điện Ảnh Hollywood (LUTs)'
+                            ? 'Bộ lọc Điện Ảnh Hollywood & Print 3D LUT'
+                            : subCategoryFilter === 'film'
+                            ? 'Phim Nhựa 35mm (Kodak / Fuji / Agfa .cube)'
                             : subCategoryFilter === 'life'
                             ? 'Bộ lọc Đời Thường, Ẩm Thực & Du Lịch'
                             : subCategoryFilter === 'retro'
-                            ? 'Bộ lọc Cổ điển & Đen Trắng (Retro / Noir)'
-                            : 'Kho Bộ Lọc Màu Điện Ảnh'}
+                            ? 'Bộ lọc Polaroid, Retro & Đen Trắng (Noir)'
+                            : `Kho Bộ Lọc Màu & 3D Film LUT (${FILTER_CATALOG_ITEMS.length} mẫu)`}
                         </span>
                         <button
                           type="button"
@@ -15531,7 +15891,7 @@ export default function App() {
                     ))}
                   </div>
 
-                  <div className="flex-1 overflow-y-auto p-3 space-y-2.5 text-[11px]">
+                  <div ref={inspectorScrollRef} className="flex-1 overflow-y-auto p-3 space-y-2.5 text-[11px]">
                     {textSubTab === 'basic' && (
                       <>
                         <div className="space-y-1">
@@ -15554,22 +15914,25 @@ export default function App() {
                           />
                         </div>
 
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-[#A1A1AA]">Phông chữ:</span>
+                        <div className="space-y-1">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[#A1A1AA]">Phông chữ:</span>
                             <select
                               value={currentClip.fontFamily || STUDIO_FONT_CATALOG[0].cssFamily}
                               onChange={(e) => {
                                 void ensureStudioFontsLoaded([e.target.value]);
                                 updateSelectedClipProp('fontFamily', e.target.value);
                               }}
-                              className="flex-1 min-w-0 bg-[#222228] border border-[#30303A] rounded px-2 py-1 text-white"
+                              style={{ fontFamily: currentClip.fontFamily || STUDIO_FONT_CATALOG[0].cssFamily }}
+                              className="flex-1 min-w-0 bg-[#222228] border border-[#30303A] rounded px-2 py-1 text-white cursor-pointer"
                             >
                               {STUDIO_FONT_CATALOG.map((f) => (
-                                <option key={f.id} value={f.cssFamily}>
+                                <option key={f.id} value={f.cssFamily} style={{ fontFamily: f.cssFamily }}>
                                   {f.label} ({f.tag})
                                 </option>
                               ))}
                             </select>
+                          </div>
                         </div>
 
                         <div className="grid grid-cols-4 gap-1.5">
@@ -15611,9 +15974,9 @@ export default function App() {
                           </button>
                           <button
                             type="button"
-                            onClick={() => updateSelectedClipProp('textShadow', !currentClip.textShadow)}
+                            onClick={() => updateSelectedClipProp('textShadow', !(currentClip.textShadow !== false))}
                             className={`py-1 rounded border text-[11px] font-semibold cursor-pointer ${
-                              currentClip.textShadow
+                              currentClip.textShadow !== false
                                 ? 'bg-[#00CAE0]/20 border-[#00CAE0] text-[#00CAE0]'
                                 : 'bg-[#222228] border-[#30303A] text-[#A1A1AA]'
                             }`}
@@ -15623,12 +15986,36 @@ export default function App() {
                           </button>
                         </div>
 
+                        {/* Text Alignment */}
+                        <div className="grid grid-cols-3 gap-1.5">
+                          {(
+                            [
+                              { id: 'left', label: 'Căn Trái' },
+                              { id: 'center', label: 'Căn Giữa' },
+                              { id: 'right', label: 'Căn Phải' },
+                            ] as const
+                          ).map((al) => (
+                            <button
+                              key={al.id}
+                              type="button"
+                              onClick={() => updateSelectedClipProp('textAlign', al.id)}
+                              className={`py-1 rounded border text-[10.5px] font-medium cursor-pointer ${
+                                (currentClip.textAlign || 'center') === al.id
+                                  ? 'bg-[#00CAE0]/20 border-[#00CAE0] text-[#00CAE0]'
+                                  : 'bg-[#222228] border-[#30303A] text-[#A1A1AA]'
+                              }`}
+                            >
+                              {al.label}
+                            </button>
+                          ))}
+                        </div>
+
                         <div className="flex items-center justify-between gap-1.5">
                           <span className="text-[#A1A1AA] w-16 shrink-0">Cỡ chữ</span>
                           <input
                             type="range"
                             min={14}
-                            max={96}
+                            max={120}
                             value={currentClip.fontSize ?? 28}
                             onChange={(e) =>
                               updateSelectedClipProp('fontSize', Number(e.target.value))
@@ -15638,7 +16025,7 @@ export default function App() {
                           <NumericBoxWithSteppers
                             value={currentClip.fontSize ?? 28}
                             min={14}
-                            max={96}
+                            max={120}
                             step={1}
                             widthClass="w-16"
                             ariaLabel="Cỡ chữ"
@@ -15646,29 +16033,198 @@ export default function App() {
                           />
                         </div>
 
-                        <div className="grid grid-cols-2 gap-2">
-                          <label className="flex items-center justify-between p-1.5 bg-[#222228] rounded">
-                            <span className="text-[#A1A1AA]">Màu chữ:</span>
+                        <div className="flex items-center justify-between gap-1.5">
+                          <span className="text-[#A1A1AA] w-16 shrink-0">Độ mờ</span>
+                          <input
+                            type="range"
+                            min={5}
+                            max={100}
+                            value={currentClip.opacity ?? 100}
+                            onChange={(e) =>
+                              updateSelectedClipProp('opacity', Number(e.target.value))
+                            }
+                            className="flex-1 min-w-0 accent-[#00CAE0] h-1"
+                          />
+                          <NumericBoxWithSteppers
+                            value={currentClip.opacity ?? 100}
+                            min={5}
+                            max={100}
+                            step={5}
+                            unit="%"
+                            widthClass="w-16"
+                            ariaLabel="Độ mờ chữ"
+                            onChange={(val) => updateSelectedClipProp('opacity', val)}
+                          />
+                        </div>
+
+                        {/* Text Color Quick Swatches + Picker */}
+                        <div className="flex items-center justify-between gap-1.5">
+                          <span className="text-[#A1A1AA] shrink-0">Màu chữ:</span>
+                          <div className="flex items-center gap-1 flex-wrap justify-end">
+                            {TEXT_COLOR_SWATCHES.slice(0, 7).map((hex) => (
+                              <button
+                                key={hex}
+                                type="button"
+                                aria-label={`Màu chữ ${hex}`}
+                                onClick={() => updateSelectedClipProp('textColor', hex)}
+                                style={{ backgroundColor: hex }}
+                                className={`w-4 h-4 rounded-full border cursor-pointer ${
+                                  (currentClip.textColor || '#FFFFFF').toUpperCase() === hex
+                                    ? 'border-[#00CAE0] ring-2 ring-[#00CAE0]/40'
+                                    : 'border-white/25'
+                                }`}
+                              />
+                            ))}
                             <input
                               type="color"
-                              value={currentClip.textColor || '#FFFFFF'}
+                              aria-label="Màu chữ tùy chỉnh"
+                              value={/^#[0-9a-fA-F]{6}$/.test(currentClip.textColor || '') ? currentClip.textColor : '#FFFFFF'}
                               onChange={(e) =>
-                                updateSelectedClipProp('textColor', e.target.value)
+                                updateSelectedClipProp('textColor', e.target.value.toUpperCase())
                               }
-                              className="w-7 h-5 bg-transparent cursor-pointer"
+                              className="w-6 h-5 bg-transparent cursor-pointer"
                             />
-                          </label>
-                          <label className="flex items-center justify-between p-1.5 bg-[#222228] rounded">
-                            <span className="text-[#A1A1AA]">Viền chữ:</span>
+                          </div>
+                        </div>
+
+                        {/* Outline Color + Thickness */}
+                        <div className="p-2 rounded bg-[#181920] border border-[#2C2D38] space-y-1.5">
+                          <div className="flex items-center justify-between">
+                            <span className="text-[#D4D4D8] font-medium">Viền chữ (Outline)</span>
+                            <div className="flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const isOff = (currentClip.textStrokeWidth ?? 3) === 0;
+                                  updateSelectedClipProp('textStrokeWidth', isOff ? 3 : 0);
+                                  if (isOff && (!currentClip.textStrokeColor || currentClip.textStrokeColor === 'transparent')) {
+                                    updateSelectedClipProp('textStrokeColor', '#000000');
+                                  }
+                                }}
+                                className={`px-1.5 py-0.5 rounded text-[9.5px] cursor-pointer ${
+                                  (currentClip.textStrokeWidth ?? 3) === 0
+                                    ? 'bg-rose-500/20 text-rose-300'
+                                    : 'bg-[#00CAE0]/20 text-[#00CAE0]'
+                                }`}
+                              >
+                                {(currentClip.textStrokeWidth ?? 3) === 0 ? 'Đang tắt' : 'Đang bật'}
+                              </button>
+                              <input
+                                type="color"
+                                aria-label="Màu viền chữ"
+                                value={/^#[0-9a-fA-F]{6}$/.test(currentClip.textStrokeColor || '') ? currentClip.textStrokeColor : '#000000'}
+                                onChange={(e) => {
+                                  updateSelectedClipProp('textStrokeColor', e.target.value.toUpperCase());
+                                  if ((currentClip.textStrokeWidth ?? 0) === 0) {
+                                    updateSelectedClipProp('textStrokeWidth', 3);
+                                  }
+                                }}
+                                className="w-6 h-5 bg-transparent cursor-pointer"
+                              />
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-1.5">
+                            <span className="text-[#A1A1AA] w-16 shrink-0">Độ dày</span>
                             <input
-                              type="color"
-                              value={currentClip.textStrokeColor || '#000000'}
+                              type="range"
+                              min={0}
+                              max={16}
+                              step={0.5}
+                              value={currentClip.textStrokeWidth ?? 3}
                               onChange={(e) =>
-                                updateSelectedClipProp('textStrokeColor', e.target.value)
+                                updateSelectedClipProp('textStrokeWidth', Number(e.target.value))
                               }
-                              className="w-7 h-5 bg-transparent cursor-pointer"
+                              className="flex-1 min-w-0 accent-[#00CAE0] h-1"
                             />
-                          </label>
+                            <span className="text-[10px] font-mono w-10 text-right text-[#00CAE0]">
+                              {currentClip.textStrokeWidth ?? 3}px
+                            </span>
+                          </div>
+                        </div>
+
+                        {/* Text Background Box & Opacity + Shadow Blur */}
+                        <div className="p-2 rounded bg-[#181920] border border-[#2C2D38] space-y-1.5">
+                          <div className="flex items-center justify-between">
+                            <span className="text-[#D4D4D8] font-medium">Nền chữ &amp; Đổ bóng</span>
+                            <div className="flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  updateSelectedClipProp(
+                                    'textBgColor',
+                                    currentClip.textBgColor && currentClip.textBgColor !== 'transparent'
+                                      ? ''
+                                      : '#0F172A'
+                                  )
+                                }
+                                className={`px-1.5 py-0.5 rounded text-[9.5px] cursor-pointer ${
+                                  !currentClip.textBgColor || currentClip.textBgColor === 'transparent'
+                                    ? 'bg-[#252834] text-[#94A3B8]'
+                                    : 'bg-[#00CAE0]/20 text-[#00CAE0]'
+                                }`}
+                              >
+                                {!currentClip.textBgColor || currentClip.textBgColor === 'transparent' ? 'Không nền' : 'Có nền'}
+                              </button>
+                              <input
+                                type="color"
+                                aria-label="Màu nền chữ"
+                                value={/^#[0-9a-fA-F]{6}$/.test(currentClip.textBgColor || '') ? currentClip.textBgColor : '#0F172A'}
+                                onChange={(e) => updateSelectedClipProp('textBgColor', e.target.value.toUpperCase())}
+                                className="w-6 h-5 bg-transparent cursor-pointer"
+                                title="Màu nền chữ"
+                              />
+                              <input
+                                type="color"
+                                aria-label="Màu đổ bóng chữ"
+                                value={/^#[0-9a-fA-F]{6}$/.test(currentClip.textShadowColor || '') ? currentClip.textShadowColor : '#000000'}
+                                onChange={(e) => {
+                                  updateSelectedClipProp('textShadow', true);
+                                  updateSelectedClipProp('textShadowColor', e.target.value.toUpperCase());
+                                }}
+                                className="w-6 h-5 bg-transparent cursor-pointer"
+                                title="Màu bóng (Shadow)"
+                              />
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-1.5">
+                            <span className="text-[#A1A1AA] w-16 shrink-0">Độ mờ nền</span>
+                            <input
+                              type="range"
+                              min={0}
+                              max={100}
+                              step={5}
+                              value={currentClip.textBgOpacity ?? 85}
+                              onChange={(e) => {
+                                updateSelectedClipProp('textBgOpacity', Number(e.target.value));
+                                if (!currentClip.textBgColor || currentClip.textBgColor === 'transparent') {
+                                  updateSelectedClipProp('textBgColor', '#0F172A');
+                                }
+                              }}
+                              className="flex-1 min-w-0 accent-[#00CAE0] h-1"
+                            />
+                            <span className="text-[10px] font-mono w-10 text-right text-[#00CAE0]">
+                              {currentClip.textBgOpacity ?? 85}%
+                            </span>
+                          </div>
+                          {currentClip.textShadow !== false && (
+                            <div className="flex items-center gap-1.5">
+                              <span className="text-[#A1A1AA] w-16 shrink-0">Độ nhòe bóng</span>
+                              <input
+                                type="range"
+                                min={0}
+                                max={24}
+                                step={1}
+                                value={currentClip.textShadowBlur ?? 7}
+                                onChange={(e) =>
+                                  updateSelectedClipProp('textShadowBlur', Number(e.target.value))
+                                }
+                                className="flex-1 min-w-0 accent-[#00CAE0] h-1"
+                              />
+                              <span className="text-[10px] font-mono w-10 text-right text-[#00CAE0]">
+                                {currentClip.textShadowBlur ?? 7}px
+                              </span>
+                            </div>
+                          )}
                         </div>
 
                         <div className="flex items-center justify-between gap-1.5">
@@ -15769,11 +16325,17 @@ export default function App() {
                                       textBold: currentClip.textBold,
                                       textItalic: currentClip.textItalic,
                                       textUnderline: currentClip.textUnderline,
+                                      textAlign: currentClip.textAlign,
                                       textShadow: currentClip.textShadow,
+                                      textShadowColor: currentClip.textShadowColor,
+                                      textShadowBlur: currentClip.textShadowBlur,
                                       fontSize: currentClip.fontSize,
+                                      opacity: currentClip.opacity,
                                       textColor: currentClip.textColor,
                                       textStrokeColor: currentClip.textStrokeColor,
+                                      textStrokeWidth: currentClip.textStrokeWidth,
                                       textBgColor: currentClip.textBgColor,
+                                      textBgOpacity: currentClip.textBgOpacity,
                                       letterSpacing: currentClip.letterSpacing,
                                       lineHeight: currentClip.lineHeight,
                                     }
@@ -15813,47 +16375,108 @@ export default function App() {
                     )}
 
                     {textSubTab === 'bubble' && (
-                      <div className="space-y-2.5">
-                        <div className="font-semibold text-white">Khung nền Bong bóng (Text Bubble)</div>
-                        <div className="grid grid-cols-2 gap-1.5">
-                          {TEXT_BUBBLE_PRESETS.map((b) => (
-                            <button
-                              key={b.id}
-                              type="button"
-                              onClick={() => {
-                                commitClips((prev) =>
-                                  prev.map((c) =>
-                                    c.id === currentClip.id
-                                      ? {
-                                          ...c,
-                                          textBgColor: b.textBgColor,
-                                          textColor: b.textColor,
-                                          textStrokeColor: b.textStrokeColor,
-                                          textStrokeWidth: b.textStrokeWidth,
-                                        }
-                                      : c
-                                  )
-                                );
-                              }}
-                              className={`p-2 rounded border text-left cursor-pointer flex items-center justify-between gap-1 ${
-                                (currentClip.textBgColor || '') === b.textBgColor
-                                  ? 'bg-[#00CAE0]/15 border-[#00CAE0] text-[#00CAE0] font-semibold'
-                                  : 'bg-[#222228] border-[#30303A] text-[#D4D4D8]'
-                              }`}
-                            >
-                              <span className="truncate">{b.labelVi}</span>
-                              <span
-                                style={{
-                                  backgroundColor: b.textBgColor || '#18181B',
-                                  color: b.textColor,
-                                  borderColor: b.previewBorder,
+                      <div className="space-y-3">
+                        <div className="space-y-1.5">
+                          <div className="font-semibold text-white">Kiểu chữ nhanh (Màu &amp; Viền sẵn Aa)</div>
+                          <div className="grid grid-cols-4 gap-1.5">
+                            {TEXT_QUICK_STYLE_PRESETS.map((st) => {
+                              const hasOutline = st.textStrokeWidth > 0 && st.textStrokeColor !== 'transparent';
+                              return (
+                                <button
+                                  key={st.id}
+                                  type="button"
+                                  data-keep-dark="true"
+                                  title={st.labelVi}
+                                  onClick={() => {
+                                    commitClips((prev) =>
+                                      prev.map((c) =>
+                                        c.id === currentClip.id
+                                          ? {
+                                              ...c,
+                                              textColor: st.textColor,
+                                              textStrokeColor: st.textStrokeColor,
+                                              textStrokeWidth: st.textStrokeWidth,
+                                              textShadow: st.textShadow,
+                                              textShadowColor: st.textShadowColor,
+                                              textBgColor: st.textBgColor,
+                                              textBgOpacity: st.textBgOpacity,
+                                              textBold: st.textBold,
+                                            }
+                                          : c
+                                      )
+                                    );
+                                  }}
+                                  className="py-1.5 px-1 rounded border border-[#2C2F3D] hover:border-[#00CAE0] bg-[#121319] flex items-center justify-center cursor-pointer"
+                                >
+                                  <span
+                                    style={{
+                                      color: st.textColor,
+                                      backgroundColor: st.textBgColor || 'transparent',
+                                      fontWeight: st.textBold === false ? 500 : 800,
+                                      WebkitTextStroke: hasOutline
+                                        ? `${Math.max(1, Math.min(2, st.textStrokeWidth * 0.45))}px ${st.textStrokeColor}`
+                                        : undefined,
+                                      paintOrder: 'stroke fill',
+                                      textShadow: st.textShadow ? `0 1px 4px ${st.textShadowColor}` : undefined,
+                                    }}
+                                    className="text-[13px] leading-none px-1.5 py-0.5 rounded"
+                                  >
+                                    Aa
+                                  </span>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+
+                        <div className="space-y-1.5 pt-2 border-t border-[#2B2B30]">
+                          <div className="font-semibold text-white">Khung nền Bong bóng (Text Bubble)</div>
+                          <div className="grid grid-cols-2 gap-1.5">
+                            {TEXT_BUBBLE_PRESETS.map((b) => (
+                              <button
+                                key={b.id}
+                                type="button"
+                                onClick={() => {
+                                  commitClips((prev) =>
+                                    prev.map((c) =>
+                                      c.id === currentClip.id
+                                        ? {
+                                            ...c,
+                                            textBgColor: b.textBgColor,
+                                            textBgOpacity: 100,
+                                            textColor: b.textColor,
+                                            textStrokeColor: b.textStrokeColor,
+                                            textStrokeWidth: b.textStrokeWidth,
+                                          }
+                                        : c
+                                    )
+                                  );
                                 }}
-                                className="px-1.5 py-0.5 rounded text-[10px] font-bold border shrink-0"
+                                className={`p-2 rounded border text-left cursor-pointer flex items-center justify-between gap-1 ${
+                                  (currentClip.textBgColor || '') === b.textBgColor
+                                    ? 'bg-[#00CAE0]/15 border-[#00CAE0] text-[#00CAE0] font-semibold'
+                                    : 'bg-[#222228] border-[#30303A] text-[#D4D4D8]'
+                                }`}
                               >
-                                Aa
-                              </span>
-                            </button>
-                          ))}
+                                <span className="truncate">{b.labelVi}</span>
+                                <span
+                                  style={{
+                                    backgroundColor: b.textBgColor || '#18181B',
+                                    color: b.textColor,
+                                    borderColor: b.previewBorder,
+                                    WebkitTextStroke:
+                                      b.textStrokeWidth > 0 && b.textStrokeColor !== 'transparent'
+                                        ? `1px ${b.textStrokeColor}`
+                                        : undefined,
+                                    paintOrder: 'stroke fill',
+                                  }}
+                                  className="px-1.5 py-0.5 rounded text-[10px] font-bold border shrink-0"
+                                >
+                                  Aa
+                                </span>
+                              </button>
+                            ))}
+                          </div>
                         </div>
                       </div>
                     )}

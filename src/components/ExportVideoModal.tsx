@@ -11,6 +11,7 @@ import {
   ensureStudioFontsLoaded,
   formatCanvasFontDeclaration,
   needsCanvasFauxItalic,
+  resolveColorWithAlpha,
 } from '../utils/textStylePresets';
 import { isStaticBrowserDeployment } from '../utils/projectDatabase';
 import {
@@ -1970,15 +1971,17 @@ async function renderOverlayClipToSpriteData(
   if (letterSpacingPx !== 0 && 'letterSpacing' in ctx) {
     (ctx as unknown as { letterSpacing: string }).letterSpacing = `${letterSpacingPx}px`;
   }
-  ctx.textAlign = 'center';
+  const resolvedAlign: 'left' | 'center' | 'right' = itemClip.textAlign || 'center';
+  ctx.textAlign = resolvedAlign;
   ctx.textBaseline = 'middle';
 
-  if (itemClip.textBgColor && itemClip.textBgColor !== 'transparent') {
+  const resolvedTextBg = resolveColorWithAlpha(itemClip.textBgColor, itemClip.textBgOpacity);
+  if (resolvedTextBg !== 'transparent') {
     const bgPadX = Math.round(14 * dpiScale);
     const bgPadY = Math.round(8 * dpiScale);
     const bgW = maxLineW + bgPadX * 2;
     const bgH = totalTextH + bgPadY * 2;
-    ctx.fillStyle = itemClip.textBgColor;
+    ctx.fillStyle = resolvedTextBg;
     ctx.beginPath();
     ctx.roundRect(
       -bgW / 2,
@@ -2005,7 +2008,7 @@ async function renderOverlayClipToSpriteData(
 
   if (itemClip.textShadow !== false) {
     ctx.shadowColor = itemClip.textShadowColor || 'rgba(0, 0, 0, 0.85)';
-    ctx.shadowBlur = Math.max(4, effectiveFontSize * 0.22);
+    ctx.shadowBlur = Math.max(2, itemClip.textShadowBlur !== undefined ? itemClip.textShadowBlur * dpiScale : effectiveFontSize * 0.22);
     ctx.shadowOffsetX = Math.max(1, effectiveFontSize * 0.05);
     ctx.shadowOffsetY = Math.max(2, effectiveFontSize * 0.08);
   }
@@ -2034,14 +2037,26 @@ async function renderOverlayClipToSpriteData(
     });
     ctx.restore();
   } else {
+    const drawX =
+      resolvedAlign === 'left'
+        ? -maxLineW / 2
+        : resolvedAlign === 'right'
+        ? maxLineW / 2
+        : 0;
     activeLines.forEach((l, idx) => {
       const lineY = startY + idx * lineHeight;
-      if (hasStroke) ctx.strokeText(l, 0, lineY);
-      ctx.fillText(l, 0, lineY);
+      if (hasStroke) ctx.strokeText(l, drawX, lineY);
+      ctx.fillText(l, drawX, lineY);
       if (itemClip.textUnderline) {
         const lw = ctx.measureText(l).width;
         const ulY = lineY + Math.max(2, effectiveFontSize * 0.45);
-        ctx.fillRect(-lw / 2, ulY, lw, Math.max(1.5, effectiveFontSize * 0.08));
+        const ulStartX =
+          resolvedAlign === 'left'
+            ? drawX
+            : resolvedAlign === 'right'
+            ? drawX - lw
+            : -lw / 2;
+        ctx.fillRect(ulStartX, ulY, lw, Math.max(1.5, effectiveFontSize * 0.08));
       }
     });
   }

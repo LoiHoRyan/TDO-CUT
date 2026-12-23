@@ -95,14 +95,17 @@ Source: https://huggingface.co/docs/transformers.js
 - @vercel/analytics & @vercel/speed-insights — License: MIT / Apache-2.0
 
 -------------------------------------------------------------------------------
-13. Bundled Media, Flag, Emoji & Sound Effect Asset Packs
+13. Bundled Media, Flag, Emoji, Color LUT & Sound Effect Asset Packs
 -------------------------------------------------------------------------------
-- OpenMoji Emoji & Sticker PNG Assets (public/assets/emojis/)
+- OpenMoji Emoji & Sticker Vector SVG Assets (public/assets/emojis/)
   License: CC BY-SA 4.0 (Creative Commons Attribution-ShareAlike 4.0)
   Source: https://github.com/hfg-gmuend/openmoji
-- World Country Flags (public/assets/flags/)
-  License: MIT License (yammadev/flag-icons; UN flag sourced from OpenMoji CC BY-SA 4.0)
-  Source: https://github.com/yammadev/flag-icons
+- World Country Flags Vector SVG Assets (public/assets/flags/)
+  License: MIT License (lipis/flag-icons)
+  Source: https://github.com/lipis/flag-icons
+- Film Emulation 3D LUT .cube Assets (public/assets/luts/)
+  License: MIT License (YahiaAngelo/Film-Luts / G'MIC Film Emulation)
+  Source: https://github.com/YahiaAngelo/Film-Luts
 - Wyzowl SFX Kit & Kenney UI/Interface Audio (public/assets/sfx/)
   License: CC0 1.0 Universal (Public Domain Dedication)
   Sources: https://github.com/wyzowl/sfx-kit | https://kenney.nl/assets

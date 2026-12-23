@@ -173,7 +173,7 @@ export const LegalPagesView: React.FC<LegalPagesViewProps> = ({
                     Terms of Service
                   </h1>
                   <p className={`text-xs ${mutedCls}`}>
-                    Last updated: December 2026 · Version 1.0.0 · Applies to TDOCUT Web &amp; Windows Desktop
+                    Last updated: December 2026 · Version 1.0.0 · Applies to TDOCUT Web App &amp; Windows Desktop
                   </p>
                 </div>
 
@@ -244,7 +244,7 @@ export const LegalPagesView: React.FC<LegalPagesViewProps> = ({
                     Điều khoản Dịch vụ (Terms of Service)
                   </h1>
                   <p className={`text-xs ${mutedCls}`}>
-                    Cập nhật lần cuối: Tháng 12/2026 · Phiên bản 1.0.0 · Áp dụng cho TDOCUT Web &amp; Windows Desktop
+                    Cập nhật lần cuối: Tháng 12/2026 · Phiên bản 1.0.0 · Áp dụng cho TDOCUT Web App &amp; Windows Desktop
                   </p>
                 </div>
 
@@ -318,7 +318,7 @@ export const LegalPagesView: React.FC<LegalPagesViewProps> = ({
                     Privacy Policy
                   </h1>
                   <p className={`text-xs ${mutedCls}`}>
-                    Last updated: December 2026 · Data protection across Web &amp; Windows Desktop
+                    Last updated: December 2026 · Data protection across Web App &amp; Windows Desktop
                   </p>
                 </div>
 
@@ -374,7 +374,7 @@ export const LegalPagesView: React.FC<LegalPagesViewProps> = ({
                     Chính sách Bảo mật (Privacy Policy)
                   </h1>
                   <p className={`text-xs ${mutedCls}`}>
-                    Cập nhật lần cuối: Tháng 12/2026 · Áp dụng cho Web &amp; Windows Desktop
+                    Cập nhật lần cuối: Tháng 12/2026 · Áp dụng cho Web App &amp; Windows Desktop
                   </p>
                 </div>
 

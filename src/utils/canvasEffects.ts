@@ -504,11 +504,20 @@ export interface TransitionFrameState {
   inOffsetY: number;
   inScale: number;
   inRotDeg: number;
-  clipMode: 'none' | 'wipe_split' | 'iris_circle' | 'blinds_venetian' | 'clock_sweep';
+  clipMode:
+    | 'none'
+    | 'wipe_split'
+    | 'split_horizontal'
+    | 'curtain_open'
+    | 'diagonal_wipe'
+    | 'diamond_wipe'
+    | 'iris_circle'
+    | 'blinds_venetian'
+    | 'clock_sweep';
 }
 
 /**
- * Unified Dual-Clip Transition state calculator covering all 21+ transitions.
+ * Unified Dual-Clip Transition state calculator covering all 36+ studio transitions.
  */
 export function computeTransitionFrameState(
   tType: TransitionPresetType | string,
@@ -534,10 +543,21 @@ export function computeTransitionFrameState(
 
   if (tType === 'overlay' || tType === 'cross_dissolve') {
     state.inAlpha = p;
+  } else if (tType === 'mix_blur' || tType === 'bokeh_fade') {
+    state.inAlpha = p;
+    state.outScale = 1 + (1 - p) * 0.04;
+    state.inScale = 1.06 - p * 0.06;
   } else if (tType === 'black_fade') {
     state.outAlpha = p < 0.5 ? Math.max(0, 1 - p * 2) : 0;
     state.inAlpha = p < 0.5 ? 0 : Math.min(1, (p - 0.5) * 2);
-  } else if (tType === 'white_flash' || tType === 'light_flash' || tType === 'light_leak' || tType === 'film_burn') {
+  } else if (
+    tType === 'white_flash' ||
+    tType === 'light_flash' ||
+    tType === 'flash_cut' ||
+    tType === 'light_leak' ||
+    tType === 'film_burn' ||
+    tType === 'flare_wipe'
+  ) {
     state.inAlpha = hasOutgoing ? Math.min(1, p * 1.15) : p;
   } else if (tType === 'slide' || tType === 'slide_left') {
     state.outOffsetX = -p * w;
@@ -548,15 +568,22 @@ export function computeTransitionFrameState(
   } else if (tType === 'push_up') {
     state.outOffsetY = -p * h;
     state.inOffsetY = (1 - p) * h * (hasOutgoing ? 1.0 : 0.55);
+  } else if (tType === 'push_down') {
+    state.outOffsetY = p * h;
+    state.inOffsetY = -(1 - p) * h * (hasOutgoing ? 1.0 : 0.55);
   } else if (tType === 'whip_pan') {
     state.outOffsetX = -p * w;
     state.inOffsetX = (1 - p) * w * 0.85;
     state.inScale = 1.08;
-  } else if (tType === 'camera' || tType === 'zoom_in' || tType === 'heartbeat_zoom') {
+  } else if (tType === 'whip_pan_up') {
+    state.outOffsetY = -p * h;
+    state.inOffsetY = (1 - p) * h * 0.85;
+    state.inScale = 1.08;
+  } else if (tType === 'camera' || tType === 'zoom_in' || tType === 'zoom_blur' || tType === 'heartbeat_zoom') {
     const beatBump = tType === 'heartbeat_zoom' ? Math.sin(p * Math.PI * 3) * 0.14 : 0;
     state.outScale = 1 + p * 0.35 + beatBump;
     state.outAlpha = Math.max(0, 1 - p * 0.45);
-    state.inScale = 1.48 - p * 0.48 + beatBump;
+    state.inScale = (tType === 'zoom_blur' ? 1.62 : 1.48) - p * (tType === 'zoom_blur' ? 0.62 : 0.48) + beatBump;
     if (hasOutgoing) state.inAlpha = p;
   } else if (tType === 'pull_out') {
     state.outScale = Math.max(0.5, 1 - p * 0.35);
@@ -576,11 +603,19 @@ export function computeTransitionFrameState(
       state.inScale = 0.65 + p * 0.35;
       state.inAlpha = Math.min(1, p * 1.2);
     }
-  } else if (tType === 'glitch' || tType === 'glitch_transition' || tType === 'rgb_split') {
+  } else if (tType === 'glitch' || tType === 'glitch_transition' || tType === 'rgb_split' || tType === 'crt_static') {
     state.inOffsetX = Math.sin((playheadSec + 0.15) * 95) * (w * 0.05) * (1 - p);
     if (hasOutgoing) state.inAlpha = Math.min(1, 0.35 + p * 0.65);
   } else if (tType === 'wipe_split') {
     state.clipMode = 'wipe_split';
+  } else if (tType === 'split_horizontal') {
+    state.clipMode = 'split_horizontal';
+  } else if (tType === 'curtain_open') {
+    state.clipMode = 'curtain_open';
+  } else if (tType === 'diagonal_wipe') {
+    state.clipMode = 'diagonal_wipe';
+  } else if (tType === 'diamond_wipe') {
+    state.clipMode = 'diamond_wipe';
   } else if (tType === 'iris_circle') {
     state.clipMode = 'iris_circle';
   } else if (tType === 'blinds_venetian') {
@@ -599,7 +634,7 @@ export function computeTransitionFrameState(
 }
 
 /**
- * Apply incoming clip clipping path for wipe/iris/blinds transitions.
+ * Apply incoming clip clipping path for wipe/iris/blinds/diamond/diagonal transitions.
  */
 export function applyTransitionClipPath(
   ctx: CanvasRenderingContext2D,
@@ -613,6 +648,26 @@ export function applyTransitionClipPath(
   if (clipMode === 'wipe_split') {
     const wipeW = Math.max(8, w * transProgress);
     ctx.rect((w - wipeW) / 2, 0, wipeW, h);
+  } else if (clipMode === 'split_horizontal') {
+    const wipeH = Math.max(8, h * transProgress);
+    ctx.rect(0, (h - wipeH) / 2, w, wipeH);
+  } else if (clipMode === 'curtain_open') {
+    const marginX = (w / 2) * (1 - transProgress);
+    ctx.rect(marginX, 0, Math.max(4, w - marginX * 2), h);
+  } else if (clipMode === 'diagonal_wipe') {
+    const d = (w + h) * transProgress;
+    ctx.moveTo(0, 0);
+    ctx.lineTo(d, 0);
+    ctx.lineTo(0, d);
+    ctx.closePath();
+  } else if (clipMode === 'diamond_wipe') {
+    const rx = (w * 0.75) * transProgress;
+    const ry = (h * 0.75) * transProgress;
+    ctx.moveTo(w / 2, h / 2 - ry);
+    ctx.lineTo(w / 2 + rx, h / 2);
+    ctx.lineTo(w / 2, h / 2 + ry);
+    ctx.lineTo(w / 2 - rx, h / 2);
+    ctx.closePath();
   } else if (clipMode === 'iris_circle') {
     const r = Math.max(12, Math.hypot(w / 2, h / 2) * transProgress);
     ctx.arc(w / 2, h / 2, r, 0, Math.PI * 2);
@@ -637,7 +692,7 @@ export function applyTransitionClipPath(
 }
 
 /**
- * Render foreground transition overlay accents (flash, film burn, light leak, page curl, shatter lines, etc.).
+ * Render foreground transition overlay accents (flash, film burn, light leak, bokeh, crt, flare, shatter lines, etc.).
  */
 export function renderTransitionOverlayAccent(
   ctx: CanvasRenderingContext2D,
@@ -651,9 +706,29 @@ export function renderTransitionOverlayAccent(
   if (tType === 'black_fade') {
     ctx.fillStyle = `rgba(0, 0, 0, ${(rem * 0.92).toFixed(2)})`;
     ctx.fillRect(0, 0, w, h);
-  } else if (tType === 'white_flash' || tType === 'light_flash') {
-    ctx.fillStyle = `rgba(255, 255, 255, ${(rem * 0.88).toFixed(2)})`;
+  } else if (tType === 'white_flash' || tType === 'light_flash' || tType === 'flash_cut') {
+    const bell = Math.sin(transProgress * Math.PI);
+    ctx.fillStyle = `rgba(255, 255, 255, ${(Math.max(rem * 0.72, bell * 0.92)).toFixed(2)})`;
     ctx.fillRect(0, 0, w, h);
+  } else if (tType === 'bokeh_fade') {
+    const bell = Math.sin(transProgress * Math.PI);
+    if (bell > 0.05) {
+      ctx.save();
+      ctx.globalCompositeOperation = 'screen';
+      const spots = [
+        [0.24, 0.3, 0.14, 'rgba(253,224,71,0.35)'],
+        [0.72, 0.38, 0.18, 'rgba(56,189,248,0.32)'],
+        [0.48, 0.68, 0.16, 'rgba(244,114,182,0.28)'],
+      ] as const;
+      for (const [sx, sy, sr, col] of spots) {
+        const g = ctx.createRadialGradient(w * sx, h * sy, 0, w * sx, h * sy, w * sr * (0.6 + bell * 0.5));
+        g.addColorStop(0, col);
+        g.addColorStop(1, 'rgba(0,0,0,0)');
+        ctx.fillStyle = g;
+        ctx.fillRect(0, 0, w, h);
+      }
+      ctx.restore();
+    }
   } else if (tType === 'film_burn' || tType === 'light_leak') {
     const burnGrad = ctx.createLinearGradient(0, 0, w, h);
     burnGrad.addColorStop(0, `rgba(239, 68, 68, ${(rem * 0.78).toFixed(2)})`);
@@ -664,16 +739,37 @@ export function renderTransitionOverlayAccent(
     ctx.fillStyle = burnGrad;
     ctx.fillRect(0, 0, w, h);
     ctx.restore();
-  } else if (tType === 'whip_pan') {
+  } else if (tType === 'flare_wipe') {
+    const fx = w * transProgress;
+    const grad = ctx.createLinearGradient(fx - w * 0.2, 0, fx + w * 0.2, 0);
+    grad.addColorStop(0, 'rgba(0, 202, 224, 0)');
+    grad.addColorStop(0.5, `rgba(56, 189, 248, ${(Math.sin(transProgress * Math.PI) * 0.85).toFixed(2)})`);
+    grad.addColorStop(1, 'rgba(0, 202, 224, 0)');
+    ctx.save();
+    ctx.globalCompositeOperation = 'screen';
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, w, h);
+    ctx.restore();
+  } else if (tType === 'whip_pan' || tType === 'whip_pan_up') {
     ctx.fillStyle = `rgba(0, 229, 204, ${(rem * 0.35).toFixed(2)})`;
     for (let i = 0; i < 6; i++) {
-      ctx.fillRect(0, (h / 6) * i + 8 * dpiScale, w * rem, 6 * dpiScale);
+      if (tType === 'whip_pan_up') {
+        ctx.fillRect((w / 6) * i + 8 * dpiScale, 0, 6 * dpiScale, h * rem);
+      } else {
+        ctx.fillRect(0, (h / 6) * i + 8 * dpiScale, w * rem, 6 * dpiScale);
+      }
     }
-  } else if (tType === 'glitch' || tType === 'glitch_transition' || tType === 'rgb_split') {
+  } else if (tType === 'glitch' || tType === 'glitch_transition' || tType === 'rgb_split' || tType === 'crt_static') {
     ctx.fillStyle = `rgba(255, 0, 85, ${(rem * 0.32).toFixed(2)})`;
     ctx.fillRect(0, h * 0.2, w, h * 0.18);
     ctx.fillStyle = `rgba(0, 229, 204, ${(rem * 0.32).toFixed(2)})`;
     ctx.fillRect(0, h * 0.58, w, h * 0.18);
+    if (tType === 'crt_static') {
+      ctx.fillStyle = `rgba(255,255,255,${(rem * 0.2).toFixed(2)})`;
+      for (let y = 0; y < h; y += Math.max(4, Math.round(6 * dpiScale))) {
+        ctx.fillRect(0, y, w, Math.max(1, dpiScale));
+      }
+    }
   } else if (tType === 'page_curl') {
     const curlW = w * 0.22 * rem;
     const grad = ctx.createLinearGradient(w - curlW * 2, h - curlW * 2, w, h);

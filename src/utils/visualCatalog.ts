@@ -74,7 +74,7 @@ export interface TransitionCatalogEntry {
   id: TransitionType | string;
   uid: string;
   label: string;
-  cat: 'all' | 'camera' | 'mg' | 'glitch';
+  cat: 'all' | 'basic' | 'camera' | 'mg' | 'glitch';
   dur: number;
   icon: string;
   swatch: string;
@@ -82,75 +82,110 @@ export interface TransitionCatalogEntry {
 
 export const TRANSITION_CATALOG: TransitionCatalogEntry[] = [
   { id: 'none', uid: 'tr-none', label: 'Không chuyển tiếp', cat: 'all', dur: 0.5, icon: '⊘', swatch: 'linear-gradient(135deg, #181920 0%, #252834 100%)' },
+  // Basic & Dissolves
+  { id: 'cross_dissolve', uid: 'tr-cross-dissolve', label: 'Hòa tan (Dissolve)', cat: 'basic', dur: 0.7, icon: '⋈', swatch: 'linear-gradient(135deg, #14532D 0%, #16A34A 50%, #4ADE80 100%)' },
+  { id: 'black_fade', uid: 'tr-black-fade', label: 'Chuyển đen (Dip Black)', cat: 'basic', dur: 0.8, icon: '◐', swatch: 'linear-gradient(135deg, #09090B 0%, #18181B 50%, #27272A 100%)' },
+  { id: 'white_flash', uid: 'tr-white-flash', label: 'Chuyển trắng (Dip White)', cat: 'basic', dur: 0.5, icon: '◑', swatch: 'linear-gradient(135deg, #52525B 0%, #A1A1AA 50%, #E4E4E7 100%)' },
+  { id: 'mix_blur', uid: 'tr-mix-blur', label: 'Hòa tan Mờ (Blur Mix)', cat: 'basic', dur: 0.6, icon: '◈', swatch: 'linear-gradient(135deg, #1E293B 0%, #38BDF8 100%)' },
+  { id: 'bokeh_fade', uid: 'tr-bokeh-fade', label: 'Ánh sáng Bokeh Mờ', cat: 'basic', dur: 0.7, icon: '✦', swatch: 'linear-gradient(135deg, #78350F 0%, #F59E0B 100%)' },
+  { id: 'flash_cut', uid: 'tr-flash-cut', label: 'Chớp cắt Nhanh (Strobe)', cat: 'basic', dur: 0.35, icon: '⚡', swatch: 'linear-gradient(135deg, #334155 0%, #F8FAFC 100%)' },
   // Camera & Zoom
-  { id: 'zoom_in', uid: 'tr-zoom-in', label: 'Kéo gần (Zoom In)', cat: 'camera', dur: 0.6, icon: '🔍', swatch: 'linear-gradient(135deg, #1E1B4B 0%, #4338CA 50%, #6366F1 100%)' },
-  { id: 'pull_out', uid: 'tr-pull-out', label: 'Thu xa (Pull Out)', cat: 'camera', dur: 0.5, icon: '🔎', swatch: 'linear-gradient(135deg, #1F2937 0%, #374151 50%, #60A5FA 100%)' },
-  { id: 'spin', uid: 'tr-spin', label: 'Xoay vòng 360°', cat: 'camera', dur: 0.7, icon: '🔄', swatch: 'linear-gradient(135deg, #311042 0%, #7E22CE 50%, #C084FC 100%)' },
-  { id: 'whip_pan', uid: 'tr-whip-pan', label: 'Lia máy (Whip Pan)', cat: 'camera', dur: 0.4, icon: '💨', swatch: 'linear-gradient(135deg, #0C4A6E 0%, #0284C7 50%, #38BDF8 100%)' },
-  { id: 'roll_shutter', uid: 'tr-roll-shutter', label: 'Cuộn ống kính', cat: 'camera', dur: 0.6, icon: '🌀', swatch: 'linear-gradient(135deg, #134E4A 0%, #0D9488 50%, #2DD4BF 100%)' },
-  { id: 'radial_blur', uid: 'tr-radial-blur', label: 'Xoáy mờ tốc độ', cat: 'camera', dur: 0.5, icon: '💫', swatch: 'linear-gradient(135deg, #1E3A8A 0%, #0EA5E9 100%)' },
-  { id: 'heartbeat_zoom', uid: 'tr-heartbeat-zoom', label: 'Nhịp đập Zoom', cat: 'camera', dur: 0.6, icon: '💓', swatch: 'linear-gradient(135deg, #881337 0%, #F43F5E 100%)' },
-  { id: 'cube_3d', uid: 'tr-cube-3d', label: 'Xoay khối lập phương 3D', cat: 'camera', dur: 0.7, icon: '🧊', swatch: 'linear-gradient(135deg, #0F172A 0%, #38BDF8 100%)' },
-  // Motion Graphics (MG)
-  { id: 'cross_dissolve', uid: 'tr-cross-dissolve', label: 'Hòa tan (Dissolve)', cat: 'mg', dur: 0.8, icon: '⋈', swatch: 'linear-gradient(135deg, #14532D 0%, #16A34A 50%, #4ADE80 100%)' },
-  { id: 'slide_left', uid: 'tr-slide-left', label: 'Trượt sang trái', cat: 'mg', dur: 0.6, icon: '◀', swatch: 'linear-gradient(135deg, #701A75 0%, #C026D3 50%, #F472B6 100%)' },
-  { id: 'slide_right', uid: 'tr-slide-right', label: 'Trượt sang phải', cat: 'mg', dur: 0.6, icon: '▶', swatch: 'linear-gradient(135deg, #581C87 0%, #A855F7 100%)' },
-  { id: 'push_up', uid: 'tr-push-up', label: 'Đẩy lên (Push Up)', cat: 'mg', dur: 0.5, icon: '▲', swatch: 'linear-gradient(135deg, #1E293B 0%, #2563EB 50%, #38BDF8 100%)' },
-  { id: 'wipe_split', uid: 'tr-wipe-split', label: 'Tách đôi (Split)', cat: 'mg', dur: 0.6, icon: '◫', swatch: 'linear-gradient(135deg, #831843 0%, #DB2777 50%, #F43F5E 100%)' },
-  { id: 'clock_sweep', uid: 'tr-clock-sweep', label: 'Quét kim đồng hồ', cat: 'mg', dur: 0.7, icon: '⏱', swatch: 'linear-gradient(135deg, #78350F 0%, #D97706 50%, #FBBF24 100%)' },
-  { id: 'iris_circle', uid: 'tr-iris-circle', label: 'Vòng tròn mở rộng', cat: 'mg', dur: 0.6, icon: '⭕', swatch: 'linear-gradient(135deg, #065F46 0%, #10B981 100%)' },
+  { id: 'zoom_in', uid: 'tr-zoom-in', label: 'Kéo gần (Zoom In)', cat: 'camera', dur: 0.5, icon: '⊕', swatch: 'linear-gradient(135deg, #1E1B4B 0%, #4338CA 50%, #6366F1 100%)' },
+  { id: 'pull_out', uid: 'tr-pull-out', label: 'Thu xa (Pull Out)', cat: 'camera', dur: 0.5, icon: '⊖', swatch: 'linear-gradient(135deg, #1F2937 0%, #374151 50%, #60A5FA 100%)' },
+  { id: 'zoom_blur', uid: 'tr-zoom-blur', label: 'Zoom Mờ Tốc Độ', cat: 'camera', dur: 0.45, icon: '◎', swatch: 'linear-gradient(135deg, #0C4A6E 0%, #38BDF8 100%)' },
+  { id: 'whip_pan', uid: 'tr-whip-pan', label: 'Lia ngang (Whip Pan)', cat: 'camera', dur: 0.4, icon: '⇄', swatch: 'linear-gradient(135deg, #0C4A6E 0%, #0284C7 50%, #38BDF8 100%)' },
+  { id: 'whip_pan_up', uid: 'tr-whip-pan-up', label: 'Lia dọc (Whip Up)', cat: 'camera', dur: 0.4, icon: '⇅', swatch: 'linear-gradient(135deg, #164E63 0%, #06B6D4 100%)' },
+  { id: 'spin', uid: 'tr-spin', label: 'Xoay vòng 360°', cat: 'camera', dur: 0.65, icon: '↻', swatch: 'linear-gradient(135deg, #311042 0%, #7E22CE 50%, #C084FC 100%)' },
+  { id: 'radial_blur', uid: 'tr-radial-blur', label: 'Xoáy mờ Tâm', cat: 'camera', dur: 0.5, icon: '✺', swatch: 'linear-gradient(135deg, #1E3A8A 0%, #0EA5E9 100%)' },
+  { id: 'roll_shutter', uid: 'tr-roll-shutter', label: 'Cuộn ống kính', cat: 'camera', dur: 0.6, icon: '⟲', swatch: 'linear-gradient(135deg, #134E4A 0%, #0D9488 50%, #2DD4BF 100%)' },
+  { id: 'heartbeat_zoom', uid: 'tr-heartbeat-zoom', label: 'Nhịp đập Beat Zoom', cat: 'camera', dur: 0.55, icon: '❖', swatch: 'linear-gradient(135deg, #881337 0%, #F43F5E 100%)' },
+  { id: 'cube_3d', uid: 'tr-cube-3d', label: 'Xoay khối 3D Cube', cat: 'camera', dur: 0.7, icon: '⬡', swatch: 'linear-gradient(135deg, #0F172A 0%, #38BDF8 100%)' },
+  // Motion Graphics (MG) & Wipes
+  { id: 'slide_left', uid: 'tr-slide-left', label: 'Trượt sang trái', cat: 'mg', dur: 0.55, icon: '◧', swatch: 'linear-gradient(135deg, #701A75 0%, #C026D3 50%, #F472B6 100%)' },
+  { id: 'slide_right', uid: 'tr-slide-right', label: 'Trượt sang phải', cat: 'mg', dur: 0.55, icon: '◨', swatch: 'linear-gradient(135deg, #581C87 0%, #A855F7 100%)' },
+  { id: 'push_up', uid: 'tr-push-up', label: 'Đẩy lên (Push Up)', cat: 'mg', dur: 0.5, icon: '⬒', swatch: 'linear-gradient(135deg, #1E293B 0%, #2563EB 50%, #38BDF8 100%)' },
+  { id: 'push_down', uid: 'tr-push-down', label: 'Đẩy xuống (Push Down)', cat: 'mg', dur: 0.5, icon: '⬓', swatch: 'linear-gradient(135deg, #1E293B 0%, #0EA5E9 100%)' },
+  { id: 'wipe_split', uid: 'tr-wipe-split', label: 'Tách đôi Dọc (Split)', cat: 'mg', dur: 0.6, icon: '◫', swatch: 'linear-gradient(135deg, #831843 0%, #DB2777 50%, #F43F5E 100%)' },
+  { id: 'split_horizontal', uid: 'tr-split-h', label: 'Tách đôi Ngang', cat: 'mg', dur: 0.6, icon: '⊟', swatch: 'linear-gradient(135deg, #1E3A8A 0%, #6366F1 100%)' },
+  { id: 'curtain_open', uid: 'tr-curtain', label: 'Mở Màn Sân Khấu', cat: 'mg', dur: 0.65, icon: '▥', swatch: 'linear-gradient(135deg, #7C2D12 0%, #F97316 100%)' },
+  { id: 'diagonal_wipe', uid: 'tr-diagonal-wipe', label: 'Quét Chéo Góc 45°', cat: 'mg', dur: 0.55, icon: '◩', swatch: 'linear-gradient(135deg, #065F46 0%, #34D399 100%)' },
+  { id: 'diamond_wipe', uid: 'tr-diamond-wipe', label: 'Mở Hình Thoi', cat: 'mg', dur: 0.6, icon: '◆', swatch: 'linear-gradient(135deg, #312E81 0%, #A78BFA 100%)' },
+  { id: 'clock_sweep', uid: 'tr-clock-sweep', label: 'Quét kim đồng hồ', cat: 'mg', dur: 0.7, icon: '◷', swatch: 'linear-gradient(135deg, #78350F 0%, #D97706 50%, #FBBF24 100%)' },
+  { id: 'iris_circle', uid: 'tr-iris-circle', label: 'Vòng tròn mở rộng', cat: 'mg', dur: 0.6, icon: '◉', swatch: 'linear-gradient(135deg, #065F46 0%, #10B981 100%)' },
   { id: 'blinds_venetian', uid: 'tr-blinds', label: 'Cửa chớp ngang', cat: 'mg', dur: 0.6, icon: '☰', swatch: 'linear-gradient(135deg, #1E293B 0%, #64748B 100%)' },
-  { id: 'page_curl', uid: 'tr-page-curl', label: 'Lật trang sách', cat: 'mg', dur: 0.7, icon: '📄', swatch: 'linear-gradient(135deg, #334155 0%, #94A3B8 100%)' },
+  { id: 'page_curl', uid: 'tr-page-curl', label: 'Lật trang sách', cat: 'mg', dur: 0.7, icon: '◪', swatch: 'linear-gradient(135deg, #334155 0%, #94A3B8 100%)' },
   // Glitch, Light & Film
-  { id: 'black_fade', uid: 'tr-black-fade', label: 'Chuyển đen (Fade Black)', cat: 'glitch', dur: 0.8, icon: '⬛', swatch: 'linear-gradient(135deg, #09090B 0%, #18181B 50%, #27272A 100%)' },
-  { id: 'white_flash', uid: 'tr-white-flash', label: 'Chớp trắng (Flash)', cat: 'glitch', dur: 0.4, icon: '⚡', swatch: 'linear-gradient(135deg, #52525B 0%, #A1A1AA 50%, #E4E4E7 100%)' },
-  { id: 'glitch_transition', uid: 'tr-glitch-cut', label: 'Nhiễu sóng (Glitch)', cat: 'glitch', dur: 0.5, icon: '📡', swatch: 'linear-gradient(135deg, #0F172A 0%, #06B6D4 50%, #EC4899 100%)' },
-  { id: 'rgb_split', uid: 'tr-rgb-split', label: 'Tách kênh RGB', cat: 'glitch', dur: 0.5, icon: '📺', swatch: 'linear-gradient(135deg, #881337 0%, #4338CA 50%, #06B6D4 100%)' },
-  { id: 'film_burn', uid: 'tr-film-burn', label: 'Cháy sáng phim', cat: 'glitch', dur: 0.7, icon: '🔥', swatch: 'linear-gradient(135deg, #7C2D12 0%, #EA580C 50%, #FDE047 100%)' },
-  { id: 'light_leak', uid: 'tr-light-leak', label: 'Lóe sáng lăng kính', cat: 'glitch', dur: 0.6, icon: '✨', swatch: 'linear-gradient(135deg, #9D174D 0%, #F59E0B 100%)' },
-  { id: 'shatter_glass', uid: 'tr-shatter-glass', label: 'Vỡ kính chuyển cảnh', cat: 'glitch', dur: 0.6, icon: '💎', swatch: 'linear-gradient(135deg, #0F172A 0%, #38BDF8 100%)' },
+  { id: 'glitch_transition', uid: 'tr-glitch-cut', label: 'Nhiễu sóng (Glitch)', cat: 'glitch', dur: 0.45, icon: '▤', swatch: 'linear-gradient(135deg, #0F172A 0%, #06B6D4 50%, #EC4899 100%)' },
+  { id: 'rgb_split', uid: 'tr-rgb-split', label: 'Tách kênh RGB', cat: 'glitch', dur: 0.45, icon: '◈', swatch: 'linear-gradient(135deg, #881337 0%, #4338CA 50%, #06B6D4 100%)' },
+  { id: 'crt_static', uid: 'tr-crt-static', label: 'Tivi Nhiễu Tĩnh CRT', cat: 'glitch', dur: 0.5, icon: '▦', swatch: 'linear-gradient(135deg, #18181B 0%, #38BDF8 100%)' },
+  { id: 'film_burn', uid: 'tr-film-burn', label: 'Cháy sáng Phim 35mm', cat: 'glitch', dur: 0.65, icon: '✧', swatch: 'linear-gradient(135deg, #7C2D12 0%, #EA580C 50%, #FDE047 100%)' },
+  { id: 'light_leak', uid: 'tr-light-leak', label: 'Lóe sáng Lăng kính', cat: 'glitch', dur: 0.6, icon: '✦', swatch: 'linear-gradient(135deg, #9D174D 0%, #F59E0B 100%)' },
+  { id: 'flare_wipe', uid: 'tr-flare-wipe', label: 'Quét Tia Sáng Anamorphic', cat: 'glitch', dur: 0.55, icon: '━', swatch: 'linear-gradient(135deg, #0F172A 0%, #00CAE0 100%)' },
+  { id: 'shatter_glass', uid: 'tr-shatter-glass', label: 'Vỡ kính chuyển cảnh', cat: 'glitch', dur: 0.6, icon: '❖', swatch: 'linear-gradient(135deg, #0F172A 0%, #38BDF8 100%)' },
 ];
 
 export interface FilterCatalogEntry {
   id: FilterPresetType | string;
   uid: string;
   label: string;
-  cat: 'all' | 'cinema' | 'life' | 'retro';
+  cat: 'all' | 'cinema' | 'film' | 'life' | 'retro';
   swatch: string;
   cssFilter: string;
+  lutUrl?: string;
 }
 
 export const FILTER_CATALOG: FilterCatalogEntry[] = [
   { id: 'none', uid: 'lut-none', label: 'Màu gốc (Original)', cat: 'all', swatch: 'linear-gradient(135deg,#334155,#64748B)', cssFilter: 'none' },
-  // Cinema LUT
-  { id: 'teal_orange', uid: 'lut-teal-orange', label: 'Điện ảnh (Teal & Orange)', cat: 'cinema', swatch: 'linear-gradient(135deg,#0D9488,#EA580C)', cssFilter: 'contrast(1.2) saturate(1.35) sepia(0.18) hue-rotate(-10deg)' },
-  { id: 'cinematic', uid: 'lut-cinematic', label: 'Cinema Hollywood', cat: 'cinema', swatch: 'linear-gradient(135deg,#0F766E,#1E293B)', cssFilter: 'contrast(1.22) saturate(1.1) brightness(0.95)' },
-  { id: 'cyberpunk', uid: 'lut-cyberpunk', label: 'Cyberpunk Neon 2077', cat: 'cinema', swatch: 'linear-gradient(135deg,#06B6D4,#D946EF)', cssFilter: 'contrast(1.35) saturate(1.9) hue-rotate(285deg)' },
-  { id: 'kodak_2383', uid: 'lut-kodak-2383', label: 'Kodak 2383 Film Print', cat: 'cinema', swatch: 'linear-gradient(135deg,#1E3A8A,#D97706)', cssFilter: 'contrast(1.25) saturate(1.15) sepia(0.15)' },
-  { id: 'matrix_green', uid: 'lut-matrix-green', label: 'Sci-Fi Matrix Emerald', cat: 'cinema', swatch: 'linear-gradient(135deg,#064E3B,#10B981)', cssFilter: 'contrast(1.3) saturate(1.4) hue-rotate(95deg)' },
-  { id: 'anamorphic_blue', uid: 'lut-anamorphic-blue', label: 'Anamorphic Lạnh', cat: 'cinema', swatch: 'linear-gradient(135deg,#0F172A,#38BDF8)', cssFilter: 'contrast(1.2) saturate(1.15) hue-rotate(15deg) brightness(0.95)' },
-  { id: 'imax_hdr', uid: 'lut-imax-hdr', label: 'IMAX Blockbuster HDR', cat: 'cinema', swatch: 'linear-gradient(135deg,#7C2D12,#F59E0B)', cssFilter: 'contrast(1.35) saturate(1.45) brightness(1.05)' },
-  // Life & Food
-  { id: 'vivid', uid: 'lut-vivid', label: 'Rực rỡ (Vivid)', cat: 'life', swatch: 'linear-gradient(135deg,#DC2626,#FACC15)', cssFilter: 'contrast(1.18) saturate(1.7) brightness(1.06)' },
-  { id: 'vibrant', uid: 'lut-vibrant', label: 'Sống động Mạng Xã Hội', cat: 'life', swatch: 'linear-gradient(135deg,#BE185D,#38BDF8)', cssFilter: 'contrast(1.15) saturate(1.55) brightness(1.05)' },
-  { id: 'fuji_velvia', uid: 'lut-fuji-velvia', label: 'Fujifilm Velvia Nhật Bản', cat: 'life', swatch: 'linear-gradient(135deg,#065F46,#6EE7B7)', cssFilter: 'contrast(1.15) saturate(1.4) hue-rotate(-6deg)' },
-  { id: 'golden_hour', uid: 'lut-golden-hour', label: 'Nắng chiều Hoàng hôn', cat: 'life', swatch: 'linear-gradient(135deg,#9A3412,#FDE047)', cssFilter: 'sepia(0.35) saturate(1.45) brightness(1.05) hue-rotate(-14deg)' },
-  { id: 'cafe_latte', uid: 'lut-cafe-latte', label: 'Tone Hàn Quốc (Latte)', cat: 'life', swatch: 'linear-gradient(135deg,#78716C,#F5F5F4)', cssFilter: 'brightness(1.08) contrast(0.92) saturate(0.85) sepia(0.15)' },
-  { id: 'tropical_vibe', uid: 'lut-tropical-vibe', label: 'Biển xanh Nhiệt đới', cat: 'life', swatch: 'linear-gradient(135deg,#0284C7,#2DD4BF)', cssFilter: 'saturate(1.5) brightness(1.06) hue-rotate(-8deg)' },
-  { id: 'warm', uid: 'lut-warm', label: 'Ấm áp (Warm)', cat: 'life', swatch: 'linear-gradient(135deg,#C2410C,#FBBF24)', cssFilter: 'sepia(0.28) saturate(1.3) brightness(1.04)' },
-  { id: 'cool', uid: 'lut-cool', label: 'Mát lạnh (Cool)', cat: 'life', swatch: 'linear-gradient(135deg,#1D4ED8,#38BDF8)', cssFilter: 'saturate(1.1) hue-rotate(14deg) brightness(1.02)' },
-  // Retro & B&W
-  { id: 'vintage', uid: 'lut-vintage', label: 'Hoài cổ (Vintage)', cat: 'retro', swatch: 'linear-gradient(135deg,#78350F,#FBBF24)', cssFilter: 'sepia(0.55) contrast(1.1) brightness(0.95)' },
-  { id: 'bw', uid: 'lut-bw', label: 'Đen trắng (B&W Noir)', cat: 'retro', swatch: 'linear-gradient(135deg,#18181B,#71717A)', cssFilter: 'grayscale(1) contrast(1.35)' },
-  { id: 'polaroid_90s', uid: 'lut-polaroid', label: 'Ảnh Polaroid 90s', cat: 'retro', swatch: 'linear-gradient(135deg,#7C2D12,#A8A29E)', cssFilter: 'sepia(0.32) contrast(0.95) brightness(1.08) saturate(0.9)' },
-  { id: 'tokyo_night', uid: 'lut-tokyo-night', label: 'Đêm Tokyo Tím Xanh', cat: 'retro', swatch: 'linear-gradient(135deg,#312E81,#EC4899)', cssFilter: 'contrast(1.28) saturate(1.5) hue-rotate(220deg) brightness(0.9)' },
+  // Cinema LUT (3D Print + Hollywood)
+  { id: 'teal_orange', uid: 'lut-teal-orange', label: 'Teal & Orange Blockbuster', cat: 'cinema', swatch: 'linear-gradient(135deg,#0D9488,#EA580C)', cssFilter: 'contrast(1.16) saturate(1.22) sepia(0.14) hue-rotate(-8deg)' },
+  { id: 'kodak_2383', uid: 'lut-kodak-2383', label: 'Kodak 2383 Print', cat: 'cinema', swatch: 'linear-gradient(135deg,#1E3A8A,#D97706)', cssFilter: 'contrast(1.22) saturate(1.08) sepia(0.12)', lutUrl: '/assets/luts/kodak_2383.cube' },
+  { id: 'kodak_2393', uid: 'lut-kodak-2393', label: 'Kodak 2393 Theatrical', cat: 'cinema', swatch: 'linear-gradient(135deg,#0F172A,#B45309)', cssFilter: 'contrast(1.26) saturate(1.04) brightness(0.96)', lutUrl: '/assets/luts/kodak_2393.cube' },
+  { id: 'fuji_3510', uid: 'lut-fuji-3510', label: 'Fuji 3510 Eterna Print', cat: 'cinema', swatch: 'linear-gradient(135deg,#064E3B,#D97706)', cssFilter: 'contrast(1.14) saturate(0.95) brightness(0.98)', lutUrl: '/assets/luts/fuji_3510.cube' },
+  { id: 'fuji_3513', uid: 'lut-fuji-3513', label: 'Fuji 3513 Cinema Rich', cat: 'cinema', swatch: 'linear-gradient(135deg,#0F766E,#CA8A04)', cssFilter: 'contrast(1.18) saturate(1.05)', lutUrl: '/assets/luts/fuji_3513.cube' },
+  { id: 'cinematic', uid: 'lut-cinematic', label: 'Hollywood Moody Teal', cat: 'cinema', swatch: 'linear-gradient(135deg,#0F766E,#1E293B)', cssFilter: 'contrast(1.2) saturate(1.06) brightness(0.95)' },
+  { id: 'anamorphic_blue', uid: 'lut-anamorphic-blue', label: 'Anamorphic Lạnh Blue', cat: 'cinema', swatch: 'linear-gradient(135deg,#0F172A,#38BDF8)', cssFilter: 'contrast(1.18) saturate(1.08) hue-rotate(8deg) brightness(0.96)' },
+  { id: 'imax_hdr', uid: 'lut-imax-hdr', label: 'IMAX Blockbuster HDR', cat: 'cinema', swatch: 'linear-gradient(135deg,#7C2D12,#F59E0B)', cssFilter: 'contrast(1.28) saturate(1.28) brightness(1.04)' },
+  { id: 'cyberpunk', uid: 'lut-cyberpunk', label: 'Neon Cyber Split', cat: 'cinema', swatch: 'linear-gradient(135deg,#06B6D4,#D946EF)', cssFilter: 'contrast(1.24) saturate(1.45) brightness(0.98)' },
+  { id: 'matrix_green', uid: 'lut-matrix-green', label: 'Emerald Sci-Fi Tone', cat: 'cinema', swatch: 'linear-gradient(135deg,#064E3B,#10B981)', cssFilter: 'contrast(1.22) saturate(1.12) sepia(0.15) hue-rotate(65deg)' },
+  // Film Stock (Authentic 35mm MIT .cube LUTs)
+  { id: 'kodak_portra_400', uid: 'lut-portra-400', label: 'Kodak Portra 400', cat: 'film', swatch: 'linear-gradient(135deg,#F59E0B,#FDE68A)', cssFilter: 'brightness(1.05) contrast(1.04) saturate(0.92) sepia(0.12)', lutUrl: '/assets/luts/kodak_portra_400.cube' },
+  { id: 'kodak_portra_800', uid: 'lut-portra-800', label: 'Kodak Portra 800 Gold', cat: 'film', swatch: 'linear-gradient(135deg,#EA580C,#FBBF24)', cssFilter: 'brightness(1.04) contrast(1.08) saturate(1.05) sepia(0.14)', lutUrl: '/assets/luts/kodak_portra_800.cube' },
+  { id: 'kodak_ektar_100', uid: 'lut-ektar-100', label: 'Kodak Ektar 100 Vivid', cat: 'film', swatch: 'linear-gradient(135deg,#DC2626,#F97316)', cssFilter: 'contrast(1.16) saturate(1.25)', lutUrl: '/assets/luts/kodak_ektar_100.cube' },
+  { id: 'fuji_classic_chrome', uid: 'lut-classic-chrome', label: 'Fuji Classic Chrome', cat: 'film', swatch: 'linear-gradient(135deg,#334155,#0D9488)', cssFilter: 'contrast(1.12) saturate(0.76) brightness(1.02)', lutUrl: '/assets/luts/fuji_classic_chrome.cube' },
+  { id: 'fuji_velvia', uid: 'lut-fuji-velvia', label: 'Fuji Velvia 50 Slide', cat: 'film', swatch: 'linear-gradient(135deg,#065F46,#10B981)', cssFilter: 'contrast(1.18) saturate(1.32)', lutUrl: '/assets/luts/fuji_velvia_x.cube' },
+  { id: 'fuji_astia', uid: 'lut-fuji-astia', label: 'Fuji Astia Soft Skin', cat: 'film', swatch: 'linear-gradient(135deg,#FB7185,#FDE047)', cssFilter: 'brightness(1.05) contrast(1.04) saturate(0.95)', lutUrl: '/assets/luts/fuji_astia.cube' },
+  { id: 'fuji_pro_neg', uid: 'lut-fuji-pro-neg', label: 'Fuji Pro Neg Hi', cat: 'film', swatch: 'linear-gradient(135deg,#475569,#94A3B8)', cssFilter: 'contrast(1.08) saturate(0.86) brightness(1.04)', lutUrl: '/assets/luts/fuji_pro_neg.cube' },
+  { id: 'fuji_400h', uid: 'lut-fuji-400h', label: 'Fujifilm Pro 400H Pastel', cat: 'film', swatch: 'linear-gradient(135deg,#10B981,#A7F3D0)', cssFilter: 'brightness(1.08) contrast(0.96) saturate(0.88)', lutUrl: '/assets/luts/fuji_400h.cube' },
+  { id: 'fuji_superia_200', uid: 'lut-superia-200', label: 'Fuji Superia 200', cat: 'film', swatch: 'linear-gradient(135deg,#16A34A,#FACC15)', cssFilter: 'contrast(1.1) saturate(1.05) sepia(0.1)', lutUrl: '/assets/luts/fuji_superia_200.cube' },
+  { id: 'agfa_vista_200', uid: 'lut-agfa-vista', label: 'Agfa Vista 200 Warm', cat: 'film', swatch: 'linear-gradient(135deg,#B91C1C,#F59E0B)', cssFilter: 'contrast(1.14) saturate(1.12) sepia(0.14)', lutUrl: '/assets/luts/agfa_vista_200.cube' },
+  { id: 'agfa_precisa_100', uid: 'lut-agfa-precisa', label: 'Agfa Precisa Cool Slide', cat: 'film', swatch: 'linear-gradient(135deg,#1D4ED8,#38BDF8)', cssFilter: 'contrast(1.15) saturate(0.92)', lutUrl: '/assets/luts/agfa_precisa_100.cube' },
+  // Life, Food & Travel
+  { id: 'vivid', uid: 'lut-vivid', label: 'Rực rỡ Sắc nét (Vivid)', cat: 'life', swatch: 'linear-gradient(135deg,#DC2626,#FACC15)', cssFilter: 'contrast(1.14) saturate(1.42) brightness(1.04)' },
+  { id: 'vibrant', uid: 'lut-vibrant', label: 'Mạng Xã Hội Sáng Rõ', cat: 'life', swatch: 'linear-gradient(135deg,#BE185D,#38BDF8)', cssFilter: 'contrast(1.1) saturate(1.32) brightness(1.05)' },
+  { id: 'golden_hour', uid: 'lut-golden-hour', label: 'Nắng chiều Hoàng hôn', cat: 'life', swatch: 'linear-gradient(135deg,#9A3412,#FDE047)', cssFilter: 'sepia(0.28) saturate(1.28) brightness(1.04) hue-rotate(-8deg)' },
+  { id: 'cafe_latte', uid: 'lut-cafe-latte', label: 'Tone Hàn Quốc (Latte)', cat: 'life', swatch: 'linear-gradient(135deg,#78716C,#F5F5F4)', cssFilter: 'brightness(1.07) contrast(0.94) saturate(0.84) sepia(0.12)' },
+  { id: 'tropical_vibe', uid: 'lut-tropical-vibe', label: 'Biển xanh Nhiệt đới', cat: 'life', swatch: 'linear-gradient(135deg,#0284C7,#2DD4BF)', cssFilter: 'saturate(1.3) brightness(1.05) contrast(1.06)' },
+  { id: 'warm', uid: 'lut-warm', label: 'Ấm áp Tự nhiên (Warm)', cat: 'life', swatch: 'linear-gradient(135deg,#C2410C,#FBBF24)', cssFilter: 'sepia(0.22) saturate(1.18) brightness(1.03)' },
+  { id: 'cool', uid: 'lut-cool', label: 'Mát lạnh Sáng trong', cat: 'life', swatch: 'linear-gradient(135deg,#1D4ED8,#38BDF8)', cssFilter: 'saturate(1.05) hue-rotate(8deg) brightness(1.03) contrast(1.05)' },
+  // Retro, Polaroid & B&W Film
+  { id: 'polaroid_warm', uid: 'lut-polaroid-warm', label: 'Polaroid SX-70 Warm', cat: 'retro', swatch: 'linear-gradient(135deg,#B45309,#FDE047)', cssFilter: 'sepia(0.28) contrast(0.96) brightness(1.06) saturate(0.75)', lutUrl: '/assets/luts/polaroid_warm.cube' },
+  { id: 'polaroid_cold', uid: 'lut-polaroid-cold', label: 'Polaroid 680 Cool', cat: 'retro', swatch: 'linear-gradient(135deg,#334155,#7DD3FC)', cssFilter: 'contrast(0.98) brightness(1.05) saturate(0.65) sepia(0.12)', lutUrl: '/assets/luts/polaroid_cold.cube' },
+  { id: 'fuji_superia_xpro', uid: 'lut-superia-xpro', label: 'Cross-Process Cyan 90s', cat: 'retro', swatch: 'linear-gradient(135deg,#0891B2,#10B981)', cssFilter: 'contrast(1.18) saturate(1.05) hue-rotate(14deg)', lutUrl: '/assets/luts/fuji_superia_xpro.cube' },
+  { id: 'lomography_redscale', uid: 'lut-lomo-redscale', label: 'Lomo Redscale Sunset', cat: 'retro', swatch: 'linear-gradient(135deg,#7F1D1D,#F97316)', cssFilter: 'sepia(0.65) contrast(1.2) saturate(1.3) hue-rotate(-18deg)', lutUrl: '/assets/luts/lomography_redscale.cube' },
+  { id: 'vintage', uid: 'lut-vintage', label: 'Hoài cổ (Vintage)', cat: 'retro', swatch: 'linear-gradient(135deg,#78350F,#FBBF24)', cssFilter: 'sepia(0.45) contrast(1.06) brightness(0.97)' },
+  { id: 'polaroid_90s', uid: 'lut-polaroid', label: 'Ảnh Polaroid 90s', cat: 'retro', swatch: 'linear-gradient(135deg,#7C2D12,#A8A29E)', cssFilter: 'sepia(0.28) contrast(0.96) brightness(1.06) saturate(0.86)' },
+  { id: 'ilford_hp5_film', uid: 'lut-ilford-hp5', label: 'Ilford HP5 Plus 400 B&W', cat: 'retro', swatch: 'linear-gradient(135deg,#18181B,#A1A1AA)', cssFilter: 'grayscale(1) contrast(1.18) brightness(1.04)', lutUrl: '/assets/luts/ilford_hp5_film.cube' },
+  { id: 'fuji_acros', uid: 'lut-fuji-acros', label: 'Fuji Neopan Acros 100', cat: 'retro', swatch: 'linear-gradient(135deg,#09090B,#71717A)', cssFilter: 'grayscale(1) contrast(1.28) brightness(1.02)', lutUrl: '/assets/luts/fuji_acros.cube' },
+  { id: 'kodak_trix_400', uid: 'lut-kodak-trix', label: 'Kodak Tri-X 400 Grain', cat: 'retro', swatch: 'linear-gradient(135deg,#000000,#52525B)', cssFilter: 'grayscale(1) contrast(1.38) brightness(1.05)', lutUrl: '/assets/luts/kodak_trix_400.cube' },
+  { id: 'bw', uid: 'lut-bw', label: 'Đen trắng Noir Cinema', cat: 'retro', swatch: 'linear-gradient(135deg,#18181B,#71717A)', cssFilter: 'grayscale(1) contrast(1.34)' },
 ];
 
 export interface VisualPreviewSpec {
   imgStyle: CSSProperties;
   overlayStyle?: CSSProperties;
-  splitLayout?: '2x2' | '1x2' | 'diagonal' | 'crt' | 'cinema_bars' | 'blinds' | 'iris' | 'wipe';
+  splitLayout?: '2x2' | '1x2' | '1x2_h' | 'diagonal' | 'crt' | 'cinema_bars' | 'blinds' | 'iris' | 'diamond' | 'curtain' | 'wipe';
   badgeIcon?: string;
+  lutUrl?: string;
 }
 
 export function getVisualEffectPreview(id: string): VisualPreviewSpec {
@@ -432,11 +467,18 @@ export function getTransitionPreview(id: string): VisualPreviewSpec {
     case 'none':
       return { imgStyle: {} };
     case 'zoom_in':
+    case 'zoom_blur':
+      return {
+        imgStyle: { transform: 'scale(1.36)', filter: 'blur(1.4px) saturate(1.25)' },
+        overlayStyle: {
+          background: 'radial-gradient(circle, transparent 32%, rgba(0,202,224,0.34) 100%)',
+        },
+      };
     case 'heartbeat_zoom':
       return {
         imgStyle: { transform: 'scale(1.32)', filter: 'contrast(1.1)' },
         overlayStyle: {
-          background: 'radial-gradient(circle, transparent 40%, rgba(0,202,224,0.35) 100%)',
+          background: 'radial-gradient(circle, transparent 40%, rgba(244,63,94,0.36) 100%)',
         },
       };
     case 'pull_out':
@@ -453,6 +495,10 @@ export function getTransitionPreview(id: string): VisualPreviewSpec {
       return {
         imgStyle: { transform: 'scaleX(1.25) translateX(-4px)', filter: 'blur(1.6px) saturate(1.2)' },
       };
+    case 'whip_pan_up':
+      return {
+        imgStyle: { transform: 'scaleY(1.25) translateY(-4px)', filter: 'blur(1.6px) saturate(1.2)' },
+      };
     case 'roll_shutter':
     case 'cube_3d':
       return {
@@ -462,7 +508,31 @@ export function getTransitionPreview(id: string): VisualPreviewSpec {
       return {
         imgStyle: { opacity: 0.72, filter: 'saturate(1.25)' },
         overlayStyle: {
-          background: 'linear-gradient(135deg, rgba(245,158,11,0.38), rgba(56,189,248,0.28))',
+          background: 'linear-gradient(135deg, rgba(245,158,11,0.34), rgba(56,189,248,0.28))',
+        },
+      };
+    case 'mix_blur':
+      return {
+        imgStyle: { filter: 'blur(2.2px) brightness(1.08)', transform: 'scale(1.08)' },
+        overlayStyle: {
+          background: 'radial-gradient(circle, rgba(56,189,248,0.18), transparent 70%)',
+        },
+      };
+    case 'bokeh_fade':
+      return {
+        imgStyle: { filter: 'blur(1.2px) brightness(1.12) saturate(1.25)' },
+        overlayStyle: {
+          backgroundImage:
+            'radial-gradient(circle, rgba(253,224,71,0.55) 4px, transparent 5px), radial-gradient(circle, rgba(56,189,248,0.45) 6px, transparent 7px)',
+          backgroundSize: '22px 22px, 30px 30px',
+          backgroundPosition: '3px 4px, 14px 12px',
+        },
+      };
+    case 'flash_cut':
+      return {
+        imgStyle: { filter: 'brightness(1.38) contrast(1.2)' },
+        overlayStyle: {
+          background: 'linear-gradient(90deg, rgba(255,255,255,0.65) 0%, transparent 45%, rgba(255,255,255,0.55) 100%)',
         },
       };
     case 'slide_left':
@@ -482,10 +552,37 @@ export function getTransitionPreview(id: string): VisualPreviewSpec {
           background: 'linear-gradient(180deg, transparent 58%, rgba(15,23,42,0.85) 60%)',
         },
       };
+    case 'push_down':
+      return {
+        imgStyle: { transform: 'translateY(16%)' },
+        overlayStyle: {
+          background: 'linear-gradient(0deg, transparent 58%, rgba(15,23,42,0.85) 60%)',
+        },
+      };
     case 'wipe_split':
       return {
         imgStyle: {},
         splitLayout: '1x2',
+      };
+    case 'split_horizontal':
+      return {
+        imgStyle: {},
+        splitLayout: '1x2_h',
+      };
+    case 'curtain_open':
+      return {
+        imgStyle: {},
+        splitLayout: 'curtain',
+      };
+    case 'diagonal_wipe':
+      return {
+        imgStyle: {},
+        splitLayout: 'diagonal',
+      };
+    case 'diamond_wipe':
+      return {
+        imgStyle: {},
+        splitLayout: 'diamond',
       };
     case 'clock_sweep':
       return {
@@ -527,18 +624,24 @@ export function getTransitionPreview(id: string): VisualPreviewSpec {
       };
     case 'glitch_transition':
     case 'rgb_split':
+    case 'crt_static':
       return {
         imgStyle: { filter: 'contrast(1.35) saturate(1.6)', transform: 'skewX(-5deg)' },
         overlayStyle: {
           background: 'linear-gradient(90deg, rgba(239,68,68,0.35), transparent 50%, rgba(6,182,212,0.4))',
         },
+        ...(id === 'crt_static' ? { splitLayout: 'crt' as const } : {}),
       };
     case 'film_burn':
     case 'light_leak':
+    case 'flare_wipe':
       return {
         imgStyle: { filter: 'sepia(0.35) saturate(1.5)' },
         overlayStyle: {
-          background: 'linear-gradient(135deg, rgba(249,115,22,0.78) 0%, rgba(253,224,71,0.45) 45%, transparent 75%)',
+          background:
+            id === 'flare_wipe'
+              ? 'linear-gradient(90deg, transparent 15%, rgba(56,189,248,0.75) 50%, transparent 85%)'
+              : 'linear-gradient(135deg, rgba(249,115,22,0.78) 0%, rgba(253,224,71,0.45) 45%, transparent 75%)',
         },
       };
     case 'shatter_glass':
@@ -555,5 +658,6 @@ export function getFilterPreview(id: string): VisualPreviewSpec {
   const found = FILTER_CATALOG.find((f) => f.id === id);
   return {
     imgStyle: { filter: found?.cssFilter && found.cssFilter !== 'none' ? found.cssFilter : undefined },
+    lutUrl: found?.lutUrl,
   };
 }

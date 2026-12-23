@@ -7,6 +7,7 @@ import {
   formatCanvasFontDeclaration,
   needsCanvasFauxItalic,
   ensureStudioFontsLoaded,
+  resolveColorWithAlpha,
 } from '../utils/textStylePresets';
 import {
   Play,
@@ -3161,7 +3162,8 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
             bold: itemClip.textBold,
             italic: itemClip.textItalic,
           });
-          ctx.textAlign = 'center';
+          const resolvedAlign: 'left' | 'center' | 'right' = itemClip.textAlign || 'center';
+          ctx.textAlign = resolvedAlign;
           ctx.lineJoin = 'round';
           ctx.miterLimit = 2;
           const textStr = itemClip.subtitleText || itemClip.stickerText || itemClip.name;
@@ -3236,11 +3238,9 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
           const boxW = maxLineW + padX * 2;
           const boxH = totalTextH + padY * 2;
 
-          if (
-            itemClip.textBgColor &&
-            itemClip.textBgColor !== 'transparent'
-          ) {
-            ctx.fillStyle = itemClip.textBgColor;
+          const resolvedTextBg = resolveColorWithAlpha(itemClip.textBgColor, itemClip.textBgOpacity);
+          if (resolvedTextBg !== 'transparent') {
+            ctx.fillStyle = resolvedTextBg;
             ctx.beginPath();
             ctx.roundRect(
               -boxW / 2,
@@ -3254,7 +3254,7 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
 
           if (itemClip.textShadow !== false) {
             ctx.shadowColor = itemClip.textShadowColor || 'rgba(0,0,0,0.9)';
-            ctx.shadowBlur = Math.max(4, Math.round(7 * dpiScale));
+            ctx.shadowBlur = Math.max(2, Math.round((itemClip.textShadowBlur ?? 7) * dpiScale));
             ctx.shadowOffsetY = Math.max(1.5, Math.round(2.5 * dpiScale));
           }
 
@@ -3297,15 +3297,27 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
             ctx.restore();
           } else {
             const startY = -boxH / 2 + padY + activeFontSize * 0.85;
+            const drawX =
+              resolvedAlign === 'left'
+                ? -maxLineW / 2
+                : resolvedAlign === 'right'
+                ? maxLineW / 2
+                : 0;
             activeLines.forEach((l, idx) => {
               const lineY = startY + idx * lineHeight;
-              if (hasStroke) ctx.strokeText(l, 0, lineY);
-              ctx.fillText(l, 0, lineY);
+              if (hasStroke) ctx.strokeText(l, drawX, lineY);
+              ctx.fillText(l, drawX, lineY);
               if (itemClip.textUnderline) {
                 const lw = ctx.measureText(l).width;
                 const ulY = lineY + Math.max(2, activeFontSize * 0.12);
+                const ulStartX =
+                  resolvedAlign === 'left'
+                    ? drawX
+                    : resolvedAlign === 'right'
+                    ? drawX - lw
+                    : -lw / 2;
                 ctx.save();
-                ctx.fillRect(-lw / 2, ulY, lw, Math.max(1.5, activeFontSize * 0.08));
+                ctx.fillRect(ulStartX, ulY, lw, Math.max(1.5, activeFontSize * 0.08));
                 ctx.restore();
               }
             });

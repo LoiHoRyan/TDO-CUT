@@ -132,15 +132,19 @@ export const Vfx3dLibraryPanel: React.FC<Vfx3dLibraryPanelProps> = ({
   const [searchQuery, setSearchQuery] = useState('');
   const [loadFilter, setLoadFilter] = useState<'all' | 'low' | 'medium' | 'high'>('all');
   const [previewEffectId, setPreviewEffectId] = useState<string | null>(null);
+  const cardsGridRef = useRef<HTMLDivElement | null>(null);
 
   const activeCat: Vfx3dCategoryId = VALID_VFX3D_CATEGORIES.has(subCategoryFilter as Vfx3dCategoryId)
     ? (subCategoryFilter as Vfx3dCategoryId)
     : 'featured';
 
-  // Reset active preview card whenever switching sub-tabs so stale previews from another tab disappear immediately
+  // Reset active preview card and scroll position whenever switching sub-tabs so stale previews/scroll disappear
   useEffect(() => {
     setPreviewEffectId(null);
-  }, [activeCat]);
+    if (cardsGridRef.current) {
+      cardsGridRef.current.scrollTop = 0;
+    }
+  }, [activeCat, loadFilter]);
 
   const items = useMemo(
     () => filterVfx3dCatalog(activeCat, searchQuery, loadFilter),
@@ -305,7 +309,7 @@ export const Vfx3dLibraryPanel: React.FC<Vfx3dLibraryPanelProps> = ({
       </div>
 
       {/* Cards Grid */}
-      <div className="flex-1 overflow-y-auto p-3">
+      <div ref={cardsGridRef} className="flex-1 overflow-y-auto p-3">
         {items.length === 0 ? (
           <div className="py-10 text-center text-[11px] text-[#71717A]">
             {language === 'en'

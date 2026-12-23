@@ -101,6 +101,7 @@ import {
   computeNextMobileStickerScalePercent,
   computeBatchSubtitleEdits,
   MOBILE_STICKER_SCALE_STEP_PCT,
+  TEXT_QUICK_STYLE_PRESETS,
 } from '../utils/textStylePresets';
 import {
   AspectRatioOption,
@@ -395,7 +396,8 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
 
   // Transition Target Clip ID (the clip that receives the transition at its start seam)
   const [targetTransitionClipId, setTargetTransitionClipId] = useState<string | null>(null);
-  const [transitionCategory, setTransitionCategory] = useState<'all' | 'camera' | 'mg' | 'glitch'>('all');
+  const [transitionCategory, setTransitionCategory] = useState<'all' | 'basic' | 'camera' | 'mg' | 'glitch'>('all');
+  const [filterCategory, setFilterCategory] = useState<'all' | 'cinema' | 'film' | 'life' | 'retro'>('all');
   const [effectCategory, setEffectCategory] = useState<string>('all');
   const [vfx3dCategory, setVfx3dCategory] = useState<Vfx3dCategoryId>('featured');
   const [vfx3dSearch, setVfx3dSearch] = useState('');
@@ -419,6 +421,20 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
 
   // Audio Drawer Category & Search & Active Playing SFX
   const [audioCategory, setAudioCategory] = useState<'all' | 'tiktok' | 'meme' | 'youtube' | 'bgm' | 'sfx' | 'synth'>('all');
+
+  useEffect(() => {
+    if (typeof document === 'undefined' || !activeDrawer) return;
+    const resetMobileScroll = () => {
+      document
+        .querySelectorAll<HTMLElement>('.fixed.inset-0.z-50 [class*="overflow-y-auto"]')
+        .forEach((el) => {
+          el.scrollTop = 0;
+        });
+    };
+    resetMobileScroll();
+    const rafId = window.requestAnimationFrame(resetMobileScroll);
+    return () => window.cancelAnimationFrame(rafId);
+  }, [activeDrawer, transitionCategory, filterCategory, stickerCategory, audioCategory, effectCategory, vfx3dCategory, textEditTab]);
 
   useEffect(() => {
     setActiveDrawer(null);
@@ -4564,9 +4580,10 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
             <div className="flex items-center gap-2 overflow-x-auto no-scrollbar px-4 py-2 border-b border-inherit shrink-0">
               {(
                 [
-                  { id: 'all', label: 'Tất cả' },
+                  { id: 'all', label: `Tất cả (${TRANSITION_CATALOG.length})` },
+                  { id: 'basic', label: 'Cơ bản & Mờ dần' },
                   { id: 'camera', label: 'Máy ảnh & Zoom' },
-                  { id: 'mg', label: 'Chuyển động MG' },
+                  { id: 'mg', label: 'Trượt & Hình học' },
                   { id: 'glitch', label: 'Glitch & Ánh sáng' },
                 ] as const
               ).map((cat) => (
@@ -4610,8 +4627,11 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                       }`}
                     >
                       <NyPreviewThumb spec={getTransitionPreview(tr.id)} />
-                      <span className="absolute bottom-1 right-1 px-1 py-0.2 rounded bg-black/70 text-[9px] text-white">
+                      <span className="absolute top-1 left-1 px-1 py-0.2 rounded bg-black/70 text-[8.5px] font-bold text-[#00CAE0]">
                         {tr.icon}
+                      </span>
+                      <span className="absolute bottom-1 right-1 px-1 py-0.2 rounded bg-black/70 text-[8.5px] font-mono text-white">
+                        {tr.dur}s
                       </span>
                     </div>
                     <span className="text-[9.5px] mt-1 font-medium truncate w-full leading-tight text-inherit">
@@ -5615,59 +5635,55 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                         isLight ? 'bg-gray-50 border-gray-300 text-black' : 'bg-[#1C1E2A] border-[#2E3140] text-white'
                       }`}
                     />
-                    <div className="text-xs font-bold text-[#94A3B8] pt-1">Mẫu kiểu chữ nhanh (1 chạm)</div>
-                    <div className="flex flex-wrap gap-1.5 pb-1">
-                      {[
-                        {
-                          label: 'Vlog Trắng',
-                          previewColor: '#FFFFFF',
-                          previewBg: '#090B10',
-                          patch: { textColor: '#FFFFFF', textStrokeColor: '#000000', textStrokeWidth: 3, textBgColor: 'transparent', textShadow: true, textBold: true },
-                        },
-                        {
-                          label: 'Vàng Viền Đen',
-                          previewColor: '#FACC15',
-                          previewBg: '#18181B',
-                          patch: { textColor: '#FACC15', textStrokeColor: '#000000', textStrokeWidth: 4, textBgColor: 'transparent', textShadow: true, textBold: true },
-                        },
-                        {
-                          label: 'Neon Cyan',
-                          previewColor: '#00E5CC',
-                          previewBg: '#062328',
-                          patch: { textColor: '#00E5CC', textStrokeColor: '#042F2E', textStrokeWidth: 2, textBgColor: 'transparent', textShadow: true, textShadowColor: '#00E5CC', textBold: true },
-                        },
-                        {
-                          label: 'Hộp Nền Đen',
-                          previewColor: '#FFFFFF',
-                          previewBg: '#000000',
-                          patch: { textColor: '#FFFFFF', textStrokeColor: 'transparent', textStrokeWidth: 0, textBgColor: 'rgba(0,0,0,0.82)', textShadow: false, textBold: true },
-                        },
-                        {
-                          label: 'Nhấn Đỏ Reels',
-                          previewColor: '#FFFFFF',
-                          previewBg: '#E11D48',
-                          patch: { textColor: '#FFFFFF', textStrokeColor: '#881337', textStrokeWidth: 2, textBgColor: '#E11D48', textShadow: false, textBold: true },
-                        },
-                      ].map((styleItem) => (
-                        <button
-                          key={styleItem.label}
-                          type="button"
-                          onClick={() => {
-                            if (onBatchUpdateClipProps) {
-                              onBatchUpdateClipProps(styleItem.patch, targetTextClip.id, `text-preset:${targetTextClip.id}`);
-                            } else {
-                              (Object.entries(styleItem.patch) as Array<[keyof TimelineClip, TimelineClip[keyof TimelineClip]]>).forEach(
-                                ([k, v]) => onUpdateClipProp(k, v, targetTextClip.id)
-                              );
-                            }
-                            triggerHapticFeedback(15);
-                          }}
-                          style={{ color: styleItem.previewColor, backgroundColor: styleItem.previewBg }}
-                          className="px-2.5 py-1 rounded-lg text-[11px] font-bold border border-white/15 active:scale-95 cursor-pointer shadow-xs"
-                        >
-                          {styleItem.label}
-                        </button>
-                      ))}
+                    <div className="text-xs font-bold text-[#94A3B8] pt-1">Mẫu chữ nhanh (Màu &amp; Viền sẵn Aa)</div>
+                    <div className="grid grid-cols-4 gap-1.5 pb-1">
+                      {TEXT_QUICK_STYLE_PRESETS.map((st) => {
+                        const hasOutline = st.textStrokeWidth > 0 && st.textStrokeColor !== 'transparent';
+                        return (
+                          <button
+                            key={st.id}
+                            type="button"
+                            onClick={() => {
+                              const patch = {
+                                textColor: st.textColor,
+                                textStrokeColor: st.textStrokeColor,
+                                textStrokeWidth: st.textStrokeWidth,
+                                textShadow: st.textShadow,
+                                textShadowColor: st.textShadowColor,
+                                textBgColor: st.textBgColor,
+                                textBgOpacity: st.textBgOpacity,
+                                textBold: st.textBold,
+                              };
+                              if (onBatchUpdateClipProps) {
+                                onBatchUpdateClipProps(patch, targetTextClip.id, `text-preset:${targetTextClip.id}`);
+                              } else {
+                                (Object.entries(patch) as Array<[keyof TimelineClip, TimelineClip[keyof TimelineClip]]>).forEach(
+                                  ([k, v]) => onUpdateClipProp(k, v, targetTextClip.id)
+                                );
+                              }
+                              triggerHapticFeedback(15);
+                            }}
+                            title={st.labelVi}
+                            className="py-1.5 px-1 rounded-xl border border-white/15 bg-[#0F1218] flex items-center justify-center active:scale-95 cursor-pointer"
+                          >
+                            <span
+                              style={{
+                                color: st.textColor,
+                                backgroundColor: st.textBgColor || 'transparent',
+                                fontWeight: st.textBold === false ? 500 : 800,
+                                WebkitTextStroke: hasOutline
+                                  ? `${Math.max(1, Math.min(2, st.textStrokeWidth * 0.45))}px ${st.textStrokeColor}`
+                                  : undefined,
+                                paintOrder: 'stroke fill',
+                                textShadow: st.textShadow ? `0 1px 4px ${st.textShadowColor}` : undefined,
+                              }}
+                              className="text-sm leading-none px-1.5 py-0.5 rounded"
+                            >
+                              Aa
+                            </span>
+                          </button>
+                        );
+                      })}
                     </div>
 
                     <div className="text-xs font-bold text-[#94A3B8] pt-1">Gợi ý nhanh</div>
@@ -5840,7 +5856,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                   </div>
                 )}
 
-                {/* 3. Tab Font Size & Text Color */}
+                {/* 3. Tab Font Size, Opacity & Text Color */}
                 {textEditTab === 'color' && (
                   <div className="space-y-4">
                     <div>
@@ -5851,10 +5867,26 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                       <input
                         type="range"
                         min={14}
-                        max={84}
+                        max={120}
                         step={1}
                         value={currentFontSize}
                         onChange={(e) => onUpdateClipProp('fontSize', Number(e.target.value), targetTextClip.id)}
+                        className="w-full accent-[#00CAE0] cursor-pointer"
+                      />
+                    </div>
+
+                    <div>
+                      <div className="flex items-center justify-between text-xs font-bold mb-2">
+                        <span className="text-[#94A3B8]">Độ mờ chữ (Opacity)</span>
+                        <span className="font-mono text-[#00CAE0]">{targetTextClip.opacity ?? 100}%</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={5}
+                        max={100}
+                        step={5}
+                        value={targetTextClip.opacity ?? 100}
+                        onChange={(e) => onUpdateClipProp('opacity', Number(e.target.value), targetTextClip.id)}
                         className="w-full accent-[#00CAE0] cursor-pointer"
                       />
                     </div>
@@ -6951,8 +6983,36 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                 </button>
               </div>
             </div>
-            <div className="grid grid-cols-4 gap-2.5 pt-3 flex-1 min-h-0 overflow-y-auto">
-              {FILTER_CATALOG.map((f) => {
+            <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pt-2.5 pb-1 shrink-0">
+              {(
+                [
+                  { id: 'all', label: `Tất cả (${FILTER_CATALOG.length})` },
+                  { id: 'cinema', label: 'Điện ảnh LUT' },
+                  { id: 'film', label: 'Phim 35mm' },
+                  { id: 'life', label: 'Đời thường' },
+                  { id: 'retro', label: 'Retro & B&W' },
+                ] as const
+              ).map((fc) => (
+                <button
+                  key={fc.id}
+                  type="button"
+                  onClick={() => setFilterCategory(fc.id)}
+                  className={`px-2.5 py-1 rounded-full text-[11px] font-semibold whitespace-nowrap cursor-pointer ${
+                    filterCategory === fc.id
+                      ? 'bg-[#00CAE0] text-[#071013]'
+                      : isLight
+                      ? 'bg-gray-100 text-[#475569]'
+                      : 'bg-white/10 text-[#94A3B8]'
+                  }`}
+                >
+                  {fc.label}
+                </button>
+              ))}
+            </div>
+            <div className="grid grid-cols-4 gap-2.5 pt-2 flex-1 min-h-0 overflow-y-auto">
+              {FILTER_CATALOG.filter(
+                (f) => filterCategory === 'all' || f.id === 'none' || f.cat === filterCategory
+              ).map((f) => {
                 const targetFilterClip = activeAdjustmentClip || videoClips[0];
                 const isSelectedFilter = (targetFilterClip?.filterPreset || 'none') === f.id;
                 return (

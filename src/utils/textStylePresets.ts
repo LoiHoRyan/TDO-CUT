@@ -132,22 +132,43 @@ export interface StudioFontOption {
 
 export const STUDIO_FONT_CATALOG: StudioFontOption[] = [
   { id: 'plus-jakarta', label: 'Plus Jakarta Sans', cssFamily: '"Plus Jakarta Sans", sans-serif', tag: 'Modern' },
+  { id: 'be-vietnam-pro', label: 'Be Vietnam Pro', cssFamily: '"Be Vietnam Pro", sans-serif', tag: 'Tiếng Việt' },
+  { id: 'inter', label: 'Inter', cssFamily: '"Inter", sans-serif', tag: 'Clean' },
   { id: 'montserrat', label: 'Montserrat Black', cssFamily: '"Montserrat", sans-serif', tag: 'Viral' },
+  { id: 'roboto', label: 'Roboto', cssFamily: '"Roboto", sans-serif', tag: 'Standard' },
+  { id: 'lexend', label: 'Lexend', cssFamily: '"Lexend", sans-serif', tag: 'Subtitles' },
+  { id: 'space-grotesk', label: 'Space Grotesk', cssFamily: '"Space Grotesk", sans-serif', tag: 'Trend' },
+  { id: 'nunito', label: 'Nunito ExtraBold', cssFamily: '"Nunito", sans-serif', tag: 'Rounded' },
+  { id: 'quicksand', label: 'Quicksand Bold', cssFamily: '"Quicksand", sans-serif', tag: 'Vlog' },
+  { id: 'comfortaa', label: 'Comfortaa', cssFamily: '"Comfortaa", sans-serif', tag: 'Cute' },
   { id: 'oswald', label: 'Oswald Bold', cssFamily: '"Oswald", sans-serif', tag: 'Shorts' },
   { id: 'anton', label: 'Anton Impact', cssFamily: '"Anton", Impact, sans-serif', tag: 'Poster' },
+  { id: 'archivo-black', label: 'Archivo Black', cssFamily: '"Archivo Black", sans-serif', tag: 'Headline' },
   { id: 'bebas', label: 'Bebas Neue', cssFamily: '"Bebas Neue", sans-serif', tag: 'Title' },
+  { id: 'righteous', label: 'Righteous', cssFamily: '"Righteous", sans-serif', tag: 'Retro' },
+  { id: 'chakra-petch', label: 'Chakra Petch', cssFamily: '"Chakra Petch", sans-serif', tag: 'Gaming' },
   { id: 'roboto-slab', label: 'Roboto Slab', cssFamily: '"Roboto Slab", serif', tag: 'News' },
   { id: 'playfair', label: 'Playfair Display', cssFamily: '"Playfair Display", serif', tag: 'Cinema' },
-  { id: 'pacifico', label: 'Pacifico Script', cssFamily: '"Pacifico", cursive', tag: 'Vlog' },
-  { id: 'bangers', label: 'Bangers Comic', cssFamily: '"Bangers", cursive', tag: 'Comic' },
+  { id: 'merriweather', label: 'Merriweather', cssFamily: '"Merriweather", serif', tag: 'Editorial' },
+  { id: 'lora', label: 'Lora Serif', cssFamily: '"Lora", serif', tag: 'Story' },
+  { id: 'cormorant', label: 'Cormorant Garamond', cssFamily: '"Cormorant Garamond", serif', tag: 'Luxury' },
+  { id: 'pacifico', label: 'Pacifico Script', cssFamily: '"Pacifico", cursive', tag: 'Handwrite' },
+  { id: 'dancing-script', label: 'Dancing Script', cssFamily: '"Dancing Script", cursive', tag: 'Script' },
+  { id: 'patrick-hand', label: 'Patrick Hand', cssFamily: '"Patrick Hand", cursive', tag: 'Comic/VN' },
+  { id: 'lobster', label: 'Lobster', cssFamily: '"Lobster", cursive', tag: 'Display' },
+  { id: 'bangers', label: 'Bangers Comic', cssFamily: '"Bangers", cursive', tag: 'Pop Art' },
   { id: 'jetbrains', label: 'JetBrains Mono', cssFamily: '"JetBrains Mono", monospace', tag: 'HUD/Tech' },
 ];
 
 const SINGLE_WEIGHT_OR_NO_ITALIC_FONTS = [
   'anton',
+  'archivo black',
   'bangers',
   'bebas neue',
+  'lobster',
   'pacifico',
+  'patrick hand',
+  'righteous',
   'oswald',
   'roboto slab',
 ];
@@ -191,9 +212,13 @@ export function formatCanvasFontDeclaration(options: {
   const lowFam = family.toLowerCase();
   const isSingleWeight400 =
     lowFam.includes('anton') ||
+    lowFam.includes('archivo black') ||
     lowFam.includes('bangers') ||
     lowFam.includes('bebas neue') ||
-    lowFam.includes('pacifico');
+    lowFam.includes('lobster') ||
+    lowFam.includes('pacifico') ||
+    lowFam.includes('patrick hand') ||
+    lowFam.includes('righteous');
   const weight =
     options.weightOverride !== undefined
       ? String(options.weightOverride)
@@ -210,11 +235,33 @@ export function formatCanvasFontDeclaration(options: {
  * Triggers asynchronous browser font loading so Canvas 2D renders downloaded webfonts cleanly.
  */
 export async function ensureStudioFontsLoaded(fontFamilies?: Array<string | undefined | null>): Promise<void> {
-  if (typeof document === 'undefined' || !('fonts' in document) || !document.fonts?.load) return;
+  if (typeof document === 'undefined') return;
   const targets =
     fontFamilies && fontFamilies.length > 0
       ? fontFamilies.filter((f): f is string => Boolean(f && f.trim()))
       : STUDIO_FONT_CATALOG.map((f) => f.cssFamily);
+
+  // Inject on-demand Google Fonts stylesheet for custom family names not statically bundled
+  for (const rawFam of targets) {
+    const firstPart = rawFam.split(',')[0].replace(/["']/g, '').trim();
+    if (
+      firstPart &&
+      !['impact', 'georgia', 'times new roman', 'arial black', 'verdana', 'sans-serif', 'serif', 'monospace', 'cursive'].includes(
+        firstPart.toLowerCase()
+      )
+    ) {
+      const linkId = 'tdocut-gf-' + firstPart.toLowerCase().replace(/[^a-z0-9]+/g, '-');
+      if (!document.getElementById(linkId) && document.head) {
+        const link = document.createElement('link');
+        link.id = linkId;
+        link.rel = 'stylesheet';
+        link.href = `https://fonts.googleapis.com/css2?family=${encodeURIComponent(firstPart)}:wght@400;600;700;800&display=swap`;
+        document.head.appendChild(link);
+      }
+    }
+  }
+
+  if (!('fonts' in document) || !document.fonts?.load) return;
   await Promise.allSettled(
     targets.flatMap((rawFam) => {
       const cssFam = resolveCanvasFontFamily(rawFam);
@@ -235,7 +282,178 @@ export const TEXT_COLOR_SWATCHES: string[] = [
   '#34D399',
   '#A78BFA',
   '#F97316',
+  '#EF4444',
+  '#38BDF8',
+  '#F472B6',
+  '#A3E635',
   '#111827',
+];
+
+export interface TextQuickStylePreset {
+  id: string;
+  labelVi: string;
+  labelEn: string;
+  textColor: string;
+  textStrokeColor: string;
+  textStrokeWidth: number;
+  textShadow: boolean;
+  textShadowColor: string;
+  textBgColor: string;
+  textBgOpacity?: number;
+  textBold?: boolean;
+}
+
+/**
+ * CapCut-style quick "Aa" swatches showing exact fill color, stroke outline, glow, and backdrop.
+ */
+export const TEXT_QUICK_STYLE_PRESETS: TextQuickStylePreset[] = [
+  {
+    id: 'style_white_black',
+    labelVi: 'Trắng viền đen',
+    labelEn: 'White / Black Outline',
+    textColor: '#FFFFFF',
+    textStrokeColor: '#000000',
+    textStrokeWidth: 3,
+    textShadow: true,
+    textShadowColor: 'rgba(0,0,0,0.9)',
+    textBgColor: '',
+    textBold: true,
+  },
+  {
+    id: 'style_gold_black',
+    labelVi: 'Vàng viền đen',
+    labelEn: 'Yellow / Black Outline',
+    textColor: '#FACC15',
+    textStrokeColor: '#000000',
+    textStrokeWidth: 4,
+    textShadow: true,
+    textShadowColor: 'rgba(0,0,0,0.9)',
+    textBgColor: '',
+    textBold: true,
+  },
+  {
+    id: 'style_black_white',
+    labelVi: 'Đen viền trắng',
+    labelEn: 'Black / White Outline',
+    textColor: '#090D12',
+    textStrokeColor: '#FFFFFF',
+    textStrokeWidth: 4,
+    textShadow: false,
+    textShadowColor: 'transparent',
+    textBgColor: '',
+    textBold: true,
+  },
+  {
+    id: 'style_cyan_dark',
+    labelVi: 'Cyan viền tối',
+    labelEn: 'Cyan / Deep Outline',
+    textColor: '#22D3EE',
+    textStrokeColor: '#083344',
+    textStrokeWidth: 3,
+    textShadow: true,
+    textShadowColor: '#06B6D4',
+    textBgColor: '',
+    textBold: true,
+  },
+  {
+    id: 'style_red_white',
+    labelVi: 'Đỏ viền trắng',
+    labelEn: 'Red / White Outline',
+    textColor: '#EF4444',
+    textStrokeColor: '#FFFFFF',
+    textStrokeWidth: 4,
+    textShadow: true,
+    textShadowColor: 'rgba(0,0,0,0.65)',
+    textBgColor: '',
+    textBold: true,
+  },
+  {
+    id: 'style_pink_glow',
+    labelVi: 'Hồng Neon viền tím',
+    labelEn: 'Pink Neon Glow',
+    textColor: '#F472B6',
+    textStrokeColor: '#500724',
+    textStrokeWidth: 3,
+    textShadow: true,
+    textShadowColor: '#EC4899',
+    textBgColor: '',
+    textBold: true,
+  },
+  {
+    id: 'style_mint_outline',
+    labelVi: 'Xanh ngọc viền đen',
+    labelEn: 'Emerald / Black Outline',
+    textColor: '#34D399',
+    textStrokeColor: '#022C22',
+    textStrokeWidth: 3,
+    textShadow: true,
+    textShadowColor: 'rgba(0,0,0,0.8)',
+    textBgColor: '',
+    textBold: true,
+  },
+  {
+    id: 'style_orange_impact',
+    labelVi: 'Cam cháy viền nâu',
+    labelEn: 'Orange Impact',
+    textColor: '#FB923C',
+    textStrokeColor: '#431407',
+    textStrokeWidth: 4,
+    textShadow: true,
+    textShadowColor: '#C2410C',
+    textBgColor: '',
+    textBold: true,
+  },
+  {
+    id: 'style_pill_dark',
+    labelVi: 'Trắng nền hộp đen',
+    labelEn: 'White on Dark Box',
+    textColor: '#FFFFFF',
+    textStrokeColor: 'transparent',
+    textStrokeWidth: 0,
+    textShadow: false,
+    textShadowColor: 'transparent',
+    textBgColor: '#0F172A',
+    textBgOpacity: 85,
+    textBold: true,
+  },
+  {
+    id: 'style_pill_yellow',
+    labelVi: 'Đen nền hộp vàng',
+    labelEn: 'Black on Yellow Box',
+    textColor: '#111827',
+    textStrokeColor: 'transparent',
+    textStrokeWidth: 0,
+    textShadow: false,
+    textShadowColor: 'transparent',
+    textBgColor: '#FACC15',
+    textBgOpacity: 100,
+    textBold: true,
+  },
+  {
+    id: 'style_pill_red',
+    labelVi: 'Trắng nền Breaking Red',
+    labelEn: 'White on Red Tag',
+    textColor: '#FFFFFF',
+    textStrokeColor: 'transparent',
+    textStrokeWidth: 0,
+    textShadow: false,
+    textShadowColor: 'transparent',
+    textBgColor: '#DC2626',
+    textBgOpacity: 100,
+    textBold: true,
+  },
+  {
+    id: 'style_clean_minimal',
+    labelVi: 'Trắng tối giản (Không viền)',
+    labelEn: 'Clean Shadow Only',
+    textColor: '#FFFFFF',
+    textStrokeColor: 'transparent',
+    textStrokeWidth: 0,
+    textShadow: true,
+    textShadowColor: 'rgba(0,0,0,0.85)',
+    textBgColor: '',
+    textBold: false,
+  },
 ];
 
 export interface TextBubblePreset {
@@ -445,3 +663,24 @@ export const TEXT_TYPOGRAPHY_STYLES: TextTypographyStyle[] = [
     },
   },
 ];
+
+/**
+ * Applies an explicit opacity percentage (0-100) onto #RRGGBB or rgba(...) color strings.
+ */
+export function resolveColorWithAlpha(color?: string | null, opacityPct?: number): string {
+  const raw = (color || '').trim();
+  if (!raw || raw === 'transparent') return 'transparent';
+  if (opacityPct === undefined || !Number.isFinite(opacityPct)) return raw;
+  const alpha = Math.max(0, Math.min(1, opacityPct / 100));
+  if (alpha <= 0) return 'transparent';
+  const hex6 = raw.match(/^#([0-9a-fA-F]{6})$/);
+  if (hex6) {
+    const n = parseInt(hex6[1], 16);
+    return `rgba(${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255}, ${alpha.toFixed(2)})`;
+  }
+  const rgba = raw.match(/^rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*[\d.]+)?\s*\)$/i);
+  if (rgba) {
+    return `rgba(${rgba[1]}, ${rgba[2]}, ${rgba[3]}, ${alpha.toFixed(2)})`;
+  }
+  return raw;
+}

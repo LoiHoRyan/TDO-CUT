@@ -93,6 +93,10 @@ test('Windows Inno Setup script and build script match TDOCUT installer requirem
   assert.match(serverSrc2, /new Set\(\['h264', 'vp8', 'vp9', 'av1'\]\)/);
   assert.equal(typeof probeBrowserVideoFile, 'function');
   assert.equal(typeof resolvePlayableVideoImport, 'function');
+
+  const exportModalSrc = fs.readFileSync(path.join(ROOT, 'src', 'components', 'ExportVideoModal.tsx'), 'utf8');
+  const cancelRenderMatches = exportModalSrc.match(/onClick=\{handleCancelExport\}/g) || [];
+  assert.equal(cancelRenderMatches.length, 2, 'ExportVideoModal should not have duplicate Cancel buttons in progress row + footer');
 });
 
 test('desktop host project configures WinExe + WebView2 on Windows and preserves Linux CI Exe', () => {

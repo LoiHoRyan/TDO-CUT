@@ -7720,16 +7720,6 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
                     <span className="font-mono tabular-nums text-white font-bold">
                       {progress}%
                     </span>
-                    {isRendering && (
-                      <button
-                        type="button"
-                        onClick={handleCancelExport}
-                        className="flex items-center gap-1 px-2.5 py-1 bg-[#EF4444] hover:bg-[#DC2626] text-white font-semibold rounded text-[11px] cursor-pointer shadow"
-                      >
-                        <Ban className="w-3 h-3" />
-                        <span>{isEn ? 'Cancel Export' : 'Hủy xuất'}</span>
-                      </button>
-                    )}
                   </div>
                 </div>
                 <div className="w-full h-2 bg-[#1E1E26] rounded overflow-hidden">

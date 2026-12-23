@@ -102,6 +102,8 @@ import {
   resolveNextStackedTextTrackIndex,
   resolveNextStackedVideoTrackIndex,
   resolveNextStackedAudioTrackIndex,
+  allocateNonOverlappingOverlayTrackIndex,
+  isStickerTimelineClip,
   resolveHoldLastFrameClipAtPlayhead,
   MIN_TRACK_HEIGHT_SCALE,
   MAX_TRACK_HEIGHT_SCALE,
@@ -2990,4 +2992,36 @@ test('split/left-trim partition keyframes and preserve reversed sourceIn; export
   assert.ok(vtt.includes('Active'));
   assert.ok(!vtt.includes('Muted'));
   assert.ok(!vtt.includes('StickerNote'));
+});
+
+test('sticker clips route exclusively to non-overlapping overlay tracks (V2, V3...) and never to Text tracks (T1)', () => {
+  const stk1 = createDefaultClip({
+    id: 'stk_1',
+    name: '🤣 Cười Lăn Lộn (ROFL)',
+    trackIndex: 3,
+    startTime: 0,
+    duration: 3.5,
+    stickerType: 'face-rofl',
+    stickerEmoji: '🤣',
+  });
+  assert.equal(isStickerTimelineClip(stk1), true);
+  assert.equal(isTextLikeTimelineClip(stk1), false);
+  // Stickers must NEVER land on Text (2, 6, 8) or Audio (1, 7) or Main Video (0)
+  assert.equal(isTimelineDragTrackCompatible(stk1, 2), false);
+  assert.equal(isTimelineDragTrackCompatible(stk1, 6), false);
+  assert.equal(isTimelineDragTrackCompatible(stk1, 1), false);
+  assert.equal(isTimelineDragTrackCompatible(stk1, 0), false);
+  // Stickers move freely across overlay rows V2 (3), V3 (4), V4 (5)
+  assert.equal(isTimelineDragTrackCompatible(stk1, 3), true);
+  assert.equal(isTimelineDragTrackCompatible(stk1, 4), true);
+  assert.equal(isTimelineDragTrackCompatible(stk1, 5), true);
+
+  // Adding a second identical sticker at 00:00 allocates V3 (4) instead of stacking on V2 (3)
+  const secondTrack = allocateNonOverlappingOverlayTrackIndex([stk1], 0, 3.5, 3);
+  assert.equal(secondTrack, 4);
+  const stk2 = { ...stk1, id: 'stk_2', trackIndex: secondTrack };
+  const thirdTrack = allocateNonOverlappingOverlayTrackIndex([stk1, stk2], 0, 3.5, 3);
+  assert.equal(thirdTrack, 5);
+  // Non-overlapping time slot on V2 reuses V2 cleanly
+  assert.equal(allocateNonOverlappingOverlayTrackIndex([stk1], 4.0, 3.5, 3), 3);
 });

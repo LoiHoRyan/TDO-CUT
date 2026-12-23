@@ -1394,7 +1394,25 @@ export async function getAllProjects(options?: { forceCloudSync?: boolean }): Pr
   const epochAtStart = authScopeEpoch;
   if (!targetUserId || (isDesktopManualCloudOnlyMode() && !options?.forceCloudSync)) {
     lastCloudProjectsSyncOk = true;
-    return localList;
+    const dedupedLocal = deduplicateAccountProjects(localList);
+    for (const prunedId of dedupedLocal.prunedEmptyIds) {
+      await deleteFromIndexedDb(prunedId).catch(() => undefined);
+      if (isDesktopAppShell() || isLocalDesktopServerOrigin()) {
+        void fetch(`/api/desktop/projects/${encodeURIComponent(prunedId)}`, { method: 'DELETE' }).catch(() => {});
+      }
+    }
+    for (const renamed of dedupedLocal.renamedProjects) {
+      await saveToIndexedDb(renamed).catch(() => undefined);
+      if (isDesktopAppShell() || isLocalDesktopServerOrigin()) {
+        const payload = prepareProjectForPostgresUpload(renamed);
+        await fetch('/api/desktop/projects/save', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        }).catch(() => {});
+      }
+    }
+    return dedupedLocal.projects;
   }
   const localById = new Map(localList.map((p) => [p.id, p]));
   try {
@@ -2523,8 +2541,20 @@ export async function saveProject(
   project.updatedAt = new Date().toISOString();
   const wsId = getWorkspaceSyncId();
   const persistedClips = await persistProjectMediaBlobs(project.clips);
+  const existingScopeProjects = await getIndexedDbProjects().catch(() => []);
+  const conflictingNames = existingScopeProjects
+    .filter((p) => p.id !== project.id && !p.isDeletedInTrash)
+    .map((p) => p.name);
+  const desiredName = String(project.name || '').trim() || 'Dự án 1';
+  const hasNameCollision = conflictingNames.some(
+    (n) => n.trim().toLowerCase() === desiredName.toLowerCase()
+  );
+  const uniqueResolvedName = hasNameCollision
+    ? generateUniqueProjectName(conflictingNames, desiredName, 'vi')
+    : desiredName;
   const projectToSave: StoredProject = {
     ...project,
+    name: uniqueResolvedName,
     clips: persistedClips,
     metadata: {
       ...(project.metadata || {}),

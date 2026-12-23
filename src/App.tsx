@@ -91,6 +91,8 @@ import {
   isImageMediaClip,
   isTextTimelineTrackIndex,
   allocateNonOverlappingTextTrackIndex,
+  allocateNonOverlappingOverlayTrackIndex,
+  STACKED_VIDEO_TRACK_CANDIDATES,
   generateCapCutDraftJson,
   buildFfmpegMatrixCommand,
   extractAudioFromVideoClip,
@@ -2075,7 +2077,12 @@ export default function App() {
         } else {
           setActiveProjectId('');
           if (!projectName || projectName === '1') {
-            setProjectName('Dự án 1');
+            const uniqueInitName = generateUniqueProjectName(
+              list.filter((p) => !p.isDeletedInTrash).map((p) => p.name),
+              undefined,
+              language
+            );
+            setProjectName(uniqueInitName);
             setClips([]);
           }
         }
@@ -2942,7 +2949,17 @@ export default function App() {
   useEffect(() => {
     if (!activeProjectId && clips.length > 0) {
       const newId = `proj-${Date.now()}`;
-      const resolved = projectName.trim() || 'Dự án 1';
+      const existingNames = subProjects
+        .filter((p) => !p.isDeletedInTrash)
+        .map((p) => p.name);
+      const rawTitle = projectName.trim();
+      const resolved =
+        rawTitle && !existingNames.some((n) => n.trim().toLowerCase() === rawTitle.toLowerCase())
+          ? rawTitle
+          : generateUniqueProjectName(existingNames, rawTitle || undefined, language);
+      if (resolved !== projectName) {
+        setProjectName(resolved);
+      }
       setActiveProjectId(newId);
       setSubProjects((prev) => [
         {
@@ -3373,9 +3390,16 @@ export default function App() {
         } else if (item.kind === 'sticker') {
           const newId = `drop-batch-stk-${Date.now()}-${idx}`;
           const dur = item.duration || 3.5;
-          const trackToUse =
-            targetTrackIndex === 0 || targetTrackIndex === 1 ? 2 : targetTrackIndex;
-          const itemStart = Number(nextTrackCursor(trackToUse).toFixed(2));
+          const preferredOverlay = STACKED_VIDEO_TRACK_CANDIDATES.includes(targetTrackIndex)
+            ? targetTrackIndex
+            : 3;
+          const itemStart = Number(startSec.toFixed(2));
+          const trackToUse = allocateNonOverlappingOverlayTrackIndex(
+            [...clips, ...batchClips],
+            itemStart,
+            dur,
+            preferredOverlay
+          );
           const badgeMatch = findGraphicBadgeByIconOrText(item.stickerEmoji, item.name);
           batchIds.push(newId);
           batchClips.push({
@@ -3391,6 +3415,8 @@ export default function App() {
             flipH: false,
             cropRatio: 1.0,
             scale: 100,
+            posX: idx === 0 ? 0 : (idx % 2 === 1 ? -120 : 120),
+            posY: idx < 2 ? -35 : 45,
             stickerType: item.stickerType,
             stickerEmoji: item.stickerEmoji || '🔥',
             stickerText: item.stickerText ?? badgeMatch?.badgeText ?? '',
@@ -3399,11 +3425,11 @@ export default function App() {
             textBgColor: badgeMatch?.badgeBg,
             colorHex: '#6D28D9',
           });
-          advanceTrackCursor(trackToUse, dur);
         }
       });
 
       if (batchClips.length > 0) {
+        ensureTracksForClips(batchClips);
         commitClips((prev) => {
           const updated = [...prev, ...batchClips];
           return snapEnabled && targetTrackIndex === 0
@@ -3628,7 +3654,15 @@ export default function App() {
 
     if (payload.kind === 'sticker') {
       const newId = `drop-stk-${Date.now()}`;
-      const trackToUse = targetTrackIndex >= 3 ? targetTrackIndex : 3;
+      const preferredOverlay = STACKED_VIDEO_TRACK_CANDIDATES.includes(targetTrackIndex)
+        ? targetTrackIndex
+        : 3;
+      const trackToUse = allocateNonOverlappingOverlayTrackIndex(
+        clips,
+        startSec,
+        3.5,
+        preferredOverlay
+      );
       const overlappingStks = clips.filter(
         (c) =>
           Boolean(c.stickerEmoji) &&
@@ -3645,49 +3679,40 @@ export default function App() {
       ];
       const chosenOffset = offsetPresets[overlappingStks % offsetPresets.length];
 
-      setTimelineTracks((prev) => {
-        if (prev.some((t) => t.index === trackToUse)) return prev;
-        return [
-          {
-            id: trackToUse,
-            index: trackToUse,
-            name: 'Nhãn dán / Lớp phủ',
-            label: 'Nhãn dán / Lớp phủ',
-            type: 'overlay',
-            kind: 'overlay',
-            heightPx: 26,
-          },
-          ...prev,
-        ];
-      });
-
       const badgeMatch = findGraphicBadgeByIconOrText(payload.stickerEmoji, payload.name);
-      commitClips((prev) => [
-        ...prev,
-        {
-          id: newId,
-          name: payload.name,
-          filePath: '',
-          trackIndex: trackToUse,
-          startTime: startSec,
-          duration: 3.5,
-          sourceIn: 0,
-          speed: 1.0,
-          volume: 100,
-          flipH: false,
-          cropRatio: 1.0,
-          scale: 100,
-          posX: chosenOffset.x,
-          posY: chosenOffset.y,
-          stickerType: payload.stickerType || 'fire_trend',
-          stickerEmoji: payload.stickerEmoji || '🔥',
-          stickerText: payload.stickerText ?? badgeMatch?.badgeText ?? '',
-          stickerSubText: payload.stickerSubText ?? badgeMatch?.badgeSubText ?? '',
-          textColor: badgeMatch?.badgeColor,
-          textBgColor: badgeMatch?.badgeBg,
-          colorHex: '#6D28D9',
-        },
-      ]);
+      const newStkClip: TimelineClip = {
+        id: newId,
+        name: payload.name,
+        filePath: '',
+        trackIndex: trackToUse,
+        startTime: startSec,
+        duration: 3.5,
+        sourceIn: 0,
+        speed: 1.0,
+        volume: 100,
+        flipH: false,
+        cropRatio: 1.0,
+        scale: 100,
+        posX: chosenOffset.x,
+        posY: chosenOffset.y,
+        stickerType: payload.stickerType || 'fire_trend',
+        stickerEmoji: payload.stickerEmoji || '🔥',
+        stickerText: payload.stickerText ?? badgeMatch?.badgeText ?? '',
+        stickerSubText: payload.stickerSubText ?? badgeMatch?.badgeSubText ?? '',
+        textColor: badgeMatch?.badgeColor,
+        textBgColor: badgeMatch?.badgeBg,
+        colorHex: '#6D28D9',
+      };
+      ensureTracksForClips([newStkClip]);
+      commitClips((prev) => {
+        const finalTrack = allocateNonOverlappingOverlayTrackIndex(
+          prev,
+          startSec,
+          3.5,
+          preferredOverlay
+        );
+        return [...prev, finalTrack === newStkClip.trackIndex ? newStkClip : { ...newStkClip, trackIndex: finalTrack }];
+      });
       setSelectedClipId(newId);
       setSelectedClipIds([newId]);
       setPlayheadSec(startSec);
@@ -8233,10 +8258,11 @@ export default function App() {
       ).filter((s) => s.id !== 'none');
       if (matchedStks.length === 0) return;
       const baseStart = Number((dropStartTimeSec !== undefined ? dropStartTimeSec : playheadSec).toFixed(2));
-      let cursor = baseStart;
       const newIds: string[] = [];
-      const trackToUse =
-        targetTrackIdx !== undefined && targetTrackIdx >= 3 ? targetTrackIdx : 3;
+      const preferredOverlay =
+        targetTrackIdx !== undefined && STACKED_VIDEO_TRACK_CANDIDATES.includes(targetTrackIdx)
+          ? targetTrackIdx
+          : 3;
       const existingStksAtBase = clips.filter(
         (c) =>
           Boolean(c.stickerEmoji) &&
@@ -8252,34 +8278,24 @@ export default function App() {
         { x: 0, y: 45 },
       ];
 
-      setTimelineTracks((prev) => {
-        if (prev.some((t) => t.index === trackToUse)) return prev;
-        return [
-          {
-            id: trackToUse,
-            index: trackToUse,
-            name: 'Nhãn dán / Lớp phủ',
-            label: 'Nhãn dán / Lớp phủ',
-            type: 'overlay',
-            kind: 'overlay',
-            heightPx: 26,
-          },
-          ...prev,
-        ];
-      });
-
+      const simulatedStkClips: TimelineClip[] = [];
       const newStkClips: TimelineClip[] = matchedStks.map((stk, idx) => {
         const id = `stk-batch-${Date.now()}-${idx}`;
         newIds.push(id);
-        const start = Number(cursor.toFixed(2));
-        cursor += 3.5;
+        const start = baseStart;
+        const allocatedOverlayTrack = allocateNonOverlappingOverlayTrackIndex(
+          [...clips, ...simulatedStkClips],
+          start,
+          3.5,
+          preferredOverlay
+        );
         const chosenOffset =
           offsetPresets[(existingStksAtBase + idx) % offsetPresets.length];
-        return {
+        const built: TimelineClip = {
           id,
           name: `${stk.icon} ${stk.label}`,
           filePath: '',
-          trackIndex: trackToUse,
+          trackIndex: allocatedOverlayTrack,
           startTime: start,
           duration: 3.5,
           sourceIn: 0,
@@ -8298,8 +8314,23 @@ export default function App() {
           textBgColor: stk.badgeBg,
           colorHex: '#6D28D9',
         };
+        simulatedStkClips.push(built);
+        return built;
       });
-      commitClips((prev) => [...prev, ...newStkClips]);
+      ensureTracksForClips(newStkClips);
+      commitClips((prev) => {
+        const placed: TimelineClip[] = [];
+        for (const item of newStkClips) {
+          const finalTrack = allocateNonOverlappingOverlayTrackIndex(
+            [...prev, ...placed],
+            item.startTime,
+            item.duration,
+            item.trackIndex
+          );
+          placed.push(finalTrack === item.trackIndex ? item : { ...item, trackIndex: finalTrack });
+        }
+        return [...prev, ...placed];
+      });
       setSelectedClipIds(newIds);
       setSelectedClipId(newIds[0] ?? null);
       setPlayheadSec(baseStart);
@@ -10850,9 +10881,15 @@ export default function App() {
             const targetId = activeProjectId || (clips.length > 0 ? `proj-${Date.now()}` : '');
             if (targetId) {
               if (!activeProjectId) setActiveProjectId(targetId);
-              const resolvedName = projectName.trim()
-                ? projectName.trim()
-                : generateUniqueProjectName(subProjects.map((p) => p.name), undefined, language);
+              const otherProjectNames = subProjects
+                .filter((p) => p.id !== targetId && !p.isDeletedInTrash)
+                .map((p) => p.name);
+              const trimmedName = projectName.trim();
+              const resolvedName =
+                trimmedName &&
+                !otherProjectNames.some((n) => n.trim().toLowerCase() === trimmedName.toLowerCase())
+                  ? trimmedName
+                  : generateUniqueProjectName(otherProjectNames, trimmedName || undefined, language);
               const dur = totalTimelineDuration;
               const existingSavedProj = subProjects.find((p) => p.id === targetId);
               const snapProj: StoredProject = {
@@ -14074,13 +14111,8 @@ export default function App() {
                                   return;
                                 }
 
-                                // Always create an independent, cleanly isolated sticker clip on Track 3 at playhead
+                                // Always create an independent, cleanly isolated sticker clip on non-overlapping V# overlay track at playhead
                                 handlePushResourceIdsToTimeline([stk.uid], 3, playheadSec);
-                              }}
-                              onDoubleClick={() => {
-                                if (stk.id !== 'none') {
-                                  handlePushResourceIdsToTimeline([stk.uid], 3, playheadSec);
-                                }
                               }}
                               title={`${displayLabel} — Nhấp để gắn vào Timeline`}
                               className="flex flex-col gap-1.5 group cursor-pointer"

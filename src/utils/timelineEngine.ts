@@ -1662,6 +1662,49 @@ export function resolveNextStackedVideoTrackIndex(occupiedTrackIndices: Iterable
 }
 
 /**
+ * Finds the first overlay track (`3, 4, 5, 15, 16...`, i.e. V2, V3, V4...) without overlap
+ * against `[startTime, startTime + duration]`, preventing stickers and overlays from piling on one track.
+ */
+export function allocateNonOverlappingOverlayTrackIndex(
+  existingClips: readonly TimelineClip[],
+  startTime: number,
+  duration: number,
+  preferredTrackIndex: number = 3
+): number {
+  const safeStart = Math.max(0, Number.isFinite(startTime) ? startTime : 0);
+  const safeEnd = safeStart + Math.max(0.1, Number.isFinite(duration) ? duration : 0.1);
+  const eps = 0.02;
+
+  const hasOverlapOnTrack = (tIdx: number) =>
+    existingClips.some((c) => {
+      if (c.trackIndex !== tIdx || c.disabled) return false;
+      const cStart = c.startTime;
+      const cEnd = c.startTime + Math.max(0.1, c.duration);
+      return cStart < safeEnd - eps && cEnd > safeStart + eps;
+    });
+
+  const validPreferred = STACKED_VIDEO_TRACK_CANDIDATES.includes(preferredTrackIndex)
+    ? preferredTrackIndex
+    : 3;
+  const candidates = Array.from(
+    new Set([validPreferred, ...STACKED_VIDEO_TRACK_CANDIDATES])
+  );
+  for (const cand of candidates) {
+    if (!hasOverlapOnTrack(cand)) return cand;
+  }
+  let next = STACKED_VIDEO_TRACK_CANDIDATES[STACKED_VIDEO_TRACK_CANDIDATES.length - 1] + 1;
+  while (
+    next === 0 ||
+    STACKED_TEXT_TRACK_SET.has(next) ||
+    STACKED_AUDIO_TRACK_SET.has(next) ||
+    hasOverlapOnTrack(next)
+  ) {
+    next += 1;
+  }
+  return next;
+}
+
+/**
  * Picks the next free stacked audio layer index (`7, 13, 14, 17, 18`, then counting up).
  */
 export function resolveNextStackedAudioTrackIndex(occupiedTrackIndices: Iterable<number>): number {
@@ -1709,19 +1752,22 @@ export function isAudioTimelineClip(clip: TimelineClip, trackKinds?: TimelineTra
   );
 }
 
-/** True when the clip is a text / subtitle / sticker clip. */
+/** True when the clip is a sticker overlay clip (routed strictly to overlay V# rows, never Text T#). */
+export function isStickerTimelineClip(clip?: TimelineClip | null): boolean {
+  if (!clip) return false;
+  if (clip.subtitleText) return false;
+  return Boolean(clip.stickerEmoji || (clip.stickerType && clip.stickerType !== 'none'));
+}
+
+/** True when the clip is a text / subtitle clip (stickers stay on overlay V# rows, not T#). */
 export function isTextLikeTimelineClip(clip: TimelineClip, trackKinds?: TimelineTrackKindMap): boolean {
+  if (isStickerTimelineClip(clip)) return false;
   const kind = trackKinds?.[clip.trackIndex];
   if (kind) {
     if (kind === 'text') return true;
-    if (kind === 'audio') return false;
+    if (kind === 'audio' || kind === 'overlay' || kind === 'video') return false;
   }
-  return Boolean(
-    clip.subtitleText ||
-      clip.stickerEmoji ||
-      clip.stickerType ||
-      STACKED_TEXT_TRACK_SET.has(clip.trackIndex)
-  );
+  return Boolean(clip.subtitleText || STACKED_TEXT_TRACK_SET.has(clip.trackIndex));
 }
 
 /**
@@ -1772,13 +1818,16 @@ export function isTimelineDragTrackCompatible(
     return isAudioTimelineTrackIndex(targetTrack, trackKinds);
   }
 
+  if (isStickerTimelineClip(clip)) {
+    return (
+      targetKind === 'overlay' ||
+      STACKED_VIDEO_TRACK_CANDIDATES.includes(targetTrack)
+    );
+  }
+
   if (isTextLikeTimelineClip(clip, trackKinds)) {
     if (isTextTimelineTrackIndex(targetTrack, trackKinds)) return true;
-    const isPlainText = Boolean(clip.subtitleText);
-    return (
-      !isPlainText &&
-      (targetKind === 'overlay' || STACKED_VIDEO_TRACK_CANDIDATES.includes(targetTrack))
-    );
+    return false;
   }
 
   if (targetKind) {

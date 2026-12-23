@@ -69,6 +69,7 @@ test('Windows Inno Setup script and build script match TDOCUT installer requirem
   assert.doesNotMatch(iss, /WizardSmallImageFile=/);
   assert.match(iss, /UninstallDisplayName=TDOCUT Studio/);
   assert.match(iss, /VersionInfoProductName=TDOCUT Studio/);
+  assert.match(iss, /PrivilegesRequired=lowest/);
   assert.match(iss, /Name:\s*"english"/);
   assert.match(iss, /Name:\s*"vietnamese"/);
   assert.match(iss, /Software\\Classes\\tdocut\\shell\\open\\command/);

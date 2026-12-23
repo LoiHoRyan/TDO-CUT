@@ -16,7 +16,7 @@
 
 ## Persistent Windows Storage Architecture
 
-TDOCUT separates application binaries (`C:\Program Files\TDOCUT`) from user data so software upgrades never overwrite your work:
+TDOCUT separates application binaries (`%LocalAppData%\Programs\TDOCUT`) from user data so software upgrades never overwrite your work:
 
 - **WebView2 Profile, Session & Preferences**: `%LocalAppData%\TDOCUT\UserData\`
 - **Local Projects & Default Video Exports**: `%UserProfile%\Videos\TDOCUT\`

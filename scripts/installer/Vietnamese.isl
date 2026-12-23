@@ -4,10 +4,17 @@ LanguageID=$042A
 LanguageCodePage=65001
 
 [Messages]
-SetupAppTitle=Cài đặt
+SetupAppTitle=Cài đặt %1
 SetupWindowTitle=Cài đặt - %1
-UninstallAppTitle=Gỡ cài đặt
+UninstallAppTitle=Gỡ cài đặt %1
 UninstallAppFullTitle=Gỡ cài đặt %1
+UninstallStatusLabel=Vui lòng đợi trong khi %1 đang được gỡ bỏ khỏi máy tính của bạn.
+UninstalledAll=%1 đã được gỡ cài đặt hoàn toàn khỏi máy tính của bạn.
+ConfirmUninstall=Bạn có chắc chắn muốn gỡ bỏ hoàn toàn %1 và tất cả các thành phần của nó không?
+StatusUninstalling=Đang gỡ cài đặt %1...
+StatusRunProgram=Đang hoàn tất cài đặt...
+WizardUninstalling=Gỡ cài đặt
+UninstalledMost=Quá trình gỡ cài đặt %1 đã hoàn tất.%n%nMột số tệp hoặc thư mục người dùng vẫn được giữ nguyên.
 InformationTitle=Thông tin
 ConfirmTitle=Xác nhận
 ErrorTitle=Lỗi
@@ -39,7 +46,7 @@ WizardInstalling=Đang cài đặt
 InstallingLabel=Vui lòng đợi trong khi cài đặt [name] lên máy tính của bạn.
 FinishedHeadingLabel=Hoàn tất cài đặt [name]
 FinishedLabelNoIcons=Đã hoàn tất cài đặt [name] trên máy tính của bạn.
-FinishedLabel=Đã hoàn tất cài đặt [name]. Bạn có thể khởi chạy ứng dụng qua biểu tượng vừa tạo.
+FinishedLabel=Đã hoàn tất cài đặt [name] trên máy tính của bạn.%n%nWebsite chính thức: https://tdocut.vercel.app
 ClickFinish=Nhấn Hoàn tất để thoát trình cài đặt.
 ButtonBack=< &Quay lại
 ButtonNext=&Tiếp tục >
@@ -47,6 +54,12 @@ ButtonInstall=&Cài đặt
 ButtonCancel=Hủy
 ButtonFinish=&Hoàn tất
 ButtonBrowse=D&uyệt...
-CreateDesktopIcon=Tạo biểu tượng trên Màn hình nền (Desktop)
+
+[CustomMessages]
+NameAndVersion=%1 phiên bản %2
 AdditionalIcons=Biểu tượng bổ sung:
+CreateDesktopIcon=Tạo biểu tượng trên Màn hình nền (Desktop)
+CreateQuickLaunchIcon=Tạo biểu tượng Khởi chạy nhanh
+ProgramOnTheWeb=Trang chủ %1 (https://tdocut.vercel.app)
+UninstallProgram=Gỡ cài đặt %1
 LaunchProgram=Khởi chạy %1

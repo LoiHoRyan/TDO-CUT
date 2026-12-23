@@ -1007,7 +1007,7 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
   const autoSyncKey = activeProjectsList.map((p) => `${p.id}:${p.clips.length}`).join('|');
 
   useEffect(() => {
-    if (!autoCloudBackup || !dbStatus?.connected || !autoSyncKey || isSyncingProjects) return;
+    if (isDesktopApp || !autoCloudBackup || !dbStatus?.connected || !autoSyncKey || isSyncingProjects) return;
     if (lastAutoSyncKeyRef.current === autoSyncKey) return;
     lastAutoSyncKeyRef.current = autoSyncKey;
     let cancelled = false;
@@ -1674,8 +1674,16 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                 <p className={`text-xs ${themeMode === 'light' ? 'text-[#64748B]' : 'text-[#9CA3AF]'}`}>
                   {!isAuthenticated
                     ? isEn
+                      ? isDesktopApp
+                        ? 'Stored safely on your computer (%UserProfile%\\Videos\\TDOCUT). Sign in free when you want optional manual Cloud upload.'
+                        : 'Guest Mode stores drafts locally in your browser. Sign in free to sync across devices.'
+                      : isEn
                       ? 'Guest Mode stores drafts locally in your browser. Sign in free to sync across devices.'
                       : 'Đang dùng Chế độ khách (lưu cục bộ trên trình duyệt). Đăng nhập để đồng bộ dự án xuyên thiết bị.'
+                    : isDesktopApp
+                    ? isEn
+                      ? 'Desktop Local-First Mode: Projects and videos stay permanently on your computer and survive software updates. Neon Cloud only updates when you manually click Upload / Pull below.'
+                      : 'Chế độ Desktop Lưu Cục Bộ: Toàn bộ dự án và video được lưu bền vững trên máy tính (không mất khi cập nhật). Chỉ kết nối Neon DB khi bạn chủ động bấm nút Tải lên / Tải về bên dưới.'
                     : dbStatus?.connected
                     ? isEn
                       ? 'Connected to TDOCUT Cloud & IndexedDB offline cache. Projects sync automatically with your account.'
@@ -1707,7 +1715,7 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                       setDbSyncBanner(msg);
                       try {
                         resetPostgresAvailability();
-                        const res = await syncLocalProjectsToPostgres();
+                        const res = await syncLocalProjectsToPostgres({ manual: true });
                         await onPullProjectsFromCloud?.();
                         await refreshStorageTelemetry();
                         if (res.failed === 0 && (res.uploaded > 0 || res.skipped > 0)) {
@@ -1791,7 +1799,7 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                     </span>
                   </button>
                 )}
-                {isAuthenticated && (
+                {isAuthenticated && !isDesktopApp && (
                 <label className={`flex items-center gap-2 text-xs cursor-pointer ${
                   themeMode === 'light' ? 'text-[#0F172A]' : 'text-white'
                 }`}>
@@ -1823,7 +1831,7 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                     setDbSyncBanner(msg);
                     try {
                       onBackupProjectsJson?.();
-                      if (isAuthenticated && activeProjectsList.length > 0) {
+                      if (isAuthenticated && !isDesktopApp && activeProjectsList.length > 0) {
                         try {
                           const res = await syncLocalProjectsToPostgres();
                           if (res.failed === 0 && (res.uploaded > 0 || res.skipped > 0)) {
@@ -5766,6 +5774,20 @@ export const SystemSettingsModal: React.FC<SystemSettingsModalProps> = ({
                     </div>
                   </div>
                 )}
+                <div className="pt-1 flex items-center gap-2 text-[11px]">
+                  <Globe className="w-3.5 h-3.5 text-[#00CAE0] shrink-0" />
+                  <span className={isLight ? 'text-[#475569]' : 'text-[#A1A1AA]'}>
+                    {language === 'en' ? 'Official Website:' : 'Website chính thức:'}
+                  </span>
+                  <a
+                    href="https://tdocut.vercel.app"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="font-semibold text-[#00CAE0] hover:underline"
+                  >
+                    https://tdocut.vercel.app
+                  </a>
+                </div>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
@@ -5826,14 +5848,23 @@ export const SystemSettingsModal: React.FC<SystemSettingsModalProps> = ({
         </div>
 
         <div
-          className={`flex items-center justify-end px-4 py-2.5 border-t ${
+          className={`flex items-center justify-between gap-3 px-4 py-2.5 border-t ${
             isLight ? 'bg-[#F8FAFC] border-[#E2E8F0]' : 'bg-[#25252C] border-[#32323C]'
           }`}
         >
+          <a
+            href="https://tdocut.vercel.app"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-1.5 text-[11px] font-medium text-[#00CAE0] hover:underline truncate"
+          >
+            <Globe className="w-3.5 h-3.5 shrink-0" />
+            <span>tdocut.vercel.app</span>
+          </a>
           <button
             type="button"
             onClick={onClose}
-            className="px-4 py-1.5 font-semibold bg-[#00CAE0] hover:bg-[#00D8EE] text-[#090D12] rounded cursor-pointer transition-colors"
+            className="px-4 py-1.5 font-semibold bg-[#00CAE0] hover:bg-[#00D8EE] text-[#090D12] rounded cursor-pointer transition-colors shrink-0"
           >
             {language === 'en' ? 'Save & Close' : 'Lưu & Đóng'}
           </button>

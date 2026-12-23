@@ -799,7 +799,16 @@ async function unmarkProjectKnownOnCloud(projectId: string): Promise<void> {
   }
 }
 
+export function isDesktopManualCloudOnlyMode(): boolean {
+  return isDesktopAppShell() || isLocalDesktopServerOrigin();
+}
+
 export async function purgeSignedInUserLocalCache(userId?: string | null): Promise<void> {
+  // Desktop saves all projects & media directly on Windows disk inside isolated user metadata;
+  // signing out preserves local files so restarting/updating/signing back in never drops local projects.
+  if (isDesktopManualCloudOnlyMode()) {
+    return;
+  }
   const cleanTarget = typeof userId === 'string' ? userId.trim() : '';
   const uid = cleanTarget.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 48);
   const knownIdsForUser = new Set<string>();
@@ -1088,12 +1097,17 @@ let inflightSyncLocalTask: {
   promise: Promise<{ uploaded: number; skipped: number; failed: number }>;
 } | null = null;
 
-export async function syncLocalProjectsToPostgres(): Promise<{
+export async function syncLocalProjectsToPostgres(options?: {
+  manual?: boolean;
+}): Promise<{
   uploaded: number;
   skipped: number;
   failed: number;
 }> {
   if (!activeAuthUserId) return { uploaded: 0, skipped: 0, failed: 0 };
+  if (isDesktopManualCloudOnlyMode() && !options?.manual) {
+    return { uploaded: 0, skipped: 0, failed: 0 };
+  }
   if (inflightSyncLocalTask && inflightSyncLocalTask.userId === activeAuthUserId) {
     return inflightSyncLocalTask.promise;
   }
@@ -1266,7 +1280,7 @@ export async function saveStudioSetting<T = any>(key: string, value: T): Promise
   } catch {
     // ignore storage quota errors
   }
-  if (!activeAuthUserId) {
+  if (!activeAuthUserId || isDesktopManualCloudOnlyMode()) {
     return;
   }
   try {
@@ -1282,7 +1296,7 @@ export async function saveStudioSetting<T = any>(key: string, value: T): Promise
 
 export async function loadStudioSetting<T = any>(key: string): Promise<T | null> {
   const scopedSettingKey = `tdo_cut_setting_${activeAuthUserId || 'guest'}_${key}`;
-  if (activeAuthUserId) {
+  if (activeAuthUserId && !isDesktopManualCloudOnlyMode()) {
     try {
       const res = await fetchApiWithTimeout(`/api/settings?key=${encodeURIComponent(key)}`, {}, 2000);
       if (res && res.ok) {
@@ -1306,19 +1320,26 @@ export async function loadStudioSetting<T = any>(key: string): Promise<T | null>
   return null;
 }
 
+const mirroredDesktopMediaKeys = new Set<string>();
+
 async function mirrorMediaBlobToDesktopDisk(storageKey: string, blob: Blob, fileName?: string): Promise<void> {
   if (!isDesktopAppShell() && !isLocalDesktopServerOrigin()) return;
   if (!storageKey || !blob || blob.size <= 0) return;
+  const dedupeToken = `${storageKey}:${blob.size}:${fileName || ''}`;
+  if (mirroredDesktopMediaKeys.has(dedupeToken)) return;
   try {
     const mime = blob.type || 'application/octet-stream';
     const url = `/api/desktop/media/put?key=${encodeURIComponent(storageKey)}&mime=${encodeURIComponent(mime)}${
       fileName ? `&name=${encodeURIComponent(fileName)}` : ''
     }`;
-    await fetch(url, {
+    const res = await fetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/octet-stream' },
       body: blob,
-    }).catch(() => {});
+    }).catch(() => null);
+    if (res && res.ok) {
+      mirroredDesktopMediaKeys.add(dedupeToken);
+    }
   } catch {
     // Non-fatal if desktop media mirror fails
   }
@@ -1354,7 +1375,7 @@ async function loadDesktopDiskProjectsForActiveScope(): Promise<StoredProject[]>
 /**
  * Load all projects (PostgreSQL primary for authenticated users -> IndexedDB & Desktop disk fallback)
  */
-export async function getAllProjects(): Promise<StoredProject[]> {
+export async function getAllProjects(options?: { forceCloudSync?: boolean }): Promise<StoredProject[]> {
   const idbList = await getIndexedDbProjects();
   const diskList = await loadDesktopDiskProjectsForActiveScope();
   const mergedLocalById = new Map<string, StoredProject>();
@@ -1371,7 +1392,7 @@ export async function getAllProjects(): Promise<StoredProject[]> {
   const localList = Array.from(mergedLocalById.values());
   const targetUserId = activeAuthUserId;
   const epochAtStart = authScopeEpoch;
-  if (!targetUserId) {
+  if (!targetUserId || (isDesktopManualCloudOnlyMode() && !options?.forceCloudSync)) {
     lastCloudProjectsSyncOk = true;
     return localList;
   }
@@ -1474,10 +1495,20 @@ export async function getAllProjects(): Promise<StoredProject[]> {
 /**
  * Get a single project by ID (PostgreSQL primary -> IndexedDB cache fallback)
  */
-export async function getProjectById(id: string): Promise<StoredProject | null> {
+export async function getProjectById(
+  id: string,
+  options?: { forceCloudSync?: boolean }
+): Promise<StoredProject | null> {
   const localList = await getIndexedDbProjects();
-  const localMatch = localList.find((p) => p.id === id) || null;
-  if (!activeAuthUserId) {
+  let localMatch = localList.find((p) => p.id === id) || null;
+  if (!localMatch && isDesktopManualCloudOnlyMode()) {
+    const diskList = await loadDesktopDiskProjectsForActiveScope();
+    localMatch = diskList.find((p) => p.id === id) || null;
+    if (localMatch) {
+      await saveToIndexedDb(localMatch).catch(() => {});
+    }
+  }
+  if (!activeAuthUserId || (isDesktopManualCloudOnlyMode() && !options?.forceCloudSync)) {
     return localMatch;
   }
 
@@ -1757,12 +1788,29 @@ export async function persistProjectMediaBlobs(clips: TimelineClip[]): Promise<T
                 savedMediaUrlKeys.set(key, c.mediaUrl);
                 restoredBlobUrlCache.set(key, c.mediaUrl);
                 if (fetchedBlob) {
-                  void mirrorMediaBlobToDesktopDisk(key, fetchedBlob, c.name);
+                  await mirrorMediaBlobToDesktopDisk(key, fetchedBlob, c.name);
                 }
               }
             }
           } catch {
             if (!storedSuccessfully) storedSuccessfully = false;
+          }
+        } else if (storedSuccessfully && isDesktopManualCloudOnlyMode()) {
+          // Ensure Desktop local media directory has a persisted copy even when blob URL was pre-saved in IDB
+          try {
+            const record = await runIdbTransactionSafely<{ key: string; blob: Blob } | undefined>({
+              db,
+              storeName: MEDIA_STORE_NAME,
+              mode: 'readonly',
+              timeoutMs: 15000,
+              onInvalidState: resetDbOnInvalidState,
+              execute: (store) => store.get(key),
+            }).catch(() => undefined);
+            if (record?.blob) {
+              await mirrorMediaBlobToDesktopDisk(key, record.blob, c.name);
+            }
+          } catch {
+            // Non-fatal
           }
         }
         let nextMeta = anyClip.metadata ? { ...anyClip.metadata } : undefined;
@@ -1818,6 +1866,9 @@ export async function persistProjectMediaBlobs(clips: TimelineClip[]): Promise<T
           })
             .then(() => true)
             .catch(() => false);
+          if (storedDataBlob) {
+            await mirrorMediaBlobToDesktopDisk(key, dataBlob, c.name);
+          }
           nextMeta = {
             ...(nextMeta || {}),
             byteSize: dataBlob.size,
@@ -2465,7 +2516,10 @@ export async function relinkProjectMediaFiles(
   return { clips: nextClips, relinkedCount };
 }
 
-export async function saveProject(project: StoredProject): Promise<void> {
+export async function saveProject(
+  project: StoredProject,
+  options?: { manualSync?: boolean }
+): Promise<void> {
   project.updatedAt = new Date().toISOString();
   const wsId = getWorkspaceSyncId();
   const persistedClips = await persistProjectMediaBlobs(project.clips);
@@ -2482,11 +2536,11 @@ export async function saveProject(project: StoredProject): Promise<void> {
   // 1. Always update local cache immediately for zero latency
   await saveToIndexedDb(projectToSave);
 
-  // 1b. On Desktop / local host, mirror project manifest JSON into %UserProfile%\Videos\TDOCUT\Projects\
+  // 1b. On Desktop / local host, persist project manifest JSON into %UserProfile%\Videos\TDOCUT\Projects\
   if (isDesktopAppShell() || isLocalDesktopServerOrigin()) {
     try {
       const diskPayload = prepareProjectForPostgresUpload(projectToSave);
-      void fetch('/api/desktop/projects/save', {
+      await fetch('/api/desktop/projects/save', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(diskPayload),
@@ -2496,8 +2550,8 @@ export async function saveProject(project: StoredProject): Promise<void> {
     }
   }
 
-  // 2. Guest accounts only keep drafts locally on device
-  if (!activeAuthUserId) {
+  // 2. Guest accounts and Desktop local-first mode save locally until the user manually triggers Cloud sync
+  if (!activeAuthUserId || (isDesktopManualCloudOnlyMode() && !options?.manualSync)) {
     return;
   }
 
@@ -2582,7 +2636,7 @@ export async function deleteProjectPermanently(id: string): Promise<void> {
     void fetch(`/api/desktop/projects/${encodeURIComponent(id)}`, { method: 'DELETE' }).catch(() => {});
   }
 
-  if (!activeAuthUserId) return;
+  if (!activeAuthUserId || isDesktopManualCloudOnlyMode()) return;
 
   // 2. Delete from PostgreSQL
   try {
@@ -2612,7 +2666,7 @@ export async function deleteProjectsBulkPermanently(ids: string[]): Promise<void
       if (isDesktopAppShell() || isLocalDesktopServerOrigin()) {
         void fetch(`/api/desktop/projects/${encodeURIComponent(id)}`, { method: 'DELETE' }).catch(() => {});
       }
-      if (activeAuthUserId) {
+      if (activeAuthUserId && !isDesktopManualCloudOnlyMode()) {
         try {
           await fetchApiWithTimeout(`/api/projects/${encodeURIComponent(id)}`, {
             method: 'DELETE',
@@ -2638,7 +2692,20 @@ export async function setProjectTrashStatus(id: string, isDeletedInTrash: boolea
 
   await saveToIndexedDb(project);
 
-  if (!activeAuthUserId) return;
+  if (isDesktopAppShell() || isLocalDesktopServerOrigin()) {
+    try {
+      const diskPayload = prepareProjectForPostgresUpload(project);
+      await fetch('/api/desktop/projects/save', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(diskPayload),
+      }).catch(() => {});
+    } catch {
+      // Ignore disk mirror error
+    }
+  }
+
+  if (!activeAuthUserId || isDesktopManualCloudOnlyMode()) return;
 
   try {
     await fetchApiWithTimeout(`/api/projects/${encodeURIComponent(id)}/trash`, {
@@ -2661,7 +2728,7 @@ export async function duplicateProject(
 ): Promise<StoredProject | null> {
   const newId = `project_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
 
-  if (activeAuthUserId) {
+  if (activeAuthUserId && !isDesktopManualCloudOnlyMode()) {
     try {
       const res = await fetchApiWithTimeout(`/api/projects/${encodeURIComponent(id)}/duplicate`, {
         method: 'POST',

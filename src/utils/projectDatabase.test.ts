@@ -22,6 +22,8 @@ import {
   prepareProjectForPostgresUpload,
   deduplicateAccountProjects,
   isTrivialEmptyProjectStub,
+  isDesktopManualCloudOnlyMode,
+  saveProject,
   resetPostgresAvailability,
   setProjectDbAuthUser,
   type StoredProject,
@@ -631,4 +633,91 @@ test('mergeLocalMediaKeysIntoRemoteProject and collectReferencedMediaKeysFromPro
   const keys = collectReferencedMediaKeysFromProjects([merged]);
   assert.ok(keys.has('card_media-10'));
   assert.ok(keys.has('card_media-unused'));
+});
+
+test('Desktop mode saves locally without auto-syncing Neon DB until manual sync is triggered', async () => {
+  const prevWin = (globalThis as any).window;
+  const origFetch = globalThis.fetch;
+  const requestedUrls: string[] = [];
+
+  try {
+    (globalThis as any).window = {
+      __TDOCUT_DESKTOP__: true,
+      location: { origin: 'http://127.0.0.1:41234' },
+    };
+    assert.equal(isDesktopManualCloudOnlyMode(), true);
+    setProjectDbAuthUser('desktop-user-1');
+
+    globalThis.fetch = (async (input: any) => {
+      const url = String(input || '');
+      requestedUrls.push(url);
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ ok: true, connected: true, data: [] }),
+      } as any;
+    }) as any;
+
+    const proj: StoredProject = {
+      id: 'proj_desktop_local_1',
+      name: 'Desktop Offline Edit',
+      createdAt: '2026-12-24T00:00:00.000Z',
+      updatedAt: '2026-12-24T00:00:00.000Z',
+      aspectRatio: '16:9',
+      durationSec: 5,
+      clips: [],
+      version: 1,
+    };
+
+    await saveProject(proj);
+    const localList = await getAllProjects();
+    const autoSyncRes = await syncLocalProjectsToPostgres();
+
+    assert.equal(autoSyncRes.uploaded, 0);
+    assert.equal(autoSyncRes.skipped, 0);
+    assert.equal(autoSyncRes.failed, 0);
+    assert.equal(
+      requestedUrls.some((u) => u.includes('/api/projects')),
+      false,
+      `Desktop auto-path must not hit cloud /api/projects, saw: ${requestedUrls.join(', ')}`
+    );
+    assert.equal(
+      requestedUrls.some((u) => u.includes('/api/desktop/projects/save')),
+      true,
+      'Desktop saveProject must mirror manifest locally'
+    );
+    assert.ok(Array.isArray(localList));
+
+    requestedUrls.length = 0;
+    await saveProject(proj, { manualSync: true });
+    assert.equal(
+      requestedUrls.some((u) => u.endsWith('/api/projects') || u.includes('tdocut.vercel.app/api/projects')),
+      true,
+      'Explicit manualSync: true should upload to Neon Cloud DB on Desktop'
+    );
+
+    requestedUrls.length = 0;
+    await getAllProjects({ forceCloudSync: true });
+    assert.equal(
+      requestedUrls.some((u) => u.includes('/api/projects')),
+      true,
+      'Explicit forceCloudSync: true should fetch projects from Neon Cloud DB on Desktop'
+    );
+
+    requestedUrls.length = 0;
+    await syncLocalProjectsToPostgres({ manual: true });
+    assert.equal(
+      requestedUrls.some((u) => u.includes('/api/projects')),
+      true,
+      'Explicit syncLocalProjectsToPostgres({ manual: true }) should trigger Cloud sync on Desktop'
+    );
+  } finally {
+    setProjectDbAuthUser(null);
+    globalThis.fetch = origFetch;
+    if (prevWin === undefined) {
+      delete (globalThis as any).window;
+    } else {
+      (globalThis as any).window = prevWin;
+    }
+  }
 });

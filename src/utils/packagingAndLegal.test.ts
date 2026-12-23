@@ -61,10 +61,27 @@ test('Windows Inno Setup script and build script match TDOCUT installer requirem
   assert.match(iss, /DefaultDirName=\{autopf\}\\TDOCUT/);
   assert.match(iss, /LicenseFile=.*EULA\.txt/);
   assert.match(iss, /InfoAfterFile=.*THIRD_PARTY_LICENSES\.txt/);
+  assert.match(iss, /WizardImageFile=wizard-large\.bmp/);
+  assert.match(iss, /WizardSmallImageFile=wizard-small\.bmp/);
+  assert.match(iss, /UninstallDisplayName=TDOCUT Studio/);
+  assert.match(iss, /VersionInfoProductName=TDOCUT Studio/);
   assert.match(iss, /Name:\s*"english"/);
   assert.match(iss, /Name:\s*"vietnamese"/);
   assert.match(iss, /Software\\Classes\\tdocut\\shell\\open\\command/);
   assert.match(iss, /\{localappdata\}\\TDOCUT\\UserData/);
+  assert.match(iss, /https:\/\/tdocut\.vercel\.app|#MyAppURL/);
+
+  const isl = fs.readFileSync(islPath, 'utf8');
+  assert.match(isl, /UninstallAppTitle=Gỡ cài đặt %1/);
+  assert.match(isl, /UninstallProgram=Gỡ cài đặt %1/);
+
+  const settingsModalSrc = fs.readFileSync(path.join(ROOT, 'src', 'components', 'HomeLauncherAndModals.tsx'), 'utf8');
+  assert.match(settingsModalSrc, /https:\/\/tdocut\.vercel\.app/);
+
+  const authViewsSrc = fs.readFileSync(path.join(ROOT, 'src', 'components', 'AuthViews.tsx'), 'utf8');
+  const firstEarlyReturnIdx = authViewsSrc.indexOf('if (!isOpen) return null;');
+  const escapeEffectIdx = authViewsSrc.indexOf("e.key === 'Escape'");
+  assert.ok(firstEarlyReturnIdx > 0 && escapeEffectIdx > 0 && escapeEffectIdx < firstEarlyReturnIdx);
 });
 
 test('desktop host project configures WinExe + WebView2 on Windows and preserves Linux CI Exe', () => {

@@ -656,6 +656,18 @@ export const AuthScreenModal: React.FC<AuthScreenModalProps> = ({
     }
   }, [isOpen, view, focusPassword]);
 
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !busy) {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isOpen, busy, onClose]);
+
   if (!isOpen) return null;
 
   const inputClass = `w-full px-3 py-2 rounded-lg border text-xs outline-none transition-colors ${
@@ -1198,17 +1210,6 @@ export const AuthScreenModal: React.FC<AuthScreenModalProps> = ({
       setBusy(false);
     }
   };
-
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !busy) {
-        e.preventDefault();
-        onClose();
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [busy, onClose]);
 
   const activeMode: AuthViewMode = view === 'profile' && !user ? 'login' : view;
 

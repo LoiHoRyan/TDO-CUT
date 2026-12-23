@@ -11,11 +11,16 @@
 AppId={{B4E8F17C-A1A0-417F-AB0A-08EFD6A47FEF}
 AppName={#MyAppName}
 AppVersion={#MyAppVersion}
-AppVerName={#MyAppName} {#MyAppVersion}
+AppVerName=TDOCUT Studio {#MyAppVersion}
 AppPublisher={#MyAppPublisher}
 AppPublisherURL={#MyAppURL}
 AppSupportURL={#MyAppURL}/terms
-AppUpdatesURL=https://github.com/LoiHoRyan/TDO-CUT
+AppUpdatesURL={#MyAppURL}
+VersionInfoVersion={#MyAppVersion}.0
+VersionInfoCompany={#MyAppPublisher}
+VersionInfoProductName=TDOCUT Studio
+VersionInfoProductVersion={#MyAppVersion}.0
+VersionInfoDescription=TDOCUT Studio Windows Installer
 DefaultDirName={autopf}\TDOCUT
 DefaultGroupName={#MyAppName}
 DisableDirPage=no
@@ -25,9 +30,11 @@ LicenseFile=..\..\EULA.txt
 InfoAfterFile=..\..\THIRD_PARTY_LICENSES.txt
 OutputDir=..\..\release
 OutputBaseFilename=TDOCUT_Setup
-SetupIconFile=..\..\public\favicon.ico
-UninstallDisplayIcon={app}\favicon.ico
-UninstallDisplayName={#MyAppName}
+SetupIconFile=..\..\native\csharp\app.ico
+WizardImageFile=wizard-large.bmp
+WizardSmallImageFile=wizard-small.bmp
+UninstallDisplayIcon={app}\{#MyAppExeName}
+UninstallDisplayName=TDOCUT Studio
 Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern
@@ -62,7 +69,7 @@ Source: "..\..\public\favicon.ico"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{app}\favicon.ico"; WorkingDir: "{app}"
-Name: "{group}\{cm:UninstallProgram,{#MyAppName}}"; Filename: "{uninstallexe}"
+Name: "{group}\{cm:UninstallProgram,TDOCUT Studio}"; Filename: "{uninstallexe}"; IconFilename: "{app}\favicon.ico"
 Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{app}\favicon.ico"; WorkingDir: "{app}"; Tasks: desktopicon
 
 [Registry]
@@ -75,3 +82,28 @@ Root: HKA; Subkey: "Software\Classes\tdocut\shell\open\command"; ValueType: stri
 [Run]
 Filename: "{app}\{#MyAppExeName}"; Parameters: "--desktop-paths"; Flags: runhidden waituntilterminated
 Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent
+
+[Code]
+var
+  WebsiteLinkLabel: TNewStaticText;
+
+procedure WebsiteLinkClick(Sender: TObject);
+var
+  ErrorCode: Integer;
+begin
+  ShellExec('open', '{#MyAppURL}', '', '', SW_SHOWNORMAL, ewNoWait, ErrorCode);
+end;
+
+procedure InitializeWizard();
+begin
+  WebsiteLinkLabel := TNewStaticText.Create(WizardForm);
+  WebsiteLinkLabel.Parent := WizardForm.FinishedPage;
+  WebsiteLinkLabel.Caption := 'Website chính thức / Official Website: {#MyAppURL}';
+  WebsiteLinkLabel.Font.Color := clBlue;
+  WebsiteLinkLabel.Font.Style := [fsUnderline];
+  WebsiteLinkLabel.Cursor := crHand;
+  WebsiteLinkLabel.Left := WizardForm.FinishedLabel.Left;
+  WebsiteLinkLabel.Top := WizardForm.FinishedPage.Height - ScaleY(36);
+  WebsiteLinkLabel.AutoSize := True;
+  WebsiteLinkLabel.OnClick := @WebsiteLinkClick;
+end;

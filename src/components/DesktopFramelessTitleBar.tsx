@@ -546,13 +546,9 @@ export const DesktopFramelessTitleBar: React.FC<DesktopFramelessTitleBarProps> =
               ? isEn
                 ? 'Syncing projects with Neon Cloud'
                 : 'Đang đồng bộ dự án với Neon DB'
-              : isAuthenticated
-              ? isEn
-                ? 'Connected to Neon Cloud'
-                : 'Đã đồng bộ đám mây'
               : isEn
-              ? 'Local Storage Mode'
-              : 'Chế độ lưu cục bộ'
+              ? 'Local Windows Storage (%UserProfile%\\Videos\\TDOCUT) — Manual Cloud Sync'
+              : 'Lưu cục bộ trên máy (%UserProfile%\\Videos\\TDOCUT) — Chỉ đồng bộ Cloud khi bấm nút'
           }
         >
           {isSyncingProjects ? (
@@ -560,15 +556,18 @@ export const DesktopFramelessTitleBar: React.FC<DesktopFramelessTitleBarProps> =
               <Loader2 className="w-3 h-3 animate-spin text-[#00CAE0]" />
               <span>{isEn ? 'Syncing' : 'Đang đồng bộ'}</span>
             </>
-          ) : isAuthenticated ? (
-            <>
-              <CheckCircle2 className="w-3 h-3 text-emerald-400" />
-              <span>{isEn ? 'Cloud Synced' : 'Đã đồng bộ'}</span>
-            </>
           ) : (
             <>
-              <Cloud className="w-3 h-3 text-[#71717A]" />
-              <span>{isEn ? 'Local' : 'Cục bộ'}</span>
+              <Cloud className="w-3 h-3 text-emerald-400" />
+              <span>
+                {isEn
+                  ? isAuthenticated
+                    ? 'Local First'
+                    : 'Local'
+                  : isAuthenticated
+                  ? 'Lưu trên máy'
+                  : 'Cục bộ'}
+              </span>
             </>
           )}
         </div>

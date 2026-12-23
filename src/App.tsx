@@ -250,6 +250,7 @@ import {
   getLastCloudProjectsSyncOk,
   resetPostgresAvailability,
   syncLocalProjectsToPostgres,
+  isDesktopManualCloudOnlyMode,
   registerWorkspaceUserProfile,
   saveLocalWorkspaceProfile,
   setProjectDbAuthUser,
@@ -1599,7 +1600,7 @@ export default function App() {
           version: 1,
         }).catch(() => {});
       }
-      if (signingOutUserId) {
+      if (signingOutUserId && !isDesktopApp && !isDesktopManualCloudOnlyMode()) {
         resetPostgresAvailability();
         await syncLocalProjectsToPostgres().catch(() => null);
       }
@@ -1754,6 +1755,47 @@ export default function App() {
     }
 
     let cancelled = false;
+    const isDesktopLocalFirst = isDesktopApp || isDesktopManualCloudOnlyMode();
+    if (isDesktopLocalFirst) {
+      setIsCloudSyncingProjects(false);
+      void getAllProjects()
+        .then((list) => {
+          if (cancelled) return;
+          setSubProjects(
+            list.map((p) => ({
+              id: p.id,
+              name: p.name,
+              createdAt: p.createdAt,
+              updatedAt: p.updatedAt,
+              aspectRatio: p.aspectRatio,
+              durationSec: p.durationSec,
+              clips: p.clips,
+              metadata: p.metadata,
+              isDeletedInTrash: p.isDeletedInTrash,
+            }))
+          );
+          const currentOpenId = activeProjectIdRef.current;
+          if (currentOpenId) {
+            const localCurrent = list.find((p) => p.id === currentOpenId);
+            if (localCurrent?.clips?.length) {
+              const localCards = Array.isArray(localCurrent.metadata?.mediaCards)
+                ? (localCurrent.metadata.mediaCards as MediaCardItem[])
+                : [];
+              void restoreProjectMediaBlobs(
+                localCurrent.clips.map((c) => ({ ...c })),
+                localCurrent.id
+              ).then((hydrated) => {
+                if (!cancelled) applyHydratedCloudClips(localCurrent.id, hydrated, localCards);
+              });
+            }
+          }
+        })
+        .catch(() => null);
+      return () => {
+        cancelled = true;
+      };
+    }
+
     setIsCloudSyncingProjects(true);
     void syncLocalProjectsToPostgres()
       .then(async () => {
@@ -10484,7 +10526,7 @@ export default function App() {
               isDeletedInTrash: Boolean(proj.isDeletedInTrash),
               version: 1,
             };
-            await saveProject(payload).catch(() => {});
+            await saveProject(payload, { manualSync: true }).catch(() => {});
             await refreshStorageStats();
             const pgStatus = await getPostgresDbStatus().catch(() => null);
             if (!pgStatus?.connected) {
@@ -10492,11 +10534,11 @@ export default function App() {
                 ok: false,
                 message:
                   language === 'en'
-                    ? 'Cloud DB offline (saved locally in IndexedDB).'
-                    : 'Chưa kết nối Cloud DB (đã lưu an toàn vào IndexedDB cục bộ).',
+                    ? 'Cloud DB offline (saved locally on your device).'
+                    : 'Chưa kết nối Cloud DB (đã lưu an toàn trên máy).',
               };
             }
-            const syncRes = await syncLocalProjectsToPostgres().catch(() => ({
+            const syncRes = await syncLocalProjectsToPostgres({ manual: true }).catch(() => ({
               uploaded: 0,
               skipped: 0,
               failed: 1,
@@ -10519,7 +10561,7 @@ export default function App() {
             };
           }}
           onPullProjectsFromCloud={async () => {
-            const pulled = await getAllProjects().catch(() => []);
+            const pulled = await getAllProjects({ forceCloudSync: true }).catch(() => []);
             if (pulled.length > 0) {
               setSubProjects(
                 pulled.map((p) => ({
@@ -10540,7 +10582,7 @@ export default function App() {
           onAutoCloudBackupChange={(enabled) => {
             setAutoCloudBackup(enabled);
             void saveStudioSetting('auto_cloud_backup', enabled);
-            if (enabled) {
+            if (enabled && !isDesktopApp && !isDesktopManualCloudOnlyMode()) {
               void syncLocalProjectsToPostgres()
                 .then(() => refreshStorageStats())
                 .catch(() => {});
@@ -10740,7 +10782,7 @@ export default function App() {
               void trackProjectSave(
                 saveProject(snapProj).then(async () => {
                   await refreshStorageStats();
-                  if (autoCloudBackupRef.current && getProjectDbAuthUserId()) {
+                  if (!isDesktopApp && !isDesktopManualCloudOnlyMode() && autoCloudBackupRef.current && getProjectDbAuthUserId()) {
                     await syncLocalProjectsToPostgres().catch(() => null);
                   }
                 })

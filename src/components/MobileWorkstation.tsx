@@ -81,6 +81,7 @@ import {
   WORLD_FLAG_STICKERS,
   FACE_ICON_STICKERS,
   TREND_EMOJI_STICKERS,
+  NEON_SYMBOL_STICKERS,
   GRAPHIC_BADGE_STICKERS,
   StickerCatalogItem,
   getFlagGraphicDataUrl,
@@ -446,6 +447,17 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
   const [audioSearch, setAudioSearch] = useState('');
   const [activePlayingAudioId, setActivePlayingAudioId] = useState<string | null>(null);
   const sfxPreviewTimerRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (sfxPreviewTimerRef.current !== null) {
+      window.clearTimeout(sfxPreviewTimerRef.current);
+      sfxPreviewTimerRef.current = null;
+    }
+    webAudioEngine.stopSfxPreview();
+    setActivePlayingAudioId(null);
+    return () => {
+      webAudioEngine.stopSfxPreview();
+    };
+  }, [activeDrawer, audioCategory]);
   const closeAudioDrawer = useCallback(() => {
     if (sfxPreviewTimerRef.current !== null) {
       window.clearTimeout(sfxPreviewTimerRef.current);
@@ -2188,7 +2200,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
 
   // Sticker Catalog Items
   const allStickers = useMemo<StickerCatalogItem[]>(() => {
-    return [
+    const raw: StickerCatalogItem[] = [
       ...GRAPHIC_BADGE_STICKERS,
       { id: 'like_thumb', uid: 'stk-like-1', label: 'Nút Like', labelEn: 'Thumbs Up', icon: '👍', cat: 'cta' },
       { id: 'bell_sub', uid: 'stk-bell-1', label: 'Chuông Đăng ký', labelEn: 'Subscribe Bell', icon: '🔔', cat: 'cta' },
@@ -2198,7 +2210,14 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
       ...FACE_ICON_STICKERS,
       ...TREND_EMOJI_STICKERS,
       ...WORLD_FLAG_STICKERS,
+      ...NEON_SYMBOL_STICKERS,
     ];
+    const seen = new Set<string>();
+    return raw.filter((item) => {
+      if (seen.has(item.uid)) return false;
+      seen.add(item.uid);
+      return true;
+    });
   }, []);
 
   const filteredStickers = useMemo(() => {
@@ -4778,9 +4797,9 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
             </div>
 
             {/* 4-Column Rounded Square Sticker Cards (Image 6) */}
-            <div className="flex-1 overflow-y-auto p-3 grid grid-cols-4 gap-2">
+            <div key={`mob-stk-grid-${stickerCategory}`} className="flex-1 overflow-y-auto p-3 grid grid-cols-4 gap-2">
               {filteredStickers.map((stk) => {
-                const flagCode = stk.cat === 'flags' ? extractFlagIsoCode(stk.icon) : null;
+                const flagCode = stk.cat === 'flags' ? (stk.isoCode || extractFlagIsoCode(stk.icon)) : null;
                 const flagUrl = flagCode ? (stk.flagAssetUrl || getFlagAssetUrl(flagCode)) : null;
                 const emojiImgUrl = !flagUrl && !stk.badgeText ? (stk.emojiAssetUrl || getEmojiAssetUrl(stk.icon)) : null;
                 const emojiMatch = stk.icon.match(/[\p{Emoji}\u200d]+/u);
@@ -5009,11 +5028,13 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                           } else {
                             webAudioEngine.stopSfxPreview();
                             setActivePlayingAudioId(sfx.id);
-                            webAudioEngine.playSfx(sfx.id, 0.7, sfx.assetUrl);
+                            webAudioEngine.playSfx(sfx.id, 0.7, sfx.assetUrl, () =>
+                              setActivePlayingAudioId((cur) => (cur === sfx.id ? null : cur))
+                            );
                             sfxPreviewTimerRef.current = window.setTimeout(() => {
-                              setActivePlayingAudioId(null);
+                              setActivePlayingAudioId((cur) => (cur === sfx.id ? null : cur));
                               sfxPreviewTimerRef.current = null;
-                            }, Math.max(300, Math.round(sfx.durationSec * 1000)));
+                            }, Math.max(400, Math.round((sfx.durationSec + 0.5) * 1000)));
                           }
                         }}
                         className="w-8 h-8 rounded-full bg-[#00CAE0] text-black flex items-center justify-center shrink-0 active:scale-90 transition-transform cursor-pointer"
@@ -6688,11 +6709,12 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
             </div>
             <div className="flex items-center gap-1.5 px-4 py-2 overflow-x-auto no-scrollbar border-b border-inherit shrink-0">
               {[
-                { id: 'all', label: 'Tất cả' },
+                { id: 'all', label: `Tất cả (${VISUAL_EFFECT_CATALOG.length})` },
                 { id: 'vfx3d', label: 'VFX 3D (100)' },
-                { id: 'camera', label: 'Máy quay & Screen' },
-                { id: 'body', label: 'Cơ thể & Sci-Fi' },
-                { id: 'retro', label: 'Cổ điển & VHS' },
+                { id: 'camera', label: 'Máy quay & Zoom' },
+                { id: 'blur', label: 'Làm mờ & Ống kính' },
+                { id: 'glitch', label: 'Glitch & Kĩ xảo số' },
+                { id: 'retro', label: 'Cổ điển & Phim nhựa' },
                 { id: 'glow', label: 'Ánh sáng & Thời tiết' },
               ].map((cat) => (
                 <button
@@ -6824,7 +6846,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                 (fx) =>
                   effectCategory === 'all' ||
                   fx.id === 'none' ||
-                  (effectCategory === 'camera' ? fx.cat === 'all' : fx.cat === effectCategory)
+                  fx.cat === effectCategory
               ).map((fx) => {
                 const targetClip = activeAdjustmentClip || videoClips[0];
                 const isSelectedFx = (targetClip?.visualEffect || 'none') === fx.id;

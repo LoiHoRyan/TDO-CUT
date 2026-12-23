@@ -7,11 +7,18 @@ import {
   FACE_ICON_STICKERS,
   getEmojiAssetUrl,
   getFlagAssetUrl,
+  NEON_SYMBOL_STICKERS,
   resolveInitialAppLanguage,
   TREND_EMOJI_STICKERS,
   WORLD_FLAG_STICKERS,
 } from './timelineEngine';
-import { FILTER_CATALOG, NEW_YORK_MORNING_IMG, TRANSITION_CATALOG } from './visualCatalog';
+import {
+  FILTER_CATALOG,
+  NEW_YORK_MORNING_IMG,
+  SCENE_B_PREVIEW_IMG,
+  TRANSITION_CATALOG,
+  VISUAL_EFFECT_CATALOG,
+} from './visualCatalog';
 import { SFX_LIBRARY } from './webAudioSynthesizer';
 import {
   isDesktopNativeHost,
@@ -224,11 +231,18 @@ test('UI dropdowns, Admin access guard, and backend security regressions stay ha
   assert.match(serverSrc, /desktopPaths\.isDesktopPersistent\s*\|\|\s*process\.platform\s*===\s*'win32'\s*\?\s*'127\.0\.0\.1'/);
 });
 
-test('all flags, face/trend emojis, filter preview photo, .cube LUTs, and non-BGM SFX use real bundled files on disk', () => {
+test('all flags, face/trend/neon emojis, stock photos, .cube LUTs, and non-BGM SFX use real bundled files on disk', () => {
   assert.equal(NEW_YORK_MORNING_IMG, '/assets/filter-preview.jpg');
-  const previewAbs = path.join(ROOT, 'public', NEW_YORK_MORNING_IMG.replace(/^\//, ''));
-  assert.equal(fs.existsSync(previewAbs), true, 'Missing real filter-preview.jpg photo');
+  assert.equal(SCENE_B_PREVIEW_IMG, '/assets/filter-preview-b.jpg');
+  assert.equal(fs.existsSync(path.join(ROOT, 'public', NEW_YORK_MORNING_IMG.replace(/^\//, ''))), true);
+  assert.equal(fs.existsSync(path.join(ROOT, 'public', SCENE_B_PREVIEW_IMG.replace(/^\//, ''))), true);
 
+  for (let i = 1; i <= 24; i++) {
+    const stockPath = path.join(ROOT, 'public', 'assets', 'stock', `stock_${String(i).padStart(2, '0')}.jpg`);
+    assert.equal(fs.existsSync(stockPath), true, `Missing real stock photo: ${stockPath}`);
+  }
+
+  assert.ok(WORLD_FLAG_STICKERS.length >= 250, `Expected >=250 country flags, got ${WORLD_FLAG_STICKERS.length}`);
   for (const f of WORLD_FLAG_STICKERS) {
     const rel = (f.flagAssetUrl || getFlagAssetUrl(f.isoCode || f.icon)).replace(/^\//, '');
     assert.ok(rel.endsWith('.svg'), `Expected razor-sharp SVG flag asset for ${f.label}: ${rel}`);
@@ -236,7 +250,12 @@ test('all flags, face/trend emojis, filter preview photo, .cube LUTs, and non-BG
     assert.equal(fs.existsSync(abs), true, `Missing real flag SVG for ${f.label}: ${abs}`);
   }
 
-  for (const e of [...FACE_ICON_STICKERS, ...TREND_EMOJI_STICKERS]) {
+  const allEmojis = [...FACE_ICON_STICKERS, ...TREND_EMOJI_STICKERS, ...NEON_SYMBOL_STICKERS];
+  assert.ok(allEmojis.length >= 300, `Expected >=300 full-color Noto emojis/symbols, got ${allEmojis.length}`);
+  const seenUids = new Set<string>();
+  for (const e of allEmojis) {
+    assert.equal(seenUids.has(e.uid), false, `Duplicate sticker uid detected: ${e.uid}`);
+    seenUids.add(e.uid);
     const rel = (e.emojiAssetUrl || getEmojiAssetUrl(e.icon) || '').replace(/^\//, '');
     assert.ok(rel.startsWith('assets/emojis/') && rel.endsWith('.svg'), `Expected SVG emoji asset for ${e.label}`);
     const abs = path.join(ROOT, 'public', rel);
@@ -244,14 +263,16 @@ test('all flags, face/trend emojis, filter preview photo, .cube LUTs, and non-BG
   }
 
   const lutFilters = FILTER_CATALOG.filter((f) => Boolean(f.lutUrl));
-  assert.ok(lutFilters.length >= 20, `Expected >=20 real .cube LUT filters, got ${lutFilters.length}`);
+  assert.ok(lutFilters.length >= 50, `Expected >=50 real .cube LUT filters, got ${lutFilters.length}`);
   for (const lut of lutFilters) {
     const abs = path.join(ROOT, 'public', String(lut.lutUrl).replace(/^\//, ''));
     assert.equal(fs.existsSync(abs), true, `Missing real .cube LUT file: ${abs}`);
   }
-  assert.ok(TRANSITION_CATALOG.length >= 35, `Expected expanded 35+ transitions catalog, got ${TRANSITION_CATALOG.length}`);
+  assert.ok(TRANSITION_CATALOG.length >= 100, `Expected >=100 expanded transitions, got ${TRANSITION_CATALOG.length}`);
+  assert.ok(VISUAL_EFFECT_CATALOG.length >= 120, `Expected >=120 expanded visual effects, got ${VISUAL_EFFECT_CATALOG.length}`);
 
   const nonBgm = SFX_LIBRARY.filter((s) => s.subCat !== 'bgm');
+  assert.ok(nonBgm.length >= 230, `Expected >=230 real .mp3 SFX assets, got ${nonBgm.length}`);
   for (const sfx of nonBgm) {
     assert.equal(sfx.isRealAudio, true, `Expected real audio for non-BGM SFX ${sfx.id}`);
     assert.ok(sfx.assetUrl && sfx.assetUrl.endsWith('.mp3'), `Expected .mp3 assetUrl for ${sfx.id}`);

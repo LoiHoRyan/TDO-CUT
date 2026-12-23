@@ -97,20 +97,21 @@ Source: https://huggingface.co/docs/transformers.js
 -------------------------------------------------------------------------------
 13. Bundled Media, Flag, Emoji, Color LUT & Sound Effect Asset Packs
 -------------------------------------------------------------------------------
-- OpenMoji Emoji & Sticker Vector SVG Assets (public/assets/emojis/)
-  License: CC BY-SA 4.0 (Creative Commons Attribution-ShareAlike 4.0)
-  Source: https://github.com/hfg-gmuend/openmoji
+- Google Noto Color Emoji Vector SVG Assets (public/assets/emojis/)
+  License: Apache License 2.0
+  Source: https://github.com/googlefonts/noto-emoji
 - World Country Flags Vector SVG Assets (public/assets/flags/)
   License: MIT License (lipis/flag-icons)
   Source: https://github.com/lipis/flag-icons
 - Film Emulation 3D LUT .cube Assets (public/assets/luts/)
   License: MIT License (YahiaAngelo/Film-Luts / G'MIC Film Emulation)
   Source: https://github.com/YahiaAngelo/Film-Luts
-- Wyzowl SFX Kit & Kenney UI/Interface Audio (public/assets/sfx/)
+- Wyzowl SFX Kit & Kenney Interface/Digital Audio (public/assets/sfx/)
   License: CC0 1.0 Universal (Public Domain Dedication)
-  Sources: https://github.com/wyzowl/sfx-kit | https://kenney.nl/assets
-- Filter & Transition Preview Photograph (public/assets/filter-preview.jpg)
-  License: CC0 1.0 Universal (Wikimedia Commons Jersey City / NYC waterfront)
+  Sources: https://github.com/wyzowl/sfx-kit | https://github.com/Calinou/kenney-interface-sounds
+- Stock Photographs & Dual-Scene Preview Photography (public/assets/stock/, public/assets/filter-preview*.jpg)
+  License: CC0 1.0 Universal (Public Domain Dedication)
+  Sources: https://github.com/yavuzceliker/sample-images | Wikimedia Commons Jersey City / NYC waterfront
 
 -------------------------------------------------------------------------------
 STANDARD MIT LICENSE TEXT (for MIT-licensed components above)

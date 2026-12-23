@@ -744,9 +744,12 @@ test('getFlagGraphicDataUrl generates full-color SVG graphics for all 205 world 
   assert.equal(extractFlagIsoCode('🇯🇵'), 'JP');
 
   for (const flagItem of WORLD_FLAG_STICKERS) {
-    const iso = extractFlagIsoCode(flagItem.icon);
-    assert.ok(iso && iso.length === 2, `Expected 2-letter ISO from flag emoji ${flagItem.icon}`);
-    const dataUrl = getFlagGraphicDataUrl(flagItem.icon);
+    const iso = extractFlagIsoCode(flagItem.isoCode || flagItem.icon);
+    assert.ok(
+      iso && /^[A-Z]{2}(-[A-Z]{2,3})?$/.test(iso),
+      `Expected valid ISO code from flag ${flagItem.label} (${flagItem.icon}), got ${iso}`
+    );
+    const dataUrl = getFlagGraphicDataUrl(flagItem.isoCode || flagItem.icon);
     assert.ok(dataUrl && dataUrl.startsWith('data:image/svg+xml;utf8,'), `Missing SVG dataUrl for ${flagItem.label}`);
     const decodedSvg = decodeURIComponent(dataUrl.replace('data:image/svg+xml;utf8,', ''));
     assert.ok(decodedSvg.includes('<svg'), `Invalid SVG for ${flagItem.label}`);

@@ -133,6 +133,7 @@ import {
   WORLD_FLAG_STICKERS,
   FACE_ICON_STICKERS,
   TREND_EMOJI_STICKERS,
+  NEON_SYMBOL_STICKERS,
   GRAPHIC_BADGE_STICKERS,
   StickerCatalogItem,
   getFlagGraphicDataUrl,
@@ -1850,14 +1851,15 @@ export default function App() {
     STUDIO_FONT_CATALOG[0]?.cssFamily || '"Plus Jakarta Sans", sans-serif'
   );
   const [quickTextFontSize, setQuickTextFontSize] = useState<number>(34);
-  const [quickTextBold, setQuickTextBold] = useState<boolean>(true);
+  const [quickTextBold, setQuickTextBold] = useState<boolean>(false);
   const [quickTextItalic, setQuickTextItalic] = useState<boolean>(false);
   const [quickTextUnderline, setQuickTextUnderline] = useState<boolean>(false);
-  const [quickTextShadow, setQuickTextShadow] = useState<boolean>(true);
+  const [quickTextShadow, setQuickTextShadow] = useState<boolean>(false);
   const [quickTextShadowColor, setQuickTextShadowColor] = useState<string>('rgba(0,0,0,0.88)');
   const [quickTextColor, setQuickTextColor] = useState<string>('#FFFFFF');
   const [quickTextStrokeColor, setQuickTextStrokeColor] = useState<string>('#000000');
-  const [quickTextStrokeWidth, setQuickTextStrokeWidth] = useState<number>(3);
+  const [quickTextStrokeWidth, setQuickTextStrokeWidth] = useState<number>(0);
+  const [playingPreviewAudioId, setPlayingPreviewAudioId] = useState<string | null>(null);
   const [quickTextOpacity, setQuickTextOpacity] = useState<number>(100);
   const [quickTextBgColor, setQuickTextBgColor] = useState<string>('');
   const [quickTextBgOpacity, setQuickTextBgOpacity] = useState<number>(85);
@@ -7480,6 +7482,7 @@ export default function App() {
       color: string;
       folder: 'library' | 'brand' | 'cloud';
       tag: string;
+      mediaUrl?: string;
       motifConfig?: MotifConfig;
     }> = [
       // Library (Thư viện Phông xanh, Đếm ngược & Intro/Outro)
@@ -7580,14 +7583,40 @@ export default function App() {
       { id: 'cloud-3', name: 'Cloud_BRoll_City_Night_Drone.mp4', dur: 5.5, color: '#0D9488', folder: 'cloud', tag: 'B-Roll 4K' },
       { id: 'cloud-4', name: 'Cloud_Voiceover_Studio_Master.wav', dur: 6.0, color: '#059669', folder: 'cloud', tag: 'Voiceover' },
       { id: 'cloud-5', name: 'Cloud_Thumbnail_Pack_2026.png', dur: 4.0, color: '#D97706', folder: 'cloud', tag: 'Thumbnail' },
+      // Real Bundled Stock Photos (24 CC0 high-res studio photographs)
+      { id: 'stock-photo-01', name: 'Stock_City_Skyline_Sunset.jpg', dur: 5.0, color: '#0EA5E9', folder: 'library', tag: 'Ảnh Stock', mediaUrl: '/assets/stock/stock_01.jpg' },
+      { id: 'stock-photo-02', name: 'Stock_Ocean_Coastline_Aerial.jpg', dur: 5.0, color: '#0284C7', folder: 'library', tag: 'Ảnh Stock', mediaUrl: '/assets/stock/stock_02.jpg' },
+      { id: 'stock-photo-03', name: 'Stock_Mountain_Peak_Mist.jpg', dur: 5.0, color: '#0D9488', folder: 'library', tag: 'Ảnh Stock', mediaUrl: '/assets/stock/stock_03.jpg' },
+      { id: 'stock-photo-04', name: 'Stock_Forest_Sunlight_Rays.jpg', dur: 5.0, color: '#059669', folder: 'library', tag: 'Ảnh Stock', mediaUrl: '/assets/stock/stock_04.jpg' },
+      { id: 'stock-photo-05', name: 'Stock_Urban_Architecture_Modern.jpg', dur: 5.0, color: '#475569', folder: 'library', tag: 'Ảnh Stock', mediaUrl: '/assets/stock/stock_05.jpg' },
+      { id: 'stock-photo-06', name: 'Stock_Workspace_Minimal_Desk.jpg', dur: 5.0, color: '#334155', folder: 'library', tag: 'Ảnh Stock', mediaUrl: '/assets/stock/stock_06.jpg' },
+      { id: 'stock-photo-07', name: 'Stock_Coffee_Shop_Warm.jpg', dur: 5.0, color: '#B45309', folder: 'library', tag: 'Ảnh Stock', mediaUrl: '/assets/stock/stock_07.jpg' },
+      { id: 'stock-photo-08', name: 'Stock_Street_Night_Neon.jpg', dur: 5.0, color: '#7C3AED', folder: 'library', tag: 'Ảnh Stock', mediaUrl: '/assets/stock/stock_08.jpg' },
+      { id: 'stock-photo-09', name: 'Stock_Travel_Road_Horizon.jpg', dur: 5.0, color: '#D97706', folder: 'library', tag: 'Ảnh Stock', mediaUrl: '/assets/stock/stock_09.jpg' },
+      { id: 'stock-photo-10', name: 'Stock_Autumn_Leaves_Park.jpg', dur: 5.0, color: '#EA580C', folder: 'library', tag: 'Ảnh Stock', mediaUrl: '/assets/stock/stock_10.jpg' },
+      { id: 'stock-photo-11', name: 'Stock_Lake_Mirror_Reflection.jpg', dur: 5.0, color: '#0891B2', folder: 'library', tag: 'Ảnh Stock', mediaUrl: '/assets/stock/stock_11.jpg' },
+      { id: 'stock-photo-12', name: 'Stock_Culinary_Gourmet_Plate.jpg', dur: 5.0, color: '#DC2626', folder: 'library', tag: 'Ảnh Stock', mediaUrl: '/assets/stock/stock_12.jpg' },
+      { id: 'stock-photo-13', name: 'Stock_Portrait_Studio_Soft.jpg', dur: 5.0, color: '#EC4899', folder: 'library', tag: 'Ảnh Stock', mediaUrl: '/assets/stock/stock_13.jpg' },
+      { id: 'stock-photo-14', name: 'Stock_Technology_Circuit_Dark.jpg', dur: 5.0, color: '#2563EB', folder: 'library', tag: 'Ảnh Stock', mediaUrl: '/assets/stock/stock_14.jpg' },
+      { id: 'stock-photo-15', name: 'Stock_Minimal_Interior_Room.jpg', dur: 5.0, color: '#64748B', folder: 'library', tag: 'Ảnh Stock', mediaUrl: '/assets/stock/stock_15.jpg' },
+      { id: 'stock-photo-16', name: 'Stock_Floral_Macro_Spring.jpg', dur: 5.0, color: '#E11D48', folder: 'library', tag: 'Ảnh Stock', mediaUrl: '/assets/stock/stock_16.jpg' },
+      { id: 'stock-photo-17', name: 'Stock_Desert_Dunes_Golden.jpg', dur: 5.0, color: '#CA8A04', folder: 'library', tag: 'Ảnh Stock', mediaUrl: '/assets/stock/stock_17.jpg' },
+      { id: 'stock-photo-18', name: 'Stock_Waterfront_Harbor_Day.jpg', dur: 5.0, color: '#0284C7', folder: 'library', tag: 'Ảnh Stock', mediaUrl: '/assets/stock/stock_18.jpg' },
+      { id: 'stock-photo-19', name: 'Stock_Music_Studio_Gear.jpg', dur: 5.0, color: '#4F46E5', folder: 'library', tag: 'Ảnh Stock', mediaUrl: '/assets/stock/stock_19.jpg' },
+      { id: 'stock-photo-20', name: 'Stock_Fitness_Morning_Run.jpg', dur: 5.0, color: '#16A34A', folder: 'library', tag: 'Ảnh Stock', mediaUrl: '/assets/stock/stock_20.jpg' },
+      { id: 'stock-photo-21', name: 'Stock_Bridge_Aerial_Fog.jpg', dur: 5.0, color: '#0F766E', folder: 'library', tag: 'Ảnh Stock', mediaUrl: '/assets/stock/stock_21.jpg' },
+      { id: 'stock-photo-22', name: 'Stock_Fashion_Editorial_Clean.jpg', dur: 5.0, color: '#9333EA', folder: 'library', tag: 'Ảnh Stock', mediaUrl: '/assets/stock/stock_22.jpg' },
+      { id: 'stock-photo-23', name: 'Stock_Night_Stars_MilkyWay.jpg', dur: 5.0, color: '#1E3A8A', folder: 'library', tag: 'Ảnh Stock', mediaUrl: '/assets/stock/stock_23.jpg' },
+      { id: 'stock-photo-24', name: 'Stock_Abstract_Light_Bokeh.jpg', dur: 5.0, color: '#DB2777', folder: 'library', tag: 'Ảnh Stock', mediaUrl: '/assets/stock/stock_24.jpg' },
     ];
 
     return baseItems.map((item) => {
       const isAudio = item.name.endsWith('.wav');
+      const isPhoto = Boolean(item.mediaUrl && item.mediaUrl.endsWith('.jpg'));
       const itemRatio: '16:9' | '9:16' | '1:1' = item.name.includes('9x16')
         ? '9:16'
         : stockArtRatio;
-      const artworkUrl = synthesizeStockArtworkDataUrl(
+      const artworkUrl = item.mediaUrl || synthesizeStockArtworkDataUrl(
         item.id,
         item.name,
         item.folder,
@@ -7598,7 +7627,7 @@ export default function App() {
         : artworkUrl;
       return {
         ...item,
-        mediaKind: (isAudio ? 'audio' : 'image') as 'audio' | 'image',
+        mediaKind: (isAudio ? 'audio' : isPhoto ? 'image' : 'image') as 'audio' | 'image',
         mediaUrl,
         thumbnailUrl: artworkUrl,
       };
@@ -7649,8 +7678,8 @@ export default function App() {
     []
   );
 
-  const STICKER_CATALOG_ITEMS = useMemo<StickerCatalogItem[]>(
-    () => [
+  const STICKER_CATALOG_ITEMS = useMemo<StickerCatalogItem[]>(() => {
+    const raw: StickerCatalogItem[] = [
       { id: 'none', uid: 'stk-none', label: 'Không nhãn dán', labelEn: 'No Sticker', icon: '✕', cat: 'all' },
       // Graphic CTA & Viral Badges (SUBSCRIBE, THANK YOU FOR WATCHING!!!, LIKE & SHARE, FOLLOW, etc.)
       ...GRAPHIC_BADGE_STICKERS,
@@ -7667,28 +7696,22 @@ export default function App() {
       { id: 'social_badge', uid: 'stk-shop-cart', label: 'Giỏ Hàng Mua Ngay', labelEn: 'Shop Now Cart', icon: '🛒', cat: 'cta' },
       { id: 'social_badge', uid: 'stk-location-pin', label: 'Ghim Vị Trí Check-in', labelEn: 'Location Pin', icon: '📍', cat: 'cta' },
       { id: 'social_badge', uid: 'stk-cta-gift-box', label: 'Hộp Quà Tặng Đặc Biệt', labelEn: 'Special Gift Box', icon: '🎁', cat: 'cta' },
-      // Mặt biểu cảm (faces - 62 icons)
+      // Mặt biểu cảm (faces - Google Noto full color)
       ...FACE_ICON_STICKERS,
-      // Biểu tượng cảm xúc & Xu hướng (emoji - 40 icons)
+      // Biểu tượng cảm xúc & Xu hướng (emoji - Google Noto full color)
       ...TREND_EMOJI_STICKERS,
-      // Quốc kỳ tất cả các nước trên thế giới (flags - 205 countries with full SVG graphics)
+      // Quốc kỳ tất cả các nước trên thế giới (flags - 257 countries with full SVG graphics)
       ...WORLD_FLAG_STICKERS,
-      // Khung & Mũi tên (neon)
-      { id: 'arrow_neon', uid: 'stk-arrow-1', label: 'Mũi Tên Chỉ Dẫn Neon', labelEn: 'Neon Pointer Arrow', icon: '➔', cat: 'neon' },
-      { id: 'circle_focus', uid: 'stk-circle-1', label: 'Vòng Tròn Khoanh Vùng', labelEn: 'Focus Circle', icon: '⭕', cat: 'neon' },
-      { id: 'arrow_neon', uid: 'stk-arrow-down', label: 'Mũi Tên Chỉ Xuống', labelEn: 'Down Arrow', icon: '⬇️', cat: 'neon' },
-      { id: 'arrow_neon', uid: 'stk-arrow-up', label: 'Mũi Tên Chỉ Lên', labelEn: 'Up Arrow', icon: '⬆️', cat: 'neon' },
-      { id: 'arrow_neon', uid: 'stk-arrow-left', label: 'Mũi Tên Chỉ Trái', labelEn: 'Left Arrow', icon: '⬅️', cat: 'neon' },
-      { id: 'circle_focus', uid: 'stk-frame-rec', label: 'Khung Máy Quay REC', labelEn: 'Camera REC Frame', icon: '⌖', cat: 'neon' },
-      { id: 'arrow_neon', uid: 'stk-check-verified', label: 'Dấu Tích Xanh Chuẩn', labelEn: 'Verified Check', icon: '✅', cat: 'neon' },
-      { id: 'circle_focus', uid: 'stk-warning-alert', label: 'Biển Cảnh Báo Chú Ý', labelEn: 'Warning Sign', icon: '⚠️', cat: 'neon' },
-      { id: 'arrow_neon', uid: 'stk-magnifying', label: 'Kính Lúp Soi Chi Tiết', labelEn: 'Magnifying Glass', icon: '🔍', cat: 'neon' },
-      { id: 'circle_focus', uid: 'stk-target-bullseye', label: 'Tâm Ngắm Hồng Tâm', labelEn: 'Bullseye Target', icon: '🎯', cat: 'neon' },
-      { id: 'arrow_neon', uid: 'stk-stop-ban', label: 'Biển Cấm / Dừng Lại', labelEn: 'Stop / Forbidden', icon: '🚫', cat: 'neon' },
-      { id: 'circle_focus', uid: 'stk-question-mark', label: 'Dấu Chấm Hỏi Lớn', labelEn: 'Big Question Mark', icon: '❓', cat: 'neon' },
-    ],
-    []
-  );
+      // Khung & Mũi tên (neon - Google Noto full color)
+      ...NEON_SYMBOL_STICKERS,
+    ];
+    const seen = new Set<string>();
+    return raw.filter((item) => {
+      if (seen.has(item.uid)) return false;
+      seen.add(item.uid);
+      return true;
+    });
+  }, []);
 
   const VISUAL_EFFECT_CATALOG_ITEMS = useMemo(
     () =>
@@ -7698,7 +7721,6 @@ export default function App() {
         label: string;
         cat: string;
         badge: string;
-        swatch: string;
       }>,
     []
   );
@@ -7712,7 +7734,6 @@ export default function App() {
         cat: string;
         dur: number;
         icon: string;
-        swatch: string;
       }>,
     []
   );
@@ -7744,6 +7765,15 @@ export default function App() {
     setResourceMarqueeBox(null);
     setResourceTimelineDragGhost(null);
   }, [topLeftCategory, sidebarFolder]);
+
+  // Stop any playing SFX/audio preview as soon as the user leaves the Audio tab or switches folder/subcategory
+  useEffect(() => {
+    webAudioEngine.stopSfxPreview();
+    setPlayingPreviewAudioId(null);
+    return () => {
+      webAudioEngine.stopSfxPreview();
+    };
+  }, [topLeftCategory, sidebarFolder, subCategoryFilter]);
 
   useEffect(() => {
     const resetLeftScroll = () => {
@@ -11350,10 +11380,12 @@ export default function App() {
                           ]
                         : topLeftCategory === 'effects'
                         ? [
-                            { id: 'all', label: 'Hiệu ứng Video' },
-                            { id: 'body', label: 'Hiệu ứng Cơ thể' },
-                            { id: 'retro', label: 'Cổ điển / VHS' },
-                            { id: 'glow', label: 'Ánh sáng Neon' },
+                            { id: 'all', label: `Tất cả (${VISUAL_EFFECT_CATALOG_ITEMS.length})` },
+                            { id: 'camera', label: 'Máy quay & Zoom' },
+                            { id: 'blur', label: 'Làm mờ & Ống kính' },
+                            { id: 'glitch', label: 'Glitch & Kĩ xảo số' },
+                            { id: 'retro', label: 'Cổ điển & Phim nhựa' },
+                            { id: 'glow', label: 'Ánh sáng & Thời tiết' },
                           ]
                         : topLeftCategory === 'vfx3d'
                         ? VFX3D_CATEGORY_TABS.map((t) => ({
@@ -12380,14 +12412,26 @@ export default function App() {
                                   <div className="flex items-center gap-1 shrink-0">
                                     <button
                                       type="button"
-                                      onClick={() => webAudioEngine.playSfx(item.id, 0.9, item.url)}
+                                      onClick={() => {
+                                        if (playingPreviewAudioId === item.id) {
+                                          webAudioEngine.stopSfxPreview();
+                                          setPlayingPreviewAudioId(null);
+                                        } else {
+                                          setPlayingPreviewAudioId(item.id);
+                                          webAudioEngine.playSfx(item.id, 0.9, item.url, () =>
+                                            setPlayingPreviewAudioId((cur) => (cur === item.id ? null : cur))
+                                          );
+                                        }
+                                      }}
                                       className={`px-2 py-0.5 text-[10px] rounded cursor-pointer ${
-                                        themeMode === 'light'
+                                        playingPreviewAudioId === item.id
+                                          ? 'bg-[#00CAE0]/20 border border-[#00CAE0] text-[#00CAE0] font-semibold'
+                                          : themeMode === 'light'
                                           ? 'bg-white border border-[#CBD5E1] hover:bg-[#F1F5F9] text-[#0F172A]'
                                           : 'bg-[#2E2E3A] hover:bg-[#3A3A48] text-white'
                                       }`}
                                     >
-                                      Nghe
+                                      {playingPreviewAudioId === item.id ? '■ Dừng' : 'Nghe'}
                                     </button>
                                     <button
                                       type="button"
@@ -12595,15 +12639,25 @@ export default function App() {
                                       type="button"
                                       onClick={(e) => {
                                         e.stopPropagation();
-                                        webAudioEngine.playSfx(sfx.id, 0.85, sfx.mediaUrl);
+                                        if (playingPreviewAudioId === sfx.id) {
+                                          webAudioEngine.stopSfxPreview();
+                                          setPlayingPreviewAudioId(null);
+                                        } else {
+                                          setPlayingPreviewAudioId(sfx.id);
+                                          webAudioEngine.playSfx(sfx.id, 0.85, sfx.mediaUrl, () =>
+                                            setPlayingPreviewAudioId((cur) => (cur === sfx.id ? null : cur))
+                                          );
+                                        }
                                       }}
                                       className={`px-2 py-1 text-[10px] rounded cursor-pointer ${
-                                        themeMode === 'light'
+                                        playingPreviewAudioId === sfx.id
+                                          ? 'bg-[#00CAE0]/20 border border-[#00CAE0] text-[#00CAE0] font-semibold'
+                                          : themeMode === 'light'
                                           ? 'bg-[#F8FAFC] border border-[#CBD5E1] hover:bg-[#F1F5F9] text-[#0F172A]'
                                           : 'bg-[#2E2E3A] hover:bg-[#3A3A48] text-white'
                                       }`}
                                     >
-                                      Nghe thử
+                                      {playingPreviewAudioId === sfx.id ? '■ Dừng' : 'Nghe thử'}
                                     </button>
                                     <button
                                       type="button"
@@ -12881,29 +12935,31 @@ export default function App() {
                             <div className="space-y-1.5">
                               <div
                                 data-keep-dark="true"
-                                className="px-2.5 py-1.5 rounded bg-[#101218] border border-[#2B2E3C] text-center overflow-hidden"
+                                className="px-2.5 py-2 rounded bg-[#101218] border border-[#2B2E3C] text-center overflow-hidden"
                               >
                                 <span
                                   style={{
                                     fontFamily: effectiveFont,
-                                    fontWeight: effectiveBold ? 800 : 400,
+                                    fontWeight: effectiveBold ? 800 : 500,
                                     fontStyle: effectiveItalic ? 'italic' : 'normal',
                                     textDecoration: effectiveUnderline ? 'underline' : 'none',
                                     color: effectiveColor,
                                     opacity: effectiveOpacity / 100,
-                                    WebkitTextStroke:
+                                    textShadow: [
                                       effectiveStrokeWidth > 0 && effectiveStrokeColor !== 'transparent'
-                                        ? `${Math.min(2, effectiveStrokeWidth * 0.45)}px ${effectiveStrokeColor}`
-                                        : undefined,
-                                    textShadow: effectiveShadow
-                                      ? `0 1px 4px ${effectiveShadowColor}`
-                                      : undefined,
+                                        ? `0 0 1px ${effectiveStrokeColor}, 1px 0 0 ${effectiveStrokeColor}, -1px 0 0 ${effectiveStrokeColor}, 0 1px 0 ${effectiveStrokeColor}, 0 -1px 0 ${effectiveStrokeColor}`
+                                        : '',
+                                      effectiveShadow ? `0 2px 5px ${effectiveShadowColor}` : '',
+                                    ]
+                                      .filter(Boolean)
+                                      .join(', ') || undefined,
                                     backgroundColor:
                                       effectiveBgColor && effectiveBgColor !== 'transparent'
                                         ? effectiveBgColor
                                         : 'transparent',
+                                    WebkitFontSmoothing: 'antialiased',
                                   }}
-                                  className="inline-block px-2 py-0.5 rounded text-[14px] truncate max-w-full"
+                                  className="inline-block px-2 py-0.5 rounded text-[16px] leading-snug tracking-normal truncate max-w-full"
                                 >
                                   TDOCUT · Mẫu chữ Tiếng Việt Aa
                                 </span>
@@ -13709,7 +13765,7 @@ export default function App() {
                         <div className="flex items-center justify-between gap-2">
                           <span className="font-semibold text-white">
                             {subCategoryFilter === 'cta'
-                              ? 'Nút Subscribe, Like & Kêu Gọi Hành Động (12 mẫu)'
+                              ? `Nút Subscribe, Like & Kêu Gọi Hành Động (${STICKER_CATALOG_ITEMS.filter((s) => s.cat === 'cta').length} mẫu)`
                               : subCategoryFilter === 'faces'
                               ? `Mặt Biểu Cảm & Khuôn Mặt Icon (${FACE_ICON_STICKERS.length} mẫu)`
                               : subCategoryFilter === 'flags'
@@ -13717,7 +13773,7 @@ export default function App() {
                               : subCategoryFilter === 'emoji'
                               ? `Biểu Tượng Cảm Xúc & Xu Hướng (${TREND_EMOJI_STICKERS.length} mẫu)`
                               : subCategoryFilter === 'neon'
-                              ? 'Khung Tiêu Điểm, Mũi Tên & Chỉ Dẫn (12 mẫu)'
+                              ? `Khung Tiêu Điểm, Mũi Tên & Chỉ Dẫn (${NEON_SYMBOL_STICKERS.length} mẫu)`
                               : `Kho Nhãn Dán, Mặt Icon & Cờ Thế Giới (${STICKER_CATALOG_ITEMS.length} mẫu)`}
                           </span>
                           <button
@@ -13773,7 +13829,7 @@ export default function App() {
                               flagUrl: getFlagAssetUrl('VN'),
                             },
                             { id: 'emoji', label: `🔥 Cảm xúc (${TREND_EMOJI_STICKERS.length})` },
-                            { id: 'neon', label: '➔ Khung/Mũi tên (12)' },
+                            { id: 'neon', label: `➔ Khung/Mũi tên (${NEON_SYMBOL_STICKERS.length})` },
                           ].map((pill) => (
                             <button
                               key={pill.id}
@@ -13801,11 +13857,11 @@ export default function App() {
                       </div>
 
                       {/* Stickers 4-Column Square Cards Grid (Image 4 - CapCut PC Style, Static Previews Without UI Lag) */}
-                      <div className="grid grid-cols-4 gap-2.5 pb-14">
+                      <div key={`stk-grid-${subCategoryFilter}`} className="grid grid-cols-4 gap-2.5 pb-14">
                         {STICKER_CATALOG_ITEMS.filter((stk) => {
                           const matchesCat =
                             subCategoryFilter === 'all' ||
-                            stk.id === 'none' ||
+                            (subCategoryFilter !== 'flags' && stk.id === 'none') ||
                             stk.cat === subCategoryFilter;
                           if (!matchesCat) return false;
                           if (!stickerSearchQuery.trim()) return true;
@@ -13823,7 +13879,7 @@ export default function App() {
                           const displayLabel =
                             language === 'en' && stk.labelEn ? stk.labelEn : stk.label;
                           const flagGraphicUrl =
-                            stk.cat === 'flags' ? (stk.flagAssetUrl || getFlagAssetUrl(stk.icon)) : null;
+                            stk.cat === 'flags' ? (stk.flagAssetUrl || getFlagAssetUrl(stk.isoCode || stk.icon)) : null;
                           const emojiAssetUrl =
                             !flagGraphicUrl && !stk.badgeText ? (stk.emojiAssetUrl || getEmojiAssetUrl(stk.icon)) : null;
                           return (
@@ -13969,13 +14025,17 @@ export default function App() {
                     <div className="flex-1 overflow-y-auto p-3 space-y-2.5 text-xs">
                       <div className="flex items-center justify-between gap-2">
                         <span className="font-semibold text-white">
-                          {subCategoryFilter === 'body'
-                            ? 'Hiệu ứng Cơ thể AI & Phân Thân (Body FX)'
+                          {subCategoryFilter === 'camera'
+                            ? 'Hiệu ứng Máy Quay, Zoom & Chia Khung'
+                            : subCategoryFilter === 'blur'
+                            ? 'Hiệu ứng Làm Mờ, Sương & Ống Kính Quang Học'
+                            : subCategoryFilter === 'glitch'
+                            ? 'Hiệu ứng Glitch, Cyberpunk & Kĩ Xảo Số'
                             : subCategoryFilter === 'retro'
-                            ? 'Hiệu ứng Cổ điển, Phim nhựa & VHS 1998'
+                            ? 'Hiệu ứng Cổ Điển, Phim Nhựa & VHS 1998'
                             : subCategoryFilter === 'glow'
-                            ? 'Hiệu ứng Ánh sáng Neon, Thời tiết & Hạt'
-                            : `Kho Hiệu ứng Hình ảnh & Cơ thể (${VISUAL_EFFECT_CATALOG_ITEMS.length} mẫu)`}
+                            ? 'Hiệu ứng Ánh Sáng Neon, Thời Tiết & Hạt'
+                            : `Kho Hiệu ứng Hình ảnh & Chuyển động (${VISUAL_EFFECT_CATALOG_ITEMS.length} mẫu)`}
                         </span>
                         <button
                           type="button"

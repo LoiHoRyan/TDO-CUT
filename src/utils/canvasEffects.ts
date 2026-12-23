@@ -16,6 +16,25 @@ import {
 const FILTER_CSS_MAP: Record<string, string> = Object.fromEntries(
   FILTER_CATALOG.map((f) => [f.id, f.cssFilter === 'none' ? '' : f.cssFilter])
 );
+const EFFECT_RUNTIME_FAMILY_MAP: Record<string, string> = Object.fromEntries(
+  VISUAL_EFFECT_CATALOG.map((fx) => [fx.id, fx.runtimeFamily || fx.id])
+);
+const EFFECT_CSS_MAP: Record<string, string> = Object.fromEntries(
+  VISUAL_EFFECT_CATALOG.filter((fx) => Boolean(fx.cssFilter)).map((fx) => [fx.id, fx.cssFilter!])
+);
+const TRANSITION_RUNTIME_FAMILY_MAP: Record<string, string> = Object.fromEntries(
+  TRANSITION_CATALOG.map((tr) => [tr.id, tr.runtimeFamily || tr.id])
+);
+
+function resolveVisualEffectRuntimeFamily(id: string | undefined): string {
+  const key = (id || 'none').trim();
+  return EFFECT_RUNTIME_FAMILY_MAP[key] || key;
+}
+
+function resolveTransitionRuntimeFamily(id: string | undefined): string {
+  const key = (id || 'none').trim();
+  return TRANSITION_RUNTIME_FAMILY_MAP[key] || key;
+}
 // Legacy alias fallbacks
 FILTER_CSS_MAP.noir = 'grayscale(100%) contrast(135%) brightness(95%)';
 FILTER_CSS_MAP.noir_bw = 'grayscale(100%) contrast(135%) brightness(95%)';
@@ -226,13 +245,15 @@ export function buildClipCanvasFilterString(
 
   const filterKey = overrideFilterPreset || clip.filterPreset || track3AdjustClip?.filterPreset || 'none';
   const presetCss = FILTER_CSS_MAP[filterKey] || '';
-  const effFx = overrideVisualEffect || clip.visualEffect || 'none';
+  const rawEffFx = overrideVisualEffect || clip.visualEffect || 'none';
+  const effFx = resolveVisualEffectRuntimeFamily(rawEffFx);
+  const catalogFxCss = EFFECT_CSS_MAP[rawEffFx] || '';
 
   const blurFilter = clip.blurBg
     ? 'blur(3px)'
     : effFx === 'mosaic_blur' || effFx === 'blur_dream'
     ? effFx === 'blur_dream'
-      ? 'blur(2.4px) brightness(1.08) saturate(1.18)'
+      ? catalogFxCss || 'blur(2.4px) brightness(1.08) saturate(1.18)'
       : 'blur(6px)'
     : effFx === 'sketch_pencil'
     ? 'grayscale(100%) contrast(215%) brightness(128%)'
@@ -242,6 +263,8 @@ export function buildClipCanvasFilterString(
     ? 'contrast(118%) saturate(126%) hue-rotate(-6deg)'
     : effFx === 'film_gate'
     ? 'contrast(112%) sepia(14%) saturate(108%)'
+    : catalogFxCss
+    ? catalogFxCss
     : motionBlurVal > 0
     ? `blur(${(motionBlurVal * 0.04).toFixed(1)}px)`
     : '';
@@ -465,26 +488,27 @@ export function computeVisualEffectCameraTransform(
   let offsetX = 0;
   let offsetY = 0;
   let scaleMult = 1;
+  const fx = resolveVisualEffectRuntimeFamily(effectiveVisualEffect);
 
-  if (effectiveVisualEffect === 'shake') {
+  if (fx === 'shake') {
     offsetX += Math.sin((playheadSec + 0.2) * 42) * (w * 0.022);
     offsetY += Math.cos((playheadSec + 0.2) * 37) * (h * 0.022);
-  } else if (effectiveVisualEffect === 'bass_impact' || effectiveVisualEffect === 'zoom_pulse') {
-    const freq = effectiveVisualEffect === 'zoom_pulse' ? 10 : 14;
+  } else if (fx === 'bass_impact' || fx === 'zoom_pulse') {
+    const freq = fx === 'zoom_pulse' ? 10 : 14;
     const pulse = Math.abs(Math.sin((playheadSec + 0.25) * freq));
     scaleMult *= 1 + pulse * 0.16;
-  } else if (effectiveVisualEffect === 'ken_burns') {
+  } else if (fx === 'ken_burns') {
     const progress = Math.min(1, (clipElapsed + 0.4) / Math.max(0.5, clipDuration));
     scaleMult *= 1 + progress * 0.24;
-  } else if (effectiveVisualEffect === 'dolly_zoom') {
+  } else if (fx === 'dolly_zoom') {
     scaleMult *= 1.18 - Math.sin((playheadSec + 0.3) * 3.5) * 0.12;
-  } else if (effectiveVisualEffect === 'anamorphic_flare') {
+  } else if (fx === 'anamorphic_flare') {
     offsetX += Math.sin((playheadSec + 0.15) * 2.2) * (w * 0.008);
     scaleMult *= 1.035;
-  } else if (effectiveVisualEffect === 'vhs_tracking') {
+  } else if (fx === 'vhs_tracking') {
     offsetX += (Math.sin(playheadSec * 57) > 0.78 ? 1 : -0.3) * (w * 0.011);
     offsetY += Math.cos(playheadSec * 19) * (h * 0.004);
-  } else if (effectiveVisualEffect === 'film_gate') {
+  } else if (fx === 'film_gate') {
     const weave = Math.sin(playheadSec * 7.5) * (w * 0.003);
     offsetX += weave;
     scaleMult *= 1.045;
@@ -520,13 +544,14 @@ export interface TransitionFrameState {
  * Unified Dual-Clip Transition state calculator covering all 36+ studio transitions.
  */
 export function computeTransitionFrameState(
-  tType: TransitionPresetType | string,
+  rawType: TransitionPresetType | string,
   p: number,
   w: number,
   h: number,
   playheadSec: number,
   hasOutgoing: boolean
 ): TransitionFrameState {
+  const tType = resolveTransitionRuntimeFamily(rawType);
   const state: TransitionFrameState = {
     outAlpha: 1,
     outOffsetX: 0,
@@ -696,12 +721,13 @@ export function applyTransitionClipPath(
  */
 export function renderTransitionOverlayAccent(
   ctx: CanvasRenderingContext2D,
-  tType: TransitionPresetType | string,
+  rawType: TransitionPresetType | string,
   transProgress: number,
   w: number,
   h: number,
   dpiScale: number = 1
 ): void {
+  const tType = resolveTransitionRuntimeFamily(rawType);
   const rem = 1 - transProgress;
   if (tType === 'black_fade') {
     ctx.fillStyle = `rgba(0, 0, 0, ${(rem * 0.92).toFixed(2)})`;
@@ -800,13 +826,15 @@ export function renderTransitionOverlayAccent(
 export function renderVisualEffectOverlay(
   ctx: CanvasRenderingContext2D,
   sourceCanvas: HTMLCanvasElement,
-  effectiveVisualEffect: VisualEffectType | string,
+  rawVisualEffect: VisualEffectType | string,
   playheadSec: number,
   clipElapsed: number,
   w: number,
   h: number,
   dpiScale: number = 1
 ): void {
+  if (!rawVisualEffect || rawVisualEffect === 'none') return;
+  const effectiveVisualEffect = resolveVisualEffectRuntimeFamily(rawVisualEffect);
   if (!effectiveVisualEffect || effectiveVisualEffect === 'none') return;
 
   if (effectiveVisualEffect === 'flash') {
@@ -2173,10 +2201,11 @@ export function validateVisualEffectPreset(effectId: string | undefined): {
     VISUAL_EFFECT_CATALOG.find((fx) => fx.id === canonical) ||
     null;
   const normalizedId = entry ? entry.id : 'none';
+  const runtimeFamily = resolveVisualEffectRuntimeFamily(normalizedId);
   return {
     valid: Boolean(entry),
     normalizedId,
-    hasCameraMotion: CAMERA_MOTION_EFFECT_IDS.has(normalizedId),
+    hasCameraMotion: CAMERA_MOTION_EFFECT_IDS.has(runtimeFamily),
     hasOverlay: normalizedId !== 'none',
     catalogEntry: entry,
   };

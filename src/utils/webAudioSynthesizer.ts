@@ -121,6 +121,166 @@ export const SFX_LIBRARY: SfxLibraryItem[] = [
   { id: 'idea_bell', label: 'Chuông Sáng Kiến (Idea Ding Bell)', category: 'Bell & Fanfare', subCat: 'youtube', durationSec: 2.23, assetUrl: '/assets/sfx/idea-bell.mp3', peakOffsetSec: 0.06, defaultLufsDb: -11, isRealAudio: true },
   { id: 'fanfare_trumpet', label: 'Kèn Chào Mừng Chiến Thắng (Trumpet Fanfare)', category: 'Bell & Fanfare', subCat: 'youtube', durationSec: 6.44, assetUrl: '/assets/sfx/fanfare-trumpet.mp3', peakOffsetSec: 0.1, defaultLufsDb: -11, isRealAudio: true },
 
+
+  // BUNDLE MỞ RỘNG (Wyzowl Creator SFX Kit & Kenney CC0 Audio)
+  { id: 'wyz_appear_dissolve', label: 'Appear Dissolve', category: 'Appear & Vanish', subCat: 'sfx', durationSec: 1.15, assetUrl: '/assets/sfx/wyz-appear-dissolve.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'wyz_appear_flip_quick', label: 'Appear Flip Quick', category: 'Appear & Vanish', subCat: 'sfx', durationSec: 0.2, assetUrl: '/assets/sfx/wyz-appear-flip-quick.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'wyz_appear_flip_slow', label: 'Appear Flip Slow', category: 'Appear & Vanish', subCat: 'sfx', durationSec: 0.44, assetUrl: '/assets/sfx/wyz-appear-flip-slow.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'wyz_appear_materialise', label: 'Appear Materialise', category: 'Appear & Vanish', subCat: 'sfx', durationSec: 1.21, assetUrl: '/assets/sfx/wyz-appear-materialise.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'wyz_appear_poof', label: 'Appear Poof', category: 'Appear & Vanish', subCat: 'sfx', durationSec: 0.62, assetUrl: '/assets/sfx/wyz-appear-poof.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'wyz_bass_808_long', label: 'Bass 808 Long', category: 'Booms & Sub Bass', subCat: 'tiktok', durationSec: 2.55, assetUrl: '/assets/sfx/wyz-bass-808-long.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'wyz_bass_808_medium', label: 'Bass 808 Medium', category: 'Booms & Sub Bass', subCat: 'tiktok', durationSec: 1.47, assetUrl: '/assets/sfx/wyz-bass-808-medium.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'wyz_bass_808_short', label: 'Bass 808 Short', category: 'Booms & Sub Bass', subCat: 'tiktok', durationSec: 0.68, assetUrl: '/assets/sfx/wyz-bass-808-short.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'wyz_bass_rumble_long', label: 'Bass Rumble Long', category: 'Booms & Sub Bass', subCat: 'tiktok', durationSec: 4.68, assetUrl: '/assets/sfx/wyz-bass-rumble-long.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'wyz_bass_rumble_medium', label: 'Bass Rumble Medium', category: 'Booms & Sub Bass', subCat: 'tiktok', durationSec: 2.8, assetUrl: '/assets/sfx/wyz-bass-rumble-medium.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'wyz_move_bounce', label: 'Move Bounce', category: 'Motion & Zoom SFX', subCat: 'sfx', durationSec: 0.93, assetUrl: '/assets/sfx/wyz-move-bounce.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'wyz_move_spin', label: 'Move Spin', category: 'Motion & Zoom SFX', subCat: 'sfx', durationSec: 1.14, assetUrl: '/assets/sfx/wyz-move-spin.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'wyz_move_spring', label: 'Move Spring', category: 'Motion & Zoom SFX', subCat: 'sfx', durationSec: 0.9, assetUrl: '/assets/sfx/wyz-move-spring.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'wyz_move_zoom_in', label: 'Move Zoom In', category: 'Motion & Zoom SFX', subCat: 'sfx', durationSec: 0.57, assetUrl: '/assets/sfx/wyz-move-zoom-in.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'wyz_move_zoom_out', label: 'Move Zoom Out', category: 'Motion & Zoom SFX', subCat: 'sfx', durationSec: 0.55, assetUrl: '/assets/sfx/wyz-move-zoom-out.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'wyz_celebration_applause_big', label: 'Celebration Applause Big', category: 'Celebration & Applause', subCat: 'youtube', durationSec: 4.58, assetUrl: '/assets/sfx/wyz-celebration-applause-big.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'wyz_celebration_applause_small', label: 'Celebration Applause Small', category: 'Celebration & Applause', subCat: 'youtube', durationSec: 2.94, assetUrl: '/assets/sfx/wyz-celebration-applause-small.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'wyz_cinematic_drum_big', label: 'Cinematic Drum Big', category: 'UI & Interface SFX', subCat: 'sfx', durationSec: 2.18, assetUrl: '/assets/sfx/wyz-cinematic-drum-big.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'wyz_cinematic_drum_massive', label: 'Cinematic Drum Massive', category: 'UI & Interface SFX', subCat: 'sfx', durationSec: 3.33, assetUrl: '/assets/sfx/wyz-cinematic-drum-massive.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'wyz_cinematic_metal_big', label: 'Cinematic Metal Big', category: 'UI & Interface SFX', subCat: 'sfx', durationSec: 2.11, assetUrl: '/assets/sfx/wyz-cinematic-metal-big.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'wyz_cinematic_metal_massive', label: 'Cinematic Metal Massive', category: 'UI & Interface SFX', subCat: 'sfx', durationSec: 3.22, assetUrl: '/assets/sfx/wyz-cinematic-metal-massive.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'wyz_cinematic_slam_big', label: 'Cinematic Slam Big', category: 'UI & Interface SFX', subCat: 'sfx', durationSec: 2.23, assetUrl: '/assets/sfx/wyz-cinematic-slam-big.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'wyz_data_bar_grow', label: 'Data Bar Grow', category: 'UI & Interface SFX', subCat: 'sfx', durationSec: 0.35, assetUrl: '/assets/sfx/wyz-data-bar-grow.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'wyz_data_chart_reveal', label: 'Data Chart Reveal', category: 'UI & Interface SFX', subCat: 'sfx', durationSec: 0.83, assetUrl: '/assets/sfx/wyz-data-chart-reveal.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'wyz_data_countup_long', label: 'Data Countup Long', category: 'UI & Interface SFX', subCat: 'sfx', durationSec: 2.22, assetUrl: '/assets/sfx/wyz-data-countup-long.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'wyz_data_countup_medium', label: 'Data Countup Medium', category: 'UI & Interface SFX', subCat: 'sfx', durationSec: 1.22, assetUrl: '/assets/sfx/wyz-data-countup-medium.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'wyz_data_countup_short', label: 'Data Countup Short', category: 'UI & Interface SFX', subCat: 'sfx', durationSec: 0.62, assetUrl: '/assets/sfx/wyz-data-countup-short.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'wyz_digital_blip_clear', label: 'Digital Blip Clear', category: 'UI & Interface SFX', subCat: 'sfx', durationSec: 0.2, assetUrl: '/assets/sfx/wyz-digital-blip-clear.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'wyz_digital_blip_subtle', label: 'Digital Blip Subtle', category: 'UI & Interface SFX', subCat: 'sfx', durationSec: 0.2, assetUrl: '/assets/sfx/wyz-digital-blip-subtle.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'wyz_digital_corrupt', label: 'Digital Corrupt', category: 'UI & Interface SFX', subCat: 'sfx', durationSec: 0.65, assetUrl: '/assets/sfx/wyz-digital-corrupt.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'wyz_digital_decrypt', label: 'Digital Decrypt', category: 'UI & Interface SFX', subCat: 'sfx', durationSec: 1.26, assetUrl: '/assets/sfx/wyz-digital-decrypt.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'wyz_digital_denied', label: 'Digital Denied', category: 'UI & Interface SFX', subCat: 'sfx', durationSec: 0.35, assetUrl: '/assets/sfx/wyz-digital-denied.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'wyz_props_book_close', label: 'Props Book Close', category: 'UI & Interface SFX', subCat: 'sfx', durationSec: 0.2, assetUrl: '/assets/sfx/wyz-props-book-close.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'wyz_props_box_open', label: 'Props Box Open', category: 'UI & Interface SFX', subCat: 'sfx', durationSec: 0.69, assetUrl: '/assets/sfx/wyz-props-box-open.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'wyz_props_doorbell', label: 'Props Doorbell', category: 'UI & Interface SFX', subCat: 'sfx', durationSec: 1.71, assetUrl: '/assets/sfx/wyz-props-doorbell.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'wyz_props_drip', label: 'Props Drip', category: 'UI & Interface SFX', subCat: 'sfx', durationSec: 1.42, assetUrl: '/assets/sfx/wyz-props-drip.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'wyz_props_page_turn', label: 'Props Page Turn', category: 'UI & Interface SFX', subCat: 'sfx', durationSec: 0.54, assetUrl: '/assets/sfx/wyz-props-page-turn.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'wyz_foley_card_slide', label: 'Foley Card Slide', category: 'UI & Interface SFX', subCat: 'sfx', durationSec: 0.36, assetUrl: '/assets/sfx/wyz-foley-card-slide.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'wyz_foley_card_touch', label: 'Foley Card Touch', category: 'UI & Interface SFX', subCat: 'sfx', durationSec: 0.2, assetUrl: '/assets/sfx/wyz-foley-card-touch.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'wyz_foley_fabric_slide', label: 'Foley Fabric Slide', category: 'UI & Interface SFX', subCat: 'sfx', durationSec: 0.44, assetUrl: '/assets/sfx/wyz-foley-fabric-slide.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'wyz_foley_fabric_touch', label: 'Foley Fabric Touch', category: 'UI & Interface SFX', subCat: 'sfx', durationSec: 0.27, assetUrl: '/assets/sfx/wyz-foley-fabric-touch.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'wyz_foley_glass_slide', label: 'Foley Glass Slide', category: 'UI & Interface SFX', subCat: 'sfx', durationSec: 0.65, assetUrl: '/assets/sfx/wyz-foley-glass-slide.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'wyz_impact_deep_firm', label: 'Impact Deep Firm', category: 'Impacts & Hits', subCat: 'tiktok', durationSec: 1.15, assetUrl: '/assets/sfx/wyz-impact-deep-firm.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'wyz_impact_deep_soft', label: 'Impact Deep Soft', category: 'Impacts & Hits', subCat: 'tiktok', durationSec: 1.28, assetUrl: '/assets/sfx/wyz-impact-deep-soft.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'wyz_impact_heavy_firm', label: 'Impact Heavy Firm', category: 'Impacts & Hits', subCat: 'tiktok', durationSec: 0.3, assetUrl: '/assets/sfx/wyz-impact-heavy-firm.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'wyz_impact_heavy_hard', label: 'Impact Heavy Hard', category: 'Impacts & Hits', subCat: 'tiktok', durationSec: 0.3, assetUrl: '/assets/sfx/wyz-impact-heavy-hard.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'wyz_impact_heavy_soft', label: 'Impact Heavy Soft', category: 'Impacts & Hits', subCat: 'tiktok', durationSec: 0.32, assetUrl: '/assets/sfx/wyz-impact-heavy-soft.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'wyz_click_button_firm', label: 'Click Button Firm', category: 'UI & Interface SFX', subCat: 'sfx', durationSec: 0.2, assetUrl: '/assets/sfx/wyz-click-button-firm.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'wyz_click_button_medium', label: 'Click Button Medium', category: 'UI & Interface SFX', subCat: 'sfx', durationSec: 0.2, assetUrl: '/assets/sfx/wyz-click-button-medium.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'wyz_click_button_soft', label: 'Click Button Soft', category: 'UI & Interface SFX', subCat: 'sfx', durationSec: 0.2, assetUrl: '/assets/sfx/wyz-click-button-soft.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'wyz_click_clap_firm', label: 'Click Clap Firm', category: 'UI & Interface SFX', subCat: 'sfx', durationSec: 0.2, assetUrl: '/assets/sfx/wyz-click-clap-firm.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'wyz_click_clap_medium', label: 'Click Clap Medium', category: 'UI & Interface SFX', subCat: 'sfx', durationSec: 0.2, assetUrl: '/assets/sfx/wyz-click-clap-medium.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'wyz_keyboard_letter_firm', label: 'Keyboard Letter Firm', category: 'UI & Interface SFX', subCat: 'sfx', durationSec: 0.2, assetUrl: '/assets/sfx/wyz-keyboard-letter-firm.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'wyz_keyboard_letter_medium', label: 'Keyboard Letter Medium', category: 'UI & Interface SFX', subCat: 'sfx', durationSec: 0.2, assetUrl: '/assets/sfx/wyz-keyboard-letter-medium.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'wyz_keyboard_letter_soft', label: 'Keyboard Letter Soft', category: 'UI & Interface SFX', subCat: 'sfx', durationSec: 0.2, assetUrl: '/assets/sfx/wyz-keyboard-letter-soft.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'wyz_keyboard_return_firm', label: 'Keyboard Return Firm', category: 'UI & Interface SFX', subCat: 'sfx', durationSec: 0.2, assetUrl: '/assets/sfx/wyz-keyboard-return-firm.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'wyz_keyboard_return_medium', label: 'Keyboard Return Medium', category: 'UI & Interface SFX', subCat: 'sfx', durationSec: 0.2, assetUrl: '/assets/sfx/wyz-keyboard-return-medium.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'wyz_sting_airy_long', label: 'Sting Airy Long', category: 'UI & Interface SFX', subCat: 'sfx', durationSec: 4.65, assetUrl: '/assets/sfx/wyz-sting-airy-long.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'wyz_sting_airy_short', label: 'Sting Airy Short', category: 'UI & Interface SFX', subCat: 'sfx', durationSec: 3.14, assetUrl: '/assets/sfx/wyz-sting-airy-short.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'wyz_sting_bold_long', label: 'Sting Bold Long', category: 'UI & Interface SFX', subCat: 'sfx', durationSec: 2.63, assetUrl: '/assets/sfx/wyz-sting-bold-long.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'wyz_sting_bright_long', label: 'Sting Bright Long', category: 'UI & Interface SFX', subCat: 'sfx', durationSec: 3.21, assetUrl: '/assets/sfx/wyz-sting-bright-long.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'wyz_sting_bright_short', label: 'Sting Bright Short', category: 'UI & Interface SFX', subCat: 'sfx', durationSec: 1.53, assetUrl: '/assets/sfx/wyz-sting-bright-short.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'wyz_mechanical_latch_heavy', label: 'Mechanical Latch Heavy', category: 'Mechanical & Shutters', subCat: 'sfx', durationSec: 0.2, assetUrl: '/assets/sfx/wyz-mechanical-latch-heavy.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'wyz_mechanical_latch_light', label: 'Mechanical Latch Light', category: 'Mechanical & Shutters', subCat: 'sfx', durationSec: 0.2, assetUrl: '/assets/sfx/wyz-mechanical-latch-light.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'wyz_mechanical_lock_heavy', label: 'Mechanical Lock Heavy', category: 'Mechanical & Shutters', subCat: 'sfx', durationSec: 0.46, assetUrl: '/assets/sfx/wyz-mechanical-lock-heavy.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'wyz_mechanical_lock_light', label: 'Mechanical Lock Light', category: 'Mechanical & Shutters', subCat: 'sfx', durationSec: 0.29, assetUrl: '/assets/sfx/wyz-mechanical-lock-light.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'wyz_mechanical_ratchet_heavy', label: 'Mechanical Ratchet Heavy', category: 'Mechanical & Shutters', subCat: 'sfx', durationSec: 0.53, assetUrl: '/assets/sfx/wyz-mechanical-ratchet-heavy.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'wyz_money_card_tap', label: 'Money Card Tap', category: 'UI & Interface SFX', subCat: 'sfx', durationSec: 0.27, assetUrl: '/assets/sfx/wyz-money-card-tap.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'wyz_money_coin_spin', label: 'Money Coin Spin', category: 'UI & Interface SFX', subCat: 'sfx', durationSec: 2.06, assetUrl: '/assets/sfx/wyz-money-coin-spin.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'wyz_money_coin_stack', label: 'Money Coin Stack', category: 'UI & Interface SFX', subCat: 'sfx', durationSec: 0.87, assetUrl: '/assets/sfx/wyz-money-coin-stack.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'wyz_money_coins_pour', label: 'Money Coins Pour', category: 'UI & Interface SFX', subCat: 'sfx', durationSec: 1.13, assetUrl: '/assets/sfx/wyz-money-coins-pour.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'wyz_money_notes', label: 'Money Notes', category: 'UI & Interface SFX', subCat: 'sfx', durationSec: 0.81, assetUrl: '/assets/sfx/wyz-money-notes.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'wyz_notification_alert_clear', label: 'Notification Alert Clear', category: 'Notifications & Alerts', subCat: 'youtube', durationSec: 0.66, assetUrl: '/assets/sfx/wyz-notification-alert-clear.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'wyz_notification_alert_soft', label: 'Notification Alert Soft', category: 'Notifications & Alerts', subCat: 'youtube', durationSec: 0.46, assetUrl: '/assets/sfx/wyz-notification-alert-soft.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'wyz_notification_attention_clear', label: 'Notification Attention Clear', category: 'Notifications & Alerts', subCat: 'youtube', durationSec: 0.55, assetUrl: '/assets/sfx/wyz-notification-attention-clear.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'wyz_notification_attention_soft', label: 'Notification Attention Soft', category: 'Notifications & Alerts', subCat: 'youtube', durationSec: 0.33, assetUrl: '/assets/sfx/wyz-notification-attention-soft.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'wyz_notification_error_clear', label: 'Notification Error Clear', category: 'Notifications & Alerts', subCat: 'meme', durationSec: 0.9, assetUrl: '/assets/sfx/wyz-notification-error-clear.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'wyz_phone_keypad', label: 'Phone Keypad', category: 'UI & Interface SFX', subCat: 'sfx', durationSec: 1.12, assetUrl: '/assets/sfx/wyz-phone-keypad.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'wyz_phone_ring_classic', label: 'Phone Ring Classic', category: 'UI & Interface SFX', subCat: 'sfx', durationSec: 2.91, assetUrl: '/assets/sfx/wyz-phone-ring-classic.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'wyz_phone_ring_modern', label: 'Phone Ring Modern', category: 'UI & Interface SFX', subCat: 'sfx', durationSec: 2.08, assetUrl: '/assets/sfx/wyz-phone-ring-modern.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'wyz_phone_vibrate_hand', label: 'Phone Vibrate Hand', category: 'UI & Interface SFX', subCat: 'sfx', durationSec: 0.34, assetUrl: '/assets/sfx/wyz-phone-vibrate-hand.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'wyz_phone_vibrate_table', label: 'Phone Vibrate Table', category: 'UI & Interface SFX', subCat: 'sfx', durationSec: 1.12, assetUrl: '/assets/sfx/wyz-phone-vibrate-table.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'wyz_pop_large_bubble', label: 'Pop Large Bubble', category: 'UI & Interface SFX', subCat: 'sfx', durationSec: 0.21, assetUrl: '/assets/sfx/wyz-pop-large-bubble.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'wyz_pop_large_in', label: 'Pop Large In', category: 'UI & Interface SFX', subCat: 'sfx', durationSec: 0.2, assetUrl: '/assets/sfx/wyz-pop-large-in.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'wyz_pop_large_out', label: 'Pop Large Out', category: 'UI & Interface SFX', subCat: 'sfx', durationSec: 0.2, assetUrl: '/assets/sfx/wyz-pop-large-out.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'wyz_pop_medium_bubble', label: 'Pop Medium Bubble', category: 'UI & Interface SFX', subCat: 'sfx', durationSec: 0.2, assetUrl: '/assets/sfx/wyz-pop-medium-bubble.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'wyz_pop_medium_in', label: 'Pop Medium In', category: 'UI & Interface SFX', subCat: 'sfx', durationSec: 0.2, assetUrl: '/assets/sfx/wyz-pop-medium-in.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'wyz_reverse_whoosh_long_soft', label: 'Reverse Whoosh Long Soft', category: 'UI & Interface SFX', subCat: 'sfx', durationSec: 1.35, assetUrl: '/assets/sfx/wyz-reverse-whoosh-long-soft.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'wyz_reverse_whoosh_long_strong', label: 'Reverse Whoosh Long Strong', category: 'UI & Interface SFX', subCat: 'sfx', durationSec: 1.36, assetUrl: '/assets/sfx/wyz-reverse-whoosh-long-strong.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'wyz_reverse_whoosh_medium_soft', label: 'Reverse Whoosh Medium Soft', category: 'UI & Interface SFX', subCat: 'sfx', durationSec: 0.86, assetUrl: '/assets/sfx/wyz-reverse-whoosh-medium-soft.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'wyz_reverse_whoosh_medium_strong', label: 'Reverse Whoosh Medium Strong', category: 'UI & Interface SFX', subCat: 'sfx', durationSec: 0.84, assetUrl: '/assets/sfx/wyz-reverse-whoosh-medium-strong.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'wyz_reverse_whoosh_short_soft', label: 'Reverse Whoosh Short Soft', category: 'UI & Interface SFX', subCat: 'sfx', durationSec: 0.51, assetUrl: '/assets/sfx/wyz-reverse-whoosh-short-soft.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'wyz_faller_1s_soft', label: 'Faller 1S Soft', category: 'UI & Interface SFX', subCat: 'sfx', durationSec: 0.86, assetUrl: '/assets/sfx/wyz-faller-1s-soft.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'wyz_faller_1s_strong', label: 'Faller 1S Strong', category: 'UI & Interface SFX', subCat: 'sfx', durationSec: 0.88, assetUrl: '/assets/sfx/wyz-faller-1s-strong.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'wyz_faller_2s_soft', label: 'Faller 2S Soft', category: 'UI & Interface SFX', subCat: 'sfx', durationSec: 1.83, assetUrl: '/assets/sfx/wyz-faller-2s-soft.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'wyz_faller_2s_strong', label: 'Faller 2S Strong', category: 'UI & Interface SFX', subCat: 'sfx', durationSec: 1.88, assetUrl: '/assets/sfx/wyz-faller-2s-strong.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'wyz_faller_4s_soft', label: 'Faller 4S Soft', category: 'UI & Interface SFX', subCat: 'sfx', durationSec: 3.86, assetUrl: '/assets/sfx/wyz-faller-4s-soft.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'wyz_transform_deflate', label: 'Transform Deflate', category: 'UI & Interface SFX', subCat: 'sfx', durationSec: 0.89, assetUrl: '/assets/sfx/wyz-transform-deflate.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'wyz_transform_empty', label: 'Transform Empty', category: 'UI & Interface SFX', subCat: 'sfx', durationSec: 0.95, assetUrl: '/assets/sfx/wyz-transform-empty.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'wyz_transform_fill', label: 'Transform Fill', category: 'UI & Interface SFX', subCat: 'sfx', durationSec: 1.22, assetUrl: '/assets/sfx/wyz-transform-fill.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'wyz_transform_grow', label: 'Transform Grow', category: 'UI & Interface SFX', subCat: 'sfx', durationSec: 0.69, assetUrl: '/assets/sfx/wyz-transform-grow.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'wyz_transform_inflate', label: 'Transform Inflate', category: 'UI & Interface SFX', subCat: 'sfx', durationSec: 0.89, assetUrl: '/assets/sfx/wyz-transform-inflate.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'wyz_shimmer_long_bright', label: 'Shimmer Long Bright', category: 'UI & Interface SFX', subCat: 'sfx', durationSec: 2.07, assetUrl: '/assets/sfx/wyz-shimmer-long-bright.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'wyz_shimmer_long_soft', label: 'Shimmer Long Soft', category: 'UI & Interface SFX', subCat: 'sfx', durationSec: 1.92, assetUrl: '/assets/sfx/wyz-shimmer-long-soft.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'wyz_shimmer_long_sparkle', label: 'Shimmer Long Sparkle', category: 'UI & Interface SFX', subCat: 'sfx', durationSec: 1.85, assetUrl: '/assets/sfx/wyz-shimmer-long-sparkle.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'wyz_shimmer_medium_bright', label: 'Shimmer Medium Bright', category: 'UI & Interface SFX', subCat: 'sfx', durationSec: 1.11, assetUrl: '/assets/sfx/wyz-shimmer-medium-bright.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'wyz_shimmer_medium_soft', label: 'Shimmer Medium Soft', category: 'UI & Interface SFX', subCat: 'sfx', durationSec: 1.13, assetUrl: '/assets/sfx/wyz-shimmer-medium-soft.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'wyz_swipe_fast_firm', label: 'Swipe Fast Firm', category: 'UI & Interface SFX', subCat: 'sfx', durationSec: 0.2, assetUrl: '/assets/sfx/wyz-swipe-fast-firm.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'wyz_swipe_fast_soft', label: 'Swipe Fast Soft', category: 'UI & Interface SFX', subCat: 'sfx', durationSec: 0.21, assetUrl: '/assets/sfx/wyz-swipe-fast-soft.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'wyz_swipe_medium_firm', label: 'Swipe Medium Firm', category: 'UI & Interface SFX', subCat: 'sfx', durationSec: 0.28, assetUrl: '/assets/sfx/wyz-swipe-medium-firm.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'wyz_swipe_medium_soft', label: 'Swipe Medium Soft', category: 'UI & Interface SFX', subCat: 'sfx', durationSec: 0.29, assetUrl: '/assets/sfx/wyz-swipe-medium-soft.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'wyz_swipe_slow_firm', label: 'Swipe Slow Firm', category: 'UI & Interface SFX', subCat: 'sfx', durationSec: 0.41, assetUrl: '/assets/sfx/wyz-swipe-slow-firm.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'wyz_swish_medium', label: 'Swish Medium', category: 'UI & Interface SFX', subCat: 'sfx', durationSec: 0.2, assetUrl: '/assets/sfx/wyz-swish-medium.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'wyz_swish_soft', label: 'Swish Soft', category: 'UI & Interface SFX', subCat: 'sfx', durationSec: 0.22, assetUrl: '/assets/sfx/wyz-swish-soft.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'wyz_zip_in_medium', label: 'Zip In Medium', category: 'UI & Interface SFX', subCat: 'sfx', durationSec: 0.35, assetUrl: '/assets/sfx/wyz-zip-in-medium.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'wyz_zip_in_soft', label: 'Zip In Soft', category: 'UI & Interface SFX', subCat: 'sfx', durationSec: 0.41, assetUrl: '/assets/sfx/wyz-zip-in-soft.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'wyz_zip_out_medium', label: 'Zip Out Medium', category: 'UI & Interface SFX', subCat: 'sfx', durationSec: 0.26, assetUrl: '/assets/sfx/wyz-zip-out-medium.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'wyz_time_alarm', label: 'Time Alarm', category: 'UI & Interface SFX', subCat: 'sfx', durationSec: 2.31, assetUrl: '/assets/sfx/wyz-time-alarm.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'wyz_time_clock_fast', label: 'Time Clock Fast', category: 'UI & Interface SFX', subCat: 'sfx', durationSec: 2.53, assetUrl: '/assets/sfx/wyz-time-clock-fast.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'wyz_time_clock', label: 'Time Clock', category: 'UI & Interface SFX', subCat: 'sfx', durationSec: 3.04, assetUrl: '/assets/sfx/wyz-time-clock.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'wyz_time_countdown', label: 'Time Countdown', category: 'UI & Interface SFX', subCat: 'sfx', durationSec: 3.6, assetUrl: '/assets/sfx/wyz-time-countdown.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'wyz_time_stopwatch', label: 'Time Stopwatch', category: 'UI & Interface SFX', subCat: 'sfx', durationSec: 1.63, assetUrl: '/assets/sfx/wyz-time-stopwatch.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'wyz_tone_ding_high', label: 'Tone Ding High', category: 'UI & Interface SFX', subCat: 'sfx', durationSec: 0.81, assetUrl: '/assets/sfx/wyz-tone-ding-high.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'wyz_tone_ding_low', label: 'Tone Ding Low', category: 'UI & Interface SFX', subCat: 'sfx', durationSec: 1.14, assetUrl: '/assets/sfx/wyz-tone-ding-low.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'wyz_tone_ding_mid', label: 'Tone Ding Mid', category: 'UI & Interface SFX', subCat: 'sfx', durationSec: 1.06, assetUrl: '/assets/sfx/wyz-tone-ding-mid.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'wyz_tone_step_1', label: 'Tone Step 1', category: 'UI & Interface SFX', subCat: 'sfx', durationSec: 0.51, assetUrl: '/assets/sfx/wyz-tone-step-1.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'wyz_tone_step_2', label: 'Tone Step 2', category: 'UI & Interface SFX', subCat: 'sfx', durationSec: 0.45, assetUrl: '/assets/sfx/wyz-tone-step-2.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'wyz_whoosh_fast_hard', label: 'Whoosh Fast Hard', category: 'Whooshes & Air', subCat: 'sfx', durationSec: 0.25, assetUrl: '/assets/sfx/wyz-whoosh-fast-hard.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'wyz_whoosh_fast_medium', label: 'Whoosh Fast Medium', category: 'Whooshes & Air', subCat: 'sfx', durationSec: 0.25, assetUrl: '/assets/sfx/wyz-whoosh-fast-medium.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'wyz_whoosh_fast_soft', label: 'Whoosh Fast Soft', category: 'Whooshes & Air', subCat: 'sfx', durationSec: 0.25, assetUrl: '/assets/sfx/wyz-whoosh-fast-soft.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'wyz_whoosh_medium_hard', label: 'Whoosh Medium Hard', category: 'Whooshes & Air', subCat: 'sfx', durationSec: 0.55, assetUrl: '/assets/sfx/wyz-whoosh-medium-hard.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'wyz_whoosh_medium_medium', label: 'Whoosh Medium Medium', category: 'Whooshes & Air', subCat: 'sfx', durationSec: 0.52, assetUrl: '/assets/sfx/wyz-whoosh-medium-medium.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'wyz_writing_chalk_draw', label: 'Writing Chalk Draw', category: 'UI & Interface SFX', subCat: 'sfx', durationSec: 1.01, assetUrl: '/assets/sfx/wyz-writing-chalk-draw.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'wyz_writing_chalk_tick', label: 'Writing Chalk Tick', category: 'UI & Interface SFX', subCat: 'sfx', durationSec: 0.24, assetUrl: '/assets/sfx/wyz-writing-chalk-tick.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'wyz_writing_chalk_write', label: 'Writing Chalk Write', category: 'UI & Interface SFX', subCat: 'sfx', durationSec: 1.37, assetUrl: '/assets/sfx/wyz-writing-chalk-write.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'wyz_writing_eraser', label: 'Writing Eraser', category: 'UI & Interface SFX', subCat: 'sfx', durationSec: 0.76, assetUrl: '/assets/sfx/wyz-writing-eraser.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'wyz_writing_highlighter', label: 'Writing Highlighter', category: 'UI & Interface SFX', subCat: 'sfx', durationSec: 0.38, assetUrl: '/assets/sfx/wyz-writing-highlighter.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'kenney_back_01', label: 'UI Back Soft', category: 'UI & Interface SFX', subCat: 'sfx', durationSec: 0.2, assetUrl: '/assets/sfx/kenney-back-01.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'kenney_click_01', label: 'UI Click Crisp', category: 'UI & Interface SFX', subCat: 'sfx', durationSec: 0.2, assetUrl: '/assets/sfx/kenney-click-01.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'kenney_click_04', label: 'UI Click Modern', category: 'UI & Interface SFX', subCat: 'sfx', durationSec: 0.2, assetUrl: '/assets/sfx/kenney-click-04.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'kenney_close_01', label: 'UI Window Close', category: 'UI & Interface SFX', subCat: 'sfx', durationSec: 0.2, assetUrl: '/assets/sfx/kenney-close-01.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'kenney_confirm_02', label: 'UI Confirm Double', category: 'UI & Interface SFX', subCat: 'youtube', durationSec: 0.56, assetUrl: '/assets/sfx/kenney-confirm-02.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'kenney_drop_02', label: 'Bubble Drop Soft', category: 'UI & Interface SFX', subCat: 'sfx', durationSec: 0.2, assetUrl: '/assets/sfx/kenney-drop-02.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'kenney_error_02', label: 'Alert Error Buzz', category: 'UI & Interface SFX', subCat: 'meme', durationSec: 0.2, assetUrl: '/assets/sfx/kenney-error-02.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'kenney_error_06', label: 'Wrong Answer Tone', category: 'UI & Interface SFX', subCat: 'sfx', durationSec: 0.52, assetUrl: '/assets/sfx/kenney-error-06.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'kenney_glass_03', label: 'Crystal Glass Ping', category: 'UI & Interface SFX', subCat: 'sfx', durationSec: 0.2, assetUrl: '/assets/sfx/kenney-glass-03.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'kenney_max_04', label: 'Zoom Maximize Pop', category: 'UI & Interface SFX', subCat: 'sfx', durationSec: 0.43, assetUrl: '/assets/sfx/kenney-max-04.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'kenney_min_04', label: 'Zoom Minimize Pop', category: 'UI & Interface SFX', subCat: 'sfx', durationSec: 0.43, assetUrl: '/assets/sfx/kenney-min-04.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'kenney_open_02', label: 'Menu Open Swoosh', category: 'UI & Interface SFX', subCat: 'sfx', durationSec: 0.32, assetUrl: '/assets/sfx/kenney-open-02.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'kenney_pluck_01', label: 'String Pluck Notification', category: 'UI & Interface SFX', subCat: 'sfx', durationSec: 0.2, assetUrl: '/assets/sfx/kenney-pluck-01.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'kenney_question_02', label: 'Quiz Question Tone', category: 'UI & Interface SFX', subCat: 'sfx', durationSec: 0.34, assetUrl: '/assets/sfx/kenney-question-02.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'kenney_scratch_02', label: 'Vinyl Scratch Brief', category: 'UI & Interface SFX', subCat: 'meme', durationSec: 0.2, assetUrl: '/assets/sfx/kenney-scratch-02.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'kenney_select_03', label: 'Cursor Select Ding', category: 'UI & Interface SFX', subCat: 'youtube', durationSec: 0.38, assetUrl: '/assets/sfx/kenney-select-03.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'kenney_switch_04', label: 'Mechanical Switch Snap', category: 'UI & Interface SFX', subCat: 'sfx', durationSec: 0.5, assetUrl: '/assets/sfx/kenney-switch-04.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'kenney_tick_01', label: 'Clock Tick Sharp', category: 'UI & Interface SFX', subCat: 'youtube', durationSec: 0.2, assetUrl: '/assets/sfx/kenney-tick-01.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'kenney_toggle_02', label: 'Soft UI Toggle', category: 'UI & Interface SFX', subCat: 'sfx', durationSec: 0.2, assetUrl: '/assets/sfx/kenney-toggle-02.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+  { id: 'kenney_bong_01', label: 'Deep Gong Bell', category: 'UI & Interface SFX', subCat: 'sfx', durationSec: 0.2, assetUrl: '/assets/sfx/kenney-bong-01.mp3', peakOffsetSec: 0.06, defaultLufsDb: -14, isRealAudio: true },
+
   // BGM — NHẠC NỀN STUDIO (8-BAR EVOLVING CHORD PROGRESSIONS)
   { id: 'bgm_lofi', label: 'BGM Lo-Fi Chill Quán Cà Phê', category: 'Nhạc nền BGM', subCat: 'bgm', durationSec: 12.0, defaultLufsDb: -20 },
   { id: 'bgm_phonk', label: 'BGM Drift Phonk Bass Căng (TikTok)', category: 'Nhạc nền BGM', subCat: 'bgm', durationSec: 10.0, defaultLufsDb: -18 },
@@ -824,11 +984,22 @@ class WebAudioEngine {
   private activeSfxSource: AudioBufferSourceNode | null = null;
   private triggerVariationCounter = 0;
   private previewRequestId = 0;
+  private previewAbortController: AbortController | null = null;
+  private activePreviewEndedCallback: (() => void) | null = null;
 
   public stopSfxPreview(): void {
     this.previewRequestId++;
+    if (this.previewAbortController) {
+      try {
+        this.previewAbortController.abort();
+      } catch {
+        // Ignore abort errors
+      }
+      this.previewAbortController = null;
+    }
     if (this.activeSfxSource) {
       try {
+        this.activeSfxSource.onended = null;
         this.activeSfxSource.stop();
         this.activeSfxSource.disconnect();
       } catch {
@@ -836,15 +1007,33 @@ class WebAudioEngine {
       }
       this.activeSfxSource = null;
     }
+    if (this.activePreviewEndedCallback) {
+      const cb = this.activePreviewEndedCallback;
+      this.activePreviewEndedCallback = null;
+      try {
+        cb();
+      } catch {
+        // Ignore UI callback error
+      }
+    }
   }
 
-  private playAudioBuffer(ctx: AudioContext, buf: AudioBuffer, volumeRatioOrPercent: number): void {
+  private playAudioBuffer(
+    ctx: AudioContext,
+    buf: AudioBuffer,
+    volumeRatioOrPercent: number,
+    onEnded?: () => void
+  ): void {
     const src = ctx.createBufferSource();
     src.buffer = buf;
     this.activeSfxSource = src;
+    this.activePreviewEndedCallback = onEnded || null;
     src.onended = () => {
       if (this.activeSfxSource === src) {
         this.activeSfxSource = null;
+        const cb = this.activePreviewEndedCallback;
+        this.activePreviewEndedCallback = null;
+        if (cb) cb();
       }
     };
     const gain = ctx.createGain();
@@ -863,7 +1052,12 @@ class WebAudioEngine {
     src.start(ctx.currentTime);
   }
 
-  public playSfx(type: SfxPresetType, volumeRatioOrPercent: number = 1, directAssetUrl?: string): void {
+  public playSfx(
+    type: SfxPresetType,
+    volumeRatioOrPercent: number = 1,
+    directAssetUrl?: string,
+    onEnded?: () => void
+  ): void {
     try {
       this.stopSfxPreview();
       const requestId = this.previewRequestId;
@@ -874,27 +1068,30 @@ class WebAudioEngine {
       if (assetUrl) {
         const cachedBuf = this.decodedBufferCache.get(assetUrl);
         if (cachedBuf) {
-          this.playAudioBuffer(ctx, cachedBuf, volumeRatioOrPercent);
+          this.playAudioBuffer(ctx, cachedBuf, volumeRatioOrPercent, onEnded);
           return;
         }
         if (typeof fetch === 'function') {
-          fetch(assetUrl)
+          const ac = typeof AbortController !== 'undefined' ? new AbortController() : null;
+          this.previewAbortController = ac;
+          this.activePreviewEndedCallback = onEnded || null;
+          fetch(assetUrl, ac ? { signal: ac.signal } : undefined)
             .then((r) => (r.ok ? r.arrayBuffer() : Promise.reject(new Error('HTTP error'))))
             .then((ab) => ctx.decodeAudioData(ab))
             .then((decoded) => {
               this.decodedBufferCache.set(assetUrl, decoded);
               if (this.previewRequestId !== requestId) return;
-              this.playAudioBuffer(ctx, decoded, volumeRatioOrPercent);
+              this.playAudioBuffer(ctx, decoded, volumeRatioOrPercent, onEnded);
             })
             .catch(() => {
               if (this.previewRequestId !== requestId) return;
-              // Fallback to synthesized buffer if fetch/decode fails
+              // Fallback to synthesized buffer if fetch/decode fails (ignore intentional aborts)
               const previewDur = item ? Math.min(4.0, Math.max(0.45, item.durationSec)) : 1.0;
               const sr = 24000;
               const samples = synthesizeSamples(type, sr, previewDur, ++this.triggerVariationCounter);
               const audioBuf = ctx.createBuffer(1, samples.length, sr);
               audioBuf.getChannelData(0).set(samples);
-              this.playAudioBuffer(ctx, audioBuf, volumeRatioOrPercent);
+              this.playAudioBuffer(ctx, audioBuf, volumeRatioOrPercent, onEnded);
             });
           return;
         }
@@ -905,7 +1102,7 @@ class WebAudioEngine {
       const samples = synthesizeSamples(type, sampleRate, previewDur, ++this.triggerVariationCounter);
       const audioBuf = ctx.createBuffer(1, samples.length, sampleRate);
       audioBuf.getChannelData(0).set(samples);
-      this.playAudioBuffer(ctx, audioBuf, volumeRatioOrPercent);
+      this.playAudioBuffer(ctx, audioBuf, volumeRatioOrPercent, onEnded);
     } catch {
       // Ignore audio errors if blocked by autoplay policy
     }

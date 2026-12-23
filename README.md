@@ -24,7 +24,7 @@ TDOCUT separates application binaries (`C:\Program Files\TDOCUT`) from user data
 
 ## Deployment & Packaging Modes
 
-### 1. Standalone Windows Installer (`release/TDOCUT-Setup.exe`)
+### 1. Standalone Windows Installer (`release/TDOCUT_Setup.exe`)
 Builds Vite frontend (`dist/`), C++20 shared engine (`tdocut_core_engine.dll`), self-contained `.NET 11` WPF/WebView2 host (`TdoCutHost.exe`), bundled Node server (`server.mjs`), FFmpeg/FFprobe, Python runtime, `EULA.txt`, and `THIRD_PARTY_LICENSES.txt` into a bilingual (English / Vietnamese) Inno Setup 6 installer:
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts/build-windows-installer.ps1 -RequireInstallerCompiler

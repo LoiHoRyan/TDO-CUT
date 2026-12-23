@@ -1,5 +1,5 @@
 ; TDOCUT Studio Windows Installer Script (Inno Setup 6)
-; Outputs: release/TDOCUT-Setup.exe
+; Outputs: release/TDOCUT_Setup.exe
 
 #define MyAppName "TDOCUT"
 #define MyAppVersion "1.0.0"
@@ -24,7 +24,7 @@ AllowNoIcons=yes
 LicenseFile=..\..\EULA.txt
 InfoAfterFile=..\..\THIRD_PARTY_LICENSES.txt
 OutputDir=..\..\release
-OutputBaseFilename=TDOCUT-Setup
+OutputBaseFilename=TDOCUT_Setup
 SetupIconFile=..\..\public\favicon.ico
 UninstallDisplayIcon={app}\favicon.ico
 UninstallDisplayName={#MyAppName}

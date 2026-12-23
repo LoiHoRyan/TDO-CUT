@@ -40,7 +40,7 @@ test('Windows Inno Setup script and build script match TDOCUT installer requirem
   assert.equal(fs.existsSync(ps1Path), true);
 
   const iss = fs.readFileSync(issPath, 'utf8');
-  assert.match(iss, /OutputBaseFilename=TDOCUT-Setup/);
+  assert.match(iss, /OutputBaseFilename=TDOCUT_Setup/);
   assert.match(iss, /DefaultDirName=\{autopf\}\\TDOCUT/);
   assert.match(iss, /LicenseFile=.*EULA\.txt/);
   assert.match(iss, /InfoAfterFile=.*THIRD_PARTY_LICENSES\.txt/);

@@ -205,12 +205,12 @@ if (-not $IsccExe) {
   exit 0
 }
 
-# 6. Compile release/TDOCUT-Setup.exe
-Write-Host "[6/6] Compiling release\TDOCUT-Setup.exe via $IsccExe..." -ForegroundColor Yellow
+# 6. Compile release/TDOCUT_Setup.exe
+Write-Host "[6/6] Compiling release\TDOCUT_Setup.exe via $IsccExe..." -ForegroundColor Yellow
 & $IsccExe $IssScript
 if ($LASTEXITCODE -ne 0) { throw "ISCC failed with exit code $LASTEXITCODE" }
 
-$ExeOutput = Join-Path $ReleaseDir 'TDOCUT-Setup.exe'
+$ExeOutput = Join-Path $ReleaseDir 'TDOCUT_Setup.exe'
 if (Test-Path $ExeOutput) {
   $Info = Get-Item $ExeOutput
   Write-Host ("SUCCESS: Built standalone installer -> {0} ({1:N2} MB)" -f $Info.FullName, ($Info.Length / 1MB)) -ForegroundColor Green

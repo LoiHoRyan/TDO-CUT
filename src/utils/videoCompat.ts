@@ -6,6 +6,7 @@ export interface ProbedBrowserVideoMeta {
   width?: number;
   height?: number;
   needsCompatTranscode?: boolean;
+  decodeFailed?: boolean;
 }
 
 /**
@@ -33,14 +34,14 @@ export function isSampledCanvasFrameEmptyOrPitchBlack(rgba: Uint8ClampedArray): 
 
 export async function probeBrowserVideoFile(
   objectUrl: string,
-  timeoutMs = 4500
+  timeoutMs = 9000
 ): Promise<ProbedBrowserVideoMeta> {
   return new Promise<ProbedBrowserVideoMeta>((resolve) => {
     let settled = false;
     let detectedDuration = 5.0;
     let detectedW = 0;
     let detectedH = 0;
-    let retriedBrightFrame = false;
+    let brightRetryStep = 0;
 
     const safeResolve = (val: ProbedBrowserVideoMeta) => {
       if (settled) return;
@@ -50,11 +51,13 @@ export async function probeBrowserVideoFile(
     };
 
     const timeoutId = setTimeout(() => {
+      const decodeFailed = detectedW <= 0 || detectedH <= 0;
       safeResolve({
         duration: detectedDuration,
         width: detectedW > 0 ? detectedW : 1920,
         height: detectedH > 0 ? detectedH : 1080,
-        needsCompatTranscode: detectedW <= 0 || detectedH <= 0,
+        needsCompatTranscode: decodeFailed,
+        decodeFailed,
       });
     }, timeoutMs);
 
@@ -78,6 +81,7 @@ export async function probeBrowserVideoFile(
           width: 0,
           height: 0,
           needsCompatTranscode: true,
+          decodeFailed: true,
         });
         return;
       }
@@ -122,6 +126,7 @@ export async function probeBrowserVideoFile(
             width: 0,
             height: 0,
             needsCompatTranscode: true,
+            decodeFailed: true,
           });
           return;
         }
@@ -140,9 +145,10 @@ export async function probeBrowserVideoFile(
             count++;
           }
           const avgLuma = count > 0 ? lumaSum / count : 100;
-          if (!retriedBrightFrame && Number.isFinite(vid.duration) && vid.duration > 2.0 && avgLuma < 24) {
-            retriedBrightFrame = true;
-            vid.currentTime = Math.min(vid.duration * 0.42, Math.max(0.5, vid.duration - 0.3));
+          if (brightRetryStep < 2 && Number.isFinite(vid.duration) && vid.duration > 1.5 && avgLuma < 18) {
+            brightRetryStep += 1;
+            const targetRatio = brightRetryStep === 1 ? 0.45 : 0.72;
+            vid.currentTime = Math.min(vid.duration * targetRatio, Math.max(0.5, vid.duration - 0.25));
             return;
           }
           pitchBlack = isSampledCanvasFrameEmptyOrPitchBlack(sample);
@@ -153,13 +159,16 @@ export async function probeBrowserVideoFile(
           width: vw,
           height: vh,
           needsCompatTranscode: pitchBlack,
+          decodeFailed: false,
         });
       } catch {
+        const decodeFailed = detectedW <= 0 || detectedH <= 0;
         safeResolve({
           duration: detectedDuration,
           width: detectedW,
           height: detectedH,
-          needsCompatTranscode: detectedW <= 0 || detectedH <= 0,
+          needsCompatTranscode: decodeFailed,
+          decodeFailed,
         });
       }
     };
@@ -170,6 +179,7 @@ export async function probeBrowserVideoFile(
         width: 0,
         height: 0,
         needsCompatTranscode: true,
+        decodeFailed: true,
       });
     };
 
@@ -234,8 +244,11 @@ export async function resolvePlayableVideoImport(params: {
   }
 
   if (isDesktopAppShell() || isLocalDesktopServerOrigin()) {
-    onTranscodeStart?.();
-    const compatFile = await transcodeVideoCompatOnLocalEngine(file, true);
+    const strictForce = Boolean(meta.decodeFailed);
+    if (strictForce) {
+      onTranscodeStart?.();
+    }
+    const compatFile = await transcodeVideoCompatOnLocalEngine(file, strictForce);
     if (compatFile) {
       const compatUrl = URL.createObjectURL(compatFile);
       registerObjectUrl(compatUrl);
@@ -248,8 +261,24 @@ export async function resolvePlayableVideoImport(params: {
           duration: compatMeta.duration > 0 ? compatMeta.duration : meta.duration,
           width: compatMeta.width && compatMeta.width > 0 ? compatMeta.width : 1920,
           height: compatMeta.height && compatMeta.height > 0 ? compatMeta.height : 1080,
+          needsCompatTranscode: false,
+          decodeFailed: false,
         },
         transcoded: true,
+        codecWarning: false,
+      };
+    }
+    // HTTP 204 means ffprobe verified the file is already browser-safe (e.g. a legitimately dark H.264 clip)
+    if (!strictForce) {
+      return {
+        file,
+        objectUrl,
+        meta: {
+          ...meta,
+          needsCompatTranscode: false,
+          decodeFailed: false,
+        },
+        transcoded: false,
         codecWarning: false,
       };
     }

@@ -32,7 +32,6 @@ OutputDir=..\..\release
 OutputBaseFilename=TDOCUT_Setup
 SetupIconFile=..\..\native\csharp\app.ico
 WizardImageFile=wizard-large.bmp
-WizardSmallImageFile=wizard-small.bmp
 UninstallDisplayIcon={app}\{#MyAppExeName}
 UninstallDisplayName=TDOCUT Studio
 Compression=lzma2/max

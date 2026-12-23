@@ -2201,7 +2201,11 @@ async function allocateUniqueDesktopPath(dir: string, fileName: string): Promise
         return;
       }
 
-      const alreadyBrowserSafe = probeJson.codecName === 'h264' && probeJson.pixFmt === 'yuv420p';
+      const browserSafeCodecs = new Set(['h264', 'vp8', 'vp9', 'av1']);
+      const browserSafePixFmts = new Set(['yuv420p', 'yuvj420p']);
+      const alreadyBrowserSafe =
+        browserSafeCodecs.has(probeJson.codecName) &&
+        (browserSafePixFmts.has(probeJson.pixFmt) || !probeJson.pixFmt);
       if (alreadyBrowserSafe && !forceTranscode) {
         res.status(204).end();
         return;
@@ -2219,7 +2223,7 @@ async function allocateUniqueDesktopPath(dir: string, fileName: string): Promise
         '-c:v',
         'libx264',
         '-preset',
-        'veryfast',
+        'superfast',
         '-crf',
         '19',
         '-pix_fmt',

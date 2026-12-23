@@ -58,6 +58,7 @@ import {
   X,
   Bot,
   Box,
+  Loader2,
 } from 'lucide-react';
 import {
   TimelineClip,
@@ -296,7 +297,9 @@ import {
   detectSilenceViaLocalPython,
 } from './utils/localDesktopEngine';
 import {
+  probeBrowserVideoFile,
   resolvePlayableVideoImport,
+  transcodeVideoCompatOnLocalEngine,
   type ProbedBrowserVideoMeta,
 } from './utils/videoCompat';
 
@@ -386,6 +389,7 @@ interface MediaCardItem {
   nativeAspectRatio?: AspectRatioOption;
   fileSizeBytes?: number;
   waveformPeaks?: number[];
+  isTranscoding?: boolean;
 }
 
 const INITIAL_MEDIA_CARDS: MediaCardItem[] = [];
@@ -5084,6 +5088,14 @@ export default function App() {
           (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
         : undefined;
     let sharedAudioCtx: AudioContext | null = null;
+    const isDesktopLocal = isDesktopApp || isDesktopManualCloudOnlyMode();
+    const pendingDesktopTranscodes: Array<{
+      cardId: string;
+      cardStorageKey: string;
+      origFile: File;
+      strictForce: boolean;
+      fallbackDuration: number;
+    }> = [];
 
     try {
     for (let i = 0; i < sortedFiles.length; i++) {
@@ -5100,6 +5112,7 @@ export default function App() {
         (file.type.startsWith('image/') || /\.(png|jpe?g|webp|gif|bmp|svg)$/i.test(file.name));
 
       let meta: ProbedBrowserVideoMeta;
+      let queuedDesktopTranscode = false;
       if (isImage || isAudio) {
         meta = await new Promise<ProbedBrowserVideoMeta>((resolve) => {
           let settled = false;
@@ -5142,6 +5155,11 @@ export default function App() {
             aud.onerror = () => safeResolve({ duration: 12.0 });
           }
         });
+      } else if (isDesktopLocal) {
+        meta = await probeBrowserVideoFile(objectUrl, 8000);
+        if (meta.needsCompatTranscode) {
+          queuedDesktopTranscode = true;
+        }
       } else {
         const resolved = await resolvePlayableVideoImport({
           file,
@@ -5166,10 +5184,11 @@ export default function App() {
         }
       }
 
-      // Extract real audio amplitude peaks via Web Audio API if available (reuse 1 AudioContext across batch)
+      // Extract real audio amplitude peaks inline only for lightweight audio/video (<= 8 MB)
+      // so importing large desktop videos adds immediately to the Media Pool without freezing.
       let extractedPeaks: number[] | undefined;
       try {
-        if (AudioCtx && file.size > 0 && file.size <= 120 * 1024 * 1024) {
+        if (AudioCtx && file.size > 0 && (isAudio ? file.size <= 120 * 1024 * 1024 : file.size <= 8 * 1024 * 1024)) {
           if (!sharedAudioCtx || sharedAudioCtx.state === 'closed') {
             sharedAudioCtx = new AudioCtx();
           }
@@ -5194,6 +5213,15 @@ export default function App() {
       const cardId = `media-${Date.now()}-${i}`;
       const cardStorageKey = `card_${cardId}`;
       void persistSingleMediaBlob(cardStorageKey, file, objectUrl);
+      if (queuedDesktopTranscode) {
+        pendingDesktopTranscodes.push({
+          cardId,
+          cardStorageKey,
+          origFile: file,
+          strictForce: Boolean(meta.decodeFailed),
+          fallbackDuration: durRounded,
+        });
+      }
       newMediaItems.push({
         id: cardId,
         name: file.name,
@@ -5206,11 +5234,12 @@ export default function App() {
         mediaUrl: objectUrl,
         mediaStorageKey: cardStorageKey,
         thumbnailUrl: meta.thumb,
-        mediaWidth: meta.width,
-        mediaHeight: meta.height,
+        mediaWidth: meta.width && meta.width > 0 ? meta.width : 1920,
+        mediaHeight: meta.height && meta.height > 0 ? meta.height : 1080,
         nativeAspectRatio: detectedAspect,
         fileSizeBytes: file.size,
         waveformPeaks: extractedPeaks,
+        isTranscoding: queuedDesktopTranscode && Boolean(meta.decodeFailed),
       });
 
       const clipId = `clip-${Date.now()}-${i}`;
@@ -5286,6 +5315,69 @@ export default function App() {
     }
 
     setMediaCards((prev) => [...newMediaItems, ...prev]);
+
+    // Non-blocking background compat check/transcode for Desktop imports that flagged decode uncertainty
+    for (const job of pendingDesktopTranscodes) {
+      void (async () => {
+        if (job.strictForce) {
+          showToast(
+            language === 'en'
+              ? `Auto-transcoding HEVC/H.265 "${job.origFile.name}" to H.264 in background...`
+              : `Đang chuyển mã "${job.origFile.name}" (HEVC/H.265 -> H.264) trong nền...`
+          );
+        }
+        const compatFile = await transcodeVideoCompatOnLocalEngine(job.origFile, job.strictForce);
+        if (!compatFile) {
+          setMediaCards((prev) =>
+            prev.map((m) => (m.id === job.cardId ? { ...m, isTranscoding: false } : m))
+          );
+          return;
+        }
+        const compatUrl = URL.createObjectURL(compatFile);
+        registerObjectUrl(compatUrl);
+        const compatMeta = await probeBrowserVideoFile(compatUrl, 6000);
+        const nextDur =
+          compatMeta.duration > 0 ? Number(Math.max(1.0, compatMeta.duration).toFixed(2)) : job.fallbackDuration;
+        const nextW = compatMeta.width && compatMeta.width > 0 ? compatMeta.width : 1920;
+        const nextH = compatMeta.height && compatMeta.height > 0 ? compatMeta.height : 1080;
+        const nextAspect = detectAspectRatioFromDimensions(nextW, nextH) as AspectRatioOption;
+        void persistSingleMediaBlob(job.cardStorageKey, compatFile, compatUrl);
+        setMediaCards((prev) =>
+          prev.map((m) =>
+            m.id === job.cardId
+              ? {
+                  ...m,
+                  mediaUrl: compatUrl,
+                  thumbnailUrl: compatMeta.thumb || m.thumbnailUrl,
+                  mediaWidth: nextW,
+                  mediaHeight: nextH,
+                  nativeAspectRatio: nextAspect,
+                  fileSizeBytes: compatFile.size,
+                  duration: nextDur,
+                  isTranscoding: false,
+                }
+              : m
+          )
+        );
+        setClips((prev) =>
+          prev.map((c) =>
+            c.mediaCardId === job.cardId || c.mediaStorageKey === job.cardStorageKey
+              ? {
+                  ...c,
+                  mediaUrl: compatUrl,
+                  thumbnailUrl: compatMeta.thumb || c.thumbnailUrl,
+                  mediaWidth: nextW,
+                  mediaHeight: nextH,
+                  nativeAspectRatio: nextAspect,
+                  fileSizeBytes: compatFile.size,
+                  sourceDuration: nextDur,
+                }
+              : c
+          )
+        );
+      })();
+    }
+
     const replaceClipId = pendingReplaceClipIdRef.current;
     pendingReplaceClipIdRef.current = null;
     if (replaceClipId && newTimelineClips[0]) {
@@ -12247,9 +12339,15 @@ export default function App() {
                                         {card.type === 'folder' && (
                                           <Folder className="w-9 h-9 text-[#EAB308] fill-[#EAB308]" />
                                         )}
-                                        {card.added && !isCardMissing && (
+                                        {card.added && !isCardMissing && !card.isTranscoding && (
                                           <span className="absolute top-1 left-1 px-1 py-0.2 bg-black/75 text-[9px] text-white rounded">
                                             Đã thêm
+                                          </span>
+                                        )}
+                                        {card.isTranscoding && (
+                                          <span className="absolute top-1 left-1 px-1.5 py-0.5 bg-[#00CAE0] text-[#090D12] font-bold text-[9px] rounded flex items-center gap-1 z-20">
+                                            <Loader2 className="w-2.5 h-2.5 animate-spin" />
+                                            <span>{language === 'en' ? 'Transcoding...' : 'Đang chuyển mã...'}</span>
                                           </span>
                                         )}
                                         {isCardSelected && (

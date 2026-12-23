@@ -26,7 +26,11 @@ import {
   setDesktopRuntimeCapabilities,
   TDOCUT_CLOUD_ORIGIN,
 } from '../lib/apiBase';
-import { isSampledCanvasFrameEmptyOrPitchBlack } from './videoCompat';
+import {
+  isSampledCanvasFrameEmptyOrPitchBlack,
+  probeBrowserVideoFile,
+  resolvePlayableVideoImport,
+} from './videoCompat';
 
 const ROOT = process.cwd();
 
@@ -62,7 +66,7 @@ test('Windows Inno Setup script and build script match TDOCUT installer requirem
   assert.match(iss, /LicenseFile=.*EULA\.txt/);
   assert.match(iss, /InfoAfterFile=.*THIRD_PARTY_LICENSES\.txt/);
   assert.match(iss, /WizardImageFile=wizard-large\.bmp/);
-  assert.match(iss, /WizardSmallImageFile=wizard-small\.bmp/);
+  assert.doesNotMatch(iss, /WizardSmallImageFile=/);
   assert.match(iss, /UninstallDisplayName=TDOCUT Studio/);
   assert.match(iss, /VersionInfoProductName=TDOCUT Studio/);
   assert.match(iss, /Name:\s*"english"/);
@@ -82,6 +86,12 @@ test('Windows Inno Setup script and build script match TDOCUT installer requirem
   const firstEarlyReturnIdx = authViewsSrc.indexOf('if (!isOpen) return null;');
   const escapeEffectIdx = authViewsSrc.indexOf("e.key === 'Escape'");
   assert.ok(firstEarlyReturnIdx > 0 && escapeEffectIdx > 0 && escapeEffectIdx < firstEarlyReturnIdx);
+
+  const serverSrc2 = fs.readFileSync(path.join(ROOT, 'server.ts'), 'utf8');
+  assert.match(serverSrc2, /yuvj420p/);
+  assert.match(serverSrc2, /new Set\(\['h264', 'vp8', 'vp9', 'av1'\]\)/);
+  assert.equal(typeof probeBrowserVideoFile, 'function');
+  assert.equal(typeof resolvePlayableVideoImport, 'function');
 });
 
 test('desktop host project configures WinExe + WebView2 on Windows and preserves Linux CI Exe', () => {

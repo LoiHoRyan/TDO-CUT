@@ -1,5 +1,6 @@
 import type { CSSProperties } from 'react';
 import type { TransitionType, VisualEffectType, FilterPresetType } from './timelineEngine';
+import { GL_TRANSITION_MANIFEST } from './glTransitionManifest';
 
 /**
  * Real CC0 daylight waterfront skyline photograph (Scene A) & secondary studio photograph (Scene B)
@@ -158,6 +159,85 @@ const RAW_EFFECTS: Array<Omit<VisualEffectCatalogEntry, 'uid'>> = [
   { id: 'pink_sunset', label: 'Hoàng Hôn Hồng Tím Vapor', cat: 'glow', badge: 'Vapor', cssFilter: 'saturate(1.38) contrast(1.08)', tintOverlay: 'linear-gradient(135deg, rgba(244,114,182,0.3), rgba(56,189,248,0.24))', runtimeFamily: 'neon_glow' },
   { id: 'stardust_shimmer', label: 'Bụi Sao Lấp Lánh Nhẹ', cat: 'glow', badge: 'Stardust', cssFilter: 'brightness(1.1) contrast(1.08) saturate(1.15)', tintOverlay: 'radial-gradient(circle at 35% 35%, rgba(253,224,71,0.25), transparent 55%)', runtimeFamily: 'confetti_party' },
   { id: 'aurora_glow', label: 'Cực Quang Xanh Tím Bắc Cực', cat: 'glow', badge: 'Aurora', cssFilter: 'contrast(1.15) saturate(1.3)', tintOverlay: 'linear-gradient(160deg, rgba(16,185,129,0.28), rgba(139,92,246,0.25), transparent 70%)', runtimeFamily: 'neon_glow' },
+
+  // 6. Extended Optical Cinema, Lens, Film Halation & Motion FX (80+ items -> 205+ total)
+  { id: 'halation_35mm', label: 'Halation Ánh Đỏ Phim 35mm', cat: 'glow', badge: 'Halation', cssFilter: 'contrast(1.1) saturate(1.14)', tintOverlay: 'radial-gradient(circle at 60% 35%, rgba(239,68,68,0.26), transparent 65%)', runtimeFamily: 'halation_film' },
+  { id: 'halation_cine_warm', label: 'Phủ Sáng Hổ Phách Phim Nhựa', cat: 'retro', badge: 'CineGlow', cssFilter: 'sepia(0.14) contrast(1.12) saturate(1.12)', tintOverlay: 'radial-gradient(circle at 40% 35%, rgba(249,115,22,0.26), transparent 65%)', runtimeFamily: 'halation_film' },
+  { id: 'frost_halo_cold', label: 'Sương Giá Băng Viền Lạnh', cat: 'glow', badge: 'Frost', cssFilter: 'brightness(1.05) saturate(0.84) hue-rotate(8deg)', tintOverlay: 'radial-gradient(circle, transparent 48%, rgba(224,242,254,0.34) 100%)', runtimeFamily: 'frost_vignette' },
+  { id: 'arctic_mist', label: 'Sương Mù Xanh Bắc Cực', cat: 'blur', badge: 'Arctic', cssFilter: 'blur(0.8px) brightness(1.08) saturate(0.82)', tintOverlay: 'radial-gradient(circle, transparent 42%, rgba(186,230,253,0.32) 100%)', runtimeFamily: 'frost_vignette' },
+  { id: 'rain_streak_mood', label: 'Hơi Mưa Lất Phất Chiều Thu', cat: 'glow', badge: 'RainMist', cssFilter: 'contrast(1.12) saturate(0.82) brightness(0.94)', tintOverlay: 'linear-gradient(165deg, rgba(148,163,184,0.22), rgba(15,23,42,0.28))', runtimeFamily: 'rain_streak' },
+  { id: 'ember_bokeh_warm', label: 'Bokeh Đốm Lửa Mờ Ảo', cat: 'glow', badge: 'Ember', cssFilter: 'sepia(0.18) saturate(1.26) brightness(1.04)', tintOverlay: 'radial-gradient(circle at 50% 80%, rgba(251,146,60,0.32), transparent 65%)', runtimeFamily: 'ember_bokeh' },
+  { id: 'chromatic_pulse_fast', label: 'Tán Sắc Quang Học Theo Nhịp', cat: 'glitch', badge: 'Chroma', cssFilter: 'contrast(1.18) saturate(1.3)', tintOverlay: 'linear-gradient(90deg, rgba(239,68,68,0.18), transparent 50%, rgba(6,182,212,0.2))', runtimeFamily: 'chromatic_pulse' },
+  { id: 'lens_flare_orb_sun', label: 'Quầng Sáng Mặt Trời Ống Kính', cat: 'glow', badge: 'SunOrb', cssFilter: 'brightness(1.1) saturate(1.22)', tintOverlay: 'radial-gradient(circle at 22% 20%, rgba(254,240,138,0.45), transparent 62%)', runtimeFamily: 'lens_flare_orb' },
+  { id: 'lens_flare_anamorphic_gold', label: 'Tia Sáng Vàng Anamorphic', cat: 'glow', badge: 'GoldFlare', cssFilter: 'contrast(1.12) saturate(1.18)', tintOverlay: 'linear-gradient(90deg, transparent 10%, rgba(251,191,36,0.36) 50%, transparent 90%)', runtimeFamily: 'anamorphic_flare' },
+  { id: 'micro_shake_cinema', label: 'Rung Cầm Tay Phim Tài Liệu', cat: 'camera', badge: 'DocCam', transform: 'scale(1.07)', runtimeFamily: 'shake' },
+  { id: 'impact_punch_heavy', label: 'Giật Mạnh Va Chạm Cận Cảnh', cat: 'camera', badge: 'Punch', transform: 'scale(1.19)', cssFilter: 'contrast(1.16)', runtimeFamily: 'bass_impact' },
+  { id: 'beat_zoom_smooth', label: 'Phóng Nhịp EDM Mềm Mại', cat: 'camera', badge: 'Beat', transform: 'scale(1.16)', runtimeFamily: 'zoom_pulse' },
+  { id: 'vertigo_pull_back', label: 'Hiệu Ứng Vertigo Lùi Sâu', cat: 'camera', badge: 'Vertigo', transform: 'scale(1.26)', cssFilter: 'contrast(1.08)', runtimeFamily: 'dolly_zoom' },
+  { id: 'drift_glide_right', label: 'Lướt Máy Phải Mượt Mà', cat: 'camera', badge: 'Glide R', transform: 'scale(1.12) translateX(3px)', runtimeFamily: 'ken_burns' },
+  { id: 'drift_glide_left', label: 'Lướt Máy Trái Mượt Mà', cat: 'camera', badge: 'Glide L', transform: 'scale(1.12) translateX(-3px)', runtimeFamily: 'ken_burns' },
+  { id: 'slow_zoom_portrait', label: 'Zoom Nhẹ Chân Dung Vlog', cat: 'camera', badge: 'VlogZoom', transform: 'scale(1.14)', runtimeFamily: 'ken_burns' },
+  { id: 'cinema_scope_240', label: 'Khung Rộng 2.40:1 Panavision', cat: 'camera', badge: '2.40:1', cssFilter: 'contrast(1.14) saturate(1.06)', tintOverlay: 'linear-gradient(180deg, rgba(0,0,0,0.95) 0% 16%, transparent 16% 84%, rgba(0,0,0,0.95) 84% 100%)', runtimeFamily: 'cinema_bars' },
+  { id: 'action_rush_zoom', label: 'Lao Tốc Độ Ánh Sáng', cat: 'camera', badge: 'Rush', transform: 'scale(1.22)', cssFilter: 'contrast(1.16)', runtimeFamily: 'speed_lines' },
+  { id: 'kaleid_prism_soft', label: 'Gương Lăng Kính Đối Xứng', cat: 'camera', badge: 'Symm', splitGrid: '2x2', cssFilter: 'saturate(1.2)', runtimeFamily: 'kaleidoscope' },
+  { id: 'soft_cinema_glow', label: 'Ánh Sáng Phim Hàn Mịn Da', cat: 'blur', badge: 'K-Glow', cssFilter: 'blur(0.7px) brightness(1.09) contrast(0.95)', runtimeFamily: 'dreamy_glow' },
+  { id: 'pro_mist_1_8', label: 'Black Pro-Mist 1/8 Tự Nhiên', cat: 'blur', badge: 'Mist 1/8', cssFilter: 'contrast(0.97) brightness(1.04)', tintOverlay: 'radial-gradient(circle at 50% 35%, rgba(255,248,235,0.16), transparent 65%)', runtimeFamily: 'dreamy_glow' },
+  { id: 'dreamy_orchard', label: 'Nắng Sáng Vườn Hoa Mơ Màng', cat: 'blur', badge: 'Orchard', cssFilter: 'blur(1px) brightness(1.12) saturate(1.16)', runtimeFamily: 'dreamy_glow' },
+  { id: 'lens_blur_shallow', label: 'Khẩu Độ f/1.4 Xóa Phông Nhẹ', cat: 'blur', badge: 'f/1.4', cssFilter: 'blur(1.4px) saturate(1.12)', runtimeFamily: 'blur_dream' },
+  { id: 'vintage_soft_lens', label: 'Ống Kính Cổ Helios Xoáy Mờ', cat: 'blur', badge: 'Helios', cssFilter: 'contrast(0.94) saturate(1.1) sepia(0.08)', tintOverlay: 'radial-gradient(circle, transparent 48%, rgba(15,23,42,0.42) 100%)', runtimeFamily: 'dreamy_glow' },
+  { id: 'night_bokeh_haze', label: 'Sương Đêm Thành Phố Mờ Ảo', cat: 'blur', badge: 'NightHaze', cssFilter: 'blur(1.6px) contrast(1.08) saturate(1.22)', runtimeFamily: 'blur_dream' },
+  { id: 'teal_mist_blur', label: 'Sương Xanh Điện Ảnh Mờ Viền', cat: 'blur', badge: 'TealMist', cssFilter: 'saturate(1.12) contrast(1.05)', tintOverlay: 'radial-gradient(circle, transparent 45%, rgba(13,148,136,0.34) 100%)', runtimeFamily: 'spotlight_stage' },
+  { id: 'privacy_blur_pro', label: 'Che Mờ Bảo Mật Dịu Mắt', cat: 'blur', badge: 'Privacy', cssFilter: 'blur(5px) brightness(0.96)', runtimeFamily: 'mosaic_blur' },
+  { id: 'sharp_studio_pop', label: 'Sắc Nét Ánh Sáng Studio', cat: 'blur', badge: 'StudioHD', cssFilter: 'contrast(1.24) brightness(1.04) saturate(1.12)', runtimeFamily: 'none' },
+  { id: 'rgb_twitch_beat', label: 'Tách Màu RGB Nhẹ Cuối Beat', cat: 'glitch', badge: 'RGB Beat', cssFilter: 'contrast(1.2) saturate(1.28)', tintOverlay: 'linear-gradient(90deg, rgba(239,68,68,0.16), transparent 50%, rgba(56,189,248,0.16))', runtimeFamily: 'chromatic_pulse' },
+  { id: 'cyber_emerald_pulse', label: 'Xung Ánh Sáng Xanh Ngọc Cyber', cat: 'glitch', badge: 'Emerald', cssFilter: 'contrast(1.22) saturate(1.38)', tintOverlay: 'radial-gradient(circle, transparent 45%, rgba(16,185,129,0.28) 100%)', runtimeFamily: 'neon_glow' },
+  { id: 'cyber_crimson_glow', label: 'Ánh Đỏ Neon Tương Lai', cat: 'glitch', badge: 'RedCyber', cssFilter: 'contrast(1.24) saturate(1.42)', tintOverlay: 'radial-gradient(circle, transparent 45%, rgba(239,68,68,0.3) 100%)', runtimeFamily: 'neon_glow' },
+  { id: 'hologram_ice', label: 'Phản Chiếu Hologram Băng Xanh', cat: 'glitch', badge: 'HoloIce', cssFilter: 'saturate(1.25) contrast(1.16) brightness(1.06)', runtimeFamily: 'cyber_holo' },
+  { id: 'vaporwave_synth', label: 'Màu Synthwave Tím Hồng 80s', cat: 'glitch', badge: 'Synth80s', cssFilter: 'contrast(1.18) saturate(1.52)', tintOverlay: 'linear-gradient(135deg, rgba(236,72,153,0.24), rgba(56,189,248,0.24))', runtimeFamily: 'neon_aura' },
+  { id: 'ultraviolet_club', label: 'Ánh Đèn UV Tím Đêm Nhạc', cat: 'glitch', badge: 'UV Club', cssFilter: 'contrast(1.24) saturate(1.45) hue-rotate(-14deg)', runtimeFamily: 'neon_outline' },
+  { id: 'digital_interference', label: 'Sóng Nhiễu Tín Hiệu Kỹ Thuật', cat: 'glitch', badge: 'Signal', cssFilter: 'contrast(1.28) saturate(1.22)', runtimeFamily: 'glitch' },
+  { id: 'double_vision_trail', label: 'Ảnh Bóng Kép Mơ Màng', cat: 'glitch', badge: 'Echo', cssFilter: 'contrast(1.14) saturate(1.2)', runtimeFamily: 'clone_trail' },
+  { id: 'astral_projection', label: 'Xuất Hồn Ánh Sáng Trắng', cat: 'glitch', badge: 'Astral', cssFilter: 'brightness(1.08) contrast(1.12)', runtimeFamily: 'soul_out' },
+  { id: 'arcade_16bit', label: 'Đồ Họa Game Cổ 16-Bit', cat: 'glitch', badge: '16-Bit', cssFilter: 'contrast(1.28) saturate(1.32)', runtimeFamily: 'pixelate_8bit' },
+  { id: 'kodak_gold_vintage', label: 'Màu Kodak Gold Kỷ Niệm', cat: 'retro', badge: 'Gold200', cssFilter: 'sepia(0.2) contrast(1.1) saturate(1.14) brightness(1.03)', runtimeFamily: 'halation_film' },
+  { id: 'fuji_pro_warm_film', label: 'Phim Cuộn Nắng Chiều Fuji', cat: 'retro', badge: 'FujiWarm', cssFilter: 'sepia(0.16) contrast(1.08) saturate(1.16)', runtimeFamily: 'film_gate' },
+  { id: 'betamax_1985', label: 'Băng Hình Betamax 1985', cat: 'retro', badge: 'Beta85', cssFilter: 'contrast(1.18) saturate(1.15) sepia(0.16)', runtimeFamily: 'vhs_tracking' },
+  { id: 'camcorder_hi8', label: 'Máy Quay Gia Đình Hi8', cat: 'retro', badge: 'Hi8', cssFilter: 'contrast(1.1) saturate(1.18) brightness(1.02)', runtimeFamily: 'dv_cam' },
+  { id: 'retro_amber_crt', label: 'Màn Hình Phosphor Hổ Phách', cat: 'retro', badge: 'AmberCRT', cssFilter: 'grayscale(1) sepia(0.92) contrast(1.25)', runtimeFamily: 'old_tv' },
+  { id: 'classic_monochrome_film', label: 'Phim Đen Trắng Bạc B&W', cat: 'retro', badge: 'SilverBW', cssFilter: 'grayscale(1) contrast(1.28) brightness(1.02)', runtimeFamily: 'super8_grain' },
+  { id: 'sepia_memory_soft', label: 'Hồi Tưởng Nâu Nhạt Mềm', cat: 'retro', badge: 'Memory', cssFilter: 'sepia(0.45) contrast(0.96) brightness(1.04)', runtimeFamily: 'halation_film' },
+  { id: 'charcoal_cinema', label: 'Phác Họa Than Chì Tối', cat: 'retro', badge: 'Charcoal', cssFilter: 'grayscale(1) contrast(1.85) brightness(1.12)', runtimeFamily: 'sketch_pencil' },
+  { id: 'vivid_pop_ink', label: 'Truyện Tranh Màu Rực', cat: 'retro', badge: 'PopInk', cssFilter: 'contrast(1.38) saturate(1.52)', runtimeFamily: 'halftone_comic' },
+  { id: 'cinema_fade_in_slow', label: 'Mở Cảnh Chậm Từ Bóng Tối', cat: 'retro', badge: 'FadeIn', cssFilter: 'brightness(0.88) contrast(1.12)', runtimeFamily: 'fade_black' },
+  { id: 'warm_sunset_halation', label: 'Hoàng Hôn Cháy Nắng 35mm', cat: 'glow', badge: 'Sun35mm', cssFilter: 'sepia(0.22) saturate(1.32) brightness(1.06)', tintOverlay: 'radial-gradient(circle at 80% 22%, rgba(251,146,60,0.42), transparent 62%)', runtimeFamily: 'halation_film' },
+  { id: 'studio_softbox', label: 'Ánh Sáng Đèn Softbox Sạch', cat: 'glow', badge: 'Softbox', cssFilter: 'brightness(1.14) contrast(1.04) saturate(1.08)', runtimeFamily: 'dreamy_glow' },
+  { id: 'emerald_aurora_light', label: 'Ánh Sáng Bắc Cực Ngọc Lục Bảo', cat: 'glow', badge: 'Emerald', cssFilter: 'contrast(1.12) saturate(1.24)', tintOverlay: 'linear-gradient(150deg, rgba(16,185,129,0.28), rgba(6,182,212,0.2), transparent 72%)', runtimeFamily: 'neon_glow' },
+  { id: 'rose_golden_glow', label: 'Hào Quang Vàng Hồng Sang Trọng', cat: 'glow', badge: 'RoseGold', cssFilter: 'brightness(1.08) saturate(1.22) sepia(0.1)', tintOverlay: 'radial-gradient(circle at 30% 30%, rgba(244,114,182,0.3), rgba(251,191,36,0.16), transparent 70%)', runtimeFamily: 'dreamy_glow' },
+  { id: 'crimson_anamorphic_flare', label: 'Tia Sáng Đỏ Điện Ảnh Sci-Fi', cat: 'glow', badge: 'RedFlare', cssFilter: 'contrast(1.2) saturate(1.28)', tintOverlay: 'linear-gradient(90deg, transparent 15%, rgba(239,68,68,0.38) 50%, transparent 85%)', runtimeFamily: 'laser_eyes' },
+  { id: 'spotlight_noir_mood', label: 'Đèn Chiếu Sân Khấu Tối Giản', cat: 'glow', badge: 'NoirSpot', cssFilter: 'contrast(1.26) saturate(0.86)', tintOverlay: 'radial-gradient(circle at 50% 45%, transparent 28%, rgba(0,0,0,0.78) 84%)', runtimeFamily: 'spotlight_stage' },
+  { id: 'blizzard_snow_mist', label: 'Mưa Tuyết Bão Trắng Lạnh', cat: 'glow', badge: 'Blizzard', cssFilter: 'brightness(1.08) saturate(0.76) contrast(1.08)', runtimeFamily: 'snowfall' },
+  { id: 'spring_sakura_breeze', label: 'Gió Xuân Cánh Đào Bay', cat: 'glow', badge: 'Spring', cssFilter: 'brightness(1.06) saturate(1.22)', runtimeFamily: 'sakura_petals' },
+  { id: 'firefly_night_glow', label: 'Đom Đóm Đêm Vàng Mờ Ảo', cat: 'glow', badge: 'Firefly', cssFilter: 'brightness(0.96) contrast(1.12) saturate(1.2)', runtimeFamily: 'ember_bokeh' },
+  { id: 'thunder_cloud_pulse', label: 'Ánh Chớp Mây Giông Thực Tế', cat: 'glow', badge: 'Thunder', cssFilter: 'contrast(1.24) saturate(0.88)', runtimeFamily: 'lightning_storm' },
+  { id: 'champagne_confetti', label: 'Pháo Giấy Ánh Kim Tiệc Tùng', cat: 'glow', badge: 'Gala', cssFilter: 'brightness(1.08) saturate(1.26)', runtimeFamily: 'confetti_party' },
+  { id: 'prism_sunset_leak', label: 'Lăng Kính Hoàng Hôn Cầu Vồng', cat: 'glow', badge: 'SunPrism', cssFilter: 'saturate(1.3) brightness(1.06)', tintOverlay: 'linear-gradient(125deg, rgba(251,146,60,0.26), rgba(244,114,182,0.22), rgba(56,189,248,0.18))', runtimeFamily: 'prism_rainbow' },
+  { id: 'deep_ocean_caustics', label: 'Ánh Sáng Đáy Biển Sâu', cat: 'blur', badge: 'DeepSea', cssFilter: 'hue-rotate(10deg) saturate(1.2) brightness(0.92)', runtimeFamily: 'underwater' },
+  { id: 'cyber_cyan_rim', label: 'Viền Sáng Cyan Tương Lai', cat: 'glow', badge: 'CyanGlow', cssFilter: 'contrast(1.18) saturate(1.3)', runtimeFamily: 'neon_aura' },
+  { id: 'amber_lantern_night', label: 'Đèn Lồng Đêm Ấm Áp', cat: 'glow', badge: 'Lantern', cssFilter: 'sepia(0.24) saturate(1.28) brightness(0.96)', runtimeFamily: 'ember_bokeh' },
+  { id: 'morning_dew_clarity', label: 'Sáng Trong Sương Mai HD', cat: 'blur', badge: 'DewHD', cssFilter: 'brightness(1.08) contrast(1.12) saturate(1.1)', runtimeFamily: 'lens_flare_orb' },
+  { id: 'horizon_film_halation', label: 'Vầng Sáng Phim Chân Trời', cat: 'retro', badge: 'Horizon', cssFilter: 'contrast(1.14) saturate(1.12) sepia(0.1)', runtimeFamily: 'halation_film' },
+  { id: 'midnight_indigo_bloom', label: 'Ánh Đêm Xanh Chàm Dịu', cat: 'glow', badge: 'Indigo', cssFilter: 'brightness(0.92) contrast(1.16) saturate(1.15)', tintOverlay: 'radial-gradient(circle, transparent 42%, rgba(49,46,129,0.44) 100%)', runtimeFamily: 'frost_vignette' },
+  { id: 'soft_pastel_dream', label: 'Kẹo Ngọt Pastel Nhẹ Nhàng', cat: 'blur', badge: 'Sweet', cssFilter: 'brightness(1.12) contrast(0.92) saturate(1.06)', runtimeFamily: 'dreamy_glow' },
+  { id: 'cinematic_drizzle', label: 'Mưa Nhẹ Điện Ảnh Đêm', cat: 'glow', badge: 'Drizzle', cssFilter: 'contrast(1.16) saturate(0.84) brightness(0.92)', runtimeFamily: 'rain_streak' },
+  { id: 'ultra_sharp_punch', label: 'Tương Phản Sắc Nét Hành Động', cat: 'camera', badge: 'ActionHD', cssFilter: 'contrast(1.28) saturate(1.22)', runtimeFamily: 'none' },
+  { id: 'warm_gold_bounce', label: 'Hắt Sáng Vàng Chân Dung', cat: 'glow', badge: 'Bounce', cssFilter: 'brightness(1.08) sepia(0.14) saturate(1.16)', runtimeFamily: 'golden_rays' },
+  { id: 'cool_steel_lens', label: 'Ánh Thép Xanh Lạnh Điện Ảnh', cat: 'glow', badge: 'Steel', cssFilter: 'saturate(0.82) contrast(1.2) hue-rotate(12deg)', runtimeFamily: 'anamorphic_flare' },
+  { id: 'analog_warm_dust', label: 'Phim Nhựa Hơi Bụi Ấm', cat: 'retro', badge: 'Analog', cssFilter: 'sepia(0.24) contrast(1.06) brightness(0.98)', runtimeFamily: 'super8_grain' },
+  { id: 'night_club_strobe', label: 'Ánh Đèn Sàn Nhảy Sôi Động', cat: 'glitch', badge: 'EDM', cssFilter: 'contrast(1.24) saturate(1.4)', runtimeFamily: 'strobe_party' },
+  { id: 'polar_frost_aura', label: 'Ánh Băng Giá Mùa Đông', cat: 'glow', badge: 'Polar', cssFilter: 'brightness(1.08) saturate(0.86) contrast(1.08)', runtimeFamily: 'frost_vignette' },
+  { id: 'kinetic_shake_pro', label: 'Chấn Động Nhịp Mạnh Pro', cat: 'camera', badge: 'Kinetic', transform: 'scale(1.15)', runtimeFamily: 'bass_impact' },
+  { id: 'steady_drift_pan', label: 'Chuyển Động Lia Mượt Gimbal', cat: 'camera', badge: 'Gimbal', transform: 'scale(1.12)', runtimeFamily: 'ken_burns' },
+  { id: 'telephoto_compress', label: 'Tiêu Cự Xa Telephoto 85mm', cat: 'camera', badge: '85mm', transform: 'scale(1.18)', cssFilter: 'contrast(1.08)', runtimeFamily: 'zoom_pulse' },
 ];
 
 export const VISUAL_EFFECT_CATALOG: VisualEffectCatalogEntry[] = RAW_EFFECTS.map((fx, idx) => ({
@@ -175,6 +255,9 @@ export interface TransitionCatalogEntry {
   /** Pure photographic Scene B preview transform/opacity/clipPath (zero ugly drawn boxes/SVG!) */
   sceneBMode: 'dissolve' | 'dip_black' | 'dip_white' | 'slide_l' | 'slide_r' | 'push_u' | 'push_d' | 'zoom_in' | 'pull_out' | 'spin' | 'whip' | 'wipe_v' | 'wipe_h' | 'wipe_diag' | 'iris' | 'glitch' | 'burn' | 'flare';
   runtimeFamily: string;
+  glShaderName?: string;
+  glPreview?: number;
+  tags?: string[];
 }
 
 const RAW_TRANSITIONS: Array<Omit<TransitionCatalogEntry, 'uid'>> = [
@@ -294,10 +377,47 @@ const RAW_TRANSITIONS: Array<Omit<TransitionCatalogEntry, 'uid'>> = [
   { id: 'halftone_flash_cut', label: 'Nháy Chớp Đèn Sân Khấu', cat: 'glitch', dur: 0.4, icon: '⚡', sceneBMode: 'dip_white', runtimeFamily: 'flash_cut' },
 ];
 
-export const TRANSITION_CATALOG: TransitionCatalogEntry[] = RAW_TRANSITIONS.map((tr, idx) => ({
+const STUDIO_TRANSITIONS: TransitionCatalogEntry[] = RAW_TRANSITIONS.map((tr, idx) => ({
   ...tr,
   uid: tr.id === 'none' ? 'tr-none' : `tr-${idx}-${tr.id.replace(/_/g, '-')}`,
 }));
+
+const GL_SHADER_TRANSITIONS: TransitionCatalogEntry[] = GL_TRANSITION_MANIFEST.map((g, idx) => {
+  const sceneBMode: TransitionCatalogEntry['sceneBMode'] =
+    g.cat === 'glitch'
+      ? 'glitch'
+      : g.cat === 'camera'
+      ? 'zoom_in'
+      : g.cat === 'basic'
+      ? 'dissolve'
+      : 'wipe_diag';
+  const runtimeFamily =
+    g.cat === 'glitch'
+      ? 'glitch_transition'
+      : g.cat === 'camera'
+      ? 'zoom_in'
+      : g.cat === 'basic'
+      ? 'cross_dissolve'
+      : 'diagonal_wipe';
+  return {
+    id: `gl_${g.shaderName}`,
+    uid: `tr-gl-${idx}-${g.shaderName.toLowerCase()}`,
+    label: g.label,
+    cat: g.cat,
+    dur: 0.7,
+    icon: g.icon,
+    sceneBMode,
+    runtimeFamily,
+    glShaderName: g.shaderName,
+    glPreview: g.preview,
+    tags: g.tags,
+  };
+});
+
+export const TRANSITION_CATALOG: TransitionCatalogEntry[] = [
+  ...STUDIO_TRANSITIONS,
+  ...GL_SHADER_TRANSITIONS,
+];
 
 export interface FilterCatalogEntry {
   id: FilterPresetType | string;
@@ -411,6 +531,8 @@ export interface VisualPreviewSpec {
     sceneAStyle?: CSSProperties;
   };
   lutUrl?: string;
+  glShaderName?: string;
+  glPreview?: number;
 }
 
 export function getVisualEffectPreview(id: string): VisualPreviewSpec {
@@ -431,11 +553,15 @@ export function getTransitionPreview(id: string): VisualPreviewSpec {
   if (!found || found.id === 'none') {
     return { imgStyle: {} };
   }
+  const glExtras = found.glShaderName
+    ? { glShaderName: found.glShaderName, glPreview: found.glPreview }
+    : {};
   switch (found.sceneBMode) {
     case 'dissolve':
       return {
         imgStyle: {},
         dualScene: { sceneBStyle: { opacity: 0.55 } },
+        ...glExtras,
       };
     case 'dip_black':
       return {
@@ -446,6 +572,7 @@ export function getTransitionPreview(id: string): VisualPreviewSpec {
         overlayStyle: {
           background: 'linear-gradient(90deg, transparent 15%, rgba(0,0,0,0.72) 50%, transparent 85%)',
         },
+        ...glExtras,
       };
     case 'dip_white':
       return {
@@ -456,84 +583,100 @@ export function getTransitionPreview(id: string): VisualPreviewSpec {
         overlayStyle: {
           background: 'radial-gradient(circle, rgba(255,255,255,0.68) 0%, transparent 65%)',
         },
+        ...glExtras,
       };
     case 'slide_l':
       return {
         imgStyle: { transform: 'translateX(-18%)' },
         dualScene: { sceneBStyle: { clipPath: 'inset(0 0 0 48%)' } },
+        ...glExtras,
       };
     case 'slide_r':
       return {
         imgStyle: { transform: 'translateX(18%)' },
         dualScene: { sceneBStyle: { clipPath: 'inset(0 48% 0 0)' } },
+        ...glExtras,
       };
     case 'push_u':
       return {
         imgStyle: { transform: 'translateY(-16%)' },
         dualScene: { sceneBStyle: { clipPath: 'inset(48% 0 0 0)' } },
+        ...glExtras,
       };
     case 'push_d':
       return {
         imgStyle: { transform: 'translateY(16%)' },
         dualScene: { sceneBStyle: { clipPath: 'inset(0 0 48% 0)' } },
+        ...glExtras,
       };
     case 'zoom_in':
       return {
         imgStyle: { transform: 'scale(1.28)' },
         dualScene: { sceneBStyle: { opacity: 0.52, transform: 'scale(1.16)' } },
+        ...glExtras,
       };
     case 'pull_out':
       return {
         imgStyle: { transform: 'scale(0.86)' },
         dualScene: { sceneBStyle: { opacity: 0.5, transform: 'scale(0.95)' } },
+        ...glExtras,
       };
     case 'spin':
       return {
         imgStyle: { transform: 'scale(1.15) rotate(-8deg)' },
         dualScene: { sceneBStyle: { opacity: 0.55, transform: 'scale(1.12) rotate(10deg)' } },
+        ...glExtras,
       };
     case 'whip':
       return {
         imgStyle: { transform: 'scaleX(1.22)', filter: 'blur(1.8px)' },
         dualScene: { sceneBStyle: { clipPath: 'inset(0 0 0 44%)', filter: 'blur(1.4px)' } },
+        ...glExtras,
       };
     case 'wipe_v':
       return {
         imgStyle: {},
         dualScene: { sceneBStyle: { clipPath: 'inset(0 24% 0 24%)' } },
+        ...glExtras,
       };
     case 'wipe_h':
       return {
         imgStyle: {},
         dualScene: { sceneBStyle: { clipPath: 'inset(24% 0 24% 0)' } },
+        ...glExtras,
       };
     case 'wipe_diag':
       return {
         imgStyle: {},
         dualScene: { sceneBStyle: { clipPath: 'polygon(0 0, 100% 0, 0 100%)' } },
+        ...glExtras,
       };
     case 'iris':
       return {
         imgStyle: {},
         dualScene: { sceneBStyle: { clipPath: 'circle(36% at 50% 50%)' } },
+        ...glExtras,
       };
     case 'glitch':
       return {
         imgStyle: { filter: 'contrast(1.24) saturate(1.35)' },
         dualScene: { sceneBStyle: { opacity: 0.62, clipPath: 'inset(18% 0 22% 0)', transform: 'translateX(4px)' } },
         overlayStyle: { background: 'linear-gradient(90deg, rgba(239,68,68,0.18), transparent 50%, rgba(6,182,212,0.2))' },
+        ...glExtras,
       };
     case 'burn':
       return {
         imgStyle: { filter: 'sepia(0.24) saturate(1.25)' },
         dualScene: { sceneBStyle: { opacity: 0.58 } },
         overlayStyle: { background: 'radial-gradient(circle at 28% 28%, rgba(249,115,22,0.52), transparent 68%)', mixBlendMode: 'screen' },
+        ...glExtras,
       };
     case 'flare':
       return {
         imgStyle: { filter: 'contrast(1.1) saturate(1.15)' },
         dualScene: { sceneBStyle: { opacity: 0.56 } },
         overlayStyle: { background: 'linear-gradient(90deg, transparent 15%, rgba(56,189,248,0.48) 50%, transparent 85%)', mixBlendMode: 'screen' },
+        ...glExtras,
       };
   }
 }

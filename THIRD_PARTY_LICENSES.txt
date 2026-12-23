@@ -112,6 +112,9 @@ Source: https://huggingface.co/docs/transformers.js
 - Stock Photographs & Dual-Scene Preview Photography (public/assets/stock/, public/assets/filter-preview*.jpg)
   License: CC0 1.0 Universal (Public Domain Dedication)
   Sources: https://github.com/yavuzceliker/sample-images | Wikimedia Commons Jersey City / NYC waterfront
+- gl-transitions GLSL Shader Transitions (public/assets/transitions/gl-transitions.min.json)
+  License: MIT / BSD-2-Clause / BSD-3-Clause
+  Sources: https://github.com/gl-transitions/gl-transitions | https://gl-transitions.com
 
 -------------------------------------------------------------------------------
 STANDARD MIT LICENSE TEXT (for MIT-licensed components above)

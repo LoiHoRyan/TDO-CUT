@@ -1926,6 +1926,9 @@ export default function App() {
   const pendingReplaceClipIdRef = useRef<string | null>(null);
   const pendingQuickTimelineImportRef = useRef<boolean>(false);
   const [stickerSearchQuery, setStickerSearchQuery] = useState<string>('');
+  const [effectSearchQuery, setEffectSearchQuery] = useState<string>('');
+  const [transitionSearchQuery, setTransitionSearchQuery] = useState<string>('');
+  const [transitionVisibleLimit, setTransitionVisibleLimit] = useState<number>(72);
 
   // Mobile-first responsive detection (< 768px)
   const [isMobile, setIsMobile] = useState<boolean>(() => {
@@ -7764,6 +7767,7 @@ export default function App() {
     }
     setResourceMarqueeBox(null);
     setResourceTimelineDragGhost(null);
+    setTransitionVisibleLimit(72);
   }, [topLeftCategory, sidebarFolder]);
 
   // Stop any playing SFX/audio preview as soon as the user leaves the Audio tab or switches folder/subcategory
@@ -14045,14 +14049,48 @@ export default function App() {
                           Chọn tất cả
                         </button>
                       </div>
-                      {/* Visual Effects 4-Column Square Thumbnail Cards Grid (Image 3 - CapCut PC Style) */}
+                      <div className="flex items-center gap-1.5">
+                        <div className="relative flex-1 min-w-0">
+                          <Search className="w-3 h-3 text-[#71717A] absolute left-2 top-1/2 -translate-y-1/2" />
+                          <input
+                            type="text"
+                            value={effectSearchQuery}
+                            onChange={(e) => setEffectSearchQuery(e.target.value)}
+                            placeholder={
+                              language === 'en'
+                                ? `Search ${VISUAL_EFFECT_CATALOG_ITEMS.length} visual effects...`
+                                : `Tìm trong ${VISUAL_EFFECT_CATALOG_ITEMS.length} hiệu ứng (rung, glow, 35mm, glitch...)`
+                            }
+                            aria-label="Tìm kiếm hiệu ứng video"
+                            className="w-full pl-6 pr-2 py-1 text-[11px] bg-[#121216] border border-[#2C2C34] focus:border-[#00CAE0] rounded text-white placeholder-[#71717A]"
+                          />
+                        </div>
+                        {effectSearchQuery && (
+                          <button
+                            type="button"
+                            onClick={() => setEffectSearchQuery('')}
+                            className="px-2 py-1 text-[10px] bg-[#25252D] hover:bg-[#32323D] text-[#D4D4D8] rounded cursor-pointer"
+                          >
+                            ✕
+                          </button>
+                        )}
+                      </div>
+                      {/* Visual Effects 4-Column Square Thumbnail Cards Grid */}
                       <div className="grid grid-cols-4 gap-2.5 pb-14">
-                        {VISUAL_EFFECT_CATALOG_ITEMS.filter(
-                          (fx) =>
+                        {VISUAL_EFFECT_CATALOG_ITEMS.filter((fx) => {
+                          const matchesCat =
                             subCategoryFilter === 'all' ||
                             fx.id === 'none' ||
-                            fx.cat === subCategoryFilter
-                        ).map((fx) => {
+                            fx.cat === subCategoryFilter;
+                          if (!matchesCat) return false;
+                          if (!effectSearchQuery.trim()) return true;
+                          const q = effectSearchQuery.trim().toLowerCase();
+                          return (
+                            fx.label.toLowerCase().includes(q) ||
+                            fx.badge.toLowerCase().includes(q) ||
+                            fx.id.toLowerCase().includes(q)
+                          );
+                        }).map((fx) => {
                           const isFxSelected =
                             selectedResourceIds.includes(fx.uid) ||
                             (fx.id === 'none' && (currentClip?.visualEffect || 'none') === 'none');
@@ -14173,20 +14211,39 @@ export default function App() {
                     />
                   )}
 
-                  {/* TAB 6: TRANSITIONS (Chuyển tiếp — 16 items across Camera, MG, Glitch) */}
-                  {topLeftCategory === 'transitions' && (
-                    <div className="flex-1 overflow-y-auto p-3 space-y-3 text-xs">
+                  {/* TAB 6: TRANSITIONS (590+ GLSL & Studio Transitions across Basic, Camera, MG, Glitch) */}
+                  {topLeftCategory === 'transitions' && (() => {
+                    const filteredTransitions = TRANSITION_CATALOG_ITEMS.filter((tr) => {
+                      const matchesCat =
+                        subCategoryFilter === 'all' ||
+                        tr.id === 'none' ||
+                        tr.cat === subCategoryFilter;
+                      if (!matchesCat) return false;
+                      if (!transitionSearchQuery.trim()) return true;
+                      const q = transitionSearchQuery.trim().toLowerCase();
+                      return (
+                        tr.label.toLowerCase().includes(q) ||
+                        tr.id.toLowerCase().includes(q)
+                      );
+                    });
+                    const visibleTransitions = transitionSearchQuery.trim()
+                      ? filteredTransitions
+                      : filteredTransitions.slice(0, transitionVisibleLimit);
+                    const hasMoreTransitions = visibleTransitions.length < filteredTransitions.length;
+
+                    return (
+                    <div className="flex-1 overflow-y-auto p-3 space-y-2.5 text-xs">
                       <div className="flex items-center justify-between gap-2">
                         <span className="font-semibold text-white">
                           {subCategoryFilter === 'basic'
-                            ? 'Chuyển tiếp Cơ bản & Hòa tan Mờ'
+                            ? `Chuyển tiếp Cơ bản & Hòa tan (${filteredTransitions.length})`
                             : subCategoryFilter === 'camera'
-                            ? 'Chuyển tiếp Máy ảnh, Xoay & Zoom 3D'
+                            ? `Chuyển tiếp Máy ảnh, Xoay & Zoom 3D (${filteredTransitions.length})`
                             : subCategoryFilter === 'mg'
-                            ? 'Chuyển tiếp Trượt & Hình học (MG)'
+                            ? `Chuyển tiếp Trượt & Hình học (${filteredTransitions.length})`
                             : subCategoryFilter === 'glitch'
-                            ? 'Chuyển tiếp Glitch, Cháy sáng & Chớp trắng'
-                            : `Kho Hiệu ứng Chuyển Tiếp (${TRANSITION_CATALOG_ITEMS.length} mẫu)`}
+                            ? `Chuyển tiếp Glitch, Cháy sáng & Ánh sáng (${filteredTransitions.length})`
+                            : `Kho Hiệu ứng Chuyển Tiếp GLSL (${TRANSITION_CATALOG_ITEMS.length} mẫu)`}
                         </span>
                         <button
                           type="button"
@@ -14213,13 +14270,35 @@ export default function App() {
                         </button>
                       </div>
 
-                      <div className="grid grid-cols-4 gap-2.5 pb-14">
-                        {TRANSITION_CATALOG_ITEMS.filter(
-                          (tr) =>
-                            subCategoryFilter === 'all' ||
-                            tr.id === 'none' ||
-                            tr.cat === subCategoryFilter
-                        ).map((tr) => {
+                      <div className="flex items-center gap-1.5">
+                        <div className="relative flex-1 min-w-0">
+                          <Search className="w-3 h-3 text-[#71717A] absolute left-2 top-1/2 -translate-y-1/2" />
+                          <input
+                            type="text"
+                            value={transitionSearchQuery}
+                            onChange={(e) => setTransitionSearchQuery(e.target.value)}
+                            placeholder={
+                              language === 'en'
+                                ? `Search ${TRANSITION_CATALOG_ITEMS.length} GPU/GLSL transitions (cube, warp, burn...)`
+                                : `Tìm trong ${TRANSITION_CATALOG_ITEMS.length} chuyển tiếp GLSL (warp, cube, burn, dreamy...)`
+                            }
+                            aria-label="Tìm kiếm chuyển tiếp"
+                            className="w-full pl-6 pr-2 py-1 text-[11px] bg-[#121216] border border-[#2C2C34] focus:border-[#00CAE0] rounded text-white placeholder-[#71717A]"
+                          />
+                        </div>
+                        {transitionSearchQuery && (
+                          <button
+                            type="button"
+                            onClick={() => setTransitionSearchQuery('')}
+                            className="px-2 py-1 text-[10px] bg-[#25252D] hover:bg-[#32323D] text-[#D4D4D8] rounded cursor-pointer"
+                          >
+                            ✕
+                          </button>
+                        )}
+                      </div>
+
+                      <div className="grid grid-cols-4 gap-2.5 pb-4">
+                        {visibleTransitions.map((tr) => {
                           const isTrSelected =
                             selectedResourceIds.includes(tr.uid) ||
                             selectedTransitionItem?.id === tr.id ||
@@ -14319,10 +14398,29 @@ export default function App() {
                         })}
                       </div>
 
+                      {hasMoreTransitions && (
+                        <div className="flex items-center justify-center gap-2 pb-4">
+                          <button
+                            type="button"
+                            onClick={() => setTransitionVisibleLimit((n) => n + 72)}
+                            className="px-3 py-1.5 rounded-lg bg-[#222430] hover:bg-[#2C2F40] border border-[#34384B] text-[#00CAE0] font-semibold text-[11px] cursor-pointer"
+                          >
+                            Tải thêm ({visibleTransitions.length} / {filteredTransitions.length})
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setTransitionVisibleLimit(filteredTransitions.length)}
+                            className="px-3 py-1.5 rounded-lg bg-[#1A1C24] hover:bg-[#252834] border border-[#2C2E3C] text-[#D1D5DB] text-[11px] cursor-pointer"
+                          >
+                            Xem tất cả
+                          </button>
+                        </div>
+                      )}
+
                       {currentClip && (
                         <div
                           data-no-marquee="true"
-                          className="flex items-center justify-between gap-2 pt-1"
+                          className="flex items-center justify-between gap-2 pt-1 pb-6"
                         >
                           <span className="text-[#A1A1AA]">Thời lượng (Duration):</span>
                           <input
@@ -14345,7 +14443,8 @@ export default function App() {
                         </div>
                       )}
                     </div>
-                  )}
+                    );
+                  })()}
 
                   {/* TAB 7: CAPTIONS (Chú thích — Auto Captions AI, Style Presets & .SRT Manager) */}
                   {topLeftCategory === 'captions' && (

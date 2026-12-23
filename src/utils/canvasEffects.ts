@@ -777,44 +777,54 @@ export function renderTransitionOverlayAccent(
     ctx.fillRect(0, 0, w, h);
     ctx.restore();
   } else if (tType === 'whip_pan' || tType === 'whip_pan_up') {
-    ctx.fillStyle = `rgba(0, 229, 204, ${(rem * 0.35).toFixed(2)})`;
-    for (let i = 0; i < 6; i++) {
-      if (tType === 'whip_pan_up') {
-        ctx.fillRect((w / 6) * i + 8 * dpiScale, 0, 6 * dpiScale, h * rem);
-      } else {
-        ctx.fillRect(0, (h / 6) * i + 8 * dpiScale, w * rem, 6 * dpiScale);
-      }
-    }
+    const streakGrad =
+      tType === 'whip_pan_up'
+        ? ctx.createLinearGradient(0, 0, 0, h)
+        : ctx.createLinearGradient(0, 0, w, 0);
+    const alpha = Math.sin(transProgress * Math.PI) * 0.34;
+    streakGrad.addColorStop(0, 'rgba(255, 255, 255, 0)');
+    streakGrad.addColorStop(0.5, `rgba(226, 232, 240, ${alpha.toFixed(2)})`);
+    streakGrad.addColorStop(1, 'rgba(255, 255, 255, 0)');
+    ctx.save();
+    ctx.globalCompositeOperation = 'screen';
+    ctx.fillStyle = streakGrad;
+    ctx.fillRect(0, 0, w, h);
+    ctx.restore();
   } else if (tType === 'glitch' || tType === 'glitch_transition' || tType === 'rgb_split' || tType === 'crt_static') {
-    ctx.fillStyle = `rgba(255, 0, 85, ${(rem * 0.32).toFixed(2)})`;
-    ctx.fillRect(0, h * 0.2, w, h * 0.18);
-    ctx.fillStyle = `rgba(0, 229, 204, ${(rem * 0.32).toFixed(2)})`;
-    ctx.fillRect(0, h * 0.58, w, h * 0.18);
+    const pulse = Math.sin(transProgress * Math.PI);
+    ctx.save();
+    ctx.globalCompositeOperation = 'screen';
+    const rGrad = ctx.createLinearGradient(0, 0, w, 0);
+    rGrad.addColorStop(0, `rgba(239, 68, 68, ${(pulse * 0.28).toFixed(2)})`);
+    rGrad.addColorStop(0.45, 'rgba(0, 0, 0, 0)');
+    rGrad.addColorStop(1, `rgba(6, 182, 212, ${(pulse * 0.28).toFixed(2)})`);
+    ctx.fillStyle = rGrad;
+    ctx.fillRect(0, 0, w, h);
     if (tType === 'crt_static') {
-      ctx.fillStyle = `rgba(255,255,255,${(rem * 0.2).toFixed(2)})`;
+      ctx.fillStyle = `rgba(255,255,255,${(rem * 0.14).toFixed(2)})`;
       for (let y = 0; y < h; y += Math.max(4, Math.round(6 * dpiScale))) {
         ctx.fillRect(0, y, w, Math.max(1, dpiScale));
       }
     }
+    ctx.restore();
   } else if (tType === 'page_curl') {
     const curlW = w * 0.22 * rem;
     const grad = ctx.createLinearGradient(w - curlW * 2, h - curlW * 2, w, h);
     grad.addColorStop(0, 'rgba(255,255,255,0)');
-    grad.addColorStop(0.5, `rgba(255,255,255,${(rem * 0.75).toFixed(2)})`);
-    grad.addColorStop(1, `rgba(15,23,42,${(rem * 0.6).toFixed(2)})`);
+    grad.addColorStop(0.5, `rgba(255,255,255,${(rem * 0.72).toFixed(2)})`);
+    grad.addColorStop(1, `rgba(15,23,42,${(rem * 0.55).toFixed(2)})`);
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, w, h);
   } else if (tType === 'shatter_glass') {
     ctx.save();
-    ctx.strokeStyle = `rgba(224, 242, 254, ${(rem * 0.85).toFixed(2)})`;
-    ctx.lineWidth = Math.max(1.5, 2.5 * dpiScale);
-    for (let i = 0; i < 8; i++) {
-      const a = (i * Math.PI * 2) / 8 + 0.25;
-      ctx.beginPath();
-      ctx.moveTo(w / 2, h / 2);
-      ctx.lineTo(w / 2 + Math.cos(a) * w * 0.7, h / 2 + Math.sin(a) * h * 0.7);
-      ctx.stroke();
-    }
+    ctx.globalCompositeOperation = 'screen';
+    const burst = Math.sin(transProgress * Math.PI);
+    const prism = ctx.createRadialGradient(w / 2, h / 2, 0, w / 2, h / 2, w * 0.65);
+    prism.addColorStop(0, `rgba(255, 255, 255, ${(burst * 0.72).toFixed(2)})`);
+    prism.addColorStop(0.4, `rgba(186, 230, 253, ${(burst * 0.38).toFixed(2)})`);
+    prism.addColorStop(1, 'rgba(0, 0, 0, 0)');
+    ctx.fillStyle = prism;
+    ctx.fillRect(0, 0, w, h);
     ctx.restore();
   }
 }
@@ -837,67 +847,102 @@ export function renderVisualEffectOverlay(
   const effectiveVisualEffect = resolveVisualEffectRuntimeFamily(rawVisualEffect);
   if (!effectiveVisualEffect || effectiveVisualEffect === 'none') return;
 
+  const hasDrawableSource =
+    typeof ctx.drawImage === 'function' &&
+    Boolean(sourceCanvas && (sourceCanvas as { width?: number }).width);
+
   if (effectiveVisualEffect === 'flash') {
-    const flashAlpha = 0.22 + Math.abs(Math.sin((playheadSec + 0.15) * 20)) * 0.45;
+    const flashAlpha = 0.2 + Math.abs(Math.sin((playheadSec + 0.15) * 20)) * 0.42;
     ctx.fillStyle = `rgba(255, 255, 255, ${flashAlpha.toFixed(2)})`;
     ctx.fillRect(0, 0, w, h);
   } else if (effectiveVisualEffect === 'strobe_party') {
+    ctx.save();
+    ctx.globalCompositeOperation = 'screen';
     const strobeIdx = Math.floor((playheadSec + 0.2) * 12) % 3;
-    ctx.fillStyle =
+    const col =
       strobeIdx === 0
-        ? 'rgba(0, 229, 204, 0.26)'
+        ? 'rgba(0, 229, 204, 0.24)'
         : strobeIdx === 1
-        ? 'rgba(236, 72, 153, 0.26)'
-        : 'rgba(250, 204, 21, 0.24)';
+        ? 'rgba(236, 72, 153, 0.24)'
+        : 'rgba(250, 204, 21, 0.22)';
+    const g = ctx.createRadialGradient(w * 0.5, h * 0.5, w * 0.05, w * 0.5, h * 0.5, w * 0.72);
+    g.addColorStop(0, col);
+    g.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = g;
     ctx.fillRect(0, 0, w, h);
+    ctx.restore();
   } else if (effectiveVisualEffect === 'vhs' || effectiveVisualEffect === 'glitch') {
-    ctx.fillStyle = 'rgba(0, 229, 204, 0.14)';
+    ctx.fillStyle = 'rgba(0, 229, 204, 0.1)';
     const stepY = Math.max(4, Math.round(5 * dpiScale));
     for (let y = 0; y < h; y += stepY) {
-      ctx.fillRect(0, y, w, Math.max(1, 1.5 * dpiScale));
+      ctx.fillRect(0, y, w, Math.max(1, 1.2 * dpiScale));
     }
-    ctx.fillStyle = 'rgba(236, 72, 153, 0.16)';
-    ctx.fillRect(0, h * 0.3 + (((playheadSec + 0.3) * 120 * dpiScale) % (h * 0.45)), w, 12 * dpiScale);
+    if (hasDrawableSource) {
+      ctx.save();
+      ctx.globalAlpha = 0.22;
+      const shift = Math.sin(playheadSec * 28) * Math.max(4, w * 0.008);
+      ctx.drawImage(sourceCanvas, shift, 0, w, h);
+      ctx.restore();
+    }
+    const bandY = h * 0.22 + (((playheadSec + 0.3) * 140 * dpiScale) % (h * 0.56));
+    const bandGrad = ctx.createLinearGradient(0, bandY, 0, bandY + 18 * dpiScale);
+    bandGrad.addColorStop(0, 'rgba(236, 72, 153, 0)');
+    bandGrad.addColorStop(0.5, 'rgba(236, 72, 153, 0.22)');
+    bandGrad.addColorStop(1, 'rgba(6, 182, 212, 0)');
+    ctx.fillStyle = bandGrad;
+    ctx.fillRect(0, bandY, w, 18 * dpiScale);
     if (effectiveVisualEffect === 'vhs') {
-      ctx.fillStyle = '#FACC15';
+      ctx.fillStyle = 'rgba(250, 204, 21, 0.88)';
       ctx.font = `700 ${Math.max(12, Math.round(20 * dpiScale))}px "JetBrains Mono", monospace`;
       ctx.textAlign = 'left';
       ctx.fillText('PLAY ▶ VHS 1998', 28 * dpiScale, 42 * dpiScale);
     }
-  } else if (effectiveVisualEffect === 'rgb_split') {
+  } else if (effectiveVisualEffect === 'rgb_split' || effectiveVisualEffect === 'chromatic_pulse') {
+    const shift = Math.max(5, Math.round(w * 0.011 * (0.65 + 0.45 * Math.sin(playheadSec * 14))));
+    if (hasDrawableSource) {
+      ctx.save();
+      ctx.globalCompositeOperation = 'screen';
+      ctx.globalAlpha = 0.26;
+      ctx.drawImage(sourceCanvas, -shift, 0, w, h);
+      ctx.drawImage(sourceCanvas, shift, 0, w, h);
+      ctx.restore();
+    }
     ctx.save();
     ctx.globalCompositeOperation = 'screen';
-    const shift = Math.max(6, Math.round(w * 0.012 * (0.7 + 0.4 * Math.sin(playheadSec * 14))));
-    ctx.globalAlpha = 0.28;
-    ctx.drawImage(sourceCanvas, -shift, 0, w, h);
-    ctx.fillStyle = 'rgba(239, 68, 68, 0.16)';
-    ctx.fillRect(0, 0, shift * 2, h);
-    ctx.fillStyle = 'rgba(6, 182, 212, 0.18)';
-    ctx.fillRect(w - shift * 2, 0, shift * 2, h);
+    const edgeGrad = ctx.createLinearGradient(0, 0, w, 0);
+    edgeGrad.addColorStop(0, 'rgba(239, 68, 68, 0.22)');
+    edgeGrad.addColorStop(0.18, 'rgba(0, 0, 0, 0)');
+    edgeGrad.addColorStop(0.82, 'rgba(0, 0, 0, 0)');
+    edgeGrad.addColorStop(1, 'rgba(6, 182, 212, 0.22)');
+    ctx.fillStyle = edgeGrad;
+    ctx.fillRect(0, 0, w, h);
     ctx.restore();
   } else if (effectiveVisualEffect === 'super8_grain') {
-    ctx.fillStyle = 'rgba(217, 119, 6, 0.16)';
+    ctx.save();
+    const warmGrad = ctx.createRadialGradient(w * 0.5, h * 0.5, w * 0.12, w * 0.5, h * 0.5, w * 0.7);
+    warmGrad.addColorStop(0, 'rgba(245, 158, 11, 0.14)');
+    warmGrad.addColorStop(1, 'rgba(15, 10, 5, 0.58)');
+    ctx.fillStyle = warmGrad;
     ctx.fillRect(0, 0, w, h);
-    ctx.fillStyle = 'rgba(0, 0, 0, 0.72)';
-    const holeH = Math.max(12, Math.round(22 * dpiScale));
-    const holeW = Math.max(8, Math.round(14 * dpiScale));
-    for (let y = 16 * dpiScale; y < h; y += holeH * 2.2) {
-      ctx.fillRect(10 * dpiScale, y, holeW, holeH);
-      ctx.fillRect(w - 10 * dpiScale - holeW, y, holeW, holeH);
-    }
+    ctx.restore();
   } else if (effectiveVisualEffect === 'old_tv') {
-    ctx.strokeStyle = '#27272A';
-    ctx.lineWidth = Math.max(8, Math.round(18 * dpiScale));
-    ctx.strokeRect(0, 0, w, h);
-    ctx.fillStyle = 'rgba(16, 185, 129, 0.12)';
+    ctx.save();
+    ctx.fillStyle = 'rgba(16, 185, 129, 0.08)';
     for (let y = 0; y < h; y += Math.max(3, Math.round(4 * dpiScale))) {
-      ctx.fillRect(0, y, w, 1.2 * dpiScale);
+      ctx.fillRect(0, y, w, 1.1 * dpiScale);
     }
+    const crtVig = ctx.createRadialGradient(w * 0.5, h * 0.5, w * 0.28, w * 0.5, h * 0.5, w * 0.66);
+    crtVig.addColorStop(0, 'rgba(0,0,0,0)');
+    crtVig.addColorStop(0.72, 'rgba(0,0,0,0.32)');
+    crtVig.addColorStop(1, 'rgba(0,0,0,0.78)');
+    ctx.fillStyle = crtVig;
+    ctx.fillRect(0, 0, w, h);
+    ctx.restore();
   } else if (effectiveVisualEffect === 'dv_cam') {
     const m = 26 * dpiScale;
-    const len = 32 * dpiScale;
-    ctx.strokeStyle = '#FFFFFF';
-    ctx.lineWidth = Math.max(2, 2.5 * dpiScale);
+    const len = 24 * dpiScale;
+    ctx.strokeStyle = 'rgba(255,255,255,0.85)';
+    ctx.lineWidth = Math.max(1.5, 2 * dpiScale);
     ctx.beginPath();
     ctx.moveTo(m, m + len);
     ctx.lineTo(m, m);
@@ -918,141 +963,189 @@ export function renderVisualEffectOverlay(
     ctx.fillText('● REC [DV CAM]', m + 12 * dpiScale, m + 22 * dpiScale);
   } else if (effectiveVisualEffect === 'fade_black') {
     const fadeProgress = Math.min(1, clipElapsed / 1.2);
-    const alpha = Math.max(0.32, 1 - fadeProgress);
+    const alpha = Math.max(0.28, 1 - fadeProgress);
     ctx.fillStyle = `rgba(0, 0, 0, ${alpha.toFixed(2)})`;
     ctx.fillRect(0, 0, w, h);
-  } else if (effectiveVisualEffect === 'dreamy_glow' || effectiveVisualEffect === 'blur_dream') {
-    const aura = ctx.createRadialGradient(w / 2, h / 2, w * 0.05, w / 2, h / 2, w * 0.55);
-    aura.addColorStop(0, 'rgba(244, 114, 182, 0.34)');
-    aura.addColorStop(0.5, 'rgba(168, 85, 247, 0.2)');
+  } else if (effectiveVisualEffect === 'dreamy_glow' || effectiveVisualEffect === 'blur_dream' || effectiveVisualEffect === 'halation_film') {
+    ctx.save();
+    if (hasDrawableSource) {
+      ctx.globalCompositeOperation = 'screen';
+      ctx.globalAlpha = effectiveVisualEffect === 'halation_film' ? 0.34 : 0.28;
+      ctx.filter =
+        effectiveVisualEffect === 'halation_film'
+          ? 'blur(12px) saturate(160%) sepia(28%)'
+          : 'blur(10px) brightness(115%) saturate(135%)';
+      ctx.drawImage(sourceCanvas, 0, 0, w, h);
+      ctx.filter = 'none';
+    }
+    const aura = ctx.createRadialGradient(w / 2, h / 2, w * 0.05, w / 2, h / 2, w * 0.6);
+    if (effectiveVisualEffect === 'halation_film') {
+      aura.addColorStop(0, 'rgba(251, 146, 60, 0.16)');
+      aura.addColorStop(0.55, 'rgba(239, 68, 68, 0.14)');
+    } else {
+      aura.addColorStop(0, 'rgba(244, 114, 182, 0.22)');
+      aura.addColorStop(0.5, 'rgba(168, 85, 247, 0.14)');
+    }
     aura.addColorStop(1, 'rgba(0, 0, 0, 0)');
     ctx.fillStyle = aura;
     ctx.fillRect(0, 0, w, h);
-  } else if (effectiveVisualEffect === 'golden_rays') {
-    const sun = ctx.createRadialGradient(w * 0.15, h * 0.12, 10, w * 0.25, h * 0.25, w * 0.85);
-    sun.addColorStop(0, 'rgba(253, 224, 71, 0.52)');
-    sun.addColorStop(0.45, 'rgba(249, 115, 22, 0.25)');
+    ctx.restore();
+  } else if (effectiveVisualEffect === 'golden_rays' || effectiveVisualEffect === 'lens_flare_orb') {
+    ctx.save();
+    ctx.globalCompositeOperation = 'screen';
+    const sunX = w * (0.18 + Math.sin(playheadSec * 0.7) * 0.06);
+    const sunY = h * 0.14;
+    const sun = ctx.createRadialGradient(sunX, sunY, 8, sunX + w * 0.08, sunY + h * 0.1, w * 0.78);
+    sun.addColorStop(0, 'rgba(254, 249, 195, 0.52)');
+    sun.addColorStop(0.28, 'rgba(253, 224, 71, 0.28)');
+    sun.addColorStop(0.58, 'rgba(249, 115, 22, 0.14)');
     sun.addColorStop(1, 'rgba(0, 0, 0, 0)');
     ctx.fillStyle = sun;
     ctx.fillRect(0, 0, w, h);
+    ctx.restore();
   } else if (effectiveVisualEffect === 'prism_rainbow') {
     ctx.save();
     ctx.globalCompositeOperation = 'screen';
     const prism = ctx.createLinearGradient(0, 0, w, h);
-    prism.addColorStop(0, 'rgba(236, 72, 153, 0.32)');
-    prism.addColorStop(0.35, 'rgba(250, 204, 21, 0.26)');
-    prism.addColorStop(0.68, 'rgba(16, 185, 129, 0.25)');
-    prism.addColorStop(1, 'rgba(6, 182, 212, 0.32)');
+    prism.addColorStop(0, 'rgba(236, 72, 153, 0.28)');
+    prism.addColorStop(0.35, 'rgba(250, 204, 21, 0.22)');
+    prism.addColorStop(0.68, 'rgba(16, 185, 129, 0.22)');
+    prism.addColorStop(1, 'rgba(6, 182, 212, 0.28)');
     ctx.fillStyle = prism;
     ctx.fillRect(0, 0, w, h);
     ctx.restore();
   } else if (effectiveVisualEffect === 'cyber_holo') {
-    ctx.strokeStyle = 'rgba(0, 229, 204, 0.35)';
-    ctx.lineWidth = Math.max(1, 1.5 * dpiScale);
-    const gridStep = Math.max(24, Math.round(48 * dpiScale));
-    for (let x = 0; x < w; x += gridStep) {
-      ctx.beginPath();
-      ctx.moveTo(x, 0);
-      ctx.lineTo(x, h);
-      ctx.stroke();
-    }
-    const scanY = (playheadSec * 180 + 80) % h;
-    ctx.fillStyle = 'rgba(0, 229, 204, 0.28)';
-    ctx.fillRect(0, scanY, w, 8 * dpiScale);
-  } else if (effectiveVisualEffect === 'clone_trail') {
     ctx.save();
-    const trailOffsets = [
-      { dx: -w * 0.085, dy: -h * 0.015, scale: 1.03, alpha: 0.34, tint: 'rgba(0, 229, 204, 0.22)' },
-      { dx: w * 0.085, dy: h * 0.015, scale: 1.03, alpha: 0.34, tint: 'rgba(236, 72, 153, 0.22)' },
-      { dx: -w * 0.15, dy: 0, scale: 1.06, alpha: 0.2, tint: 'rgba(168, 85, 247, 0.18)' },
-      { dx: w * 0.15, dy: 0, scale: 1.06, alpha: 0.2, tint: 'rgba(250, 204, 21, 0.18)' },
-    ];
-    const phase = Math.sin(playheadSec * 5.5) * 0.4 + 0.85;
+    if (hasDrawableSource) {
+      ctx.globalCompositeOperation = 'screen';
+      ctx.globalAlpha = 0.18;
+      ctx.drawImage(sourceCanvas, -Math.max(3, w * 0.005), 0, w, h);
+    }
     ctx.globalCompositeOperation = 'screen';
-    for (const tr of trailOffsets) {
+    const scanY = (playheadSec * 165 + 80) % h;
+    const beam = ctx.createLinearGradient(0, scanY - 36 * dpiScale, 0, scanY + 36 * dpiScale);
+    beam.addColorStop(0, 'rgba(0, 229, 204, 0)');
+    beam.addColorStop(0.5, 'rgba(34, 211, 238, 0.34)');
+    beam.addColorStop(1, 'rgba(0, 229, 204, 0)');
+    ctx.fillStyle = beam;
+    ctx.fillRect(0, scanY - 36 * dpiScale, w, 72 * dpiScale);
+    ctx.restore();
+  } else if (effectiveVisualEffect === 'clone_trail') {
+    if (hasDrawableSource) {
       ctx.save();
-      ctx.globalAlpha = tr.alpha;
-      const tw = w * tr.scale;
-      const th = h * tr.scale;
-      ctx.drawImage(sourceCanvas, (w - tw) / 2 + tr.dx * phase, (h - th) / 2 + tr.dy * phase, tw, th);
-      ctx.fillStyle = tr.tint;
-      ctx.fillRect(0, 0, w, h);
+      const trailOffsets = [
+        { dx: -w * 0.075, dy: -h * 0.012, scale: 1.025, alpha: 0.28 },
+        { dx: w * 0.075, dy: h * 0.012, scale: 1.025, alpha: 0.28 },
+        { dx: -w * 0.13, dy: 0, scale: 1.05, alpha: 0.16 },
+        { dx: w * 0.13, dy: 0, scale: 1.05, alpha: 0.16 },
+      ];
+      const phase = Math.sin(playheadSec * 5.5) * 0.38 + 0.82;
+      ctx.globalCompositeOperation = 'screen';
+      for (const tr of trailOffsets) {
+        ctx.save();
+        ctx.globalAlpha = tr.alpha;
+        const tw = w * tr.scale;
+        const th = h * tr.scale;
+        ctx.drawImage(sourceCanvas, (w - tw) / 2 + tr.dx * phase, (h - th) / 2 + tr.dy * phase, tw, th);
+        ctx.restore();
+      }
       ctx.restore();
     }
-    ctx.restore();
   } else if (effectiveVisualEffect === 'soul_out') {
-    ctx.save();
-    const soulPhase = (playheadSec * 1.35) % 1;
-    const scale1 = 1.06 + soulPhase * 0.38;
-    const scale2 = 1.02 + ((soulPhase + 0.5) % 1) * 0.32;
-    ctx.globalCompositeOperation = 'screen';
-    ctx.globalAlpha = Math.max(0.12, (1 - soulPhase) * 0.52);
-    ctx.drawImage(sourceCanvas, (w - w * scale1) / 2, (h - h * scale1) / 2, w * scale1, h * scale1);
-    ctx.globalAlpha = Math.max(0.1, (1 - ((soulPhase + 0.5) % 1)) * 0.36);
-    ctx.drawImage(sourceCanvas, (w - w * scale2) / 2, (h - h * scale2) / 2, w * scale2, h * scale2);
-    ctx.restore();
+    if (hasDrawableSource) {
+      ctx.save();
+      const soulPhase = (playheadSec * 1.35) % 1;
+      const scale1 = 1.05 + soulPhase * 0.32;
+      const scale2 = 1.02 + ((soulPhase + 0.5) % 1) * 0.26;
+      ctx.globalCompositeOperation = 'screen';
+      ctx.globalAlpha = Math.max(0.1, (1 - soulPhase) * 0.45);
+      ctx.drawImage(sourceCanvas, (w - w * scale1) / 2, (h - h * scale1) / 2, w * scale1, h * scale1);
+      ctx.globalAlpha = Math.max(0.08, (1 - ((soulPhase + 0.5) % 1)) * 0.3);
+      ctx.drawImage(sourceCanvas, (w - w * scale2) / 2, (h - h * scale2) / 2, w * scale2, h * scale2);
+      ctx.restore();
+    }
   } else if (effectiveVisualEffect === 'laser_eyes') {
     ctx.save();
     ctx.globalCompositeOperation = 'screen';
-    const eyeLX = w * 0.43;
-    const eyeRX = w * 0.57;
-    const eyeY = h * 0.36 + Math.sin(playheadSec * 8) * (h * 0.015);
-    for (const ex of [eyeLX, eyeRX]) {
-      const glow = ctx.createRadialGradient(ex, eyeY, 2, ex, eyeY, w * 0.16);
-      glow.addColorStop(0, '#FFFFFF');
-      glow.addColorStop(0.2, '#EF4444');
-      glow.addColorStop(0.55, 'rgba(239, 68, 68, 0.45)');
-      glow.addColorStop(1, 'rgba(239, 68, 68, 0)');
-      ctx.fillStyle = glow;
-      ctx.fillRect(0, 0, w, h);
-      ctx.strokeStyle = '#FCA5A5';
-      ctx.lineWidth = Math.max(3, 6 * dpiScale);
-      ctx.shadowColor = '#EF4444';
-      ctx.shadowBlur = 18 * dpiScale;
-      ctx.beginPath();
-      ctx.moveTo(ex, eyeY);
-      ctx.lineTo(ex < w / 2 ? 0 : w, eyeY + h * 0.42);
-      ctx.stroke();
-      ctx.lineWidth = Math.max(2, 3.5 * dpiScale);
-      ctx.beginPath();
-      ctx.moveTo(ex - w * 0.14, eyeY);
-      ctx.lineTo(ex + w * 0.14, eyeY);
-      ctx.stroke();
+    const flareY = h * (0.36 + Math.sin(playheadSec * 4) * 0.02);
+    const streak = ctx.createLinearGradient(0, flareY - 18 * dpiScale, 0, flareY + 18 * dpiScale);
+    streak.addColorStop(0, 'rgba(239, 68, 68, 0)');
+    streak.addColorStop(0.5, 'rgba(248, 113, 113, 0.52)');
+    streak.addColorStop(1, 'rgba(239, 68, 68, 0)');
+    ctx.fillStyle = streak;
+    ctx.fillRect(0, flareY - 18 * dpiScale, w, 36 * dpiScale);
+    const core = ctx.createRadialGradient(w * 0.5, flareY, 2, w * 0.5, flareY, w * 0.34);
+    core.addColorStop(0, 'rgba(254, 226, 226, 0.55)');
+    core.addColorStop(0.35, 'rgba(239, 68, 68, 0.26)');
+    core.addColorStop(1, 'rgba(0, 0, 0, 0)');
+    ctx.fillStyle = core;
+    ctx.fillRect(0, 0, w, h);
+    ctx.restore();
+  } else if (
+    effectiveVisualEffect === 'bass_impact' ||
+    effectiveVisualEffect === 'dolly_zoom' ||
+    effectiveVisualEffect === 'zoom_pulse'
+  ) {
+    // True optical radial impact / zoom-blur ghosts + edge vignette (ZERO boxes or stroked circles)
+    const impactAmt = Math.abs(Math.sin((playheadSec + 0.15) * (effectiveVisualEffect === 'bass_impact' ? 14 : 9)));
+    ctx.save();
+    if (hasDrawableSource) {
+      ctx.globalCompositeOperation = 'screen';
+      const s1 = 1.04 + impactAmt * 0.04;
+      const s2 = 1.08 + impactAmt * 0.07;
+      ctx.globalAlpha = 0.16 + impactAmt * 0.1;
+      ctx.drawImage(sourceCanvas, (w - w * s1) / 2, (h - h * s1) / 2, w * s1, h * s1);
+      ctx.globalAlpha = 0.09 + impactAmt * 0.06;
+      ctx.drawImage(sourceCanvas, (w - w * s2) / 2, (h - h * s2) / 2, w * s2, h * s2);
+      if (effectiveVisualEffect === 'bass_impact') {
+        const abShift = Math.max(4, w * 0.008 * impactAmt);
+        ctx.globalAlpha = 0.12;
+        ctx.drawImage(sourceCanvas, -abShift, 0, w, h);
+        ctx.drawImage(sourceCanvas, abShift, 0, w, h);
+      }
     }
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.globalAlpha = 1;
+    const impactVig = ctx.createRadialGradient(w * 0.5, h * 0.5, w * 0.28, w * 0.5, h * 0.5, w * 0.68);
+    impactVig.addColorStop(0, 'rgba(0,0,0,0)');
+    impactVig.addColorStop(1, `rgba(0,0,0,${(0.28 + impactAmt * 0.26).toFixed(2)})`);
+    ctx.fillStyle = impactVig;
+    ctx.fillRect(0, 0, w, h);
     ctx.restore();
   } else if (
     effectiveVisualEffect === 'laser_body' ||
     effectiveVisualEffect === 'neon_aura' ||
     effectiveVisualEffect === 'neon_outline' ||
-    effectiveVisualEffect === 'neon_glow' ||
-    effectiveVisualEffect === 'bass_impact' ||
-    effectiveVisualEffect === 'dolly_zoom' ||
-    effectiveVisualEffect === 'zoom_pulse'
+    effectiveVisualEffect === 'neon_glow'
   ) {
+    // True optical neon bloom & ambient edge rim wash (ZERO boxes or stroked circles)
     ctx.save();
-    const primaryCol =
-      effectiveVisualEffect === 'neon_outline'
-        ? '#A855F7'
-        : effectiveVisualEffect === 'neon_aura' || effectiveVisualEffect === 'neon_glow'
-        ? '#EC4899'
-        : '#00CAE0';
-    ctx.strokeStyle = primaryCol;
-    ctx.shadowColor = primaryCol;
-    ctx.shadowBlur = 16 * dpiScale;
-    ctx.lineWidth = Math.max(2.5, 4.5 * dpiScale);
-    const pad = Math.min(w, h) * 0.06;
-    ctx.strokeRect(pad, pad, w - pad * 2, h - pad * 2);
-    for (let rIdx = 0; rIdx < 3; rIdx++) {
-      const rad = Math.min(w, h) * (0.18 + ((playheadSec * 0.45 + rIdx * 0.33) % 1) * 0.28);
-      ctx.globalAlpha = 0.65 - rIdx * 0.15;
-      ctx.beginPath();
-      ctx.arc(w / 2, h / 2, rad, 0, Math.PI * 2);
-      ctx.stroke();
+    const isPurple = effectiveVisualEffect === 'neon_outline';
+    const isMagenta = effectiveVisualEffect === 'neon_aura' || effectiveVisualEffect === 'neon_glow';
+    if (hasDrawableSource) {
+      ctx.globalCompositeOperation = 'screen';
+      ctx.globalAlpha = 0.32;
+      ctx.filter = 'blur(12px) saturate(210%) brightness(120%)';
+      ctx.drawImage(sourceCanvas, 0, 0, w, h);
+      ctx.filter = 'none';
     }
+    ctx.globalCompositeOperation = 'screen';
+    const edgeRim = ctx.createRadialGradient(w * 0.5, h * 0.5, w * 0.26, w * 0.5, h * 0.5, w * 0.68);
+    edgeRim.addColorStop(0, 'rgba(0, 0, 0, 0)');
+    edgeRim.addColorStop(
+      0.7,
+      isPurple ? 'rgba(168, 85, 247, 0.14)' : isMagenta ? 'rgba(236, 72, 153, 0.16)' : 'rgba(6, 182, 212, 0.15)'
+    );
+    edgeRim.addColorStop(
+      1,
+      isPurple ? 'rgba(139, 92, 246, 0.34)' : isMagenta ? 'rgba(244, 63, 94, 0.32)' : 'rgba(14, 165, 233, 0.34)'
+    );
+    ctx.fillStyle = edgeRim;
+    ctx.fillRect(0, 0, w, h);
     ctx.restore();
   } else if (effectiveVisualEffect === 'matrix_rain') {
     ctx.save();
-    ctx.fillStyle = 'rgba(0, 20, 8, 0.28)';
+    ctx.fillStyle = 'rgba(0, 20, 8, 0.24)';
     ctx.fillRect(0, 0, w, h);
     ctx.fillStyle = '#10B981';
     ctx.shadowColor = '#10B981';
@@ -1074,19 +1167,23 @@ export function renderVisualEffectOverlay(
       }
     }
     ctx.restore();
-  } else if (effectiveVisualEffect === 'fire_sparks') {
+  } else if (effectiveVisualEffect === 'fire_sparks' || effectiveVisualEffect === 'ember_bokeh') {
     ctx.save();
+    ctx.globalCompositeOperation = 'screen';
     const fireGrad = ctx.createLinearGradient(0, h, 0, h * 0.35);
-    fireGrad.addColorStop(0, 'rgba(239, 68, 68, 0.55)');
-    fireGrad.addColorStop(0.45, 'rgba(249, 115, 22, 0.28)');
+    fireGrad.addColorStop(0, 'rgba(239, 68, 68, 0.42)');
+    fireGrad.addColorStop(0.45, 'rgba(249, 115, 22, 0.2)');
     fireGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
     ctx.fillStyle = fireGrad;
     ctx.fillRect(0, 0, w, h);
-    for (let i = 0; i < 36; i++) {
-      const px = ((i * 73 + Math.sin(playheadSec * 3 + i) * 35) % w + w) % w;
-      const py = h - ((playheadSec * (120 + (i % 4) * 40) + i * 47) % h);
-      const r = Math.max(2, ((i % 4) + 1.5) * dpiScale);
-      ctx.fillStyle = i % 2 === 0 ? '#FDE047' : '#F97316';
+    for (let i = 0; i < 24; i++) {
+      const px = ((i * 89 + Math.sin(playheadSec * 2.5 + i) * 38) % w + w) % w;
+      const py = h - ((playheadSec * (95 + (i % 4) * 34) + i * 53) % h);
+      const r = Math.max(4, ((i % 4) + 2.5) * 2.2 * dpiScale);
+      const orb = ctx.createRadialGradient(px, py, 0, px, py, r);
+      orb.addColorStop(0, i % 2 === 0 ? 'rgba(254, 240, 138, 0.85)' : 'rgba(251, 146, 60, 0.8)');
+      orb.addColorStop(1, 'rgba(249, 115, 22, 0)');
+      ctx.fillStyle = orb;
       ctx.beginPath();
       ctx.arc(px, py, r, 0, Math.PI * 2);
       ctx.fill();
@@ -1095,47 +1192,37 @@ export function renderVisualEffectOverlay(
   } else if (effectiveVisualEffect === 'snowfall' || effectiveVisualEffect === 'sakura_petals') {
     ctx.save();
     const isSakura = effectiveVisualEffect === 'sakura_petals';
-    for (let i = 0; i < 42; i++) {
-      const px = ((i * 67 + Math.sin(playheadSec * 2 + i) * 40 + playheadSec * 25) % w + w) % w;
+    for (let i = 0; i < 36; i++) {
+      const px = ((i * 71 + Math.sin(playheadSec * 2 + i) * 40 + playheadSec * 25) % w + w) % w;
       const py = (playheadSec * (85 + (i % 5) * 22) + i * 53) % h;
-      const r = Math.max(2.5, ((i % 4) + 2) * dpiScale);
-      ctx.fillStyle = isSakura
-        ? i % 2 === 0
-          ? 'rgba(244, 114, 182, 0.88)'
-          : 'rgba(251, 207, 232, 0.92)'
-        : 'rgba(255, 255, 255, 0.88)';
+      const r = Math.max(3, ((i % 4) + 2.5) * dpiScale);
+      const flake = ctx.createRadialGradient(px, py, 0, px, py, r * 1.4);
+      flake.addColorStop(0, isSakura ? 'rgba(251, 207, 232, 0.88)' : 'rgba(255, 255, 255, 0.85)');
+      flake.addColorStop(1, 'rgba(255, 255, 255, 0)');
+      ctx.fillStyle = flake;
       ctx.beginPath();
       if (isSakura) {
-        ctx.ellipse(px, py, r * 1.4, r * 0.8, (playheadSec * 2 + i) % Math.PI, 0, Math.PI * 2);
+        ctx.ellipse(px, py, r * 1.6, r * 0.85, (playheadSec * 2 + i) % Math.PI, 0, Math.PI * 2);
       } else {
-        ctx.arc(px, py, r, 0, Math.PI * 2);
+        ctx.arc(px, py, r * 1.4, 0, Math.PI * 2);
       }
       ctx.fill();
     }
     ctx.restore();
   } else if (effectiveVisualEffect === 'lightning_storm') {
     ctx.save();
-    const flashAmt = Math.pow(Math.max(0, Math.sin(playheadSec * 14)), 6);
-    if (flashAmt > 0.1) {
-      ctx.fillStyle = `rgba(186, 230, 253, ${(flashAmt * 0.42).toFixed(2)})`;
-      ctx.fillRect(0, 0, w, h);
+    const flashAmt = Math.pow(Math.max(0, Math.sin(playheadSec * 13)), 7);
+    const stormVig = ctx.createRadialGradient(w * 0.5, h * 0.2, w * 0.08, w * 0.5, h * 0.45, w * 0.8);
+    if (flashAmt > 0.08) {
+      stormVig.addColorStop(0, `rgba(224, 242, 254, ${(flashAmt * 0.58).toFixed(2)})`);
+      stormVig.addColorStop(0.5, `rgba(125, 211, 252, ${(flashAmt * 0.26).toFixed(2)})`);
+      stormVig.addColorStop(1, 'rgba(15, 23, 42, 0.25)');
+    } else {
+      stormVig.addColorStop(0, 'rgba(56, 189, 248, 0.08)');
+      stormVig.addColorStop(1, 'rgba(2, 6, 23, 0.45)');
     }
-    ctx.strokeStyle = '#E0F2FE';
-    ctx.shadowColor = '#38BDF8';
-    ctx.shadowBlur = 18 * dpiScale;
-    ctx.lineWidth = Math.max(2.5, 4 * dpiScale);
-    for (let b = 0; b < 2; b++) {
-      let bx = w * (0.3 + b * 0.4) + Math.sin(playheadSec * 19 + b) * (w * 0.08);
-      let by = 0;
-      ctx.beginPath();
-      ctx.moveTo(bx, by);
-      for (let seg = 1; seg <= 8; seg++) {
-        bx += Math.sin(playheadSec * 37 + seg * 13 + b * 7) * (w * 0.045);
-        by = (h / 8) * seg;
-        ctx.lineTo(bx, by);
-      }
-      ctx.stroke();
-    }
+    ctx.fillStyle = stormVig;
+    ctx.fillRect(0, 0, w, h);
     ctx.restore();
   } else if (effectiveVisualEffect === 'cinema_bars') {
     const barH = Math.round(h * 0.13);
@@ -1144,20 +1231,18 @@ export function renderVisualEffectOverlay(
     ctx.fillRect(0, h - barH, w, barH);
   } else if (effectiveVisualEffect === 'halftone_comic') {
     ctx.save();
-    ctx.fillStyle = 'rgba(250, 204, 21, 0.22)';
-    const step = Math.max(10, Math.round(16 * dpiScale));
-    for (let y = step / 2; y < h; y += step) {
-      for (let x = step / 2; x < w; x += step) {
-        if ((x + y) % (step * 2) === 0) {
-          ctx.beginPath();
-          ctx.arc(x, y, 2.2 * dpiScale, 0, Math.PI * 2);
-          ctx.fill();
-        }
-      }
+    if (hasDrawableSource) {
+      ctx.globalCompositeOperation = 'overlay';
+      ctx.globalAlpha = 0.24;
+      ctx.filter = 'contrast(165%) saturate(135%)';
+      ctx.drawImage(sourceCanvas, 0, 0, w, h);
+      ctx.filter = 'none';
     }
-    ctx.strokeStyle = '#000000';
-    ctx.lineWidth = Math.max(6, 10 * dpiScale);
-    ctx.strokeRect(0, 0, w, h);
+    const comicVig = ctx.createRadialGradient(w * 0.5, h * 0.5, w * 0.3, w * 0.5, h * 0.5, w * 0.68);
+    comicVig.addColorStop(0, 'rgba(250, 204, 21, 0.05)');
+    comicVig.addColorStop(1, 'rgba(15, 23, 42, 0.42)');
+    ctx.fillStyle = comicVig;
+    ctx.fillRect(0, 0, w, h);
     ctx.restore();
   } else if (effectiveVisualEffect === 'pixelate_8bit') {
     ctx.save();
@@ -1167,7 +1252,7 @@ export function renderVisualEffectOverlay(
     const pixelateCanvas =
       gradingScratchCanvas ||
       (typeof document !== 'undefined' ? document.createElement('canvas') : null);
-    if (pixelateCanvas) {
+    if (pixelateCanvas && hasDrawableSource) {
       if (!gradingScratchCanvas) gradingScratchCanvas = pixelateCanvas;
       if (pixelateCanvas.width !== tinyW) pixelateCanvas.width = tinyW;
       if (pixelateCanvas.height !== tinyH) pixelateCanvas.height = tinyH;
@@ -1183,128 +1268,126 @@ export function renderVisualEffectOverlay(
     ctx.restore();
   } else if (effectiveVisualEffect === 'sketch_pencil') {
     ctx.save();
-    ctx.strokeStyle = 'rgba(24, 24, 27, 0.22)';
-    ctx.lineWidth = Math.max(1, 1.2 * dpiScale);
-    const step = Math.max(8, Math.round(12 * dpiScale));
-    for (let x = -h; x < w + h; x += step) {
-      ctx.beginPath();
-      ctx.moveTo(x, 0);
-      ctx.lineTo(x + h * 0.45, h);
-      ctx.stroke();
+    if (hasDrawableSource) {
+      ctx.globalCompositeOperation = 'overlay';
+      ctx.globalAlpha = 0.22;
+      ctx.filter = 'grayscale(100%) contrast(190%) brightness(115%)';
+      ctx.drawImage(sourceCanvas, 0, 0, w, h);
+      ctx.filter = 'none';
     }
     ctx.restore();
   } else if (effectiveVisualEffect === 'thermal_vision') {
     ctx.save();
     ctx.globalCompositeOperation = 'overlay';
     const thGrad = ctx.createRadialGradient(w / 2, h / 2, w * 0.05, w / 2, h / 2, w * 0.65);
-    thGrad.addColorStop(0, 'rgba(254, 240, 138, 0.75)');
-    thGrad.addColorStop(0.35, 'rgba(239, 68, 68, 0.65)');
-    thGrad.addColorStop(0.7, 'rgba(147, 51, 234, 0.65)');
-    thGrad.addColorStop(1, 'rgba(30, 58, 138, 0.75)');
+    thGrad.addColorStop(0, 'rgba(254, 240, 138, 0.7)');
+    thGrad.addColorStop(0.35, 'rgba(239, 68, 68, 0.58)');
+    thGrad.addColorStop(0.7, 'rgba(147, 51, 234, 0.58)');
+    thGrad.addColorStop(1, 'rgba(30, 58, 138, 0.68)');
     ctx.fillStyle = thGrad;
     ctx.fillRect(0, 0, w, h);
     ctx.restore();
   } else if (effectiveVisualEffect === 'night_vision') {
     ctx.save();
-    ctx.fillStyle = 'rgba(16, 185, 129, 0.28)';
+    ctx.fillStyle = 'rgba(16, 185, 129, 0.24)';
     ctx.fillRect(0, 0, w, h);
-    const nvVig = ctx.createRadialGradient(w / 2, h / 2, w * 0.25, w / 2, h / 2, w * 0.58);
-    nvVig.addColorStop(0, 'rgba(0,0,0,0)');
-    nvVig.addColorStop(1, 'rgba(0,0,0,0.78)');
+    const nvVig = ctx.createRadialGradient(w / 2, h / 2, w * 0.24, w / 2, h / 2, w * 0.58);
+    nvVig.addColorStop(0, 'rgba(52, 211, 153, 0.06)');
+    nvVig.addColorStop(0.7, 'rgba(0,0,0,0.28)');
+    nvVig.addColorStop(1, 'rgba(0,0,0,0.82)');
     ctx.fillStyle = nvVig;
     ctx.fillRect(0, 0, w, h);
-    ctx.strokeStyle = 'rgba(52, 211, 153, 0.5)';
-    ctx.lineWidth = Math.max(1, 1.5 * dpiScale);
-    ctx.strokeRect(w * 0.12, h * 0.12, w * 0.76, h * 0.76);
     ctx.restore();
   } else if (effectiveVisualEffect === 'underwater') {
     ctx.save();
-    ctx.fillStyle = 'rgba(2, 132, 199, 0.26)';
+    ctx.fillStyle = 'rgba(2, 132, 199, 0.22)';
     ctx.fillRect(0, 0, w, h);
-    ctx.strokeStyle = 'rgba(186, 230, 253, 0.35)';
-    ctx.lineWidth = Math.max(1.5, 2.5 * dpiScale);
-    for (let wy = h * 0.15; wy < h; wy += h * 0.2) {
-      ctx.beginPath();
-      for (let wx = 0; wx <= w; wx += 24) {
-        const yWave = wy + Math.sin(wx * 0.03 + playheadSec * 4) * 10 * dpiScale;
-        if (wx === 0) ctx.moveTo(wx, yWave);
-        else ctx.lineTo(wx, yWave);
-      }
-      ctx.stroke();
+    ctx.globalCompositeOperation = 'screen';
+    for (let cIdx = 0; cIdx < 3; cIdx++) {
+      const cx = w * (0.25 + cIdx * 0.26 + Math.sin(playheadSec * 1.3 + cIdx) * 0.08);
+      const cy = h * (0.28 + Math.cos(playheadSec * 1.1 + cIdx * 2) * 0.14);
+      const caustic = ctx.createRadialGradient(cx, cy, 4, cx, cy, w * 0.32);
+      caustic.addColorStop(0, 'rgba(125, 211, 252, 0.22)');
+      caustic.addColorStop(1, 'rgba(2, 132, 199, 0)');
+      ctx.fillStyle = caustic;
+      ctx.fillRect(0, 0, w, h);
     }
     ctx.restore();
   } else if (effectiveVisualEffect === 'mirror_flip') {
-    ctx.save();
-    ctx.drawImage(sourceCanvas, 0, 0, w / 2, h, 0, 0, w / 2, h);
-    ctx.translate(w, 0);
-    ctx.scale(-1, 1);
-    ctx.drawImage(sourceCanvas, 0, 0, w / 2, h, 0, 0, w / 2, h);
-    ctx.restore();
+    if (hasDrawableSource) {
+      ctx.save();
+      ctx.drawImage(sourceCanvas, 0, 0, w / 2, h, 0, 0, w / 2, h);
+      ctx.translate(w, 0);
+      ctx.scale(-1, 1);
+      ctx.drawImage(sourceCanvas, 0, 0, w / 2, h, 0, 0, w / 2, h);
+      ctx.restore();
+    }
   } else if (effectiveVisualEffect === 'split_screen_2') {
-    ctx.save();
-    ctx.drawImage(sourceCanvas, 0, 0, w, h, 0, 0, w / 2, h);
-    ctx.drawImage(sourceCanvas, 0, 0, w, h, w / 2, 0, w / 2, h);
-    ctx.strokeStyle = '#FFFFFF';
-    ctx.lineWidth = Math.max(2, 3 * dpiScale);
-    ctx.beginPath();
-    ctx.moveTo(w / 2, 0);
-    ctx.lineTo(w / 2, h);
-    ctx.stroke();
-    ctx.restore();
+    if (hasDrawableSource) {
+      ctx.save();
+      ctx.drawImage(sourceCanvas, 0, 0, w, h, 0, 0, w / 2, h);
+      ctx.drawImage(sourceCanvas, 0, 0, w, h, w / 2, 0, w / 2, h);
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillRect(w / 2 - Math.max(1, dpiScale), 0, Math.max(2, 2 * dpiScale), h);
+      ctx.restore();
+    }
   } else if (effectiveVisualEffect === 'split_screen_4') {
-    ctx.save();
-    const hw = w / 2;
-    const hh = h / 2;
-    ctx.drawImage(sourceCanvas, 0, 0, w, h, 0, 0, hw, hh);
-    ctx.drawImage(sourceCanvas, 0, 0, w, h, hw, 0, hw, hh);
-    ctx.drawImage(sourceCanvas, 0, 0, w, h, 0, hh, hw, hh);
-    ctx.drawImage(sourceCanvas, 0, 0, w, h, hw, hh, hw, hh);
-    ctx.strokeStyle = '#FFFFFF';
-    ctx.lineWidth = Math.max(2, 3 * dpiScale);
-    ctx.beginPath();
-    ctx.moveTo(hw, 0);
-    ctx.lineTo(hw, h);
-    ctx.moveTo(0, hh);
-    ctx.lineTo(w, hh);
-    ctx.stroke();
-    ctx.restore();
+    if (hasDrawableSource) {
+      ctx.save();
+      const hw = w / 2;
+      const hh = h / 2;
+      ctx.drawImage(sourceCanvas, 0, 0, w, h, 0, 0, hw, hh);
+      ctx.drawImage(sourceCanvas, 0, 0, w, h, hw, 0, hw, hh);
+      ctx.drawImage(sourceCanvas, 0, 0, w, h, 0, hh, hw, hh);
+      ctx.drawImage(sourceCanvas, 0, 0, w, h, hw, hh, hw, hh);
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillRect(hw - Math.max(1, dpiScale), 0, Math.max(2, 2 * dpiScale), h);
+      ctx.fillRect(0, hh - Math.max(1, dpiScale), w, Math.max(2, 2 * dpiScale));
+      ctx.restore();
+    }
   } else if (effectiveVisualEffect === 'kaleidoscope') {
-    ctx.save();
-    const hw = w / 2;
-    const hh = h / 2;
-    ctx.drawImage(sourceCanvas, 0, 0, w, h, 0, 0, hw, hh);
-    ctx.save();
-    ctx.translate(w, 0);
-    ctx.scale(-1, 1);
-    ctx.drawImage(sourceCanvas, 0, 0, w, h, 0, 0, hw, hh);
-    ctx.restore();
-    ctx.save();
-    ctx.translate(0, h);
-    ctx.scale(1, -1);
-    ctx.drawImage(sourceCanvas, 0, 0, w, h, 0, 0, hw, hh);
-    ctx.restore();
-    ctx.save();
-    ctx.translate(w, h);
-    ctx.scale(-1, -1);
-    ctx.drawImage(sourceCanvas, 0, 0, w, h, 0, 0, hw, hh);
-    ctx.restore();
-    ctx.restore();
+    if (hasDrawableSource) {
+      ctx.save();
+      const hw = w / 2;
+      const hh = h / 2;
+      ctx.drawImage(sourceCanvas, 0, 0, w, h, 0, 0, hw, hh);
+      ctx.save();
+      ctx.translate(w, 0);
+      ctx.scale(-1, 1);
+      ctx.drawImage(sourceCanvas, 0, 0, w, h, 0, 0, hw, hh);
+      ctx.restore();
+      ctx.save();
+      ctx.translate(0, h);
+      ctx.scale(1, -1);
+      ctx.drawImage(sourceCanvas, 0, 0, w, h, 0, 0, hw, hh);
+      ctx.restore();
+      ctx.save();
+      ctx.translate(w, h);
+      ctx.scale(-1, -1);
+      ctx.drawImage(sourceCanvas, 0, 0, w, h, 0, 0, hw, hh);
+      ctx.restore();
+      ctx.restore();
+    }
   } else if (effectiveVisualEffect === 'speed_lines') {
     ctx.save();
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.55)';
-    ctx.lineWidth = Math.max(1.5, 2.5 * dpiScale);
-    const cx = w / 2;
-    const cy = h / 2;
-    const maxR = Math.hypot(cx, cy);
-    const innerR = Math.min(w, h) * 0.28;
-    for (let a = 0; a < 36; a++) {
-      const angle = (a * Math.PI * 2) / 36 + ((playheadSec * 3) % 0.2);
-      const rStart = innerR + ((a * 17 + Math.floor(playheadSec * 24)) % 5) * 14 * dpiScale;
-      ctx.beginPath();
-      ctx.moveTo(cx + Math.cos(angle) * rStart, cy + Math.sin(angle) * rStart);
-      ctx.lineTo(cx + Math.cos(angle) * maxR, cy + Math.sin(angle) * maxR);
-      ctx.stroke();
+    if (hasDrawableSource) {
+      ctx.globalCompositeOperation = 'screen';
+      for (const [sc, al] of [
+        [1.06, 0.16],
+        [1.13, 0.11],
+        [1.21, 0.06],
+      ] as const) {
+        ctx.globalAlpha = al;
+        ctx.drawImage(sourceCanvas, (w - w * sc) / 2, (h - h * sc) / 2, w * sc, h * sc);
+      }
     }
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.globalAlpha = 1;
+    const speedVig = ctx.createRadialGradient(w * 0.5, h * 0.5, w * 0.25, w * 0.5, h * 0.5, w * 0.68);
+    speedVig.addColorStop(0, 'rgba(0,0,0,0)');
+    speedVig.addColorStop(1, 'rgba(0,0,0,0.46)');
+    ctx.fillStyle = speedVig;
+    ctx.fillRect(0, 0, w, h);
     ctx.restore();
   } else if (effectiveVisualEffect === 'confetti_party') {
     ctx.save();
@@ -1349,11 +1432,11 @@ export function renderVisualEffectOverlay(
     ctx.save();
     const bandY = ((playheadSec * 95) % Math.max(1, h - 24 * dpiScale));
     const bandH = Math.max(10, 18 * dpiScale);
-    ctx.fillStyle = 'rgba(6, 182, 212, 0.22)';
+    ctx.fillStyle = 'rgba(6, 182, 212, 0.2)';
     ctx.fillRect(0, bandY, w, bandH * 0.45);
-    ctx.fillStyle = 'rgba(236, 72, 153, 0.22)';
+    ctx.fillStyle = 'rgba(236, 72, 153, 0.2)';
     ctx.fillRect(0, bandY + bandH * 0.45, w, bandH * 0.55);
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.16)';
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.14)';
     ctx.fillRect(0, (bandY + bandH * 0.3) % h, w, Math.max(1, 2 * dpiScale));
     ctx.restore();
   } else if (effectiveVisualEffect === 'film_gate') {
@@ -1362,9 +1445,29 @@ export function renderVisualEffectOverlay(
     ctx.fillStyle = '#09090B';
     ctx.fillRect(0, 0, w, barH);
     ctx.fillRect(0, h - barH, w, barH);
-    ctx.strokeStyle = 'rgba(245, 158, 11, 0.28)';
-    ctx.lineWidth = Math.max(1.5, 2 * dpiScale);
-    ctx.strokeRect(4 * dpiScale, barH, w - 8 * dpiScale, h - barH * 2);
+    const gateGlow = ctx.createRadialGradient(w * 0.5, h * 0.5, w * 0.28, w * 0.5, h * 0.5, w * 0.68);
+    gateGlow.addColorStop(0, 'rgba(0,0,0,0)');
+    gateGlow.addColorStop(1, 'rgba(245, 158, 11, 0.16)');
+    ctx.fillStyle = gateGlow;
+    ctx.fillRect(0, barH, w, h - barH * 2);
+    ctx.restore();
+  } else if (effectiveVisualEffect === 'frost_vignette') {
+    ctx.save();
+    const frost = ctx.createRadialGradient(w * 0.5, h * 0.5, w * 0.26, w * 0.5, h * 0.5, w * 0.68);
+    frost.addColorStop(0, 'rgba(224, 242, 254, 0)');
+    frost.addColorStop(0.7, 'rgba(186, 230, 253, 0.16)');
+    frost.addColorStop(1, 'rgba(240, 249, 255, 0.42)');
+    ctx.fillStyle = frost;
+    ctx.fillRect(0, 0, w, h);
+    ctx.restore();
+  } else if (effectiveVisualEffect === 'rain_streak') {
+    ctx.save();
+    const mist = ctx.createLinearGradient(0, 0, w * 0.2, h);
+    mist.addColorStop(0, 'rgba(148, 163, 184, 0.18)');
+    mist.addColorStop(0.5, 'rgba(100, 116, 139, 0.12)');
+    mist.addColorStop(1, 'rgba(15, 23, 42, 0.22)');
+    ctx.fillStyle = mist;
+    ctx.fillRect(0, 0, w, h);
     ctx.restore();
   }
 }

@@ -268,8 +268,13 @@ test('all flags, face/trend/neon emojis, stock photos, .cube LUTs, and non-BGM S
     const abs = path.join(ROOT, 'public', String(lut.lutUrl).replace(/^\//, ''));
     assert.equal(fs.existsSync(abs), true, `Missing real .cube LUT file: ${abs}`);
   }
-  assert.ok(TRANSITION_CATALOG.length >= 100, `Expected >=100 expanded transitions, got ${TRANSITION_CATALOG.length}`);
-  assert.ok(VISUAL_EFFECT_CATALOG.length >= 120, `Expected >=120 expanded visual effects, got ${VISUAL_EFFECT_CATALOG.length}`);
+  assert.ok(TRANSITION_CATALOG.length >= 550, `Expected >=550 expanded GLSL & studio transitions, got ${TRANSITION_CATALOG.length}`);
+  assert.ok(VISUAL_EFFECT_CATALOG.length >= 200, `Expected >=200 expanded optical visual effects, got ${VISUAL_EFFECT_CATALOG.length}`);
+  assert.equal(
+    fs.existsSync(path.join(ROOT, 'public', 'assets', 'transitions', 'gl-transitions.min.json')),
+    true,
+    'Missing public/assets/transitions/gl-transitions.min.json'
+  );
 
   const nonBgm = SFX_LIBRARY.filter((s) => s.subCat !== 'bgm');
   assert.ok(nonBgm.length >= 230, `Expected >=230 real .mp3 SFX assets, got ${nonBgm.length}`);

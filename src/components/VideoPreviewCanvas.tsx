@@ -93,6 +93,10 @@ import {
   drawPipBorderOutline,
   resolveVerticalSubtitleLanes,
 } from '../utils/canvasEffects';
+import {
+  renderGlTransitionTo2dCanvas,
+  resolveGlTransitionShaderName,
+} from '../utils/glTransitionRenderer';
 import { webAudioEngine, connectAudioDspChain } from '../utils/webAudioSynthesizer';
 
 interface MediaElementDspEntry {
@@ -2092,296 +2096,332 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
             : null
           : null;
 
+      const glTransShader = isDualClipTransActive ? resolveGlTransitionShaderName(tType) : null;
+      const incomingRawSource = drawableMediaSource || fallbackThumbImg;
+      let usedGlShaderTransition = false;
+
       if (isDualClipTransActive) {
         // Ensure at clipElapsed === 0 we show the peak transition effect (p = 0.18..1.0) so static preview at cut start clearly shows the transition
         const p = Math.max(0.18, Math.min(1, (clipElapsed + 0.06) / Math.max(0.15, transDur)));
         dualClipTransProgress = p;
-        const tState = computeTransitionFrameState(
-          tType,
-          p,
+        if (glTransShader && outgoingSource && incomingRawSource) {
+          usedGlShaderTransition = renderGlTransitionTo2dCanvas(
+            ctx,
+            glTransShader,
+            outgoingSource,
+            incomingRawSource,
+            p,
+            w,
+            h,
+            combinedFilter || undefined
+          );
+        }
+        let posXOffset = 0;
+      let posYOffset = 0;
+      let totalRotDeg = 0;
+      let scaleXFactor = 1;
+      let scaleYFactor = 1;
+      let flipX = 1;
+      let flipY = 1;
+      let drawW = w;
+      let drawH = h;
+
+      if (!usedGlShaderTransition) {
+          const tState = computeTransitionFrameState(
+            tType,
+            p,
+            w,
+            h,
+            playheadSec,
+            Boolean(outgoingSource)
+          );
+
+          // Draw Outgoing Clip underneath / alongside Incoming Clip before applying incoming filter
+          if (outgoingSource) {
+            ctx.save();
+            ctx.globalAlpha = tState.outAlpha;
+            ctx.translate(w / 2 + tState.outOffsetX, h / 2 + tState.outOffsetY);
+            if (tState.outRotDeg !== 0) {
+              ctx.rotate((tState.outRotDeg * Math.PI) / 180);
+            }
+            ctx.scale(tState.outScale, tState.outScale);
+            const outNatW =
+              outgoingSource instanceof HTMLCanvasElement
+                ? outgoingSource.width
+                : outgoingSource instanceof HTMLImageElement
+                ? outgoingSource.naturalWidth || w
+                : w;
+            const outNatH =
+              outgoingSource instanceof HTMLCanvasElement
+                ? outgoingSource.height
+                : outgoingSource instanceof HTMLImageElement
+                ? outgoingSource.naturalHeight || h
+                : h;
+            const outRect = computeObjectFitContainRect(w, h, outNatW, outNatH);
+            ctx.drawImage(
+              outgoingSource,
+              -outRect.width / 2,
+              -outRect.height / 2,
+              outRect.width,
+              outRect.height
+            );
+            ctx.restore();
+          }
+
+          ctx.save();
+          if (combinedFilter) {
+            ctx.filter = combinedFilter;
+          }
+          transAlpha = tState.inAlpha;
+          transOffsetX = tState.inOffsetX;
+          transOffsetY = tState.inOffsetY;
+          transScale = tState.inScale;
+          animRotationDeg += tState.inRotDeg;
+          if (tState.clipMode !== 'none') {
+            applyTransitionClipPath(ctx, tState.clipMode, p, w, h);
+          }
+        }
+      } else {
+        ctx.save();
+        if (combinedFilter) {
+          ctx.filter = combinedFilter;
+        }
+      }
+
+      let posXOffset = 0;
+      let posYOffset = 0;
+      let totalRotDeg = 0;
+      let scaleXFactor = 1;
+      let scaleYFactor = 1;
+      let flipX = 1;
+      let flipY = 1;
+      let drawW = w;
+      let drawH = h;
+
+      if (!usedGlShaderTransition) {
+        const animTf = computeAnimationTransform(
+          activeVideoClip,
+          playheadSec,
+          clipElapsed,
+          w,
+          h
+        );
+        transAlpha *= animTf.alphaMult;
+        transOffsetX += animTf.offsetX;
+        transOffsetY += animTf.offsetY;
+        transScale *= animTf.scaleMult;
+        animRotationDeg += animTf.rotDeg;
+
+        ctx.globalAlpha =
+          Math.max(0, Math.min(1, (interpolated.opacity ?? 100) / 100)) * transAlpha;
+        const rawBlend = activeVideoClip.blendMode || 'normal';
+        ctx.globalCompositeOperation = (
+          rawBlend === 'normal' ? 'source-over' : rawBlend
+        ) as GlobalCompositeOperation;
+
+        const fxCam = computeVisualEffectCameraTransform(
+          effectiveVisualEffect,
+          playheadSec,
+          clipElapsed,
+          activeVideoClip.duration,
+          w,
+          h
+        );
+        const fxOffsetX = transOffsetX + fxCam.offsetX;
+        const fxOffsetY = transOffsetY + fxCam.offsetY;
+        const fxScaleMult = transScale * fxCam.scaleMult;
+
+        // Apply Mask clipping (including Circle, Rectangle, Split, Filmstrip, Star, Heart + Invert)
+        applyMaskClipToContext(
+          ctx,
+          activeVideoClip.maskType,
           w,
           h,
-          playheadSec,
-          Boolean(outgoingSource)
+          dpiScale,
+          Boolean(activeVideoClip.maskInvert)
         );
 
-        // Draw Outgoing Clip underneath / alongside Incoming Clip before applying incoming filter
-        if (outgoingSource) {
-          ctx.save();
-          ctx.globalAlpha = tState.outAlpha;
-          ctx.translate(w / 2 + tState.outOffsetX, h / 2 + tState.outOffsetY);
-          if (tState.outRotDeg !== 0) {
-            ctx.rotate((tState.outRotDeg * Math.PI) / 180);
-          }
-          ctx.scale(tState.outScale, tState.outScale);
-          const outNatW =
-            outgoingSource instanceof HTMLCanvasElement
-              ? outgoingSource.width
-              : outgoingSource instanceof HTMLImageElement
-              ? outgoingSource.naturalWidth || w
-              : w;
-          const outNatH =
-            outgoingSource instanceof HTMLCanvasElement
-              ? outgoingSource.height
-              : outgoingSource instanceof HTMLImageElement
-              ? outgoingSource.naturalHeight || h
-              : h;
-          const outRect = computeObjectFitContainRect(w, h, outNatW, outNatH);
-          ctx.drawImage(
-            outgoingSource,
-            -outRect.width / 2,
-            -outRect.height / 2,
-            outRect.width,
-            outRect.height
+        const vDrag =
+          liveDragTransform && liveDragTransform.clipId === activeVideoClip.id
+            ? liveDragTransform
+            : null;
+        const effVideoPosX = vDrag ? vDrag.posX : interpolated.posX || 0;
+        const effVideoPosY = vDrag ? vDrag.posY : interpolated.posY || 0;
+        const effVideoScale = vDrag ? vDrag.scale : interpolated.scale;
+
+        posXOffset = (effVideoPosX / 1920) * w + fxOffsetX;
+        posYOffset = (effVideoPosY / 1080) * h + fxOffsetY;
+        ctx.translate(w / 2 + posXOffset, h / 2 + posYOffset);
+
+        totalRotDeg =
+          (interpolated.rotation || 0) + (activeVideoClip.cropRotateDeg || 0) + animRotationDeg;
+        if (totalRotDeg !== 0) {
+          ctx.rotate((totalRotDeg * Math.PI) / 180);
+        }
+
+        const stabScale = computeStabilizeCropScale(activeVideoClip.stabilizeLevel);
+        scaleXFactor =
+          ((activeVideoClip.uniformScale === false
+            ? activeVideoClip.scaleX ?? effVideoScale
+            : effVideoScale) /
+            100) *
+          fxScaleMult *
+          stabScale;
+        scaleYFactor =
+          ((activeVideoClip.uniformScale === false
+            ? activeVideoClip.scaleY ?? effVideoScale
+            : effVideoScale) /
+            100) *
+          fxScaleMult *
+          stabScale;
+        flipX =
+          (activeVideoClip.flipH ? -1 : 1) *
+          ((activeVideoClip.maskType || 'none') === 'mirror' ? -1 : 1);
+        flipY = activeVideoClip.flipV ? -1 : 1;
+        ctx.scale(scaleXFactor * flipX, scaleYFactor * flipY);
+
+        // Apply Real CapCut PC Spatial Cropping (cropLeft, cropTop, cropRight, cropBottom in %)
+        // relative to the actual drawn video frame bounds (drawW × drawH)
+        const cLeftPct = Math.max(0, Math.min(85, activeVideoClip.cropLeft || 0));
+        const cTopPct = Math.max(0, Math.min(85, activeVideoClip.cropTop || 0));
+        const cRightPct = Math.max(0, Math.min(85, activeVideoClip.cropRight || 0));
+        const cBottomPct = Math.max(0, Math.min(85, activeVideoClip.cropBottom || 0));
+
+        const vw = Math.max(1, drawableMediaWidth);
+        const vh = Math.max(1, drawableMediaHeight);
+        const containedMedia = computeObjectFitContainRect(w, h, vw, vh);
+        drawW = containedMedia.width;
+        drawH = containedMedia.height;
+
+        const isCroppingActiveVideo = effectiveCropMode && activeVideoClip.id === getActiveSelectedCanvasClip()?.id;
+        if (!isCroppingActiveVideo && (cLeftPct > 0 || cTopPct > 0 || cRightPct > 0 || cBottomPct > 0)) {
+          const cropX = -drawW / 2 + (cLeftPct / 100) * drawW;
+          const cropY = -drawH / 2 + (cTopPct / 100) * drawH;
+          const cropW = Math.max(16, drawW * (1 - (cLeftPct + cRightPct) / 100));
+          const cropH = Math.max(16, drawH * (1 - (cTopPct + cBottomPct) / 100));
+          ctx.beginPath();
+          ctx.rect(cropX, cropY, cropW, cropH);
+          ctx.clip();
+        }
+
+        const cutSourceToCheck = drawableMediaSource || fallbackThumbImg;
+        let activeCutoutCanvas: HTMLCanvasElement | null = null;
+        if (
+          activeVideoClip.autoCutout &&
+          cutSourceToCheck &&
+          !(cutSourceToCheck instanceof HTMLCanvasElement)
+        ) {
+          const cutW = Math.min(640, Math.max(2, Math.round(drawW)));
+          const cutH = Math.max(2, Math.round((cutW / Math.max(1, drawW)) * drawH));
+          activeCutoutCanvas = getCutoutFrameSync(
+            activeVideoClip.id,
+            Math.round(playheadSec * 20),
+            cutSourceToCheck as HTMLVideoElement | HTMLImageElement | ImageBitmap,
+            cutW,
+            cutH
           );
-          ctx.restore();
         }
 
-        ctx.save();
-        if (combinedFilter) {
-          ctx.filter = combinedFilter;
-        }
-        transAlpha = tState.inAlpha;
-        transOffsetX = tState.inOffsetX;
-        transOffsetY = tState.inOffsetY;
-        transScale = tState.inScale;
-        animRotationDeg += tState.inRotDeg;
-        if (tState.clipMode !== 'none') {
-          applyTransitionClipPath(ctx, tState.clipMode, p, w, h);
-        }
-      } else {
-        ctx.save();
-        if (combinedFilter) {
-          ctx.filter = combinedFilter;
-        }
-      }
-
-      const animTf = computeAnimationTransform(
-        activeVideoClip,
-        playheadSec,
-        clipElapsed,
-        w,
-        h
-      );
-      transAlpha *= animTf.alphaMult;
-      transOffsetX += animTf.offsetX;
-      transOffsetY += animTf.offsetY;
-      transScale *= animTf.scaleMult;
-      animRotationDeg += animTf.rotDeg;
-
-      ctx.globalAlpha =
-        Math.max(0, Math.min(1, (interpolated.opacity ?? 100) / 100)) * transAlpha;
-      const rawBlend = activeVideoClip.blendMode || 'normal';
-      ctx.globalCompositeOperation = (
-        rawBlend === 'normal' ? 'source-over' : rawBlend
-      ) as GlobalCompositeOperation;
-
-      const fxCam = computeVisualEffectCameraTransform(
-        effectiveVisualEffect,
-        playheadSec,
-        clipElapsed,
-        activeVideoClip.duration,
-        w,
-        h
-      );
-      const fxOffsetX = transOffsetX + fxCam.offsetX;
-      const fxOffsetY = transOffsetY + fxCam.offsetY;
-      const fxScaleMult = transScale * fxCam.scaleMult;
-
-      // Apply Mask clipping (including Circle, Rectangle, Split, Filmstrip, Star, Heart + Invert)
-      applyMaskClipToContext(
-        ctx,
-        activeVideoClip.maskType,
-        w,
-        h,
-        dpiScale,
-        Boolean(activeVideoClip.maskInvert)
-      );
-
-      const vDrag =
-        liveDragTransform && liveDragTransform.clipId === activeVideoClip.id
-          ? liveDragTransform
-          : null;
-      const effVideoPosX = vDrag ? vDrag.posX : interpolated.posX || 0;
-      const effVideoPosY = vDrag ? vDrag.posY : interpolated.posY || 0;
-      const effVideoScale = vDrag ? vDrag.scale : interpolated.scale;
-
-      const posXOffset = (effVideoPosX / 1920) * w + fxOffsetX;
-      const posYOffset = (effVideoPosY / 1080) * h + fxOffsetY;
-      ctx.translate(w / 2 + posXOffset, h / 2 + posYOffset);
-
-      const totalRotDeg =
-        (interpolated.rotation || 0) + (activeVideoClip.cropRotateDeg || 0) + animRotationDeg;
-      if (totalRotDeg !== 0) {
-        ctx.rotate((totalRotDeg * Math.PI) / 180);
-      }
-
-      const stabScale = computeStabilizeCropScale(activeVideoClip.stabilizeLevel);
-      const scaleXFactor =
-        ((activeVideoClip.uniformScale === false
-          ? activeVideoClip.scaleX ?? effVideoScale
-          : effVideoScale) /
-          100) *
-        fxScaleMult *
-        stabScale;
-      const scaleYFactor =
-        ((activeVideoClip.uniformScale === false
-          ? activeVideoClip.scaleY ?? effVideoScale
-          : effVideoScale) /
-          100) *
-        fxScaleMult *
-        stabScale;
-      const flipX =
-        (activeVideoClip.flipH ? -1 : 1) *
-        ((activeVideoClip.maskType || 'none') === 'mirror' ? -1 : 1);
-      const flipY = activeVideoClip.flipV ? -1 : 1;
-      ctx.scale(scaleXFactor * flipX, scaleYFactor * flipY);
-
-      // Apply Real CapCut PC Spatial Cropping (cropLeft, cropTop, cropRight, cropBottom in %)
-      // relative to the actual drawn video frame bounds (drawW × drawH)
-      const cLeftPct = Math.max(0, Math.min(85, activeVideoClip.cropLeft || 0));
-      const cTopPct = Math.max(0, Math.min(85, activeVideoClip.cropTop || 0));
-      const cRightPct = Math.max(0, Math.min(85, activeVideoClip.cropRight || 0));
-      const cBottomPct = Math.max(0, Math.min(85, activeVideoClip.cropBottom || 0));
-
-      const vw = Math.max(1, drawableMediaWidth);
-      const vh = Math.max(1, drawableMediaHeight);
-      const containedMedia = computeObjectFitContainRect(w, h, vw, vh);
-      const drawW = containedMedia.width;
-      const drawH = containedMedia.height;
-
-      const isCroppingActiveVideo = effectiveCropMode && activeVideoClip.id === getActiveSelectedCanvasClip()?.id;
-      if (!isCroppingActiveVideo && (cLeftPct > 0 || cTopPct > 0 || cRightPct > 0 || cBottomPct > 0)) {
-        const cropX = -drawW / 2 + (cLeftPct / 100) * drawW;
-        const cropY = -drawH / 2 + (cTopPct / 100) * drawH;
-        const cropW = Math.max(16, drawW * (1 - (cLeftPct + cRightPct) / 100));
-        const cropH = Math.max(16, drawH * (1 - (cTopPct + cBottomPct) / 100));
-        ctx.beginPath();
-        ctx.rect(cropX, cropY, cropW, cropH);
-        ctx.clip();
-      }
-
-      const cutSourceToCheck = drawableMediaSource || fallbackThumbImg;
-      let activeCutoutCanvas: HTMLCanvasElement | null = null;
-      if (
-        activeVideoClip.autoCutout &&
-        cutSourceToCheck &&
-        !(cutSourceToCheck instanceof HTMLCanvasElement)
-      ) {
-        const cutW = Math.min(640, Math.max(2, Math.round(drawW)));
-        const cutH = Math.max(2, Math.round((cutW / Math.max(1, drawW)) * drawH));
-        activeCutoutCanvas = getCutoutFrameSync(
-          activeVideoClip.id,
-          Math.round(playheadSec * 20),
-          cutSourceToCheck as HTMLVideoElement | HTMLImageElement | ImageBitmap,
-          cutW,
-          cutH
-        );
-      }
-
-      const activeClipRawSource = activeCutoutCanvas || drawableMediaSource || fallbackThumbImg;
-      const chromaKeyedCanvas =
-        activeVideoClip.removeBg && activeClipRawSource
-          ? applyChromaKeyToOffscreenCanvas(
-              activeClipRawSource,
+        const activeClipRawSource = activeCutoutCanvas || drawableMediaSource || fallbackThumbImg;
+        const chromaKeyedCanvas =
+          activeVideoClip.removeBg && activeClipRawSource
+            ? applyChromaKeyToOffscreenCanvas(
+                activeClipRawSource,
+                drawW,
+                drawH,
+                activeVideoClip.chromaColor || 'green',
+                activeVideoClip.chromaTolerance ?? 25
+              )
+            : null;
+        const baseGradeSource = chromaKeyedCanvas || activeCutoutCanvas || drawableMediaSource || fallbackThumbImg;
+        const gradedCanvas = baseGradeSource
+          ? applySelectiveColorGradingToOffscreenCanvas(
+              baseGradeSource,
               drawW,
               drawH,
-              activeVideoClip.chromaColor || 'green',
-              activeVideoClip.chromaTolerance ?? 25
+              activeVideoClip,
+              track3AdjustClip
             )
           : null;
-      const baseGradeSource = chromaKeyedCanvas || activeCutoutCanvas || drawableMediaSource || fallbackThumbImg;
-      const gradedCanvas = baseGradeSource
-        ? applySelectiveColorGradingToOffscreenCanvas(
-            baseGradeSource,
-            drawW,
-            drawH,
-            activeVideoClip,
-            track3AdjustClip
-          )
-        : null;
-      const retouchInputSource = gradedCanvas || baseGradeSource;
-      const retouchedCanvas = retouchInputSource
-        ? applyBeautyRetouchToOffscreenCanvas(retouchInputSource, drawW, drawH, activeVideoClip)
-        : null;
+        const retouchInputSource = gradedCanvas || baseGradeSource;
+        const retouchedCanvas = retouchInputSource
+          ? applyBeautyRetouchToOffscreenCanvas(retouchInputSource, drawW, drawH, activeVideoClip)
+          : null;
 
-      if (retouchedCanvas) {
-        ctx.drawImage(retouchedCanvas, -drawW / 2, -drawH / 2, drawW, drawH);
-      } else if (gradedCanvas) {
-        ctx.drawImage(gradedCanvas, -drawW / 2, -drawH / 2, drawW, drawH);
-      } else if (chromaKeyedCanvas) {
-        ctx.drawImage(chromaKeyedCanvas, -drawW / 2, -drawH / 2, drawW, drawH);
-      } else if (activeCutoutCanvas) {
-        ctx.drawImage(activeCutoutCanvas, -drawW / 2, -drawH / 2, drawW, drawH);
-      } else {
-        if (fallbackThumbImg && drawableMediaSource !== fallbackThumbImg) {
-          ctx.drawImage(fallbackThumbImg, -drawW / 2, -drawH / 2, drawW, drawH);
+        if (retouchedCanvas) {
+          ctx.drawImage(retouchedCanvas, -drawW / 2, -drawH / 2, drawW, drawH);
+        } else if (gradedCanvas) {
+          ctx.drawImage(gradedCanvas, -drawW / 2, -drawH / 2, drawW, drawH);
+        } else if (chromaKeyedCanvas) {
+          ctx.drawImage(chromaKeyedCanvas, -drawW / 2, -drawH / 2, drawW, drawH);
+        } else if (activeCutoutCanvas) {
+          ctx.drawImage(activeCutoutCanvas, -drawW / 2, -drawH / 2, drawW, drawH);
+        } else {
+          if (fallbackThumbImg && drawableMediaSource !== fallbackThumbImg) {
+            ctx.drawImage(fallbackThumbImg, -drawW / 2, -drawH / 2, drawW, drawH);
+          }
+          if (drawableMediaSource) {
+            ctx.drawImage(drawableMediaSource, -drawW / 2, -drawH / 2, drawW, drawH);
+          }
         }
-        if (drawableMediaSource) {
-          ctx.drawImage(drawableMediaSource, -drawW / 2, -drawH / 2, drawW, drawH);
-        }
-      }
-      if (drawableMediaSource || fallbackThumbImg) {
-        // High-frequency crispness pass when Sharpen / AI Upscale / High-Res Export is active
-        const crispSource = retouchedCanvas || gradedCanvas || chromaKeyedCanvas || drawableMediaSource || fallbackThumbImg;
-        if (totalSharpen > 10 && crispSource) {
-          ctx.save();
-          ctx.globalCompositeOperation = 'overlay';
-          ctx.globalAlpha = Math.min(0.22, totalSharpen / 260);
-          ctx.filter = 'contrast(145%) saturate(108%)';
-          ctx.drawImage(crispSource, -drawW / 2, -drawH / 2, drawW, drawH);
-          ctx.restore();
-        }
-      } else {
-        // Clean Cinematic Studio Frame when a clip is still initializing or has no media URL (NEVER draw bar charts!)
-        const skyGrad = ctx.createLinearGradient(-w / 2, -h / 2, w / 2, h / 2);
-        skyGrad.addColorStop(0, '#0B0F17');
-        skyGrad.addColorStop(0.5, '#111827');
-        skyGrad.addColorStop(1, '#090D14');
-        ctx.fillStyle = skyGrad;
-        ctx.fillRect(-w / 2, -h / 2, w, h);
+        if (drawableMediaSource || fallbackThumbImg) {
+          const crispSource = retouchedCanvas || gradedCanvas || chromaKeyedCanvas || drawableMediaSource || fallbackThumbImg;
+          if (totalSharpen > 10 && crispSource) {
+            ctx.save();
+            ctx.globalCompositeOperation = 'overlay';
+            ctx.globalAlpha = Math.min(0.22, totalSharpen / 260);
+            ctx.filter = 'contrast(145%) saturate(108%)';
+            ctx.drawImage(crispSource, -drawW / 2, -drawH / 2, drawW, drawH);
+            ctx.restore();
+          }
+        } else {
+          const skyGrad = ctx.createLinearGradient(-w / 2, -h / 2, w / 2, h / 2);
+          skyGrad.addColorStop(0, '#0B0F17');
+          skyGrad.addColorStop(0.5, '#111827');
+          skyGrad.addColorStop(1, '#090D14');
+          ctx.fillStyle = skyGrad;
+          ctx.fillRect(-w / 2, -h / 2, w, h);
 
-        const containedScene = computeObjectFitContainRect(w, h, 1920, 1080);
-        const sceneW = containedScene.width;
-        const sceneH = containedScene.height;
+          const containedScene = computeObjectFitContainRect(w, h, 1920, 1080);
+          const sceneW = containedScene.width;
+          const sceneH = containedScene.height;
 
-        const glow = ctx.createRadialGradient(
-          0,
-          0,
-          sceneW * 0.04,
-          0,
-          0,
-          Math.max(w, h) * 0.52
-        );
-        glow.addColorStop(0, 'rgba(0, 229, 204, 0.14)');
-        glow.addColorStop(1, 'rgba(0, 0, 0, 0)');
-        ctx.fillStyle = glow;
-        ctx.fillRect(-w / 2, -h / 2, w, h);
-
-        if (!activeVideoClip.mediaUrl) {
-          const titleFontPx = Math.max(14, Math.round(24 * dpiScale));
-          const metaFontPx = Math.max(10, Math.round(14 * dpiScale));
-          ctx.textAlign = 'center';
-          ctx.textBaseline = 'middle';
-          ctx.fillStyle = '#E4E4E7';
-          ctx.font = `700 ${titleFontPx}px "Plus Jakarta Sans", sans-serif`;
-          ctx.fillText(activeVideoClip.name, 0, -sceneH * 0.03);
-
-          ctx.fillStyle = '#00CAE0';
-          ctx.font = `600 ${metaFontPx}px "JetBrains Mono", monospace`;
-          ctx.fillText(
-            `${w}×${h} · ${formatTimecode(playheadSec, fps)}`,
+          const glow = ctx.createRadialGradient(
             0,
-            sceneH * 0.04
+            0,
+            sceneW * 0.04,
+            0,
+            0,
+            Math.max(w, h) * 0.52
           );
+          glow.addColorStop(0, 'rgba(0, 229, 204, 0.14)');
+          glow.addColorStop(1, 'rgba(0, 0, 0, 0)');
+          ctx.fillStyle = glow;
+          ctx.fillRect(-w / 2, -h / 2, w, h);
+
+          if (!activeVideoClip.mediaUrl) {
+            const titleFontPx = Math.max(14, Math.round(24 * dpiScale));
+            const metaFontPx = Math.max(10, Math.round(14 * dpiScale));
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillStyle = '#E4E4E7';
+            ctx.font = `700 ${titleFontPx}px "Plus Jakarta Sans", sans-serif`;
+            ctx.fillText(activeVideoClip.name, 0, -sceneH * 0.03);
+
+            ctx.fillStyle = '#00CAE0';
+            ctx.font = `600 ${metaFontPx}px "JetBrains Mono", monospace`;
+            ctx.fillText(
+              `${w}×${h} · ${formatTimecode(playheadSec, fps)}`,
+              0,
+              sceneH * 0.04
+            );
+          }
         }
 
-
+        ctx.restore();
       }
 
-      ctx.restore();
-
-      // Transition Overlays + All 38+ Visual Effects + Color Tint/Relight/Vignette
+      // Transition Overlays + All Visual Effects + Color Tint/Relight/Vignette
       const transDurOverlay = activeVideoClip.transitionDuration || 0.6;
       const activeTransType = activeVideoClip.transitionType || 'none';
       const inTransitionWindow =
@@ -2390,7 +2430,7 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
         ? Math.max(0.18, Math.min(1, (clipElapsed + 0.06) / Math.max(0.15, transDurOverlay)))
         : 1;
 
-      if (inTransitionWindow) {
+      if (inTransitionWindow && !usedGlShaderTransition) {
         renderTransitionOverlayAccent(ctx, activeTransType, transProgress, w, h, dpiScale);
       }
 
@@ -2424,7 +2464,7 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
       );
 
       // Interactive Before/After Color Grading wipe (Left = original ungraded, Right = graded)
-      if (showBeforeAfterSplit && !isHighResExport && drawableMediaSource) {
+      if (showBeforeAfterSplit && !isHighResExport && !usedGlShaderTransition && drawableMediaSource) {
         ctx.save();
         applySplitBeforeAfterClip(ctx, w, h, splitComparePercent, 'before');
         ctx.fillStyle = '#07080B';

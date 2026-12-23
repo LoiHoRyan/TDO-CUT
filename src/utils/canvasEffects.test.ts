@@ -414,6 +414,7 @@ test('renderVisualEffectOverlay draws anamorphic_flare, vhs_tracking, and film_g
     save: () => ops.push('save'),
     restore: () => ops.push('restore'),
     createLinearGradient: () => mockGrad,
+    createRadialGradient: () => mockGrad,
     fillRect: (...args: number[]) => ops.push(`fillRect:${args.join(',')}`),
     strokeRect: (...args: number[]) => ops.push(`strokeRect:${args.join(',')}`),
   } as unknown as CanvasRenderingContext2D;
@@ -428,7 +429,12 @@ test('renderVisualEffectOverlay draws anamorphic_flare, vhs_tracking, and film_g
 
   ops.length = 0;
   renderVisualEffectOverlay(mockCtx, dummySrc, 'film_gate', 1.0, 0.5, 1920, 1080, 1);
-  assert.ok(ops.some((o) => o.startsWith('strokeRect:')));
+  assert.ok(ops.filter((o) => o.startsWith('fillRect:')).length >= 3);
+  assert.equal(ops.some((o) => o.startsWith('strokeRect:')), false, 'film_gate must not draw SVG-style vector strokeRect');
+
+  ops.length = 0;
+  renderVisualEffectOverlay(mockCtx, dummySrc, 'earthquake_hit', 1.0, 0.5, 1920, 1080, 1);
+  assert.equal(ops.some((o) => o.startsWith('strokeRect:')), false, 'earthquake_hit must never draw wireframe rectangle');
 });
 
 test('resolveColorGradeSummary detects CSS, pixel LUT/HSL, and vignette/tint grading accurately', () => {

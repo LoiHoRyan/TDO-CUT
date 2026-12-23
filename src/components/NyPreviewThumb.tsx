@@ -1,6 +1,10 @@
 import React, { useEffect, useState } from 'react';
 import { NEW_YORK_MORNING_IMG, SCENE_B_PREVIEW_IMG, type VisualPreviewSpec } from '../utils/visualCatalog';
 import { applyCubeLutToRgba, parseCube3dLut, type Cube3dLut } from '../utils/lutPresets';
+import {
+  getCachedGlTransitionThumbUrl,
+  getOrRenderGlTransitionThumbUrl,
+} from '../utils/glTransitionRenderer';
 
 const lutThumbUrlCache = new Map<string, string>();
 const lutParsedCache = new Map<string, Cube3dLut>();
@@ -86,9 +90,12 @@ interface NyPreviewThumbProps {
 }
 
 export const NyPreviewThumb: React.FC<NyPreviewThumbProps> = ({ spec, className = '' }) => {
-  const { imgStyle, overlayStyle, splitGrid, dualScene, lutUrl } = spec;
+  const { imgStyle, overlayStyle, splitGrid, dualScene, lutUrl, glShaderName, glPreview } = spec;
   const [lutThumbSrc, setLutThumbSrc] = useState<string | null>(() =>
     lutUrl ? lutThumbUrlCache.get(lutUrl) || null : null
+  );
+  const [glThumbSrc, setGlThumbSrc] = useState<string | null>(() =>
+    glShaderName ? getCachedGlTransitionThumbUrl(glShaderName) : null
   );
 
   useEffect(() => {
@@ -109,6 +116,40 @@ export const NyPreviewThumb: React.FC<NyPreviewThumbProps> = ({ spec, className 
       active = false;
     };
   }, [lutUrl]);
+
+  useEffect(() => {
+    let active = true;
+    if (!glShaderName) {
+      setGlThumbSrc(null);
+      return;
+    }
+    const hit = getCachedGlTransitionThumbUrl(glShaderName);
+    if (hit) {
+      setGlThumbSrc(hit);
+      return;
+    }
+    void getOrRenderGlTransitionThumbUrl(glShaderName, glPreview ?? 0.45).then((res) => {
+      if (active && res) setGlThumbSrc(res);
+    });
+    return () => {
+      active = false;
+    };
+  }, [glShaderName, glPreview]);
+
+  if (glThumbSrc) {
+    return (
+      <div data-keep-dark="true" className={`relative w-full h-full overflow-hidden bg-[#0B1220] ${className}`}>
+        <img
+          src={glThumbSrc}
+          alt="Transition Preview"
+          loading="lazy"
+          decoding="async"
+          draggable={false}
+          className="w-full h-full object-cover object-center select-none"
+        />
+      </div>
+    );
+  }
 
   const activeImgSrc = lutThumbSrc || NEW_YORK_MORNING_IMG;
   const activeImgStyle = lutThumbSrc ? { ...imgStyle, filter: undefined } : imgStyle;

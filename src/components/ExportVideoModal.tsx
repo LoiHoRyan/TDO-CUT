@@ -111,6 +111,11 @@ import {
   drawPipBorderOutline,
   resolveVerticalSubtitleLanes,
 } from '../utils/canvasEffects';
+import {
+  ensureGlTransitionsLoaded,
+  renderGlTransitionTo2dCanvas,
+  resolveGlTransitionShaderName,
+} from '../utils/glTransitionRenderer';
 import { AspectRatioOption } from './VideoPreviewCanvas';
 import {
   Muxer,
@@ -4187,6 +4192,9 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
       }
 
       // Pre-render all text, subtitle, flag, and sticker overlay sprites at exact targetExportW x targetExportH
+      if (clips.some((c) => Boolean(resolveGlTransitionShaderName(c.transitionType)))) {
+        await ensureGlTransitionsLoaded();
+      }
       const overlayClips = clips.filter(
         (c) => !c.disabled && (Boolean(c.subtitleText) || Boolean(c.stickerEmoji))
       );
@@ -4322,7 +4330,44 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
             ? computeTransitionFrameState(tType, transProgress, w, h, timelineSec, Boolean(prevDrawable))
             : null;
 
-          if (isTransActive && prevDrawable && prevClip && tState) {
+          const glExpShader = isTransActive ? resolveGlTransitionShaderName(tType) : null;
+          let usedGlExportTrans = false;
+
+          const bmp = entry?.activeBitmap;
+          const vf = entry?.activeFrame;
+
+          const drawable: CanvasImageSource | null =
+            vf
+              ? vf
+              : bmp
+              ? bmp
+              : vid && vid.readyState >= 2 && vid.videoWidth > 0 && vid.videoHeight > 0
+              ? vid
+              : img && img.naturalWidth > 0 && img.naturalHeight > 0
+              ? img
+              : null;
+
+          if (isTransActive && prevDrawable && drawable && glExpShader) {
+            const combinedExpFilter = buildClipCanvasFilterString(
+              activeClip,
+              globalAdjustments,
+              track3AdjustClip,
+              effectiveFilterPreset,
+              effectiveVisualEffect
+            );
+            usedGlExportTrans = renderGlTransitionTo2dCanvas(
+              expCtx,
+              glExpShader,
+              prevDrawable,
+              drawable,
+              transProgress,
+              w,
+              h,
+              combinedExpFilter || undefined
+            );
+          }
+
+          if (!usedGlExportTrans && isTransActive && prevDrawable && prevClip && tState) {
             expCtx.save();
             const pFilterStr = buildClipCanvasFilterString(prevClip, globalAdjustments, track3AdjustClip);
             expCtx.filter = pFilterStr || 'none';
@@ -4385,21 +4430,7 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
             expCtx.restore();
           }
 
-          const bmp = entry?.activeBitmap;
-          const vf = entry?.activeFrame;
-
-          const drawable: CanvasImageSource | null =
-            vf
-              ? vf
-              : bmp
-              ? bmp
-              : vid && vid.readyState >= 2 && vid.videoWidth > 0 && vid.videoHeight > 0
-              ? vid
-              : img && img.naturalWidth > 0 && img.naturalHeight > 0
-              ? img
-              : null;
-
-          if (drawable) {
+          if (!usedGlExportTrans && drawable) {
             // Only un-rotated raw WebCodecs VideoFrames require manual tkhd matrix rotation; browser <video>/ImageBitmap are already rotated
             const extraRot = vf && entry?.mp4Decoder?.rotationDeg ? entry.mp4Decoder.rotationDeg : 0;
             const rawDims = getDrawableDimensions(drawable, 0);
@@ -4629,9 +4660,36 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
             }
             expCtx.restore();
 
-            if (isTransActive) {
+            if (isTransActive && !usedGlExportTrans) {
               renderTransitionOverlayAccent(expCtx, tType, transProgress, w, h, dpiScale);
             }
+            renderVisualEffectOverlay(
+              expCtx,
+              exportCanvas,
+              effectiveVisualEffect,
+              timelineSec,
+              clipElapsed,
+              w,
+              h,
+              dpiScale
+            );
+            renderColorAndVignetteOverlays(
+              expCtx,
+              activeClip,
+              globalAdjustments,
+              track3AdjustClip,
+              w,
+              h
+            );
+            drawFilmGrainOverlay(
+              expCtx,
+              w,
+              h,
+              activeClip.filmGrain || 0,
+              activeClip.halation || 0,
+              timelineSec
+            );
+          } else if (usedGlExportTrans) {
             renderVisualEffectOverlay(
               expCtx,
               exportCanvas,

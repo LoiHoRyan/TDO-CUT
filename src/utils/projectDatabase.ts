@@ -14,6 +14,7 @@ import { isTrackedObjectUrl, registerObjectUrl } from './objectUrlRegistry';
 import { resolveCloudApiUrl, isDesktopAppShell, isLocalDesktopServerOrigin, shouldRouteCloudApisToVercel } from '../lib/apiBase';
 import {
   computeSafeStorageQuotaMetrics,
+  createSecureClientRandomToken,
   runIdbTransactionSafely,
   safeRevokeBlobUrls,
   validateStoredProjectList,
@@ -2756,7 +2757,7 @@ export async function duplicateProject(
   copyLabel: string = 'Bản sao',
   customName?: string
 ): Promise<StoredProject | null> {
-  const newId = `project_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+  const newId = `project_${Date.now()}_${createSecureClientRandomToken(3)}`;
 
   if (activeAuthUserId && !isDesktopManualCloudOnlyMode()) {
     try {
@@ -2783,7 +2784,7 @@ export async function duplicateProject(
 
   const idRemap = new Map<string, string>();
   const clonedClips = source.clips.map((c, idx) => {
-    const freshId = `clip_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 6)}`;
+    const freshId = `clip_${Date.now()}_${idx}_${createSecureClientRandomToken(3)}`;
     idRemap.set(c.id, freshId);
     return { ...c, id: freshId };
   });

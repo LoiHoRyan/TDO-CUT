@@ -23,6 +23,7 @@ import {
 import { SFX_LIBRARY, SOUND_CUE_DEFAULTS, webAudioEngine, type SfxLibraryItem } from './webAudioSynthesizer';
 import { MOTIF_PRESET_CATALOG } from './motifRenderer';
 import { computeTimelineDiff, type TimelineDiffSummary } from './timelineDiff';
+import { createSecureClientRandomToken } from './storageSafety';
 import {
   GEMINI_LIVE_MODELS,
   isGeminiLiveModel,
@@ -1103,7 +1104,7 @@ export function executeTimelineToolCall(
       if (chosenLabels.length < 4) chosenLabels.push(sfx.label);
       createdAudioClips.push(
         createDefaultClip({
-          id: `sfx-ai-${Date.now()}-${i}_${Math.random().toString(36).slice(2, 5)}`,
+          id: `sfx-ai-${Date.now()}-${i}_${createSecureClientRandomToken(2)}`,
           name: sfx.isRealAudio ? `${sfx.label}.mp3` : `SFX_${sfx.label}`,
           filePath: mediaUrl || sfx.assetUrl || '',
           mediaKind: 'audio',
@@ -1303,7 +1304,7 @@ export function executeTimelineToolCall(
           : Number((src.startTime + src.duration * (i + 1)).toFixed(2));
       clones.push({
         ...src,
-        id: `${src.id}-dup-${Date.now()}_${i}_${Math.random().toString(36).slice(2, 5)}`,
+        id: `${src.id}-dup-${Date.now()}_${i}_${createSecureClientRandomToken(2)}`,
         name: `${src.name} (Copy)`,
         trackIndex: nextTrack,
         startTime,
@@ -1325,7 +1326,7 @@ export function executeTimelineToolCall(
     const startTime = Math.max(0, Number(args.startTime ?? 0));
     const duration = Math.max(0.5, Number(args.duration ?? 3.5));
     const newClip = createDefaultClip({
-      id: `ai-txt-${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+      id: `ai-txt-${Date.now()}_${createSecureClientRandomToken(2)}`,
       name: text.slice(0, 28),
       trackIndex: 2,
       startTime,
@@ -1578,7 +1579,7 @@ export function executeTimelineToolCall(
         ? 8
         : 2;
     const stickerClip = createDefaultClip({
-      id: `stk-ai-${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+      id: `stk-ai-${Date.now()}_${createSecureClientRandomToken(2)}`,
       name: `${stk.icon} ${stk.label}`,
       trackIndex: targetTrack as any,
       startTime: Number(startTime.toFixed(2)),
@@ -1615,7 +1616,7 @@ export function executeTimelineToolCall(
       }
     }
     const audioClip = createDefaultClip({
-      id: `sfx-ai-${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+      id: `sfx-ai-${Date.now()}_${createSecureClientRandomToken(2)}`,
       name: sfx.isRealAudio ? `${sfx.label}.mp3` : `SFX_${sfx.label}`,
       filePath: mediaUrl || sfx.assetUrl || '',
       mediaKind: 'audio',
@@ -1656,7 +1657,7 @@ export function executeTimelineToolCall(
     const accentColor = String(args.accentColor || presetMeta.defaultAccent);
 
     const motifClip = createDefaultClip({
-      id: `ai-motif-${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+      id: `ai-motif-${Date.now()}_${createSecureClientRandomToken(2)}`,
       name: `Motif: ${title}`,
       trackIndex: 4,
       startTime,
@@ -1697,7 +1698,7 @@ export function executeTimelineToolCall(
 
   if (call.tool === 'add_tack') {
     const newTack: TimelineTack = {
-      id: `tack_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      id: `tack_${Date.now()}_${createSecureClientRandomToken(3)}`,
       startTime: Math.max(0, Number(args.startTime ?? 0)),
       endTime: typeof args.endTime === 'number' ? Math.max(0, args.endTime) : undefined,
       title: String(args.title || 'AI Review Note'),

@@ -32,6 +32,7 @@ import {
   probeBrowserVideoFile,
   resolvePlayableVideoImport,
   toSafeMediaUrl,
+  toSafePlaybackUrl,
 } from './videoCompat';
 import { sanitizeSvgMarkup } from './motifRenderer';
 
@@ -112,7 +113,10 @@ test('Windows Inno Setup script and build script match TDOCUT installer requirem
 
   assert.equal(isSafeMediaUrl('blob:https://tdocut.vercel.app/123'), true);
   assert.equal(isSafeMediaUrl('javascript:alert(1)'), false);
+  assert.equal(toSafePlaybackUrl('blob:https://tdocut.vercel.app/123'), 'blob:https://tdocut.vercel.app/123');
+  assert.equal(toSafePlaybackUrl('data:image/png;base64,AAA='), '');
   assert.equal(toSafeMediaUrl('blob:https://tdocut.vercel.app/123'), 'blob:https://tdocut.vercel.app/123');
+  assert.equal(toSafeMediaUrl('data:image/png;base64,abc=='), 'data:image/png;base64,abc==');
   assert.equal(toSafeMediaUrl('javascript:alert(1)'), '');
   assert.equal(toSafeMediaUrl('data:text/html,<script>alert(1)</script>'), '');
   assert.equal(toSafeMediaUrl('//evil.example.com/a.mp4'), '');

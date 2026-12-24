@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import {
   applyApiCors,
   extractRouteId,
@@ -65,7 +66,7 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
       sendJson(res, 400, { ok: false, error: 'Invalid target project id format' });
       return;
     }
-    const newId = rawNewId || `project_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const newId = rawNewId || `project_${Date.now()}_${randomBytes(4).toString('hex')}`;
     if (rawNewId) {
       const conflict = await getProjectByIdFromDb(newId);
       if (conflict) {

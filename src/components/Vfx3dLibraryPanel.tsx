@@ -152,8 +152,8 @@ export const Vfx3dLibraryPanel: React.FC<Vfx3dLibraryPanelProps> = ({
   );
 
   const selectedFromResource = useMemo(() => {
-    const vfxUid = selectedResourceIds.find((id) => id.startsWith('vfx3d:'));
-    return vfxUid ? vfxUid.slice('vfx3d:'.length) : null;
+    const matchedEntry = selectedResourceIds.find((entry) => entry.startsWith('vfx3d:'));
+    return matchedEntry ? matchedEntry.slice('vfx3d:'.length) : null;
   }, [selectedResourceIds]);
 
   const previewItem = useMemo(() => {

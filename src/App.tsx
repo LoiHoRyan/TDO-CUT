@@ -301,7 +301,8 @@ import {
 import {
   probeBrowserVideoFile,
   resolvePlayableVideoImport,
-  isSafeMediaUrl,
+  toSafeMediaUrl,
+  toSafePlaybackUrl,
   transcodeVideoCompatOnLocalEngine,
   type ProbedBrowserVideoMeta,
 } from './utils/videoCompat';
@@ -888,8 +889,8 @@ function CapCutCropModal({ clip, themeMode = 'dark', onClose, onConfirm }: CapCu
                 <video
                   ref={cropVideoRef}
                   data-testid="crop-modal-video"
-                  src={isSafeMediaUrl(clip.mediaUrl) ? clip.mediaUrl : undefined}
-                  poster={isSafeMediaUrl(fallbackPosterUrl) ? fallbackPosterUrl : undefined}
+                  src={toSafePlaybackUrl(clip.mediaUrl) || undefined}
+                  poster={toSafeMediaUrl(fallbackPosterUrl) || undefined}
                   playsInline
                   preload="auto"
                   onLoadedMetadata={(e) => {
@@ -927,7 +928,7 @@ function CapCutCropModal({ clip, themeMode = 'dark', onClose, onConfirm }: CapCu
                 />
               ) : fallbackPosterUrl ? (
                 <img
-                  src={isSafeMediaUrl(fallbackPosterUrl) ? fallbackPosterUrl : undefined}
+                  src={toSafeMediaUrl(fallbackPosterUrl) || undefined}
                   alt={clip.name}
                   onLoad={(e) => {
                     const img = e.currentTarget;
@@ -2569,7 +2570,7 @@ export default function App() {
   const panelDragCleanupRef = useRef<(() => void) | null>(null);
   const showToast = (msg: string) => {
     setStatusToast(msg);
-    setMobileExternalToast({ id: Date.now() + Math.random(), text: msg });
+    setMobileExternalToast({ id: Date.now(), text: msg });
     setTimeout(() => {
       setStatusToast((prev) => (prev === msg ? null : prev));
     }, 3200);
@@ -5152,30 +5153,30 @@ export default function App() {
             () => safeResolve(isImage ? { duration: defaultImageDuration || 5.0, thumb: objectUrl, width: 1920, height: 1080 } : { duration: 12.0 }),
             3200
           );
-          const isSafeUrl = isSafeMediaUrl(objectUrl);
+          const safeObjectUrl = toSafePlaybackUrl(objectUrl);
           if (isImage) {
             const img = new Image();
             img.onload = () =>
               safeResolve({
                 duration: defaultImageDuration || 5.0,
-                thumb: isSafeUrl ? objectUrl : undefined,
+                thumb: safeObjectUrl || undefined,
                 width: img.naturalWidth || 1920,
                 height: img.naturalHeight || 1080,
               });
             img.onerror = () =>
               safeResolve({
                 duration: defaultImageDuration || 5.0,
-                thumb: isSafeUrl ? objectUrl : undefined,
+                thumb: safeObjectUrl || undefined,
                 width: 1920,
                 height: 1080,
               });
-            if (isSafeUrl) img.src = objectUrl;
+            if (safeObjectUrl) img.src = safeObjectUrl;
             else safeResolve({ duration: defaultImageDuration || 5.0, width: 1920, height: 1080 });
           } else {
             const aud = document.createElement('audio');
             aud.preload = 'metadata';
-            if (isSafeUrl) {
-              aud.src = objectUrl;
+            if (safeObjectUrl) {
+              aud.src = safeObjectUrl;
             } else {
               safeResolve({ duration: 12.0 });
             }

@@ -4,6 +4,8 @@
  * while guaranteeing zero overlaps on main Track 0.
  */
 
+import { createSecureClientRandomToken } from './storageSafety';
+
 export interface ClipboardClipLike {
   id: string;
   name: string;
@@ -105,7 +107,7 @@ function defaultIdFactory<T extends ClipboardClipLike>(
   index: number,
   suffix = 'paste'
 ): string {
-  const rand = Math.random().toString(36).slice(2, 7);
+  const rand = createSecureClientRandomToken(3);
   return `${sourceClip.id}_${suffix}_${index}_${rand}`;
 }
 

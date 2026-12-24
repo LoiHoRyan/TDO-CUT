@@ -1,7 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { getCutoutFrameAsync } from '../utils/backgroundCutout';
 import { timeStretchChannelKeepPitch } from '../utils/audioMastering';
-import { isSafeMediaUrl } from '../utils/videoCompat';
+import { toSafePlaybackUrl } from '../utils/videoCompat';
+import { createSecureClientRandomToken } from '../utils/storageSafety';
 import { renderMotifToCanvas2D } from '../utils/motifRenderer';
 import {
   disposeVfx3dInstancesForSurface,
@@ -3080,7 +3081,7 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
     // Native C# Windows SaveFileDialog (no browser WebView2 "trang web" warning popup)
     if (isNativeWpfHost) {
       const picked = await new Promise<{ cancelled: boolean; path?: string }>((resolve) => {
-        const requestId = `exp_pick_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+        const requestId = `exp_pick_${Date.now()}_${createSecureClientRandomToken(3)}`;
         const wv = (window as unknown as { chrome?: { webview?: any } }).chrome?.webview;
         if (!wv?.addEventListener) {
           resolve({ cancelled: true });
@@ -6899,13 +6900,13 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
                   </div>
                 )}
                 <video
-                  src={isSafeMediaUrl(exportedFiles[0].url) ? exportedFiles[0].url : undefined}
+                  src={toSafePlaybackUrl(exportedFiles[0].url) || undefined}
                   controls
                   playsInline
                   className="w-full max-h-48 rounded-lg bg-black object-contain"
                 />
                 <a
-                  href={isSafeMediaUrl(exportedFiles[0].url) ? exportedFiles[0].url : undefined}
+                  href={toSafePlaybackUrl(exportedFiles[0].url) || undefined}
                   download={exportedFiles[0].name}
                   className="w-full py-2.5 bg-[#00CAE0] hover:bg-[#00c4ae] active:scale-[0.98] text-black font-extrabold text-xs rounded-lg flex items-center justify-center gap-1.5 transition"
                 >

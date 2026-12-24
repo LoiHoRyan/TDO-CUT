@@ -1,4 +1,5 @@
 import type { Vfx3dConfig } from './vfx3dCatalog';
+import { createSecureClientRandomToken } from './storageSafety';
 
 export type TrackIndex = number; // 0: Main Video, 1: Audio, 2: Text/Subtitle, 3: Overlay/PIP, 4+: Custom Layers
 
@@ -851,7 +852,7 @@ export function splitClipAtPlayhead(
       const rightSourceIn = clip.reversed ? clip.sourceIn : splitMediaTime;
       const rightClip: TimelineClip = {
         ...clip,
-        id: `${clip.id}_b_${Math.floor(playheadTime * 100)}_${Math.random().toString(36).slice(2, 5)}`,
+        id: `${clip.id}_b_${Math.floor(playheadTime * 100)}_${createSecureClientRandomToken(2)}`,
         name: nextPartName,
         startTime: Number(playheadTime.toFixed(3)),
         duration: rightDuration,
@@ -1133,7 +1134,7 @@ export function addOrToggleKeyframeAtTime(
     nextKeyframes = existing.filter((_, i) => i !== nearIdx);
   } else {
     const newKf: ClipKeyframe = {
-      id: `kf_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+      id: `kf_${Date.now()}_${createSecureClientRandomToken(2)}`,
       timeOffset: offset,
       offsetSec: offset,
       scale: clip.scale ?? 100,
@@ -1176,7 +1177,7 @@ export function upsertKeyframePropertyAtTime(
 
   const base = interpolateClipAtPlayhead(clip, playheadSec);
   const newKf: ClipKeyframe = {
-    id: `kf_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+    id: `kf_${Date.now()}_${createSecureClientRandomToken(2)}`,
     timeOffset: offset,
     offsetSec: offset,
     scale: prop === 'scale' ? val : base.scale,

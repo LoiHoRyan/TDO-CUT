@@ -7,33 +7,15 @@ export type VercelRequest = IncomingMessage & {
   body?: any;
 };
 
-const TRUSTED_CREDENTIAL_CORS_ORIGINS: ReadonlyMap<string, string> = new Map<string, string>([
-  ['https://tdocut.vercel.app', 'https://tdocut.vercel.app'],
-  ['https://tdo-cut.vercel.app', 'https://tdo-cut.vercel.app'],
-  ['http://localhost:3000', 'http://localhost:3000'],
-  ['http://localhost:5173', 'http://localhost:5173'],
-  ['http://127.0.0.1:3000', 'http://127.0.0.1:3000'],
-  ['http://127.0.0.1:5173', 'http://127.0.0.1:5173'],
-  ['app://tdocut', 'app://tdocut'],
-]);
-
-function resolveAllowedCorsOrigin(req: IncomingMessage): { origin: string | null; allowCredentials: boolean } {
+function resolveNonCredentialCorsOrigin(req: IncomingMessage): string | null {
   const reqOrigin = typeof req.headers.origin === 'string' ? req.headers.origin.trim() : '';
-  if (!reqOrigin) {
-    return { origin: null, allowCredentials: false };
-  }
+  if (!reqOrigin) return null;
 
-  let reqOriginUrl: URL | null = null;
+  let reqOriginUrl: URL;
   try {
     reqOriginUrl = new URL(reqOrigin);
   } catch {
-    return { origin: null, allowCredentials: false };
-  }
-
-  const normalizedOriginKey = reqOriginUrl.origin.toLowerCase();
-  const staticLiteralOrigin = TRUSTED_CREDENTIAL_CORS_ORIGINS.get(normalizedOriginKey);
-  if (staticLiteralOrigin) {
-    return { origin: staticLiteralOrigin, allowCredentials: true };
+    return null;
   }
 
   const hostLower = reqOriginUrl.hostname.toLowerCase();
@@ -41,7 +23,7 @@ function resolveAllowedCorsOrigin(req: IncomingMessage): { origin: string | null
   if ((protoLower === 'http:' || protoLower === 'https:') && (hostLower === 'localhost' || hostLower === '127.0.0.1')) {
     // Native Desktop WebView2 runs on an ephemeral loopback port and authenticates via Authorization: Bearer
     // (credentials: 'omit'), so wildcard ACAO without Allow-Credentials keeps Desktop requests open safely.
-    return { origin: '*', allowCredentials: false };
+    return '*';
   }
 
   const configuredOriginMap = new Map<string, string>();
@@ -64,12 +46,7 @@ function resolveAllowedCorsOrigin(req: IncomingMessage): { origin: string | null
     }
   }
 
-  const matchedConfigured = configuredOriginMap.get(normalizedOriginKey);
-  if (matchedConfigured) {
-    return { origin: matchedConfigured, allowCredentials: false };
-  }
-
-  return { origin: null, allowCredentials: false };
+  return configuredOriginMap.get(reqOriginUrl.origin.toLowerCase()) ?? null;
 }
 
 export function applyApiCors(
@@ -77,15 +54,57 @@ export function applyApiCors(
   res: ServerResponse,
   methods: string = 'GET, POST, PUT, DELETE, OPTIONS'
 ): boolean {
-  const { origin, allowCredentials } = resolveAllowedCorsOrigin(req);
-  res.setHeader('Vary', 'Origin');
-  if (origin) {
-    res.setHeader('Access-Control-Allow-Origin', origin);
-    if (allowCredentials) {
-      res.setHeader('Access-Control-Allow-Credentials', 'true');
+  const rawOrigin = typeof req.headers.origin === 'string' ? req.headers.origin.trim() : '';
+  let originKey = '';
+  if (rawOrigin) {
+    try {
+      originKey = new URL(rawOrigin).origin.toLowerCase();
+    } catch {
+      originKey = '';
     }
-  } else if (typeof res.removeHeader === 'function') {
+  }
+
+  res.setHeader('Vary', 'Origin');
+  if (typeof res.removeHeader === 'function') {
     res.removeHeader('Access-Control-Allow-Credentials');
+  }
+
+  switch (originKey) {
+    case 'https://tdocut.vercel.app':
+      res.setHeader('Access-Control-Allow-Origin', 'https://tdocut.vercel.app');
+      res.setHeader('Access-Control-Allow-Credentials', 'true');
+      break;
+    case 'https://tdo-cut.vercel.app':
+      res.setHeader('Access-Control-Allow-Origin', 'https://tdo-cut.vercel.app');
+      res.setHeader('Access-Control-Allow-Credentials', 'true');
+      break;
+    case 'http://localhost:3000':
+      res.setHeader('Access-Control-Allow-Origin', 'http://localhost:3000');
+      res.setHeader('Access-Control-Allow-Credentials', 'true');
+      break;
+    case 'http://localhost:5173':
+      res.setHeader('Access-Control-Allow-Origin', 'http://localhost:5173');
+      res.setHeader('Access-Control-Allow-Credentials', 'true');
+      break;
+    case 'http://127.0.0.1:3000':
+      res.setHeader('Access-Control-Allow-Origin', 'http://127.0.0.1:3000');
+      res.setHeader('Access-Control-Allow-Credentials', 'true');
+      break;
+    case 'http://127.0.0.1:5173':
+      res.setHeader('Access-Control-Allow-Origin', 'http://127.0.0.1:5173');
+      res.setHeader('Access-Control-Allow-Credentials', 'true');
+      break;
+    case 'app://tdocut':
+      res.setHeader('Access-Control-Allow-Origin', 'app://tdocut');
+      res.setHeader('Access-Control-Allow-Credentials', 'true');
+      break;
+    default: {
+      const publicOrigin = resolveNonCredentialCorsOrigin(req);
+      if (publicOrigin) {
+        res.setHeader('Access-Control-Allow-Origin', publicOrigin);
+      }
+      break;
+    }
   }
   res.setHeader('Access-Control-Allow-Methods', methods);
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, x-tdocut-workspace, x-tdocut-desktop');

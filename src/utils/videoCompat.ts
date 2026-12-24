@@ -1,6 +1,52 @@
 import { isDesktopAppShell, isLocalDesktopServerOrigin } from '../lib/apiBase';
 
-const SAFE_MEDIA_URL_SCHEME_RE = /^(?:blob:|data:(?:image|video|audio)\/|https?:\/\/|\/(?!\/))/i;
+const SAFE_DATA_BASE64_PREFIXES = new Map<string, string>([
+  ['data:image/png;base64,', 'data:image/png;base64,'],
+  ['data:image/jpeg;base64,', 'data:image/jpeg;base64,'],
+  ['data:image/jpg;base64,', 'data:image/jpeg;base64,'],
+  ['data:image/webp;base64,', 'data:image/webp;base64,'],
+  ['data:image/gif;base64,', 'data:image/gif;base64,'],
+  ['data:image/svg+xml;base64,', 'data:image/svg+xml;base64,'],
+  ['data:image/bmp;base64,', 'data:image/bmp;base64,'],
+  ['data:audio/wav;base64,', 'data:audio/wav;base64,'],
+  ['data:audio/mpeg;base64,', 'data:audio/mpeg;base64,'],
+  ['data:audio/mp4;base64,', 'data:audio/mp4;base64,'],
+  ['data:audio/ogg;base64,', 'data:audio/ogg;base64,'],
+  ['data:video/mp4;base64,', 'data:video/mp4;base64,'],
+  ['data:video/webm;base64,', 'data:video/webm;base64,'],
+]);
+
+/**
+ * Validates and reconstructs a safe playback/download URL restricted strictly to
+ * `blob:`, `https:`, `http:`, or app-relative `/path` routes (no `data:` or script schemes).
+ */
+export function toSafePlaybackUrl(rawUrl?: string | null): string {
+  const trimmed = String(rawUrl || '').trim();
+  if (!trimmed || trimmed.startsWith('//')) return '';
+  if (trimmed.startsWith('/')) {
+    try {
+      const relParsed = new URL(trimmed, 'https://tdocut.invalid');
+      if (relParsed.origin === 'https://tdocut.invalid' && relParsed.pathname.startsWith('/')) {
+        return `${relParsed.pathname}${relParsed.search}${relParsed.hash}`;
+      }
+    } catch {
+      return '';
+    }
+    return '';
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'blob:') {
+      return trimmed.includes('%') ? parsed.href : encodeURI(parsed.href);
+    }
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+      return parsed.href;
+    }
+  } catch {
+    return '';
+  }
+  return '';
+}
 
 /**
  * Checks whether a media or navigation URL uses a safe media/navigation scheme
@@ -8,19 +54,44 @@ const SAFE_MEDIA_URL_SCHEME_RE = /^(?:blob:|data:(?:image|video|audio)\/|https?:
  * `javascript:`, `vbscript:`, `data:text/html`, or protocol-relative strings.
  */
 export function isSafeMediaUrl(rawUrl?: string | null): boolean {
-  const trimmed = String(rawUrl || '').trim();
-  return Boolean(trimmed) && SAFE_MEDIA_URL_SCHEME_RE.test(trimmed);
+  return Boolean(toSafeMediaUrl(rawUrl));
 }
 
 /**
- * Validates that a media or download URL uses a safe media/navigation scheme
- * (`blob:`, `data:image|video|audio`, `http(s):`, or local `/path`), blocking
- * `javascript:`, `vbscript:`, `data:text/html`, or protocol-relative strings.
+ * Validates and reconstructs a safe media, poster, or thumbnail URL (`blob:`,
+ * `http(s):`, `/path`, or safe `data:image|video|audio` payloads), blocking
+ * `javascript:`, `vbscript:`, `data:text/html`, and protocol-relative URLs.
  */
 export function toSafeMediaUrl(rawUrl?: string | null): string {
   const trimmed = String(rawUrl || '').trim();
-  if (!trimmed || !SAFE_MEDIA_URL_SCHEME_RE.test(trimmed)) return '';
-  return trimmed;
+  if (!trimmed || trimmed.startsWith('//')) return '';
+  if (/^data:/i.test(trimmed)) {
+    const commaIdx = trimmed.indexOf(',');
+    if (commaIdx <= 5) return '';
+    const headerLower = trimmed.slice(0, commaIdx + 1).toLowerCase();
+    const payload = trimmed.slice(commaIdx + 1);
+    const safeBase64Header = SAFE_DATA_BASE64_PREFIXES.get(headerLower);
+    if (safeBase64Header) {
+      const cleanB64 = payload.replace(/[^A-Za-z0-9+/=_-]/g, '');
+      return cleanB64 ? `${safeBase64Header}${cleanB64}` : '';
+    }
+    if (headerLower === 'data:image/svg+xml;charset=utf-8,') {
+      try {
+        return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(decodeURIComponent(payload))}`;
+      } catch {
+        return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(payload)}`;
+      }
+    }
+    if (headerLower === 'data:image/svg+xml;utf8,') {
+      try {
+        return `data:image/svg+xml;utf8,${encodeURIComponent(decodeURIComponent(payload))}`;
+      } catch {
+        return `data:image/svg+xml;utf8,${encodeURIComponent(payload)}`;
+      }
+    }
+    return '';
+  }
+  return toSafePlaybackUrl(trimmed);
 }
 
 export interface ProbedBrowserVideoMeta {
@@ -84,7 +155,8 @@ export async function probeBrowserVideoFile(
       });
     }, timeoutMs);
 
-    if (!isSafeMediaUrl(objectUrl)) {
+    const safeVideoSrc = toSafePlaybackUrl(objectUrl);
+    if (!safeVideoSrc) {
       safeResolve({
         duration: detectedDuration,
         width: 0,
@@ -99,7 +171,7 @@ export async function probeBrowserVideoFile(
     vid.preload = 'auto';
     vid.muted = true;
     vid.playsInline = true;
-    vid.src = objectUrl;
+    vid.src = safeVideoSrc;
 
     vid.onloadedmetadata = () => {
       if (Number.isFinite(vid.duration) && vid.duration > 0) {

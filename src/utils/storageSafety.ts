@@ -6,6 +6,28 @@
 import type { TimelineClip } from './timelineEngine';
 import type { StoredProject } from './projectDatabase';
 
+let fallbackClientSeq = 0;
+
+/**
+ * Generates a compact hex token using Web Crypto (`crypto.getRandomValues`) with
+ * a monotonic fallback for restricted environments, avoiding `Math.random()` IDs.
+ */
+export function createSecureClientRandomToken(byteCount = 4): string {
+  const safeBytes = Math.max(2, Math.min(16, Math.floor(byteCount)));
+  const cryptoApi = typeof globalThis !== 'undefined' ? globalThis.crypto : undefined;
+  if (cryptoApi && typeof cryptoApi.getRandomValues === 'function') {
+    const buf = new Uint8Array(safeBytes);
+    cryptoApi.getRandomValues(buf);
+    let hex = '';
+    for (let i = 0; i < buf.length; i += 1) {
+      hex += buf[i].toString(16).padStart(2, '0');
+    }
+    return hex;
+  }
+  fallbackClientSeq = (fallbackClientSeq + 1) >>> 0;
+  return `${Date.now().toString(16)}${fallbackClientSeq.toString(16).padStart(4, '0')}`;
+}
+
 export interface StorageQuotaMetrics {
   usageMb: number;
   quotaMb: number;

@@ -16,6 +16,7 @@ import {
   resolveColorWithAlpha,
 } from '../utils/textStylePresets';
 import { isStaticBrowserDeployment } from '../utils/projectDatabase';
+import { checkServerExportEligibility } from '../utils/serverExportEligibility';
 import {
   buildFrameEncodeTiming,
   computeClipAudioFadeAndCrossfadeGain,
@@ -1140,7 +1141,9 @@ async function mixProjectAudioOffline(
       if (usedPreStretchedBuffer) {
         sourceNode.start(clipStart, 0, Math.min(actualPlayDur, (sourceNode.buffer?.duration ?? actualPlayDur)));
       } else {
-        sourceNode.start(clipStart, clip.reversed ? 0 : sourceIn, actualPlayDur);
+        // start()'s duration counts seconds of source content, not output time, so it must not be divided by speed
+        sourceNode.start(clipStart, clip.reversed ? 0 : sourceIn, sourcePlayDur);
+        sourceNode.stop(clipStart + actualPlayDur);
       }
     } catch (e) {
       console.warn('[mixProjectAudioOffline] Failed to schedule clip:', clip.id, e);
@@ -3505,7 +3508,17 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
     // PATH 2: Native Server-Side FFmpeg Multi-Track & Overlay Engine (/api/export-video)
     // Encodes at true CapCut Studio High Profile (H.264 High + 48kHz Stereo AAC + +faststart)
     // with continuous audio across all clips (even if Clip 2 has no audio) and never runs twice!
-    const v1WithMedia = activeV1Clips.filter((c) => Boolean(c.mediaUrl));
+    // Only used when the server reproduces the project exactly; anything richer is rendered by PATH 3.
+    const serverEligibility = checkServerExportEligibility(clips, {
+      trackHidden,
+      trackMuted,
+      globalAdjustments,
+      blurredPadding916,
+      colorSpace,
+    });
+    if (!serverEligibility.eligible) {
+      console.info('[Export] Using browser renderer instead of server FFmpeg:', serverEligibility);
+    }
     let serverFfmpegAvailable = false;
     const ffmpegNowMs = Date.now();
     const isFfmpegStatusStale =
@@ -3517,7 +3530,7 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
     } else if (serverFfmpegCheckRef.current.status === 'available') {
       serverFfmpegAvailable = true;
     }
-    if (v1WithMedia.length > 0 && format !== 'gif' && !isStaticBrowserDeployment() && isFfmpegStatusStale) {
+    if (serverEligibility.eligible && format !== 'gif' && !isStaticBrowserDeployment() && isFfmpegStatusStale) {
       try {
         const healthCtrl = new AbortController();
         const healthTimer = window.setTimeout(() => healthCtrl.abort(), 900);
@@ -3546,7 +3559,7 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
       }
     }
 
-    if (serverFfmpegAvailable && v1WithMedia.length > 0 && format !== 'gif') {
+    if (serverFfmpegAvailable && serverEligibility.eligible && format !== 'gif') {
       try {
         let path2VariantClips = [...clips];
         for (let vIdx = 1; vIdx <= totalVariants; vIdx++) {
@@ -3611,7 +3624,7 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
               sourceIn: vClip.sourceIn || 0,
               speed: vClip.speed || 1.0,
               volume: vClip.volume ?? 100,
-              muted: Boolean(vClip.muted),
+              muted: Boolean(vClip.muted || trackMuted[vClip.trackIndex]),
               flipH: Boolean(vClip.flipH),
               flipV: Boolean(vClip.flipV),
               brightness: vClip.brightness || 0,

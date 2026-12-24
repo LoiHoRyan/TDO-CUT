@@ -435,10 +435,11 @@ interface ExportJobState {
   error: string | null;
   activeProc: ReturnType<typeof spawn> | null;
   aborted: boolean;
-  createdAt: number;
+  lastActivityAt: number;
 }
 
 const exportJobs = new Map<string, ExportJobState>();
+const EXPORT_IDLE_TIMEOUT_MS = 30 * 60 * 1000;
 
 function parseFfmpegTimeSec(stderrChunk: string): number | null {
   const matches = Array.from(stderrChunk.matchAll(/time=\s*(\d+):(\d+):(\d+(?:\.\d+)?)/g));
@@ -641,11 +642,11 @@ async function startServer() {
     console.warn('[PostgreSQL Startup Init]:', err.message);
   });
 
-  // Periodic cleanup for stale export jobs older than 30 minutes
+  // Periodic cleanup for export jobs whose client stopped polling (long renders stay alive while polled)
   setInterval(() => {
     const now = Date.now();
     for (const [id, job] of exportJobs.entries()) {
-      if (now - job.createdAt > 30 * 60 * 1000) {
+      if (now - job.lastActivityAt > EXPORT_IDLE_TIMEOUT_MS) {
         if (job.activeProc && !job.activeProc.killed) {
           try {
             job.activeProc.kill('SIGKILL');
@@ -1084,6 +1085,7 @@ async function startServer() {
       res.status(404).json({ error: 'Export job not found' });
       return;
     }
+    job.lastActivityAt = Date.now();
     res.json({
       jobId: job.jobId,
       status: job.status,
@@ -1125,6 +1127,7 @@ async function startServer() {
       res.status(404).json({ error: 'Export output not ready' });
       return;
     }
+    job.lastActivityAt = Date.now();
     const rawOffset = req.query?.offset === undefined ? 0 : getQueryNumber(req.query.offset, -1);
     if (!Number.isFinite(rawOffset) || rawOffset < 0) {
       res.status(400).json({ error: 'Invalid offset parameter' });
@@ -1201,7 +1204,7 @@ async function startServer() {
         error: null,
         activeProc: null,
         aborted: false,
-        createdAt: Date.now(),
+        lastActivityAt: Date.now(),
       };
 
       const onClientAbort = () => {
@@ -2216,7 +2219,7 @@ async function allocateUniqueDesktopPath(dir: string, fileName: string): Promise
 
   const activeDesktopExportStreams = new Map<
     string,
-    { fh: fs.FileHandle; targetPath: string; createdAt: number }
+    { fh: fs.FileHandle; targetPath: string; lastActivityAt: number }
   >();
 
   // Transcode HEVC / 10-bit / non-WebView2-playable clips into cached fast H.264 MP4
@@ -2571,9 +2574,9 @@ async function allocateUniqueDesktopPath(dir: string, fileName: string): Promise
   });
 
   const reapStaleDesktopExportStreams = async () => {
-    const cutoffMs = Date.now() - 30 * 60 * 1000;
+    const cutoffMs = Date.now() - EXPORT_IDLE_TIMEOUT_MS;
     for (const [sid, entry] of Array.from(activeDesktopExportStreams.entries())) {
-      if (entry.createdAt < cutoffMs) {
+      if (entry.lastActivityAt < cutoffMs) {
         activeDesktopExportStreams.delete(sid);
         await entry.fh.close().catch(() => {});
         await fs.unlink(entry.targetPath).catch(() => {});
@@ -2609,7 +2612,7 @@ async function allocateUniqueDesktopPath(dir: string, fileName: string): Promise
       await fs.mkdir(path.dirname(targetPath), { recursive: true });
       const fh = await fs.open(targetPath, 'w+');
       const streamId = `dexp_${Date.now()}_${crypto.randomBytes(5).toString('hex')}`;
-      activeDesktopExportStreams.set(streamId, { fh, targetPath, createdAt: Date.now() });
+      activeDesktopExportStreams.set(streamId, { fh, targetPath, lastActivityAt: Date.now() });
       res.json({ ok: true, streamId, targetPath, exportsDir: desktopPaths.exportsDir });
     } catch (err) {
       res.status(500).json({
@@ -2627,6 +2630,7 @@ async function allocateUniqueDesktopPath(dir: string, fileName: string): Promise
       res.status(404).json({ ok: false, error: 'Export stream session not found.' });
       return;
     }
+    entry.lastActivityAt = Date.now();
     try {
       const chunks: Buffer[] = [];
       await new Promise<void>((resolve, reject) => {

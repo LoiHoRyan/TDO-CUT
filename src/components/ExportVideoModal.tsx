@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { getCutoutFrameAsync } from '../utils/backgroundCutout';
 import { timeStretchChannelKeepPitch } from '../utils/audioMastering';
-import { toSafeMediaUrl } from '../utils/videoCompat';
+import { isSafeMediaUrl } from '../utils/videoCompat';
 import { renderMotifToCanvas2D } from '../utils/motifRenderer';
 import {
   disposeVfx3dInstancesForSurface,
@@ -2907,14 +2907,30 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
   ).replace(/\s+/g, '_');
 
   const downloadSidecarBlob = (filename: string, content: Blob | string, mimeType: string = 'text/plain;charset=utf-8') => {
-    const blob = content instanceof Blob ? content : new Blob([content], { type: mimeType });
-    const url = toSafeMediaUrl(URL.createObjectURL(blob));
-    if (!url) return;
+    const safeMime = mimeType === 'image/png' ? 'image/png' : 'application/octet-stream';
+    const blob =
+      content instanceof Blob
+        ? new Blob([content], { type: safeMime })
+        : new Blob([new TextEncoder().encode(content)], { type: safeMime });
+    const rawUrl = URL.createObjectURL(blob);
+    let safeBlobUrl: URL | null = null;
+    try {
+      const parsed = new URL(rawUrl);
+      if (parsed.protocol === 'blob:') {
+        safeBlobUrl = parsed;
+      }
+    } catch {
+      safeBlobUrl = null;
+    }
+    if (!safeBlobUrl) {
+      URL.revokeObjectURL(rawUrl);
+      return;
+    }
     const a = document.createElement('a');
-    a.href = url;
+    a.setAttribute('href', safeBlobUrl.href);
     a.download = filename;
     a.click();
-    setTimeout(() => URL.revokeObjectURL(url), 1500);
+    setTimeout(() => URL.revokeObjectURL(rawUrl), 1500);
   };
 
   const handleExportSrtDirect = () => {
@@ -6883,13 +6899,13 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
                   </div>
                 )}
                 <video
-                  src={toSafeMediaUrl(exportedFiles[0].url)}
+                  src={isSafeMediaUrl(exportedFiles[0].url) ? exportedFiles[0].url : undefined}
                   controls
                   playsInline
                   className="w-full max-h-48 rounded-lg bg-black object-contain"
                 />
                 <a
-                  href={toSafeMediaUrl(exportedFiles[0].url) || undefined}
+                  href={isSafeMediaUrl(exportedFiles[0].url) ? exportedFiles[0].url : undefined}
                   download={exportedFiles[0].name}
                   className="w-full py-2.5 bg-[#00CAE0] hover:bg-[#00c4ae] active:scale-[0.98] text-black font-extrabold text-xs rounded-lg flex items-center justify-center gap-1.5 transition"
                 >

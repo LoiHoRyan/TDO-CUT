@@ -11,7 +11,7 @@
 
 import { generateUniqueProjectName, TimelineClip } from './timelineEngine';
 import { isTrackedObjectUrl, registerObjectUrl } from './objectUrlRegistry';
-import { resolveCloudApiUrl, isDesktopAppShell, isLocalDesktopServerOrigin } from '../lib/apiBase';
+import { resolveCloudApiUrl, isDesktopAppShell, isLocalDesktopServerOrigin, shouldRouteCloudApisToVercel } from '../lib/apiBase';
 import {
   computeSafeStorageQuotaMetrics,
   runIdbTransactionSafely,
@@ -609,7 +609,7 @@ async function fetchApiWithTimeout(
     const targetUrl = resolveCloudApiUrl(url);
     const res = await fetch(targetUrl, {
       ...options,
-      credentials: 'include',
+      credentials: shouldRouteCloudApisToVercel() ? 'omit' : 'include',
       headers: mergedHeaders,
       signal: ctrl.signal,
     });

@@ -112,20 +112,165 @@ export function computeMotifFrameMetrics(localTimeSec: number, durationSec: numb
   };
 }
 
+function replaceJavascriptScheme(input: string): string {
+  const lower = input.toLowerCase();
+  const token = 'javascript';
+  let out = '';
+  let pos = 0;
+  while (pos < input.length) {
+    const idx = lower.indexOf(token, pos);
+    if (idx === -1) {
+      out += input.slice(pos);
+      break;
+    }
+    let j = idx + token.length;
+    while (j < input.length && /\s/.test(input[j])) j += 1;
+    if (j < input.length && input[j] === ':') {
+      out += `${input.slice(pos, idx)}blocked:`;
+      pos = j + 1;
+    } else {
+      out += input.slice(pos, idx + token.length);
+      pos = idx + token.length;
+    }
+  }
+  return out;
+}
+
+function stripDisallowedAttributesInTag(tagContent: string): string {
+  let out = '';
+  let i = 0;
+  const len = tagContent.length;
+  // Preserve leading tag name (e.g. "svg" or "/rect")
+  while (i < len && !/\s/.test(tagContent[i])) {
+    out += tagContent[i];
+    i += 1;
+  }
+  while (i < len) {
+    while (i < len && /\s/.test(tagContent[i])) {
+      out += tagContent[i];
+      i += 1;
+    }
+    if (i >= len) break;
+    if (tagContent[i] === '/') {
+      out += '/';
+      i += 1;
+      continue;
+    }
+    const nameStart = i;
+    while (i < len && !/[\s=/>]/.test(tagContent[i])) {
+      i += 1;
+    }
+    const attrName = tagContent.slice(nameStart, i);
+    while (i < len && /\s/.test(tagContent[i])) i += 1;
+    let attrRaw = attrName;
+    if (i < len && tagContent[i] === '=') {
+      i += 1;
+      while (i < len && /\s/.test(tagContent[i])) i += 1;
+      let val = '';
+      const q = tagContent[i];
+      if (q === '"' || q === "'") {
+        const endQ = tagContent.indexOf(q, i + 1);
+        const closePos = endQ === -1 ? len : endQ + 1;
+        val = tagContent.slice(i, closePos);
+        i = closePos;
+      } else {
+        const vStart = i;
+        while (i < len && !/[\s>]/.test(tagContent[i])) i += 1;
+        val = tagContent.slice(vStart, i);
+      }
+      attrRaw = `${attrName}=${val}`;
+    }
+    const lowerName = attrName.toLowerCase();
+    if (/^on[a-z0-9_-]+$/.test(lowerName)) {
+      continue;
+    }
+    out += replaceJavascriptScheme(attrRaw);
+  }
+  return out.trimEnd();
+}
+
+const BLOCKED_CONTAINER_TAGS = new Set(['script', 'foreignobject']);
+const BLOCKED_ALL_TAGS = new Set(['script', 'foreignobject', 'iframe', 'object', 'embed']);
+
 /**
- * Strips script tags, inline event handlers, and javascript: URIs from user/AI Motif templates.
+ * Strips script/iframe/foreignObject tags, inline event handlers, and javascript: URIs from user/AI Motif templates.
  */
 export function sanitizeSvgMarkup(rawSvg: string): string {
   let out = rawSvg;
   let prev: string;
   do {
     prev = out;
-    out = out
-      .replace(/<script\b[^>]*>[\s\S]*?<\/script[^>]*>/gi, '')
-      .replace(/<foreignObject\b[^>]*>[\s\S]*?<\/foreignObject[^>]*>/gi, '')
-      .replace(/<\/?(?:script|foreignObject|iframe|object|embed)\b[^>]*>/gi, '')
-      .replace(/\son[a-z0-9_-]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
-      .replace(/javascript\s*:/gi, 'blocked:');
+    let rebuilt = '';
+    let i = 0;
+    while (i < out.length) {
+      const lt = out.indexOf('<', i);
+      if (lt === -1) {
+        rebuilt += out.slice(i);
+        break;
+      }
+      rebuilt += out.slice(i, lt);
+
+      // Scan closing '>' while respecting quotes and noticing unquoted nested '<'
+      let j = lt + 1;
+      let quoteChar: string | null = null;
+      let nestedLt = -1;
+      let gt = -1;
+      while (j < out.length) {
+        const c = out[j];
+        if (quoteChar) {
+          if (c === quoteChar) quoteChar = null;
+        } else {
+          if (c === '"' || c === "'") {
+            quoteChar = c;
+          } else if (c === '<') {
+            nestedLt = j;
+            break;
+          } else if (c === '>') {
+            gt = j;
+            break;
+          }
+        }
+        j += 1;
+      }
+
+      if (nestedLt !== -1) {
+        rebuilt += out.slice(lt, nestedLt);
+        i = nestedLt;
+        continue;
+      }
+      if (gt === -1) {
+        rebuilt += out.slice(lt);
+        break;
+      }
+
+      const rawTagInner = out.slice(lt + 1, gt);
+      const trimmedInner = rawTagInner.trim();
+      const isClosing = trimmedInner.startsWith('/');
+      const nameSlice = (isClosing ? trimmedInner.slice(1) : trimmedInner).trimStart();
+      let nameEnd = 0;
+      while (nameEnd < nameSlice.length && /[a-zA-Z0-9:_-]/.test(nameSlice[nameEnd])) {
+        nameEnd += 1;
+      }
+      const tagNameLower = nameSlice.slice(0, nameEnd).toLowerCase();
+
+      if (BLOCKED_ALL_TAGS.has(tagNameLower)) {
+        if (!isClosing && BLOCKED_CONTAINER_TAGS.has(tagNameLower)) {
+          const lowerTail = out.toLowerCase();
+          const closeTagStart = lowerTail.indexOf(`</${tagNameLower}`, gt + 1);
+          if (closeTagStart !== -1) {
+            const closeTagEnd = out.indexOf('>', closeTagStart);
+            i = closeTagEnd !== -1 ? closeTagEnd + 1 : out.length;
+            continue;
+          }
+        }
+        i = gt + 1;
+        continue;
+      }
+
+      rebuilt += `<${stripDisallowedAttributesInTag(trimmedInner)}>`;
+      i = gt + 1;
+    }
+    out = replaceJavascriptScheme(rebuilt);
   } while (out !== prev);
   return out.trim();
 }

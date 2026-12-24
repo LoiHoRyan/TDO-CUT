@@ -952,7 +952,7 @@ export async function duplicateProjectInDb(
   const now = new Date().toISOString();
   const idMap = new Map<string, string>();
   const duplicatedClips = source.clips.map((c: any, idx: number) => {
-    const freshId = `clip_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 6)}`;
+    const freshId = `clip_${Date.now()}_${idx}_${randomBytes(4).toString('hex')}`;
     if (c?.id) idMap.set(String(c.id), freshId);
     return { ...c, id: freshId };
   });
@@ -1286,7 +1286,7 @@ export async function logProjectAuditInDb(entry: {
   details?: Record<string, any>;
 }): Promise<void> {
   const p = await ensureDbReady();
-  const id = `audit_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+  const id = `audit_${Date.now()}_${randomBytes(4).toString('hex')}`;
   await p.query(
     `
     INSERT INTO project_audit_logs (
@@ -2325,7 +2325,7 @@ export async function adminResetUserPasswordInDb(
       [hashedPassword, credCheck.rows[0].id]
     );
   } else {
-    const newAcctId = `cred_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+    const newAcctId = `cred_${Date.now().toString(36)}_${randomBytes(6).toString('hex')}`;
     await p.query(
       `INSERT INTO "account" (id, "accountId", "providerId", "userId", password, "createdAt", "updatedAt")
        VALUES ($1, $2, 'credential', $2, $3, NOW(), NOW())`,

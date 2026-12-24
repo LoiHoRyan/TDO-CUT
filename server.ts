@@ -1,4 +1,5 @@
 import express from 'express';
+import { rateLimit } from 'express-rate-limit';
 import http from 'node:http';
 import dotenv from 'dotenv';
 import { spawn, execFileSync } from 'node:child_process';
@@ -197,38 +198,80 @@ function resolveContainedFilePath(baseDir: string, fileName: string): string | n
   return resolvedTarget;
 }
 
-function createExpressRateLimiter(windowMs: number, maxPerWindow: number) {
-  const hits = new Map<string, { count: number; resetAt: number }>();
-  return (req: express.Request, res: express.Response, next: express.NextFunction): void => {
-    const ip = req.ip || req.socket?.remoteAddress || 'local';
-    const isLoopback = ip === '127.0.0.1' || ip === '::1' || ip === '::ffff:127.0.0.1';
-    const limit = isLoopback ? Math.max(maxPerWindow, 2400) : maxPerWindow;
-    const now = Date.now();
-    const cur = hits.get(ip);
-    if (!cur || now > cur.resetAt) {
-      if (hits.size > 5000) hits.clear();
-      hits.set(ip, { count: 1, resetAt: now + windowMs });
-      next();
-      return;
-    }
-    if (cur.count >= limit) {
-      res.status(429).json({ ok: false, error: 'Too many requests, please slow down.' });
-      return;
-    }
-    cur.count += 1;
-    next();
-  };
+const ALLOWED_DESKTOP_EXPORT_EXTS = new Set([
+  '.mp4',
+  '.mov',
+  '.webm',
+  '.mkv',
+  '.gif',
+  '.mp3',
+  '.wav',
+  '.png',
+  '.jpg',
+  '.jpeg',
+  '.srt',
+]);
+
+function isAllowedDesktopPathWithinRoots(targetPath: string, exportsDir: string): boolean {
+  if (!targetPath || targetPath.includes('\0')) return false;
+  const resolvedTarget = path.resolve(targetPath);
+  const exportsPrefix = `${path.resolve(exportsDir)}${path.sep}`;
+  const homePrefix = `${path.resolve(os.homedir())}${path.sep}`;
+  if (resolvedTarget.startsWith(exportsPrefix) || resolvedTarget.startsWith(homePrefix)) {
+    return true;
+  }
+  if (process.platform === 'win32') {
+    const lowerTarget = resolvedTarget.toLowerCase();
+    return (
+      lowerTarget.startsWith(exportsPrefix.toLowerCase()) ||
+      lowerTarget.startsWith(homePrefix.toLowerCase())
+    );
+  }
+  return false;
 }
 
-function isSafeDesktopExportTargetPath(resolvedPath: string): boolean {
-  if (!resolvedPath || resolvedPath.includes('\0')) return false;
-  const normalized = path.resolve(resolvedPath).toLowerCase();
-  const forbiddenPrefixes =
-    process.platform === 'win32'
-      ? ['c:\\windows', 'c:\\program files', 'c:\\program files (x86)', 'c:\\programdata']
-      : ['/etc', '/usr', '/bin', '/sbin', '/boot', '/sys', '/proc'];
-  return !forbiddenPrefixes.some((p) => normalized === p || normalized.startsWith(`${p}${path.sep}`));
+function resolveContainedDesktopExportPath(rawCustomPath: string, exportsDir: string): string | null {
+  const trimmed = String(rawCustomPath || '').trim();
+  if (!trimmed || trimmed.includes('\0')) return null;
+  const exportsRoot = path.resolve(exportsDir);
+  const homeRoot = path.resolve(os.homedir());
+  const resolved = path.resolve(trimmed);
+  const ext = path.extname(resolved).toLowerCase();
+  if (!ALLOWED_DESKTOP_EXPORT_EXTS.has(ext)) return null;
+  const exportsPrefix = `${exportsRoot}${path.sep}`;
+  const homePrefix = `${homeRoot}${path.sep}`;
+  if (resolved.startsWith(exportsPrefix) || resolved.startsWith(homePrefix)) {
+    return resolved;
+  }
+  if (process.platform === 'win32') {
+    const lowerResolved = resolved.toLowerCase();
+    if (lowerResolved.startsWith(exportsPrefix.toLowerCase())) {
+      const rel = resolved.slice(exportsRoot.length).replace(/^[\\/]+/, '');
+      const rebuilt = path.resolve(exportsRoot, rel);
+      if (rebuilt.startsWith(exportsPrefix)) return rebuilt;
+    }
+    if (lowerResolved.startsWith(homePrefix.toLowerCase())) {
+      const rel = resolved.slice(homeRoot.length).replace(/^[\\/]+/, '');
+      const rebuilt = path.resolve(homeRoot, rel);
+      if (rebuilt.startsWith(homePrefix)) return rebuilt;
+    }
+  }
+  return null;
 }
+
+const SAFE_TRANSCODE_INPUT_EXT_LITERALS = new Map<string, string>([
+  ['mp4', '.mp4'],
+  ['mov', '.mov'],
+  ['webm', '.webm'],
+  ['mkv', '.mkv'],
+  ['avi', '.avi'],
+  ['m4v', '.m4v'],
+  ['ts', '.ts'],
+  ['mts', '.mts'],
+  ['flv', '.flv'],
+  ['3gp', '.3gp'],
+  ['wmv', '.wmv'],
+]);
 
 interface ProbedMediaInfo {
   hasAudio: boolean;
@@ -559,8 +602,29 @@ async function startServer() {
     next();
   });
 
-  const apiLimiter = createExpressRateLimiter(60_000, 360);
-  const spaLimiter = createExpressRateLimiter(60_000, 600);
+  const apiLimiter = rateLimit({
+    windowMs: 60_000,
+    limit: (req) => {
+      const ip = req.ip || req.socket?.remoteAddress || '';
+      const isLoopback = ip === '127.0.0.1' || ip === '::1' || ip === '::ffff:127.0.0.1';
+      return isLoopback ? 3000 : 360;
+    },
+    standardHeaders: false,
+    legacyHeaders: false,
+    validate: false,
+    message: { ok: false, error: 'Too many requests, please slow down.' },
+  });
+  const spaLimiter = rateLimit({
+    windowMs: 60_000,
+    limit: (req) => {
+      const ip = req.ip || req.socket?.remoteAddress || '';
+      const isLoopback = ip === '127.0.0.1' || ip === '::1' || ip === '::ffff:127.0.0.1';
+      return isLoopback ? 3000 : 600;
+    },
+    standardHeaders: false,
+    legacyHeaders: false,
+    validate: false,
+  });
   app.use('/api', apiLimiter);
 
   // Mount Better Auth BEFORE express.json() so raw request streams remain intact
@@ -816,11 +880,12 @@ async function startServer() {
     '/api/local/scene-cut',
     express.raw({ type: 'application/octet-stream', limit: '500mb' }),
     async (req: express.Request, res: express.Response) => {
-      const buf = req.body as Buffer;
-      if (!Buffer.isBuffer(buf) || buf.length < 32) {
+      const rawBody: unknown = req.body;
+      if (typeof rawBody === 'string' || Array.isArray(rawBody) || !Buffer.isBuffer(rawBody) || rawBody.byteLength < 32) {
         res.status(400).json({ ok: false, error: 'Binary media payload is required.' });
         return;
       }
+      const buf: Buffer = rawBody;
       const ext = getQueryString(req.query?.ext, 'mp4').replace(/[^a-z0-9]/gi, '') || 'mp4';
       const threshold = Math.max(0.05, Math.min(0.95, getQueryNumber(req.query?.threshold, 0.35)));
       const minSceneLen = Math.max(0.2, Math.min(10, getQueryNumber(req.query?.minSceneLen, 0.8)));
@@ -849,11 +914,12 @@ async function startServer() {
     '/api/local/beat-detect',
     express.raw({ type: 'application/octet-stream', limit: '500mb' }),
     async (req: express.Request, res: express.Response) => {
-      const buf = req.body as Buffer;
-      if (!Buffer.isBuffer(buf) || buf.length < 32) {
+      const rawBody: unknown = req.body;
+      if (typeof rawBody === 'string' || Array.isArray(rawBody) || !Buffer.isBuffer(rawBody) || rawBody.byteLength < 32) {
         res.status(400).json({ ok: false, error: 'Binary audio/video payload is required.' });
         return;
       }
+      const buf: Buffer = rawBody;
       const ext = getQueryString(req.query?.ext, 'mp4').replace(/[^a-z0-9]/gi, '') || 'mp4';
       const sensitivity = Math.max(0.6, Math.min(3.5, getQueryNumber(req.query?.sensitivity, 1.35)));
       const minInterval = Math.max(0.1, Math.min(2.0, getQueryNumber(req.query?.minInterval, 0.28)));
@@ -888,11 +954,12 @@ async function startServer() {
     '/api/local/silence-detect',
     express.raw({ type: 'application/octet-stream', limit: '500mb' }),
     async (req: express.Request, res: express.Response) => {
-      const buf = req.body as Buffer;
-      if (!Buffer.isBuffer(buf) || buf.length < 32) {
+      const rawBody: unknown = req.body;
+      if (typeof rawBody === 'string' || Array.isArray(rawBody) || !Buffer.isBuffer(rawBody) || rawBody.byteLength < 32) {
         res.status(400).json({ ok: false, error: 'Binary audio/video payload is required.' });
         return;
       }
+      const buf: Buffer = rawBody;
       const ext = getQueryString(req.query?.ext, 'mp4').replace(/[^a-z0-9]/gi, '') || 'mp4';
       const noiseDb = Math.max(-80, Math.min(-10, getQueryNumber(req.query?.noiseDb, -34)));
       const minSilenceSec = Math.max(0.1, Math.min(5.0, getQueryNumber(req.query?.minSilenceSec, 0.45)));
@@ -924,11 +991,12 @@ async function startServer() {
     '/api/local/transcribe',
     express.raw({ type: 'application/octet-stream', limit: '500mb' }),
     async (req: express.Request, res: express.Response) => {
-      const buf = req.body as Buffer;
-      if (!Buffer.isBuffer(buf) || buf.length < 32) {
+      const rawBody: unknown = req.body;
+      if (typeof rawBody === 'string' || Array.isArray(rawBody) || !Buffer.isBuffer(rawBody) || rawBody.byteLength < 32) {
         res.status(400).json({ ok: false, error: 'Binary audio payload is required.' });
         return;
       }
+      const buf: Buffer = rawBody;
       const ext = getQueryString(req.query?.ext, 'wav').replace(/[^a-z0-9]/gi, '') || 'wav';
       const model = getQueryString(req.query?.model, 'base').replace(/[^a-z0-9._-]/gi, '') || 'base';
       const language = getQueryString(req.query?.language, 'auto').replace(/[^a-z0-9-]/gi, '') || 'auto';
@@ -1102,11 +1170,13 @@ async function startServer() {
     '/api/export-video',
     express.raw({ type: 'application/octet-stream', limit: '1500mb' }),
     async (req: express.Request, res: express.Response) => {
-      const bodyBuf = req.body as Buffer;
-      if (!Buffer.isBuffer(bodyBuf) || bodyBuf.length < 8) {
+      const rawBody: unknown = req.body;
+      if (typeof rawBody === 'string' || Array.isArray(rawBody) || !Buffer.isBuffer(rawBody) || rawBody.byteLength < 8) {
         res.status(400).json({ error: 'Invalid binary export payload' });
         return;
       }
+      const bodyBuf: Buffer = rawBody;
+      const bodyByteLength = bodyBuf.byteLength;
 
       const isAsyncMode = getQueryFlag(req.query?.async);
       const jobId = crypto.randomBytes(6).toString('hex');
@@ -1154,7 +1224,7 @@ async function startServer() {
 
       try {
         const metaLen = bodyBuf.readUInt32BE(0);
-        if (4 + metaLen > bodyBuf.length) {
+        if (4 + metaLen > bodyByteLength) {
           res.status(400).json({ error: 'Corrupted metadata header length' });
           return;
         }
@@ -1195,7 +1265,7 @@ async function startServer() {
             !Number.isFinite(byteLength) ||
             byteOffset < 0 ||
             byteLength <= 0 ||
-            binaryStartOffset + byteOffset >= bodyBuf.length
+            binaryStartOffset + byteOffset >= bodyByteLength
           ) {
             res.status(400).json({ error: `Invalid media file byte range at index ${i}` });
             await cleanupFiles(allTempFiles);
@@ -1210,7 +1280,7 @@ async function startServer() {
             return;
           }
           const start = binaryStartOffset + byteOffset;
-          const end = Math.min(bodyBuf.length, start + byteLength);
+          const end = Math.min(bodyByteLength, start + byteLength);
           await fs.writeFile(filePath, bodyBuf.subarray(start, end));
           inputTempFiles.push(filePath);
           allTempFiles.push(filePath);
@@ -2128,20 +2198,6 @@ function sanitizeExportBaseName(rawName: string, fallback = 'tdocut_export.mp4')
   return cleaned || fallback;
 }
 
-const ALLOWED_DESKTOP_EXPORT_EXTS = new Set([
-  '.mp4',
-  '.mov',
-  '.webm',
-  '.mkv',
-  '.gif',
-  '.mp3',
-  '.wav',
-  '.png',
-  '.jpg',
-  '.jpeg',
-  '.srt',
-]);
-
 async function allocateUniqueDesktopPath(dir: string, fileName: string): Promise<string> {
   await fs.mkdir(dir, { recursive: true });
   const safe = sanitizeExportBaseName(fileName);
@@ -2165,13 +2221,11 @@ async function allocateUniqueDesktopPath(dir: string, fileName: string): Promise
 
   // Transcode HEVC / 10-bit / non-WebView2-playable clips into cached fast H.264 MP4
   app.post('/api/local/transcode-compat', async (req: express.Request, res: express.Response) => {
-    const extRaw = getQueryString(req.query?.ext, 'mp4')
-      .toLowerCase()
-      .replace(/[^a-z0-9]/g, '');
-    const ext = extRaw || 'mp4';
+    const extKey = getQueryString(req.query?.ext, 'mp4').trim().toLowerCase().replace(/^\.+/, '');
+    const safeExtSuffix = SAFE_TRANSCODE_INPUT_EXT_LITERALS.get(extKey) ?? '.mp4';
     const forceTranscode = getQueryFlag(req.query?.force);
     const tmpId = `${Date.now()}_${crypto.randomBytes(5).toString('hex')}`;
-    const tmpInPath = path.join(os.tmpdir(), `tdocut_compat_in_${tmpId}.${ext}`);
+    const tmpInPath = path.join(os.tmpdir(), `tdocut_compat_in_${tmpId}${safeExtSuffix}`);
     const cacheDir = path.join(desktopPaths.userDataDir, 'TranscodeCache');
     let tmpOutPath: string | null = null;
 
@@ -2537,17 +2591,22 @@ async function allocateUniqueDesktopPath(dir: string, fileName: string): Promise
       const customPathRaw = typeof req.body?.customPath === 'string' ? req.body.customPath.trim() : '';
       let targetPath = '';
       if (customPathRaw) {
-        const resolved = path.resolve(customPathRaw);
-        const ext = path.extname(resolved).toLowerCase();
-        if (!ALLOWED_DESKTOP_EXPORT_EXTS.has(ext) || !isSafeDesktopExportTargetPath(resolved)) {
+        const contained = resolveContainedDesktopExportPath(customPathRaw, desktopPaths.exportsDir);
+        if (!contained || !isAllowedDesktopPathWithinRoots(contained, desktopPaths.exportsDir)) {
           res.status(400).json({ ok: false, error: 'Unsupported or unsafe export file path.' });
           return;
         }
-        await fs.mkdir(path.dirname(resolved), { recursive: true });
-        targetPath = resolved;
+        targetPath = contained;
       } else {
         targetPath = await allocateUniqueDesktopPath(desktopPaths.exportsDir, suggestedName);
       }
+      const allowedExportsPrefix = `${path.resolve(desktopPaths.exportsDir)}${path.sep}`;
+      const allowedHomePrefix = `${path.resolve(os.homedir())}${path.sep}`;
+      if (!targetPath.startsWith(allowedExportsPrefix) && !targetPath.startsWith(allowedHomePrefix)) {
+        res.status(400).json({ ok: false, error: 'Unsupported or unsafe export file path.' });
+        return;
+      }
+      await fs.mkdir(path.dirname(targetPath), { recursive: true });
       const fh = await fs.open(targetPath, 'w+');
       const streamId = `dexp_${Date.now()}_${crypto.randomBytes(5).toString('hex')}`;
       activeDesktopExportStreams.set(streamId, { fh, targetPath, createdAt: Date.now() });
@@ -2621,17 +2680,22 @@ async function allocateUniqueDesktopPath(dir: string, fileName: string): Promise
     try {
       let targetPath = '';
       if (customPathRaw) {
-        const resolved = path.resolve(customPathRaw);
-        const ext = path.extname(resolved).toLowerCase();
-        if (!ALLOWED_DESKTOP_EXPORT_EXTS.has(ext) || !isSafeDesktopExportTargetPath(resolved)) {
+        const contained = resolveContainedDesktopExportPath(customPathRaw, desktopPaths.exportsDir);
+        if (!contained || !isAllowedDesktopPathWithinRoots(contained, desktopPaths.exportsDir)) {
           res.status(400).json({ ok: false, error: 'Unsupported or unsafe export file path.' });
           return;
         }
-        await fs.mkdir(path.dirname(resolved), { recursive: true });
-        targetPath = resolved;
+        targetPath = contained;
       } else {
         targetPath = await allocateUniqueDesktopPath(desktopPaths.exportsDir, fileName);
       }
+      const allowedExportsPrefix = `${path.resolve(desktopPaths.exportsDir)}${path.sep}`;
+      const allowedHomePrefix = `${path.resolve(os.homedir())}${path.sep}`;
+      if (!targetPath.startsWith(allowedExportsPrefix) && !targetPath.startsWith(allowedHomePrefix)) {
+        res.status(400).json({ ok: false, error: 'Unsupported or unsafe export file path.' });
+        return;
+      }
+      await fs.mkdir(path.dirname(targetPath), { recursive: true });
 
       await new Promise<void>((resolve, reject) => {
         const ws = createWriteStream(targetPath);

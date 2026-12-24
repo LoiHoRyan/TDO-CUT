@@ -30,6 +30,7 @@ import {
   isDesktopAppShell,
   resolveCloudApiUrl,
   sendDesktopHostCommand,
+  shouldRouteCloudApisToVercel,
 } from '../lib/apiBase';
 import type { AppLanguage, StudioThemeMode } from '../utils/timelineEngine';
 
@@ -619,7 +620,10 @@ export const AuthScreenModal: React.FC<AuthScreenModalProps> = ({
     const headers: Record<string, string> = {};
     if (token) headers.Authorization = `Bearer ${token}`;
 
-    fetch(resolveCloudApiUrl('/api/auth/account-status'), { credentials: 'include', headers })
+    fetch(resolveCloudApiUrl('/api/auth/account-status'), {
+      credentials: shouldRouteCloudApisToVercel() ? 'omit' : 'include',
+      headers,
+    })
       .then(async (r) => (r.ok ? r.json() : null))
       .then((json) => {
         if (!active || !json?.ok) return;
@@ -1140,7 +1144,7 @@ export const AuthScreenModal: React.FC<AuthScreenModalProps> = ({
       const token = getStoredAuthBearerToken();
       const res = await fetch(resolveCloudApiUrl('/api/auth/set-password'), {
         method: 'POST',
-        credentials: 'include',
+        credentials: shouldRouteCloudApisToVercel() ? 'omit' : 'include',
         headers: {
           'Content-Type': 'application/json',
           ...(token ? { Authorization: `Bearer ${token}` } : {}),

@@ -7,6 +7,16 @@ export type VercelRequest = IncomingMessage & {
   body?: any;
 };
 
+const TRUSTED_CREDENTIAL_CORS_ORIGINS: ReadonlyMap<string, string> = new Map<string, string>([
+  ['https://tdocut.vercel.app', 'https://tdocut.vercel.app'],
+  ['https://tdo-cut.vercel.app', 'https://tdo-cut.vercel.app'],
+  ['http://localhost:3000', 'http://localhost:3000'],
+  ['http://localhost:5173', 'http://localhost:5173'],
+  ['http://127.0.0.1:3000', 'http://127.0.0.1:3000'],
+  ['http://127.0.0.1:5173', 'http://127.0.0.1:5173'],
+  ['app://tdocut', 'app://tdocut'],
+]);
+
 function resolveAllowedCorsOrigin(req: IncomingMessage): { origin: string | null; allowCredentials: boolean } {
   const reqOrigin = typeof req.headers.origin === 'string' ? req.headers.origin.trim() : '';
   if (!reqOrigin) {
@@ -20,22 +30,21 @@ function resolveAllowedCorsOrigin(req: IncomingMessage): { origin: string | null
     return { origin: null, allowCredentials: false };
   }
 
-  const hostLower = reqOriginUrl.hostname.toLowerCase();
-  const protoLower = reqOriginUrl.protocol.toLowerCase();
-  const portSuffix = reqOriginUrl.port && /^\d{1,5}$/.test(reqOriginUrl.port) ? `:${reqOriginUrl.port}` : '';
-
-  if ((protoLower === 'http:' || protoLower === 'https:') && (hostLower === 'localhost' || hostLower === '127.0.0.1')) {
-    const scheme = protoLower === 'https:' ? 'https' : 'http';
-    const canonicalHost = hostLower === '127.0.0.1' ? '127.0.0.1' : 'localhost';
-    return { origin: `${scheme}://${canonicalHost}${portSuffix}`, allowCredentials: true };
+  const normalizedOriginKey = reqOriginUrl.origin.toLowerCase();
+  const staticLiteralOrigin = TRUSTED_CREDENTIAL_CORS_ORIGINS.get(normalizedOriginKey);
+  if (staticLiteralOrigin) {
+    return { origin: staticLiteralOrigin, allowCredentials: true };
   }
 
-  const staticAllowedOrigins = new Map<string, string>([
-    ['https://tdocut.vercel.app', 'https://tdocut.vercel.app'],
-    ['https://tdo-cut.vercel.app', 'https://tdo-cut.vercel.app'],
-    ['app://tdocut', 'app://tdocut'],
-  ]);
+  const hostLower = reqOriginUrl.hostname.toLowerCase();
+  const protoLower = reqOriginUrl.protocol.toLowerCase();
+  if ((protoLower === 'http:' || protoLower === 'https:') && (hostLower === 'localhost' || hostLower === '127.0.0.1')) {
+    // Native Desktop WebView2 runs on an ephemeral loopback port and authenticates via Authorization: Bearer
+    // (credentials: 'omit'), so wildcard ACAO without Allow-Credentials keeps Desktop requests open safely.
+    return { origin: '*', allowCredentials: false };
+  }
 
+  const configuredOriginMap = new Map<string, string>();
   const dynamicEnvCandidates = [
     ...(process.env.ALLOWED_ORIGIN || '').split(','),
     process.env.BETTER_AUTH_URL || '',
@@ -49,15 +58,15 @@ function resolveAllowedCorsOrigin(req: IncomingMessage): { origin: string | null
     if (!clean) continue;
     try {
       const normalized = /^https?:\/\//i.test(clean) ? new URL(clean).origin : new URL(`https://${clean}`).origin;
-      staticAllowedOrigins.set(normalized.toLowerCase(), normalized);
+      configuredOriginMap.set(normalized.toLowerCase(), normalized);
     } catch {
       // Ignore malformed env candidate
     }
   }
 
-  const matched = staticAllowedOrigins.get(reqOriginUrl.origin.toLowerCase());
-  if (matched) {
-    return { origin: matched, allowCredentials: true };
+  const matchedConfigured = configuredOriginMap.get(normalizedOriginKey);
+  if (matchedConfigured) {
+    return { origin: matchedConfigured, allowCredentials: false };
   }
 
   return { origin: null, allowCredentials: false };

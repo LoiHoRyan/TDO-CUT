@@ -117,6 +117,7 @@ export const authClient = createAuthClient({
   basePath: '/api/auth',
   plugins: [emailOTPClient()],
   fetchOptions: {
+    credentials: shouldRouteCloudApisToVercel() ? 'omit' : 'include',
     auth: {
       type: 'Bearer',
       token: () => getStoredAuthBearerToken(),

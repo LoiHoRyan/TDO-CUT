@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import {
   applyApiCors,
   extractRouteId,
@@ -206,7 +207,7 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
         const snapId =
           typeof body.id === 'string' && body.id.trim()
             ? body.id.trim()
-            : `snap_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+            : `snap_${Date.now()}_${randomBytes(4).toString('hex')}`;
         await saveProjectSnapshotInDb({
           id: snapId,
           projectId: id,

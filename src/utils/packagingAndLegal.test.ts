@@ -27,6 +27,7 @@ import {
   TDOCUT_CLOUD_ORIGIN,
 } from '../lib/apiBase';
 import {
+  isSafeMediaUrl,
   isSampledCanvasFrameEmptyOrPitchBlack,
   probeBrowserVideoFile,
   resolvePlayableVideoImport,
@@ -103,19 +104,22 @@ test('Windows Inno Setup script and build script match TDOCUT installer requirem
   const ciYmlSrc = fs.readFileSync(path.join(ROOT, '.github', 'workflows', 'ci.yml'), 'utf8');
   assert.match(ciYmlSrc, /permissions:\s*\r?\n\s*contents:\s*read/);
   assert.doesNotMatch(serverSrc2, /\bexecSync\(/);
-  assert.match(serverSrc2, /createExpressRateLimiter/);
+  assert.match(serverSrc2, /express-rate-limit/);
   assert.match(serverSrc2, /resolveContainedFilePath/);
   const aiProxySrc = fs.readFileSync(path.join(ROOT, 'api', 'ai-proxy.ts'), 'utf8');
   assert.match(aiProxySrc, /ALLOWED_OPENAI_CHAT_BASES/);
   assert.match(aiProxySrc, /resolveAllowlistedAiChatBase/);
 
+  assert.equal(isSafeMediaUrl('blob:https://tdocut.vercel.app/123'), true);
+  assert.equal(isSafeMediaUrl('javascript:alert(1)'), false);
   assert.equal(toSafeMediaUrl('blob:https://tdocut.vercel.app/123'), 'blob:https://tdocut.vercel.app/123');
   assert.equal(toSafeMediaUrl('javascript:alert(1)'), '');
   assert.equal(toSafeMediaUrl('data:text/html,<script>alert(1)</script>'), '');
   assert.equal(toSafeMediaUrl('//evil.example.com/a.mp4'), '');
 
-  const sanitizedSvg = sanitizeSvgMarkup('<svg><scr<script>x</script>ipt><rect /></svg>');
+  const sanitizedSvg = sanitizeSvgMarkup('<svg onclick="alert(1)"><scr<script>x</script>ipt><rect /></svg>');
   assert.equal(sanitizedSvg.toLowerCase().includes('<script'), false);
+  assert.equal(sanitizedSvg.toLowerCase().includes('onclick'), false);
 });
 
 test('desktop host project configures WinExe + WebView2 on Windows and preserves Linux CI Exe', () => {
@@ -277,7 +281,8 @@ test('UI dropdowns, Admin access guard, and backend security regressions stay ha
   assert.match(dbSrc, /metadata\s*\)\?\.mediaCards|mediaCards[\s\S]*seenKeys\.add\(cardKey\)/);
 
   const serverSrc = fs.readFileSync(path.join(ROOT, 'server.ts'), 'utf8');
-  assert.match(serverSrc, /isSafeDesktopExportTargetPath/);
+  assert.match(serverSrc, /resolveContainedDesktopExportPath/);
+  assert.match(serverSrc, /isAllowedDesktopPathWithinRoots/);
   assert.match(serverSrc, /reapStaleDesktopExportStreams/);
   assert.match(serverSrc, /desktopPaths\.isDesktopPersistent\s*\|\|\s*process\.platform\s*===\s*'win32'\s*\?\s*'127\.0\.0\.1'/);
 });

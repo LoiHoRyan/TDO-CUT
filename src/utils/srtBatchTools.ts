@@ -152,7 +152,27 @@ function stripInlineTags(text: string): string {
   let prev: string;
   do {
     prev = out;
-    out = out.replace(/<[^>]+>/g, '').replace(/\{\\[^}]*\}/g, '');
+    let rebuilt = '';
+    let i = 0;
+    while (i < out.length) {
+      const ch = out[i];
+      if (ch === '<') {
+        const closeIdx = out.indexOf('>', i + 1);
+        if (closeIdx > i + 1) {
+          i = closeIdx + 1;
+          continue;
+        }
+      } else if (ch === '{' && out[i + 1] === '\\') {
+        const closeBrace = out.indexOf('}', i + 2);
+        if (closeBrace > i + 1) {
+          i = closeBrace + 1;
+          continue;
+        }
+      }
+      rebuilt += ch;
+      i += 1;
+    }
+    out = rebuilt;
   } while (out !== prev);
   return out;
 }

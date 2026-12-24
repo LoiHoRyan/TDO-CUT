@@ -231,16 +231,42 @@ export async function runCsharpHostCli(
   return { stdout: res.stdout, stderr: res.stderr, mode: inv.mode };
 }
 
+const SAFE_TEMP_MEDIA_SUFFIXES = new Map<string, string>([
+  ['mp4', '.mp4'],
+  ['mov', '.mov'],
+  ['webm', '.webm'],
+  ['mkv', '.mkv'],
+  ['avi', '.avi'],
+  ['m4v', '.m4v'],
+  ['ts', '.ts'],
+  ['mts', '.mts'],
+  ['flv', '.flv'],
+  ['3gp', '.3gp'],
+  ['mp3', '.mp3'],
+  ['wav', '.wav'],
+  ['m4a', '.m4a'],
+  ['aac', '.aac'],
+  ['flac', '.flac'],
+  ['ogg', '.ogg'],
+  ['opus', '.opus'],
+  ['json', '.json'],
+  ['png', '.png'],
+  ['jpg', '.jpg'],
+  ['jpeg', '.jpeg'],
+  ['webp', '.webp'],
+  ['srt', '.srt'],
+]);
+
 export async function withTempBinaryFile<T>(
   buf: Buffer,
   ext: string,
   fn: (tempFilePath: string) => Promise<T>
 ): Promise<T> {
-  const cleanExt = ext.replace(/[^a-z0-9.]/gi, '') || '.bin';
-  const suffix = cleanExt.startsWith('.') ? cleanExt : `.${cleanExt}`;
+  const extKey = typeof ext === 'string' ? ext.trim().toLowerCase().replace(/^\.+/, '') : '';
+  const suffix = SAFE_TEMP_MEDIA_SUFFIXES.get(extKey) ?? '.bin';
   const tmpFile = path.join(
     os.tmpdir(),
-    `tdocut_local_${Date.now()}_${crypto.randomBytes(4).toString('hex')}${suffix}`
+    `tdocut_local_${Date.now()}_${crypto.randomBytes(6).toString('hex')}${suffix}`
   );
   await fs.writeFile(tmpFile, buf);
   try {

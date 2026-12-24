@@ -97,6 +97,10 @@ test('Windows Inno Setup script and build script match TDOCUT installer requirem
   const exportModalSrc = fs.readFileSync(path.join(ROOT, 'src', 'components', 'ExportVideoModal.tsx'), 'utf8');
   const cancelRenderMatches = exportModalSrc.match(/onClick=\{handleCancelExport\}/g) || [];
   assert.equal(cancelRenderMatches.length, 2, 'ExportVideoModal should not have duplicate Cancel buttons in progress row + footer');
+
+  const ciYmlSrc = fs.readFileSync(path.join(ROOT, '.github', 'workflows', 'ci.yml'), 'utf8');
+  assert.match(ciYmlSrc, /permissions:\s*\r?\n\s*contents:\s*read/);
+  assert.doesNotMatch(serverSrc2, /\bexecSync\(/);
 });
 
 test('desktop host project configures WinExe + WebView2 on Windows and preserves Linux CI Exe', () => {

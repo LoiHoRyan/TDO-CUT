@@ -249,6 +249,29 @@ let pool: PoolInstance | null = null;
 let poolConnKey = '';
 let schemaInitPromise: Promise<boolean> | null = null;
 
+function isHostOrSubdomain(hostname: string, domain: string): boolean {
+  const h = hostname.trim().toLowerCase();
+  const d = domain.trim().toLowerCase();
+  return h === d || h.endsWith(`.${d}`);
+}
+
+function parsePostgresConnectionHost(connectionString: string): {
+  host: string;
+  port: string;
+  sslMode: string;
+} {
+  try {
+    const parsed = new URL(connectionString);
+    return {
+      host: parsed.hostname.toLowerCase(),
+      port: parsed.port || '',
+      sslMode: (parsed.searchParams.get('sslmode') || '').toLowerCase(),
+    };
+  } catch {
+    return { host: '', port: '', sslMode: '' };
+  }
+}
+
 /**
  * Resolve database connection string from standard Vercel/Neon/Postgres env vars.
  */
@@ -278,12 +301,14 @@ export function resolveDatabaseConnectionInfo(): {
 
   if (candidates.length > 0) {
     const conn = candidates[0].trim();
-    const lower = conn.toLowerCase();
-    const provider: PostgresStatus['provider'] = lower.includes('neon.tech')
+    const { host, port } = parsePostgresConnectionHost(conn);
+    const provider: PostgresStatus['provider'] = isHostOrSubdomain(host, 'neon.tech')
       ? 'neon'
-      : lower.includes('supabase')
+      : isHostOrSubdomain(host, 'supabase.co') || isHostOrSubdomain(host, 'supabase.com')
       ? 'supabase'
-      : lower.includes('postgres:5432') || lower.includes('localhost') || lower.includes('127.0.0.1')
+      : (host === 'postgres' && (!port || port === '5432')) ||
+        host === 'localhost' ||
+        host === '127.0.0.1'
       ? 'docker-postgres'
       : 'custom-postgres';
     return { connectionString: conn, configured: true, provider };
@@ -298,7 +323,7 @@ export function resolveDatabaseConnectionInfo(): {
     return {
       connectionString: `postgresql://${user}${pass}@${host}:${port}/${db}`,
       configured: true,
-      provider: host.includes('neon.tech') ? 'neon' : 'custom-postgres',
+      provider: isHostOrSubdomain(host, 'neon.tech') ? 'neon' : 'custom-postgres',
     };
   }
 
@@ -319,14 +344,16 @@ export function getPostgresPool(): PoolInstance {
   }
   if (pool && poolConnKey === connectionString) return pool;
 
+  const { host, sslMode } = parsePostgresConnectionHost(connectionString);
   const isServerless = Boolean(process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME);
   const needsSsl =
     process.env.PGSSL === 'true' ||
-    connectionString.includes('sslmode=require') ||
-    connectionString.includes('sslmode=verify-full') ||
-    connectionString.includes('neon.tech') ||
-    connectionString.includes('supabase.com') ||
-    connectionString.includes('rds.amazonaws.com');
+    sslMode === 'require' ||
+    sslMode === 'verify-full' ||
+    isHostOrSubdomain(host, 'neon.tech') ||
+    isHostOrSubdomain(host, 'supabase.com') ||
+    isHostOrSubdomain(host, 'supabase.co') ||
+    isHostOrSubdomain(host, 'rds.amazonaws.com');
 
   const config: PoolConfig = {
     connectionString,

@@ -1,7 +1,7 @@
 import express from 'express';
 import http from 'node:http';
 import dotenv from 'dotenv';
-import { spawn, execSync } from 'node:child_process';
+import { spawn, execFileSync } from 'node:child_process';
 import fs from 'node:fs/promises';
 import fsSync, { createReadStream, createWriteStream } from 'node:fs';
 import path from 'node:path';
@@ -363,9 +363,11 @@ function parseFfmpegTimeSec(stderrChunk: string): number | null {
 
 function tryFreePort(port: number): boolean {
   let freed = false;
+  const safePort = Math.trunc(Number(port));
+  if (!Number.isFinite(safePort) || safePort <= 0 || safePort > 65535) return false;
   try {
     if (process.platform === 'win32') {
-      const output = execSync(`netstat -ano | findstr :${port}`, {
+      const output = execFileSync('netstat', ['-ano'], {
         stdio: ['pipe', 'pipe', 'ignore'],
       }).toString();
       const lines = output.trim().split('\n');
@@ -373,18 +375,18 @@ function tryFreePort(port: number): boolean {
         const parts = line.trim().split(/\s+/);
         const localAddr = parts[1] || '';
         const state = parts[3];
-        const pid = parts[parts.length - 1];
-        const portRegex = new RegExp(`:${port}$`);
+        const pid = parts[parts.length - 1] || '';
+        const portRegex = new RegExp(`:${safePort}$`);
         if (
           portRegex.test(localAddr) &&
           state === 'LISTENING' &&
-          pid &&
+          /^\d+$/.test(pid) &&
           pid !== String(process.pid) &&
           pid !== '0'
         ) {
-          console.log(`[Server] Freeing port ${port} by terminating stale process PID ${pid}...`);
+          console.log(`[Server] Freeing port ${safePort} by terminating stale process PID ${pid}...`);
           try {
-            execSync(`taskkill /F /PID ${pid}`, { stdio: 'ignore' });
+            execFileSync('taskkill', ['/F', '/PID', pid], { stdio: 'ignore' });
             freed = true;
           } catch {
             // Process may already have terminated
@@ -393,13 +395,14 @@ function tryFreePort(port: number): boolean {
       }
     } else {
       try {
-        const pids = execSync(`lsof -ti:${port}`, { stdio: ['pipe', 'pipe', 'ignore'] })
+        const pids = execFileSync('lsof', [`-ti:${safePort}`], { stdio: ['pipe', 'pipe', 'ignore'] })
           .toString()
           .trim();
         if (pids) {
           for (const pid of pids.split('\n')) {
-            if (pid && pid !== String(process.pid)) {
-              execSync(`kill -9 ${pid}`, { stdio: 'ignore' });
+            const cleanPid = pid.trim();
+            if (/^\d+$/.test(cleanPid) && cleanPid !== String(process.pid)) {
+              execFileSync('kill', ['-9', cleanPid], { stdio: 'ignore' });
               freed = true;
             }
           }
@@ -413,13 +416,9 @@ function tryFreePort(port: number): boolean {
   }
   if (freed) {
     try {
-      if (process.platform === 'win32') {
-        execSync('ping 127.0.0.1 -n 1 -w 250 >nul', { stdio: 'ignore' });
-      } else {
-        execSync('sleep 0.25', { stdio: 'ignore' });
-      }
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 250);
     } catch {
-      // Ignore sleep error
+      // Ignore wait error
     }
   }
   return freed;

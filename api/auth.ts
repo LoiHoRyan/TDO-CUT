@@ -25,10 +25,11 @@ function resolveRequestOrigin(req: VercelRequest): string | undefined {
   const protoHeader = req.headers['x-forwarded-proto'];
   const rawProto = Array.isArray(protoHeader) ? protoHeader[0] : String(protoHeader || '');
   const cleanProto = rawProto.split(',')[0].trim().toLowerCase();
+  const hostnameOnly = hostStr.split(':')[0].toLowerCase();
   const proto =
     cleanProto === 'http' || cleanProto === 'https'
       ? cleanProto
-      : hostStr.includes('localhost') || hostStr.startsWith('127.0.0.1')
+      : hostnameOnly === 'localhost' || hostnameOnly === '127.0.0.1'
       ? 'http'
       : 'https';
   return `${proto}://${hostStr}`;

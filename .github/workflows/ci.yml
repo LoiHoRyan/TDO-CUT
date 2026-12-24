@@ -6,6 +6,9 @@ on:
   pull_request:
     branches: [main]
 
+permissions:
+  contents: read
+
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
 
@@ -13,6 +16,8 @@ jobs:
   web-and-deploy:
     name: Web, Tests, Build & Deploy Guards
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v4
 
@@ -42,6 +47,8 @@ jobs:
   python-engine:
     name: Python FFmpeg & Audio/Subtitle Engine
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v4
 
@@ -63,6 +70,8 @@ jobs:
   native-csharp:
     name: Native C# Host Bridge
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v4
 
@@ -82,6 +91,8 @@ jobs:
   native-cpp:
     name: Native C++20 Core Engine
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v4
 

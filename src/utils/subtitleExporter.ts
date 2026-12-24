@@ -341,6 +341,16 @@ function resolveEndTime(cue: SubtitleCue): number {
   return Math.max(cue.startTime + 0.01, cue.startTime + dur);
 }
 
+function stripHtmlTagsSafely(input: string): string {
+  let out = input;
+  let prev: string;
+  do {
+    prev = out;
+    out = out.replace(/<\/?[^>]+>/g, '');
+  } while (out !== prev);
+  return out;
+}
+
 export function serializeSubtitlesToSrt(
   items: readonly SubtitleInputItem[],
   options: SrtSerializeOptions = {}
@@ -355,7 +365,7 @@ export function serializeSubtitlesToSrt(
   for (const cue of cues) {
     let body = resolveCueText(cue, mode, separator);
     if (options.stripFormattingTags) {
-      body = body.replace(/<\/?[^>]+>/g, '');
+      body = stripHtmlTagsSafely(body);
     }
     if (!body) continue;
 
@@ -436,6 +446,7 @@ function formatAssStyleLine(style: Required<AssStyleConfig>): string {
 
 function escapeAssText(text: string): string {
   return normalizeLineBreaks(text)
+    .replace(/\\/g, '\\\\')
     .replace(/\{/g, '\\{')
     .replace(/\}/g, '\\}')
     .replace(/\n/g, '\\N');
@@ -565,7 +576,7 @@ function formatTranscriptTimestamp(seconds: number): string {
 }
 
 function collapseTranscriptWhitespace(text: string): string {
-  return text.replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim();
+  return stripHtmlTagsSafely(text).replace(/\s+/g, ' ').trim();
 }
 
 export function serializeBilingualTranscript(

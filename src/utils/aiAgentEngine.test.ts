@@ -185,13 +185,20 @@ test('generateAiImage translates Vietnamese prompts, calls Imagen/Gemini/OpenAI 
     try {
       globalThis.fetch = (async (input: RequestInfo | URL) => {
         const url = String(input);
-        if (url === '/api/ai-proxy' || url.includes('generativelanguage.googleapis.com')) {
+        const hostname = (() => {
+          try {
+            return new URL(url, 'http://localhost').hostname.toLowerCase();
+          } catch {
+            return '';
+          }
+        })();
+        if (url === '/api/ai-proxy' || hostname === 'generativelanguage.googleapis.com') {
           return new Response(
             JSON.stringify({ error: { message: 'Quota exceeded: limit: 0 on free tier, set up billing.' } }),
             { status: 429, headers: { 'Content-Type': 'application/json' } }
           );
         }
-        if (url.includes('image.pollinations.ai')) {
+        if (hostname === 'image.pollinations.ai') {
           return new Response(new Uint8Array([137, 80, 78, 71]), {
             status: 200,
             headers: { 'Content-Type': 'image/png' },

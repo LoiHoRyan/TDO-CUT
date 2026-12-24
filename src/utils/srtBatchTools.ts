@@ -148,7 +148,13 @@ function normalizeNewlines(value: string): string {
 }
 
 function stripInlineTags(text: string): string {
-  return text.replace(/<[^>]+>/g, '').replace(/\{\\[^}]*\}/g, '');
+  let out = text;
+  let prev: string;
+  do {
+    prev = out;
+    out = out.replace(/<[^>]+>/g, '').replace(/\{\\[^}]*\}/g, '');
+  } while (out !== prev);
+  return out;
 }
 
 function pad2(n: number): string {

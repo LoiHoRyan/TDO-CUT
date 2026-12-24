@@ -1,5 +1,18 @@
 import { isDesktopAppShell, isLocalDesktopServerOrigin } from '../lib/apiBase';
 
+const SAFE_MEDIA_URL_SCHEME_RE = /^(?:blob:|data:(?:image|video|audio)\/|https?:\/\/|\/(?!\/))/i;
+
+/**
+ * Validates that a media or download URL uses a safe media/navigation scheme
+ * (`blob:`, `data:image|video|audio`, `http(s):`, or local `/path`), blocking
+ * `javascript:`, `vbscript:`, `data:text/html`, or protocol-relative strings.
+ */
+export function toSafeMediaUrl(rawUrl?: string | null): string {
+  const trimmed = String(rawUrl || '').trim();
+  if (!trimmed || !SAFE_MEDIA_URL_SCHEME_RE.test(trimmed)) return '';
+  return trimmed;
+}
+
 export interface ProbedBrowserVideoMeta {
   duration: number;
   thumb?: string;
@@ -61,11 +74,23 @@ export async function probeBrowserVideoFile(
       });
     }, timeoutMs);
 
+    const safeUrl = toSafeMediaUrl(objectUrl);
+    if (!safeUrl) {
+      safeResolve({
+        duration: detectedDuration,
+        width: 0,
+        height: 0,
+        needsCompatTranscode: true,
+        decodeFailed: true,
+      });
+      return;
+    }
+
     const vid = document.createElement('video');
     vid.preload = 'auto';
     vid.muted = true;
     vid.playsInline = true;
-    vid.src = objectUrl;
+    vid.src = safeUrl;
 
     vid.onloadedmetadata = () => {
       if (Number.isFinite(vid.duration) && vid.duration > 0) {

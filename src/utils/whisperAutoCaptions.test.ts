@@ -720,8 +720,15 @@ test('transcribeAudioSmart & translateSubtitlesBatch cascade Gemini models on 40
   const translateUrls: string[] = [];
   globalThis.fetch = (async (input: any) => {
     const url = String(input);
+    const hostname = (() => {
+      try {
+        return new URL(url, 'http://localhost').hostname.toLowerCase();
+      } catch {
+        return '';
+      }
+    })();
     translateUrls.push(url);
-    if (url.includes('generativelanguage.googleapis.com')) {
+    if (hostname === 'generativelanguage.googleapis.com') {
       return new Response(JSON.stringify({ error: { message: 'Model not found' } }), { status: 404 });
     }
     if (url === '/api/ai-proxy') {
@@ -1300,13 +1307,17 @@ test('transcribeAudioSmart harmonizes bilingual pronouns sequentially across mul
   let harmonizeBatchCallPrompt = '';
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
-    if (url.includes('/api/transcribe') && (!init?.method || init.method === 'GET')) {
+    const parsedUrl = new URL(url, 'http://localhost');
+    if (parsedUrl.pathname.startsWith('/api/transcribe') && (!init?.method || init.method === 'GET')) {
       return new Response(JSON.stringify({ ok: false }), { status: 404 });
     }
-    if (url.includes('/api/transcribe') && init?.method === 'POST') {
+    if (parsedUrl.pathname.startsWith('/api/transcribe') && init?.method === 'POST') {
       return new Response(JSON.stringify({ ok: false }), { status: 404 });
     }
-    if (url.includes('generativelanguage.googleapis.com') && url.includes(':generateContent')) {
+    if (
+      parsedUrl.hostname.toLowerCase() === 'generativelanguage.googleapis.com' &&
+      parsedUrl.pathname.includes(':generateContent')
+    ) {
       const parsedBody = JSON.parse(String(init?.body || '{}'));
       const parts = parsedBody?.contents?.[0]?.parts || [];
       const hasInlineAudio = parts.some((p: any) => Boolean(p.inlineData));

@@ -70,7 +70,9 @@ async function handleAdminSubRequest(
     return;
   }
 
-  const cleanAction = adminPath.replace(/^\/+/, '').replace(/\/+$/, '');
+  let cleanAction = adminPath;
+  while (cleanAction.startsWith('/')) cleanAction = cleanAction.slice(1);
+  while (cleanAction.endsWith('/')) cleanAction = cleanAction.slice(0, -1);
   const access = await resolveAdminAccessForSession(session.user.id, session.user.email);
 
   if (cleanAction === 'my-access' && req.method === 'GET') {

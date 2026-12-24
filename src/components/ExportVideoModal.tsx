@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { getCutoutFrameAsync } from '../utils/backgroundCutout';
 import { timeStretchChannelKeepPitch } from '../utils/audioMastering';
+import { toSafeMediaUrl } from '../utils/videoCompat';
 import { renderMotifToCanvas2D } from '../utils/motifRenderer';
 import {
   disposeVfx3dInstancesForSurface,
@@ -2907,7 +2908,8 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
 
   const downloadSidecarBlob = (filename: string, content: Blob | string, mimeType: string = 'text/plain;charset=utf-8') => {
     const blob = content instanceof Blob ? content : new Blob([content], { type: mimeType });
-    const url = URL.createObjectURL(blob);
+    const url = toSafeMediaUrl(URL.createObjectURL(blob));
+    if (!url) return;
     const a = document.createElement('a');
     a.href = url;
     a.download = filename;
@@ -6881,13 +6883,13 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
                   </div>
                 )}
                 <video
-                  src={exportedFiles[0].url}
+                  src={toSafeMediaUrl(exportedFiles[0].url)}
                   controls
                   playsInline
                   className="w-full max-h-48 rounded-lg bg-black object-contain"
                 />
                 <a
-                  href={exportedFiles[0].url}
+                  href={toSafeMediaUrl(exportedFiles[0].url) || undefined}
                   download={exportedFiles[0].name}
                   className="w-full py-2.5 bg-[#00CAE0] hover:bg-[#00c4ae] active:scale-[0.98] text-black font-extrabold text-xs rounded-lg flex items-center justify-center gap-1.5 transition"
                 >

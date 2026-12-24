@@ -3952,11 +3952,13 @@ export function parseSrtOrVttToTextClips(rawText: string): TimelineClip[] {
     const startSec = parseVttTimestampSec(startRaw);
     const endSec = parseVttTimestampSec(endRaw);
     const duration = Math.max(0.25, Number((endSec - startSec).toFixed(3)));
-    const body = lines
-      .slice(arrowIdx + 1)
-      .join('\n')
-      .replace(/<\/?[^>]+>/g, '')
-      .trim();
+    let rawBody = lines.slice(arrowIdx + 1).join('\n');
+    let prevBody: string;
+    do {
+      prevBody = rawBody;
+      rawBody = rawBody.replace(/<\/?[^>]+>/g, '');
+    } while (rawBody !== prevBody);
+    const body = rawBody.trim();
     if (!body) return;
 
     out.push(

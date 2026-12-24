@@ -116,12 +116,18 @@ export function computeMotifFrameMetrics(localTimeSec: number, durationSec: numb
  * Strips script tags, inline event handlers, and javascript: URIs from user/AI Motif templates.
  */
 export function sanitizeSvgMarkup(rawSvg: string): string {
-  return rawSvg
-    .replace(/<script[\s\S]*?>[\s\S]*?<\/script>/gi, '')
-    .replace(/<foreignObject[\s\S]*?>[\s\S]*?<\/foreignObject>/gi, '')
-    .replace(/\son[a-z]+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, '')
-    .replace(/javascript\s*:/gi, 'blocked:')
-    .trim();
+  let out = rawSvg;
+  let prev: string;
+  do {
+    prev = out;
+    out = out
+      .replace(/<script\b[^>]*>[\s\S]*?<\/script[^>]*>/gi, '')
+      .replace(/<foreignObject\b[^>]*>[\s\S]*?<\/foreignObject[^>]*>/gi, '')
+      .replace(/<\/?(?:script|foreignObject|iframe|object|embed)\b[^>]*>/gi, '')
+      .replace(/\son[a-z0-9_-]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+      .replace(/javascript\s*:/gi, 'blocked:');
+  } while (out !== prev);
+  return out.trim();
 }
 
 /**

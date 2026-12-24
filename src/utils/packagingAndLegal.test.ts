@@ -30,7 +30,9 @@ import {
   isSampledCanvasFrameEmptyOrPitchBlack,
   probeBrowserVideoFile,
   resolvePlayableVideoImport,
+  toSafeMediaUrl,
 } from './videoCompat';
+import { sanitizeSvgMarkup } from './motifRenderer';
 
 const ROOT = process.cwd();
 
@@ -106,6 +108,14 @@ test('Windows Inno Setup script and build script match TDOCUT installer requirem
   const aiProxySrc = fs.readFileSync(path.join(ROOT, 'api', 'ai-proxy.ts'), 'utf8');
   assert.match(aiProxySrc, /ALLOWED_OPENAI_CHAT_BASES/);
   assert.match(aiProxySrc, /resolveAllowlistedAiChatBase/);
+
+  assert.equal(toSafeMediaUrl('blob:https://tdocut.vercel.app/123'), 'blob:https://tdocut.vercel.app/123');
+  assert.equal(toSafeMediaUrl('javascript:alert(1)'), '');
+  assert.equal(toSafeMediaUrl('data:text/html,<script>alert(1)</script>'), '');
+  assert.equal(toSafeMediaUrl('//evil.example.com/a.mp4'), '');
+
+  const sanitizedSvg = sanitizeSvgMarkup('<svg><scr<script>x</script>ipt><rect /></svg>');
+  assert.equal(sanitizedSvg.toLowerCase().includes('<script'), false);
 });
 
 test('desktop host project configures WinExe + WebView2 on Windows and preserves Linux CI Exe', () => {

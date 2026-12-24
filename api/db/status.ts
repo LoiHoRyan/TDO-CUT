@@ -291,7 +291,8 @@ async function handleAdminSubRequest(
       return;
     }
     const urlObj = new URL(req.url || '/', 'http://localhost');
-    let targetUserId = String(req.query?.targetUserId ?? urlObj.searchParams.get('targetUserId') ?? '').trim();
+    const qTargetUserId = typeof req.query?.targetUserId === 'string' ? req.query.targetUserId : '';
+    let targetUserId = (qTargetUserId || urlObj.searchParams.get('targetUserId') || '').trim();
     if (!targetUserId && req.method === 'POST') {
       const body = await readJsonBody<{ targetUserId?: string }>(req, 32 * 1024, res);
       if (res.writableEnded) return;
@@ -449,7 +450,8 @@ async function handleAdminSubRequest(
       return;
     }
     const urlObj = new URL(req.url || '/', 'http://localhost');
-    let projectId = String(req.query?.projectId ?? urlObj.searchParams.get('projectId') ?? '').trim();
+    const qProjId = typeof req.query?.projectId === 'string' ? req.query.projectId : '';
+    let projectId = (qProjId || urlObj.searchParams.get('projectId') || '').trim();
     if (!projectId && req.method === 'POST') {
       const body = await readJsonBody<{ projectId?: string }>(req, 64 * 1024, res);
       if (res.writableEnded) return;
@@ -509,7 +511,8 @@ async function handleAdminSubRequest(
       return;
     }
     const urlObj = new URL(req.url || '/', 'http://localhost');
-    let userId = String(req.query?.userId ?? urlObj.searchParams.get('userId') ?? '').trim();
+    const qUserId = typeof req.query?.userId === 'string' ? req.query.userId : '';
+    let userId = (qUserId || urlObj.searchParams.get('userId') || '').trim();
     if (!userId && req.method === 'POST') {
       const body = await readJsonBody<{ userId?: string }>(req, 64 * 1024, res);
       if (res.writableEnded) return;
@@ -631,10 +634,12 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
         return;
       }
       const urlObj = new URL(req.url || '/', 'http://localhost');
-      const wsId = String(req.query?.workspaceId ?? urlObj.searchParams.get('workspaceId') ?? '').trim();
+      const qWsId = typeof req.query?.workspaceId === 'string' ? req.query.workspaceId : '';
+      const wsId = (qWsId || urlObj.searchParams.get('workspaceId') || '').trim();
+      const qPurge = typeof req.query?.purgeProjects === 'string' ? req.query.purgeProjects : '';
       const purgeProjects =
-        req.query?.purgeProjects === '1' ||
-        req.query?.purgeProjects === 'true' ||
+        qPurge === '1' ||
+        qPurge === 'true' ||
         urlObj.searchParams.get('purgeProjects') === '1';
       if (!wsId) {
         sendJson(res, 400, { ok: false, error: 'Missing workspaceId' });
@@ -655,9 +660,10 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
 
   try {
     const urlObj = new URL(req.url || '/', 'http://localhost');
+    const qOverview = typeof req.query?.overview === 'string' ? req.query.overview : '';
     const wantsOverview =
-      req.query?.overview === '1' ||
-      req.query?.overview === 'true' ||
+      qOverview === '1' ||
+      qOverview === 'true' ||
       urlObj.searchParams.get('overview') === '1' ||
       urlObj.searchParams.get('overview') === 'true';
 

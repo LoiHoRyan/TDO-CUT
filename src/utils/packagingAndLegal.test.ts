@@ -101,6 +101,11 @@ test('Windows Inno Setup script and build script match TDOCUT installer requirem
   const ciYmlSrc = fs.readFileSync(path.join(ROOT, '.github', 'workflows', 'ci.yml'), 'utf8');
   assert.match(ciYmlSrc, /permissions:\s*\r?\n\s*contents:\s*read/);
   assert.doesNotMatch(serverSrc2, /\bexecSync\(/);
+  assert.match(serverSrc2, /createExpressRateLimiter/);
+  assert.match(serverSrc2, /resolveContainedFilePath/);
+  const aiProxySrc = fs.readFileSync(path.join(ROOT, 'api', 'ai-proxy.ts'), 'utf8');
+  assert.match(aiProxySrc, /ALLOWED_OPENAI_CHAT_BASES/);
+  assert.match(aiProxySrc, /resolveAllowlistedAiChatBase/);
 });
 
 test('desktop host project configures WinExe + WebView2 on Windows and preserves Linux CI Exe', () => {

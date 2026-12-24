@@ -35,9 +35,10 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
       const authUserId = authSession.user.id;
       const urlObj = new URL(req.url || '/', 'http://localhost');
       const headerWs = req.headers?.['x-tdocut-workspace'];
+      const rawAll = typeof req.query?.all === 'string' ? req.query.all : '';
       const includeAll =
-        req.query?.all === '1' ||
-        req.query?.all === 'true' ||
+        rawAll === '1' ||
+        rawAll === 'true' ||
         urlObj.searchParams.get('all') === '1' ||
         urlObj.searchParams.get('all') === 'true';
       const access = await resolveAdminAccessForSession(authUserId, authSession.user.email).catch(() => null);
@@ -46,8 +47,9 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
         sendJson(res, 403, { ok: false, error: 'Forbidden: Admin access restricted' });
         return;
       }
+      const qWs = typeof req.query?.workspaceId === 'string' ? req.query.workspaceId : undefined;
       const rawWs =
-        req.query?.workspaceId ??
+        qWs ??
         urlObj.searchParams.get('workspaceId') ??
         (Array.isArray(headerWs) ? headerWs[0] : headerWs);
       const requestedWs = typeof rawWs === 'string' ? rawWs.trim() : '';

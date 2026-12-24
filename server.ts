@@ -173,6 +173,53 @@ function resolveMediaBinary(binName: 'ffmpeg' | 'ffprobe'): string {
   return binName;
 }
 
+function getQueryString(value: unknown, fallback = ''): string {
+  return typeof value === 'string' ? value : fallback;
+}
+
+function getQueryFlag(value: unknown): boolean {
+  return typeof value === 'string' && (value === '1' || value === 'true');
+}
+
+function getQueryNumber(value: unknown, fallback: number): number {
+  if (typeof value !== 'string' && typeof value !== 'number') return fallback;
+  const n = Number(value);
+  return Number.isFinite(n) ? n : fallback;
+}
+
+function resolveContainedFilePath(baseDir: string, fileName: string): string | null {
+  if (!fileName || fileName.includes('\0')) return null;
+  const cleanName = path.basename(fileName);
+  if (!cleanName || cleanName === '.' || cleanName === '..') return null;
+  const resolvedBase = path.resolve(baseDir);
+  const resolvedTarget = path.resolve(resolvedBase, cleanName);
+  if (!resolvedTarget.startsWith(`${resolvedBase}${path.sep}`)) return null;
+  return resolvedTarget;
+}
+
+function createExpressRateLimiter(windowMs: number, maxPerWindow: number) {
+  const hits = new Map<string, { count: number; resetAt: number }>();
+  return (req: express.Request, res: express.Response, next: express.NextFunction): void => {
+    const ip = req.ip || req.socket?.remoteAddress || 'local';
+    const isLoopback = ip === '127.0.0.1' || ip === '::1' || ip === '::ffff:127.0.0.1';
+    const limit = isLoopback ? Math.max(maxPerWindow, 2400) : maxPerWindow;
+    const now = Date.now();
+    const cur = hits.get(ip);
+    if (!cur || now > cur.resetAt) {
+      if (hits.size > 5000) hits.clear();
+      hits.set(ip, { count: 1, resetAt: now + windowMs });
+      next();
+      return;
+    }
+    if (cur.count >= limit) {
+      res.status(429).json({ ok: false, error: 'Too many requests, please slow down.' });
+      return;
+    }
+    cur.count += 1;
+    next();
+  };
+}
+
 function isSafeDesktopExportTargetPath(resolvedPath: string): boolean {
   if (!resolvedPath || resolvedPath.includes('\0')) return false;
   const normalized = path.resolve(resolvedPath).toLowerCase();
@@ -512,6 +559,10 @@ async function startServer() {
     next();
   });
 
+  const apiLimiter = createExpressRateLimiter(60_000, 360);
+  const spaLimiter = createExpressRateLimiter(60_000, 600);
+  app.use('/api', apiLimiter);
+
   // Mount Better Auth BEFORE express.json() so raw request streams remain intact
   app.all('/api/auth/*', async (req: express.Request, res: express.Response) => {
     await authHandler(req as any, res);
@@ -561,22 +612,26 @@ async function startServer() {
   });
 
   app.all('/api/projects/:id/trash', async (req: express.Request, res: express.Response) => {
-    req.query = { ...req.query, id: req.params.id };
+    const id = typeof req.params.id === 'string' ? req.params.id : '';
+    req.query = { ...req.query, id };
     await projectTrashHandler(req as any, res);
   });
 
   app.all('/api/projects/:id/duplicate', async (req: express.Request, res: express.Response) => {
-    req.query = { ...req.query, id: req.params.id };
+    const id = typeof req.params.id === 'string' ? req.params.id : '';
+    req.query = { ...req.query, id };
     await projectDuplicateHandler(req as any, res);
   });
 
   app.all('/api/projects/:id/snapshots', async (req: express.Request, res: express.Response) => {
-    req.query = { ...req.query, id: req.params.id, snapshots: '1' };
+    const id = typeof req.params.id === 'string' ? req.params.id : '';
+    req.query = { ...req.query, id, snapshots: '1' };
     await projectByIdHandler(req as any, res);
   });
 
   app.all('/api/projects/:id', async (req: express.Request, res: express.Response) => {
-    req.query = { ...req.query, id: req.params.id };
+    const id = typeof req.params.id === 'string' ? req.params.id : '';
+    req.query = { ...req.query, id };
     await projectByIdHandler(req as any, res);
   });
 
@@ -685,7 +740,7 @@ async function startServer() {
   });
 
   app.get('/api/health', async (req: express.Request, res: express.Response) => {
-    const forceRefresh = req.query.refresh === '1';
+    const forceRefresh = getQueryFlag(req.query?.refresh);
     const localCaps = await probeLocalEngineCapabilities(forceRefresh).catch(() => null);
     let available = localCaps ? localCaps.ffmpegAvailable : ffmpegAvailableCache;
     if (available === null || available === undefined) {
@@ -747,7 +802,7 @@ async function startServer() {
 
   app.get('/api/local/capabilities', async (req: express.Request, res: express.Response) => {
     try {
-      const caps = await probeLocalEngineCapabilities(req.query.refresh === '1');
+      const caps = await probeLocalEngineCapabilities(getQueryFlag(req.query?.refresh));
       res.json({ ok: true, data: caps });
     } catch (err) {
       res.status(500).json({
@@ -766,9 +821,9 @@ async function startServer() {
         res.status(400).json({ ok: false, error: 'Binary media payload is required.' });
         return;
       }
-      const ext = String(req.query.ext || 'mp4');
-      const threshold = Math.max(0.05, Math.min(0.95, Number(req.query.threshold || 0.35)));
-      const minSceneLen = Math.max(0.2, Math.min(10, Number(req.query.minSceneLen || 0.8)));
+      const ext = getQueryString(req.query?.ext, 'mp4').replace(/[^a-z0-9]/gi, '') || 'mp4';
+      const threshold = Math.max(0.05, Math.min(0.95, getQueryNumber(req.query?.threshold, 0.35)));
+      const minSceneLen = Math.max(0.2, Math.min(10, getQueryNumber(req.query?.minSceneLen, 0.8)));
       try {
         const data = await withTempBinaryFile(buf, ext, (tmpPath) =>
           runPythonStudioBridge([
@@ -799,11 +854,11 @@ async function startServer() {
         res.status(400).json({ ok: false, error: 'Binary audio/video payload is required.' });
         return;
       }
-      const ext = String(req.query.ext || 'mp4');
-      const sensitivity = Math.max(0.6, Math.min(3.5, Number(req.query.sensitivity || 1.35)));
-      const minInterval = Math.max(0.1, Math.min(2.0, Number(req.query.minInterval || 0.28)));
-      const minBpm = Math.max(40, Math.min(140, Number(req.query.minBpm || 60)));
-      const maxBpm = Math.max(minBpm + 10, Math.min(220, Number(req.query.maxBpm || 180)));
+      const ext = getQueryString(req.query?.ext, 'mp4').replace(/[^a-z0-9]/gi, '') || 'mp4';
+      const sensitivity = Math.max(0.6, Math.min(3.5, getQueryNumber(req.query?.sensitivity, 1.35)));
+      const minInterval = Math.max(0.1, Math.min(2.0, getQueryNumber(req.query?.minInterval, 0.28)));
+      const minBpm = Math.max(40, Math.min(140, getQueryNumber(req.query?.minBpm, 60)));
+      const maxBpm = Math.max(minBpm + 10, Math.min(220, getQueryNumber(req.query?.maxBpm, 180)));
       try {
         const data = await withTempBinaryFile(buf, ext, (tmpPath) =>
           runPythonStudioBridge([
@@ -838,10 +893,10 @@ async function startServer() {
         res.status(400).json({ ok: false, error: 'Binary audio/video payload is required.' });
         return;
       }
-      const ext = String(req.query.ext || 'mp4');
-      const noiseDb = Math.max(-80, Math.min(-10, Number(req.query.noiseDb || -34)));
-      const minSilenceSec = Math.max(0.1, Math.min(5.0, Number(req.query.minSilenceSec || 0.45)));
-      const minKeepSec = Math.max(0.1, Math.min(3.0, Number(req.query.minKeepSec || 0.25)));
+      const ext = getQueryString(req.query?.ext, 'mp4').replace(/[^a-z0-9]/gi, '') || 'mp4';
+      const noiseDb = Math.max(-80, Math.min(-10, getQueryNumber(req.query?.noiseDb, -34)));
+      const minSilenceSec = Math.max(0.1, Math.min(5.0, getQueryNumber(req.query?.minSilenceSec, 0.45)));
+      const minKeepSec = Math.max(0.1, Math.min(3.0, getQueryNumber(req.query?.minKeepSec, 0.25)));
       try {
         const data = await withTempBinaryFile(buf, ext, (tmpPath) =>
           runPythonStudioBridge([
@@ -874,10 +929,10 @@ async function startServer() {
         res.status(400).json({ ok: false, error: 'Binary audio payload is required.' });
         return;
       }
-      const ext = String(req.query.ext || 'wav');
-      const model = String(req.query.model || 'base').replace(/[^a-z0-9._-]/gi, '') || 'base';
-      const language = String(req.query.language || 'auto').replace(/[^a-z0-9-]/gi, '') || 'auto';
-      const device = String(req.query.device || 'auto').replace(/[^a-z]/gi, '') || 'auto';
+      const ext = getQueryString(req.query?.ext, 'wav').replace(/[^a-z0-9]/gi, '') || 'wav';
+      const model = getQueryString(req.query?.model, 'base').replace(/[^a-z0-9._-]/gi, '') || 'base';
+      const language = getQueryString(req.query?.language, 'auto').replace(/[^a-z0-9-]/gi, '') || 'auto';
+      const device = getQueryString(req.query?.device, 'auto').replace(/[^a-z]/gi, '') || 'auto';
       try {
         const data = await withTempBinaryFile(buf, ext, (tmpPath) =>
           runPythonStudioBridge(
@@ -907,10 +962,10 @@ async function startServer() {
   );
 
   app.post('/api/local/csharp-audit', async (req: express.Request, res: express.Response) => {
-    const action = String(req.body?.action || 'inspect');
-    const fps = Math.max(12, Math.min(120, Math.round(Number(req.body?.fps || 30))));
+    const action = typeof req.body?.action === 'string' ? req.body.action : 'inspect';
+    const fps = Math.max(12, Math.min(120, Math.round(getQueryNumber(req.body?.fps, 30))));
     const project = req.body?.project;
-    if (!project || typeof project !== 'object') {
+    if (!project || typeof project !== 'object' || Array.isArray(project)) {
       res.status(400).json({ ok: false, error: 'Missing project payload.' });
       return;
     }
@@ -955,7 +1010,8 @@ async function startServer() {
   });
 
   app.get('/api/export-video/status/:jobId', (req: express.Request, res: express.Response) => {
-    const job = exportJobs.get(String(req.params.jobId || ''));
+    const jobId = typeof req.params.jobId === 'string' ? req.params.jobId : '';
+    const job = exportJobs.get(jobId);
     if (!job) {
       res.status(404).json({ error: 'Export job not found' });
       return;
@@ -976,7 +1032,7 @@ async function startServer() {
   });
 
   app.post('/api/export-video/cancel/:jobId', async (req: express.Request, res: express.Response) => {
-    const jobId = String(req.params.jobId || '');
+    const jobId = typeof req.params.jobId === 'string' ? req.params.jobId : '';
     const job = exportJobs.get(jobId);
     if (job) {
       job.aborted = true;
@@ -995,20 +1051,20 @@ async function startServer() {
   });
 
   app.get('/api/export-video/chunk/:jobId', async (req: express.Request, res: express.Response) => {
-    const jobId = String(req.params.jobId || '');
+    const jobId = typeof req.params.jobId === 'string' ? req.params.jobId : '';
     const job = exportJobs.get(jobId);
     if (!job || job.status !== 'done' || job.fileSize <= 0) {
       res.status(404).json({ error: 'Export output not ready' });
       return;
     }
-    const rawOffset = req.query.offset === undefined ? 0 : Number(req.query.offset);
+    const rawOffset = req.query?.offset === undefined ? 0 : getQueryNumber(req.query.offset, -1);
     if (!Number.isFinite(rawOffset) || rawOffset < 0) {
       res.status(400).json({ error: 'Invalid offset parameter' });
       return;
     }
     const offset = Math.floor(rawOffset);
     const maxChunk = 16 * 1024 * 1024; // 16 MB max per chunk (safely below Cloud Run 32 MB limit)
-    const rawLen = req.query.length === undefined ? maxChunk : Number(req.query.length);
+    const rawLen = req.query?.length === undefined ? maxChunk : getQueryNumber(req.query.length, -1);
     if (!Number.isFinite(rawLen) || rawLen <= 0) {
       res.status(400).json({ error: 'Invalid length parameter' });
       return;
@@ -1052,7 +1108,7 @@ async function startServer() {
         return;
       }
 
-      const isAsyncMode = req.query.async === '1';
+      const isAsyncMode = getQueryFlag(req.query?.async);
       const jobId = crypto.randomBytes(6).toString('hex');
       const tmpDir = os.tmpdir();
       const inputTempFiles: string[] = [];
@@ -1104,11 +1160,15 @@ async function startServer() {
         }
         const metaJsonStr = bodyBuf.subarray(4, 4 + metaLen).toString('utf8');
         const meta = JSON.parse(metaJsonStr) as ExportRequestPayload;
+        if (!meta || typeof meta !== 'object' || Array.isArray(meta)) {
+          res.status(400).json({ error: 'Invalid export metadata object' });
+          return;
+        }
         const binaryStartOffset = 4 + metaLen;
 
-        const reqW = Math.max(2, Math.round((meta.width || 1920) / 2) * 2);
-        const reqH = Math.max(2, Math.round((meta.height || 1080) / 2) * 2);
-        const safeFps = Math.max(24, Math.min(60, Math.round(meta.fps || 30)));
+        const reqW = Math.max(2, Math.round((Number(meta.width) || 1920) / 2) * 2);
+        const reqH = Math.max(2, Math.round((Number(meta.height) || 1080) / 2) * 2);
+        const safeFps = Math.max(24, Math.min(60, Math.round(Number(meta.fps) || 30)));
         const outExt =
           meta.format === 'mov'
             ? 'mov'
@@ -1116,7 +1176,7 @@ async function startServer() {
             ? 'webm'
             : 'mp4';
 
-        const mediaList = Array.isArray(meta?.mediaFiles) ? meta.mediaFiles : [];
+        const mediaList = Array.isArray(meta.mediaFiles) ? meta.mediaFiles : [];
         if (mediaList.length === 0) {
           res.status(400).json({ error: 'Missing mediaFiles array in export metadata' });
           await cleanupFiles(allTempFiles);
@@ -1141,8 +1201,14 @@ async function startServer() {
             await cleanupFiles(allTempFiles);
             return;
           }
-          const cleanExt = (mf.ext || 'mp4').replace(/[^a-z0-9]/gi, '') || 'mp4';
-          const filePath = path.join(tmpDir, `tdocut_${jobId}_in_${i}.${cleanExt}`);
+          const rawMfExt = typeof mf?.ext === 'string' ? mf.ext : 'mp4';
+          const cleanExt = rawMfExt.replace(/[^a-z0-9]/gi, '') || 'mp4';
+          const filePath = resolveContainedFilePath(tmpDir, `tdocut_${jobId}_in_${i}.${cleanExt}`);
+          if (!filePath) {
+            res.status(400).json({ error: `Invalid media filename extension at index ${i}` });
+            await cleanupFiles(allTempFiles);
+            return;
+          }
           const start = binaryStartOffset + byteOffset;
           const end = Math.min(bodyBuf.length, start + byteLength);
           await fs.writeFile(filePath, bodyBuf.subarray(start, end));
@@ -1156,7 +1222,7 @@ async function startServer() {
         // Release raw upload buffer from Node.js heap immediately after writing temp files
         (req as unknown as { body: unknown }).body = null;
 
-        const vSegs = meta.videoSegments || [];
+        const vSegs = Array.isArray(meta.videoSegments) ? meta.videoSegments : [];
         if (vSegs.length === 0) {
           res.status(400).json({ error: 'No video segments provided' });
           await cleanupFiles(allTempFiles);
@@ -1201,15 +1267,17 @@ async function startServer() {
           frameHeight: number;
           frameCount: number;
         }> = [];
-        for (let k = 0; k < (meta.overlays || []).length; k++) {
-          const ov = meta.overlays[k];
-          if (!ov.pngBase64 || ov.pngBase64.length < 100) continue;
+        const metaOverlays = Array.isArray(meta.overlays) ? meta.overlays : [];
+        for (let k = 0; k < metaOverlays.length; k++) {
+          const ov = metaOverlays[k];
+          if (!ov || typeof ov.pngBase64 !== 'string' || ov.pngBase64.length < 100) continue;
           const rawB64 = ov.pngBase64.replace(/^data:image\/\w+;base64,/, '');
           const pngBuf = Buffer.from(rawB64, 'base64');
           const pngDims = readPngDimensions(pngBuf);
           if (!pngDims) continue;
 
-          const ovPath = path.join(tmpDir, `tdocut_${jobId}_ov_${k}.png`);
+          const ovPath = resolveContainedFilePath(tmpDir, `tdocut_${jobId}_ov_${k}.png`);
+          if (!ovPath) continue;
           await fs.writeFile(ovPath, pngBuf);
           inputTempFiles.push(ovPath);
           allTempFiles.push(ovPath);
@@ -1352,8 +1420,9 @@ async function startServer() {
           });
 
           // Add any external Track 1 / PIP audio segments as fast-seeked inputs
-          const validAudioSegs = (meta.audioSegments || []).filter(
-            (a) => !a.muted && (a.volume ?? 100) > 0 && mediaInfoList[a.mediaIndex]?.hasAudio
+          const rawAudioSegs = Array.isArray(meta.audioSegments) ? meta.audioSegments : [];
+          const validAudioSegs = rawAudioSegs.filter(
+            (a) => a && !a.muted && (a.volume ?? 100) > 0 && mediaInfoList[a.mediaIndex]?.hasAudio
           );
           const extAudioInputIndices: number[] = [];
           validAudioSegs.forEach((aseg) => {
@@ -2096,11 +2165,11 @@ async function allocateUniqueDesktopPath(dir: string, fileName: string): Promise
 
   // Transcode HEVC / 10-bit / non-WebView2-playable clips into cached fast H.264 MP4
   app.post('/api/local/transcode-compat', async (req: express.Request, res: express.Response) => {
-    const extRaw = String(req.query.ext || 'mp4')
+    const extRaw = getQueryString(req.query?.ext, 'mp4')
       .toLowerCase()
       .replace(/[^a-z0-9]/g, '');
     const ext = extRaw || 'mp4';
-    const forceTranscode = req.query.force === '1' || req.query.force === 'true';
+    const forceTranscode = getQueryFlag(req.query?.force);
     const tmpId = `${Date.now()}_${crypto.randomBytes(5).toString('hex')}`;
     const tmpInPath = path.join(os.tmpdir(), `tdocut_compat_in_${tmpId}.${ext}`);
     const cacheDir = path.join(desktopPaths.userDataDir, 'TranscodeCache');
@@ -2313,18 +2382,23 @@ async function allocateUniqueDesktopPath(dir: string, fileName: string): Promise
 
   // Persist & restore original media files in %UserProfile%\Videos\TDOCUT\Media\ across sign-outs & restarts
   app.post('/api/desktop/media/put', async (req: express.Request, res: express.Response) => {
-    const rawKey = String(req.query.key || '').trim();
+    const rawKey = getQueryString(req.query?.key).trim();
     if (!rawKey) {
       res.status(400).json({ ok: false, error: 'Missing media storageKey' });
       return;
     }
-    const safeKey = rawKey.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 140);
-    const mimeType = String(req.query.mime || req.headers['content-type'] || 'application/octet-stream').split(';')[0].trim();
-    const rawName = String(req.query.name || '').trim();
+    const safeKey = rawKey.replace(/[^a-zA-Z0-9._-]/g, '_').replace(/\.{2,}/g, '_').slice(0, 140);
+    const rawMime = getQueryString(req.query?.mime) || (typeof req.headers['content-type'] === 'string' ? req.headers['content-type'] : '') || 'application/octet-stream';
+    const mimeType = rawMime.split(';')[0].trim();
+    const rawName = getQueryString(req.query?.name).trim();
     try {
       await fs.mkdir(desktopPaths.mediaDir, { recursive: true });
-      const binPath = path.join(desktopPaths.mediaDir, `${safeKey}.bin`);
-      const metaPath = path.join(desktopPaths.mediaDir, `${safeKey}.meta.json`);
+      const binPath = resolveContainedFilePath(desktopPaths.mediaDir, `${safeKey}.bin`);
+      const metaPath = resolveContainedFilePath(desktopPaths.mediaDir, `${safeKey}.meta.json`);
+      if (!binPath || !metaPath) {
+        res.status(400).json({ ok: false, error: 'Invalid media storageKey' });
+        return;
+      }
       const tmpPath = `${binPath}.tmp_${Date.now()}`;
       let byteSize = 0;
       await new Promise<void>((resolve, reject) => {
@@ -2361,14 +2435,18 @@ async function allocateUniqueDesktopPath(dir: string, fileName: string): Promise
   });
 
   app.get('/api/desktop/media/get', async (req: express.Request, res: express.Response) => {
-    const rawKey = String(req.query.key || '').trim();
+    const rawKey = getQueryString(req.query?.key).trim();
     if (!rawKey) {
       res.status(400).json({ ok: false, error: 'Missing media storageKey' });
       return;
     }
-    const safeKey = rawKey.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 140);
-    const binPath = path.join(desktopPaths.mediaDir, `${safeKey}.bin`);
-    const metaPath = path.join(desktopPaths.mediaDir, `${safeKey}.meta.json`);
+    const safeKey = rawKey.replace(/[^a-zA-Z0-9._-]/g, '_').replace(/\.{2,}/g, '_').slice(0, 140);
+    const binPath = resolveContainedFilePath(desktopPaths.mediaDir, `${safeKey}.bin`);
+    const metaPath = resolveContainedFilePath(desktopPaths.mediaDir, `${safeKey}.meta.json`);
+    if (!binPath || !metaPath) {
+      res.status(400).json({ ok: false, error: 'Invalid media storageKey' });
+      return;
+    }
     try {
       await fs.access(binPath);
       let mimeType = 'application/octet-stream';
@@ -2393,14 +2471,18 @@ async function allocateUniqueDesktopPath(dir: string, fileName: string): Promise
   app.post('/api/desktop/projects/save', async (req: express.Request, res: express.Response) => {
     try {
       const proj = req.body;
-      const rawId = typeof proj?.id === 'string' ? proj.id.trim() : '';
+      const rawId = !Array.isArray(proj) && typeof proj?.id === 'string' ? proj.id.trim() : '';
       if (!rawId) {
         res.status(400).json({ ok: false, error: 'Missing project id' });
         return;
       }
       const safeId = rawId.replace(/[^a-zA-Z0-9_-]/g, '_');
       await fs.mkdir(desktopPaths.projectsDir, { recursive: true });
-      const filePath = path.join(desktopPaths.projectsDir, `${safeId}.tdocut.json`);
+      const filePath = resolveContainedFilePath(desktopPaths.projectsDir, `${safeId}.tdocut.json`);
+      if (!filePath) {
+        res.status(400).json({ ok: false, error: 'Invalid project id' });
+        return;
+      }
       await fs.writeFile(filePath, JSON.stringify(proj, null, 2), 'utf8');
       res.json({ ok: true, filePath, projectsDir: desktopPaths.projectsDir });
     } catch (err) {
@@ -2413,12 +2495,17 @@ async function allocateUniqueDesktopPath(dir: string, fileName: string): Promise
 
   app.delete('/api/desktop/projects/:id', async (req: express.Request, res: express.Response) => {
     try {
-      const safeId = String(req.params.id || '').replace(/[^a-zA-Z0-9_-]/g, '_');
+      const rawParamId = typeof req.params.id === 'string' ? req.params.id : '';
+      const safeId = rawParamId.replace(/[^a-zA-Z0-9_-]/g, '_');
       if (!safeId) {
         res.status(400).json({ ok: false, error: 'Invalid project id' });
         return;
       }
-      const filePath = path.join(desktopPaths.projectsDir, `${safeId}.tdocut.json`);
+      const filePath = resolveContainedFilePath(desktopPaths.projectsDir, `${safeId}.tdocut.json`);
+      if (!filePath) {
+        res.status(400).json({ ok: false, error: 'Invalid project id' });
+        return;
+      }
       await fs.unlink(filePath).catch(() => {});
       res.json({ ok: true });
     } catch (err) {
@@ -2444,7 +2531,9 @@ async function allocateUniqueDesktopPath(dir: string, fileName: string): Promise
   app.post('/api/desktop/export-stream/open', async (req: express.Request, res: express.Response) => {
     try {
       await reapStaleDesktopExportStreams();
-      const suggestedName = sanitizeExportBaseName(String(req.body?.suggestedName || 'tdocut_export.mp4'));
+      const suggestedName = sanitizeExportBaseName(
+        typeof req.body?.suggestedName === 'string' ? req.body.suggestedName : 'tdocut_export.mp4'
+      );
       const customPathRaw = typeof req.body?.customPath === 'string' ? req.body.customPath.trim() : '';
       let targetPath = '';
       if (customPathRaw) {
@@ -2472,8 +2561,8 @@ async function allocateUniqueDesktopPath(dir: string, fileName: string): Promise
   });
 
   app.post('/api/desktop/export-stream/chunk', async (req: express.Request, res: express.Response) => {
-    const streamId = String(req.query.streamId || '').trim();
-    const pos = Math.max(0, Number(req.query.position || 0));
+    const streamId = getQueryString(req.query?.streamId).trim();
+    const pos = Math.max(0, getQueryNumber(req.query?.position, 0));
     const entry = activeDesktopExportStreams.get(streamId);
     if (!entry) {
       res.status(404).json({ ok: false, error: 'Export stream session not found.' });
@@ -2500,7 +2589,7 @@ async function allocateUniqueDesktopPath(dir: string, fileName: string): Promise
   });
 
   app.post('/api/desktop/export-stream/finish', async (req: express.Request, res: express.Response) => {
-    const streamId = String(req.body?.streamId || '').trim();
+    const streamId = typeof req.body?.streamId === 'string' ? req.body.streamId.trim() : '';
     const abort = Boolean(req.body?.abort);
     const entry = activeDesktopExportStreams.get(streamId);
     if (!entry) {
@@ -2527,8 +2616,8 @@ async function allocateUniqueDesktopPath(dir: string, fileName: string): Promise
   });
 
   app.post('/api/desktop/export-save-file', async (req: express.Request, res: express.Response) => {
-    const fileName = sanitizeExportBaseName(String(req.query.fileName || 'tdocut_export.mp4'));
-    const customPathRaw = typeof req.query.customPath === 'string' ? req.query.customPath.trim() : '';
+    const fileName = sanitizeExportBaseName(getQueryString(req.query?.fileName, 'tdocut_export.mp4'));
+    const customPathRaw = getQueryString(req.query?.customPath).trim();
     try {
       let targetPath = '';
       if (customPathRaw) {
@@ -2582,7 +2671,7 @@ async function allocateUniqueDesktopPath(dir: string, fileName: string): Promise
     const localDist = path.resolve(path.dirname(fileURLToPath(import.meta.url)), 'dist');
     const distPath = fsSync.existsSync(cwdDist) ? cwdDist : localDist;
     app.use(express.static(distPath));
-    app.get('*', (_req, res) => {
+    app.get('*', spaLimiter, (_req, res) => {
       res.sendFile(path.join(distPath, 'index.html'));
     });
   }

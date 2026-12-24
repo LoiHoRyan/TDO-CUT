@@ -30,6 +30,34 @@ interface AiProxyBody {
   imageStyle?: string;
 }
 
+const ALLOWED_OPENAI_CHAT_BASES: Record<string, string> = {
+  'api.openai.com': 'https://api.openai.com/v1',
+  'api.groq.com': 'https://api.groq.com/openai/v1',
+  'openrouter.ai': 'https://openrouter.ai/api/v1',
+  'api.deepseek.com': 'https://api.deepseek.com/v1',
+  'api.mistral.ai': 'https://api.mistral.ai/v1',
+  'api.together.xyz': 'https://api.together.xyz/v1',
+  'api.fireworks.ai': 'https://api.fireworks.ai/inference/v1',
+  'api.cerebras.ai': 'https://api.cerebras.ai/v1',
+  'api.x.ai': 'https://api.x.ai/v1',
+  'api.perplexity.ai': 'https://api.perplexity.ai',
+  'integrate.api.nvidia.com': 'https://integrate.api.nvidia.com/v1',
+  'api.siliconflow.cn': 'https://api.siliconflow.cn/v1',
+  'dashscope-intl.aliyuncs.com': 'https://dashscope-intl.aliyuncs.com/compatible-mode/v1',
+  'generativelanguage.googleapis.com': 'https://generativelanguage.googleapis.com/v1beta/openai',
+};
+
+async function resolveAllowlistedAiChatBase(rawUrl: string): Promise<string> {
+  const validated = await validateExternalUrlAndDns(rawUrl);
+  const parsed = new URL(validated);
+  const host = parsed.hostname.toLowerCase();
+  const canonicalBase = ALLOWED_OPENAI_CHAT_BASES[host];
+  if (!canonicalBase) {
+    throw new Error(`Invalid custom API baseUrl host: ${host} is not in allowlist`);
+  }
+  return canonicalBase;
+}
+
 const DEFAULT_PROVIDER_MODELS: Record<string, string> = {
   gemini: 'gemini-4-hydrogen',
   groq: 'llama-3.3-70b-versatile',
@@ -419,21 +447,27 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
               return;
             }
             const imgUrl = oj?.data?.[0]?.url;
-            if (oaiResp.ok && imgUrl) {
-              const safeImgUrl = await validateExternalUrlAndDns(String(imgUrl));
-              const dl = await fetch(safeImgUrl, {
-                redirect: 'error',
-                signal: AbortSignal.timeout(15000),
-              });
-              if (dl.ok) {
-                const ab = await dl.arrayBuffer();
-                sendJson(res, 200, {
-                  ok: true,
-                  imageBase64: Buffer.from(ab).toString('base64'),
-                  mimeType: dl.headers.get('content-type') || 'image/png',
-                  model: cfg.model,
+            if (oaiResp.ok && typeof imgUrl === 'string' && imgUrl) {
+              const safeImgUrl = await validateExternalUrlAndDns(imgUrl);
+              const imgParsed = new URL(safeImgUrl);
+              if (
+                imgParsed.hostname.toLowerCase().endsWith('.blob.core.windows.net') &&
+                imgParsed.protocol === 'https:'
+              ) {
+                const dl = await fetch(imgParsed.href, {
+                  redirect: 'error',
+                  signal: AbortSignal.timeout(15000),
                 });
-                return;
+                if (dl.ok) {
+                  const ab = await dl.arrayBuffer();
+                  sendJson(res, 200, {
+                    ok: true,
+                    imageBase64: Buffer.from(ab).toString('base64'),
+                    mimeType: dl.headers.get('content-type') || 'image/png',
+                    model: cfg.model,
+                  });
+                  return;
+                }
               }
             }
             const errMsg = oj?.error?.message || `OpenAI Image HTTP ${oaiResp.status}`;
@@ -679,13 +713,13 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
     }
 
     let customBase = 'https://api.openai.com/v1';
-    if (provider !== 'groq' && provider !== 'openrouter' && body?.baseUrl) {
+    if (provider !== 'groq' && provider !== 'openrouter' && typeof body?.baseUrl === 'string' && body.baseUrl.trim()) {
       const authSession = await resolveAuthSessionFromRequest(req).catch(() => null);
       if (!authSession?.user?.id) {
         sendJson(res, 401, { ok: false, error: 'Unauthorized: Sign in required for custom endpoints' });
         return;
       }
-      customBase = await validateExternalUrlAndDns(String(body.baseUrl));
+      customBase = await resolveAllowlistedAiChatBase(body.baseUrl);
     }
     const base =
       provider === 'groq'
@@ -694,7 +728,7 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
         ? 'https://openrouter.ai/api/v1'
         : customBase;
 
-    const upstream = await fetch(`${base.replace(/\/$/, '')}/chat/completions`, {
+    const upstream = await fetch(`${base}/chat/completions`, {
       method: 'POST',
       redirect: 'error',
       headers: {

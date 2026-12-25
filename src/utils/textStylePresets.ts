@@ -207,7 +207,7 @@ export function formatCanvasFontDeclaration(options: {
   italic?: boolean;
   weightOverride?: string | number;
 }): string {
-  const size = Math.max(10, Math.round(options.fontSizePx || 16));
+  const size = Math.max(10, Number((options.fontSizePx || 16).toFixed(2)));
   const family = resolveCanvasFontFamily(options.fontFamily);
   const lowFam = family.toLowerCase();
   const isSingleWeight400 =

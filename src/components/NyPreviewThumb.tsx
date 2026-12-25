@@ -5,6 +5,7 @@ import {
   getCachedGlTransitionThumbUrl,
   getOrRenderGlTransitionThumbUrl,
 } from '../utils/glTransitionRenderer';
+import { getGlEffectThumbUrl } from '../utils/glVisualEffects';
 
 const lutThumbUrlCache = new Map<string, string>();
 const lutParsedCache = new Map<string, Cube3dLut>();
@@ -90,7 +91,7 @@ interface NyPreviewThumbProps {
 }
 
 export const NyPreviewThumb: React.FC<NyPreviewThumbProps> = ({ spec, className = '' }) => {
-  const { imgStyle, overlayStyle, splitGrid, dualScene, lutUrl, glShaderName, glPreview } = spec;
+  const { imgStyle, overlayStyle, splitGrid, dualScene, lutUrl, glShaderName, glPreview, glEffectId } = spec;
   const [lutThumbSrc, setLutThumbSrc] = useState<string | null>(() =>
     lutUrl ? lutThumbUrlCache.get(lutUrl) || null : null
   );
@@ -119,6 +120,14 @@ export const NyPreviewThumb: React.FC<NyPreviewThumbProps> = ({ spec, className 
 
   useEffect(() => {
     let active = true;
+    if (glEffectId) {
+      void getGlEffectThumbUrl(glEffectId).then((res) => {
+        if (active) setGlThumbSrc(res);
+      });
+      return () => {
+        active = false;
+      };
+    }
     if (!glShaderName) {
       setGlThumbSrc(null);
       return;
@@ -134,14 +143,14 @@ export const NyPreviewThumb: React.FC<NyPreviewThumbProps> = ({ spec, className 
     return () => {
       active = false;
     };
-  }, [glShaderName, glPreview]);
+  }, [glShaderName, glPreview, glEffectId]);
 
   if (glThumbSrc) {
     return (
       <div data-keep-dark="true" className={`relative w-full h-full overflow-hidden bg-[#0B1220] ${className}`}>
         <img
           src={glThumbSrc}
-          alt="Transition Preview"
+          alt={glEffectId ? 'Effect Preview' : 'Transition Preview'}
           loading="lazy"
           decoding="async"
           draggable={false}

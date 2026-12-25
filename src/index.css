@@ -23,6 +23,12 @@
     user-select: none;
     -webkit-user-select: none;
   }
+
+  /* Text drawn on an attached canvas inherits this spacing, but the export canvas is detached.
+     Without the reset, captions wrap differently in the preview and in the exported video. */
+  canvas {
+    letter-spacing: normal;
+  }
   input,
   textarea,
   select,

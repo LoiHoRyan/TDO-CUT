@@ -247,6 +247,103 @@ test('splitClipAtPlayhead splits clip under playhead into two contiguous clips',
   assert.equal(afterSplit[1].sourceIn, 3.0);
 });
 
+/** Splits at each time in turn and returns the resulting pieces in timeline order. */
+function splitAtAll(clip: TimelineClip, times: number[]): TimelineClip[] {
+  return times
+    .reduce<TimelineClip[]>((acc, t) => splitClipAtPlayhead(acc, t).clips, [clip])
+    .sort((a, b) => a.startTime - b.startTime);
+}
+
+function pieceAt(pieces: TimelineClip[], t: number): TimelineClip {
+  return pieces.find((c) => t >= c.startTime && t < c.startTime + c.duration)!;
+}
+
+test('splitClipAtPlayhead keeps fades, transitions and in/out animations on the outer edges', () => {
+  const clip = createDefaultClip({
+    id: 'v1',
+    name: 'a.mp4',
+    trackIndex: 0,
+    startTime: 0,
+    duration: 6,
+    fadeIn: 1,
+    fadeOut: 2,
+    transitionType: 'cross_dissolve',
+    animationIn: 'zoom_in',
+    animIn: 'fade_in',
+    animationOut: 'fade_out',
+    animationCombo: 'pendulum',
+    beatMarkers: [1, 2.5, 4],
+  });
+  const [left, right] = splitClipAtPlayhead([clip], 2.5, 'v1');
+
+  assert.deepEqual([left.fadeIn, left.fadeOut], [1, 0]);
+  assert.deepEqual([right.fadeIn, right.fadeOut], [0, 2]);
+  // A transition is stored on the clip it leads into
+  assert.deepEqual([left.transitionType, right.transitionType], ['cross_dissolve', 'none']);
+  assert.deepEqual([left.animationIn, left.animIn, left.animationOut], ['zoom_in', 'fade_in', 'none']);
+  assert.deepEqual([right.animationIn, right.animIn, right.animationOut], ['none', 'none', 'fade_out']);
+  assert.deepEqual([left.animationCombo, right.animationCombo], ['pendulum', 'pendulum']);
+  assert.deepEqual([left.beatMarkers, right.beatMarkers], [[1], [0, 1.5]]);
+});
+
+test('splitClipAtPlayhead preserves keyframed motion for every easing, even when split repeatedly', () => {
+  for (const easing of ['linear', 'ease_in', 'ease_out', 's_curve', 'bounce'] as const) {
+    const kf = (id: string, timeOffset: number, scale: number, opacity: number) =>
+      ({ id, timeOffset, scale, opacity, posX: scale, posY: 0, rotation: 0, volume: 100, easing });
+    const clip = createDefaultClip({
+      id: 'v1',
+      name: 'a.mp4',
+      trackIndex: 0,
+      startTime: 1,
+      duration: 10,
+      keyframes: [kf('k1', 2, 100, 100), kf('k2', 8, 300, 20)],
+    });
+    const pieces = splitAtAll(clip, [2, 4, 5.5, 10]);
+    assert.equal(pieces.length, 5);
+    for (let t = 1; t < 11; t += 0.05) {
+      const before = interpolateClipAtPlayhead(clip, t);
+      const after = interpolateClipAtPlayhead(pieceAt(pieces, t), t);
+      assert.ok(Math.abs(before.scale - after.scale) < 0.1, `${easing} scale at ${t}: ${before.scale} vs ${after.scale}`);
+      assert.ok(Math.abs(before.opacity - after.opacity) < 0.1, `${easing} opacity at ${t}`);
+    }
+  }
+});
+
+test('splitClipAtPlayhead plays the same source frames for speed curves, reverse and freeze frames', () => {
+  const variants: Array<Partial<TimelineClip>> = [
+    { speed: 2 },
+    { speed: 1.5, reversed: true },
+    { speedCurve: 'hero' },
+    { speedCurvePreset: 'montage' },
+    { speedCurvePreset: 'bullet', speedCurve: 'bullet', speed: 1.5, reversed: true },
+    { isFrozenFrame: true },
+  ];
+  for (const patch of variants) {
+    const clip = createDefaultClip({
+      id: 'v1',
+      name: 'a.mp4',
+      trackIndex: 0,
+      startTime: 0,
+      duration: 6,
+      sourceIn: 3,
+      sourceDuration: 60,
+      ...patch,
+    });
+    // Older projects may only have speedCurve set
+    if (patch.speedCurve && !patch.speedCurvePreset) delete clip.speedCurvePreset;
+    const pieces = splitAtAll(clip, [2.2, 4, 3.1]);
+    assert.equal(pieces.length, 4);
+    for (let t = 0; t < 6; t += 0.05) {
+      const piece = pieceAt(pieces, t);
+      const before = sampleSourceTimeWithSpeedCurve(clip, t);
+      const after = sampleSourceTimeWithSpeedCurve(piece, t - piece.startTime);
+      const label = `${JSON.stringify(patch)} at ${t.toFixed(2)}`;
+      assert.ok(Math.abs(before.targetMediaTime - after.targetMediaTime) < 0.005, label);
+      assert.ok(Math.abs(before.instantaneousRate - after.instantaneousRate) < 0.05, label);
+    }
+  }
+});
+
 test('shuffleVideoClipsInRange shuffles clips and fits exact targetDurationSec when provided', () => {
   const clips: TimelineClip[] = [
     createDefaultClip({ id: 'c1', name: '1.mp4', trackIndex: 0, startTime: 0, duration: 3 }),
@@ -2962,9 +3059,9 @@ test('split/left-trim partition keyframes and preserve reversed sourceIn; export
 
   const splitRes = splitClipAtPlayhead([revClip], 4, ['rev1']);
   assert.equal(splitRes.length, 2);
-  assert.equal(splitRes[0].keyframes?.length, 1);
-  assert.equal(splitRes[1].keyframes?.length, 1);
-  assert.equal(splitRes[1].keyframes?.[0].timeOffset, 3);
+  // The cut goes through the kf1 → kf2 segment, so both halves get a keyframe on the cut
+  assert.deepEqual(splitRes[0].keyframes?.map((k) => [k.timeOffset, k.scale]), [[2, 100], [4, 112]]);
+  assert.deepEqual(splitRes[1].keyframes?.map((k) => [k.timeOffset, k.scale]), [[0, 112], [3, 130]]);
   assert.equal(splitRes[0].sourceIn, 8);
   assert.equal(splitRes[1].sourceIn, 2);
 

@@ -1,5 +1,4 @@
 import type {
-  AnimationPreset,
   GlobalAdjustmentLayer,
   MaskShapeType,
   TimelineClip,
@@ -12,6 +11,7 @@ import {
   TRANSITION_CATALOG,
   VISUAL_EFFECT_CATALOG,
 } from './visualCatalog';
+import { canRenderGlEffect, renderGlEffect } from './glVisualEffects';
 
 const FILTER_CSS_MAP: Record<string, string> = Object.fromEntries(
   FILTER_CATALOG.map((f) => [f.id, f.cssFilter === 'none' ? '' : f.cssFilter])
@@ -28,6 +28,8 @@ const TRANSITION_RUNTIME_FAMILY_MAP: Record<string, string> = Object.fromEntries
 
 function resolveVisualEffectRuntimeFamily(id: string | undefined): string {
   const key = (id || 'none').trim();
+  // A shader draws the whole look, so the Canvas 2D camera move and overlay must stay out of the way
+  if (canRenderGlEffect(key)) return 'none';
   return EFFECT_RUNTIME_FAMILY_MAP[key] || key;
 }
 
@@ -247,7 +249,7 @@ export function buildClipCanvasFilterString(
   const presetCss = FILTER_CSS_MAP[filterKey] || '';
   const rawEffFx = overrideVisualEffect || clip.visualEffect || 'none';
   const effFx = resolveVisualEffectRuntimeFamily(rawEffFx);
-  const catalogFxCss = EFFECT_CSS_MAP[rawEffFx] || '';
+  const catalogFxCss = canRenderGlEffect(rawEffFx) ? '' : EFFECT_CSS_MAP[rawEffFx] || '';
 
   const blurFilter = clip.blurBg
     ? 'blur(3px)'
@@ -411,68 +413,7 @@ export function renderColorAndVignetteOverlays(
   }
 }
 
-export interface FrameAnimTransform {
-  alphaMult: number;
-  offsetX: number;
-  offsetY: number;
-  scaleMult: number;
-  rotDeg: number;
-}
-
-/**
- * Compute clip-level animations (supports simultaneous In + Out + Combo presets).
- */
-export function computeAnimationTransform(
-  clip: TimelineClip,
-  playheadSec: number,
-  clipElapsed: number,
-  w: number,
-  h: number
-): FrameAnimTransform {
-  let alphaMult = 1;
-  let offsetX = 0;
-  let offsetY = 0;
-  let scaleMult = 1;
-  let rotDeg = 0;
-
-  const clipRemaining = Math.max(0, clip.duration - clipElapsed);
-  const inAnim: AnimationPreset = (clip.animIn || clip.animationIn || 'none') as AnimationPreset;
-  const outAnim: AnimationPreset = (clip.animationOut || 'none') as AnimationPreset;
-  const comboAnim: AnimationPreset = (clip.animationCombo || 'none') as AnimationPreset;
-
-  if (inAnim === 'fade_in' && clipElapsed < 0.7) {
-    alphaMult *= Math.max(0, clipElapsed / 0.7);
-  } else if (inAnim === 'zoom_in' && clipElapsed < 0.7) {
-    scaleMult *= 0.62 + (clipElapsed / 0.7) * 0.38;
-  } else if (inAnim === 'spin_in' && clipElapsed < 0.7) {
-    const p = clipElapsed / 0.7;
-    rotDeg += (1 - p) * -180;
-    scaleMult *= 0.55 + p * 0.45;
-    alphaMult *= Math.min(1, p * 1.4);
-  } else if (inAnim === 'slide_up' && clipElapsed < 0.7) {
-    offsetY += (1 - clipElapsed / 0.7) * (h * 0.35);
-  }
-
-  if (outAnim === 'fade_out' && clipRemaining < 0.8) {
-    alphaMult *= Math.max(0, clipRemaining / 0.8);
-  } else if (outAnim === 'slide_out' && clipRemaining < 0.8) {
-    offsetX -= (1 - clipRemaining / 0.8) * (w * 0.65);
-    alphaMult *= Math.max(0.15, clipRemaining / 0.8);
-  }
-
-  if (comboAnim === 'pendulum') {
-    rotDeg += Math.sin(playheadSec * 6.5) * 9;
-  } else if (comboAnim === 'handheld_shake') {
-    offsetX += Math.sin((playheadSec + 0.2) * 42) * (w * 0.02);
-    offsetY += Math.cos((playheadSec + 0.2) * 37) * (h * 0.02);
-  } else if (comboAnim === 'bounce_combo') {
-    const bounce = Math.abs(Math.sin(playheadSec * 8.5));
-    scaleMult *= 1 + bounce * 0.14;
-    offsetY -= bounce * (h * 0.06);
-  }
-
-  return { alphaMult, offsetX, offsetY, scaleMult, rotDeg };
-}
+export { computeAnimationTransform, type FrameAnimTransform } from './clipAnimations';
 
 /**
  * Compute camera-transform offsets caused by Visual Effects (shake, zoom_pulse, ken_burns, etc.).
@@ -841,9 +782,14 @@ export function renderVisualEffectOverlay(
   clipElapsed: number,
   w: number,
   h: number,
-  dpiScale: number = 1
+  dpiScale: number = 1,
+  intensity: number = 100
 ): void {
   if (!rawVisualEffect || rawVisualEffect === 'none') return;
+  if (canRenderGlEffect(rawVisualEffect)) {
+    renderGlEffect(ctx, sourceCanvas, rawVisualEffect, { timeSec: playheadSec, intensity, w, h });
+    return;
+  }
   const effectiveVisualEffect = resolveVisualEffectRuntimeFamily(rawVisualEffect);
   if (!effectiveVisualEffect || effectiveVisualEffect === 'none') return;
 

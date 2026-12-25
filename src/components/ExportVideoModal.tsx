@@ -96,6 +96,13 @@ import {
 } from '../utils/webAudioSynthesizer';
 import { encodeRgbaFramesToGifBlob, GifFrameInput } from '../utils/gifEncoder';
 import {
+  drawAnimatedText,
+  layoutTextBlock,
+  needsLetterRendering,
+  resolveTextAnchorY,
+  resolveTextScale,
+} from '../utils/textAnimations';
+import {
   findActiveAdjustmentLayerClip,
   buildClipCanvasFilterString,
   applyMaskClipToContext,
@@ -1655,13 +1662,11 @@ async function renderOverlayClipToSpriteData(
     });
   }
 
-  const curveDeg = itemClip.textCurveDeg || 0;
   const lineHeightMult = Math.max(0.85, Math.min(2.6, itemClip.lineHeight ?? 1.25));
   const lineHeight = Math.round(effectiveFontSize * lineHeightMult);
   const totalTextH = activeLines.length * lineHeight;
-  const curveExtraPad = Math.abs(curveDeg) > 2 ? effectiveFontSize * 1.4 : 0;
-  const padX = effectiveFontSize * 0.8 + curveExtraPad;
-  const padY = effectiveFontSize * 0.5 + curveExtraPad;
+  const padX = effectiveFontSize * 0.8;
+  const padY = effectiveFontSize * 0.5;
   const rawBoxW = (maxLineW + padX * 2) * absScaleX + 28 * dpiScale;
   const rawBoxH = (totalTextH + padY * 2) * absScaleY + 28 * dpiScale;
   const rotDiagPad = rotDeg ? Math.hypot(rawBoxW, rawBoxH) : 0;
@@ -1740,48 +1745,28 @@ async function renderOverlayClipToSpriteData(
   }
 
   const startY = -totalTextH / 2 + lineHeight * 0.5;
-  if (Math.abs(curveDeg) >= 3 && text.length > 1 && activeLines.length === 1) {
-    const chars = Array.from(text);
-    const totalAngleRad = (curveDeg * Math.PI) / 180;
-    const radius = Math.max(effectiveFontSize * 2, maxLineW / Math.max(0.25, Math.abs(totalAngleRad)));
-    const dir = curveDeg >= 0 ? 1 : -1;
-    ctx.save();
-    ctx.translate(0, dir * radius * 0.35);
-    chars.forEach((ch, idx) => {
-      const frac = chars.length > 1 ? idx / (chars.length - 1) - 0.5 : 0;
-      const angle = frac * totalAngleRad * 0.55;
-      ctx.save();
-      ctx.rotate(angle);
-      ctx.translate(0, -dir * radius * 0.35);
-      if (hasStroke) ctx.strokeText(ch, 0, 0);
-      ctx.fillText(ch, 0, 0);
-      ctx.restore();
-    });
-    ctx.restore();
-  } else {
-    const drawX =
-      resolvedAlign === 'left'
-        ? -maxLineW / 2
-        : resolvedAlign === 'right'
-        ? maxLineW / 2
-        : 0;
-    activeLines.forEach((l, idx) => {
-      const lineY = startY + idx * lineHeight;
-      if (hasStroke) ctx.strokeText(l, drawX, lineY);
-      ctx.fillText(l, drawX, lineY);
-      if (itemClip.textUnderline) {
-        const lw = ctx.measureText(l).width;
-        const ulY = lineY + Math.max(2, effectiveFontSize * 0.45);
-        const ulStartX =
-          resolvedAlign === 'left'
-            ? drawX
-            : resolvedAlign === 'right'
-            ? drawX - lw
-            : -lw / 2;
-        ctx.fillRect(ulStartX, ulY, lw, Math.max(1.5, effectiveFontSize * 0.08));
-      }
-    });
-  }
+  const drawX =
+    resolvedAlign === 'left'
+      ? -maxLineW / 2
+      : resolvedAlign === 'right'
+      ? maxLineW / 2
+      : 0;
+  activeLines.forEach((l, idx) => {
+    const lineY = startY + idx * lineHeight;
+    if (hasStroke) ctx.strokeText(l, drawX, lineY);
+    ctx.fillText(l, drawX, lineY);
+    if (itemClip.textUnderline) {
+      const lw = ctx.measureText(l).width;
+      const ulY = lineY + Math.max(2, effectiveFontSize * 0.45);
+      const ulStartX =
+        resolvedAlign === 'left'
+          ? drawX
+          : resolvedAlign === 'right'
+          ? drawX - lw
+          : -lw / 2;
+      ctx.fillRect(ulStartX, ulY, lw, Math.max(1.5, effectiveFontSize * 0.08));
+    }
+  });
   ctx.restore();
 
   const pngBase64 = c.toDataURL('image/png');
@@ -4286,18 +4271,18 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
               expCtx.rotate((userRotDeg * Math.PI) / 180);
             }
 
-            const rawScale =
-              (interp.scale ?? activeClip.scale ?? 100) *
-              transScale *
-              computeStabilizeCropScale(activeClip.stabilizeLevel);
+            const baseScale = interp.scale ?? activeClip.scale ?? 100;
+            const motionScale = transScale * computeStabilizeCropScale(activeClip.stabilizeLevel);
             const scaleXFactor =
-              ((activeClip.uniformScale === false ? activeClip.scaleX ?? rawScale : rawScale) / 100) *
+              ((activeClip.uniformScale === false ? activeClip.scaleX ?? baseScale : baseScale) / 100) *
+              motionScale *
               (activeClip.flipH ? -1 : 1) *
               ((activeClip.maskType || 'none') === 'mirror' ? -1 : 1);
             const scaleYFactor =
-              ((activeClip.uniformScale === false ? activeClip.scaleY ?? rawScale : rawScale) / 100) *
+              ((activeClip.uniformScale === false ? activeClip.scaleY ?? baseScale : baseScale) / 100) *
+              motionScale *
               (activeClip.flipV ? -1 : 1);
-            expCtx.scale(scaleXFactor, scaleYFactor);
+            expCtx.scale(scaleXFactor * animTf.scaleXMult, scaleYFactor * animTf.scaleYMult);
 
             // Apply spatial crop in displayed orientation before tkhd matrix rotation so 90/270deg phone footage crops on exact visible edges
             const cLeftPct = Math.max(0, Math.min(85, activeClip.cropLeft || 0));
@@ -4415,7 +4400,8 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
               clipElapsed,
               w,
               h,
-              dpiScale
+              dpiScale,
+              (overlayEffectClip || activeClip).visualEffectIntensity
             );
             renderColorAndVignetteOverlays(
               expCtx,
@@ -4442,7 +4428,8 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
               clipElapsed,
               w,
               h,
-              dpiScale
+              dpiScale,
+              (overlayEffectClip || activeClip).visualEffectIntensity
             );
             renderColorAndVignetteOverlays(
               expCtx,
@@ -4543,8 +4530,10 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
           if (ovRot !== 0) {
             expCtx.rotate((ovRot * Math.PI) / 180);
           }
-          if (ovAnim.scaleMult !== 1) {
-            expCtx.scale(ovAnim.scaleMult, ovAnim.scaleMult);
+          const ovAnimScaleX = ovAnim.scaleMult * ovAnim.scaleXMult;
+          const ovAnimScaleY = ovAnim.scaleMult * ovAnim.scaleYMult;
+          if (ovAnimScaleX !== 1 || ovAnimScaleY !== 1) {
+            expCtx.scale(ovAnimScaleX, ovAnimScaleY);
           }
 
           const oL = curPip.cropLeft || 0;
@@ -4631,6 +4620,17 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
           for (const ov of activeOvs) {
             if (!ov.clip.subtitleText) continue;
             const ovInterp = interpolateClipAtPlayhead(ov.clip, timelineSec);
+            if (needsLetterRendering(ov.clip)) {
+              expCtx.save();
+              const layout = layoutTextBlock(expCtx, ov.clip, w, h, dpiScale);
+              expCtx.restore();
+              subLaneBoxes.push({
+                id: ov.clip.id,
+                desiredCenterY: resolveTextAnchorY(ovInterp.posY, h),
+                halfH: (layout.boxH / 2 + 3) * Math.max(0.2, resolveTextScale(ov.clip, ovInterp.scale).laneScale),
+              });
+              continue;
+            }
             const dy = (((ovInterp.posY ?? ov.clip.posY) || 0) - (ov.clip.posY || 0)) * (h / 1080);
             if (Math.abs(dy) < 1) {
               subLaneBoxes.push({
@@ -4650,6 +4650,7 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
             const ovInterp = interpolateClipAtPlayhead(ov.clip, timelineSec);
             const dx = (((ovInterp.posX ?? ov.clip.posX) || 0) - (ov.clip.posX || 0)) * (w / 1920);
             const dy = (((ovInterp.posY ?? ov.clip.posY) || 0) - (ov.clip.posY || 0)) * (h / 1080);
+            const isLetterRendered = Boolean(ov.clip.subtitleText) && needsLetterRendering(ov.clip);
             let drawY = ov.y + dy;
             if (ov.clip.subtitleText && solvedExpCenterY[ov.clip.id] !== undefined) {
               drawY = solvedExpCenterY[ov.clip.id] - ov.frameHeight / 2;
@@ -4683,16 +4684,37 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
               activeVideoClipForOvMotion,
               dpiScale
             );
-            const ovCenterX =
-              ov.x + dx + ov.frameWidth / 2 + ovAnim.offsetX + ovMotionOffset.offsetX;
-            const ovCenterY =
-              drawY + ov.frameHeight / 2 + ovAnim.offsetY + ovMotionOffset.offsetY;
-            expCtx.translate(ovCenterX, ovCenterY);
-            if (ovAnim.rotDeg !== 0) {
-              expCtx.rotate((ovAnim.rotDeg * Math.PI) / 180);
+            // Animated and curved text is drawn live at its true anchor; sprites are placed by their clamped frame
+            const anchorX = isLetterRendered
+              ? w / 2 + ((ovInterp.posX || 0) / 1920) * w
+              : ov.x + dx + ov.frameWidth / 2;
+            const anchorY = isLetterRendered
+              ? solvedExpCenterY[ov.clip.id] ?? resolveTextAnchorY(ovInterp.posY, h)
+              : drawY + ov.frameHeight / 2;
+            expCtx.translate(
+              anchorX + ovAnim.offsetX + ovMotionOffset.offsetX,
+              anchorY + ovAnim.offsetY + ovMotionOffset.offsetY
+            );
+            const ovRotDeg = ovAnim.rotDeg + (isLetterRendered ? ovInterp.rotation || 0 : 0);
+            if (ovRotDeg !== 0) {
+              expCtx.rotate((ovRotDeg * Math.PI) / 180);
             }
-            if (ovAnim.scaleMult !== 1) {
-              expCtx.scale(ovAnim.scaleMult, ovAnim.scaleMult);
+            const ovAnimScaleX = ovAnim.scaleMult * ovAnim.scaleXMult;
+            const ovAnimScaleY = ovAnim.scaleMult * ovAnim.scaleYMult;
+            if (ovAnimScaleX !== 1 || ovAnimScaleY !== 1) {
+              expCtx.scale(ovAnimScaleX, ovAnimScaleY);
+            }
+            if (isLetterRendered) {
+              const { scaleX, scaleY } = resolveTextScale(ov.clip, ovInterp.scale);
+              expCtx.scale(scaleX, scaleY);
+              drawAnimatedText(expCtx, ov.clip, {
+                w,
+                h,
+                dpiScale,
+                elapsedSec: Math.max(0, timelineSec - ov.clip.startTime),
+              });
+              expCtx.restore();
+              continue;
             }
             expCtx.drawImage(
               ov.img,

@@ -723,6 +723,15 @@ internal static class Program
             Console.Error.WriteLine("Self-test failed: DesktopPersistenceBridge deep link parsing mismatch.");
             return 1;
         }
+        var (_, engineBin, enginePy) = DesktopPersistenceBridge.ResolveEngineDirectories(desktopPaths);
+        if (!engineBin.EndsWith(Path.Combine("engine", "bin"), StringComparison.OrdinalIgnoreCase) ||
+            !enginePy.EndsWith(Path.Combine("engine", "python"), StringComparison.OrdinalIgnoreCase) ||
+            !DesktopPersistenceBridge.IsTrustedEnginePackUrl("https://github.com/LoiHoRyan/TDO-CUT/releases/download/v1.0.0/TDOCUT-Engine-Pack-win-x64.zip") ||
+            DesktopPersistenceBridge.IsTrustedEnginePackUrl("http://evil.example.com/pack.zip"))
+        {
+            Console.Error.WriteLine("Self-test failed: DesktopPersistenceBridge engine pack check failed.");
+            return 1;
+        }
 
         Console.WriteLine("TdoCutHost self-test OK (Validator + EDL + FCPXML + Inspect + Stabilize + Volume + Atempo + Stereo + Progress + PInvoke + Diff + ClauseBalancer + FFprobe + Timecode + Subtitle + MediaProbe + RenderPreset + TimelineAudit + VideoScopes + VfxComposite + DesktopPersistence).");
         return 0;

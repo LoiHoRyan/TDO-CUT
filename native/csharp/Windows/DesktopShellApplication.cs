@@ -385,6 +385,10 @@ window.addEventListener('keydown', function(e) {
                 StartDeepLinkNamedPipeListener();
 
                 _webView.Source = new Uri(startup.Url, UriKind.Absolute);
+                _ = DesktopPersistenceBridge.EnsureEnginePackBackgroundAsync(
+                    _paths,
+                    startup.IsLocalBundledServer ? startup.Url : null
+                );
             }).Task.Unwrap();
         }
         catch (Exception ex)

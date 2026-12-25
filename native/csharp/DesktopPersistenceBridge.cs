@@ -2,10 +2,12 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.IO.Compression;
 using System.IO.Pipes;
 using System.Net;
 using System.Net.Http;
 using System.Net.Sockets;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Threading;
@@ -323,15 +325,19 @@ public static class DesktopPersistenceBridge
         var bundledBinDir = Path.Combine(appDir, "bin");
         var bundledRuntimeDir = Path.Combine(appDir, "runtime");
         var bundledPythonDir = Path.Combine(appDir, "python");
+        var (engineRoot, engineBinDir, enginePythonDir) = ResolveEngineDirectories(paths);
         var pathParts = new List<string>();
         if (Directory.Exists(bundledBinDir)) pathParts.Add(bundledBinDir);
-        if (Directory.Exists(bundledRuntimeDir)) pathParts.Add(bundledRuntimeDir);
         if (Directory.Exists(bundledPythonDir)) pathParts.Add(bundledPythonDir);
+        if (!string.IsNullOrWhiteSpace(engineBinDir)) pathParts.Add(engineBinDir);
+        if (!string.IsNullOrWhiteSpace(enginePythonDir)) pathParts.Add(enginePythonDir);
+        if (Directory.Exists(bundledRuntimeDir)) pathParts.Add(bundledRuntimeDir);
         pathParts.Add(appDir);
         var existingPath = Environment.GetEnvironmentVariable("PATH") ?? string.Empty;
         if (!string.IsNullOrWhiteSpace(existingPath)) pathParts.Add(existingPath);
         var mergedPath = string.Join(Path.PathSeparator, pathParts);
         Environment.SetEnvironmentVariable("PATH", mergedPath);
+        Environment.SetEnvironmentVariable("TDOCUT_ENGINE_DIR", engineRoot);
 
         if (!string.IsNullOrWhiteSpace(preferredUrl))
         {
@@ -561,5 +567,207 @@ public static class DesktopPersistenceBridge
             dict[key] = val;
         }
         return dict;
+    }
+
+    private static int _enginePackSyncStarted;
+
+    private static readonly string[] ManifestCandidateUrls =
+    {
+        "https://github.com/LoiHoRyan/TDO-CUT/releases/latest/download/latest.json",
+        "https://tdocut.vercel.app/desktop-version.json",
+    };
+
+    private static readonly HashSet<string> TrustedEngineHosts = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "github.com",
+        "api.github.com",
+        "objects.githubusercontent.com",
+        "release-assets.githubusercontent.com",
+        "raw.githubusercontent.com",
+        "tdocut.vercel.app",
+        "tdo-cut.vercel.app",
+    };
+
+    public static (string EngineRoot, string EngineBinDir, string EnginePythonDir) ResolveEngineDirectories(
+        DesktopStoragePaths paths)
+    {
+        var engineRoot = Path.Combine(paths.UserDataFolder, "engine");
+        return (
+            engineRoot,
+            Path.Combine(engineRoot, "bin"),
+            Path.Combine(engineRoot, "python")
+        );
+    }
+
+    public static bool IsTrustedEnginePackUrl(string? rawUrl)
+    {
+        if (string.IsNullOrWhiteSpace(rawUrl)) return false;
+        if (!Uri.TryCreate(rawUrl.Trim(), UriKind.Absolute, out var uri)) return false;
+        if (!string.Equals(uri.Scheme, "https", StringComparison.OrdinalIgnoreCase)) return false;
+        if (!string.IsNullOrEmpty(uri.UserInfo)) return false;
+        var host = uri.Host;
+        return TrustedEngineHosts.Contains(host) ||
+               host.EndsWith(".githubusercontent.com", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool HasExecutableInPaths(string exeName, DesktopStoragePaths paths)
+    {
+        var appDir = AppContext.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        var (_, engineBinDir, enginePythonDir) = ResolveEngineDirectories(paths);
+        string[] probeDirs =
+        {
+            Path.Combine(appDir, "bin"),
+            Path.Combine(appDir, "python"),
+            engineBinDir,
+            enginePythonDir,
+        };
+        foreach (var dir in probeDirs)
+        {
+            if (File.Exists(Path.Combine(dir, exeName))) return true;
+        }
+        var pathEnv = Environment.GetEnvironmentVariable("PATH") ?? string.Empty;
+        foreach (var segment in pathEnv.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries))
+        {
+            try
+            {
+                if (File.Exists(Path.Combine(segment.Trim(), exeName))) return true;
+            }
+            catch
+            {
+                // Ignore malformed PATH entries
+            }
+        }
+        return false;
+    }
+
+    public static async Task EnsureEnginePackBackgroundAsync(
+        DesktopStoragePaths paths,
+        string? localServerBaseUrl = null)
+    {
+        if (Interlocked.CompareExchange(ref _enginePackSyncStarted, 1, 0) != 0)
+        {
+            return;
+        }
+
+        try
+        {
+            var exeFfmpeg = OperatingSystem.IsWindows() ? "ffmpeg.exe" : "ffmpeg";
+            var exePython = OperatingSystem.IsWindows() ? "python.exe" : "python3";
+            if (HasExecutableInPaths(exeFfmpeg, paths) && HasExecutableInPaths(exePython, paths))
+            {
+                return;
+            }
+
+            string? packUrl = null;
+            string? packSha = null;
+            foreach (var manifestUrl in ManifestCandidateUrls)
+            {
+                try
+                {
+                    using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+                    var json = await SharedHttpClient.GetStringAsync(manifestUrl, cts.Token).ConfigureAwait(false);
+                    using var doc = JsonDocument.Parse(json);
+                    if (doc.RootElement.TryGetProperty("enginePack", out var ep) &&
+                        ep.ValueKind == JsonValueKind.Object)
+                    {
+                        var url = ep.TryGetProperty("downloadUrl", out var uProp) ? uProp.GetString() : null;
+                        var sha = ep.TryGetProperty("sha256", out var sProp) ? sProp.GetString() : null;
+                        if (IsTrustedEnginePackUrl(url) &&
+                            !string.IsNullOrWhiteSpace(sha) &&
+                            sha.Trim().Length == 64)
+                        {
+                            packUrl = url!.Trim();
+                            packSha = sha.Trim().ToLowerInvariant();
+                            break;
+                        }
+                    }
+                }
+                catch
+                {
+                    // Try next manifest source
+                }
+            }
+
+            if (string.IsNullOrWhiteSpace(packUrl) || string.IsNullOrWhiteSpace(packSha))
+            {
+                return;
+            }
+
+            var (engineRoot, engineBinDir, enginePythonDir) = ResolveEngineDirectories(paths);
+            var tempZip = Path.Combine(paths.UserDataFolder, $"engine-pack-{Guid.NewGuid():N}.zip");
+            var stagingDir = Path.Combine(paths.UserDataFolder, $"engine-staging-{Guid.NewGuid():N}");
+
+            try
+            {
+                using var dlClient = new HttpClient { Timeout = TimeSpan.FromMinutes(10) };
+                dlClient.DefaultRequestHeaders.UserAgent.ParseAdd("TDOCUT-Desktop-EnginePack/1.0");
+                using (var resp = await dlClient.GetAsync(packUrl, HttpCompletionOption.ResponseHeadersRead).ConfigureAwait(false))
+                {
+                    if (!resp.IsSuccessStatusCode) return;
+                    await using var fs = new FileStream(tempZip, FileMode.Create, FileAccess.Write, FileShare.None);
+                    await resp.Content.CopyToAsync(fs).ConfigureAwait(false);
+                }
+
+                string actualHash;
+                await using (var verifyFs = new FileStream(tempZip, FileMode.Open, FileAccess.Read, FileShare.Read))
+                {
+                    var hashBytes = await SHA256.HashDataAsync(verifyFs).ConfigureAwait(false);
+                    actualHash = Convert.ToHexString(hashBytes).ToLowerInvariant();
+                }
+
+                if (!string.Equals(actualHash, packSha, StringComparison.OrdinalIgnoreCase))
+                {
+                    return;
+                }
+
+                Directory.CreateDirectory(stagingDir);
+                ZipFile.ExtractToDirectory(tempZip, stagingDir, overwriteFiles: true);
+
+                var stagedBin = Path.Combine(stagingDir, "bin");
+                if (!Directory.Exists(stagedBin) || !File.Exists(Path.Combine(stagedBin, exeFfmpeg)))
+                {
+                    return;
+                }
+
+                Directory.CreateDirectory(engineRoot);
+                var stagedPython = Path.Combine(stagingDir, "python");
+                if (Directory.Exists(engineBinDir)) Directory.Delete(engineBinDir, recursive: true);
+                Directory.Move(stagedBin, engineBinDir);
+                if (Directory.Exists(stagedPython))
+                {
+                    if (Directory.Exists(enginePythonDir)) Directory.Delete(enginePythonDir, recursive: true);
+                    Directory.Move(stagedPython, enginePythonDir);
+                }
+
+                var currentPath = Environment.GetEnvironmentVariable("PATH") ?? string.Empty;
+                var newPath = string.Join(Path.PathSeparator, new[] { engineBinDir, enginePythonDir, currentPath });
+                Environment.SetEnvironmentVariable("PATH", newPath);
+
+                if (!string.IsNullOrWhiteSpace(localServerBaseUrl))
+                {
+                    try
+                    {
+                        using var refreshCts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                        await SharedHttpClient.GetAsync(
+                            $"{localServerBaseUrl.TrimEnd('/')}/api/health?refresh=1",
+                            refreshCts.Token
+                        ).ConfigureAwait(false);
+                    }
+                    catch
+                    {
+                        // Non-fatal; server probes PATH dynamically on demand too
+                    }
+                }
+            }
+            finally
+            {
+                try { if (File.Exists(tempZip)) File.Delete(tempZip); } catch { }
+                try { if (Directory.Exists(stagingDir)) Directory.Delete(stagingDir, recursive: true); } catch { }
+            }
+        }
+        catch
+        {
+            // Background download failure never crashes Desktop studio
+        }
     }
 }

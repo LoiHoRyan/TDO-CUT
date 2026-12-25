@@ -115,3 +115,35 @@ test('vercel.json rewrites /desktop-version.json to /api/health?desktop_manifest
   assert.ok(spaIdx > manifestIdx, 'Expected /desktop-version.json rewrite before SPA fallback');
   assert.equal(rewrites[manifestIdx].destination, '/api/health?desktop_manifest=1');
 });
+
+test('parseDesktopReleaseManifest parses valid enginePack and rejects untrusted enginePack URLs', () => {
+  const validManifest = parseDesktopReleaseManifest({
+    version: '1.0.0',
+    installerName: 'TDOCUT_Setup.exe',
+    downloadUrl: 'https://github.com/LoiHoRyan/TDO-CUT/releases/download/v1.0.0/TDOCUT_Setup.exe',
+    sha256: 'a'.repeat(64),
+    enginePack: {
+      fileName: 'TDOCUT-Engine-Pack-win-x64.zip',
+      downloadUrl: 'https://github.com/LoiHoRyan/TDO-CUT/releases/download/v1.0.0/TDOCUT-Engine-Pack-win-x64.zip',
+      sha256: 'b'.repeat(64),
+      sizeBytes: 12345678,
+    },
+  });
+  assert.ok(validManifest?.enginePack);
+  assert.equal(validManifest?.enginePack?.fileName, 'TDOCUT-Engine-Pack-win-x64.zip');
+  assert.equal(validManifest?.enginePack?.sha256, 'b'.repeat(64));
+
+  const untrustedPack = parseDesktopReleaseManifest({
+    version: '1.0.0',
+    installerName: 'TDOCUT_Setup.exe',
+    downloadUrl: 'https://github.com/LoiHoRyan/TDO-CUT/releases/download/v1.0.0/TDOCUT_Setup.exe',
+    sha256: 'a'.repeat(64),
+    enginePack: {
+      fileName: 'evil.zip',
+      downloadUrl: 'http://evil.example.com/evil.zip',
+      sha256: 'c'.repeat(64),
+    },
+  });
+  assert.ok(untrustedPack);
+  assert.equal(untrustedPack?.enginePack, undefined);
+});

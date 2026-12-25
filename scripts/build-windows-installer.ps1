@@ -1,6 +1,7 @@
 param(
   [switch]$SkipFrontendBuild,
   [switch]$RequireInstallerCompiler,
+  [switch]$FullOffline,
   [string]$Version,
   [string]$ReleaseNotesEn = '',
   [string]$ReleaseNotesVi = ''
@@ -151,33 +152,64 @@ try {
   Pop-Location
 }
 
-# Bundle FFmpeg & FFprobe executables
-$BinDir = Join-Path $StageDir 'bin'
-New-Item -ItemType Directory -Path $BinDir -Force | Out-Null
-$FfmpegCmd = Get-Command ffmpeg -ErrorAction SilentlyContinue
-if ($FfmpegCmd) { Copy-Item -Path $FfmpegCmd.Source -Destination (Join-Path $BinDir 'ffmpeg.exe') -Force }
-$FfprobeCmd = Get-Command ffprobe -ErrorAction SilentlyContinue
-if ($FfprobeCmd) { Copy-Item -Path $FfprobeCmd.Source -Destination (Join-Path $BinDir 'ffprobe.exe') -Force }
+# Bundle FFmpeg & FFprobe executables + standalone Python stdlib runtime
+# In Slim mode (default, CapCut-style), heavy FFmpeg + Python go into release/TDOCUT-Engine-Pack-win-x64.zip
+# so TDOCUT_Setup.exe stays lightweight (~65-75 MB) while auto-fetching tools in background on first launch.
+$EngineStageDir = Join-Path $RepoRoot 'dist-engine-pack'
+if (Test-Path $EngineStageDir) {
+  Remove-Item -Path $EngineStageDir -Recurse -Force
+}
+New-Item -ItemType Directory -Path $EngineStageDir -Force | Out-Null
 
-# Bundle standalone Python stdlib runtime (excluding site-packages/test/cache) for python_src/ scripts
+$PackBinDir = Join-Path $EngineStageDir 'bin'
+New-Item -ItemType Directory -Path $PackBinDir -Force | Out-Null
+$FfmpegCmd = Get-Command ffmpeg -ErrorAction SilentlyContinue
+if ($FfmpegCmd) { Copy-Item -Path $FfmpegCmd.Source -Destination (Join-Path $PackBinDir 'ffmpeg.exe') -Force }
+$FfprobeCmd = Get-Command ffprobe -ErrorAction SilentlyContinue
+if ($FfprobeCmd) { Copy-Item -Path $FfprobeCmd.Source -Destination (Join-Path $PackBinDir 'ffprobe.exe') -Force }
+
 $PythonCmd = Get-Command python -ErrorAction SilentlyContinue
 if ($PythonCmd) {
   $PyRoot = Split-Path $PythonCmd.Source -Parent
-  $StagePyDir = Join-Path $StageDir 'python'
-  New-Item -ItemType Directory -Path $StagePyDir -Force | Out-Null
+  $PackPyDir = Join-Path $EngineStageDir 'python'
+  New-Item -ItemType Directory -Path $PackPyDir -Force | Out-Null
   foreach ($pyRootFile in Get-ChildItem -Path $PyRoot -File | Where-Object { $_.Extension -in '.exe','.dll','.cat' -and $_.Name -match '^python|^vcruntime' }) {
-    Copy-Item -Path $pyRootFile.FullName -Destination $StagePyDir -Force
+    Copy-Item -Path $pyRootFile.FullName -Destination $PackPyDir -Force
   }
   foreach ($sub in @('DLLs', 'Lib')) {
     $srcSub = Join-Path $PyRoot $sub
-    $dstSub = Join-Path $StagePyDir $sub
+    $dstSub = Join-Path $PackPyDir $sub
     if (Test-Path $srcSub) {
-      # robocopy cleanly excludes site-packages, test, tkinter, __pycache__
       $null = robocopy $srcSub $dstSub /E /XD site-packages test idlelib tkinter turtledemo __pycache__ /XF *.pyc *.pyo /NFL /NDL /NJH /NJS /nc /ns /np
       if ($LASTEXITCODE -ge 8) { throw "robocopy python/$sub failed with code $LASTEXITCODE" }
       $global:LASTEXITCODE = 0
     }
   }
+}
+
+New-Item -ItemType Directory -Path $ReleaseDir -Force | Out-Null
+$EnginePackZip = Join-Path $ReleaseDir 'TDOCUT-Engine-Pack-win-x64.zip'
+if (Test-Path $EnginePackZip) { Remove-Item -Path $EnginePackZip -Force }
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+[System.IO.Compression.ZipFile]::CreateFromDirectory($EngineStageDir, $EnginePackZip, [System.IO.Compression.CompressionLevel]::Optimal, $false)
+$EnginePackInfo = Get-Item $EnginePackZip
+$EnginePackSha = (Get-FileHash -Path $EnginePackZip -Algorithm SHA256).Hash.ToLowerInvariant()
+Write-Host ("SUCCESS: Built on-demand engine pack -> {0} ({1:N2} MB)" -f $EnginePackInfo.FullName, ($EnginePackInfo.Length / 1MB)) -ForegroundColor Green
+
+if ($FullOffline) {
+  Copy-Item -Path $PackBinDir -Destination (Join-Path $StageDir 'bin') -Recurse -Force
+  if (Test-Path (Join-Path $EngineStageDir 'python')) {
+    Copy-Item -Path (Join-Path $EngineStageDir 'python') -Destination (Join-Path $StageDir 'python') -Recurse -Force
+  }
+} else {
+  # Strip unused .NET localization satellite folders (keep English fallback & Vietnamese if present)
+  foreach ($unusedCulture in @('cs','de','es','fr','it','ja','ko','pl','pt-BR','ru','tr','zh-Hans','zh-Hant')) {
+    $cultureDir = Join-Path $StageDir $unusedCulture
+    if (Test-Path $cultureDir) { Remove-Item -Path $cultureDir -Recurse -Force }
+  }
+}
+if (Test-Path $EngineStageDir) {
+  Remove-Item -Path $EngineStageDir -Recurse -Force
 }
 
 $LauncherBat = @'
@@ -234,6 +266,12 @@ if (Test-Path $ExeOutput) {
     sha256 = $Sha256Hash
     sizeBytes = $Info.Length
     publishedAt = (Get-Date).ToUniversalTime().ToString('o')
+    enginePack = [ordered]@{
+      fileName = 'TDOCUT-Engine-Pack-win-x64.zip'
+      downloadUrl = "https://github.com/LoiHoRyan/TDO-CUT/releases/download/v$AppVersion/TDOCUT-Engine-Pack-win-x64.zip"
+      sha256 = $EnginePackSha
+      sizeBytes = $EnginePackInfo.Length
+    }
   }
   if (-not [string]::IsNullOrWhiteSpace($ReleaseNotesEn)) {
     $LatestManifest['releaseNotesEn'] = $ReleaseNotesEn.Trim()

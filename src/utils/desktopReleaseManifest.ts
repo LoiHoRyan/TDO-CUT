@@ -19,6 +19,13 @@ export const ALLOWED_DESKTOP_UPDATE_HOSTS = new Set<string>([
   'tdo-cut.vercel.app',
 ]);
 
+export interface DesktopEnginePackManifest {
+  fileName: string;
+  downloadUrl: string;
+  sha256: string;
+  sizeBytes?: number;
+}
+
 export interface DesktopReleaseManifest {
   version: string;
   installerName: string;
@@ -29,6 +36,7 @@ export interface DesktopReleaseManifest {
   releaseNotesEn?: string;
   releaseNotesVi?: string;
   minSupportedVersion?: string;
+  enginePack?: DesktopEnginePackManifest;
 }
 
 export interface DesktopUpdateCheckResult {
@@ -174,6 +182,30 @@ export function parseDesktopReleaseManifest(raw: unknown): DesktopReleaseManifes
       ? normalizeSemver(obj.minSupportedVersion) || undefined
       : undefined;
 
+  let enginePack: DesktopEnginePackManifest | undefined;
+  if (obj.enginePack && typeof obj.enginePack === 'object' && !Array.isArray(obj.enginePack)) {
+    const ep = obj.enginePack as Record<string, unknown>;
+    const epUrl = typeof ep.downloadUrl === 'string' ? ep.downloadUrl.trim() : '';
+    const epSha = typeof ep.sha256 === 'string' ? ep.sha256.trim().toLowerCase() : '';
+    if (isAllowedDesktopUpdateUrl(epUrl) && SHA256_HEX_RE.test(epSha)) {
+      const epFileRaw = typeof ep.fileName === 'string' ? ep.fileName.trim() : '';
+      const epFile =
+        epFileRaw && /^[A-Za-z0-9._-]+\.zip$/i.test(epFileRaw)
+          ? epFileRaw
+          : 'TDOCUT-Engine-Pack-win-x64.zip';
+      const epSize =
+        typeof ep.sizeBytes === 'number' && Number.isFinite(ep.sizeBytes) && ep.sizeBytes > 0
+          ? Math.round(ep.sizeBytes)
+          : undefined;
+      enginePack = {
+        fileName: epFile,
+        downloadUrl: epUrl,
+        sha256: epSha,
+        ...(epSize ? { sizeBytes: epSize } : {}),
+      };
+    }
+  }
+
   return {
     version,
     installerName,
@@ -184,6 +216,7 @@ export function parseDesktopReleaseManifest(raw: unknown): DesktopReleaseManifes
     ...(releaseNotesEn ? { releaseNotesEn } : {}),
     ...(releaseNotesVi ? { releaseNotesVi } : {}),
     ...(minSupportedVersion ? { minSupportedVersion } : {}),
+    ...(enginePack ? { enginePack } : {}),
   };
 }
 

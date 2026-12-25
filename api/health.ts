@@ -18,6 +18,26 @@ function validateManifestPayload(raw: unknown): Record<string, unknown> | null {
   if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(version)) return null;
   if (!/^[a-f0-9]{64}$/.test(sha256)) return null;
   if (!downloadUrl.startsWith('https://github.com/LoiHoRyan/TDO-CUT/')) return null;
+  let enginePack: Record<string, unknown> | undefined;
+  if (obj.enginePack && typeof obj.enginePack === 'object' && !Array.isArray(obj.enginePack)) {
+    const ep = obj.enginePack as Record<string, unknown>;
+    const epUrl = typeof ep.downloadUrl === 'string' ? ep.downloadUrl.trim() : '';
+    const epSha = typeof ep.sha256 === 'string' ? ep.sha256.trim().toLowerCase() : '';
+    if (
+      epUrl.startsWith('https://github.com/LoiHoRyan/TDO-CUT/') &&
+      /^[a-f0-9]{64}$/.test(epSha)
+    ) {
+      enginePack = {
+        fileName:
+          typeof ep.fileName === 'string' && /^[A-Za-z0-9._-]+\.zip$/i.test(ep.fileName)
+            ? ep.fileName
+            : 'TDOCUT-Engine-Pack-win-x64.zip',
+        downloadUrl: epUrl,
+        sha256: epSha,
+        ...(typeof ep.sizeBytes === 'number' && ep.sizeBytes > 0 ? { sizeBytes: ep.sizeBytes } : {}),
+      };
+    }
+  }
   return {
     version,
     installerName:
@@ -30,6 +50,7 @@ function validateManifestPayload(raw: unknown): Record<string, unknown> | null {
     ...(typeof obj.publishedAt === 'string' ? { publishedAt: obj.publishedAt } : {}),
     ...(typeof obj.releaseNotesEn === 'string' ? { releaseNotesEn: obj.releaseNotesEn } : {}),
     ...(typeof obj.releaseNotesVi === 'string' ? { releaseNotesVi: obj.releaseNotesVi } : {}),
+    ...(enginePack ? { enginePack } : {}),
   };
 }
 

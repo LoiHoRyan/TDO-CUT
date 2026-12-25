@@ -215,7 +215,8 @@ export type AnimationPreset =
   | 'slide_out'
   | 'pendulum'
   | 'handheld_shake'
-  | 'bounce_combo';
+  | 'bounce_combo'
+  | (string & {});
 
 export type StickerOverlayType =
   | 'none'
@@ -372,6 +373,7 @@ export interface TimelineClip {
   filmGrain?: number;     // 0 to 100
   halation?: number;      // 0 to 100
   visualEffect?: VisualEffectType;
+  visualEffectIntensity?: number; // 0 to 100 (default 100), GPU effects only
   locked?: boolean;
   // Transitions & Animations
   transitionType?: TransitionPresetType;
@@ -380,6 +382,16 @@ export interface TimelineClip {
   animIn?: AnimationPreset;
   animationOut?: AnimationPreset;
   animationCombo?: AnimationPreset;
+  animationInDuration?: number;  // seconds; preset default when unset
+  animationOutDuration?: number; // seconds; preset default when unset
+  // Per-letter / per-word text animation and karaoke captions (see textAnimations.ts)
+  textAnimIn?: string;
+  textAnimOut?: string;
+  textAnimLoop?: string;
+  textAnimInDuration?: number;
+  textAnimOutDuration?: number;
+  karaokeStyle?: string;
+  karaokeColor?: string;
   // Cutout / Mask / Retouch (38-param Face & Body)
   removeBg?: boolean;     // Chroma key
   autoCutout?: boolean;   // AI Human cutout
@@ -898,6 +910,7 @@ export function splitClipAtPlayhead(
         sourceIn: Number((clip.reversed ? splitMediaTime : clip.sourceIn).toFixed(3)),
         fadeOut: 0,
         animationOut: 'none',
+        ...(clip.textAnimOut ? { textAnimOut: 'none' } : {}),
         ...(splitKeyframes ? { keyframes: splitKeyframes.left } : {}),
         ...(hasSpeedCurve ? { speedCurveRange: clip.reversed ? secondCurveRange : firstCurveRange } : {}),
         ...(clip.beatMarkers ? { beatMarkers: clip.beatMarkers.filter((b) => b < leftDuration) } : {}),
@@ -923,6 +936,7 @@ export function splitClipAtPlayhead(
         transitionType: 'none',
         animationIn: 'none',
         ...(clip.animIn ? { animIn: 'none' as const } : {}),
+        ...(clip.textAnimIn ? { textAnimIn: 'none' } : {}),
         ...(splitKeyframes ? { keyframes: splitKeyframes.right } : {}),
         ...(hasSpeedCurve ? { speedCurveRange: clip.reversed ? firstCurveRange : secondCurveRange } : {}),
         ...(clip.beatMarkers
@@ -1161,6 +1175,7 @@ export function copyClipAttributes(clip: TimelineClip): Partial<TimelineClip> {
     vignette: clip.vignette,
     filterPreset: clip.filterPreset,
     visualEffect: clip.visualEffect,
+    visualEffectIntensity: clip.visualEffectIntensity,
     relightMode: clip.relightMode,
     maskType: clip.maskType,
     smoothSkin: clip.smoothSkin,

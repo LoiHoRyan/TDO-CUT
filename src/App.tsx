@@ -74,7 +74,6 @@ import {
   MaskType,
   TransitionType,
   SpeedCurvePreset,
-  AnimationPreset,
   HslChannelColor,
   ClipboardClipAttributes,
   GlobalAdjustmentLayer,
@@ -200,6 +199,8 @@ import { warmUpBackgroundSegmenter } from './utils/backgroundCutout';
 import { MultiTrackTimeline } from './components/MultiTrackTimeline';
 import type { MobileDrawerType } from './components/MobileWorkstation';
 import { NyPreviewThumb } from './components/NyPreviewThumb';
+import { AnimationPicker } from './components/AnimationPicker';
+import { EffectIntensitySlider } from './components/EffectIntensitySlider';
 import { Vfx3dLibraryPanel, Vfx3dInspectorSection } from './components/Vfx3dLibraryPanel';
 import {
   VFX3D_CATEGORY_TABS,
@@ -4768,6 +4769,20 @@ export default function App() {
       clips.reduce((acc, c) => Math.max(acc, (c.startTime || 0) + (c.duration || 0)), 0).toFixed(2)
     );
   }, [clips]);
+
+  const patchCurrentClip = (patch: Partial<TimelineClip>, commitKey?: string) => {
+    if (!currentClip) return;
+    const targetId = currentClip.id;
+    commitClips((prev) => prev.map((c) => (c.id === targetId ? { ...c, ...patch } : c)), commitKey);
+  };
+
+  const applyTextAnimationToAll = (patch: Partial<TimelineClip>) => {
+    const count = clips.filter((c) => c.subtitleText && !c.locked).length;
+    commitClips((prev) => prev.map((c) => (c.subtitleText && !c.locked ? { ...c, ...patch } : c)));
+    showToast(
+      language === 'en' ? `Applied to ${count} captions` : `Đã áp dụng cho ${count} phụ đề`
+    );
+  };
 
   const updateSelectedClipProp = <K extends keyof TimelineClip>(
     prop: K,
@@ -11565,6 +11580,7 @@ export default function App() {
                         : topLeftCategory === 'effects'
                         ? [
                             { id: 'all', label: `Tất cả (${VISUAL_EFFECT_CATALOG_ITEMS.length})` },
+                            { id: 'gpu', label: 'GPU: Biến dạng & Nghệ thuật' },
                             { id: 'camera', label: 'Máy quay & Zoom' },
                             { id: 'blur', label: 'Làm mờ & Ống kính' },
                             { id: 'glitch', label: 'Glitch & Kĩ xảo số' },
@@ -14210,7 +14226,9 @@ export default function App() {
                     <div className="flex-1 overflow-y-auto p-3 space-y-2.5 text-xs">
                       <div className="flex items-center justify-between gap-2">
                         <span className="font-semibold text-white">
-                          {subCategoryFilter === 'camera'
+                          {subCategoryFilter === 'gpu'
+                            ? 'Hiệu ứng GPU: Biến Dạng, Hội Họa & Ánh Sáng'
+                            : subCategoryFilter === 'camera'
                             ? 'Hiệu ứng Máy Quay, Zoom & Chia Khung'
                             : subCategoryFilter === 'blur'
                             ? 'Hiệu ứng Làm Mờ, Sương & Ống Kính Quang Học'
@@ -14256,6 +14274,11 @@ export default function App() {
                           </button>
                         )}
                       </div>
+                      <EffectIntensitySlider
+                        clip={currentClip}
+                        isEn={language === 'en'}
+                        onChange={(value) => updateSelectedClipProp('visualEffectIntensity', value)}
+                      />
                       {/* Visual Effects 4-Column Square Thumbnail Cards Grid */}
                       <div className="grid grid-cols-4 gap-2.5 pb-14">
                         {VISUAL_EFFECT_CATALOG_ITEMS.filter((fx) => {
@@ -16857,69 +16880,15 @@ export default function App() {
                           ))}
                         </div>
 
-                        <div className="pt-2 border-t border-[#2B2B30] space-y-1.5">
-                          <div className="flex items-center justify-between">
-                            <span className="text-[#A1A1AA] block">Hiệu ứng Chuyển động Chữ (In / Out / Combo):</span>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                commitClips((prev) =>
-                                  prev.map((c) =>
-                                    c.id === currentClip.id
-                                      ? { ...c, animIn: 'none', animationIn: 'none', animationOut: 'none', animationCombo: 'none' }
-                                      : c
-                                  )
-                                )
-                              }
-                              className="text-[10px] text-[#94A3B8] hover:text-[#00CAE0] cursor-pointer"
-                            >
-                              Tắt tất cả
-                            </button>
-                          </div>
-                          <div className="grid grid-cols-2 gap-1.5">
-                            {(
-                              [
-                                { id: 'fade_in', slot: 'in', label: 'Vào: Hiện dần' },
-                                { id: 'zoom_in', slot: 'in', label: 'Vào: Phóng vào' },
-                                { id: 'slide_up', slot: 'in', label: 'Vào: Trượt lên' },
-                                { id: 'fade_out', slot: 'out', label: 'Ra: Mờ dần' },
-                                { id: 'pendulum', slot: 'combo', label: 'Combo: Con lắc' },
-                                { id: 'bounce_combo', slot: 'combo', label: 'Combo: Nảy đàn hồi' },
-                              ] as Array<{ id: AnimationPreset; slot: 'in' | 'out' | 'combo'; label: string }>
-                            ).map((anim) => {
-                              const activeVal =
-                                anim.slot === 'out'
-                                  ? currentClip.animationOut || 'none'
-                                  : anim.slot === 'combo'
-                                  ? currentClip.animationCombo || 'none'
-                                  : currentClip.animIn || currentClip.animationIn || 'none';
-                              const isSelectedAnim = activeVal === anim.id;
-                              return (
-                                <button
-                                  key={anim.id}
-                                  type="button"
-                                  onClick={() => {
-                                    const nextVal = isSelectedAnim ? 'none' : anim.id;
-                                    commitClips((prev) =>
-                                      prev.map((c) => {
-                                        if (c.id !== currentClip.id) return c;
-                                        if (anim.slot === 'out') return { ...c, animationOut: nextVal };
-                                        if (anim.slot === 'combo') return { ...c, animationCombo: nextVal };
-                                        return { ...c, animIn: nextVal, animationIn: nextVal };
-                                      })
-                                    );
-                                  }}
-                                  className={`p-1.5 rounded border text-center cursor-pointer ${
-                                    isSelectedAnim
-                                      ? 'bg-[#00CAE0]/15 border-[#00CAE0] text-[#00CAE0] font-semibold'
-                                      : 'bg-[#222228] border-[#30303A] text-[#D4D4D8]'
-                                  }`}
-                                >
-                                  {anim.label}
-                                </button>
-                              );
-                            })}
-                          </div>
+                        <div className="pt-2 border-t border-[#2B2B30]">
+                          <AnimationPicker
+                            clip={currentClip}
+                            supportsText={Boolean(currentClip.subtitleText)}
+                            isLight={themeMode === 'light'}
+                            isEn={language === 'en'}
+                            onPatch={patchCurrentClip}
+                            onApplyToAllText={applyTextAnimationToAll}
+                          />
                         </div>
                       </div>
                     )}
@@ -18615,72 +18584,13 @@ export default function App() {
                     {/* INSPECTOR TAB 4: ANIMATION (Vào / Ra / Kết hợp) */}
                     {inspectorTab === 'animation' && currentClip && (
                       <div className="space-y-2.5">
-                        <div className="flex items-center justify-between">
-                          <span className="font-semibold text-white">
-                            Hiệu ứng Động Clip (In / Out / Combo)
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              commitClips((prev) =>
-                                prev.map((c) =>
-                                  c.id === currentClip.id
-                                    ? { ...c, animIn: 'none', animationIn: 'none', animationOut: 'none', animationCombo: 'none' }
-                                    : c
-                                )
-                              )
-                            }
-                            className="text-[10px] text-[#94A3B8] hover:text-[#00CAE0] cursor-pointer"
-                          >
-                            Tắt tất cả
-                          </button>
-                        </div>
-                        <div className="grid grid-cols-2 gap-1.5">
-                          {(
-                            [
-                              { id: 'fade_in', slot: 'in', label: 'Vào: Hiện dần (Fade In)' },
-                              { id: 'zoom_in', slot: 'in', label: 'Vào: Phóng vào (Zoom In)' },
-                              { id: 'slide_up', slot: 'in', label: 'Vào: Trượt lên (Slide Up)' },
-                              { id: 'fade_out', slot: 'out', label: 'Ra: Mờ dần (Fade Out)' },
-                              { id: 'slide_out', slot: 'out', label: 'Ra: Trượt ra (Slide Out)' },
-                              { id: 'pendulum', slot: 'combo', label: 'Combo: Con lắc' },
-                              { id: 'bounce_combo', slot: 'combo', label: 'Combo: Nảy đàn hồi' },
-                              { id: 'handheld_shake', slot: 'combo', label: 'Combo: Rung cầm tay' },
-                            ] as Array<{ id: AnimationPreset; slot: 'in' | 'out' | 'combo'; label: string }>
-                          ).map((anim) => {
-                            const activeVal =
-                              anim.slot === 'out'
-                                ? currentClip.animationOut || 'none'
-                                : anim.slot === 'combo'
-                                ? currentClip.animationCombo || 'none'
-                                : currentClip.animIn || currentClip.animationIn || 'none';
-                            const isSelectedAnim = activeVal === anim.id;
-                            return (
-                              <button
-                                key={anim.id}
-                                type="button"
-                                onClick={() => {
-                                  const nextVal = isSelectedAnim ? 'none' : anim.id;
-                                  commitClips((prev) =>
-                                    prev.map((c) => {
-                                      if (c.id !== currentClip.id) return c;
-                                      if (anim.slot === 'out') return { ...c, animationOut: nextVal };
-                                      if (anim.slot === 'combo') return { ...c, animationCombo: nextVal };
-                                      return { ...c, animIn: nextVal, animationIn: nextVal };
-                                    })
-                                  );
-                                }}
-                                className={`p-2 rounded border text-left cursor-pointer ${
-                                  isSelectedAnim
-                                    ? 'bg-[#00CAE0]/15 border-[#00CAE0] text-[#00CAE0] font-semibold'
-                                    : 'bg-[#222228] border-[#30303A] text-[#D4D4D8]'
-                                }`}
-                              >
-                                {anim.label}
-                              </button>
-                            );
-                          })}
-                        </div>
+                        <AnimationPicker
+                          clip={currentClip}
+                          supportsText={false}
+                          isLight={themeMode === 'light'}
+                          isEn={language === 'en'}
+                          onPatch={patchCurrentClip}
+                        />
 
                         <div className="pt-2 border-t border-[#2B2B30] space-y-1.5">
                           <div className="flex items-center justify-between">

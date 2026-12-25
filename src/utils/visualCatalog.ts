@@ -1,6 +1,7 @@
 import type { CSSProperties } from 'react';
 import type { TransitionType, VisualEffectType, FilterPresetType } from './timelineEngine';
 import { GL_TRANSITION_MANIFEST } from './glTransitionManifest';
+import { GL_EFFECTS, resolveGlEffectId } from './glVisualEffects';
 
 /**
  * Real CC0 daylight waterfront skyline photograph (Scene A) & secondary studio photograph (Scene B)
@@ -13,7 +14,7 @@ export interface VisualEffectCatalogEntry {
   id: VisualEffectType | string;
   uid: string;
   label: string;
-  cat: 'all' | 'camera' | 'blur' | 'glitch' | 'retro' | 'glow';
+  cat: 'all' | 'gpu' | 'camera' | 'blur' | 'glitch' | 'retro' | 'glow';
   badge: string;
   cssFilter?: string;
   transform?: string;
@@ -25,6 +26,9 @@ export interface VisualEffectCatalogEntry {
 
 const RAW_EFFECTS: Array<Omit<VisualEffectCatalogEntry, 'uid'>> = [
   { id: 'none', label: 'Không hiệu ứng (Gốc)', cat: 'all', badge: 'Gốc', runtimeFamily: 'none' },
+
+  // 0. GPU shader effects (drawn by glVisualEffects.ts)
+  ...GL_EFFECTS.map(({ id, label, badge }) => ({ id, label, badge, cat: 'gpu' as const, runtimeFamily: 'none' })),
 
   // 1. Camera, Zoom & Split Motion (28 items)
   { id: 'zoom_pulse', label: 'Zoom Nhịp Beat', cat: 'camera', badge: 'Zoom', transform: 'scale(1.22)', runtimeFamily: 'zoom_pulse' },
@@ -96,7 +100,7 @@ const RAW_EFFECTS: Array<Omit<VisualEffectCatalogEntry, 'uid'>> = [
   { id: 'datamosh_shift', label: 'Biến Dạng Khung Datamosh', cat: 'glitch', badge: 'Mosh', cssFilter: 'contrast(1.32) saturate(1.5)', transform: 'skewX(-3deg) scale(1.05)', runtimeFamily: 'glitch' },
   { id: 'thermal_vision', label: 'Camera Tầm Nhiệt Đỏ Cam', cat: 'glitch', badge: 'Thermal', cssFilter: 'hue-rotate(190deg) saturate(2.2) contrast(1.4)', runtimeFamily: 'thermal_vision' },
   { id: 'xray_invert', label: 'Phim Âm Bản X-Quang', cat: 'glitch', badge: 'X-Ray', cssFilter: 'invert(1) hue-rotate(180deg) contrast(1.2)', runtimeFamily: 'thermal_vision' },
-  { id: 'negative_bw', label: 'Âm Bản Đen Trắng Nghệ Thuật', cat: 'glitch', badge: 'Neg B&W', cssFilter: 'grayscale(1) invert(1) contrast(1.25)', runtimeFamily: 'thermal_vision' },
+  { id: 'negative_bw', label: 'Âm Bản Đen Trắng Nghệ Thuật', cat: 'glitch', badge: 'Neg B&W', cssFilter: 'grayscale(1) invert(1) contrast(1.25)', runtimeFamily: 'none' },
   { id: 'laser_eyes', label: 'Ánh Đỏ Xanh Kinh Dị', cat: 'glitch', badge: 'Horror', cssFilter: 'contrast(1.35) saturate(1.45)', tintOverlay: 'radial-gradient(circle, rgba(239,68,68,0.28), rgba(30,58,138,0.3))', runtimeFamily: 'laser_eyes' },
   { id: 'night_vision', label: 'Ống Nhòm Đêm Quân Sự NVG', cat: 'glitch', badge: 'NVG', cssFilter: 'grayscale(1) sepia(1) hue-rotate(70deg) saturate(2.4) contrast(1.25)', runtimeFamily: 'night_vision' },
   { id: 'cyber_magenta', label: 'Đèn Neon Tím Đêm Cyber', cat: 'glitch', badge: 'NeonMag', cssFilter: 'contrast(1.24) saturate(1.6)', tintOverlay: 'linear-gradient(135deg, rgba(217,70,239,0.25), rgba(14,165,233,0.22))', runtimeFamily: 'neon_glow' },
@@ -533,12 +537,15 @@ export interface VisualPreviewSpec {
   lutUrl?: string;
   glShaderName?: string;
   glPreview?: number;
+  /** Catalog effect id whose thumbnail is rendered by its shader */
+  glEffectId?: string;
 }
 
 export function getVisualEffectPreview(id: string): VisualPreviewSpec {
   const found = VISUAL_EFFECT_CATALOG.find((e) => e.id === id);
   if (!found || found.id === 'none') return { imgStyle: {} };
   return {
+    ...(resolveGlEffectId(found.id) ? { glEffectId: found.id } : {}),
     imgStyle: {
       filter: found.cssFilter || undefined,
       transform: found.transform || undefined,

@@ -109,6 +109,8 @@ import {
   PreviewQualityOption,
 } from './VideoPreviewCanvas';
 import { NyPreviewThumb } from './NyPreviewThumb';
+import { AnimationPicker } from './AnimationPicker';
+import { EffectIntensitySlider } from './EffectIntensitySlider';
 import {
   VISUAL_EFFECT_CATALOG,
   TRANSITION_CATALOG,
@@ -236,6 +238,7 @@ export type MobileDrawerType =
   | 'ratio'
   | 'filters'
   | 'mask'
+  | 'animation'
   | 'pip_style'
   | 'adjust'
   | 'speed'
@@ -380,7 +383,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
 
   // Active bottom drawer state
   const [activeDrawer, setActiveDrawer] = useState<MobileDrawerType>(null);
-  const [textEditTab, setTextEditTab] = useState<'text' | 'font' | 'color' | 'stroke' | 'style'>('text');
+  const [textEditTab, setTextEditTab] = useState<'text' | 'font' | 'color' | 'stroke' | 'style' | 'animation'>('text');
 
   useEffect(() => {
     if (requestedDrawer) {
@@ -3756,6 +3759,21 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                   <button
                     type="button"
                     onClick={() => {
+                      setTextEditTab('animation');
+                      setActiveDrawer('text_edit');
+                    }}
+                    aria-label={isEn ? 'Text animation and karaoke' : 'Hoạt ảnh chữ và karaoke'}
+                    className="flex flex-col items-center justify-center px-2.5 py-1 min-w-[50px] cursor-pointer active:scale-95 transition-transform"
+                  >
+                    <div className={`w-7 h-7 rounded-lg border flex items-center justify-center mb-0.5 ${subDockTileAccentCls}`}>
+                      <Sparkles className="w-4 h-4" />
+                    </div>
+                    <span className="text-[9.5px] font-medium whitespace-nowrap">{isEn ? 'Animate' : 'Hoạt ảnh'}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
                       setTextEditTab('font');
                       setActiveDrawer('text_edit');
                     }}
@@ -4287,6 +4305,19 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                     <Filter className="w-4 h-4" />
                   </div>
                   <span className="text-[9.5px] font-medium whitespace-nowrap">Bộ lọc</span>
+                </button>
+
+                {/* Clip animation (Hoạt ảnh vào / ra / lặp) */}
+                <button
+                  type="button"
+                  onClick={() => setActiveDrawer('animation')}
+                  aria-label={isEn ? 'Clip animation' : 'Hoạt ảnh clip'}
+                  className="flex flex-col items-center justify-center px-2.5 py-1 min-w-[50px] cursor-pointer active:scale-95 transition-transform"
+                >
+                  <div className={`w-7 h-7 rounded-lg border flex items-center justify-center mb-0.5 ${subDockTileAccentCls}`}>
+                    <Sparkles className="w-4 h-4" />
+                  </div>
+                  <span className="text-[9.5px] font-medium whitespace-nowrap">{isEn ? 'Animate' : 'Hoạt ảnh'}</span>
                 </button>
 
                 {/* Mask (Mặt nạ hình học) */}
@@ -5651,6 +5682,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                   { id: 'color', label: 'Cỡ & Màu' },
                   { id: 'stroke', label: 'Viền & Nền' },
                   { id: 'style', label: 'Kiểu dáng' },
+                  { id: 'animation', label: isEn ? 'Animation' : 'Hoạt ảnh' },
                 ].map((tab) => (
                   <button
                     key={tab.id}
@@ -5671,6 +5703,26 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
 
               {/* Tab Contents */}
               <div className="flex-1 overflow-y-auto p-4 space-y-4">
+                {textEditTab === 'animation' && (
+                  <AnimationPicker
+                    clip={targetTextClip}
+                    supportsText={Boolean(targetTextClip.subtitleText)}
+                    isLight={isLight}
+                    isEn={isEn}
+                    onPatch={(patch, commitKey) =>
+                      onBatchUpdateClipProps?.(patch, targetTextClip.id, commitKey || `text-animation:${targetTextClip.id}`)
+                    }
+                    onApplyToAllText={
+                      onCommitBatchClips &&
+                      ((patch) => {
+                        onCommitBatchClips((prev) =>
+                          prev.map((c) => (c.subtitleText && !c.locked ? { ...c, ...patch } : c))
+                        );
+                        triggerMobileToast(isEn ? 'Applied to all captions' : 'Đã áp dụng cho mọi phụ đề');
+                      })
+                    }
+                  />
+                )}
                 {/* 1. Tab Text Content */}
                 {textEditTab === 'text' && (
                   <div className="space-y-3">
@@ -6480,6 +6532,40 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
         </div>
       )}
 
+      {/* DRAWER: CLIP ANIMATION */}
+      {activeDrawer === 'animation' && currentClip && (
+        <div className="fixed inset-0 z-50 flex flex-col justify-end">
+          <div className="absolute inset-0 bg-transparent" onClick={() => setActiveDrawer(null)} />
+          <div
+            className={`relative z-10 w-full max-h-[62dvh] pb-[env(safe-area-inset-bottom)] rounded-t-3xl border-t shadow-2xl flex flex-col overflow-hidden ${
+              isLight ? 'bg-white border-[#CBD5E1] text-[#0F172A]' : 'bg-[#161720] border-[#2C2E3C] text-white'
+            }`}
+          >
+            <div className="flex items-center justify-between p-3.5 border-b border-inherit shrink-0">
+              <span className="font-bold text-sm">{isEn ? 'Clip Animation' : 'Hoạt ảnh clip'}</span>
+              <button
+                type="button"
+                onClick={() => setActiveDrawer(null)}
+                className="px-3 py-1 rounded-full bg-[#00CAE0] text-black font-bold text-xs cursor-pointer"
+              >
+                {isEn ? 'Done' : 'Xong'}
+              </button>
+            </div>
+            <div className="flex-1 overflow-y-auto p-4">
+              <AnimationPicker
+                clip={currentClip}
+                supportsText={false}
+                isLight={isLight}
+                isEn={isEn}
+                onPatch={(patch, commitKey) =>
+                  onBatchUpdateClipProps?.(patch, currentClip.id, commitKey || `clip-animation:${currentClip.id}`)
+                }
+              />
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* DRAWER: MASK SHAPE DRAWER */}
       {activeDrawer === 'mask' && currentClip && (
         <div className="fixed inset-0 z-50 flex flex-col justify-end">
@@ -6769,6 +6855,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
             <div className="flex items-center gap-1.5 px-4 py-2 overflow-x-auto no-scrollbar border-b border-inherit shrink-0">
               {[
                 { id: 'all', label: `Tất cả (${VISUAL_EFFECT_CATALOG.length})` },
+                { id: 'gpu', label: 'GPU: Nghệ thuật' },
                 { id: 'vfx3d', label: 'VFX 3D (100)' },
                 { id: 'camera', label: 'Máy quay & Zoom' },
                 { id: 'blur', label: 'Làm mờ & Ống kính' },
@@ -6792,6 +6879,14 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                 </button>
               ))}
             </div>
+            {effectCategory !== 'vfx3d' && (
+              <EffectIntensitySlider
+                clip={activeAdjustmentClip || videoClips[0]}
+                isEn={isEn}
+                className="px-4 pt-2"
+                onChange={(value, clipId) => onUpdateClipProp('visualEffectIntensity', value, clipId)}
+              />
+            )}
             {effectCategory === 'vfx3d' && (
               <div className="px-3 pt-2 pb-1.5 space-y-1.5 border-b border-inherit shrink-0">
                 <div className="flex items-center gap-1.5">

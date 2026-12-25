@@ -68,20 +68,23 @@ const MAIN_CLIP_SAFE_KEYS = new Set<string>([
   'scaleX', 'scaleY', 'transitionDuration', 'equalPowerCrossfade', 'duckingDepthPercent', 'loudnessTargetLufs',
   'relightIntensity', 'hslColor', 'protectSkinTone', 'chromaColor', 'chromaTolerance', 'cutoutStrokeColor',
   'maskFeather', 'maskInvert', 'trackingTargetX', 'trackingTargetY',
+  'animationInDuration', 'animationOutDuration', 'visualEffectIntensity',
   // Only drawn for PIP or text clips
   'cornerRadius', 'borderWidth', 'borderColor', 'fontFamily', 'fontSize', 'textBold', 'textItalic',
   'textUnderline', 'textAlign', 'textColor', 'textStrokeColor', 'textStrokeWidth', 'textBgColor',
   'textBgOpacity', 'textShadow', 'textShadowColor', 'textShadowBlur', 'textCurveDeg', 'letterSpacing',
-  'lineHeight',
+  'lineHeight', 'textAnimIn', 'textAnimOut', 'textAnimLoop', 'textAnimInDuration', 'textAnimOutDuration',
+  'karaokeStyle', 'karaokeColor',
 ]);
 
 /** Layer effects that apply to the whole frame or need per-frame rendering. */
 const LAYER_EFFECT_KEYS = ['visualEffect', 'filterPreset', 'motifConfig', 'vfx3dConfig'] as const;
 
-/** Text and stickers are sent as pre-rendered sprites, so anything that varies over time is lost. */
+/** Text and stickers are sent as pre-rendered sprites, so anything drawn per letter or over time is lost. */
 const OVERLAY_UNSUPPORTED_KEYS = [
   ...LAYER_EFFECT_KEYS,
   'keyframes', 'animIn', 'animationIn', 'animationOut', 'animationCombo', 'blendMode',
+  'textAnimIn', 'textAnimOut', 'textAnimLoop', 'karaokeStyle', 'textCurveDeg',
   'motionTracking', 'motionTrackingActive', 'motionTrackingEnabled',
 ] as const;
 

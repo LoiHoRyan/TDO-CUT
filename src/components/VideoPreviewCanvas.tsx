@@ -98,6 +98,7 @@ import {
   renderGlTransitionTo2dCanvas,
   resolveGlTransitionShaderName,
 } from '../utils/glTransitionRenderer';
+import { drawAnimatedText, needsLetterRendering } from '../utils/textAnimations';
 import { webAudioEngine, connectAudioDspChain } from '../utils/webAudioSynthesizer';
 
 interface MediaElementDspEntry {
@@ -2271,6 +2272,7 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
             : effVideoScale) /
             100) *
           fxScaleMult *
+          animTf.scaleXMult *
           stabScale;
         scaleYFactor =
           ((activeVideoClip.uniformScale === false
@@ -2278,6 +2280,7 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
             : effVideoScale) /
             100) *
           fxScaleMult *
+          animTf.scaleYMult *
           stabScale;
         flipX =
           (activeVideoClip.flipH ? -1 : 1) *
@@ -2447,7 +2450,8 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
         clipElapsed,
         w,
         h,
-        dpiScale
+        dpiScale,
+        (overlayEffectClip || activeVideoClip).visualEffectIntensity
       );
 
       renderColorAndVignetteOverlays(
@@ -2655,8 +2659,10 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
       if (ovRotDeg !== 0) {
         ctx.rotate((ovRotDeg * Math.PI) / 180);
       }
-      if (ovAnim.scaleMult !== 1) {
-        ctx.scale(ovAnim.scaleMult, ovAnim.scaleMult);
+      const ovAnimScaleX = ovAnim.scaleMult * ovAnim.scaleXMult;
+      const ovAnimScaleY = ovAnim.scaleMult * ovAnim.scaleYMult;
+      if (ovAnimScaleX !== 1 || ovAnimScaleY !== 1) {
+        ctx.scale(ovAnimScaleX, ovAnimScaleY);
       }
 
       // Spatial crop + user Corner Radius Mask clip on PIP overlay
@@ -2995,7 +3001,10 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
         if (rotDeg) {
           ctx.rotate((rotDeg * Math.PI) / 180);
         }
-        ctx.scale(scaleXFactor * itemAnim.scaleMult, scaleYFactor * itemAnim.scaleMult);
+        ctx.scale(
+          scaleXFactor * itemAnim.scaleMult * itemAnim.scaleXMult,
+          scaleYFactor * itemAnim.scaleMult * itemAnim.scaleYMult
+        );
 
         if (isStickerOnly && itemClip.stickerEmoji) {
           const emojiSize = Math.max(
@@ -3193,6 +3202,23 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
             origScale: itemClip.scale ?? 100,
           };
           canvasItemsBoundsRef.current.push(boundEntry);
+        } else if (itemClip.subtitleText && needsLetterRendering(itemClip)) {
+          if (itemClip.fontFamily) {
+            void ensureStudioFontsLoaded([itemClip.fontFamily]);
+          }
+          const layout = drawAnimatedText(ctx, itemClip, { w, h, dpiScale, elapsedSec: itemElapsed });
+          const animatedBoxW = layout.boxW * textScale;
+          const animatedBoxH = layout.boxH * textScale;
+          canvasItemsBoundsRef.current.push({
+            clipId: itemClip.id,
+            x: (tx - animatedBoxW / 2) / w,
+            y: (ty - animatedBoxH / 2) / h,
+            w: animatedBoxW / w,
+            h: animatedBoxH / h,
+            origPosX: itemClip.posX || 0,
+            origPosY: itemClip.posY || 0,
+            origScale: itemClip.scale ?? 100,
+          });
         } else {
           if (itemClip.fontFamily) {
             void ensureStudioFontsLoaded([itemClip.fontFamily]);
@@ -3315,58 +3341,37 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
           ctx.strokeStyle = itemClip.textStrokeColor || 'rgba(0,0,0,0.95)';
           ctx.fillStyle = itemClip.textColor || '#FFFFFF';
 
-          const curveDeg = itemClip.textCurveDeg || 0;
           const useFauxItalicSkew =
             Boolean(itemClip.textItalic) && needsCanvasFauxItalic(itemClip.fontFamily);
           ctx.save();
           if (useFauxItalicSkew) {
             ctx.transform(1, 0, -0.2, 1, 0, 0);
           }
-          if (Math.abs(curveDeg) >= 3 && textStr.length > 1 && activeLines.length === 1) {
-            const chars = Array.from(textStr);
-            const totalAngleRad = (curveDeg * Math.PI) / 180;
-            const radius = Math.max(activeFontSize * 2, maxLineW / Math.max(0.25, Math.abs(totalAngleRad)));
-            const dir = curveDeg >= 0 ? 1 : -1;
-            ctx.save();
-            ctx.translate(0, dir * radius * 0.35);
-            chars.forEach((ch, idx) => {
-              const frac = chars.length > 1 ? idx / (chars.length - 1) - 0.5 : 0;
-              const angle = frac * totalAngleRad * 0.55;
+          const startY = -boxH / 2 + padY + activeFontSize * 0.85;
+          const drawX =
+            resolvedAlign === 'left'
+              ? -maxLineW / 2
+              : resolvedAlign === 'right'
+              ? maxLineW / 2
+              : 0;
+          activeLines.forEach((l, idx) => {
+            const lineY = startY + idx * lineHeight;
+            if (hasStroke) ctx.strokeText(l, drawX, lineY);
+            ctx.fillText(l, drawX, lineY);
+            if (itemClip.textUnderline) {
+              const lw = ctx.measureText(l).width;
+              const ulY = lineY + Math.max(2, activeFontSize * 0.12);
+              const ulStartX =
+                resolvedAlign === 'left'
+                  ? drawX
+                  : resolvedAlign === 'right'
+                  ? drawX - lw
+                  : -lw / 2;
               ctx.save();
-              ctx.rotate(angle);
-              ctx.translate(0, -dir * radius * 0.35);
-              if (hasStroke) ctx.strokeText(ch, 0, 0);
-              ctx.fillText(ch, 0, 0);
+              ctx.fillRect(ulStartX, ulY, lw, Math.max(1.5, activeFontSize * 0.08));
               ctx.restore();
-            });
-            ctx.restore();
-          } else {
-            const startY = -boxH / 2 + padY + activeFontSize * 0.85;
-            const drawX =
-              resolvedAlign === 'left'
-                ? -maxLineW / 2
-                : resolvedAlign === 'right'
-                ? maxLineW / 2
-                : 0;
-            activeLines.forEach((l, idx) => {
-              const lineY = startY + idx * lineHeight;
-              if (hasStroke) ctx.strokeText(l, drawX, lineY);
-              ctx.fillText(l, drawX, lineY);
-              if (itemClip.textUnderline) {
-                const lw = ctx.measureText(l).width;
-                const ulY = lineY + Math.max(2, activeFontSize * 0.12);
-                const ulStartX =
-                  resolvedAlign === 'left'
-                    ? drawX
-                    : resolvedAlign === 'right'
-                    ? drawX - lw
-                    : -lw / 2;
-                ctx.save();
-                ctx.fillRect(ulStartX, ulY, lw, Math.max(1.5, activeFontSize * 0.08));
-                ctx.restore();
-              }
-            });
-          }
+            }
+          });
           ctx.restore();
 
           const totalBoxW = boxW * textScale;

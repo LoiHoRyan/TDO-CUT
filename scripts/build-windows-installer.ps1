@@ -1,11 +1,23 @@
 param(
   [switch]$SkipFrontendBuild,
-  [switch]$RequireInstallerCompiler
+  [switch]$RequireInstallerCompiler,
+  [string]$Version,
+  [string]$ReleaseNotesEn = '',
+  [string]$ReleaseNotesVi = ''
 )
 
 $ErrorActionPreference = 'Stop'
 $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 Set-Location $RepoRoot
+
+$PkgJson = Get-Content -Path (Join-Path $RepoRoot 'package.json') -Raw | ConvertFrom-Json
+$AppVersion = if (-not [string]::IsNullOrWhiteSpace($Version)) {
+  $Version.Trim().TrimStart('v')
+} elseif ($PkgJson.version) {
+  [string]$PkgJson.version
+} else {
+  '1.0.0'
+}
 
 $StageDir = Join-Path $RepoRoot 'dist-desktop'
 $ReleaseDir = Join-Path $RepoRoot 'release'
@@ -24,7 +36,7 @@ foreach ($d in $ExtraToolDirs) {
   }
 }
 
-Write-Host '=== TDOCUT Studio Full Standalone Windows Release Packaging ===' -ForegroundColor Cyan
+Write-Host "=== TDOCUT Studio v$AppVersion Full Standalone Windows Release Packaging ===" -ForegroundColor Cyan
 
 # 1. Build Frontend Vite Bundle
 if (-not $SkipFrontendBuild) {
@@ -118,12 +130,13 @@ if ($LASTEXITCODE -ne 0) { throw "esbuild desktop server bundle failed with exit
 $RuntimePkg = @{
   name = 'tdocut-desktop-server'
   private = $true
-  version = '1.0.0'
+  version = $AppVersion
   type = 'module'
   dependencies = @{
     'better-auth' = '^1.7.30'
     'dotenv' = '^17.2.3'
     'express' = '^4.21.2'
+    'express-rate-limit' = '^8.7.6'
     'nodemailer' = '^10.6.7'
     'pg' = '^8.23.1'
   }
@@ -205,15 +218,33 @@ if (-not $IsccExe) {
   exit 0
 }
 
-# 6. Compile release/TDOCUT_Setup.exe
-Write-Host "[6/6] Compiling release\TDOCUT_Setup.exe via $IsccExe..." -ForegroundColor Yellow
-& $IsccExe $IssScript
+# 6. Compile release/TDOCUT_Setup.exe & generate SHA-256 latest.json manifest
+Write-Host "[6/6] Compiling release\TDOCUT_Setup.exe (v$AppVersion) via $IsccExe..." -ForegroundColor Yellow
+& $IsccExe "/DMyAppVersion=$AppVersion" $IssScript
 if ($LASTEXITCODE -ne 0) { throw "ISCC failed with exit code $LASTEXITCODE" }
 
 $ExeOutput = Join-Path $ReleaseDir 'TDOCUT_Setup.exe'
 if (Test-Path $ExeOutput) {
   $Info = Get-Item $ExeOutput
+  $Sha256Hash = (Get-FileHash -Path $ExeOutput -Algorithm SHA256).Hash.ToLowerInvariant()
+  $LatestManifest = [ordered]@{
+    version = $AppVersion
+    installerName = 'TDOCUT_Setup.exe'
+    downloadUrl = "https://github.com/LoiHoRyan/TDO-CUT/releases/download/v$AppVersion/TDOCUT_Setup.exe"
+    sha256 = $Sha256Hash
+    sizeBytes = $Info.Length
+    publishedAt = (Get-Date).ToUniversalTime().ToString('o')
+  }
+  if (-not [string]::IsNullOrWhiteSpace($ReleaseNotesEn)) {
+    $LatestManifest['releaseNotesEn'] = $ReleaseNotesEn.Trim()
+  }
+  if (-not [string]::IsNullOrWhiteSpace($ReleaseNotesVi)) {
+    $LatestManifest['releaseNotesVi'] = $ReleaseNotesVi.Trim()
+  }
+  $ManifestOut = Join-Path $ReleaseDir 'latest.json'
+  Set-Content -Path $ManifestOut -Value ($LatestManifest | ConvertTo-Json -Depth 4) -Encoding UTF8
   Write-Host ("SUCCESS: Built standalone installer -> {0} ({1:N2} MB)" -f $Info.FullName, ($Info.Length / 1MB)) -ForegroundColor Green
+  Write-Host ("SUCCESS: Generated release manifest -> {0} (sha256: {1})" -f $ManifestOut, $Sha256Hash) -ForegroundColor Green
 } else {
   throw "Expected installer not found at $ExeOutput"
 }

@@ -281,8 +281,20 @@ import {
 } from './lib/authClient';
 import {
   isDesktopAppShell,
+  sendDesktopHostCommand,
   setDesktopRuntimeCapabilities,
 } from './lib/apiBase';
+import {
+  checkForDesktopUpdates,
+  getDesktopUpdateStatus,
+  installDownloadedDesktopUpdate,
+  startDesktopUpdateDownload,
+  type DesktopUpdateDownloadState,
+} from './utils/localDesktopEngine';
+import {
+  isAllowedDesktopUpdateUrl,
+  type DesktopUpdateCheckResult,
+} from './utils/desktopReleaseManifest';
 import { DesktopFramelessTitleBar } from './components/DesktopFramelessTitleBar';
 import { LegalPagesView, type LegalPageType } from './components/LegalPagesView';
 import {
@@ -1348,6 +1360,7 @@ export default function App() {
 
   useEffect(() => {
     const ctrl = new AbortController();
+    let updateCheckTimer: number | null = null;
     fetch('/api/app-info', { signal: ctrl.signal })
       .then((res) => {
         const ct = res.headers.get('content-type') || '';
@@ -1357,8 +1370,19 @@ export default function App() {
       .then((data) => {
         if (!data) return;
         setDesktopRuntimeCapabilities(data);
-        if (data.isDesktopApp || isDesktopAppShell()) {
+        if (typeof data.version === 'string' && data.version.trim()) {
+          setDesktopAppVersion(data.version.trim());
+        }
+        const desktopShellActive = Boolean(data.isDesktopApp || isDesktopAppShell());
+        if (desktopShellActive) {
           setIsDesktopApp(true);
+          updateCheckTimer = window.setTimeout(() => {
+            void checkForDesktopUpdates(false).then((info) => {
+              if (info?.hasUpdate) {
+                setDesktopUpdateInfo(info);
+              }
+            });
+          }, 2500);
         }
         if (data?.projectsDir) {
           setProjectInstallDir(data.projectsDir);
@@ -1369,7 +1393,12 @@ export default function App() {
         }
       })
       .catch(() => {});
-    return () => ctrl.abort();
+    return () => {
+      ctrl.abort();
+      if (updateCheckTimer !== null) {
+        window.clearTimeout(updateCheckTimer);
+      }
+    };
   }, []);
 
   useEffect(() => {
@@ -1439,6 +1468,55 @@ export default function App() {
   }, [isTopMenuOpen]);
   const [isShortcutsModalOpen, setIsShortcutsModalOpen] = useState(false);
   const [isSettingsModalOpen, setIsSettingsModalOpen] = useState(false);
+  const [settingsInitialTab, setSettingsInitialTab] = useState<'project' | 'performance' | 'cache' | 'env' | 'about'>('project');
+  const [desktopAppVersion, setDesktopAppVersion] = useState('1.0.0');
+  const [desktopUpdateInfo, setDesktopUpdateInfo] = useState<DesktopUpdateCheckResult | null>(null);
+  const [desktopUpdateJobState, setDesktopUpdateJobState] = useState<DesktopUpdateDownloadState | null>(null);
+  const [isCheckingDesktopUpdate, setIsCheckingDesktopUpdate] = useState(false);
+  const [isUpdateBannerDismissed, setIsUpdateBannerDismissed] = useState(false);
+
+  const handleCheckDesktopUpdates = async (force = true) => {
+    setIsCheckingDesktopUpdate(true);
+    try {
+      const info = await checkForDesktopUpdates(force);
+      if (info) {
+        setDesktopUpdateInfo(info);
+        if (info.hasUpdate) {
+          setIsUpdateBannerDismissed(false);
+        }
+      }
+    } finally {
+      setIsCheckingDesktopUpdate(false);
+    }
+  };
+
+  const handleDownloadDesktopUpdate = async () => {
+    if (!desktopUpdateInfo?.manifest || !desktopUpdateInfo.canAutoInstall) return;
+    const started = await startDesktopUpdateDownload(desktopUpdateInfo.manifest);
+    if (started) {
+      setDesktopUpdateJobState(started);
+    }
+  };
+
+  const handleInstallDesktopUpdate = async () => {
+    const res = await installDownloadedDesktopUpdate();
+    if (!res.ok) {
+      showToast(res.error || (language === 'en' ? 'Failed to start update installer.' : 'Không thể khởi chạy bộ cài cập nhật.'));
+    }
+  };
+
+  useEffect(() => {
+    const st = desktopUpdateJobState?.status;
+    if (st !== 'downloading' && st !== 'verifying') return;
+    const timer = window.setInterval(() => {
+      void getDesktopUpdateStatus().then((next) => {
+        if (next) {
+          setDesktopUpdateJobState(next);
+        }
+      });
+    }, 600);
+    return () => window.clearInterval(timer);
+  }, [desktopUpdateJobState?.status]);
 
   // Better Auth Session & Route-Synced Auth Views (/login, /register, /verify-otp, /forgot-password, /reset-password, /profile, /admin)
   const initialAuthRoute = parseAuthRouteFromLocation();
@@ -8947,6 +9025,13 @@ export default function App() {
           isAuthenticated={Boolean(currentAuthUser)}
           isAiDirectorOpen={isAiDirectorOpen}
           hasProjects={subProjects.some((p) => !p.isDeletedInTrash)}
+          appVersion={desktopAppVersion}
+          availableUpdateVersion={desktopUpdateInfo?.hasUpdate ? desktopUpdateInfo.latestVersion : null}
+          onOpenUpdatePrompt={() => {
+            setIsUpdateBannerDismissed(false);
+            setSettingsInitialTab('about');
+            setIsSettingsModalOpen(true);
+          }}
           authNavbarNode={
             <StudioAuthNavbarControl
               user={currentAuthUser}
@@ -9029,10 +9114,94 @@ export default function App() {
             setActiveView('workstation');
             setInspectorMode('project_details');
           }}
-          onOpenSettings={() => setIsSettingsModalOpen(true)}
+          onOpenSettings={() => {
+            setSettingsInitialTab('project');
+            setIsSettingsModalOpen(true);
+          }}
           onOpenShortcuts={() => setIsShortcutsModalOpen(true)}
           onOpenLegalPage={openLegalPage}
         />
+      )}
+
+      {/* Desktop App New Release Notification Banner */}
+      {isDesktopApp && desktopUpdateInfo?.hasUpdate && !isUpdateBannerDismissed && (
+        <div className="w-full bg-[#0F1B24] border-b border-[#00CAE0]/35 px-4 py-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-white z-[125]">
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 font-bold text-[10px] shrink-0">
+              v{desktopUpdateInfo.latestVersion}
+            </span>
+            <span className="truncate">
+              {language === 'en'
+                ? `A new version of TDOCUT Desktop (v${desktopUpdateInfo.latestVersion}) is available (installed: v${desktopAppVersion}).`
+                : `Đã có phiên bản TDOCUT Desktop mới (v${desktopUpdateInfo.latestVersion}) — bản hiện tại: v${desktopAppVersion}.`}
+            </span>
+            {(desktopUpdateJobState?.status === 'downloading' || desktopUpdateJobState?.status === 'verifying') && (
+              <span className="font-mono text-[#00CAE0] shrink-0">
+                {desktopUpdateJobState.status === 'verifying'
+                  ? 'SHA-256...'
+                  : `${desktopUpdateJobState.progressPct}%`}
+              </span>
+            )}
+            {desktopUpdateJobState?.status === 'error' && desktopUpdateJobState.error && (
+              <span className="text-rose-400 truncate max-w-[260px]">
+                {desktopUpdateJobState.error}
+              </span>
+            )}
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            {desktopUpdateJobState?.status === 'ready' ? (
+              <button
+                type="button"
+                onClick={() => void handleInstallDesktopUpdate()}
+                className="px-2.5 py-1 rounded bg-emerald-500 hover:bg-emerald-400 text-[#071013] font-bold cursor-pointer"
+              >
+                {language === 'en' ? 'Install & Restart' : 'Cài đặt & Khởi động lại'}
+              </button>
+            ) : desktopUpdateInfo.canAutoInstall ? (
+              <button
+                type="button"
+                disabled={desktopUpdateJobState?.status === 'downloading' || desktopUpdateJobState?.status === 'verifying'}
+                onClick={() => void handleDownloadDesktopUpdate()}
+                className="px-2.5 py-1 rounded bg-[#00CAE0] hover:bg-[#00D8EE] text-[#071013] font-bold cursor-pointer disabled:opacity-60"
+              >
+                {desktopUpdateJobState?.status === 'downloading' || desktopUpdateJobState?.status === 'verifying'
+                  ? language === 'en'
+                    ? 'Downloading...'
+                    : 'Đang tải...'
+                  : language === 'en'
+                  ? 'Update Now'
+                  : 'Cập nhật ngay'}
+              </button>
+            ) : (
+              isAllowedDesktopUpdateUrl(desktopUpdateInfo.releasePageUrl) && (
+                <button
+                  type="button"
+                  onClick={() => sendDesktopHostCommand('open-external-url', { url: desktopUpdateInfo.releasePageUrl })}
+                  className="px-2.5 py-1 rounded bg-[#00CAE0] hover:bg-[#00D8EE] text-[#071013] font-bold cursor-pointer"
+                >
+                  {language === 'en' ? 'Open Release Page' : 'Tải bản mới'}
+                </button>
+              )
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                setSettingsInitialTab('about');
+                setIsSettingsModalOpen(true);
+              }}
+              className="px-2 py-1 rounded border border-white/15 text-[#CBD5E1] hover:text-white cursor-pointer"
+            >
+              {language === 'en' ? 'Details' : 'Chi tiết'}
+            </button>
+            <button
+              type="button"
+              onClick={() => setIsUpdateBannerDismissed(true)}
+              className="px-2 py-1 rounded border border-white/15 text-[#94A3B8] hover:text-white cursor-pointer"
+            >
+              {language === 'en' ? 'Later' : 'Để sau'}
+            </button>
+          </div>
+        </div>
       )}
 
       {/* Browser Google OAuth -> Desktop Deep Link Banner when signed in via ?desktop=1 */}
@@ -20177,12 +20346,24 @@ export default function App() {
       {/* SYSTEM SETTINGS MODAL */}
       <SystemSettingsModal
         isOpen={isSettingsModalOpen}
-        onClose={() => setIsSettingsModalOpen(false)}
+        onClose={() => {
+          setIsSettingsModalOpen(false);
+          setSettingsInitialTab('project');
+        }}
         onCacheCleared={() => {
           void refreshStorageStats();
         }}
         isAuthenticated={Boolean(currentAuthUser)}
         isAdmin={isEffectiveAdmin}
+        isDesktopApp={isDesktopApp}
+        appVersion={desktopAppVersion}
+        initialTab={settingsInitialTab}
+        desktopUpdateInfo={desktopUpdateInfo}
+        desktopUpdateJobState={desktopUpdateJobState}
+        isCheckingDesktopUpdate={isCheckingDesktopUpdate}
+        onCheckDesktopUpdates={() => void handleCheckDesktopUpdates(true)}
+        onDownloadDesktopUpdate={() => void handleDownloadDesktopUpdate()}
+        onInstallDesktopUpdate={() => void handleInstallDesktopUpdate()}
         proxyEnabled={proxyEnabled}
         onToggleProxy={(val) => {
           setProxyEnabled(val);

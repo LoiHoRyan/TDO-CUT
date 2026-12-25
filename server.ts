@@ -74,6 +74,35 @@ import {
   runPythonStudioBridge,
   withTempBinaryFile,
 } from './src/server/localEngine';
+import {
+  compareSemver,
+  DESKTOP_GITHUB_API_LATEST_URL,
+  DESKTOP_LATEST_MANIFEST_URL,
+  DESKTOP_RELEASES_PAGE_URL,
+  DESKTOP_VERCEL_FALLBACK_MANIFEST_URL,
+  isAllowedDesktopUpdateUrl,
+  normalizeSemver,
+  parseDesktopReleaseManifest,
+  sanitizeSafeInstallerFilename,
+  type DesktopReleaseManifest,
+  type DesktopUpdateCheckResult,
+} from './src/utils/desktopReleaseManifest';
+
+function readInstalledAppVersion(): string {
+  const envVer = normalizeSemver(process.env.TDOCUT_APP_VERSION);
+  if (envVer) return envVer;
+  try {
+    const pkgPath = path.join(process.cwd(), 'package.json');
+    if (fsSync.existsSync(pkgPath)) {
+      const parsed = JSON.parse(fsSync.readFileSync(pkgPath, 'utf8')) as { version?: string };
+      const v = normalizeSemver(parsed?.version);
+      if (v) return v;
+    }
+  } catch {
+    // Fallback below
+  }
+  return '1.0.0';
+}
 
 interface MediaFileMeta {
   index: number;
@@ -783,11 +812,13 @@ async function startServer() {
     res.json({ ok: true, token: pendingDesktopAuthToken });
   });
 
+  const installedAppVersion = readInstalledAppVersion();
+
   app.get('/api/app-info', (_req: express.Request, res: express.Response) => {
     const hasLocalDatabase = Boolean((process.env.DATABASE_URL || process.env.POSTGRES_URL || '').trim());
     res.json({
       appName: 'TDOCUT',
-      version: '1.0.0',
+      version: installedAppVersion,
       desktopBridgeVersion: 3,
       pid: process.pid,
       isDesktopApp: desktopPaths.isDesktopApp,
@@ -2714,6 +2745,356 @@ async function allocateUniqueDesktopPath(dir: string, fileName: string): Promise
       res.status(500).json({
         ok: false,
         error: err instanceof Error ? err.message : 'Failed saving exported file on disk',
+      });
+    }
+  });
+
+  // ========================================================================
+  // DESKTOP AUTO-UPDATE (GitHub Releases / Vercel Static Manifest + SHA-256)
+  // ========================================================================
+  const desktopUpdatesDir = path.join(desktopPaths.userDataDir, 'Updates');
+  let cachedUpdateCheck: { result: DesktopUpdateCheckResult; cachedAt: number } | null = null;
+  let desktopUpdateJob: {
+    status: 'idle' | 'downloading' | 'verifying' | 'ready' | 'error';
+    version: string | null;
+    progressPct: number;
+    downloadedBytes: number;
+    totalBytes: number;
+    installerPath: string | null;
+    expectedSha256: string | null;
+    error: string | null;
+  } = {
+    status: 'idle',
+    version: null,
+    progressPct: 0,
+    downloadedBytes: 0,
+    totalBytes: 0,
+    installerPath: null,
+    expectedSha256: null,
+    error: null,
+  };
+
+  async function fetchTrustedUpdateResponse(startUrl: string, timeoutMs = 10_000): Promise<globalThis.Response> {
+    let currentUrl = startUrl;
+    for (let hop = 0; hop < 6; hop += 1) {
+      if (!isAllowedDesktopUpdateUrl(currentUrl)) {
+        throw new Error('Blocked untrusted update URL host.');
+      }
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+      try {
+        const resp = await fetch(currentUrl, {
+          method: 'GET',
+          redirect: 'manual',
+          headers: {
+            'User-Agent': `TDOCUT-Desktop/${installedAppVersion}`,
+            Accept: 'application/json, application/octet-stream',
+          },
+          signal: ctrl.signal,
+        });
+        if (resp.status >= 300 && resp.status < 400) {
+          const location = resp.headers.get('location');
+          if (!location) throw new Error('Update redirect missing Location header.');
+          currentUrl = new URL(location, currentUrl).toString();
+          continue;
+        }
+        return resp;
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+    throw new Error('Too many redirects while fetching desktop update.');
+  }
+
+  async function computeFileSha256Hex(filePath: string): Promise<string> {
+    return new Promise<string>((resolve, reject) => {
+      const hash = crypto.createHash('sha256');
+      const rs = createReadStream(filePath);
+      rs.on('data', (chunk: Buffer | string) => hash.update(chunk));
+      rs.on('error', reject);
+      rs.on('end', () => resolve(hash.digest('hex').toLowerCase()));
+    });
+  }
+
+  app.get('/api/desktop/update/check', async (req: express.Request, res: express.Response) => {
+    const forceRefresh = getQueryFlag(req.query?.force);
+    const now = Date.now();
+    if (!forceRefresh && cachedUpdateCheck && now - cachedUpdateCheck.cachedAt < 15 * 60 * 1000) {
+      res.json({ ok: true, ...cachedUpdateCheck.result });
+      return;
+    }
+
+    const candidates: Array<{
+      url: string;
+      source: 'github_manifest' | 'vercel_manifest';
+    }> = [
+      { url: DESKTOP_LATEST_MANIFEST_URL, source: 'github_manifest' },
+      { url: DESKTOP_VERCEL_FALLBACK_MANIFEST_URL, source: 'vercel_manifest' },
+    ];
+
+    let pickedManifest: DesktopReleaseManifest | null = null;
+    let pickedSource: DesktopUpdateCheckResult['source'] = 'none';
+    let lastError: string | undefined;
+
+    for (const candidate of candidates) {
+      try {
+        const resp = await fetchTrustedUpdateResponse(candidate.url, 6000);
+        if (!resp.ok) continue;
+        const json = await resp.json().catch(() => null);
+        const parsed = parseDesktopReleaseManifest(json);
+        if (!parsed) continue;
+        if (
+          !pickedManifest ||
+          compareSemver(parsed.version, pickedManifest.version) > 0
+        ) {
+          pickedManifest = parsed;
+          pickedSource = candidate.source;
+        }
+      } catch (err) {
+        lastError = err instanceof Error ? err.message : 'Update check failed';
+      }
+    }
+
+    let releasePageUrl = DESKTOP_RELEASES_PAGE_URL;
+    if (!pickedManifest || compareSemver(pickedManifest.version, installedAppVersion) <= 0) {
+      try {
+        const apiResp = await fetchTrustedUpdateResponse(DESKTOP_GITHUB_API_LATEST_URL, 6000);
+        if (apiResp.ok) {
+          const releaseJson = (await apiResp.json().catch(() => null)) as {
+            tag_name?: string;
+            html_url?: string;
+            body?: string;
+            published_at?: string;
+          } | null;
+          const tagVer = normalizeSemver(releaseJson?.tag_name || '');
+          if (tagVer && (!pickedManifest || compareSemver(tagVer, pickedManifest.version) > 0)) {
+            if (typeof releaseJson?.html_url === 'string' && isAllowedDesktopUpdateUrl(releaseJson.html_url)) {
+              releasePageUrl = releaseJson.html_url;
+            }
+            const result: DesktopUpdateCheckResult = {
+              currentVersion: installedAppVersion,
+              latestVersion: tagVer,
+              hasUpdate: compareSemver(tagVer, installedAppVersion) > 0,
+              canAutoInstall: false,
+              source: 'github_release_api',
+              releasePageUrl,
+              manifest: {
+                version: tagVer,
+                installerName: 'TDOCUT_Setup.exe',
+                downloadUrl: releasePageUrl,
+                sha256: '',
+                publishedAt: releaseJson?.published_at,
+                releaseNotesEn: releaseJson?.body?.slice(0, 1200),
+                releaseNotesVi: releaseJson?.body?.slice(0, 1200),
+              },
+              checkedAt: new Date().toISOString(),
+            };
+            cachedUpdateCheck = { result, cachedAt: Date.now() };
+            res.json({ ok: true, ...result });
+            return;
+          }
+        }
+      } catch (err) {
+        lastError = lastError || (err instanceof Error ? err.message : 'Release API unavailable');
+      }
+    }
+
+    const latestVersion = pickedManifest ? pickedManifest.version : installedAppVersion;
+    const hasUpdate = Boolean(pickedManifest && compareSemver(pickedManifest.version, installedAppVersion) > 0);
+    const result: DesktopUpdateCheckResult = {
+      currentVersion: installedAppVersion,
+      latestVersion,
+      hasUpdate,
+      canAutoInstall: hasUpdate && Boolean(pickedManifest),
+      source: pickedSource,
+      releasePageUrl,
+      manifest: pickedManifest,
+      checkedAt: new Date().toISOString(),
+      ...(lastError && !pickedManifest ? { error: lastError } : {}),
+    };
+    cachedUpdateCheck = { result, cachedAt: Date.now() };
+    res.json({ ok: true, ...result });
+  });
+
+  app.get('/api/desktop/update/status', (_req: express.Request, res: express.Response) => {
+    res.json({ ok: true, ...desktopUpdateJob });
+  });
+
+  app.post('/api/desktop/update/download', async (req: express.Request, res: express.Response) => {
+    const manifest = parseDesktopReleaseManifest(req.body?.manifest ?? req.body);
+    if (!manifest) {
+      res.status(400).json({ ok: false, error: 'Valid release manifest with SHA-256 and trusted HTTPS URL is required.' });
+      return;
+    }
+    if (desktopUpdateJob.status === 'downloading' || desktopUpdateJob.status === 'verifying') {
+      res.json({ ok: true, alreadyRunning: true, ...desktopUpdateJob });
+      return;
+    }
+
+    const safeFileName = sanitizeSafeInstallerFilename(manifest.version);
+    const targetPath = resolveContainedFilePath(desktopUpdatesDir, safeFileName);
+    if (!targetPath) {
+      res.status(400).json({ ok: false, error: 'Invalid installer filename.' });
+      return;
+    }
+
+    await fs.mkdir(desktopUpdatesDir, { recursive: true });
+    // Reuse already-downloaded installer if its SHA-256 already matches
+    try {
+      const existingStat = await fs.stat(targetPath);
+      if (existingStat.size > 1024) {
+        const existingHash = await computeFileSha256Hex(targetPath);
+        if (existingHash === manifest.sha256) {
+          desktopUpdateJob = {
+            status: 'ready',
+            version: manifest.version,
+            progressPct: 100,
+            downloadedBytes: existingStat.size,
+            totalBytes: existingStat.size,
+            installerPath: targetPath,
+            expectedSha256: manifest.sha256,
+            error: null,
+          };
+          res.json({ ok: true, cached: true, ...desktopUpdateJob });
+          return;
+        }
+      }
+    } catch {
+      // Download fresh
+    }
+
+    desktopUpdateJob = {
+      status: 'downloading',
+      version: manifest.version,
+      progressPct: 1,
+      downloadedBytes: 0,
+      totalBytes: manifest.sizeBytes || 0,
+      installerPath: null,
+      expectedSha256: manifest.sha256,
+      error: null,
+    };
+
+    res.json({ ok: true, started: true, ...desktopUpdateJob });
+
+    void (async () => {
+      const tempPart = resolveContainedFilePath(desktopUpdatesDir, `${safeFileName}.part`);
+      if (!tempPart) throw new Error('Invalid temporary update path');
+      try {
+        const resp = await fetchTrustedUpdateResponse(manifest.downloadUrl, 120_000);
+        if (!resp.ok || !resp.body) {
+          throw new Error(`HTTP ${resp.status} while downloading update installer`);
+        }
+        const headerBytes = Number(resp.headers.get('content-length') || 0);
+        const totalBytes = headerBytes > 0 ? headerBytes : manifest.sizeBytes || 0;
+        const hash = crypto.createHash('sha256');
+        const ws = createWriteStream(tempPart);
+        let downloadedBytes = 0;
+
+        try {
+          const reader = resp.body.getReader();
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            if (!value || value.byteLength === 0) continue;
+            const buf = Buffer.from(value.buffer, value.byteOffset, value.byteLength);
+            hash.update(buf);
+            downloadedBytes += buf.byteLength;
+            await new Promise<void>((resolve, reject) => {
+              if (!ws.write(buf)) {
+                ws.once('drain', resolve);
+                ws.once('error', reject);
+              } else {
+                resolve();
+              }
+            });
+            desktopUpdateJob.downloadedBytes = downloadedBytes;
+            desktopUpdateJob.totalBytes = totalBytes;
+            desktopUpdateJob.progressPct =
+              totalBytes > 0
+                ? Math.min(95, Math.max(2, Math.round((downloadedBytes / totalBytes) * 95)))
+                : Math.min(90, Math.round(downloadedBytes / (1024 * 1024)));
+          }
+          await new Promise<void>((resolve, reject) => {
+            ws.once('finish', resolve);
+            ws.once('error', reject);
+            ws.end();
+          });
+        } catch (streamErr) {
+          ws.destroy();
+          await fs.unlink(tempPart).catch(() => {});
+          throw streamErr;
+        }
+
+        desktopUpdateJob.status = 'verifying';
+        desktopUpdateJob.progressPct = 97;
+        const digestHex = hash.digest('hex').toLowerCase();
+        if (digestHex !== manifest.sha256) {
+          await fs.unlink(tempPart).catch(() => {});
+          throw new Error('SHA-256 verification failed for downloaded installer.');
+        }
+
+        await fs.rename(tempPart, targetPath).catch(async () => {
+          await fs.copyFile(tempPart, targetPath);
+          await fs.unlink(tempPart).catch(() => {});
+        });
+
+        desktopUpdateJob = {
+          status: 'ready',
+          version: manifest.version,
+          progressPct: 100,
+          downloadedBytes,
+          totalBytes: totalBytes || downloadedBytes,
+          installerPath: targetPath,
+          expectedSha256: manifest.sha256,
+          error: null,
+        };
+      } catch (err) {
+        await fs.unlink(tempPart).catch(() => {});
+        desktopUpdateJob = {
+          ...desktopUpdateJob,
+          status: 'error',
+          installerPath: null,
+          error: err instanceof Error ? err.message : 'Update download failed',
+        };
+      }
+    })();
+  });
+
+  app.post('/api/desktop/update/install', async (_req: express.Request, res: express.Response) => {
+    if (desktopUpdateJob.status !== 'ready' || !desktopUpdateJob.installerPath || !desktopUpdateJob.expectedSha256) {
+      res.status(400).json({ ok: false, error: 'No verified update installer is ready.' });
+      return;
+    }
+    const containedInstaller = resolveContainedFilePath(
+      desktopUpdatesDir,
+      path.basename(desktopUpdateJob.installerPath)
+    );
+    if (!containedInstaller) {
+      res.status(400).json({ ok: false, error: 'Invalid installer path.' });
+      return;
+    }
+    try {
+      const actualHash = await computeFileSha256Hex(containedInstaller);
+      if (actualHash !== desktopUpdateJob.expectedSha256) {
+        await fs.unlink(containedInstaller).catch(() => {});
+        res.status(400).json({ ok: false, error: 'Staged installer failed SHA-256 re-verification.' });
+        return;
+      }
+      if (desktopPaths.isDesktopApp) {
+        res.json({ ok: true, delegateToHost: true, installerPath: containedInstaller });
+        return;
+      }
+      const child = spawn(
+        containedInstaller,
+        ['/SILENT', '/CLOSEAPPLICATIONS', '/RESTARTAPPLICATIONS'],
+        { detached: true, stdio: 'ignore', windowsHide: false }
+      );
+      child.unref();
+      res.json({ ok: true, launched: true, installerPath: containedInstaller });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Failed to launch update installer',
       });
     }
   });

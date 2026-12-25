@@ -675,6 +675,32 @@ window.addEventListener('keydown', function(e) {
                     }
                     break;
                 }
+
+                case "launch-installer-update":
+                {
+                    var installerPath = doc.RootElement.TryGetProperty("path", out var instProp)
+                        ? instProp.GetString()
+                        : null;
+                    if (!string.IsNullOrWhiteSpace(installerPath))
+                    {
+                        var updatesRoot = Path.GetFullPath(Path.Combine(_paths.UserDataFolder, "Updates"))
+                            .TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
+                        var candidatePath = Path.GetFullPath(installerPath.Trim());
+                        if (
+                            candidatePath.StartsWith(updatesRoot, StringComparison.OrdinalIgnoreCase) &&
+                            string.Equals(Path.GetExtension(candidatePath), ".exe", StringComparison.OrdinalIgnoreCase) &&
+                            File.Exists(candidatePath)
+                        )
+                        {
+                            Process.Start(new ProcessStartInfo(candidatePath, "/SILENT /CLOSEAPPLICATIONS /RESTARTAPPLICATIONS")
+                            {
+                                UseShellExecute = true,
+                            });
+                            Dispatcher.BeginInvoke(() => Close());
+                        }
+                    }
+                    break;
+                }
             }
         }
         catch

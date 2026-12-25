@@ -91,7 +91,8 @@ export type DesktopHostCommandType =
   | 'clear-auth-token'
   | 'pick-export-save-path'
   | 'open-path-in-explorer'
-  | 'open-media-file';
+  | 'open-media-file'
+  | 'launch-installer-update';
 
 export function sendDesktopHostCommand(
   type: DesktopHostCommandType,

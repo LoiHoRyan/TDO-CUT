@@ -1,8 +1,11 @@
 ; TDOCUT Studio Windows Installer Script (Inno Setup 6)
 ; Outputs: release/TDOCUT_Setup.exe
+; Supports overriding version via command line: ISCC.exe /DMyAppVersion=1.0.1 tdocut-setup.iss
 
 #define MyAppName "TDOCUT"
-#define MyAppVersion "1.0.0"
+#ifndef MyAppVersion
+  #define MyAppVersion "1.0.0"
+#endif
 #define MyAppPublisher "TDOCUT Studio"
 #define MyAppURL "https://tdocut.vercel.app"
 #define MyAppExeName "TdoCutHost.exe"

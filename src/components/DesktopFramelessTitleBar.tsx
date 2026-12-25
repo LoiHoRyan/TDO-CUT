@@ -42,6 +42,9 @@ interface DesktopFramelessTitleBarProps {
   isAuthenticated: boolean;
   isAiDirectorOpen?: boolean;
   hasProjects?: boolean;
+  appVersion?: string;
+  availableUpdateVersion?: string | null;
+  onOpenUpdatePrompt?: () => void;
   authNavbarNode?: React.ReactNode;
   onGoHome: () => void;
   onOpenEditor?: () => void;
@@ -72,6 +75,9 @@ export const DesktopFramelessTitleBar: React.FC<DesktopFramelessTitleBarProps> =
   isAuthenticated,
   isAiDirectorOpen = false,
   hasProjects = false,
+  appVersion = '1.0.0',
+  availableUpdateVersion = null,
+  onOpenUpdatePrompt,
   authNavbarNode,
   onGoHome,
   onOpenEditor,
@@ -452,7 +458,7 @@ export const DesktopFramelessTitleBar: React.FC<DesktopFramelessTitleBarProps> =
                 >
                   <span className="flex items-center gap-2">
                     <HelpCircle className="w-3.5 h-3.5" />
-                    <span>{isEn ? 'About TDOCUT (v1.0.0)' : 'Giới thiệu TDOCUT (v1.0.0)'}</span>
+                    <span>{isEn ? `About TDOCUT (v${appVersion})` : `Giới thiệu TDOCUT (v${appVersion})`}</span>
                   </span>
                 </button>
               </div>
@@ -535,8 +541,23 @@ export const DesktopFramelessTitleBar: React.FC<DesktopFramelessTitleBarProps> =
         aria-hidden="true"
       />
 
-      {/* Right: Cloud Sync + Unified Workspace Actions + Account + Native Windows Caption Controls */}
+      {/* Right: Update Pill + Cloud Sync + Unified Workspace Actions + Account + Native Windows Caption Controls */}
       <div className="flex items-center h-full gap-1 shrink-0" style={noDragStyle}>
+        {availableUpdateVersion && onOpenUpdatePrompt && (
+          <button
+            type="button"
+            onClick={onOpenUpdatePrompt}
+            title={
+              isEn
+                ? `New version TDOCUT v${availableUpdateVersion} available — Click to view update`
+                : `Có phiên bản mới TDOCUT v${availableUpdateVersion} — Bấm để cập nhật`
+            }
+            className="hidden md:flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/45 text-emerald-300 text-[10.5px] font-semibold cursor-pointer transition-colors"
+          >
+            <Download className="w-3 h-3 text-emerald-400" />
+            <span>v{availableUpdateVersion}</span>
+          </button>
+        )}
         <div
           className={`hidden lg:flex items-center gap-1 px-1.5 py-0.5 rounded text-[10.5px] font-medium ${
             isLight ? 'text-[#475569]' : 'text-[#9CA3AF]'

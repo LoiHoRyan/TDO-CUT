@@ -1,3 +1,23 @@
+import {
+  sendDesktopHostCommand,
+  isDesktopAppShell,
+} from '../lib/apiBase';
+import type {
+  DesktopReleaseManifest,
+  DesktopUpdateCheckResult,
+} from './desktopReleaseManifest';
+
+export interface DesktopUpdateDownloadState {
+  status: 'idle' | 'downloading' | 'verifying' | 'ready' | 'error';
+  version: string | null;
+  progressPct: number;
+  downloadedBytes: number;
+  totalBytes: number;
+  installerPath: string | null;
+  expectedSha256: string | null;
+  error: string | null;
+}
+
 export interface LocalDesktopCapabilities {
   selfHosted: boolean;
   ffmpegAvailable: boolean;
@@ -384,4 +404,121 @@ export async function runCsharpHostAction(
     output: json.output,
     report: json.report,
   };
+}
+
+export async function checkForDesktopUpdates(force = false): Promise<DesktopUpdateCheckResult | null> {
+  try {
+    const url = force ? '/api/desktop/update/check?force=1' : '/api/desktop/update/check';
+    const resp = await fetch(url, { method: 'GET' });
+    const ct = resp.headers.get('content-type') || '';
+    if (!resp.ok || !ct.includes('application/json')) return null;
+    const json = (await resp.json()) as { ok?: boolean } & Partial<DesktopUpdateCheckResult>;
+    if (!json?.ok || !json.latestVersion) return null;
+    return {
+      currentVersion: json.currentVersion || '1.0.0',
+      latestVersion: json.latestVersion,
+      hasUpdate: Boolean(json.hasUpdate),
+      canAutoInstall: Boolean(json.canAutoInstall),
+      source: json.source || 'none',
+      releasePageUrl: json.releasePageUrl || 'https://github.com/LoiHoRyan/TDO-CUT/releases',
+      manifest: json.manifest || null,
+      checkedAt: json.checkedAt || new Date().toISOString(),
+      ...(json.error ? { error: json.error } : {}),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function startDesktopUpdateDownload(
+  manifest: DesktopReleaseManifest
+): Promise<DesktopUpdateDownloadState | null> {
+  try {
+    const resp = await fetch('/api/desktop/update/download', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ manifest }),
+    });
+    const json = (await resp.json().catch(() => null)) as ({ ok?: boolean } & Partial<DesktopUpdateDownloadState>) | null;
+    if (!resp.ok || !json?.ok) {
+      return {
+        status: 'error',
+        version: manifest.version,
+        progressPct: 0,
+        downloadedBytes: 0,
+        totalBytes: manifest.sizeBytes || 0,
+        installerPath: null,
+        expectedSha256: manifest.sha256,
+        error: json?.error || `HTTP ${resp.status}`,
+      };
+    }
+    return {
+      status: json.status || 'downloading',
+      version: json.version || manifest.version,
+      progressPct: json.progressPct ?? 0,
+      downloadedBytes: json.downloadedBytes ?? 0,
+      totalBytes: json.totalBytes ?? 0,
+      installerPath: json.installerPath ?? null,
+      expectedSha256: json.expectedSha256 ?? manifest.sha256,
+      error: json.error ?? null,
+    };
+  } catch (err) {
+    return {
+      status: 'error',
+      version: manifest.version,
+      progressPct: 0,
+      downloadedBytes: 0,
+      totalBytes: manifest.sizeBytes || 0,
+      installerPath: null,
+      expectedSha256: manifest.sha256,
+      error: err instanceof Error ? err.message : 'Download failed',
+    };
+  }
+}
+
+export async function getDesktopUpdateStatus(): Promise<DesktopUpdateDownloadState | null> {
+  try {
+    const resp = await fetch('/api/desktop/update/status');
+    const ct = resp.headers.get('content-type') || '';
+    if (!resp.ok || !ct.includes('application/json')) return null;
+    const json = (await resp.json()) as { ok?: boolean } & Partial<DesktopUpdateDownloadState>;
+    if (!json?.ok) return null;
+    return {
+      status: json.status || 'idle',
+      version: json.version ?? null,
+      progressPct: json.progressPct ?? 0,
+      downloadedBytes: json.downloadedBytes ?? 0,
+      totalBytes: json.totalBytes ?? 0,
+      installerPath: json.installerPath ?? null,
+      expectedSha256: json.expectedSha256 ?? null,
+      error: json.error ?? null,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function installDownloadedDesktopUpdate(): Promise<{ ok: boolean; error?: string }> {
+  try {
+    const resp = await fetch('/api/desktop/update/install', { method: 'POST' });
+    const json = (await resp.json().catch(() => null)) as {
+      ok?: boolean;
+      delegateToHost?: boolean;
+      installerPath?: string;
+      launched?: boolean;
+      error?: string;
+    } | null;
+    if (!resp.ok || !json?.ok) {
+      return { ok: false, error: json?.error || `HTTP ${resp.status}` };
+    }
+    if (json.delegateToHost && json.installerPath && isDesktopAppShell()) {
+      const sent = sendDesktopHostCommand('launch-installer-update', { path: json.installerPath });
+      if (!sent) {
+        return { ok: false, error: 'Failed to invoke TDOCUT Desktop installer host.' };
+      }
+    }
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : 'Install launch failed' };
+  }
 }

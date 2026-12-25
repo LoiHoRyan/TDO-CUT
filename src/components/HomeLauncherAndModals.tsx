@@ -106,8 +106,12 @@ import {
 } from '../utils/editorialDesigns';
 import {
   probeLocalDesktopCapabilities,
+  type DesktopUpdateDownloadState,
   type LocalDesktopCapabilities,
 } from '../utils/localDesktopEngine';
+import type { DesktopUpdateCheckResult } from '../utils/desktopReleaseManifest';
+import { isAllowedDesktopUpdateUrl } from '../utils/desktopReleaseManifest';
+import { isDesktopAppShell, sendDesktopHostCommand } from '../lib/apiBase';
 import {
   DEFAULT_SHORTCUT_CATALOG,
   formatShortcutCombo,
@@ -4874,6 +4878,14 @@ interface SystemSettingsModalProps {
   isAuthenticated?: boolean;
   isAdmin?: boolean;
   isDesktopApp?: boolean;
+  appVersion?: string;
+  initialTab?: 'project' | 'performance' | 'cache' | 'env' | 'about';
+  desktopUpdateInfo?: DesktopUpdateCheckResult | null;
+  desktopUpdateJobState?: DesktopUpdateDownloadState | null;
+  isCheckingDesktopUpdate?: boolean;
+  onCheckDesktopUpdates?: () => void;
+  onDownloadDesktopUpdate?: () => void;
+  onInstallDesktopUpdate?: () => void;
   onOpenLegalPage?: (page: 'terms' | 'privacy' | 'licenses') => void;
   onCacheCleared?: () => void;
 }
@@ -4892,11 +4904,25 @@ export const SystemSettingsModal: React.FC<SystemSettingsModalProps> = ({
   isAuthenticated = false,
   isAdmin = false,
   isDesktopApp = false,
+  appVersion = '1.0.0',
+  initialTab = 'project',
+  desktopUpdateInfo = null,
+  desktopUpdateJobState = null,
+  isCheckingDesktopUpdate = false,
+  onCheckDesktopUpdates,
+  onDownloadDesktopUpdate,
+  onInstallDesktopUpdate,
   onOpenLegalPage,
   onCacheCleared,
 }) => {
   const isLight = themeMode === 'light';
-  const [tab, setTab] = useState<'project' | 'performance' | 'cache' | 'env' | 'about'>('project');
+  const [tab, setTab] = useState<'project' | 'performance' | 'cache' | 'env' | 'about'>(initialTab);
+
+  useEffect(() => {
+    if (isOpen && initialTab) {
+      setTab(initialTab);
+    }
+  }, [isOpen, initialTab]);
   const [clearingCache, setClearingCache] = useState(false);
   const [hwEncode, setHwEncode] = useState<boolean>(() => {
     try {
@@ -5758,7 +5784,7 @@ export const SystemSettingsModal: React.FC<SystemSettingsModalProps> = ({
                       TDOCUT Studio
                     </div>
                     <div className={`text-[11px] ${isLight ? 'text-[#475569]' : 'text-[#A1A1AA]'}`}>
-                      Version 1.0.0 · Multi-Track Web App &amp; Windows Desktop Studio
+                      Version {appVersion} · Multi-Track Web App &amp; Windows Desktop Studio
                     </div>
                   </div>
                 </div>
@@ -5789,6 +5815,171 @@ export const SystemSettingsModal: React.FC<SystemSettingsModalProps> = ({
                   </a>
                 </div>
               </div>
+
+              {(isDesktopApp || isDesktopAppShell()) && (
+                <div
+                  className={`p-3.5 border rounded-lg space-y-2.5 ${
+                    isLight ? 'bg-[#F8FAFC] border-[#CBD5E1]' : 'bg-[#141418] border-[#2B2B34]'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <Download className="w-4 h-4 text-[#00CAE0] shrink-0" />
+                      <div>
+                        <div className={`font-semibold text-xs ${isLight ? 'text-[#0F172A]' : 'text-white'}`}>
+                          {language === 'en' ? 'Software Updates (GitHub Releases)' : 'Cập nhật phần mềm (GitHub Releases)'}
+                        </div>
+                        <div className={`text-[10.5px] ${isLight ? 'text-[#64748B]' : 'text-[#A1A1AA]'}`}>
+                          {language === 'en'
+                            ? `Installed: v${appVersion} · Verified via SHA-256`
+                            : `Đang cài đặt: v${appVersion} · Đối chiếu SHA-256 tự động`}
+                        </div>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={isCheckingDesktopUpdate || desktopUpdateJobState?.status === 'downloading' || desktopUpdateJobState?.status === 'verifying'}
+                      onClick={() => onCheckDesktopUpdates?.()}
+                      className={`px-2.5 py-1 rounded text-[11px] font-semibold flex items-center gap-1.5 border cursor-pointer disabled:opacity-50 ${
+                        isLight
+                          ? 'bg-white hover:bg-[#F1F5F9] border-[#CBD5E1] text-[#0F172A]'
+                          : 'bg-[#1C1E26] hover:bg-[#252834] border-[#323645] text-white'
+                      }`}
+                    >
+                      <RefreshCw className={`w-3 h-3 ${isCheckingDesktopUpdate ? 'animate-spin text-[#00CAE0]' : ''}`} />
+                      <span>
+                        {isCheckingDesktopUpdate
+                          ? language === 'en'
+                            ? 'Checking...'
+                            : 'Đang kiểm tra...'
+                          : language === 'en'
+                          ? 'Check for Updates'
+                          : 'Kiểm tra cập nhật'}
+                      </span>
+                    </button>
+                  </div>
+
+                  {desktopUpdateInfo && (
+                    <div
+                      className={`p-2.5 rounded border text-[11px] space-y-2 ${
+                        desktopUpdateInfo.hasUpdate
+                          ? isLight
+                            ? 'bg-emerald-50 border-emerald-200 text-emerald-950'
+                            : 'bg-emerald-950/30 border-emerald-500/35 text-emerald-100'
+                          : isLight
+                          ? 'bg-white border-[#E2E8F0] text-[#475569]'
+                          : 'bg-[#101218] border-[#242733] text-[#A1A1AA]'
+                      }`}
+                    >
+                      {desktopUpdateInfo.hasUpdate ? (
+                        <>
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-bold text-emerald-400">
+                              {language === 'en'
+                                ? `New version available: v${desktopUpdateInfo.latestVersion}`
+                                : `Đã có phiên bản mới: v${desktopUpdateInfo.latestVersion}`}
+                            </span>
+                            {desktopUpdateInfo.manifest?.sizeBytes && (
+                              <span className="font-mono text-[10px] opacity-80">
+                                {(desktopUpdateInfo.manifest.sizeBytes / (1024 * 1024)).toFixed(1)} MB
+                              </span>
+                            )}
+                          </div>
+                          {(language === 'en'
+                            ? desktopUpdateInfo.manifest?.releaseNotesEn
+                            : desktopUpdateInfo.manifest?.releaseNotesVi || desktopUpdateInfo.manifest?.releaseNotesEn) && (
+                            <div className="text-[10.5px] whitespace-pre-line opacity-90 max-h-24 overflow-y-auto">
+                              {language === 'en'
+                                ? desktopUpdateInfo.manifest?.releaseNotesEn
+                                : desktopUpdateInfo.manifest?.releaseNotesVi || desktopUpdateInfo.manifest?.releaseNotesEn}
+                            </div>
+                          )}
+
+                          {(desktopUpdateJobState?.status === 'downloading' || desktopUpdateJobState?.status === 'verifying') && (
+                            <div className="space-y-1">
+                              <div className="flex justify-between text-[10px] font-mono">
+                                <span>
+                                  {desktopUpdateJobState.status === 'verifying'
+                                    ? language === 'en'
+                                      ? 'Verifying SHA-256 signature...'
+                                      : 'Đang kiểm tra chữ ký SHA-256...'
+                                    : language === 'en'
+                                    ? 'Downloading installer...'
+                                    : 'Đang tải bộ cài đặt...'}
+                                </span>
+                                <span>{desktopUpdateJobState.progressPct}%</span>
+                              </div>
+                              <div className="w-full h-1.5 rounded bg-black/30 overflow-hidden">
+                                <div
+                                  className="h-full bg-[#00CAE0] transition-all duration-200"
+                                  style={{ width: `${Math.max(4, desktopUpdateJobState.progressPct)}%` }}
+                                />
+                              </div>
+                            </div>
+                          )}
+
+                          {desktopUpdateJobState?.status === 'error' && desktopUpdateJobState.error && (
+                            <div className="text-[10.5px] text-rose-400">
+                              {desktopUpdateJobState.error}
+                            </div>
+                          )}
+
+                          <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                            {desktopUpdateJobState?.status === 'ready' ? (
+                              <button
+                                type="button"
+                                onClick={() => onInstallDesktopUpdate?.()}
+                                className="px-3 py-1 rounded bg-emerald-500 hover:bg-emerald-400 text-[#071013] font-bold text-[11px] cursor-pointer"
+                              >
+                                {language === 'en' ? 'Install & Restart Now' : 'Cài đặt & Khởi động lại'}
+                              </button>
+                            ) : desktopUpdateInfo.canAutoInstall ? (
+                              <button
+                                type="button"
+                                disabled={desktopUpdateJobState?.status === 'downloading' || desktopUpdateJobState?.status === 'verifying'}
+                                onClick={() => onDownloadDesktopUpdate?.()}
+                                className="px-3 py-1 rounded bg-[#00CAE0] hover:bg-[#00D8EE] text-[#071013] font-bold text-[11px] cursor-pointer disabled:opacity-60"
+                              >
+                                {language === 'en' ? 'Download Update' : 'Tải bản cập nhật'}
+                              </button>
+                            ) : null}
+
+                            {isAllowedDesktopUpdateUrl(desktopUpdateInfo.releasePageUrl) && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const url = desktopUpdateInfo.releasePageUrl;
+                                  if (isDesktopAppShell()) {
+                                    sendDesktopHostCommand('open-external-url', { url });
+                                  } else {
+                                    window.open(url, '_blank', 'noopener,noreferrer');
+                                  }
+                                }}
+                                className="px-2.5 py-1 rounded border border-white/15 hover:bg-white/10 text-[10.5px] cursor-pointer"
+                              >
+                                {language === 'en' ? 'View Release Notes' : 'Mở trang GitHub Release'}
+                              </button>
+                            )}
+                          </div>
+                        </>
+                      ) : (
+                        <div className="flex items-center gap-1.5">
+                          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                          <span>
+                            {desktopUpdateInfo.error
+                              ? language === 'en'
+                                ? `Could not reach update server (${desktopUpdateInfo.error}). Current version: v${appVersion}.`
+                                : `Không thể kết nối máy chủ cập nhật (${desktopUpdateInfo.error}). Bản hiện tại: v${appVersion}.`
+                              : language === 'en'
+                              ? `TDOCUT Desktop v${appVersion} is up to date.`
+                              : `TDOCUT Desktop v${appVersion} đang là phiên bản mới nhất.`}
+                          </span>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                 <button

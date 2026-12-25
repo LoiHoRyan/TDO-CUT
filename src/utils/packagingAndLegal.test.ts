@@ -79,6 +79,13 @@ test('Windows Inno Setup script and build script match TDOCUT installer requirem
   assert.match(iss, /Software\\Classes\\tdocut\\shell\\open\\command/);
   assert.match(iss, /\{localappdata\}\\TDOCUT\\UserData/);
   assert.match(iss, /https:\/\/tdocut\.vercel\.app|#MyAppURL/);
+  assert.match(iss, /#ifndef MyAppVersion/);
+
+  const ps1Src = fs.readFileSync(ps1Path, 'utf8');
+  assert.match(ps1Src, /express-rate-limit/);
+  assert.match(ps1Src, /\/DMyAppVersion=\$AppVersion/);
+  assert.match(ps1Src, /latest\.json/);
+  assert.match(ps1Src, /Get-FileHash\s+-Path\s+\$ExeOutput\s+-Algorithm\s+SHA256/);
 
   const isl = fs.readFileSync(islPath, 'utf8');
   assert.match(isl, /UninstallAppTitle=Gỡ cài đặt %1/);
@@ -288,6 +295,16 @@ test('UI dropdowns, Admin access guard, and backend security regressions stay ha
   assert.match(serverSrc, /resolveContainedDesktopExportPath/);
   assert.match(serverSrc, /isAllowedDesktopPathWithinRoots/);
   assert.match(serverSrc, /reapStaleDesktopExportStreams/);
+  assert.match(serverSrc, /\/api\/desktop\/update\/check/);
+  assert.match(serverSrc, /\/api\/desktop\/update\/download/);
+  assert.match(serverSrc, /\/api\/desktop\/update\/install/);
+
+  const desktopHostCs = fs.readFileSync(
+    path.join(ROOT, 'native', 'csharp', 'Windows', 'DesktopShellApplication.cs'),
+    'utf8'
+  );
+  assert.match(desktopHostCs, /case "launch-installer-update":/);
+  assert.match(desktopHostCs, /\/SILENT \/CLOSEAPPLICATIONS \/RESTARTAPPLICATIONS/);
   assert.match(serverSrc, /desktopPaths\.isDesktopPersistent\s*\|\|\s*process\.platform\s*===\s*'win32'\s*\?\s*'127\.0\.0\.1'/);
 });
 

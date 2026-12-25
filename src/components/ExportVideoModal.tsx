@@ -17,6 +17,7 @@ import {
 } from '../utils/textStylePresets';
 import { isStaticBrowserDeployment } from '../utils/projectDatabase';
 import { checkServerExportEligibility } from '../utils/serverExportEligibility';
+import { getEditListOffsetSec, VideoFrameReader } from '../utils/videoFrameReader';
 import {
   buildFrameEncodeTiming,
   computeClipAudioFadeAndCrossfadeGain,
@@ -285,36 +286,23 @@ function parseTrackRotation(matrix?: unknown): number {
   return 0;
 }
 
-interface Mp4SampleInfo {
-  index: number;
-  dts: number;
-  cts: number;
-  duration: number;
-  timescale: number;
-  timeSec: number;
-  is_sync: boolean;
-  data: Uint8Array;
-}
-
 /**
  * High-performance WebCodecs VideoDecoder wrapper backed by mp4box demuxer.
  * Decodes frames directly on GPU without depending on DOM <video> element on mobile.
  */
 class Mp4DemuxVideoDecoder {
-  private decoder: VideoDecoder | null = null;
-  private config: VideoDecoderConfig | null = null;
-  private samples: Mp4SampleInfo[] = [];
-  private decodedFrames: VideoFrame[] = [];
-  private nextFeedDtsIdx: number = 0;
-  private hasFlushedEnd: boolean = false;
-  private lastRequestedSec: number = -1;
-  private ready: boolean = false;
   public readonly width: number;
   public readonly height: number;
   public readonly durationSec: number;
   public readonly rotationDeg: number;
 
-  private constructor(width: number, height: number, durationSec: number, rotationDeg: number) {
+  private constructor(
+    private readonly reader: VideoFrameReader,
+    width: number,
+    height: number,
+    durationSec: number,
+    rotationDeg: number
+  ) {
     this.width = width;
     this.height = height;
     this.durationSec = durationSec;
@@ -472,312 +460,36 @@ class Mp4DemuxVideoDecoder {
         }
       }
 
-      const player = new Mp4DemuxVideoDecoder(width, height, durationSec, rotationDeg);
-      player.config = decoderConfig;
-      // Retain samples strictly in DTS decode order (DO NOT SORT BY CTS)
-      player.samples = samples.map((s, idx) => ({
-        index: idx,
-        dts: s.dts,
-        cts: s.cts,
-        duration: s.duration,
-        timescale: s.timescale || timescale,
-        timeSec: s.cts / (s.timescale || timescale),
-        is_sync: Boolean(s.is_sync),
-        data: s.data,
-      }));
-
-      player.initDecoder();
-      player.ready = true;
-      return player;
+      // Samples stay strictly in DTS decode order (DO NOT SORT BY CTS)
+      const editOffsetSec = getEditListOffsetSec(videoTrack);
+      const reader = new VideoFrameReader(
+        samples.map((s) => {
+          const sampleTimescale = s.timescale || timescale;
+          return {
+            timeSec: s.cts / sampleTimescale - editOffsetSec,
+            durationSec: s.duration / sampleTimescale,
+            isSync: Boolean(s.is_sync),
+            data: s.data,
+          };
+        }),
+        decoderConfig
+      );
+      return new Mp4DemuxVideoDecoder(reader, width, height, durationSec, rotationDeg);
     } catch {
       return null;
     }
   }
 
-  private initDecoder() {
-    if (this.decoder) {
-      try {
-        if (this.decoder.state !== 'closed') this.decoder.close();
-      } catch {
-        // Ignore
-      }
-    }
-    for (const f of this.decodedFrames) {
-      try {
-        f.close();
-      } catch {
-        // Ignore
-      }
-    }
-    this.decodedFrames = [];
-    this.nextFeedDtsIdx = 0;
-    this.hasFlushedEnd = false;
-    this.lastRequestedSec = -1;
-    this.decoder = new VideoDecoder({
-      output: (frame) => {
-        this.decodedFrames.push(frame);
-        this.decodedFrames.sort((a, b) => a.timestamp - b.timestamp);
-      },
-      error: (e) => {
-        console.warn('VideoDecoder runtime error:', e);
-        this.ready = false;
-      },
-    });
-    if (this.config) {
-      this.decoder.configure(this.config);
-    }
-  }
-
-  async getFrameAtTime(targetSec: number): Promise<VideoFrame | null> {
-    if (!this.ready || !this.decoder || this.samples.length === 0) return null;
-
-    const targetUs = Math.round(targetSec * 1_000_000);
-    const isReverseSeek = this.lastRequestedSec >= 0 && targetSec < this.lastRequestedSec - 0.015;
-    this.lastRequestedSec = targetSec;
-
-    // Find the sample whose CTS presentation time is closest to targetSec (allow 1s slack for B-frame reorder)
-    let targetSampleIdx = 0;
-    let minDiff = Infinity;
-    for (let i = 0; i < this.samples.length; i++) {
-      const diff = Math.abs(this.samples[i].timeSec - targetSec);
-      if (diff < minDiff) {
-        minDiff = diff;
-        targetSampleIdx = i;
-      }
-      if (this.samples[i].timeSec > targetSec + 1.0 && i > targetSampleIdx + 12) break;
-    }
-
-    // Check if we need to reset decoder (seeking backward outside buffered GOP frames)
-    const earliestDecodedUs =
-      this.decodedFrames.length > 0 ? this.decodedFrames[0].timestamp : Infinity;
-
-    if (targetUs < earliestDecodedUs - 80_000 && this.nextFeedDtsIdx > 0) {
-      let keyIdx = targetSampleIdx;
-      while (keyIdx > 0 && !this.samples[keyIdx].is_sync) {
-        keyIdx--;
-      }
-      for (const f of this.decodedFrames) {
-        try {
-          f.close();
-        } catch {
-          // Ignore
-        }
-      }
-      this.decodedFrames = [];
-      try {
-        this.decoder.reset();
-        this.decoder.configure(this.config!);
-        this.nextFeedDtsIdx = keyIdx;
-        this.hasFlushedEnd = false;
-      } catch {
-        return null;
-      }
-    } else if (targetSampleIdx > this.nextFeedDtsIdx + 8) {
-      // Forward GOP jump (e.g. trimmed clip with sourceIn > 0): jump straight to nearest sync keyframe
-      let fwdKeyIdx = targetSampleIdx;
-      while (fwdKeyIdx > this.nextFeedDtsIdx && !this.samples[fwdKeyIdx].is_sync) {
-        fwdKeyIdx--;
-      }
-      if (fwdKeyIdx > this.nextFeedDtsIdx && this.samples[fwdKeyIdx].is_sync) {
-        for (const f of this.decodedFrames) {
-          try {
-            f.close();
-          } catch {
-            // Ignore
-          }
-        }
-        this.decodedFrames = [];
-        try {
-          this.decoder.reset();
-          this.decoder.configure(this.config!);
-          this.nextFeedDtsIdx = fwdKeyIdx;
-          this.hasFlushedEnd = false;
-        } catch {
-          return null;
-        }
-      }
-    }
-
-    // Feed with reorder slack window so deeper H.264/HEVC B-frame GOPs decode in full before CTS cutoff
-    const reorderWindowUs = isReverseSeek ? 0 : 450_000;
-
-    try {
-      while (this.nextFeedDtsIdx < this.samples.length) {
-        if (!this.ready || this.decoder.state === 'closed') return null;
-        const nextSample = this.samples[this.nextFeedDtsIdx];
-
-        // If next sample is a keyframe past targetSampleIdx, current GOP is completely fed
-        if (this.nextFeedDtsIdx > targetSampleIdx && nextSample.is_sync) {
-          break;
-        }
-
-        if (!isReverseSeek) {
-          const latestDecodedUs =
-            this.decodedFrames.length > 0
-              ? this.decodedFrames[this.decodedFrames.length - 1].timestamp
-              : -1;
-          const fedCtsUs = Math.round(nextSample.timeSec * 1_000_000);
-          if (latestDecodedUs >= targetUs + reorderWindowUs && fedCtsUs > targetUs + reorderWindowUs) {
-            break;
-          }
-        }
-
-        const s = this.samples[this.nextFeedDtsIdx++];
-        const chunk = new EncodedVideoChunk({
-          type: s.is_sync ? 'key' : 'delta',
-          timestamp: Math.round(s.timeSec * 1_000_000),
-          duration: Math.round((s.duration / s.timescale) * 1_000_000),
-          data: s.data,
-        });
-        this.decoder.decode(chunk);
-        if (this.decoder.decodeQueueSize >= 8) {
-          await new Promise<void>((r) => setTimeout(r, 0));
-        }
-      }
-
-      // If reverse-seeking across a newly loaded GOP, flush once so the entire GOP stays cached for subsequent backward frames
-      if (isReverseSeek && this.decoder.decodeQueueSize > 0) {
-        try {
-          await Promise.race([
-            this.decoder.flush().catch(() => {}),
-            new Promise<void>((r) => setTimeout(r, 400)),
-          ]);
-        } catch {
-          // Ignore flush timeout
-        }
-      }
-
-      // Wait cleanly while decoder queue is draining so we never return a stale frame prematurely
-      if (
-        this.decodedFrames.length === 0 ||
-        this.decodedFrames[this.decodedFrames.length - 1].timestamp < targetUs
-      ) {
-        let waitCount = 0;
-        while (
-          waitCount++ < 75 &&
-          this.ready &&
-          this.decoder.state !== 'closed' &&
-          this.decoder.decodeQueueSize > 0 &&
-          (this.decodedFrames.length === 0 ||
-            this.decodedFrames[this.decodedFrames.length - 1].timestamp < targetUs)
-        ) {
-          await new Promise<void>((r) => setTimeout(r, 4));
-        }
-      }
-
-      if (!this.ready || this.decoder.state === 'closed') return null;
-
-      // If we reached the end of the clip/samples and still haven't reached targetUs,
-      // flush remaining frames ONCE with a safety timeout so mobile never hangs
-      if (
-        !this.hasFlushedEnd &&
-        this.nextFeedDtsIdx >= this.samples.length &&
-        (this.decodedFrames.length === 0 ||
-          this.decodedFrames[this.decodedFrames.length - 1].timestamp < targetUs)
-      ) {
-        this.hasFlushedEnd = true;
-        try {
-          await Promise.race([
-            this.decoder.flush().catch(() => {}),
-            new Promise<void>((r) => setTimeout(r, 400)),
-          ]);
-        } catch {
-          // Ignore
-        }
-      }
-
-      if (this.decodedFrames.length === 0) return null;
-
-      // Find the decoded frame whose timestamp is closest to targetUs
-      let bestFrame: VideoFrame | null = null;
-      let bestIdx = -1;
-      let bestDiff = Infinity;
-      for (let i = 0; i < this.decodedFrames.length; i++) {
-        const diff = Math.abs(this.decodedFrames[i].timestamp - targetUs);
-        if (diff < bestDiff) {
-          bestDiff = diff;
-          bestIdx = i;
-          bestFrame = this.decodedFrames[i];
-        }
-      }
-
-      if (!bestFrame) return null;
-
-      let resultFrame: VideoFrame | null = null;
-      try {
-        resultFrame = bestFrame.clone();
-      } catch {
-        return null;
-      }
-
-      // Prune stale frames outside active playback direction while keeping GOP frames needed next
-      const retained: VideoFrame[] = [];
-      for (let i = 0; i < this.decodedFrames.length; i++) {
-        const f = this.decodedFrames[i];
-        const shouldPrune = isReverseSeek
-          ? i > bestIdx && f.timestamp > targetUs + 60_000
-          : i < bestIdx && f.timestamp < targetUs - 35_000;
-        if (shouldPrune) {
-          try {
-            f.close();
-          } catch {
-            // Ignore
-          }
-        } else {
-          retained.push(f);
-        }
-      }
-      this.decodedFrames = retained;
-
-      return resultFrame;
-    } catch {
-      return null;
-    }
+  getFrameAtTime(targetSec: number): Promise<VideoFrame | null> {
+    return this.reader.getFrameAtTime(targetSec);
   }
 
   reset() {
-    for (const f of this.decodedFrames) {
-      try {
-        f.close();
-      } catch {
-        // Ignore
-      }
-    }
-    this.decodedFrames = [];
-    this.nextFeedDtsIdx = 0;
-    this.hasFlushedEnd = false;
-    this.lastRequestedSec = -1;
-    if (this.decoder && this.config) {
-      try {
-        if (this.decoder.state !== 'closed') {
-          this.decoder.reset();
-          this.decoder.configure(this.config);
-        }
-      } catch {
-        // Ignore
-      }
-    }
+    this.reader.reset();
   }
 
   close() {
-    this.ready = false;
-    for (const f of this.decodedFrames) {
-      try {
-        f.close();
-      } catch {
-        // Ignore
-      }
-    }
-    this.decodedFrames = [];
-    if (this.decoder) {
-      try {
-        if (this.decoder.state !== 'closed') this.decoder.close();
-      } catch {
-        // Ignore
-      }
-      this.decoder = null;
-    }
-    this.samples = []; // Release samples to free mobile RAM
+    this.reader.close();
   }
 }
 
@@ -5195,6 +4907,9 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
               }
             }
             if (!gotFrame && entry.el) {
+              // A leftover decoder frame would be drawn in place of this fallback
+              entry.activeFrame?.close();
+              entry.activeFrame = null;
               entry.activeBitmap = await seekVideoToTime(entry.el, clampedMediaTime);
             }
           }
@@ -5226,6 +4941,9 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
               } catch {}
             }
             if (!gotPip && pipEntry.el) {
+              // A leftover decoder frame would be drawn in place of this fallback
+              pipEntry.activeFrame?.close();
+              pipEntry.activeFrame = null;
               pipEntry.activeBitmap = await seekVideoToTime(pipEntry.el, pTime);
             }
           }
@@ -5281,6 +4999,9 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
                 }
               }
               if (!gotPrevFrame && prevEntry.el) {
+                // A leftover decoder frame would be drawn in place of this fallback
+                prevEntry.activeFrame?.close();
+                prevEntry.activeFrame = null;
                 prevEntry.activeBitmap = await seekVideoToTime(prevEntry.el, clampedPrevEndTime);
               }
             }

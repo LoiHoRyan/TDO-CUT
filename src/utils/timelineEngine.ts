@@ -378,6 +378,8 @@ export interface TimelineClip {
   // Transitions & Animations
   transitionType?: TransitionPresetType;
   transitionDuration?: number; // 0.1s to 3.0s
+  transitionSoftness?: number; // 0 to 100 (default 50)
+  transitionDirectionDeg?: number; // 0 to 360 (default 0)
   animationIn?: AnimationPreset;
   animIn?: AnimationPreset;
   animationOut?: AnimationPreset;

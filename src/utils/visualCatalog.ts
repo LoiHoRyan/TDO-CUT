@@ -1,6 +1,7 @@
 import type { CSSProperties } from 'react';
 import type { TransitionType, VisualEffectType, FilterPresetType } from './timelineEngine';
 import { GL_TRANSITION_MANIFEST } from './glTransitionManifest';
+import { CUSTOM_GL_TRANSITION_CATALOG, resolveCustomGlTransitionKey } from './glCustomTransitions';
 import { GL_EFFECTS, resolveGlEffectId } from './glVisualEffects';
 
 /**
@@ -381,10 +382,46 @@ const RAW_TRANSITIONS: Array<Omit<TransitionCatalogEntry, 'uid'>> = [
   { id: 'halftone_flash_cut', label: 'Nháy Chớp Đèn Sân Khấu', cat: 'glitch', dur: 0.4, icon: '⚡', sceneBMode: 'dip_white', runtimeFamily: 'flash_cut' },
 ];
 
-const STUDIO_TRANSITIONS: TransitionCatalogEntry[] = RAW_TRANSITIONS.map((tr, idx) => ({
-  ...tr,
-  uid: tr.id === 'none' ? 'tr-none' : `tr-${idx}-${tr.id.replace(/_/g, '-')}`,
-}));
+const STUDIO_TRANSITIONS: TransitionCatalogEntry[] = RAW_TRANSITIONS.map((tr, idx) => {
+  const customShader = resolveCustomGlTransitionKey(tr.id);
+  return {
+    ...tr,
+    uid: tr.id === 'none' ? 'tr-none' : `tr-${idx}-${tr.id.replace(/_/g, '-')}`,
+    ...(customShader ? { glShaderName: customShader, glPreview: 0.48 } : {}),
+  };
+});
+
+const CUSTOM_SHADER_TRANSITIONS: TransitionCatalogEntry[] = CUSTOM_GL_TRANSITION_CATALOG.map((g, idx) => {
+  const sceneBMode: TransitionCatalogEntry['sceneBMode'] =
+    g.cat === 'glitch'
+      ? 'glitch'
+      : g.cat === 'camera'
+      ? 'zoom_in'
+      : g.cat === 'basic'
+      ? 'dissolve'
+      : 'wipe_diag';
+  const runtimeFamily =
+    g.cat === 'glitch'
+      ? 'glitch_transition'
+      : g.cat === 'camera'
+      ? 'zoom_in'
+      : g.cat === 'basic'
+      ? 'cross_dissolve'
+      : 'diagonal_wipe';
+  return {
+    id: g.id,
+    uid: `tr-custom-${idx}-${g.shaderName.replace(/_/g, '-')}`,
+    label: g.label,
+    cat: g.cat,
+    dur: g.dur,
+    icon: g.icon,
+    sceneBMode,
+    runtimeFamily,
+    glShaderName: g.shaderName,
+    glPreview: g.preview,
+    tags: ['gpu', 'shader', 'studio'],
+  };
+});
 
 const GL_SHADER_TRANSITIONS: TransitionCatalogEntry[] = GL_TRANSITION_MANIFEST.map((g, idx) => {
   const sceneBMode: TransitionCatalogEntry['sceneBMode'] =
@@ -420,6 +457,7 @@ const GL_SHADER_TRANSITIONS: TransitionCatalogEntry[] = GL_TRANSITION_MANIFEST.m
 
 export const TRANSITION_CATALOG: TransitionCatalogEntry[] = [
   ...STUDIO_TRANSITIONS,
+  ...CUSTOM_SHADER_TRANSITIONS,
   ...GL_SHADER_TRANSITIONS,
 ];
 

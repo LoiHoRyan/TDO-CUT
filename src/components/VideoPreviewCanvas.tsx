@@ -2086,11 +2086,15 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
       const isDualClipTransActive = tType !== 'none' && clipElapsed < transDur;
 
       // Resolve outgoing clip frame source (either cached canvas from previous clip or prevVideoClip thumbnail)
+      const usedLiveOutgoingCanvas = Boolean(
+        isDualClipTransActive &&
+          outgoingClipCanvasRef.current &&
+          outgoingClipCanvasRef.current.width > 0 &&
+          (!prevVideoClip || outgoingClipIdRef.current === prevVideoClip.id)
+      );
       const outgoingSource: CanvasImageSource | null =
         isDualClipTransActive
-          ? outgoingClipCanvasRef.current &&
-            outgoingClipCanvasRef.current.width > 0 &&
-            (!prevVideoClip || outgoingClipIdRef.current === prevVideoClip.id)
+          ? usedLiveOutgoingCanvas
             ? outgoingClipCanvasRef.current
             : prevVideoClip
             ? getOrLoadMediaImage(
@@ -2110,7 +2114,11 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
         // Ensure at clipElapsed === 0 we show the peak transition effect (p = 0.18..1.0) so static preview at cut start clearly shows the transition
         const p = Math.max(0.18, Math.min(1, (clipElapsed + 0.06) / Math.max(0.15, transDur)));
         dualClipTransProgress = p;
-        if (glTransShader && outgoingSource && incomingRawSource) {
+        if (glTransShader && incomingRawSource) {
+          const fromFilterCss =
+            !usedLiveOutgoingCanvas && prevVideoClip
+              ? buildClipCanvasFilterString(prevVideoClip, globalAdjustments, track3AdjustClip)
+              : '';
           usedGlShaderTransition = renderGlTransitionTo2dCanvas(
             ctx,
             glTransShader,
@@ -2119,7 +2127,12 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
             p,
             w,
             h,
-            combinedFilter || undefined
+            {
+              fromFilterCss: fromFilterCss || undefined,
+              toFilterCss: combinedFilter || undefined,
+              softness: activeVideoClip.transitionSoftness,
+              directionDeg: activeVideoClip.transitionDirectionDeg,
+            }
           );
         }
         let posXOffset = 0;

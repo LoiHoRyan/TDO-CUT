@@ -1,4 +1,5 @@
 import { NEW_YORK_MORNING_IMG, SCENE_B_PREVIEW_IMG } from './visualCatalog';
+import { getCustomGlTransitionShader, resolveCustomGlTransitionKey } from './glCustomTransitions';
 
 export interface CompactGlShaderEntry {
   g: string;
@@ -36,10 +37,19 @@ export async function ensureGlTransitionsLoaded(): Promise<GlShaderDictionary | 
 
 export function resolveGlTransitionShaderName(transitionId: string | undefined): string | null {
   if (!transitionId) return null;
+  const customKey = resolveCustomGlTransitionKey(transitionId);
+  if (customKey) return customKey;
   if (transitionId.startsWith('gl_')) {
     return transitionId.slice(3);
   }
   return null;
+}
+
+export interface GlTransitionRenderOptions {
+  toFilterCss?: string;
+  fromFilterCss?: string;
+  softness?: number;     // 0 .. 100 (default 50)
+  directionDeg?: number; // 0 .. 360 (default 0)
 }
 
 // Shared WebGL2 state (single reusable offscreen context so we never hit context limits)
@@ -139,6 +149,8 @@ uniform sampler2D from;
 uniform sampler2D to;
 uniform float progress;
 uniform float ratio;
+uniform float uSoftness;
+uniform float uDirection;
 vec4 getFromColor(vec2 uv) {
   return texture(from, clamp(uv, 0.0, 1.0));
 }
@@ -193,12 +205,18 @@ function bindUniforms(
   prog: WebGLProgram,
   entry: CompactGlShaderEntry,
   progress: number,
-  ratio: number
+  ratio: number,
+  softness01: number,
+  directionRad: number
 ): void {
   const progLoc = gl.getUniformLocation(prog, 'progress');
   if (progLoc) gl.uniform1f(progLoc, progress);
   const ratioLoc = gl.getUniformLocation(prog, 'ratio');
   if (ratioLoc) gl.uniform1f(ratioLoc, ratio);
+  const softLoc = gl.getUniformLocation(prog, 'uSoftness');
+  if (softLoc) gl.uniform1f(softLoc, softness01);
+  const dirLoc = gl.getUniformLocation(prog, 'uDirection');
+  if (dirLoc) gl.uniform1f(dirLoc, directionRad);
 
   for (const [key, val] of Object.entries(entry.d || {})) {
     const loc = gl.getUniformLocation(prog, key);
@@ -235,13 +253,23 @@ function getSourceDims(src: CanvasImageSource): { sw: number; sh: number } {
   if (typeof HTMLImageElement !== 'undefined' && src instanceof HTMLImageElement) {
     return { sw: src.naturalWidth || src.width || 1, sh: src.naturalHeight || src.height || 1 };
   }
-  const anySrc = src as { width?: number; height?: number };
-  return { sw: anySrc.width || 1, sh: anySrc.height || 1 };
+  const anySrc = src as {
+    displayWidth?: number;
+    displayHeight?: number;
+    codedWidth?: number;
+    codedHeight?: number;
+    width?: number;
+    height?: number;
+  };
+  return {
+    sw: anySrc.displayWidth || anySrc.codedWidth || anySrc.width || 1,
+    sh: anySrc.displayHeight || anySrc.codedHeight || anySrc.height || 1,
+  };
 }
 
 function prepareContainCanvas(
   cacheSlot: 'from' | 'to',
-  source: CanvasImageSource,
+  source: CanvasImageSource | null,
   w: number,
   h: number,
   filterCss?: string
@@ -261,35 +289,48 @@ function prepareContainCanvas(
   c2d.save();
   c2d.fillStyle = '#000000';
   c2d.fillRect(0, 0, w, h);
-  if (filterCss) c2d.filter = filterCss;
-  const { sw, sh } = getSourceDims(source);
-  const scale = Math.min(w / Math.max(1, sw), h / Math.max(1, sh));
-  const dw = sw * scale;
-  const dh = sh * scale;
-  c2d.drawImage(source, (w - dw) / 2, (h - dh) / 2, dw, dh);
+  if (source) {
+    if (filterCss) c2d.filter = filterCss;
+    const { sw, sh } = getSourceDims(source);
+    const scale = Math.min(w / Math.max(1, sw), h / Math.max(1, sh));
+    const dw = sw * scale;
+    const dh = sh * scale;
+    c2d.drawImage(source, (w - dw) / 2, (h - dh) / 2, dw, dh);
+  }
   c2d.restore();
   return cvs;
 }
 
 /**
- * Renders any GLSL transition shader from gl-transitions synchronously onto targetCtx.
- * Returns true if WebGL rendered the frame, false if shader dict isn't loaded yet or WebGL unavailable.
+ * Renders any built-in custom or MIT gl-transitions GLSL shader synchronously onto targetCtx.
+ * Returns true if WebGL rendered the frame, false if shader isn't loaded yet or WebGL unavailable.
  */
 export function renderGlTransitionTo2dCanvas(
   targetCtx: CanvasRenderingContext2D,
   shaderName: string,
-  fromSource: CanvasImageSource,
+  fromSource: CanvasImageSource | null,
   toSource: CanvasImageSource,
   progress: number,
   w: number,
   h: number,
-  toFilterCss?: string
+  optionsOrToFilterCss?: string | GlTransitionRenderOptions
 ): boolean {
-  if (!shaderDict) {
-    void ensureGlTransitionsLoaded();
-    return false;
+  const opts: GlTransitionRenderOptions =
+    typeof optionsOrToFilterCss === 'string'
+      ? { toFilterCss: optionsOrToFilterCss }
+      : (optionsOrToFilterCss || {});
+
+  const customDef = getCustomGlTransitionShader(shaderName);
+  let entry: CompactGlShaderEntry | undefined;
+  if (customDef) {
+    entry = { g: customDef.glsl, d: {}, p: {} };
+  } else {
+    if (!shaderDict) {
+      void ensureGlTransitionsLoaded();
+      return false;
+    }
+    entry = shaderDict[shaderName];
   }
-  const entry = shaderDict[shaderName];
   if (!entry) return false;
 
   const gl = getSharedWebGL2Context();
@@ -300,8 +341,8 @@ export function renderGlTransitionTo2dCanvas(
 
   const rw = Math.max(2, Math.round(w));
   const rh = Math.max(2, Math.round(h));
-  const fromNorm = prepareContainCanvas('from', fromSource, rw, rh);
-  const toNorm = prepareContainCanvas('to', toSource, rw, rh, toFilterCss);
+  const fromNorm = prepareContainCanvas('from', fromSource, rw, rh, opts.fromFilterCss);
+  const toNorm = prepareContainCanvas('to', toSource, rw, rh, opts.toFilterCss);
   if (!fromNorm || !toNorm) return false;
 
   try {
@@ -325,7 +366,9 @@ export function renderGlTransitionTo2dCanvas(
     if (toLoc) gl.uniform1i(toLoc, 1);
 
     const clampedP = Math.max(0, Math.min(1, progress));
-    bindUniforms(gl, prog, entry, clampedP, rw / Math.max(1, rh));
+    const softness01 = Math.max(0, Math.min(1, (opts.softness ?? 50) / 100));
+    const directionRad = ((opts.directionDeg ?? 0) * Math.PI) / 180;
+    bindUniforms(gl, prog, entry, clampedP, rw / Math.max(1, rh), softness01, directionRad);
 
     gl.bindBuffer(gl.ARRAY_BUFFER, quadVbo);
     gl.enableVertexAttribArray(0);
@@ -369,8 +412,8 @@ async function processGlThumbQueue(): Promise<void> {
   if (isProcessingThumbQueue) return;
   isProcessingThumbQueue = true;
   try {
-    const [dict, pair] = await Promise.all([ensureGlTransitionsLoaded(), loadThumbPairImages()]);
-    if (!dict || !pair || typeof document === 'undefined') {
+    const [, pair] = await Promise.all([ensureGlTransitionsLoaded(), loadThumbPairImages()]);
+    if (!pair || typeof document === 'undefined') {
       while (glThumbQueue.length > 0) {
         const item = glThumbQueue.shift()!;
         const cbs = glThumbWaiters.get(item.shaderName) || [];

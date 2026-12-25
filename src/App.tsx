@@ -14793,26 +14793,72 @@ export default function App() {
                       {currentClip && (
                         <div
                           data-no-marquee="true"
-                          className="flex items-center justify-between gap-2 pt-1 pb-6"
+                          className="space-y-2 pt-1 pb-6"
                         >
-                          <span className="text-[#A1A1AA]">Thời lượng (Duration):</span>
-                          <input
-                            type="range"
-                            min={0.1}
-                            max={3.0}
-                            step={0.1}
-                            value={currentClip.transitionDuration ?? 0.6}
-                            onChange={(e) =>
-                              updateSelectedClipProp(
-                                'transitionDuration',
-                                Number(e.target.value)
-                              )
-                            }
-                            className="flex-1 accent-[#00CAE0]"
-                          />
-                          <span className="font-mono text-[#00CAE0] w-10 text-right">
-                            {(currentClip.transitionDuration ?? 0.6).toFixed(1)}s
-                          </span>
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[#A1A1AA]">Thời lượng (Duration):</span>
+                            <input
+                              type="range"
+                              min={0.1}
+                              max={3.0}
+                              step={0.1}
+                              value={currentClip.transitionDuration ?? 0.6}
+                              onChange={(e) =>
+                                updateSelectedClipProp(
+                                  'transitionDuration',
+                                  Number(e.target.value)
+                                )
+                              }
+                              className="flex-1 accent-[#00CAE0]"
+                            />
+                            <span className="font-mono text-[#00CAE0] w-10 text-right">
+                              {(currentClip.transitionDuration ?? 0.6).toFixed(1)}s
+                            </span>
+                          </div>
+                          {(currentClip.transitionType || 'none') !== 'none' && (
+                            <>
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-[#A1A1AA]">Độ mềm cạnh:</span>
+                                <input
+                                  type="range"
+                                  min={0}
+                                  max={100}
+                                  step={1}
+                                  value={currentClip.transitionSoftness ?? 50}
+                                  onChange={(e) =>
+                                    updateSelectedClipProp(
+                                      'transitionSoftness',
+                                      Number(e.target.value)
+                                    )
+                                  }
+                                  className="flex-1 accent-[#00CAE0]"
+                                />
+                                <span className="font-mono text-[#00CAE0] w-10 text-right">
+                                  {Math.round(currentClip.transitionSoftness ?? 50)}%
+                                </span>
+                              </div>
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-[#A1A1AA]">Hướng xoay:</span>
+                                <input
+                                  type="range"
+                                  min={0}
+                                  max={360}
+                                  step={5}
+                                  value={currentClip.transitionDirectionDeg ?? 0}
+                                  onChange={(e) =>
+                                    updateSelectedClipProp(
+                                      'transitionDirectionDeg',
+                                      Number(e.target.value)
+                                    )
+                                  }
+                                  className="flex-1 accent-[#00CAE0]"
+                                />
+                                <span className="font-mono text-[#00CAE0] w-10 text-right">
+                                  {Math.round(currentClip.transitionDirectionDeg ?? 0)}°
+                                </span>
+                              </div>
+                            </>
+                          )}
                         </div>
                       )}
                     </div>

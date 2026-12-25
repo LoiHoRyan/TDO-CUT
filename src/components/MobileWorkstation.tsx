@@ -407,6 +407,8 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
   const [vfx3dSearch, setVfx3dSearch] = useState('');
   const [vfx3dLoadFilter, setVfx3dLoadFilter] = useState<'all' | 'low' | 'medium' | 'high'>('all');
   const [transitionDuration, setTransitionDuration] = useState<number>(0.6);
+  const [transitionSoftness, setTransitionSoftness] = useState<number>(50);
+  const [transitionDirectionDeg, setTransitionDirectionDeg] = useState<number>(0);
   const [transitionSearch, setTransitionSearch] = useState<string>('');
   const [transitionVisibleLimit, setTransitionVisibleLimit] = useState<number>(64);
 
@@ -756,11 +758,13 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
     [clips, targetTransitionClipId, currentClip]
   );
 
-  // Keep transitionDuration in sync with target clip
+  // Keep transition parameters in sync with target clip
   useEffect(() => {
-    if (transitionClip?.transitionDuration) {
+    if (transitionClip?.transitionDuration !== undefined) {
       setTransitionDuration(transitionClip.transitionDuration);
     }
+    setTransitionSoftness(transitionClip?.transitionSoftness ?? 50);
+    setTransitionDirectionDeg(transitionClip?.transitionDirectionDeg ?? 0);
   }, [transitionClip]);
 
   // Play toggle with direct hardware video/audio unlock to satisfy browser user gesture policy
@@ -2099,13 +2103,15 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
       onSelectClip(target.id);
       if (onBatchUpdateClipProps) {
         onBatchUpdateClipProps(
-          { transitionType: type, transitionDuration },
+          { transitionType: type, transitionDuration, transitionSoftness, transitionDirectionDeg },
           target.id,
           `clip:${target.id}:transition`
         );
       } else {
         onUpdateClipProp('transitionType', type, target.id);
         onUpdateClipProp('transitionDuration', transitionDuration, target.id);
+        onUpdateClipProp('transitionSoftness', transitionSoftness, target.id);
+        onUpdateClipProp('transitionDirectionDeg', transitionDirectionDeg, target.id);
       }
       return;
     }
@@ -2121,13 +2127,15 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
     onSelectClip(target.id);
     if (onBatchUpdateClipProps) {
       onBatchUpdateClipProps(
-        { transitionType: type, transitionDuration },
+        { transitionType: type, transitionDuration, transitionSoftness, transitionDirectionDeg },
         target.id,
         `clip:${target.id}:transition`
       );
     } else {
       onUpdateClipProp('transitionType', type, target.id);
       onUpdateClipProp('transitionDuration', transitionDuration, target.id);
+      onUpdateClipProp('transitionSoftness', transitionSoftness, target.id);
+      onUpdateClipProp('transitionDirectionDeg', transitionDirectionDeg, target.id);
     }
   };
 
@@ -4750,29 +4758,83 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
               );
             })()}
 
-            {/* Duration Slider: 0.1s ————●———— 3.5s (Image 3 right) */}
-            <div className="px-5 py-2.5 border-t border-inherit shrink-0 flex items-center gap-3">
-              <span className="text-[10px] font-mono text-[#94A3B8]">0.1s</span>
-              <input
-                type="range"
-                min={0.1}
-                max={3.5}
-                step={0.1}
-                value={transitionDuration}
-                onChange={(e) => {
-                  const val = Number(e.target.value);
-                  setTransitionDuration(val);
-                  const targetId = targetTransitionClipId || currentClip?.id || videoClips[1]?.id || videoClips[0]?.id;
-                  if (targetId) {
-                    onUpdateClipProp('transitionDuration', val, targetId);
-                  }
-                }}
-                className="flex-1 accent-[#00CAE0] h-1.5 cursor-pointer"
-              />
-              <span className="text-[10px] font-mono text-[#94A3B8]">3.5s</span>
-              <span className="font-mono text-xs text-[#00CAE0] font-bold w-10 text-right">
-                {transitionDuration.toFixed(1)}s
-              </span>
+            {/* Duration, Softness & Direction Sliders */}
+            <div className="px-5 py-2 border-t border-inherit shrink-0 space-y-1.5">
+              <div className="flex items-center gap-3">
+                <span className="text-[10px] font-mono text-[#94A3B8]">0.1s</span>
+                <input
+                  type="range"
+                  min={0.1}
+                  max={3.5}
+                  step={0.1}
+                  value={transitionDuration}
+                  onChange={(e) => {
+                    const val = Number(e.target.value);
+                    setTransitionDuration(val);
+                    const targetId = targetTransitionClipId || currentClip?.id || videoClips[1]?.id || videoClips[0]?.id;
+                    if (targetId) {
+                      onUpdateClipProp('transitionDuration', val, targetId);
+                    }
+                  }}
+                  className="flex-1 accent-[#00CAE0] h-1.5 cursor-pointer"
+                />
+                <span className="text-[10px] font-mono text-[#94A3B8]">3.5s</span>
+                <span className="font-mono text-xs text-[#00CAE0] font-bold w-10 text-right">
+                  {transitionDuration.toFixed(1)}s
+                </span>
+              </div>
+              {transitionClip?.transitionType && transitionClip.transitionType !== 'none' && (
+                <div className="grid grid-cols-2 gap-3">
+                  <div className="flex items-center gap-2">
+                    <span className="text-[10px] text-[#94A3B8] shrink-0">
+                      {isEn ? 'Soft' : 'Độ mềm'}
+                    </span>
+                    <input
+                      type="range"
+                      min={0}
+                      max={100}
+                      step={1}
+                      value={transitionSoftness}
+                      onChange={(e) => {
+                        const val = Number(e.target.value);
+                        setTransitionSoftness(val);
+                        const targetId = targetTransitionClipId || currentClip?.id || videoClips[1]?.id || videoClips[0]?.id;
+                        if (targetId) {
+                          onUpdateClipProp('transitionSoftness', val, targetId);
+                        }
+                      }}
+                      className="flex-1 accent-[#00CAE0] h-1 cursor-pointer min-w-0"
+                    />
+                    <span className="font-mono text-[10px] text-[#00CAE0] w-7 text-right">
+                      {Math.round(transitionSoftness)}%
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <span className="text-[10px] text-[#94A3B8] shrink-0">
+                      {isEn ? 'Angle' : 'Hướng'}
+                    </span>
+                    <input
+                      type="range"
+                      min={0}
+                      max={360}
+                      step={5}
+                      value={transitionDirectionDeg}
+                      onChange={(e) => {
+                        const val = Number(e.target.value);
+                        setTransitionDirectionDeg(val);
+                        const targetId = targetTransitionClipId || currentClip?.id || videoClips[1]?.id || videoClips[0]?.id;
+                        if (targetId) {
+                          onUpdateClipProp('transitionDirectionDeg', val, targetId);
+                        }
+                      }}
+                      className="flex-1 accent-[#00CAE0] h-1 cursor-pointer min-w-0"
+                    />
+                    <span className="font-mono text-[10px] text-[#00CAE0] w-7 text-right">
+                      {Math.round(transitionDirectionDeg)}°
+                    </span>
+                  </div>
+                </div>
+              )}
             </div>
 
             {/* Bottom Action Row: 'Tất cả' on left, 'Hiệu ứng chuyển tiếp' center, '✓' right (Image 3 right) */}

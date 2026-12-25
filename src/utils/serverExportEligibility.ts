@@ -65,7 +65,7 @@ const MAIN_CLIP_SAFE_KEYS = new Set<string>([
   // Checked separately
   'uniformScale', 'keepPitch',
   // Only meaningful together with a master switch that is itself checked
-  'scaleX', 'scaleY', 'transitionDuration', 'equalPowerCrossfade', 'duckingDepthPercent', 'loudnessTargetLufs',
+  'scaleX', 'scaleY', 'transitionDuration', 'transitionSoftness', 'transitionDirectionDeg', 'equalPowerCrossfade', 'duckingDepthPercent', 'loudnessTargetLufs',
   'relightIntensity', 'hslColor', 'protectSkinTone', 'chromaColor', 'chromaTolerance', 'cutoutStrokeColor',
   'maskFeather', 'maskInvert', 'trackingTargetX', 'trackingTargetY',
   'animationInDuration', 'animationOutDuration', 'visualEffectIntensity',

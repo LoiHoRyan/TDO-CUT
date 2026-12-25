@@ -4076,7 +4076,7 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
               ? img
               : null;
 
-          if (isTransActive && prevDrawable && drawable && glExpShader) {
+          if (isTransActive && drawable && glExpShader) {
             const combinedExpFilter = buildClipCanvasFilterString(
               activeClip,
               globalAdjustments,
@@ -4084,6 +4084,9 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
               effectiveFilterPreset,
               effectiveVisualEffect
             );
+            const prevExpFilter = prevClip
+              ? buildClipCanvasFilterString(prevClip, globalAdjustments, track3AdjustClip)
+              : '';
             usedGlExportTrans = renderGlTransitionTo2dCanvas(
               expCtx,
               glExpShader,
@@ -4092,7 +4095,12 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
               transProgress,
               w,
               h,
-              combinedExpFilter || undefined
+              {
+                fromFilterCss: prevExpFilter || undefined,
+                toFilterCss: combinedExpFilter || undefined,
+                softness: activeClip.transitionSoftness,
+                directionDeg: activeClip.transitionDirectionDeg,
+              }
             );
           }
 

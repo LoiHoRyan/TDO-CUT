@@ -602,6 +602,231 @@ vec4 effect(vec2 uv) {
   return vec4(1.0 - (1.0 - tex(uv)) * (1.0 - clamp(leak, 0.0, 1.0)), 1.0);
 }`,
   },
+
+  // ---- Light Leak, Anamorphic & Sunburst ----
+  {
+    id: 'gpu_light_leak_warm', label: 'Vệt sáng Hổ Phách', labelEn: 'Amber Light Leak', badge: 'Leak',
+    glsl: `
+vec4 effect(vec2 uv) {
+  vec2 p = centered(uv);
+  float wave = sin(p.x * 2.2 + time * 1.1) * 0.5 + 0.5;
+  float diag = smoothstep(-0.35, 0.85, p.x * 0.75 - p.y * 0.6 + sin(time * 0.7) * 0.2);
+  float n = noise(vec2(p.x * 2.4 + time * 0.45, p.y * 1.8));
+  vec3 warm = mix(vec3(1.0, 0.28, 0.05), vec3(1.0, 0.82, 0.32), wave * n);
+  vec3 glow = warm * diag * (0.45 + 0.7 * n) * amt;
+  return vec4(1.0 - (1.0 - tex(uv)) * (1.0 - clamp(glow, 0.0, 1.0)), 1.0);
+}`,
+  },
+  {
+    id: 'gpu_anamorphic_streak', label: 'Tia sáng Anamorphic', labelEn: 'Anamorphic Flare', badge: 'Streak',
+    glsl: `
+vec4 effect(vec2 uv) {
+  vec3 base = tex(uv);
+  vec3 streak = vec3(0.0);
+  for (int i = -6; i <= 6; i++) {
+    vec2 su = vec2(clamp(uv.x + float(i) * (10.0 * amt) / res.x, 0.0, 1.0), uv.y);
+    vec3 s = tex(su);
+    float hi = smoothstep(0.68, 0.98, max(s.r, max(s.g, s.b)));
+    streak += s * hi * (1.0 - abs(float(i)) / 7.0);
+  }
+  streak = (streak / 4.5) * vec3(0.35, 0.78, 1.0) * amt;
+  return vec4(1.0 - (1.0 - base) * (1.0 - clamp(streak, 0.0, 1.0)), 1.0);
+}`,
+  },
+  {
+    id: 'gpu_sunburst_rays', label: 'Tia nắng Mặt Trời', labelEn: 'Sunburst Rays', badge: 'Sun',
+    glsl: `
+vec4 effect(vec2 uv) {
+  vec2 origin = vec2(0.22 + 0.08 * sin(time * 0.5), 0.18);
+  vec2 d = uv - origin;
+  float ang = atan(d.y, d.x);
+  float dist = length(centered(uv) - centered(origin));
+  float rays = pow(0.5 + 0.5 * sin(ang * 14.0 + time * 0.6), 2.5);
+  float att = exp(-dist * 1.45);
+  vec3 sun = vec3(1.0, 0.84, 0.45) * rays * att * (0.9 * amt);
+  return vec4(1.0 - (1.0 - tex(uv)) * (1.0 - clamp(sun, 0.0, 1.0)), 1.0);
+}`,
+  },
+
+  // ---- 35mm Film Halation, Burn & Dust ----
+  {
+    id: 'gpu_halation_35mm', label: 'Quầng đỏ Phim 35mm', labelEn: '35mm Halation', badge: 'Halate',
+    glsl: `
+vec4 effect(vec2 uv) {
+  vec3 base = tex(uv);
+  vec3 blur = blurDisc(uv, mix(2.0, 18.0, amt) * PX);
+  float hi = smoothstep(0.62, 0.96, luma(blur));
+  vec3 halo = vec3(1.0, 0.24, 0.08) * hi * 0.85 * amt;
+  return vec4(1.0 - (1.0 - base) * (1.0 - clamp(halo, 0.0, 1.0)), 1.0);
+}`,
+  },
+  {
+    id: 'gpu_film_burn_edge', label: 'Cháy viền Nhựa 16mm', labelEn: '16mm Film Burn', badge: '16mm',
+    glsl: `
+vec4 effect(vec2 uv) {
+  vec2 p = centered(uv);
+  float edge = smoothstep(0.32, 0.88, max(abs(p.x) / max(0.5, ASPECT * 0.5), abs(p.y) * 1.8));
+  float n = noise(uv * vec2(5.5, 4.0) + vec2(time * 0.9, -time * 0.5));
+  float ember = smoothstep(0.38, 0.86, edge * (0.65 + 0.75 * n)) * amt;
+  vec3 burn = mix(vec3(0.95, 0.22, 0.04), vec3(1.0, 0.88, 0.38), ember);
+  return vec4(1.0 - (1.0 - tex(uv)) * (1.0 - clamp(burn * ember, 0.0, 1.0)), 1.0);
+}`,
+  },
+  {
+    id: 'gpu_dust_scratches', label: 'Hạt bụi & Xước Phim', labelEn: 'Film Dust & Scratches', badge: 'Dust',
+    glsl: `
+vec4 effect(vec2 uv) {
+  vec3 col = tex(uv);
+  float f = floor(time * 16.0);
+  float sx = hash(vec2(floor(uv.x * 180.0), f));
+  float scratch = step(0.994 - 0.008 * amt, sx) * step(0.35, noise(vec2(uv.y * 6.0, f)));
+  float speck = step(0.995 - 0.007 * amt, hash(floor(uv * res * 0.45) + f));
+  vec3 marks = vec3(0.92, 0.88, 0.78) * clamp(scratch * 0.65 + speck, 0.0, 1.0) * amt;
+  return vec4(clamp(col + marks, 0.0, 1.0), 1.0);
+}`,
+  },
+
+  // ---- Prism, Kaleidoscope & Lens Vignette Glow ----
+  {
+    id: 'gpu_prism_split', label: 'Tách sắc Lăng Kính', labelEn: 'Prism Dispersion', badge: 'Prism',
+    glsl: `
+vec4 effect(vec2 uv) {
+  vec2 p = centered(uv);
+  float edge = pow(length(p), 1.4);
+  vec2 dir = normalize(p + vec2(0.0001));
+  float off = 0.028 * edge * amt;
+  float r = tex(uv + dir * off).r;
+  float g = tex(uv + dir * (off * 0.25)).g;
+  float b = tex(uv - dir * off).b;
+  return vec4(r, g, b, 1.0);
+}`,
+  },
+  {
+    id: 'gpu_kaleido_8', label: 'Kính vạn hoa 8 Cánh', labelEn: 'Kaleidoscope 8x', badge: 'Kaleid',
+    glsl: `
+vec4 effect(vec2 uv) {
+  vec2 p = centered(uv);
+  float r = length(p);
+  float a = atan(p.y, p.x) + time * 0.25 * amt;
+  float sector = 2.0 * PI / 8.0;
+  float ka = abs(mod(a, sector) - sector * 0.5);
+  vec2 kuv = uncentered(vec2(cos(ka), sin(ka)) * r);
+  return vec4(mix(tex(uv), texMirror(kuv), amt), 1.0);
+}`,
+  },
+  {
+    id: 'gpu_lens_vignette_glow', label: 'Tối góc & Sáng Tâm', labelEn: 'Center Spotlight', badge: 'Spot',
+    glsl: `
+vec4 effect(vec2 uv) {
+  vec2 p = centered(uv);
+  float d = length(p);
+  float spot = 1.0 - smoothstep(0.18, 0.92, d);
+  vec3 c = tex(uv);
+  vec3 lit = c * (1.0 + 0.28 * spot * amt) * mix(1.0, 0.38 + 0.62 * spot, amt);
+  return vec4(clamp(lit, 0.0, 1.0), 1.0);
+}`,
+  },
+
+  // ---- VHS Tracking, Phosphor CRT & Cyber Scan ----
+  {
+    id: 'gpu_vhs_tracking', label: 'Nhiễu băng từ VHS', labelEn: 'VHS Tracking', badge: 'VHS',
+    glsl: `
+vec4 effect(vec2 uv) {
+  float bandPos = fract(time * 0.22);
+  float band = exp(-pow((uv.y - bandPos) / 0.07, 2.0));
+  float tear = (noise(vec2(uv.y * 42.0, time * 18.0)) - 0.5) * 0.045 * band * amt;
+  float drift = sin(uv.y * 80.0 + time * 24.0) * 0.004 * amt;
+  vec2 u = uv + vec2(tear + drift, 0.0);
+  float chroma = 0.008 * amt;
+  vec3 col = vec3(tex(u + vec2(chroma, 0.0)).r, tex(u).g, tex(u - vec2(chroma, 0.0)).b);
+  float staticSnow = (hash(uv * res + time * 60.0) - 0.5) * 0.22 * band * amt;
+  return vec4(clamp(col + staticSnow, 0.0, 1.0), 1.0);
+}`,
+  },
+  {
+    id: 'gpu_phosphor_crt', label: 'Màn hình CRT Phốt-pho', labelEn: 'CRT Phosphor', badge: 'CRT',
+    glsl: `
+vec4 effect(vec2 uv) {
+  vec2 p = uv * 2.0 - 1.0;
+  p *= 1.0 + dot(p, p) * 0.08 * amt;
+  vec2 curv = p * 0.5 + 0.5;
+  float inMask = step(0.0, curv.x) * step(curv.x, 1.0) * step(0.0, curv.y) * step(curv.y, 1.0);
+  vec3 col = tex(curv);
+  float scan = 1.0 - (0.28 * amt) * (0.5 + 0.5 * sin(curv.y * res.y * 0.75));
+  float triad = 0.9 + 0.1 * sin(curv.x * res.x * 1.4);
+  return vec4(col * scan * triad * inMask, 1.0);
+}`,
+  },
+  {
+    id: 'gpu_cyber_laser_scan', label: 'Quét tia Laser Cyber', labelEn: 'Cyber Laser Scan', badge: 'Laser',
+    glsl: `
+vec4 effect(vec2 uv) {
+  vec3 col = tex(uv);
+  float scanY = fract(time * 0.38);
+  float beam = exp(-abs(uv.y - scanY) * mix(55.0, 26.0, amt));
+  float edge = sobel(uv, 1.6 * PX);
+  vec3 grid = vec3(0.1, 0.95, 1.0) * (beam * 0.85 + edge * beam * 1.8) * amt;
+  return vec4(1.0 - (1.0 - col) * (1.0 - clamp(grid, 0.0, 1.0)), 1.0);
+}`,
+  },
+
+  // ---- Spin Motion, Zoom Trail, Soft Bloom & Golden Dust ----
+  {
+    id: 'gpu_vortex_spin_blur', label: 'Mờ xoay Ly Tâm', labelEn: 'Centrifugal Spin Blur', badge: 'Vortex',
+    glsl: `
+vec4 effect(vec2 uv) {
+  vec2 p = centered(uv);
+  float r = length(p);
+  float maxA = 0.24 * r * amt;
+  vec3 sum = vec3(0.0);
+  for (int i = -4; i <= 4; i++) {
+    float a = (float(i) / 4.0) * maxA;
+    sum += tex(uncentered(rot(a) * p));
+  }
+  return vec4(sum / 9.0, 1.0);
+}`,
+  },
+  {
+    id: 'gpu_zoom_trail', label: 'Vệt tốc độ Zoom Trail', labelEn: 'Speed Zoom Trail', badge: 'Trail',
+    glsl: `
+vec4 effect(vec2 uv) {
+  vec2 d = uv - 0.5;
+  vec3 sum = vec3(0.0);
+  for (int i = 0; i < 8; i++) {
+    float k = float(i) / 7.0;
+    vec2 su = 0.5 + d * (1.0 - k * 0.18 * amt);
+    sum += tex(su);
+  }
+  return vec4(sum * 0.125, 1.0);
+}`,
+  },
+  {
+    id: 'gpu_soft_bloom_aura', label: 'Hào quang Sáng Mơ Màng', labelEn: 'Soft Bloom Aura', badge: 'Aura',
+    glsl: `
+vec4 effect(vec2 uv) {
+  vec3 base = tex(uv);
+  vec3 glow = blurDisc(uv, mix(2.0, 20.0, amt) * PX);
+  float mask = smoothstep(0.45, 0.92, luma(glow));
+  vec3 outCol = mix(base, 1.0 - (1.0 - base) * (1.0 - glow * mask * 0.85), amt);
+  return vec4(clamp(outCol, 0.0, 1.0), 1.0);
+}`,
+  },
+  {
+    id: 'gpu_golden_dust', label: 'Hạt sáng Vàng Lấp Lánh', labelEn: 'Golden Sparkle Dust', badge: 'Sparkle',
+    glsl: `
+vec4 effect(vec2 uv) {
+  vec3 base = tex(uv);
+  vec2 grid = uv * vec2(18.0 * ASPECT, 18.0) + vec2(0.0, -time * 0.45);
+  vec2 id = floor(grid);
+  vec2 f = fract(grid) - 0.5;
+  vec2 rnd = hash2(id);
+  float twinkle = 0.5 + 0.5 * sin(time * (2.5 + rnd.x * 4.0) + rnd.y * 6.28);
+  float dist = length(f - (rnd - 0.5) * 0.55);
+  float particle = smoothstep(0.16, 0.01, dist) * step(0.62, rnd.x) * twinkle * amt;
+  vec3 dust = vec3(1.0, 0.84, 0.42) * particle * 1.25;
+  return vec4(1.0 - (1.0 - base) * (1.0 - clamp(dust, 0.0, 1.0)), 1.0);
+}`,
+  },
 ];
 
 const EFFECTS_BY_ID = new Map(GL_EFFECTS.map((effect) => [effect.id, effect]));

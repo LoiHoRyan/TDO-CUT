@@ -2119,6 +2119,11 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
             !usedLiveOutgoingCanvas && prevVideoClip
               ? buildClipCanvasFilterString(prevVideoClip, globalAdjustments, track3AdjustClip)
               : '';
+          const fromRot =
+            !usedLiveOutgoingCanvas && prevVideoClip
+              ? (prevVideoClip.rotation || 0) + (prevVideoClip.cropRotateDeg || 0)
+              : 0;
+          const toRot = (activeVideoClip.rotation || 0) + (activeVideoClip.cropRotateDeg || 0);
           usedGlShaderTransition = renderGlTransitionTo2dCanvas(
             ctx,
             glTransShader,
@@ -2132,18 +2137,11 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
               toFilterCss: combinedFilter || undefined,
               softness: activeVideoClip.transitionSoftness,
               directionDeg: activeVideoClip.transitionDirectionDeg,
+              fromRotationDeg: fromRot,
+              toRotationDeg: toRot,
             }
           );
         }
-        let posXOffset = 0;
-      let posYOffset = 0;
-      let totalRotDeg = 0;
-      let scaleXFactor = 1;
-      let scaleYFactor = 1;
-      let flipX = 1;
-      let flipY = 1;
-      let drawW = w;
-      let drawH = h;
 
       if (!usedGlShaderTransition) {
           const tState = computeTransitionFrameState(

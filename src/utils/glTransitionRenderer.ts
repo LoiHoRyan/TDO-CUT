@@ -48,8 +48,10 @@ export function resolveGlTransitionShaderName(transitionId: string | undefined):
 export interface GlTransitionRenderOptions {
   toFilterCss?: string;
   fromFilterCss?: string;
-  softness?: number;     // 0 .. 100 (default 50)
-  directionDeg?: number; // 0 .. 360 (default 0)
+  softness?: number;        // 0 .. 100 (default 50)
+  directionDeg?: number;    // 0 .. 360 (default 0)
+  fromRotationDeg?: number; // tkhd / clip rotation for outgoing frame
+  toRotationDeg?: number;   // tkhd / clip rotation for incoming frame
 }
 
 // Shared WebGL2 state (single reusable offscreen context so we never hit context limits)
@@ -272,7 +274,8 @@ function prepareContainCanvas(
   source: CanvasImageSource | null,
   w: number,
   h: number,
-  filterCss?: string
+  filterCss?: string,
+  rotationDeg: number = 0
 ): HTMLCanvasElement | null {
   if (typeof document === 'undefined') return null;
   let cvs = cacheSlot === 'from' ? normFromCanvas : normToCanvas;
@@ -292,10 +295,18 @@ function prepareContainCanvas(
   if (source) {
     if (filterCss) c2d.filter = filterCss;
     const { sw, sh } = getSourceDims(source);
-    const scale = Math.min(w / Math.max(1, sw), h / Math.max(1, sh));
+    const normRot = ((Math.round(rotationDeg) % 360) + 360) % 360;
+    const swapDims = normRot === 90 || normRot === 270;
+    const dispW = swapDims ? sh : sw;
+    const dispH = swapDims ? sw : sh;
+    const scale = Math.min(w / Math.max(1, dispW), h / Math.max(1, dispH));
     const dw = sw * scale;
     const dh = sh * scale;
-    c2d.drawImage(source, (w - dw) / 2, (h - dh) / 2, dw, dh);
+    c2d.translate(w / 2, h / 2);
+    if (rotationDeg !== 0) {
+      c2d.rotate((rotationDeg * Math.PI) / 180);
+    }
+    c2d.drawImage(source, -dw / 2, -dh / 2, dw, dh);
   }
   c2d.restore();
   return cvs;
@@ -341,8 +352,8 @@ export function renderGlTransitionTo2dCanvas(
 
   const rw = Math.max(2, Math.round(w));
   const rh = Math.max(2, Math.round(h));
-  const fromNorm = prepareContainCanvas('from', fromSource, rw, rh, opts.fromFilterCss);
-  const toNorm = prepareContainCanvas('to', toSource, rw, rh, opts.toFilterCss);
+  const fromNorm = prepareContainCanvas('from', fromSource, rw, rh, opts.fromFilterCss, opts.fromRotationDeg ?? 0);
+  const toNorm = prepareContainCanvas('to', toSource, rw, rh, opts.toFilterCss, opts.toRotationDeg ?? 0);
   if (!fromNorm || !toNorm) return false;
 
   try {

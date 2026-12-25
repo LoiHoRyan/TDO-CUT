@@ -4087,6 +4087,14 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
             const prevExpFilter = prevClip
               ? buildClipCanvasFilterString(prevClip, globalAdjustments, track3AdjustClip)
               : '';
+            const prevExtraRot =
+              prevVf && prevEntry?.mp4Decoder?.rotationDeg ? prevEntry.mp4Decoder.rotationDeg : 0;
+            const activeExtraRot =
+              vf && entry?.mp4Decoder?.rotationDeg ? entry.mp4Decoder.rotationDeg : 0;
+            const fromRot =
+              prevClip ? (prevClip.rotation || 0) + (prevClip.cropRotateDeg || 0) + prevExtraRot : 0;
+            const toRot =
+              (activeClip.rotation || 0) + (activeClip.cropRotateDeg || 0) + activeExtraRot;
             usedGlExportTrans = renderGlTransitionTo2dCanvas(
               expCtx,
               glExpShader,
@@ -4100,6 +4108,8 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
                 toFilterCss: combinedExpFilter || undefined,
                 softness: activeClip.transitionSoftness,
                 directionDeg: activeClip.transitionDirectionDeg,
+                fromRotationDeg: fromRot,
+                toRotationDeg: toRot,
               }
             );
           }

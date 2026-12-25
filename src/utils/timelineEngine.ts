@@ -262,6 +262,8 @@ export interface ClipKeyframe {
   opacity: number;
   volume: number;
   easing: KeyframeEasingType;
+  /** Portion [from, to] of the easing curve used to reach this keyframe, set when a split cuts its segment. */
+  easingRange?: [number, number];
 }
 
 export interface TimelineMarker {
@@ -319,6 +321,8 @@ export interface TimelineClip {
   smoothSlowMo?: boolean | 'none' | 'frame_blending' | 'optical_flow';
   speedCurvePreset?: SpeedCurvePresetType;
   speedCurve?: SpeedCurvePresetType;
+  /** Portion [from, to] of the speed curve this clip plays, set when a split cuts the ramp. */
+  speedCurveRange?: [number, number];
   reversed?: boolean;     // Reverse playback
   isFrozenFrame?: boolean;
   volume: number;         // 0 to 200 (%)
@@ -775,6 +779,62 @@ export function closeAllGapsOnTrack(
   return packTrackClipsContiguously(clips, trackIndex);
 }
 
+function readUnitRange(range?: [number, number]): [number, number] {
+  if (!Array.isArray(range)) return [0, 1];
+  const [from, to] = range;
+  return from >= 0 && to <= 1 && to - from > 1e-6 ? [from, to] : [0, 1];
+}
+
+/**
+ * Splits a clip's keyframes at `cutSec` (relative to the clip start) so that both halves
+ * together reproduce the original motion, including the segment the cut goes through.
+ */
+function splitKeyframesAtOffset(
+  clip: TimelineClip,
+  cutSec: number
+): { left: ClipKeyframe[]; right: ClipKeyframe[] } {
+  const tolerance = 0.001;
+  const at = (kf: ClipKeyframe, timeOffset: number): ClipKeyframe => ({
+    ...kf,
+    timeOffset,
+    ...(kf.offsetSec !== undefined ? { offsetSec: timeOffset } : {}),
+  });
+  const toRight = (kf: ClipKeyframe): ClipKeyframe => ({
+    ...at(kf, Number(Math.max(0, kf.timeOffset - cutSec).toFixed(3))),
+    id: `${kf.id}_r`,
+  });
+
+  const keyframes = (clip.keyframes || [])
+    .map((kf) => at(kf, kf.timeOffset ?? kf.offsetSec ?? 0))
+    .sort((a, b) => a.timeOffset - b.timeOffset);
+  const left = keyframes.filter((kf) => kf.timeOffset <= cutSec + tolerance);
+  const right = keyframes.filter((kf) => kf.timeOffset >= cutSec - tolerance).map(toRight);
+  const prev = left[left.length - 1];
+  const next = keyframes.find((kf) => kf.timeOffset > cutSec + tolerance);
+  // A keyframe on the cut already belongs to both halves
+  if (keyframes.length === 0 || (prev && prev.timeOffset >= cutSec - tolerance)) return { left, right };
+
+  const cutValues = interpolateClipAtPlayhead({ ...clip, keyframes }, clip.startTime + cutSec);
+  const cutKeyframe: ClipKeyframe = {
+    id: `${(next || prev).id}_cut`,
+    timeOffset: cutSec,
+    ...cutValues,
+    easing: next?.easing ?? 'linear',
+  };
+  if (!prev) {
+    return { left: [cutKeyframe], right };
+  }
+  if (!next) {
+    return { left, right: [toRight(cutKeyframe)] };
+  }
+  const [from, to] = readUnitRange(next.easingRange);
+  const cutProgress = from + (to - from) * ((cutSec - prev.timeOffset) / (next.timeOffset - prev.timeOffset));
+  return {
+    left: [...left, { ...cutKeyframe, easingRange: [from, cutProgress] }],
+    right: [toRight(cutKeyframe), { ...right[0], easingRange: [cutProgress, to] }, ...right.slice(1)],
+  };
+}
+
 export function splitClipAtPlayhead(
   clips: TimelineClip[],
   playheadTime: number,
@@ -814,31 +874,33 @@ export function splitClipAtPlayhead(
       const leftDuration = Number((playheadTime - clip.startTime).toFixed(3));
       const rightDuration = Number((clipEnd - playheadTime).toFixed(3));
 
-      const leftKeyframes = clip.keyframes
-        ? clip.keyframes.filter((kf) => kf.timeOffset <= leftDuration + 0.001)
-        : undefined;
-      const rightKeyframes = clip.keyframes
-        ? clip.keyframes
-            .filter((kf) => kf.timeOffset >= leftDuration - 0.001)
-            .map((kf) => ({
-              ...kf,
-              id: `${kf.id}_r`,
-              timeOffset: Number(Math.max(0, kf.timeOffset - leftDuration).toFixed(3)),
-            }))
-        : undefined;
+      const splitKeyframes = clip.keyframes ? splitKeyframesAtOffset(clip, leftDuration) : undefined;
 
-      const splitMediaTime =
-        clip.speedCurvePreset && clip.speedCurvePreset !== 'none'
-          ? sampleSourceTimeWithSpeedCurve(clip, leftDuration).targetMediaTime
-          : clip.reversed
-          ? clip.sourceIn + rightDuration * clip.speed
-          : clip.sourceIn + leftDuration * clip.speed;
+      // Same mapping as playback and export, so the frame at the cut never jumps
+      const splitMediaTime = sampleSourceTimeWithSpeedCurve(
+        { ...clip, sourceDuration: undefined },
+        leftDuration
+      ).targetMediaTime;
 
+      // Each half keeps only its own part of the speed ramp (measured in source order when reversed)
+      const hasSpeedCurve = (clip.speedCurvePreset || clip.speedCurve || 'none') !== 'none';
+      const [curveFrom, curveTo] = readUnitRange(clip.speedCurveRange);
+      const curveCut =
+        curveFrom + (curveTo - curveFrom) * ((clip.reversed ? rightDuration : leftDuration) / clip.duration);
+      const firstCurveRange: [number, number] = [curveFrom, curveCut];
+      const secondCurveRange: [number, number] = [curveCut, curveTo];
+
+      // Fades, transitions and in/out animations stay on the outer edges; the cut itself is seamless.
+      // A transition belongs to the clip it leads into, so it stays on the left half.
       const leftClip: TimelineClip = {
         ...clip,
         duration: leftDuration,
         sourceIn: Number((clip.reversed ? splitMediaTime : clip.sourceIn).toFixed(3)),
-        ...(leftKeyframes ? { keyframes: leftKeyframes } : {}),
+        fadeOut: 0,
+        animationOut: 'none',
+        ...(splitKeyframes ? { keyframes: splitKeyframes.left } : {}),
+        ...(hasSpeedCurve ? { speedCurveRange: clip.reversed ? secondCurveRange : firstCurveRange } : {}),
+        ...(clip.beatMarkers ? { beatMarkers: clip.beatMarkers.filter((b) => b < leftDuration) } : {}),
       };
 
       const isVideoPart =
@@ -857,7 +919,19 @@ export function splitClipAtPlayhead(
         startTime: Number(playheadTime.toFixed(3)),
         duration: rightDuration,
         sourceIn: Number(rightSourceIn.toFixed(3)),
-        ...(rightKeyframes ? { keyframes: rightKeyframes } : {}),
+        fadeIn: 0,
+        transitionType: 'none',
+        animationIn: 'none',
+        ...(clip.animIn ? { animIn: 'none' as const } : {}),
+        ...(splitKeyframes ? { keyframes: splitKeyframes.right } : {}),
+        ...(hasSpeedCurve ? { speedCurveRange: clip.reversed ? firstCurveRange : secondCurveRange } : {}),
+        ...(clip.beatMarkers
+          ? {
+              beatMarkers: clip.beatMarkers
+                .filter((b) => b >= leftDuration)
+                .map((b) => Number((b - leftDuration).toFixed(3))),
+            }
+          : {}),
       };
 
       result.push(leftClip, rightClip);
@@ -1194,6 +1268,13 @@ export function upsertKeyframePropertyAtTime(
   };
 }
 
+function easeKeyframeProgress(t: number, easing: KeyframeEasingType): number {
+  if (easing === 'ease_out') return 1 - Math.pow(1 - t, 2.2);
+  if (easing === 'ease_in') return Math.pow(t, 2.2);
+  if (easing === 's_curve') return t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
+  return t;
+}
+
 export function interpolateClipAtPlayhead(
   clip: TimelineClip,
   playheadSec: number
@@ -1255,14 +1336,11 @@ export function interpolateClipAtPlayhead(
     const b = kfs[i + 1];
     if (elapsed >= a.timeOffset && elapsed <= b.timeOffset) {
       const span = Math.max(0.001, b.timeOffset - a.timeOffset);
-      let t = (elapsed - a.timeOffset) / span;
-      if (b.easing === 'ease_out') {
-        t = 1 - Math.pow(1 - t, 2.2);
-      } else if (b.easing === 'ease_in') {
-        t = Math.pow(t, 2.2);
-      } else if (b.easing === 's_curve') {
-        t = t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
-      }
+      const [from, to] = readUnitRange(b.easingRange);
+      const easedFrom = easeKeyframeProgress(from, b.easing);
+      const easedTo = easeKeyframeProgress(to, b.easing);
+      const eased = easeKeyframeProgress(from + (to - from) * ((elapsed - a.timeOffset) / span), b.easing);
+      const t = (eased - easedFrom) / Math.max(1e-9, easedTo - easedFrom);
       const lerp = (v1: number, v2: number) => Number((v1 + (v2 - v1) * t).toFixed(2));
       return {
         scale: lerp(a.scale, b.scale),
@@ -1359,17 +1437,32 @@ function sampleAndIntegratePiecewiseCurve(
   return { rate, integral };
 }
 
+/** Samples the part of the speed curve that `clip` plays; `u` runs from 0 to 1 over the clip. */
+function sampleClipSpeedCurve(
+  clip: Pick<TimelineClip, 'speedCurve' | 'speedCurvePreset' | 'speedCurveRange'>,
+  u: number
+): { rate: number; integral: number } {
+  const preset = clip.speedCurvePreset || clip.speedCurve || 'none';
+  const pts = SPEED_CURVE_POINTS[preset] || SPEED_CURVE_POINTS.none;
+  const [from, to] = readUnitRange(clip.speedCurveRange);
+  const { rate, integral } = sampleAndIntegratePiecewiseCurve(pts, from + (to - from) * u);
+  const skipped = sampleAndIntegratePiecewiseCurve(pts, from).integral;
+  return { rate, integral: (integral - skipped) / (to - from) };
+}
+
 export function getSpeedCurveAverageMultiplier(preset?: SpeedCurvePresetType): number {
   const pts = SPEED_CURVE_POINTS[preset || 'none'] || SPEED_CURVE_POINTS.none;
   return sampleAndIntegratePiecewiseCurve(pts, 1.0).integral;
 }
 
 export function computeSpeedCurveClipDuration(
-  clip: Pick<TimelineClip, 'duration' | 'speed' | 'sourceIn' | 'sourceDuration' | 'speedCurve' | 'speedCurvePreset'>,
+  clip: Pick<
+    TimelineClip,
+    'duration' | 'speed' | 'sourceIn' | 'sourceDuration' | 'speedCurve' | 'speedCurvePreset' | 'speedCurveRange'
+  >,
   nextPreset: SpeedCurvePresetType
 ): number {
-  const curPreset = clip.speedCurvePreset || clip.speedCurve || 'none';
-  const curAvg = Math.max(0.2, getSpeedCurveAverageMultiplier(curPreset));
+  const curAvg = Math.max(0.2, sampleClipSpeedCurve(clip, 1).integral);
   const nextAvg = Math.max(0.2, getSpeedCurveAverageMultiplier(nextPreset));
   const rawNewDur = clip.duration * (curAvg / nextAvg);
   let clamped = Math.max(0.4, rawNewDur);
@@ -1392,6 +1485,7 @@ export function sampleSourceTimeWithSpeedCurve(
     | 'isFrozenFrame'
     | 'speedCurve'
     | 'speedCurvePreset'
+    | 'speedCurveRange'
   >,
   timelineOffsetSec: number
 ): { targetMediaTime: number; instantaneousRate: number } {
@@ -1404,9 +1498,7 @@ export function sampleSourceTimeWithSpeedCurve(
   const logicalOffset = clip.reversed ? Math.max(0, dur - clampedOffset) : clampedOffset;
   const u = Math.max(0, Math.min(1, logicalOffset / dur));
   const baseSpeed = Math.max(0.25, Math.min(4.0, clip.speed || 1.0));
-  const preset = clip.speedCurvePreset || clip.speedCurve || 'none';
-  const pts = SPEED_CURVE_POINTS[preset] || SPEED_CURVE_POINTS.none;
-  const { rate, integral } = sampleAndIntegratePiecewiseCurve(pts, u);
+  const { rate, integral } = sampleClipSpeedCurve(clip, u);
   let targetMediaTime = sourceIn + dur * baseSpeed * integral;
   if (clip.sourceDuration && clip.sourceDuration > 0) {
     targetMediaTime = Math.min(clip.sourceDuration, targetMediaTime);

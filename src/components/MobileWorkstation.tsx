@@ -6372,6 +6372,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                                   {
                                     speedCurvePreset: preset.id,
                                     speedCurve: preset.id,
+                                    speedCurveRange: undefined,
                                     duration: nextRampDur,
                                   },
                                   currentClip.id,

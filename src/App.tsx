@@ -4804,6 +4804,7 @@ export default function App() {
             ...c,
             speedCurve: nextPreset,
             speedCurvePreset: nextPreset,
+            speedCurveRange: undefined,
             duration: nextDur,
           };
           if (c.trackIndex === 0) touchedTrack0Duration = true;
@@ -20133,7 +20134,7 @@ export default function App() {
                   prev.map((c) => {
                     if (c.id !== clipId) return c;
                     const existing = c.keyframes?.length
-                      ? c.keyframes.map((k) => (!kfId || k.id === kfId ? { ...k, easing } : k))
+                      ? c.keyframes.map((k) => (!kfId || k.id === kfId ? { ...k, easing, easingRange: undefined } : k))
                       : [
                           {
                             id: `kf-${Date.now()}`,

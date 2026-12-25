@@ -5486,7 +5486,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
                   const origLen = contextMenu.clip.duration * (contextMenu.clip.speed || 1);
                   onUpdateClipQuickFields(
                     contextMenu.clip.id,
-                    { speed: 1.0, speedCurve: 'none', speedCurvePreset: 'none', duration: Number(Math.max(0.4, origLen).toFixed(2)) },
+                    { speed: 1.0, speedCurve: 'none', speedCurvePreset: 'none', speedCurveRange: undefined, duration: Number(Math.max(0.4, origLen).toFixed(2)) },
                     `clip:${contextMenu.clip.id}:reset-spd`
                   );
                   setContextMenu(null);

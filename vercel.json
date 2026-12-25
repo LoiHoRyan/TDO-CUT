@@ -123,6 +123,10 @@
       "destination": "/api/projects/:id?snapshots=1"
     },
     {
+      "source": "/desktop-version.json",
+      "destination": "/api/health?desktop_manifest=1"
+    },
+    {
       "source": "/((?!api/).*)",
       "destination": "/index.html"
     }

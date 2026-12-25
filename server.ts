@@ -835,6 +835,38 @@ async function startServer() {
     });
   });
 
+  let cachedDesktopManifest: { payload: ReturnType<typeof parseDesktopReleaseManifest>; fetchedAtMs: number } | null = null;
+  app.get('/desktop-version.json', apiLimiter, async (_req: express.Request, res: express.Response) => {
+    const now = Date.now();
+    if (cachedDesktopManifest?.payload && now - cachedDesktopManifest.fetchedAtMs < 5 * 60 * 1000) {
+      res.setHeader('Cache-Control', 'public, max-age=60');
+      res.json(cachedDesktopManifest.payload);
+      return;
+    }
+    try {
+      const resp = await fetch(DESKTOP_LATEST_MANIFEST_URL, {
+        headers: { 'User-Agent': 'TDOCUT-Server-Manifest-Proxy', Accept: 'application/json' },
+        signal: AbortSignal.timeout(4000),
+      });
+      if (resp.ok) {
+        const parsed = parseDesktopReleaseManifest(await resp.json());
+        if (parsed) {
+          cachedDesktopManifest = { payload: parsed, fetchedAtMs: now };
+          res.setHeader('Cache-Control', 'public, max-age=60');
+          res.json(parsed);
+          return;
+        }
+      }
+    } catch {
+      // Fall through to cached manifest or 503
+    }
+    if (cachedDesktopManifest?.payload) {
+      res.json(cachedDesktopManifest.payload);
+      return;
+    }
+    res.status(503).json({ ok: false, error: 'Desktop release manifest temporarily unavailable' });
+  });
+
   app.get('/api/health', async (req: express.Request, res: express.Response) => {
     const forceRefresh = getQueryFlag(req.query?.refresh);
     const localCaps = await probeLocalEngineCapabilities(forceRefresh).catch(() => null);

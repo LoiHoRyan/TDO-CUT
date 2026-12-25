@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import {
   compareSemver,
   createDesktopReleaseManifest,
@@ -101,4 +103,15 @@ test('parseVerifiedAssetManifest filters invalid digests, path traversals, and u
   assert.equal(manifest?.assets.length, 1);
   assert.equal(manifest?.assets[0].id, 'realesr-upscale');
   assert.equal(manifest?.assets[0].downloadUrls.length, 1);
+});
+
+test('vercel.json rewrites /desktop-version.json to /api/health?desktop_manifest=1 before SPA fallback', () => {
+  const vercelRaw = fs.readFileSync(path.join(process.cwd(), 'vercel.json'), 'utf8');
+  const vercelCfg = JSON.parse(vercelRaw) as { rewrites?: Array<{ source: string; destination: string }> };
+  const rewrites = vercelCfg.rewrites || [];
+  const manifestIdx = rewrites.findIndex((r) => r.source === '/desktop-version.json');
+  const spaIdx = rewrites.findIndex((r) => r.source === '/((?!api/).*)');
+  assert.ok(manifestIdx >= 0, 'Expected /desktop-version.json rewrite in vercel.json');
+  assert.ok(spaIdx > manifestIdx, 'Expected /desktop-version.json rewrite before SPA fallback');
+  assert.equal(rewrites[manifestIdx].destination, '/api/health?desktop_manifest=1');
 });

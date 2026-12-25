@@ -252,7 +252,11 @@ if (-not $IsccExe) {
 
 # 6. Compile release/TDOCUT_Setup.exe & generate SHA-256 latest.json manifest
 Write-Host "[6/6] Compiling release\TDOCUT_Setup.exe (v$AppVersion) via $IsccExe..." -ForegroundColor Yellow
-& $IsccExe "/DMyAppVersion=$AppVersion" $IssScript
+if ($FullOffline) {
+  & $IsccExe "/DMyAppVersion=$AppVersion" $IssScript
+} else {
+  & $IsccExe "/DMyAppVersion=$AppVersion" "/DMyEnginePackSha=$EnginePackSha" $IssScript
+}
 if ($LASTEXITCODE -ne 0) { throw "ISCC failed with exit code $LASTEXITCODE" }
 
 $ExeOutput = Join-Path $ReleaseDir 'TDOCUT_Setup.exe'

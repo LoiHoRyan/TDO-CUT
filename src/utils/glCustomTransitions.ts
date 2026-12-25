@@ -106,7 +106,7 @@ vec4 transition(vec2 uv) {
   float soft = clamp(uSoftness, 0.0, 1.0);
   float bloom = sin(progress * 3.14159265);
   float radial = 1.0 - length((uv - 0.5) * vec2(max(ratio, 0.5), 1.0)) * mix(0.55, 0.15, soft);
-  float flash = pow(clamp(bloom, 0.0, 1.0), mix(2.2, 1.15, soft)) * clamp(radial, 0.35, 1.0);
+  float flash = pow(max(0.0001, clamp(bloom, 0.0, 1.0)), mix(2.2, 1.15, soft)) * clamp(radial, 0.35, 1.0);
   vec4 base = progress < 0.5 ? getFromColor(uv) : getToColor(uv);
   vec3 whiteOut = mix(base.rgb, vec3(1.0, 0.99, 0.97), clamp(flash * 1.12, 0.0, 1.0));
   return vec4(whiteOut, 1.0);
@@ -126,7 +126,7 @@ vec4 transition(vec2 uv) {
   float t = smoothstep(edge - feather, edge + feather, maskField);
   vec4 a = getFromColor(uv);
   vec4 b = getToColor(uv);
-  float ember = smoothstep(feather * 1.5, 0.0, abs(maskField - edge));
+  float ember = 1.0 - smoothstep(0.0, max(0.01, feather * 1.5), abs(maskField - edge));
   vec3 emberCol = mix(vec3(1.0, 0.34, 0.05), vec3(1.0, 0.9, 0.45), ember);
   vec3 col = mix(b.rgb, a.rgb, t);
   col = 1.0 - (1.0 - col) * (1.0 - emberCol * ember * 0.85);
@@ -143,7 +143,8 @@ vec4 transition(vec2 uv) {
   float n = tdFbm(uv * 3.0 + dir * progress * 2.0);
   float bandCenter = mix(-0.3, 1.3, progress);
   float width = mix(0.24, 0.55, soft);
-  float leak = exp(-pow((proj - bandCenter) / max(0.08, width), 2.0)) * (0.65 + 0.55 * n);
+  float lNorm = (proj - bandCenter) / max(0.08, width);
+  float leak = exp(-(lNorm * lNorm)) * (0.65 + 0.55 * n);
   float cutPoint = smoothstep(bandCenter - width * 0.7, bandCenter + width * 0.7, proj);
   vec4 a = getFromColor(uv);
   vec4 b = getToColor(uv);
@@ -187,7 +188,7 @@ vec4 transition(vec2 uv) {
   float t = 1.0 - smoothstep(edge - feather, edge + feather, proj);
   vec4 a = getFromColor(uv);
   vec4 b = getToColor(uv);
-  float rim = smoothstep(feather * 0.9 + 0.01, 0.0, abs(proj - edge)) * 0.16 * sin(progress * 3.14159265);
+  float rim = (1.0 - smoothstep(0.0, feather * 0.9 + 0.01, abs(proj - edge))) * 0.16 * sin(progress * 3.14159265);
   return vec4(clamp(mix(a.rgb, b.rgb, t) + rim, 0.0, 1.0), 1.0);
 }`,
   },
@@ -217,7 +218,7 @@ vec4 transition(vec2 uv) {
   vec2 push = dir * (0.04 * (1.0 - t) * progress);
   vec4 a = getFromColor(clamp(uv + (dot(uv - 0.5, dir) >= 0.0 ? push : -push), 0.001, 0.999));
   vec4 b = getToColor(uv);
-  float seam = smoothstep(0.03 + feather * 0.4, 0.0, abs(d - edge)) * 0.14 * sin(progress * 3.14159265);
+  float seam = (1.0 - smoothstep(0.0, 0.03 + feather * 0.4, abs(d - edge))) * 0.14 * sin(progress * 3.14159265);
   return vec4(clamp(mix(a.rgb, b.rgb, t) + seam, 0.0, 1.0), 1.0);
 }`,
   },
@@ -245,7 +246,7 @@ vec4 transition(vec2 uv) {
   float feather = mix(0.01, 0.22, soft) * maxR;
   float edge = mix(-feather, maxR + feather, progress);
   float t = 1.0 - smoothstep(edge - feather, edge + feather, r);
-  float halo = smoothstep(feather * 1.2 + 0.015, 0.0, abs(r - edge)) * 0.15 * sin(progress * 3.14159265);
+  float halo = (1.0 - smoothstep(0.0, feather * 1.2 + 0.015, abs(r - edge))) * 0.15 * sin(progress * 3.14159265);
   return vec4(clamp(mix(getFromColor(uv).rgb, getToColor(uv).rgb, t) + halo, 0.0, 1.0), 1.0);
 }`,
   },
@@ -469,7 +470,7 @@ vec4 transition(vec2 uv) {
   vec2 drift = tdDirVec(uDirection + cellRand * 6.2831853) * (0.12 * reveal * (1.0 - reveal));
   vec4 a = tdSafeFrom(uv + drift);
   vec4 b = tdSafeTo(uv - drift * 0.5);
-  float facet = smoothstep(0.45, 0.0, minD) * 0.12 * sin(progress * 3.14159265);
+  float facet = (1.0 - smoothstep(0.0, 0.45, minD)) * 0.12 * sin(progress * 3.14159265);
   return vec4(clamp(mix(a.rgb, b.rgb, reveal) + facet, 0.0, 1.0), 1.0);
 }`,
   },
@@ -561,7 +562,8 @@ vec4 transition(vec2 uv) {
   vec2 dir = vec2(cos(uDirection), sin(uDirection));
   float p = dot(uv - 0.5, dir) + 0.5;
   float wavePos = mix(-0.22, 1.22, progress);
-  float band = exp(-pow((p - wavePos) / mix(0.08, 0.24, soft), 2.0));
+  float bNorm = (p - wavePos) / mix(0.08, 0.24, soft);
+  float band = exp(-(bNorm * bNorm));
   vec2 refractOff = dir * (0.045 * band);
   float chroma = 0.025 * band;
   float t = 1.0 - smoothstep(wavePos - mix(0.02, 0.16, soft), wavePos + mix(0.02, 0.16, soft), p);
@@ -650,7 +652,7 @@ vec4 transition(vec2 uv) {
   float soft = clamp(uSoftness, 0.0, 1.0);
   if (progress < 0.5) {
     float p = progress * 2.0;
-    float sy = max(0.015, 1.0 - pow(p, 1.3));
+    float sy = max(0.015, 1.0 - pow(max(0.0001, p), 1.3));
     float sx = 1.0 + p * 0.15;
     vec2 q = vec2((uv.x - 0.5) / sx + 0.5, (uv.y - 0.5) / sy + 0.5);
     float inBox = step(0.0, q.x) * step(q.x, 1.0) * step(0.0, q.y) * step(q.y, 1.0);
@@ -659,7 +661,7 @@ vec4 transition(vec2 uv) {
     return vec4(clamp(col, 0.0, 1.0), 1.0);
   }
   float p = (progress - 0.5) * 2.0;
-  float sy = max(0.015, pow(p, 0.8));
+  float sy = max(0.015, pow(max(0.0001, p), 0.8));
   vec2 q = vec2(uv.x, (uv.y - 0.5) / sy + 0.5);
   float inBox = step(0.0, q.y) * step(q.y, 1.0);
   float beam = exp(-abs(uv.y - 0.5) * mix(48.0, 20.0, soft)) * (1.0 - p);
@@ -676,7 +678,8 @@ vec4 transition(vec2 uv) {
   float d = length(c);
   float maxR = length(vec2(0.5 * max(ratio, 0.5), 0.5)) * 1.1;
   float front = mix(-0.15, maxR + 0.15, progress);
-  float band = exp(-pow((d - front) / mix(0.06, 0.2, soft), 2.0));
+  float wNorm = (d - front) / mix(0.06, 0.2, soft);
+  float band = exp(-(wNorm * wNorm));
   float ripple = sin((d - front) * 38.0) * 0.025 * band;
   vec2 nrm = d > 0.001 ? c / d : vec2(1.0, 0.0);
   vec2 ruv = uv + nrm * ripple;
@@ -695,7 +698,7 @@ vec4 transition(vec2 uv) {
   vec2 jUv = vec2(uv.x, clamp(uv.y + weave, 0.001, 0.999));
   float grain = tdHash(uv * 240.0 + progress * 31.0) * 0.08 * peak;
   vec3 base = mix(getFromColor(jUv).rgb, getToColor(jUv).rgb, smoothstep(0.28, 0.72, progress));
-  float flare = pow(peak, mix(2.1, 1.2, soft)) * (0.45 + 0.55 * tdNoise(uv * 2.5 + uDirection));
+  float flare = pow(max(0.0001, peak), mix(2.1, 1.2, soft)) * (0.45 + 0.55 * tdNoise(uv * 2.5 + uDirection));
   vec3 gateCol = mix(vec3(1.0, 0.45, 0.15), vec3(1.0, 0.96, 0.85), flare);
   return vec4(clamp(base + gateCol * flare * 0.75 + grain, 0.0, 1.0), 1.0);
 }`,
@@ -817,7 +820,7 @@ vec4 transition(vec2 uv) {
   float feather = mix(0.015, 0.16, soft);
   float edge = mix(0.0, 1.18, progress);
   float t = 1.0 - smoothstep(edge - feather, edge + feather, field);
-  float rim = smoothstep(0.05 + feather, 0.0, abs(field - edge)) * 0.25 * sin(progress * 3.14159265);
+  float rim = (1.0 - smoothstep(0.0, 0.05 + feather, abs(field - edge))) * 0.25 * sin(progress * 3.14159265);
   vec3 col = mix(getFromColor(uv).rgb, getToColor(uv).rgb, t);
   col *= (1.0 - rim);
   return vec4(clamp(col, 0.0, 1.0), 1.0);
@@ -841,43 +844,239 @@ vec4 transition(vec2 uv) {
   return mix(getFromColor(uv), getToColor(uv), t);
 }`,
   },
+
+  studio_zoom_in: {
+    glsl: `
+vec4 transition(vec2 uv) {
+  float soft = clamp(uSoftness, 0.0, 1.0);
+  float e = progress < 0.5 ? 2.0 * progress * progress : 1.0 - 0.5 * (-2.0 * progress + 2.0) * (-2.0 * progress + 2.0);
+  float peak = sin(progress * 3.14159265);
+  float zoomAmt = mix(0.35, 0.8, soft);
+  vec2 uvA = clamp((uv - 0.5) / (1.0 + e * zoomAmt) + 0.5, 0.001, 0.999);
+  vec2 uvB = clamp((uv - 0.5) / mix(1.0 + zoomAmt * 0.55, 1.0, e) + 0.5, 0.001, 0.999);
+  vec3 a = (getFromColor(uvA).rgb + getFromColor(clamp(0.5 + (uvA - 0.5) * (1.0 - 0.04 * peak), 0.001, 0.999)).rgb) * 0.5;
+  vec3 b = (getToColor(uvB).rgb + getToColor(clamp(0.5 + (uvB - 0.5) * (1.0 + 0.04 * peak), 0.001, 0.999)).rgb) * 0.5;
+  return vec4(mix(a, b, smoothstep(0.15, 0.85, progress)), 1.0);
+}`,
+  },
+
+  studio_pull_out: {
+    glsl: `
+vec4 transition(vec2 uv) {
+  float soft = clamp(uSoftness, 0.0, 1.0);
+  float e = progress < 0.5 ? 2.0 * progress * progress : 1.0 - 0.5 * (-2.0 * progress + 2.0) * (-2.0 * progress + 2.0);
+  float zoomAmt = mix(0.28, 0.65, soft);
+  vec2 uvA = clamp((uv - 0.5) * (1.0 + e * zoomAmt) + 0.5, 0.001, 0.999);
+  vec2 uvB = clamp((uv - 0.5) * mix(1.0 - zoomAmt * 0.35, 1.0, e) + 0.5, 0.001, 0.999);
+  return vec4(mix(getFromColor(uvA).rgb, getToColor(uvB).rgb, smoothstep(0.15, 0.85, progress)), 1.0);
+}`,
+  },
+
+  studio_spin_ccw: {
+    glsl: `
+vec4 transition(vec2 uv) {
+  float soft = clamp(uSoftness, 0.0, 1.0);
+  float peak = sin(progress * 3.14159265);
+  float maxAngle = -mix(0.25, 0.65, soft) * peak * (cos(uDirection) >= 0.0 ? 1.0 : -1.0);
+  vec2 p = (uv - 0.5) * vec2(max(ratio, 0.5), 1.0);
+  vec3 accA = vec3(0.0);
+  vec3 accB = vec3(0.0);
+  for (int i = -2; i <= 2; i++) {
+    float a = (float(i) / 4.0) * maxAngle + (progress - 0.5) * 0.8 * peak;
+    float c = cos(a);
+    float s = sin(a);
+    vec2 rp = vec2(p.x * c - p.y * s, p.x * s + p.y * c);
+    vec2 ruv = clamp(rp / vec2(max(ratio, 0.5), 1.0) + 0.5, 0.001, 0.999);
+    accA += getFromColor(ruv).rgb;
+    accB += getToColor(ruv).rgb;
+  }
+  return vec4(mix(accA * 0.2, accB * 0.2, smoothstep(0.18, 0.82, progress)), 1.0);
+}`,
+  },
+
+  studio_slide_left: {
+    glsl: `
+vec4 transition(vec2 uv) {
+  float soft = clamp(uSoftness, 0.0, 1.0);
+  vec2 dir = vec2(cos(uDirection), sin(uDirection));
+  float e = progress < 0.5 ? 2.0 * progress * progress : 1.0 - 0.5 * (-2.0 * progress + 2.0) * (-2.0 * progress + 2.0);
+  vec2 uA = uv + dir * e;
+  vec2 uB = uv + dir * (e - 1.0);
+  float inA = step(0.0, uA.x) * step(uA.x, 1.0) * step(0.0, uA.y) * step(uA.y, 1.0);
+  float blurAmt = mix(0.004, 0.025, soft) * sin(progress * 3.14159265);
+  vec3 colA = (tdSafeFrom(uA).rgb + tdSafeFrom(uA - dir * blurAmt).rgb) * 0.5;
+  vec3 colB = (tdSafeTo(uB).rgb + tdSafeTo(uB + dir * blurAmt).rgb) * 0.5;
+  return vec4(mix(colB, colA, inA), 1.0);
+}`,
+  },
+
+  studio_slide_right: {
+    glsl: `
+vec4 transition(vec2 uv) {
+  float soft = clamp(uSoftness, 0.0, 1.0);
+  vec2 dir = vec2(cos(uDirection + 3.14159265), sin(uDirection + 3.14159265));
+  float e = progress < 0.5 ? 2.0 * progress * progress : 1.0 - 0.5 * (-2.0 * progress + 2.0) * (-2.0 * progress + 2.0);
+  vec2 uA = uv + dir * e;
+  vec2 uB = uv + dir * (e - 1.0);
+  float inA = step(0.0, uA.x) * step(uA.x, 1.0) * step(0.0, uA.y) * step(uA.y, 1.0);
+  float blurAmt = mix(0.004, 0.025, soft) * sin(progress * 3.14159265);
+  vec3 colA = (tdSafeFrom(uA).rgb + tdSafeFrom(uA - dir * blurAmt).rgb) * 0.5;
+  vec3 colB = (tdSafeTo(uB).rgb + tdSafeTo(uB + dir * blurAmt).rgb) * 0.5;
+  return vec4(mix(colB, colA, inA), 1.0);
+}`,
+  },
+
+  studio_cube_3d: {
+    glsl: `
+vec4 transition(vec2 uv) {
+  float soft = clamp(uSoftness, 0.0, 1.0);
+  float persp = mix(0.25, 0.72, soft);
+  float split = progress;
+  if (uv.x < 1.0 - split) {
+    float x = uv.x / max(0.001, 1.0 - split);
+    float y = (uv.y - 0.5) / mix(1.0 - persp * split * (1.0 - x), 1.0, 0.5) + 0.5;
+    float inY = step(0.0, y) * step(y, 1.0);
+    float shade = mix(1.0, 0.48, split * 0.85);
+    return vec4(tdSafeFrom(vec2(x, y)).rgb * shade * inY, 1.0);
+  }
+  float x = (uv.x - (1.0 - split)) / max(0.001, split);
+  float y = (uv.y - 0.5) / mix(1.0 - persp * (1.0 - split) * x, 1.0, 0.5) + 0.5;
+  float inY = step(0.0, y) * step(y, 1.0);
+  float shade = mix(0.48, 1.0, split);
+  return vec4(tdSafeTo(vec2(x, y)).rgb * shade * inY, 1.0);
+}`,
+  },
+
+  studio_page_curl: {
+    glsl: `
+vec4 transition(vec2 uv) {
+  float soft = clamp(uSoftness, 0.0, 1.0);
+  vec2 dir = normalize(vec2(cos(uDirection + 0.42), sin(uDirection + 0.42)));
+  float p = dot(uv - 0.5, dir) * 0.75 + 0.5;
+  float fold = mix(1.15, -0.15, progress);
+  float curlW = mix(0.06, 0.2, soft);
+  if (p > fold) {
+    return getToColor(uv);
+  }
+  float dist = fold - p;
+  if (dist < curlW) {
+    float a = dist / max(0.01, curlW);
+    vec2 curledUv = clamp(uv - dir * (curlW * (1.0 - a) * 0.85), 0.001, 0.999);
+    float sheen = 0.72 + 0.28 * sin(a * 3.14159265);
+    return vec4(getFromColor(curledUv).rgb * sheen, 1.0);
+  }
+  float shadow = 1.0 - 0.25 * (1.0 - smoothstep(curlW, curlW * 2.2, dist));
+  return vec4(getFromColor(uv).rgb * shadow, 1.0);
+}`,
+  },
 };
 
 const STUDIO_TRANSITION_ID_TO_SHADER = new Map<string, string>([
   ['cross_dissolve', 'studio_cross_dissolve'],
+  ['soft_fade', 'studio_cross_dissolve'],
+  ['film_dissolve', 'studio_cross_dissolve'],
+  ['luma_fade', 'studio_cross_dissolve'],
+  ['smooth_overlap', 'studio_cross_dissolve'],
+  ['gentle_cross', 'studio_cross_dissolve'],
   ['black_fade', 'studio_black_fade'],
+  ['black_cut_slow', 'studio_black_fade'],
+  ['vignette_dip', 'studio_black_fade'],
+  ['pulse_blink', 'studio_black_fade'],
+  ['dramatic_fade', 'studio_black_fade'],
+  ['ink_bleed_fade', 'custom_ink_blot'],
+  ['cinema_fade_out', 'studio_black_fade'],
   ['white_flash', 'studio_white_flash'],
+  ['flash_cut', 'studio_white_flash'],
+  ['exposure_pop', 'studio_white_flash'],
+  ['camera_flash_cut', 'studio_white_flash'],
+  ['strobe_cut_3x', 'studio_white_flash'],
+  ['snap_flash_white', 'studio_white_flash'],
+  ['halftone_flash_cut', 'studio_white_flash'],
   ['film_burn', 'studio_film_burn'],
   ['film_burn_hot', 'studio_film_burn'],
   ['light_leak', 'studio_light_leak'],
   ['sunset_leak_cut', 'studio_light_leak'],
+  ['fade_warm_glow', 'studio_light_leak'],
   ['flare_wipe', 'studio_flare_wipe'],
   ['blue_flare_sweep', 'studio_flare_wipe'],
+  ['fade_cool_mist', 'studio_flare_wipe'],
+  ['prism_flash', 'custom_prism_refraction'],
+  ['electric_zap_cut', 'custom_scanline_wipe'],
+  ['horizon_flare_cut', 'custom_anamorphic_streak'],
   ['diagonal_wipe', 'studio_diagonal_wipe'],
   ['diagonal_slide', 'studio_diagonal_wipe'],
   ['wipe_diagonal_rev', 'studio_diagonal_wipe_rev'],
   ['wipe_split', 'studio_wipe_split'],
   ['split_horizontal', 'studio_split_horizontal'],
+  ['cinema_reveal', 'studio_split_horizontal'],
   ['curtain_open', 'studio_wipe_split'],
+  ['barndoor_close', 'studio_wipe_split'],
   ['iris_circle', 'studio_iris_circle'],
   ['iris_oval_expand', 'studio_iris_circle'],
+  ['circle_close_open', 'studio_iris_circle'],
   ['diamond_wipe', 'studio_diamond_wipe'],
   ['clock_sweep', 'studio_clock_sweep'],
   ['blinds_venetian', 'studio_blinds_venetian'],
+  ['shutter_slice', 'studio_blinds_venetian'],
   ['blinds_vertical', 'studio_blinds_vertical'],
+  ['page_curl', 'studio_page_curl'],
+  ['cube_3d', 'studio_cube_3d'],
+  ['orbit_turn', 'studio_cube_3d'],
+  ['card_flip_h', 'studio_cube_3d'],
   ['glitch_transition', 'studio_glitch_transition'],
+  ['cyber_skew_glitch', 'studio_glitch_transition'],
   ['rgb_split', 'studio_rgb_split'],
+  ['data_corrupt_cut', 'studio_rgb_split'],
+  ['invert_flash_cut', 'studio_rgb_split'],
+  ['neon_rgb_burn', 'studio_rgb_split'],
   ['crt_static', 'studio_crt_static'],
   ['vhs_rewind_cut', 'studio_crt_static'],
+  ['zoom_in', 'studio_zoom_in'],
+  ['zoom_in_fast', 'studio_zoom_in'],
+  ['dolly_push', 'studio_zoom_in'],
+  ['elastic_zoom', 'studio_zoom_in'],
+  ['mirror_zoom_in', 'studio_zoom_in'],
+  ['heartbeat_zoom', 'studio_zoom_in'],
+  ['pull_out', 'studio_pull_out'],
+  ['pull_out_fast', 'studio_pull_out'],
+  ['swish_zoom_out', 'studio_pull_out'],
+  ['tilt_zoom_out', 'studio_pull_out'],
   ['zoom_blur', 'studio_zoom_blur'],
+  ['warp_punch', 'studio_zoom_blur'],
+  ['fly_through', 'studio_zoom_blur'],
   ['radial_blur', 'studio_radial_blur'],
+  ['spin', 'studio_radial_blur'],
+  ['roll_shutter', 'studio_radial_blur'],
+  ['tilt_swing_in', 'studio_radial_blur'],
+  ['vortex_spin_in', 'studio_radial_blur'],
+  ['spin_ccw', 'studio_spin_ccw'],
   ['mix_blur', 'studio_mix_blur'],
+  ['dream_dissolve', 'studio_mix_blur'],
+  ['soft_defocus_cut', 'studio_mix_blur'],
   ['bokeh_fade', 'studio_mix_blur'],
+  ['crossfade_glow', 'custom_sunburst_bloom'],
+  ['golden_spark_cut', 'custom_sunburst_bloom'],
   ['shatter_glass', 'studio_shatter_glass'],
   ['whip_pan', 'studio_whip_pan'],
+  ['handheld_cut', 'studio_whip_pan'],
+  ['whip_snap_left', 'studio_whip_pan'],
   ['whip_pan_right', 'studio_whip_pan_right'],
   ['whip_pan_up', 'studio_whip_pan_up'],
   ['whip_pan_down', 'studio_whip_pan_down'],
+  ['slide_left', 'studio_slide_left'],
+  ['cover_left', 'studio_slide_left'],
+  ['carousel_left', 'studio_slide_left'],
+  ['smooth_wipe_left', 'studio_slide_left'],
+  ['slide_push_left', 'studio_slide_left'],
+  ['slide_right', 'studio_slide_right'],
+  ['cover_right', 'studio_slide_right'],
+  ['carousel_right', 'studio_slide_right'],
+  ['slide_push_right', 'studio_slide_right'],
+  ['push_up', 'studio_whip_pan_up'],
+  ['cover_up', 'studio_whip_pan_up'],
+  ['push_down', 'studio_whip_pan_down'],
+  ['cover_down', 'studio_whip_pan_down'],
+  ['drop_bounce_in', 'studio_whip_pan_down'],
 ]);
 
 export const CUSTOM_GL_TRANSITION_CATALOG: CustomGlTransitionCatalogItem[] = [

@@ -94,7 +94,7 @@ vec4 effect(vec2 uv) {
   vec2 p = centered(uv);
   float r2 = dot(p, p);
   vec2 q = p * (1.0 + amt * 1.5 * r2) / (1.0 + amt * 0.35);
-  float edge = smoothstep(1.05, 0.55, length(p) * (0.55 + amt * 0.45));
+  float edge = 1.0 - smoothstep(0.55, 1.05, length(p) * (0.55 + amt * 0.45));
   return vec4(texMirror(uncentered(q)) * mix(1.0, edge, amt * 0.7), 1.0);
 }`,
   },
@@ -104,7 +104,7 @@ vec4 effect(vec2 uv) {
 vec4 effect(vec2 uv) {
   vec2 p = centered(uv);
   float beat = 0.55 + 0.45 * sin(time * 5.0);
-  float k = smoothstep(0.55, 0.0, length(p)) * amt * 0.65 * beat;
+  float k = (1.0 - smoothstep(0.0, 0.55, length(p))) * amt * 0.65 * beat;
   return vec4(tex(uncentered(p * (1.0 - k))), 1.0);
 }`,
   },
@@ -113,7 +113,7 @@ vec4 effect(vec2 uv) {
     glsl: `
 vec4 effect(vec2 uv) {
   vec2 p = centered(uv);
-  float k = smoothstep(0.62, 0.0, length(p));
+  float k = 1.0 - smoothstep(0.0, 0.62, length(p));
   return vec4(texMirror(uncentered(rot(k * k * amt * 4.5 * sin(time * 1.1)) * p)), 1.0);
 }`,
   },
@@ -300,7 +300,7 @@ vec4 effect(vec2 uv) {
   float size = max(3.0, 11.0 * PX);
   vec2 g = uv * res / size;
   vec3 c = tex((floor(g) + 0.5) * size / res);
-  float dot_ = smoothstep(0.5, 0.32, length(fract(g) - 0.5));
+  float dot_ = 1.0 - smoothstep(0.32, 0.5, length(fract(g) - 0.5));
   return vec4(mix(tex(uv), c * dot_ * 1.6 + c * 0.06, amt), 1.0);
 }`,
   },
@@ -342,7 +342,7 @@ vec4 effect(vec2 uv) {
   float mask = mod(floor(uv.x * res.x / max(1.0, PX * 1.5)), 3.0);
   c *= mix(vec3(1.0), vec3(mask == 0.0 ? 1.25 : 0.85, mask == 1.0 ? 1.25 : 0.85, mask == 2.0 ? 1.25 : 0.85), amt * 0.7);
   c *= 1.0 + 0.06 * amt * sin(q.y * 5.0 + time * 6.0);
-  c *= mix(1.0, pow(16.0 * q.x * q.y * (1.0 - q.x) * (1.0 - q.y), 0.22) * 1.15, amt);
+  c *= mix(1.0, pow(max(0.0001, 16.0 * q.x * q.y * (1.0 - q.x) * (1.0 - q.y)), 0.22) * 1.15, amt);
   return vec4(c * inside, 1.0);
 }`,
   },
@@ -352,7 +352,7 @@ vec4 effect(vec2 uv) {
 vec4 effect(vec2 uv) {
   float line = floor(uv.y * 240.0);
   float wobble = (noise(vec2(line * 0.06, time * 7.0)) - 0.5) * 0.008 + (hash(vec2(line, floor(time * 30.0))) - 0.5) * 0.0025;
-  float band = smoothstep(0.07, 0.0, abs(uv.y - fract(time * 0.13)));
+  float band = 1.0 - smoothstep(0.0, 0.07, abs(uv.y - fract(time * 0.13)));
   float bottom = smoothstep(0.95, 1.0, uv.y);
   vec2 q = uv + vec2(wobble + band * 0.022 * sin(time * 40.0 + uv.y * 80.0) + bottom * 0.06 * sin(time * 9.0), 0.0) * amt;
   float y = luma(tex(q));
@@ -412,7 +412,7 @@ vec4 effect(vec2 uv) {
   vec2 p = uv * res / PX;
   float h1 = smoothstep(0.25, 0.75, abs(fract((p.x + p.y) / 11.0) - 0.5) * 2.0);
   float h2 = smoothstep(0.25, 0.75, abs(fract((p.x - p.y) / 11.0) - 0.5) * 2.0);
-  float shade = 1.0 - (1.0 - h1) * smoothstep(0.55, 0.2, l) * 0.55 - (1.0 - h2) * smoothstep(0.32, 0.05, l) * 0.5;
+  float shade = 1.0 - (1.0 - h1) * (1.0 - smoothstep(0.2, 0.55, l)) * 0.55 - (1.0 - h2) * (1.0 - smoothstep(0.05, 0.32, l)) * 0.5;
   float paper = 0.96 - 0.05 * noise(p / 4.0);
   return vec3(paper, paper * 0.985, paper * 0.95) * shade * (1.0 - edge * 0.85);`),
   },
@@ -459,7 +459,7 @@ vec4 effect(vec2 uv) {
     if (d < d1) { d2 = d1; d1 = d; site = s; } else if (d < d2) d2 = d;
   }
   vec3 c = tex(uncentered(site / 26.0));
-  c = mix(vec3(luma(c)), c, 1.35) * (0.82 + 0.32 * smoothstep(0.7, 0.0, d1));
+  c = mix(vec3(luma(c)), c, 1.35) * (0.82 + 0.32 * (1.0 - smoothstep(0.0, 0.7, d1)));
   return vec4(mix(tex(uv), c * smoothstep(0.02, 0.09, d2 - d1), amt), 1.0);
 }`,
   },
@@ -556,8 +556,8 @@ vec3 dropLayer(vec2 uv, float scale, float t) {
   float h = hash(id);
   vec2 pos = vec2((h - 0.5) * 0.5, sin(t * 0.8 + h * 6.0) * 0.18);
   vec2 d = (f - pos) * vec2(0.5, 1.0);
-  float drop = smoothstep(0.13, 0.05, length(d)) * step(0.35, h);
-  float trail = smoothstep(0.045, 0.0, abs(d.x)) * smoothstep(0.02, -0.5, d.y) * step(d.y, 0.0) * step(0.35, h) * 0.45;
+  float drop = (1.0 - smoothstep(0.05, 0.13, length(d))) * step(0.35, h);
+  float trail = (1.0 - smoothstep(0.0, 0.045, abs(d.x))) * (1.0 - smoothstep(-0.5, 0.02, d.y)) * step(d.y, 0.0) * step(0.35, h) * 0.45;
   return vec3(-d * drop * 3.2 / scale, max(drop, trail));
 }
 vec4 effect(vec2 uv) {
@@ -641,7 +641,7 @@ vec4 effect(vec2 uv) {
   vec2 d = uv - origin;
   float ang = atan(d.y, d.x);
   float dist = length(centered(uv) - centered(origin));
-  float rays = pow(0.5 + 0.5 * sin(ang * 14.0 + time * 0.6), 2.5);
+  float rays = pow(max(0.0001, 0.5 + 0.5 * sin(ang * 14.0 + time * 0.6)), 2.5);
   float att = exp(-dist * 1.45);
   vec3 sun = vec3(1.0, 0.84, 0.45) * rays * att * (0.9 * amt);
   return vec4(1.0 - (1.0 - tex(uv)) * (1.0 - clamp(sun, 0.0, 1.0)), 1.0);
@@ -733,7 +733,8 @@ vec4 effect(vec2 uv) {
     glsl: `
 vec4 effect(vec2 uv) {
   float bandPos = fract(time * 0.22);
-  float band = exp(-pow((uv.y - bandPos) / 0.07, 2.0));
+  float bandD = (uv.y - bandPos) / 0.07;
+  float band = exp(-(bandD * bandD));
   float tear = (noise(vec2(uv.y * 42.0, time * 18.0)) - 0.5) * 0.045 * band * amt;
   float drift = sin(uv.y * 80.0 + time * 24.0) * 0.004 * amt;
   vec2 u = uv + vec2(tear + drift, 0.0);
@@ -822,7 +823,7 @@ vec4 effect(vec2 uv) {
   vec2 rnd = hash2(id);
   float twinkle = 0.5 + 0.5 * sin(time * (2.5 + rnd.x * 4.0) + rnd.y * 6.28);
   float dist = length(f - (rnd - 0.5) * 0.55);
-  float particle = smoothstep(0.16, 0.01, dist) * step(0.62, rnd.x) * twinkle * amt;
+  float particle = (1.0 - smoothstep(0.01, 0.16, dist)) * step(0.62, rnd.x) * twinkle * amt;
   vec3 dust = vec3(1.0, 0.84, 0.42) * particle * 1.25;
   return vec4(1.0 - (1.0 - base) * (1.0 - clamp(dust, 0.0, 1.0)), 1.0);
 }`,

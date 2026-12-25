@@ -6,11 +6,13 @@ import {
   getCustomGlTransitionShader,
   resolveCustomGlTransitionKey,
 } from './glCustomTransitions';
+import { GL_EFFECTS } from './glVisualEffects';
+import { resolveGlTransitionShaderName } from './glTransitionRenderer';
 import { TRANSITION_CATALOG } from './visualCatalog';
 
 test('CUSTOM_GL_TRANSITIONS contains unique valid GLSL transitions with transition(vec2 uv)', () => {
   const keys = Object.keys(CUSTOM_GL_TRANSITIONS);
-  assert.ok(keys.length >= 38, `Expected at least 38 custom/studio transitions, got ${keys.length}`);
+  assert.ok(keys.length >= 45, `Expected at least 45 custom/studio transitions, got ${keys.length}`);
 
   const seenGlsl = new Set<string>();
   for (const key of keys) {
@@ -34,32 +36,28 @@ test('CUSTOM_GL_TRANSITION_CATALOG entries are all registered in TRANSITION_CATA
   }
 });
 
-test('core studio transitions resolve cleanly to GPU shaders', () => {
-  const coreIds = [
-    'cross_dissolve',
-    'black_fade',
-    'white_flash',
-    'film_burn',
-    'light_leak',
-    'flare_wipe',
-    'diagonal_wipe',
-    'wipe_split',
-    'iris_circle',
-    'diamond_wipe',
-    'clock_sweep',
-    'blinds_venetian',
-    'glitch_transition',
-    'rgb_split',
-    'crt_static',
-    'zoom_blur',
-    'radial_blur',
-    'mix_blur',
-    'shatter_glass',
-    'whip_pan',
-  ];
-  for (const id of coreIds) {
-    const key = resolveCustomGlTransitionKey(id);
-    assert.ok(key, `Expected ${id} to resolve to a custom GPU transition`);
-    assert.ok(getCustomGlTransitionShader(key!), `Expected shader for ${key}`);
+test('every transition in TRANSITION_CATALOG except none resolves to a WebGL2 shader', () => {
+  for (const item of TRANSITION_CATALOG) {
+    if (item.id === 'none') continue;
+    assert.ok(item.glShaderName, `Expected glShaderName on ${item.id}`);
+    const resolved = resolveGlTransitionShaderName(item.id);
+    assert.ok(resolved, `Expected resolveGlTransitionShaderName(${item.id}) to be non-null`);
+  }
+});
+
+test('GLSL shaders avoid inverted numeric smoothstep(high, low, x) undefined behavior', () => {
+  const numericSmoothstepRe = /smoothstep\(\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*,/g;
+  const checkSource = (label: string, glsl: string) => {
+    for (const m of glsl.matchAll(numericSmoothstepRe)) {
+      const edge0 = Number(m[1]);
+      const edge1 = Number(m[2]);
+      assert.ok(edge0 < edge1, `Inverted smoothstep(${edge0}, ${edge1}) in ${label}`);
+    }
+  };
+  for (const [key, def] of Object.entries(CUSTOM_GL_TRANSITIONS)) {
+    checkSource(`transition:${key}`, def.glsl);
+  }
+  for (const fx of GL_EFFECTS) {
+    checkSource(`effect:${fx.id}`, fx.glsl);
   }
 });

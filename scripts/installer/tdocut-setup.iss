@@ -64,13 +64,16 @@ Name: "protocolhandler"; Description: "{cm:ProtocolTaskDesc}"; GroupDescription:
 Name: "{localappdata}\TDOCUT\UserData"
 Name: "{localappdata}\TDOCUT\UserData\engine"
 
+[UninstallDelete]
+Type: filesandordirs; Name: "{localappdata}\TDOCUT\UserData\engine"
+
 [Files]
 Source: "..\..\dist-desktop\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "..\..\EULA.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\THIRD_PARTY_LICENSES.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\public\favicon.ico"; DestDir: "{app}"; Flags: ignoreversion
 #ifdef MyEnginePackSha
-Source: "{tmp}\TDOCUT-Engine-Pack-win-x64.zip"; DestDir: "{localappdata}\TDOCUT\UserData\engine"; Flags: external extractarchive recursesubdirs ignoreversion; Check: NeedEnginePackInstall
+Source: "{tmp}\tdocut-runtime.zip"; DestDir: "{localappdata}\TDOCUT\UserData\engine"; Flags: external extractarchive recursesubdirs ignoreversion; Check: NeedEnginePackInstall
 #endif
 
 [Icons]
@@ -90,11 +93,43 @@ Filename: "{app}\{#MyAppExeName}"; Parameters: "--desktop-paths"; Flags: runhidd
 Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent
 
 [Code]
+type
+  TMsg = record
+    hwnd: HWND;
+    message: UINT;
+    wParam: Longint;
+    lParam: Longint;
+    time: DWORD;
+    pt: TPoint;
+  end;
+
+const
+  PM_REMOVE = $0001;
+
+function PeekMessageW(var lpMsg: TMsg; hWnd: HWND; wMsgFilterMin, wMsgFilterMax, wRemoveMsg: UINT): BOOL;
+  external 'PeekMessageW@user32.dll stdcall';
+function TranslateMessage(const lpMsg: TMsg): BOOL;
+  external 'TranslateMessage@user32.dll stdcall';
+function DispatchMessageW(const lpMsg: TMsg): Longint;
+  external 'DispatchMessageW@user32.dll stdcall';
+function InternetGetConnectedState(var lpdwFlags: DWORD; dwReserved: DWORD): Longint;
+  external 'InternetGetConnectedState@wininet.dll stdcall';
+
+function IsInternetConnected(): Boolean;
+var
+  NetFlags: DWORD;
+begin
+  Result := InternetGetConnectedState(NetFlags, 0) <> 0;
+end;
+
 var
   WebsiteLinkLabel: TNewStaticText;
 #ifdef MyEnginePackSha
   DownloadPage: TDownloadWizardPage;
   EnginePackDownloaded: Boolean;
+  WaitLoopCancelled: Boolean;
+  LastProgressCur: Int64;
+  LastProgressMax: Int64;
 #endif
 
 procedure WebsiteLinkClick(Sender: TObject);
@@ -105,6 +140,21 @@ begin
 end;
 
 #ifdef MyEnginePackSha
+procedure PumpSetupMessages;
+var
+  Msg: TMsg;
+begin
+  while PeekMessageW(Msg, 0, 0, 0, PM_REMOVE) do begin
+    TranslateMessage(Msg);
+    DispatchMessageW(Msg);
+  end;
+end;
+
+procedure OnWaitAbortClick(Sender: TObject);
+begin
+  WaitLoopCancelled := True;
+end;
+
 function IsEnginePackUpToDate(): Boolean;
 var
   MarkerPath: String;
@@ -125,38 +175,133 @@ begin
   Result := not IsEnginePackUpToDate();
 end;
 
+function OnEngineDownloadProgress(const Url, FileName: String; const Progress, ProgressMax: Int64): Boolean;
+var
+  Pct: Int64;
+begin
+  LastProgressCur := Progress;
+  LastProgressMax := ProgressMax;
+  if ActiveLanguage = 'vietnamese' then begin
+    if ProgressMax > 0 then begin
+      Pct := (Progress * 100) div ProgressMax;
+      DownloadPage.SetText('Đang tải gói cài đặt TDOCUT Studio...', 'Tiến độ: ' + IntToStr(Pct) + '%');
+    end else
+      DownloadPage.SetText('Đang tải gói cài đặt TDOCUT Studio...', 'Đang kết nối máy chủ...');
+  end else begin
+    if ProgressMax > 0 then begin
+      Pct := (Progress * 100) div ProgressMax;
+      DownloadPage.SetText('Downloading TDOCUT Studio setup package...', 'Progress: ' + IntToStr(Pct) + '%');
+    end else
+      DownloadPage.SetText('Downloading TDOCUT Studio setup package...', 'Connecting to server...');
+  end;
+  Result := True;
+end;
+
+procedure ShowOfflinePausedState;
+begin
+  if LastProgressMax > 0 then
+    DownloadPage.SetProgress(Integer((LastProgressCur * 100) div LastProgressMax), 100)
+  else
+    DownloadPage.SetProgress(0, 100);
+
+  if ActiveLanguage = 'vietnamese' then
+    DownloadPage.SetText(
+      'Đang tạm dừng — Vui lòng kiểm tra kết nối Internet',
+      'Cần kết nối mạng để tiếp tục cài đặt. Tiến trình sẽ tự động chạy lại khi có mạng...'
+    )
+  else
+    DownloadPage.SetText(
+      'Paused — Please connect to the Internet',
+      'An Internet connection is required to continue. Installation will resume automatically...'
+    );
+end;
+
+function WaitForOnlineOrCancel(DelayMs: Integer): Boolean;
+var
+  Elapsed: Integer;
+  OrigOnClick: TNotifyEvent;
+begin
+  Result := True;
+  WaitLoopCancelled := False;
+  OrigOnClick := DownloadPage.AbortButton.OnClick;
+  DownloadPage.AbortButton.OnClick := @OnWaitAbortClick;
+  try
+    Elapsed := 0;
+    while Elapsed < DelayMs do begin
+      PumpSetupMessages;
+      if WaitLoopCancelled or DownloadPage.AbortedByUser then begin
+        Result := False;
+        Exit;
+      end;
+      if (Elapsed >= 600) and IsInternetConnected() then begin
+        Result := True;
+        Exit;
+      end;
+      Sleep(80);
+      Elapsed := Elapsed + 80;
+    end;
+  finally
+    DownloadPage.AbortButton.OnClick := OrigOnClick;
+  end;
+end;
+
 function RunEnginePackDownload(ShowProgressPage: Boolean): Boolean;
 var
   PackUrl: String;
-  ErrMsg: String;
 begin
   if EnginePackDownloaded or IsEnginePackUpToDate() then begin
     Result := True;
     Exit;
   end;
   PackUrl := 'https://github.com/LoiHoRyan/TDO-CUT/releases/download/v{#MyAppVersion}/TDOCUT-Engine-Pack-win-x64.zip';
-  DownloadPage.Clear;
-  DownloadPage.Add(PackUrl, 'TDOCUT-Engine-Pack-win-x64.zip', '{#MyEnginePackSha}');
-  if ShowProgressPage then
+  LastProgressCur := 0;
+  LastProgressMax := 0;
+  if ShowProgressPage then begin
+    if ActiveLanguage = 'vietnamese' then
+      DownloadPage.SetText('Đang tải gói cài đặt TDOCUT Studio...', 'Đang chuẩn bị kết nối...')
+    else
+      DownloadPage.SetText('Downloading TDOCUT Studio setup package...', 'Preparing connection...');
+    DownloadPage.SetProgress(0, 100);
     DownloadPage.Show;
+  end;
+
+  Result := False;
   try
-    try
-      DownloadPage.Download;
-      EnginePackDownloaded := True;
-      Result := True;
-    except
-      if DownloadPage.AbortedByUser then begin
-        Log('Engine pack download aborted by user.');
-      end else if ShowProgressPage then begin
+    while not Result do begin
+      if ShowProgressPage and (not IsInternetConnected()) then begin
+        ShowOfflinePausedState;
+        if not WaitForOnlineOrCancel(2500) then begin
+          Result := False;
+          Exit;
+        end;
         if ActiveLanguage = 'vietnamese' then
-          ErrMsg := 'Không thể tải gói công cụ FFmpeg & Python (' + GetExceptionMessage + ').' + #13#10 + #13#10 +
-                    'Vui lòng kiểm tra kết nối mạng Internet rồi bấm Install để thử lại, hoặc bấm Cancel để hủy cài đặt.'
+          DownloadPage.SetText('Đang kết nối lại để tiếp tục cài đặt...', '')
         else
-          ErrMsg := 'Failed to download the FFmpeg & Python runtime pack (' + GetExceptionMessage + ').' + #13#10 + #13#10 +
-                    'Please check your internet connection and click Install to retry, or Cancel to abort setup.';
-        SuppressibleMsgBox(ErrMsg, mbCriticalError, MB_OK, IDOK);
+          DownloadPage.SetText('Reconnecting to continue installation...', '');
+        PumpSetupMessages;
       end;
-      Result := False;
+
+      DownloadPage.Clear;
+      DownloadPage.Add(PackUrl, 'tdocut-runtime.zip', '{#MyEnginePackSha}');
+      try
+        DownloadPage.Download;
+        EnginePackDownloaded := True;
+        Result := True;
+      except
+        if DownloadPage.AbortedByUser or WaitLoopCancelled then begin
+          Result := False;
+          Exit;
+        end;
+        if not ShowProgressPage then begin
+          Result := False;
+          Exit;
+        end;
+        ShowOfflinePausedState;
+        if not WaitForOnlineOrCancel(3000) then begin
+          Result := False;
+          Exit;
+        end;
+      end;
     end;
   finally
     if ShowProgressPage then
@@ -178,9 +323,9 @@ begin
   if WizardSilent and NeedEnginePackInstall() then begin
     if not RunEnginePackDownload(False) then begin
       if ActiveLanguage = 'vietnamese' then
-        Result := 'Không thể tải gói FFmpeg & Python khi đang mất mạng. Cài đặt đã dừng để tránh thiếu thành phần.'
+        Result := 'Vui lòng kết nối Internet để hoàn tất cài đặt TDOCUT Studio.'
       else
-        Result := 'Unable to download required FFmpeg & Python engine pack without internet access.';
+        Result := 'Please connect to the Internet to complete TDOCUT Studio setup.';
     end;
   end;
 end;
@@ -201,10 +346,10 @@ procedure InitializeWizard();
 begin
 #ifdef MyEnginePackSha
   if ActiveLanguage = 'vietnamese' then
-    DownloadPage := CreateDownloadPage('Đang tải gói công cụ dựng phim', 'Đang tải FFmpeg & Python và xác thực SHA-256 trước khi cài đặt...', nil)
+    DownloadPage := CreateDownloadPage('Đang cài đặt TDOCUT Studio', 'Vui lòng đợi trong giây lát...', @OnEngineDownloadProgress)
   else
-    DownloadPage := CreateDownloadPage('Downloading Engine Pack', 'Downloading FFmpeg & Python runtime and verifying SHA-256 before install...', nil);
-  DownloadPage.ShowBaseNameInsteadOfUrl := True;
+    DownloadPage := CreateDownloadPage('Installing TDOCUT Studio', 'Please wait while setup completes...', @OnEngineDownloadProgress);
+  DownloadPage.ShowBaseNameInsteadOfUrl := False;
   EnginePackDownloaded := False;
 #endif
   WebsiteLinkLabel := TNewStaticText.Create(WizardForm);

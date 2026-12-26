@@ -1391,20 +1391,30 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
           </div>
         ) : (
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-3">
-          <div className="flex items-center justify-between gap-2.5 min-w-0">
-            <div className="flex items-center gap-2.5 min-w-0 flex-1">
+          {/* Native-style compact mobile bar (<640px) + clean Desktop header (>=640px) */}
+          <div className="flex items-center justify-between gap-2 min-w-0">
+            <div className="flex items-center gap-2 sm:gap-2.5 min-w-0 flex-1">
               <img
                 src="/assets/logo.png"
                 alt="TDOCUT"
-                className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl object-contain bg-white p-0.5 shadow-sm shrink-0"
+                className="w-8 h-8 sm:w-10 sm:h-10 rounded-xl object-contain bg-white p-0.5 shadow-sm shrink-0"
               />
               <div className="min-w-0 flex-1">
-                <h1 className={`text-sm sm:text-base font-bold tracking-tight truncate ${
-                  themeMode === 'light' ? 'text-[#0F172A]' : 'text-white'
-                }`}>
-                  {isEn ? 'Projects' : 'Dự án'}
-                </h1>
-                <p className={`text-[11px] sm:text-xs leading-normal font-normal truncate sm:whitespace-normal ${
+                <div className="flex items-center gap-1.5">
+                  <h1 className={`text-sm sm:text-base font-extrabold tracking-tight truncate ${
+                    themeMode === 'light' ? 'text-[#0F172A]' : 'text-white'
+                  }`}>
+                    {isEn ? 'TDOCUT' : 'TDOCUT'}
+                  </h1>
+                  <span className={`sm:hidden px-1.5 py-0.5 rounded-md text-[9px] font-bold uppercase tracking-wider ${
+                    themeMode === 'light'
+                      ? 'bg-[#ECFEFF] text-[#0E7490]'
+                      : 'bg-[#00CAE0]/15 text-[#00CAE0]'
+                  }`}>
+                    Studio
+                  </span>
+                </div>
+                <p className={`hidden sm:block text-xs leading-normal font-normal ${
                   themeMode === 'light' ? 'text-[#475569]' : 'text-[#9CA3AF]'
                 }`}>
                   {isEn
@@ -1413,15 +1423,86 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                 </p>
               </div>
             </div>
-            <div className="sm:hidden shrink-0">{authNavbarNode}</div>
+
+            {/* Compact single-row mobile utility icons */}
+            <div className="flex sm:hidden items-center gap-1.5 shrink-0">
+              {onChangeLanguage && (
+                <button
+                  type="button"
+                  onClick={() => onChangeLanguage(isEn ? 'vi' : 'en')}
+                  aria-label={isEn ? 'Switch language (EN / VI)' : 'Chuyển ngôn ngữ (VI / EN)'}
+                  className={`h-8 px-2 rounded-full text-[11px] font-bold border cursor-pointer transition-colors ${
+                    themeMode === 'light'
+                      ? 'bg-white border-[#CBD5E1] text-[#0F172A]'
+                      : 'bg-[#181A22] border-[#2B2E3C] text-[#E4E4E7]'
+                  }`}
+                >
+                  {isEn ? 'EN' : 'VI'}
+                </button>
+              )}
+              {onToggleTheme && (
+                <button
+                  type="button"
+                  onClick={onToggleTheme}
+                  aria-pressed={themeMode === 'light'}
+                  aria-label={isEn ? 'Switch Dark or Light Theme' : 'Chuyển đổi giao diện Sáng / Tối'}
+                  className={`w-8 h-8 rounded-full border flex items-center justify-center cursor-pointer transition-colors ${
+                    themeMode === 'light'
+                      ? 'bg-white border-[#CBD5E1] text-[#0F172A]'
+                      : 'bg-[#181A22] border-[#2B2E3C] text-[#E4E4E7]'
+                  }`}
+                >
+                  {themeMode === 'light' ? (
+                    <Sun className="w-4 h-4 text-amber-500" />
+                  ) : (
+                    <Moon className="w-4 h-4 text-[#00CAE0]" />
+                  )}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={onOpenSettings}
+                aria-label={isEn ? 'Open System Settings' : 'Mở cài đặt hệ thống'}
+                className={`w-8 h-8 rounded-full border flex items-center justify-center cursor-pointer transition-colors ${
+                  themeMode === 'light'
+                    ? 'bg-white border-[#CBD5E1] text-[#475569]'
+                    : 'bg-[#181A22] border-[#2B2E3C] text-[#9CA3AF]'
+                }`}
+              >
+                <Settings className="w-4 h-4" />
+              </button>
+              {authNavbarNode}
+            </div>
           </div>
-          <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 self-stretch sm:self-auto justify-end">
+
+          {/* Slim mobile guest sync pill (1 line, full width only on <640px when guest) */}
+          {!isAuthenticated && (
+            <button
+              type="button"
+              onClick={() => onRequireAuth?.()}
+              className={`sm:hidden w-full px-3 py-1.5 rounded-xl border text-[11px] font-semibold flex items-center justify-between gap-2 cursor-pointer transition-colors ${
+                themeMode === 'light'
+                  ? 'bg-[#ECFEFF] border-[#A5F3FC] text-[#0E7490]'
+                  : 'bg-[#00CAE0]/10 border-[#00CAE0]/30 text-[#67E8F9]'
+              }`}
+            >
+              <span className="truncate">
+                {isEn ? 'Guest mode · Sign in to sync cloud' : 'Chế độ khách · Đăng nhập đồng bộ đám mây'}
+              </span>
+              <span className="px-2 py-0.5 rounded-full bg-[#00CAE0] text-[#071013] font-bold text-[10px] shrink-0">
+                {isEn ? 'Sign in' : 'Đăng nhập'}
+              </span>
+            </button>
+          )}
+
+          {/* Full desktop utility bar (>=640px untouched) */}
+          <div className="hidden sm:flex flex-wrap items-center gap-2 self-auto justify-end">
             {!isAuthenticated && (
               <button
                 type="button"
                 onClick={() => onRequireAuth?.()}
                 data-testid="guest-mode-badge"
-                className={`w-full sm:w-auto justify-center px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold flex items-center gap-1.5 cursor-pointer transition-colors ${
+                className={`px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold flex items-center gap-1.5 cursor-pointer transition-colors ${
                   themeMode === 'light'
                     ? 'bg-[#00CAE0]/12 hover:bg-[#00CAE0]/20 border-[#00CAE0]/50 text-[#0E7490]'
                     : 'bg-[#00CAE0]/12 hover:bg-[#00CAE0]/20 border-[#00CAE0]/40 text-[#00CAE0]'
@@ -1434,7 +1515,7 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                 </span>
               </button>
             )}
-            <div className="hidden sm:block">{authNavbarNode}</div>
+            <div>{authNavbarNode}</div>
             {onChangeLanguage && (
               <button
                 type="button"
@@ -1442,7 +1523,7 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                 data-testid="home-lang-toggle-btn"
                 aria-label={isEn ? 'Switch language (EN / VI)' : 'Chuyển ngôn ngữ (VI / EN)'}
                 title={isEn ? 'Switch to Tiếng Việt' : 'Switch to English'}
-                className={`flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg text-xs font-semibold border cursor-pointer transition-colors ${
+                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border cursor-pointer transition-colors ${
                   themeMode === 'light'
                     ? 'bg-white hover:bg-[#F1F5F9] border-[#CBD5E1] text-[#0F172A]'
                     : 'bg-[#181A22] hover:bg-[#20232E] border-[#2B2E3C] text-[#D1D5DB] hover:text-white'
@@ -1459,7 +1540,7 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                 aria-pressed={themeMode === 'light'}
                 aria-label={isEn ? 'Switch Dark or Light Theme' : 'Chuyển đổi giao diện Sáng / Tối'}
                 title={isEn ? 'Switch Dark / Light Theme' : 'Chuyển đổi Giao diện Tối / Sáng'}
-                className={`flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg text-xs font-semibold border cursor-pointer transition-colors ${
+                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border cursor-pointer transition-colors ${
                   themeMode === 'light'
                     ? 'bg-white hover:bg-[#F1F5F9] border-[#CBD5E1] text-[#0F172A]'
                     : 'bg-[#181A22] hover:bg-[#20232E] border-[#2B2E3C] text-[#D1D5DB] hover:text-white'
@@ -1468,12 +1549,12 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                 {themeMode === 'light' ? (
                   <>
                     <Sun className="w-3.5 h-3.5 text-amber-500" />
-                    <span className="hidden sm:inline">{isEn ? 'Light' : 'Sáng'}</span>
+                    <span>{isEn ? 'Light' : 'Sáng'}</span>
                   </>
                 ) : (
                   <>
                     <Moon className="w-3.5 h-3.5 text-[#00CAE0]" />
-                    <span className="hidden sm:inline">{isEn ? 'Dark' : 'Tối'}</span>
+                    <span>{isEn ? 'Dark' : 'Tối'}</span>
                   </>
                 )}
               </button>
@@ -1483,7 +1564,7 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
               onClick={onOpenSettings}
               aria-label={isEn ? 'Open System Settings' : 'Mở cài đặt hệ thống'}
               title={isEn ? 'System Settings' : 'Cài đặt hệ thống'}
-              className={`flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 text-xs rounded-lg border cursor-pointer transition-colors ${
+              className={`flex items-center gap-1.5 px-3 py-1.5 text-xs rounded-lg border cursor-pointer transition-colors ${
                 themeMode === 'light'
                   ? 'bg-white hover:bg-[#F1F5F9] text-[#0F172A] border-[#CBD5E1]'
                   : 'bg-[#181A22] hover:bg-[#20232E] text-[#D1D5DB] hover:text-white border-[#2B2E3C]'
@@ -1497,7 +1578,7 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
               onClick={activeProjectsList.length > 0 ? onBackToEditor : onCreateNewProject}
               aria-label={isEn ? 'Open Video Editor' : 'Mở trình dựng video'}
               title={isEn ? 'Open Video Editor' : 'Mở trình dựng video'}
-              className="flex-1 sm:flex-initial flex items-center justify-center gap-1.5 px-3 sm:px-3.5 py-1.5 text-xs font-semibold bg-[#00CAE0] hover:bg-[#00D8EE] text-[#090D12] rounded-lg cursor-pointer transition-colors shadow-xs"
+              className="flex items-center justify-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold bg-[#00CAE0] hover:bg-[#00D8EE] text-[#090D12] rounded-lg cursor-pointer transition-colors shadow-xs"
             >
               <Play className="w-3.5 h-3.5 fill-current" />
               <span>{isEn ? 'Open Editor' : 'Mở trình dựng'}</span>
@@ -3467,48 +3548,94 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
             )}
             {/* Mobile & Desktop Hero Cards (CapCut Mobile 2-col hero - Image 4) */}
             <div className="grid grid-cols-2 md:grid-cols-12 gap-3 md:gap-4">
+              {/* Mobile Native Hero Card (<768px) */}
+              <div className="col-span-2 md:hidden space-y-2.5">
+                <button
+                  type="button"
+                  onClick={onCreateNewProject}
+                  className="w-full h-20 rounded-2xl bg-gradient-to-r from-[#00CAE0] via-[#06B6D4] to-[#0EA5E9] p-4 flex items-center justify-between text-left text-[#071013] shadow-lg shadow-[#00CAE0]/20 active:scale-[0.99] transition-transform cursor-pointer"
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="w-11 h-11 rounded-2xl bg-[#071013]/15 flex items-center justify-center shrink-0">
+                      <Plus className="w-6 h-6 stroke-[2.6]" />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="text-sm font-extrabold tracking-tight truncate">
+                        {isEn ? 'New Project' : 'Tạo dự án mới'}
+                      </div>
+                      <div className="text-[11px] font-medium opacity-80 truncate">
+                        {isEn ? 'Multi-track timeline editor' : 'Dựng video đa tầng chuẩn studio'}
+                      </div>
+                    </div>
+                  </div>
+                  {activeProjectsList.length > 0 && (
+                    <span
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onBackToEditor();
+                      }}
+                      className="px-2.5 py-1 rounded-full bg-[#071013]/15 text-[10.5px] font-bold shrink-0"
+                    >
+                      {isEn ? 'Resume' : 'Tiếp tục'}
+                    </span>
+                  )}
+                </button>
+
+                <div className="grid grid-cols-4 gap-2">
+                  {[
+                    { id: 'cover' as const, label: isEn ? 'Cover' : 'Ảnh bìa', icon: ImageIcon, onClick: () => setNavTab('ai_design') },
+                    { id: 'shorts' as const, label: isEn ? 'Shorts' : 'Video ngắn', icon: Scissors, onClick: () => handleQuickToolClick('long_to_shorts') },
+                    { id: 'captions' as const, label: isEn ? 'Captions' : 'Phụ đề AI', icon: FileText, onClick: () => handleQuickToolClick('script_to_video') },
+                    { id: 'tts' as const, label: isEn ? 'Voice' : 'Lồng tiếng', icon: Mic, onClick: () => handleQuickToolClick('tts_ai') },
+                  ].map((qa) => {
+                    const QIcon = qa.icon;
+                    return (
+                      <button
+                        key={qa.id}
+                        type="button"
+                        onClick={qa.onClick}
+                        className={`py-2.5 px-1.5 rounded-2xl border flex flex-col items-center justify-center gap-1.5 active:scale-95 transition-transform cursor-pointer ${
+                          themeMode === 'light'
+                            ? 'bg-white border-[#E2E8F0] text-[#0F172A]'
+                            : 'bg-[#161820] border-[#262936] text-[#E4E4E7]'
+                        }`}
+                      >
+                        <div className={`w-8 h-8 rounded-full flex items-center justify-center ${
+                          themeMode === 'light' ? 'bg-[#ECFEFF] text-[#0E7490]' : 'bg-[#00CAE0]/12 text-[#00CAE0]'
+                        }`}>
+                          <QIcon className="w-4 h-4" />
+                        </div>
+                        <span className="text-[10.5px] font-semibold truncate w-full text-center">{qa.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Desktop Hero CTA (>=768px untouched) */}
               <button
                 type="button"
                 onClick={onCreateNewProject}
-                className={`col-span-1 md:col-span-7 h-28 md:h-36 rounded-2xl border p-3 md:p-6 flex flex-col items-center justify-center gap-1.5 md:gap-2 shadow-xs transition-all duration-200 hover:-translate-y-0.5 hover:shadow-md cursor-pointer group ${
+                className={`hidden md:flex col-span-7 h-36 rounded-2xl border p-6 flex-col items-center justify-center gap-2 shadow-xs transition-all duration-200 hover:-translate-y-0.5 hover:shadow-md cursor-pointer group ${
                   themeMode === 'light'
                     ? 'bg-white hover:bg-[#F8FAFC] border-[#CBD5E1] hover:border-[#00CAE0]'
                     : 'bg-[#181A22] hover:bg-[#1E212B] border-[#2B2E3C] hover:border-[#00CAE0]/70'
                 }`}
               >
-                <div className="w-9 h-9 md:w-11 md:h-11 rounded-full bg-[#00CAE0]/15 text-[#00CAE0] group-hover:bg-[#00CAE0] group-hover:text-black flex items-center justify-center transition-all">
+                <div className="w-11 h-11 rounded-full bg-[#00CAE0]/15 text-[#00CAE0] group-hover:bg-[#00CAE0] group-hover:text-black flex items-center justify-center transition-all">
                   <Plus className="w-5 h-5 stroke-[2.5]" />
                 </div>
-                <span className={`text-xs md:text-sm font-bold tracking-tight transition-colors ${
+                <span className={`text-sm font-bold tracking-tight transition-colors ${
                   themeMode === 'light' ? 'text-[#0F172A] group-hover:text-[#00A89A]' : 'text-white group-hover:text-[#00CAE0]'
                 }`}>
                   {isEn ? 'New Project' : 'Video mới'}
                 </span>
-                <span className={`hidden md:inline text-xs font-normal leading-normal text-center ${
+                <span className={`text-xs font-normal leading-normal text-center ${
                   themeMode === 'light' ? 'text-[#475569]' : 'text-[#9CA3AF]'
                 }`}>
                   {isEn
                     ? 'Start creating with a clean multi-track timeline'
                     : 'Khởi tạo dòng thời gian trống để dựng video'}
-                </span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setNavTab('ai_design')}
-                className={`col-span-1 md:hidden h-28 rounded-2xl border p-3 flex flex-col items-center justify-center gap-1.5 shadow-xs transition-all cursor-pointer group ${
-                  themeMode === 'light'
-                    ? 'bg-white hover:bg-[#F8FAFC] border-[#CBD5E1] hover:border-[#00CAE0]'
-                    : 'bg-[#181A22] hover:bg-[#1E212B] border-[#2B2E3C] hover:border-[#00CAE0]/70'
-                }`}
-              >
-                <div className="w-9 h-9 rounded-full bg-[#00CAE0]/15 text-[#00CAE0] group-hover:bg-[#00CAE0] group-hover:text-black flex items-center justify-center transition-all">
-                  <ImageIcon className="w-4 h-4 stroke-[2.2]" />
-                </div>
-                <span className={`text-xs font-bold tracking-tight transition-colors ${
-                  themeMode === 'light' ? 'text-[#0F172A]' : 'text-white'
-                }`}>
-                  {isEn ? 'Cover Art' : 'Tạo ảnh bìa'}
                 </span>
               </button>
 
@@ -3567,8 +3694,8 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
               </div>
             </div>
 
-            {/* Quick Tools Strip */}
-            <div className="space-y-2.5">
+            {/* Quick Tools Strip (Desktop; Mobile uses unified 4-action bar above) */}
+            <div className="hidden md:block space-y-2.5">
               <div className={`text-[11px] font-semibold uppercase tracking-wider ${
                 themeMode === 'light' ? 'text-[#475569]' : 'text-[#9CA3AF]'
               }`}>
@@ -4398,9 +4525,7 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                 : (idx - 1 + btns.length) % btns.length;
             btns[nextIdx]?.focus();
           }}
-          className={`md:hidden shrink-0 z-50 grid ${
-            isAuthenticated && isAdmin ? 'grid-cols-6' : 'grid-cols-5'
-          } items-center px-1 pt-1.5 pb-[max(0.65rem,env(safe-area-inset-bottom))] border-t select-none backdrop-blur-xl ${
+          className={`md:hidden shrink-0 z-50 flex items-center justify-around gap-0.5 px-1.5 pt-1.5 pb-[max(0.5rem,env(safe-area-inset-bottom))] border-t select-none backdrop-blur-xl ${
             themeMode === 'light'
               ? 'bg-white/95 border-[#E2E8F0] text-[#0F172A] shadow-[0_-4px_16px_rgba(0,0,0,0.06)]'
               : 'bg-[#14151B]/95 border-[#22242D] text-white shadow-[0_-4px_16px_rgba(0,0,0,0.5)]'
@@ -4416,7 +4541,7 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
               ...(isAuthenticated && isAdmin
                 ? [
                     { id: 'admin_hub' as const, label: 'Admin', icon: ShieldCheck, badge: 0 },
-                    { id: 'admin_team' as const, label: isEn ? 'Roles' : 'Phân quyền', icon: Crown, badge: 0 },
+                    { id: 'admin_team' as const, label: isEn ? 'Roles' : 'Quyền', icon: Crown, badge: 0 },
                   ]
                 : []),
             ] as const
@@ -4430,11 +4555,11 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                 aria-current={active ? 'page' : undefined}
                 aria-label={item.label}
                 onClick={() => setNavTab(item.id)}
-                className={`relative flex flex-col items-center justify-center px-1 py-1 min-w-0 rounded-lg cursor-pointer transition-colors active:scale-95 ${
+                className={`relative flex-1 min-w-0 flex flex-col items-center justify-center px-1 py-1 rounded-xl cursor-pointer transition-colors active:scale-95 ${
                   active
                     ? themeMode === 'light'
-                      ? 'text-[#0E7490] font-bold'
-                      : 'text-[#00CAE0] font-bold'
+                      ? 'text-[#0E7490] font-bold bg-[#00CAE0]/10'
+                      : 'text-[#00CAE0] font-bold bg-[#00CAE0]/10'
                     : themeMode === 'light'
                     ? 'text-[#475569] hover:text-[#0F172A]'
                     : 'text-[#94A3B8] hover:text-current'

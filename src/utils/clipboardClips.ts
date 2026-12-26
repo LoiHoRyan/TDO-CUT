@@ -71,6 +71,8 @@ export interface PasteClipsOptions<T extends ClipboardClipLike = ClipboardClipLi
   rippleScope?: RippleScope;
   /** When Track 0 snaps past an overlap in 'snap_after_overlap', shift other pasted tracks by same delta to stay synced (default: true). */
   keepGroupSyncOnSnap?: boolean;
+  /** Also resolve collisions on non-main tracks (audio, overlay, text) using earliest free slot (default: false). */
+  preventAllTrackOverlaps?: boolean;
   /** Custom deterministic ID factory for pasted clips (and split right-tail clips). */
   generateClipId?: (sourceClip: T, index: number, suffix?: string) => string;
 }
@@ -399,6 +401,7 @@ export function pasteClipsAtPlayhead<T extends ClipboardClipLike>(
     track0CollisionPolicy = 'ripple_shift',
     rippleScope = 'global',
     keepGroupSyncOnSnap = true,
+    preventAllTrackOverlaps = false,
     generateClipId = defaultIdFactory,
   } = options;
 
@@ -522,7 +525,9 @@ export function pasteClipsAtPlayhead<T extends ClipboardClipLike>(
   }
 
   // Instantiate pasted clips preserving relative offsets & track parity
-  const pastedClips: T[] = clipboard.entries.map((entry, idx) => {
+  const pastedClips: T[] = [];
+  for (let idx = 0; idx < clipboard.entries.length; idx++) {
+    const entry = clipboard.entries[idx];
     const rel = mainAdjustByRef.get(entry) ?? entry.relativeStart;
     const isMain = entry.originalTrackIndex === mainTrackIndex;
     const delta = isMain || keepGroupSyncOnSnap ? track0SnapDelta : 0;
@@ -530,10 +535,19 @@ export function pasteClipsAtPlayhead<T extends ClipboardClipLike>(
     const cloned = deepClone(entry.clip);
     cloned.id = generateClipId(entry.clip, idx, 'paste');
     cloned.trackIndex = entry.originalTrackIndex;
-    cloned.startTime = round3(Math.max(0, basePlayhead + rel + delta));
     cloned.duration = round3(Math.max(0.05, entry.duration));
-    return cloned;
-  });
+    let nextStart = round3(Math.max(0, basePlayhead + rel + delta));
+    if (!isMain && mode === 'insert' && preventAllTrackOverlaps) {
+      nextStart = findEarliestFreeSlotOnTrack(
+        [...workingClips, ...pastedClips],
+        entry.originalTrackIndex,
+        nextStart,
+        cloned.duration
+      );
+    }
+    cloned.startTime = nextStart;
+    pastedClips.push(cloned);
+  }
 
   // Final safety check on Track 0: if multiple pasted clips or edge rounding caused overlap, resolve cleanly
   const combined = [...workingClips, ...pastedClips].sort(
@@ -548,4 +562,78 @@ export function pasteClipsAtPlayhead<T extends ClipboardClipLike>(
     splitClipIds: Array.from(new Set(splitClipIds)),
     appliedTimeShiftOnTrack0,
   };
+}
+
+/**
+ * Formats a clean non-stacking "(Copy)" suffix for pasted or duplicated clip names.
+ */
+export function formatCopiedClipName(name: string): string {
+  const trimmed = String(name || 'Clip').trim();
+  return trimmed.endsWith('(Copy)') ? trimmed : `${trimmed} (Copy)`;
+}
+
+/**
+ * Remaps a single-track clipboard payload onto `targetTrackIndex`.
+ * Multi-track selections keep their original track layout to preserve sync.
+ */
+export function remapSingleTrackClipboard<T extends ClipboardClipLike>(
+  clipboard: ClipClipboardPayload<T>,
+  targetTrackIndex: number
+): ClipClipboardPayload<T> {
+  if (!clipboard || clipboard.entries.length === 0 || clipboard.trackIndices.length !== 1) {
+    return clipboard;
+  }
+  return {
+    ...clipboard,
+    trackIndices: [targetTrackIndex],
+    entries: clipboard.entries.map((entry) => ({
+      ...entry,
+      originalTrackIndex: targetTrackIndex,
+      clip: {
+        ...deepClone(entry.clip),
+        trackIndex: targetTrackIndex,
+      },
+    })),
+  };
+}
+
+/**
+ * Duplicates selected clip(s) immediately after the target span with zero overlaps on ANY track.
+ */
+export function duplicateClipsWithoutOverlap<T extends ClipboardClipLike>(
+  timelineClips: readonly T[],
+  selectedClipIds: Iterable<string>,
+  options: {
+    mainTrackIndex?: number;
+    generateClipId?: (sourceClip: T, index: number, suffix?: string) => string;
+  } = {}
+): PasteClipsResult<T> {
+  const idSet = new Set(selectedClipIds);
+  const selected = timelineClips.filter((c) => idSet.has(c.id));
+  if (selected.length === 0) {
+    return {
+      clips: timelineClips.map((c) => deepClone(c)),
+      pastedClips: [],
+      pastedIds: [],
+      shiftedClipIds: [],
+      splitClipIds: [],
+      appliedTimeShiftOnTrack0: 0,
+    };
+  }
+
+  const payload = copySelectedClipsToClipboard(timelineClips, idSet);
+  for (const entry of payload.entries) {
+    entry.clip.name = formatCopiedClipName(entry.clip.name);
+  }
+  const pasteAt = round3(
+    Math.max(...selected.map((c) => Math.max(0, c.startTime) + Math.max(0.05, c.duration)))
+  );
+
+  return pasteClipsAtPlayhead(timelineClips, payload, pasteAt, {
+    mode: 'insert',
+    mainTrackIndex: options.mainTrackIndex ?? 0,
+    track0CollisionPolicy: 'ripple_shift',
+    preventAllTrackOverlaps: true,
+    generateClipId: options.generateClipId ?? ((src, idx) => defaultIdFactory(src, idx, 'dup')),
+  });
 }

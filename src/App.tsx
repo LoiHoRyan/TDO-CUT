@@ -162,6 +162,15 @@ import {
   MotifConfig,
 } from './utils/timelineEngine';
 import {
+  copySelectedClipsToClipboard,
+  cutSelectedClips,
+  pasteClipsAtPlayhead,
+  remapSingleTrackClipboard,
+  duplicateClipsWithoutOverlap,
+  formatCopiedClipName,
+  type ClipboardClipLike,
+} from './utils/clipboardClips';
+import {
   PreviewMode,
   SourcePreviewMedia,
   enterSourcePreviewSession,
@@ -4007,10 +4016,59 @@ export default function App() {
     rehydrateSnapshotMediaBlobs(restoredClips, restoredCards);
   };
 
-  // Copy / Cut / Paste / Disable / Group / Ungroup Clip Handlers
+  // Copy / Cut / Paste / Duplicate / Split / Trim / Save / Disable / Group Clip Handlers
+  const generateClipboardClipId = (sourceClip: ClipboardClipLike, index: number, suffix = 'paste') =>
+    `${sourceClip.id}-${suffix}-${Date.now()}-${index}-${Math.random().toString(36).slice(2, 6)}`;
+
+  const handleSaveCurrentProject = () => {
+    const targetId = activeProjectIdRef.current || `proj-${Date.now()}`;
+    if (!activeProjectIdRef.current) {
+      setActiveProjectId(targetId);
+    }
+    const existingProj = subProjects.find((p) => p.id === targetId);
+    const otherNames = subProjects
+      .filter((p) => p.id !== targetId && !p.isDeletedInTrash)
+      .map((p) => p.name);
+    const trimmedName = projectName.trim();
+    const resolvedName =
+      trimmedName && !otherNames.some((n) => n.trim().toLowerCase() === trimmedName.toLowerCase())
+        ? trimmedName
+        : generateUniqueProjectName(otherNames, trimmedName || undefined, language);
+    if (resolvedName !== projectName) setProjectName(resolvedName);
+    const dur = computeActiveTimelineDurationSec(clipsRef.current);
+    const updatedAtIso = new Date().toISOString();
+    const savedPayload: StoredProject = {
+      id: targetId,
+      name: resolvedName,
+      createdAt: existingProj?.createdAt || updatedAtIso,
+      updatedAt: updatedAtIso,
+      aspectRatio,
+      durationSec: dur,
+      thumbnailUrl: existingProj?.thumbnailUrl || coverDataUrl || undefined,
+      clips: clipsRef.current,
+      metadata: {
+        ...(existingProj?.metadata || {}),
+        markers,
+        mediaCards: serializeMediaCardsForMetadata(mediaCards),
+      },
+      version: 1,
+    };
+    setSubProjects((prev) =>
+      prev.some((p) => p.id === targetId)
+        ? prev.map((p) => (p.id === targetId ? { ...p, ...savedPayload } : p))
+        : [savedPayload, ...prev]
+    );
+    void trackProjectSave(saveProject(savedPayload).then(() => refreshStorageStats())).catch(() => {});
+    showToast(
+      language === 'en'
+        ? `Saved project "${resolvedName}" (Ctrl+S)`
+        : `Đã lưu dự án "${resolvedName}" (Ctrl+S)!`
+    );
+  };
+
   const handleCopySelectedClips = (fallbackClipId?: string) => {
     const targetIds = new Set(
-      selectedClipIds.length > 0
+      selectedClipIds.length > 0 && (!fallbackClipId || selectedClipIds.includes(fallbackClipId))
         ? selectedClipIds
         : fallbackClipId
         ? [fallbackClipId]
@@ -4018,14 +4076,22 @@ export default function App() {
         ? [selectedClipId]
         : []
     );
-    const copied = clips.filter((c) => targetIds.has(c.id)).map((c) => ({ ...c }));
-    if (copied.length === 0) return;
-    setClipboardClips(copied);
+    const payload = copySelectedClipsToClipboard(
+      clipsRef.current as unknown as ClipboardClipLike[],
+      targetIds
+    );
+    if (payload.entries.length === 0) return;
+    setClipboardClips(payload.entries.map((entry) => ({ ...(entry.clip as unknown as TimelineClip) })));
+    showToast(
+      language === 'en'
+        ? `Copied ${payload.entries.length} clip(s) (Ctrl+C)`
+        : `Đã sao chép ${payload.entries.length} clip (Ctrl+C)`
+    );
   };
 
   const handleCutSelectedClips = (fallbackClipId?: string) => {
     const targetIds = new Set(
-      selectedClipIds.length > 0
+      selectedClipIds.length > 0 && (!fallbackClipId || selectedClipIds.includes(fallbackClipId))
         ? selectedClipIds
         : fallbackClipId
         ? [fallbackClipId]
@@ -4033,13 +4099,28 @@ export default function App() {
         ? [selectedClipId]
         : []
     );
-    const cutItems = clips.filter((c) => targetIds.has(c.id)).map((c) => ({ ...c }));
-    if (cutItems.length === 0) return;
-    setClipboardClips(cutItems);
-    commitClips((prev) => {
-      const remaining = prev.filter((c) => !targetIds.has(c.id));
-      return snapEnabled ? packTrackClipsContiguously(remaining, 0) : remaining;
+    if (targetIds.size === 0) return;
+    const current = clipsRef.current;
+    const unlockedIds = new Set(
+      current
+        .filter((c) => targetIds.has(c.id) && !c.locked && !trackLocks[c.trackIndex])
+        .map((c) => c.id)
+    );
+    if (unlockedIds.size === 0) {
+      showToast(
+        language === 'en'
+          ? 'Selected clip or track is locked and cannot be cut.'
+          : 'Clip hoặc rãnh đang khóa, không thể cắt!'
+      );
+      return;
+    }
+    const cutResult = cutSelectedClips(current as unknown as ClipboardClipLike[], unlockedIds, {
+      rippleTrack0: snapEnabled,
+      respectLocked: true,
     });
+    if (cutResult.removedIds.length === 0) return;
+    setClipboardClips(cutResult.clipboard.entries.map((entry) => ({ ...(entry.clip as unknown as TimelineClip) })));
+    commitClips(cutResult.clips as unknown as TimelineClip[]);
     setSelectedClipId(null);
     setSelectedClipIds([]);
   };
@@ -4048,26 +4129,220 @@ export default function App() {
     if (clipboardClips.length === 0) {
       return;
     }
-    const baseStart = Math.min(...clipboardClips.map((c) => c.startTime));
     const destStart = targetTimeSec !== undefined ? targetTimeSec : playheadSec;
-    const newIds: string[] = [];
-    const pasted: TimelineClip[] = clipboardClips.map((c, idx) => {
-      const id = `paste-${Date.now()}-${idx}`;
-      newIds.push(id);
-      return {
-        ...c,
-        id,
-        name: c.name.includes('(Copy)') ? c.name : `${c.name} (Copy)`,
-        startTime: Number(Math.max(0, destStart + (c.startTime - baseStart)).toFixed(2)),
-        trackIndex:
-          targetTrackIndex !== undefined && clipboardClips.length === 1
-            ? targetTrackIndex
-            : c.trackIndex,
-      };
+    const payload = copySelectedClipsToClipboard(
+      clipboardClips as unknown as ClipboardClipLike[],
+      clipboardClips.map((c) => c.id)
+    );
+    for (const entry of payload.entries) {
+      entry.clip.name = formatCopiedClipName(entry.clip.name);
+    }
+    const effectivePayload =
+      targetTrackIndex !== undefined && payload.trackIndices.length === 1
+        ? remapSingleTrackClipboard(payload, targetTrackIndex)
+        : payload;
+
+    const lockedTargetTracks = effectivePayload.trackIndices.filter((idx) => Boolean(trackLocks[idx]));
+    if (lockedTargetTracks.length === effectivePayload.trackIndices.length) {
+      showToast(
+        language === 'en'
+          ? 'Destination track is locked. Unlock the track before pasting.'
+          : 'Rãnh đích đang bị khóa! Hãy mở khóa rãnh trước khi dán.'
+      );
+      return;
+    }
+
+    const pasteResult = pasteClipsAtPlayhead(
+      clipsRef.current as unknown as ClipboardClipLike[],
+      effectivePayload,
+      destStart,
+      {
+        mode: 'insert',
+        mainTrackIndex: 0,
+        track0CollisionPolicy: 'ripple_shift',
+        preventAllTrackOverlaps: true,
+        generateClipId: generateClipboardClipId,
+      }
+    );
+    if (pasteResult.pastedIds.length === 0) return;
+
+    commitClips(pasteResult.clips as unknown as TimelineClip[]);
+    setSelectedClipIds(pasteResult.pastedIds);
+    setSelectedClipId(pasteResult.pastedIds[0] ?? null);
+    setInspectorMode('clip');
+    if (targetTimeSec === undefined && pasteResult.pastedClips.length > 0) {
+      const nextEnd = Math.max(
+        ...pasteResult.pastedClips.map((c) => Number((c.startTime + c.duration).toFixed(3)))
+      );
+      setPlayheadSec(nextEnd);
+    }
+  };
+
+  const handleDuplicateSelectedClips = (fallbackClipId?: string, selectDuplicated = true) => {
+    const requestedIds =
+      selectedClipIds.length > 0 && (!fallbackClipId || selectedClipIds.includes(fallbackClipId))
+        ? selectedClipIds
+        : fallbackClipId
+        ? [fallbackClipId]
+        : selectedClipId
+        ? [selectedClipId]
+        : [];
+    if (requestedIds.length === 0) return;
+
+    const unlockedIds = clipsRef.current
+      .filter((c) => requestedIds.includes(c.id) && !c.locked && !trackLocks[c.trackIndex])
+      .map((c) => c.id);
+    if (unlockedIds.length === 0) {
+      showToast(
+        language === 'en'
+          ? 'Clip or track is locked and cannot be duplicated.'
+          : 'Clip hoặc rãnh đang khóa, không thể nhân bản!'
+      );
+      return;
+    }
+
+    const dupResult = duplicateClipsWithoutOverlap(
+      clipsRef.current as unknown as ClipboardClipLike[],
+      unlockedIds,
+      {
+        mainTrackIndex: 0,
+        generateClipId: generateClipboardClipId,
+      }
+    );
+    if (dupResult.pastedIds.length === 0) return;
+    commitClips(dupResult.clips as unknown as TimelineClip[]);
+    if (selectDuplicated) {
+      setSelectedClipIds(dupResult.pastedIds);
+      setSelectedClipId(dupResult.pastedIds[0] ?? null);
+      setInspectorMode('clip');
+    }
+  };
+
+  const handleSplitAtTime = (
+    timeSec: number,
+    splitAllTracks = false,
+    explicitClipId?: string
+  ) => {
+    const unlockedIds = new Set(
+      clipsRef.current
+        .filter((c) => !c.locked && !trackLocks[c.trackIndex])
+        .map((c) => c.id)
+    );
+    if (unlockedIds.size === 0) {
+      showToast(
+        language === 'en'
+          ? 'All target tracks/clips are locked.'
+          : 'Các rãnh hoặc clip đang bị khóa, không thể tách!'
+      );
+      return;
+    }
+
+    let splitRes: ReturnType<typeof splitClipAtPlayhead>;
+    if (splitAllTracks) {
+      splitRes = splitClipAtPlayhead(clipsRef.current, timeSec, Array.from(unlockedIds));
+    } else if (explicitClipId) {
+      if (!unlockedIds.has(explicitClipId)) {
+        showToast(
+          language === 'en'
+            ? 'This clip or track is locked.'
+            : 'Clip hoặc rãnh này đang khóa, không thể tách!'
+        );
+        return;
+      }
+      splitRes = splitClipAtPlayhead(clipsRef.current, timeSec, explicitClipId);
+    } else {
+      const selectedUnlocked = (selectedClipIds.length > 0 ? selectedClipIds : selectedClipId ? [selectedClipId] : [])
+        .filter((id) => unlockedIds.has(id));
+      splitRes =
+        selectedUnlocked.length > 0
+          ? splitClipAtPlayhead(clipsRef.current, timeSec, selectedUnlocked)
+          : splitClipAtPlayhead(clipsRef.current, timeSec, Array.from(unlockedIds));
+
+      // If selected clip(s) didn't straddle the playhead, split the primary unlocked clip under playhead instead of silently no-oping
+      if (splitRes.splitCount === 0 && selectedUnlocked.length > 0) {
+        const underUnlocked = clipsRef.current
+          .filter(
+            (c) =>
+              unlockedIds.has(c.id) &&
+              timeSec > c.startTime + 0.08 &&
+              timeSec < c.startTime + c.duration - 0.08
+          )
+          .sort((a, b) => a.trackIndex - b.trackIndex);
+        if (underUnlocked.length > 0) {
+          splitRes = splitClipAtPlayhead(clipsRef.current, timeSec, underUnlocked[0].id);
+        }
+      }
+    }
+
+    if (splitRes.splitCount === 0) {
+      showToast(
+        language === 'en'
+          ? 'Move the Playhead inside a clip (>0.08s from edges) to split.'
+          : 'Đưa vạch Playhead vào giữa clip (cách mép >0.08s) để tách đôi!'
+      );
+      return;
+    }
+
+    commitClips(splitRes.clips);
+  };
+
+  const handleTrimClipEdgeToPlayhead = (side: 'left' | 'right') => {
+    const unlockedIds = new Set(
+      clipsRef.current
+        .filter((c) => !c.locked && !trackLocks[c.trackIndex])
+        .map((c) => c.id)
+    );
+    if (unlockedIds.size === 0) return;
+
+    const selectedUnlocked = (selectedClipIds.length > 0 ? selectedClipIds : selectedClipId ? [selectedClipId] : [])
+      .filter((id) => unlockedIds.has(id));
+    const straddlingSelected = selectedUnlocked.filter((id) => {
+      const c = clipsRef.current.find((item) => item.id === id);
+      return Boolean(c && playheadSec > c.startTime + 0.05 && playheadSec < c.startTime + c.duration - 0.05);
     });
-    commitClips((prev) => [...prev, ...pasted]);
-    setSelectedClipIds(newIds);
-    setSelectedClipId(newIds[0] ?? null);
+
+    let targetIds = straddlingSelected;
+    if (targetIds.length === 0) {
+      const underUnlocked = clipsRef.current
+        .filter(
+          (c) =>
+            unlockedIds.has(c.id) &&
+            playheadSec > c.startTime + 0.05 &&
+            playheadSec < c.startTime + c.duration - 0.05
+        )
+        .sort((a, b) => a.trackIndex - b.trackIndex);
+      if (underUnlocked.length > 0) {
+        targetIds = [underUnlocked[0].id];
+      }
+    }
+    if (targetIds.length === 0) return;
+
+    const nextClips =
+      side === 'left'
+        ? trimClipStartToPlayhead(clipsRef.current, playheadSec, targetIds, snapEnabled)
+        : trimClipEndToPlayhead(clipsRef.current, playheadSec, targetIds, snapEnabled);
+    commitClips(nextClips);
+  };
+
+  const handleFreezeFrameSafe = () => {
+    const activeUnlockedV1 = clipsRef.current.find(
+      (c) =>
+        c.trackIndex === 0 &&
+        !c.locked &&
+        !trackLocks[0] &&
+        playheadSec >= c.startTime &&
+        playheadSec <= c.startTime + c.duration
+    );
+    if (!activeUnlockedV1) {
+      showToast(
+        language === 'en'
+          ? 'Place Playhead over an unlocked main video clip to freeze frame.'
+          : 'Đặt vạch Playhead lên clip Video chính (đã mở khóa) để đóng băng khung hình!'
+      );
+      return false;
+    }
+    commitClips((prev) => freezeFrameAtPlayhead(prev, playheadSec));
+    return true;
   };
 
   const handleToggleDisableClip = (targetClipId?: string) => {
@@ -4464,9 +4739,21 @@ export default function App() {
       } else if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.code === 'KeyS') {
         e.preventDefault();
         if (selectedClipId) {
+          const targetClip = clipsRef.current.find((c) => c.id === selectedClipId);
+          if (targetClip && (targetClip.locked || trackLocks[targetClip.trackIndex] || trackLocks[1])) {
+            showToast(
+              language === 'en'
+                ? 'Unlock both the video and audio tracks before extracting audio.'
+                : 'Hãy mở khóa rãnh Video & Âm thanh trước khi tách âm thanh!'
+            );
+            return;
+          }
           commitClips((prev) => extractAudioFromVideoClip(prev, selectedClipId));
           showToast('Đã trích xuất âm thanh rời xuống Track Âm thanh (Ctrl+Shift+S)!');
         }
+      } else if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.code === 'KeyS') {
+        e.preventDefault();
+        handleSaveCurrentProject();
       } else if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.code === 'KeyC') {
         e.preventDefault();
         handleCopySelectedClips();
@@ -4547,6 +4834,9 @@ export default function App() {
       } else if (!e.ctrlKey && !e.metaKey && !e.altKey && e.code === 'KeyB') {
         e.preventDefault();
         setToolMode((m) => (m === 'razor' ? 'select' : 'razor'));
+      } else if (!e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && e.code === 'KeyC') {
+        e.preventDefault();
+        setToolMode((m) => (m === 'razor' ? 'select' : 'razor'));
       } else if (e.code === 'Escape') {
         e.preventDefault();
         setSelectedClipId(null);
@@ -4576,22 +4866,20 @@ export default function App() {
         }
       } else if (e.code === 'KeyB' && (e.ctrlKey || e.metaKey) && e.shiftKey) {
         e.preventDefault();
-        commitClips((prev) => splitClipAtPlayhead(prev, playheadSec, null));
-        showToast('Đã tách tất cả các rãnh tại Playhead (Ctrl+Shift+B)!');
+        handleSplitAtTime(playheadSec, true);
       } else if (e.code === 'KeyB' && (e.ctrlKey || e.metaKey)) {
         e.preventDefault();
-        const targetsForSplit =
-          selectedClipIds.length > 0 ? selectedClipIds : selectedClipId;
-        commitClips((prev) => splitClipAtPlayhead(prev, playheadSec, targetsForSplit));
-      } else if (e.shiftKey && e.code === 'KeyB') {
+        handleSplitAtTime(playheadSec, false);
+      } else if (!e.ctrlKey && !e.metaKey && !e.altKey && e.shiftKey && e.code === 'KeyB') {
         e.preventDefault();
-        commitClips((prev) => freezeFrameAtPlayhead(prev, playheadSec));
-        showToast('Đã đóng băng khung hình (Freeze Frame) tại Playhead!');
-      } else if (e.code === 'ArrowLeft') {
+        if (handleFreezeFrameSafe()) {
+          showToast('Đã đóng băng khung hình (Freeze Frame) tại Playhead!');
+        }
+      } else if (!e.ctrlKey && !e.metaKey && !e.altKey && e.code === 'ArrowLeft') {
         e.preventDefault();
         const step = e.shiftKey ? 5 : 1;
         setPlayheadSec((s) => Math.max(0, Number((s - step / 30).toFixed(3))));
-      } else if (e.code === 'ArrowRight') {
+      } else if (!e.ctrlKey && !e.metaKey && !e.altKey && e.code === 'ArrowRight') {
         e.preventDefault();
         const step = e.shiftKey ? 5 : 1;
         setPlayheadSec((s) => Number((s + step / 30).toFixed(3)));
@@ -4607,13 +4895,13 @@ export default function App() {
         e.preventDefault();
         setIsPlaying(false);
         setPlayheadSec((s) => Number((s + 1).toFixed(2)));
-      } else if (e.code === 'KeyQ') {
+      } else if (!e.ctrlKey && !e.metaKey && !e.altKey && e.code === 'KeyQ') {
         e.preventDefault();
-        commitClips((prev) => trimClipStartToPlayhead(prev, playheadSec, selectedClipId, snapEnabled));
-      } else if (e.code === 'KeyW') {
+        handleTrimClipEdgeToPlayhead('left');
+      } else if (!e.ctrlKey && !e.metaKey && !e.altKey && e.code === 'KeyW') {
         e.preventDefault();
-        commitClips((prev) => trimClipEndToPlayhead(prev, playheadSec, selectedClipId, snapEnabled));
-      } else if (e.code === 'KeyM') {
+        handleTrimClipEdgeToPlayhead('right');
+      } else if (!e.ctrlKey && !e.metaKey && !e.altKey && e.code === 'KeyM') {
         e.preventDefault();
         const newMarker: TimelineMarker = {
           id: `mk-${Date.now()}`,
@@ -10984,10 +11272,7 @@ export default function App() {
           }
           onUndo={handleUndo}
           onRedo={handleRedo}
-          onSplitClip={() => {
-            commitClips((prev) => splitClipAtPlayhead(prev, playheadSec, selectedClipId));
-            showToast(language === 'en' ? 'Split clip at Playhead!' : 'Đã tách clip tại Playhead!');
-          }}
+          onSplitClip={() => handleSplitAtTime(playheadSec, false)}
           onDeleteSelected={() => handleDeleteMediaCardsAndClips()}
           onSelectClip={(id) => {
             setActiveZoneFocus('timeline');
@@ -11048,21 +11333,7 @@ export default function App() {
             };
             setMarkers((prev) => [...prev, newMarker]);
           }}
-          onDuplicateClip={(clipId) => {
-            const target = clips.find((c) => c.id === clipId);
-            if (!target) return;
-            const copy: TimelineClip = {
-              ...target,
-              id: `${target.id}-dup-${Date.now()}`,
-              name: `${target.name} (Copy)`,
-              startTime: Number((target.startTime + target.duration).toFixed(2)),
-            };
-            commitClips((prev) =>
-              target.trackIndex === 0
-                ? packTrackClipsContiguously([...prev, copy], 0)
-                : [...prev, copy]
-            );
-          }}
+          onDuplicateClip={(clipId) => handleDuplicateSelectedClips(clipId, false)}
           onSetAspectRatio={setAspectRatio}
           onSetPreviewQuality={setPreviewQuality}
           onToggleTheme={() => {
@@ -11151,16 +11422,8 @@ export default function App() {
             else mediaInputRef.current?.click();
           }}
           onAddOverlayMedia={handleAddOverlayClip}
-          onTrimStartToPlayhead={() =>
-            commitClips((prev) =>
-              trimClipStartToPlayhead(prev, playheadSec, selectedClipId, snapEnabled)
-            )
-          }
-          onTrimEndToPlayhead={() =>
-            commitClips((prev) =>
-              trimClipEndToPlayhead(prev, playheadSec, selectedClipId, snapEnabled)
-            )
-          }
+          onTrimStartToPlayhead={() => handleTrimClipEdgeToPlayhead('left')}
+          onTrimEndToPlayhead={() => handleTrimClipEdgeToPlayhead('right')}
           onDropResource={handleDropResourceOnTimeline}
           onApplyTransitionToAll={(type, dur) => {
             commitClips((prev) =>
@@ -16149,12 +16412,7 @@ export default function App() {
                   );
                 }}
                 onSplitAtPlayhead={() => {
-                  commitClips((prev) => splitClipAtPlayhead(prev, playheadSec, selectedClipId));
-                  showToast(
-                    language === 'en'
-                      ? 'Split clip at Playhead (Ctrl+B)!'
-                      : 'Đã tách đôi clip tại Playhead (Ctrl+B)!'
-                  );
+                  handleSplitAtTime(playheadSec, false);
                 }}
                 onDeleteSelected={() => {
                   handleDeleteMediaCardsAndClips();
@@ -19451,10 +19709,7 @@ export default function App() {
             <div className="flex items-center gap-1">
               <button
                 type="button"
-                onClick={() => {
-                  commitClips((prev) => splitClipAtPlayhead(prev, playheadSec, selectedClipId));
-                  showToast(language === 'en' ? 'Split clip at Playhead!' : 'Đã tách clip tại Playhead!');
-                }}
+                onClick={() => handleSplitAtTime(playheadSec, false)}
                 className={`flex items-center gap-1 px-2 py-1 rounded border text-[11px] font-semibold cursor-pointer transition-all ${
                   themeMode === 'light'
                     ? 'bg-[#FFFFFF] hover:bg-[#F1F5F9] text-[#0F172A] border-[#CBD5E1]'
@@ -19690,13 +19945,8 @@ export default function App() {
                   ensureTracksForClips(latestClips);
                 }
               }}
-              onSplitAtPlayhead={() => {
-                const splitTarget = selectedClipIds.length > 0 ? selectedClipIds : selectedClipId;
-                commitClips((prev) => splitClipAtPlayhead(prev, playheadSec, splitTarget));
-              }}
-              onSplitAtExactTime={(clipId, timeSec) => {
-                commitClips((prev) => splitClipAtPlayhead(prev, timeSec, clipId));
-              }}
+              onSplitAtPlayhead={() => handleSplitAtTime(playheadSec, false)}
+              onSplitAtExactTime={(clipId, timeSec) => handleSplitAtTime(timeSec, false, clipId)}
               onDeleteSelected={(overrideClipId) => {
                 handleDeleteMediaCardsAndClips(overrideClipId ? [overrideClipId] : undefined);
               }}
@@ -19857,18 +20107,10 @@ export default function App() {
               onResizeClipEdge={handleResizeClipEdge}
               onUndo={handleUndo}
               onRedo={handleRedo}
-              onTrimStartToPlayhead={() =>
-                commitClips((prev) =>
-                  trimClipStartToPlayhead(prev, playheadSec, selectedClipId, snapEnabled)
-                )
-              }
-              onTrimEndToPlayhead={() =>
-                commitClips((prev) =>
-                  trimClipEndToPlayhead(prev, playheadSec, selectedClipId, snapEnabled)
-                )
-              }
+              onTrimStartToPlayhead={() => handleTrimClipEdgeToPlayhead('left')}
+              onTrimEndToPlayhead={() => handleTrimClipEdgeToPlayhead('right')}
               onFreezeFrame={() => {
-                commitClips((prev) => freezeFrameAtPlayhead(prev, playheadSec));
+                handleFreezeFrameSafe();
               }}
               onReverseSelected={() => {
                 if (!currentClip) return;
@@ -20191,6 +20433,15 @@ export default function App() {
                 );
               }}
               onExtractAudio={(clipId) => {
+                const targetClip = clipsRef.current.find((c) => c.id === clipId);
+                if (targetClip && (targetClip.locked || trackLocks[targetClip.trackIndex] || trackLocks[1])) {
+                  showToast(
+                    language === 'en'
+                      ? 'Unlock both the video and audio tracks before extracting audio.'
+                      : 'Hãy mở khóa rãnh Video & Âm thanh trước khi tách âm thanh!'
+                  );
+                  return;
+                }
                 commitClips((prev) => extractAudioFromVideoClip(prev, clipId));
                 showToast('Đã trích xuất âm thanh rời xuống Track Âm thanh (Ctrl+Shift+S)!');
               }}
@@ -20207,21 +20458,7 @@ export default function App() {
                   )
                 );
               }}
-              onDuplicateClip={(clipId) => {
-                const target = clips.find((c) => c.id === clipId);
-                if (!target) return;
-                const copy: TimelineClip = {
-                  ...target,
-                  id: `${target.id}-dup-${Date.now()}`,
-                  name: `${target.name} (Copy)`,
-                  startTime: Number((target.startTime + target.duration).toFixed(2)),
-                };
-                commitClips((prev) =>
-                  target.trackIndex === 0
-                    ? packTrackClipsContiguously([...prev, copy], 0)
-                    : [...prev, copy]
-                );
-              }}
+              onDuplicateClip={(clipId) => handleDuplicateSelectedClips(clipId, true)}
               onCreateCompoundClip={(clipId) => {
                 const targetIds = new Set(
                   selectedClipIds.length > 0 && (!clipId || selectedClipIds.includes(clipId))

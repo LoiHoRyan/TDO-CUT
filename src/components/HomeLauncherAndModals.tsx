@@ -4524,8 +4524,18 @@ export const ShortcutsWindowModal: React.FC<ShortcutsWindowModalProps> = ({
       },
       {
         name: isEn ? 'Razor Blade Mode' : 'Split mode (Dao cạo)',
-        keys: 'B',
+        keys: 'B / C',
         desc: isEn ? 'Switch cursor to razor blade tool' : 'Đổi con trỏ chuột thành lưỡi dao cạo (bấm đâu đứt đó)',
+      },
+      {
+        name: isEn ? 'Disable / Enable Clip' : 'Vô hiệu hóa / Bật lại Clip',
+        keys: 'V',
+        desc: isEn ? 'Temporarily mute/hide or re-enable selected clip' : 'Tạm ẩn hoặc bật lại clip đang chọn trên Timeline',
+      },
+      {
+        name: isEn ? 'Nudge Clip 1 / 5 Frames' : 'Dịch chuyển Clip 1 / 5 Khung hình',
+        keys: 'Alt + ← / → · Alt+Shift',
+        desc: isEn ? 'Nudge unlocked selected clips by 1 or 5 frames without moving playhead' : 'Dịch từng 1 hoặc 5 frame trên rãnh đã mở khóa',
       },
       {
         name: isEn ? 'Trim Left to Playhead' : 'Delete left (Cắt đầu)',
@@ -4600,6 +4610,16 @@ export const ShortcutsWindowModal: React.FC<ShortcutsWindowModalProps> = ({
         name: isEn ? 'Import Media' : 'Import media',
         keys: 'Ctrl + I',
         desc: isEn ? 'Import local video/audio/image files' : 'Mở cửa sổ chọn file từ máy tính đưa vào dự án',
+      },
+      {
+        name: isEn ? 'Copy / Cut / Paste Clip' : 'Sao chép / Cắt / Dán Clip',
+        keys: 'Ctrl + C / X / V',
+        desc: isEn ? 'Copy, cut, or paste selected clips without track overlaps' : 'Sao chép, cắt hoặc dán clip tự tránh đè chồng nhau',
+      },
+      {
+        name: isEn ? 'Delete Selected' : 'Xóa Clip / Tệp đang chọn',
+        keys: 'Del / Backspace',
+        desc: isEn ? 'Remove selected timeline clips or media pool items' : 'Xóa clip trên Timeline hoặc tệp phương tiện đang chọn',
       },
       {
         name: isEn ? 'Copy / Paste Attributes' : 'Copy / Paste attributes',

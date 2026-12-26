@@ -224,7 +224,7 @@ interface MultiTrackTimelineProps {
   themeMode?: 'light' | 'dark';
 }
 
-const TRACK_HEADER_WIDTH = 136;
+const TRACK_HEADER_WIDTH = 180;
 const RULER_HEIGHT_PX = 24;
 
 export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
@@ -501,7 +501,13 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
-      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) {
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
         return;
       }
       if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'd') {
@@ -3576,7 +3582,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
                         : 'bg-[#16161A] border-[#24242C] text-[#71717A]'
                     }`}
                   >
-                    <div className={`flex items-center gap-0.5 min-w-0 ${isLight ? 'text-[#475569]' : 'text-[#71717A]'}`}>
+                    <div className={`flex-1 flex items-center gap-0.5 min-w-0 ${isLight ? 'text-[#475569]' : 'text-[#71717A]'}`}>
                       {/* Track Type Badge (Click to toggle layer collapse/expand) */}
                       <button
                         type="button"
@@ -3787,7 +3793,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
                               }
                             : undefined
                         }
-                        className={`flex flex-col items-center justify-center w-8 h-11 border rounded-xs text-[8px] cursor-pointer overflow-hidden shrink-0 ${
+                        className={`ml-1.5 flex flex-col items-center justify-center w-8 h-11 border rounded-xs text-[8px] cursor-pointer overflow-hidden shrink-0 ${
                           isLight
                             ? 'bg-[#F1F5F9] hover:bg-[#E2E8F0] border-[#CBD5E1] text-[#334155]'
                             : 'bg-[#25252D] hover:bg-[#2F2F3A] border-[#383844] text-[#D4D4D8]'
@@ -4932,7 +4938,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
               onPasteClipboardClips?.(emptyContextMenu.timeSec, emptyContextMenu.trackIndex);
               setEmptyContextMenu(null);
             }}
-            className="w-full px-3 py-1.5 text-left hover:bg-[#2B2E3B] disabled:opacity-40 flex items-center justify-between cursor-pointer"
+            className={`w-full px-3 py-1.5 text-left ${isLight ? 'hover:bg-[#F1F5F9]' : 'hover:bg-[#2B2E3B]'} disabled:opacity-40 flex items-center justify-between cursor-pointer`}
           >
             <span>{language === 'en' ? 'Paste' : 'Dán'}</span>
             <span className="text-[10px] font-mono text-[#8E929F]">Ctrl+V</span>
@@ -5088,6 +5094,24 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
             <span>{language === 'en' ? 'Cut' : 'Cắt'}</span>
             <span className={`text-[10px] font-mono px-1.5 py-0.5 rounded ${isLight ? 'bg-[#F1F5F9] text-[#475569]' : 'bg-[#2A2D3A] text-[#A1A1AA]'}`}>
               Ctrl + X
+            </span>
+          </button>
+
+          <button
+            type="button"
+            disabled={!hasClipboardClips}
+            onClick={() => {
+              onPasteClipboardClips?.(
+                Number((contextMenu.clip.startTime + contextMenu.clip.duration).toFixed(3)),
+                contextMenu.clip.trackIndex
+              );
+              setContextMenu(null);
+            }}
+            className={`w-full px-3 py-1.5 text-left ${isLight ? 'hover:bg-[#F1F5F9]' : 'hover:bg-[#2B2F3E]'} disabled:opacity-40 flex items-center justify-between cursor-pointer`}
+          >
+            <span>{language === 'en' ? 'Paste After Clip' : 'Dán tiếp sau clip'}</span>
+            <span className={`text-[10px] font-mono px-1.5 py-0.5 rounded ${isLight ? 'bg-[#F1F5F9] text-[#475569]' : 'bg-[#2A2D3A] text-[#A1A1AA]'}`}>
+              Ctrl + V
             </span>
           </button>
 

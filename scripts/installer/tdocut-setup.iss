@@ -128,6 +128,7 @@ var
   DownloadPage: TDownloadWizardPage;
   EnginePackDownloaded: Boolean;
   WaitLoopCancelled: Boolean;
+  HasAttemptFailed: Boolean;
   LastProgressCur: Int64;
   LastProgressMax: Int64;
 #endif
@@ -179,8 +180,15 @@ function OnEngineDownloadProgress(const Url, FileName: String; const Progress, P
 var
   Pct: Int64;
 begin
-  LastProgressCur := Progress;
-  LastProgressMax := ProgressMax;
+  if Progress > 0 then begin
+    HasAttemptFailed := False;
+    LastProgressCur := Progress;
+    LastProgressMax := ProgressMax;
+  end;
+  if HasAttemptFailed and (Progress = 0) then begin
+    Result := True;
+    Exit;
+  end;
   if ActiveLanguage = 'vietnamese' then begin
     if ProgressMax > 0 then begin
       Pct := (Progress * 100) div ProgressMax;
@@ -216,7 +224,7 @@ begin
     );
 end;
 
-function WaitForOnlineOrCancel(DelayMs: Integer): Boolean;
+function WaitForOnlineOrCancel(DelayMs: Integer; AllowEarlyOnlineBreak: Boolean): Boolean;
 var
   Elapsed: Integer;
   OrigOnClick: TNotifyEvent;
@@ -233,7 +241,7 @@ begin
         Result := False;
         Exit;
       end;
-      if (Elapsed >= 600) and IsInternetConnected() then begin
+      if AllowEarlyOnlineBreak and (Elapsed >= 600) and IsInternetConnected() then begin
         Result := True;
         Exit;
       end;
@@ -248,6 +256,7 @@ end;
 function RunEnginePackDownload(ShowProgressPage: Boolean): Boolean;
 var
   PackUrl: String;
+  WasOfflineBefore: Boolean;
 begin
   if EnginePackDownloaded or IsEnginePackUpToDate() then begin
     Result := True;
@@ -256,6 +265,7 @@ begin
   PackUrl := 'https://github.com/LoiHoRyan/TDO-CUT/releases/download/v{#MyAppVersion}/TDOCUT-Engine-Pack-win-x64.zip';
   LastProgressCur := 0;
   LastProgressMax := 0;
+  HasAttemptFailed := False;
   if ShowProgressPage then begin
     if ActiveLanguage = 'vietnamese' then
       DownloadPage.SetText('Đang tải gói cài đặt TDOCUT Studio...', 'Đang chuẩn bị kết nối...')
@@ -269,18 +279,16 @@ begin
   try
     while not Result do begin
       if ShowProgressPage and (not IsInternetConnected()) then begin
+        HasAttemptFailed := True;
         ShowOfflinePausedState;
-        if not WaitForOnlineOrCancel(2500) then begin
+        if not WaitForOnlineOrCancel(3000, True) then begin
           Result := False;
           Exit;
         end;
-        if ActiveLanguage = 'vietnamese' then
-          DownloadPage.SetText('Đang kết nối lại để tiếp tục cài đặt...', '')
-        else
-          DownloadPage.SetText('Reconnecting to continue installation...', '');
         PumpSetupMessages;
       end;
 
+      WasOfflineBefore := not IsInternetConnected();
       DownloadPage.Clear;
       DownloadPage.Add(PackUrl, 'tdocut-runtime.zip', '{#MyEnginePackSha}');
       try
@@ -296,8 +304,9 @@ begin
           Result := False;
           Exit;
         end;
+        HasAttemptFailed := True;
         ShowOfflinePausedState;
-        if not WaitForOnlineOrCancel(3000) then begin
+        if not WaitForOnlineOrCancel(4000, WasOfflineBefore) then begin
           Result := False;
           Exit;
         end;

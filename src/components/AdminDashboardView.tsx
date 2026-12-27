@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   AlertCircle,
@@ -33,6 +33,7 @@ import {
   adminResetUserPassword,
   adminRevokeUserSessions,
   adminToggleVerifyUser,
+  clearCachedAdminDashboard,
   getFullAdminDashboard,
   readCachedAdminDashboard,
   writeCachedAdminDashboard,
@@ -123,43 +124,68 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
 
   const [purgeBusy, setPurgeBusy] = useState(false);
   const [dbActionStatusText, setDbActionStatusText] = useState<string | null>(null);
+  const loadRequestIdRef = useRef(0);
 
   const loadDashboard = async (notifyParent: boolean = false) => {
+    const reqId = ++loadRequestIdRef.current;
     setLoading(true);
     setErrorMsg(null);
     setDbActionStatusText(
       isEn ? 'Syncing & refreshing Neon PostgreSQL records...' : 'Đang đồng bộ & tải dữ liệu từ Neon PostgreSQL...'
     );
-    const res = await getFullAdminDashboard();
-    if (!res.ok) {
-      setErrorMsg(res.error || (isEn ? 'Failed to load admin overview.' : 'Không thể tải dữ liệu quản trị.'));
-    } else {
-      setData(res);
-      writeCachedAdminDashboard(currentUser.id, res);
-      const acc = res.access;
-      if (acc) {
-        const hasPerm = (p: AdminPermissionKey) => acc.isPrimaryAdmin || acc.permissions.includes(p);
-        if (
-          (activeTab === 'users' && !hasPerm('view_users')) ||
-          (activeTab === 'projects' && !hasPerm('manage_projects')) ||
-          (activeTab === 'system' && !hasPerm('view_system')) ||
-          (activeTab === 'team' && !acc.isPrimaryAdmin && !hasPerm('appoint_admins'))
-        ) {
-          if (hasPerm('view_users')) setActiveTab('users');
-          else if (hasPerm('manage_projects')) setActiveTab('projects');
-          else if (acc.isPrimaryAdmin || hasPerm('appoint_admins')) setActiveTab('team');
-          else if (hasPerm('view_system')) setActiveTab('system');
+    try {
+      const res = await getFullAdminDashboard();
+      if (loadRequestIdRef.current !== reqId) return;
+      if (!res.ok) {
+        if (res.status === 401 || res.status === 403) {
+          setData(null);
+          clearCachedAdminDashboard(currentUser.id);
+        }
+        setErrorMsg(res.error || (isEn ? 'Failed to load admin overview.' : 'Không thể tải dữ liệu quản trị.'));
+      } else {
+        setData(res);
+        writeCachedAdminDashboard(currentUser.id, res);
+        const acc = res.access;
+        if (acc) {
+          const hasPerm = (p: AdminPermissionKey) => acc.isPrimaryAdmin || acc.permissions.includes(p);
+          setActiveTab((prevTab) => {
+            if (
+              (prevTab === 'users' && !hasPerm('view_users')) ||
+              (prevTab === 'projects' && !hasPerm('manage_projects')) ||
+              (prevTab === 'system' && !hasPerm('view_system')) ||
+              (prevTab === 'team' && !acc.isPrimaryAdmin && !hasPerm('appoint_admins'))
+            ) {
+              if (hasPerm('view_users')) return 'users';
+              if (hasPerm('manage_projects')) return 'projects';
+              if (acc.isPrimaryAdmin || hasPerm('appoint_admins')) return 'team';
+              if (hasPerm('view_system')) return 'system';
+            }
+            return prevTab;
+          });
         }
       }
-    }
-    setLoading(false);
-    setDbActionStatusText(null);
-    if (notifyParent && onAdminAccessChanged) {
-      await onAdminAccessChanged();
+      if (notifyParent && onAdminAccessChanged) {
+        await onAdminAccessChanged();
+      }
+    } catch (err) {
+      if (loadRequestIdRef.current !== reqId) return;
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : isEn
+          ? 'Failed to load admin overview.'
+          : 'Không thể tải dữ liệu quản trị.'
+      );
+    } finally {
+      if (loadRequestIdRef.current === reqId) {
+        setLoading(false);
+        setDbActionStatusText(null);
+      }
     }
   };
 
   useEffect(() => {
+    setData(readCachedAdminDashboard(currentUser.id));
     void loadDashboard();
   }, [currentUser.id]);
 
@@ -227,11 +253,11 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
       if (userSort === 'projects') return b.projectCount - a.projectCount;
       if (userSort === 'storage') return (b.storageBytes || 0) - (a.storageBytes || 0);
       if (userSort === 'active') {
-        const ta = new Date(a.lastActiveAt || a.createdAt).getTime();
-        const tb = new Date(b.lastActiveAt || b.createdAt).getTime();
+        const ta = new Date(a.lastActiveAt || a.createdAt).getTime() || 0;
+        const tb = new Date(b.lastActiveAt || b.createdAt).getTime() || 0;
         return tb - ta;
       }
-      return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
+      return (new Date(b.createdAt).getTime() || 0) - (new Date(a.createdAt).getTime() || 0);
     });
   }, [usersList, searchQuery, userFilter, userSort]);
 
@@ -240,7 +266,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
     const q = projectSearchQuery.trim().toLowerCase();
     return projectsList.filter((p) => {
       if (projectOwnerFilterId && p.ownerId !== projectOwnerFilterId) return false;
-      const isStale = p.isDeletedInTrash || !p.ownerId;
+      const isStale = p.isDeletedInTrash || !p.ownerId || !p.ownerEmail;
       if (projectFilter === 'active' && isStale) return false;
       if (projectFilter === 'stale' && !isStale) return false;
       if (!q) return true;
@@ -289,22 +315,28 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
     setDbActionStatusText(
       isEn ? `Updating password in Neon DB for ${resetTarget.email}...` : `Đang cập nhật mật khẩu trên Neon DB cho ${resetTarget.email}...`
     );
-    const res = await adminResetUserPassword(resetTarget.id, resetPasswordInput);
-    setResetBusy(false);
-    if (!res.ok) {
+    try {
+      const res = await adminResetUserPassword(resetTarget.id, resetPasswordInput);
+      if (!res.ok) {
+        setDbActionStatusText(null);
+        setResetModalError(res.error || (isEn ? 'Failed to reset password.' : 'Đặt lại mật khẩu thất bại.'));
+        return;
+      }
+      onToast?.(
+        isEn
+          ? `Password updated for ${resetTarget.email}`
+          : `Đã đặt lại mật khẩu thành công cho ${resetTarget.email}`
+      );
+      setResetTarget(null);
+      setResetPasswordInput('');
+      setResetModalError(null);
+      await loadDashboard();
+    } catch (err) {
       setDbActionStatusText(null);
-      setResetModalError(res.error || (isEn ? 'Failed to reset password.' : 'Đặt lại mật khẩu thất bại.'));
-      return;
+      setResetModalError(err instanceof Error ? err.message : (isEn ? 'Failed to reset password.' : 'Đặt lại mật khẩu thất bại.'));
+    } finally {
+      setResetBusy(false);
     }
-    onToast?.(
-      isEn
-        ? `Password updated for ${resetTarget.email}`
-        : `Đã đặt lại mật khẩu thành công cho ${resetTarget.email}`
-    );
-    setResetTarget(null);
-    setResetPasswordInput('');
-    setResetModalError(null);
-    await loadDashboard();
   };
 
   const handleConfirmDeleteUser = async () => {
@@ -314,21 +346,27 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
     setDbActionStatusText(
       isEn ? `Deleting user ${deleteTarget.email} from Neon DB...` : `Đang xóa tài khoản ${deleteTarget.email} khỏi Neon DB...`
     );
-    const res = await adminDeleteUser(deleteTarget.id);
-    setDeleteBusy(false);
-    if (!res.ok) {
+    try {
+      const res = await adminDeleteUser(deleteTarget.id);
+      if (!res.ok) {
+        setDbActionStatusText(null);
+        setDeleteModalError(res.error || (isEn ? 'Failed to delete user.' : 'Xóa tài khoản thất bại.'));
+        return;
+      }
+      onToast?.(
+        isEn
+          ? `Deleted user ${deleteTarget.email} and all related projects.`
+          : `Đã xóa sạch tài khoản ${deleteTarget.email} và dữ liệu liên quan.`
+      );
+      setDeleteTarget(null);
+      setDeleteModalError(null);
+      await loadDashboard();
+    } catch (err) {
       setDbActionStatusText(null);
-      setDeleteModalError(res.error || (isEn ? 'Failed to delete user.' : 'Xóa tài khoản thất bại.'));
-      return;
+      setDeleteModalError(err instanceof Error ? err.message : (isEn ? 'Failed to delete user.' : 'Xóa tài khoản thất bại.'));
+    } finally {
+      setDeleteBusy(false);
     }
-    onToast?.(
-      isEn
-        ? `Deleted user ${deleteTarget.email} and all related projects.`
-        : `Đã xóa sạch tài khoản ${deleteTarget.email} và dữ liệu liên quan.`
-    );
-    setDeleteTarget(null);
-    setDeleteModalError(null);
-    await loadDashboard();
   };
 
   const handleConfirmDeleteProject = async () => {
@@ -338,23 +376,29 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
     setDbActionStatusText(
       isEn ? `Deleting "${deleteProjectTarget.name}" from Neon DB...` : `Đang xóa dự án "${deleteProjectTarget.name}" khỏi Neon DB...`
     );
-    const res = await adminDeleteProject(deleteProjectTarget.id);
-    setDeleteProjectBusy(false);
-    if (!res.ok) {
-      setDbActionStatusText(null);
-      setDeleteProjectModalError(
-        res.error || (isEn ? 'Failed to delete project.' : 'Xóa dự án thất bại.')
+    try {
+      const res = await adminDeleteProject(deleteProjectTarget.id);
+      if (!res.ok) {
+        setDbActionStatusText(null);
+        setDeleteProjectModalError(
+          res.error || (isEn ? 'Failed to delete project.' : 'Xóa dự án thất bại.')
+        );
+        return;
+      }
+      onToast?.(
+        isEn
+          ? `Deleted project "${deleteProjectTarget.name}" from Neon DB.`
+          : `Đã xóa vĩnh viễn dự án "${deleteProjectTarget.name}" trên Neon DB.`
       );
-      return;
+      setDeleteProjectTarget(null);
+      setDeleteProjectModalError(null);
+      await loadDashboard();
+    } catch (err) {
+      setDbActionStatusText(null);
+      setDeleteProjectModalError(err instanceof Error ? err.message : (isEn ? 'Failed to delete project.' : 'Xóa dự án thất bại.'));
+    } finally {
+      setDeleteProjectBusy(false);
     }
-    onToast?.(
-      isEn
-        ? `Deleted project "${deleteProjectTarget.name}" from Neon DB.`
-        : `Đã xóa vĩnh viễn dự án "${deleteProjectTarget.name}" trên Neon DB.`
-    );
-    setDeleteProjectTarget(null);
-    setDeleteProjectModalError(null);
-    await loadDashboard();
   };
 
   const handleToggleVerifyUser = async (u: AdminUserItem) => {
@@ -364,19 +408,25 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
     setDbActionStatusText(
       isEn ? `Updating verification for ${u.email} on Neon DB...` : `Đang cập nhật xác thực cho ${u.email} trên Neon DB...`
     );
-    const res = await adminToggleVerifyUser(u.id, nextVal);
-    setBusyUserId(null);
-    if (!res.ok) {
+    try {
+      const res = await adminToggleVerifyUser(u.id, nextVal);
+      if (!res.ok) {
+        setDbActionStatusText(null);
+        setErrorMsg(res.error || (isEn ? 'Failed to update verification.' : 'Không thể đổi trạng thái xác thực.'));
+        return;
+      }
+      onToast?.(
+        isEn
+          ? `${u.email} marked as ${nextVal ? 'verified' : 'unverified'}.`
+          : `${u.email}: ${nextVal ? 'Đã kích hoạt xác thực' : 'Đã hủy trạng thái xác thực'}.`
+      );
+      await loadDashboard();
+    } catch (err) {
       setDbActionStatusText(null);
-      setErrorMsg(res.error || (isEn ? 'Failed to update verification.' : 'Không thể đổi trạng thái xác thực.'));
-      return;
+      setErrorMsg(err instanceof Error ? err.message : (isEn ? 'Failed to update verification.' : 'Không thể đổi trạng thái xác thực.'));
+    } finally {
+      setBusyUserId(null);
     }
-    onToast?.(
-      isEn
-        ? `${u.email} marked as ${nextVal ? 'verified' : 'unverified'}.`
-        : `${u.email}: ${nextVal ? 'Đã kích hoạt xác thực' : 'Đã hủy trạng thái xác thực'}.`
-    );
-    await loadDashboard();
   };
 
   const handleRevokeSessions = async (u: AdminUserItem) => {
@@ -385,46 +435,59 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
     setDbActionStatusText(
       isEn ? `Revoking active sessions for ${u.email}...` : `Đang thu hồi phiên đăng nhập trên Neon DB cho ${u.email}...`
     );
-    const res = await adminRevokeUserSessions(u.id);
-    setBusyUserId(null);
-    if (!res.ok) {
+    try {
+      const res = await adminRevokeUserSessions(u.id);
+      if (!res.ok) {
+        setDbActionStatusText(null);
+        setErrorMsg(res.error || (isEn ? 'Failed to revoke sessions.' : 'Không thể thu hồi phiên đăng nhập.'));
+        return;
+      }
+      onToast?.(
+        isEn
+          ? `Revoked ${res.revokedCount ?? 0} active session(s) for ${u.email}.`
+          : `Đã đăng xuất ${res.revokedCount ?? 0} thiết bị/phiên của ${u.email}.`
+      );
+      await loadDashboard();
+    } catch (err) {
       setDbActionStatusText(null);
-      setErrorMsg(res.error || (isEn ? 'Failed to revoke sessions.' : 'Không thể thu hồi phiên đăng nhập.'));
-      return;
+      setErrorMsg(err instanceof Error ? err.message : (isEn ? 'Failed to revoke sessions.' : 'Không thể thu hồi phiên đăng nhập.'));
+    } finally {
+      setBusyUserId(null);
     }
-    onToast?.(
-      isEn
-        ? `Revoked ${res.revokedCount ?? 0} active session(s) for ${u.email}.`
-        : `Đã đăng xuất ${res.revokedCount ?? 0} thiết bị/phiên của ${u.email}.`
-    );
-    await loadDashboard();
   };
 
   const handlePurgeStaleProjects = async () => {
     setPurgeBusy(true);
     setErrorMsg(null);
     setDbActionStatusText(
-      isEn ? 'Cleaning trashed & unowned records from Neon DB...' : 'Đang dọn sạch dự án thùng rác & mồ côi trên Neon DB...'
+      isEn ? 'Cleaning trashed & unowned records from Neon DB...' : 'Đang dọn dự án thùng rác & chưa gán chủ trên Neon DB...'
     );
-    const res = await adminPurgeStaleProjects();
-    setPurgeBusy(false);
-    if (!res.ok) {
+    try {
+      const res = await adminPurgeStaleProjects();
+      if (!res.ok) {
+        setDbActionStatusText(null);
+        setErrorMsg(res.error || (isEn ? 'Failed to clean up stale projects.' : 'Không thể dọn dự án cũ.'));
+        return;
+      }
+      onToast?.(
+        isEn
+          ? `Removed ${res.deletedCount ?? 0} trashed/unowned project record(s) from Neon DB.`
+          : `Đã dọn sạch ${res.deletedCount ?? 0} bản ghi thùng rác / chưa gán chủ trên Neon DB.`
+      );
+      await loadDashboard();
+    } catch (err) {
       setDbActionStatusText(null);
-      setErrorMsg(res.error || (isEn ? 'Failed to clean up stale projects.' : 'Không thể dọn dự án cũ.'));
-      return;
+      setErrorMsg(err instanceof Error ? err.message : (isEn ? 'Failed to clean up stale projects.' : 'Không thể dọn dự án cũ.'));
+    } finally {
+      setPurgeBusy(false);
     }
-    onToast?.(
-      isEn
-        ? `Removed ${res.deletedCount ?? 0} trashed/unowned project record(s) from Neon DB.`
-        : `Đã dọn sạch ${res.deletedCount ?? 0} bản ghi thùng rác / chưa gán chủ trên Neon DB.`
-    );
-    await loadDashboard();
   };
 
   const handleExportUsersCsv = () => {
     const csvEscape = (v: unknown): string => {
-      const s = String(v ?? '').replace(/"/g, '""');
-      return `"${s}"`;
+      const raw = String(v ?? '');
+      const neutralized = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
+      return `"${neutralized.replace(/"/g, '""')}"`;
     };
     const header = ['ID', 'Name', 'Email', 'Providers', 'Verified', 'Projects', 'Trash', 'Sessions', 'StorageBytes', 'JoinedAt', 'LastActiveAt'];
     const rows = filteredUsers.map((u) =>
@@ -659,7 +722,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                       }`}
                     >
                       {purgeBusy ? <Loader2 className="w-3 h-3 animate-spin" /> : <Trash2 className="w-3 h-3" />}
-                      <span>{isEn ? `Clean ${staleProjectsCount}` : `Dọn ${staleProjectsCount} rác`}</span>
+                      <span>{isEn ? `Clean ${staleProjectsCount}` : `Dọn ${staleProjectsCount} dự án`}</span>
                     </button>
                   )}
                 </div>
@@ -667,10 +730,10 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                   {staleProjectsCount > 0
                     ? isEn
                       ? `Trash: ${stats.trashProjects || 0} · Unowned: ${stats.orphanProjects || 0}`
-                      : `Thùng rác: ${stats.trashProjects || 0} · Mồ côi: ${stats.orphanProjects || 0}`
+                      : `Thùng rác: ${stats.trashProjects || 0} · Chưa gán chủ: ${stats.orphanProjects || 0}`
                     : isEn
-                    ? 'Zero trashed or orphaned records'
-                    : 'Sạch sẽ · Không có dự án rác'}
+                    ? 'Zero trashed or unowned records'
+                    : 'Không có dự án cần dọn'}
                 </div>
               </>
             )}
@@ -1292,7 +1355,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                   [
                     { id: 'all', label: isEn ? 'All' : 'Tất cả' },
                     { id: 'active', label: isEn ? 'Active' : 'Đang hoạt động' },
-                    { id: 'stale', label: isEn ? 'Trash / Unowned' : 'Thùng rác / Mồ côi' },
+                    { id: 'stale', label: isEn ? 'Trash / Unowned' : 'Thùng rác / Chưa gán chủ' },
                   ] as const
                 ).map((chip) => (
                   <button
@@ -1344,7 +1407,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                           : 'Đang dọn...'
                         : isEn
                         ? `Clean ${staleProjectsCount} Stale`
-                        : `Dọn ${staleProjectsCount} dự án rác`}
+                        : `Dọn ${staleProjectsCount} dự án cũ`}
                     </span>
                   </button>
                 )}
@@ -1411,9 +1474,9 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                           <span className="px-2 py-0.5 rounded-full bg-rose-500/15 text-rose-500 font-semibold">
                             {isEn ? 'In Trash' : 'Thùng rác'}
                           </span>
-                        ) : !pr.ownerId ? (
+                        ) : !pr.ownerId || !pr.ownerEmail ? (
                           <span className="px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-500 font-semibold">
-                            {isEn ? 'Orphan' : 'Mồ côi'}
+                            {isEn ? 'Unowned' : 'Chưa gán chủ'}
                           </span>
                         ) : (
                           <span className={`px-2 py-0.5 rounded-full bg-emerald-500/15 font-semibold ${isLight ? 'text-emerald-700' : 'text-emerald-400'}`}>
@@ -1478,9 +1541,9 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                             <span className="px-2 py-0.5 rounded-full bg-rose-500/15 text-rose-500 text-[10.5px] font-semibold">
                               {isEn ? 'In Trash' : 'Thùng rác'}
                             </span>
-                          ) : !pr.ownerId ? (
+                          ) : !pr.ownerId || !pr.ownerEmail ? (
                             <span className="px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-500 text-[10.5px] font-semibold">
-                              {isEn ? 'Orphan' : 'Mồ côi'}
+                              {isEn ? 'Unowned' : 'Chưa gán chủ'}
                             </span>
                           ) : (
                             <span className={`px-2 py-0.5 rounded-full bg-emerald-500/15 text-[10.5px] font-semibold ${isLight ? 'text-emerald-700' : 'text-emerald-400'}`}>

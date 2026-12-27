@@ -31,6 +31,7 @@ import {
   computeDubbingClipTiming,
   sliceAudioAtNaturalPauses,
   alignSubtitleSegmentsToAudioEnergy,
+  splitTimedWordsIntoCues,
 } from './whisperAutoCaptions.ts';
 import { createDefaultClip } from './timelineEngine.ts';
 
@@ -1413,4 +1414,60 @@ test('alignSubtitleSegmentsToAudioEnergy snaps early starts to vocal onset and e
   assert.ok(cue0End >= 3.05, `Expected cue 1 extended through 3.10s speech end, got ${cue0End}`);
   assert.ok(aligned[1].startTime >= 3.54 && aligned[1].startTime <= 3.62, `Expected cue 2 snapped to ~3.58s, got ${aligned[1].startTime}`);
   assert.ok(cue0End <= aligned[1].startTime, 'Adjacent cues must remain strictly non-overlapping');
+});
+
+test('alignSubtitleSegmentsToAudioEnergy trims lingering trailing silence after speaker stops', () => {
+  const sr = 16000;
+  const totalSec = 7;
+  const pcm = new Float32Array(sr * totalSec);
+  // Noise floor 0.002 everywhere; real speech ONLY 0.50s .. 2.80s, then total silence 2.80s .. 7.00s
+  for (let i = 0; i < pcm.length; i++) {
+    pcm[i] = Math.sin(i * 0.4) * 0.002;
+  }
+  for (let i = Math.floor(0.5 * sr); i < Math.floor(2.8 * sr); i++) {
+    pcm[i] = Math.sin(i * 0.14) * 0.42;
+  }
+
+  // Whisper stamped cue lasting 0.50s .. 5.80s (3 full seconds of dead silence!)
+  const aligned = alignSubtitleSegmentsToAudioEnergy(
+    [{ startTime: 0.5, duration: 5.3, text: 'Nhân vật nói xong rồi.' }],
+    pcm,
+    0,
+    sr
+  );
+  assert.equal(aligned.length, 1);
+  const end = aligned[0].startTime + aligned[0].duration;
+  assert.ok(end >= 2.8 && end <= 3.1, `Expected lingering end 5.8s trimmed close to 2.8s speech end, got ${end}`);
+});
+
+test('splitTimedWordsIntoCues splits long word streams on pauses, punctuation, and word limits', () => {
+  const words = [
+    { word: 'Xin', start: 0.2, end: 0.45 },
+    { word: 'chào', start: 0.45, end: 0.72 },
+    { word: 'tất', start: 0.72, end: 0.9 },
+    { word: 'cả', start: 0.9, end: 1.1 },
+    { word: 'mọi', start: 1.1, end: 1.3 },
+    { word: 'người.', start: 1.3, end: 1.65 },
+    // 0.85s pause before next sentence
+    { word: 'Hôm', start: 2.5, end: 2.75 },
+    { word: 'nay', start: 2.75, end: 2.95 },
+    { word: 'chúng', start: 2.95, end: 3.15 },
+    { word: 'ta', start: 3.15, end: 3.35 },
+    { word: 'học', start: 3.35, end: 3.55 },
+    { word: 'dựng', start: 3.55, end: 3.78 },
+    { word: 'video', start: 3.78, end: 4.1 },
+    { word: 'rất', start: 4.1, end: 4.35 },
+    { word: 'nhanh', start: 4.35, end: 4.6 },
+    { word: 'và', start: 4.6, end: 4.78 },
+    { word: 'đẹp', start: 4.78, end: 5.05 },
+  ];
+
+  const cues = splitTimedWordsIntoCues(words, { maxLatinWords: 8, pauseBreakSec: 0.42 });
+  assert.ok(cues.length >= 3, `Expected >= 3 tight cues, got ${cues.length}`);
+  assert.equal(cues[0].text, 'Xin chào tất cả mọi người.');
+  assert.ok(cues[0].startTime === 0.2);
+  assert.ok(cues[0].startTime + cues[0].duration <= 1.7, 'First cue must NOT drag across pause to 2.5s');
+  assert.equal(cues[1].startTime, 2.5);
+  const lastEnd = cues[cues.length - 1].startTime + cues[cues.length - 1].duration;
+  assert.ok(Math.abs(lastEnd - 5.05) <= 0.05);
 });

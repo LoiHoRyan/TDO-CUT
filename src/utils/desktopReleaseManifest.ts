@@ -81,7 +81,7 @@ export function compareSemver(aRaw: string, bRaw: string): number {
   const aMatch = String(aRaw || '').trim().match(SEMVER_RE);
   const bMatch = String(bRaw || '').trim().match(SEMVER_RE);
   if (!aMatch || !bMatch) {
-    return String(aRaw || '').localeCompare(String(bRaw || ''));
+    return 0;
   }
 
   for (let i = 1; i <= 3; i += 1) {
@@ -129,9 +129,16 @@ export function isAllowedDesktopUpdateUrl(rawUrl?: string | null): boolean {
   if (parsed.protocol !== 'https:') return false;
   if (parsed.username || parsed.password) return false;
   const hostLower = parsed.hostname.toLowerCase();
-  if (ALLOWED_DESKTOP_UPDATE_HOSTS.has(hostLower)) return true;
-  if (hostLower.endsWith('.githubusercontent.com')) return true;
-  return false;
+  if (!ALLOWED_DESKTOP_UPDATE_HOSTS.has(hostLower)) return false;
+  const repoPathLower = `/${DESKTOP_RELEASE_REPO.toLowerCase()}/`;
+  const pathLower = parsed.pathname.toLowerCase();
+  if (hostLower === 'github.com' || hostLower === 'raw.githubusercontent.com') {
+    return pathLower.startsWith(repoPathLower);
+  }
+  if (hostLower === 'api.github.com') {
+    return pathLower.startsWith(`/repos${repoPathLower}`);
+  }
+  return true;
 }
 
 export function sanitizeSafeInstallerFilename(version: string): string {
@@ -290,6 +297,9 @@ export function parseVerifiedAssetManifest(raw: unknown): VerifiedAssetManifest 
     if (
       !id ||
       !/^[A-Za-z0-9._-]+$/.test(file) ||
+      file === '.' ||
+      file === '..' ||
+      file.includes('..') ||
       bytes <= 0 ||
       !SHA256_HEX_RE.test(sha256) ||
       downloadUrls.length === 0

@@ -265,6 +265,7 @@ import {
   getTransitionPreview,
   getFilterPreview,
 } from './utils/visualCatalog';
+import { supportsCustomGlTransitionParams } from './utils/glCustomTransitions';
 import {
   HomeLauncherView,
   ShortcutsWindowModal,
@@ -2175,6 +2176,9 @@ export default function App() {
   });
   const [mediaCards, setMediaCards] = useState<MediaCardItem[]>(INITIAL_MEDIA_CARDS);
   const [subProjects, setSubProjects] = useState<SubProjectItem[]>([]);
+  const subProjectsRef = useRef<SubProjectItem[]>([]);
+  subProjectsRef.current = subProjects;
+  const subLoadRequestIdRef = useRef(0);
   const [activeProjectId, setActiveProjectId] = useState<string>('');
   const activeProjectIdRef = useRef<string>('');
   activeProjectIdRef.current = activeProjectId;
@@ -2602,6 +2606,7 @@ export default function App() {
   const [removeFillerWords, setRemoveFillerWords] = useState<boolean>(false);
   const [captionLanguage, setCaptionLanguage] = useState<string>('auto');
   const [captionEngineMode, setCaptionEngineMode] = useState<'auto' | 'local' | 'cloud' | 'live'>('auto');
+  const [whisperModelSize, setWhisperModelSize] = useState<'auto' | 'tiny' | 'base' | 'small'>('auto');
   const [isGeneratingCaptions, setIsGeneratingCaptions] = useState<boolean>(false);
   const [captionProgressText, setCaptionProgressText] = useState<string>('');
   const [captionProgressPct, setCaptionProgressPct] = useState<number>(0);
@@ -3145,7 +3150,7 @@ export default function App() {
     if (!activeProjectId || !projectName.trim()) return;
     const timer = setTimeout(() => {
       const dur = computeActiveTimelineDurationSec(clips);
-      const existingProj = subProjects.find((p) => p.id === activeProjectId);
+      const existingProj = subProjectsRef.current.find((p) => p.id === activeProjectId);
       const createdAtIso = existingProj?.createdAt || new Date().toISOString();
       const updatedAtIso = new Date().toISOString();
       const serializedCards = serializeMediaCardsForMetadata(mediaCards);
@@ -3203,7 +3208,7 @@ export default function App() {
       ).catch(() => {});
     }, 600);
     return () => clearTimeout(timer);
-  }, [activeProjectId, projectName, aspectRatio, clips, markers, mediaCards]);
+  }, [activeProjectId, projectName, aspectRatio, clips, markers, mediaCards, coverDataUrl]);
 
   useEffect(() => {
     void refreshStorageStats();
@@ -6158,6 +6163,7 @@ export default function App() {
       return;
     }
     if (isMobile) {
+      const wasEmpty = clipsRef.current.length === 0;
       commitClips((prev) => {
         const newVideos = newTimelineClips.filter((c) => c.trackIndex === 0);
         const newOthers = newTimelineClips.filter((c) => c.trackIndex !== 0);
@@ -6188,7 +6194,7 @@ export default function App() {
         return snapEnabled ? packTrackClipsContiguously(merged, 0) : merged;
       });
       ensureTracksForClips(newTimelineClips);
-      if (newTimelineClips[0] && clipsRef.current.length === 0) {
+      if (newTimelineClips[0] && wasEmpty) {
         setSelectedClipId(null);
         setPlayheadSec(newTimelineClips[0].startTime);
       }
@@ -7052,7 +7058,7 @@ export default function App() {
         language: effectiveSourceLang,
         isMobile,
         engineMode: effectiveEngineMode,
-        whisperModelSize: 'auto',
+        whisperModelSize: effectiveEngineMode === 'local' ? whisperModelSize : 'auto',
         bilingual: effectiveBilingual,
         translateToLang: effectiveBilingual ? targetBilingualCode : undefined,
         signal: captionCtrl.signal,
@@ -7117,7 +7123,8 @@ export default function App() {
         })
         .filter((e) => normalizeSubForHygiene(e.cleanedText).length > 0);
 
-      // Final defensive hygiene pass: collapse consecutive identical normalized subtitles within 1.5s
+      // Final defensive hygiene pass: collapse consecutive identical normalized subtitles within 0.5s
+      // (avoid stretching a repeated caption over a silent pause)
       const cleanedEntries: typeof rawCleanedEntries = [];
       for (const entry of rawCleanedEntries) {
         const prev = cleanedEntries[cleanedEntries.length - 1];
@@ -7125,7 +7132,7 @@ export default function App() {
           const prevEnd = prev.seg.startTime + prev.seg.duration;
           const gap = entry.seg.startTime - prevEnd;
           if (
-            gap <= 1.5 &&
+            gap <= 0.5 &&
             normalizeSubForHygiene(prev.cleanedText) === normalizeSubForHygiene(entry.cleanedText)
           ) {
             const mergedEnd = Math.max(prevEnd, entry.seg.startTime + entry.seg.duration);
@@ -7258,7 +7265,7 @@ export default function App() {
               : cleanedText;
           if (
             lastTrack6Clip &&
-            clampedStart - (lastTrack6Clip.startTime + lastTrack6Clip.duration) <= 1.5 &&
+            clampedStart - (lastTrack6Clip.startTime + lastTrack6Clip.duration) <= 0.35 &&
             normalizeSubForHygiene(lastTrack6Clip.subtitleText || '') ===
               normalizeSubForHygiene(translated)
           ) {
@@ -8037,14 +8044,14 @@ export default function App() {
           const clamped = Math.max(-c.startTime, minLeftDelta, Math.min(maxDelta, deltaSec));
           return {
             ...c,
-            startTime: Number((c.startTime + clamped).toFixed(2)),
-            sourceIn: Number(Math.max(0, (c.sourceIn || 0) + clamped * speed).toFixed(2)),
-            duration: Number((c.duration - clamped).toFixed(2)),
+            startTime: Number((c.startTime + clamped).toFixed(3)),
+            sourceIn: Number(Math.max(0, (c.sourceIn || 0) + clamped * speed).toFixed(3)),
+            duration: Number((c.duration - clamped).toFixed(3)),
           };
         } else {
-          const desiredDur = Number((c.duration + deltaSec).toFixed(2));
+          const desiredDur = Number((c.duration + deltaSec).toFixed(3));
           const newDur = Math.max(0.4, Math.min(maxTimelineDur, desiredDur));
-          return { ...c, duration: newDur };
+          return { ...c, duration: Number(newDur.toFixed(3)) };
         }
       }),
       `clip:${clipId}:resize:${edge}`
@@ -9687,6 +9694,9 @@ export default function App() {
     });
   };
 
+  const pushResourceIdsToTimelineRef = useRef(handlePushResourceIdsToTimeline);
+  pushResourceIdsToTimelineRef.current = handlePushResourceIdsToTimeline;
+
   // Global mousemove / mouseup / dragend listeners for Zone 1 Marquee Selection & Batch Timeline Drop
   useEffect(() => {
     const onWindowMouseMove = (e: MouseEvent) => {
@@ -9808,9 +9818,9 @@ export default function App() {
                 }
               });
 
-              const xInTrack = e.clientX - tlRect.left + timelineScrollEl.scrollLeft - 136;
+              const xInTrack = e.clientX - tlRect.left + timelineScrollEl.scrollLeft - 204;
               const dropTimeSec = Math.max(0, Number((xInTrack / pixelsPerSecond).toFixed(2)));
-              handlePushResourceIdsToTimeline(idsToDrop, targetTrackIdx, dropTimeSec);
+              pushResourceIdsToTimelineRef.current(idsToDrop, targetTrackIdx, dropTimeSec);
             }
           }
         }
@@ -9854,6 +9864,7 @@ export default function App() {
         isAuthenticated={Boolean(currentAuthUser)}
         onRequireAuth={() => openAuthView('login')}
         projectKey={activeProjectId || projectName || 'blank'}
+        userScopeKey={currentAuthUser?.id || 'guest'}
         sessionEpoch={authFormEpoch}
         onRemoveSilence={handleRemoveDeadAirSilence}
         onGenerateContactSheet={handleGenerateAiContactSheet}
@@ -10155,12 +10166,17 @@ export default function App() {
           }}
           onUndo={handleUndo}
           onToggleTheme={() => setThemeMode((t) => (t === 'dark' ? 'light' : 'dark'))}
-          onToggleAiDirector={() => setIsAiDirectorOpen((v) => !v)}
+          onToggleAiDirector={() => {
+            setLegalPage(null);
+            setIsAiDirectorOpen((v) => !v);
+          }}
           onOpenMatrixBatch={() => {
+            setLegalPage(null);
             setActiveView('workstation');
             setIsMatrixModalOpen(true);
           }}
           onOpenProjectDetails={() => {
+            setLegalPage(null);
             setActiveView('workstation');
             setInspectorMode('project_details');
           }}
@@ -11159,14 +11175,15 @@ export default function App() {
             } catch {
               // Keep raw clip list if blob restore fails
             }
+            if (activeProjectIdRef.current !== sub.id) return;
             const integrity = repairOverlappingTrackClips(restored);
+            const restoredCards = await buildRestoredMediaCards(integrity.clips, savedMetaCards);
+            if (activeProjectIdRef.current !== sub.id) return;
+            clipsRef.current = integrity.clips;
             setClips(integrity.clips);
             setTimelineTracks(DEFAULT_TIMELINE_TRACKS);
             ensureTracksForClips(integrity.clips);
-            const restoredCards = await buildRestoredMediaCards(integrity.clips, savedMetaCards);
-            if (activeProjectIdRef.current === sub.id) {
-              setMediaCards(restoredCards);
-            }
+            setMediaCards(restoredCards);
             setMarkers(Array.isArray(subMeta?.markers) ? subMeta.markers : []);
             const missingMedia = fastResolved ? inspectMissingProjectMedia(integrity.clips) : [];
             setMissingMediaClips(missingMedia);
@@ -11450,7 +11467,6 @@ export default function App() {
                 setInspectorMode('clip');
                 setInspectorTab('video');
                 setVideoSubTab('cutout');
-                if (isMobile) setRequestedMobileDrawer('overlay');
                 showToast(
                   language === 'en'
                     ? 'Enabled AI Auto Cutout on active video clip!'
@@ -11460,7 +11476,6 @@ export default function App() {
                 setTopLeftCategory('media');
                 setInspectorTab('video');
                 setVideoSubTab('cutout');
-                if (isMobile) setRequestedMobileDrawer('overlay');
                 mediaInputRef.current?.click();
                 showToast(
                   language === 'en'
@@ -12050,14 +12065,41 @@ export default function App() {
             const targetId = targetClipId || selectedClipId || (currentClip && currentClip.id) || (clips[0] && clips[0].id);
             if (!targetId) return;
             const commitKey = `clip:${targetId}:${String(key)}`;
+            const keyframeableMobileProps = new Set<KeyframeableClipProperty>([
+              'scale',
+              'posX',
+              'posY',
+              'rotation',
+              'opacity',
+              'volume',
+            ]);
             commitClips((prev) => {
               const updated = prev.map((c) => {
                 if (c.id !== targetId) return c;
+                let nextClip: TimelineClip;
                 if (key === 'loudnessNormalize' || key === 'normalizeLoudness') {
                   const nextNorm = Boolean(value);
-                  return { ...c, loudnessNormalize: nextNorm, normalizeLoudness: nextNorm };
+                  nextClip = { ...c, loudnessNormalize: nextNorm, normalizeLoudness: nextNorm };
+                } else if (key === 'scale') {
+                  const newScale = Number(value);
+                  nextClip = {
+                    ...c,
+                    scale: newScale,
+                    ...(c.uniformScale !== false ? { scaleX: newScale, scaleY: newScale } : {}),
+                    cropRatio: Number((newScale / 100).toFixed(2)),
+                  };
+                } else {
+                  nextClip = { ...c, [key]: value };
                 }
-                return { ...c, [key]: value };
+                if (keyframeableMobileProps.has(key as KeyframeableClipProperty) && nextClip.keyframes?.length) {
+                  nextClip = upsertKeyframePropertyAtTime(
+                    nextClip,
+                    key as KeyframeableClipProperty,
+                    Number(value),
+                    playheadSec
+                  );
+                }
+                return nextClip;
               });
               const target = updated.find((c) => c.id === targetId);
               if (target && target.trackIndex === 0 && key === 'duration') {
@@ -12382,14 +12424,20 @@ export default function App() {
                           ...c,
                           posX,
                           posY,
-                          ...(scale !== undefined ? { scale } : {}),
+                          ...(scale !== undefined
+                            ? {
+                                scale,
+                                ...(c.uniformScale !== false ? { scaleX: scale, scaleY: scale } : {}),
+                                cropRatio: Number((scale / 100).toFixed(2)),
+                              }
+                            : {}),
                           ...(rotation !== undefined ? { rotation } : {}),
                           ...(flipH !== undefined ? { flipH } : {}),
                           ...(flipV !== undefined ? { flipV } : {}),
                         }
                       : c
                   )
-                );
+                , `canvas-drag:${targetId}`);
               }}
               onUpdateSpecificClipTransform={(clipId, posX, posY, scale, rotation) => {
                 commitClips((prev) =>
@@ -12402,8 +12450,7 @@ export default function App() {
                           ...(scale !== undefined
                             ? {
                                 scale,
-                                scaleX: scale,
-                                scaleY: scale,
+                                ...(c.uniformScale !== false ? { scaleX: scale, scaleY: scale } : {}),
                                 cropRatio: Number((scale / 100).toFixed(2)),
                               }
                             : {}),
@@ -12411,7 +12458,7 @@ export default function App() {
                         }
                       : c
                   )
-                );
+                , `canvas-drag:${clipId}`);
               }}
               onUpdateClipText={(clipId, newText, newSubText) => {
                 commitClips(
@@ -12781,7 +12828,7 @@ export default function App() {
                           ]
                         : topLeftCategory === 'effects'
                         ? [
-                            { id: 'featured', label: `⭐ Tinh túy (${FEATURED_VISUAL_EFFECT_IDS.length})` },
+                            { id: 'featured', label: `⭐ Nổi bật (${FEATURED_VISUAL_EFFECT_IDS.length})` },
                             { id: 'all', label: `Tất cả (${VISUAL_EFFECT_CATALOG_ITEMS.length})` },
                             { id: 'gpu', label: 'GPU: Biến dạng & Nghệ thuật' },
                             { id: 'camera', label: 'Máy quay & Zoom' },
@@ -12797,7 +12844,7 @@ export default function App() {
                           }))
                         : topLeftCategory === 'transitions'
                         ? [
-                            { id: 'featured', label: `⭐ Tinh túy (${FEATURED_TRANSITION_IDS.length})` },
+                            { id: 'featured', label: `⭐ Nổi bật (${FEATURED_TRANSITION_IDS.length})` },
                             { id: 'all', label: `Tất cả (${TRANSITION_CATALOG_ITEMS.length})` },
                             { id: 'basic', label: 'Cơ bản & Mờ dần' },
                             { id: 'camera', label: 'Máy ảnh & Zoom' },
@@ -13095,12 +13142,24 @@ export default function App() {
                                   type="button"
                                   onClick={async (e) => {
                                     e.stopPropagation();
+                                    const reqId = ++subLoadRequestIdRef.current;
                                     const cloned = sub.clips.map((c) => ({ ...c }));
                                     const hydrated = await restoreProjectMediaBlobs(cloned, sub.id).catch(() => cloned);
+                                    if (subLoadRequestIdRef.current !== reqId) return;
                                     const repaired = repairOverlappingTrackClips(hydrated);
+                                    const restoredCards = await buildRestoredMediaCards(
+                                      repaired.clips,
+                                      Array.isArray(sub.metadata?.mediaCards)
+                                        ? (sub.metadata!.mediaCards as MediaCardItem[])
+                                        : []
+                                    );
+                                    if (subLoadRequestIdRef.current !== reqId) return;
                                     resetAiDirectorSession();
                                     ensureTracksForClips(repaired.clips);
-                                    commitClips(repaired.clips);
+                                    clipsRef.current = repaired.clips;
+                                    setClips(repaired.clips);
+                                    setHistoryPast([]);
+                                    setHistoryFuture([]);
                                     setActiveProjectId(sub.id);
                                     setProjectName(sub.name);
                                     if (sub.aspectRatio) {
@@ -13109,12 +13168,6 @@ export default function App() {
                                     if (sub.thumbnailUrl) {
                                       setCoverDataUrl(sub.thumbnailUrl);
                                     }
-                                    const restoredCards = await buildRestoredMediaCards(
-                                      repaired.clips,
-                                      Array.isArray(sub.metadata?.mediaCards)
-                                        ? (sub.metadata!.mediaCards as MediaCardItem[])
-                                        : []
-                                    );
                                     if (restoredCards.length > 0) setMediaCards(restoredCards);
                                     if (Array.isArray(sub.metadata?.markers)) {
                                       setMarkers(sub.metadata!.markers);
@@ -15666,7 +15719,7 @@ export default function App() {
                       <div className="flex items-center justify-between gap-2">
                         <span className="font-semibold text-white">
                           {subCategoryFilter === 'featured'
-                            ? `⭐ Hiệu ứng Tinh túy (${FEATURED_VISUAL_EFFECT_IDS.length})`
+                            ? `⭐ Hiệu ứng Nổi bật (${FEATURED_VISUAL_EFFECT_IDS.length})`
                             : subCategoryFilter === 'gpu'
                             ? 'Hiệu ứng GPU: Biến Dạng, Hội Họa & Ánh Sáng'
                             : subCategoryFilter === 'camera'
@@ -15890,7 +15943,7 @@ export default function App() {
                       <div className="flex items-center justify-between gap-2">
                         <span className="font-semibold text-white">
                           {subCategoryFilter === 'featured'
-                            ? `⭐ Chuyển tiếp Tinh túy Điện ảnh (${filteredTransitions.length})`
+                            ? `⭐ Chuyển tiếp Nổi bật (${filteredTransitions.length})`
                             : subCategoryFilter === 'basic'
                             ? `Chuyển tiếp Cơ bản & Hòa tan (${filteredTransitions.length})`
                             : subCategoryFilter === 'camera'
@@ -16144,7 +16197,7 @@ export default function App() {
                               {(currentClip.transitionDuration ?? 0.6).toFixed(1)}s
                             </span>
                           </div>
-                          {(currentClip.transitionType || 'none') !== 'none' && (
+                          {supportsCustomGlTransitionParams(currentClip.transitionType) && (
                             <>
                               <div className="flex items-center justify-between gap-2">
                                 <span className="text-[#A1A1AA]">Độ mềm cạnh:</span>
@@ -16293,8 +16346,30 @@ export default function App() {
                             );
                             if (captionEngineMode === 'local') {
                               return (
-                                <div className="text-[10px] text-[#00CAE0] leading-snug">
-                                  Whisper Offline — không cần API Key.
+                                <div className="space-y-1.5">
+                                  <div className="text-[10px] text-[#00CAE0] leading-snug">
+                                    Whisper Offline — không cần API Key.
+                                  </div>
+                                  {!isMobile && (
+                                    <div className="flex items-center justify-between gap-2 text-[10px]">
+                                      <span className="text-[#A1A1AA]">Mô hình máy tính:</span>
+                                      <select
+                                        aria-label="Mô hình Whisper Offline"
+                                        value={whisperModelSize}
+                                        onChange={(e) =>
+                                          setWhisperModelSize(
+                                            e.target.value as 'auto' | 'tiny' | 'base' | 'small'
+                                          )
+                                        }
+                                        className="px-1.5 py-0.5 bg-[#1B1C24] border border-[#32323C] rounded text-white text-[10px] outline-none"
+                                      >
+                                        <option value="auto">Tự động (Nhanh)</option>
+                                        <option value="base">Base (Cân bằng — khuyên dùng)</option>
+                                        <option value="small">Small (Chuẩn nhất — chậm hơn)</option>
+                                        <option value="tiny">Tiny (Siêu nhẹ)</option>
+                                      </select>
+                                    </div>
+                                  )}
                                 </div>
                               );
                             }
@@ -18648,9 +18723,20 @@ export default function App() {
                         <button
                           type="button"
                           onClick={() => {
+                            const updatedCount = clipsRef.current.filter(
+                              (c) => Boolean(c.subtitleText) && !c.stickerEmoji && !c.locked
+                            ).length;
+                            if (updatedCount === 0) {
+                              showToast(
+                                language === 'en'
+                                  ? 'No unlocked caption clips found.'
+                                  : 'Không có phụ đề nào đang mở khóa để áp dụng.'
+                              );
+                              return;
+                            }
                             commitClips((prev) =>
                               prev.map((c) =>
-                                c.trackIndex === 2 || Boolean(c.subtitleText)
+                                Boolean(c.subtitleText) && !c.stickerEmoji && !c.locked
                                   ? {
                                       ...c,
                                       fontFamily: currentClip.fontFamily,
@@ -18678,6 +18764,11 @@ export default function App() {
                                     }
                                   : c
                               )
+                            );
+                            showToast(
+                              language === 'en'
+                                ? `Applied style to ${updatedCount} caption(s).`
+                                : `Đã áp dụng kiểu chữ cho ${updatedCount} phụ đề!`
                             );
                           }}
                           className="w-full py-1.5 px-2 bg-[#00CAE0]/15 hover:bg-[#00CAE0] hover:text-black text-[#00CAE0] border border-[#00CAE0]/40 font-semibold rounded transition-colors cursor-pointer"
@@ -22230,7 +22321,7 @@ export default function App() {
                   target.mediaKind === 'video' ||
                   (target.trackIndex === 0 && !target.subtitleText && !target.stickerEmoji && target.mediaKind !== 'image');
 
-                if (isVideoClip && maxSource && target.sourceIn + nextDuration * (target.speed || 1) > maxSource + 0.05) {
+                if (isVideoClip && maxSource && (target.sourceIn || 0) + nextDuration * (target.speed || 1) > maxSource + 0.05) {
                   // Extending past source EOF: stretch speed cleanly (with smoothSlowMo) instead of freezing past EOF
                   const currentPlayedSpan = target.duration * (target.speed || 1);
                   const newSpeed = Math.max(0.25, Number((currentPlayedSpan / nextDuration).toFixed(2)));
@@ -22257,33 +22348,32 @@ export default function App() {
                 );
               }}
               onSyncVideoAudio={(clipId) => {
-                const target = clips.find((c) => c.id === clipId);
+                const currentClips = clipsRef.current;
+                const target = currentClips.find((c) => c.id === clipId);
                 if (!target) return;
-                let synced = false;
-                commitClips((prev) => {
-                  const audioTrackClips = prev.filter((c) => isAudioTimelineTrackIndex(c.trackIndex));
-                  const linked = audioTrackClips.find((c) => c.linkedClipId === target.id);
-                  const overlapping =
-                    linked ||
-                    audioTrackClips.find(
-                      (c) =>
-                        c.startTime < target.startTime + target.duration &&
-                        c.startTime + c.duration > target.startTime
-                    );
-                  const matchId = overlapping?.id;
-                  if (!matchId) return prev;
-                  synced = true;
-                  return prev.map((c) =>
-                    c.id === matchId ? { ...c, startTime: target.startTime } : c
+                const audioTrackClips = currentClips.filter((c) => isAudioTimelineTrackIndex(c.trackIndex));
+                const linked = audioTrackClips.find((c) => c.linkedClipId === target.id);
+                const overlapping =
+                  linked ||
+                  audioTrackClips.find(
+                    (c) =>
+                      c.startTime < target.startTime + target.duration &&
+                      c.startTime + c.duration > target.startTime
                   );
-                });
-                if (!synced) {
+                const matchId = overlapping?.id;
+                if (!matchId) {
                   showToast(
                     language === 'en'
                       ? 'No linked or overlapping audio clip found to align.'
                       : 'Không tìm thấy clip âm thanh liên kết hoặc giao nhau để đồng bộ.'
                   );
+                  return;
                 }
+                commitClips((prev) =>
+                  prev.map((c) =>
+                    c.id === matchId ? { ...c, startTime: target.startTime } : c
+                  )
+                );
               }}
               onExportSelectedClip={(clipId) => {
                 setSelectedClipId(clipId);

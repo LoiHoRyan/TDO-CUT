@@ -71,6 +71,7 @@ function stableFieldEqual(a: unknown, b: unknown): boolean {
   if (a === b) return true;
   if (a === undefined && b === undefined) return true;
   if (typeof a === 'number' && typeof b === 'number') {
+    if (Number.isNaN(a) && Number.isNaN(b)) return true;
     return Math.abs(a - b) < 1e-4;
   }
   if (typeof a === 'object' || typeof b === 'object') {

@@ -179,7 +179,10 @@ namespace detail {
         std::isfinite(params.stiffness) ? params.stiffness : 180.0, 1.0, 5000.0);
     const double damping = std::clamp(
         std::isfinite(params.damping) ? params.damping : 18.0, 0.1, 1000.0);
-    const double v0 = std::isfinite(params.initial_velocity) ? params.initial_velocity : 0.0;
+    const double v0 = std::clamp(
+        std::isfinite(params.initial_velocity) ? params.initial_velocity : 0.0,
+        -1.0e6,
+        1.0e6);
 
     const double w0 = std::sqrt(stiffness / mass);
     const double zeta = damping / (2.0 * std::sqrt(stiffness * mass));
@@ -375,6 +378,9 @@ public:
         double time,
         double min_val,
         double max_val) const noexcept {
+        if (!std::isfinite(min_val) || !std::isfinite(max_val)) {
+            return evaluate(time);
+        }
         const double lo = std::min(min_val, max_val);
         const double hi = std::max(min_val, max_val);
         return std::clamp(evaluate(time), lo, hi);

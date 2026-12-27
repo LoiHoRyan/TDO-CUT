@@ -380,6 +380,8 @@ export async function readJsonBody<T = any>(
       if (total > maxBytes) {
         settled = true;
         chunks.length = 0;
+        req.removeAllListeners('data');
+        req.resume();
         const err = new PayloadTooLargeError(maxBytes);
         if (res && !res.writableEnded) {
           sendJson(res, 413, { ok: false, error: err.message });
@@ -407,10 +409,11 @@ export async function readJsonBody<T = any>(
         resolve(null);
       }
     });
-    req.on('error', () => {
+    req.on('error', (err) => {
       if (settled) return;
       settled = true;
-      resolve(null);
+      chunks.length = 0;
+      reject(err instanceof Error ? err : new Error('Request stream read error'));
     });
   });
 }

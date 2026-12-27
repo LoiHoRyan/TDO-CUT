@@ -618,11 +618,14 @@ async function fetchApiWithTimeout(
     const isMissingApiEndpoint =
       (res.status === 404 && !ct.includes('application/json')) ||
       res.status === 405 ||
-      res.status === 501 ||
-      !ct.includes('application/json');
+      res.status === 501;
     if (isMissingApiEndpoint) {
       postgresApiUnavailable = true;
       postgresUnavailableAtMs = Date.now();
+      return null;
+    }
+    if (!ct.includes('application/json')) {
+      // Transient HTML 5xx/413 from Vercel: fail this call without poisoning unrelated endpoints for 20s
       return null;
     }
     postgresApiUnavailable = false;
@@ -2538,7 +2541,7 @@ export async function relinkProjectMediaFiles(
 export async function saveProject(
   project: StoredProject,
   options?: { manualSync?: boolean }
-): Promise<void> {
+): Promise<{ cloudSynced: boolean; error?: string }> {
   project.updatedAt = new Date().toISOString();
   const wsId = getWorkspaceSyncId();
   const persistedClips = await persistProjectMediaBlobs(project.clips);
@@ -2583,7 +2586,10 @@ export async function saveProject(
 
   // 2. Guest accounts and Desktop local-first mode save locally until the user manually triggers Cloud sync
   if (!activeAuthUserId || (isDesktopManualCloudOnlyMode() && !options?.manualSync)) {
-    return;
+    return {
+      cloudSynced: false,
+      error: !activeAuthUserId ? 'Sign in required for Cloud sync.' : undefined,
+    };
   }
 
   // 3. Persist to PostgreSQL Database (safely compacted below Vercel 4.5 MB limit)
@@ -2606,9 +2612,21 @@ export async function saveProject(
       }
       await markProjectKnownOnCloud(projectToSave.id);
       void uploadProjectAssetsToCloud(projectToSave.id, persistedClips).catch(() => undefined);
+      return { cloudSynced: true };
     }
+    const errJson = saveRes ? await saveRes.json().catch(() => null) : null;
+    return {
+      cloudSynced: false,
+      error:
+        (typeof errJson?.error === 'string' && errJson.error.trim()) ||
+        (saveRes ? `HTTP ${saveRes.status}` : 'Cloud database unreachable.'),
+    };
   } catch (err) {
     console.warn('[PostgreSQL Save Warning]: Could not persist to PostgreSQL directly:', err);
+    return {
+      cloudSynced: false,
+      error: err instanceof Error ? err.message : 'Network error during Cloud sync.',
+    };
   }
 }
 
@@ -2771,6 +2789,7 @@ export async function duplicateProject(
         if (json.ok && json.data) {
           const duplicated: StoredProject = json.data;
           await saveToIndexedDb(duplicated);
+          await markProjectKnownOnCloud(duplicated.id);
           return duplicated;
         }
       }
@@ -2945,6 +2964,7 @@ export interface AdminSystemStatus {
 
 export interface FullAdminDashboardResponse {
   ok: boolean;
+  status?: number;
   error?: string;
   access?: AdminAccessInfo;
   primaryOwnerEmail?: string;
@@ -3019,6 +3039,15 @@ export function writeCachedAdminDashboard(
   }
 }
 
+export function clearCachedAdminDashboard(userId?: string | null): void {
+  if (!userId || typeof window === 'undefined' || !window.sessionStorage) return;
+  try {
+    window.sessionStorage.removeItem(`${ADMIN_DASH_CACHE_PREFIX}${userId}`);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
 export async function getFullAdminDashboard(): Promise<FullAdminDashboardResponse> {
   const res = await fetchApiWithTimeout('/api/admin/overview', {}, 14000, true);
   if (!res) {
@@ -3026,7 +3055,7 @@ export async function getFullAdminDashboard(): Promise<FullAdminDashboardRespons
   }
   const json = await res.json().catch(() => null);
   if (!res.ok || !json?.ok) {
-    return { ok: false, error: json?.error || `HTTP ${res.status}` };
+    return { ok: false, status: res.status, error: json?.error || `HTTP ${res.status}` };
   }
   return json as FullAdminDashboardResponse;
 }

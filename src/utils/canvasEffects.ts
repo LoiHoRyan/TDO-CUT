@@ -1029,8 +1029,13 @@ export function renderVisualEffectOverlay(
 ): void {
   if (!rawVisualEffect || rawVisualEffect === 'none') return;
   if (canRenderGlEffect(rawVisualEffect)) {
-    renderGlEffect(ctx, sourceCanvas, rawVisualEffect, { timeSec: playheadSec, intensity, w, h });
-    return;
+    const renderedGl = renderGlEffect(ctx, sourceCanvas, rawVisualEffect, {
+      timeSec: playheadSec,
+      intensity,
+      w,
+      h,
+    });
+    if (renderedGl) return;
   }
   const effectiveVisualEffect = resolveVisualEffectRuntimeFamily(rawVisualEffect);
   if (!effectiveVisualEffect || effectiveVisualEffect === 'none') return;

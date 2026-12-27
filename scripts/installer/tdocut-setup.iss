@@ -278,7 +278,7 @@ begin
   Result := False;
   try
     while not Result do begin
-      if ShowProgressPage and (not IsInternetConnected()) then begin
+      while ShowProgressPage and (not IsInternetConnected()) do begin
         HasAttemptFailed := True;
         ShowOfflinePausedState;
         if not WaitForOnlineOrCancel(3000, True) then begin

@@ -222,7 +222,10 @@ def parse_srt(
 
         timing_line = lines[timing_idx]
         start_raw, rest = timing_line.split("-->", 1)
-        end_raw = rest.strip().split()[0]
+        end_parts = rest.strip().split()
+        if not end_parts:
+            raise SubtitleAlignmentError(f"Subtitle cue missing end timestamp: {timing_line!r}")
+        end_raw = end_parts[0]
         start = parse_timestamp(start_raw)
         end = parse_timestamp(end_raw)
         if end < start:
@@ -279,7 +282,10 @@ def parse_vtt(
 
         timing_line = lines[timing_idx]
         start_raw, rest = timing_line.split("-->", 1)
-        end_raw = rest.strip().split()[0]
+        end_parts = rest.strip().split()
+        if not end_parts:
+            raise SubtitleAlignmentError(f"Subtitle cue missing end timestamp: {timing_line!r}")
+        end_raw = end_parts[0]
         start = parse_timestamp(start_raw)
         end = parse_timestamp(end_raw)
         if end < start:
@@ -385,7 +391,9 @@ def correct_timecode_drift(
                     if max_end >= start + min_duration:
                         end = max_end
                     elif next_start > start:
-                        end = max(start + 0.05, max_end)
+                        end = min(end, max(start + 0.001, max_end))
+                    else:
+                        end = max(start + 0.001, start)
             resolved.append(replace(cue, start=round(start, 3), end=round(end, 3)))
         return resolved
 

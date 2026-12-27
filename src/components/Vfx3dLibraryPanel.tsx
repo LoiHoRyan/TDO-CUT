@@ -67,6 +67,7 @@ const LiveVfx3dMiniStage: React.FC<{ item: Vfx3dCatalogItem }> = ({ item }) => {
     let rafId = 0;
     let markedLive = false;
     const startedAt = performance.now();
+    let markedFailed = false;
     const tick = (now: number) => {
       const elapsedSec = ((now - startedAt) / 1000) % 4.5;
       ctx.clearRect(0, 0, cvs.width, cvs.height);
@@ -82,8 +83,10 @@ const LiveVfx3dMiniStage: React.FC<{ item: Vfx3dCatalogItem }> = ({ item }) => {
       if (drew && !markedLive) {
         markedLive = true;
         setHasLiveFrame(true);
-      } else if (!drew && now - startedAt > 3000) {
+      } else if (!drew && !markedLive && !markedFailed && now - startedAt > 3000) {
+        markedFailed = true;
         setRenderFailed(true);
+        return;
       }
       rafId = window.requestAnimationFrame(tick);
     };
@@ -228,7 +231,7 @@ export const Vfx3dLibraryPanel: React.FC<Vfx3dLibraryPanelProps> = ({
           >
             <option value="all">{language === 'en' ? 'All GPU' : 'Mọi GPU'}</option>
             <option value="low">{language === 'en' ? 'Light (58)' : 'Nhẹ (58)'}</option>
-            <option value="medium">{language === 'en' ? 'Medium (39)' : 'Vừa (39)'}</option>
+            <option value="medium">{language === 'en' ? 'Medium (40)' : 'Vừa (40)'}</option>
             <option value="high">{language === 'en' ? 'Heavy (2)' : 'Nặng (2)'}</option>
           </select>
         </div>
@@ -262,7 +265,15 @@ export const Vfx3dLibraryPanel: React.FC<Vfx3dLibraryPanelProps> = ({
                   style={{ backgroundColor: previewItem.loadBadgeColor }}
                   className="px-1.5 py-0.5 rounded text-[8.5px] font-bold text-white shrink-0"
                 >
-                  {previewItem.loadLabelVi}
+                  {language === 'en'
+                    ? previewItem.loadLevel === 'low'
+                      ? 'Light'
+                      : previewItem.loadLevel === 'high'
+                      ? 'Heavy'
+                      : previewItem.loadLevel === 'medium'
+                      ? 'Medium'
+                      : 'Standard'
+                    : previewItem.loadLabelVi}
                 </span>
               </div>
               <div className={`text-[10px] truncate ${isLight ? 'text-[#475569]' : 'text-[#9CA3AF]'}`}>
@@ -469,7 +480,7 @@ export const Vfx3dInspectorSection: React.FC<Vfx3dInspectorSectionProps> = ({
         <button
           type="button"
           onClick={() => onUpdateConfig(createDefaultVfx3dConfig(cfg.effectId))}
-          title="Khôi phục thông số gốc"
+          title={language === 'en' ? 'Reset defaults' : 'Khôi phục thông số gốc'}
           className={`flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] border cursor-pointer shrink-0 ${
             isLight
               ? 'bg-white border-[#CBD5E1] text-[#334155] hover:bg-[#F1F5F9]'
@@ -477,7 +488,7 @@ export const Vfx3dInspectorSection: React.FC<Vfx3dInspectorSectionProps> = ({
           }`}
         >
           <RotateCcw className="w-2.5 h-2.5" />
-          <span>Mặc định</span>
+          <span>{language === 'en' ? 'Reset' : 'Mặc định'}</span>
         </button>
       </div>
 
@@ -510,9 +521,15 @@ export const Vfx3dInspectorSection: React.FC<Vfx3dInspectorSectionProps> = ({
               isLight ? 'text-[#0F172A]' : 'text-white'
             }`}
           >
-            <option value="screen" className="bg-[#18181C] text-white">Screen (Sáng)</option>
-            <option value="lighter" className="bg-[#18181C] text-white">Add (Rực)</option>
-            <option value="normal" className="bg-[#18181C] text-white">Normal (Gốc)</option>
+            <option value="screen" className="bg-[#18181C] text-white">
+              {language === 'en' ? 'Screen' : 'Screen (Sáng)'}
+            </option>
+            <option value="lighter" className="bg-[#18181C] text-white">
+              {language === 'en' ? 'Add' : 'Add (Rực)'}
+            </option>
+            <option value="normal" className="bg-[#18181C] text-white">
+              {language === 'en' ? 'Normal' : 'Normal (Gốc)'}
+            </option>
           </select>
         </label>
       </div>
@@ -576,7 +593,9 @@ export const Vfx3dInspectorSection: React.FC<Vfx3dInspectorSectionProps> = ({
         <div className="grid grid-cols-2 gap-2">
           <div>
             <div className="flex justify-between mb-0.5">
-              <span className={isLight ? 'text-[#475569]' : 'text-[#A1A1AA]'}>Góc nhìn</span>
+              <span className={isLight ? 'text-[#475569]' : 'text-[#A1A1AA]'}>
+                {language === 'en' ? 'Pitch' : 'Góc nhìn'}
+              </span>
               <span className="font-mono text-[#00CAE0]">{Math.round(cfg.cameraAngleDeg ?? 18)}°</span>
             </div>
             <input
@@ -591,7 +610,9 @@ export const Vfx3dInspectorSection: React.FC<Vfx3dInspectorSectionProps> = ({
           </div>
           <div>
             <div className="flex justify-between mb-0.5">
-              <span className={isLight ? 'text-[#475569]' : 'text-[#A1A1AA]'}>Khoảng cách</span>
+              <span className={isLight ? 'text-[#475569]' : 'text-[#A1A1AA]'}>
+                {language === 'en' ? 'Distance' : 'Khoảng cách'}
+              </span>
               <span className="font-mono text-[#00CAE0]">{Math.round(cfg.cameraDistance ?? 10)}</span>
             </div>
             <input

@@ -18,15 +18,18 @@ export function revokeDetachedBlobUrls(
   for (const u of retainedUrls) {
     if (u && u.startsWith('blob:')) keepSet.add(u);
   }
+  const processed = new Set<string>();
   let revokedCount = 0;
   for (const candidate of candidateUrls) {
-    if (!candidate || !candidate.startsWith('blob:') || keepSet.has(candidate)) continue;
+    if (!candidate || !candidate.startsWith('blob:') || keepSet.has(candidate) || processed.has(candidate)) continue;
+    processed.add(candidate);
     try {
       URL.revokeObjectURL(candidate);
-      managedObjectUrls.delete(candidate);
       revokedCount++;
     } catch {
       // Ignore revoke errors
+    } finally {
+      managedObjectUrls.delete(candidate);
     }
   }
   return revokedCount;

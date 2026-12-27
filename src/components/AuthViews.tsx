@@ -544,8 +544,21 @@ export const AuthScreenModal: React.FC<AuthScreenModalProps> = ({
   }, [isOpen, user?.id]);
 
   useEffect(() => {
+    if (!isOpen && closeTimeoutRef.current !== null) {
+      window.clearTimeout(closeTimeoutRef.current);
+      closeTimeoutRef.current = null;
+    }
+  }, [isOpen]);
+
+  const isEnRef = useRef(isEn);
+  isEnRef.current = isEn;
+  useEffect(() => {
     setErrorMsg(urlError ? formatAuthErrorMessage({ code: urlError, message: urlError }, isEn) : null);
+  }, [urlError, isEn]);
+
+  useEffect(() => {
     setShowPasswordRecoveryHint(false);
+    if (!urlError) setErrorMsg(null);
     if (view !== 'verify-otp') {
       setSuccessMsg(null);
     }
@@ -565,7 +578,7 @@ export const AuthScreenModal: React.FC<AuthScreenModalProps> = ({
       setOtpCode('');
       setForgotOtpSent(false);
     }
-  }, [view, urlError, isEn, initialOtpEmail, initialOtpCode, initialOtpType]);
+  }, [view, urlError, initialOtpEmail, initialOtpCode, initialOtpType]);
 
   // Auto-verify 6-digit OTP when arriving from Gmail "Xác thực ngay" (/verify-otp?email=...&otp=...)
   useEffect(() => {
@@ -579,6 +592,7 @@ export const AuthScreenModal: React.FC<AuthScreenModalProps> = ({
     if (autoVerifiedLinkRef.current === sig) return;
     autoVerifiedLinkRef.current = sig;
 
+    let active = true;
     setOtpEmail(cleanEmail);
     setOtpCode(cleanOtp);
     setBusy(true);
@@ -586,13 +600,15 @@ export const AuthScreenModal: React.FC<AuthScreenModalProps> = ({
     authClient.emailOtp
       .verifyEmail({ email: cleanEmail, otp: cleanOtp })
       .then(async ({ error }) => {
+        if (!active) return;
         if (error) {
-          setErrorMsg(formatAuthErrorMessage(error, isEn));
+          setErrorMsg(formatAuthErrorMessage(error, isEnRef.current));
           return;
         }
-        await onAuthSuccess(isEn ? 'Email verified successfully!' : 'Xác thực email thành công!');
+        await onAuthSuccess(isEnRef.current ? 'Email verified successfully!' : 'Xác thực email thành công!');
+        if (!active) return;
         setSuccessMsg(
-          isEn
+          isEnRef.current
             ? 'Email verified! Entering TDOCUT Studio...'
             : 'Email đã được xác thực thành công! Đang đưa bạn vào TDOCUT...'
         );
@@ -600,16 +616,25 @@ export const AuthScreenModal: React.FC<AuthScreenModalProps> = ({
           window.clearTimeout(closeTimeoutRef.current);
         }
         closeTimeoutRef.current = window.setTimeout(() => {
+          closeTimeoutRef.current = null;
           onClose();
         }, 900);
       })
       .catch((err) => {
-        setErrorMsg(formatAuthErrorMessage(err, isEn));
+        if (!active) return;
+        setErrorMsg(formatAuthErrorMessage(err, isEnRef.current));
       })
       .finally(() => {
-        setBusy(false);
+        if (active) setBusy(false);
       });
-  }, [isOpen, view, initialOtpEmail, initialOtpCode, initialOtpType, isEn]);
+    return () => {
+      active = false;
+      if (closeTimeoutRef.current !== null) {
+        window.clearTimeout(closeTimeoutRef.current);
+        closeTimeoutRef.current = null;
+      }
+    };
+  }, [isOpen, view, initialOtpEmail, initialOtpCode, initialOtpType]);
 
   // Check whether signed-in user has credential password or OAuth-only account
   useEffect(() => {
@@ -740,6 +765,13 @@ export const AuthScreenModal: React.FC<AuthScreenModalProps> = ({
       const redirectUrl = (result?.data as { url?: string } | undefined)?.url;
       if (redirectUrl && typeof window !== 'undefined') {
         window.location.assign(redirectUrl);
+      } else {
+        setErrorMsg(
+          isEn
+            ? 'Google Sign-In did not return a redirect URL. Please try again.'
+            : 'Không nhận được đường dẫn chuyển hướng Đăng nhập Google. Vui lòng thử lại.'
+        );
+        setBusy(false);
       }
     } catch (err) {
       setErrorMsg(formatAuthErrorMessage(err, isEn));
@@ -1461,6 +1493,11 @@ export const AuthScreenModal: React.FC<AuthScreenModalProps> = ({
                   <button
                     type="button"
                     onClick={() => setShowPass((v) => !v)}
+                    aria-label={
+                      showPass
+                        ? isEn ? 'Hide password' : 'Ẩn mật khẩu'
+                        : isEn ? 'Show password' : 'Hiện mật khẩu'
+                    }
                     className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#9CA3AF] hover:text-[#00CAE0] cursor-pointer"
                   >
                     {showPass ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
@@ -1892,6 +1929,12 @@ export const AuthScreenModal: React.FC<AuthScreenModalProps> = ({
                 <div className={`py-4 flex items-center gap-2 text-xs ${isLight ? 'text-[#64748B]' : 'text-[#9CA3AF]'}`}>
                   <Loader2 className="w-4 h-4 animate-spin text-[#00CAE0]" />
                   <span>{isEn ? 'Checking account security settings...' : 'Đang kiểm tra trạng thái mật khẩu tài khoản...'}</span>
+                </div>
+              ) : hasCredentialPassword === null ? (
+                <div className="p-3 rounded-lg border border-amber-500/40 bg-amber-500/10 text-xs text-amber-400">
+                  {isEn
+                    ? 'Could not verify whether this account uses a password or Google Sign-In. Please check your connection and reopen Profile.'
+                    : 'Không kiểm tra được tài khoản này đăng nhập bằng mật khẩu hay Google. Vui lòng kiểm tra mạng và mở lại mục Hồ sơ.'}
                 </div>
               ) : hasCredentialPassword === false ? (
                 <form onSubmit={handleSetInitialPassword} className="space-y-3">

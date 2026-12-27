@@ -631,7 +631,13 @@ export async function transcribeViaLocalPythonFasterWhisper(
 ): Promise<{
   engine: string;
   language: string;
-  segments: Array<{ startTime: number; duration: number; text: string }>;
+  wordTimestamps?: boolean;
+  segments: Array<{
+    startTime: number;
+    duration: number;
+    text: string;
+    words?: Array<{ word: string; start: number; end: number }>;
+  }>;
 } | null> {
   const caps = await probeLocalDesktopCapabilities();
   if (!caps?.selfHosted || !caps.features.fasterWhisper) return null;
@@ -655,21 +661,29 @@ export async function transcribeViaLocalPythonFasterWhisper(
       engine?: string;
       device?: string;
       language?: string;
-      segments?: Array<{ start_sec: number; end_sec: number; text: string }>;
+      word_timestamps?: boolean;
+      segments?: Array<{
+        start_sec: number;
+        end_sec: number;
+        text: string;
+        words?: Array<{ word: string; start: number; end: number }>;
+      }>;
     };
   };
   if (!json?.ok || !json.data || !Array.isArray(json.data.segments)) return null;
   const mapped = json.data.segments
     .map((s) => ({
       startTime: Math.max(0, Number(s.start_sec || 0)),
-      duration: Math.max(0.25, Number(s.end_sec || 0) - Number(s.start_sec || 0)),
+      duration: Math.max(0.2, Number(s.end_sec || 0) - Number(s.start_sec || 0)),
       text: String(s.text || '').trim(),
+      ...(Array.isArray(s.words) && s.words.length > 0 ? { words: s.words } : {}),
     }))
     .filter((s) => Boolean(s.text));
   if (mapped.length === 0) return null;
   return {
     engine: `Python Faster-Whisper (${json.data.device || 'auto'})`,
     language: json.data.language || options.language || 'auto',
+    wordTimestamps: Boolean(json.data.word_timestamps),
     segments: mapped,
   };
 }

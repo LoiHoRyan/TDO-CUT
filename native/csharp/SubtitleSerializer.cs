@@ -54,8 +54,11 @@ public static partial class SubtitleSerializer
     [GeneratedRegex(@"^(\d+):(\d{2}):(\d{2})\.(\d{2})$")]
     private static partial Regex AssTimestampRegex();
 
-    [GeneratedRegex(@"\{[^}]*\}")]
+    [GeneratedRegex(@"(?<!\\)\{[^}]*\}")]
     private static partial Regex AssOverrideTagRegex();
+
+    [GeneratedRegex(@"\n[ \t]*\n+")]
+    private static partial Regex BlankLineSplitRegex();
 
     public static IReadOnlyList<SubtitleValidationIssue> ValidateCues(
         IReadOnlyList<SubtitleCue> cues,
@@ -227,7 +230,7 @@ public static partial class SubtitleSerializer
         }
 
         var clean = content.TrimStart('\uFEFF').Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n');
-        var blocks = clean.Split("\n\n", StringSplitOptions.RemoveEmptyEntries);
+        var blocks = BlankLineSplitRegex().Split(clean).Where(b => !string.IsNullOrWhiteSpace(b)).ToArray();
         var cues = new List<SubtitleCue>(blocks.Length);
 
         foreach (var rawBlock in blocks)
@@ -294,7 +297,7 @@ public static partial class SubtitleSerializer
         }
 
         var clean = content.TrimStart('\uFEFF').Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n');
-        var blocks = clean.Split("\n\n", StringSplitOptions.RemoveEmptyEntries);
+        var blocks = BlankLineSplitRegex().Split(clean).Where(b => !string.IsNullOrWhiteSpace(b)).ToArray();
         if (blocks.Length == 0 || !blocks[0].TrimStart().StartsWith("WEBVTT", StringComparison.Ordinal))
         {
             throw new FormatException("Invalid WebVTT file: missing WEBVTT header.");

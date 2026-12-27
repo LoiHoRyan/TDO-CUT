@@ -1033,10 +1033,24 @@ function runPresetCatalog(args: Record<string, any>): { error?: string; result?:
     counts.tracks = filtered.length;
   }
   if (category === 'all' || category === 'ffmpeg') {
-    items.ffmpeg = FFMPEG_STUDIO_PRESETS;
+    const aspectRatios = Object.fromEntries(
+      Object.entries(FFMPEG_STUDIO_PRESETS.aspectRatios).filter(([k, v]) => matchesQuery([k, v]))
+    );
+    const colorSpaces = Object.fromEntries(
+      Object.entries(FFMPEG_STUDIO_PRESETS.colorSpaces).filter(([k, v]) => matchesQuery([k, v]))
+    );
+    const loudnessTargetsLufs = FFMPEG_STUDIO_PRESETS.loudnessTargetsLufs.filter((v) =>
+      matchesQuery(v)
+    );
+    items.ffmpeg = query
+      ? {
+          aspectRatios,
+          colorSpaces,
+          ...(loudnessTargetsLufs.length > 0 ? { loudnessTargetsLufs } : {}),
+        }
+      : FFMPEG_STUDIO_PRESETS;
     counts.ffmpeg =
-      Object.keys(FFMPEG_STUDIO_PRESETS.aspectRatios).length +
-      Object.keys(FFMPEG_STUDIO_PRESETS.colorSpaces).length;
+      Object.keys(aspectRatios).length + Object.keys(colorSpaces).length;
   }
 
   return {
@@ -1207,7 +1221,7 @@ export function handleMcpJsonRpcRequest(req: JsonRpcRequest): JsonRpcResponse {
     } else if (toolName === 'build_ffmpeg_verify_cmd') {
       const inputPath = String(args.inputPath);
       const outputPath = String(args.outputPath);
-      const unsafeShellPattern = /["'`$;\r\n|&<>]/;
+      const unsafeShellPattern = /["'`$;\r\n|&<>%]/;
       if (unsafeShellPattern.test(inputPath) || unsafeShellPattern.test(outputPath)) {
         return {
           jsonrpc: '2.0',
@@ -1262,7 +1276,10 @@ export function handleMcpJsonRpcRequest(req: JsonRpcRequest): JsonRpcResponse {
     } else if (toolName === 'export_srt') {
       const includeVtt = Boolean(args.includeVtt);
       const srt = exportSubtitlesToSrt(clips);
-      const subtitleCount = clips.filter((c) => c.trackIndex === 2 && !c.stickerEmoji).length;
+      const subtitleTracks = new Set([2, 6, 8, 9, 10, 11, 12]);
+      const subtitleCount = clips.filter(
+        (c) => !c.disabled && !c.stickerEmoji && (subtitleTracks.has(c.trackIndex) || Boolean(c.subtitleText?.trim()))
+      ).length;
       payload = {
         format: 'srt',
         subtitleCount,
@@ -1354,7 +1371,18 @@ export function handleMcpJsonRpcRequest(req: JsonRpcRequest): JsonRpcResponse {
           duration_sec: Number((totalDur - cursor).toFixed(3)),
         });
       }
-      const totalSilenceSec = Number(silences.reduce((acc, s) => acc + (s.end_sec - s.start_sec), 0).toFixed(3));
+      const mergedSilences: Array<{ start_sec: number; end_sec: number }> = [];
+      for (const s of silences) {
+        const last = mergedSilences[mergedSilences.length - 1];
+        if (last && s.start_sec <= last.end_sec) {
+          last.end_sec = Math.max(last.end_sec, s.end_sec);
+        } else {
+          mergedSilences.push({ start_sec: s.start_sec, end_sec: s.end_sec });
+        }
+      }
+      const totalSilenceSec = Number(
+        mergedSilences.reduce((acc, s) => acc + Math.max(0, s.end_sec - s.start_sec), 0).toFixed(3)
+      );
       payload = {
         totalDurationSec: Number(totalDur.toFixed(3)),
         totalSilenceSec,
@@ -1400,9 +1428,19 @@ if (isDirectCli) {
     const trimmed = line.trim();
     if (!trimmed) return;
     try {
-      const req = JSON.parse(trimmed) as JsonRpcRequest;
+      const req = JSON.parse(trimmed) as unknown;
+      if (!isPlainObject(req) || typeof req.method !== 'string') {
+        process.stdout.write(
+          JSON.stringify({
+            jsonrpc: '2.0',
+            id: isPlainObject(req) && req.id !== undefined ? req.id : null,
+            error: { code: -32600, message: 'Invalid Request' },
+          }) + '\n'
+        );
+        return;
+      }
       if (req.id === undefined || req.method.startsWith('notifications/')) return;
-      const resp = handleMcpJsonRpcRequest(req);
+      const resp = handleMcpJsonRpcRequest(req as unknown as JsonRpcRequest);
       process.stdout.write(JSON.stringify(resp) + '\n');
     } catch (err: any) {
       process.stdout.write(

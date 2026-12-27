@@ -167,7 +167,6 @@ struct SmpteTimecode {
     }
 
     int parts[4]{};
-    char last_sep = ':';
     std::size_t pos = 0;
     for (int i = 0; i < 4; ++i) {
         if (pos >= text.size()) {
@@ -199,7 +198,6 @@ struct SmpteTimecode {
                 if (sep != ':' && sep != ';') {
                     return std::nullopt;
                 }
-                last_sep = sep;
             }
             pos = end + 1;
         } else if (end != text.size()) {
@@ -213,7 +211,7 @@ struct SmpteTimecode {
     tc.minutes = parts[1];
     tc.seconds = parts[2];
     tc.frames = parts[3];
-    tc.drop_frame = spec.drop_frame || (last_sep == ';');
+    tc.drop_frame = spec.drop_frame;
     tc.negative = negative;
 
     if (!smpte_to_frame(tc, rate).has_value()) {
@@ -305,13 +303,18 @@ struct SmpteTimecode {
     }
     const FrameRateSpec spec = get_rate_spec(rate);
     const bool neg = frame_index < 0;
-    const std::int64_t abs_f = neg ? -frame_index : frame_index;
+    const std::uint64_t abs_f = neg
+        ? (static_cast<std::uint64_t>(-(frame_index + 1)) + 1ULL)
+        : static_cast<std::uint64_t>(frame_index);
+    const std::uint64_t num = static_cast<std::uint64_t>(spec.num);
+    const std::uint64_t den = static_cast<std::uint64_t>(spec.den);
     // Split quotient/remainder against spec.num to keep 64-bit integer math overflow-free.
-    const std::int64_t q = abs_f / spec.num;
-    const std::int64_t r = abs_f % spec.num;
-    const std::int64_t per_cycle = sample_rate_hz * spec.den;
-    const std::int64_t samples = q * per_cycle + (r * per_cycle + spec.num / 2) / spec.num;
-    return neg ? -samples : samples;
+    const std::uint64_t q = abs_f / num;
+    const std::uint64_t r = abs_f % num;
+    const std::uint64_t per_cycle = static_cast<std::uint64_t>(sample_rate_hz) * den;
+    const std::uint64_t samples = q * per_cycle + (r * per_cycle + num / 2ULL) / num;
+    const std::int64_t signed_samples = static_cast<std::int64_t>(samples);
+    return neg ? -signed_samples : signed_samples;
 }
 
 [[nodiscard]] inline std::int64_t sample_to_frame(
@@ -323,12 +326,23 @@ struct SmpteTimecode {
     }
     const FrameRateSpec spec = get_rate_spec(rate);
     const bool neg = sample_index < 0;
-    const std::int64_t abs_s = neg ? -sample_index : sample_index;
-    const std::int64_t per_cycle = sample_rate_hz * spec.den;
-    const std::int64_t q = abs_s / per_cycle;
-    const std::int64_t r = abs_s % per_cycle;
-    const std::int64_t frames = q * spec.num + (r * spec.num) / per_cycle;
-    return neg ? -frames : frames;
+    const std::uint64_t abs_s = neg
+        ? (static_cast<std::uint64_t>(-(sample_index + 1)) + 1ULL)
+        : static_cast<std::uint64_t>(sample_index);
+    const std::uint64_t num = static_cast<std::uint64_t>(spec.num);
+    const std::uint64_t den = static_cast<std::uint64_t>(spec.den);
+    const std::uint64_t per_cycle = static_cast<std::uint64_t>(sample_rate_hz) * den;
+    const std::uint64_t q = abs_s / per_cycle;
+    const std::uint64_t r = abs_s % per_cycle;
+    const std::uint64_t r_num = r * num;
+    const std::uint64_t extra_q = r_num / per_cycle;
+    const std::uint64_t extra_rem = r_num % per_cycle;
+    if (!neg) {
+        return static_cast<std::int64_t>(q * num + extra_q);
+    }
+    // Floor toward -infinity so frame_to_sample(f_floor) <= sample_index < frame_to_sample(f_floor + 1).
+    const std::uint64_t ceil_frames = q * num + extra_q + (extra_rem > 0ULL ? 1ULL : 0ULL);
+    return -static_cast<std::int64_t>(ceil_frames);
 }
 
 [[nodiscard]] inline std::int64_t samples_in_video_frame(
@@ -373,12 +387,13 @@ struct EqualSplitSegment {
     int parts,
     double min_segment_sec = 0.08) {
     std::vector<EqualSplitSegment> segments;
-    if (total_duration_sec <= 0.0) {
+    if (!std::isfinite(total_duration_sec) || total_duration_sec <= 0.0 || !std::isfinite(start_sec)) {
         return segments;
     }
-    const double safe_min = std::max(0.02, min_segment_sec);
+    const double safe_min = std::isfinite(min_segment_sec) ? std::max(0.02, min_segment_sec) : 0.08;
     const int req_parts = std::clamp(parts, 2, 50);
-    const int max_by_min = std::max(2, static_cast<int>(std::floor(total_duration_sec / safe_min)));
+    const double max_ratio = std::clamp(std::floor(total_duration_sec / safe_min), 2.0, 50.0);
+    const int max_by_min = static_cast<int>(max_ratio);
     const int feasible = (total_duration_sec >= safe_min * 2.0) ? std::clamp(req_parts, 2, max_by_min) : 1;
     segments.reserve(static_cast<std::size_t>(feasible));
     double prev_edge = start_sec;
@@ -403,7 +418,11 @@ struct ClipInterval {
 [[nodiscard]] inline std::vector<ClipInterval> resolve_track_overlaps(
     std::vector<ClipInterval> intervals,
     double min_gap_sec = 0.0) {
-    const double safe_gap = std::max(0.0, min_gap_sec);
+    const double safe_gap = std::isfinite(min_gap_sec) ? std::max(0.0, min_gap_sec) : 0.0;
+    for (auto& item : intervals) {
+        item.start_sec = std::isfinite(item.start_sec) ? std::max(0.0, item.start_sec) : 0.0;
+        item.duration_sec = std::isfinite(item.duration_sec) ? std::max(0.01, item.duration_sec) : 0.01;
+    }
     std::stable_sort(
         intervals.begin(),
         intervals.end(),
@@ -411,7 +430,7 @@ struct ClipInterval {
             if (a.track_index != b.track_index) {
                 return a.track_index < b.track_index;
             }
-            if (std::abs(a.start_sec - b.start_sec) > 1e-6) {
+            if (a.start_sec != b.start_sec) {
                 return a.start_sec < b.start_sec;
             }
             return a.index < b.index;

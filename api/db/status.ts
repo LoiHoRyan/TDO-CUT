@@ -49,10 +49,11 @@ function resolveRequestOrigin(req: VercelRequest): string | undefined {
   const protoHeader = req.headers['x-forwarded-proto'];
   const rawProto = Array.isArray(protoHeader) ? protoHeader[0] : String(protoHeader || '');
   const cleanProto = rawProto.split(',')[0].trim().toLowerCase();
+  const hostnameOnly = hostStr.split(':')[0].toLowerCase();
   const proto =
     cleanProto === 'http' || cleanProto === 'https'
       ? cleanProto
-      : hostStr.includes('localhost') || hostStr.startsWith('127.0.0.1')
+      : hostnameOnly === 'localhost' || hostnameOnly === '127.0.0.1'
       ? 'http'
       : 'https';
   return `${proto}://${hostStr}`;
@@ -303,6 +304,8 @@ async function handleAdminSubRequest(
     try {
       const result = await revokeCoAdminInDb({
         actorUserId: session.user.id,
+        actorIsPrimary: access.isPrimaryAdmin,
+        actorPermissions: access.permissions,
         targetUserId,
         defaultOwnerEmail: ADMIN_OWNER_EMAIL,
       });
@@ -408,6 +411,7 @@ async function handleAdminSubRequest(
       const result = await adminToggleVerifyUserInDb(userId, Boolean(body?.verified), {
         defaultOwnerEmail: ADMIN_OWNER_EMAIL,
         actorIsPrimary: access.isPrimaryAdmin,
+        actorPermissions: access.permissions,
       });
       if (!result.updated) {
         sendJson(res, 404, { ok: false, error: 'User not found' });
@@ -437,6 +441,7 @@ async function handleAdminSubRequest(
       const result = await adminRevokeUserSessionsInDb(userId, {
         defaultOwnerEmail: ADMIN_OWNER_EMAIL,
         actorIsPrimary: access.isPrimaryAdmin,
+        actorPermissions: access.permissions,
       });
       sendJson(res, 200, { ok: true, userId, revokedCount: result.revokedCount });
     } catch (err: unknown) {
@@ -494,6 +499,7 @@ async function handleAdminSubRequest(
       const result = await adminResetUserPasswordInDb(userId, hashed, {
         defaultOwnerEmail: ADMIN_OWNER_EMAIL,
         actorIsPrimary: access.isPrimaryAdmin,
+        actorPermissions: access.permissions,
       });
       if (!result.updated) {
         sendJson(res, 404, { ok: false, error: 'User not found' });
@@ -529,7 +535,11 @@ async function handleAdminSubRequest(
       return;
     }
     try {
-      const result = await adminDeleteUserInDb(userId, { defaultOwnerEmail: ADMIN_OWNER_EMAIL });
+      const result = await adminDeleteUserInDb(userId, {
+        defaultOwnerEmail: ADMIN_OWNER_EMAIL,
+        actorIsPrimary: access.isPrimaryAdmin,
+        actorPermissions: access.permissions,
+      });
       if (!result.deleted) {
         sendJson(res, 404, { ok: false, error: 'User not found' });
         return;
@@ -631,8 +641,8 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
         return;
       }
       const access = await resolveAdminAccessForSession(session.user.id, session.user.email);
-      if (!access.isAdmin) {
-        sendJson(res, 403, { ok: false, error: 'Forbidden: Admin access restricted' });
+      if (!hasAdminPermission(access, 'delete_users')) {
+        sendJson(res, 403, { ok: false, error: 'Forbidden: Bạn chưa được cấp quyền xóa tài khoản workspace.' });
         return;
       }
       const urlObj = new URL(req.url || '/', 'http://localhost');
@@ -643,6 +653,10 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
         qPurge === '1' ||
         qPurge === 'true' ||
         urlObj.searchParams.get('purgeProjects') === '1';
+      if (purgeProjects && !hasAdminPermission(access, 'manage_projects')) {
+        sendJson(res, 403, { ok: false, error: 'Forbidden: Bạn chưa được cấp quyền xóa kèm dự án.' });
+        return;
+      }
       if (!wsId) {
         sendJson(res, 400, { ok: false, error: 'Missing workspaceId' });
         return;

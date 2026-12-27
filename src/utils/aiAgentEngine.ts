@@ -827,6 +827,13 @@ export interface AgentProposalResult {
   projectAction?: AiProjectAction;
 }
 
+const finiteNum = (raw: unknown, fallback: number): number => {
+  const n = Number(raw);
+  return Number.isFinite(n) ? n : fallback;
+};
+const finiteClamp = (raw: unknown, fallback: number, min: number, max: number): number =>
+  Math.max(min, Math.min(max, finiteNum(raw, fallback)));
+
 /**
  * Executes a single structured timeline mutation tool cleanly on immutable clips + tacks state.
  */
@@ -838,8 +845,8 @@ export function executeTimelineToolCall(
   const args = call.args || {};
 
   if (call.tool === 'split_equal_parts') {
-    const requestedParts = Math.max(2, Math.min(50, Math.round(Number(args.parts ?? 2))));
-    const targetTrack = typeof args.trackIndex === 'number' ? Number(args.trackIndex) : 0;
+    const requestedParts = Math.round(finiteClamp(args.parts, 2, 2, 50));
+    const targetTrack = typeof args.trackIndex === 'number' && Number.isFinite(args.trackIndex) ? Number(args.trackIndex) : 0;
     const requestedClipId = args.clipId ? String(args.clipId).trim() : '';
     const minSeg = 0.08;
 
@@ -959,13 +966,11 @@ export function executeTimelineToolCall(
   }
 
   if (call.tool === 'apply_transitions_batch') {
-    const targetTrack = typeof args.trackIndex === 'number' ? Number(args.trackIndex) : 0;
+    const targetTrack = typeof args.trackIndex === 'number' && Number.isFinite(args.trackIndex) ? Number(args.trackIndex) : 0;
     const rawMode = String(args.mode || '').toLowerCase();
     const rawPreset = String(args.transitionType || '').trim();
     const isRandom = rawMode === 'random' || !rawPreset || rawPreset.toLowerCase() === 'random';
-    const durationSec = Number(
-      Math.max(0.1, Math.min(3.0, Number(args.durationSec ?? 0.5))).toFixed(2)
-    );
+    const durationSec = Number(finiteClamp(args.durationSec, 0.5, 0.1, 3.0).toFixed(2));
     const trackClips = clips
       .filter((c) => !c.disabled && c.trackIndex === targetTrack && c.subtitleText === undefined)
       .sort((a, b) => a.startTime - b.startTime);
@@ -1021,7 +1026,7 @@ export function executeTimelineToolCall(
   }
 
   if (call.tool === 'add_audio_batch') {
-    const count = Math.max(1, Math.min(40, Math.round(Number(args.count ?? 1))));
+    const count = Math.round(finiteClamp(args.count, 1, 1, 40));
     const category = String(args.category || 'sfx').toLowerCase();
     const queries = Array.isArray(args.queries)
       ? args.queries.map((q) => String(q || '').trim()).filter(Boolean)
@@ -1185,24 +1190,24 @@ export function executeTimelineToolCall(
   }
 
   if (call.tool === 'trim_clip') {
-    const targetClip = resolveTargetClip(clips, args.clipId);
+    const targetClip = resolveTargetClip(clips, args.clipId, args.clipIndex, args.trackIndex);
     if (!targetClip) return { clips, tacks, log: 'trim_clip skipped (no clip)' };
     const clipId = targetClip.id;
     const next = clips.map((c) => {
       if (c.id !== clipId) return c;
       const spd = c.speed > 0 ? c.speed : 1.0;
-      const trimStartDelta = Number(args.trimStartDeltaSec ?? 0);
-      const trimEndDelta = Number(args.trimEndDeltaSec ?? 0);
+      const trimStartDelta = finiteNum(args.trimStartDeltaSec, 0);
+      const trimEndDelta = finiteNum(args.trimEndDeltaSec, 0);
       const nextStart =
-        typeof args.startTime === 'number' && args.startTime >= 0
+        typeof args.startTime === 'number' && Number.isFinite(args.startTime) && args.startTime >= 0
           ? Number(args.startTime.toFixed(2))
           : c.startTime;
       let nextDur =
-        typeof args.duration === 'number' && args.duration >= 0.2
+        typeof args.duration === 'number' && Number.isFinite(args.duration) && args.duration >= 0.2
           ? Number(args.duration.toFixed(2))
           : c.duration;
       let nextSrcIn =
-        typeof args.sourceIn === 'number' && args.sourceIn >= 0
+        typeof args.sourceIn === 'number' && Number.isFinite(args.sourceIn) && args.sourceIn >= 0
           ? Number(args.sourceIn.toFixed(2))
           : c.sourceIn;
       if (Number.isFinite(trimStartDelta) && trimStartDelta > 0 && trimStartDelta < nextDur - 0.3) {
@@ -1275,9 +1280,11 @@ export function executeTimelineToolCall(
 
   if (call.tool === 'move_clip') {
     const clipId = String(args.clipId || '');
-    const nextStart = Math.max(0, Number(args.startTime ?? 0));
+    const nextStart = Math.max(0, finiteNum(args.startTime, 0));
     const nextTrack =
-      typeof args.trackIndex === 'number' ? Math.max(0, Math.min(7, args.trackIndex)) : undefined;
+      typeof args.trackIndex === 'number' && Number.isFinite(args.trackIndex)
+        ? Math.max(0, Math.min(12, Math.round(args.trackIndex)))
+        : undefined;
     const next = clips.map((c) =>
       c.id === clipId
         ? {
@@ -1293,13 +1300,15 @@ export function executeTimelineToolCall(
   if (call.tool === 'duplicate_clip') {
     const src = resolveTargetClip(clips, args.clipId, args.clipIndex, args.trackIndex);
     if (!src) return { clips, tacks, log: 'duplicate_clip skipped (no clip)' };
-    const count = Math.max(1, Math.min(5, Math.floor(Number(args.count ?? 1))));
+    const count = Math.floor(finiteClamp(args.count, 1, 1, 5));
     const nextTrack =
-      typeof args.trackIndex === 'number' ? (Math.max(0, Math.min(7, args.trackIndex)) as any) : src.trackIndex;
+      typeof args.trackIndex === 'number' && Number.isFinite(args.trackIndex)
+        ? (Math.max(0, Math.min(12, Math.round(args.trackIndex))) as any)
+        : src.trackIndex;
     const clones: TimelineClip[] = [];
     for (let i = 0; i < count; i++) {
       const startTime =
-        typeof args.startTime === 'number' && i === 0
+        typeof args.startTime === 'number' && Number.isFinite(args.startTime) && i === 0
           ? Math.max(0, Number(args.startTime))
           : Number((src.startTime + src.duration * (i + 1)).toFixed(2));
       clones.push({
@@ -1316,7 +1325,10 @@ export function executeTimelineToolCall(
   }
 
   if (call.tool === 'pack_track') {
-    const trackIdx = typeof args.trackIndex === 'number' ? Math.max(0, Math.min(7, args.trackIndex)) : 0;
+    const trackIdx =
+      typeof args.trackIndex === 'number' && Number.isFinite(args.trackIndex)
+        ? Math.max(0, Math.min(12, Math.round(args.trackIndex)))
+        : 0;
     const packed = packTrackClipsContiguously(clips, trackIdx as any);
     return { clips: packed, tacks, log: `pack_track ${trackIdx}` };
   }
@@ -1434,9 +1446,9 @@ export function executeTimelineToolCall(
   if (call.tool === 'add_keyframe') {
     const targetIds = resolveTargetClipIds(clips, args);
     if (targetIds.size === 0) return { clips, tacks, log: 'add_keyframe skipped (no clip)' };
-    const relTimeSec = Math.max(0, Number(args.relTimeSec ?? 0));
+    const relTimeSec = Math.max(0, finiteNum(args.relTimeSec, 0));
     const property = String(args.property || 'scale') as any;
-    const value = Number(args.value ?? 100);
+    const value = finiteNum(args.value, 100);
     const next = clips.map((c) =>
       targetIds.has(c.id) ? upsertKeyframePropertyAtTime(c, property, value, c.startTime + relTimeSec) : c
     );
@@ -1446,7 +1458,7 @@ export function executeTimelineToolCall(
   if (call.tool === 'set_speed') {
     const targetIds = resolveTargetClipIds(clips, args);
     if (targetIds.size === 0) return { clips, tacks, log: 'set_speed skipped (no clip)' };
-    const nextSpeed = Math.max(0.25, Math.min(4.0, Number(args.speed ?? 1.0)));
+    const nextSpeed = finiteClamp(args.speed, 1.0, 0.25, 4.0);
     let touchesMain = false;
     const next = clips.map((c) => {
       if (!targetIds.has(c.id)) return c;
@@ -1465,15 +1477,17 @@ export function executeTimelineToolCall(
     if (targetIds.size === 0) return { clips, tacks, log: 'set_transform skipped (no clip)' };
     const next = clips.map((c) => {
       if (!targetIds.has(c.id)) return c;
-      const nextScale =
-        typeof args.scale === 'number' ? Math.max(10, Math.min(400, Number(args.scale))) : c.scale;
+      const hasScale = typeof args.scale === 'number' && Number.isFinite(args.scale);
+      const nextScale = hasScale ? finiteClamp(args.scale, c.scale ?? 100, 10, 400) : c.scale;
       return {
         ...c,
-        ...(typeof args.scale === 'number' ? { scale: nextScale, scaleX: nextScale, scaleY: nextScale } : {}),
-        ...(typeof args.posX === 'number' ? { posX: Number(args.posX) } : {}),
-        ...(typeof args.posY === 'number' ? { posY: Number(args.posY) } : {}),
-        ...(typeof args.rotation === 'number' ? { rotation: Number(args.rotation) } : {}),
-        ...(typeof args.opacity === 'number' ? { opacity: Math.max(0, Math.min(100, Number(args.opacity))) } : {}),
+        ...(hasScale ? { scale: nextScale, scaleX: nextScale, scaleY: nextScale } : {}),
+        ...(typeof args.posX === 'number' && Number.isFinite(args.posX) ? { posX: Number(args.posX) } : {}),
+        ...(typeof args.posY === 'number' && Number.isFinite(args.posY) ? { posY: Number(args.posY) } : {}),
+        ...(typeof args.rotation === 'number' && Number.isFinite(args.rotation) ? { rotation: Number(args.rotation) } : {}),
+        ...(typeof args.opacity === 'number' && Number.isFinite(args.opacity)
+          ? { opacity: Math.max(0, Math.min(100, Number(args.opacity))) }
+          : {}),
         ...(typeof args.flipH === 'boolean' ? { flipH: args.flipH } : {}),
         ...(typeof args.flipV === 'boolean' ? { flipV: args.flipV } : {}),
       };
@@ -1484,16 +1498,18 @@ export function executeTimelineToolCall(
   if (call.tool === 'set_crop') {
     const targetIds = resolveTargetClipIds(clips, args);
     if (targetIds.size === 0) return { clips, tacks, log: 'set_crop skipped (no clip)' };
-    const clampCrop = (v: unknown) => Math.max(0, Math.min(45, Number(v ?? 0)));
+    const clampCrop = (v: unknown) => finiteClamp(v, 0, 0, 45);
     const next = clips.map((c) => {
       if (!targetIds.has(c.id)) return c;
       return {
         ...c,
-        ...(typeof args.cropLeft === 'number' ? { cropLeft: clampCrop(args.cropLeft) } : {}),
-        ...(typeof args.cropTop === 'number' ? { cropTop: clampCrop(args.cropTop) } : {}),
-        ...(typeof args.cropRight === 'number' ? { cropRight: clampCrop(args.cropRight) } : {}),
-        ...(typeof args.cropBottom === 'number' ? { cropBottom: clampCrop(args.cropBottom) } : {}),
-        ...(typeof args.cropRotateDeg === 'number' ? { cropRotateDeg: Number(args.cropRotateDeg) } : {}),
+        ...(typeof args.cropLeft === 'number' && Number.isFinite(args.cropLeft) ? { cropLeft: clampCrop(args.cropLeft) } : {}),
+        ...(typeof args.cropTop === 'number' && Number.isFinite(args.cropTop) ? { cropTop: clampCrop(args.cropTop) } : {}),
+        ...(typeof args.cropRight === 'number' && Number.isFinite(args.cropRight) ? { cropRight: clampCrop(args.cropRight) } : {}),
+        ...(typeof args.cropBottom === 'number' && Number.isFinite(args.cropBottom) ? { cropBottom: clampCrop(args.cropBottom) } : {}),
+        ...(typeof args.cropRotateDeg === 'number' && Number.isFinite(args.cropRotateDeg)
+          ? { cropRotateDeg: Number(args.cropRotateDeg) }
+          : {}),
         ...(args.cropAspectPreset ? { cropAspectPreset: args.cropAspectPreset as any } : {}),
       };
     });
@@ -1509,8 +1525,8 @@ export function executeTimelineToolCall(
         ...c,
         ...(typeof args.reversed === 'boolean' ? { reversed: args.reversed } : {}),
         ...(typeof args.disabled === 'boolean' ? { disabled: args.disabled } : {}),
-        ...(typeof args.trackIndex === 'number'
-          ? { trackIndex: Math.max(0, Math.min(7, args.trackIndex)) as any }
+        ...(typeof args.trackIndex === 'number' && Number.isFinite(args.trackIndex)
+          ? { trackIndex: Math.max(0, Math.min(12, Math.round(args.trackIndex))) as any }
           : {}),
       };
     });
@@ -1520,18 +1536,17 @@ export function executeTimelineToolCall(
   if (call.tool === 'set_adjustments') {
     const targetIds = resolveTargetClipIds(clips, args);
     if (targetIds.size === 0) return { clips, tacks, log: 'set_adjustments skipped (no clip)' };
-    const clampAdj = (v: unknown, min = -100, max = 100) =>
-      Math.max(min, Math.min(max, Number(v ?? 0)));
+    const clampAdj = (v: unknown, min = -100, max = 100) => finiteClamp(v, 0, min, max);
     const next = clips.map((c) => {
       if (!targetIds.has(c.id)) return c;
       return {
         ...c,
-        ...(typeof args.brightness === 'number' ? { brightness: clampAdj(args.brightness) } : {}),
-        ...(typeof args.contrast === 'number' ? { contrast: clampAdj(args.contrast) } : {}),
-        ...(typeof args.saturation === 'number' ? { saturation: clampAdj(args.saturation) } : {}),
-        ...(typeof args.temperature === 'number' ? { warmth: clampAdj(args.temperature) } : {}),
-        ...(typeof args.sharpness === 'number' ? { sharpen: clampAdj(args.sharpness, 0, 100) } : {}),
-        ...(typeof args.vignette === 'number' ? { vignette: clampAdj(args.vignette, 0, 100) } : {}),
+        ...(typeof args.brightness === 'number' && Number.isFinite(args.brightness) ? { brightness: clampAdj(args.brightness) } : {}),
+        ...(typeof args.contrast === 'number' && Number.isFinite(args.contrast) ? { contrast: clampAdj(args.contrast) } : {}),
+        ...(typeof args.saturation === 'number' && Number.isFinite(args.saturation) ? { saturation: clampAdj(args.saturation) } : {}),
+        ...(typeof args.temperature === 'number' && Number.isFinite(args.temperature) ? { warmth: clampAdj(args.temperature) } : {}),
+        ...(typeof args.sharpness === 'number' && Number.isFinite(args.sharpness) ? { sharpen: clampAdj(args.sharpness, 0, 100) } : {}),
+        ...(typeof args.vignette === 'number' && Number.isFinite(args.vignette) ? { vignette: clampAdj(args.vignette, 0, 100) } : {}),
         ...(args.filterPreset ? { filterPreset: args.filterPreset as FilterPresetType } : {}),
       };
     });
@@ -1604,8 +1619,8 @@ export function executeTimelineToolCall(
 
   if (call.tool === 'add_audio') {
     const sfx = findBestAudioSfxFromQuery(args.query, args.presetId);
-    const startTime = Math.max(0, Number(args.startTime ?? 0));
-    const duration = Math.max(0.3, Number(args.duration ?? sfx.durationSec ?? 2.0));
+    const startTime = Math.max(0, finiteNum(args.startTime, 0));
+    const duration = Math.max(0.3, finiteNum(args.duration, finiteNum(sfx.durationSec, 2.0)));
     const isBgm = sfx.subCat === 'bgm' || sfx.id.startsWith('bgm_');
     let mediaUrl = sfx.assetUrl || '';
     if (!mediaUrl && typeof window !== 'undefined') {
@@ -3705,6 +3720,7 @@ Exact tool schemas:
           systemInstruction,
           userPrompt: prompt,
           timeoutMs: 24000,
+          signal: abortSignal,
         });
         if (liveRes.ok && liveRes.text) {
           persistGeminiRuntimeDiscovery(apiKey, liveRes.model, [liveRes.model]);
@@ -4851,7 +4867,10 @@ export async function generateAiImage(options: {
           }
           const msg = oj?.error?.message || `OpenAI Image HTTP ${resp.status}`;
           cloudNote = msg;
-          if (isAuthOrKeyError(resp.status, msg)) break;
+          if (isAuthOrKeyError(resp.status, msg)) {
+            hadInvalidCloudAuth = true;
+            break;
+          }
         } catch (err: any) {
           cloudNote = err?.message || cloudNote;
         }

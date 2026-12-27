@@ -444,19 +444,19 @@ export function pasteClipsAtPlayhead<T extends ClipboardClipLike>(
   if (mode === 'ripple') {
     const shiftAmount = round3(Math.max(0, clipboard.totalSpanDuration));
     if (rippleScope === 'global') {
+      const globalShift = hasMainClips ? Math.max(shiftAmount, mainPastedSpan) : shiftAmount;
       const tracks = new Set(workingClips.map((c) => c.trackIndex));
       for (const tIdx of tracks) {
-        const trackShift = tIdx === mainTrackIndex && hasMainClips ? Math.max(shiftAmount, mainPastedSpan) : shiftAmount;
         workingClips = splitAndRippleTrack(
           workingClips,
           tIdx,
           basePlayhead,
-          trackShift,
+          globalShift,
           generateClipId,
           shiftedClipIds,
           splitClipIds
         );
-        if (tIdx === mainTrackIndex) appliedTimeShiftOnTrack0 = trackShift;
+        if (tIdx === mainTrackIndex) appliedTimeShiftOnTrack0 = globalShift;
       }
     } else if (rippleScope === 'affected_tracks') {
       const affected = new Set(clipboard.entries.map((e) => e.originalTrackIndex));

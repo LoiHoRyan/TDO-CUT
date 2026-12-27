@@ -367,26 +367,40 @@ public static class HybridProjectValidator
         int track0Count = 0;
         var seenIds = new HashSet<string>(StringComparer.Ordinal);
 
+        if (doc.Clips is null)
+        {
+            errors.Add("Clips collection must not be null.");
+            return (doc, new ProjectValidationResult(false, errors, 0, 0));
+        }
+
         foreach (var clip in doc.Clips)
         {
+            if (clip is null)
+            {
+                errors.Add("Clip entry must not be null.");
+                continue;
+            }
             if (string.IsNullOrWhiteSpace(clip.Id) || !seenIds.Add(clip.Id))
             {
                 errors.Add($"Duplicate or missing clip id: '{clip.Id}'.");
             }
-            if (clip.StartTime < 0)
+            if (!double.IsFinite(clip.StartTime) || clip.StartTime < 0)
             {
-                errors.Add($"Clip '{clip.Id}' has negative startTime ({clip.StartTime}).");
+                errors.Add($"Clip '{clip.Id}' has invalid startTime ({clip.StartTime}).");
             }
-            if (clip.Duration <= 0)
+            if (!double.IsFinite(clip.Duration) || clip.Duration <= 0)
             {
-                errors.Add($"Clip '{clip.Id}' must have positive duration ({clip.Duration}).");
+                errors.Add($"Clip '{clip.Id}' must have positive finite duration ({clip.Duration}).");
             }
-            if (clip.Speed < 0.25 || clip.Speed > 4.0)
+            if (!double.IsFinite(clip.Speed) || clip.Speed < 0.25 || clip.Speed > 4.0)
             {
                 errors.Add($"Clip '{clip.Id}' speed {clip.Speed}x is out of valid range [0.25 .. 4.0].");
             }
             if (clip.TrackIndex == 0) track0Count++;
-            totalDur = Math.Max(totalDur, clip.StartTime + Math.Max(0, clip.Duration));
+            if (double.IsFinite(clip.StartTime) && double.IsFinite(clip.Duration))
+            {
+                totalDur = Math.Max(totalDur, clip.StartTime + Math.Max(0, clip.Duration));
+            }
         }
 
         return (doc, new ProjectValidationResult(errors.Count == 0, errors, Math.Round(totalDur, 3), track0Count));
@@ -516,10 +530,15 @@ public static class FfmpegBatchLauncher
                 _ => 10
             };
             var zoomPct = ((zoom - 1.0) * 100.0).ToString("0.##", inv);
+            if (vidstabTransformPath.IndexOfAny(new[] { '\0', '\r', '\n' }) >= 0)
+            {
+                throw new ArgumentException("Transform path contains control characters.", nameof(vidstabTransformPath));
+            }
             var escapedPath = vidstabTransformPath
                 .Replace('\\', '/')
+                .Replace("\\", "\\\\")
                 .Replace(":", "\\:")
-                .Replace("'", "\\'");
+                .Replace("'", "'\\''");
             return $"vidstabtransform=input='{escapedPath}':smoothing={smoothing}:zoom={zoomPct}:optzoom=1";
         }
 
@@ -615,7 +634,7 @@ public static class FfmpegBatchLauncher
         {
             return $"[1:v]scale={safeW}:{safeH}:force_original_aspect_ratio=decrease,format=rgba,colorchannelmixer=aa={safeOpacity.ToString("0.###", inv)}[vfx];[0:v][vfx]overlay=(W-w)/2:(H-h)/2:shortest=1[vout]";
         }
-        return $"[1:v]scale={safeW}:{safeH}:force_original_aspect_ratio=decrease,format=rgba[vfx];[0:v][vfx]blend=all_mode={mode}:all_opacity={safeOpacity.ToString("0.###", inv)}:shortest=1[vout]";
+        return $"[1:v]scale={safeW}:{safeH}:force_original_aspect_ratio=decrease,pad={safeW}:{safeH}:(ow-iw)/2:(oh-ih)/2:black,format=rgba[vfx];[0:v][vfx]blend=all_mode={mode}:all_opacity={safeOpacity.ToString("0.###", inv)}:shortest=1[vout]";
     }
 
     public static bool TryParseFfmpegTimeSeconds(string? line, out double seconds)
@@ -741,14 +760,16 @@ public static class ManagedEdlExporter
         for (var i = 0; i < ordered.Count; i++)
         {
             var c = ordered[i];
-            var rawReel = new string(c.Name.Where(ch => char.IsLetterOrDigit(ch) || ch == '_').Take(8).ToArray());
+            var safeName = c.Name ?? string.Empty;
+            var rawReel = new string(safeName.Where(ch => char.IsLetterOrDigit(ch) || ch == '_').Take(8).ToArray());
             var reel = (string.IsNullOrEmpty(rawReel) ? "AX" : rawReel).PadRight(8, ' ');
+            var safeSpeed = FfmpegBatchLauncher.NormalizeSpeed(c.Speed);
             var srcIn = FormatTimecode(c.SourceIn, fps);
-            var srcOut = FormatTimecode(c.SourceIn + c.Duration * (c.Speed > 0 ? c.Speed : 1.0), fps);
+            var srcOut = FormatTimecode(c.SourceIn + c.Duration * safeSpeed, fps);
             var recIn = FormatTimecode(c.StartTime, fps);
             var recOut = FormatTimecode(c.StartTime + c.Duration, fps);
             sb.AppendLine($"{i + 1:000}  {reel} B     C        {srcIn} {srcOut} {recIn} {recOut}");
-            sb.AppendLine($"* FROM CLIP NAME: {c.Name}");
+            sb.AppendLine($"* FROM CLIP NAME: {safeName}");
         }
         return sb.ToString();
     }
@@ -814,7 +835,8 @@ public static class ManagedEdlExporter
             return uri.AbsoluteUri;
         }
         var normalized = filePath.Replace('\\', '/').TrimStart('/');
-        return $"file:///{normalized}";
+        var encoded = string.Join('/', normalized.Split('/').Select(Uri.EscapeDataString));
+        return $"file:///{encoded}";
     }
 
     public static string BuildFcpxml(TdoProjectDocument doc, int fps = 30)
@@ -837,23 +859,26 @@ public static class ManagedEdlExporter
             .ThenBy(c => c.StartTime)
             .ToList();
 
-        var assetIdByClipId = new Dictionary<string, string>(StringComparer.Ordinal);
+        var assetIdByClipKey = new Dictionary<string, string>(StringComparer.Ordinal);
         for (var i = 0; i < mediaClips.Count; i++)
         {
             var clip = mediaClips[i];
             var resId = $"r{i + 2}";
-            assetIdByClipId[clip.Id] = resId;
+            assetIdByClipKey[$"{clip.TrackIndex}:{clip.Id}"] = resId;
             var speed = FfmpegBatchLauncher.NormalizeSpeed(clip.Speed);
             var sourceSpan = Math.Max(0.1, clip.SourceIn + clip.Duration * speed);
-            resources.Add(new XElement("asset",
+            var assetEl = new XElement("asset",
                 new XAttribute("id", resId),
                 new XAttribute("name", string.IsNullOrWhiteSpace(clip.Name) ? clip.Id : clip.Name),
-                new XAttribute("src", ResolveFileUri(clip.FilePath)),
                 new XAttribute("start", "0s"),
                 new XAttribute("duration", FormatFcpxmlTime(sourceSpan, safeFps)),
                 new XAttribute("hasVideo", clip.TrackIndex == 0 ? "1" : "0"),
                 new XAttribute("hasAudio", "1"),
-                new XAttribute("format", "r1")));
+                new XAttribute("format", "r1"),
+                new XElement("media-rep",
+                    new XAttribute("kind", "original-media"),
+                    new XAttribute("src", ResolveFileUri(clip.FilePath))));
+            resources.Add(assetEl);
         }
 
         var track0 = doc.Clips.Where(c => c.TrackIndex == 0).OrderBy(c => c.StartTime).ToList();
@@ -879,8 +904,8 @@ public static class ManagedEdlExporter
 
             var speed = FfmpegBatchLauncher.NormalizeSpeed(clip.Speed);
             var assetClip = new XElement("asset-clip",
-                new XAttribute("ref", assetIdByClipId[clip.Id]),
-                new XAttribute("offset", FormatFcpxmlTime(clip.StartTime, safeFps)),
+                new XAttribute("ref", assetIdByClipKey[$"{clip.TrackIndex}:{clip.Id}"]),
+                new XAttribute("offset", FormatFcpxmlTime(cursor, safeFps)),
                 new XAttribute("name", string.IsNullOrWhiteSpace(clip.Name) ? clip.Id : clip.Name),
                 new XAttribute("start", FormatFcpxmlTime(clip.SourceIn, safeFps)),
                 new XAttribute("duration", FormatFcpxmlTime(clip.Duration, safeFps)),
@@ -891,11 +916,11 @@ public static class ManagedEdlExporter
                 var srcOut = clip.SourceIn + clip.Duration * speed;
                 assetClip.Add(new XElement("timeMap",
                     new XElement("timept",
-                        new XAttribute("time", FormatFcpxmlTime(clip.StartTime, safeFps)),
+                        new XAttribute("time", "0s"),
                         new XAttribute("value", FormatFcpxmlTime(clip.SourceIn, safeFps)),
                         new XAttribute("interp", "linear")),
                     new XElement("timept",
-                        new XAttribute("time", FormatFcpxmlTime(clip.StartTime + clip.Duration, safeFps)),
+                        new XAttribute("time", FormatFcpxmlTime(clip.Duration, safeFps)),
                         new XAttribute("value", FormatFcpxmlTime(srcOut, safeFps)),
                         new XAttribute("interp", "linear"))));
             }
@@ -928,7 +953,6 @@ public static class ManagedEdlExporter
 
             (double AnchorStart, XElement AnchorEl, double AnchorSourceIn) ResolveAnchor(double clipStart)
             {
-                var first = spineAnchors[0];
                 foreach (var node in spineAnchors)
                 {
                     if (clipStart >= node.Start - 1e-3 && clipStart < node.End + 1e-3)
@@ -936,7 +960,8 @@ public static class ManagedEdlExporter
                         return (node.Start, node.Element, node.SourceIn);
                     }
                 }
-                return (first.Start, first.Element, first.SourceIn);
+                var last = spineAnchors[^1];
+                return (last.Start, last.Element, last.SourceIn);
             }
 
             foreach (var audioClip in track1)
@@ -944,7 +969,7 @@ public static class ManagedEdlExporter
                 var (anchorStart, anchorEl, anchorSourceIn) = ResolveAnchor(audioClip.StartTime);
                 var relOffset = Math.Max(0.0, audioClip.StartTime - anchorStart) + anchorSourceIn;
                 anchorEl.Add(new XElement("asset-clip",
-                    new XAttribute("ref", assetIdByClipId[audioClip.Id]),
+                    new XAttribute("ref", assetIdByClipKey[$"{audioClip.TrackIndex}:{audioClip.Id}"]),
                     new XAttribute("lane", "-1"),
                     new XAttribute("offset", FormatFcpxmlTime(relOffset, safeFps)),
                     new XAttribute("name", string.IsNullOrWhiteSpace(audioClip.Name) ? audioClip.Id : audioClip.Name),
@@ -1187,8 +1212,22 @@ public static class TimelineDiffCalculator
         IReadOnlyList<TdoClipRecord> before,
         IReadOnlyList<TdoClipRecord> after)
     {
-        var beforeMap = before.ToDictionary(c => c.Id, StringComparer.Ordinal);
-        var afterMap = after.ToDictionary(c => c.Id, StringComparer.Ordinal);
+        var beforeMap = new Dictionary<string, TdoClipRecord>(StringComparer.Ordinal);
+        foreach (var c in before)
+        {
+            if (c is not null && !string.IsNullOrEmpty(c.Id))
+            {
+                beforeMap.TryAdd(c.Id, c);
+            }
+        }
+        var afterMap = new Dictionary<string, TdoClipRecord>(StringComparer.Ordinal);
+        foreach (var c in after)
+        {
+            if (c is not null && !string.IsNullOrEmpty(c.Id))
+            {
+                afterMap.TryAdd(c.Id, c);
+            }
+        }
         var entries = new List<CSharpTimelineDiffEntry>();
         int added = 0, removed = 0, modified = 0;
 
@@ -1267,9 +1306,10 @@ public static class VideoScopeAnalyzer
         uint[]? outLumaHist = null)
     {
         var summary = new TdoVideoScopeSummary();
+        const long MaxScopePixels = 67_108_864L;
         if (width <= 0 || height <= 0) return summary;
         long total64 = (long)width * height;
-        if (total64 <= 0 || rgba.Length < total64 * 4) return summary;
+        if (total64 <= 0 || total64 > MaxScopePixels || rgba.Length < total64 * 4) return summary;
         int total = (int)total64;
 
         var hist = new uint[256];

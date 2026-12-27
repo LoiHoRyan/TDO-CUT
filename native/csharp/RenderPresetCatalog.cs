@@ -336,7 +336,10 @@ public static class RenderPresetCatalog
                 $"AAC audio bitrate {preset.AudioBitrateKbps} kbps must be between 96 and 512 kbps."));
         }
 
-        if (preset.TargetLoudnessLufs is < -30.0 or > -6.0 || preset.TruePeakDbtp > 0.0)
+        if (!double.IsFinite(preset.TargetLoudnessLufs) ||
+            !double.IsFinite(preset.TruePeakDbtp) ||
+            preset.TargetLoudnessLufs is < -30.0 or > -6.0 ||
+            preset.TruePeakDbtp > 0.0)
         {
             issues.Add(new RenderPresetValidationIssue(
                 "INVALID_LOUDNESS_TARGET",
@@ -367,7 +370,7 @@ public static class RenderPresetCatalog
             "-g", preset.GopSizeFrames.ToString(inv)
         };
 
-        if (!preset.IsIntraOnly)
+        if (!preset.IsIntraOnly && !preset.VideoCodec.Equals("prores_ks", StringComparison.OrdinalIgnoreCase))
         {
             args.Add("-bf");
             args.Add(preset.BFrames.ToString(inv));

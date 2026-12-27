@@ -83,29 +83,37 @@ const AnimationDemo: React.FC<{ clip: TimelineClip; isText: boolean; slot: Picke
   presetId,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const clipRef = useRef<TimelineClip>(clip);
+  clipRef.current = clip;
+  const demoImageRef = useRef<HTMLImageElement | null>(null);
 
   useEffect(() => {
     const canvas = canvasRef.current;
     const ctx = canvas?.getContext('2d');
     if (!canvas || !ctx) return;
-    const image = new Image();
-    image.src = NEW_YORK_MORNING_IMG;
-    const text = (clip.subtitleText || clip.name || '').replace(/\s+/g, ' ').trim();
-    const words = text.split(' ').slice(0, 4).join(' ').slice(0, 24) || 'TDOCUT';
-    const demoClip: TimelineClip = {
-      ...clip,
-      ...CLEAR_CLIP,
-      ...CLEAR_TEXT,
-      ...presetPatch(isText, slot, presetId),
-      startTime: 0,
-      duration: DEMO_SEC,
-      subtitleText: words,
-      fontSize: DEMO_FONT_SIZE,
-      textCurveDeg: 0,
-    };
+    if (!demoImageRef.current) {
+      const img = new Image();
+      img.src = NEW_YORK_MORNING_IMG;
+      demoImageRef.current = img;
+    }
+    const image = demoImageRef.current;
     let frameId = 0;
     const startedAt = performance.now();
     const draw = (now: number) => {
+      const latestClip = clipRef.current;
+      const text = (latestClip.subtitleText || latestClip.name || '').replace(/\s+/g, ' ').trim();
+      const words = text.split(' ').slice(0, 4).join(' ').slice(0, 24) || 'TDOCUT';
+      const demoClip: TimelineClip = {
+        ...latestClip,
+        ...CLEAR_CLIP,
+        ...CLEAR_TEXT,
+        ...presetPatch(isText, slot, presetId),
+        startTime: 0,
+        duration: DEMO_SEC,
+        subtitleText: words,
+        fontSize: DEMO_FONT_SIZE,
+        textCurveDeg: 0,
+      };
       const { width: w, height: h } = canvas;
       const elapsedSec = ((now - startedAt) / 1000) % DEMO_SEC;
       ctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -130,7 +138,7 @@ const AnimationDemo: React.FC<{ clip: TimelineClip; isText: boolean; slot: Picke
     };
     frameId = requestAnimationFrame(draw);
     return () => cancelAnimationFrame(frameId);
-  }, [clip, isText, slot, presetId]);
+  }, [isText, slot, presetId]);
 
   return (
     <canvas

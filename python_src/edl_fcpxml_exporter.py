@@ -357,13 +357,18 @@ def export_fcpxml_v1_10(
         asset_id_by_key[asset_key] = rid
         is_audio_only = c["track_index"] == 1 or c["media_kind"] == "audio"
         src_dur = asset_max_dur_by_key.get(asset_key, max(c["duration"], 0.1))
+        asset_key_for_audio = c["file_path"] or c["name"] or c["id"]
+        any_unmuted_for_key = any(
+            (x["file_path"] or x["name"] or x["id"]) == asset_key_for_audio and (not x["muted"] or x["track_index"] == 1)
+            for x in clips
+        )
         asset_attrs = {
             "id": rid,
             "name": c["name"],
             "start": "0s",
             "duration": seconds_to_rational_time(src_dur, eff_fps),
             "hasVideo": "0" if is_audio_only else "1",
-            "hasAudio": "0" if c["muted"] and not is_audio_only else "1",
+            "hasAudio": "1" if any_unmuted_for_key or is_audio_only else "0",
         }
         if not is_audio_only:
             asset_attrs["format"] = "r1"
@@ -432,21 +437,28 @@ def export_fcpxml_v1_10(
             },
         )
         if abs(c["speed"] - 1.0) > 1e-3:
+            src_in = max(0.0, float(c["source_in"]))
             src_span = c["duration"] * c["speed"]
             tmap = ET.SubElement(clip_el, "timeMap")
-            ET.SubElement(tmap, "timept", {"time": "0s", "value": "0s", "interp": "linear"})
+            ET.SubElement(
+                tmap,
+                "timept",
+                {"time": "0s", "value": seconds_to_rational_time(src_in, eff_fps), "interp": "linear"},
+            )
             ET.SubElement(
                 tmap,
                 "timept",
                 {
                     "time": seconds_to_rational_time(c["duration"], eff_fps),
-                    "value": seconds_to_rational_time(src_span, eff_fps),
+                    "value": seconds_to_rational_time(src_in + src_span, eff_fps),
                     "interp": "linear",
                 },
             )
 
         spine_nodes.append((cursor, cursor + c["duration"], clip_el, c["source_in"]))
         cursor += c["duration"]
+
+    sequence.set("duration", seconds_to_rational_time(max(total_end, cursor), eff_fps))
 
     if not spine_nodes and total_end > 0.0:
         gap_el = ET.SubElement(
@@ -463,7 +475,7 @@ def export_fcpxml_v1_10(
 
     # Attach connected clips (audio, captions/titles, overlays) to matching primary spine anchor
     for c in secondary:
-        anchor_start, _, anchor_el, anchor_src_in = spine_nodes[0]
+        anchor_start, _, anchor_el, anchor_src_in = spine_nodes[-1]
         for s_start, s_end, s_el, s_src_in in spine_nodes:
             if s_start - 1e-3 <= c["start_time"] < s_end + 1e-3:
                 anchor_start, anchor_el, anchor_src_in = s_start, s_el, s_src_in

@@ -145,7 +145,7 @@ async function translatePromptToEnglishServer(rawPrompt: string): Promise<string
 async function discoverServerGeminiModels(apiKey: string): Promise<string[]> {
   try {
     const resp = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(apiKey)}`,
+      'https://generativelanguage.googleapis.com/v1beta/models',
       {
         method: 'GET',
         headers: { 'x-goog-api-key': apiKey },
@@ -235,6 +235,10 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
     const userPrompt = String(body?.userPrompt || '');
 
     if (action === 'ephemeral_token') {
+      if (provider !== 'gemini') {
+        sendJson(res, 400, { ok: false, error: 'Ephemeral tokens are only supported for provider "gemini"' });
+        return;
+      }
       if (!apiKey) {
         sendJson(res, 400, { ok: false, error: 'Missing apiKey or server GEMINI_API_KEY for ephemeral token' });
         return;
@@ -244,7 +248,7 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
       for (const apiVer of ['v1beta', 'v1alpha']) {
         try {
           const tokenResp = await fetch(
-            `https://generativelanguage.googleapis.com/${apiVer}/auth_tokens?key=${encodeURIComponent(apiKey)}`,
+            `https://generativelanguage.googleapis.com/${apiVer}/auth_tokens`,
             {
               method: 'POST',
               headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
@@ -338,8 +342,12 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
               return;
             }
             const errMsg = json?.error?.message || `Gemini HTTP ${upstream.status}`;
-            lastStatus = upstream.status || lastStatus;
-            lastError = errMsg;
+            if (!upstream.ok) {
+              lastStatus = upstream.status || lastStatus;
+            } else if (lastStatus < 400) {
+              lastStatus = 422;
+            }
+            lastError = upstream.ok ? 'Gemini returned no image data (possibly safety-filtered).' : errMsg;
             if (isAuthError(upstream.status, errMsg)) {
               sendJson(res, upstream.status, { ok: false, error: errMsg });
               return;
@@ -384,8 +392,12 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
                 return;
               }
               const errMsg = ij?.error?.message || `Imagen HTTP ${imagenResp.status}`;
-              lastStatus = imagenResp.status || lastStatus;
-              lastError = errMsg;
+              if (!imagenResp.ok) {
+                lastStatus = imagenResp.status || lastStatus;
+              } else if (lastStatus < 400) {
+                lastStatus = 422;
+              }
+              lastError = imagenResp.ok ? 'Imagen returned no image data (possibly safety-filtered).' : errMsg;
               if (isAuthError(imagenResp.status, errMsg)) {
                 sendJson(res, imagenResp.status, { ok: false, error: errMsg });
                 return;
@@ -458,21 +470,30 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
                   redirect: 'error',
                   signal: AbortSignal.timeout(15000),
                 });
-                if (dl.ok) {
+                const MAX_OAI_IMAGE_BYTES = 20 * 1024 * 1024;
+                const declaredLen = Number(dl.headers.get('content-length') || 0);
+                if (dl.ok && (!Number.isFinite(declaredLen) || declaredLen <= MAX_OAI_IMAGE_BYTES)) {
                   const ab = await dl.arrayBuffer();
-                  sendJson(res, 200, {
-                    ok: true,
-                    imageBase64: Buffer.from(ab).toString('base64'),
-                    mimeType: dl.headers.get('content-type') || 'image/png',
-                    model: cfg.model,
-                  });
-                  return;
+                  if (ab.byteLength > 0 && ab.byteLength <= MAX_OAI_IMAGE_BYTES) {
+                    sendJson(res, 200, {
+                      ok: true,
+                      imageBase64: Buffer.from(ab).toString('base64'),
+                      mimeType: dl.headers.get('content-type') || 'image/png',
+                      model: cfg.model,
+                    });
+                    return;
+                  }
                 }
               }
             }
             const errMsg = oj?.error?.message || `OpenAI Image HTTP ${oaiResp.status}`;
-            lastStatus = oaiResp.status || lastStatus;
-            lastError = errMsg;
+            if (!oaiResp.ok) {
+              lastStatus = oaiResp.status || lastStatus;
+              lastError = errMsg;
+            } else {
+              lastStatus = lastStatus >= 400 ? 502 : lastStatus;
+              lastError = 'OpenAI returned no valid downloadable image data.';
+            }
             if (oaiResp.status === 401) {
               sendJson(res, 401, { ok: false, error: errMsg });
               return;
@@ -627,7 +648,7 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
           if (upstream.status === 404 || upstream.status === 429 || upstream.status === 503) {
             return 'continue';
           }
-          sendJson(res, primaryStatus || upstream.status, { ok: false, error: primaryError || errMsg });
+          sendJson(res, upstream.status, { ok: false, error: errMsg });
           return 'sent';
         } catch (netErr: any) {
           const msg = netErr?.message || 'Gemini network error';

@@ -346,7 +346,7 @@ function stripHtmlTagsSafely(input: string): string {
   let prev: string;
   do {
     prev = out;
-    out = out.replace(/<\/?[^>]+>/g, '');
+    out = out.replace(/<\/?[a-zA-Z!][^>]*>/g, '');
   } while (out !== prev);
   return out;
 }

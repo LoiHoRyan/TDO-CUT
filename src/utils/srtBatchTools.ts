@@ -156,7 +156,7 @@ function stripInlineTags(text: string): string {
     let i = 0;
     while (i < out.length) {
       const ch = out[i];
-      if (ch === '<') {
+      if (ch === '<' && /[a-zA-Z/!]/.test(out[i + 1] || '')) {
         const closeIdx = out.indexOf('>', i + 1);
         if (closeIdx > i + 1) {
           i = closeIdx + 1;
@@ -499,7 +499,7 @@ export function splitBilingualCueText(
     }
   }
 
-  return primaryFirst
+  return !isBilingual || primaryFirst
     ? { primary: first, secondary: second, isBilingual }
     : { primary: second, secondary: first, isBilingual };
 }

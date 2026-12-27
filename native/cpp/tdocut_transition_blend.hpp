@@ -49,7 +49,7 @@ namespace detail {
     if (edge1 <= edge0) {
         return (x >= edge1) ? 1.0 : 0.0;
     }
-    const double t = std::clamp((x - edge0) / (edge1 - edge0), 0.0, 1.0);
+    const double t = std::clamp(std::isfinite(x) ? ((x - edge0) / (edge1 - edge0)) : 0.0, 0.0, 1.0);
     return t * t * (3.0 - 2.0 * t);
 }
 
@@ -82,8 +82,8 @@ inline void write_u8_pixel(std::uint8_t* buf, std::size_t off, const RgbaF& px) 
     int height,
     double nx,
     double ny) noexcept {
-    const double fx = std::clamp(nx, 0.0, 1.0) * static_cast<double>(width - 1);
-    const double fy = std::clamp(ny, 0.0, 1.0) * static_cast<double>(height - 1);
+    const double fx = std::clamp(std::isfinite(nx) ? nx : 0.0, 0.0, 1.0) * static_cast<double>(width - 1);
+    const double fy = std::clamp(std::isfinite(ny) ? ny : 0.0, 0.0, 1.0) * static_cast<double>(height - 1);
     const int x0 = std::min(static_cast<int>(std::floor(fx)), width - 1);
     const int y0 = std::min(static_cast<int>(std::floor(fy)), height - 1);
     const int x1 = std::min(x0 + 1, width - 1);
@@ -123,8 +123,8 @@ inline void write_u8_pixel(std::uint8_t* buf, std::size_t off, const RgbaF& px) 
     int height,
     double nx,
     double ny) noexcept {
-    const double fx = std::clamp(nx, 0.0, 1.0) * static_cast<double>(width - 1);
-    const double fy = std::clamp(ny, 0.0, 1.0) * static_cast<double>(height - 1);
+    const double fx = std::clamp(std::isfinite(nx) ? nx : 0.0, 0.0, 1.0) * static_cast<double>(width - 1);
+    const double fy = std::clamp(std::isfinite(ny) ? ny : 0.0, 0.0, 1.0) * static_cast<double>(height - 1);
     const int x0 = std::min(static_cast<int>(std::floor(fx)), width - 1);
     const int y0 = std::min(static_cast<int>(std::floor(fy)), height - 1);
     const int x1 = std::min(x0 + 1, width - 1);
@@ -165,11 +165,19 @@ inline void write_u8_pixel(std::uint8_t* buf, std::size_t off, const RgbaF& px) 
     const RgbaF& b,
     float mix_b) noexcept {
     const float t = detail::clamp01_f(static_cast<double>(mix_b));
+    const float ar = std::isfinite(a.r) ? a.r : 0.0F;
+    const float ag = std::isfinite(a.g) ? a.g : 0.0F;
+    const float ab = std::isfinite(a.b) ? a.b : 0.0F;
+    const float aa = std::isfinite(a.a) ? a.a : 0.0F;
+    const float br = std::isfinite(b.r) ? b.r : 0.0F;
+    const float bg = std::isfinite(b.g) ? b.g : 0.0F;
+    const float bb = std::isfinite(b.b) ? b.b : 0.0F;
+    const float ba = std::isfinite(b.a) ? b.a : 0.0F;
     return RgbaF{
-        a.r + (b.r - a.r) * t,
-        a.g + (b.g - a.g) * t,
-        a.b + (b.b - a.b) * t,
-        a.a + (b.a - a.a) * t
+        ar + (br - ar) * t,
+        ag + (bg - ag) * t,
+        ab + (bb - ab) * t,
+        aa + (ba - aa) * t
     };
 }
 
@@ -422,10 +430,10 @@ inline bool apply_transition_f32(
                 }
             }
 
-            dst[off + 0] = std::clamp(out.r, 0.0F, 1.0F);
-            dst[off + 1] = std::clamp(out.g, 0.0F, 1.0F);
-            dst[off + 2] = std::clamp(out.b, 0.0F, 1.0F);
-            dst[off + 3] = std::clamp(out.a, 0.0F, 1.0F);
+            dst[off + 0] = detail::clamp01_f(static_cast<double>(out.r));
+            dst[off + 1] = detail::clamp01_f(static_cast<double>(out.g));
+            dst[off + 2] = detail::clamp01_f(static_cast<double>(out.b));
+            dst[off + 3] = detail::clamp01_f(static_cast<double>(out.a));
         }
     }
     return true;

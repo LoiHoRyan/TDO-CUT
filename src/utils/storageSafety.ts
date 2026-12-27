@@ -313,27 +313,34 @@ export function runIdbTransactionSafely<T>(
       reject(err instanceof Error ? err : new Error(String(err || 'IndexedDB transaction failed')));
     };
 
+    let tx: IDBTransaction | null = null;
     if (timeoutMs > 0) {
       timer = setTimeout(() => {
+        try {
+          tx?.abort();
+        } catch {
+          // Ignore abort errors on already-finished transaction
+        }
         finishReject(new Error(`IndexedDB transaction timeout (${storeName})`));
       }, timeoutMs);
     }
 
     try {
-      const tx = db.transaction(storeName, mode);
-      const store = tx.objectStore(storeName);
+      tx = db.transaction(storeName, mode);
+      const activeTx = tx;
+      const store = activeTx.objectStore(storeName);
 
-      tx.oncomplete = () => {
+      activeTx.oncomplete = () => {
         finishResolve(hasResult ? resultValue : undefined);
       };
-      tx.onerror = () => {
-        finishReject(tx.error || new Error(`IndexedDB transaction error (${storeName})`));
+      activeTx.onerror = () => {
+        finishReject(activeTx.error || new Error(`IndexedDB transaction error (${storeName})`));
       };
-      tx.onabort = () => {
-        finishReject(tx.error || new Error(`IndexedDB transaction aborted (${storeName})`));
+      activeTx.onabort = () => {
+        finishReject(activeTx.error || new Error(`IndexedDB transaction aborted (${storeName})`));
       };
 
-      const req = execute(store, tx, (val: T) => {
+      const req = execute(store, activeTx, (val: T) => {
         hasResult = true;
         resultValue = val;
       });

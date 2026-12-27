@@ -40,7 +40,7 @@ export function resolveBetterAuthBaseUrl(requestOrigin?: string): string {
 
   const cleanReqOrigin = normalizeOriginUrl(requestOrigin);
   if (cleanReqOrigin) {
-    const trusted = resolveTrustedOrigins();
+    const trusted = resolveTrustedOrigins(cleanReqOrigin);
     const isTrusted = trusted.some((t) => t.toLowerCase() === cleanReqOrigin.toLowerCase());
     let isLocal = false;
     try {
@@ -76,14 +76,20 @@ export function resolveTrustedOrigins(requestOrigin?: string): string[] {
   ]);
 
   if (requestOrigin) {
-    try {
-      const parsed = new URL(requestOrigin);
-      const host = parsed.hostname.toLowerCase();
-      if (host === '127.0.0.1' || host === 'localhost' || parsed.protocol === 'app:') {
-        set.add(parsed.origin);
+    const isLocalLoopbackAllowed =
+      process.env.TDOCUT_DESKTOP_MODE === '1' ||
+      (process.env.VERCEL_ENV !== 'production' && process.env.NODE_ENV !== 'production');
+    if (isLocalLoopbackAllowed) {
+      try {
+        const parsed = new URL(requestOrigin);
+        const host = parsed.hostname.toLowerCase();
+        const isHttpProto = parsed.protocol === 'http:' || parsed.protocol === 'https:';
+        if (isHttpProto && (host === '127.0.0.1' || host === 'localhost')) {
+          set.add(parsed.origin);
+        }
+      } catch {
+        // Ignore malformed origin
       }
-    } catch {
-      // Ignore malformed origin
     }
   }
 
@@ -311,6 +317,7 @@ export async function ensureAuthSchemaReady(requestOrigin?: string): Promise<voi
         '[Better Auth Schema Check]:',
         err instanceof Error ? err.message : String(err)
       );
+      authSchemaPromise = null;
     }
   })().catch((err) => {
     authSchemaPromise = null;

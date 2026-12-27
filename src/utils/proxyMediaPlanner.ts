@@ -84,6 +84,8 @@ export interface PlaybackSourceInput {
   proxyHeight?: number;
   mode: PlaybackSelectionMode;
   isScrubbing?: boolean;
+  /** Optional custom planner thresholds/policy applied during auto_scrub mode. */
+  plannerOptions?: ProxyPlannerOptions;
   /** Only used if originalUrl is empty and caller explicitly allows emergency proxy fallback. */
   allowProxyOnExportFallback?: boolean;
 }
@@ -387,14 +389,15 @@ export function selectPlaybackMediaSource(input: PlaybackSourceInput): PlaybackS
     mode,
     isScrubbing = false,
     allowProxyOnExportFallback = false,
+    plannerOptions,
   } = input;
 
   const hasOriginal = Boolean(originalUrl && originalUrl.trim());
   const hasReadyProxy = proxyStatus === 'ready' && Boolean(proxyUrl && proxyUrl.trim());
   const origDims = { width: media.width, height: media.height };
   const proxDims = {
-    width: proxyWidth ?? media.width,
-    height: proxyHeight ?? media.height,
+    width: proxyWidth && proxyWidth > 0 ? proxyWidth : media.width,
+    height: proxyHeight && proxyHeight > 0 ? proxyHeight : media.height,
   };
 
   if (mode === 'export_master') {
@@ -445,7 +448,7 @@ export function selectPlaybackMediaSource(input: PlaybackSourceInput): PlaybackS
   }
 
   if (mode === 'auto_scrub') {
-    const decision = evaluateProxyRequirement(media);
+    const decision = evaluateProxyRequirement(media, plannerOptions);
     if ((isScrubbing || decision.needsProxy) && hasReadyProxy && proxyUrl) {
       return {
         selectedKind: 'proxy',

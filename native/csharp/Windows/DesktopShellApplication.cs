@@ -408,12 +408,14 @@ window.addEventListener('keydown', function(e) {
         }
     }
 
+    private readonly List<DateTime> _reloadTimestamps = new();
+
     private void OnNavigationCompleted(object? sender, CoreWebView2NavigationCompletedEventArgs e)
     {
         DismissSplashAndShowMain();
         NotifyWindowStateToWeb();
 
-        if (!string.IsNullOrWhiteSpace(_pendingToken))
+        if (e.IsSuccess && !string.IsNullOrWhiteSpace(_pendingToken))
         {
             var token = _pendingToken;
             _pendingToken = null;
@@ -444,10 +446,35 @@ window.addEventListener('keydown', function(e) {
     {
         if (e.ProcessFailedKind == CoreWebView2ProcessFailedKind.BrowserProcessExited)
         {
+            Dispatcher.InvokeAsync(() =>
+            {
+                System.Windows.MessageBox.Show(
+                    this,
+                    "The WebView2 browser engine exited unexpectedly. Please restart TDOCUT Desktop.",
+                    "TDOCUT Desktop",
+                    MessageBoxButton.OK,
+                    MessageBoxImage.Warning
+                );
+                Close();
+            });
             return;
         }
         Dispatcher.InvokeAsync(() =>
         {
+            var now = DateTime.UtcNow;
+            _reloadTimestamps.RemoveAll(t => (now - t).TotalSeconds > 30);
+            if (_reloadTimestamps.Count >= 3)
+            {
+                System.Windows.MessageBox.Show(
+                    this,
+                    "TDOCUT Desktop encountered repeated renderer crashes. Please restart the app.",
+                    "TDOCUT Desktop",
+                    MessageBoxButton.OK,
+                    MessageBoxImage.Error
+                );
+                return;
+            }
+            _reloadTimestamps.Add(now);
             try
             {
                 _webView.Reload();
@@ -612,16 +639,27 @@ window.addEventListener('keydown', function(e) {
                         AddExtension = true,
                         OverwritePrompt = true,
                     };
-                    var confirmed = dlg.ShowDialog(this) == true;
-                    _webView.CoreWebView2?.PostWebMessageAsJson(
-                        JsonSerializer.Serialize(new
+                    // Defer modal dialog outside WebMessageReceived COM stack to avoid WebView2 reentrancy freeze
+                    Dispatcher.BeginInvoke(() =>
+                    {
+                        try
                         {
-                            type = "export-save-path-selected",
-                            requestId,
-                            cancelled = !confirmed,
-                            path = confirmed ? dlg.FileName : null,
-                        })
-                    );
+                            var confirmed = dlg.ShowDialog(this) == true;
+                            _webView.CoreWebView2?.PostWebMessageAsJson(
+                                JsonSerializer.Serialize(new
+                                {
+                                    type = "export-save-path-selected",
+                                    requestId,
+                                    cancelled = !confirmed,
+                                    path = confirmed ? dlg.FileName : null,
+                                })
+                            );
+                        }
+                        catch
+                        {
+                            // Ignore closed window / disposed WebView2 errors
+                        }
+                    });
                     break;
                 }
 
@@ -761,6 +799,7 @@ window.addEventListener('keydown', function(e) {
 
     private void StartDeepLinkNamedPipeListener()
     {
+        const int MaxPipePayloadBytes = 16 * 1024;
         _ = Task.Run(async () =>
         {
             while (!_pipeCts.IsCancellationRequested)
@@ -772,11 +811,24 @@ window.addEventListener('keydown', function(e) {
                         PipeDirection.In,
                         1,
                         PipeTransmissionMode.Byte,
-                        PipeOptions.Asynchronous
+                        PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly
                     );
                     await server.WaitForConnectionAsync(_pipeCts.Token);
                     using var ms = new MemoryStream();
-                    await server.CopyToAsync(ms, _pipeCts.Token);
+                    var buffer = new byte[4096];
+                    var exceeded = false;
+                    while (true)
+                    {
+                        var read = await server.ReadAsync(buffer.AsMemory(0, buffer.Length), _pipeCts.Token);
+                        if (read <= 0) break;
+                        if (ms.Length + read > MaxPipePayloadBytes)
+                        {
+                            exceeded = true;
+                            break;
+                        }
+                        ms.Write(buffer, 0, read);
+                    }
+                    if (exceeded || ms.Length == 0) continue;
                     var raw = Encoding.UTF8.GetString(ms.ToArray());
                     using var doc = JsonDocument.Parse(raw);
                     if (doc.RootElement.TryGetProperty("token", out var tokProp))
@@ -794,7 +846,14 @@ window.addEventListener('keydown', function(e) {
                 }
                 catch
                 {
-                    await Task.Delay(250, _pipeCts.Token).ConfigureAwait(false);
+                    try
+                    {
+                        await Task.Delay(250, _pipeCts.Token).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        break;
+                    }
                 }
             }
         }, _pipeCts.Token);

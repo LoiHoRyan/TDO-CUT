@@ -449,17 +449,18 @@ export function computeOverlapSeamWindow(
 
   const finalDur = round4(Math.max(0, seamEndSec - seamStartSec));
   const midpointSec = round4((seamStartSec + seamEndSec) * 0.5);
+  const clampedPivot = clamp(naturalPivot, seamStartSec, seamEndSec);
 
   return {
     isValid: finalDur >= minDurationSec - 1e-6,
-    cutPointSec: round4(naturalPivot),
+    cutPointSec: round4(clampedPivot),
     seamStartSec: round4(seamStartSec),
     seamEndSec: round4(seamEndSec),
     midpointSec,
     durationSec: finalDur,
     maxAllowedDurationSec: round4(maxAllowed),
-    outgoingTailSec: round4(Math.max(0, seamEndSec - naturalPivot)),
-    incomingHeadSec: round4(Math.max(0, naturalPivot - seamStartSec)),
+    outgoingTailSec: round4(Math.max(0, seamEndSec - clampedPivot)),
+    incomingHeadSec: round4(Math.max(0, clampedPivot - seamStartSec)),
     clampedByClipBounds,
   };
 }
@@ -631,6 +632,10 @@ export function evaluateTransitionAtProgress(
       overlay.rgbSplitPx = round4(midBell * 22 * intensity);
       break;
   }
+
+  outgoing.opacity = round4(clamp(outgoing.opacity, 0, 1));
+  incoming.opacity = round4(clamp(incoming.opacity, 0, 1));
+  overlay.flashAlpha = round4(clamp(overlay.flashAlpha, 0, 1));
 
   return {
     frameIndex: options.frameIndex ?? 0,

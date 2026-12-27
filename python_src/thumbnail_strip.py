@@ -105,12 +105,12 @@ def compute_sprite_geometry(
 
     dur = float(duration_sec)
     eff_interval = float(interval_sec)
-    raw_count = max(1, int(math.ceil(dur / eff_interval)))
-    if raw_count > max_tiles:
+    ratio = dur / eff_interval
+    if not math.isfinite(ratio) or ratio > max_tiles:
         eff_interval = dur / float(max_tiles)
         tile_count = max_tiles
     else:
-        tile_count = raw_count
+        tile_count = max(1, int(math.ceil(ratio)))
 
     eff_cols = min(columns, tile_count)
     rows = int(math.ceil(tile_count / float(eff_cols)))
@@ -179,7 +179,8 @@ def build_contact_sheet_command(
         columns=columns,
         max_tiles=max_tiles,
     )
-    fps_expr = f"1/{layout.interval_sec:.6f}"
+    safe_interval = max(1e-6, layout.interval_sec)
+    fps_expr = f"1/{safe_interval:.6f}"
     vf = (
         f"fps={fps_expr},"
         f"scale={layout.tile_width}:{layout.tile_height}:force_original_aspect_ratio=decrease,"
@@ -233,7 +234,7 @@ def build_timeline_strip_commands(
     if not isinstance(tile_height, int) or tile_height < 16 or tile_height % 2 != 0:
         raise ThumbnailStripError(f"tile_height must be an even integer >= 16, got {tile_height!r}.")
 
-    interval = float(duration_sec) / float(tile_count)
+    interval = max(1e-6, float(duration_sec) / float(tile_count))
     vf = (
         f"fps=1/{interval:.6f},"
         f"scale={tile_width}:{tile_height}:force_original_aspect_ratio=decrease,"

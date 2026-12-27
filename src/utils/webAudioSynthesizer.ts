@@ -306,7 +306,9 @@ export function synthesizeSamples(
   duration: number,
   variationSeed: number = 0
 ): Float32Array {
-  const numSamples = Math.floor(sampleRate * duration);
+  const safeRate = Number.isFinite(sampleRate) && sampleRate >= 8000 ? Math.floor(sampleRate) : 24000;
+  const safeDuration = Number.isFinite(duration) ? Math.max(0.01, duration) : 1.0;
+  const numSamples = Math.max(1, Math.floor(safeRate * safeDuration));
   const out = new Float32Array(numSamples);
 
   // Subtle natural pitch & timbre jitter across repeated triggers (eliminates robotic uniformity)
@@ -317,17 +319,17 @@ export function synthesizeSamples(
   let phase1 = 0;
   let lpState = 0;
   let bpState = 0;
-  const roomDelaySamples = Math.max(120, Math.round(sampleRate * 0.028));
+  const roomDelaySamples = Math.max(120, Math.round(safeRate * 0.028));
   const roomBuf = new Float32Array(roomDelaySamples);
   let roomIdx = 0;
 
   for (let i = 0; i < numSamples; i++) {
-    const t = i / sampleRate;
-    const progress = t / duration;
+    const t = i / safeRate;
+    const progress = t / safeDuration;
     let s = 0;
 
     if (type === 'beep') {
-      const env = t < 0.01 ? t / 0.01 : t > duration - 0.04 ? Math.max(0, (duration - t) / 0.04) : 1;
+      const env = t < 0.01 ? t / 0.01 : t > safeDuration - 0.04 ? Math.max(0, (safeDuration - t) / 0.04) : 1;
       s = Math.sin(2 * Math.PI * 1000 * t) * 0.65 * env;
     } else if (type === 'ding') {
       const env = Math.exp(-t * 4.5);
@@ -657,12 +659,17 @@ export function connectAudioDspChain(
 ): { cleanup?: () => void } {
   let tail: AudioNode = inputNode;
   const createdOscs: OscillatorNode[] = [];
+  const createdNodes: AudioNode[] = [];
+  const track = <T extends AudioNode>(node: T): T => {
+    createdNodes.push(node);
+    return node;
+  };
 
   if (opts.noiseReduction) {
-    const hp = ctx.createBiquadFilter();
+    const hp = track(ctx.createBiquadFilter());
     hp.type = 'highpass';
     hp.frequency.value = 95;
-    const lp = ctx.createBiquadFilter();
+    const lp = track(ctx.createBiquadFilter());
     lp.type = 'lowpass';
     lp.frequency.value = 8200;
     tail.connect(hp);
@@ -671,10 +678,10 @@ export function connectAudioDspChain(
   }
 
   if (opts.enhanceVoice) {
-    const hp = ctx.createBiquadFilter();
+    const hp = track(ctx.createBiquadFilter());
     hp.type = 'highpass';
     hp.frequency.value = 115;
-    const presence = ctx.createBiquadFilter();
+    const presence = track(ctx.createBiquadFilter());
     presence.type = 'peaking';
     presence.frequency.value = 2800;
     presence.Q.value = 1.1;
@@ -685,14 +692,14 @@ export function connectAudioDspChain(
   }
 
   if (opts.vocalIsolation === 'keep_vocal') {
-    const bp = ctx.createBiquadFilter();
+    const bp = track(ctx.createBiquadFilter());
     bp.type = 'bandpass';
     bp.frequency.value = 1350;
     bp.Q.value = 0.65;
     tail.connect(bp);
     tail = bp;
   } else if (opts.vocalIsolation === 'remove_vocal') {
-    const notch = ctx.createBiquadFilter();
+    const notch = track(ctx.createBiquadFilter());
     notch.type = 'notch';
     notch.frequency.value = 1200;
     notch.Q.value = 0.8;
@@ -702,7 +709,7 @@ export function connectAudioDspChain(
 
   const eqLow = Math.max(-12, Math.min(12, opts.eqLowDb ?? 0));
   if (Math.abs(eqLow) >= 0.25) {
-    const lowFilter = ctx.createBiquadFilter();
+    const lowFilter = track(ctx.createBiquadFilter());
     lowFilter.type = 'lowshelf';
     lowFilter.frequency.value = 120;
     lowFilter.gain.value = eqLow;
@@ -712,7 +719,7 @@ export function connectAudioDspChain(
 
   const eqMid = Math.max(-12, Math.min(12, opts.eqMidDb ?? 0));
   if (Math.abs(eqMid) >= 0.25) {
-    const midFilter = ctx.createBiquadFilter();
+    const midFilter = track(ctx.createBiquadFilter());
     midFilter.type = 'peaking';
     midFilter.frequency.value = 1000;
     midFilter.Q.value = 1.0;
@@ -723,7 +730,7 @@ export function connectAudioDspChain(
 
   const eqHigh = Math.max(-12, Math.min(12, opts.eqHighDb ?? 0));
   if (Math.abs(eqHigh) >= 0.25) {
-    const highFilter = ctx.createBiquadFilter();
+    const highFilter = track(ctx.createBiquadFilter());
     highFilter.type = 'highshelf';
     highFilter.frequency.value = 6000;
     highFilter.gain.value = eqHigh;
@@ -733,34 +740,34 @@ export function connectAudioDspChain(
 
   const vFx = (opts.voiceEffect || opts.voiceChanger || 'none') as string;
   if (vFx === 'chipmunk') {
-    const bright = ctx.createBiquadFilter();
+    const bright = track(ctx.createBiquadFilter());
     bright.type = 'highshelf';
     bright.frequency.value = 1400;
     bright.gain.value = 8;
     tail.connect(bright);
     tail = bright;
   } else if (vFx === 'deep') {
-    const bass = ctx.createBiquadFilter();
+    const bass = track(ctx.createBiquadFilter());
     bass.type = 'lowshelf';
     bass.frequency.value = 190;
     bass.gain.value = 8.5;
-    const lp = ctx.createBiquadFilter();
+    const lp = track(ctx.createBiquadFilter());
     lp.type = 'lowpass';
     lp.frequency.value = 2200;
     tail.connect(bass);
     bass.connect(lp);
     tail = lp;
   } else if (vFx === 'robot') {
-    const bp = ctx.createBiquadFilter();
+    const bp = track(ctx.createBiquadFilter());
     bp.type = 'bandpass';
     bp.frequency.value = 720;
     bp.Q.value = 2.5;
-    const modGain = ctx.createGain();
+    const modGain = track(ctx.createGain());
     modGain.gain.value = 0.65;
     const lfo = ctx.createOscillator();
     lfo.type = 'sawtooth';
     lfo.frequency.value = 46;
-    const lfoDepth = ctx.createGain();
+    const lfoDepth = track(ctx.createGain());
     lfoDepth.gain.value = 0.35;
     lfo.connect(lfoDepth);
     lfoDepth.connect(modGain.gain);
@@ -770,11 +777,11 @@ export function connectAudioDspChain(
     bp.connect(modGain);
     tail = modGain;
   } else if (vFx === 'megaphone') {
-    const bp = ctx.createBiquadFilter();
+    const bp = track(ctx.createBiquadFilter());
     bp.type = 'bandpass';
     bp.frequency.value = 1650;
     bp.Q.value = 1.8;
-    const shaper = ctx.createWaveShaper();
+    const shaper = track(ctx.createWaveShaper());
     const curve = new Float32Array(256);
     for (let i = 0; i < 256; i++) {
       const x = (i * 2) / 256 - 1;
@@ -785,11 +792,11 @@ export function connectAudioDspChain(
     bp.connect(shaper);
     tail = shaper;
   } else if (vFx === 'echo') {
-    const delay = ctx.createDelay(1.0);
+    const delay = track(ctx.createDelay(1.0));
     delay.delayTime.value = 0.24;
-    const feedback = ctx.createGain();
+    const feedback = track(ctx.createGain());
     feedback.gain.value = 0.38;
-    const wetMix = ctx.createGain();
+    const wetMix = track(ctx.createGain());
     wetMix.gain.value = 1.0;
     tail.connect(wetMix);
     tail.connect(delay);
@@ -801,13 +808,13 @@ export function connectAudioDspChain(
 
   if (opts.loudnessNormalize || opts.normalizeLoudness) {
     const targetLufs = opts.loudnessTargetLufs ?? -14;
-    const comp = ctx.createDynamicsCompressor();
+    const comp = track(ctx.createDynamicsCompressor());
     comp.threshold.value = targetLufs;
     comp.knee.value = 12;
     comp.ratio.value = 4;
     comp.attack.value = 0.005;
     comp.release.value = 0.16;
-    const makeup = ctx.createGain();
+    const makeup = track(ctx.createGain());
     const rawGain = Math.pow(10, (targetLufs - -16) / 20) * 1.15;
     makeup.gain.value = Math.max(0.45, Math.min(1.6, rawGain));
     tail.connect(comp);
@@ -822,6 +829,13 @@ export function connectAudioDspChain(
         try {
           osc.stop();
           osc.disconnect();
+        } catch {
+          // Ignore
+        }
+      });
+      createdNodes.forEach((node) => {
+        try {
+          node.disconnect();
         } catch {
           // Ignore
         }
@@ -886,14 +900,17 @@ class WebAudioEngine {
   private latestExternalPeakTs: number = 0;
 
   private ensureContext(): AudioContext {
-    if (!this.ctx) {
+    if (!this.ctx || this.ctx.state === 'closed') {
       const AudioCtx =
         window.AudioContext ||
         (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
       this.ctx = new AudioCtx();
+      this.dest = null;
+      this.analyser = null;
+      this.meterBytes = null;
     }
     if (this.ctx.state === 'suspended') {
-      this.ctx.resume();
+      void this.ctx.resume().catch(() => {});
     }
     if (!this.analyser) {
       this.analyser = this.ctx.createAnalyser();
@@ -982,6 +999,7 @@ class WebAudioEngine {
   private sfxBlobUrlCache = new Map<string, string>();
   private decodedBufferCache = new Map<string, AudioBuffer>();
   private activeSfxSource: AudioBufferSourceNode | null = null;
+  private activeSfxGain: GainNode | null = null;
   private triggerVariationCounter = 0;
   private previewRequestId = 0;
   private previewAbortController: AbortController | null = null;
@@ -1007,6 +1025,14 @@ class WebAudioEngine {
       }
       this.activeSfxSource = null;
     }
+    if (this.activeSfxGain) {
+      try {
+        this.activeSfxGain.disconnect();
+      } catch {
+        // Ignore disconnect error
+      }
+      this.activeSfxGain = null;
+    }
     if (this.activePreviewEndedCallback) {
       const cb = this.activePreviewEndedCallback;
       this.activePreviewEndedCallback = null;
@@ -1028,7 +1054,18 @@ class WebAudioEngine {
     src.buffer = buf;
     this.activeSfxSource = src;
     this.activePreviewEndedCallback = onEnded || null;
+    const gain = ctx.createGain();
+    this.activeSfxGain = gain;
     src.onended = () => {
+      try {
+        src.disconnect();
+        gain.disconnect();
+      } catch {
+        // Ignore disconnect errors
+      }
+      if (this.activeSfxGain === gain) {
+        this.activeSfxGain = null;
+      }
       if (this.activeSfxSource === src) {
         this.activeSfxSource = null;
         const cb = this.activePreviewEndedCallback;
@@ -1036,9 +1073,8 @@ class WebAudioEngine {
         if (cb) cb();
       }
     };
-    const gain = ctx.createGain();
-    const normalized =
-      volumeRatioOrPercent > 2 ? volumeRatioOrPercent / 100 : volumeRatioOrPercent;
+    const safeVol = Number.isFinite(volumeRatioOrPercent) ? volumeRatioOrPercent : 1;
+    const normalized = safeVol > 2 ? safeVol / 100 : safeVol;
     gain.gain.setValueAtTime(Math.max(0, Math.min(2, normalized)) * 0.8, ctx.currentTime);
 
     src.connect(gain);
@@ -1086,18 +1122,24 @@ class WebAudioEngine {
             .catch(() => {
               if (this.previewRequestId !== requestId) return;
               // Fallback to synthesized buffer if fetch/decode fails (ignore intentional aborts)
-              const previewDur = item ? Math.min(4.0, Math.max(0.45, item.durationSec)) : 1.0;
-              const sr = 24000;
-              const samples = synthesizeSamples(type, sr, previewDur, ++this.triggerVariationCounter);
-              const audioBuf = ctx.createBuffer(1, samples.length, sr);
-              audioBuf.getChannelData(0).set(samples);
-              this.playAudioBuffer(ctx, audioBuf, volumeRatioOrPercent, onEnded);
+              try {
+                const rawDur = item && Number.isFinite(item.durationSec) ? item.durationSec : 1.0;
+                const previewDur = Math.min(4.0, Math.max(0.45, rawDur));
+                const sr = 24000;
+                const samples = synthesizeSamples(type, sr, previewDur, ++this.triggerVariationCounter);
+                const audioBuf = ctx.createBuffer(1, samples.length, sr);
+                audioBuf.getChannelData(0).set(samples);
+                this.playAudioBuffer(ctx, audioBuf, volumeRatioOrPercent, onEnded);
+              } catch {
+                // Ignore synth fallback errors
+              }
             });
           return;
         }
       }
 
-      const previewDur = item ? Math.min(4.5, Math.max(0.45, item.durationSec)) : 1.0;
+      const rawDur = item && Number.isFinite(item.durationSec) ? item.durationSec : 1.0;
+      const previewDur = Math.min(4.5, Math.max(0.45, rawDur));
       const sampleRate = 24000;
       const samples = synthesizeSamples(type, sampleRate, previewDur, ++this.triggerVariationCounter);
       const audioBuf = ctx.createBuffer(1, samples.length, sampleRate);
@@ -1116,7 +1158,8 @@ class WebAudioEngine {
     const cached = this.sfxBlobUrlCache.get(type);
     if (cached) return cached;
     const sampleRate = 24000;
-    const duration = item ? Math.min(12.0, Math.max(0.45, item.durationSec)) : 1.0;
+    const rawDur = item && Number.isFinite(item.durationSec) ? item.durationSec : 1.0;
+    const duration = Math.min(12.0, Math.max(0.45, rawDur));
     const samples = synthesizeSamples(type, sampleRate, duration, ++this.triggerVariationCounter);
     const numSamples = samples.length;
     const buffer = new ArrayBuffer(44 + numSamples * 2);

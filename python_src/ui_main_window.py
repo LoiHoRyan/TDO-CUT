@@ -174,8 +174,23 @@ class AsyncTaskWorker(QThread):
             return
 
         if "yt-dlp" in self.task_type.lower() and self.payload.get("url") and shutil.which("yt-dlp"):
-            self.progressUpdated.emit(40, f"[yt-dlp] Đang tải: {self.payload['url']}")
-            subprocess.run(["yt-dlp", "-f", "mp4", str(self.payload["url"])], check=False, creationflags=win_flags)
+            raw_url = str(self.payload["url"]).strip()
+            if not raw_url.lower().startswith(("http://", "https://")):
+                self.payload["error"] = "URL tải video không hợp lệ (chỉ hỗ trợ http:// hoặc https://)."
+                self.progressUpdated.emit(0, f"[yt-dlp] {self.payload['error']}")
+                self.taskCompleted.emit(self.task_type, self.payload)
+                return
+            self.progressUpdated.emit(40, f"[yt-dlp] Đang tải: {raw_url}")
+            proc = subprocess.run(
+                ["yt-dlp", "-f", "mp4", "--", raw_url],
+                check=False,
+                creationflags=win_flags,
+            )
+            if proc.returncode != 0:
+                self.payload["error"] = f"yt-dlp thoát với mã lỗi {proc.returncode}."
+                self.progressUpdated.emit(0, f"[yt-dlp] Lỗi: {self.payload['error']}")
+                self.taskCompleted.emit(self.task_type, self.payload)
+                return
 
         self.progressUpdated.emit(100, f"[{self.task_type}] Hoàn tất tác vụ thành công!")
         self.taskCompleted.emit(self.task_type, self.payload)
@@ -215,6 +230,7 @@ def export_to_capcut_draft(
         dur_us = int(round(clip.duration * US))
         src_in_us = int(round(clip.source_in * US))
 
+        src_dur_us = int(round(dur_us * max(0.25, float(clip.speed or 1.0))))
         if clip.track_index == 0:
             materials_videos.append(
                 {
@@ -222,7 +238,7 @@ def export_to_capcut_draft(
                     "type": "video",
                     "path": clip.file_path,
                     "material_name": clip.name,
-                    "duration": max(dur_us, src_in_us + dur_us),
+                    "duration": max(dur_us, src_in_us + src_dur_us),
                     "width": width,
                     "height": height,
                 }
@@ -234,7 +250,7 @@ def export_to_capcut_draft(
                     "target_timerange": {"start": start_us, "duration": dur_us},
                     "source_timerange": {
                         "start": src_in_us,
-                        "duration": int(round(dur_us * max(0.25, float(clip.speed or 1.0)))),
+                        "duration": src_dur_us,
                     },
                     "speed": clip.speed,
                     "volume": round(clip.volume / 100.0, 2),
@@ -254,7 +270,7 @@ def export_to_capcut_draft(
                     "type": "extract_music",
                     "path": clip.file_path,
                     "name": clip.name,
-                    "duration": dur_us,
+                    "duration": max(dur_us, src_in_us + src_dur_us),
                 }
             )
             audio_segments.append(
@@ -264,7 +280,7 @@ def export_to_capcut_draft(
                     "target_timerange": {"start": start_us, "duration": dur_us},
                     "source_timerange": {
                         "start": src_in_us,
-                        "duration": int(round(dur_us * max(0.25, float(clip.speed or 1.0)))),
+                        "duration": src_dur_us,
                     },
                     "volume": round(clip.volume / 100.0, 2),
                 }
@@ -817,7 +833,9 @@ class TDOCutMainWindow(QMainWindow):
         )
         for path in files:
             name = os.path.basename(path)
-            self.list_media_pool.addItem(f"{name} (05.0s) | {path}")
+            item = QListWidgetItem(f"{name} (05.0s) | {path}")
+            item.setData(Qt.ItemDataRole.UserRole, path)
+            self.list_media_pool.addItem(item)
 
     def _probe_media_duration(self, path: str, fallback: float) -> float:
         if not path or not os.path.exists(path) or not shutil.which("ffprobe"):
@@ -847,13 +865,17 @@ class TDOCutMainWindow(QMainWindow):
         if not current:
             return
         raw = current.text()
-        name = raw.split(" (")[0]
-        real_path = (
-            raw.split(" | ", 1)[1].strip()
-            if " | " in raw
-            else str(get_default_projects_dir() / "media" / name)
-        )
-        is_audio = name.lower().endswith((".wav", ".mp3"))
+        stored_path = current.data(Qt.ItemDataRole.UserRole)
+        if isinstance(stored_path, str) and stored_path.strip():
+            real_path = stored_path.strip()
+            name = os.path.basename(real_path)
+        elif " | " in raw:
+            real_path = raw.split(" | ", 1)[1].strip()
+            name = os.path.basename(real_path)
+        else:
+            name = raw.split(" (")[0]
+            real_path = str(get_default_projects_dir() / "media" / name)
+        is_audio = name.lower().endswith((".wav", ".mp3", ".aac", ".flac", ".ogg", ".m4a"))
         dur = self._probe_media_duration(real_path, 15.0 if is_audio else 4.2)
         self.timeline_widget.append_media_to_track(
             name=name,
@@ -915,6 +937,8 @@ class TDOCutMainWindow(QMainWindow):
             target_ms = int((active_v.source_in + max(0.0, seconds - active_v.start_time) * spd) * 1000)
             if abs(self.media_player.position() - target_ms) > (350 if self.sim_timer.isActive() else 80):
                 self.media_player.setPosition(max(0, target_ms))
+        else:
+            self.media_player.pause()
 
     def _on_aspect_ratio_changed(self, idx: int) -> None:
         if idx == 1:
@@ -976,6 +1000,9 @@ class TDOCutMainWindow(QMainWindow):
         self.lbl_status.setText(message)
 
     def _on_worker_completed(self, task_type: str, payload: dict) -> None:
+        if payload and payload.get("error"):
+            self.lbl_status.setText(f"[{task_type}] Lỗi: {payload['error']}")
+            return
         if task_type == "PySceneDetect":
             media_dir = get_default_projects_dir() / "media"
             self.timeline_widget.append_media_to_track(
@@ -1040,7 +1067,9 @@ class TDOCutMainWindow(QMainWindow):
                 "gpu": gpu,
                 "gpu_codec": gpu_codec,
                 "aspect_ratio": ratio,
-                "clips": self.timeline_widget.get_all_clips(),
+                "clips": [c.clone_with(clip_id=c.clip_id) for c in self.timeline_widget.get_all_clips()],
+                "spoof_iphone_meta": self.chk_meta_iphone.isChecked(),
+                "inject_micro_noise": self.chk_micro_noise.isChecked(),
                 "out_dir": str(Path("./TDO_Renders").resolve()),
             },
         )
@@ -1110,6 +1139,15 @@ class TDOCutMainWindow(QMainWindow):
         self.lbl_diff_summary.setText(
             f"+{diff['added_count']} added · ~{diff['modified_count']} mod · -{diff['removed_count']} del"
         )
+
+    def closeEvent(self, event) -> None:
+        worker = getattr(self, "active_worker", None)
+        if worker is not None and worker.isRunning():
+            worker.requestInterruption()
+            if not worker.wait(3000):
+                worker.terminate()
+                worker.wait(1000)
+        super().closeEvent(event)
 
 
 if __name__ == "__main__":

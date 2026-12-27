@@ -173,6 +173,8 @@ def _probe_duration_sec(media_path: Path, ffprobe_bin: str = "ffprobe") -> Optio
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         check=False,
     )
     if res.returncode != 0 or not res.stdout.strip():
@@ -274,7 +276,7 @@ def detect_beats_from_pcm_s16le(
         raise BridgeCliError("INVALID_ARGUMENT", f"sensitivity must be > 0.5, got {sensitivity!r}")
     if min_interval_sec < 0.05 or not math.isfinite(min_interval_sec):
         raise BridgeCliError("INVALID_ARGUMENT", f"min_interval_sec must be >= 0.05, got {min_interval_sec!r}")
-    if min_bpm <= 0 or max_bpm <= min_bpm:
+    if not math.isfinite(min_bpm) or not math.isfinite(max_bpm) or min_bpm <= 0 or max_bpm <= min_bpm:
         raise BridgeCliError("INVALID_ARGUMENT", f"Invalid BPM range [{min_bpm}, {max_bpm}].")
 
     even_len = len(pcm_bytes) - (len(pcm_bytes) % 2)
@@ -402,6 +404,8 @@ def _handle_probe(args: argparse.Namespace) -> Tuple[Dict[str, Any], List[str]]:
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         check=False,
     )
     if res.returncode != 0:
@@ -416,9 +420,9 @@ def _handle_scene_cut(args: argparse.Namespace) -> Tuple[Dict[str, Any], List[st
     media = _require_existing_file(args.media_path)
     threshold = float(args.threshold)
     min_scene_len = float(args.min_scene_len)
-    if not (0.0 < threshold < 1.0):
+    if not math.isfinite(threshold) or not (0.0 < threshold < 1.0):
         raise BridgeCliError("INVALID_ARGUMENT", f"threshold must be in (0, 1), got {threshold!r}")
-    if min_scene_len < 0.0:
+    if not math.isfinite(min_scene_len) or min_scene_len < 0.0:
         raise BridgeCliError("INVALID_ARGUMENT", f"min_scene_len must be >= 0, got {min_scene_len!r}")
 
     warnings: List[str] = []
@@ -475,6 +479,8 @@ def _handle_scene_cut(args: argparse.Namespace) -> Tuple[Dict[str, Any], List[st
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         check=False,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
@@ -662,6 +668,8 @@ def _detect_gpu_encoders(ffmpeg_bin: str) -> Dict[str, Any]:
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
+        encoding="utf-8",
+        errors="replace",
             check=False,
         )
         out = (res.stdout or "") + "\n" + (res.stderr or "")
@@ -677,6 +685,8 @@ def _detect_gpu_encoders(ffmpeg_bin: str) -> Dict[str, Any]:
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 text=True,
+        encoding="utf-8",
+        errors="replace",
                 timeout=3,
                 check=False,
             )
@@ -749,9 +759,9 @@ def _handle_silence_detect(args: argparse.Namespace) -> Tuple[Dict[str, Any], Li
     noise_db = float(args.noise_db)
     min_silence_sec = float(args.min_silence_sec)
     min_keep_sec = float(args.min_keep_sec)
-    if not (-90.0 <= noise_db <= -5.0):
+    if not math.isfinite(noise_db) or not (-90.0 <= noise_db <= -5.0):
         raise BridgeCliError("INVALID_ARGUMENT", f"noise_db must be in [-90, -5], got {noise_db!r}")
-    if min_silence_sec < 0.05:
+    if not math.isfinite(min_silence_sec) or min_silence_sec < 0.05:
         raise BridgeCliError("INVALID_ARGUMENT", f"min_silence_sec must be >= 0.05, got {min_silence_sec!r}")
 
     total_dur = _probe_duration_sec(media, ffprobe_bin=args.ffprobe_bin)
@@ -773,6 +783,8 @@ def _handle_silence_detect(args: argparse.Namespace) -> Tuple[Dict[str, Any], Li
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         check=False,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
@@ -828,7 +840,7 @@ def _handle_contact_sheet(args: argparse.Namespace) -> Tuple[Dict[str, Any], Lis
     tile_width = max(120, min(640, int(args.tile_width)))
     total_dur = _probe_duration_sec(media, ffprobe_bin=args.ffprobe_bin) or 10.0
     frame_count = cols * rows
-    sample_fps = max(0.05, float(frame_count) / max(0.25, total_dur))
+    sample_fps = max(0.0005, float(frame_count) / max(0.25, total_dur))
     timestamps = build_contact_sheet_timestamps(total_dur, cols=cols, rows=rows)
 
     tmp_cleanup: Optional[Path] = None
@@ -869,6 +881,8 @@ def _handle_contact_sheet(args: argparse.Namespace) -> Tuple[Dict[str, Any], Lis
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
+        encoding="utf-8",
+        errors="replace",
             check=False,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
@@ -901,6 +915,109 @@ def _handle_contact_sheet(args: argparse.Namespace) -> Tuple[Dict[str, Any], Lis
                 tmp_cleanup.unlink(missing_ok=True)
             except OSError:
                 pass
+
+
+_CJK_CHAR_RE = re.compile(r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af]")
+
+
+def _is_cjk_text(text: str) -> bool:
+    if not text:
+        return False
+    cjk_count = len(_CJK_CHAR_RE.findall(text))
+    return cjk_count > 0 and cjk_count * 2 >= len(text.replace(" ", ""))
+
+
+def split_faster_whisper_words_into_cues(
+    words: Sequence[Dict[str, Any]],
+    max_latin_words: int = 8,
+    max_cjk_chars: int = 14,
+    pause_break_sec: float = 0.42,
+    max_cue_duration_sec: float = 4.2,
+) -> List[Dict[str, Any]]:
+    """
+    Group word-level faster-whisper timestamps into crisp, readable subtitle cues
+    that end tightly on the final spoken word (never dragging across trailing silence).
+    """
+    cleaned_words: List[Dict[str, Any]] = []
+    for w in words:
+        tok = str(w.get("word") or "")
+        if not tok.strip():
+            continue
+        start = max(0.0, float(w.get("start", 0.0)))
+        end = max(start + 0.04, float(w.get("end", start + 0.12)))
+        cleaned_words.append({"word": tok, "start": start, "end": end})
+
+    if not cleaned_words:
+        return []
+
+    cues: List[Dict[str, Any]] = []
+    bucket: List[Dict[str, Any]] = []
+
+    def _flush() -> None:
+        if not bucket:
+            return
+        raw_text = "".join(
+            (item["word"] if idx == 0 or item["word"].startswith((" ", "\t")) or bucket[idx - 1]["word"].endswith((" ", "\t")) else " " + item["word"])
+            for idx, item in enumerate(bucket)
+        )
+        text = re.sub(r"\s+", " ", raw_text).strip()
+        if not text:
+            bucket.clear()
+            return
+        start_t = round(float(bucket[0]["start"]), 3)
+        end_t = round(max(start_t + 0.18, float(bucket[-1]["end"])), 3)
+        cues.append(
+            {
+                "id": len(cues) + 1,
+                "start_sec": start_t,
+                "end_sec": end_t,
+                "text": text,
+                "words": [
+                    {
+                        "word": item["word"].strip(),
+                        "start": round(float(item["start"]), 3),
+                        "end": round(float(item["end"]), 3),
+                    }
+                    for item in bucket
+                    if item["word"].strip()
+                ],
+            }
+        )
+        bucket.clear()
+
+    for idx, item in enumerate(cleaned_words):
+        if bucket:
+            prev = bucket[-1]
+            gap = item["start"] - prev["end"]
+            cur_text = "".join(b["word"] for b in bucket).strip()
+            cur_is_cjk = _is_cjk_text(cur_text)
+            cur_span = item["end"] - bucket[0]["start"]
+            prev_tok = prev["word"].strip()
+            ends_sentence = bool(re.search(r"[.!?。！？…]$", prev_tok))
+            ends_clause = bool(re.search(r"[,;:,，；：、]$", prev_tok))
+            over_unit_limit = (
+                len(re.sub(r"\s+", "", cur_text)) >= max_cjk_chars
+                if cur_is_cjk
+                else len(cur_text.split()) >= max_latin_words
+            )
+            min_clause_units = (
+                len(re.sub(r"\s+", "", cur_text)) >= 6
+                if cur_is_cjk
+                else len(cur_text.split()) >= 4
+            )
+            if (
+                gap >= pause_break_sec
+                or ends_sentence
+                or (ends_clause and min_clause_units)
+                or over_unit_limit
+                or cur_span >= max_cue_duration_sec
+            ):
+                _flush()
+        bucket.append(item)
+        if idx == len(cleaned_words) - 1:
+            _flush()
+
+    return cues
 
 
 def _handle_transcribe(args: argparse.Namespace) -> Tuple[Dict[str, Any], List[str]]:
@@ -955,31 +1072,84 @@ def _handle_transcribe(args: argparse.Namespace) -> Tuple[Dict[str, Any], List[s
             raise
 
     lang = None if args.language == "auto" else args.language
+    transcribe_kwargs: Dict[str, Any] = {
+        "language": lang,
+        "beam_size": 5,
+        "best_of": 5,
+        "temperature": (0.0, 0.2, 0.4),
+        "condition_on_previous_text": False,
+        "no_speech_threshold": 0.6,
+        "log_prob_threshold": -1.0,
+        "compression_ratio_threshold": 2.2,
+        "word_timestamps": True,
+        "hallucination_silence_threshold": 0.6,
+        "vad_filter": True,
+        "vad_parameters": {
+            "threshold": 0.35,
+            "min_silence_duration_ms": 400,
+            "speech_pad_ms": 200,
+        },
+    }
     try:
-        raw_segments, info = model.transcribe(
-            str(media),
-            language=lang,
-            vad_filter=True,
-            vad_parameters={"min_silence_duration_ms": 350},
-        )
+        raw_segments, info = model.transcribe(str(media), **transcribe_kwargs)
     except TypeError:
-        raw_segments, info = model.transcribe(str(media), language=lang)
+        try:
+            raw_segments, info = model.transcribe(
+                str(media),
+                language=lang,
+                word_timestamps=True,
+                condition_on_previous_text=False,
+                vad_filter=True,
+                vad_parameters={"min_silence_duration_ms": 400, "speech_pad_ms": 200},
+            )
+        except TypeError:
+            raw_segments, info = model.transcribe(str(media), language=lang)
+
     segments: List[Dict[str, Any]] = []
-    srt_lines: List[str] = []
-    for idx, seg in enumerate(raw_segments, start=1):
+    collected_words: List[Dict[str, Any]] = []
+    fallback_segments: List[Dict[str, Any]] = []
+
+    for seg in raw_segments:
         txt = (seg.text or "").strip()
         if not txt:
             continue
-        segments.append(
+        seg_words = getattr(seg, "words", None) or []
+        parsed_words: List[Dict[str, Any]] = []
+        for w in seg_words:
+            w_txt = getattr(w, "word", "") or ""
+            if not str(w_txt).strip():
+                continue
+            w_start = getattr(w, "start", None)
+            w_end = getattr(w, "end", None)
+            if w_start is None or w_end is None:
+                continue
+            parsed_words.append(
+                {
+                    "word": str(w_txt),
+                    "start": float(w_start),
+                    "end": float(w_end),
+                }
+            )
+        if parsed_words:
+            collected_words.extend(parsed_words)
+        fallback_segments.append(
             {
-                "id": len(segments) + 1,
+                "id": len(fallback_segments) + 1,
                 "start_sec": round(float(seg.start), 3),
                 "end_sec": round(float(seg.end), 3),
                 "text": txt,
             }
         )
+
+    if collected_words:
+        segments = split_faster_whisper_words_into_cues(collected_words)
+    else:
+        segments = fallback_segments
+
+    srt_lines: List[str] = []
+    for idx, seg_obj in enumerate(segments, start=1):
         srt_lines.append(
-            f"{len(segments)}\n{_format_srt_timestamp(float(seg.start))} --> {_format_srt_timestamp(float(seg.end))}\n{txt}\n"
+            f"{idx}\n{_format_srt_timestamp(float(seg_obj['start_sec']))} --> {_format_srt_timestamp(float(seg_obj['end_sec']))}\n{seg_obj['text']}\n"
         )
 
     return (
@@ -990,6 +1160,7 @@ def _handle_transcribe(args: argparse.Namespace) -> Tuple[Dict[str, Any], List[s
             "device": resolved_device,
             "compute_type": resolved_compute,
             "language": getattr(info, "language", lang or "auto"),
+            "word_timestamps": bool(collected_words),
             "segment_count": len(segments),
             "segments": segments,
             "srt": "\n".join(srt_lines),
@@ -1095,7 +1266,9 @@ def _dict_to_clip(item: Dict[str, Any], idx: int) -> ClipData:
         ("fade_out", "fadeOut"),
     ):
         if snake_k in item or camel_k in item:
-            setattr(clip, snake_k, float(item.get(snake_k, item.get(camel_k, 0.0))))
+            raw_v = item.get(snake_k) if item.get(snake_k) is not None else item.get(camel_k)
+            if raw_v is not None:
+                setattr(clip, snake_k, float(raw_v))
     if "stabilize_level" in item or "stabilizeLevel" in item:
         setattr(clip, "stabilize_level", str(item.get("stabilize_level", item.get("stabilizeLevel", "none"))))
     return clip
@@ -1125,8 +1298,8 @@ def _handle_render(args: argparse.Namespace) -> Tuple[Dict[str, Any], List[str]]
     gpu_encoder = str(args.gpu_encoder or spec.get("gpu_encoder") or "libx264")
     color_space_raw = args.color_space or spec.get("color_space")
     color_space = normalize_color_space(color_space_raw) if color_space_raw else None
-    spoof_meta = bool(spec.get("spoof_iphone_meta", not args.no_spoof_meta))
-    inject_noise = bool(spec.get("inject_micro_noise", not args.no_micro_noise))
+    spoof_meta = False if args.no_spoof_meta else bool(spec.get("spoof_iphone_meta", True))
+    inject_noise = False if args.no_micro_noise else bool(spec.get("inject_micro_noise", True))
     audio_crossfade_sec = float(
         args.audio_crossfade_sec if args.audio_crossfade_sec is not None else spec.get("audio_crossfade_sec", 0.0)
     )
@@ -1160,6 +1333,8 @@ def _handle_render(args: argparse.Namespace) -> Tuple[Dict[str, Any], List[str]]
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
+        encoding="utf-8",
+        errors="replace",
             check=False,
         )
         if v_res.returncode == 0 and v_res.stdout.strip():
@@ -1303,6 +1478,10 @@ def run_cli(argv: Optional[Sequence[str]] = None) -> Tuple[int, Optional[Dict[st
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
+    try:
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:
+        pass
     exit_code, payload = run_cli(argv)
     if payload is not None:
         pretty = bool(argv and "--pretty" in argv) or ("--pretty" in sys.argv[1:])

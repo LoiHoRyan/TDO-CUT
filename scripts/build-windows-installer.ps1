@@ -128,19 +128,18 @@ $BundleOut = Join-Path $StageDir 'server.mjs'
 npx esbuild server.ts --bundle --platform=node --format=esm --packages=external --outfile="$BundleOut"
 if ($LASTEXITCODE -ne 0) { throw "esbuild desktop server bundle failed with exit code $LASTEXITCODE" }
 
+$RuntimeDepNames = @('better-auth', 'dotenv', 'express', 'express-rate-limit', 'msedge-tts', 'nodemailer', 'pg')
+$RuntimeDeps = [ordered]@{}
+foreach ($depName in $RuntimeDepNames) {
+  $depVer = $PkgJson.dependencies.$depName
+  if ($depVer) { $RuntimeDeps[$depName] = [string]$depVer }
+}
 $RuntimePkg = @{
   name = 'tdocut-desktop-server'
   private = $true
   version = $AppVersion
   type = 'module'
-  dependencies = @{
-    'better-auth' = '^1.7.30'
-    'dotenv' = '^17.2.3'
-    'express' = '^4.21.2'
-    'express-rate-limit' = '^8.7.6'
-    'nodemailer' = '^10.6.7'
-    'pg' = '^8.23.1'
-  }
+  dependencies = $RuntimeDeps
 } | ConvertTo-Json -Depth 4
 Set-Content -Path (Join-Path $StageDir 'package.json') -Value $RuntimePkg -Encoding UTF8
 

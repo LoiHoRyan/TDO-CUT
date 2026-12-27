@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { createHmac, randomBytes, randomInt, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, randomBytes, randomInt, timingSafeEqual } from 'node:crypto';
 import pg from 'pg';
 import type { Pool as PoolInstance, PoolConfig } from 'pg';
 
@@ -363,7 +363,9 @@ export function getPostgresPool(): PoolInstance {
   };
 
   if (needsSsl) {
-    config.ssl = { rejectUnauthorized: false };
+    config.ssl = {
+      rejectUnauthorized: process.env.PG_SSL_REJECT_UNAUTHORIZED === 'false' ? false : true,
+    };
   }
 
   if (pool) {
@@ -761,7 +763,7 @@ export async function getAllProjectsFromDb(
       version,
       user_id AS "userId"
     FROM projects
-    WHERE COALESCE(workspace_id, metadata->>'workspaceId', '') = $1
+    WHERE COALESCE(NULLIF(workspace_id, ''), NULLIF(metadata->>'workspaceId', ''), '') = $1
     ORDER BY updated_at DESC;
   `,
         [cleanWs]
@@ -820,7 +822,11 @@ export async function getProjectByIdFromDb(id: string): Promise<DbProjectRecord 
 /**
  * Save or Update (Upsert) Project in PostgreSQL with atomic version increment
  */
-export async function upsertProjectToDb(proj: DbProjectRecord, authUserId?: string): Promise<number> {
+export async function upsertProjectToDb(
+  proj: DbProjectRecord,
+  authUserId?: string,
+  options?: { allowClaimOrphan?: boolean }
+): Promise<number> {
   const p = await ensureDbReady();
   const clipsJson = JSON.stringify(Array.isArray(proj.clips) ? proj.clips : []);
   const metaObj = proj.metadata && typeof proj.metadata === 'object' ? { ...proj.metadata } : {};
@@ -873,7 +879,10 @@ export async function upsertProjectToDb(proj: DbProjectRecord, authUserId?: stri
       workspace_id = COALESCE(EXCLUDED.workspace_id, projects.workspace_id),
       user_id = COALESCE(EXCLUDED.user_id, projects.user_id),
       version = projects.version + 1
-    WHERE COALESCE(NULLIF(projects.user_id, ''), NULLIF(projects.metadata->>'userId', ''), '') IN ('', COALESCE($13, ''))
+    WHERE (
+      COALESCE(NULLIF(projects.user_id, ''), NULLIF(projects.metadata->>'userId', ''), '') = COALESCE($13, '')
+      OR ($14::boolean = TRUE AND COALESCE(NULLIF(projects.user_id, ''), NULLIF(projects.metadata->>'userId', ''), '') = '')
+    )
     RETURNING version;
   `,
     [
@@ -890,6 +899,7 @@ export async function upsertProjectToDb(proj: DbProjectRecord, authUserId?: stri
       initialVersion,
       workspaceId,
       resolvedUserId,
+      Boolean(options?.allowClaimOrphan),
     ]
   );
 
@@ -899,7 +909,7 @@ export async function upsertProjectToDb(proj: DbProjectRecord, authUserId?: stri
     throw err;
   }
   const nextVersion = Number(res.rows[0]?.version ?? initialVersion);
-  void syncProjectAssetsFromProjectInDb(proj).catch(() => {});
+  await syncProjectAssetsFromProjectInDb(proj).catch(() => {});
   void logProjectAuditInDb({
     projectId: proj.id,
     action: 'save',
@@ -970,44 +980,107 @@ export async function duplicateProjectInDb(
     version: 1,
   };
 
-  newRecord.version = await upsertProjectToDb(newRecord, source.userId);
   const dupPool = await ensureDbReady();
-  await dupPool.query(
-    `
-    INSERT INTO project_asset_chunks (
-      project_id, storage_key, chunk_index, total_chunks, mime_type, byte_size, chunk_data, created_at
-    )
-    SELECT
-      $2, storage_key, chunk_index, total_chunks, mime_type, byte_size, chunk_data, NOW()
-    FROM project_asset_chunks
-    WHERE project_id = $1
-    ON CONFLICT (project_id, storage_key, chunk_index) DO NOTHING;
-    `,
-    [id, newId]
-  ).catch(() => {});
+  const client = await dupPool.connect();
+  try {
+    await client.query('BEGIN');
+    const resolvedUserId = (source.userId || newRecord.metadata?.userId || '').trim() || null;
+    const workspaceId = (newRecord.metadata?.workspaceId || '').trim() || null;
+    const insertRes = await client.query(
+      `
+      INSERT INTO projects (
+        id,
+        name,
+        created_at,
+        updated_at,
+        aspect_ratio,
+        duration_sec,
+        clips,
+        metadata,
+        thumbnail_url,
+        is_deleted_in_trash,
+        version,
+        workspace_id,
+        user_id
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8::jsonb, $9, $10, 1, $11, $12)
+      RETURNING version;
+      `,
+      [
+        newRecord.id,
+        newRecord.name,
+        newRecord.createdAt,
+        newRecord.updatedAt,
+        newRecord.aspectRatio || '16:9',
+        Number(newRecord.durationSec) || 0,
+        JSON.stringify(newRecord.clips || []),
+        JSON.stringify({ ...(newRecord.metadata || {}), ...(resolvedUserId ? { userId: resolvedUserId } : {}) }),
+        newRecord.thumbnailUrl || null,
+        false,
+        workspaceId,
+        resolvedUserId,
+      ]
+    );
+    newRecord.version = Number(insertRes.rows[0]?.version || 1);
+    await client.query(
+      `
+      INSERT INTO project_asset_chunks (
+        project_id, storage_key, chunk_index, total_chunks, mime_type, byte_size, chunk_data, created_at
+      )
+      SELECT
+        $2, storage_key, chunk_index, total_chunks, mime_type, byte_size, chunk_data, NOW()
+      FROM project_asset_chunks
+      WHERE project_id = $1
+      ON CONFLICT (project_id, storage_key, chunk_index) DO NOTHING;
+      `,
+      [id, newId]
+    );
+    await client.query('COMMIT');
+  } catch (err: any) {
+    await client.query('ROLLBACK').catch(() => {});
+    if (err?.code === '23505') {
+      const conflictErr = new Error('Target project id already exists') as Error & { statusCode?: number };
+      conflictErr.statusCode = 409;
+      throw conflictErr;
+    }
+    throw err;
+  } finally {
+    client.release();
+  }
   return newRecord;
 }
 
 /**
  * Persistent Studio Settings CRUD (app_settings table)
  */
+function normalizeScopedUserPrefix(userId?: string): string {
+  const raw = typeof userId === 'string' ? userId.trim() : '';
+  if (!raw) return '';
+  if (raw.length <= 56) return raw;
+  return `h_${createHash('sha256').update(raw).digest('hex').slice(0, 32)}`;
+}
+
 function formatScopedSettingKey(rawKey: string, userId?: string): string {
   const cleanKey = rawKey.trim().slice(0, 64);
-  const cleanUid = typeof userId === 'string' ? userId.trim().slice(0, 56) : '';
+  const cleanUid = normalizeScopedUserPrefix(userId);
   return cleanUid ? `u:${cleanUid}:${cleanKey}` : cleanKey;
+}
+
+function escapeSqlLikePattern(raw: string): string {
+  return raw.replace(/[\\%_]/g, '\\$&');
 }
 
 export async function getAllSettingsFromDb(userId?: string): Promise<Record<string, any>> {
   const p = await ensureDbReady();
-  const cleanUid = typeof userId === 'string' ? userId.trim() : '';
-  const res = cleanUid
-    ? await p.query('SELECT key, value FROM app_settings WHERE user_id = $1 OR key LIKE $2 ORDER BY key ASC', [
-        cleanUid,
-        `u:${cleanUid}:%`,
-      ])
+  const rawUid = typeof userId === 'string' ? userId.trim() : '';
+  const cleanUid = normalizeScopedUserPrefix(rawUid);
+  const prefix = cleanUid ? `u:${cleanUid}:` : '';
+  const res = rawUid
+    ? await p.query(
+        `SELECT key, value FROM app_settings WHERE user_id = $1 OR key LIKE $2 ESCAPE '\\' ORDER BY key ASC`,
+        [rawUid, `${escapeSqlLikePattern(prefix)}%`]
+      )
     : await p.query('SELECT key, value FROM app_settings WHERE user_id IS NULL ORDER BY key ASC');
   const out: Record<string, any> = {};
-  const prefix = cleanUid ? `u:${cleanUid}:` : '';
   for (const row of res.rows) {
     const fullKey = String(row.key);
     const shortKey = prefix && fullKey.startsWith(prefix) ? fullKey.slice(prefix.length) : fullKey;
@@ -1223,12 +1296,15 @@ export async function syncProjectAssetsFromProjectInDb(proj: DbProjectRecord): P
       [proj.id, keysArr]
     );
     await p.query(
-      `DELETE FROM project_asset_chunks WHERE project_id = $1 AND NOT (storage_key = ANY($2::text[]))`,
+      `DELETE FROM project_asset_chunks WHERE project_id = $1 AND NOT (storage_key = ANY($2::text[])) AND created_at < NOW() - INTERVAL '10 minutes'`,
       [proj.id, keysArr]
     );
   } else {
     await p.query(`DELETE FROM project_assets WHERE project_id = $1`, [proj.id]);
-    await p.query(`DELETE FROM project_asset_chunks WHERE project_id = $1`, [proj.id]);
+    await p.query(
+      `DELETE FROM project_asset_chunks WHERE project_id = $1 AND created_at < NOW() - INTERVAL '10 minutes'`,
+      [proj.id]
+    );
   }
 }
 
@@ -1519,7 +1595,7 @@ export async function deleteWorkspaceUserInDb(workspaceId: string, purgeProjects
   if (!cleanId) return;
   if (purgeProjects) {
     await p.query(
-      `DELETE FROM projects WHERE COALESCE(workspace_id, metadata->>'workspaceId', '') = $1`,
+      `DELETE FROM projects WHERE COALESCE(NULLIF(workspace_id, ''), NULLIF(metadata->>'workspaceId', ''), '') = $1`,
       [cleanId]
     );
   }
@@ -1663,11 +1739,12 @@ export function hasAdminPermission(
 }
 
 function resolveOtpHmacSecret(): string {
-  return (
-    process.env.BETTER_AUTH_SECRET ||
-    process.env.ADMIN_OTP_SECRET ||
-    'tdocut-admin-otp-fallback-key'
-  ).trim();
+  const candidates = [process.env.BETTER_AUTH_SECRET, process.env.ADMIN_OTP_SECRET];
+  for (const raw of candidates) {
+    const clean = (raw || '').trim();
+    if (clean) return clean;
+  }
+  return 'tdocut-admin-otp-fallback-key';
 }
 
 export function generate6DigitAdminOtp(): string {
@@ -2232,10 +2309,35 @@ async function assertTargetNotProtectedPrimary(
   return { targetEmail, isPrimary };
 }
 
+async function assertActorOutranksTargetCoAdmin(
+  targetUserId: string,
+  options?: { actorIsPrimary?: boolean; actorPermissions?: AdminPermissionKey[] }
+): Promise<void> {
+  if (!options || options.actorIsPrimary !== false) return;
+  const p = await ensureDbReady();
+  const roleRes = await p.query(
+    `SELECT role, permissions FROM admin_roles WHERE user_id = $1 LIMIT 1`,
+    [targetUserId]
+  );
+  if (roleRes.rows.length === 0) return;
+  if (String(roleRes.rows[0].role) === 'primary') {
+    throw new Error('Forbidden: Không thể tác động lên tài khoản Quản trị viên chính.');
+  }
+  const actorPerms = Array.isArray(options.actorPermissions) ? options.actorPermissions : [];
+  const targetPerms = normalizeAdminPermissions(roleRes.rows[0].permissions);
+  if (targetPerms.some((perm) => !actorPerms.includes(perm))) {
+    throw new Error('Forbidden: Không thể tác động lên Quản trị viên phụ có quyền cao hơn bạn.');
+  }
+}
+
 export async function adminToggleVerifyUserInDb(
   targetUserId: string,
   verified: boolean,
-  options?: { defaultOwnerEmail?: string; actorIsPrimary?: boolean }
+  options?: {
+    defaultOwnerEmail?: string;
+    actorIsPrimary?: boolean;
+    actorPermissions?: AdminPermissionKey[];
+  }
 ): Promise<{ updated: boolean; emailVerified: boolean }> {
   const p = await ensureDbReady();
   const cleanUid = String(targetUserId || '').trim();
@@ -2243,6 +2345,7 @@ export async function adminToggleVerifyUserInDb(
   if (options?.defaultOwnerEmail && !options.actorIsPrimary) {
     await assertTargetNotProtectedPrimary(cleanUid, options.defaultOwnerEmail);
   }
+  await assertActorOutranksTargetCoAdmin(cleanUid, options);
   const res = await p.query(
     `UPDATE "user" SET "emailVerified" = $2, "updatedAt" = NOW() WHERE id = $1 RETURNING "emailVerified"`,
     [cleanUid, Boolean(verified)]
@@ -2253,7 +2356,11 @@ export async function adminToggleVerifyUserInDb(
 
 export async function adminRevokeUserSessionsInDb(
   targetUserId: string,
-  options?: { defaultOwnerEmail?: string; actorIsPrimary?: boolean }
+  options?: {
+    defaultOwnerEmail?: string;
+    actorIsPrimary?: boolean;
+    actorPermissions?: AdminPermissionKey[];
+  }
 ): Promise<{ revokedCount: number }> {
   const p = await ensureDbReady();
   const cleanUid = String(targetUserId || '').trim();
@@ -2261,6 +2368,7 @@ export async function adminRevokeUserSessionsInDb(
   if (options?.defaultOwnerEmail && !options.actorIsPrimary) {
     await assertTargetNotProtectedPrimary(cleanUid, options.defaultOwnerEmail);
   }
+  await assertActorOutranksTargetCoAdmin(cleanUid, options);
   const res = await p.query(`DELETE FROM "session" WHERE "userId" = $1`, [cleanUid]);
   return { revokedCount: res.rowCount ?? 0 };
 }
@@ -2294,7 +2402,11 @@ export async function purgeAdminStaleProjectsInDb(): Promise<{ deletedCount: num
 export async function adminResetUserPasswordInDb(
   targetUserId: string,
   hashedPassword: string,
-  options?: { defaultOwnerEmail?: string; actorIsPrimary?: boolean }
+  options?: {
+    defaultOwnerEmail?: string;
+    actorIsPrimary?: boolean;
+    actorPermissions?: AdminPermissionKey[];
+  }
 ): Promise<{ updated: boolean }> {
   const p = await ensureDbReady();
   const cleanUid = String(targetUserId || '').trim();
@@ -2313,6 +2425,7 @@ export async function adminResetUserPasswordInDb(
       throw new Error('Forbidden: Co-Admin không có quyền đổi mật khẩu tài khoản Quản trị viên chính.');
     }
   }
+  await assertActorOutranksTargetCoAdmin(cleanUid, options);
 
   const credCheck = await p.query(
     `SELECT id FROM "account" WHERE "userId" = $1 AND "providerId" = 'credential' LIMIT 1`,
@@ -2339,7 +2452,11 @@ export async function adminResetUserPasswordInDb(
 
 export async function adminDeleteUserInDb(
   targetUserId: string,
-  options?: { defaultOwnerEmail?: string }
+  options?: {
+    defaultOwnerEmail?: string;
+    actorIsPrimary?: boolean;
+    actorPermissions?: AdminPermissionKey[];
+  }
 ): Promise<{ deleted: boolean }> {
   const p = await ensureDbReady();
   const cleanUid = String(targetUserId || '').trim();
@@ -2356,6 +2473,7 @@ export async function adminDeleteUserInDb(
       throw new Error('Forbidden: Tuyệt đối không thể xóa tài khoản Quản trị viên chính.');
     }
   }
+  await assertActorOutranksTargetCoAdmin(cleanUid, options);
 
   const client = await p.connect();
   try {
@@ -2364,9 +2482,9 @@ export async function adminDeleteUserInDb(
       `DELETE FROM projects WHERE COALESCE(NULLIF(user_id, ''), NULLIF(metadata->>'userId', '')) = $1`,
       [cleanUid]
     );
-    await client.query(`DELETE FROM app_settings WHERE user_id = $1 OR key LIKE $2`, [
+    await client.query(`DELETE FROM app_settings WHERE user_id = $1 OR key LIKE $2 ESCAPE '\\'`, [
       cleanUid,
-      `u:${cleanUid}:%`,
+      `${escapeSqlLikePattern(`u:${normalizeScopedUserPrefix(cleanUid)}:`)}%`,
     ]);
     if (targetEmail) {
       await client.query(`DELETE FROM user_workspaces WHERE LOWER(email) = $1`, [targetEmail]);
@@ -2503,45 +2621,54 @@ export async function verifyCoAdminOtpInDb(params: {
     throw new Error('Mã OTP xác thực phải gồm đúng 6 chữ số.');
   }
 
-  const res = cleanActionId
-    ? await p.query(
-        `SELECT * FROM admin_pending_actions WHERE id = $1 AND action_type = 'co_admin_invite' LIMIT 1`,
-        [cleanActionId]
-      )
-    : await p.query(
-        `SELECT * FROM admin_pending_actions
-         WHERE action_type = 'co_admin_invite' AND status = 'pending' AND LOWER(target_email) = $1
-         ORDER BY created_at DESC LIMIT 1`,
-        [cleanTargetEmail]
-      );
-
-  if (res.rows.length === 0) {
-    throw new Error('Không tìm thấy lời mời bổ nhiệm Admin đang chờ xác thực.');
-  }
-  const row = res.rows[0];
-  if (row.status !== 'pending') {
-    throw new Error('Lời mời bổ nhiệm này đã được xử lý hoặc đã bị hủy.');
-  }
-  if (new Date(row.expires_at).getTime() <= Date.now()) {
-    throw new Error('Mã OTP bổ nhiệm đã hết hạn. Vui lòng yêu cầu gửi lại mã mới.');
-  }
-
-  const isTargetCaller = cleanActorEmail === String(row.target_email || '').trim().toLowerCase();
-  const isInviterCaller =
-    params.actorUserId === String(row.from_user_id) ||
-    params.actorIsPrimary;
-  if (!isTargetCaller && !isInviterCaller) {
-    throw new Error('Forbidden: Bạn không thuộc đối tượng của lời mời bổ nhiệm này.');
-  }
-
-  if (!verifyAdminActionOtpHash(String(row.id), cleanOtp, String(row.target_otp_hash || ''))) {
-    throw new Error('Mã OTP 6 chữ số không chính xác. Vui lòng kiểm tra lại hộp thư email của tài khoản được bổ nhiệm.');
-  }
-
-  const permissions = normalizeAdminPermissions(row.permissions);
   const client = await p.connect();
   try {
     await client.query('BEGIN');
+    const lockedRes = cleanActionId
+      ? await client.query(
+          `SELECT * FROM admin_pending_actions WHERE id = $1 AND action_type = 'co_admin_invite' FOR UPDATE`,
+          [cleanActionId]
+        )
+      : await client.query(
+          `SELECT * FROM admin_pending_actions
+           WHERE action_type = 'co_admin_invite' AND status = 'pending' AND LOWER(target_email) = $1
+           ORDER BY created_at DESC LIMIT 1 FOR UPDATE`,
+          [cleanTargetEmail]
+        );
+
+    if (lockedRes.rows.length === 0) {
+      throw new Error('Không tìm thấy lời mời bổ nhiệm Admin đang chờ xác thực.');
+    }
+    const row = lockedRes.rows[0];
+    if (row.status !== 'pending') {
+      throw new Error('Lời mời bổ nhiệm này đã được xử lý hoặc đã bị hủy.');
+    }
+    if (new Date(row.expires_at).getTime() <= Date.now()) {
+      throw new Error('Mã OTP bổ nhiệm đã hết hạn. Vui lòng yêu cầu gửi lại mã mới.');
+    }
+
+    const isTargetCaller = cleanActorEmail === String(row.target_email || '').trim().toLowerCase();
+    const isInviterCaller =
+      params.actorUserId === String(row.from_user_id) ||
+      params.actorIsPrimary;
+    if (!isTargetCaller && !isInviterCaller) {
+      throw new Error('Forbidden: Bạn không thuộc đối tượng của lời mời bổ nhiệm này.');
+    }
+
+    if (!verifyAdminActionOtpHash(String(row.id), cleanOtp, String(row.target_otp_hash || ''))) {
+      throw new Error('Mã OTP 6 chữ số không chính xác. Vui lòng kiểm tra lại hộp thư email của tài khoản được bổ nhiệm.');
+    }
+
+    const permissions = normalizeAdminPermissions(row.permissions);
+    const updRes = await client.query(
+      `UPDATE admin_pending_actions
+       SET status = 'completed', target_confirmed = TRUE, updated_at = NOW()
+       WHERE id = $1 AND status = 'pending'`,
+      [row.id]
+    );
+    if (updRes.rowCount !== 1) {
+      throw new Error('Lời mời bổ nhiệm này đã được xử lý hoặc đã bị hủy.');
+    }
     await client.query(
       `INSERT INTO admin_roles (
          user_id, role, permissions, appointed_by_user_id, appointed_by_email, verified_at, created_at, updated_at
@@ -2555,37 +2682,30 @@ export async function verifyCoAdminOtpInDb(params: {
          updated_at = NOW()`,
       [row.target_user_id, JSON.stringify(permissions), row.from_user_id, row.from_email]
     );
-    await client.query(
-      `UPDATE admin_pending_actions
-       SET status = 'completed', target_confirmed = TRUE, updated_at = NOW()
-       WHERE id = $1`,
-      [row.id]
-    );
     await client.query('COMMIT');
+    const roles = await listAdminRolesFromDb(params.defaultOwnerEmail);
+    const found = roles.find((r) => r.userId === String(row.target_user_id));
+    return {
+      activated: true,
+      role: found || {
+        userId: String(row.target_user_id),
+        email: String(row.target_email),
+        name: String(row.target_email),
+        image: null,
+        role: 'co_admin',
+        permissions,
+        appointedByUserId: String(row.from_user_id),
+        appointedByEmail: String(row.from_email),
+        verifiedAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      },
+    };
   } catch (err) {
     await client.query('ROLLBACK').catch(() => {});
     throw err;
   } finally {
     client.release();
   }
-
-  const roles = await listAdminRolesFromDb(params.defaultOwnerEmail);
-  const found = roles.find((r) => r.userId === String(row.target_user_id));
-  return {
-    activated: true,
-    role: found || {
-      userId: String(row.target_user_id),
-      email: String(row.target_email),
-      name: String(row.target_email),
-      image: null,
-      role: 'co_admin',
-      permissions,
-      appointedByUserId: String(row.from_user_id),
-      appointedByEmail: String(row.from_email),
-      verifiedAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
-    },
-  };
 }
 
 export async function updateCoAdminPermissionsInDb(params: {
@@ -2606,18 +2726,24 @@ export async function updateCoAdminPermissionsInDb(params: {
   }
 
   const targetRes = await p.query(
-    `SELECT u.id, u.email, ar.role FROM "user" u
+    `SELECT u.id, u.email, ar.role, ar.permissions FROM "user" u
      LEFT JOIN admin_roles ar ON ar.user_id = u.id
      WHERE u.id = $1 LIMIT 1`,
     [cleanTargetId]
   );
   if (targetRes.rows.length === 0) throw new Error('Không tìm thấy tài khoản.');
   const targetEmailLower = String(targetRes.rows[0].email || '').trim().toLowerCase();
-  if (owner.email && targetEmailLower === owner.email) {
+  if ((owner.email && targetEmailLower === owner.email) || targetRes.rows[0].role === 'primary') {
     throw new Error('Forbidden: Không thể chỉnh sửa quyền của Quản trị viên chính.');
   }
   if (!params.actorIsPrimary && cleanTargetId === params.actorUserId) {
     throw new Error('Forbidden: Quản trị viên phụ không thể tự tăng quyền cho chính mình.');
+  }
+  if (!params.actorIsPrimary) {
+    const targetCurrentPerms = normalizeAdminPermissions(targetRes.rows[0].permissions);
+    if (targetCurrentPerms.some((perm) => !params.actorPermissions.includes(perm))) {
+      throw new Error('Forbidden: Không thể chỉnh sửa quyền của Quản trị viên phụ có quyền cao hơn bạn.');
+    }
   }
 
   const normalized = normalizeAdminPermissions(params.nextPermissions);
@@ -2641,6 +2767,8 @@ export async function updateCoAdminPermissionsInDb(params: {
 
 export async function revokeCoAdminInDb(params: {
   actorUserId: string;
+  actorIsPrimary?: boolean;
+  actorPermissions?: AdminPermissionKey[];
   targetUserId: string;
   defaultOwnerEmail: string;
 }): Promise<{ revoked: boolean }> {
@@ -2649,11 +2777,27 @@ export async function revokeCoAdminInDb(params: {
   if (!cleanTargetId) throw new Error('Missing targetUserId');
 
   const owner = await getPrimaryAdminIdentityFromDb(params.defaultOwnerEmail);
-  const userRes = await p.query(`SELECT id, email FROM "user" WHERE id = $1 LIMIT 1`, [cleanTargetId]);
+  const userRes = await p.query(
+    `SELECT u.id, u.email, ar.role, ar.permissions FROM "user" u
+     LEFT JOIN admin_roles ar ON ar.user_id = u.id
+     WHERE u.id = $1 LIMIT 1`,
+    [cleanTargetId]
+  );
   if (userRes.rows.length === 0) return { revoked: false };
   const targetEmail = String(userRes.rows[0].email || '').trim().toLowerCase();
-  if ((owner.userId && cleanTargetId === owner.userId) || (owner.email && targetEmail === owner.email)) {
+  if (
+    (owner.userId && cleanTargetId === owner.userId) ||
+    (owner.email && targetEmail === owner.email) ||
+    userRes.rows[0].role === 'primary'
+  ) {
     throw new Error('Forbidden: Tuyệt đối không thể gỡ quyền Quản trị viên chính.');
+  }
+  if (params.actorIsPrimary === false) {
+    const actorPerms = Array.isArray(params.actorPermissions) ? params.actorPermissions : [];
+    const targetPerms = normalizeAdminPermissions(userRes.rows[0].permissions);
+    if (targetPerms.some((perm) => !actorPerms.includes(perm))) {
+      throw new Error('Forbidden: Không thể gỡ quyền của Quản trị viên phụ có quyền cao hơn bạn.');
+    }
   }
 
   await p.query(`DELETE FROM admin_roles WHERE user_id = $1 AND role <> 'primary'`, [cleanTargetId]);
@@ -2774,103 +2918,111 @@ export async function confirmPrimaryTransferOtpInDb(params: {
   const cleanActionId = String(params.actionId || '').trim();
   const cleanActorEmail = String(params.actorEmail || '').trim().toLowerCase();
 
-  const res = cleanActionId
-    ? await p.query(
-        `SELECT * FROM admin_pending_actions WHERE id = $1 AND action_type = 'primary_transfer' LIMIT 1`,
-        [cleanActionId]
-      )
-    : await p.query(
-        `SELECT * FROM admin_pending_actions
-         WHERE action_type = 'primary_transfer' AND status = 'pending'
-           AND (LOWER(from_email) = $1 OR LOWER(target_email) = $1)
-         ORDER BY created_at DESC LIMIT 1`,
-        [cleanActorEmail]
-      );
-
-  if (res.rows.length === 0) {
-    throw new Error('Không tìm thấy yêu cầu chuyển quyền Quản trị viên chính đang chờ xác nhận.');
-  }
-  const row = res.rows[0];
-  if (row.status !== 'pending') {
-    throw new Error('Yêu cầu chuyển quyền này đã hoàn tất hoặc đã bị hủy.');
-  }
-  if (new Date(row.expires_at).getTime() <= Date.now()) {
-    throw new Error('Yêu cầu chuyển quyền đã hết hạn. Vui lòng tạo lại yêu cầu mới.');
-  }
-
-  const fromEmailLower = String(row.from_email || '').trim().toLowerCase();
-  const toEmailLower = String(row.target_email || '').trim().toLowerCase();
-  const isSourceActor = cleanActorEmail === fromEmailLower || params.actorUserId === String(row.from_user_id);
-  const isTargetActor = cleanActorEmail === toEmailLower || params.actorUserId === String(row.target_user_id);
-
-  if (!isSourceActor && !isTargetActor) {
-    throw new Error('Forbidden: Tài khoản đang đăng nhập không phải email gửi hoặc email nhận chuyển quyền.');
-  }
-
-  let nextSourceConfirmed = Boolean(row.source_confirmed);
-  let nextTargetConfirmed = Boolean(row.target_confirmed);
-  const singleOtp = String(params.otp || '').trim();
-  const explicitSourceOtp = String(params.sourceOtp || (params.side === 'source' ? singleOtp : '')).trim();
-  const explicitTargetOtp = String(params.targetOtp || (params.side === 'target' ? singleOtp : '')).trim();
-
-  if (params.side === 'both') {
-    if (!explicitSourceOtp || !explicitTargetOtp) {
-      throw new Error('Vui lòng nhập đầy đủ cả 2 mã OTP 6 chữ số từ cả 2 email.');
-    }
-    if (!verifyAdminActionOtpHash(String(row.id), explicitSourceOtp, String(row.source_otp_hash || ''))) {
-      throw new Error('Mã OTP từ email Quản trị viên cũ không đúng.');
-    }
-    if (!verifyAdminActionOtpHash(String(row.id), explicitTargetOtp, String(row.target_otp_hash || ''))) {
-      throw new Error('Mã OTP từ email Quản trị viên mới không đúng.');
-    }
-    nextSourceConfirmed = true;
-    nextTargetConfirmed = true;
-  } else {
-    const codeToVerify =
-      params.side === 'source'
-        ? explicitSourceOtp || singleOtp
-        : params.side === 'target'
-        ? explicitTargetOtp || singleOtp
-        : singleOtp;
-    if (!/^\d{6}$/.test(codeToVerify)) {
-      throw new Error('Vui lòng nhập đúng mã OTP 6 chữ số từ email của bạn.');
-    }
-    const checkSource = params.side === 'source' || (!params.side && isSourceActor);
-    const checkTarget = params.side === 'target' || (!params.side && isTargetActor);
-
-    if (checkSource) {
-      if (!isSourceActor) {
-        throw new Error('Forbidden: Hãy đăng nhập bằng email Admin hiện tại để xác nhận mã nguồn.');
-      }
-      if (!verifyAdminActionOtpHash(String(row.id), codeToVerify, String(row.source_otp_hash || ''))) {
-        throw new Error('Mã OTP xác nhận chuyển quyền của email Admin hiện tại không chính xác.');
-      }
-      nextSourceConfirmed = true;
-    } else if (checkTarget) {
-      // Allow recipient themselves OR if relay code entered by source? Strictly require recipient session when confirming target side individually, OR relay via 'both' with both OTPs!
-      if (!isTargetActor && !isSourceActor) {
-        throw new Error('Forbidden: Tài khoản không hợp lệ.');
-      }
-      if (!verifyAdminActionOtpHash(String(row.id), codeToVerify, String(row.target_otp_hash || ''))) {
-        throw new Error('Mã OTP xác nhận nhận quyền từ email đích không chính xác.');
-      }
-      nextTargetConfirmed = true;
-    }
-  }
-
-  const completed = nextSourceConfirmed && nextTargetConfirmed;
   const client = await p.connect();
+  let row: any;
+  let nextSourceConfirmed = false;
+  let nextTargetConfirmed = false;
+  let completed = false;
+  let toEmailLower = '';
+  let fromEmailLower = '';
   try {
     await client.query('BEGIN');
-    await client.query(
+    const lockedRes = cleanActionId
+      ? await client.query(
+          `SELECT * FROM admin_pending_actions WHERE id = $1 AND action_type = 'primary_transfer' FOR UPDATE`,
+          [cleanActionId]
+        )
+      : await client.query(
+          `SELECT * FROM admin_pending_actions
+           WHERE action_type = 'primary_transfer' AND status = 'pending'
+             AND (LOWER(from_email) = $1 OR LOWER(target_email) = $1)
+           ORDER BY created_at DESC LIMIT 1 FOR UPDATE`,
+          [cleanActorEmail]
+        );
+
+    if (lockedRes.rows.length === 0) {
+      throw new Error('Không tìm thấy yêu cầu chuyển quyền Quản trị viên chính đang chờ xác nhận.');
+    }
+    row = lockedRes.rows[0];
+    if (row.status !== 'pending') {
+      throw new Error('Yêu cầu chuyển quyền này đã hoàn tất hoặc đã bị hủy.');
+    }
+    if (new Date(row.expires_at).getTime() <= Date.now()) {
+      throw new Error('Yêu cầu chuyển quyền đã hết hạn. Vui lòng tạo lại yêu cầu mới.');
+    }
+
+    fromEmailLower = String(row.from_email || '').trim().toLowerCase();
+    toEmailLower = String(row.target_email || '').trim().toLowerCase();
+    const isSourceActor = cleanActorEmail === fromEmailLower || params.actorUserId === String(row.from_user_id);
+    const isTargetActor = cleanActorEmail === toEmailLower || params.actorUserId === String(row.target_user_id);
+
+    if (!isSourceActor && !isTargetActor) {
+      throw new Error('Forbidden: Tài khoản đang đăng nhập không phải email gửi hoặc email nhận chuyển quyền.');
+    }
+
+    nextSourceConfirmed = Boolean(row.source_confirmed);
+    nextTargetConfirmed = Boolean(row.target_confirmed);
+    const singleOtp = String(params.otp || '').trim();
+    const explicitSourceOtp = String(params.sourceOtp || (params.side === 'source' ? singleOtp : '')).trim();
+    const explicitTargetOtp = String(params.targetOtp || (params.side === 'target' ? singleOtp : '')).trim();
+
+    if (params.side === 'both') {
+      if (!explicitSourceOtp || !explicitTargetOtp) {
+        throw new Error('Vui lòng nhập đầy đủ cả 2 mã OTP 6 chữ số từ cả 2 email.');
+      }
+      if (!verifyAdminActionOtpHash(String(row.id), explicitSourceOtp, String(row.source_otp_hash || ''))) {
+        throw new Error('Mã OTP từ email Quản trị viên cũ không đúng.');
+      }
+      if (!verifyAdminActionOtpHash(String(row.id), explicitTargetOtp, String(row.target_otp_hash || ''))) {
+        throw new Error('Mã OTP từ email Quản trị viên mới không đúng.');
+      }
+      nextSourceConfirmed = true;
+      nextTargetConfirmed = true;
+    } else {
+      const codeToVerify =
+        params.side === 'source'
+          ? explicitSourceOtp || singleOtp
+          : params.side === 'target'
+          ? explicitTargetOtp || singleOtp
+          : singleOtp;
+      if (!/^\d{6}$/.test(codeToVerify)) {
+        throw new Error('Vui lòng nhập đúng mã OTP 6 chữ số từ email của bạn.');
+      }
+      const checkSource = params.side === 'source' || (!params.side && isSourceActor);
+      const checkTarget = params.side === 'target' || (!params.side && isTargetActor);
+
+      if (checkSource) {
+        if (!isSourceActor) {
+          throw new Error('Forbidden: Hãy đăng nhập bằng email Admin hiện tại để xác nhận mã nguồn.');
+        }
+        if (!verifyAdminActionOtpHash(String(row.id), codeToVerify, String(row.source_otp_hash || ''))) {
+          throw new Error('Mã OTP xác nhận chuyển quyền của email Admin hiện tại không chính xác.');
+        }
+        nextSourceConfirmed = true;
+      } else if (checkTarget) {
+        if (!isTargetActor) {
+          throw new Error('Forbidden: Hãy đăng nhập bằng email nhận quyền để xác nhận mã đích.');
+        }
+        if (!verifyAdminActionOtpHash(String(row.id), codeToVerify, String(row.target_otp_hash || ''))) {
+          throw new Error('Mã OTP xác nhận nhận quyền từ email đích không chính xác.');
+        }
+        nextTargetConfirmed = true;
+      }
+    }
+
+    completed = nextSourceConfirmed && nextTargetConfirmed;
+    const updRes = await client.query(
       `UPDATE admin_pending_actions
        SET source_confirmed = $2,
            target_confirmed = $3,
            status = $4,
            updated_at = NOW()
-       WHERE id = $1`,
+       WHERE id = $1 AND status = 'pending'`,
       [row.id, nextSourceConfirmed, nextTargetConfirmed, completed ? 'completed' : 'pending']
     );
+    if (updRes.rowCount !== 1) {
+      throw new Error('Yêu cầu chuyển quyền này đã hoàn tất hoặc đã bị hủy.');
+    }
 
     if (completed) {
       const ownerPayload = {
@@ -3051,37 +3203,48 @@ export async function upsertProjectAssetChunkInDb(params: {
   }
 
   const p = await ensureDbReady();
-  const sizeRes = await p.query(
-    `SELECT COALESCE(SUM(octet_length(chunk_data)), 0)::float AS total
-     FROM project_asset_chunks
-     WHERE project_id = $1 AND storage_key = $2 AND chunk_index <> $3`,
-    [projectId, storageKey, chunkIndex]
-  );
-  const existingOtherBytes = Number(sizeRes.rows[0]?.total || 0);
-  if (existingOtherBytes + buffer.length > MAX_CLOUD_ASSET_BYTES) {
-    throw new Error('Asset exceeds 25 MB cloud sync limit');
-  }
-  if (chunkIndex === 0) {
-    await p.query(
-      `DELETE FROM project_asset_chunks WHERE project_id = $1 AND storage_key = $2 AND chunk_index >= $3`,
-      [projectId, storageKey, totalChunks]
+  const client = await p.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`${projectId}::${storageKey}`]);
+    const sizeRes = await client.query(
+      `SELECT COALESCE(SUM(octet_length(chunk_data)), 0)::float AS total
+       FROM project_asset_chunks
+       WHERE project_id = $1 AND storage_key = $2 AND chunk_index <> $3`,
+      [projectId, storageKey, chunkIndex]
     );
-  }
+    const existingOtherBytes = Number(sizeRes.rows[0]?.total || 0);
+    if (existingOtherBytes + buffer.length > MAX_CLOUD_ASSET_BYTES) {
+      throw new Error('Asset exceeds 25 MB cloud sync limit');
+    }
+    if (chunkIndex === 0) {
+      await client.query(
+        `DELETE FROM project_asset_chunks WHERE project_id = $1 AND storage_key = $2 AND chunk_index >= $3`,
+        [projectId, storageKey, totalChunks]
+      );
+    }
 
-  await p.query(
-    `
-    INSERT INTO project_asset_chunks (
-      project_id, storage_key, chunk_index, total_chunks, mime_type, byte_size, chunk_data, created_at
-    ) VALUES ($1, $2, $3, $4, $5, $6, $7, NOW())
-    ON CONFLICT (project_id, storage_key, chunk_index) DO UPDATE SET
-      total_chunks = EXCLUDED.total_chunks,
-      mime_type = EXCLUDED.mime_type,
-      byte_size = EXCLUDED.byte_size,
-      chunk_data = EXCLUDED.chunk_data,
-      created_at = NOW();
-    `,
-    [projectId, storageKey, chunkIndex, totalChunks, mimeType, byteSize, buffer]
-  );
+    await client.query(
+      `
+      INSERT INTO project_asset_chunks (
+        project_id, storage_key, chunk_index, total_chunks, mime_type, byte_size, chunk_data, created_at
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, NOW())
+      ON CONFLICT (project_id, storage_key, chunk_index) DO UPDATE SET
+        total_chunks = EXCLUDED.total_chunks,
+        mime_type = EXCLUDED.mime_type,
+        byte_size = EXCLUDED.byte_size,
+        chunk_data = EXCLUDED.chunk_data,
+        created_at = NOW();
+      `,
+      [projectId, storageKey, chunkIndex, totalChunks, mimeType, byteSize, buffer]
+    );
+    await client.query('COMMIT');
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw err;
+  } finally {
+    client.release();
+  }
 
   return { stored: true, chunkIndex };
 }

@@ -129,7 +129,7 @@ export function createScrubSeekController(
       };
     },
 
-    onSeekSettled(settledCurrentTimeSec: number): ScrubSeekDecision {
+    onSeekSettled(settledCurrentTimeSec: number, nowMs?: number): ScrubSeekDecision {
       const queued = pendingTarget;
       pendingTarget = null;
       if (
@@ -137,7 +137,12 @@ export function createScrubSeekController(
         Math.abs((Number.isFinite(settledCurrentTimeSec) ? settledCurrentTimeSec : 0) - queued) >
           epsilonSec
       ) {
-        lastSeekIssuedAtMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+        lastSeekIssuedAtMs =
+          typeof nowMs === 'number' && Number.isFinite(nowMs)
+            ? nowMs
+            : typeof performance !== 'undefined'
+            ? performance.now()
+            : Date.now();
         return {
           shouldSeekNow: true,
           seekTargetSec: queued,
@@ -240,10 +245,15 @@ export function clampViewportPanOffset(
   stageHeightPx: number,
   viewScale: number
 ): { viewOffsetX: number; viewOffsetY: number } {
-  const scaledW = Math.max(1, frameWidthPx * viewScale);
-  const scaledH = Math.max(1, frameHeightPx * viewScale);
-  const maxX = Math.max(80, scaledW * 0.5 + stageWidthPx * 0.35);
-  const maxY = Math.max(60, scaledH * 0.5 + stageHeightPx * 0.35);
+  const safeFrameW = Number.isFinite(frameWidthPx) && frameWidthPx > 0 ? frameWidthPx : 1;
+  const safeFrameH = Number.isFinite(frameHeightPx) && frameHeightPx > 0 ? frameHeightPx : 1;
+  const safeStageW = Number.isFinite(stageWidthPx) && stageWidthPx > 0 ? stageWidthPx : 1;
+  const safeStageH = Number.isFinite(stageHeightPx) && stageHeightPx > 0 ? stageHeightPx : 1;
+  const safeScale = Number.isFinite(viewScale) && viewScale > 0 ? viewScale : 1;
+  const scaledW = Math.max(1, safeFrameW * safeScale);
+  const scaledH = Math.max(1, safeFrameH * safeScale);
+  const maxX = Math.max(80, scaledW * 0.5 + safeStageW * 0.35);
+  const maxY = Math.max(60, scaledH * 0.5 + safeStageH * 0.35);
   return {
     viewOffsetX: Number(Math.max(-maxX, Math.min(maxX, Number.isFinite(offsetX) ? offsetX : 0)).toFixed(2)),
     viewOffsetY: Number(Math.max(-maxY, Math.min(maxY, Number.isFinite(offsetY) ? offsetY : 0)).toFixed(2)),
@@ -628,13 +638,17 @@ export function computeViewportScrollbarMetrics(opts: {
   viewOffsetX: number;
   viewOffsetY: number;
 }): ViewportScrollbarMetrics {
-  const scaledW = Math.max(1, opts.frameWidthPx * opts.viewScale);
-  const scaledH = Math.max(1, opts.frameHeightPx * opts.viewScale);
-  const safeStageW = Math.max(1, opts.stageWidthPx);
-  const safeStageH = Math.max(1, opts.stageHeightPx);
+  const safeFrameW = Number.isFinite(opts.frameWidthPx) && opts.frameWidthPx > 0 ? opts.frameWidthPx : 1;
+  const safeFrameH = Number.isFinite(opts.frameHeightPx) && opts.frameHeightPx > 0 ? opts.frameHeightPx : 1;
+  const safeScale = Number.isFinite(opts.viewScale) && opts.viewScale > 0 ? opts.viewScale : 1;
+  const scaledW = Math.max(1, safeFrameW * safeScale);
+  const scaledH = Math.max(1, safeFrameH * safeScale);
+  const safeStageW = Math.max(1, Number.isFinite(opts.stageWidthPx) ? opts.stageWidthPx : 1);
+  const safeStageH = Math.max(1, Number.isFinite(opts.stageHeightPx) ? opts.stageHeightPx : 1);
 
   const computeAxis = (scaledSize: number, stageSize: number, currentOffset: number): ViewportScrollbarAxisMetrics => {
-    const isZoomedOrOverflowing = opts.viewScale > 1.02 || scaledSize > stageSize * 0.96 || Math.abs(currentOffset) > 2;
+    const safeOffset = Number.isFinite(currentOffset) ? currentOffset : 0;
+    const isZoomedOrOverflowing = safeScale > 1.02 || scaledSize > stageSize * 0.96 || Math.abs(safeOffset) > 2;
     const maxOffsetPx = Math.max(80, scaledSize * 0.5 + stageSize * 0.35);
     if (!isZoomedOrOverflowing) {
       return { visible: false, thumbRatio: 1, thumbStartRatio: 0, maxOffsetPx };
@@ -643,7 +657,7 @@ export function computeViewportScrollbarMetrics(opts: {
     const thumbRatio = Number(Math.max(0.14, Math.min(0.85, stageSize / Math.max(stageSize + 40, totalScrollSpan))).toFixed(4));
     const maxStart = Math.max(0.01, 1 - thumbRatio);
     // Moving thumb right (progress -> 1) shifts viewOffset negatively to reveal the right side of the zoomed canvas
-    const normalizedProgress = Math.max(0, Math.min(1, (-currentOffset + maxOffsetPx) / (2 * maxOffsetPx)));
+    const normalizedProgress = Math.max(0, Math.min(1, (-safeOffset + maxOffsetPx) / (2 * maxOffsetPx)));
     const thumbStartRatio = Number((normalizedProgress * maxStart).toFixed(4));
     return {
       visible: true,

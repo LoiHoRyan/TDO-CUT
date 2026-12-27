@@ -58,12 +58,6 @@ float tdFbm(vec2 p) {
 vec2 tdDirVec(float angleRad) {
   return vec2(cos(angleRad), sin(angleRad));
 }
-vec4 tdSafeFrom(vec2 uv) {
-  return getFromColor(clamp(uv, vec2(0.001), vec2(0.999)));
-}
-vec4 tdSafeTo(vec2 uv) {
-  return getToColor(clamp(uv, vec2(0.001), vec2(0.999)));
-}
 `;
 
 export const CUSTOM_GL_TRANSITIONS: Record<string, CustomGlTransitionDef> = {
@@ -366,7 +360,7 @@ vec4 transition(vec2 uv) {
     glsl: `${GLSL_NOISE_HELPERS}
 vec4 transition(vec2 uv) {
   float soft = clamp(uSoftness, 0.0, 1.0);
-  float burst = pow(sin(progress * 3.14159265), 0.85);
+  float burst = pow(max(0.0001, clamp(sin(progress * 3.14159265), 0.0, 1.0)), 0.85);
   float wobble = sin(uv.y * 42.0 + progress * 35.0) * 0.025 * burst;
   vec2 warped = clamp(vec2(uv.x + wobble, uv.y), 0.001, 0.999);
   vec4 base = mix(getFromColor(warped), getToColor(warped), smoothstep(0.25, 0.75, progress));
@@ -519,7 +513,7 @@ vec4 transition(vec2 uv) {
     glsl: `
 vec4 transition(vec2 uv) {
   float soft = clamp(uSoftness, 0.0, 1.0);
-  vec2 dir = vec2(cos(uDirection + 1.5707963), sin(uDirection + 1.5707963));
+  vec2 dir = vec2(cos(uDirection - 1.5707963), sin(uDirection - 1.5707963));
   float e = progress < 0.5 ? 2.0 * progress * progress : 1.0 - pow(-2.0 * progress + 2.0, 2.0) * 0.5;
   float blurAmp = mix(0.02, 0.09, soft) * sin(progress * 3.14159265);
   vec3 acc = vec3(0.0);
@@ -538,7 +532,7 @@ vec4 transition(vec2 uv) {
     glsl: `
 vec4 transition(vec2 uv) {
   float soft = clamp(uSoftness, 0.0, 1.0);
-  vec2 dir = vec2(cos(uDirection - 1.5707963), sin(uDirection - 1.5707963));
+  vec2 dir = vec2(cos(uDirection + 1.5707963), sin(uDirection + 1.5707963));
   float e = progress < 0.5 ? 2.0 * progress * progress : 1.0 - pow(-2.0 * progress + 2.0, 2.0) * 0.5;
   float blurAmp = mix(0.02, 0.09, soft) * sin(progress * 3.14159265);
   vec3 acc = vec3(0.0);
@@ -1080,7 +1074,7 @@ const STUDIO_TRANSITION_ID_TO_SHADER = new Map<string, string>([
 ]);
 
 export const CUSTOM_GL_TRANSITION_CATALOG: CustomGlTransitionCatalogItem[] = [
-  { id: 'gl_custom_prism_refraction', shaderName: 'custom_prism_refraction', label: 'Khúc xạ lăng kính', cat: 'light' as never, icon: '◈', preview: 0.48, dur: 0.65, defaultSoftness: 55, defaultDirectionDeg: 0 },
+  { id: 'gl_custom_prism_refraction', shaderName: 'custom_prism_refraction', label: 'Khúc xạ lăng kính', cat: 'mg', icon: '◈', preview: 0.48, dur: 0.65, defaultSoftness: 55, defaultDirectionDeg: 0 },
   { id: 'gl_custom_anamorphic_streak', shaderName: 'custom_anamorphic_streak', label: 'Vệt sáng Anamorphic', cat: 'camera', icon: '✦', preview: 0.5, dur: 0.6, defaultSoftness: 45, defaultDirectionDeg: 0 },
   { id: 'gl_custom_directional_soft_wipe', shaderName: 'custom_directional_soft_wipe', label: 'Quét mềm đa hướng', cat: 'basic', icon: '◫', preview: 0.48, dur: 0.6, defaultSoftness: 75, defaultDirectionDeg: 0 },
   { id: 'gl_custom_whirl_vortex', shaderName: 'custom_whirl_vortex', label: 'Xoáy lốc Vortex', cat: 'camera', icon: '◐', preview: 0.5, dur: 0.65, defaultSoftness: 50, defaultDirectionDeg: 0 },
@@ -1097,9 +1091,6 @@ export const CUSTOM_GL_TRANSITION_CATALOG: CustomGlTransitionCatalogItem[] = [
   { id: 'gl_custom_ink_blot', shaderName: 'custom_ink_blot', label: 'Loang mực hữu cơ', cat: 'mg', icon: '◉', preview: 0.5, dur: 0.7, defaultSoftness: 55, defaultDirectionDeg: 0 },
   { id: 'gl_custom_hex_mosaic', shaderName: 'custom_hex_mosaic', label: 'Lưới tổ ong lục giác', cat: 'mg', icon: '⬡', preview: 0.5, dur: 0.65, defaultSoftness: 45, defaultDirectionDeg: 0 },
 ];
-
-// Normalize category cleanly to match GlTransitionManifestEntry allowed cats ('basic' | 'camera' | 'mg' | 'glitch')
-CUSTOM_GL_TRANSITION_CATALOG[0].cat = 'mg';
 
 const CUSTOM_ID_TO_SHADER = new Map<string, string>(
   CUSTOM_GL_TRANSITION_CATALOG.map((item) => [item.id, item.shaderName])
@@ -1130,4 +1121,11 @@ export function getCustomGlTransitionShader(shaderName: string): CustomGlTransit
     return null;
   }
   return CUSTOM_GL_TRANSITIONS[shaderName];
+}
+
+/**
+ * True only when the transition resolves to a custom GLSL shader that reads `uSoftness` / `uDirection`.
+ */
+export function supportsCustomGlTransitionParams(transitionId: string | undefined): boolean {
+  return Boolean(resolveCustomGlTransitionKey(transitionId));
 }

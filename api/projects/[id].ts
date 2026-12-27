@@ -113,7 +113,8 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
           byteSize?: number;
           chunkBase64?: string;
         }>(req, 4 * 1024 * 1024, res);
-        if (!body) {
+        if (res.writableEnded) return;
+        if (!body || typeof body !== 'object' || Array.isArray(body)) {
           sendJson(res, 400, { ok: false, error: 'Invalid chunk payload' });
           return;
         }
@@ -198,7 +199,7 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
           clips?: any[];
         }>(req, 4.4 * 1024 * 1024, res);
         if (res.writableEnded) return;
-        if (!body || typeof body !== 'object') {
+        if (!body || typeof body !== 'object' || Array.isArray(body)) {
           sendJson(res, 400, { ok: false, error: 'Invalid snapshot payload' });
           return;
         }

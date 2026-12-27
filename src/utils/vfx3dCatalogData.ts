@@ -1221,7 +1221,7 @@ export const RAW_VFX3D_CATALOG_ITEMS: RawVfx3dCatalogItem[] = [
     "schools": [
       "fire"
     ],
-    "loadLevel": "unassessed",
+    "loadLevel": "medium",
     "integrationType": "scene-object",
     "requiredRenderHook": false,
     "hasAttachWeapon": false,

@@ -142,15 +142,35 @@ public static class ProjectBatchPlanner
         ArgumentNullException.ThrowIfNull(doc);
         var opts = NormalizeOptions(options);
         var (width, height) = ManagedEdlExporter.ResolveDimensions(doc.AspectRatio);
+        var safeClips = (doc.Clips ?? new List<TdoClipRecord>()).Where(c => c is not null).ToList();
 
         var issues = new List<BatchValidationIssue>();
-        issues.AddRange(DetectClipOverlaps(doc.Clips, opts.OverlapToleranceSec));
-        issues.AddRange(ValidateMediaHeuristics(doc.Clips, opts.VerifyMediaFilesOnDisk));
-        issues.AddRange(DetectTimelineGapsAndClipAnomalies(doc.Clips, opts.GapWarningThresholdSec));
+        if (doc.Clips is null)
+        {
+            issues.Add(new BatchValidationIssue("NULL_CLIPS", BatchRenderIssueSeverity.Error, string.Empty, "Project clips collection is null."));
+        }
+        foreach (var c in safeClips)
+        {
+            if (!double.IsFinite(c.StartTime) || c.StartTime < 0)
+            {
+                issues.Add(new BatchValidationIssue("INVALID_START_TIME", BatchRenderIssueSeverity.Error, c.Id ?? string.Empty, $"Clip '{c.Id}' has invalid startTime ({c.StartTime})."));
+            }
+            if (!double.IsFinite(c.Duration) || c.Duration <= 0)
+            {
+                issues.Add(new BatchValidationIssue("INVALID_DURATION", BatchRenderIssueSeverity.Error, c.Id ?? string.Empty, $"Clip '{c.Id}' must have positive finite duration ({c.Duration})."));
+            }
+            if (!double.IsFinite(c.Speed) || c.Speed < 0.25 || c.Speed > 4.0)
+            {
+                issues.Add(new BatchValidationIssue("INVALID_SPEED", BatchRenderIssueSeverity.Error, c.Id ?? string.Empty, $"Clip '{c.Id}' speed ({c.Speed}) is out of range [0.25 .. 4.0]."));
+            }
+        }
+        issues.AddRange(DetectClipOverlaps(safeClips, opts.OverlapToleranceSec));
+        issues.AddRange(ValidateMediaHeuristics(safeClips, opts.VerifyMediaFilesOnDisk));
+        issues.AddRange(DetectTimelineGapsAndClipAnomalies(safeClips, opts.GapWarningThresholdSec));
 
         var renderableTracks = opts.IncludeAudioTracks
-            ? doc.Clips.Where(c => c.TrackIndex == 0 || c.TrackIndex == 1)
-            : doc.Clips.Where(c => c.TrackIndex == 0);
+            ? safeClips.Where(c => c.TrackIndex == 0 || c.TrackIndex == 1)
+            : safeClips.Where(c => c.TrackIndex == 0);
 
         var orderedClips = renderableTracks
             .OrderBy(c => c.TrackIndex)
@@ -200,9 +220,11 @@ public static class ProjectBatchPlanner
             ));
         }
 
-        var totalDuration = doc.Clips.Count == 0
+        var totalDuration = safeClips.Count == 0
             ? 0.0
-            : Math.Round(doc.Clips.Max(c => Math.Max(0.0, c.StartTime) + Math.Max(0.0, c.Duration)), 3);
+            : Math.Round(safeClips.Max(c =>
+                (double.IsFinite(c.StartTime) ? Math.Max(0.0, c.StartTime) : 0.0) +
+                (double.IsFinite(c.Duration) ? Math.Max(0.0, c.Duration) : 0.0)), 3);
 
         var hasError = issues.Any(issue => issue.Severity == BatchRenderIssueSeverity.Error);
         var manifestHash = ComputeManifestHash(doc.Id, width, height, opts.Fps, jobs);
@@ -490,7 +512,7 @@ public static class ProjectBatchPlanner
         int parts,
         double minSegmentSec = 0.08)
     {
-        if (totalDurationSec <= 0)
+        if (!double.IsFinite(totalDurationSec) || totalDurationSec <= 0 || !double.IsFinite(startTimeSec))
         {
             return Array.Empty<EqualSplitSegment>();
         }

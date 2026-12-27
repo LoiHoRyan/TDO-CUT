@@ -98,6 +98,7 @@ interface AiDirectorPanelProps {
   isAuthenticated?: boolean;
   onRequireAuth?: () => void;
   projectKey?: string;
+  userScopeKey?: string;
   sessionEpoch?: number;
 }
 
@@ -127,6 +128,7 @@ export const AiDirectorPanel: React.FC<AiDirectorPanelProps> = ({
   isAuthenticated = true,
   onRequireAuth,
   projectKey = 'default',
+  userScopeKey = 'guest',
   sessionEpoch = 0,
 }) => {
   const isEn = language === 'en';
@@ -143,8 +145,11 @@ export const AiDirectorPanel: React.FC<AiDirectorPanelProps> = ({
       : 'TDOCUT AI đã sẵn sàng! Bạn có thể trò chuyện viết hook/kịch bản, ra lệnh chỉnh sửa video trực tiếp lên Timeline (cắt đoạn, đổi tốc độ, chỉnh màu, tắt tiếng, đổi tỷ lệ), hoặc tạo ảnh ở tab Tạo ảnh.',
     provider: 'TDOCUT AI',
   });
-  const chatStorageKey = `tdocut_ai_chat_v1:${projectKey || 'default'}`;
+  const effectiveUserScope = isAuthenticated ? (userScopeKey || 'signed') : 'guest';
+  const chatStorageKey = `tdocut_ai_chat_v1:${effectiveUserScope}:${projectKey || 'default'}`;
+  const imageHistoryStorageKey = `tdocut_ai_image_history_v1:${effectiveUserScope}`;
   const [chatHistory, setChatHistory] = useState<ChatLogItem[]>(() => {
+    if (!isAuthenticated) return [makeInitialWelcomeItem(isEn)];
     if (typeof window !== 'undefined' && typeof localStorage !== 'undefined') {
       try {
         const raw = localStorage.getItem(chatStorageKey);
@@ -161,16 +166,19 @@ export const AiDirectorPanel: React.FC<AiDirectorPanelProps> = ({
   const chatEndRef = useRef<HTMLDivElement | null>(null);
   const agentAbortRef = useRef<AbortController | null>(null);
   const requestEpochRef = useRef(0);
+  const loadedStorageKeyRef = useRef<string>(chatStorageKey);
+  const loadedImageStorageKeyRef = useRef<string>(imageHistoryStorageKey);
   const keyNoticeTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
-    if (typeof window === 'undefined' || typeof localStorage === 'undefined') return;
+    if (!isAuthenticated || typeof window === 'undefined' || typeof localStorage === 'undefined') return;
+    if (loadedStorageKeyRef.current !== chatStorageKey) return;
     try {
       localStorage.setItem(chatStorageKey, JSON.stringify(chatHistory.slice(-30)));
     } catch {
       // Ignore storage quota errors
     }
-  }, [chatHistory, chatStorageKey]);
+  }, [chatHistory, chatStorageKey, isAuthenticated]);
 
   // Abort inflight AI requests and reset transient UI when project or auth user changes
   useEffect(() => {
@@ -181,10 +189,20 @@ export const AiDirectorPanel: React.FC<AiDirectorPanelProps> = ({
     setPromptInput('');
     setImagePrompt('');
     setImageError(null);
+    setIsGeneratingImage(false);
     setContactSheetPreview(null);
     setIsAnalyzingSheet(false);
     setIsRemovingSilence(false);
+    setTestingProvider(null);
     setTestResults({});
+    loadedStorageKeyRef.current = chatStorageKey;
+    loadedImageStorageKeyRef.current = imageHistoryStorageKey;
+    if (!isAuthenticated) {
+      setGeneratedImages([]);
+      setChatHistory([makeInitialWelcomeItem(isEn)]);
+      return;
+    }
+    setGeneratedImages(loadStoredAiImages(imageHistoryStorageKey));
     if (typeof window !== 'undefined' && typeof localStorage !== 'undefined') {
       try {
         const raw = localStorage.getItem(chatStorageKey);
@@ -200,7 +218,7 @@ export const AiDirectorPanel: React.FC<AiDirectorPanelProps> = ({
       }
     }
     setChatHistory([makeInitialWelcomeItem(isEn)]);
-  }, [chatStorageKey, sessionEpoch]);
+  }, [chatStorageKey, imageHistoryStorageKey, sessionEpoch, isAuthenticated]);
 
   useEffect(() => {
     return () => {
@@ -237,6 +255,8 @@ export const AiDirectorPanel: React.FC<AiDirectorPanelProps> = ({
 
   // Vault state
   const [vault, setVault] = useState<AiVaultConfig>(() => loadAiVaultConfig());
+  const vaultRef = useRef<AiVaultConfig>(vault);
+  vaultRef.current = vault;
   const [keySaveNotice, setKeySaveNotice] = useState<string | null>(null);
   const [testingProvider, setTestingProvider] = useState<AiProviderId | null>(null);
   const [testResults, setTestResults] = useState<
@@ -257,6 +277,8 @@ export const AiDirectorPanel: React.FC<AiDirectorPanelProps> = ({
       providerId === 'gemini'
         ? normalizeGeminiModelId(rawStoredModel) || meta?.defaultModel
         : rawStoredModel || meta?.defaultModel;
+    const epochAtStart = requestEpochRef.current;
+    const testedKey = apiKey;
     setTestingProvider(providerId);
     setTestResults((prev) => {
       const next = { ...prev };
@@ -270,36 +292,27 @@ export const AiDirectorPanel: React.FC<AiDirectorPanelProps> = ({
         currentModel,
         vault.customBaseUrl
       );
-      const nextWorkingModels: Partial<Record<AiProviderId, string>> = {
-        ...(vault.workingModels || {}),
-      };
-      let nextDiscovered = Array.isArray(vault.discoveredGeminiModels)
-        ? [...vault.discoveredGeminiModels]
-        : [];
-      let vaultUpdated = false;
-
-      if (res.ok && res.workingModel) {
-        nextWorkingModels[providerId] = res.workingModel;
-        vaultUpdated = true;
-      }
-      if (providerId === 'gemini') {
-        const incoming = [
-          ...(Array.isArray(res.discoveredModels) ? res.discoveredModels : []),
-          ...(res.ok && res.workingModel ? [res.workingModel] : []),
-        ].filter((m) => Boolean(m) && !isRetiredGeminiOption(m));
-        if (incoming.length > 0) {
-          nextDiscovered = Array.from(new Set([...incoming, ...nextDiscovered]));
-          vaultUpdated = true;
-        }
-      }
+      if (requestEpochRef.current !== epochAtStart) return;
+      const incomingGemini =
+        providerId === 'gemini'
+          ? [
+              ...(Array.isArray(res.discoveredModels) ? res.discoveredModels : []),
+              ...(res.ok && res.workingModel ? [res.workingModel] : []),
+            ].filter((m) => Boolean(m) && !isRetiredGeminiOption(m))
+          : [];
+      const vaultUpdated = (res.ok && Boolean(res.workingModel)) || incomingGemini.length > 0;
       if (vaultUpdated) {
-        // Keep latest vault state cleanly via functional update so concurrent UI changes aren't overwritten.
+        // Only apply updates if the user did not clear/change the tested key while waiting
         setVault((prev) => {
-          const nextWorking = { ...(prev.workingModels || {}), ...(res.ok && res.workingModel ? { [providerId]: res.workingModel } : {}) };
+          if ((prev.keys[providerId] || '').trim() !== testedKey) return prev;
+          const nextWorking = {
+            ...(prev.workingModels || {}),
+            ...(res.ok && res.workingModel ? { [providerId]: res.workingModel } : {}),
+          };
           const prevDisc = Array.isArray(prev.discoveredGeminiModels) ? prev.discoveredGeminiModels : [];
           const mergedDisc =
             providerId === 'gemini'
-              ? Array.from(new Set([...nextDiscovered, ...prevDisc]))
+              ? Array.from(new Set([...incomingGemini, ...prevDisc]))
               : prev.discoveredGeminiModels;
           const nextVault: AiVaultConfig = {
             ...prev,
@@ -312,9 +325,12 @@ export const AiDirectorPanel: React.FC<AiDirectorPanelProps> = ({
       }
 
       const resolvedModel = res.workingModel || currentModel;
+      if ((vaultRef.current.keys[providerId] || '').trim() !== testedKey) return;
       const displayMessage = res.ok
         ? resolvedModel !== currentModel
           ? res.message
+          : isEn
+          ? `✓ Working: ${resolvedModel}`
           : `✓ Hoạt động: ${resolvedModel}`
         : res.message;
       setTestResults((prev) => ({
@@ -326,19 +342,19 @@ export const AiDirectorPanel: React.FC<AiDirectorPanelProps> = ({
         },
       }));
     } finally {
-      setTestingProvider(null);
+      if (requestEpochRef.current === epochAtStart) {
+        setTestingProvider(null);
+      }
     }
   };
 
   // AI Image Studio state
-const AI_IMAGE_HISTORY_STORAGE_KEY = 'tdocut_ai_image_history_v1';
-
 type StoredGeneratedImage = AiImageGenerationResult & { id: string; prompt: string; ratio: string };
 
-function loadStoredAiImages(): StoredGeneratedImage[] {
+function loadStoredAiImages(storageKey: string): StoredGeneratedImage[] {
   if (typeof window === 'undefined' || typeof localStorage === 'undefined') return [];
   try {
-    const raw = localStorage.getItem(AI_IMAGE_HISTORY_STORAGE_KEY);
+    const raw = localStorage.getItem(storageKey);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
@@ -350,14 +366,14 @@ function loadStoredAiImages(): StoredGeneratedImage[] {
   }
 }
 
-function saveStoredAiImages(items: StoredGeneratedImage[]): void {
+function saveStoredAiImages(storageKey: string, items: StoredGeneratedImage[]): void {
   if (typeof window === 'undefined' || typeof localStorage === 'undefined') return;
   try {
     if (items.length === 0) {
-      localStorage.removeItem(AI_IMAGE_HISTORY_STORAGE_KEY);
+      localStorage.removeItem(storageKey);
       return;
     }
-    localStorage.setItem(AI_IMAGE_HISTORY_STORAGE_KEY, JSON.stringify(items.slice(0, 8)));
+    localStorage.setItem(storageKey, JSON.stringify(items.slice(0, 8)));
   } catch {
     // Ignore localStorage quota exceeded for large base64 images
   }
@@ -370,7 +386,9 @@ function saveStoredAiImages(items: StoredGeneratedImage[]): void {
   const [imageStyle, setImageStyle] = useState('Cinematic');
   const [isGeneratingImage, setIsGeneratingImage] = useState(false);
   const [imageError, setImageError] = useState<string | null>(null);
-  const [generatedImages, setGeneratedImages] = useState<StoredGeneratedImage[]>(() => loadStoredAiImages());
+  const [generatedImages, setGeneratedImages] = useState<StoredGeneratedImage[]>(() =>
+    isAuthenticated ? loadStoredAiImages(imageHistoryStorageKey) : []
+  );
   const [isAnalyzingSheet, setIsAnalyzingSheet] = useState(false);
   const [isRemovingSilence, setIsRemovingSilence] = useState(false);
   const [contactSheetPreview, setContactSheetPreview] = useState<{
@@ -383,7 +401,9 @@ function saveStoredAiImages(items: StoredGeneratedImage[]): void {
   const updateGeneratedImages = (updater: (prev: StoredGeneratedImage[]) => StoredGeneratedImage[]) => {
     setGeneratedImages((prev) => {
       const next = updater(prev);
-      saveStoredAiImages(next);
+      if (isAuthenticated && loadedImageStorageKeyRef.current === imageHistoryStorageKey) {
+        saveStoredAiImages(imageHistoryStorageKey, next);
+      }
       return next;
     });
   };
@@ -401,6 +421,7 @@ function saveStoredAiImages(items: StoredGeneratedImage[]): void {
   const handleGenerateAiImage = async () => {
     const clean = imagePrompt.trim();
     if (!clean || isGeneratingImage) return;
+    const epochAtStart = requestEpochRef.current;
     setIsGeneratingImage(true);
     setImageError(null);
     try {
@@ -410,6 +431,7 @@ function saveStoredAiImages(items: StoredGeneratedImage[]): void {
         style: imageStyle,
         vault,
       });
+      if (requestEpochRef.current !== epochAtStart) return;
       if (res.ok && res.dataUrl) {
         updateGeneratedImages((prev) => [
           { id: `img_${Date.now()}`, prompt: clean, ratio: imageAspectRatio, ...res },
@@ -424,6 +446,7 @@ function saveStoredAiImages(items: StoredGeneratedImage[]): void {
         );
       }
     } catch (err) {
+      if (requestEpochRef.current !== epochAtStart) return;
       setImageError(
         err instanceof Error
           ? err.message
@@ -432,7 +455,9 @@ function saveStoredAiImages(items: StoredGeneratedImage[]): void {
           : 'Lỗi khi tạo ảnh AI. Vui lòng thử lại.'
       );
     } finally {
-      setIsGeneratingImage(false);
+      if (requestEpochRef.current === epochAtStart) {
+        setIsGeneratingImage(false);
+      }
     }
   };
 
@@ -445,6 +470,7 @@ function saveStoredAiImages(items: StoredGeneratedImage[]): void {
     const ac = new AbortController();
     agentAbortRef.current = ac;
     const capturedEpoch = requestEpochRef.current;
+    const capturedGeminiKey = (vaultRef.current.keys?.gemini || '').trim();
 
     setPromptInput('');
     setChatHistory((prev) => [...prev, { id: `u_${Date.now()}`, role: 'user', text: q }]);
@@ -464,9 +490,13 @@ function saveStoredAiImages(items: StoredGeneratedImage[]): void {
         return;
       }
       const refreshedVault = loadAiVaultConfig();
+      const geminiKeyStillSame =
+        (refreshedVault.keys?.gemini || '').trim() === capturedGeminiKey &&
+        (vaultRef.current.keys?.gemini || '').trim() === capturedGeminiKey;
       if (
-        refreshedVault.workingModels?.gemini !== vault.workingModels?.gemini ||
-        (refreshedVault.discoveredGeminiModels?.length || 0) !== (vault.discoveredGeminiModels?.length || 0)
+        geminiKeyStillSame &&
+        (refreshedVault.workingModels?.gemini !== vault.workingModels?.gemini ||
+          (refreshedVault.discoveredGeminiModels?.length || 0) !== (vault.discoveredGeminiModels?.length || 0))
       ) {
         setVault((prev) => ({
           ...prev,
@@ -610,7 +640,7 @@ function saveStoredAiImages(items: StoredGeneratedImage[]): void {
           className={`p-1 rounded cursor-pointer ${
             isLight ? 'text-[#64748B] hover:text-[#0F172A]' : 'text-[#9CA3AF] hover:text-white'
           }`}
-          aria-label="Đóng TDOCUT AI"
+          aria-label={isEn ? 'Close TDOCUT AI' : 'Đóng TDOCUT AI'}
         >
           <X className="w-4 h-4" />
         </button>
@@ -737,13 +767,16 @@ function saveStoredAiImages(items: StoredGeneratedImage[]): void {
                     disabled={isRunning || isRemovingSilence || clips.length === 0}
                     onClick={async () => {
                       if (isRemovingSilence) return;
+                      const epochAtStart = requestEpochRef.current;
                       setIsRemovingSilence(true);
                       try {
                         await onRemoveSilence();
                       } catch {
                         // Errors are surfaced via studio toast in parent handler
                       } finally {
-                        setIsRemovingSilence(false);
+                        if (requestEpochRef.current === epochAtStart) {
+                          setIsRemovingSilence(false);
+                        }
                       }
                     }}
                     className={`px-2 py-1 rounded border text-[10px] font-semibold cursor-pointer disabled:opacity-40 ${
@@ -762,14 +795,21 @@ function saveStoredAiImages(items: StoredGeneratedImage[]): void {
                     type="button"
                     disabled={isAnalyzingSheet || clips.length === 0}
                     onClick={async () => {
+                      const epochAtStart = requestEpochRef.current;
                       setIsAnalyzingSheet(true);
                       try {
                         const res = await onGenerateContactSheet();
-                        if (res) setContactSheetPreview(res);
+                        if (requestEpochRef.current === epochAtStart && res) {
+                          setContactSheetPreview(res);
+                        }
                       } catch {
-                        setContactSheetPreview(null);
+                        if (requestEpochRef.current === epochAtStart) {
+                          setContactSheetPreview(null);
+                        }
                       } finally {
-                        setIsAnalyzingSheet(false);
+                        if (requestEpochRef.current === epochAtStart) {
+                          setIsAnalyzingSheet(false);
+                        }
                       }
                     }}
                     className={`px-2 py-1 rounded border text-[10px] font-semibold cursor-pointer disabled:opacity-40 ${
@@ -1185,6 +1225,9 @@ function saveStoredAiImages(items: StoredGeneratedImage[]): void {
               ...remainingGemini4,
               ...remainingGemini3,
               ...remainingGeminiLive,
+              'gemini-2.5-flash',
+              'gemini-2.5-flash-lite',
+              'gemini-2.5-pro',
             ]);
             const extraCurrentGemini =
               p.id === 'gemini' && currentModel && !allListedGeminiSet.has(currentModel) && !isRetiredGeminiOption(currentModel)

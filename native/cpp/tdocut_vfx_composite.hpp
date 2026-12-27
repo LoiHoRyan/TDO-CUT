@@ -61,7 +61,7 @@ inline bool unblacken_rgba(
       const double lum = std::max(r, std::max(g, b));
 
       const double key_alpha = smoothstep(lo, hi, lum);
-      const double out_a = std::clamp(std::max(key_alpha * edge_mask, std::min(1.0, lum * edge_mask)), 0.0, 1.0);
+      const double out_a = std::clamp(key_alpha * edge_mask, 0.0, 1.0);
 
       if (out_a <= 0.0015) {
         rgba[p] = 0;
@@ -100,6 +100,8 @@ inline bool composite_screen_rgba(
     const double src_a = (static_cast<double>(src_rgba[p + 3]) / 255.0) * op;
     if (src_a <= 0.001) continue;
 
+    const double dst_a = static_cast<double>(dst_rgba[p + 3]) / 255.0;
+    const double out_a = src_a + dst_a * (1.0 - src_a);
     for (std::size_t ch = 0; ch < 3; ++ch) {
       const double d = static_cast<double>(dst_rgba[p + ch]) / 255.0;
       const double s = static_cast<double>(src_rgba[p + ch]) / 255.0;
@@ -107,6 +109,7 @@ inline bool composite_screen_rgba(
       const double blended = d * (1.0 - src_a) + screened * src_a;
       dst_rgba[p + ch] = clamp_byte(blended * 255.0);
     }
+    dst_rgba[p + 3] = clamp_byte(out_a * 255.0);
   }
   return true;
 }

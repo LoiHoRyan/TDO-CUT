@@ -108,7 +108,8 @@ inline bool parse_int_sv(std::string_view sv, int& out_val) noexcept {
 }
 
 inline std::uint8_t clamp_to_u8(double value) noexcept {
-    const long rounded = std::lround(value);
+    if (!std::isfinite(value)) return 0;
+    const long rounded = std::lround(std::clamp(value, 0.0, 255.0));
     return static_cast<std::uint8_t>(std::clamp(rounded, 0L, 255L));
 }
 
@@ -153,17 +154,29 @@ public:
     }
 
     [[nodiscard]] RgbF sample_trilinear(float r, float g, float b) const noexcept {
+        const float safe_r = std::isfinite(r) ? r : 0.0F;
+        const float safe_g = std::isfinite(g) ? g : 0.0F;
+        const float safe_b = std::isfinite(b) ? b : 0.0F;
         if (!valid()) {
             return RgbF{
-                std::clamp(r, 0.0F, 1.0F),
-                std::clamp(g, 0.0F, 1.0F),
-                std::clamp(b, 0.0F, 1.0F)
+                std::clamp(safe_r, 0.0F, 1.0F),
+                std::clamp(safe_g, 0.0F, 1.0F),
+                std::clamp(safe_b, 0.0F, 1.0F)
             };
         }
 
-        const float nr = std::clamp((r - domain_min[0]) / (domain_max[0] - domain_min[0]), 0.0F, 1.0F);
-        const float ng = std::clamp((g - domain_min[1]) / (domain_max[1] - domain_min[1]), 0.0F, 1.0F);
-        const float nb = std::clamp((b - domain_min[2]) / (domain_max[2] - domain_min[2]), 0.0F, 1.0F);
+        const auto norm_channel = [](float val, float dmin, float dmax) noexcept -> float {
+            const float lo = std::isfinite(dmin) ? dmin : 0.0F;
+            const float hi = std::isfinite(dmax) ? dmax : 1.0F;
+            const float span = hi - lo;
+            if (!std::isfinite(span) || span <= 1.0e-7F) {
+                return std::clamp(val, 0.0F, 1.0F);
+            }
+            return std::clamp((val - lo) / span, 0.0F, 1.0F);
+        };
+        const float nr = norm_channel(safe_r, domain_min[0], domain_max[0]);
+        const float ng = norm_channel(safe_g, domain_min[1], domain_max[1]);
+        const float nb = norm_channel(safe_b, domain_min[2], domain_max[2]);
 
         const float max_idx = static_cast<float>(lut_size - 1);
         const float rf = nr * max_idx;
@@ -212,9 +225,21 @@ public:
             return sample_trilinear(r, g, b);
         }
 
-        const float nr = std::clamp((r - domain_min[0]) / (domain_max[0] - domain_min[0]), 0.0F, 1.0F);
-        const float ng = std::clamp((g - domain_min[1]) / (domain_max[1] - domain_min[1]), 0.0F, 1.0F);
-        const float nb = std::clamp((b - domain_min[2]) / (domain_max[2] - domain_min[2]), 0.0F, 1.0F);
+        const float safe_r = std::isfinite(r) ? r : 0.0F;
+        const float safe_g = std::isfinite(g) ? g : 0.0F;
+        const float safe_b = std::isfinite(b) ? b : 0.0F;
+        const auto norm_channel = [](float val, float dmin, float dmax) noexcept -> float {
+            const float lo = std::isfinite(dmin) ? dmin : 0.0F;
+            const float hi = std::isfinite(dmax) ? dmax : 1.0F;
+            const float span = hi - lo;
+            if (!std::isfinite(span) || span <= 1.0e-7F) {
+                return std::clamp(val, 0.0F, 1.0F);
+            }
+            return std::clamp((val - lo) / span, 0.0F, 1.0F);
+        };
+        const float nr = norm_channel(safe_r, domain_min[0], domain_max[0]);
+        const float ng = norm_channel(safe_g, domain_min[1], domain_max[1]);
+        const float nb = norm_channel(safe_b, domain_min[2], domain_max[2]);
 
         const float max_idx = static_cast<float>(lut_size - 1);
         const float rf = nr * max_idx;
@@ -305,8 +330,9 @@ public:
 
         double sum_rb = 0.0;
         double sum_luma = 0.0;
-        double min_luma = 1.0;
-        double max_luma = 0.0;
+        const double first_luma = 0.2126 * table[0].r + 0.7152 * table[0].g + 0.0722 * table[0].b;
+        double min_luma = first_luma;
+        double max_luma = first_luma;
         for (const RgbF& p : table) {
             sum_rb += static_cast<double>(p.r) - static_cast<double>(p.b);
             const double luma = 0.2126 * p.r + 0.7152 * p.g + 0.0722 * p.b;
@@ -371,6 +397,10 @@ inline LutParseResult parse_cube_lut(std::string_view cube_text) {
             int sz = 0;
             if (!detail::parse_int_sv(line.substr(11), sz) || sz < 2 || sz > 65) {
                 res.error = "Invalid LUT_3D_SIZE on line " + std::to_string(line_no);
+                return res;
+            }
+            if (lut.lut_size != 0) {
+                res.error = "Duplicate LUT_3D_SIZE on line " + std::to_string(line_no);
                 return res;
             }
             lut.lut_size = sz;

@@ -56,7 +56,7 @@ struct ParadeColumn {
     const std::array<uint32_t, 256>& hist,
     int32_t total_pixels,
     double pct) noexcept {
-  if (total_pixels <= 0) {
+  if (total_pixels <= 0 || !std::isfinite(pct)) {
     return 0.0;
   }
   const double clamped_pct = std::clamp(pct, 0.0, 1.0);
@@ -149,18 +149,22 @@ struct ParadeColumn {
   if (!rgba || width <= 0 || height <= 0 || columns <= 0) {
     return out;
   }
+  const int64_t total64 = static_cast<int64_t>(width) * static_cast<int64_t>(height);
+  if (total64 <= 0 || total64 > 67108864LL) {
+    return out;
+  }
   const int32_t cols = std::min(columns, width);
   out.resize(static_cast<std::size_t>(cols));
 
   for (int32_t c = 0; c < cols; ++c) {
-    const int32_t x0 = (c * width) / cols;
-    const int32_t x1 = std::max(x0 + 1, ((c + 1) * width) / cols);
+    const int32_t x0 = static_cast<int32_t>((static_cast<int64_t>(c) * width) / cols);
+    const int32_t x1 = std::max(x0 + 1, static_cast<int32_t>((static_cast<int64_t>(c + 1) * width) / cols));
     ParadeColumn col{};
     uint64_t sr = 0;
     uint64_t sg = 0;
     uint64_t sb = 0;
     uint64_t sy = 0;
-    int32_t cnt = 0;
+    int64_t cnt = 0;
 
     for (int32_t y = 0; y < height; ++y) {
       for (int32_t x = x0; x < x1; ++x) {

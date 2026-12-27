@@ -57,7 +57,7 @@ public sealed record TimecodeRate(
             return Fps23976;
         }
 
-        var nominal = Math.Clamp((int)Math.Round(fps, MidpointRounding.AwayFromZero), 1, 240);
+        var nominal = (int)Math.Clamp(Math.Round(fps, MidpointRounding.AwayFromZero), 1.0, 240.0);
         if (dropFrame && nominal is not (30 or 60))
         {
             throw new ArgumentException("Drop-frame timecode requires nominal 30 or 60 fps.", nameof(dropFrame));
@@ -311,22 +311,28 @@ public static class TimecodeCalculator
             TimecodeDurationStyle.ClockShort => hh > 0
                 ? string.Create(CultureInfo.InvariantCulture, $"{hh:D2}:{mm:D2}:{ss:D2}")
                 : string.Create(CultureInfo.InvariantCulture, $"{mm:D2}:{ss:D2}"),
-            TimecodeDurationStyle.CompactHuman => FormatCompactHuman(hh, mm, ss, ms),
+            TimecodeDurationStyle.CompactHuman => FormatCompactHuman(seconds),
             _ => string.Create(CultureInfo.InvariantCulture, $"{hh:D2}:{mm:D2}:{ss:D2}.{ms:D3}")
         };
     }
 
-    private static string FormatCompactHuman(int hh, int mm, int ss, int ms)
+    private static string FormatCompactHuman(double totalSeconds)
     {
-        var secWithTenths = ss + ms / 1000.0;
+        var totalTenths = (long)Math.Round(Math.Max(0.0, totalSeconds) * 10.0, MidpointRounding.AwayFromZero);
+        var tenths = totalTenths % 10;
+        var totalWholeSec = totalTenths / 10;
+        var ss = totalWholeSec % 60;
+        var totalMin = totalWholeSec / 60;
+        var mm = totalMin % 60;
+        var hh = totalMin / 60;
         if (hh > 0)
         {
-            return string.Create(CultureInfo.InvariantCulture, $"{hh}h {mm:D2}m {secWithTenths:00.0}s");
+            return string.Create(CultureInfo.InvariantCulture, $"{hh}h {mm:D2}m {ss:D2}.{tenths}s");
         }
         if (mm > 0)
         {
-            return string.Create(CultureInfo.InvariantCulture, $"{mm}m {secWithTenths:00.0}s");
+            return string.Create(CultureInfo.InvariantCulture, $"{mm}m {ss:D2}.{tenths}s");
         }
-        return string.Create(CultureInfo.InvariantCulture, $"{secWithTenths:0.0}s");
+        return string.Create(CultureInfo.InvariantCulture, $"{ss}.{tenths}s");
     }
 }

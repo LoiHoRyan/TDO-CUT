@@ -252,6 +252,8 @@ class TimelineClipItem(QGraphicsRectItem):
             dx_sec = (event.scenePos().x() - self._trim_start_scene_x) / max(1.0, self.pps)
             spd = max(0.25, float(self.clip_data.speed or 1.0))
             if self._trim_edge == "left":
+                if self._trim_orig_dur <= 0.3:
+                    return
                 max_delta = self._trim_orig_dur - 0.3
                 min_delta = max(-self._trim_orig_start, -self._trim_orig_source_in / spd)
                 clamped = max(min_delta, min(max_delta, dx_sec))
@@ -880,10 +882,11 @@ class MultiTrackTimelineWidget(QWidget):
 
     def set_zoom_pps(self, new_pps: float) -> None:
         """Cập nhật mức phóng to / thu nhỏ (Pixels Per Second) cho toàn bộ Timeline."""
-        self.scene.pps = float(new_pps)
-        if self.slider_zoom.value() != int(new_pps):
+        safe_pps = max(1.0, float(new_pps))
+        self.scene.pps = safe_pps
+        if self.slider_zoom.value() != int(safe_pps):
             self.slider_zoom.blockSignals(True)
-            self.slider_zoom.setValue(int(new_pps))
+            self.slider_zoom.setValue(int(safe_pps))
             self.slider_zoom.blockSignals(False)
 
         for item in self.clip_items:
@@ -1059,22 +1062,16 @@ class MultiTrackTimelineWidget(QWidget):
         return self.solo_track_idx
 
     def nudge_selected_clips(self, delta_frames: int, fps: float = 30.0) -> None:
-        """Shift selected clips by `delta_frames` horizontally and re-pack Track 0."""
+        """Shift selected clips by `delta_frames` horizontally."""
         selected = [it for it in self.clip_items if it.isSelected()]
         if not selected or delta_frames == 0:
             return
         delta_sec = delta_frames / max(1.0, fps)
-        touched_t0 = False
         for it in selected:
-            if it.clip_data.track_index == 0:
-                touched_t0 = True
             it.clip_data.start_time = max(0.0, round(it.clip_data.start_time + delta_sec, 4))
             it.sync_geometry_from_data()
-        if touched_t0:
-            self._ripple_pack_track(0)
-        else:
-            self.total_duration_recalc()
-            self.scene.update()
+        self.total_duration_recalc()
+        self.scene.update()
         self._emit_all_clips()
 
     def refresh_selected_clip_ui(self) -> None:

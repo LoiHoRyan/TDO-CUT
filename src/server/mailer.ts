@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { scryptSync } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import nodemailer, { type Transporter } from 'nodemailer';
 
 let cachedTransporter: Transporter | null = null;
@@ -36,7 +36,7 @@ function getGmailTransporter(): { transporter: Transporter; fromAddress: string 
   const { user, pass, configured } = resolveGmailSmtpConfig();
   if (!configured) return null;
 
-  const keyDigest = scryptSync(pass, 'tdocut-smtp-cache-v1', 16).toString('hex');
+  const keyDigest = createHash('sha256').update(`tdocut-smtp-cache-v1:${pass}`).digest('hex');
   const key = `${user}:${pass.length}:${keyDigest}`;
   if (!cachedTransporter || cachedTransportKey !== key) {
     cachedTransporter = nodemailer.createTransport({

@@ -336,7 +336,8 @@ public static class MediaProbeParser
         var colorTransfer = ReadString(stream, "color_transfer");
         var colorPrimaries = ReadString(stream, "color_primaries");
         var colorRange = ReadString(stream, "color_range", "tv");
-        var bitDepth = ReadInt(stream, "bits_per_raw_sample") ?? InferBitDepthFromPixelFormat(pixFmt);
+        var rawBitDepth = ReadInt(stream, "bits_per_raw_sample");
+        var bitDepth = rawBitDepth is > 0 ? rawBitDepth.Value : InferBitDepthFromPixelFormat(pixFmt);
 
         int? maxCll = null;
         int? maxFall = null;
@@ -406,9 +407,25 @@ public static class MediaProbeParser
     private static int InferBitDepthFromPixelFormat(string pixFmt)
     {
         if (string.IsNullOrWhiteSpace(pixFmt)) return 8;
-        if (pixFmt.Contains("16", StringComparison.Ordinal)) return 16;
-        if (pixFmt.Contains("12", StringComparison.Ordinal)) return 12;
-        if (pixFmt.Contains("10", StringComparison.Ordinal) || pixFmt.Contains("p010", StringComparison.OrdinalIgnoreCase)) return 10;
+        var lower = pixFmt.ToLowerInvariant();
+        if (lower.Contains("16le", StringComparison.Ordinal) ||
+            lower.Contains("16be", StringComparison.Ordinal) ||
+            lower.Contains("p016", StringComparison.Ordinal) ||
+            lower.Contains("p216", StringComparison.Ordinal) ||
+            lower.Contains("p416", StringComparison.Ordinal) ||
+            lower.Contains("rgb48", StringComparison.Ordinal) ||
+            lower.Contains("rgba64", StringComparison.Ordinal)) return 16;
+        if (lower.Contains("12le", StringComparison.Ordinal) ||
+            lower.Contains("12be", StringComparison.Ordinal) ||
+            lower.Contains("p012", StringComparison.Ordinal) ||
+            lower.Contains("p212", StringComparison.Ordinal) ||
+            lower.Contains("p412", StringComparison.Ordinal)) return 12;
+        if (lower.Contains("10le", StringComparison.Ordinal) ||
+            lower.Contains("10be", StringComparison.Ordinal) ||
+            lower.Contains("p010", StringComparison.Ordinal) ||
+            lower.Contains("p210", StringComparison.Ordinal) ||
+            lower.Contains("p410", StringComparison.Ordinal) ||
+            lower.Contains("x2rgb10", StringComparison.Ordinal)) return 10;
         return 8;
     }
 

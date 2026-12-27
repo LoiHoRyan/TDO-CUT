@@ -3181,7 +3181,7 @@ export function generateCapCutDraftJson(
     const durUs = Math.max(10_000, Math.round((clip.duration || 0.1) * US));
     const srcInUs = Math.max(0, Math.round((clip.sourceIn || 0) * US));
     const consumedSpanSec = computeClipConsumedSourceSpanSec(clip);
-    const srcSpanUs = Math.max(durUs, Math.round(consumedSpanSec * US));
+    const srcSpanUs = Math.max(10_000, Math.round(consumedSpanSec * US));
 
     const baseScale = clip.scale ?? (clip.cropRatio ? clip.cropRatio * 100 : 100);
     const scaleXFactor = Number(
@@ -3209,12 +3209,13 @@ export function generateCapCutDraftJson(
         .replace(/\*([^\s*][^*]*?)\*/g, '$1')
         .trim();
       const rgb = hexColorToRgb01Tuple(clip.textColor || '#FFFFFF');
+      const effectiveFontSize = clip.fontSize ?? 15.0;
       const richContent = JSON.stringify({
         text: cleanText,
         styles: [
           {
             fill: { content: { solid: { color: rgb } } },
-            size: Number(((clip.fontSize ?? 44) / 3).toFixed(1)),
+            size: effectiveFontSize,
             bold: Boolean(clip.textBold),
             italic: Boolean(clip.textItalic),
             range: [0, cleanText.length],
@@ -3226,7 +3227,7 @@ export function generateCapCutDraftJson(
         type: 'subtitle',
         base_content: cleanText,
         content: richContent,
-        font_size: clip.fontSize ?? 15.0,
+        font_size: effectiveFontSize,
         text_color: clip.textColor ?? '#FFFFFF',
         alignment: clip.textAlign === 'left' ? 0 : clip.textAlign === 'right' ? 2 : 1,
         bold_width: clip.textBold ? 0.08 : 0,
@@ -3305,13 +3306,25 @@ export function generateCapCutDraftJson(
       (clip.speedCurvePreset || clip.speedCurve || 'none') !== 'none' ||
       Boolean(clip.speedRampPoints && clip.speedRampPoints.length >= 2);
     const curveInput = hasCurve ? resolveClipSpeedRampInput(clip) : null;
+    const rawCurvePts = Array.isArray(curveInput)
+      ? curveInput
+      : typeof curveInput === 'string' && curveInput in SPEED_RAMP_PRESETS
+      ? SPEED_RAMP_PRESETS[curveInput as keyof typeof SPEED_RAMP_PRESETS].points
+      : curveInput && typeof curveInput === 'object' && 'points' in curveInput && Array.isArray(curveInput.points)
+      ? curveInput.points
+      : null;
+    const normalizedCurvePts =
+      rawCurvePts && rawCurvePts.length >= 2
+        ? rawCurvePts.map((pt) => ({
+            x: Number((clip.speedCurveReversed ? 1 - pt.progress : pt.progress).toFixed(4)),
+            y: Number(pt.speed.toFixed(4)),
+          })).sort((a, b) => a.x - b.x)
+        : null;
     speeds.push({
       id: spdId,
       type: 'speed',
       speed: Number((clip.speed || 1).toFixed(3)),
-      curve_speed: Array.isArray(curveInput)
-        ? curveInput.map((pt) => ({ x: pt.progress, y: pt.speed }))
-        : null,
+      curve_speed: normalizedCurvePts,
     });
     canvases.push({
       id: cvsId,

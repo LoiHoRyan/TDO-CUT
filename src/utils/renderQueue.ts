@@ -213,6 +213,8 @@ function clamp(n: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, n));
 }
 
+let nextGeneratedJobSeq = 0;
+
 function sanitizeFilename(name: string): string {
   const cleaned = name.replace(/[^a-zA-Z0-9._-]+/g, '_').replace(/^_+|_+$/g, '');
   return cleaned || 'export';
@@ -227,14 +229,14 @@ export function estimateRenderJobMetrics(
   complexityMultiplier = 1
 ): RenderEstimate {
   const safeDuration = Math.max(0.1, Number.isFinite(durationSec) ? durationSec : 0.1);
-  const w = Math.max(2, Math.round(preset.width));
-  const h = Math.max(2, Math.round(preset.height));
-  const fps = clamp(Math.round(preset.fps), 1, 240);
+  const w = Math.max(2, Math.round(Number.isFinite(preset.width) ? preset.width : 1920));
+  const h = Math.max(2, Math.round(Number.isFinite(preset.height) ? preset.height : 1080));
+  const fps = clamp(Math.round(Number.isFinite(preset.fps) ? preset.fps : 30), 1, 240);
   const totalFrames = Math.max(1, Math.round(safeDuration * fps));
 
   const tier = preset.qualityTier ?? 'standard';
   let videoBitrateBps: number;
-  if (typeof preset.videoBitrateMbps === 'number' && preset.videoBitrateMbps > 0) {
+  if (typeof preset.videoBitrateMbps === 'number' && Number.isFinite(preset.videoBitrateMbps) && preset.videoBitrateMbps > 0) {
     videoBitrateBps = Math.round(preset.videoBitrateMbps * 1_000_000);
   } else {
     // Baseline: 1920x1080@30fps standard H.264 ≈ 10 Mbps
@@ -246,7 +248,11 @@ export function estimateRenderJobMetrics(
   }
 
   const hasAudio = preset.codec !== 'gif' && preset.includeAudio !== false;
-  const audioBitrateBps = hasAudio ? Math.max(32_000, Math.round((preset.audioBitrateKbps ?? 192) * 1000)) : 0;
+  const safeAudioKbps =
+    typeof preset.audioBitrateKbps === 'number' && Number.isFinite(preset.audioBitrateKbps)
+      ? preset.audioBitrateKbps
+      : 192;
+  const audioBitrateBps = hasAudio ? Math.max(32_000, Math.round(safeAudioKbps * 1000)) : 0;
   const totalBitrateBps = videoBitrateBps + audioBitrateBps;
 
   const estimatedSizeBytes = Math.round((totalBitrateBps * safeDuration) / 8);
@@ -296,7 +302,7 @@ export function createRenderQueueJob(
   return {
     id:
       input.id?.trim() ||
-      `job_${sanitizeFilename(input.preset.id)}_${createdAtMs}_${queueOrder}`,
+      `job_${sanitizeFilename(input.preset.id)}_${createdAtMs}_${queueOrder}_${++nextGeneratedJobSeq}`,
     projectId: input.projectId,
     projectName: input.projectName,
     outputFilename,

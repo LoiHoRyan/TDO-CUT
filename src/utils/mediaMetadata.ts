@@ -138,7 +138,7 @@ const MIME_REGISTRY: Record<string, { kind: MediaKind; container: SupportedConta
   'application/x-subrip': { kind: 'subtitle', container: 'srt' },
 };
 
-const KNOWN_FPS_SHORT_TOKENS = new Set([23, 24, 25, 29, 30, 48, 50, 59, 60, 120, 240]);
+const KNOWN_FPS_SHORT_TOKENS = new Set([23, 24, 25, 29, 30, 48, 50, 59, 60, 120]);
 
 function extractBasename(rawFilename: string): string {
   const withoutQuery = rawFilename.split('?')[0].split('#')[0];

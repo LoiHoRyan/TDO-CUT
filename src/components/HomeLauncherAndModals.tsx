@@ -472,6 +472,7 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
   const [adminHubProjectFilter, setAdminHubProjectFilter] = useState<'all' | 'active' | 'stale'>('all');
   const [adminHubBusyUserId, setAdminHubBusyUserId] = useState<string | null>(null);
   const [adminHubDeletingProjectId, setAdminHubDeletingProjectId] = useState<string | null>(null);
+  const [adminHubConfirmDeleteId, setAdminHubConfirmDeleteId] = useState<string | null>(null);
   const [homePendingOtps, setHomePendingOtps] = useState<Record<string, string>>({});
   const [homePendingBusyId, setHomePendingBusyId] = useState<string | null>(null);
   const [homePendingFeedback, setHomePendingFeedback] = useState<string | null>(null);
@@ -501,6 +502,7 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
   const [viewMode, setViewMode] = useState<'grid' | 'list'>('grid');
   const [openMenuId, setOpenMenuId] = useState<string | null>(null);
   const [renamingId, setRenamingId] = useState<string | null>(null);
+  const renameHandledRef = useRef<boolean>(false);
   const [renameVal, setRenameVal] = useState('');
   const cloudSpaceStorageKey = authUserId
     ? `tdo_cut_cloud_spaces_v1:${authUserId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 48)}`
@@ -774,23 +776,43 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
     void refreshStorageTelemetry();
   }, [navTab, projects.length, isAuthenticated, isAdmin]);
 
+  const adminHubReqIdRef = useRef(0);
+  const isEnRef = useRef(isEn);
+  isEnRef.current = isEn;
+  const onPullProjectsFromCloudRef = useRef(onPullProjectsFromCloud);
+  onPullProjectsFromCloudRef.current = onPullProjectsFromCloud;
+
+  useEffect(() => {
+    adminHubReqIdRef.current += 1;
+  }, [authUserId, isAuthenticated, isAdmin]);
+
   const loadAdminHubData = async () => {
     if (!isAuthenticated || !isAdmin) return;
+    const reqId = ++adminHubReqIdRef.current;
     setAdminHubLoading(true);
     setAdminHubError(null);
     const bannerText = isEn
       ? 'Syncing Admin Dashboard records from Neon DB...'
       : 'Đang tải danh sách người dùng, dự án và nhật ký từ Neon DB...';
     setDbSyncBanner(bannerText);
-    const res = await getFullAdminDashboard();
-    if (!res.ok) {
-      setAdminHubError(res.error || (isEn ? 'Could not load Admin overview.' : 'Không thể tải dữ liệu Admin.'));
-    } else {
-      setAdminHubData(res);
-      writeCachedAdminDashboard(authUserId, res);
+    try {
+      const res = await getFullAdminDashboard();
+      if (adminHubReqIdRef.current !== reqId) return;
+      if (!res.ok) {
+        setAdminHubError(res.error || (isEn ? 'Could not load Admin overview.' : 'Không thể tải dữ liệu Admin.'));
+      } else {
+        setAdminHubData(res);
+        writeCachedAdminDashboard(authUserId, res);
+      }
+    } catch (err) {
+      if (adminHubReqIdRef.current !== reqId) return;
+      setAdminHubError(err instanceof Error ? err.message : (isEn ? 'Could not load Admin overview.' : 'Không thể tải dữ liệu Admin.'));
+    } finally {
+      if (adminHubReqIdRef.current === reqId) {
+        setAdminHubLoading(false);
+      }
+      setDbSyncBanner((cur) => (cur === bannerText ? null : cur));
     }
-    setAdminHubLoading(false);
-    setDbSyncBanner((cur) => (cur === bannerText ? null : cur));
   };
 
   useEffect(() => {
@@ -951,8 +973,8 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
   const runEmptyTrashWithStatus = async () => {
     if (!onEmptyTrash || isEmptyingTrash) return;
     const bannerLabel = isEn
-      ? `Permanently deleting ${visibleProjects.length} project(s) in Trash...`
-      : `Đang xóa vĩnh viễn ${visibleProjects.length} dự án trong Thùng rác...`;
+      ? `Permanently deleting ${trashCount} project(s) in Trash...`
+      : `Đang xóa vĩnh viễn ${trashCount} dự án trong Thùng rác...`;
     setIsEmptyingTrash(true);
     setProjectActionBanner(bannerLabel);
     try {
@@ -1011,11 +1033,12 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
   const autoSyncKey = activeProjectsList.map((p) => `${p.id}:${p.clips.length}`).join('|');
 
   useEffect(() => {
-    if (isDesktopApp || !autoCloudBackup || !dbStatus?.connected || !autoSyncKey || isSyncingProjects) return;
+    if (!isAuthenticated || isDesktopApp || !autoCloudBackup || !dbStatus?.connected || !autoSyncKey || isSyncingProjects) return;
     if (lastAutoSyncKeyRef.current === autoSyncKey) return;
     lastAutoSyncKeyRef.current = autoSyncKey;
+    const syncedSnapshotIds = activeProjectsList.map((p) => p.id);
     let cancelled = false;
-    const autoBanner = isEn
+    const autoBanner = isEnRef.current
       ? 'Auto-syncing your projects with Neon PostgreSQL...'
       : 'Đang tự động đồng bộ dự án với Neon PostgreSQL...';
     setDbSyncBanner(autoBanner);
@@ -1023,18 +1046,18 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
       .then((res) => {
         if (cancelled) return;
         if (res.failed === 0 && (res.uploaded > 0 || res.skipped > 0)) {
-          setCloudSyncedIds(activeProjectsList.map((p) => p.id));
+          setCloudSyncedIds((prev) => Array.from(new Set([...prev, ...syncedSnapshotIds])));
           if (res.uploaded > 0) {
-            void onPullProjectsFromCloud?.();
+            void onPullProjectsFromCloudRef.current?.();
           }
           setPruneNotice(
-            isEn
+            isEnRef.current
               ? `Auto-synced ${res.uploaded} project(s) (${res.skipped} up to date).`
               : `Tự động đồng bộ ${res.uploaded} dự án (${res.skipped} bản đã khớp).`
           );
         } else if (res.failed > 0) {
           setPruneNotice(
-            isEn
+            isEnRef.current
               ? `Partial sync: ${res.uploaded} uploaded, ${res.skipped} up to date, ${res.failed} failed.`
               : `Đồng bộ một phần: ${res.uploaded} đã tải lên, ${res.skipped} khớp, ${res.failed} lỗi.`
           );
@@ -1046,9 +1069,12 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
       });
     return () => {
       cancelled = true;
+      if (lastAutoSyncKeyRef.current === autoSyncKey) {
+        lastAutoSyncKeyRef.current = '';
+      }
       setDbSyncBanner((cur) => (cur === autoBanner ? null : cur));
     };
-  }, [autoCloudBackup, dbStatus?.connected, autoSyncKey, isSyncingProjects, isEn]);
+  }, [isAuthenticated, isDesktopApp, autoCloudBackup, dbStatus?.connected, autoSyncKey, isSyncingProjects]);
 
   const handleSyncSingleProject = async (proj: SubProjectItem) => {
     if (syncingProjectId === proj.id) return;
@@ -1098,42 +1124,24 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
         isDeletedInTrash: Boolean(proj.isDeletedInTrash),
         version: 1,
       };
-      await saveProject(payload).catch(() => {});
-
-      const ctrl = new AbortController();
-      const timer = window.setTimeout(() => ctrl.abort(), 5000);
-      try {
-        const res = await fetch('/api/projects', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(payload),
-          signal: ctrl.signal,
+      const saveOutcome = await saveProject(payload, { manualSync: true });
+      if (saveOutcome.cloudSynced) {
+        setCloudSyncedIds((prev) => (prev.includes(proj.id) ? prev : [...prev, proj.id]));
+        setCloudNotice({
+          ok: true,
+          text: isEn
+            ? `Synced "${proj.name}" to Cloud Space.`
+            : `Đã tải "${proj.name}" lên Cloud Space thành công.`,
         });
-        const json: any = await res.json().catch(() => null);
-        if (res.ok && json?.ok !== false) {
-          setCloudSyncedIds((prev) => (prev.includes(proj.id) ? prev : [...prev, proj.id]));
-          setCloudNotice({
-            ok: true,
-            text: isEn
-              ? `Synced "${proj.name}" to Cloud Space.`
-              : `Đã tải "${proj.name}" lên Cloud Space thành công.`,
-          });
-        } else {
-          const errMsg =
-            json?.error ||
-            (res.status === 503 || res.status === 404
-              ? isEn
-                ? 'Cloud DB unconfigured or offline (saved locally in IndexedDB).'
-                : 'Chưa kết nối Cloud DB (đã lưu an toàn vào IndexedDB cục bộ).'
-              : isEn
-              ? `Cloud sync error (HTTP ${res.status}).`
-              : `Lỗi đồng bộ Cloud (HTTP ${res.status}).`);
-          setCloudSyncedIds((prev) => prev.filter((id) => id !== proj.id));
-          setProjectSyncErrors((prev) => ({ ...prev, [proj.id]: errMsg }));
-          setCloudNotice({ ok: false, text: `${proj.name}: ${errMsg}` });
-        }
-      } finally {
-        window.clearTimeout(timer);
+      } else {
+        const errMsg =
+          saveOutcome.error ||
+          (isEn
+            ? 'Cloud DB unconfigured or offline (saved locally in IndexedDB).'
+            : 'Chưa kết nối Cloud DB (đã lưu an toàn vào IndexedDB cục bộ).');
+        setCloudSyncedIds((prev) => prev.filter((id) => id !== proj.id));
+        setProjectSyncErrors((prev) => ({ ...prev, [proj.id]: errMsg }));
+        setCloudNotice({ ok: false, text: `${proj.name}: ${errMsg}` });
       }
     } catch (err) {
       const errMsg =
@@ -2817,7 +2825,7 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                 return u.name.toLowerCase().includes(q) || u.email.toLowerCase().includes(q);
               });
               const hubProjects = (adminHubData?.projects || []).filter((p) => {
-                const isStale = p.isDeletedInTrash || !p.ownerId;
+                const isStale = p.isDeletedInTrash || !p.ownerId || !p.ownerEmail;
                 if (adminHubProjectFilter === 'active' && isStale) return false;
                 if (adminHubProjectFilter === 'stale' && !isStale) return false;
                 const q = adminHubProjectQuery.trim().toLowerCase();
@@ -2906,8 +2914,8 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                             title: isEn ? 'Cloud Projects' : 'Dự án Cloud',
                             val: String(adminHubData?.stats?.totalProjects ?? 0),
                             sub: isEn
-                              ? `Trash/Orphan: ${(adminHubData?.stats?.trashProjects || 0) + (adminHubData?.stats?.orphanProjects || 0)}`
-                              : `Rác/Mồ côi: ${(adminHubData?.stats?.trashProjects || 0) + (adminHubData?.stats?.orphanProjects || 0)}`,
+                              ? `Trash / Unowned: ${(adminHubData?.stats?.trashProjects || 0) + (adminHubData?.stats?.orphanProjects || 0)}`
+                              : `Thùng rác / Chưa gán chủ: ${(adminHubData?.stats?.trashProjects || 0) + (adminHubData?.stats?.orphanProjects || 0)}`,
                           },
                           {
                             title: isEn ? 'Neon DB Footprint' : 'Dung lượng Neon DB',
@@ -2967,8 +2975,8 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                               disabled={adminPurgeBusy}
                               onClick={async () => {
                                 const msg = isEn
-                                  ? 'Purging trashed & orphaned records from Neon DB...'
-                                  : 'Đang dọn dự án thùng rác / mồ côi trên Neon DB...';
+                                  ? 'Purging trashed & unowned records from Neon DB...'
+                                  : 'Đang dọn dự án thùng rác & chưa gán chủ trên Neon DB...';
                                 setAdminPurgeBusy(true);
                                 setDbSyncBanner(msg);
                                 try {
@@ -2996,7 +3004,7 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                                     : 'Đang dọn Neon DB...'
                                   : isEn
                                   ? 'Clean Stale Records'
-                                  : 'Dọn dự án rác trên Neon'}
+                                  : 'Dọn dự án cũ trên Neon'}
                               </span>
                             </button>
                           )}
@@ -3175,7 +3183,7 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                             [
                               { id: 'all', label: isEn ? 'All' : 'Tất cả' },
                               { id: 'active', label: isEn ? 'Active' : 'Hoạt động' },
-                              { id: 'stale', label: isEn ? 'Trash/Orphan' : 'Thùng rác / Mồ côi' },
+                              { id: 'stale', label: isEn ? 'Trash / Unowned' : 'Thùng rác / Chưa gán chủ' },
                             ] as const
                           ).map((chip) => (
                             <button
@@ -3230,50 +3238,77 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                                   )}
                                 </div>
                                 <div className="text-[11px] font-mono text-[#9CA3AF]">
-                                  {pr.ownerEmail || (isEn ? 'Unowned' : 'Mồ côi')} · {pr.aspectRatio} · {formatHumanDuration(pr.durationSec, language)} · {pr.clipCount} clips
+                                  {pr.ownerEmail || (isEn ? 'Unowned' : 'Chưa gán chủ')} · {pr.aspectRatio} · {formatHumanDuration(pr.durationSec, language)} · {pr.clipCount} clips
                                 </div>
                               </div>
-                              <button
-                                type="button"
-                                disabled={adminHubDeletingProjectId === pr.id}
-                                onClick={async () => {
-                                  const msg = isEn
-                                    ? `Deleting "${pr.name}" permanently from Neon DB...`
-                                    : `Đang xóa dự án "${pr.name}" khỏi Neon DB...`;
-                                  setAdminHubDeletingProjectId(pr.id);
-                                  setDbSyncBanner(msg);
-                                  try {
-                                    const res = await adminDeleteProject(pr.id);
-                                    if (res && res.ok === false) {
-                                      setAdminHubError(res.error || (isEn ? 'Delete failed' : 'Xóa dự án thất bại.'));
-                                    } else {
-                                      setAdminHubError(null);
-                                    }
-                                    await loadAdminHubData();
-                                  } catch (err: any) {
-                                    setAdminHubError(err?.message || (isEn ? 'Delete failed' : 'Xóa dự án thất bại.'));
-                                  } finally {
-                                    setAdminHubDeletingProjectId(null);
-                                    setDbSyncBanner((cur) => (cur === msg ? null : cur));
-                                  }
-                                }}
-                                className="px-2.5 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/35 text-rose-400 text-[11px] font-semibold cursor-pointer flex items-center gap-1 disabled:opacity-50"
-                              >
-                                {adminHubDeletingProjectId === pr.id ? (
-                                  <Loader2 className="w-3 h-3 animate-spin" />
-                                ) : (
-                                  <Trash2 className="w-3 h-3" />
-                                )}
-                                <span>
-                                  {adminHubDeletingProjectId === pr.id
-                                    ? isEn
-                                      ? 'Deleting...'
-                                      : 'Đang xóa...'
-                                    : isEn
-                                    ? 'Delete DB'
-                                    : 'Xóa DB'}
-                                </span>
-                              </button>
+                              {adminHubConfirmDeleteId === pr.id ? (
+                                <div className="flex items-center gap-1.5 shrink-0">
+                                  <button
+                                    type="button"
+                                    disabled={adminHubDeletingProjectId === pr.id}
+                                    onClick={() => setAdminHubConfirmDeleteId(null)}
+                                    className={`px-2 py-1 rounded-lg border text-[11px] font-semibold cursor-pointer ${
+                                      themeMode === 'light'
+                                        ? 'border-[#CBD5E1] text-[#475569] hover:bg-[#F1F5F9]'
+                                        : 'border-[#323648] text-[#CBD5E1] hover:bg-white/5'
+                                    }`}
+                                  >
+                                    {isEn ? 'Cancel' : 'Hủy'}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={adminHubDeletingProjectId === pr.id}
+                                    onClick={async () => {
+                                      const msg = isEn
+                                        ? `Deleting "${pr.name}" permanently from Neon DB...`
+                                        : `Đang xóa dự án "${pr.name}" khỏi Neon DB...`;
+                                      setAdminHubDeletingProjectId(pr.id);
+                                      setAdminHubConfirmDeleteId(null);
+                                      setDbSyncBanner(msg);
+                                      try {
+                                        const res = await adminDeleteProject(pr.id);
+                                        if (res && res.ok === false) {
+                                          setAdminHubError(res.error || (isEn ? 'Delete failed' : 'Xóa dự án thất bại.'));
+                                        } else {
+                                          setAdminHubError(null);
+                                        }
+                                        await loadAdminHubData();
+                                      } catch (err: any) {
+                                        setAdminHubError(err?.message || (isEn ? 'Delete failed' : 'Xóa dự án thất bại.'));
+                                      } finally {
+                                        setAdminHubDeletingProjectId(null);
+                                        setDbSyncBanner((cur) => (cur === msg ? null : cur));
+                                      }
+                                    }}
+                                    className="px-2.5 py-1 rounded-lg bg-rose-500 hover:bg-rose-600 text-white text-[11px] font-bold cursor-pointer flex items-center gap-1 disabled:opacity-50"
+                                  >
+                                    <Trash2 className="w-3 h-3" />
+                                    <span>{isEn ? 'Confirm' : 'Chắc chắn xóa'}</span>
+                                  </button>
+                                </div>
+                              ) : (
+                                <button
+                                  type="button"
+                                  disabled={adminHubDeletingProjectId === pr.id}
+                                  onClick={() => setAdminHubConfirmDeleteId(pr.id)}
+                                  className="px-2.5 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/35 text-rose-400 text-[11px] font-semibold cursor-pointer flex items-center gap-1 disabled:opacity-50"
+                                >
+                                  {adminHubDeletingProjectId === pr.id ? (
+                                    <Loader2 className="w-3 h-3 animate-spin" />
+                                  ) : (
+                                    <Trash2 className="w-3 h-3" />
+                                  )}
+                                  <span>
+                                    {adminHubDeletingProjectId === pr.id
+                                      ? isEn
+                                        ? 'Deleting...'
+                                        : 'Đang xóa...'
+                                      : isEn
+                                      ? 'Delete DB'
+                                      : 'Xóa DB'}
+                                  </span>
+                                </button>
+                              )}
                             </div>
                           ))
                         )}
@@ -3379,7 +3414,8 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
               language={language}
               currentUser={currentAuthUser}
               access={
-                adminAccess || {
+                adminAccess ||
+                adminHubData?.access || {
                   isAdmin: true,
                   isPrimaryAdmin: false,
                   role: 'co_admin',
@@ -3494,23 +3530,36 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                             type="button"
                             disabled={homePendingBusyId === act.id}
                             onClick={async () => {
-                              const code = (homePendingOtps[act.id] || '').trim();
-                              setHomePendingBusyId(act.id);
-                              setHomePendingFeedback(null);
-                              const res = isInvite
-                                ? await verifyCoAdminOtp({ actionId: act.id, otp: code })
-                                : await confirmPrimaryTransferOtp({ actionId: act.id, side, otp: code });
-                              setHomePendingBusyId(null);
-                              if (!res.ok) {
-                                setHomePendingFeedback(res.error || 'OTP không chính xác.');
+                              const code = (homePendingOtps[act.id] || '').replace(/\D/g, '').slice(0, 6);
+                              if (code.length !== 6) {
+                                setHomePendingFeedback(isEn ? 'Please enter the exact 6-digit OTP.' : 'Vui lòng nhập đủ 6 chữ số OTP.');
                                 return;
                               }
-                              setHomePendingFeedback(
-                                isInvite
-                                  ? 'Xác thực thành công! Bạn đã được kích hoạt quyền Admin.'
-                                  : 'Xác nhận thành công!'
-                              );
-                              await onRefreshAdminAccess?.();
+                              setHomePendingBusyId(act.id);
+                              setHomePendingFeedback(null);
+                              try {
+                                const res = isInvite
+                                  ? await verifyCoAdminOtp({ actionId: act.id, otp: code })
+                                  : await confirmPrimaryTransferOtp({ actionId: act.id, side, otp: code });
+                                if (!res.ok) {
+                                  setHomePendingFeedback(res.error || (isEn ? 'Invalid OTP code.' : 'OTP không chính xác.'));
+                                  return;
+                                }
+                                setHomePendingFeedback(
+                                  isInvite
+                                    ? isEn
+                                      ? 'Verification succeeded! Your Admin role is now active.'
+                                      : 'Xác thực thành công! Bạn đã được kích hoạt quyền Admin.'
+                                    : isEn
+                                    ? 'Confirmation succeeded!'
+                                    : 'Xác nhận thành công!'
+                                );
+                                await onRefreshAdminAccess?.();
+                              } catch (err) {
+                                setHomePendingFeedback(err instanceof Error ? err.message : (isEn ? 'Verification failed.' : 'Xác thực OTP thất bại.'));
+                              } finally {
+                                setHomePendingBusyId(null);
+                              }
                             }}
                             className="px-3 py-1.5 rounded-lg bg-[#00CAE0] hover:bg-[#00D8EE] text-[#071013] text-xs font-bold cursor-pointer disabled:opacity-50"
                           >
@@ -3815,8 +3864,8 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                                 ? 'Emptying Trash...'
                                 : 'Đang dọn Thùng rác...'
                               : isEn
-                              ? `Confirm Delete (${visibleProjects.length})`
-                              : `Xác nhận xóa (${visibleProjects.length})`}
+                              ? `Confirm Delete (${trashCount})`
+                              : `Xác nhận xóa (${trashCount})`}
                           </span>
                         </button>
                         <button
@@ -4103,7 +4152,7 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                       onClick={() => !proj.isDeletedInTrash && onOpenProject(proj)}
                       onKeyDown={(e) => {
                         if (proj.isDeletedInTrash) return;
-                        if (e.key === 'Enter') {
+                        if (e.key === 'Enter' || e.key === ' ') {
                           e.preventDefault();
                           onOpenProject(proj);
                         }
@@ -4111,7 +4160,7 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                       style={
                         proj.thumbnailUrl
                           ? {
-                              backgroundImage: `linear-gradient(180deg, rgba(8,12,20,0.45) 0%, rgba(8,12,20,0.68) 100%), url(${proj.thumbnailUrl})`,
+                              backgroundImage: `linear-gradient(180deg, rgba(8,12,20,0.45) 0%, rgba(8,12,20,0.68) 100%), url("${proj.thumbnailUrl.replace(/"/g, '%22')}")`,
                               backgroundSize: 'cover',
                               backgroundPosition: 'center',
                             }
@@ -4231,19 +4280,30 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                             autoFocus
                             aria-label={isEn ? `Rename project ${proj.name}` : `Đổi tên dự án ${proj.name}`}
                             value={renameVal}
+                            onFocus={() => {
+                              renameHandledRef.current = false;
+                            }}
                             onChange={(e) => setRenameVal(e.target.value)}
                             onBlur={() => {
-                              if (renameVal.trim()) onRenameProject(proj.id, renameVal.trim());
+                              if (renameHandledRef.current) return;
+                              renameHandledRef.current = true;
+                              const nextName = renameVal.trim();
+                              if (nextName && nextName !== proj.name) onRenameProject(proj.id, nextName);
                               setRenamingId(null);
                             }}
                             onKeyDown={(e) => {
                               if (e.key === 'Enter') {
                                 e.preventDefault();
-                                if (renameVal.trim()) onRenameProject(proj.id, renameVal.trim());
+                                if (!renameHandledRef.current) {
+                                  renameHandledRef.current = true;
+                                  const nextName = renameVal.trim();
+                                  if (nextName && nextName !== proj.name) onRenameProject(proj.id, nextName);
+                                }
                                 setRenamingId(null);
                               } else if (e.key === 'Escape') {
                                 e.preventDefault();
                                 e.stopPropagation();
+                                renameHandledRef.current = true;
                                 setRenamingId(null);
                               }
                             }}
@@ -4717,7 +4777,22 @@ export const ShortcutsWindowModal: React.FC<ShortcutsWindowModalProps> = ({
       {
         name: 'Shuttle J / K / L',
         keys: 'J / K / L',
-        desc: isEn ? 'Rewind / Pause / Fast-forward 2x-4x-8x' : 'Tua lùi / Dừng / Phát nhanh 2x-4x-8x',
+        desc: isEn ? 'Step back 1s / Play-Pause / Step forward 1s' : 'Lùi 1 giây / Phát hoặc tạm dừng / Tiến 1 giây',
+      },
+      {
+        name: isEn ? 'Jump to Start / End' : 'Về đầu / Cuối Timeline',
+        keys: 'Home / End',
+        desc: isEn ? 'Jump playhead to timeline start or end' : 'Nhảy đầu phát về mốc 0:00 hoặc cuối video',
+      },
+      {
+        name: isEn ? 'Duplicate Clip' : 'Nhân bản nhanh clip',
+        keys: 'Ctrl + D',
+        desc: isEn ? 'Duplicate selected clip(s) immediately after' : 'Nhân đôi clip đang chọn ngay phía sau',
+      },
+      {
+        name: isEn ? 'Zoom Timeline to Fit' : 'Thu phóng vừa khung Timeline',
+        keys: 'Shift + Z',
+        desc: isEn ? 'Fit all timeline clips into view width' : 'Tự động thu phóng vừa khít toàn bộ clip trên Timeline',
       },
       {
         name: 'Mark In / Mark Out',
@@ -4919,7 +4994,10 @@ export const ShortcutsWindowModal: React.FC<ShortcutsWindowModalProps> = ({
                 type="button"
                 role="tab"
                 aria-selected={!normalizedQuery && tab === t.id}
-                onClick={() => setTab(t.id)}
+                onClick={() => {
+                  setShortcutQuery('');
+                  setTab(t.id);
+                }}
                 className={`px-3 py-1.5 font-semibold border-b-2 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                   !normalizedQuery && tab === t.id
                     ? isLight
@@ -5126,12 +5204,21 @@ export const SystemSettingsModal: React.FC<SystemSettingsModalProps> = ({
   const [checkingLocalEngine, setCheckingLocalEngine] = useState(false);
 
   useEffect(() => {
+    if (isOpen) {
+      setDraftSavePath(getProjectInstallDir());
+    }
+  }, [isOpen]);
+
+  useEffect(() => {
     if (!isOpen || tab !== 'env') return;
     let active = true;
     setCheckingLocalEngine(true);
     probeLocalDesktopCapabilities(false)
       .then((caps) => {
         if (active) setLocalEngineCaps(caps);
+      })
+      .catch(() => {
+        if (active) setLocalEngineCaps(null);
       })
       .finally(() => {
         if (active) setCheckingLocalEngine(false);
@@ -5148,6 +5235,9 @@ export const SystemSettingsModal: React.FC<SystemSettingsModalProps> = ({
     getPostgresDbStatus()
       .then((res) => {
         if (active) setSysDbStatus(res);
+      })
+      .catch(() => {
+        if (active) setSysDbStatus(null);
       })
       .finally(() => {
         if (active) setCheckingDb(false);
@@ -5566,7 +5656,11 @@ export const SystemSettingsModal: React.FC<SystemSettingsModalProps> = ({
                   min={0.5}
                   max={30}
                   value={defaultImageDuration}
-                  onChange={(e) => onChangeDefaultImageDuration(Number(e.target.value))}
+                  onChange={(e) => {
+                    const parsed = Number(e.target.value);
+                    if (!Number.isFinite(parsed) || parsed <= 0) return;
+                    onChangeDefaultImageDuration(Math.max(0.5, Math.min(30, parsed)));
+                  }}
                   className={`w-20 px-2 py-1 border rounded font-mono text-right ${
                     isLight
                       ? 'bg-[#F8FAFC] border-[#CBD5E1] text-[#0F172A]'
@@ -5589,10 +5683,15 @@ export const SystemSettingsModal: React.FC<SystemSettingsModalProps> = ({
                     disabled={checkingDb}
                     onClick={async () => {
                       setCheckingDb(true);
-                      resetPostgresAvailability();
-                      const res = await getPostgresDbStatus();
-                      setSysDbStatus(res);
-                      setCheckingDb(false);
+                      try {
+                        resetPostgresAvailability();
+                        const res = await getPostgresDbStatus();
+                        setSysDbStatus(res);
+                      } catch {
+                        setSysDbStatus(null);
+                      } finally {
+                        setCheckingDb(false);
+                      }
                     }}
                     className={`px-2 py-0.5 rounded text-[10px] font-semibold cursor-pointer border inline-flex items-center gap-1 ${
                       isLight
@@ -5664,6 +5763,8 @@ export const SystemSettingsModal: React.FC<SystemSettingsModalProps> = ({
                     const next = await getLocalCacheStats();
                     setCacheStats(next);
                     onCacheCleared?.();
+                  } catch {
+                    // Cache clear failure leaves previous stats intact
                   } finally {
                     setClearingCache(false);
                   }

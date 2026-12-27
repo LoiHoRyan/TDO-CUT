@@ -82,7 +82,17 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
     try {
       const project = await readJsonBody<any>(req, 4.4 * 1024 * 1024, res);
       if (res.writableEnded) return;
-      if (!project || typeof project !== 'object' || !project.id || !project.name) {
+      if (
+        !project ||
+        typeof project !== 'object' ||
+        typeof project.id !== 'string' ||
+        !project.id.trim() ||
+        project.id.length > 255 ||
+        typeof project.name !== 'string' ||
+        !project.name.trim() ||
+        project.name.length > 255 ||
+        !Array.isArray(project.clips)
+      ) {
         sendJson(res, 400, { ok: false, error: 'Invalid project payload' });
         return;
       }
@@ -103,7 +113,7 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
       let existingOwner = '';
       if (existing) {
         existingOwner = (existing.userId || existing.metadata?.userId || '').trim();
-        if (!isAdmin && existingOwner && existingOwner !== authUserId) {
+        if (!isAdmin && existingOwner !== authUserId) {
           sendJson(res, 403, { ok: false, error: 'Forbidden: Project belongs to another account' });
           return;
         }
@@ -115,7 +125,9 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
         ? existing?.metadata?.workspaceId || project.metadata?.workspaceId || accountWsId
         : accountWsId;
       project.metadata = { ...(project.metadata || {}), workspaceId: resolvedWs, userId: ownerToPersist };
-      const version = await upsertProjectToDb(project, ownerToPersist);
+      const version = await upsertProjectToDb(project, ownerToPersist, {
+        allowClaimOrphan: isAdmin,
+      });
       sendJson(res, 200, {
         ok: true,
         version,

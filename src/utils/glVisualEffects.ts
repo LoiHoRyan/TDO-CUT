@@ -869,10 +869,18 @@ function createState(): GlState | null {
   const gl = canvas.getContext('webgl2', {
     alpha: false, antialias: false, depth: false, preserveDrawingBuffer: true, powerPreference: 'high-performance',
   });
-  const vertexShader = gl?.createShader(gl.VERTEX_SHADER);
-  if (!gl || !vertexShader) return null;
+  if (!gl) {
+    isUnavailable = true;
+    return null;
+  }
+  const vertexShader = gl.createShader(gl.VERTEX_SHADER);
+  if (!vertexShader) return null;
   gl.shaderSource(vertexShader, VERTEX_SHADER);
   gl.compileShader(vertexShader);
+  if (!gl.getShaderParameter(vertexShader, gl.COMPILE_STATUS)) {
+    gl.deleteShader(vertexShader);
+    return null;
+  }
   gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
   gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
   gl.enableVertexAttribArray(0);
@@ -892,9 +900,8 @@ function createState(): GlState | null {
 function getState(): GlState | null {
   if (state && !state.gl.isContextLost()) return state;
   if (isUnavailable || typeof document === 'undefined') return null;
-  // A lost context (driver reset, sleep) is replaced; only a failed creation is final
+  // A lost context (driver reset, sleep) is replaced; only a failed WebGL2 context creation is final
   state = createState();
-  if (!state) isUnavailable = true;
   return state;
 }
 
@@ -906,18 +913,28 @@ function getProgram({ gl, vertexShader, programs }: GlState, effect: GlEffectDef
   if (fragmentShader) {
     gl.shaderSource(fragmentShader, PRELUDE + effect.glsl + MAIN);
     gl.compileShader(fragmentShader);
+    if (!gl.getShaderParameter(fragmentShader, gl.COMPILE_STATUS)) {
+      console.warn(`[GL effect] ${effect.id} fragment compile failed:`, gl.getShaderInfoLog(fragmentShader));
+      gl.deleteShader(fragmentShader);
+      if (!gl.isContextLost()) programs.set(effect.id, null);
+      return null;
+    }
     program = gl.createProgram();
+    if (!program) {
+      gl.deleteShader(fragmentShader);
+      return null;
+    }
     gl.attachShader(program, vertexShader);
     gl.attachShader(program, fragmentShader);
     gl.linkProgram(program);
     if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
-      console.warn(`[GL effect] ${effect.id} failed to compile:`, gl.getShaderInfoLog(fragmentShader));
+      console.warn(`[GL effect] ${effect.id} program link failed:`, gl.getProgramInfoLog(program));
       gl.deleteProgram(program);
       program = null;
     }
     gl.deleteShader(fragmentShader);
   }
-  programs.set(effect.id, program);
+  if (!gl.isContextLost()) programs.set(effect.id, program);
   return program;
 }
 
@@ -985,7 +1002,10 @@ function loadSampleImage(): Promise<HTMLImageElement | null> {
   sampleImage ??= new Promise((resolve) => {
     const image = new Image();
     image.onload = () => resolve(image);
-    image.onerror = () => resolve(null);
+    image.onerror = () => {
+      sampleImage = null;
+      resolve(null);
+    };
     image.src = SAMPLE_IMAGE_URL;
   });
   return sampleImage;
@@ -1010,7 +1030,9 @@ export function getGlEffectThumbUrl(effectId: string): Promise<string | null> {
     const drawH = image.naturalHeight * scale;
     ctx.drawImage(image, (THUMB_W - drawW) / 2, (THUMB_H - drawH) / 2, drawW, drawH);
     const drawn = renderGlEffect(ctx, canvas, effectId, { timeSec: THUMB_TIME_SEC, w: THUMB_W, h: THUMB_H });
-    return drawn ? canvas.toDataURL('image/jpeg', 0.86) : null;
+    const url = drawn ? canvas.toDataURL('image/jpeg', 0.86) : null;
+    if (!url) thumbUrls.delete(effectId);
+    return url;
   });
   thumbQueue = task.catch(() => null);
   thumbUrls.set(effectId, task);

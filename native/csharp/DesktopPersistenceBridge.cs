@@ -43,7 +43,7 @@ public static class DesktopPersistenceBridge
 {
     private static readonly HttpClient SharedHttpClient = new()
     {
-        Timeout = TimeSpan.FromSeconds(4),
+        Timeout = Timeout.InfiniteTimeSpan,
     };
 
     public static DesktopStoragePaths ResolvePaths(
@@ -151,7 +151,10 @@ public static class DesktopPersistenceBridge
             action = "open";
         }
 
-        var query = ParseQueryString(uri.Query);
+        if (!TryParseQueryString(uri.Query, out var query))
+        {
+            return new TdocutDeepLinkPayload(false, uri.Scheme, action, "", "Malformed URI query encoding");
+        }
         query.TryGetValue("token", out var token);
         query.TryGetValue("error", out var err);
 
@@ -171,7 +174,10 @@ public static class DesktopPersistenceBridge
         );
     }
 
-    public static async Task<bool> HandleProtocolUriAsync(string rawUri, DesktopStoragePaths? customPaths = null)
+    public static async Task<bool> HandleProtocolUriAsync(
+        string rawUri,
+        DesktopStoragePaths? customPaths = null,
+        bool notifyRunningInstance = true)
     {
         var payload = ParseDeepLinkUri(rawUri);
         if (!payload.IsValid)
@@ -185,7 +191,10 @@ public static class DesktopPersistenceBridge
             await SaveAuthSessionTokenAsync(payload.Token, payload.Action, paths);
 
             // Forward token over Windows Named Pipe to any running TDOCUT Desktop instance
-            await TryNotifyRunningDesktopInstanceAsync(payload.Token);
+            if (notifyRunningInstance)
+            {
+                await TryNotifyRunningDesktopInstanceAsync(payload.Token);
+            }
 
             // Forward token directly to an active local TDOCUT server if running
             if (File.Exists(paths.RuntimePortFile))
@@ -219,28 +228,40 @@ public static class DesktopPersistenceBridge
 
     public const string DesktopIpcPipeName = "TDOCUT_DESKTOP_IPC_PIPE";
 
+    private static readonly SemaphoreSlim AuthSessionFileLock = new(1, 1);
+
     public static async Task SaveAuthSessionTokenAsync(
         string token,
         string action = "auth",
         DesktopStoragePaths? customPaths = null)
     {
-        var paths = EnsurePersistentDirectories(customPaths);
-        var clean = (token ?? string.Empty).Trim();
-        if (string.IsNullOrWhiteSpace(clean))
+        await AuthSessionFileLock.WaitAsync().ConfigureAwait(false);
+        try
         {
-            if (File.Exists(paths.AuthSessionFile))
+            var paths = EnsurePersistentDirectories(customPaths);
+            var clean = (token ?? string.Empty).Trim();
+            if (string.IsNullOrWhiteSpace(clean))
             {
-                File.Delete(paths.AuthSessionFile);
+                if (File.Exists(paths.AuthSessionFile))
+                {
+                    File.Delete(paths.AuthSessionFile);
+                }
+                return;
             }
-            return;
+            var sessionPayload = JsonSerializer.Serialize(new
+            {
+                token = clean,
+                action,
+                receivedAtUtc = DateTime.UtcNow.ToString("O"),
+            });
+            var tempFile = $"{paths.AuthSessionFile}.{Guid.NewGuid():N}.tmp";
+            await File.WriteAllTextAsync(tempFile, sessionPayload, Encoding.UTF8).ConfigureAwait(false);
+            File.Move(tempFile, paths.AuthSessionFile, overwrite: true);
         }
-        var sessionPayload = JsonSerializer.Serialize(new
+        finally
         {
-            token = clean,
-            action,
-            receivedAtUtc = DateTime.UtcNow.ToString("O"),
-        });
-        await File.WriteAllTextAsync(paths.AuthSessionFile, sessionPayload, Encoding.UTF8);
+            AuthSessionFileLock.Release();
+        }
     }
 
     public static async Task<bool> TryNotifyRunningDesktopInstanceAsync(string token)
@@ -273,8 +294,14 @@ public static class DesktopPersistenceBridge
         }
 
         var resolvedExe = string.IsNullOrWhiteSpace(executablePath)
-            ? (Environment.ProcessPath ?? AppContext.BaseDirectory)
+            ? (Environment.ProcessPath ?? string.Empty)
             : executablePath.Trim();
+        if (string.IsNullOrWhiteSpace(resolvedExe) ||
+            resolvedExe.IndexOfAny(new[] { '"', '\r', '\n' }) >= 0 ||
+            !File.Exists(resolvedExe))
+        {
+            return (false, "Invalid executable path for URL protocol registration.");
+        }
         var commandValue = $"\\\"{resolvedExe}\\\" --handle-uri \\\"%1\\\"";
 
         var commands = new[]
@@ -393,7 +420,8 @@ public static class DesktopPersistenceBridge
     {
         var paths = EnsurePersistentDirectories(customPaths);
         var startup = EnsureDesktopBackendRunning(
-            string.Equals(targetUrl, "https://tdocut.vercel.app/?desktop_auth=1", StringComparison.OrdinalIgnoreCase)
+            string.Equals(targetUrl, "https://tdocut.vercel.app/?desktop_auth=1", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(targetUrl, "https://tdocut.vercel.app/?desktop=1", StringComparison.OrdinalIgnoreCase)
                 ? null
                 : targetUrl,
             paths
@@ -451,7 +479,8 @@ public static class DesktopPersistenceBridge
                 try
                 {
                     using var oldProc = Process.GetProcessById(oldPid);
-                    var baseDir = AppContext.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                    var baseDir = AppContext.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+                        + Path.DirectorySeparatorChar;
                     var exePath = oldProc.MainModule?.FileName ?? string.Empty;
                     var isBundledNode = !string.IsNullOrWhiteSpace(exePath) &&
                         exePath.StartsWith(baseDir, StringComparison.OrdinalIgnoreCase);
@@ -548,25 +577,33 @@ public static class DesktopPersistenceBridge
         }
     }
 
-    private static Dictionary<string, string> ParseQueryString(string rawQuery)
+    private static bool TryParseQueryString(string rawQuery, out Dictionary<string, string> dict)
     {
-        var dict = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        if (string.IsNullOrWhiteSpace(rawQuery)) return dict;
+        dict = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        if (string.IsNullOrWhiteSpace(rawQuery)) return true;
 
-        var trimmed = rawQuery.TrimStart('?');
-        foreach (var pair in trimmed.Split('&', StringSplitOptions.RemoveEmptyEntries))
+        try
         {
-            var idx = pair.IndexOf('=');
-            if (idx < 0)
+            var trimmed = rawQuery.TrimStart('?');
+            foreach (var pair in trimmed.Split('&', StringSplitOptions.RemoveEmptyEntries))
             {
-                dict[Uri.UnescapeDataString(pair.Replace('+', ' '))] = string.Empty;
-                continue;
+                var idx = pair.IndexOf('=');
+                if (idx < 0)
+                {
+                    dict[Uri.UnescapeDataString(pair.Replace('+', ' '))] = string.Empty;
+                    continue;
+                }
+                var key = Uri.UnescapeDataString(pair[..idx].Replace('+', ' '));
+                var val = Uri.UnescapeDataString(pair[(idx + 1)..].Replace('+', ' '));
+                dict[key] = val;
             }
-            var key = Uri.UnescapeDataString(pair[..idx].Replace('+', ' '));
-            var val = Uri.UnescapeDataString(pair[(idx + 1)..].Replace('+', ' '));
-            dict[key] = val;
+            return true;
         }
-        return dict;
+        catch (UriFormatException)
+        {
+            dict.Clear();
+            return false;
+        }
     }
 
     private static int _enginePackSyncStarted;
@@ -649,12 +686,14 @@ public static class DesktopPersistenceBridge
             return;
         }
 
+        var syncCompleted = false;
         try
         {
             var exeFfmpeg = OperatingSystem.IsWindows() ? "ffmpeg.exe" : "ffmpeg";
             var exePython = OperatingSystem.IsWindows() ? "python.exe" : "python3";
             if (HasExecutableInPaths(exeFfmpeg, paths) && HasExecutableInPaths(exePython, paths))
             {
+                syncCompleted = true;
                 return;
             }
 
@@ -731,14 +770,64 @@ public static class DesktopPersistenceBridge
 
                 Directory.CreateDirectory(engineRoot);
                 var stagedPython = Path.Combine(stagingDir, "python");
-                if (Directory.Exists(engineBinDir)) Directory.Delete(engineBinDir, recursive: true);
-                Directory.Move(stagedBin, engineBinDir);
-                if (Directory.Exists(stagedPython))
+                var binBackupDir = $"{engineBinDir}.bak-{Guid.NewGuid():N}";
+                var pyBackupDir = $"{enginePythonDir}.bak-{Guid.NewGuid():N}";
+                var movedBinBackup = false;
+                var movedBinNew = false;
+                var movedPyBackup = false;
+                var movedPyNew = false;
+                try
                 {
-                    if (Directory.Exists(enginePythonDir)) Directory.Delete(enginePythonDir, recursive: true);
-                    Directory.Move(stagedPython, enginePythonDir);
+                    if (Directory.Exists(engineBinDir))
+                    {
+                        Directory.Move(engineBinDir, binBackupDir);
+                        movedBinBackup = true;
+                    }
+                    Directory.Move(stagedBin, engineBinDir);
+                    movedBinNew = true;
+
+                    if (Directory.Exists(stagedPython))
+                    {
+                        if (Directory.Exists(enginePythonDir))
+                        {
+                            Directory.Move(enginePythonDir, pyBackupDir);
+                            movedPyBackup = true;
+                        }
+                        Directory.Move(stagedPython, enginePythonDir);
+                        movedPyNew = true;
+                    }
+
+                    if (movedBinBackup && Directory.Exists(binBackupDir))
+                    {
+                        try { Directory.Delete(binBackupDir, recursive: true); } catch { }
+                    }
+                    if (movedPyBackup && Directory.Exists(pyBackupDir))
+                    {
+                        try { Directory.Delete(pyBackupDir, recursive: true); } catch { }
+                    }
+                }
+                catch
+                {
+                    if (movedPyNew && Directory.Exists(enginePythonDir))
+                    {
+                        try { Directory.Delete(enginePythonDir, recursive: true); } catch { }
+                    }
+                    if (movedPyBackup && Directory.Exists(pyBackupDir) && !Directory.Exists(enginePythonDir))
+                    {
+                        try { Directory.Move(pyBackupDir, enginePythonDir); } catch { }
+                    }
+                    if (movedBinNew && Directory.Exists(engineBinDir))
+                    {
+                        try { Directory.Delete(engineBinDir, recursive: true); } catch { }
+                    }
+                    if (movedBinBackup && Directory.Exists(binBackupDir) && !Directory.Exists(engineBinDir))
+                    {
+                        try { Directory.Move(binBackupDir, engineBinDir); } catch { }
+                    }
+                    throw;
                 }
 
+                syncCompleted = true;
                 var currentPath = Environment.GetEnvironmentVariable("PATH") ?? string.Empty;
                 var newPath = string.Join(Path.PathSeparator, new[] { engineBinDir, enginePythonDir, currentPath });
                 Environment.SetEnvironmentVariable("PATH", newPath);
@@ -768,6 +857,13 @@ public static class DesktopPersistenceBridge
         catch
         {
             // Background download failure never crashes Desktop studio
+        }
+        finally
+        {
+            if (!syncCompleted)
+            {
+                Interlocked.Exchange(ref _enginePackSyncStarted, 0);
+            }
         }
     }
 }

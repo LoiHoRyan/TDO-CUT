@@ -232,7 +232,7 @@ export const DesktopFramelessTitleBar: React.FC<DesktopFramelessTitleBarProps> =
                   </span>
                   <span className="text-[10px] opacity-60 font-mono">Ctrl+I</span>
                 </button>
-                {activeView === 'workstation' && (
+                {(activeView === 'workstation' || activeView === 'pyqt_source') && (
                   <>
                     <button
                       type="button"
@@ -309,11 +309,12 @@ export const DesktopFramelessTitleBar: React.FC<DesktopFramelessTitleBarProps> =
               <div className={dropdownBoxCls}>
                 <button
                   type="button"
+                  disabled={activeView !== 'workstation' && activeView !== 'pyqt_source'}
                   onClick={() => {
                     setOpenMenu(null);
                     onUndo();
                   }}
-                  className={menuItemCls}
+                  className={`${menuItemCls} disabled:opacity-40 disabled:cursor-not-allowed`}
                 >
                   <span className="flex items-center gap-2">
                     <Undo2 className="w-3.5 h-3.5" />
@@ -532,9 +533,27 @@ export const DesktopFramelessTitleBar: React.FC<DesktopFramelessTitleBarProps> =
       <div
         style={dragStyle}
         onMouseDown={(e) => {
-          if (e.button === 0) {
-            sendDesktopHostCommand('start-drag');
-          }
+          if (e.button !== 0 || e.detail >= 2) return;
+          const startX = e.clientX;
+          const startY = e.clientY;
+          let started = false;
+          const cleanup = () => {
+            window.removeEventListener('mousemove', onMove);
+            window.removeEventListener('mouseup', cleanup);
+          };
+          const onMove = (ev: MouseEvent) => {
+            if (started || (ev.buttons & 1) === 0) {
+              cleanup();
+              return;
+            }
+            if (Math.hypot(ev.clientX - startX, ev.clientY - startY) >= 4) {
+              started = true;
+              cleanup();
+              sendDesktopHostCommand('start-drag');
+            }
+          };
+          window.addEventListener('mousemove', onMove);
+          window.addEventListener('mouseup', cleanup);
         }}
         onDoubleClick={() => sendDesktopHostCommand('window-maximize')}
         className="flex-1 h-full min-w-[24px]"
@@ -552,9 +571,13 @@ export const DesktopFramelessTitleBar: React.FC<DesktopFramelessTitleBarProps> =
                 ? `New version TDOCUT v${availableUpdateVersion} available — Click to view update`
                 : `Có phiên bản mới TDOCUT v${availableUpdateVersion} — Bấm để cập nhật`
             }
-            className="hidden md:flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/45 text-emerald-300 text-[10.5px] font-semibold cursor-pointer transition-colors"
+            className={`hidden md:flex items-center gap-1 px-2 py-0.5 rounded border text-[10.5px] font-semibold cursor-pointer transition-colors ${
+              isLight
+                ? 'bg-emerald-100 hover:bg-emerald-200 border-emerald-300 text-emerald-800'
+                : 'bg-emerald-500/20 hover:bg-emerald-500/30 border-emerald-500/45 text-emerald-300'
+            }`}
           >
-            <Download className="w-3 h-3 text-emerald-400" />
+            <Download className={`w-3 h-3 ${isLight ? 'text-emerald-700' : 'text-emerald-400'}`} />
             <span>v{availableUpdateVersion}</span>
           </button>
         )}
@@ -612,7 +635,7 @@ export const DesktopFramelessTitleBar: React.FC<DesktopFramelessTitleBarProps> =
             type="button"
             onClick={onOpenShortcuts}
             title={isEn ? 'Keyboard Shortcuts' : 'Phím tắt'}
-            aria-label="Phím tắt"
+            aria-label={isEn ? 'Keyboard Shortcuts' : 'Phím tắt'}
             className={`hidden md:flex p-1.5 rounded border cursor-pointer transition-colors ${
               isLight
                 ? 'bg-white hover:bg-[#E2E8F0] text-[#334155] border-[#CBD5E1]'

@@ -48,7 +48,7 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
     try {
       const body = await readJsonBody<{ key?: string; value?: any }>(req, 12 * 1024 * 1024, res);
       if (res.writableEnded) return;
-      const key = body?.key?.trim();
+      const key = typeof body?.key === 'string' ? body.key.trim() : '';
       if (!key) {
         sendJson(res, 400, { ok: false, error: 'Missing setting key' });
         return;

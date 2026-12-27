@@ -98,6 +98,7 @@ export class VideoFrameReader {
   private keepFromUs = -Infinity;
   private keepToUs = Infinity;
   private wake: (() => void) | null = null;
+  private requestQueue: Promise<unknown> = Promise.resolve();
 
   constructor(
     private samples: readonly VideoSample[],
@@ -120,12 +121,27 @@ export class VideoFrameReader {
       },
     });
     decoder.ondequeue = () => this.wake?.();
-    decoder.configure(config);
+    try {
+      decoder.configure(config);
+    } catch (err) {
+      if (decoder.state !== 'closed') decoder.close();
+      throw err;
+    }
     this.decoder = decoder;
   }
 
   /** The caller owns the returned frame and must close it. Null means the frame could not be decoded. */
-  async getFrameAtTime(targetSec: number): Promise<VideoFrame | null> {
+  getFrameAtTime(targetSec: number): Promise<VideoFrame | null> {
+    const run = () => this.getFrameAtTimeSerial(targetSec);
+    const next = this.requestQueue.then(run, run);
+    this.requestQueue = next.then(
+      () => undefined,
+      () => undefined
+    );
+    return next;
+  }
+
+  private async getFrameAtTimeSerial(targetSec: number): Promise<VideoFrame | null> {
     if (!this.decoder || this.samples.length === 0) return null;
 
     const isReverse = this.lastRequestedSec >= 0 && targetSec < this.lastRequestedSec - 0.015;
@@ -136,7 +152,7 @@ export class VideoFrameReader {
     const targetUs = toUs(target.timeSec);
     const frameUs = Math.max(1, toUs(target.durationSec));
     this.keepFromUs = targetUs - frameUs * (isReverse ? REVERSE_CACHE_FRAMES + 0.5 : 1.5);
-    this.keepToUs = isReverse ? targetUs : Infinity;
+    this.keepToUs = isReverse ? targetUs + 1 : Infinity;
     this.dropFramesOutsideWindow();
 
     const findTarget = () => this.frames.find((f) => Math.abs(f.timestamp - targetUs) <= 1);
@@ -161,10 +177,15 @@ export class VideoFrameReader {
         if (allFed) {
           if (this.hasFlushedEnd) break;
           this.hasFlushedEnd = true;
+          let flushTimer: ReturnType<typeof setTimeout> | undefined;
           await Promise.race([
             this.decoder.flush().catch(() => {}),
-            new Promise<void>((resolve) => setTimeout(resolve, STALL_TIMEOUT_MS)),
-          ]);
+            new Promise<void>((resolve) => {
+              flushTimer = setTimeout(resolve, STALL_TIMEOUT_MS);
+            }),
+          ]).finally(() => {
+            if (flushTimer !== undefined) clearTimeout(flushTimer);
+          });
           continue;
         }
         if (await this.waitForDecoder(this.decoder.decodeQueueSize > 0 ? 50 : 12)) {
@@ -227,6 +248,7 @@ export class VideoFrameReader {
     this.decoder!.reset();
     this.decoder!.configure(this.config);
     this.nextFeedIdx = syncIdx;
+    this.feedAhead = FEED_AHEAD_SAMPLES;
     this.hasFlushedEnd = false;
     this.lastOutputUs = -Infinity;
   }

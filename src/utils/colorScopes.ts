@@ -382,9 +382,19 @@ export function analyzeFrameColorScopes(
     );
   }
 
+  const numOpt = (v: number | undefined, fallback: number): number =>
+    typeof v === 'number' && Number.isFinite(v) ? v : fallback;
   const opts: Required<ScopeAnalyzeOptions> = {
-    ...DEFAULT_OPTIONS,
-    ...options,
+    maxSamples: numOpt(options.maxSamples, DEFAULT_OPTIONS.maxSamples),
+    stride: numOpt(options.stride, DEFAULT_OPTIONS.stride),
+    paradeColumns: numOpt(options.paradeColumns, DEFAULT_OPTIONS.paradeColumns),
+    paradeVerticalBins: numOpt(options.paradeVerticalBins, DEFAULT_OPTIONS.paradeVerticalBins),
+    maxVectorPoints: numOpt(options.maxVectorPoints, DEFAULT_OPTIONS.maxVectorPoints),
+    shadowClipThreshold: numOpt(options.shadowClipThreshold, DEFAULT_OPTIONS.shadowClipThreshold),
+    highlightClipThreshold: numOpt(options.highlightClipThreshold, DEFAULT_OPTIONS.highlightClipThreshold),
+    clipWarningRatio: numOpt(options.clipWarningRatio, DEFAULT_OPTIONS.clipWarningRatio),
+    clipCriticalRatio: numOpt(options.clipCriticalRatio, DEFAULT_OPTIONS.clipCriticalRatio),
+    minAlpha: numOpt(options.minAlpha, DEFAULT_OPTIONS.minAlpha),
   };
 
   const paradeColumns = clamp(Math.round(opts.paradeColumns), 8, 256);

@@ -178,6 +178,9 @@ export function parseCube3dLut(cubeText: string): Cube3dLut {
       domainMax = parseVector3(line.split(/\s+/), 'DOMAIN_MAX');
       continue;
     }
+    if (/^(NaN|Infinity|-Infinity)\b/i.test(line)) {
+      throw new Error(`Invalid non-finite LUT value on line ${lineIdx + 1}: "${line}"`);
+    }
     if (/^[A-Z_]+\b/i.test(line)) {
       // Ignore unknown metadata keywords such as LUT_IN_VIDEO_RANGE
       continue;

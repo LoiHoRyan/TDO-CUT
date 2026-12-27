@@ -69,7 +69,7 @@ export const LegalPagesView: React.FC<LegalPagesViewProps> = ({
                 className="w-6 h-6 rounded-md object-contain bg-white p-0.5 shrink-0"
               />
               <span className={`font-bold text-sm tracking-tight truncate ${headingCls}`}>
-                TDOCUT Studio · Legal &amp; Licensing
+                {isEn ? 'TDOCUT Studio · Legal & Licensing' : 'TDOCUT Studio · Điều khoản & Giấy phép'}
               </span>
             </div>
           </div>
@@ -218,7 +218,7 @@ export const LegalPagesView: React.FC<LegalPagesViewProps> = ({
                   <p className={bodyCls}>
                     Optional AI features (captions, translation, TTS, editing assistant) integrate
                     with third-party APIs such as Google Gemini. TDOCUT Studio is provided &ldquo;as is&rdquo;
-                    without warranties of uninterrupted availability, and Licensor is not liable
+                    without warranties of uninterrupted availability, and TDOCUT Studio is not liable
                     for indirect or consequential damages to the fullest extent permitted by law.
                   </p>
                 </section>
@@ -431,7 +431,7 @@ export const LegalPagesView: React.FC<LegalPagesViewProps> = ({
                   {isEn ? 'EULA & Third-Party Licenses' : 'Thỏa thuận người dùng (EULA) & Giấy phép bên thứ ba'}
                 </h1>
                 <p className={`text-xs ${mutedCls}`}>
-                  TDOCUT Studio 1.0.0 · Full texts shipped in{' '}
+                  {isEn ? 'TDOCUT Studio 1.0.0 · Full texts shipped in ' : 'TDOCUT Studio 1.0.0 · Toàn văn đính kèm tại '}
                   <code className={codeCls}>EULA.txt</code> &amp;{' '}
                   <code className={codeCls}>THIRD_PARTY_LICENSES.txt</code>
                 </p>

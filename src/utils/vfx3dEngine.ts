@@ -305,6 +305,18 @@ function disposeInstance(inst: ActiveVfx3dInstance) {
     if (inst.fx?.group && inst.scene) {
       inst.scene.remove(inst.fx.group);
     }
+    inst.scene?.traverse?.((obj: any) => {
+      try {
+        obj.geometry?.dispose?.();
+        if (Array.isArray(obj.material)) {
+          obj.material.forEach((m: any) => m?.dispose?.());
+        } else {
+          obj.material?.dispose?.();
+        }
+      } catch {
+        // ignore nested dispose errors
+      }
+    });
     inst.fx?.dispose?.();
     inst.composer?.dispose?.();
   } catch {
@@ -312,7 +324,16 @@ function disposeInstance(inst: ActiveVfx3dInstance) {
   }
 }
 
+const surfaceGeneration: Record<Vfx3dSurface, number> = {
+  preview: 0,
+  export: 0,
+  thumb: 0,
+};
+const desiredConfigHashByKey = new Map<string, string>();
+
 function pruneStaleInstances(surface: Vfx3dSurface, maxKeep = 8) {
+  // Never evict active instances during MP4 export (prevents blank frames when >8 3D VFX clips exist)
+  if (surface === 'export') return;
   const list = Array.from(instanceCache.values())
     .filter((i) => i.surface === surface)
     .sort((a, b) => a.lastUsedMs - b.lastUsedMs);
@@ -333,6 +354,7 @@ async function createOrRefreshInstance(
 ): Promise<ActiveVfx3dInstance | null> {
   const key = getInstanceKey(surface, clipId);
   const configHash = computeConfigHash(cfg);
+  const startGen = surfaceGeneration[surface];
   const existing = instanceCache.get(key);
   if (existing && !existing.disposed && existing.configHash === configHash && existing.ready) {
     existing.lastUsedMs = Date.now();
@@ -435,7 +457,9 @@ async function createOrRefreshInstance(
         inst.isPostProcess = true;
         fx.trigger?.({ x: 0.5, y: 0.5 });
       } catch {
-        // fallback cleanly if EffectComposer fails
+        // Post-process setup failed: dispose burst spikes & effect rather than rendering bare geometry
+        disposeInstance(inst);
+        return null;
       }
     }
   } else {
@@ -479,6 +503,10 @@ async function createOrRefreshInstance(
     }
   }
 
+  if (surfaceGeneration[surface] !== startGen) {
+    disposeInstance(inst);
+    return null;
+  }
   inst.ready = true;
   instanceCache.set(key, inst);
   pruneStaleInstances(surface);
@@ -557,14 +585,18 @@ function advanceAndRenderInstance(
   const profile = VFX3D_RUNTIME_PROFILES[inst.effectId];
   const safeTarget = Math.max(0, targetLocalSec) + (profile?.timeOffsetSec ?? 0);
   const speed = clamp(cfg.speed ?? 1, 0.25, 3);
+  let internalSpeedApplied = false;
   if (inst.fx?.settings && typeof inst.fx.settings.speed === 'number') {
     const desc = Object.getOwnPropertyDescriptor(inst.fx.settings, 'speed');
     if (desc && desc.writable) {
       try {
         inst.fx.settings.speed = speed;
+        internalSpeedApplied = true;
       } catch {
         // ignore read-only settings objects
       }
+    } else {
+      internalSpeedApplied = true;
     }
   }
 
@@ -594,7 +626,8 @@ function advanceAndRenderInstance(
       inst.simTimeSec += dt;
       updateInstanceCameraAndWeapon(THREE, inst, cfg, aspect);
       try {
-        stepVfx3dInstance(inst, cfg, dt * speed);
+        // Avoid double-multiplying speed when the vendor module already scales dt by settings.speed
+        stepVfx3dInstance(inst, cfg, internalSpeedApplied ? dt : dt * speed);
         if (inst.fx?.finished && cfg.loop !== false) {
           inst.fx.reset?.();
           if (inst.isPostProcess) inst.fx.trigger?.({ x: 0.5, y: 0.5 });
@@ -781,6 +814,7 @@ export function renderVfx3dClipToCanvas2D(
 
   const key = getInstanceKey(surface, clip.id);
   const expectedHash = computeConfigHash(cfg);
+  desiredConfigHashByKey.set(key, expectedHash);
   const inst = instanceCache.get(key);
   const threeCached = threeModulePromise;
 
@@ -790,7 +824,12 @@ export function renderVfx3dClipToCanvas2D(
       createOrRefreshInstance(surface, clip.id, cfg, canvasW, canvasH)
         .then((created) => {
           pendingInstanceKeys.delete(key);
-          if (created) onAsyncReady?.();
+          const latestDesired = desiredConfigHashByKey.get(key);
+          if (created && latestDesired && latestDesired !== expectedHash) {
+            onAsyncReady?.();
+          } else if (created) {
+            onAsyncReady?.();
+          }
         })
         .catch(() => {
           pendingInstanceKeys.delete(key);
@@ -870,9 +909,11 @@ export async function renderVfx3dClipToCanvas2DAsync(
 }
 
 export function disposeVfx3dInstancesForSurface(surface: Vfx3dSurface) {
+  surfaceGeneration[surface] += 1;
   for (const [key, inst] of instanceCache.entries()) {
     if (inst.surface === surface) {
       instanceCache.delete(key);
+      desiredConfigHashByKey.delete(key);
       disposeInstance(inst);
     }
   }

@@ -42,10 +42,10 @@ struct SoftLimiterConfig {
         return 0.0F;
     }
 
-    const double makeup = db_to_linear(std::clamp(cfg.makeup_db, -24.0, 24.0));
-    const double thresh = std::clamp(db_to_linear(std::clamp(cfg.threshold_dbfs, -36.0, -0.1)), 0.01, 0.99);
-    const double ceiling = std::clamp(db_to_linear(std::clamp(cfg.ceiling_dbfs, -12.0, 0.0)), 0.05, 1.0);
-    const double drive = std::clamp(cfg.drive, 0.5, 8.0);
+    const double makeup = db_to_linear(std::clamp(std::isfinite(cfg.makeup_db) ? cfg.makeup_db : 0.0, -24.0, 24.0));
+    const double thresh = std::clamp(db_to_linear(std::clamp(std::isfinite(cfg.threshold_dbfs) ? cfg.threshold_dbfs : -1.5, -36.0, -0.1)), 0.01, 0.99);
+    const double ceiling = std::clamp(db_to_linear(std::clamp(std::isfinite(cfg.ceiling_dbfs) ? cfg.ceiling_dbfs : -0.3, -12.0, 0.0)), 0.05, 1.0);
+    const double drive = std::clamp(std::isfinite(cfg.drive) ? cfg.drive : 1.5, 0.5, 8.0);
 
     const double x = static_cast<double>(sample) * makeup;
     const double ax = std::abs(x);
@@ -106,18 +106,21 @@ inline std::size_t soft_limit_interleaved(
         return out;
     }
     std::vector<double> sum_sq(channels, 0.0);
+    std::vector<std::size_t> valid_count(channels, 0);
     for (std::size_t f = 0; f < frame_count; ++f) {
         const std::size_t base = f * channels;
         for (std::size_t ch = 0; ch < channels; ++ch) {
             const float v = pcm[base + ch];
             if (std::isfinite(v)) {
                 sum_sq[ch] += static_cast<double>(v) * static_cast<double>(v);
+                ++valid_count[ch];
             }
         }
     }
-    const double inv_frames = 1.0 / static_cast<double>(frame_count);
     for (std::size_t ch = 0; ch < channels; ++ch) {
-        out[ch] = linear_to_db(std::sqrt(sum_sq[ch] * inv_frames));
+        if (valid_count[ch] > 0) {
+            out[ch] = linear_to_db(std::sqrt(sum_sq[ch] / static_cast<double>(valid_count[ch])));
+        }
     }
     return out;
 }
@@ -150,7 +153,7 @@ class KWeightingFilterBank {
 public:
     explicit KWeightingFilterBank(std::size_t channels = 2, double sample_rate = 48000.0)
         : channels_(std::clamp<std::size_t>(channels, 1, 16)),
-          sample_rate_(std::clamp(sample_rate, 8000.0, 192000.0)),
+          sample_rate_(std::clamp(std::isfinite(sample_rate) ? sample_rate : 48000.0, 8000.0, 192000.0)),
           shelf_states_(channels_),
           hpf_states_(channels_) {
         compute_coefficients();
@@ -191,11 +194,11 @@ public:
         const double inv_frames = 1.0 / static_cast<double>(frame_count);
         double weighted_sum = 0.0;
         for (std::size_t ch = 0; ch < channels_; ++ch) {
-            // ITU-R BS.1770-4 channel weight: 1.0 for L/R/C, 1.41 for surround channels (idx 4,5), 0.0 for LFE (idx 3 in 5.1)
+            // ITU-R BS.1770-4 channel weight: 1.0 for L/R/C, 1.41 for surround channels (idx 4,5, and 6,7 in 7.1), 0.0 for LFE (idx 3)
             double g = 1.0;
             if (channels_ >= 6 && ch == 3) {
                 g = 0.0;
-            } else if (channels_ >= 6 && (ch == 4 || ch == 5)) {
+            } else if ((channels_ >= 6 && (ch == 4 || ch == 5)) || (channels_ >= 8 && (ch == 6 || ch == 7))) {
                 g = 1.41;
             }
             weighted_sum += g * (ch_energy[ch] * inv_frames);
@@ -255,7 +258,8 @@ private:
     if (!std::isfinite(measured_lufs) || !std::isfinite(target_lufs)) {
         return 1.0;
     }
-    const double delta_db = std::clamp(target_lufs - measured_lufs, -24.0, max_boost_db);
+    const double hi_boost = std::clamp(std::isfinite(max_boost_db) ? max_boost_db : 18.0, -24.0, 48.0);
+    const double delta_db = std::clamp(target_lufs - measured_lufs, -24.0, hi_boost);
     return db_to_linear(delta_db);
 }
 
@@ -272,7 +276,7 @@ public:
     explicit StereoDucker(
         double sample_rate = 48000.0,
         DuckingConfig config = DuckingConfig{}) noexcept
-        : sample_rate_(std::clamp(sample_rate, 8000.0, 192000.0)),
+        : sample_rate_(std::clamp(std::isfinite(sample_rate) ? sample_rate : 48000.0, 8000.0, 192000.0)),
           config_(config) {
         update_coefficients();
     }
@@ -350,12 +354,14 @@ public:
 
 private:
     void update_coefficients() noexcept {
-        const double attack_sec = std::max(0.001, config_.attack_ms * 0.001);
-        const double release_sec = std::max(0.005, config_.release_ms * 0.001);
+        const double safe_attack_ms = std::isfinite(config_.attack_ms) ? config_.attack_ms : 15.0;
+        const double safe_release_ms = std::isfinite(config_.release_ms) ? config_.release_ms : 220.0;
+        const double safe_hold_ms = std::clamp(std::isfinite(config_.hold_ms) ? config_.hold_ms : 60.0, 0.0, 10000.0);
+        const double attack_sec = std::max(0.001, safe_attack_ms * 0.001);
+        const double release_sec = std::max(0.005, safe_release_ms * 0.001);
         env_attack_ = std::exp(-1.0 / (sample_rate_ * attack_sec));
         env_release_ = std::exp(-1.0 / (sample_rate_ * release_sec));
-        hold_samples_ = static_cast<std::size_t>(
-            std::max(0.0, config_.hold_ms * 0.001 * sample_rate_));
+        hold_samples_ = static_cast<std::size_t>(safe_hold_ms * 0.001 * sample_rate_);
     }
 
     double sample_rate_;

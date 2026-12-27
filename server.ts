@@ -321,6 +321,24 @@ interface ProbedMediaInfo {
 
 async function probeMediaStreamInfo(filePath: string): Promise<ProbedMediaInfo> {
   return new Promise<ProbedMediaInfo>((resolve) => {
+    const emptyInfo: ProbedMediaInfo = {
+      hasAudio: false,
+      width: 0,
+      height: 0,
+      duration: 0,
+      pixFmt: 'yuv420p',
+      colorSpace: '',
+      colorTransfer: '',
+      colorPrimaries: '',
+      colorRange: '',
+    };
+    let settled = false;
+    const finish = (info: ProbedMediaInfo) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(probeTimer);
+      resolve(info);
+    };
     const proc = spawn(
       resolveMediaBinary('ffprobe'),
       [
@@ -334,6 +352,10 @@ async function probeMediaStreamInfo(filePath: string): Promise<ProbedMediaInfo> 
       ],
       { windowsHide: true }
     );
+    const probeTimer = setTimeout(() => {
+      try { proc.kill('SIGKILL'); } catch { /* ignore */ }
+      finish(emptyInfo);
+    }, 15_000);
     let out = '';
     proc.stdout.on('data', (chunk: Buffer) => {
       out += chunk.toString();
@@ -367,7 +389,7 @@ async function probeMediaStreamInfo(filePath: string): Promise<ProbedMediaInfo> 
           (s) => s.codec_type === 'video' && (s.width || 0) > 0 && (s.height || 0) > 0
         );
         const fmtDur = Number(parsed.format?.duration || vStream?.duration || 0);
-        resolve({
+        finish({
           hasAudio: Boolean(aStream),
           width: vStream?.width || 0,
           height: vStream?.height || 0,
@@ -379,31 +401,11 @@ async function probeMediaStreamInfo(filePath: string): Promise<ProbedMediaInfo> 
           colorRange: vStream?.color_range || '',
         });
       } catch {
-        resolve({
-          hasAudio: false,
-          width: 0,
-          height: 0,
-          duration: 0,
-          pixFmt: 'yuv420p',
-          colorSpace: '',
-          colorTransfer: '',
-          colorPrimaries: '',
-          colorRange: '',
-        });
+        finish(emptyInfo);
       }
     });
     proc.on('error', () => {
-      resolve({
-        hasAudio: false,
-        width: 0,
-        height: 0,
-        duration: 0,
-        pixFmt: 'yuv420p',
-        colorSpace: '',
-        colorTransfer: '',
-        colorPrimaries: '',
-        colorRange: '',
-      });
+      finish(emptyInfo);
     });
   });
 }
@@ -778,8 +780,65 @@ async function startServer() {
     }
   }
 
+  const isLoopbackRemote = (req: express.Request): boolean => {
+    const ip = String(req.socket?.remoteAddress || '').trim();
+    return ip === '127.0.0.1' || ip === '::1' || ip === '::ffff:127.0.0.1';
+  };
+
+  const guardLocalRoute = (options?: { allowRemoteEnv?: boolean }) =>
+    (req: express.Request, res: express.Response, next: express.NextFunction) => {
+      if (!isLoopbackRemote(req)) {
+        if (!options?.allowRemoteEnv || process.env.TDOCUT_ALLOW_REMOTE_EXPORT !== '1') {
+          res.status(403).json({ ok: false, error: 'Loopback access only' });
+          return;
+        }
+      }
+      const secFetchSite = String(req.headers['sec-fetch-site'] || '').toLowerCase();
+      if (secFetchSite === 'cross-site') {
+        res.status(403).json({ ok: false, error: 'Cross-site request blocked' });
+        return;
+      }
+      const rawOrigin = typeof req.headers.origin === 'string' ? req.headers.origin.trim() : '';
+      if (rawOrigin) {
+        try {
+          const parsedOrigin = new URL(rawOrigin);
+          const originHost = parsedOrigin.hostname.toLowerCase();
+          const isLocalOrigin = originHost === '127.0.0.1' || originHost === 'localhost';
+          if (!isLocalOrigin && !options?.allowRemoteEnv) {
+            res.status(403).json({ ok: false, error: 'Untrusted request origin' });
+            return;
+          }
+        } catch {
+          res.status(403).json({ ok: false, error: 'Invalid request origin' });
+          return;
+        }
+      }
+      const method = req.method.toUpperCase();
+      if (method === 'POST' || method === 'PUT' || method === 'PATCH' || method === 'DELETE') {
+        const ct = String(req.headers['content-type'] || '').toLowerCase();
+        if (ct.startsWith('application/x-www-form-urlencoded') || ct.startsWith('text/plain')) {
+          res.status(415).json({ ok: false, error: 'Unsupported content type' });
+          return;
+        }
+      }
+      next();
+    };
+
+  app.use('/api/desktop', guardLocalRoute());
+  app.use('/api/local', guardLocalRoute());
+  app.use('/api/export-video', guardLocalRoute({ allowRemoteEnv: true }));
+
   let ffmpegAvailableCache: boolean | null = null;
   app.post('/api/desktop/auth-callback', async (req: express.Request, res: express.Response) => {
+    if (!isLoopbackRemote(req)) {
+      res.status(403).json({ ok: false, error: 'Loopback only' });
+      return;
+    }
+    const contentType = String(req.headers['content-type'] || '').toLowerCase();
+    if (contentType && !contentType.includes('application/json')) {
+      res.status(415).json({ ok: false, error: 'JSON body required' });
+      return;
+    }
     const token = typeof req.body?.token === 'string' ? req.body.token.trim() : '';
     if (!token) {
       res.status(400).json({ ok: false, error: 'Missing token' });
@@ -799,7 +858,11 @@ async function startServer() {
     res.json({ ok: true });
   });
 
-  app.get('/api/desktop/auth-session', async (_req: express.Request, res: express.Response) => {
+  app.get('/api/desktop/auth-session', async (req: express.Request, res: express.Response) => {
+    if (!isLoopbackRemote(req)) {
+      res.status(403).json({ ok: false, error: 'Loopback only' });
+      return;
+    }
     if (!pendingDesktopAuthToken && desktopPaths.isDesktopPersistent) {
       try {
         const raw = await fs.readFile(
@@ -819,7 +882,7 @@ async function startServer() {
 
   const installedAppVersion = readInstalledAppVersion();
 
-  app.get('/api/app-info', (_req: express.Request, res: express.Response) => {
+  app.get('/api/app-info', (req: express.Request, res: express.Response) => {
     const hasLocalDatabase = Boolean((process.env.DATABASE_URL || process.env.POSTGRES_URL || '').trim());
     res.json({
       appName: 'TDOCUT',
@@ -836,7 +899,7 @@ async function startServer() {
       exportsDir: desktopPaths.exportsDir,
       mediaDir: desktopPaths.mediaDir,
       protocolScheme: 'tdocut',
-      desktopAuthToken: pendingDesktopAuthToken,
+      desktopAuthToken: isLoopbackRemote(req) ? pendingDesktopAuthToken : null,
     });
   });
 
@@ -1304,15 +1367,25 @@ async function startServer() {
     res.setHeader('X-Chunk-End', String(endByte));
     res.setHeader('X-Total-Size', String(job.fileSize));
 
-    await new Promise<void>((resolve, reject) => {
+    const completed = await new Promise<boolean>((resolve) => {
       const readStream = createReadStream(job.outPath, { start: offset, end: endByte });
-      readStream.on('error', reject);
-      res.on('finish', resolve);
-      res.on('close', resolve);
+      readStream.on('error', () => {
+        readStream.destroy();
+        resolve(false);
+      });
+      res.on('finish', () => resolve(true));
+      res.on('close', () => {
+        if (!res.writableEnded) {
+          readStream.destroy();
+          resolve(false);
+        } else {
+          resolve(true);
+        }
+      });
       readStream.pipe(res);
-    }).catch(() => {});
+    });
 
-    if (isFinalChunk) {
+    if (isFinalChunk && completed && res.writableEnded) {
       await cleanupFiles(job.allTempFiles);
       exportJobs.delete(jobId);
     }
@@ -1504,7 +1577,11 @@ async function startServer() {
           inputTempFiles.push(ovPath);
           allTempFiles.push(ovPath);
 
-          const rawFc = Math.max(1, Math.round(Number(ov.frameCount || 1)));
+          const finiteNumOr = (v: unknown, fallback: number): number => {
+            const n = Number(v);
+            return Number.isFinite(n) ? n : fallback;
+          };
+          const rawFc = Math.max(1, Math.round(finiteNumOr(ov.frameCount, 1)));
           const actualFw =
             rawFc > 1
               ? Math.max(2, Math.floor(pngDims.width / rawFc / 2) * 2)
@@ -1513,10 +1590,10 @@ async function startServer() {
 
           overlayPaths.push({
             path: ovPath,
-            startTime: Math.max(0, Number(ov.startTime || 0)),
-            endTime: Math.max(0.1, Number(ov.endTime || meta.totalDurationSec)),
-            x: Math.max(0, Math.min(safeW - 2, Math.round(Number(ov.x || 0) * scaleRatioX))),
-            y: Math.max(0, Math.min(safeH - 2, Math.round(Number(ov.y || 0) * scaleRatioY))),
+            startTime: Math.max(0, finiteNumOr(ov.startTime, 0)),
+            endTime: Math.max(0.1, finiteNumOr(ov.endTime, finiteNumOr(meta.totalDurationSec, 1))),
+            x: Math.max(0, Math.min(safeW - 2, Math.round(finiteNumOr(ov.x, 0) * scaleRatioX))),
+            y: Math.max(0, Math.min(safeH - 2, Math.round(finiteNumOr(ov.y, 0) * scaleRatioY))),
             frameWidth: actualFw,
             frameHeight: actualFh,
             frameCount: rawFc,
@@ -2185,6 +2262,10 @@ async function startServer() {
 
         const runFfmpeg = (args: string[]) =>
           new Promise<void>((resolve, reject) => {
+            if (jobState.aborted) {
+              reject(new Error('Export cancelled by client'));
+              return;
+            }
             const proc = spawn(resolveMediaBinary('ffmpeg'), args, { windowsHide: true });
             jobState.activeProc = proc;
             let stderrLog = '';
@@ -2252,7 +2333,16 @@ async function startServer() {
                 console.warn('[Export] Hardware GPU encode failed, retrying with software CPU:', gpuErr);
               }
             }
-            activeEncoderLabel = meta.codec === 'hevc' ? 'libx265' : 'libx264';
+            activeEncoderLabel =
+              outExt === 'webm'
+                ? 'libvpx-vp9'
+                : meta.codec === 'hevc'
+                ? 'libx265'
+                : meta.codec === 'av1'
+                ? 'libsvtav1'
+                : meta.codec === 'prores4444'
+                ? 'prores_ks'
+                : 'libx264';
             await runFfmpeg(buildFfmpegCommandArgs(includeOv, enableHdr, false));
           };
 
@@ -2394,14 +2484,33 @@ async function allocateUniqueDesktopPath(dir: string, fileName: string): Promise
       let totalBytes = 0;
 
       await new Promise<void>((resolve, reject) => {
+        const MAX_TRANSCODE_UPLOAD_BYTES = 1024 * 1024 * 1024;
         const ws = createWriteStream(tmpInPath);
+        let abortedByLimit = false;
         req.on('data', (chunk: Buffer) => {
           totalBytes += chunk.length;
+          if (totalBytes > MAX_TRANSCODE_UPLOAD_BYTES) {
+            abortedByLimit = true;
+            ws.destroy();
+            req.unpipe(ws);
+            req.resume();
+            reject(new Error('Media payload exceeds 1 GB limit'));
+            return;
+          }
           hash.update(chunk);
         });
-        req.on('error', reject);
+        req.on('error', (err) => {
+          ws.destroy();
+          reject(err);
+        });
+        req.on('aborted', () => {
+          ws.destroy();
+          reject(new Error('Upload aborted'));
+        });
         ws.on('error', reject);
-        ws.on('finish', () => resolve());
+        ws.on('finish', () => {
+          if (!abortedByLimit) resolve();
+        });
         req.pipe(ws);
       });
 
@@ -2426,11 +2535,17 @@ async function allocateUniqueDesktopPath(dir: string, fileName: string): Promise
           res.setHeader('Content-Type', 'video/mp4');
           res.setHeader('Content-Length', String(st.size));
           res.setHeader('X-Transcode-Cache', 'hit');
-          await new Promise<void>((resolve, reject) => {
+          await new Promise<void>((resolve) => {
             const rs = createReadStream(cachedOutPath);
-            rs.on('error', reject);
+            rs.on('error', () => {
+              rs.destroy();
+              resolve();
+            });
             res.on('finish', resolve);
-            res.on('close', resolve);
+            res.on('close', () => {
+              if (!res.writableEnded) rs.destroy();
+              resolve();
+            });
             rs.pipe(res);
           });
           return;
@@ -2461,10 +2576,18 @@ async function allocateUniqueDesktopPath(dir: string, fileName: string): Promise
           { windowsHide: true }
         );
         let out = '';
+        const probeTimer = setTimeout(() => {
+          try { p.kill('SIGKILL'); } catch { /* ignore */ }
+        }, 15_000);
+        p.on('error', () => {
+          clearTimeout(probeTimer);
+          resolve({ codecName: '', pixFmt: '', width: 0, height: 0, hasAudio: false });
+        });
         p.stdout?.on('data', (d: Buffer) => {
           out += d.toString();
         });
         p.on('close', () => {
+          clearTimeout(probeTimer);
           try {
             const parsed = JSON.parse(out) as { streams?: Array<any> };
             const v = (parsed.streams || []).find((s) => s.codec_type === 'video');
@@ -2540,12 +2663,36 @@ async function allocateUniqueDesktopPath(dir: string, fileName: string): Promise
 
       await new Promise<void>((resolve, reject) => {
         const proc = spawn(ffmpegBin, ffArgs, { windowsHide: true });
+        let settled = false;
+        const onClientClose = () => {
+          if (!settled && !res.writableEnded) {
+            try { proc.kill('SIGKILL'); } catch { /* ignore */ }
+          }
+        };
+        res.once('close', onClientClose);
+        const timer = setTimeout(() => {
+          if (settled) return;
+          settled = true;
+          res.removeListener('close', onClientClose);
+          try { proc.kill('SIGKILL'); } catch { /* ignore */ }
+          reject(new Error('FFmpeg compat transcode timed out'));
+        }, 10 * 60_000);
         let stderrTail = '';
         proc.stderr?.on('data', (d: Buffer) => {
           stderrTail = (stderrTail + d.toString()).slice(-1000);
         });
-        proc.on('error', reject);
+        proc.on('error', (err) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          res.removeListener('close', onClientClose);
+          reject(err);
+        });
         proc.on('close', (code) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          res.removeListener('close', onClientClose);
           if (code === 0) resolve();
           else reject(new Error(`FFmpeg compat transcode failed (${code}): ${stderrTail.slice(-260)}`));
         });
@@ -2633,16 +2780,39 @@ async function allocateUniqueDesktopPath(dir: string, fileName: string): Promise
       }
       const tmpPath = `${binPath}.tmp_${Date.now()}`;
       let byteSize = 0;
-      await new Promise<void>((resolve, reject) => {
-        const ws = createWriteStream(tmpPath);
-        req.on('data', (chunk: Buffer) => {
-          byteSize += chunk.length;
+      try {
+        await new Promise<void>((resolve, reject) => {
+          const MAX_LOCAL_MEDIA_BYTES = 1024 * 1024 * 1024;
+          const ws = createWriteStream(tmpPath);
+          let abortedByLimit = false;
+          req.on('data', (chunk: Buffer) => {
+            byteSize += chunk.length;
+            if (byteSize > MAX_LOCAL_MEDIA_BYTES) {
+              abortedByLimit = true;
+              ws.destroy();
+              req.unpipe(ws);
+              req.resume();
+              reject(new Error('Media file exceeds 1 GB limit'));
+            }
+          });
+          req.on('error', (err) => {
+            ws.destroy();
+            reject(err);
+          });
+          req.on('aborted', () => {
+            ws.destroy();
+            reject(new Error('Upload aborted'));
+          });
+          ws.on('error', reject);
+          ws.on('finish', () => {
+            if (!abortedByLimit) resolve();
+          });
+          req.pipe(ws);
         });
-        req.on('error', reject);
-        ws.on('error', reject);
-        ws.on('finish', () => resolve());
-        req.pipe(ws);
-      });
+      } catch (streamErr) {
+        await fs.unlink(tmpPath).catch(() => {});
+        throw streamErr;
+      }
       if (byteSize <= 0) {
         await fs.unlink(tmpPath).catch(() => {});
         res.status(400).json({ ok: false, error: 'Empty media stream' });
@@ -2691,7 +2861,13 @@ async function allocateUniqueDesktopPath(dir: string, fileName: string): Promise
       } catch {
         // Use fallback content type
       }
-      res.setHeader('Content-Type', mimeType);
+      const safeMediaMime = /^(video|audio)\/[a-zA-Z0-9.+-]+$|^image\/(png|jpeg|jpg|webp|gif|bmp|avif)$/i.test(mimeType);
+      const outMime = safeMediaMime ? mimeType : 'application/octet-stream';
+      res.setHeader('Content-Type', outMime);
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      if (!safeMediaMime) {
+        res.setHeader('Content-Disposition', 'attachment');
+      }
       res.setHeader('Cache-Control', 'private, max-age=3600');
       res.sendFile(binPath);
     } catch {
@@ -2799,18 +2975,36 @@ async function allocateUniqueDesktopPath(dir: string, fileName: string): Promise
 
   app.post('/api/desktop/export-stream/chunk', async (req: express.Request, res: express.Response) => {
     const streamId = getQueryString(req.query?.streamId).trim();
-    const pos = Math.max(0, getQueryNumber(req.query?.position, 0));
+    const rawPos = getQueryNumber(req.query?.position, -1);
+    if (!Number.isFinite(rawPos) || rawPos < 0) {
+      res.status(400).json({ ok: false, error: 'Invalid chunk position.' });
+      return;
+    }
+    const pos = Math.floor(rawPos);
     const entry = activeDesktopExportStreams.get(streamId);
     if (!entry) {
       res.status(404).json({ ok: false, error: 'Export stream session not found.' });
       return;
     }
     entry.lastActivityAt = Date.now();
+    const MAX_EXPORT_CHUNK_BYTES = 64 * 1024 * 1024;
     try {
       const chunks: Buffer[] = [];
+      let total = 0;
       await new Promise<void>((resolve, reject) => {
-        req.on('data', (c: Buffer) => chunks.push(c));
+        req.on('data', (c: Buffer) => {
+          total += c.length;
+          if (total > MAX_EXPORT_CHUNK_BYTES) {
+            chunks.length = 0;
+            req.removeAllListeners('data');
+            req.resume();
+            reject(new Error('Chunk exceeds maximum allowed size (64 MB).'));
+            return;
+          }
+          chunks.push(c);
+        });
         req.on('error', reject);
+        req.on('aborted', () => reject(new Error('Chunk upload aborted')));
         req.on('end', () => resolve());
       });
       const buf = Buffer.concat(chunks);
@@ -2819,9 +3013,10 @@ async function allocateUniqueDesktopPath(dir: string, fileName: string): Promise
       }
       res.json({ ok: true, bytesWritten: buf.length });
     } catch (err) {
-      res.status(500).json({
+      const msg = err instanceof Error ? err.message : 'Failed writing chunk to disk';
+      res.status(/exceeds maximum/.test(msg) ? 413 : 500).json({
         ok: false,
-        error: err instanceof Error ? err.message : 'Failed writing chunk to disk',
+        error: msg,
       });
     }
   });
@@ -2876,13 +3071,40 @@ async function allocateUniqueDesktopPath(dir: string, fileName: string): Promise
       }
       await fs.mkdir(path.dirname(targetPath), { recursive: true });
 
-      await new Promise<void>((resolve, reject) => {
-        const ws = createWriteStream(targetPath);
-        req.on('error', reject);
-        ws.on('error', reject);
-        ws.on('finish', () => resolve());
-        req.pipe(ws);
-      });
+      try {
+        await new Promise<void>((resolve, reject) => {
+          const MAX_DESKTOP_EXPORT_BYTES = 4 * 1024 * 1024 * 1024;
+          const ws = createWriteStream(targetPath);
+          let written = 0;
+          let abortedByLimit = false;
+          req.on('data', (chunk: Buffer) => {
+            written += chunk.length;
+            if (written > MAX_DESKTOP_EXPORT_BYTES) {
+              abortedByLimit = true;
+              ws.destroy();
+              req.unpipe(ws);
+              req.resume();
+              reject(new Error('Export file exceeds 4 GB limit'));
+            }
+          });
+          req.on('error', (err) => {
+            ws.destroy();
+            reject(err);
+          });
+          req.on('aborted', () => {
+            ws.destroy();
+            reject(new Error('Upload aborted'));
+          });
+          ws.on('error', reject);
+          ws.on('finish', () => {
+            if (!abortedByLimit) resolve();
+          });
+          req.pipe(ws);
+        });
+      } catch (streamErr) {
+        await fs.unlink(targetPath).catch(() => {});
+        throw streamErr;
+      }
       const st = await fs.stat(targetPath);
       res.json({ ok: true, targetPath, fileSize: st.size, exportsDir: desktopPaths.exportsDir });
     } catch (err) {
@@ -2938,6 +3160,11 @@ async function allocateUniqueDesktopPath(dir: string, fileName: string): Promise
         });
         if (resp.status >= 300 && resp.status < 400) {
           const location = resp.headers.get('location');
+          try {
+            await resp.body?.cancel();
+          } catch {
+            // Ignore cancel error
+          }
           if (!location) throw new Error('Update redirect missing Location header.');
           currentUrl = new URL(location, currentUrl).toString();
           continue;
@@ -3064,13 +3291,30 @@ async function allocateUniqueDesktopPath(dir: string, fileName: string): Promise
     res.json({ ok: true, ...desktopUpdateJob });
   });
 
+  let desktopUpdateDownloadLocked = false;
+  const MAX_DESKTOP_UPDATE_BYTES = 500 * 1024 * 1024;
+
   app.post('/api/desktop/update/download', async (req: express.Request, res: express.Response) => {
     const manifest = parseDesktopReleaseManifest(req.body?.manifest ?? req.body);
     if (!manifest) {
       res.status(400).json({ ok: false, error: 'Valid release manifest with SHA-256 and trusted HTTPS URL is required.' });
       return;
     }
-    if (desktopUpdateJob.status === 'downloading' || desktopUpdateJob.status === 'verifying') {
+    const trustedManifest = cachedUpdateCheck?.result?.manifest;
+    if (
+      !trustedManifest ||
+      !cachedUpdateCheck?.result?.canAutoInstall ||
+      trustedManifest.version !== manifest.version ||
+      trustedManifest.sha256 !== manifest.sha256 ||
+      trustedManifest.downloadUrl !== manifest.downloadUrl
+    ) {
+      res.status(403).json({
+        ok: false,
+        error: 'Update manifest must match the latest server-verified release check.',
+      });
+      return;
+    }
+    if (desktopUpdateDownloadLocked || desktopUpdateJob.status === 'downloading' || desktopUpdateJob.status === 'verifying') {
       res.json({ ok: true, alreadyRunning: true, ...desktopUpdateJob });
       return;
     }
@@ -3082,31 +3326,7 @@ async function allocateUniqueDesktopPath(dir: string, fileName: string): Promise
       return;
     }
 
-    await fs.mkdir(desktopUpdatesDir, { recursive: true });
-    // Reuse already-downloaded installer if its SHA-256 already matches
-    try {
-      const existingStat = await fs.stat(targetPath);
-      if (existingStat.size > 1024) {
-        const existingHash = await computeFileSha256Hex(targetPath);
-        if (existingHash === manifest.sha256) {
-          desktopUpdateJob = {
-            status: 'ready',
-            version: manifest.version,
-            progressPct: 100,
-            downloadedBytes: existingStat.size,
-            totalBytes: existingStat.size,
-            installerPath: targetPath,
-            expectedSha256: manifest.sha256,
-            error: null,
-          };
-          res.json({ ok: true, cached: true, ...desktopUpdateJob });
-          return;
-        }
-      }
-    } catch {
-      // Download fresh
-    }
-
+    desktopUpdateDownloadLocked = true;
     desktopUpdateJob = {
       status: 'downloading',
       version: manifest.version,
@@ -3118,35 +3338,100 @@ async function allocateUniqueDesktopPath(dir: string, fileName: string): Promise
       error: null,
     };
 
+    try {
+      await fs.mkdir(desktopUpdatesDir, { recursive: true });
+      // Reuse already-downloaded installer if its SHA-256 already matches
+      try {
+        const existingStat = await fs.stat(targetPath);
+        if (existingStat.size > 1024 && existingStat.size <= MAX_DESKTOP_UPDATE_BYTES) {
+          const existingHash = await computeFileSha256Hex(targetPath);
+          if (existingHash === manifest.sha256) {
+            desktopUpdateJob = {
+              status: 'ready',
+              version: manifest.version,
+              progressPct: 100,
+              downloadedBytes: existingStat.size,
+              totalBytes: existingStat.size,
+              installerPath: targetPath,
+              expectedSha256: manifest.sha256,
+              error: null,
+            };
+            desktopUpdateDownloadLocked = false;
+            res.json({ ok: true, cached: true, ...desktopUpdateJob });
+            return;
+          }
+        }
+      } catch {
+        // Download fresh
+      }
+    } catch (prepErr) {
+      desktopUpdateDownloadLocked = false;
+      desktopUpdateJob = {
+        ...desktopUpdateJob,
+        status: 'error',
+        error: prepErr instanceof Error ? prepErr.message : 'Failed preparing update directory',
+      };
+      res.status(500).json({ ok: false, error: desktopUpdateJob.error });
+      return;
+    }
+
     res.json({ ok: true, started: true, ...desktopUpdateJob });
 
     void (async () => {
       const tempPart = resolveContainedFilePath(desktopUpdatesDir, `${safeFileName}.part`);
-      if (!tempPart) throw new Error('Invalid temporary update path');
       try {
-        const resp = await fetchTrustedUpdateResponse(manifest.downloadUrl, 120_000);
+        if (!tempPart) throw new Error('Invalid temporary update path');
+        const resp = await fetchTrustedUpdateResponse(manifest.downloadUrl, 30_000);
         if (!resp.ok || !resp.body) {
           throw new Error(`HTTP ${resp.status} while downloading update installer`);
         }
         const headerBytes = Number(resp.headers.get('content-length') || 0);
+        if (headerBytes > MAX_DESKTOP_UPDATE_BYTES) {
+          try { await resp.body.cancel(); } catch { /* ignore */ }
+          throw new Error('Update installer exceeds maximum allowed size (500 MB).');
+        }
         const totalBytes = headerBytes > 0 ? headerBytes : manifest.sizeBytes || 0;
         const hash = crypto.createHash('sha256');
         const ws = createWriteStream(tempPart);
         let downloadedBytes = 0;
 
+        const reader = resp.body.getReader();
+        const readWithIdleTimeout = async () => {
+          let readTimer: ReturnType<typeof setTimeout> | null = null;
+          try {
+            return await Promise.race([
+              reader.read(),
+              new Promise<never>((_, reject) => {
+                readTimer = setTimeout(() => reject(new Error('Update download timed out')), 45_000);
+              }),
+            ]);
+          } finally {
+            if (readTimer) clearTimeout(readTimer);
+          }
+        };
         try {
-          const reader = resp.body.getReader();
           while (true) {
-            const { done, value } = await reader.read();
+            const { done, value } = await readWithIdleTimeout();
             if (done) break;
             if (!value || value.byteLength === 0) continue;
             const buf = Buffer.from(value.buffer, value.byteOffset, value.byteLength);
-            hash.update(buf);
             downloadedBytes += buf.byteLength;
+            if (downloadedBytes > MAX_DESKTOP_UPDATE_BYTES) {
+              throw new Error('Update installer exceeds maximum allowed size (500 MB).');
+            }
+            hash.update(buf);
             await new Promise<void>((resolve, reject) => {
               if (!ws.write(buf)) {
-                ws.once('drain', resolve);
-                ws.once('error', reject);
+                const onDrain = () => {
+                  ws.removeListener('error', onError);
+                  resolve();
+                };
+                const onError = (e: Error) => {
+                  ws.removeListener('drain', onDrain);
+                  reject(e);
+                };
+                ws.once('drain', onDrain);
+                ws.once('error', onError);
               } else {
                 resolve();
               }
@@ -3159,11 +3444,20 @@ async function allocateUniqueDesktopPath(dir: string, fileName: string): Promise
                 : Math.min(90, Math.round(downloadedBytes / (1024 * 1024)));
           }
           await new Promise<void>((resolve, reject) => {
-            ws.once('finish', resolve);
-            ws.once('error', reject);
+            const onFinish = () => {
+              ws.removeListener('error', onError);
+              resolve();
+            };
+            const onError = (e: Error) => {
+              ws.removeListener('finish', onFinish);
+              reject(e);
+            };
+            ws.once('finish', onFinish);
+            ws.once('error', onError);
             ws.end();
           });
         } catch (streamErr) {
+          try { await reader.cancel(); } catch { /* ignore */ }
           ws.destroy();
           await fs.unlink(tempPart).catch(() => {});
           throw streamErr;
@@ -3193,13 +3487,15 @@ async function allocateUniqueDesktopPath(dir: string, fileName: string): Promise
           error: null,
         };
       } catch (err) {
-        await fs.unlink(tempPart).catch(() => {});
+        if (tempPart) await fs.unlink(tempPart).catch(() => {});
         desktopUpdateJob = {
           ...desktopUpdateJob,
           status: 'error',
           installerPath: null,
           error: err instanceof Error ? err.message : 'Update download failed',
         };
+      } finally {
+        desktopUpdateDownloadLocked = false;
       }
     })();
   });
@@ -3221,6 +3517,12 @@ async function allocateUniqueDesktopPath(dir: string, fileName: string): Promise
       const actualHash = await computeFileSha256Hex(containedInstaller);
       if (actualHash !== desktopUpdateJob.expectedSha256) {
         await fs.unlink(containedInstaller).catch(() => {});
+        desktopUpdateJob = {
+          ...desktopUpdateJob,
+          status: 'error',
+          installerPath: null,
+          error: 'Staged installer failed SHA-256 re-verification.',
+        };
         res.status(400).json({ ok: false, error: 'Staged installer failed SHA-256 re-verification.' });
         return;
       }
@@ -3233,6 +3535,13 @@ async function allocateUniqueDesktopPath(dir: string, fileName: string): Promise
         ['/SILENT', '/CLOSEAPPLICATIONS', '/RESTARTAPPLICATIONS'],
         { detached: true, stdio: 'ignore', windowsHide: false }
       );
+      child.on('error', () => {
+        desktopUpdateJob = {
+          ...desktopUpdateJob,
+          status: 'error',
+          error: 'Failed to launch update installer process.',
+        };
+      });
       child.unref();
       res.json({ ok: true, launched: true, installerPath: containedInstaller });
     } catch (err) {
@@ -3245,6 +3554,23 @@ async function allocateUniqueDesktopPath(dir: string, fileName: string): Promise
 
   app.all('/api/*', (_req, res) => {
     res.status(404).json({ ok: false, error: 'API route not found' });
+  });
+
+  // Express JSON error handler (prevents malformed JSON payloads from returning HTML stack traces)
+  app.use((err: any, req: express.Request, res: express.Response, next: express.NextFunction) => {
+    if (res.headersSent) {
+      next(err);
+      return;
+    }
+    const status = Number(err?.status || err?.statusCode || 500);
+    if (req.path?.startsWith('/api/')) {
+      res.status(status >= 400 && status < 600 ? status : 500).json({
+        ok: false,
+        error: err?.type === 'entity.parse.failed' ? 'Invalid JSON payload' : err?.message || 'Internal server error',
+      });
+      return;
+    }
+    next(err);
   });
 
   if (process.env.NODE_ENV !== 'production') {
@@ -3273,6 +3599,18 @@ async function allocateUniqueDesktopPath(dir: string, fileName: string): Promise
     for (const [sid, entry] of Array.from(activeDesktopExportStreams.entries())) {
       activeDesktopExportStreams.delete(sid);
       await entry.fh.close().catch(() => {});
+    }
+    for (const [jid, job] of Array.from(exportJobs.entries())) {
+      exportJobs.delete(jid);
+      job.aborted = true;
+      if (job.activeProc && !job.activeProc.killed) {
+        try {
+          job.activeProc.kill('SIGKILL');
+        } catch {
+          // Ignore kill error
+        }
+      }
+      await cleanupFiles(job.allTempFiles);
     }
   };
   process.once('SIGINT', () => {

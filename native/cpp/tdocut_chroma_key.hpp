@@ -224,7 +224,33 @@ inline bool apply_chroma_key_rgba(
     }
 
     if (cfg.feather_edges) {
+        std::vector<std::uint8_t> old_alpha;
+        if (cfg.premultiply_alpha) {
+            old_alpha.resize(pixel_count);
+            for (std::size_t i = 0; i < pixel_count; ++i) {
+                old_alpha[i] = rgba[i * 4 + 3];
+            }
+        }
         feather_matte_alpha_rgba(rgba, width, height, 0.45);
+        if (cfg.premultiply_alpha) {
+            for (std::size_t i = 0; i < pixel_count; ++i) {
+                const std::uint8_t prev_a = old_alpha[i];
+                const std::uint8_t next_a = rgba[i * 4 + 3];
+                if (next_a == prev_a) continue;
+                const std::size_t off = i * 4;
+                if (prev_a == 0 || next_a == 0) {
+                    rgba[off + 0] = 0;
+                    rgba[off + 1] = 0;
+                    rgba[off + 2] = 0;
+                } else {
+                    const double ratio = static_cast<double>(next_a) / static_cast<double>(prev_a);
+                    for (std::size_t ch = 0; ch < 3; ++ch) {
+                        const double scaled = std::min(static_cast<double>(next_a), static_cast<double>(rgba[off + ch]) * ratio);
+                        rgba[off + ch] = static_cast<std::uint8_t>(std::clamp(std::lround(scaled), 0L, 255L));
+                    }
+                }
+            }
+        }
     }
     return true;
 }

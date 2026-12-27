@@ -131,7 +131,7 @@ export function getCutoutFrameSync(
   srcW: number,
   srcH: number
 ): HTMLCanvasElement | null {
-  if (srcW <= 0 || srcH <= 0) return null;
+  if (!(Number.isFinite(srcW) && srcW > 0 && Number.isFinite(srcH) && srcH > 0)) return null;
   const cacheKey = `${clipId}:${timeBucket}`;
   const cached = maskCanvasCache.get(cacheKey);
   if (cached) return cached;
@@ -139,17 +139,29 @@ export function getCutoutFrameSync(
   // Deduplicate concurrent async segmentation calls for the same clip & timeBucket
   if (!inFlightMaskKeys.has(cacheKey)) {
     inFlightMaskKeys.add(cacheKey);
+    // Snapshot frame synchronously so seeking/unloading the video before the model resolves doesn't cache the wrong frame
+    const frameSnap = document.createElement('canvas');
+    frameSnap.width = srcW;
+    frameSnap.height = srcH;
+    const frameSnapCtx = frameSnap.getContext('2d');
+    try {
+      frameSnapCtx?.drawImage(source, 0, 0, srcW, srcH);
+    } catch {
+      inFlightMaskKeys.delete(cacheKey);
+      return null;
+    }
+
     void getSegmenter()
       .then((segmenter) => {
         if (!segmenter) return;
+        let res: any = null;
+        let mask: any = null;
         try {
-          const res = segmenter.segment(source);
-          const mask = res?.confidenceMasks?.[0];
+          res = segmenter.segment(frameSnap);
+          mask = res?.confidenceMasks?.[0];
           if (!mask) return;
           const floatData = mask.getAsFloat32Array();
-          const masked = applyMaskToOffscreen(source, srcW, srcH, floatData, mask.width, mask.height);
-          mask.close?.();
-          res.close?.();
+          const masked = applyMaskToOffscreen(frameSnap, srcW, srcH, floatData, mask.width, mask.height);
           if (masked) {
             const snap = document.createElement('canvas');
             snap.width = srcW;
@@ -164,6 +176,17 @@ export function getCutoutFrameSync(
           }
         } catch {
           // Ignore transient frame errors
+        } finally {
+          try {
+            mask?.close?.();
+          } catch {
+            // Ignore close error
+          }
+          try {
+            res?.close?.();
+          } catch {
+            // Ignore close error
+          }
         }
       })
       .finally(() => {
@@ -186,24 +209,34 @@ export async function getCutoutFrameAsync(
   srcW: number,
   srcH: number
 ): Promise<HTMLCanvasElement | null> {
-  if (srcW <= 0 || srcH <= 0) return null;
+  if (!(Number.isFinite(srcW) && srcW > 0 && Number.isFinite(srcH) && srcH > 0)) return null;
   const segmenter = await getSegmenter();
   if (!segmenter) return null;
+  let res: any = null;
+  let mask: any = null;
   try {
     if (!exportInputCanvas) exportInputCanvas = document.createElement('canvas');
     exportInputCanvas.width = Math.min(640, srcW);
     exportInputCanvas.height = Math.max(2, Math.round((Math.min(640, srcW) / srcW) * srcH));
     exportInputCanvas.getContext('2d')?.drawImage(source, 0, 0, exportInputCanvas.width, exportInputCanvas.height);
 
-    const res = segmenter.segment(exportInputCanvas);
-    const mask = res?.confidenceMasks?.[0];
+    res = segmenter.segment(exportInputCanvas);
+    mask = res?.confidenceMasks?.[0];
     if (!mask) return null;
     const floatData = mask.getAsFloat32Array();
-    const masked = applyMaskToOffscreen(source, srcW, srcH, floatData, mask.width, mask.height);
-    mask.close?.();
-    res.close?.();
-    return masked;
+    return applyMaskToOffscreen(source, srcW, srcH, floatData, mask.width, mask.height);
   } catch {
     return null;
+  } finally {
+    try {
+      mask?.close?.();
+    } catch {
+      // Ignore close error
+    }
+    try {
+      res?.close?.();
+    } catch {
+      // Ignore close error
+    }
   }
 }

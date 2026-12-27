@@ -193,7 +193,13 @@ def validate_project_readiness(
             )
         seen_ids.add(clip_id)
 
-        if bool(_get_val(raw, "disabled", default=False)):
+        raw_disabled = _get_val(raw, "disabled", default=False)
+        is_disabled = (
+            raw_disabled.strip().lower() in ("1", "true", "yes", "on")
+            if isinstance(raw_disabled, str)
+            else bool(raw_disabled)
+        )
+        if is_disabled:
             continue
 
         raw_track = _get_val(raw, "trackIndex", "track_index", default=0)
@@ -669,6 +675,12 @@ def repair_same_track_overlaps(
 
     for track_idx, raw_start, _, copy_clip in indexed:
         start = max(0.0, raw_start)
+        if raw_start < 0.0:
+            adjusted += 1
+            if "startTime" in copy_clip or "start_time" not in copy_clip:
+                copy_clip["startTime"] = 0.0
+            if "start_time" in copy_clip:
+                copy_clip["start_time"] = 0.0
         dur = max(0.01, float(_get_val(copy_clip, "duration", "durationSec", default=0.1) or 0.1))
         if current_track != track_idx:
             current_track = track_idx
@@ -678,7 +690,7 @@ def repair_same_track_overlaps(
 
         min_start = cursor + safe_gap
         if start + 1e-6 < min_start:
-            start = round(min_start, 3)
+            start = math.ceil(min_start * 1000.0) / 1000.0
             adjusted += 1
             if "startTime" in copy_clip or "start_time" not in copy_clip:
                 copy_clip["startTime"] = start

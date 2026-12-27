@@ -75,7 +75,7 @@ public static class TimelineAuditReport
         TimelineAuditOptions? options = null)
     {
         var (doc, validation) = HybridProjectValidator.ValidateJson(projectJson);
-        if (doc is null)
+        if (doc is null || doc.Clips is null || doc.Clips.Any(c => c is null))
         {
             var findings = validation.Errors
                 .Select(err => new TimelineAuditFinding(
@@ -117,8 +117,8 @@ public static class TimelineAuditReport
     {
         ArgumentNullException.ThrowIfNull(doc);
         var opts = options ?? new TimelineAuditOptions();
-        var gapTol = Math.Max(0.0, opts.GapToleranceSec);
-        var overlapTol = Math.Max(0.0, opts.OverlapToleranceSec);
+        var gapTol = double.IsFinite(opts.GapToleranceSec) ? Math.Max(0.0, opts.GapToleranceSec) : 0.0;
+        var overlapTol = double.IsFinite(opts.OverlapToleranceSec) ? Math.Max(0.0, opts.OverlapToleranceSec) : 0.0;
 
         var findings = new List<TimelineAuditFinding>();
         var track0GapCount = 0;
@@ -127,9 +127,28 @@ public static class TimelineAuditReport
         var outOfRangeTrimCount = 0;
         var mutedPrimaryDialogCount = 0;
 
+        var safeClips = (doc.Clips ?? new List<TdoClipRecord>())
+            .Where(c => c is not null)
+            .ToList();
+
         // 1. Out-of-range trims & primary dialog checks per clip
-        foreach (var clip in doc.Clips.OrderBy(c => c.TrackIndex).ThenBy(c => c.StartTime).ThenBy(c => c.Id, StringComparer.Ordinal))
+        foreach (var clip in safeClips.OrderBy(c => c.TrackIndex).ThenBy(c => c.StartTime).ThenBy(c => c.Id, StringComparer.Ordinal))
         {
+            if (!double.IsFinite(clip.StartTime) || !double.IsFinite(clip.Duration))
+            {
+                outOfRangeTrimCount++;
+                findings.Add(new TimelineAuditFinding(
+                    Code: "NON_FINITE_TIMING",
+                    Severity: TimelineAuditSeverity.Error,
+                    TrackIndex: clip.TrackIndex,
+                    ClipId: clip.Id ?? string.Empty,
+                    StartTimeSec: null,
+                    EndTimeSec: null,
+                    Message: FormattableString.Invariant($"Clip '{clip.Id}' has non-finite startTime or duration.")
+                ));
+                continue;
+            }
+            var safeId = clip.Id ?? string.Empty;
             var clipEnd = clip.StartTime + Math.Max(0.0, clip.Duration);
 
             if (clip.StartTime < 0.0)
@@ -139,10 +158,10 @@ public static class TimelineAuditReport
                     Code: "OUT_OF_RANGE_START",
                     Severity: TimelineAuditSeverity.Error,
                     TrackIndex: clip.TrackIndex,
-                    ClipId: clip.Id,
+                    ClipId: safeId,
                     StartTimeSec: clip.StartTime,
                     EndTimeSec: clipEnd,
-                    Message: FormattableString.Invariant($"Clip '{clip.Id}' starts at negative timeline position {clip.StartTime:0.###}s.")
+                    Message: FormattableString.Invariant($"Clip '{safeId}' starts at negative timeline position {clip.StartTime:0.###}s.")
                 ));
             }
 
@@ -153,24 +172,24 @@ public static class TimelineAuditReport
                     Code: "OUT_OF_RANGE_DURATION",
                     Severity: TimelineAuditSeverity.Error,
                     TrackIndex: clip.TrackIndex,
-                    ClipId: clip.Id,
+                    ClipId: safeId,
                     StartTimeSec: clip.StartTime,
                     EndTimeSec: clipEnd,
-                    Message: FormattableString.Invariant($"Clip '{clip.Id}' has non-positive duration {clip.Duration:0.###}s.")
+                    Message: FormattableString.Invariant($"Clip '{safeId}' has non-positive duration {clip.Duration:0.###}s.")
                 ));
             }
 
-            if (clip.SourceIn < 0.0)
+            if (!double.IsFinite(clip.SourceIn) || clip.SourceIn < 0.0)
             {
                 outOfRangeTrimCount++;
                 findings.Add(new TimelineAuditFinding(
                     Code: "OUT_OF_RANGE_SOURCE_IN",
                     Severity: TimelineAuditSeverity.Error,
                     TrackIndex: clip.TrackIndex,
-                    ClipId: clip.Id,
+                    ClipId: safeId,
                     StartTimeSec: clip.StartTime,
                     EndTimeSec: clipEnd,
-                    Message: FormattableString.Invariant($"Clip '{clip.Id}' has negative sourceIn trim {clip.SourceIn:0.###}s.")
+                    Message: FormattableString.Invariant($"Clip '{safeId}' has invalid sourceIn trim {clip.SourceIn:0.###}s.")
                 ));
             }
 
@@ -181,14 +200,16 @@ public static class TimelineAuditReport
                     Code: "INVALID_CLIP_SPEED",
                     Severity: TimelineAuditSeverity.Error,
                     TrackIndex: clip.TrackIndex,
-                    ClipId: clip.Id,
+                    ClipId: safeId,
                     StartTimeSec: clip.StartTime,
                     EndTimeSec: clipEnd,
-                    Message: FormattableString.Invariant($"Clip '{clip.Id}' has invalid playback speed {clip.Speed:0.###}.")
+                    Message: FormattableString.Invariant($"Clip '{safeId}' has invalid playback speed {clip.Speed:0.###}.")
                 ));
             }
             else if (sourceMediaDurationsSec is not null &&
+                     double.IsFinite(clip.SourceIn) &&
                      TryResolveSourceDuration(clip, sourceMediaDurationsSec, out var sourceDuration) &&
+                     double.IsFinite(sourceDuration) &&
                      clip.Duration > 0.0)
             {
                 var sourceOut = clip.SourceIn + clip.Duration * clip.Speed;
@@ -199,11 +220,11 @@ public static class TimelineAuditReport
                         Code: "OUT_OF_RANGE_SOURCE_TRIM",
                         Severity: TimelineAuditSeverity.Error,
                         TrackIndex: clip.TrackIndex,
-                        ClipId: clip.Id,
+                        ClipId: safeId,
                         StartTimeSec: clip.StartTime,
                         EndTimeSec: clipEnd,
                         Message: FormattableString.Invariant(
-                            $"Clip '{clip.Id}' trim [{clip.SourceIn:0.###}s..{sourceOut:0.###}s] exceeds source media duration {sourceDuration:0.###}s.")
+                            $"Clip '{safeId}' trim [{clip.SourceIn:0.###}s..{sourceOut:0.###}s] exceeds source media duration {sourceDuration:0.###}s.")
                     ));
                 }
             }
@@ -217,10 +238,10 @@ public static class TimelineAuditReport
                         Code: "MUTED_PRIMARY_DIALOG",
                         Severity: TimelineAuditSeverity.Warning,
                         TrackIndex: 0,
-                        ClipId: clip.Id,
+                        ClipId: safeId,
                         StartTimeSec: clip.StartTime,
                         EndTimeSec: clipEnd,
-                        Message: $"Track 0 primary dialog clip '{clip.Id}' is muted (volume={clip.Volume}%)."
+                        Message: $"Track 0 primary dialog clip '{safeId}' is muted (volume={clip.Volume}%)."
                     ));
                 }
                 else if (clip.Volume < opts.LowDialogVolumeThreshold)
@@ -229,18 +250,18 @@ public static class TimelineAuditReport
                         Code: "LOW_PRIMARY_DIALOG_VOLUME",
                         Severity: TimelineAuditSeverity.Warning,
                         TrackIndex: 0,
-                        ClipId: clip.Id,
+                        ClipId: safeId,
                         StartTimeSec: clip.StartTime,
                         EndTimeSec: clipEnd,
-                        Message: $"Track 0 primary dialog clip '{clip.Id}' has very low volume ({clip.Volume}% < {opts.LowDialogVolumeThreshold}%)."
+                        Message: $"Track 0 primary dialog clip '{safeId}' has very low volume ({clip.Volume}% < {opts.LowDialogVolumeThreshold}%)."
                     ));
                 }
             }
         }
 
         // 2. Track 0 gaps & overlaps
-        var track0 = doc.Clips
-            .Where(c => c.TrackIndex == 0)
+        var track0 = safeClips
+            .Where(c => c.TrackIndex == 0 && double.IsFinite(c.StartTime) && double.IsFinite(c.Duration))
             .OrderBy(c => c.StartTime)
             .ThenBy(c => c.Id, StringComparer.Ordinal)
             .ToList();
@@ -298,37 +319,40 @@ public static class TimelineAuditReport
         // 3. Optional secondary track overlap checks
         if (opts.IncludeSecondaryTrackOverlaps)
         {
-            foreach (var group in doc.Clips.Where(c => c.TrackIndex > 0).GroupBy(c => c.TrackIndex).OrderBy(g => g.Key))
+            foreach (var group in safeClips.Where(c => c.TrackIndex > 0 && double.IsFinite(c.StartTime) && double.IsFinite(c.Duration)).GroupBy(c => c.TrackIndex).OrderBy(g => g.Key))
             {
                 var ordered = group
                     .OrderBy(c => c.StartTime)
                     .ThenBy(c => c.Id, StringComparer.Ordinal)
                     .ToList();
                 var trackCursor = 0.0;
-                foreach (var cur in ordered)
+                for (var idx = 0; idx < ordered.Count; idx++)
                 {
-                    if (cur.StartTime < trackCursor - overlapTol)
+                    var cur = ordered[idx];
+                    var curStart = Math.Max(0.0, cur.StartTime);
+                    if (idx > 0 && curStart < trackCursor - overlapTol)
                     {
-                        var overlap = trackCursor - cur.StartTime;
+                        var overlap = trackCursor - curStart;
                         findings.Add(new TimelineAuditFinding(
                             Code: "SECONDARY_TRACK_OVERLAP",
                             Severity: TimelineAuditSeverity.Warning,
                             TrackIndex: group.Key,
                             ClipId: cur.Id,
-                            StartTimeSec: Math.Round(cur.StartTime, 4),
+                            StartTimeSec: Math.Round(curStart, 4),
                             EndTimeSec: Math.Round(trackCursor, 4),
                             Message: FormattableString.Invariant(
                                 $"Track {group.Key} clip '{cur.Id}' overlaps preceding clip by {overlap:0.###}s.")
                         ));
                     }
-                    trackCursor = Math.Max(trackCursor, Math.Max(0.0, cur.StartTime) + Math.Max(0.0, cur.Duration));
+                    trackCursor = Math.Max(trackCursor, curStart + Math.Max(0.0, cur.Duration));
                 }
             }
         }
 
-        var totalDuration = doc.Clips.Count == 0
+        var finiteClips = safeClips.Where(c => double.IsFinite(c.StartTime) && double.IsFinite(c.Duration)).ToList();
+        var totalDuration = finiteClips.Count == 0
             ? 0.0
-            : Math.Round(doc.Clips.Max(c => Math.Max(0.0, c.StartTime) + Math.Max(0.0, c.Duration)), 4);
+            : Math.Round(finiteClips.Max(c => Math.Max(0.0, c.StartTime) + Math.Max(0.0, c.Duration)), 4);
 
         var errCount = findings.Count(f => f.Severity == TimelineAuditSeverity.Error);
         var warnCount = findings.Count(f => f.Severity == TimelineAuditSeverity.Warning);

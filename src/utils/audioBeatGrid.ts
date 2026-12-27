@@ -443,7 +443,18 @@ export function snapClipsToBeatGrid<T extends BeatSnapClip>(
       const origEnd = origStart + origDuration;
       const { beat, distance } = findNearestBeat(origEnd, grid);
       if (distance <= toleranceSec) {
-        const candidateDuration = beat - origStart;
+        let candidateDuration = beat - origStart;
+        if (preventOverlap) {
+          const nextOnSameTrack = indexed.find(
+            (other) =>
+              other.idx !== idx &&
+              (other.clip.trackIndex ?? 0) === track &&
+              other.clip.startTime > origStart + 1e-6
+          );
+          if (nextOnSameTrack) {
+            candidateDuration = Math.min(candidateDuration, nextOnSameTrack.clip.startTime - origStart);
+          }
+        }
         if (candidateDuration >= minDurationSec) {
           nextDuration = Math.round(candidateDuration * 10000) / 10000;
           snappedBeat = beat;

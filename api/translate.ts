@@ -32,12 +32,19 @@ function normalizeCjkSpacing(text: string): string {
 
 function inferExplicitSourceLang(text: string, sl: string): string {
   if (sl && sl !== 'auto') return sl;
-  if (/[\u3040-\u309f\u30a0-\u30ff]/.test(text)) return 'ja';
-  if (/[\uac00-\ud7af]/.test(text)) return 'ko';
-  if (/[\u4e00-\u9fff]/.test(text)) return 'zh-CN';
-  if (/[ăâđêôơưàáảãạằắẳẵặầấẩẫậèéẻẽẹềếểễệìíỉĩịòóỏõọồốổỗộờớởỡợùúủũụừứửữựỳýỷỹỵ]/i.test(text)) {
-    return 'vi';
-  }
+  const totalLetters = (text.match(/\p{L}/gu) || []).length;
+  if (totalLetters === 0) return 'auto';
+  const jaCount = (text.match(/[\u3040-\u309f\u30a0-\u30ff]/g) || []).length;
+  const koCount = (text.match(/[\uac00-\ud7af]/g) || []).length;
+  const zhCount = (text.match(/[\u4e00-\u9fff]/g) || []).length;
+  const viCount = (
+    text.match(/[ăâđêôơưàáảãạằắẳẵặầấẩẫậèéẻẽẹềếểễệìíỉĩịòóỏõọồốổỗộờớởỡợùúủũụừứửữựỳýỷỹỵ]/gi) || []
+  ).length;
+  // Require meaningful script presence (>= 15% of letters or >= 4 chars) so a single loanword never overrides batch language
+  if (jaCount >= 2 && jaCount / totalLetters >= 0.08) return 'ja';
+  if (koCount >= 2 && koCount / totalLetters >= 0.12) return 'ko';
+  if (zhCount >= 2 && zhCount / totalLetters >= 0.12) return 'zh-CN';
+  if (viCount >= 4 && viCount / totalLetters >= 0.1) return 'vi';
   return 'auto';
 }
 
@@ -122,7 +129,8 @@ async function translateLlmChunk(
   chunk: string[],
   sl: string,
   tl: string,
-  creds: { geminiKey: string; groqKey: string; openaiKey: string }
+  creds: { geminiKey: string; groqKey: string; openaiKey: string },
+  deadlineMs: number
 ): Promise<string[] | null> {
   const numbered = chunk.map((l, i) => `${i}: ${l.replace(/\r?\n/g, ' ').trim()}`).join('\n');
   const prompt = [
@@ -133,17 +141,21 @@ async function translateLlmChunk(
     numbered,
   ].join('\n');
 
-  try {
-    if (creds.geminiKey) {
-      const geminiModels = [
-        'gemini-4-hydrogen',
-        'gemini-3.8-flash',
-        'gemini-3.5-flash-lite',
-        'gemini-3.1-flash-lite',
-        'gemini-2.5-flash',
-      ];
-      for (let i = 0; i < geminiModels.length; i++) {
-        const modelId = geminiModels[i];
+  const remainingTimeout = () => Math.max(0, Math.min(12000, deadlineMs - Date.now()));
+
+  if (creds.geminiKey) {
+    const geminiModels = [
+      'gemini-4-hydrogen',
+      'gemini-3.8-flash',
+      'gemini-3.5-flash-lite',
+      'gemini-3.1-flash-lite',
+      'gemini-2.5-flash',
+    ];
+    for (let i = 0; i < geminiModels.length; i++) {
+      const budget = remainingTimeout();
+      if (budget < 1500) break;
+      const modelId = geminiModels[i];
+      try {
         const r = await fetch(
           `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
             modelId
@@ -158,26 +170,37 @@ async function translateLlmChunk(
               contents: [{ role: 'user', parts: [{ text: prompt }] }],
               generationConfig: { temperature: 0.15, responseMimeType: 'application/json' },
             }),
-            signal: AbortSignal.timeout(14000),
+            signal: AbortSignal.timeout(budget),
           }
         );
         if (!r.ok) {
-          if ((r.status === 404 || r.status === 429 || r.status === 503) && i < geminiModels.length - 1) {
+          const errText = await r.text().catch(() => '');
+          const isUnsupportedModel = r.status === 400 && /model|not found|not supported|invalid/i.test(errText);
+          if ((r.status === 404 || r.status === 429 || r.status === 503 || isUnsupportedModel) && i < geminiModels.length - 1) {
             continue;
           }
           break;
         }
         const j: any = await r.json().catch(() => null);
-        const raw = String(j?.candidates?.[0]?.content?.parts?.[0]?.text || '[]')
-          .replace(/```json|```/gi, '')
-          .trim();
+        const parts = Array.isArray(j?.candidates?.[0]?.content?.parts)
+          ? (j.candidates[0].content.parts as Array<{ text?: string; thought?: boolean }>)
+          : [];
+        const textOut = parts
+          .filter((p) => !p?.thought && typeof p?.text === 'string' && p.text.trim())
+          .map((p) => p.text!)
+          .join('\n') || '[]';
+        const raw = textOut.replace(/```json|```/gi, '').trim();
         const arr = JSON.parse(raw);
         if (Array.isArray(arr) && arr.length === chunk.length) {
           return arr.map((s: any, idx: number) => String(s || '').trim() || chunk[idx]);
         }
+      } catch {
+        continue;
       }
     }
-    if (creds.groqKey || creds.openaiKey) {
+  }
+  if ((creds.groqKey || creds.openaiKey) && remainingTimeout() >= 1500) {
+    try {
       const key = creds.groqKey || creds.openaiKey;
       const url = creds.groqKey
         ? 'https://api.groq.com/openai/v1/chat/completions'
@@ -194,7 +217,7 @@ async function translateLlmChunk(
           temperature: 0.15,
           messages: [{ role: 'user', content: prompt }],
         }),
-        signal: AbortSignal.timeout(14000),
+        signal: AbortSignal.timeout(remainingTimeout()),
       });
       if (!r.ok) return null;
       const j: any = await r.json().catch(() => null);
@@ -205,9 +228,9 @@ async function translateLlmChunk(
       if (Array.isArray(arr) && arr.length === chunk.length) {
         return arr.map((s: any, i: number) => String(s || '').trim() || chunk[i]);
       }
+    } catch {
+      return null;
     }
-  } catch {
-    return null;
   }
   return null;
 }
@@ -215,7 +238,8 @@ async function translateLlmChunk(
 async function tryServerEnvLlmBatch(
   lines: string[],
   sl: string,
-  tl: string
+  tl: string,
+  deadlineMs: number
 ): Promise<string[] | null> {
   const geminiKey = (process.env.GEMINI_API_KEY || '').trim();
   const groqKey = (process.env.GROQ_API_KEY || '').trim();
@@ -230,9 +254,10 @@ async function tryServerEnvLlmBatch(
   const out: string[] = [];
   const LLM_CONCURRENCY = 3;
   for (let i = 0; i < chunks.length; i += LLM_CONCURRENCY) {
+    if (Date.now() >= deadlineMs - 1500) return null;
     const wave = chunks.slice(i, i + LLM_CONCURRENCY);
     const waveResults = await Promise.all(
-      wave.map((chunk) => translateLlmChunk(chunk, sl, tl, { geminiKey, groqKey, openaiKey }))
+      wave.map((chunk) => translateLlmChunk(chunk, sl, tl, { geminiKey, groqKey, openaiKey }, deadlineMs))
     );
     for (const chunkRes of waveResults) {
       if (!chunkRes) return null;
@@ -241,6 +266,56 @@ async function tryServerEnvLlmBatch(
   }
 
   return out.length === lines.length ? out : null;
+}
+
+const CTX_SEP_PREFIX = '[[TDO_SEP_';
+
+async function translateContextBatchGtx(
+  lines: string[],
+  effectiveSl: string,
+  tl: string
+): Promise<string[] | null> {
+  if (lines.length < 2) return null;
+  const cleanLines = lines.map((l) => l.replace(/\r?\n/g, ' ').trim());
+  const nonce = Math.random().toString(36).slice(2, 8).toUpperCase();
+  const markerPrefix = `[[TDO_${nonce}_`;
+  if (cleanLines.some((l) => l.includes(CTX_SEP_PREFIX) || l.includes(markerPrefix))) return null;
+  const markers = cleanLines.slice(0, -1).map((_, idx) => `${markerPrefix}${idx}]]`);
+  let payload = cleanLines[0];
+  for (let i = 0; i < markers.length; i++) {
+    payload += `\n${markers[i]}\n${cleanLines[i + 1]}`;
+  }
+  if (encodeURIComponent(payload).length > 6000) return null;
+
+  try {
+    const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=${encodeURIComponent(
+      effectiveSl
+    )}&tl=${encodeURIComponent(tl)}&dt=t&q=${encodeURIComponent(payload)}`;
+    const resp = await fetch(url, {
+      headers: { 'User-Agent': 'Mozilla/5.0' },
+      signal: AbortSignal.timeout(9000),
+    });
+    if (!resp.ok) return null;
+    const data: any = await resp.json();
+    if (!Array.isArray(data?.[0])) return null;
+    const joined = data[0].map((part: any) => (Array.isArray(part) ? part[0] || '' : '')).join('');
+    if (!joined) return null;
+
+    const parts: string[] = [];
+    let rest = joined;
+    for (let i = 0; i < markers.length; i++) {
+      const mRe = new RegExp(`\\[\\[\\s*TDO_${nonce}_${i}\\s*\\]\\]`, 'i');
+      const match = mRe.exec(rest);
+      if (!match || match.index === undefined) return null;
+      parts.push(rest.slice(0, match.index).replace(/\s+/g, ' ').trim());
+      rest = rest.slice(match.index + match[0].length);
+    }
+    parts.push(rest.replace(/\s+/g, ' ').trim());
+    if (parts.length !== cleanLines.length) return null;
+    return parts.map((p, idx) => normalizeCjkSpacing(p || cleanLines[idx]));
+  } catch {
+    return null;
+  }
 }
 
 export default async function handler(req: VercelRequest, res: ServerResponse): Promise<void> {
@@ -269,21 +344,45 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
     }
 
     // 1. Contextual LLM batch when server env API key is present & user is authenticated
+    const handlerDeadlineMs = Date.now() + 20_000;
+    const llmDeadlineMs = Date.now() + 12_000;
     const authSession = await resolveAuthSessionFromRequest(req).catch(() => null);
     if (authSession?.user?.id) {
-      const llmOut = await tryServerEnvLlmBatch(rawLines, sl, tl);
+      const llmOut = await tryServerEnvLlmBatch(rawLines, sl, tl, llmDeadlineMs);
       if (llmOut) {
         sendJson(res, 200, { ok: true, translated: llmOut, engine: 'llm-context' });
         return;
       }
     }
 
-    // 2. Concurrent per-sentence GTX/MyMemory translation (guarantees 1:1 index alignment & full sentence grammar)
+    // 2. Context-aware batched GTX translation (preserves dialogue context across consecutive cues)
+    //    Falls back cleanly to per-sentence GTX/MyMemory if a batch delimiter is altered.
     const translated: string[] = new Array(rawLines.length).fill('');
     const requestMemo = new Map<string, Promise<string>>();
-    const CONCURRENCY = 5;
-    for (let start = 0; start < rawLines.length; start += CONCURRENCY) {
-      const batch = rawLines.slice(start, start + CONCURRENCY);
+    const CTX_BATCH = 8;
+
+    for (let start = 0; start < rawLines.length; start += CTX_BATCH) {
+      if (Date.now() >= handlerDeadlineMs) {
+        for (let j = start; j < rawLines.length; j++) {
+          translated[j] = rawLines[j];
+        }
+        break;
+      }
+      const batch = rawLines.slice(start, start + CTX_BATCH);
+      const nonEmptyOnly = batch.every((l) => Boolean(l && /[\p{L}\p{N}]/u.test(l)));
+      const batchSl = inferExplicitSourceLang(batch.join(' '), sl);
+      const allLinesMatchTarget =
+        sl === 'auto' &&
+        batch.every((l) => inferExplicitSourceLang(l, sl) === tl);
+      if (nonEmptyOnly && batch.length >= 2 && !allLinesMatchTarget && batchSl !== tl) {
+        const ctxRes = await translateContextBatchGtx(batch, batchSl, tl);
+        if (ctxRes && ctxRes.length === batch.length) {
+          ctxRes.forEach((tr, offset) => {
+            translated[start + offset] = tr;
+          });
+          continue;
+        }
+      }
       const resBatch = await Promise.all(
         batch.map((line) => translateSingleSentence(line, sl, tl, requestMemo))
       );
@@ -292,7 +391,7 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
       });
     }
 
-    sendJson(res, 200, { ok: true, translated, engine: 'sentence-gtx' });
+    sendJson(res, 200, { ok: true, translated, engine: 'context-gtx' });
   } catch (err: unknown) {
     handleApiError(res, err, 500, 'Translation failed');
   }

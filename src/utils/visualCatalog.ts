@@ -15,6 +15,7 @@ export interface VisualEffectCatalogEntry {
   id: VisualEffectType | string;
   uid: string;
   label: string;
+  labelEn?: string;
   cat: 'all' | 'gpu' | 'camera' | 'blur' | 'glitch' | 'retro' | 'glow';
   badge: string;
   cssFilter?: string;
@@ -31,7 +32,14 @@ const RAW_EFFECTS: Array<Omit<VisualEffectCatalogEntry, 'uid'>> = [
   { id: 'none', label: 'Không hiệu ứng (Gốc)', cat: 'all', badge: 'Gốc', runtimeFamily: 'none' },
 
   // 0. GPU shader effects (drawn by glVisualEffects.ts)
-  ...GL_EFFECTS.map(({ id, label, badge }) => ({ id, label, badge, cat: 'gpu' as const, runtimeFamily: 'none' })),
+  ...GL_EFFECTS.map(({ id, label, labelEn, badge }) => ({
+    id,
+    label,
+    ...(labelEn ? { labelEn } : {}),
+    badge,
+    cat: 'gpu' as const,
+    runtimeFamily: 'none',
+  })),
 
   // 1. Camera, Zoom & Split Motion (28 items)
   { id: 'zoom_pulse', label: 'Zoom Nhịp Beat', cat: 'camera', badge: 'Zoom', transform: 'scale(1.22)', runtimeFamily: 'zoom_pulse' },

@@ -1316,7 +1316,8 @@ async function renderOverlayClipToSpriteData(
   itemClip: TimelineClip,
   w: number,
   h: number,
-  bakeOpacity: boolean = true
+  bakeOpacity: boolean = true,
+  autoOffsetIdx: number = 0
 ): Promise<RenderedOverlaySprite | null> {
   if (typeof document === 'undefined') return null;
 
@@ -1324,10 +1325,19 @@ async function renderOverlayClipToSpriteData(
   const isStickerOnly = Boolean(itemClip.stickerEmoji && !itemClip.subtitleText);
   const itemPosX = itemClip.posX ?? 0;
   const itemPosY = itemClip.posY ?? 0;
-  const tx = w / 2 + (itemPosX / 1920) * w;
+  const autoOffsetX =
+    isStickerOnly && itemPosX === 0 && itemPosY === 0 && autoOffsetIdx > 0
+      ? (autoOffsetIdx % 2 === 1 ? 1 : -1) * Math.ceil(autoOffsetIdx / 2) * 95 * dpiScale
+      : 0;
+  const autoOffsetY =
+    isStickerOnly && itemPosX === 0 && itemPosY === 0 && autoOffsetIdx > 0
+      ? Math.floor(autoOffsetIdx / 3) * 75 * dpiScale
+      : 0;
+  const tx = w / 2 + (itemPosX / 1920) * w + autoOffsetX;
   const ty =
     (isStickerOnly ? h * 0.42 : h - Math.max(26, h * 0.1)) +
-    (itemPosY / 1080) * h;
+    (itemPosY / 1080) * h +
+    autoOffsetY;
 
   const rawScalePct = itemClip.scale ?? 100;
   const scaleXFactor =
@@ -1429,14 +1439,28 @@ async function renderOverlayClipToSpriteData(
       const pillH = subTextToDraw ? mainFontPx * 2.15 : mainFontPx * 1.65;
       baseLocalW = pillW * 1.35;
       baseLocalH = pillH * 1.45;
+    } else if ((itemClip.stickerText || '').trim()) {
+      const customEmojiText = (itemClip.stickerText || '').trim();
+      const capFontPx = Math.max(14, Math.round(emojiSize * 0.34));
+      if (mCtx) {
+        mCtx.font = formatCanvasFontDeclaration({
+          fontFamily: itemClip.fontFamily,
+          fontSizePx: capFontPx,
+          weightOverride: '800',
+        });
+      }
+      const capW = (mCtx ? mCtx.measureText(customEmojiText).width : customEmojiText.length * capFontPx * 0.62) + capFontPx * 1.25;
+      const capH = capFontPx * 1.5;
+      baseLocalW = Math.max(baseLocalW, capW * 1.15);
+      baseLocalH = Math.max(baseLocalH, emojiSize * 1.5 + capH + capFontPx * 0.8);
     }
 
     const diagPad = rotDeg ? Math.max(baseLocalW, baseLocalH) * 1.25 : 0;
     const rawFrameW = Math.max(baseLocalW, diagPad) * absScaleX + 36 * dpiScale;
     const rawFrameH = Math.max(baseLocalH, diagPad) * absScaleY + 36 * dpiScale;
-    // Cap per-frame width to 640px so 16-frame sprite strip (<= 10240px) never exceeds browser 16384px canvas limit
-    const maxSafeFrameW = Math.min(w, 640);
-    const maxSafeFrameH = Math.min(h, 640);
+    // frameCount === 1 (static sticker), so cap safely at 1280px instead of 640px to prevent clipping large 1080p/4K stickers
+    const maxSafeFrameW = Math.min(w, 1280);
+    const maxSafeFrameH = Math.min(h, 1280);
     const frameWidth = Math.min(maxSafeFrameW, Math.max(48, Math.ceil(rawFrameW / 2) * 2));
     const frameHeight = Math.min(maxSafeFrameH, Math.max(48, Math.ceil(rawFrameH / 2) * 2));
     const boxX = Math.max(0, Math.min(w - frameWidth, Math.round(tx - frameWidth / 2)));
@@ -1476,6 +1500,10 @@ async function renderOverlayClipToSpriteData(
           ctx.fillStyle = '#DA251D';
           ctx.beginPath();
           ctx.roundRect(-flagW / 2, -flagH / 2, flagW, flagH, 8 * dpiScale);
+          ctx.fill();
+          ctx.fillStyle = '#FFCD00';
+          ctx.beginPath();
+          ctx.arc(0, 0, Math.min(flagW, flagH) * 0.22, 0, Math.PI * 2);
           ctx.fill();
         }
         ctx.shadowBlur = 0;
@@ -1564,6 +1592,36 @@ async function renderOverlayClipToSpriteData(
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
         ctx.fillText(itemClip.stickerEmoji, 0, 0);
+      }
+
+      if (!flagIso && !badgeDef) {
+        const customEmojiText = (itemClip.stickerText || '').trim();
+        if (customEmojiText) {
+          ctx.shadowBlur = 0;
+          const capFontPx = Math.max(14, Math.round(emojiSize * 0.34));
+          ctx.font = formatCanvasFontDeclaration({
+            fontFamily: itemClip.fontFamily,
+            fontSizePx: capFontPx,
+            weightOverride: '800',
+          });
+          const capW = ctx.measureText(customEmojiText).width + capFontPx * 1.25;
+          const capH = capFontPx * 1.5;
+          const capY = emojiSize * 0.64;
+          ctx.fillStyle =
+            itemClip.textBgColor && itemClip.textBgColor !== 'transparent'
+              ? itemClip.textBgColor
+              : 'rgba(15, 23, 42, 0.9)';
+          ctx.beginPath();
+          ctx.roundRect(-capW / 2, capY - capH / 2, capW, capH, 7 * dpiScale);
+          ctx.fill();
+          ctx.strokeStyle = itemClip.textStrokeColor || '#00CAE0';
+          ctx.lineWidth = Math.max(1.5, 2 * dpiScale);
+          ctx.stroke();
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillStyle = itemClip.textColor || '#FFFFFF';
+          ctx.fillText(customEmojiText, 0, capY);
+        }
       }
 
       ctx.restore();
@@ -3396,12 +3454,31 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
             frameCount: number;
           }> = [];
 
+          const computeConcurrentStickerOffsetIdx = (list: TimelineClip[], target: TimelineClip): number => {
+            if (!target.stickerEmoji || target.subtitleText) return 0;
+            if ((target.posX ?? 0) !== 0 || (target.posY ?? 0) !== 0) return 0;
+            const tStart = target.startTime;
+            const tEnd = target.startTime + target.duration;
+            let count = 0;
+            for (const other of list) {
+              if (other.id === target.id) break;
+              if (!other.stickerEmoji || other.subtitleText) continue;
+              if ((other.posX ?? 0) !== 0 || (other.posY ?? 0) !== 0) continue;
+              const oStart = other.startTime;
+              const oEnd = other.startTime + other.duration;
+              if (oStart < tEnd && oEnd > tStart) count++;
+            }
+            return count;
+          };
           for (const ovClip of overlayClips) {
             if (abortExportRef.current) break;
+            const autoIdx = computeConcurrentStickerOffsetIdx(overlayClips, ovClip);
             const spriteData = await renderOverlayClipToSpriteData(
               ovClip,
               targetExportW,
-              targetExportH
+              targetExportH,
+              true,
+              autoIdx
             );
             if (spriteData) {
               overlaysMeta.push({
@@ -3922,7 +3999,7 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
         await ensureGlTransitionsLoaded();
       }
       const overlayClips = clips.filter(
-        (c) => !c.disabled && (Boolean(c.subtitleText) || Boolean(c.stickerEmoji))
+        (c) => !c.disabled && !trackHidden[c.trackIndex] && (Boolean(c.subtitleText) || Boolean(c.stickerEmoji))
       );
       await ensureStudioFontsLoaded(
         overlayClips.map((c) => c.fontFamily || '').filter(Boolean)
@@ -3939,13 +4016,29 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
         frameCount: number;
       }> = [];
 
+      const computeBrowserStickerOffsetIdx = (list: TimelineClip[], target: TimelineClip): number => {
+        if (!target.stickerEmoji || target.subtitleText) return 0;
+        if ((target.posX ?? 0) !== 0 || (target.posY ?? 0) !== 0) return 0;
+        const tStart = target.startTime;
+        const tEnd = target.startTime + target.duration;
+        let count = 0;
+        for (const other of list) {
+          if (other.id === target.id) break;
+          if (!other.stickerEmoji || other.subtitleText) continue;
+          if ((other.posX ?? 0) !== 0 || (other.posY ?? 0) !== 0) continue;
+          if (other.startTime < tEnd && other.startTime + other.duration > tStart) count++;
+        }
+        return count;
+      };
       for (const ovClip of overlayClips) {
         if (abortExportRef.current) break;
+        const autoIdx = computeBrowserStickerOffsetIdx(overlayClips, ovClip);
         const sprite = await renderOverlayClipToSpriteData(
           ovClip,
           renderExportW,
           renderExportH,
-          false
+          false,
+          autoIdx
         );
         if (sprite) {
           const img = await new Promise<HTMLImageElement | null>((resolve) => {
@@ -4073,7 +4166,29 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
               ? img
               : null;
 
-          if (isTransActive && drawable && glExpShader) {
+          const hasUnsupportedGlTransGeom = (c: TimelineClip | null | undefined): boolean => {
+            if (!c) return false;
+            if ((c.cropLeft || 0) > 0 || (c.cropTop || 0) > 0 || (c.cropRight || 0) > 0 || (c.cropBottom || 0) > 0) {
+              return true;
+            }
+            if (c.maskType && c.maskType !== 'none') return true;
+            if (c.uniformScale === false) {
+              const baseS = c.scale ?? 100;
+              if (Math.abs((c.scaleX ?? baseS) - (c.scaleY ?? baseS)) > 0.01) return true;
+            }
+            return false;
+          };
+          const glExpGeomCompatible =
+            !hasUnsupportedGlTransGeom(activeClip) && !hasUnsupportedGlTransGeom(prevClip);
+
+          if (isTransActive && drawable && glExpShader && glExpGeomCompatible) {
+            const glTransInterp = interpolateClipAtPlayhead(activeClip, timelineSec);
+            const prevGlInterp = prevClip
+              ? interpolateClipAtPlayhead(
+                  prevClip,
+                  Math.max(prevClip.startTime, prevClip.startTime + prevClip.duration - 0.001)
+                )
+              : null;
             const combinedExpFilter = buildClipCanvasFilterString(
               activeClip,
               globalAdjustments,
@@ -4088,10 +4203,11 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
               prevVf && prevEntry?.mp4Decoder?.rotationDeg ? prevEntry.mp4Decoder.rotationDeg : 0;
             const activeExtraRot =
               vf && entry?.mp4Decoder?.rotationDeg ? entry.mp4Decoder.rotationDeg : 0;
-            const fromRot =
-              prevClip ? (prevClip.rotation || 0) + (prevClip.cropRotateDeg || 0) + prevExtraRot : 0;
+            const fromRot = prevClip
+              ? (prevGlInterp?.rotation ?? prevClip.rotation ?? 0) + (prevClip.cropRotateDeg || 0) + prevExtraRot
+              : 0;
             const toRot =
-              (activeClip.rotation || 0) + (activeClip.cropRotateDeg || 0) + activeExtraRot;
+              (glTransInterp.rotation ?? activeClip.rotation ?? 0) + (activeClip.cropRotateDeg || 0) + activeExtraRot;
             usedGlExportTrans = renderGlTransitionTo2dCanvas(
               expCtx,
               glExpShader,
@@ -4107,6 +4223,22 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
                 directionDeg: activeClip.transitionDirectionDeg,
                 fromRotationDeg: fromRot,
                 toRotationDeg: toRot,
+                ...(prevClip
+                  ? {
+                      fromScale: (prevGlInterp?.scale ?? prevClip.scale ?? 100) / 100,
+                      fromPosX: prevGlInterp?.posX ?? prevClip.posX ?? 0,
+                      fromPosY: prevGlInterp?.posY ?? prevClip.posY ?? 0,
+                      fromFlipH: Boolean(prevClip.flipH),
+                      fromFlipV: Boolean(prevClip.flipV),
+                      fromOpacity: (prevGlInterp?.opacity ?? prevClip.opacity ?? 100) / 100,
+                    }
+                  : {}),
+                toScale: (glTransInterp.scale ?? activeClip.scale ?? 100) / 100,
+                toPosX: glTransInterp.posX ?? activeClip.posX ?? 0,
+                toPosY: glTransInterp.posY ?? activeClip.posY ?? 0,
+                toFlipH: Boolean(activeClip.flipH),
+                toFlipV: Boolean(activeClip.flipV),
+                toOpacity: (glTransInterp.opacity ?? activeClip.opacity ?? 100) / 100,
               }
             );
           }
@@ -4926,7 +5058,8 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
         renderedOverlays.length = 0;
         for (const ovClip of overlayClips) {
           if (abortExportRef.current) break;
-          const sprite = await renderOverlayClipToSpriteData(ovClip, activeEncodeW, activeEncodeH, false);
+          const autoIdx = computeBrowserStickerOffsetIdx(overlayClips, ovClip);
+          const sprite = await renderOverlayClipToSpriteData(ovClip, activeEncodeW, activeEncodeH, false, autoIdx);
           if (sprite) {
             const img = await new Promise<HTMLImageElement | null>((resolve) => {
               const i = new Image();

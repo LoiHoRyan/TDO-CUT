@@ -623,7 +623,7 @@ test('api/ai-proxy redirects gemini-4-argon -> gemini-4-carbon and supports full
     globalThis.fetch = (async (input: RequestInfo | URL) => {
       const url = String(input);
       fastProxyUrls.push(url);
-      if (url.includes('/v1beta/models?key=')) {
+      if (url.endsWith('/v1beta/models')) {
         return new Response(
           JSON.stringify({
             models: [

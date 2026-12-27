@@ -5,6 +5,7 @@
 
 import React, { useState, useMemo, useRef, useEffect, useCallback } from 'react';
 import { warmUpBackgroundSegmenter } from '../utils/backgroundCutout';
+import { supportsCustomGlTransitionParams } from '../utils/glCustomTransitions';
 import {
   createDefaultVfx3dConfig,
   filterVfx3dCatalog,
@@ -1183,6 +1184,8 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
   const reorderClipsRef = useRef<TimelineClip[]>([]);
   const longPressTimerRef = useRef<NodeJS.Timeout | null>(null);
   const longPressStartPos = useRef<{ x: number; y: number } | null>(null);
+  const reorderWindowCleanupRef = useRef<(() => void) | null>(null);
+  const preReorderMouseUpCleanupRef = useRef<(() => void) | null>(null);
   const reorderGrabOffsetXRef = useRef<number>(24);
   const reorderSlotStartXRef = useRef<number>(0);
   const reorderRafIdRef = useRef<number | null>(null);
@@ -1196,7 +1199,17 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
     reorderGrabOffsetXRef.current = Math.max(8, Math.min(40, rawGrab));
 
     if (longPressTimerRef.current) clearTimeout(longPressTimerRef.current);
+    preReorderMouseUpCleanupRef.current?.();
+    const onPreTimerMouseUp = () => {
+      cancelReorderTimer();
+    };
+    window.addEventListener('mouseup', onPreTimerMouseUp, { once: true });
+    preReorderMouseUpCleanupRef.current = () => {
+      window.removeEventListener('mouseup', onPreTimerMouseUp);
+      preReorderMouseUpCleanupRef.current = null;
+    };
     longPressTimerRef.current = setTimeout(() => {
+      preReorderMouseUpCleanupRef.current?.();
       triggerHapticFeedback(30);
       isReorderingRef.current = true;
       setIsReordering(true);
@@ -1234,18 +1247,23 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
         handleReorderMove(ev.clientX);
       };
       const onWindowEnd = () => {
-        window.removeEventListener('touchmove', onWindowTouchMove);
-        window.removeEventListener('touchend', onWindowEnd);
-        window.removeEventListener('touchcancel', onWindowEnd);
-        window.removeEventListener('pointermove', onWindowPointerMove);
-        window.removeEventListener('pointerup', onWindowEnd);
+        reorderWindowCleanupRef.current?.();
         handleReorderEnd();
       };
+      reorderWindowCleanupRef.current?.();
       window.addEventListener('touchmove', onWindowTouchMove, { passive: false });
       window.addEventListener('touchend', onWindowEnd);
       window.addEventListener('touchcancel', onWindowEnd);
       window.addEventListener('pointermove', onWindowPointerMove);
       window.addEventListener('pointerup', onWindowEnd);
+      reorderWindowCleanupRef.current = () => {
+        window.removeEventListener('touchmove', onWindowTouchMove);
+        window.removeEventListener('touchend', onWindowEnd);
+        window.removeEventListener('touchcancel', onWindowEnd);
+        window.removeEventListener('pointermove', onWindowPointerMove);
+        window.removeEventListener('pointerup', onWindowEnd);
+        reorderWindowCleanupRef.current = null;
+      };
     }, 1000);
   };
 
@@ -1260,6 +1278,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
   };
 
   const cancelReorderTimer = () => {
+    preReorderMouseUpCleanupRef.current?.();
     if (longPressTimerRef.current) {
       clearTimeout(longPressTimerRef.current);
       longPressTimerRef.current = null;
@@ -1362,6 +1381,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
   useEffect(() => {
     return () => {
       cancelReorderTimer();
+      reorderWindowCleanupRef.current?.();
       stopEdgeAutoScroll();
       if (reorderRafIdRef.current !== null) {
         cancelAnimationFrame(reorderRafIdRef.current);
@@ -3020,8 +3040,14 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                     return (
                       <div
                         key={clip.id}
-                        onTouchStart={() => setReorderDraggingClipId(clip.id)}
-                        onMouseDown={() => setReorderDraggingClipId(clip.id)}
+                        onTouchStart={() => {
+                          reorderDraggingClipIdRef.current = clip.id;
+                          setReorderDraggingClipId(clip.id);
+                        }}
+                        onMouseDown={() => {
+                          reorderDraggingClipIdRef.current = clip.id;
+                          setReorderDraggingClipId(clip.id);
+                        }}
                         style={{
                           backgroundImage: clip.thumbnailUrl ? `url(${clip.thumbnailUrl})` : undefined,
                           backgroundSize: 'cover',
@@ -3382,6 +3408,10 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                         onMouseDown={(e) => handleAudioDragMouseDown(clip, e)}
                         onClick={(e) => {
                           e.stopPropagation();
+                          if (suppressTextClickRef.current) {
+                            suppressTextClickRef.current = false;
+                            return;
+                          }
                           onSelectClip(clip.id);
                         }}
                         data-clip-item="true"
@@ -3621,6 +3651,10 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                       onMouseDown={(e) => handleTextDragMouseDown(clip, e)}
                       onClick={(e) => {
                         e.stopPropagation();
+                        if (suppressTextClickRef.current) {
+                          suppressTextClickRef.current = false;
+                          return;
+                        }
                         onSelectClip(clip.id);
                       }}
                       className={`absolute h-7 rounded-[3px] border flex items-center gap-1 text-[9px] font-bold cursor-grab active:cursor-grabbing select-none touch-pan-x ${
@@ -4760,7 +4794,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
             <div className="flex items-center gap-2 overflow-x-auto no-scrollbar px-4 py-1.5 border-b border-inherit shrink-0">
               {(
                 [
-                  { id: 'featured', label: `⭐ Tinh túy (${FEATURED_TRANSITION_IDS.length})` },
+                  { id: 'featured', label: `⭐ Nổi bật (${FEATURED_TRANSITION_IDS.length})` },
                   { id: 'all', label: `Tất cả (${TRANSITION_CATALOG.length})` },
                   { id: 'basic', label: 'Cơ bản & Mờ dần' },
                   { id: 'camera', label: 'Máy ảnh & Zoom' },
@@ -4883,7 +4917,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                   {transitionDuration.toFixed(1)}s
                 </span>
               </div>
-              {transitionClip?.transitionType && transitionClip.transitionType !== 'none' && (
+              {supportsCustomGlTransitionParams(transitionClip?.transitionType) && (
                 <div className="grid grid-cols-2 gap-3">
                   <div className="flex items-center gap-2">
                     <span className="text-[10px] text-[#94A3B8] shrink-0">
@@ -5515,11 +5549,15 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
 
               {onGenerateAutoCaptions && (
                 <div className={`p-3 rounded-xl border space-y-2.5 ${drawerCardSurfaceCls}`}>
-                  <div className={`text-xs font-bold ${accentLabelCls}`}>Phụ đề tự động (Whisper AI)</div>
+                  <div className={`text-xs font-bold ${accentLabelCls}`}>
+                    {isEn ? 'Auto Captions (Whisper AI)' : 'Phụ đề tự động (Whisper AI)'}
+                  </div>
                   <div className="flex items-center justify-between gap-2 text-[11px] min-w-0">
-                    <span className="text-[#64748B] shrink-0">Ngôn ngữ video:</span>
+                    <span className="text-[#64748B] shrink-0">
+                      {isEn ? 'Video language:' : 'Ngôn ngữ video:'}
+                    </span>
                     <select
-                      aria-label="Ngôn ngữ nhận diện phụ đề"
+                      aria-label={isEn ? 'Caption recognition language' : 'Ngôn ngữ nhận diện phụ đề'}
                       value={captionLanguage}
                       onChange={(e) => onChangeCaptionLanguage?.(e.target.value)}
                       className={`min-w-0 max-w-[180px] flex-1 px-2 py-1 border rounded text-[11px] ${drawerInputSurfaceCls}`}
@@ -5537,14 +5575,18 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                         onChange={(e) => onToggleBilingualSubtitles(e.target.checked)}
                         className="accent-[#00CAE0]"
                       />
-                      <span>Phụ đề song ngữ (tách 2 Timeline)</span>
+                      <span>
+                        {isEn ? 'Bilingual captions (2 tracks)' : 'Phụ đề song ngữ (tách 2 Timeline)'}
+                      </span>
                     </label>
                   )}
                   {bilingualSubtitles && (
                     <div className="flex items-center justify-between gap-2 text-[11px] pl-4 min-w-0">
-                      <span className="text-[#64748B] shrink-0">Ngôn ngữ dịch:</span>
+                      <span className="text-[#64748B] shrink-0">
+                        {isEn ? 'Translate to:' : 'Ngôn ngữ dịch:'}
+                      </span>
                       <select
-                        aria-label="Ngôn ngữ dịch phụ đề song ngữ"
+                        aria-label={isEn ? 'Bilingual target language' : 'Ngôn ngữ dịch phụ đề song ngữ'}
                         value={bilingualTargetLang}
                         onChange={(e) => onChangeBilingualTargetLang?.(e.target.value)}
                         className={`min-w-0 max-w-[170px] flex-1 px-2 py-1 border rounded text-[11px] ${drawerInputSurfaceCls}`}
@@ -5563,7 +5605,9 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                         onChange={(e) => onToggleRemoveFillerWords(e.target.checked)}
                         className="accent-[#00CAE0]"
                       />
-                      <span>Lọc từ thừa (ờ, à, ừm...)</span>
+                      <span>
+                        {isEn ? 'Remove filler words (um, uh...)' : 'Lọc từ thừa (ờ, à, ừm...)'}
+                      </span>
                     </label>
                   )}
                   {onChangeCaptionEngineMode && (
@@ -5573,7 +5617,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                       <div className="grid grid-cols-4 gap-1 text-[9.5px]">
                         {(
                           [
-                            { id: 'auto', label: 'Tự động' },
+                            { id: 'auto', label: isEn ? 'Auto' : 'Tự động' },
                             { id: 'local', label: 'Whisper' },
                             { id: 'cloud', label: 'Cloud' },
                             { id: 'live', label: 'Live API' },
@@ -5604,7 +5648,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                           }}
                           className={`text-[10px] font-semibold hover:underline cursor-pointer ${accentLabelCls}`}
                         >
-                          Cài đặt API Key / Đổi Model Gemini →
+                          {isEn ? 'API Key & Gemini Model Settings →' : 'Cài đặt API Key / Đổi Model Gemini →'}
                         </button>
                       )}
                     </div>
@@ -5615,8 +5659,8 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                     <div className="flex items-center justify-between gap-2 text-[10px]">
                       <span className={`truncate ${isGeneratingCaptions ? accentLabelCls : 'text-[#64748B]'}`}>
                         {isGeneratingCaptions
-                          ? captionProgressText || 'Đang nhận diện giọng nói...'
-                          : 'Tách câu & khớp nhịp tự động · Sẵn sàng'}
+                          ? captionProgressText || (isEn ? 'Transcribing speech...' : 'Đang nhận diện giọng nói...')
+                          : isEn ? 'Smart clause split & sync · Ready' : 'Tự động tách câu & khớp nhịp'}
                       </span>
                       <span className={`font-mono tabular-nums shrink-0 ${accentLabelCls}`}>
                         {isGeneratingCaptions ? `${captionProgressPct}%` : '—'}
@@ -5641,7 +5685,9 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                       onClick={onGenerateAutoCaptions}
                       className="flex-1 py-2 px-3 rounded-lg bg-[#00CAE0] disabled:opacity-50 text-[#090D12] font-bold text-xs cursor-pointer tabular-nums"
                     >
-                      {isGeneratingCaptions ? `Đang nhận diện (${captionProgressPct}%)` : 'Tạo phụ đề tự động'}
+                      {isGeneratingCaptions
+                        ? isEn ? `Transcribing (${captionProgressPct}%)` : `Đang nhận diện (${captionProgressPct}%)`
+                        : isEn ? 'Generate Auto Captions' : 'Tạo phụ đề tự động'}
                     </button>
                     {isGeneratingCaptions && onStopAutoCaptions && (
                       <button
@@ -5649,7 +5695,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                         onClick={onStopAutoCaptions}
                         className="py-2 px-3 rounded-lg bg-rose-500 hover:bg-rose-600 text-white font-bold text-xs cursor-pointer shrink-0"
                       >
-                        Dừng
+                        {isEn ? 'Stop' : 'Dừng'}
                       </button>
                     )}
                     {onImportSrtFile && !isGeneratingCaptions && (
@@ -7006,6 +7052,34 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                   className="w-full accent-[#00CAE0] h-1.5"
                 />
               </div>
+              {currentClip.stickerEmoji && (
+                <div className="pt-2 border-t border-inherit space-y-2">
+                  <div>
+                    <span className="text-[11px] text-[#94A3B8] block mb-1">
+                      {isEn ? 'Sticker caption text' : 'Chữ gắn kèm nhãn dán'}
+                    </span>
+                    <input
+                      type="text"
+                      value={currentClip.stickerText ?? ''}
+                      onChange={(e) => onUpdateClipProp('stickerText', e.target.value, currentClip.id)}
+                      placeholder={isEn ? 'Optional label under sticker...' : 'Nhập chữ hiển thị dưới nhãn dán...'}
+                      className={`w-full p-2 rounded-lg border text-xs ${drawerInputSurfaceCls}`}
+                    />
+                  </div>
+                  <div>
+                    <span className="text-[11px] text-[#94A3B8] block mb-1">
+                      {isEn ? 'Badge subtitle text' : 'Dòng phụ (Huy hiệu CTA)'}
+                    </span>
+                    <input
+                      type="text"
+                      value={currentClip.stickerSubText ?? ''}
+                      onChange={(e) => onUpdateClipProp('stickerSubText', e.target.value, currentClip.id)}
+                      placeholder={isEn ? 'Optional badge sub-text...' : 'Dòng phụ ngắn cho huy hiệu...'}
+                      className={`w-full p-2 rounded-lg border text-xs ${drawerInputSurfaceCls}`}
+                    />
+                  </div>
+                </div>
+              )}
             </div>
           </div>
         </div>
@@ -7813,7 +7887,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
             </div>
             <div className="flex items-center gap-1.5 px-4 py-2 overflow-x-auto no-scrollbar border-b border-inherit shrink-0">
               {[
-                { id: 'featured', label: `⭐ Tinh túy (${FEATURED_VISUAL_EFFECT_IDS.length})` },
+                { id: 'featured', label: `⭐ Nổi bật (${FEATURED_VISUAL_EFFECT_IDS.length})` },
                 { id: 'all', label: `Tất cả (${VISUAL_EFFECT_CATALOG.length})` },
                 { id: 'gpu', label: 'GPU: Nghệ thuật' },
                 { id: 'vfx3d', label: 'VFX 3D (100)' },

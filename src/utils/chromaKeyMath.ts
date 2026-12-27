@@ -341,7 +341,12 @@ export function applyChromaKeyRgba(
   const smoothEdge1 = Math.min(1, similarity + smoothness);
   const halfMinSat = minSaturation * 0.5;
   const satDenom = Math.max(0.05, minSaturation);
-  const keyChannel: 'green' | 'blue' = keyHsl.h >= 195 && keyHsl.h <= 270 ? 'blue' : 'green';
+  const keyChannel: 'green' | 'blue' | null =
+    keyHsl.h >= 70 && keyHsl.h <= 170
+      ? 'green'
+      : keyHsl.h >= 195 && keyHsl.h <= 270
+      ? 'blue'
+      : null;
 
   for (let i = 0; i < len; i += 4) {
     const origA = out[i + 3];
@@ -406,7 +411,7 @@ export function applyChromaKeyRgba(
     out[i + 3] = clampByte((origA * alpha) / 255);
   }
 
-  if (options.suppressSpill ?? true) {
+  if (keyChannel && (options.suppressSpill ?? true)) {
     suppressGreenSpillRgba(out, {
       inPlace: true,
       keyChannel,

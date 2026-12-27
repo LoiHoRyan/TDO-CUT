@@ -110,8 +110,9 @@ export const NyPreviewThumb: React.FC<NyPreviewThumbProps> = ({ spec, className 
       setLutThumbSrc(hit);
       return;
     }
+    setLutThumbSrc(null);
     void getOrRenderLutThumbUrl(lutUrl).then((res) => {
-      if (active && res) setLutThumbSrc(res);
+      if (active) setLutThumbSrc(res);
     });
     return () => {
       active = false;
@@ -121,6 +122,7 @@ export const NyPreviewThumb: React.FC<NyPreviewThumbProps> = ({ spec, className 
   useEffect(() => {
     let active = true;
     if (glEffectId) {
+      setGlThumbSrc(null);
       void getGlEffectThumbUrl(glEffectId).then((res) => {
         if (active) setGlThumbSrc(res);
       });
@@ -137,8 +139,9 @@ export const NyPreviewThumb: React.FC<NyPreviewThumbProps> = ({ spec, className 
       setGlThumbSrc(hit);
       return;
     }
+    setGlThumbSrc(null);
     void getOrRenderGlTransitionThumbUrl(glShaderName, glPreview ?? 0.45).then((res) => {
-      if (active && res) setGlThumbSrc(res);
+      if (active) setGlThumbSrc(res);
     });
     return () => {
       active = false;

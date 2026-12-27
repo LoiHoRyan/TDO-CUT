@@ -3,7 +3,7 @@ import { getCutoutFrameSync } from '../utils/backgroundCutout';
 import { analyzeFrameColorScopes } from '../utils/colorScopes';
 import { toSafeMediaUrl } from '../utils/videoCompat';
 import { renderMotifToCanvas2D } from '../utils/motifRenderer';
-import { computeVfx3dCanvasLayout, renderVfx3dClipToCanvas2D } from '../utils/vfx3dEngine';
+import { computeVfx3dCanvasLayout, disposeVfx3dInstancesForSurface, renderVfx3dClipToCanvas2D } from '../utils/vfx3dEngine';
 import {
   formatCanvasFontDeclaration,
   needsCanvasFauxItalic,
@@ -882,6 +882,12 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
       }, 1500);
     }
   };
+
+  useEffect(() => {
+    return () => {
+      disposeVfx3dInstancesForSurface('preview');
+    };
+  }, []);
 
   // Hide the canvas scale/resize bounding box when no clip is selected
   useEffect(() => {
@@ -2132,19 +2138,41 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
       let usedGlShaderTransition = false;
 
       if (isDualClipTransActive) {
-        // Ensure at clipElapsed === 0 we show the peak transition effect (p = 0.18..1.0) so static preview at cut start clearly shows the transition
-        const p = Math.max(0.18, Math.min(1, (clipElapsed + 0.06) / Math.max(0.15, transDur)));
+        // Match ExportVideoModal transition progress formula for 1:1 Preview <-> Export parity
+        const p = Math.max(0.05, Math.min(1, clipElapsed / Math.max(0.15, transDur)));
         dualClipTransProgress = p;
-        if (glTransShader && incomingRawSource) {
+        const hasUnsupportedGlTransGeom = (c: TimelineClip | null | undefined): boolean => {
+          if (!c) return false;
+          if ((c.cropLeft || 0) > 0 || (c.cropTop || 0) > 0 || (c.cropRight || 0) > 0 || (c.cropBottom || 0) > 0) {
+            return true;
+          }
+          if (c.maskType && c.maskType !== 'none') return true;
+          if (c.uniformScale === false) {
+            const baseS = c.scale ?? 100;
+            if (Math.abs((c.scaleX ?? baseS) - (c.scaleY ?? baseS)) > 0.01) return true;
+          }
+          return false;
+        };
+        const glGeomCompatible =
+          !hasUnsupportedGlTransGeom(activeVideoClip) &&
+          (usedLiveOutgoingCanvas || !hasUnsupportedGlTransGeom(prevVideoClip));
+        if (glTransShader && incomingRawSource && glGeomCompatible) {
+          const prevGlInterp =
+            !usedLiveOutgoingCanvas && prevVideoClip
+              ? interpolateClipAtPlayhead(
+                  prevVideoClip,
+                  Math.max(prevVideoClip.startTime, prevVideoClip.startTime + prevVideoClip.duration - 0.001)
+                )
+              : null;
           const fromFilterCss =
             !usedLiveOutgoingCanvas && prevVideoClip
               ? buildClipCanvasFilterString(prevVideoClip, globalAdjustments, track3AdjustClip)
               : '';
           const fromRot =
             !usedLiveOutgoingCanvas && prevVideoClip
-              ? (prevVideoClip.rotation || 0) + (prevVideoClip.cropRotateDeg || 0)
+              ? (prevGlInterp?.rotation ?? prevVideoClip.rotation ?? 0) + (prevVideoClip.cropRotateDeg || 0)
               : 0;
-          const toRot = (activeVideoClip.rotation || 0) + (activeVideoClip.cropRotateDeg || 0);
+          const toRot = (interpolated.rotation ?? activeVideoClip.rotation ?? 0) + (activeVideoClip.cropRotateDeg || 0);
           usedGlShaderTransition = renderGlTransitionTo2dCanvas(
             ctx,
             glTransShader,
@@ -2160,6 +2188,22 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
               directionDeg: activeVideoClip.transitionDirectionDeg,
               fromRotationDeg: fromRot,
               toRotationDeg: toRot,
+              ...(!usedLiveOutgoingCanvas && prevVideoClip
+                ? {
+                    fromScale: (prevGlInterp?.scale ?? prevVideoClip.scale ?? 100) / 100,
+                    fromPosX: prevGlInterp?.posX ?? prevVideoClip.posX ?? 0,
+                    fromPosY: prevGlInterp?.posY ?? prevVideoClip.posY ?? 0,
+                    fromFlipH: Boolean(prevVideoClip.flipH),
+                    fromFlipV: Boolean(prevVideoClip.flipV),
+                    fromOpacity: (prevGlInterp?.opacity ?? prevVideoClip.opacity ?? 100) / 100,
+                  }
+                : {}),
+              toScale: (interpolated.scale ?? activeVideoClip.scale ?? 100) / 100,
+              toPosX: interpolated.posX ?? activeVideoClip.posX ?? 0,
+              toPosY: interpolated.posY ?? activeVideoClip.posY ?? 0,
+              toFlipH: Boolean(activeVideoClip.flipH),
+              toFlipV: Boolean(activeVideoClip.flipV),
+              toOpacity: (interpolated.opacity ?? activeVideoClip.opacity ?? 100) / 100,
             }
           );
         }
@@ -2499,7 +2543,7 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
       const inTransitionWindow =
         activeTransType !== 'none' && clipElapsed < transDurOverlay;
       const transProgress = inTransitionWindow
-        ? Math.max(0.18, Math.min(1, (clipElapsed + 0.06) / Math.max(0.15, transDurOverlay)))
+        ? Math.max(0.05, Math.min(1, clipElapsed / Math.max(0.15, transDurOverlay)))
         : 1;
 
       if (inTransitionWindow && !usedGlShaderTransition) {
@@ -3046,14 +3090,15 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
           ? itemDrag.posY
           : interpolatedItem.posY ?? itemClip.posY ?? 0;
         const isStickerOnly = Boolean(itemClip.stickerEmoji && !itemClip.subtitleText);
-        // Slightly offset multiple unpositioned stickers so they don't stack 100% on top of each other if posX/posY are 0
-        const autoOffsetIdx = isStickerOnly ? stickerCounter++ : 0;
+        // Only offset centered unpositioned stickers (posX === 0 && posY === 0) so dragged stickers never shift centered ones
+        const isCenteredUnpositioned = itemPosX === 0 && itemPosY === 0;
+        const autoOffsetIdx = isStickerOnly && isCenteredUnpositioned ? stickerCounter++ : 0;
         const autoOffsetX =
-          isStickerOnly && itemPosX === 0 && autoOffsetIdx > 0
-            ? ((autoOffsetIdx % 3) - 1) * 95 * dpiScale
+          isStickerOnly && isCenteredUnpositioned && autoOffsetIdx > 0
+            ? (autoOffsetIdx % 2 === 1 ? 1 : -1) * Math.ceil(autoOffsetIdx / 2) * 95 * dpiScale
             : 0;
         const autoOffsetY =
-          isStickerOnly && itemPosY === 0 && autoOffsetIdx > 0
+          isStickerOnly && isCenteredUnpositioned && autoOffsetIdx > 0
             ? Math.floor(autoOffsetIdx / 3) * 75 * dpiScale
             : 0;
 
@@ -3288,6 +3333,8 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
               ctx.strokeStyle = itemClip.textStrokeColor || '#00CAE0';
               ctx.lineWidth = Math.max(1.5, 2 * dpiScale);
               ctx.stroke();
+              ctx.textAlign = 'center';
+              ctx.textBaseline = 'middle';
               ctx.fillStyle = itemClip.textColor || '#FFFFFF';
               ctx.fillText(customEmojiText, 0, capY);
               hitBoxW = Math.max(hitBoxW, capW * 1.08);
@@ -4351,25 +4398,30 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
     }
   };
 
+  const handleStageMouseMoveRef = useRef(handleStageMouseMove);
+  handleStageMouseMoveRef.current = handleStageMouseMove;
+  const handleCanvasMouseUpRef = useRef(handleCanvasMouseUp);
+  handleCanvasMouseUpRef.current = handleCanvasMouseUp;
+
   useEffect(() => {
     if (!draggingCanvasObj) return;
     const onWindowMouseMove = (e: MouseEvent) => {
-      handleStageMouseMove(e as unknown as React.MouseEvent<HTMLDivElement>);
+      handleStageMouseMoveRef.current(e as unknown as React.MouseEvent<HTMLDivElement>);
     };
     const onWindowMouseUp = () => {
-      handleCanvasMouseUp();
+      handleCanvasMouseUpRef.current();
     };
     const onWindowTouchMove = (e: TouchEvent) => {
       if (e.touches.length === 0) return;
       if (e.cancelable) e.preventDefault();
       const t = e.touches[0];
-      handleStageMouseMove({
+      handleStageMouseMoveRef.current({
         clientX: t.clientX,
         clientY: t.clientY,
       } as unknown as React.MouseEvent<HTMLDivElement>);
     };
     const onWindowTouchEnd = () => {
-      handleCanvasMouseUp();
+      handleCanvasMouseUpRef.current();
     };
 
     window.addEventListener('mousemove', onWindowMouseMove);

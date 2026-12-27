@@ -147,7 +147,7 @@ export function runTimelineQualityControl(
       }
 
       if (cur.transitionType && cur.transitionType !== 'none') {
-        const trDur = cur.transitionDuration || 0.5;
+        const trDur = cur.transitionDuration ?? 0.5;
         const maxSafeTr = Math.min(prev.duration, cur.duration) * 0.65;
         if (trDur > maxSafeTr && Math.min(prev.duration, cur.duration) >= 0.3) {
           findings.push({
@@ -330,7 +330,7 @@ export function autoFixTimelineQcIssues(
     const prev = track0[i - 1];
     const cur = track0[i];
     if (cur.transitionType && cur.transitionType !== 'none') {
-      const trDur = cur.transitionDuration || 0.5;
+      const trDur = cur.transitionDuration ?? 0.5;
       const minAdj = Math.min(prev.duration, cur.duration);
       if (trDur > minAdj * 0.65 && minAdj >= 0.3) {
         trClampMap.set(cur.id, Number(Math.max(0.2, minAdj * 0.45).toFixed(2)));

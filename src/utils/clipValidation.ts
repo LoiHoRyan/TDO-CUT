@@ -678,13 +678,24 @@ export function repairTrack0Sequence<T extends ValidatableClip>(
     });
   }
 
+  const seenActiveIds = new Set<string>();
+  const duplicateActiveIds = new Set<string>();
   const repairedById = new Map<string, T>();
   for (const c of trackClips) {
+    if (seenActiveIds.has(c.id)) {
+      duplicateActiveIds.add(c.id);
+      continue;
+    }
+    seenActiveIds.add(c.id);
     repairedById.set(c.id, c);
   }
 
+  let trackCursor = 0;
   const nextClips = clips.map((orig) => {
     if (!orig.disabled && orig.trackIndex === trackIndex) {
+      if (duplicateActiveIds.has(orig.id)) {
+        return { ...(trackClips[trackCursor++] ?? orig) };
+      }
       return repairedById.get(orig.id) ?? { ...orig };
     }
     return { ...orig };
@@ -775,18 +786,25 @@ export function validateLinkedClipPairs<T extends ValidatableClip>(
     if (Math.abs(durDelta) > syncTol) {
       if (repair) {
         const before = audioClip.duration;
-        audioClip.duration = videoClip.duration;
+        const targetSpeed = isFiniteNumber(audioClip.speed) && audioClip.speed > 0 ? audioClip.speed : vSpeed;
+        const safeSrcIn = isFiniteNumber(audioClip.sourceIn) && audioClip.sourceIn >= 0 ? audioClip.sourceIn : 0;
+        const maxTimelineDur =
+          isFiniteNumber(audioClip.sourceDuration) && audioClip.sourceDuration > safeSrcIn
+            ? roundSec((audioClip.sourceDuration - safeSrcIn) / Math.max(0.1, targetSpeed))
+            : videoClip.duration;
+        const nextDur = Math.max(0.05, Math.min(videoClip.duration, maxTimelineDur));
+        audioClip.duration = nextDur;
         modified = true;
         diagnostics.push({
           code: 'LINKED_PAIR_DURATION_MISMATCH',
           severity: 'warning',
-          message: `Linked audio "${audioClip.id}" duration (${before}s) synced to video "${videoClip.id}" (${videoClip.duration}s).`,
+          message: `Linked audio "${audioClip.id}" duration (${before}s) synced to video "${videoClip.id}" (${nextDur}s).`,
           clipId: audioClip.id,
           relatedClipId: videoClip.id,
           trackIndex: audioClip.trackIndex,
           field: 'duration',
           before,
-          after: videoClip.duration,
+          after: nextDur,
           repaired: true,
         });
       } else {
@@ -808,6 +826,14 @@ export function validateLinkedClipPairs<T extends ValidatableClip>(
       if (repair) {
         const before = aSpeed;
         audioClip.speed = vSpeed;
+        if (isFiniteNumber(audioClip.sourceDuration)) {
+          const safeSrcIn = isFiniteNumber(audioClip.sourceIn) && audioClip.sourceIn >= 0 ? audioClip.sourceIn : 0;
+          const avail = Math.max(0.05, audioClip.sourceDuration - safeSrcIn);
+          const maxDurAtSpeed = roundSec(avail / Math.max(0.1, vSpeed));
+          if (audioClip.duration > maxDurAtSpeed) {
+            audioClip.duration = maxDurAtSpeed;
+          }
+        }
         modified = true;
         diagnostics.push({
           code: 'LINKED_PAIR_SPEED_MISMATCH',
@@ -836,13 +862,14 @@ export function validateLinkedClipPairs<T extends ValidatableClip>(
       }
     }
 
+    const finalASpeed = isFiniteNumber(audioClip.speed) ? audioClip.speed : 1;
     pairs.push({
       videoClip,
       audioClip,
       linkSource,
-      startDeltaSec: startDelta,
-      durationDeltaSec: durDelta,
-      speedDelta,
+      startDeltaSec: roundSec(audioClip.startTime - videoClip.startTime),
+      durationDeltaSec: roundSec(audioClip.duration - videoClip.duration),
+      speedDelta: roundSec(finalASpeed - vSpeed),
     });
   };
 
@@ -897,22 +924,35 @@ export function validateLinkedClipPairs<T extends ValidatableClip>(
 
   // 3. Implicitly aligned Track 0 video & Track 1 audio clips
   if (detectAligned) {
+    const explicitlyPairedAudioIds = new Set(pairs.map((p) => p.audioClip.id));
+    const explicitlyPairedVideoIds = new Set(pairs.map((p) => p.videoClip.id));
     const track0Videos = nextClips.filter(
       (c) => !c.disabled && c.trackIndex === 0 && c.mediaKind !== 'audio'
     );
     const track1Audios = nextClips.filter(
       (c) => !c.disabled && c.trackIndex === 1
     );
+    const usedAlignedAudioIds = new Set<string>();
     for (const v of track0Videos) {
+      if (explicitlyPairedVideoIds.has(v.id)) continue;
+      let bestAudio: T | null = null;
+      let bestDelta = Infinity;
       for (const a of track1Audios) {
+        if (explicitlyPairedAudioIds.has(a.id) || usedAlignedAudioIds.has(a.id)) continue;
         const alreadyLinked =
           pairedKeys.has(`${v.id}::${a.id}`) ||
           (v.linkedClipId !== undefined && v.linkedClipId !== a.id) ||
           (a.linkedClipId !== undefined && a.linkedClipId !== v.id);
         if (alreadyLinked) continue;
-        if (Math.abs(a.startTime - v.startTime) <= 0.25) {
-          recordPair(v, a, 'track-aligned');
+        const delta = Math.abs(a.startTime - v.startTime);
+        if (delta <= 0.25 && delta < bestDelta) {
+          bestDelta = delta;
+          bestAudio = a;
         }
+      }
+      if (bestAudio) {
+        usedAlignedAudioIds.add(bestAudio.id);
+        recordPair(v, bestAudio, 'track-aligned');
       }
     }
   }

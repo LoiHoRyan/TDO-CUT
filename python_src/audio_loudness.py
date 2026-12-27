@@ -84,6 +84,8 @@ def _to_float(value: Any, field_name: str, required: bool = True) -> Optional[fl
         if required:
             raise LoudnessParseError(f"Missing loudnorm JSON field: {field_name!r}")
         return None
+    if isinstance(value, bool):
+        raise LoudnessParseError(f"Invalid boolean value for {field_name!r}: {value!r}")
     if isinstance(value, (int, float)):
         return float(value)
     text = str(value).strip().lower()
@@ -326,6 +328,16 @@ def build_loudnorm_filter(
                     "Cannot build two-pass loudnorm filter from silent/non-finite measurement."
                 )
         else:
+            if not (-99.0 <= stats.input_i <= 0.0):
+                raise LoudnessValidationError(f"measured_I={stats.input_i} out of FFmpeg range [-99, 0].")
+            if not (-99.0 <= stats.input_tp <= 99.0):
+                raise LoudnessValidationError(f"measured_TP={stats.input_tp} out of FFmpeg range [-99, 99].")
+            if not (0.0 <= stats.input_lra <= 99.0):
+                raise LoudnessValidationError(f"measured_LRA={stats.input_lra} out of FFmpeg range [0, 99].")
+            if not (-99.0 <= stats.input_thresh <= 0.0):
+                raise LoudnessValidationError(f"measured_thresh={stats.input_thresh} out of FFmpeg range [-99, 0].")
+            if not (-99.0 <= stats.target_offset <= 99.0):
+                raise LoudnessValidationError(f"offset={stats.target_offset} out of FFmpeg range [-99, 99].")
             parts.extend(
                 [
                     f"measured_I={stats.input_i:.2f}",

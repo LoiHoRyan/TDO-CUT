@@ -27,7 +27,7 @@ internal static class Program
                 if (payload.IsValid && !string.IsNullOrWhiteSpace(payload.Token))
                 {
                     deepLinkToken = payload.Token;
-                    DesktopPersistenceBridge.HandleProtocolUriAsync(args[0]).GetAwaiter().GetResult();
+                    DesktopPersistenceBridge.HandleProtocolUriAsync(args[0], notifyRunningInstance: false).GetAwaiter().GetResult();
                     if (DesktopPersistenceBridge.TryNotifyRunningDesktopInstanceAsync(payload.Token).GetAwaiter().GetResult())
                     {
                         return 0;
@@ -118,7 +118,11 @@ internal static class Program
         }
         foreach (var clip in doc.Clips.Where(c => c.TrackIndex == 0))
         {
-            var outPath = Path.Combine(outDir, $"{clip.Id}.mp4");
+            var rawId = string.IsNullOrWhiteSpace(clip.Id) ? "clip" : clip.Id.Trim();
+            var invalidChars = Path.GetInvalidFileNameChars();
+            var safeId = new string(rawId.Where(ch => !invalidChars.Contains(ch) && ch != '/' && ch != '\\').ToArray());
+            if (string.IsNullOrWhiteSpace(safeId) || safeId is "." or "..") safeId = "clip";
+            var outPath = Path.Combine(outDir, $"{safeId}.mp4");
             var cliArgs = FfmpegBatchLauncher.BuildRenderArgs(clip, outPath);
             Console.WriteLine($"ffmpeg {string.Join(' ', cliArgs)}");
         }
@@ -133,6 +137,11 @@ internal static class Program
             return 2;
         }
         var fps = args.Length >= 3 && int.TryParse(args[2], out var parsedFps) ? parsedFps : 30;
+        if (fps <= 0 || fps > 240)
+        {
+            Console.Error.WriteLine("Error: fps must be between 1 and 240.");
+            return 2;
+        }
         var json = await File.ReadAllTextAsync(args[1]);
         var (doc, validation) = HybridProjectValidator.ValidateJson(json);
         if (!validation.IsValid || doc is null)
@@ -152,6 +161,11 @@ internal static class Program
             return 2;
         }
         var fps = args.Length >= 3 && int.TryParse(args[2], out var parsedFps) ? parsedFps : 30;
+        if (fps <= 0 || fps > 240)
+        {
+            Console.Error.WriteLine("Error: fps must be between 1 and 240.");
+            return 2;
+        }
         var json = await File.ReadAllTextAsync(args[1]);
         var (doc, validation) = HybridProjectValidator.ValidateJson(json);
         if (!validation.IsValid || doc is null)
@@ -760,7 +774,7 @@ internal static class Program
             return 2;
         }
         var payload = DesktopPersistenceBridge.ParseDeepLinkUri(args[1]);
-        var handled = await DesktopPersistenceBridge.HandleProtocolUriAsync(args[1]);
+        var handled = await DesktopPersistenceBridge.HandleProtocolUriAsync(args[1], notifyRunningInstance: false);
         if (!handled)
         {
             Console.Error.WriteLine("Invalid tdocut:// URI payload.");

@@ -492,10 +492,68 @@ export function evaluateMaskBounds(
     height: round3(Math.max(0, iMaxY - iMinY)),
   };
 
+function clipPolygonToCanvasRect(
+  pts: readonly MaskPoint[],
+  canvasWidth: number,
+  canvasHeight: number
+): MaskPoint[] {
+  const clipEdge = (
+    poly: MaskPoint[],
+    inside: (p: MaskPoint) => boolean,
+    intersect: (a: MaskPoint, b: MaskPoint) => MaskPoint
+  ): MaskPoint[] => {
+    const out: MaskPoint[] = [];
+    for (let i = 0; i < poly.length; i++) {
+      const curr = poly[i];
+      const prev = poly[(i + poly.length - 1) % poly.length];
+      const currIn = inside(curr);
+      const prevIn = inside(prev);
+      if (currIn) {
+        if (!prevIn) out.push(intersect(prev, curr));
+        out.push(curr);
+      } else if (prevIn) {
+        out.push(intersect(prev, curr));
+      }
+    }
+    return out;
+  };
+  let poly = pts.slice();
+  poly = clipEdge(poly, (p) => p.x >= 0, (a, b) => ({
+    x: 0,
+    y: a.y + ((b.y - a.y) * (0 - a.x)) / (b.x - a.x || 1e-9),
+  }));
+  poly = clipEdge(poly, (p) => p.x <= canvasWidth, (a, b) => ({
+    x: canvasWidth,
+    y: a.y + ((b.y - a.y) * (canvasWidth - a.x)) / (b.x - a.x || 1e-9),
+  }));
+  poly = clipEdge(poly, (p) => p.y >= 0, (a, b) => ({
+    x: a.x + ((b.x - a.x) * (0 - a.y)) / (b.y - a.y || 1e-9),
+    y: 0,
+  }));
+  poly = clipEdge(poly, (p) => p.y <= canvasHeight, (a, b) => ({
+    x: a.x + ((b.x - a.x) * (canvasHeight - a.y)) / (b.y - a.y || 1e-9),
+    y: canvasHeight,
+  }));
+  return poly;
+}
+
+function polygonAreaSimple(pts: readonly MaskPoint[]): number {
+  if (pts.length < 3) return 0;
+  let sum = 0;
+  for (let i = 0; i < pts.length; i++) {
+    const a = pts[i];
+    const b = pts[(i + 1) % pts.length];
+    sum += a.x * b.y - b.x * a.y;
+  }
+  return Math.abs(sum) * 0.5;
+}
+
   const canvasArea = canvasWidth * canvasHeight;
-  const rawRatio = clamp(path.areaPx / canvasArea, 0, 1);
+  const clippedPts = clipPolygonToCanvasRect(path.points, canvasWidth, canvasHeight);
+  const clippedAreaPx = polygonAreaSimple(clippedPts);
+  const rawRatio = clamp(clippedAreaPx / canvasArea, 0, 1);
   const coverageRatio = round3(invert ? 1 - rawRatio : rawRatio);
-  const isVisible = featheredBounds.width > 0 && featheredBounds.height > 0;
+  const isVisible = invert ? true : featheredBounds.width > 0 && featheredBounds.height > 0;
 
   return {
     shape: path.shape,

@@ -46,7 +46,7 @@ int32_t ApplyCubeLutRgbaWithDomain(
     const std::array<double, 3>& domain_min,
     const std::array<double, 3>& domain_max,
     double intensity) {
-  if (!rgba || !lut_rgb || width <= 0 || height <= 0 || lut_size < 2 || !std::isfinite(intensity)) {
+  if (!rgba || !lut_rgb || width <= 0 || height <= 0 || lut_size < 2 || lut_size > 256 || !std::isfinite(intensity)) {
     return 0;
   }
   const double mix = std::clamp(intensity, 0.0, 1.0);
@@ -63,7 +63,9 @@ int32_t ApplyCubeLutRgbaWithDomain(
   const int32_t n = lut_size;
   const int32_t n_max = n - 1;
   auto sampleLut = [lut_rgb, n](int32_t r, int32_t g, int32_t b, int32_t ch) -> double {
-    const std::size_t idx = static_cast<std::size_t>(((b * n + g) * n + r) * 3 + ch);
+    const std::size_t nu = static_cast<std::size_t>(n);
+    const std::size_t idx = ((static_cast<std::size_t>(b) * nu + static_cast<std::size_t>(g)) * nu +
+                             static_cast<std::size_t>(r)) * 3 + static_cast<std::size_t>(ch);
     return static_cast<double>(lut_rgb[idx]);
   };
 
@@ -259,7 +261,9 @@ TDOCUT_API TdoCubeLutSummary CoreEngine_ParseCubeLut(const char* cube_text) {
     const std::string trimmed = line.substr(first);
     if (trimmed.rfind("LUT_3D_SIZE", 0) == 0) {
       std::istringstream szs(trimmed.substr(11));
-      szs >> out.lut_size;
+      if (!(szs >> out.lut_size) || out.lut_size < 2 || out.lut_size > 128) {
+        return out;
+      }
       continue;
     }
     if (trimmed.rfind("TITLE", 0) == 0 || trimmed.rfind("DOMAIN_", 0) == 0 || trimmed.rfind("LUT_1D_SIZE", 0) == 0) {
@@ -270,6 +274,9 @@ TDOCUT_API TdoCubeLutSummary CoreEngine_ParseCubeLut(const char* cube_text) {
     double g = 0.0;
     double b = 0.0;
     if (ls >> r >> g >> b) {
+      if (!std::isfinite(r) || !std::isfinite(g) || !std::isfinite(b)) {
+        return out;
+      }
       const double luma = 0.299 * r + 0.587 * g + 0.114 * b;
       sum_r += r;
       sum_b += b;
@@ -423,7 +430,7 @@ TDOCUT_API int32_t CoreEngine_ApplyFullCubeLutRgba(
       const std::string trimmed = line.substr(first);
       if (trimmed.rfind("LUT_3D_SIZE", 0) == 0) {
         std::istringstream szs(trimmed.substr(11));
-        if (!(szs >> lut_size) || lut_size < 2 || lut_size > 256) {
+        if (!(szs >> lut_size) || lut_size < 2 || lut_size > 128) {
           return 0;
         }
         const std::size_t expected =
@@ -679,8 +686,14 @@ TDOCUT_API int32_t CoreEngine_ApplyBiquadEq3Band(
       double y1 = 0.0;
       double y2 = 0.0;
       for (int32_t i = ch; i < sample_count; i += channels) {
-        const double x0 = static_cast<double>(pcm[i]);
+        const float rawSample = pcm[i];
+        const double x0 = std::isfinite(rawSample) ? static_cast<double>(rawSample) : 0.0;
         const double y0 = nb0 * x0 + nb1 * x1 + nb2 * x2 - na1 * y1 - na2 * y2;
+        if (!std::isfinite(y0)) {
+          x1 = x2 = y1 = y2 = 0.0;
+          pcm[i] = 0.0f;
+          continue;
+        }
         x2 = x1;
         x1 = x0;
         y2 = y1;
@@ -741,7 +754,7 @@ TDOCUT_API int32_t CoreEngine_ApplyBiquadEq3Band(
   }
   const int32_t total = sample_count;
   for (int32_t i = 0; i < total; ++i) {
-    pcm[i] = std::clamp(pcm[i], -1.0F, 1.0F);
+    pcm[i] = std::isfinite(pcm[i]) ? std::clamp(pcm[i], -1.0F, 1.0F) : 0.0F;
   }
   return 1;
 }
@@ -838,6 +851,7 @@ TDOCUT_API int32_t CoreEngine_ApplyDeterministicGrain(
   const double amp = std::clamp(amount_0_to_100, 0.0, 100.0) * 0.28;
   const std::size_t total = static_cast<std::size_t>(width) * static_cast<std::size_t>(height);
   uint32_t state = static_cast<uint32_t>(frame_seed) * 747796405u + 2891336453u;
+  if (state == 0u) state = 1u;
   for (std::size_t i = 0; i < total; ++i) {
     state ^= state << 13;
     state ^= state >> 17;
@@ -897,10 +911,14 @@ TDOCUT_API uint64_t CoreEngine_ComputeClipHash64(
   if (clip_id) {
     mixBytes(reinterpret_cast<const uint8_t*>(clip_id), std::strlen(clip_id));
   }
-  const int64_t t_q = static_cast<int64_t>(std::lround(start_time * 1000.0));
-  const int64_t d_q = static_cast<int64_t>(std::lround(duration * 1000.0));
-  const int64_t s_q = static_cast<int64_t>(std::lround(speed * 1000.0));
-  const int64_t v_q = static_cast<int64_t>(std::lround(volume * 100.0));
+  const double safeStart = std::isfinite(start_time) ? start_time : 0.0;
+  const double safeDur = std::isfinite(duration) ? duration : 0.0;
+  const double safeSpeed = std::isfinite(speed) ? speed : 1.0;
+  const double safeVol = std::isfinite(volume) ? volume : 100.0;
+  const int64_t t_q = static_cast<int64_t>(std::lround(safeStart * 1000.0));
+  const int64_t d_q = static_cast<int64_t>(std::lround(safeDur * 1000.0));
+  const int64_t s_q = static_cast<int64_t>(std::lround(safeSpeed * 1000.0));
+  const int64_t v_q = static_cast<int64_t>(std::lround(safeVol * 100.0));
   mixBytes(reinterpret_cast<const uint8_t*>(&track_index), sizeof(track_index));
   mixBytes(reinterpret_cast<const uint8_t*>(&t_q), sizeof(t_q));
   mixBytes(reinterpret_cast<const uint8_t*>(&d_q), sizeof(d_q));

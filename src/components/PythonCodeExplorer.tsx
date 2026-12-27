@@ -73,7 +73,7 @@ export const PythonCodeExplorer: React.FC<PythonCodeExplorerProps> = ({
     }
     const found = PYTHON_MODULES.find((m) => m.id === activeTab) || PYTHON_MODULES[0];
     return {
-      filename: found.id === 'ui_main_window' ? 'main_pyqt6.py' : found.filename,
+      filename: found.filename,
       content: found.code,
     };
   };
@@ -94,9 +94,16 @@ export const PythonCodeExplorer: React.FC<PythonCodeExplorerProps> = ({
     }, delayMs);
   };
 
+  const copyTextToClipboard = (text: string, badgeId: string, delayMs: number) => {
+    if (!navigator.clipboard?.writeText) return;
+    navigator.clipboard
+      .writeText(text)
+      .then(() => scheduleCopiedReset(badgeId, delayMs))
+      .catch(() => {});
+  };
+
   const handleCopy = () => {
-    navigator.clipboard?.writeText(content).catch(() => {});
-    scheduleCopiedReset(activeTab, 1800);
+    copyTextToClipboard(content, activeTab, 1800);
   };
 
   const triggerDownload = (fname: string, text: string) => {
@@ -105,8 +112,10 @@ export const PythonCodeExplorer: React.FC<PythonCodeExplorerProps> = ({
     const a = document.createElement('a');
     a.href = url;
     a.download = fname;
+    document.body.appendChild(a);
     a.click();
-    URL.revokeObjectURL(url);
+    a.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
   const handleDownloadSingle = () => {
@@ -119,8 +128,7 @@ export const PythonCodeExplorer: React.FC<PythonCodeExplorerProps> = ({
       'tdo_project.json': JSON.stringify(capcutDraftJson, null, 2),
     };
     for (const m of PYTHON_MODULES) {
-      const targetName = m.id === 'ui_main_window' ? 'main_pyqt6.py' : m.filename;
-      filesMap[targetName] = m.code;
+      filesMap[m.filename] = m.code;
     }
     const unpackerScript = [
       '#!/usr/bin/env python3',
@@ -189,7 +197,7 @@ export const PythonCodeExplorer: React.FC<PythonCodeExplorerProps> = ({
           type="button"
           onClick={() => setActiveTab('cs_hybrid_bridge')}
           className={`text-left p-2.5 rounded border cursor-pointer transition-colors ${
-            activeTab === 'cs_hybrid_bridge'
+            activeTab === 'cs_hybrid_bridge' || activeTab === 'cs_program'
               ? 'bg-[#00CAE0]/10 border-[#00CAE0] text-white'
               : 'bg-[#1D1D24] border-[#2E2E38] text-[#D4D4D8] hover:border-[#00CAE0]/50'
           }`}
@@ -212,7 +220,10 @@ export const PythonCodeExplorer: React.FC<PythonCodeExplorerProps> = ({
           type="button"
           onClick={() => setActiveTab('ffmpeg_engine')}
           className={`text-left p-2.5 rounded border cursor-pointer transition-colors ${
-            activeTab === 'ffmpeg_engine' || activeTab === 'ui_main_window'
+            activeTab === 'ffmpeg_engine' ||
+            activeTab === 'ui_main_window' ||
+            activeTab === 'timeline_widget' ||
+            activeTab === 'test_ffmpeg_engine'
               ? 'bg-[#00CAE0]/10 border-[#00CAE0] text-white'
               : 'bg-[#1D1D24] border-[#2E2E38] text-[#D4D4D8] hover:border-[#00CAE0]/50'
           }`}
@@ -310,7 +321,7 @@ export const PythonCodeExplorer: React.FC<PythonCodeExplorerProps> = ({
             }`}
           >
             <FileCode2 className="w-3.5 h-3.5" />
-            <span>main_pyqt6.py</span>
+            <span>ui_main_window.py</span>
           </button>
 
           <button
@@ -407,25 +418,23 @@ export const PythonCodeExplorer: React.FC<PythonCodeExplorerProps> = ({
           <button
             type="button"
             onClick={() => {
-              navigator.clipboard?.writeText('dotnet run --project native/csharp/TdoCutHost.csproj -- --self-test').catch(() => {});
-              scheduleCopiedReset('cli_cs', 1600);
+              copyTextToClipboard('dotnet run --project native/csharp/TdoCutHost.csproj -- --self-test', 'cli_cs', 1600);
             }}
             title="Sao chép lệnh test C# .NET Host"
             className="px-2 py-1 text-[10.5px] font-mono bg-[#181920] hover:bg-[#232634] text-sky-300 border border-[#323C54] rounded cursor-pointer"
           >
-            {copiedId === 'cli_cs' ? 'Copied C# CLI!' : '$ dotnet --self-test'}
+            {copiedId === 'cli_cs' ? 'Đã chép lệnh C#!' : '$ dotnet --self-test'}
           </button>
 
           <button
             type="button"
             onClick={() => {
-              navigator.clipboard?.writeText('python -m unittest python_src/test_ffmpeg_engine.py').catch(() => {});
-              scheduleCopiedReset('cli_py', 1600);
+              copyTextToClipboard('python -m unittest python_src/test_ffmpeg_engine.py', 'cli_py', 1600);
             }}
             title="Sao chép lệnh test Python FFmpeg Engine"
             className="px-2 py-1 text-[10.5px] font-mono bg-[#181920] hover:bg-[#232634] text-amber-300 border border-[#323C54] rounded cursor-pointer"
           >
-            {copiedId === 'cli_py' ? 'Copied Py CLI!' : '$ python unittest'}
+            {copiedId === 'cli_py' ? 'Đã chép lệnh Py!' : '$ python unittest'}
           </button>
 
           <button
@@ -441,7 +450,7 @@ export const PythonCodeExplorer: React.FC<PythonCodeExplorerProps> = ({
             ) : (
               <>
                 <Copy className="w-3.5 h-3.5" />
-                <span>Copy Code</span>
+                <span>Sao chép</span>
               </>
             )}
           </button>

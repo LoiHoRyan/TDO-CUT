@@ -66,24 +66,46 @@ function runCommandAsync(
     });
     let stdout = '';
     let stderr = '';
+    const stdoutChunks: Buffer[] = [];
+    const stderrChunks: Buffer[] = [];
+    let stdoutBytes = 0;
+    let stderrBytes = 0;
     const timer = setTimeout(() => {
       if (settled) return;
       settled = true;
       try {
-        proc.kill('SIGKILL');
+        if (process.platform === 'win32' && proc.pid) {
+          const killer = spawn('taskkill', ['/pid', String(proc.pid), '/T', '/F'], {
+            windowsHide: true,
+            stdio: 'ignore',
+          });
+          killer.on('error', () => {
+            try { proc.kill('SIGKILL'); } catch { /* ignore */ }
+          });
+        } else {
+          proc.kill('SIGKILL');
+        }
       } catch {
         // Ignore kill error
       }
       reject(new Error(`Command timed out after ${Math.round(timeoutMs / 1000)}s: ${command}`));
     }, timeoutMs);
 
+    const MAX_CAPTURE_BYTES = 8 * 1024 * 1024;
     proc.stdout?.on('data', (chunk: Buffer) => {
-      stdout += chunk.toString('utf8');
+      if (stdoutBytes < MAX_CAPTURE_BYTES) {
+        stdoutChunks.push(chunk);
+        stdoutBytes += chunk.length;
+      }
     });
     proc.stderr?.on('data', (chunk: Buffer) => {
-      stderr += chunk.toString('utf8');
+      if (stderrBytes < MAX_CAPTURE_BYTES) {
+        stderrChunks.push(chunk);
+        stderrBytes += chunk.length;
+      }
     });
     if (stdinText !== undefined && proc.stdin) {
+      proc.stdin.on('error', () => {});
       proc.stdin.write(stdinText);
       proc.stdin.end();
     }
@@ -97,6 +119,8 @@ function runCommandAsync(
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      stdout = Buffer.concat(stdoutChunks).toString('utf8');
+      stderr = Buffer.concat(stderrChunks).toString('utf8');
       resolve({ code: typeof code === 'number' ? code : 1, stdout, stderr });
     });
   });
@@ -107,8 +131,9 @@ let cachedCapabilities: LocalEngineCapabilities | null = null;
 let cachedCapabilitiesAt = 0;
 const CAPABILITIES_TTL_MS = 30_000;
 
-export async function resolvePythonRunner(): Promise<{ bin: string; prefixArgs: string[] } | null> {
-  if (cachedPythonCmd) return cachedPythonCmd;
+export async function resolvePythonRunner(forceRefresh = false): Promise<{ bin: string; prefixArgs: string[] } | null> {
+  if (!forceRefresh && cachedPythonCmd) return cachedPythonCmd;
+  if (forceRefresh) cachedPythonCmd = null;
 
   const root = process.cwd();
   const candidates: Array<{ bin: string; prefixArgs: string[] }> = [];
@@ -151,21 +176,27 @@ export function resolveCsharpHostInvocation(): {
   if (existsSync(bundledExe)) {
     return { bin: bundledExe, prefixArgs: [], mode: 'exe' };
   }
-  const relExe = path.join(root, 'native', 'csharp', 'bin', 'Release', 'net11.0', 'TdoCutHost.exe');
-  const dbgExe = path.join(root, 'native', 'csharp', 'bin', 'Debug', 'net11.0', 'TdoCutHost.exe');
-  if (existsSync(relExe)) {
-    return { bin: relExe, prefixArgs: [], mode: 'exe' };
+  const tfms = ['net11.0-windows', 'net11.0'];
+  const configs = ['Release', 'Debug'];
+  for (const cfg of configs) {
+    for (const tfm of tfms) {
+      const exeCand = path.join(root, 'native', 'csharp', 'bin', cfg, tfm, 'TdoCutHost.exe');
+      if (existsSync(exeCand)) {
+        return { bin: exeCand, prefixArgs: [], mode: 'exe' };
+      }
+      const winExeCand = path.join(root, 'native', 'csharp', 'bin', cfg, tfm, 'win-x64', 'TdoCutHost.exe');
+      if (existsSync(winExeCand)) {
+        return { bin: winExeCand, prefixArgs: [], mode: 'exe' };
+      }
+    }
   }
-  if (existsSync(dbgExe)) {
-    return { bin: dbgExe, prefixArgs: [], mode: 'exe' };
-  }
-  const relDll = path.join(root, 'native', 'csharp', 'bin', 'Release', 'net11.0', 'TdoCutHost.dll');
-  const dbgDll = path.join(root, 'native', 'csharp', 'bin', 'Debug', 'net11.0', 'TdoCutHost.dll');
-  if (existsSync(relDll)) {
-    return { bin: 'dotnet', prefixArgs: ['exec', relDll], mode: 'dll' };
-  }
-  if (existsSync(dbgDll)) {
-    return { bin: 'dotnet', prefixArgs: ['exec', dbgDll], mode: 'dll' };
+  for (const cfg of configs) {
+    for (const tfm of tfms) {
+      const dllCand = path.join(root, 'native', 'csharp', 'bin', cfg, tfm, 'TdoCutHost.dll');
+      if (existsSync(dllCand)) {
+        return { bin: 'dotnet', prefixArgs: ['exec', dllCand], mode: 'dll' };
+      }
+    }
   }
   return null;
 }
@@ -361,9 +392,20 @@ export async function probeLocalEngineCapabilities(
     }
   }
 
+  const resolveFallbackMediaBin = (binName: 'ffmpeg' | 'ffprobe'): string => {
+    const envVal = (
+      binName === 'ffmpeg' ? process.env.TDOCUT_FFMPEG_PATH : process.env.TDOCUT_FFPROBE_PATH
+    )?.trim();
+    if (envVal && existsSync(envVal)) return envVal;
+    const exeName = process.platform === 'win32' ? `${binName}.exe` : binName;
+    const localBin = path.join(process.cwd(), 'bin', exeName);
+    if (existsSync(localBin)) return localBin;
+    return binName;
+  };
+
   if (!ffmpegAvailable) {
     try {
-      const ff = await runCommandAsync('ffmpeg', ['-version'], 4000);
+      const ff = await runCommandAsync(resolveFallbackMediaBin('ffmpeg'), ['-version'], 4000);
       ffmpegAvailable = ff.code === 0;
     } catch {
       ffmpegAvailable = false;
@@ -371,7 +413,7 @@ export async function probeLocalEngineCapabilities(
   }
   if (!ffprobeAvailable) {
     try {
-      const fp = await runCommandAsync('ffprobe', ['-version'], 4000);
+      const fp = await runCommandAsync(resolveFallbackMediaBin('ffprobe'), ['-version'], 4000);
       ffprobeAvailable = fp.code === 0;
     } catch {
       ffprobeAvailable = false;
@@ -452,7 +494,10 @@ export async function writeCapCutDraftBundleToDesktop(payload: {
   }
   const safeSlug = sanitizeCapCutFolderSlug(payload.folderSlug);
   const resolvedRoot = path.resolve(capcutRoot);
-  const draftDir = path.resolve(resolvedRoot, `${safeSlug}_${Date.now().toString(36)}`);
+  const draftDir = path.resolve(
+    resolvedRoot,
+    `${safeSlug}_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`
+  );
   if (!draftDir.startsWith(resolvedRoot + path.sep)) {
     throw new Error('Invalid CapCut destination directory.');
   }

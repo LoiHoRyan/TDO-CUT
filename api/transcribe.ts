@@ -104,7 +104,7 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
       const initialModel = remappedModel || 'gemini-3.1-flash-lite';
       const candidates = Array.from(new Set([initialModel, ...GEMINI_TRANSCRIBE_CASCADE]));
       const cascadeDeadline = Date.now() + 25_000;
-      let primaryStatus = 500;
+      let primaryStatus = 0;
       let primaryError = '';
 
       const targetLangHint = translateToLang
@@ -186,15 +186,14 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
             primaryStatus = upstream.status;
             primaryError = errMsg;
           }
-          if (
-            (upstream.status === 404 || upstream.status === 429 || upstream.status === 503) &&
-            i < candidates.length - 1
-          ) {
+          const isRetriable =
+            upstream.status === 404 || upstream.status === 429 || upstream.status === 503;
+          if (isRetriable && i < candidates.length - 1) {
             continue;
           }
-          sendJson(res, primaryStatus || upstream.status, {
+          sendJson(res, isRetriable ? primaryStatus || upstream.status : upstream.status, {
             ok: false,
-            error: primaryError || errMsg,
+            error: isRetriable ? primaryError || errMsg : errMsg,
           });
           return;
         }
@@ -242,6 +241,10 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
     }
 
     // Groq (whisper-large-v3-turbo) or OpenAI (whisper-1)
+    if (provider !== 'groq' && provider !== 'openai') {
+      sendJson(res, 400, { ok: false, error: 'Unsupported transcription provider' });
+      return;
+    }
     const isGroq = provider === 'groq';
     const endpoint = isGroq
       ? 'https://api.groq.com/openai/v1/audio/transcriptions'
@@ -250,8 +253,24 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
       body?.model || (isGroq ? 'whisper-large-v3-turbo' : 'whisper-1')
     ).trim();
 
+    const extByMime: Record<string, string> = {
+      'audio/mpeg': 'mp3',
+      'audio/mp3': 'mp3',
+      'audio/mp4': 'm4a',
+      'audio/x-m4a': 'm4a',
+      'audio/m4a': 'm4a',
+      'audio/ogg': 'ogg',
+      'audio/opus': 'ogg',
+      'audio/webm': 'webm',
+      'video/webm': 'webm',
+      'video/mp4': 'mp4',
+      'audio/flac': 'flac',
+      'audio/wav': 'wav',
+      'audio/x-wav': 'wav',
+    };
+    const fileExt = extByMime[mimeType.split(';')[0].trim().toLowerCase()] || 'wav';
     const form = new FormData();
-    form.append('file', new Blob([audioBytes], { type: mimeType }), 'audio.wav');
+    form.append('file', new Blob([audioBytes], { type: mimeType }), `audio.${fileExt}`);
     form.append('model', chosenModel);
     form.append('response_format', 'verbose_json');
     form.append('temperature', '0');

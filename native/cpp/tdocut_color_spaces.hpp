@@ -180,27 +180,28 @@ struct LiftGammaGain {
     double ceiling = 1.0,
     double softness = 1.0,
     bool preserve_hue = true) noexcept {
+    const double ceil_v = std::clamp(std::isfinite(ceiling) ? ceiling : 1.0, 0.1, 100.0);
+    const double knee_v = std::clamp(std::isfinite(knee) ? knee : 0.75, 0.0, ceil_v - 1.0e-4);
+    const double r_v = std::isfinite(rgb.r) ? std::max(0.0, rgb.r) : 0.0;
+    const double g_v = std::isfinite(rgb.g) ? std::max(0.0, rgb.g) : 0.0;
+    const double b_v = std::isfinite(rgb.b) ? std::max(0.0, rgb.b) : 0.0;
     if (!preserve_hue) {
         return Rgb3{
-            apply_highlight_rolloff(rgb.r, knee, ceiling, softness),
-            apply_highlight_rolloff(rgb.g, knee, ceiling, softness),
-            apply_highlight_rolloff(rgb.b, knee, ceiling, softness)
+            apply_highlight_rolloff(r_v, knee_v, ceil_v, softness),
+            apply_highlight_rolloff(g_v, knee_v, ceil_v, softness),
+            apply_highlight_rolloff(b_v, knee_v, ceil_v, softness)
         };
     }
-    const double max_ch = std::max({rgb.r, rgb.g, rgb.b});
-    if (max_ch <= knee || max_ch <= 1.0e-9) {
-        return Rgb3{
-            std::max(0.0, rgb.r),
-            std::max(0.0, rgb.g),
-            std::max(0.0, rgb.b)
-        };
+    const double max_ch = std::max({r_v, g_v, b_v});
+    if (max_ch <= knee_v || max_ch <= 1.0e-9) {
+        return Rgb3{r_v, g_v, b_v};
     }
-    const double mapped_max = apply_highlight_rolloff(max_ch, knee, ceiling, softness);
+    const double mapped_max = apply_highlight_rolloff(max_ch, knee_v, ceil_v, softness);
     const double scale = mapped_max / max_ch;
     return Rgb3{
-        std::max(0.0, rgb.r * scale),
-        std::max(0.0, rgb.g * scale),
-        std::max(0.0, rgb.b * scale)
+        std::max(0.0, r_v * scale),
+        std::max(0.0, g_v * scale),
+        std::max(0.0, b_v * scale)
     };
 }
 
@@ -218,7 +219,7 @@ struct LiftGammaGain {
 
     // Lift anchors shadows, gain scales highlights, gamma shapes midtone power curve.
     const double lifted = xc * g_gain + l * (1.0 - xc) + off;
-    if (lifted <= 0.0) {
+    if (!std::isfinite(lifted) || lifted <= 0.0) {
         return 0.0;
     }
     return std::pow(lifted, 1.0 / g_gamma);

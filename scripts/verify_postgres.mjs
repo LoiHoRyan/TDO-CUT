@@ -30,9 +30,10 @@ async function main() {
   }
 
   const isLocal = /localhost|127\.0\.0\.1|@postgres:/i.test(connStr) && !/sslmode=require/i.test(connStr);
+  const disableSsl = isLocal || /sslmode=disable/i.test(connStr);
   const pool = new Pool({
     connectionString: connStr,
-    ssl: isLocal ? false : { rejectUnauthorized: false },
+    ssl: disableSsl ? false : { rejectUnauthorized: false },
     connectionTimeoutMillis: 6000,
   });
 

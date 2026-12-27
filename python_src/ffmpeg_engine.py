@@ -190,7 +190,12 @@ def escape_filtergraph_value(value: Any) -> str:
 
 def _escape_ffmpeg_sub_path(path: Path) -> str:
     raw = str(path.resolve()).replace("\\", "/")
-    return escape_filtergraph_value(raw)
+    if "\x00" in raw or "\n" in raw or "\r" in raw:
+        raise FFmpegValidationError("Subtitle path contains disallowed control characters (NUL/CR/LF).")
+    # Inside FFmpeg single-quoted filtergraph tokens, apostrophes must use '\'' rather than \'
+    for ch in ("\\", ":", ",", ";", "[", "]", "="):
+        raw = raw.replace(ch, "\\" + ch)
+    return raw.replace("'", "'\\''")
 
 
 def normalize_color_space(color_space: Optional[str]) -> str:
@@ -717,40 +722,44 @@ class FFmpegRenderEngine:
                         sf.write(f"{idx_s}\n{start_str} --> {end_str}\n{text}\n\n")
                 final_vf_filters.append(f"subtitles='{_escape_ffmpeg_sub_path(srt_path)}'")
 
-            valid_ext_audio = [ac for ac in audio_clips if Path(ac.file_path).exists()]
+            valid_ext_audio = [
+                ac for ac in audio_clips
+                if Path(ac.file_path).exists() and self._has_audio_stream(Path(ac.file_path))
+            ]
             filter_complex_parts: List[str] = []
             cmd_final: List[str] = [self.ffmpeg_bin, "-y", "-i", str(merged_video)]
             ext_audio_labels: List[str] = []
 
             use_xfade = len(valid_ext_audio) > 1 and audio_crossfade_sec > 0.01
             for a_idx, aclip in enumerate(valid_ext_audio, start=1):
+                a_spd = max(0.25, min(4.0, float(aclip.speed or 1.0)))
+                a_dur = max(0.1, float(aclip.duration))
                 cmd_final.extend(
                     [
                         "-ss",
                         f"{max(0.0, aclip.source_in):.3f}",
                         "-t",
-                        f"{max(0.1, aclip.duration):.3f}",
+                        f"{max(0.1, a_dur * a_spd):.3f}",
                         "-i",
                         str(Path(aclip.file_path)),
                     ]
                 )
                 delay_ms = 0 if (use_xfade and a_idx > 1) else max(0, int(round(aclip.start_time * 1000)))
                 a_vol = max(0.0, min(2.0, float(aclip.volume) / 100.0))
-                a_spd = max(0.25, min(4.0, float(aclip.speed or 1.0)))
                 eq_filter = self.build_audio_eq_filter(aclip)
                 fade_filter = self.build_clip_audio_fade_filter(
-                    max(0.1, float(aclip.duration)),
+                    a_dur,
                     fade_in=float(getattr(aclip, "fade_in", 0.0) or 0.0),
                     fade_out=float(getattr(aclip, "fade_out", 0.0) or 0.0),
                     equal_power=equal_power_crossfade,
                 )
-                ext_parts = [_build_atempo_chain(a_spd), f"volume={a_vol:.3f}"]
+                ext_parts = [_build_atempo_chain(a_spd), f"atrim=0:{a_dur:.3f}", "asetpts=PTS-STARTPTS", f"volume={a_vol:.3f}"]
                 if eq_filter:
                     ext_parts.append(eq_filter)
                 if fade_filter:
                     ext_parts.append(fade_filter)
                 if delay_ms > 0:
-                    ext_parts.append(f"adelay={delay_ms}|{delay_ms}")
+                    ext_parts.append(f"adelay={delay_ms}:all=1")
                 ext_parts.append("aresample=48000")
                 lbl = f"[exta{a_idx}]"
                 filter_complex_parts.append(f"[{a_idx}:a]{','.join(ext_parts)}{lbl}")
@@ -1179,8 +1188,15 @@ class FFmpegRenderEngine:
 
         if mode_raw in ("screen", "lighter", "addition", "add"):
             ff_mode = "addition" if mode_raw in ("lighter", "addition", "add") else "screen"
+            if scaled_w != w or scaled_h != h or ox != 0 or oy != 0:
+                return (
+                    f"[1:v]scale={scaled_w}:{scaled_h},format=rgba[vfx_raw];"
+                    f"color=c=black:s={w}x{h}:d=1,format=rgba[vfx_bg];"
+                    f"[vfx_bg][vfx_raw]overlay=x={ox}:y={oy}:shortest=0[vfx];"
+                    f"[0:v][vfx]blend=all_mode={ff_mode}:all_opacity={op}:shortest=1{enable_expr}[vout]"
+                )
             return (
-                f"[1:v]scale={scaled_w}:{scaled_h},format=rgba[vfx];"
+                f"[1:v]scale={w}:{h},format=rgba[vfx];"
                 f"[0:v][vfx]blend=all_mode={ff_mode}:all_opacity={op}:shortest=1{enable_expr}[vout]"
             )
         return (

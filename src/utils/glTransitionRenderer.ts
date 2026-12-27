@@ -27,10 +27,15 @@ export async function ensureGlTransitionsLoaded(): Promise<GlShaderDictionary | 
     .then((json: GlShaderDictionary | null) => {
       if (json && typeof json === 'object') {
         shaderDict = json;
+      } else {
+        shaderDictPromise = null;
       }
       return shaderDict;
     })
-    .catch(() => null);
+    .catch(() => {
+      shaderDictPromise = null;
+      return null;
+    });
 
   return shaderDictPromise;
 }
@@ -52,6 +57,18 @@ export interface GlTransitionRenderOptions {
   directionDeg?: number;    // 0 .. 360 (default 0)
   fromRotationDeg?: number; // tkhd / clip rotation for outgoing frame
   toRotationDeg?: number;   // tkhd / clip rotation for incoming frame
+  fromScale?: number;       // 1.0 = 100%
+  fromPosX?: number;        // 1920-ref pixels
+  fromPosY?: number;        // 1080-ref pixels
+  fromFlipH?: boolean;
+  fromFlipV?: boolean;
+  fromOpacity?: number;     // 0 .. 1
+  toScale?: number;         // 1.0 = 100%
+  toPosX?: number;          // 1920-ref pixels
+  toPosY?: number;          // 1080-ref pixels
+  toFlipH?: boolean;
+  toFlipV?: boolean;
+  toOpacity?: number;       // 0 .. 1
 }
 
 // Shared WebGL2 state (single reusable offscreen context so we never hit context limits)
@@ -81,6 +98,7 @@ function getSharedWebGL2Context(): WebGL2RenderingContext | null {
   if (glCtx && !glCtx.isContextLost()) return glCtx;
 
   programCache.clear();
+  failedShaders.clear();
   vertexShaderObj = null;
   quadVbo = null;
   texFrom = null;
@@ -158,6 +176,12 @@ vec4 getFromColor(vec2 uv) {
 }
 vec4 getToColor(vec2 uv) {
   return texture(to, clamp(uv, 0.0, 1.0));
+}
+vec4 tdSafeFrom(vec2 uv) {
+  return getFromColor(clamp(uv, vec2(0.001), vec2(0.999)));
+}
+vec4 tdSafeTo(vec2 uv) {
+  return getToColor(clamp(uv, vec2(0.001), vec2(0.999)));
 }
 ${glslBody}
 void main() {
@@ -240,7 +264,9 @@ function bindUniforms(
         Number(val[0]) || 0,
         Number(val[1]) || 0,
         Number(val[2]) || 0,
-        Number(val[3]) ?? 1
+        val[3] !== undefined && val[3] !== null && Number.isFinite(Number(val[3]))
+          ? Number(val[3])
+          : 1
       );
     } else {
       gl.uniform1f(loc, Number(val) || 0);
@@ -269,13 +295,23 @@ function getSourceDims(src: CanvasImageSource): { sw: number; sh: number } {
   };
 }
 
+interface ContainClipTransform {
+  filterCss?: string;
+  rotationDeg?: number;
+  scale?: number;
+  posX?: number;
+  posY?: number;
+  flipH?: boolean;
+  flipV?: boolean;
+  opacity?: number;
+}
+
 function prepareContainCanvas(
   cacheSlot: 'from' | 'to',
   source: CanvasImageSource | null,
   w: number,
   h: number,
-  filterCss?: string,
-  rotationDeg: number = 0
+  tx: ContainClipTransform = {}
 ): HTMLCanvasElement | null {
   if (typeof document === 'undefined') return null;
   let cvs = cacheSlot === 'from' ? normFromCanvas : normToCanvas;
@@ -289,22 +325,34 @@ function prepareContainCanvas(
   const c2d = cvs.getContext('2d');
   if (!c2d) return null;
 
+  const rotationDeg = tx.rotationDeg ?? 0;
+  const clipScale = Math.max(0.05, tx.scale ?? 1);
+  const posXOffset = ((tx.posX ?? 0) / 1920) * w;
+  const posYOffset = ((tx.posY ?? 0) / 1080) * h;
+  const flipX = tx.flipH ? -1 : 1;
+  const flipY = tx.flipV ? -1 : 1;
+  const alpha = Math.max(0, Math.min(1, tx.opacity ?? 1));
+
   c2d.save();
   c2d.fillStyle = '#000000';
   c2d.fillRect(0, 0, w, h);
-  if (source) {
-    if (filterCss) c2d.filter = filterCss;
+  if (source && alpha > 0) {
+    if (tx.filterCss) c2d.filter = tx.filterCss;
+    c2d.globalAlpha = alpha;
     const { sw, sh } = getSourceDims(source);
     const normRot = ((Math.round(rotationDeg) % 360) + 360) % 360;
     const swapDims = normRot === 90 || normRot === 270;
     const dispW = swapDims ? sh : sw;
     const dispH = swapDims ? sw : sh;
-    const scale = Math.min(w / Math.max(1, dispW), h / Math.max(1, dispH));
-    const dw = sw * scale;
-    const dh = sh * scale;
-    c2d.translate(w / 2, h / 2);
+    const fitScale = Math.min(w / Math.max(1, dispW), h / Math.max(1, dispH));
+    const dw = sw * fitScale;
+    const dh = sh * fitScale;
+    c2d.translate(w / 2 + posXOffset, h / 2 + posYOffset);
     if (rotationDeg !== 0) {
       c2d.rotate((rotationDeg * Math.PI) / 180);
+    }
+    if (flipX !== 1 || flipY !== 1 || clipScale !== 1) {
+      c2d.scale(clipScale * flipX, clipScale * flipY);
     }
     c2d.drawImage(source, -dw / 2, -dh / 2, dw, dh);
   }
@@ -352,8 +400,26 @@ export function renderGlTransitionTo2dCanvas(
 
   const rw = Math.max(2, Math.round(w));
   const rh = Math.max(2, Math.round(h));
-  const fromNorm = prepareContainCanvas('from', fromSource, rw, rh, opts.fromFilterCss, opts.fromRotationDeg ?? 0);
-  const toNorm = prepareContainCanvas('to', toSource, rw, rh, opts.toFilterCss, opts.toRotationDeg ?? 0);
+  const fromNorm = prepareContainCanvas('from', fromSource, rw, rh, {
+    filterCss: opts.fromFilterCss,
+    rotationDeg: opts.fromRotationDeg ?? 0,
+    scale: opts.fromScale,
+    posX: opts.fromPosX,
+    posY: opts.fromPosY,
+    flipH: opts.fromFlipH,
+    flipV: opts.fromFlipV,
+    opacity: opts.fromOpacity,
+  });
+  const toNorm = prepareContainCanvas('to', toSource, rw, rh, {
+    filterCss: opts.toFilterCss,
+    rotationDeg: opts.toRotationDeg ?? 0,
+    scale: opts.toScale,
+    posX: opts.toPosX,
+    posY: opts.toPosY,
+    flipH: opts.toFlipH,
+    flipV: opts.toFlipV,
+    opacity: opts.toOpacity,
+  });
   if (!fromNorm || !toNorm) return false;
 
   try {
@@ -414,7 +480,11 @@ function loadThumbPairImages(): Promise<{ imgA: HTMLImageElement; imgB: HTMLImag
     });
 
   pairImagesPromise = Promise.all([loadImg(NEW_YORK_MORNING_IMG), loadImg(SCENE_B_PREVIEW_IMG)]).then(
-    ([imgA, imgB]) => (imgA && imgB ? { imgA, imgB } : null)
+    ([imgA, imgB]) => {
+      if (imgA && imgB) return { imgA, imgB };
+      pairImagesPromise = null;
+      return null;
+    }
   );
   return pairImagesPromise;
 }

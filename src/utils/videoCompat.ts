@@ -138,10 +138,26 @@ export async function probeBrowserVideoFile(
     let detectedH = 0;
     let brightRetryStep = 0;
 
+    let vid: HTMLVideoElement | null = null;
+
     const safeResolve = (val: ProbedBrowserVideoMeta) => {
       if (settled) return;
       settled = true;
       clearTimeout(timeoutId);
+      if (vid) {
+        vid.onloadedmetadata = null;
+        vid.onloadeddata = null;
+        vid.onseeked = null;
+        vid.onerror = null;
+        try {
+          vid.pause();
+          vid.removeAttribute('src');
+          vid.load();
+        } catch {
+          // Ignore cleanup error
+        }
+        vid = null;
+      }
       resolve(val);
     };
 
@@ -168,19 +184,21 @@ export async function probeBrowserVideoFile(
       return;
     }
 
-    const vid = document.createElement('video');
-    vid.preload = 'auto';
-    vid.muted = true;
-    vid.playsInline = true;
-    vid.src = safeVideoSrc;
+    vid = document.createElement('video');
+    const activeVid = vid;
+    activeVid.preload = 'auto';
+    activeVid.muted = true;
+    activeVid.playsInline = true;
+    activeVid.src = safeVideoSrc;
 
-    vid.onloadedmetadata = () => {
-      if (Number.isFinite(vid.duration) && vid.duration > 0) {
-        detectedDuration = vid.duration;
+    activeVid.onloadedmetadata = () => {
+      if (settled) return;
+      if (Number.isFinite(activeVid.duration) && activeVid.duration > 0) {
+        detectedDuration = activeVid.duration;
       }
-      if (vid.videoWidth > 0 && vid.videoHeight > 0) {
-        detectedW = vid.videoWidth;
-        detectedH = vid.videoHeight;
+      if (activeVid.videoWidth > 0 && activeVid.videoHeight > 0) {
+        detectedW = activeVid.videoWidth;
+        detectedH = activeVid.videoHeight;
       } else {
         // Audio stream loaded but video track could not decode (e.g. HEVC hvc1/hev1 in WebView2)
         safeResolve({
@@ -197,36 +215,40 @@ export async function probeBrowserVideoFile(
         Math.max(0.05, detectedDuration - 0.1)
       );
       try {
-        vid.currentTime = safeSeek;
+        activeVid.currentTime = safeSeek;
       } catch {
         // Ignore seek error
       }
     };
 
-    vid.onloadeddata = () => {
-      if (Number.isFinite(vid.duration) && vid.duration > 0) {
-        detectedDuration = vid.duration;
+    activeVid.onloadeddata = () => {
+      if (settled) return;
+      if (Number.isFinite(activeVid.duration) && activeVid.duration > 0) {
+        detectedDuration = activeVid.duration;
       }
-      if (vid.videoWidth > 0 && vid.videoHeight > 0) {
-        detectedW = vid.videoWidth;
-        detectedH = vid.videoHeight;
-        const safeMax = Math.max(0.05, detectedDuration - 0.1);
-        try {
-          vid.currentTime = Math.min(Math.max(0.1, detectedDuration * 0.18), safeMax);
-        } catch {
-          // Ignore seek error
+      if (activeVid.videoWidth > 0 && activeVid.videoHeight > 0) {
+        detectedW = activeVid.videoWidth;
+        detectedH = activeVid.videoHeight;
+        if (brightRetryStep === 0 && !activeVid.seeking) {
+          const safeMax = Math.max(0.05, detectedDuration - 0.1);
+          try {
+            activeVid.currentTime = Math.min(Math.max(0.1, detectedDuration * 0.18), safeMax);
+          } catch {
+            // Ignore seek error
+          }
         }
       }
     };
 
-    vid.onseeked = () => {
+    activeVid.onseeked = () => {
+      if (settled) return;
       try {
         const dur =
-          Number.isFinite(vid.duration) && vid.duration > 0
-            ? vid.duration
+          Number.isFinite(activeVid.duration) && activeVid.duration > 0
+            ? activeVid.duration
             : detectedDuration;
-        const vw = vid.videoWidth || detectedW;
-        const vh = vid.videoHeight || detectedH;
+        const vw = activeVid.videoWidth || detectedW;
+        const vh = activeVid.videoHeight || detectedH;
         if (vw <= 0 || vh <= 0) {
           safeResolve({
             duration: dur,
@@ -243,7 +265,7 @@ export async function probeBrowserVideoFile(
         const ctx = c.getContext('2d');
         let pitchBlack = false;
         if (ctx) {
-          ctx.drawImage(vid, 0, 0, c.width, c.height);
+          ctx.drawImage(activeVid, 0, 0, c.width, c.height);
           const sample = ctx.getImageData(0, 0, c.width, c.height).data;
           let lumaSum = 0;
           let count = 0;
@@ -252,10 +274,10 @@ export async function probeBrowserVideoFile(
             count++;
           }
           const avgLuma = count > 0 ? lumaSum / count : 100;
-          if (brightRetryStep < 2 && Number.isFinite(vid.duration) && vid.duration > 1.5 && avgLuma < 18) {
+          if (brightRetryStep < 2 && Number.isFinite(activeVid.duration) && activeVid.duration > 1.5 && avgLuma < 18) {
             brightRetryStep += 1;
             const targetRatio = brightRetryStep === 1 ? 0.45 : 0.72;
-            vid.currentTime = Math.min(vid.duration * targetRatio, Math.max(0.5, vid.duration - 0.25));
+            activeVid.currentTime = Math.min(activeVid.duration * targetRatio, Math.max(0.5, activeVid.duration - 0.25));
             return;
           }
           pitchBlack = isSampledCanvasFrameEmptyOrPitchBlack(sample);
@@ -432,47 +454,49 @@ export async function generateProxyVideoForSourceUrl(params: {
   const extMatch = params.fileName.match(/\.([a-zA-Z0-9]{2,5})$/);
   const ext = extMatch ? extMatch[1].toLowerCase() : 'mp4';
 
-  let srcBlob: Blob | null = null;
-  try {
-    const srcResp = await fetch(safeUrl);
-    if (srcResp.ok) {
-      srcBlob = await srcResp.blob();
-    }
-  } catch {
-    srcBlob = null;
-  }
-
-  // 1. Fast FFmpeg hardware/CPU proxy transcode when local/desktop backend is active
-  if (srcBlob && srcBlob.size > 256) {
-    const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 240_000);
+  // 1. Fast FFmpeg hardware/CPU proxy transcode ONLY when local/desktop backend is active
+  if (isDesktopAppShell() || isLocalDesktopServerOrigin()) {
+    let srcBlob: Blob | null = null;
     try {
-      const res = await fetch(
-        `/api/local/transcode-compat?ext=${encodeURIComponent(ext)}&force=1&proxyTier=${encodeURIComponent(params.tier)}`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/octet-stream' },
-          body: srcBlob,
-          signal: ctrl.signal,
-        }
-      );
-      if (res.ok && res.status === 200) {
-        const proxyBlob = await res.blob();
-        if (proxyBlob && proxyBlob.size > 256) {
-          const hdrW = Number(res.headers.get('X-Video-Width') || 0);
-          const hdrH = Number(res.headers.get('X-Video-Height') || 0);
-          return {
-            proxyBlob,
-            proxyWidth: hdrW > 0 ? hdrW : targetW,
-            proxyHeight: hdrH > 0 ? hdrH : targetH,
-            method: 'local_ffmpeg',
-          };
-        }
+      const srcResp = await fetch(safeUrl);
+      if (srcResp.ok) {
+        srcBlob = await srcResp.blob();
       }
     } catch {
-      // Fall through to browser MediaRecorder downscaler if local server is unreachable
-    } finally {
-      clearTimeout(timer);
+      srcBlob = null;
+    }
+
+    if (srcBlob && srcBlob.size > 256) {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 240_000);
+      try {
+        const res = await fetch(
+          `/api/local/transcode-compat?ext=${encodeURIComponent(ext)}&force=1&proxyTier=${encodeURIComponent(params.tier)}`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/octet-stream' },
+            body: srcBlob,
+            signal: ctrl.signal,
+          }
+        );
+        if (res.ok && res.status === 200) {
+          const proxyBlob = await res.blob();
+          if (proxyBlob && proxyBlob.size > 256) {
+            const hdrW = Number(res.headers.get('X-Video-Width') || 0);
+            const hdrH = Number(res.headers.get('X-Video-Height') || 0);
+            return {
+              proxyBlob,
+              proxyWidth: hdrW > 0 ? hdrW : targetW,
+              proxyHeight: hdrH > 0 ? hdrH : targetH,
+              method: 'local_ffmpeg',
+            };
+          }
+        }
+      } catch {
+        // Fall through to browser MediaRecorder downscaler if local server is unreachable
+      } finally {
+        clearTimeout(timer);
+      }
     }
   }
 
@@ -486,7 +510,6 @@ export async function generateProxyVideoForSourceUrl(params: {
   }
 
   const mimeCandidates = [
-    'video/webm;codecs=vp8,opus',
     'video/webm;codecs=vp8',
     'video/webm',
     'video/mp4',
@@ -503,11 +526,36 @@ export async function generateProxyVideoForSourceUrl(params: {
 
     let settled = false;
     let rafId = 0;
+    let activeStream: MediaStream | null = null;
+    let activeRecorder: MediaRecorder | null = null;
     const finish = (val: GeneratedProxyResult | null) => {
       if (settled) return;
       settled = true;
       if (rafId) cancelAnimationFrame(rafId);
       clearTimeout(guardTimer);
+      vid.onerror = null;
+      vid.onloadedmetadata = null;
+      vid.onended = null;
+      if (activeRecorder && activeRecorder.state !== 'inactive') {
+        try {
+          activeRecorder.ondataavailable = null;
+          activeRecorder.onstop = null;
+          activeRecorder.onerror = null;
+          activeRecorder.stop();
+        } catch {
+          // ignore recorder stop error
+        }
+      }
+      if (activeStream) {
+        for (const track of activeStream.getTracks()) {
+          try {
+            track.stop();
+          } catch {
+            // ignore track stop error
+          }
+        }
+        activeStream = null;
+      }
       try {
         vid.pause();
         vid.removeAttribute('src');
@@ -522,6 +570,10 @@ export async function generateProxyVideoForSourceUrl(params: {
 
     vid.onerror = () => finish(null);
     vid.onloadedmetadata = () => {
+      if (Number.isFinite(vid.duration) && vid.duration > 90) {
+        finish(null);
+        return;
+      }
       const cvs = document.createElement('canvas');
       cvs.width = targetW;
       cvs.height = targetH;
@@ -532,6 +584,7 @@ export async function generateProxyVideoForSourceUrl(params: {
       }
 
       const stream = cvs.captureStream(30);
+      activeStream = stream;
       const chunks: BlobPart[] = [];
       let recorder: MediaRecorder;
       try {
@@ -539,6 +592,7 @@ export async function generateProxyVideoForSourceUrl(params: {
           mimeType: chosenMime,
           videoBitsPerSecond: params.tier === '540p' ? 2_200_000 : 3_800_000,
         });
+        activeRecorder = recorder;
       } catch {
         finish(null);
         return;

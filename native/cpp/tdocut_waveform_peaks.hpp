@@ -50,11 +50,12 @@ struct TransientDetectConfig {
 [[nodiscard]] inline double linear_to_dbfs(
     double linear,
     double floor_dbfs = kSilenceDbfs) noexcept {
+    const double safe_floor = std::isfinite(floor_dbfs) ? floor_dbfs : kSilenceDbfs;
     const double abs_lin = std::abs(linear);
     if (!std::isfinite(abs_lin) || abs_lin <= kMinFloorLinear) {
-        return floor_dbfs;
+        return safe_floor;
     }
-    return std::max(floor_dbfs, 20.0 * std::log10(abs_lin));
+    return std::max(safe_floor, 20.0 * std::log10(abs_lin));
 }
 
 [[nodiscard]] inline double dbfs_to_linear(double dbfs) noexcept {
@@ -90,8 +91,14 @@ struct TransientDetectConfig {
     std::vector<PeakBin> out(bins);
 
     for (std::size_t b = 0; b < bins; ++b) {
-        const std::size_t f_start = (b * frame_count) / bins;
-        const std::size_t f_end = std::max(f_start + 1, ((b + 1) * frame_count) / bins);
+        const std::size_t f_start = static_cast<std::size_t>(
+            (static_cast<std::uint64_t>(b) * static_cast<std::uint64_t>(frame_count)) /
+            static_cast<std::uint64_t>(bins));
+        const std::size_t f_end = std::max(
+            f_start + 1,
+            static_cast<std::size_t>(
+                (static_cast<std::uint64_t>(b + 1) * static_cast<std::uint64_t>(frame_count)) /
+                static_cast<std::uint64_t>(bins)));
 
         float min_v = 0.0F;
         float max_v = 0.0F;
@@ -144,7 +151,8 @@ struct TransientDetectConfig {
     const double thresh_db = std::clamp(
         std::isfinite(cfg.threshold_dbfs) ? cfg.threshold_dbfs : -45.0, -110.0, -1.0);
     const double min_dur_sec = std::max(0.0, (std::isfinite(cfg.min_duration_ms) ? cfg.min_duration_ms : 0.0) * 0.001);
-    const std::size_t min_frames = static_cast<std::size_t>(std::llround(min_dur_sec * sample_rate));
+    const double min_frames_d = std::clamp(min_dur_sec * sample_rate, 0.0, static_cast<double>(frame_count));
+    const std::size_t min_frames = static_cast<std::size_t>(std::llround(min_frames_d));
 
     bool in_silence = false;
     std::size_t seg_start = 0;
@@ -225,8 +233,9 @@ struct TransientDetectConfig {
         std::isfinite(cfg.flux_threshold_db) ? cfg.flux_threshold_db : 6.0, 1.0, 48.0);
     const double min_peak_db = std::clamp(
         std::isfinite(cfg.min_peak_dbfs) ? cfg.min_peak_dbfs : -36.0, -100.0, -0.5);
-    const std::size_t min_gap_frames = static_cast<std::size_t>(
-        std::max<long long>(1LL, std::llround(std::max(1.0, cfg.min_gap_ms) * 0.001 * sample_rate)));
+    const double safe_gap_ms = std::isfinite(cfg.min_gap_ms) ? std::max(1.0, cfg.min_gap_ms) : 1.0;
+    const double min_gap_d = std::clamp(safe_gap_ms * 0.001 * sample_rate, 1.0, static_cast<double>(frame_count));
+    const std::size_t min_gap_frames = static_cast<std::size_t>(std::llround(min_gap_d));
 
     // Build per-frame squared energy and peak magnitude prefix sums for O(N) window queries.
     std::vector<double> prefix_sq(frame_count + 1, 0.0);

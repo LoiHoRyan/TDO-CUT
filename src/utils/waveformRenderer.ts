@@ -361,7 +361,13 @@ export function detectClippingRegions(
 
   for (let i = 0; i < sampleCount; i++) {
     const v = samples[i];
-    if (!Number.isFinite(v)) continue;
+    if (!Number.isFinite(v)) {
+      if (currentRun) {
+        rawRuns.push(currentRun);
+        currentRun = null;
+      }
+      continue;
+    }
     const abs = Math.abs(v);
     if (abs > maxAbsSample) maxAbsSample = abs;
 

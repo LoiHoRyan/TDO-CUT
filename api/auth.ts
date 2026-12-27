@@ -35,23 +35,39 @@ function resolveRequestOrigin(req: VercelRequest): string | undefined {
   return `${proto}://${hostStr}`;
 }
 
-function normalizeForwardedAuthUrl(req: VercelRequest): void {
+function normalizeForwardedAuthUrl(req: VercelRequest): boolean {
   const urlObj = new URL(req.url || '/api/auth', 'http://localhost');
   const queryPath = req.query?.__authPath ?? urlObj.searchParams.get('__authPath');
   const forwardedPath = Array.isArray(queryPath) ? queryPath[0] : queryPath;
   if (typeof forwardedPath === 'string') {
-    urlObj.searchParams.delete('__authPath');
     const cleanPath = forwardedPath.replace(/^\/+/, '');
-    const qs = urlObj.searchParams.toString();
-    req.url = `/api/auth${cleanPath ? `/${cleanPath}` : ''}${qs ? `?${qs}` : ''}`;
+    if (
+      cleanPath.includes('..') ||
+      cleanPath.includes('\\') ||
+      cleanPath.includes('?') ||
+      cleanPath.includes('#') ||
+      /[\x00-\x1f\x7f]/.test(cleanPath)
+    ) {
+      return false;
+    }
+    const basePathname = urlObj.pathname.replace(/\/+$/, '');
+    if (basePathname === '/api/auth') {
+      urlObj.searchParams.delete('__authPath');
+      const qs = urlObj.searchParams.toString();
+      req.url = `/api/auth${cleanPath ? `/${cleanPath}` : ''}${qs ? `?${qs}` : ''}`;
+    }
   }
+  return true;
 }
 
 export default async function handler(req: VercelRequest, res: ServerResponse): Promise<void> {
   res.setHeader('Access-Control-Expose-Headers', 'set-auth-token');
   if (applyApiCors(req, res, 'GET, POST, PUT, PATCH, DELETE, OPTIONS')) return;
 
-  normalizeForwardedAuthUrl(req);
+  if (!normalizeForwardedAuthUrl(req)) {
+    sendJson(res, 400, { ok: false, error: 'Invalid auth route path' });
+    return;
+  }
 
   const { configured } = resolveDatabaseConnectionInfo();
   if (!configured) {
@@ -106,10 +122,14 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
         headers: fromNodeHeaders(req.headers),
       });
       if (session.user.email) {
-        void sendPasswordChangedNoticeViaGmail({
-          to: session.user.email,
-          name: session.user.name || undefined,
-        }).catch(() => {});
+        try {
+          await sendPasswordChangedNoticeViaGmail({
+            to: session.user.email,
+            name: session.user.name || undefined,
+          });
+        } catch {
+          // Non-fatal: password update already succeeded
+        }
       }
       sendJson(res, 200, { ok: true, status: true });
       return;

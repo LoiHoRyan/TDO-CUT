@@ -267,22 +267,23 @@ function searchNormalizedCrossCorrelation(
     };
   }
 
+  const safeSample = (v: number) => (Number.isFinite(v) ? v : 0);
   // Compute global variance/energy around global mean to reject degenerate edge slivers
   let refSum = 0;
   let tgtSum = 0;
-  for (let i = 0; i < n; i++) refSum += ref[i];
-  for (let j = 0; j < m; j++) tgtSum += tgt[j];
+  for (let i = 0; i < n; i++) refSum += safeSample(ref[i]);
+  for (let j = 0; j < m; j++) tgtSum += safeSample(tgt[j]);
   const refGlobalMean = zeroMean ? refSum / n : 0;
   const tgtGlobalMean = zeroMean ? tgtSum / m : 0;
 
   let refGlobalEnergy = 0;
   for (let i = 0; i < n; i++) {
-    const d = ref[i] - refGlobalMean;
+    const d = safeSample(ref[i]) - refGlobalMean;
     refGlobalEnergy += d * d;
   }
   let tgtGlobalEnergy = 0;
   for (let j = 0; j < m; j++) {
-    const d = tgt[j] - tgtGlobalMean;
+    const d = safeSample(tgt[j]) - tgtGlobalMean;
     tgtGlobalEnergy += d * d;
   }
 
@@ -323,8 +324,8 @@ function searchNormalizedCrossCorrelation(
     let meanB = 0;
     if (zeroMean) {
       for (let i = startRef; i < endRef; i++) {
-        meanA += ref[i];
-        meanB += tgt[i + lag];
+        meanA += safeSample(ref[i]);
+        meanB += safeSample(tgt[i + lag]);
       }
       meanA /= overlapLen;
       meanB /= overlapLen;
@@ -334,8 +335,8 @@ function searchNormalizedCrossCorrelation(
     let energyA = 0;
     let energyB = 0;
     for (let i = startRef; i < endRef; i++) {
-      const da = ref[i] - meanA;
-      const db = tgt[i + lag] - meanB;
+      const da = safeSample(ref[i]) - meanA;
+      const db = safeSample(tgt[i + lag]) - meanB;
       num += da * db;
       energyA += da * da;
       energyB += db * db;
@@ -450,10 +451,14 @@ export function findAudioSyncOffset(
     };
   }
 
+  const safeMaxLagMs =
+    typeof options.maxLagMs === 'number' && Number.isFinite(options.maxLagMs) && options.maxLagMs >= 0
+      ? options.maxLagMs
+      : 5000;
   const maxLagSamples =
     typeof options.maxLagSamples === 'number' && Number.isFinite(options.maxLagSamples) && options.maxLagSamples >= 0
       ? Math.floor(options.maxLagSamples)
-      : Math.round(((options.maxLagMs ?? 5000) / 1000) * sampleRate);
+      : Math.round((safeMaxLagMs / 1000) * sampleRate);
 
   if (mode === 'waveform') {
     const search = searchNormalizedCrossCorrelation(

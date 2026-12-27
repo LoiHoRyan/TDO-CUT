@@ -392,11 +392,14 @@ function wrapSingleLanguage(
 
   if (truncated && lines.length > 0) {
     const lastIdx = lines.length - 1;
-    let last = lines[lastIdx];
-    while (last.length > 1 && measureVisualWidth(last + ellipsis) > maxUnits) {
-      last = last.slice(0, -1).trimEnd();
+    const chars = Array.from(lines[lastIdx]);
+    while (chars.length > 1 && measureVisualWidth(chars.join('') + ellipsis) > maxUnits) {
+      chars.pop();
+      while (chars.length > 1 && /\s/.test(chars[chars.length - 1])) {
+        chars.pop();
+      }
     }
-    lines[lastIdx] = last + ellipsis;
+    lines[lastIdx] = chars.join('') + ellipsis;
   }
 
   return { lines, truncated };

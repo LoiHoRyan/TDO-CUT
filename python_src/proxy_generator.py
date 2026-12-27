@@ -294,12 +294,14 @@ def plan_proxy_job(
 
     target_fps = min(60.0, spec.fps if spec.fps > 0 else 30.0)
     target_mbps = float(codec_info[f"bitrate_{tier}_mbps"])
-    duration = max(0.0, float(spec.duration_sec))
+    raw_dur = float(spec.duration_sec)
+    duration = max(0.0, raw_dur) if math.isfinite(raw_dur) else 0.0
     estimated_proxy_bytes = int(round((target_mbps * 1_000_000.0 / 8.0) * duration)) if duration > 0 else 0
 
     src_bytes = spec.file_size_bytes
-    if src_bytes <= 0 and spec.bitrate_mbps > 0 and duration > 0:
-        src_bytes = int(round((spec.bitrate_mbps * 1_000_000.0 / 8.0) * duration))
+    raw_src_mbps = float(spec.bitrate_mbps)
+    if src_bytes <= 0 and math.isfinite(raw_src_mbps) and raw_src_mbps > 0 and duration > 0:
+        src_bytes = int(round((raw_src_mbps * 1_000_000.0 / 8.0) * duration))
 
     savings_pct = 0.0
     if src_bytes > 0 and estimated_proxy_bytes > 0:

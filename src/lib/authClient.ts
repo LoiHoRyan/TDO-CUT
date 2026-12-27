@@ -35,6 +35,9 @@ export function setStoredAuthBearerToken(token?: string | null): void {
       }
     } else {
       localStorage.removeItem(AUTH_BEARER_STORAGE_KEY);
+      if (isDesktopAppShell()) {
+        sendDesktopHostCommand('clear-auth-token');
+      }
     }
   } catch {
     // Ignore storage restriction
@@ -43,9 +46,6 @@ export function setStoredAuthBearerToken(token?: string | null): void {
 
 export function clearStoredAuthBearerToken(): void {
   setStoredAuthBearerToken('');
-  if (isDesktopAppShell()) {
-    sendDesktopHostCommand('clear-auth-token');
-  }
 }
 
 const DESKTOP_AUTH_PENDING_KEY = 'tdocut_desktop_auth_pending_v1';
@@ -103,11 +103,17 @@ export function buildDesktopDeepLinkUrl(token: string): string {
 }
 
 function resolveClientBaseUrl(): string {
-  if (typeof window !== 'undefined' && window.location?.origin) {
+  if (typeof window !== 'undefined') {
+    const override = (window as unknown as { __TDOCUT_API_ORIGIN__?: string }).__TDOCUT_API_ORIGIN__;
+    if (typeof override === 'string' && override.trim()) {
+      return override.trim().replace(/\/+$/, '');
+    }
     if (shouldRouteCloudApisToVercel()) {
       return TDOCUT_CLOUD_ORIGIN;
     }
-    return window.location.origin;
+    if (window.location?.origin) {
+      return window.location.origin;
+    }
   }
   return 'http://localhost:3000';
 }
@@ -117,6 +123,24 @@ export const authClient = createAuthClient({
   basePath: '/api/auth',
   plugins: [emailOTPClient()],
   fetchOptions: {
+    customFetchImpl: (input, init) => {
+      const rawUrl = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      let targetUrl = rawUrl;
+      const routeCloud = shouldRouteCloudApisToVercel();
+      try {
+        const parsed = new URL(rawUrl, typeof window !== 'undefined' ? window.location.origin : 'http://localhost:3000');
+        if (parsed.pathname.startsWith('/api/auth')) {
+          const base = resolveClientBaseUrl();
+          targetUrl = `${base}${parsed.pathname}${parsed.search}`;
+        }
+      } catch {
+        // Keep rawUrl if parsing fails
+      }
+      return fetch(targetUrl, {
+        ...init,
+        credentials: routeCloud ? 'omit' : 'include',
+      });
+    },
     credentials: shouldRouteCloudApisToVercel() ? 'omit' : 'include',
     auth: {
       type: 'Bearer',

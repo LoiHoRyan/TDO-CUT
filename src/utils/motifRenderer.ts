@@ -550,7 +550,7 @@ export function renderMotifToCanvas2D(
     ctx.fillText(`${m.pct}%`, padX + barW, y - 6);
   } else if (motif.presetId === 'lower_third') {
     const enter = Math.min(1, m.localTimeSec / 0.35);
-    const slideX = (1 - Math.pow(1 - enter, 3)) * -Math.round(canvasW * 0.12);
+    const slideX = Math.pow(1 - enter, 3) * -Math.round(canvasW * 0.12);
     const cardW = Math.min(canvasW * 0.82, Math.max(240, minDim * 0.56));
     const cardH = Math.max(58, Math.round(minDim * 0.135));
     const x = Math.round(canvasW * 0.06) + slideX;
@@ -865,7 +865,7 @@ export function renderMotifToCanvas2D(
     }
   } else if (motif.presetId === 'social_cta') {
     const enter = Math.min(1, m.localTimeSec / 0.34);
-    const slideY = (1 - Math.pow(1 - enter, 3)) * Math.round(minDim * 0.08);
+    const slideY = Math.pow(1 - enter, 3) * Math.round(minDim * 0.08);
     const cardW = Math.min(canvasW * 0.86, Math.max(255, minDim * 0.6));
     const cardH = Math.max(62, Math.round(minDim * 0.135));
     const x = (canvasW - cardW) / 2;

@@ -574,7 +574,7 @@ function splitCjkBalanced(text: string, maxChars: number = 14): string[] {
 }
 
 export const WHISPER_SILENT_ARTIFACT_RE =
-  /^(?:(?:thanks for watching|thank you for watching|please subscribe|subscribe to my channel|amara\.org|字幕由|字幕制作|优优独播剧场|请订阅|请不吝点赞|感谢观看|谢谢观看|感谢收看|谢谢收看|subtitles by|♪).*|(?:纯?音乐)[。.!！?？\s]*)$/i;
+  /^(?:(?:thanks for watching|thank you for watching|please subscribe|subscribe to my channel|amara\.org|字幕由|字幕制作|优优独播剧场|请订阅|请不吝点赞|感谢观看|谢谢观看|感谢收看|谢谢收看|subtitles by)[.!！?？。\s]*|(?:纯?音乐)[。.!！?？\s]*|[♪♫\s]+)$/i;
 
 export function collapseWhisperRepetitions(raw: string): string {
   let text = normalizeCjkSpacing((raw || '').replace(/\s+/g, ' ').trim());
@@ -806,11 +806,11 @@ function mergeContinuousThoughts(
     const prevTiny = isTinyCaptionFragment(prev.text);
     const curTiny = isTinyCaptionFragment(cur.text);
     const hasTiny = prevTiny || curTiny;
-    const maxGap = hasTiny ? 0.75 : 0.38;
+    const maxGap = hasTiny ? 0.45 : 0.26;
     const allowSentenceBridge = !endsSentence || hasTiny;
 
     const candidate = joinSegmentsText(prev.text, cur.text, cjk, endsSentence && prevTiny);
-    const cjkBudget = hasTiny ? Math.max(maxCjkChars, 18) : maxCjkChars;
+    const cjkBudget = hasTiny ? Math.max(maxCjkChars, 16) : maxCjkChars;
     const withinBudget = cjk
       ? countCoreChars(candidate) <= cjkBudget
       : candidate.split(/\s+/).length <= maxLatinWords;
@@ -818,7 +818,7 @@ function mergeContinuousThoughts(
     if (
       allowSentenceBridge &&
       gap <= maxGap &&
-      combinedSpan <= 6.5 &&
+      combinedSpan <= 4.8 &&
       withinBudget &&
       !cur.translatedText &&
       !prev.translatedText
@@ -1088,6 +1088,97 @@ function finalizeBalancedSegments(
   return expanded;
 }
 
+export interface TimedWordToken {
+  word: string;
+  start: number;
+  end: number;
+}
+
+/**
+ * Groups word-level timestamps (from Faster-Whisper or HuggingFace Whisper `'word'` mode)
+ * into crisp, readable subtitle cues ending strictly on the last spoken word so text
+ * never clumps into one giant block or lingers over trailing silence.
+ */
+export function splitTimedWordsIntoCues(
+  words: TimedWordToken[],
+  options: {
+    maxLatinWords?: number;
+    maxCjkChars?: number;
+    pauseBreakSec?: number;
+    maxCueDurationSec?: number;
+    timeOffsetSec?: number;
+  } = {}
+): TranscribedSubtitleSegment[] {
+  const maxWords = Math.max(3, options.maxLatinWords ?? 8);
+  const maxCjk = Math.max(6, options.maxCjkChars ?? 14);
+  const pauseBreak = Math.max(0.2, options.pauseBreakSec ?? 0.42);
+  const maxDur = Math.max(1.8, options.maxCueDurationSec ?? 4.2);
+  const offset = options.timeOffsetSec ?? 0;
+
+  const cleanWords: TimedWordToken[] = [];
+  for (const w of words) {
+    const raw = String(w.word || '');
+    if (!raw.trim()) continue;
+    if (!Number.isFinite(w.start)) continue;
+    const start = Math.max(0, w.start);
+    const end = Number.isFinite(w.end) && w.end > start ? w.end : start + 0.14;
+    cleanWords.push({ word: raw, start, end });
+  }
+  if (cleanWords.length === 0) return [];
+
+  const cues: TranscribedSubtitleSegment[] = [];
+  let bucket: TimedWordToken[] = [];
+
+  const flush = () => {
+    if (bucket.length === 0) return;
+    const joinedRaw = bucket
+      .map((item, idx) => {
+        if (idx === 0) return item.word.trim();
+        const tok = item.word;
+        if (/^\s/.test(tok)) return tok;
+        const prevTxt = bucket[idx - 1].word.trim();
+        const cjkPair = containsCjk(prevTxt) || containsCjk(tok);
+        const isPunct = /^[,.!?;:，。！？；：、]/.test(tok.trim());
+        return cjkPair || isPunct ? tok.trim() : ` ${tok.trim()}`;
+      })
+      .join('');
+    const text = cleanupSubtitlePunctuation(normalizeCjkSpacing(joinedRaw));
+    if (text) {
+      const startT = Math.max(0, offset + bucket[0].start);
+      const endT = Math.max(startT + 0.2, offset + bucket[bucket.length - 1].end);
+      cues.push({
+        text,
+        startTime: Number(startT.toFixed(2)),
+        duration: Number(Math.max(0.2, endT - startT).toFixed(2)),
+      });
+    }
+    bucket = [];
+  };
+
+  for (let i = 0; i < cleanWords.length; i++) {
+    const item = cleanWords[i];
+    if (bucket.length > 0) {
+      const prev = bucket[bucket.length - 1];
+      const gap = item.start - prev.end;
+      const curText = bucket.map((b) => b.word.trim()).join(' ');
+      const cjk = containsCjk(curText);
+      const curSpan = item.end - bucket[0].start;
+      const prevTrim = prev.word.trim();
+      const endsSentence = /[.!?。！？…]$/.test(prevTrim);
+      const endsClause = /[,;:,，；：、]$/.test(prevTrim);
+      const units = cjk ? countCoreChars(curText) : curText.split(/\s+/).filter(Boolean).length;
+      const overUnits = cjk ? units >= maxCjk : units >= maxWords;
+      const clauseReady = cjk ? units >= 6 : units >= 4;
+      if (gap >= pauseBreak || endsSentence || (endsClause && clauseReady) || overUnits || curSpan >= maxDur) {
+        flush();
+      }
+    }
+    bucket.push(item);
+  }
+  flush();
+  return cues;
+}
+
 export function balanceCaptionSegments(
   rawSegments: TranscribedSubtitleSegment[],
   options: {
@@ -1248,6 +1339,24 @@ export function alignSubtitleSegmentsToAudioEnergy(
         }
       }
       fEnd = Math.min(fMax, lastVoiceFrame + 2);
+    } else {
+      // Speaker already finished talking before cue's stamped end -> trim trailing silence backward
+      // so subtitles disappear cleanly instead of lingering on screen after speech ends.
+      const fMinKeep = Math.min(
+        fEnd,
+        Math.max(0, Math.ceil((relStart + 0.35) / frameDurSec))
+      );
+      let lastVoiceFrame = -1;
+      for (let f = fEnd; f >= fMinKeep; f--) {
+        if (isActive(f)) {
+          lastVoiceFrame = f;
+          break;
+        }
+      }
+      if (lastVoiceFrame >= fMinKeep && fEnd - lastVoiceFrame >= 14) {
+        // >= 280ms trailing dead silence detected -> pull end back to voice offset + 140ms tail pad
+        fEnd = Math.min(fEnd, lastVoiceFrame + 7);
+      }
     }
 
     const alignedEnd = Math.min(
@@ -2720,22 +2829,39 @@ export async function transcribeAudioSmart(
   try {
     const wavBytes = encodeFloat32MonoToWavBytes(audio16k, 16000);
     const wavBlob = new Blob([wavBytes.slice().buffer], { type: 'audio/wav' });
+    const requestedPyModel =
+      options.whisperModelSize && options.whisperModelSize !== 'auto'
+        ? options.whisperModelSize
+        : undefined;
     const pyFaster = await transcribeViaLocalPythonFasterWhisper(wavBlob, {
       language,
+      model: requestedPyModel,
       signal,
     });
     if (pyFaster && pyFaster.segments.length > 0) {
-      const shifted: TranscribedSubtitleSegment[] = pyFaster.segments.map((s) => ({
-        text: s.text,
-        startTime: Number((startTimeOffset + s.startTime).toFixed(2)),
-        duration: s.duration,
-      }));
+      const flattenedWords = pyFaster.segments.flatMap((s) =>
+        Array.isArray(s.words) ? s.words : []
+      );
+      const shifted: TranscribedSubtitleSegment[] =
+        flattenedWords.length > 0
+          ? splitTimedWordsIntoCues(flattenedWords, {
+              maxLatinWords: bilingual ? 9 : 8,
+              maxCjkChars: bilingual ? 18 : 14,
+              pauseBreakSec: 0.42,
+              maxCueDurationSec: 4.2,
+              timeOffsetSec: startTimeOffset,
+            })
+          : pyFaster.segments.map((s) => ({
+              text: s.text,
+              startTime: Number((startTimeOffset + s.startTime).toFixed(2)),
+              duration: s.duration,
+            }));
       const balanced = await balanceAndTranslateCaptionSegments(shifted, {
         bilingual,
         translateToLang,
         sourceLang: language,
-        maxWordsPerCue: bilingual ? 12 : 9,
-        maxCjkChars: bilingual ? 22 : 16,
+        maxWordsPerCue: bilingual ? 10 : 8,
+        maxCjkChars: bilingual ? 18 : 14,
         bridgeGapSec: 0,
         preserveCueBoundaries: true,
         signal,
@@ -2921,37 +3047,28 @@ export async function transcribeAudioWithWhisper(
   let activeDevice: 'webgpu' | 'wasm' = execProfile.device;
   let lastSliceError: unknown = null;
 
-  for (let cIdx = 0; cIdx < speechSlices.length; cIdx++) {
-    if (signal?.aborted) {
-      throw new Error('CANCELLED_BY_USER');
-    }
-    const spSlice = speechSlices[cIdx];
-    const slice = audio16k.subarray(spSlice.startSample, spSlice.endSample);
-    const sliceDurSec = slice.length / 16000;
-    const chunkOffsetSec = spSlice.startSample / 16000;
-
-    const pct = Math.min(95, 75 + Math.round((cIdx / totalChunks) * 20));
-    emitProgress(
-      pct,
-      `Đang nhận diện giọng nói (${cIdx + 1}/${totalChunks})...`
-    );
-    await new Promise((r) => setTimeout(r, 0));
-
-    if (signal?.aborted) throw new Error('CANCELLED_BY_USER');
+  const runSliceInference = async (
+    audioSlice: Float32Array,
+    sliceOffsetSec: number,
+    timeoutLabelPrefix: string
+  ): Promise<{ segs: TranscribedSubtitleSegment[]; failed: boolean }> => {
+    const localDurSec = audioSlice.length / 16000;
     const runWithTimeout = async (
       fn: any,
+      inputSlice: Float32Array,
       timeoutMs: number,
-      timeoutLabel: string
+      timeoutLabel: string,
+      tsMode: 'word' | true
     ) => {
       if (signal?.aborted) throw new Error('CANCELLED_BY_USER');
       let timerId: ReturnType<typeof setTimeout> | undefined;
       let onAbort: (() => void) | undefined;
       try {
         return await Promise.race([
-          fn(slice, {
-            return_timestamps: true,
-            chunk_length_s: 30,
-            stride_length_s: 5,
+          fn(inputSlice, {
+            return_timestamps: tsMode,
+            chunk_length_s: 20,
+            stride_length_s: 4,
             task: 'transcribe',
             ...(whisperLang ? { language: whisperLang } : {}),
           }),
@@ -2986,29 +3103,60 @@ export async function transcribeAudioWithWhisper(
       return transcriber;
     };
 
-    let result: any = null;
+    const runPreferredTs = async (
+      fn: any,
+      inputSlice: Float32Array,
+      timeoutMs: number,
+      label: string
+    ): Promise<{ res: any; wordMode: boolean }> => {
+      try {
+        const res = await runWithTimeout(fn, inputSlice, timeoutMs, label, 'word');
+        return { res, wordMode: true };
+      } catch (wordErr) {
+        if (signal?.aborted || (wordErr instanceof Error && wordErr.message === 'CANCELLED_BY_USER')) {
+          throw new Error('CANCELLED_BY_USER');
+        }
+        const msg = wordErr instanceof Error ? wordErr.message : String(wordErr);
+        // Only fall back to chunk timestamps immediately if backend doesn't support word timestamps
+        if (/word|attention|timestamp|unsupported|dtype|invalid/i.test(msg)) {
+          const res = await runWithTimeout(fn, inputSlice, timeoutMs, label, true);
+          return { res, wordMode: false };
+        }
+        throw wordErr;
+      }
+    };
+
     const primaryTimeoutMs =
       activeDevice === 'wasm'
         ? Math.max(execProfile.chunkTimeoutMs, 75000)
         : execProfile.chunkTimeoutMs;
+    let result: any = null;
+    let usedWordMode = false;
+    let sliceFailed = false;
     try {
-      result = await runWithTimeout(transcriber, primaryTimeoutMs, 'Chunk timeout');
+      const out = await runPreferredTs(transcriber, audioSlice, primaryTimeoutMs, `${timeoutLabelPrefix} timeout`);
+      result = out.res;
+      usedWordMode = out.wordMode;
     } catch (firstErr) {
       if (signal?.aborted || (firstErr instanceof Error && firstErr.message === 'CANCELLED_BY_USER')) {
         throw new Error('CANCELLED_BY_USER');
       }
       lastSliceError = firstErr;
+      sliceFailed = true;
       try {
         if (activeDevice === 'webgpu') {
-          // Preserve Whisper Base accuracy first by retrying the same model on WASM
           await loadWasmFallbackModel(targetModelId);
-          result = await runWithTimeout(transcriber, 75000, 'WASM chunk timeout');
+          const out = await runPreferredTs(transcriber, audioSlice, 75000, `${timeoutLabelPrefix} WASM timeout`);
+          result = out.res;
+          usedWordMode = out.wordMode;
+          sliceFailed = false;
         } else {
           const stepDownModel = targetModelId.includes('whisper-small')
             ? 'onnx-community/whisper-base'
             : 'Xenova/whisper-tiny';
           await loadWasmFallbackModel(stepDownModel);
-          result = await runWithTimeout(transcriber, 75000, 'WASM fallback chunk timeout');
+          result = await runWithTimeout(transcriber, audioSlice, 75000, `${timeoutLabelPrefix} WASM fallback timeout`, true);
+          sliceFailed = false;
         }
       } catch (secondErr) {
         if (signal?.aborted || (secondErr instanceof Error && secondErr.message === 'CANCELLED_BY_USER')) {
@@ -3018,16 +3166,17 @@ export async function transcribeAudioWithWhisper(
         if (targetModelId !== 'Xenova/whisper-tiny') {
           try {
             await loadWasmFallbackModel('Xenova/whisper-tiny');
-            result = await runWithTimeout(transcriber, 75000, 'WASM tiny chunk timeout');
+            result = await runWithTimeout(transcriber, audioSlice, 75000, `${timeoutLabelPrefix} WASM tiny timeout`, true);
+            sliceFailed = false;
           } catch (thirdErr) {
             if (signal?.aborted || (thirdErr instanceof Error && thirdErr.message === 'CANCELLED_BY_USER')) {
               throw new Error('CANCELLED_BY_USER');
             }
             lastSliceError = thirdErr;
-            continue;
+            return { segs: [], failed: true };
           }
         } else {
-          continue;
+          return { segs: [], failed: true };
         }
       }
     }
@@ -3036,50 +3185,108 @@ export async function transcribeAudioWithWhisper(
       Array.isArray(result?.chunks) && result.chunks.length > 0
         ? result.chunks
         : result?.text && String(result.text).trim()
-        ? [{ text: String(result.text), timestamp: [0, sliceDurSec] }]
+        ? [{ text: String(result.text), timestamp: [0, localDurSec] }]
         : [];
 
-    const validRaw = pruneWhisperSliceHallucinations(rawChunks, sliceDurSec);
+    // Word-timestamp path: group exact word timestamps into tight phrase cues (no trailing hang!)
+    if (usedWordMode && rawChunks.length >= 2) {
+      const hasShortWordTokens = rawChunks.every(
+        (ch) => !ch.text || ch.text.trim().split(/\s+/).length <= 3
+      );
+      if (hasShortWordTokens) {
+        const cleanedWordText = pruneWhisperSliceHallucinations(
+          rawChunks.map((ch) => ({ text: ch.text, timestamp: ch.timestamp })),
+          localDurSec
+        );
+        const wordTokens: TimedWordToken[] = cleanedWordText
+          .map((item) => ({
+            word: item.clean,
+            start: typeof item.ts0 === 'number' ? Math.max(0, item.ts0) : Number.NaN,
+            end: typeof item.ts1 === 'number' ? Math.max(0, item.ts1) : Number.NaN,
+          }))
+          .filter((w) => w.word.trim().length > 0 && Number.isFinite(w.start));
+        if (cleanedWordText.length > 0 && wordTokens.length > 0) {
+          const groupedFromWords = splitTimedWordsIntoCues(wordTokens, {
+            maxLatinWords: bilingual ? 9 : 8,
+            maxCjkChars: bilingual ? 18 : 14,
+            pauseBreakSec: 0.42,
+            maxCueDurationSec: 4.2,
+            timeOffsetSec: startTimeOffset + sliceOffsetSec,
+          });
+          if (groupedFromWords.length > 0) return { segs: groupedFromWords, failed: sliceFailed };
+        }
+      }
+    }
 
+    const validRaw = pruneWhisperSliceHallucinations(rawChunks, localDurSec);
     const estimateNaturalMaxDur = (txt: string) =>
       containsCjk(txt)
-        ? Math.max(1.8, txt.length * 0.48 + 1.2)
-        : Math.max(1.8, txt.split(/\s+/).length * 0.7 + 1.2);
+        ? Math.max(1.2, txt.length * 0.38 + 0.9)
+        : Math.max(1.2, txt.split(/\s+/).length * 0.55 + 0.9);
 
+    const outSegs: TranscribedSubtitleSegment[] = [];
     if (validRaw.length === 1) {
       const only = validRaw[0];
       const t0 = typeof only.ts0 === 'number' ? Math.max(0, only.ts0) : 0;
-      const capEnd = Math.min(sliceDurSec, t0 + estimateNaturalMaxDur(only.clean));
+      const capEnd = Math.min(localDurSec, t0 + estimateNaturalMaxDur(only.clean));
       const t1 =
         typeof only.ts1 === 'number' && only.ts1 > t0
           ? Math.min(capEnd, only.ts1)
           : capEnd;
-      segments.push({
+      outSegs.push({
         text: only.clean,
-        startTime: Number((startTimeOffset + chunkOffsetSec + t0).toFixed(2)),
-        duration: Number(Math.max(0.45, t1 - t0).toFixed(2)),
+        startTime: Number((startTimeOffset + sliceOffsetSec + t0).toFixed(2)),
+        duration: Number(Math.max(0.4, t1 - t0).toFixed(2)),
       });
     } else {
       let prevEndInSlice = 0;
       for (const item of validRaw) {
         const rawStart =
           typeof item.ts0 === 'number' ? Math.max(0, item.ts0) : prevEndInSlice;
-        const tsStart = Math.max(0, Math.min(Math.max(0, sliceDurSec - 0.15), rawStart));
+        const tsStart = Math.max(0, Math.min(Math.max(0, localDurSec - 0.15), rawStart));
         const maxNatural = estimateNaturalMaxDur(item.clean);
         const tsEnd =
           typeof item.ts1 === 'number' && item.ts1 > tsStart
-            ? Math.min(sliceDurSec, tsStart + maxNatural, item.ts1)
-            : Math.min(sliceDurSec, tsStart + maxNatural * 0.8);
-        const dur = Math.max(0.4, tsEnd - tsStart);
-        prevEndInSlice = Math.min(sliceDurSec, tsStart + dur);
+            ? Math.min(localDurSec, tsStart + maxNatural, item.ts1)
+            : Math.min(localDurSec, tsStart + maxNatural * 0.8);
+        const dur = Math.max(0.35, tsEnd - tsStart);
+        prevEndInSlice = Math.min(localDurSec, tsStart + dur);
 
-        segments.push({
+        outSegs.push({
           text: item.clean,
-          startTime: Number((startTimeOffset + chunkOffsetSec + tsStart).toFixed(2)),
+          startTime: Number((startTimeOffset + sliceOffsetSec + tsStart).toFixed(2)),
           duration: Number(dur.toFixed(2)),
         });
       }
     }
+    return { segs: outSegs, failed: sliceFailed };
+  };
+
+  for (let cIdx = 0; cIdx < speechSlices.length; cIdx++) {
+    if (signal?.aborted) {
+      throw new Error('CANCELLED_BY_USER');
+    }
+    const spSlice = speechSlices[cIdx];
+    const slice = audio16k.subarray(spSlice.startSample, spSlice.endSample);
+    const chunkOffsetSec = spSlice.startSample / 16000;
+
+    const pct = Math.min(95, 75 + Math.round((cIdx / totalChunks) * 20));
+    emitProgress(
+      pct,
+      `Đang nhận diện giọng nói (${cIdx + 1}/${totalChunks})...`
+    );
+    await new Promise((r) => setTimeout(r, 0));
+
+    const sliceRun = await runSliceInference(slice, chunkOffsetSec, `Chunk ${cIdx + 1}`);
+    let sliceSegs = sliceRun.segs;
+    // If a full 25s slice failed/timed out and left a silent hole, split into 2 halves and retry once!
+    if (sliceSegs.length === 0 && sliceRun.failed && slice.length > 16000 * 6) {
+      const mid = Math.floor(slice.length / 2);
+      const firstHalf = await runSliceInference(slice.subarray(0, mid), chunkOffsetSec, `Chunk ${cIdx + 1}a`);
+      const secondHalf = await runSliceInference(slice.subarray(mid), chunkOffsetSec + mid / 16000, `Chunk ${cIdx + 1}b`);
+      sliceSegs = [...firstHalf.segs, ...secondHalf.segs];
+    }
+    segments.push(...sliceSegs);
   }
 
   if (segments.length === 0 && lastSliceError) {
@@ -3094,8 +3301,10 @@ export async function transcribeAudioWithWhisper(
     bilingual,
     translateToLang,
     sourceLang: language,
-    maxWordsPerCue: bilingual ? 12 : 9,
-    maxCjkChars: bilingual ? 22 : 16,
+    maxWordsPerCue: bilingual ? 10 : 8,
+    maxCjkChars: bilingual ? 18 : 14,
+    bridgeGapSec: 0,
+    preserveCueBoundaries: true,
     signal,
     onProgress: emitProgress,
   });
@@ -3116,6 +3325,17 @@ export function toGoogleTranslateCode(code?: string): string {
   return low.split('-')[0];
 }
 
+function inferTranslateSourceLang(text: string, sl: string): string {
+  if (sl && sl !== 'auto') return sl;
+  if (/[\u3040-\u309f\u30a0-\u30ff]/.test(text)) return 'ja';
+  if (/[\uac00-\ud7af]/.test(text)) return 'ko';
+  if (/[\u4e00-\u9fff]/.test(text)) return 'zh-CN';
+  if (/[ăâđêôơưàáảãạằắẳẵặầấẩẫậèéẻẽẹềếểễệìíỉĩịòóỏõọồốổỗộờớởỡợùúủũụừứửữựỳýỷỹỵ]/i.test(text)) {
+    return 'vi';
+  }
+  return 'auto';
+}
+
 export async function translateSubtitleLine(
   text: string,
   targetLangCode: string = 'vi',
@@ -3123,7 +3343,8 @@ export async function translateSubtitleLine(
 ): Promise<string> {
   if (!text.trim()) return text;
   const tl = targetLangCode === 'auto' ? 'vi' : toGoogleTranslateCode(targetLangCode);
-  const sl = toGoogleTranslateCode(sourceLangCode);
+  const sl = inferTranslateSourceLang(text, toGoogleTranslateCode(sourceLangCode));
+  if (sl === tl) return text;
   try {
     const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=${encodeURIComponent(
       sl
@@ -3139,17 +3360,20 @@ export async function translateSubtitleLine(
   } catch {
     // Fall through to secondary translation endpoint
   }
-  if (sl !== 'auto' && sl !== tl) {
+  const isLatinOnly =
+    /\p{Script=Latin}/u.test(text) && !/(?!\p{Script=Latin})\p{L}/u.test(text);
+  const mmSl = sl === 'auto' ? (isLatinOnly ? 'en' : null) : sl;
+  if (mmSl && mmSl !== tl) {
     try {
       const mmResp = await fetch(
         `https://api.mymemory.translated.net/get?q=${encodeURIComponent(text)}&langpair=${encodeURIComponent(
-          `${sl}|${tl}`
+          `${mmSl}|${tl}`
         )}`,
         { signal: AbortSignal.timeout(5000) }
       );
       const mmData: any = await mmResp.json().catch(() => null);
       const translated = String(mmData?.responseData?.translatedText || '').trim();
-      if (translated && !translated.toUpperCase().includes('INVALID LANGUAGE')) {
+      if (translated && !translated.toUpperCase().includes('INVALID LANGUAGE') && !translated.toUpperCase().includes('MYMEMORY WARNING')) {
         return translated;
       }
     } catch {
@@ -3157,6 +3381,55 @@ export async function translateSubtitleLine(
     }
   }
   return text;
+}
+
+async function translateGtxContextBatch(
+  lines: string[],
+  sl: string,
+  tl: string,
+  signal?: AbortSignal
+): Promise<string[] | null> {
+  if (lines.length < 2) return null;
+  const effSl = inferTranslateSourceLang(lines.join(' '), sl);
+  const allMatchTarget = sl === 'auto' && lines.every((l) => inferTranslateSourceLang(l, sl) === tl);
+  if (allMatchTarget) return lines;
+  if (effSl === tl) return null;
+  const nonce = Math.random().toString(36).slice(2, 8).toUpperCase();
+  const markerPrefix = `[[TDO_${nonce}_`;
+  if (lines.some((l) => l.includes('[[TDO_SEP_') || l.includes(markerPrefix))) return null;
+  const markers = lines.slice(0, -1).map((_, idx) => `${markerPrefix}${idx}]]`);
+  let payload = lines[0];
+  for (let i = 0; i < markers.length; i++) {
+    payload += `\n${markers[i]}\n${lines[i + 1]}`;
+  }
+  if (encodeURIComponent(payload).length > 6000) return null;
+  const sig = createCombinedAbortSignal(8500, signal);
+  try {
+    const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=${encodeURIComponent(
+      effSl
+    )}&tl=${encodeURIComponent(tl)}&dt=t&q=${encodeURIComponent(payload)}`;
+    const resp = await fetch(url, { signal: sig.signal });
+    if (!resp.ok) return null;
+    const data = await resp.json();
+    if (!Array.isArray(data?.[0])) return null;
+    const joined = data[0].map((part: any) => (Array.isArray(part) ? part[0] || '' : '')).join('');
+    if (!joined) return null;
+    const out: string[] = [];
+    let rest = joined;
+    for (let i = 0; i < markers.length; i++) {
+      const mRe = new RegExp(`\\[\\[\\s*TDO_${nonce}_${i}\\s*\\]\\]`, 'i');
+      const match = mRe.exec(rest);
+      if (!match || match.index === undefined) return null;
+      out.push(normalizeCjkSpacing(rest.slice(0, match.index).replace(/\s+/g, ' ').trim()));
+      rest = rest.slice(match.index + match[0].length);
+    }
+    out.push(normalizeCjkSpacing(rest.replace(/\s+/g, ' ').trim()));
+    return out.length === lines.length ? out.map((s, i) => s || lines[i]) : null;
+  } catch {
+    return null;
+  } finally {
+    sig.cleanup();
+  }
 }
 
 const subtitleTranslationCache = new Map<string, string>();
@@ -3223,7 +3496,10 @@ export async function translateSubtitlesBatch(
   const storeCache = (srcNorm: string, translated: string) => {
     const val = String(translated || '').trim();
     if (!val) return;
-    if (subtitleTranslationCache.size > 2000) subtitleTranslationCache.clear();
+    if (subtitleTranslationCache.size >= 2000) {
+      const oldestKey = subtitleTranslationCache.keys().next().value;
+      if (oldestKey !== undefined) subtitleTranslationCache.delete(oldestKey);
+    }
     subtitleTranslationCache.set(`${sl}->${tl}::${srcNorm}`, val);
   };
 
@@ -3444,30 +3720,24 @@ export async function translateSubtitlesBatch(
     srvSig.cleanup();
   }
 
-  // 3. Direct per-sentence concurrent translation (unique lines only, cached across duplicates)
-  const DIRECT_CONCURRENCY = 4;
-  for (let start = 0; start < uniqueLines.length; start += DIRECT_CONCURRENCY) {
+  // 3. Context-aware batched GTX translation (groups consecutive lines so pronouns/context survive)
+  //    Falls back cleanly to per-sentence concurrent translation if delimiter matching fails.
+  const CTX_BATCH = 8;
+  for (let start = 0; start < uniqueLines.length; start += CTX_BATCH) {
     if (signal?.aborted) {
       throw new Error('CANCELLED_BY_USER');
     }
-    const slice = uniqueLines.slice(start, start + DIRECT_CONCURRENCY);
+    const slice = uniqueLines.slice(start, start + CTX_BATCH);
     onProgress?.(Math.min(lines.length, Math.round((start / uniqueLines.length) * lines.length)), lines.length);
+    const ctxTranslated = await translateGtxContextBatch(slice, sl, tl, signal);
+    if (ctxTranslated && ctxTranslated.length === slice.length) {
+      for (let i = 0; i < slice.length; i++) {
+        storeCache(slice[i], ctxTranslated[i] || slice[i]);
+      }
+      continue;
+    }
     const chunkTranslated = await Promise.all(
-      slice.map((line) => {
-        const effSl =
-          sl !== 'auto'
-            ? sl
-            : /[\u3040-\u30ff]/.test(line)
-            ? 'ja'
-            : /[\uac00-\ud7af]/.test(line)
-            ? 'ko'
-            : /[\u4e00-\u9fff]/.test(line)
-            ? 'zh-CN'
-            : /[ăâđêôơưàáảãạằắẳẵặầấẩẫậèéẻẽẹềếểễệìíỉĩịòóỏõọồốổỗộờớởỡợùúủũụừứửữựỳýỷỹỵ]/i.test(line)
-            ? 'vi'
-            : 'auto';
-        return translateSubtitleLine(line, tl, effSl);
-      })
+      slice.map((line) => translateSubtitleLine(line, tl, inferTranslateSourceLang(line, sl)))
     );
     for (let i = 0; i < slice.length; i++) {
       storeCache(slice[i], chunkTranslated[i] || slice[i]);
@@ -3949,6 +4219,7 @@ export function parseSrtOrVttToTextClips(rawText: string): TimelineClip[] {
     if (arrowIdx === -1) return;
 
     const [startRaw, endRaw] = lines[arrowIdx].split('-->');
+    if (!startRaw?.trim() || !endRaw?.trim()) return;
     const startSec = parseVttTimestampSec(startRaw);
     const endSec = parseVttTimestampSec(endRaw);
     const duration = Math.max(0.25, Number((endSec - startSec).toFixed(3)));

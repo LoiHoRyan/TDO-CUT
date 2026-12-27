@@ -605,6 +605,10 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
   const pendingDragSessionEndRef = useRef(false);
   const onDragSessionEndRef = useRef(onDragSessionEnd);
   onDragSessionEndRef.current = onDragSessionEnd;
+  const onPreviewClipsDuringDragRef = useRef(onPreviewClipsDuringDrag);
+  onPreviewClipsDuringDragRef.current = onPreviewClipsDuringDrag;
+  const onDragSessionCancelRef = useRef(onDragSessionCancel);
+  onDragSessionCancelRef.current = onDragSessionCancel;
   const timelineDragRafRef = useRef<number | null>(null);
   const slipDragRef = useRef<{
     clipId: string;
@@ -672,6 +676,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
   } | null>(null);
   const resizeLastEndRef = useRef<number | null>(null);
   const resizeLastStartRef = useRef<number | null>(null);
+  const resizeInitialClipsRef = useRef<TimelineClip[] | null>(null);
 
   const [showEditPilotPopover, setShowEditPilotPopover] = useState(false);
   const [minTrimSec, setMinTrimSec] = useState(2.0);
@@ -962,6 +967,19 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
       }
     });
   };
+
+  useEffect(() => {
+    return () => {
+      if (scrubRafRef.current !== null && typeof window !== 'undefined') {
+        window.cancelAnimationFrame(scrubRafRef.current);
+        scrubRafRef.current = null;
+      }
+      if (timelineDragRafRef.current !== null && typeof window !== 'undefined') {
+        window.cancelAnimationFrame(timelineDragRafRef.current);
+        timelineDragRafRef.current = null;
+      }
+    };
+  }, []);
 
   const getTrackIdAtClientY = (clientY: number): number | undefined => {
     const session = dragSessionRef.current;
@@ -1733,6 +1751,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
     setSnapGuideTimeSec(null);
     resizeLastEndRef.current = null;
     resizeLastStartRef.current = null;
+    resizeInitialClipsRef.current = null;
     setResizingState(null);
     setMarqueeBox(null);
   };
@@ -1781,7 +1800,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
       const stepDeltaSec = Number((desiredEnd - prevTrackedEnd).toFixed(3));
       setSnapGuideTimeSec(snappedAt);
       if (Math.abs(stepDeltaSec) >= 0.005) {
-        resizeLastEndRef.current = desiredEnd;
+        resizeLastEndRef.current = Number((prevTrackedEnd + stepDeltaSec).toFixed(3));
         onResizeClipEdge(resizingState.clipId, 'right', stepDeltaSec);
       }
     } else {
@@ -1808,7 +1827,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
       const stepDeltaSec = Number((desiredStart - prevTrackedStart).toFixed(3));
       setSnapGuideTimeSec(snappedAt);
       if (Math.abs(stepDeltaSec) >= 0.005) {
-        resizeLastStartRef.current = desiredStart;
+        resizeLastStartRef.current = Number((prevTrackedStart + stepDeltaSec).toFixed(3));
         onResizeClipEdge(resizingState.clipId, 'left', stepDeltaSec);
       }
     }
@@ -1875,20 +1894,20 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
         ev.stopPropagation();
         if (slipDragRef.current) {
           const hadMoved = slipDragRef.current.hasMoved;
-          if (onPreviewClipsDuringDrag) {
-            onPreviewClipsDuringDrag(slipDragRef.current.initialClips);
+          if (onPreviewClipsDuringDragRef.current) {
+            onPreviewClipsDuringDragRef.current(slipDragRef.current.initialClips);
           }
           pendingTimelineDragClipsRef.current = null;
           slipDragRef.current = null;
           setSlipDragState(null);
           setDragPreviewClips(null);
-          if (hadMoved) onDragSessionCancel?.();
+          if (hadMoved) onDragSessionCancelRef.current?.();
           return;
         }
         if (dragSessionRef.current) {
           const hadMoved = dragSessionRef.current.hasMovedThreshold;
-          if (onPreviewClipsDuringDrag) {
-            onPreviewClipsDuringDrag(dragSessionRef.current.initialClips);
+          if (onPreviewClipsDuringDragRef.current) {
+            onPreviewClipsDuringDragRef.current(dragSessionRef.current.initialClips);
           }
           pendingTimelineDragClipsRef.current = null;
           dragSessionRef.current = null;
@@ -1898,8 +1917,23 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
           setDragCursorPos(null);
           setInsertionSlot(null);
           setDragHoverTrackId(null);
+          setDragStackedTextTrackIds([]);
+          setDragStackedVideoTrackIds([]);
+          setDragStackedAudioTrackIds([]);
           setSnapGuideTimeSec(null);
-          if (hadMoved) onDragSessionCancel?.();
+          if (hadMoved) onDragSessionCancelRef.current?.();
+          return;
+        }
+        if (resizingState) {
+          if (resizeInitialClipsRef.current && onPreviewClipsDuringDragRef.current) {
+            onPreviewClipsDuringDragRef.current(resizeInitialClipsRef.current);
+          }
+          resizeInitialClipsRef.current = null;
+          resizeLastEndRef.current = null;
+          resizeLastStartRef.current = null;
+          setSnapGuideTimeSec(null);
+          setResizingState(null);
+          onDragSessionCancelRef.current?.();
           return;
         }
         pendingTimelineDragClipsRef.current = null;
@@ -4521,6 +4555,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
                                   onMouseDown={(e) => {
                                     e.stopPropagation();
                                     onDragSessionStart?.();
+                                    resizeInitialClipsRef.current = clips;
                                     setResizingState({
                                       clipId: clip.id,
                                       edge: 'left',
@@ -4543,6 +4578,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
                                   onMouseDown={(e) => {
                                     e.stopPropagation();
                                     onDragSessionStart?.();
+                                    resizeInitialClipsRef.current = clips;
                                     setResizingState({
                                       clipId: clip.id,
                                       edge: 'right',
@@ -4790,6 +4826,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
                                 onMouseDown={(e) => {
                                   e.stopPropagation();
                                   onDragSessionStart?.();
+                                  resizeInitialClipsRef.current = clips;
                                   setResizingState({
                                     clipId: clip.id,
                                     edge: 'left',
@@ -4810,6 +4847,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
                                 onMouseDown={(e) => {
                                   e.stopPropagation();
                                   onDragSessionStart?.();
+                                  resizeInitialClipsRef.current = clips;
                                   setResizingState({
                                     clipId: clip.id,
                                     edge: 'right',
@@ -5570,7 +5608,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
             }}
             className={`w-full px-3 py-1.5 text-left ${isLight ? 'hover:bg-[#F1F5F9]' : 'hover:bg-[#2B2F3E]'} flex items-center justify-between cursor-pointer`}
           >
-            <span>{language === 'en' ? 'Duplicate Clip' : 'Tạo video (Nhân bản nhanh)'}</span>
+            <span>{language === 'en' ? 'Duplicate Clip' : 'Nhân bản clip'}</span>
           </button>
 
           <button
@@ -5692,7 +5730,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
             <span>
               {language === 'en'
                 ? 'Create Compound Clip'
-                : 'Tạo clip ghép (dự án con)'}
+                : 'Tạo clip ghép (Compound)'}
             </span>
             <span className={`text-[10px] font-mono px-1.5 py-0.5 rounded ${isLight ? 'bg-[#F1F5F9] text-[#475569]' : 'bg-[#2A2D3A] text-[#A1A1AA]'}`}>
               Alt + G
@@ -5845,7 +5883,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
             }}
             className={`w-full px-3 py-1.5 text-left ${isLight ? 'hover:bg-[#F1F5F9]' : 'hover:bg-[#2B2F3E]'} flex items-center justify-between cursor-pointer`}
           >
-            <span>{language === 'en' ? 'Reveal in Media Pool' : 'Liên kết với phương tiện'}</span>
+            <span>{language === 'en' ? 'Reveal in Media Pool' : 'Hiện trong Kho phương tiện'}</span>
           </button>
 
           <div className={`my-1 border-t ${isLight ? 'border-[#E2E8F0]' : 'border-[#2D303E]'}`} />
@@ -5872,7 +5910,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
             <span>
               {language === 'en'
                 ? 'Show Speed Ramp Curve'
-                : 'Hiển thị hiệu ứng động tốc độ thay đổi'}
+                : 'Chỉnh đường cong tốc độ (Speed Ramp)'}
             </span>
           </button>
 

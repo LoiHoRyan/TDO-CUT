@@ -142,6 +142,7 @@ export const AdminTeamPermissionsPanel: React.FC<AdminTeamPermissionsPanelProps>
   // OTP Verification inputs mapped by action id
   const [otpInputs, setOtpInputs] = useState<Record<string, string>>({});
   const [verifyBusyId, setVerifyBusyId] = useState<string | null>(null);
+  const [cancelBusyId, setCancelBusyId] = useState<string | null>(null);
 
   // Edit Co-Admin permissions modal/inline state
   const [editingRole, setEditingRole] = useState<AdminRoleItem | null>(null);
@@ -222,22 +223,27 @@ export const AdminTeamPermissionsPanel: React.FC<AdminTeamPermissionsPanelProps>
       return;
     }
     setAppointBusy(true);
-    const res = await adminAppointCoAdmin({
-      targetEmail: cleanEmail,
-      permissions: allowedSelection,
-    });
-    setAppointBusy(false);
-    if (!res.ok) {
-      setPanelError(res.error || (isEn ? 'Failed to send appointment OTP.' : 'Không thể gửi mã OTP bổ nhiệm.'));
-      return;
+    try {
+      const res = await adminAppointCoAdmin({
+        targetEmail: cleanEmail,
+        permissions: allowedSelection,
+      });
+      if (!res.ok) {
+        setPanelError(res.error || (isEn ? 'Failed to send appointment OTP.' : 'Không thể gửi mã OTP bổ nhiệm.'));
+        return;
+      }
+      const msg = isEn
+        ? `6-digit verification OTP sent to ${res.emailSentTo}.`
+        : `Đã gửi mã OTP 6 chữ số tới hộp thư ${res.emailSentTo} để xác thực kích hoạt Admin.`;
+      setPanelNotice(msg);
+      onToast?.(msg);
+      setTargetEmail('');
+      await onRefresh();
+    } catch (err) {
+      setPanelError(err instanceof Error ? err.message : (isEn ? 'Failed to send appointment OTP.' : 'Không thể gửi mã OTP bổ nhiệm.'));
+    } finally {
+      setAppointBusy(false);
     }
-    const msg = isEn
-      ? `6-digit verification OTP sent to ${res.emailSentTo}.`
-      : `Đã gửi mã OTP 6 chữ số tới hộp thư ${res.emailSentTo} để xác thực kích hoạt Admin.`;
-    setPanelNotice(msg);
-    onToast?.(msg);
-    setTargetEmail('');
-    await onRefresh();
   };
 
   const handleVerifyInviteOtp = async (actionId: string) => {
@@ -249,55 +255,70 @@ export const AdminTeamPermissionsPanel: React.FC<AdminTeamPermissionsPanelProps>
       return;
     }
     setVerifyBusyId(actionId);
-    const res = await verifyCoAdminOtp({ actionId, otp: code });
-    setVerifyBusyId(null);
-    if (!res.ok) {
-      setPanelError(res.error || (isEn ? 'Invalid OTP code.' : 'Mã OTP xác thực không chính xác.'));
-      return;
+    try {
+      const res = await verifyCoAdminOtp({ actionId, otp: code });
+      if (!res.ok) {
+        setPanelError(res.error || (isEn ? 'Invalid OTP code.' : 'Mã OTP xác thực không chính xác.'));
+        return;
+      }
+      const msg = isEn
+        ? `Activated Co-Admin role for ${res.role?.email || 'account'}.`
+        : `Đã kích hoạt thành công quyền Co-Admin cho ${res.role?.email || 'tài khoản'}!`;
+      setPanelNotice(msg);
+      onToast?.(msg);
+      setOtpInputs((prev) => {
+        const next = { ...prev };
+        delete next[actionId];
+        return next;
+      });
+      await onRefresh();
+    } catch (err) {
+      setPanelError(err instanceof Error ? err.message : (isEn ? 'Invalid OTP code.' : 'Mã OTP xác thực không chính xác.'));
+    } finally {
+      setVerifyBusyId(null);
     }
-    const msg = isEn
-      ? `Activated Co-Admin role for ${res.role?.email || 'account'}.`
-      : `Đã kích hoạt thành công quyền Co-Admin cho ${res.role?.email || 'tài khoản'}!`;
-    setPanelNotice(msg);
-    onToast?.(msg);
-    setOtpInputs((prev) => {
-      const next = { ...prev };
-      delete next[actionId];
-      return next;
-    });
-    await onRefresh();
   };
 
   const handleSaveEditedPermissions = async () => {
     if (!editingRole) return;
     setEditBusy(true);
     setPanelError(null);
-    const res = await adminUpdateCoAdminPermissions({
-      targetUserId: editingRole.userId,
-      permissions: editingPerms,
-    });
-    setEditBusy(false);
-    if (!res.ok) {
-      setPanelError(res.error || (isEn ? 'Could not update permissions.' : 'Không thể cập nhật quyền Co-Admin.'));
-      return;
+    try {
+      const res = await adminUpdateCoAdminPermissions({
+        targetUserId: editingRole.userId,
+        permissions: editingPerms,
+      });
+      if (!res.ok) {
+        setPanelError(res.error || (isEn ? 'Could not update permissions.' : 'Không thể cập nhật quyền Co-Admin.'));
+        return;
+      }
+      onToast?.(isEn ? `Updated permissions for ${editingRole.email}` : `Đã cập nhật quyền cho ${editingRole.email}`);
+      setEditingRole(null);
+      await onRefresh();
+    } catch (err) {
+      setPanelError(err instanceof Error ? err.message : (isEn ? 'Could not update permissions.' : 'Không thể cập nhật quyền Co-Admin.'));
+    } finally {
+      setEditBusy(false);
     }
-    onToast?.(isEn ? `Updated permissions for ${editingRole.email}` : `Đã cập nhật quyền cho ${editingRole.email}`);
-    setEditingRole(null);
-    await onRefresh();
   };
 
   const handleRevokeRole = async (roleItem: AdminRoleItem) => {
     if (roleItem.role === 'primary') return;
     setRevokeBusyId(roleItem.userId);
     setPanelError(null);
-    const res = await adminRevokeCoAdmin(roleItem.userId);
-    setRevokeBusyId(null);
-    if (!res.ok) {
-      setPanelError(res.error || (isEn ? 'Could not revoke admin role.' : 'Không thể gỡ quyền Admin.'));
-      return;
+    try {
+      const res = await adminRevokeCoAdmin(roleItem.userId);
+      if (!res.ok) {
+        setPanelError(res.error || (isEn ? 'Could not revoke admin role.' : 'Không thể gỡ quyền Admin.'));
+        return;
+      }
+      onToast?.(isEn ? `Revoked Co-Admin role from ${roleItem.email}` : `Đã gỡ quyền Co-Admin khỏi ${roleItem.email}`);
+      await onRefresh();
+    } catch (err) {
+      setPanelError(err instanceof Error ? err.message : (isEn ? 'Could not revoke admin role.' : 'Không thể gỡ quyền Admin.'));
+    } finally {
+      setRevokeBusyId(null);
     }
-    onToast?.(isEn ? `Revoked Co-Admin role from ${roleItem.email}` : `Đã gỡ quyền Co-Admin khỏi ${roleItem.email}`);
-    await onRefresh();
   };
 
   const handleInitiateTransfer = async (e: React.FormEvent) => {
@@ -310,68 +331,96 @@ export const AdminTeamPermissionsPanel: React.FC<AdminTeamPermissionsPanelProps>
       return;
     }
     setTransferBusy(true);
-    const res = await adminInitiatePrimaryTransfer({
-      targetEmail: cleanEmail,
-      keepOldAsCoAdmin,
-    });
-    setTransferBusy(false);
-    if (!res.ok) {
-      setPanelError(res.error || (isEn ? 'Could not start transfer.' : 'Không thể khởi tạo yêu cầu chuyển quyền.'));
-      return;
+    try {
+      const res = await adminInitiatePrimaryTransfer({
+        targetEmail: cleanEmail,
+        keepOldAsCoAdmin,
+      });
+      if (!res.ok) {
+        setPanelError(res.error || (isEn ? 'Could not start transfer.' : 'Không thể khởi tạo yêu cầu chuyển quyền.'));
+        return;
+      }
+      const msg = isEn
+        ? `Confirmation emails sent to both ${currentUser.email} and ${cleanEmail}.`
+        : `TDOCUT Studio đã gửi email xác nhận riêng tới CẢ HAI hộp thư: ${currentUser.email} và ${cleanEmail}.`;
+      setPanelNotice(msg);
+      onToast?.(msg);
+      setTransferEmail('');
+      await onRefresh();
+    } catch (err) {
+      setPanelError(err instanceof Error ? err.message : (isEn ? 'Could not start transfer.' : 'Không thể khởi tạo yêu cầu chuyển quyền.'));
+    } finally {
+      setTransferBusy(false);
     }
-    const msg = isEn
-      ? `Confirmation emails sent to both ${currentUser.email} and ${cleanEmail}.`
-      : `TDOCUT Studio đã gửi email xác nhận riêng tới CẢ HAI hộp thư: ${currentUser.email} và ${cleanEmail}.`;
-    setPanelNotice(msg);
-    onToast?.(msg);
-    setTransferEmail('');
-    await onRefresh();
   };
 
   const handleConfirmTransferSide = async (side: 'source' | 'target' | 'both') => {
     if (!pendingTransfer) return;
     setPanelError(null);
     setPanelNotice(null);
-    setTransferConfirmBusy(true);
-    const res = await confirmPrimaryTransferOtp({
-      actionId: pendingTransfer.id,
-      side,
-      sourceOtp: sourceTransferOtp.trim(),
-      targetOtp: targetTransferOtp.trim(),
-      otp: side === 'source' ? sourceTransferOtp.trim() : targetTransferOtp.trim(),
-    });
-    setTransferConfirmBusy(false);
-    if (!res.ok) {
-      setPanelError(res.error || (isEn ? 'Confirmation failed.' : 'Xác nhận mã chuyển quyền thất bại.'));
+    const srcOtp = sourceTransferOtp.replace(/\D/g, '').slice(0, 6);
+    const tgtOtp = targetTransferOtp.replace(/\D/g, '').slice(0, 6);
+    if ((side === 'source' || side === 'both') && srcOtp.length !== 6) {
+      setPanelError(isEn ? 'Enter the exact 6-digit source OTP.' : 'Vui lòng nhập đủ 6 chữ số OTP phía nguồn.');
       return;
     }
-    if (res.completed) {
-      const doneMsg = isEn
-        ? `Primary Admin ownership transferred to ${res.newOwnerEmail}!`
-        : `Chuyển quyền Quản trị viên chính sang ${res.newOwnerEmail} đã hoàn tất!`;
-      setPanelNotice(doneMsg);
-      onToast?.(doneMsg);
-      setSourceTransferOtp('');
-      setTargetTransferOtp('');
-    } else {
-      const stepMsg = isEn
-        ? 'Your email confirmation succeeded. Waiting for the other party to confirm.'
-        : 'Đã xác nhận thành công phía email này! Đang chờ phía email còn lại xác nhận.';
-      setPanelNotice(stepMsg);
-      onToast?.(stepMsg);
+    if ((side === 'target' || side === 'both') && tgtOtp.length !== 6) {
+      setPanelError(isEn ? 'Enter the exact 6-digit recipient OTP.' : 'Vui lòng nhập đủ 6 chữ số OTP phía nhận.');
+      return;
     }
-    await onRefresh();
+    setTransferConfirmBusy(true);
+    try {
+      const res = await confirmPrimaryTransferOtp({
+        actionId: pendingTransfer.id,
+        side,
+        sourceOtp: srcOtp,
+        targetOtp: tgtOtp,
+        otp: side === 'source' ? srcOtp : tgtOtp,
+      });
+      if (!res.ok) {
+        setPanelError(res.error || (isEn ? 'Confirmation failed.' : 'Xác nhận mã chuyển quyền thất bại.'));
+        return;
+      }
+      if (res.completed) {
+        const doneMsg = isEn
+          ? `Primary Admin ownership transferred to ${res.newOwnerEmail}!`
+          : `Chuyển quyền Quản trị viên chính sang ${res.newOwnerEmail} đã hoàn tất!`;
+        setPanelNotice(doneMsg);
+        onToast?.(doneMsg);
+        setSourceTransferOtp('');
+        setTargetTransferOtp('');
+      } else {
+        const stepMsg = isEn
+          ? 'Your email confirmation succeeded. Waiting for the other party to confirm.'
+          : 'Đã xác nhận thành công phía email này! Đang chờ phía email còn lại xác nhận.';
+        setPanelNotice(stepMsg);
+        onToast?.(stepMsg);
+      }
+      await onRefresh();
+    } catch (err) {
+      setPanelError(err instanceof Error ? err.message : (isEn ? 'Confirmation failed.' : 'Xác nhận mã chuyển quyền thất bại.'));
+    } finally {
+      setTransferConfirmBusy(false);
+    }
   };
 
   const handleCancelPending = async (actionId: string) => {
+    if (cancelBusyId) return;
+    setCancelBusyId(actionId);
     setPanelError(null);
-    const res = await cancelPendingAdminAction(actionId);
-    if (!res.ok) {
-      setPanelError(res.error || (isEn ? 'Could not cancel request.' : 'Không thể hủy yêu cầu.'));
-      return;
+    try {
+      const res = await cancelPendingAdminAction(actionId);
+      if (!res.ok) {
+        setPanelError(res.error || (isEn ? 'Could not cancel request.' : 'Không thể hủy yêu cầu.'));
+        return;
+      }
+      onToast?.(isEn ? 'Pending request cancelled.' : 'Đã hủy yêu cầu đang chờ.');
+      await onRefresh();
+    } catch (err) {
+      setPanelError(err instanceof Error ? err.message : (isEn ? 'Could not cancel request.' : 'Không thể hủy yêu cầu.'));
+    } finally {
+      setCancelBusyId(null);
     }
-    onToast?.(isEn ? 'Pending request cancelled.' : 'Đã hủy yêu cầu đang chờ.');
-    await onRefresh();
   };
 
   return (
@@ -762,10 +811,11 @@ export const AdminTeamPermissionsPanel: React.FC<AdminTeamPermissionsPanelProps>
                     </button>
                     <button
                       type="button"
+                      disabled={cancelBusyId === inv.id}
                       onClick={() => handleCancelPending(inv.id)}
-                      className="px-2.5 py-1.5 rounded-lg text-xs font-semibold text-rose-400 hover:bg-rose-500/10 cursor-pointer"
+                      className="px-2.5 py-1.5 rounded-lg text-xs font-semibold text-rose-400 hover:bg-rose-500/10 cursor-pointer disabled:opacity-50"
                     >
-                      {isEn ? 'Cancel' : 'Hủy'}
+                      {cancelBusyId === inv.id ? '...' : isEn ? 'Cancel' : 'Hủy'}
                     </button>
                   </div>
                 </div>
@@ -832,10 +882,11 @@ export const AdminTeamPermissionsPanel: React.FC<AdminTeamPermissionsPanelProps>
                 </div>
                 <button
                   type="button"
+                  disabled={cancelBusyId === pendingTransfer.id}
                   onClick={() => handleCancelPending(pendingTransfer.id)}
-                  className="px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-rose-500/15 hover:bg-rose-500/25 text-rose-400 cursor-pointer"
+                  className="px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-rose-500/15 hover:bg-rose-500/25 text-rose-400 cursor-pointer disabled:opacity-50"
                 >
-                  {isEn ? 'Cancel Transfer' : 'Hủy giao dịch chuyển quyền'}
+                  {cancelBusyId === pendingTransfer.id ? '...' : isEn ? 'Cancel Transfer' : 'Hủy giao dịch chuyển quyền'}
                 </button>
               </div>
 

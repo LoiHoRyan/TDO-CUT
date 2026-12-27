@@ -60,7 +60,11 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
     }
     const body = await readJsonBody<{ isDeletedInTrash?: boolean }>(req, 64 * 1024, res);
     if (res.writableEnded) return;
-    await setProjectTrashStatusInDb(id, Boolean(body?.isDeletedInTrash));
+    if (!body || typeof body.isDeletedInTrash !== 'boolean') {
+      sendJson(res, 400, { ok: false, error: 'Missing boolean isDeletedInTrash field' });
+      return;
+    }
+    await setProjectTrashStatusInDb(id, body.isDeletedInTrash);
     sendJson(res, 200, { ok: true, message: 'Project trash status updated in PostgreSQL' });
   } catch (err: unknown) {
     handleApiError(res, err, 500, 'Failed to update trash status');

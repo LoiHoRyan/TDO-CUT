@@ -381,7 +381,7 @@ export function splitLineIntoWords(
 export function estimateWordTimings(words: string[], durationSec: number): Array<{ start: number; end: number }> {
   const weights = words.map((word) => 1.6 + Array.from(word.replace(/[^\p{L}\p{N}]/gu, '')).length + (/[,.;:!?…]$/.test(word) ? 1.5 : 0));
   const total = weights.reduce((sum, weight) => sum + weight, 0);
-  const spokenSec = Math.max(0, durationSec) * KARAOKE_SPEECH_SHARE;
+  const spokenSec = Math.max(0, Number.isFinite(durationSec) ? durationSec : 0) * KARAOKE_SPEECH_SHARE;
   let cursor = 0;
   return weights.map((weight) => {
     const start = cursor;
@@ -561,7 +561,7 @@ export function layoutTextBlock(
   const toLayout = LAYOUT_HEIGHT / Math.max(1, h);
   let fontSize = Math.max(14, ((clip.fontSize || 28) / 450) * LAYOUT_HEIGHT);
   setFont(fontSize);
-  setLetterSpacing(dpiScale * toLayout);
+  setLetterSpacing(1);
 
   const maxW = Math.max(120, w * toLayout * 0.82);
   const widthOf = (value: string) => ctx.measureText(stripInlineKeywordMarkers(value)).width;
@@ -596,7 +596,7 @@ export function layoutTextBlock(
   // From here on everything is in real pixels, and the canvas font is ready for drawing
   fontSize /= toLayout;
   setFont(fontSize);
-  setLetterSpacing(dpiScale);
+  setLetterSpacing(1 / toLayout);
   const maxLineW = measureMax();
 
   const lineHeight = fontSize * Math.max(0.8, Math.min(2.5, clip.lineHeight ?? 1.25));
@@ -853,16 +853,17 @@ export function drawAnimatedText(
     });
   };
 
-  // Highlight boxes and underlines sit behind every letter
+  // Highlight boxes and underlines sit behind every letter and follow the word's active transform
   placed.forEach((item, index) => {
     const state = frame.words[index];
     if (isCurved || (!state.box && !state.underline)) return;
     ctx.save();
+    applyState(state, item.x + item.width / 2, item.y - middle);
     ctx.fillStyle = state.boxColor || DEFAULT_KARAOKE_COLOR;
     if (state.box) {
       const padX = fontSize * 0.16;
       const boxHeight = fontSize * 1.18;
-      ctx.globalAlpha = baseAlpha * state.box;
+      ctx.globalAlpha *= state.box;
       ctx.beginPath();
       ctx.roundRect(item.x - padX, item.y - middle - boxHeight / 2, item.width + padX * 2, boxHeight, fontSize * 0.18);
       ctx.fill();

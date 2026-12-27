@@ -677,7 +677,12 @@ export function parseFfmpegMetadataChapters(metadataText: string): {
   const lines: string[] = [];
   for (let i = 0; i < rawLines.length; i++) {
     let line = rawLines[i];
-    while (line.endsWith('\\') && !line.endsWith('\\\\') && i + 1 < rawLines.length) {
+    const hasOddTrailingBackslashes = (s: string) => {
+      let count = 0;
+      for (let k = s.length - 1; k >= 0 && s[k] === '\\'; k--) count += 1;
+      return count % 2 === 1;
+    };
+    while (hasOddTrailingBackslashes(line) && i + 1 < rawLines.length) {
       line = line + '\n' + rawLines[++i];
     }
     lines.push(line);

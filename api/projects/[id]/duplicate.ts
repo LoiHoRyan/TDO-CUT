@@ -74,6 +74,14 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
         return;
       }
     }
+    if (body?.copyLabel !== undefined && typeof body.copyLabel !== 'string') {
+      sendJson(res, 400, { ok: false, error: 'Invalid copyLabel format' });
+      return;
+    }
+    if (body?.customName !== undefined && typeof body.customName !== 'string') {
+      sendJson(res, 400, { ok: false, error: 'Invalid customName format' });
+      return;
+    }
     const copyLabel = body?.copyLabel || 'Bản sao';
     const duplicated = await duplicateProjectInDb(id, newId, copyLabel, body?.customName);
     if (!duplicated) {

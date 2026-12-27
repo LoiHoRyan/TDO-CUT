@@ -104,7 +104,7 @@ function getSharedWebGL2Context(): WebGL2RenderingContext | null {
   texFrom = null;
   texTo = null;
 
-  if (!glCanvas) {
+  if (!glCanvas || glCtx?.isContextLost()) {
     glCanvas = document.createElement('canvas');
   }
   const gl = glCanvas.getContext('webgl2', {
@@ -114,7 +114,7 @@ function getSharedWebGL2Context(): WebGL2RenderingContext | null {
     antialias: false,
     powerPreference: 'high-performance',
   });
-  if (!gl) return null;
+  if (!gl || gl.isContextLost()) return null;
 
   const vs = gl.createShader(gl.VERTEX_SHADER);
   if (!vs) return null;
@@ -398,8 +398,10 @@ export function renderGlTransitionTo2dCanvas(
   const prog = getOrCompileTransitionProgram(gl, shaderName, entry.g);
   if (!prog) return false;
 
-  const rw = Math.max(2, Math.round(w));
-  const rh = Math.max(2, Math.round(h));
+  const safeW = Number.isFinite(w) ? w : 640;
+  const safeH = Number.isFinite(h) ? h : 360;
+  const rw = Math.max(2, Math.round(safeW));
+  const rh = Math.max(2, Math.round(safeH));
   const fromNorm = prepareContainCanvas('from', fromSource, rw, rh, {
     filterCss: opts.fromFilterCss,
     rotationDeg: opts.fromRotationDeg ?? 0,
@@ -442,9 +444,12 @@ export function renderGlTransitionTo2dCanvas(
     const toLoc = gl.getUniformLocation(prog, 'to');
     if (toLoc) gl.uniform1i(toLoc, 1);
 
-    const clampedP = Math.max(0, Math.min(1, progress));
-    const softness01 = Math.max(0, Math.min(1, (opts.softness ?? 50) / 100));
-    const directionRad = ((opts.directionDeg ?? 0) * Math.PI) / 180;
+    const safeProgress = Number.isFinite(progress) ? progress : 0;
+    const clampedP = Math.max(0, Math.min(1, safeProgress));
+    const softnessRaw = Number.isFinite(opts.softness) ? Number(opts.softness) : 50;
+    const dirRaw = Number.isFinite(opts.directionDeg) ? Number(opts.directionDeg) : 0;
+    const softness01 = Math.max(0, Math.min(1, softnessRaw / 100));
+    const directionRad = (dirRaw * Math.PI) / 180;
     bindUniforms(gl, prog, entry, clampedP, rw / Math.max(1, rh), softness01, directionRad);
 
     gl.bindBuffer(gl.ARRAY_BUFFER, quadVbo);

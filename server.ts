@@ -704,7 +704,7 @@ async function startServer() {
     await dbStatusHandler(req as any, res);
   });
 
-  app.all('/api/admin/*', async (req: express.Request, res: express.Response) => {
+  app.all(['/api/admin', '/api/admin/*'], async (req: express.Request, res: express.Response) => {
     await dbStatusHandler(req as any, res);
   });
 
@@ -863,7 +863,7 @@ async function startServer() {
       res.status(403).json({ ok: false, error: 'Loopback only' });
       return;
     }
-    if (!pendingDesktopAuthToken && desktopPaths.isDesktopPersistent) {
+    if (desktopPaths.isDesktopPersistent) {
       try {
         const raw = await fs.readFile(
           path.join(desktopPaths.userDataDir, 'auth-session.json'),
@@ -873,17 +873,40 @@ async function startServer() {
         if (typeof parsed?.token === 'string' && parsed.token.trim()) {
           pendingDesktopAuthToken = parsed.token.trim();
         }
-      } catch {
-        // Ignore missing session file
+      } catch (err: any) {
+        if (err?.code === 'ENOENT') {
+          pendingDesktopAuthToken = null;
+        }
       }
     }
     res.json({ ok: true, token: pendingDesktopAuthToken });
   });
 
+  app.delete('/api/desktop/auth-session', async (req: express.Request, res: express.Response) => {
+    if (!isLoopbackRemote(req)) {
+      res.status(403).json({ ok: false, error: 'Loopback only' });
+      return;
+    }
+    pendingDesktopAuthToken = null;
+    if (desktopPaths.isDesktopPersistent) {
+      await fs.unlink(path.join(desktopPaths.userDataDir, 'auth-session.json')).catch(() => {});
+    }
+    res.json({ ok: true });
+  });
+
   const installedAppVersion = readInstalledAppVersion();
 
-  app.get('/api/app-info', (req: express.Request, res: express.Response) => {
+  app.get('/api/app-info', async (req: express.Request, res: express.Response) => {
     const hasLocalDatabase = Boolean((process.env.DATABASE_URL || process.env.POSTGRES_URL || '').trim());
+    if (desktopPaths.isDesktopPersistent && pendingDesktopAuthToken) {
+      const sessionExists = await fs
+        .stat(path.join(desktopPaths.userDataDir, 'auth-session.json'))
+        .then(() => true)
+        .catch(() => false);
+      if (!sessionExists) {
+        pendingDesktopAuthToken = null;
+      }
+    }
     res.json({
       appName: 'TDOCUT',
       version: installedAppVersion,
@@ -1263,9 +1286,9 @@ async function startServer() {
           return runCsharpHostCli(['--chapters', tmpJson]);
         }
         if (action === 'validate') {
-          return runCsharpHostCli(['--validate', tmpJson]);
+          return runCsharpHostCli(['--validate', tmpJson], 25_000, [0, 1]);
         }
-        return runCsharpHostCli(['--inspect', tmpJson]);
+        return runCsharpHostCli(['--inspect', tmpJson], 25_000, [0, 1]);
       });
       let parsedJson: unknown = null;
       if (action === 'inspect') {

@@ -3194,19 +3194,32 @@ export async function transcribeAudioWithWhisper(
         (ch) => !ch.text || ch.text.trim().split(/\s+/).length <= 3
       );
       if (hasShortWordTokens) {
-        const cleanedWordText = pruneWhisperSliceHallucinations(
-          rawChunks.map((ch) => ({ text: ch.text, timestamp: ch.timestamp })),
-          localDurSec
-        );
-        const wordTokens: TimedWordToken[] = cleanedWordText
-          .map((item) => ({
-            word: item.clean,
-            start: typeof item.ts0 === 'number' ? Math.max(0, item.ts0) : Number.NaN,
-            end: typeof item.ts1 === 'number' ? Math.max(0, item.ts1) : Number.NaN,
-          }))
-          .filter((w) => w.word.trim().length > 0 && Number.isFinite(w.start));
-        if (cleanedWordText.length > 0 && wordTokens.length > 0) {
-          const groupedFromWords = splitTimedWordsIntoCues(wordTokens, {
+        const cleanedWords: TimedWordToken[] = [];
+        let runWord = '';
+        let runCount = 0;
+        for (const ch of rawChunks) {
+          const clean = (ch.text || '')
+            .replace(/\[BLANK_AUDIO\]/gi, '')
+            .replace(/\[Music\]/gi, '')
+            .replace(/\(âm thanh trống\)/gi, '')
+            .replace(/\s+/g, ' ')
+            .trim();
+          const start = typeof ch.timestamp?.[0] === 'number' ? Math.max(0, ch.timestamp[0]) : Number.NaN;
+          const end = typeof ch.timestamp?.[1] === 'number' ? Math.max(0, ch.timestamp[1]) : Number.NaN;
+          if (!clean || !Number.isFinite(start)) continue;
+          const norm = clean.toLowerCase();
+          if (norm === runWord) {
+            runCount += 1;
+          } else {
+            runWord = norm;
+            runCount = 1;
+          }
+          // Only suppress runaway ASR loops (>= 4 consecutive identical tokens), never repeated common words
+          if (runCount >= 4) continue;
+          cleanedWords.push({ word: clean, start, end });
+        }
+        if (cleanedWords.length > 0) {
+          const groupedFromWords = splitTimedWordsIntoCues(cleanedWords, {
             maxLatinWords: bilingual ? 9 : 8,
             maxCjkChars: bilingual ? 18 : 14,
             pauseBreakSec: 0.42,

@@ -1228,15 +1228,26 @@ def _handle_tts(args: argparse.Namespace) -> Tuple[Dict[str, Any], List[str]]:
 def _dict_to_clip(item: Dict[str, Any], idx: int) -> ClipData:
     if not isinstance(item, dict):
         raise BridgeCliError("INVALID_CLIP_SPEC", f"Clip entry #{idx} must be a JSON object.")
-    clip_id = str(item.get("clip_id") or item.get("id") or f"clip_{idx}")
+
+    def _pick(snake_k: str, camel_k: str, default_val: Any) -> Any:
+        if snake_k in item and item.get(snake_k) is not None:
+            return item.get(snake_k)
+        if camel_k in item and item.get(camel_k) is not None:
+            return item.get(camel_k)
+        return default_val
+
+    clip_id = str(_pick("clip_id", "id", f"clip_{idx}") or f"clip_{idx}")
     name = str(item.get("name") or f"Clip_{idx}")
-    file_path = str(item.get("file_path") or item.get("filePath") or "")
-    track_index = int(item.get("track_index") if "track_index" in item else item.get("trackIndex", 0))
-    start_time = float(item.get("start_time") if "start_time" in item else item.get("startTime", 0.0))
-    duration = float(item.get("duration", 3.0))
-    source_in = float(item.get("source_in") if "source_in" in item else item.get("sourceIn", 0.0))
-    speed = float(item.get("speed", 1.0))
-    volume = int(item.get("volume", 100))
+    file_path = str(_pick("file_path", "filePath", "") or "")
+    track_index = int(round(float(_pick("track_index", "trackIndex", 0))))
+    start_time = float(_pick("start_time", "startTime", 0.0))
+    raw_dur = item.get("duration")
+    duration = float(raw_dur if raw_dur is not None else 3.0)
+    source_in = float(_pick("source_in", "sourceIn", 0.0))
+    raw_speed = item.get("speed")
+    speed = float(raw_speed if raw_speed is not None else 1.0)
+    raw_vol = item.get("volume")
+    volume = int(round(float(raw_vol if raw_vol is not None else 100)))
     clip = ClipData(
         clip_id=clip_id,
         name=name,
@@ -1247,16 +1258,16 @@ def _dict_to_clip(item: Dict[str, Any], idx: int) -> ClipData:
         source_in=source_in,
         speed=speed,
         volume=volume,
-        flip_h=bool(item.get("flip_h", item.get("flipH", False))),
-        flip_v=bool(item.get("flip_v", item.get("flipV", False))),
-        rotation=float(item.get("rotation", 0.0)),
-        crop_ratio=float(item.get("crop_ratio", item.get("cropRatio", 1.0))),
-        brightness=float(item.get("brightness", 0.0)),
-        contrast=float(item.get("contrast", 0.0)),
-        saturation=float(item.get("saturation", 0.0)),
-        muted=bool(item.get("muted", False)),
-        subtitle_text=str(item.get("subtitle_text", item.get("subtitleText", "")) or ""),
-        color_hex=str(item.get("color_hex", item.get("colorHex", "#1B7A6E"))),
+        flip_h=bool(_pick("flip_h", "flipH", False)),
+        flip_v=bool(_pick("flip_v", "flipV", False)),
+        rotation=float(item.get("rotation") if item.get("rotation") is not None else 0.0),
+        crop_ratio=float(_pick("crop_ratio", "cropRatio", 1.0)),
+        brightness=float(item.get("brightness") if item.get("brightness") is not None else 0.0),
+        contrast=float(item.get("contrast") if item.get("contrast") is not None else 0.0),
+        saturation=float(item.get("saturation") if item.get("saturation") is not None else 0.0),
+        muted=bool(item.get("muted") if item.get("muted") is not None else False),
+        subtitle_text=str(_pick("subtitle_text", "subtitleText", "") or ""),
+        color_hex=str(_pick("color_hex", "colorHex", "#1B7A6E") or "#1B7A6E"),
     )
     for snake_k, camel_k in (
         ("eq_low_db", "eqLowDb"),
@@ -1293,17 +1304,20 @@ def _handle_render(args: argparse.Namespace) -> Tuple[Dict[str, Any], List[str]]
         raise BridgeCliError("INVALID_RENDER_SPEC", "Render spec JSON must be an object containing a 'clips' array.")
 
     clips = [_dict_to_clip(c, idx) for idx, c in enumerate(spec["clips"])]
-    output_mp4 = Path(args.output or spec.get("output_mp4") or "output.mp4")
-    aspect_ratio = str(args.aspect_ratio or spec.get("aspect_ratio") or "16:9")
-    gpu_encoder = str(args.gpu_encoder or spec.get("gpu_encoder") or "libx264")
-    color_space_raw = args.color_space or spec.get("color_space")
+    output_mp4 = Path(args.output or spec.get("output_mp4") or spec.get("outputMp4") or "output.mp4")
+    aspect_ratio = str(args.aspect_ratio or spec.get("aspect_ratio") or spec.get("aspectRatio") or "16:9")
+    gpu_encoder = str(args.gpu_encoder or spec.get("gpu_encoder") or spec.get("gpuEncoder") or "libx264")
+    color_space_raw = args.color_space or spec.get("color_space") or spec.get("colorSpace")
     color_space = normalize_color_space(color_space_raw) if color_space_raw else None
-    spoof_meta = False if args.no_spoof_meta else bool(spec.get("spoof_iphone_meta", True))
-    inject_noise = False if args.no_micro_noise else bool(spec.get("inject_micro_noise", True))
+    raw_spoof = spec.get("spoof_iphone_meta", spec.get("spoofIphoneMeta", True))
+    raw_noise = spec.get("inject_micro_noise", spec.get("injectMicroNoise", True))
+    spoof_meta = False if args.no_spoof_meta else bool(raw_spoof)
+    inject_noise = False if args.no_micro_noise else bool(raw_noise)
+    raw_xfade = spec.get("audio_crossfade_sec", spec.get("audioCrossfadeSec", 0.0))
     audio_crossfade_sec = float(
-        args.audio_crossfade_sec if args.audio_crossfade_sec is not None else spec.get("audio_crossfade_sec", 0.0)
+        args.audio_crossfade_sec if args.audio_crossfade_sec is not None else (raw_xfade if raw_xfade is not None else 0.0)
     )
-    equal_power = bool(spec.get("equal_power_crossfade", True))
+    equal_power = bool(spec.get("equal_power_crossfade", spec.get("equalPowerCrossfade", True)))
 
     engine = FFmpegRenderEngine(ffmpeg_binary=args.ffmpeg_bin, ffprobe_binary=args.ffprobe_bin)
     try:

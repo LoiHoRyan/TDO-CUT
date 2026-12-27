@@ -8,6 +8,7 @@ import {
   GRAPHIC_BADGE_STICKERS,
   TREND_EMOJI_STICKERS,
   WORLD_FLAG_STICKERS,
+  allocateNonOverlappingTextTrackIndex,
   createDefaultClip,
   packTrackClipsContiguously,
   splitClipAtPlayhead,
@@ -1335,8 +1336,8 @@ export function executeTimelineToolCall(
 
   if (call.tool === 'add_text') {
     const text = String(args.text || 'Tiêu đề AI').trim();
-    const startTime = Math.max(0, Number(args.startTime ?? 0));
-    const duration = Math.max(0.5, Number(args.duration ?? 3.5));
+    const startTime = Math.max(0, finiteNum(args.startTime, 0));
+    const duration = Math.max(0.5, finiteNum(args.duration, 3.5));
     const newClip = createDefaultClip({
       id: `ai-txt-${Date.now()}_${createSecureClientRandomToken(2)}`,
       name: text.slice(0, 28),
@@ -1345,7 +1346,7 @@ export function executeTimelineToolCall(
       duration,
       subtitleText: text,
       fontFamily: String(args.fontFamily || '"Plus Jakarta Sans", sans-serif'),
-      fontSize: Number(args.fontSize ?? 32),
+      fontSize: finiteClamp(args.fontSize, 32, 12, 180),
       textColor: String(args.textColor || '#FFFFFF'),
       textStrokeColor: String(args.textStrokeColor || '#000000'),
       textStrokeWidth: typeof args.textStrokeWidth === 'number' ? Number(args.textStrokeWidth) : 3,
@@ -1582,17 +1583,12 @@ export function executeTimelineToolCall(
 
   if (call.tool === 'add_sticker') {
     const stk = findBestStickerFromQuery(args.query, args.stickerEmoji);
-    const startTime = Math.max(0, Number(args.startTime ?? 0));
-    const duration = Math.max(0.5, Number(args.duration ?? 3.5));
-    const collidesTrack2 = clips.some(
-      (c) => c.trackIndex === 2 && startTime < c.startTime + c.duration && startTime + duration > c.startTime
-    );
+    const startTime = Math.max(0, finiteNum(args.startTime, 0));
+    const duration = Math.max(0.5, finiteNum(args.duration, 3.5));
     const targetTrack =
-      typeof args.trackIndex === 'number'
-        ? Math.max(2, Math.min(12, Math.floor(args.trackIndex)))
-        : collidesTrack2
-        ? 8
-        : 2;
+      typeof args.trackIndex === 'number' && Number.isFinite(args.trackIndex)
+        ? Math.max(2, Math.min(16, Math.floor(args.trackIndex)))
+        : allocateNonOverlappingTextTrackIndex(clips, startTime, duration, 2);
     const stickerClip = createDefaultClip({
       id: `stk-ai-${Date.now()}_${createSecureClientRandomToken(2)}`,
       name: `${stk.icon} ${stk.label}`,
@@ -1665,8 +1661,8 @@ export function executeTimelineToolCall(
   if (call.tool === 'add_motif') {
     const presetId = (args.presetId || 'lower_third') as MotifPresetId;
     const presetMeta = MOTIF_PRESET_CATALOG.find((p) => p.id === presetId) || MOTIF_PRESET_CATALOG[0];
-    const startTime = Math.max(0, Number(args.startTime ?? 0));
-    const duration = Math.max(0.8, Number(args.duration ?? presetMeta.defaultDurationSec));
+    const startTime = Math.max(0, finiteNum(args.startTime, 0));
+    const duration = Math.max(0.8, finiteNum(args.duration, presetMeta.defaultDurationSec));
     const title = String(args.title || presetMeta.defaultTitle);
     const subtitle = args.subtitle !== undefined ? String(args.subtitle) : presetMeta.defaultSubtitle;
     const accentColor = String(args.accentColor || presetMeta.defaultAccent);
@@ -1714,8 +1710,11 @@ export function executeTimelineToolCall(
   if (call.tool === 'add_tack') {
     const newTack: TimelineTack = {
       id: `tack_${Date.now()}_${createSecureClientRandomToken(3)}`,
-      startTime: Math.max(0, Number(args.startTime ?? 0)),
-      endTime: typeof args.endTime === 'number' ? Math.max(0, args.endTime) : undefined,
+      startTime: Math.max(0, finiteNum(args.startTime, 0)),
+      endTime:
+        args.endTime !== undefined && Number.isFinite(Number(args.endTime))
+          ? Math.max(0, Number(args.endTime))
+          : undefined,
       title: String(args.title || 'AI Review Note'),
       comment: String(args.comment || ''),
       author: 'assistant',
@@ -1999,7 +1998,8 @@ export function planTimelineEditsOffline(
     clips[0];
   const wantsExplicitTextOverlay = isExplicitTextOverlayCommand(prompt);
   const applyAll =
-    /\b(tất cả|toàn bộ|hết clip|all clips|every clip)\b/i.test(prompt) || mainClips.length > 1;
+    /(?<![\p{L}\p{N}])(?:tất cả|toàn bộ|hết clip|all clips|every clip)(?![\p{L}\p{N}])/iu.test(prompt) ||
+    mainClips.length > 1;
   const targetClipArgs = applyAll
     ? { targetScope: 'all' }
     : primaryClip
@@ -2064,7 +2064,7 @@ export function planTimelineEditsOffline(
       /^(?:gợi ý|viết|hãy viết|tạo kịch bản|lên ý tưởng|viết hộ|giải thích|hướng dẫn|tại sao|như thế nào|làm sao|có thể)/i.test(
         prompt.trim()
       );
-    if (isConversationalQuestion) {
+    if (isConversationalQuestion && toolCalls.length === 0) {
       return {
         replyText:
           'Để tôi giải đáp chi tiết theo yêu cầu của bạn, hãy kiểm tra API Key trong tab "API Keys & Model" nhé.\n' +
@@ -2239,7 +2239,7 @@ export function planTimelineEditsOffline(
       /^(?:gợi ý|viết|hãy viết|tạo kịch bản|lên ý tưởng|viết hộ|giải thích|hướng dẫn|tại sao|như thế nào|làm sao|có thể)/i.test(
         prompt.trim()
       );
-    if (isConversationalQuestion) {
+    if (isConversationalQuestion && toolCalls.length === 0) {
       return {
         replyText:
           'Để tôi viết nội dung / giải đáp chi tiết theo yêu cầu của bạn, hãy kết nối hoặc kiểm tra API Key trong tab "API Keys & Model" nhé.\n' +
@@ -2277,7 +2277,7 @@ export function planTimelineEditsOffline(
       /^(?:gợi ý|viết|hãy viết|tạo kịch bản|lên ý tưởng|viết hộ|giải thích|hướng dẫn|tại sao|như thế nào|làm sao|có thể)/i.test(
         prompt.trim()
       );
-    if (isConversationalQuestion) {
+    if (isConversationalQuestion && toolCalls.length === 0) {
       return {
         replyText:
           'Để tôi viết nội dung / giải đáp chi tiết theo yêu cầu của bạn, hãy kết nối hoặc kiểm tra API Key trong tab "API Keys & Model" nhé.\n' +
@@ -2307,7 +2307,7 @@ export function planTimelineEditsOffline(
       /^(?:gợi ý|viết|hãy viết|tạo kịch bản|lên ý tưởng|viết hộ|giải thích|hướng dẫn|tại sao|như thế nào|làm sao|có thể)/i.test(
         prompt.trim()
       );
-    if (isConversationalQuestion) {
+    if (isConversationalQuestion && toolCalls.length === 0) {
       return {
         replyText:
           'Để tôi viết nội dung / giải đáp chi tiết theo yêu cầu của bạn, hãy kết nối hoặc kiểm tra API Key trong tab "API Keys & Model" nhé.\n' +
@@ -2345,7 +2345,7 @@ export function planTimelineEditsOffline(
       /^(?:gợi ý|viết|hãy viết|tạo kịch bản|lên ý tưởng|viết hộ|giải thích|hướng dẫn|tại sao|như thế nào|làm sao|có thể)/i.test(
         prompt.trim()
       );
-    if (isConversationalQuestion) {
+    if (isConversationalQuestion && toolCalls.length === 0) {
       return {
         replyText:
           'Để tôi viết nội dung / giải đáp chi tiết theo yêu cầu của bạn, hãy kết nối hoặc kiểm tra API Key trong tab "API Keys & Model" nhé.\n' +
@@ -2467,7 +2467,7 @@ export function planTimelineEditsOffline(
       /^(?:gợi ý|viết|hãy viết|tạo kịch bản|lên ý tưởng|viết hộ|giải thích|hướng dẫn|tại sao|như thế nào|làm sao|có thể)/i.test(
         prompt.trim()
       );
-    if (isConversationalQuestion) {
+    if (isConversationalQuestion && toolCalls.length === 0) {
       return {
         replyText:
           'Để tôi viết nội dung / giải đáp chi tiết theo yêu cầu của bạn, hãy kết nối hoặc kiểm tra API Key trong tab "API Keys & Model" nhé.\n' +

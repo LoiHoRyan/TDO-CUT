@@ -2956,11 +2956,12 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
   ): Promise<string | undefined> => {
     if (isDesktopEnv) {
       try {
+        const useCustom = Boolean(allowPickedHandle && pickedDesktopCustomPath);
         const customParam =
-          allowPickedHandle && pickedDesktopCustomPath
+          useCustom && pickedDesktopCustomPath
             ? `&customPath=${encodeURIComponent(pickedDesktopCustomPath)}`
             : '';
-        const res = await fetch(
+        let res = await fetch(
           `/api/desktop/export-save-file?fileName=${encodeURIComponent(fileName)}${customParam}`,
           {
             method: 'POST',
@@ -2968,12 +2969,30 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
             body: blob,
           }
         );
+        let fellBackToDefaultDir = false;
+        if (!res.ok && useCustom) {
+          fellBackToDefaultDir = true;
+          res = await fetch(
+            `/api/desktop/export-save-file?fileName=${encodeURIComponent(fileName)}`,
+            {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/octet-stream' },
+              body: blob,
+            }
+          );
+        }
         if (res.ok) {
           const json = await res.json().catch(() => null);
           const savedPath = typeof json?.targetPath === 'string' ? json.targetPath : undefined;
           if (savedPath) {
             setSaveDestinationNotice(
-              isEn ? `Saved to: ${savedPath}` : `Đã lưu tại: ${savedPath}`
+              fellBackToDefaultDir
+                ? isEn
+                  ? `Selected folder is outside your user directory; saved safely to: ${savedPath}`
+                  : `Thư mục đã chọn nằm ngoài thư mục người dùng nên đã lưu an toàn tại: ${savedPath}`
+                : isEn
+                ? `Saved to: ${savedPath}`
+                : `Đã lưu tại: ${savedPath}`
             );
             return savedPath;
           }
@@ -4066,6 +4085,40 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
 
       let activeVariantClipsForDraw = clips;
       let activeVariantV1ForDraw = activeV1Clips;
+      const tkhdScratchCanvases: Record<'prev' | 'main', HTMLCanvasElement | null> = {
+        prev: null,
+        main: null,
+      };
+      const orientRawVideoFrameToUpright = (
+        slot: 'prev' | 'main',
+        src: CanvasImageSource,
+        rotDeg: number
+      ): { source: CanvasImageSource; remainingRotDeg: number } => {
+        const norm = ((Math.round(rotDeg) % 360) + 360) % 360;
+        if (norm !== 90 && norm !== 180 && norm !== 270) {
+          return { source: src, remainingRotDeg: rotDeg };
+        }
+        const dims = getDrawableDimensions(src, 0);
+        const swap = norm === 90 || norm === 270;
+        const outW = Math.max(2, Math.round(swap ? dims.h : dims.w));
+        const outH = Math.max(2, Math.round(swap ? dims.w : dims.h));
+        let cvs = tkhdScratchCanvases[slot];
+        if (!cvs) {
+          cvs = document.createElement('canvas');
+          tkhdScratchCanvases[slot] = cvs;
+        }
+        if (cvs.width !== outW) cvs.width = outW;
+        if (cvs.height !== outH) cvs.height = outH;
+        const sCtx = cvs.getContext('2d');
+        if (!sCtx) return { source: src, remainingRotDeg: rotDeg };
+        sCtx.save();
+        sCtx.clearRect(0, 0, outW, outH);
+        sCtx.translate(outW / 2, outH / 2);
+        sCtx.rotate((norm * Math.PI) / 180);
+        sCtx.drawImage(src, -dims.w / 2, -dims.h / 2, dims.w, dims.h);
+        sCtx.restore();
+        return { source: cvs, remainingRotDeg: 0 };
+      };
 
       const drawCompositeExportFrame = (timelineSec: number, frameIdx: number) => {
         if (!expCtx) return;
@@ -4133,8 +4186,7 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
           const prevBmp = prevEntry?.activeBitmap;
           const prevVf = prevEntry?.activeFrame;
 
-          // If Dual-Clip Transition is active at concat seam, composite outgoing prevVid first
-          const prevDrawable: CanvasImageSource | null =
+          const rawPrevDrawable: CanvasImageSource | null =
             prevVf
               ? prevVf
               : prevBmp
@@ -4144,6 +4196,14 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
               : prevImg && prevImg.naturalWidth > 0 && prevImg.naturalHeight > 0
               ? prevImg
               : null;
+          const prevOrigExtraRot =
+            prevVf && prevEntry?.mp4Decoder?.rotationDeg ? prevEntry.mp4Decoder.rotationDeg : 0;
+          const prevOriented =
+            rawPrevDrawable && prevOrigExtraRot !== 0
+              ? orientRawVideoFrameToUpright('prev', rawPrevDrawable, prevOrigExtraRot)
+              : { source: rawPrevDrawable, remainingRotDeg: prevOrigExtraRot };
+          const prevDrawable = prevOriented.source;
+          const pExtraRot = prevOriented.remainingRotDeg;
 
           const tState = isTransActive
             ? computeTransitionFrameState(tType, transProgress, w, h, timelineSec, Boolean(prevDrawable))
@@ -4155,7 +4215,7 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
           const bmp = entry?.activeBitmap;
           const vf = entry?.activeFrame;
 
-          const drawable: CanvasImageSource | null =
+          const rawMainDrawable: CanvasImageSource | null =
             vf
               ? vf
               : bmp
@@ -4165,6 +4225,14 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
               : img && img.naturalWidth > 0 && img.naturalHeight > 0
               ? img
               : null;
+          const mainOrigExtraRot =
+            vf && entry?.mp4Decoder?.rotationDeg ? entry.mp4Decoder.rotationDeg : 0;
+          const mainOriented =
+            rawMainDrawable && mainOrigExtraRot !== 0
+              ? orientRawVideoFrameToUpright('main', rawMainDrawable, mainOrigExtraRot)
+              : { source: rawMainDrawable, remainingRotDeg: mainOrigExtraRot };
+          const drawable = mainOriented.source;
+          const extraRot = mainOriented.remainingRotDeg;
 
           const hasUnsupportedGlTransGeom = (c: TimelineClip | null | undefined): boolean => {
             if (!c) return false;
@@ -4199,15 +4267,11 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
             const prevExpFilter = prevClip
               ? buildClipCanvasFilterString(prevClip, globalAdjustments, track3AdjustClip)
               : '';
-            const prevExtraRot =
-              prevVf && prevEntry?.mp4Decoder?.rotationDeg ? prevEntry.mp4Decoder.rotationDeg : 0;
-            const activeExtraRot =
-              vf && entry?.mp4Decoder?.rotationDeg ? entry.mp4Decoder.rotationDeg : 0;
             const fromRot = prevClip
-              ? (prevGlInterp?.rotation ?? prevClip.rotation ?? 0) + (prevClip.cropRotateDeg || 0) + prevExtraRot
+              ? (prevGlInterp?.rotation ?? prevClip.rotation ?? 0) + (prevClip.cropRotateDeg || 0) + pExtraRot
               : 0;
             const toRot =
-              (glTransInterp.rotation ?? activeClip.rotation ?? 0) + (activeClip.cropRotateDeg || 0) + activeExtraRot;
+              (glTransInterp.rotation ?? activeClip.rotation ?? 0) + (activeClip.cropRotateDeg || 0) + extraRot;
             usedGlExportTrans = renderGlTransitionTo2dCanvas(
               expCtx,
               glExpShader,
@@ -4254,7 +4318,6 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
             const pPosYOffset = ((prevClip.posY || 0) / 1080) * h + tState.outOffsetY;
             expCtx.translate(w / 2 + pPosXOffset, h / 2 + pPosYOffset);
 
-            const pExtraRot = prevVf && prevEntry?.mp4Decoder?.rotationDeg ? prevEntry.mp4Decoder.rotationDeg : 0;
             const pTotalRotDeg =
               (prevClip.rotation || 0) + (prevClip.cropRotateDeg || 0) + pExtraRot + tState.outRotDeg;
             if (pTotalRotDeg !== 0) {
@@ -4307,8 +4370,6 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
           }
 
           if (!usedGlExportTrans && drawable) {
-            // Only un-rotated raw WebCodecs VideoFrames require manual tkhd matrix rotation; browser <video>/ImageBitmap are already rotated
-            const extraRot = vf && entry?.mp4Decoder?.rotationDeg ? entry.mp4Decoder.rotationDeg : 0;
             const rawDims = getDrawableDimensions(drawable, 0);
             const dispRatio =
               extraRot === 90 || extraRot === 270 ? rawDims.h / rawDims.w : rawDims.w / rawDims.h;
@@ -4788,7 +4849,7 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
         expCtx.restore();
 
         // Draw active Motif & 3D Procedural VFX overlays
-        for (const mc of clips) {
+        for (const mc of activeVariantClipsForDraw) {
           if (
             mc.disabled ||
             trackHidden[mc.trackIndex] ||
@@ -4894,12 +4955,20 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
               anchorX + ovAnim.offsetX + ovMotionOffset.offsetX,
               anchorY + ovAnim.offsetY + ovMotionOffset.offsetY
             );
-            const ovRotDeg = ovAnim.rotDeg + (isLetterRendered ? ovInterp.rotation || 0 : 0);
+            const baseSpriteScale = Math.max(1, ov.clip.scale ?? 100);
+            const interpSpriteScale = ovInterp.scale ?? ov.clip.scale ?? 100;
+            const spriteRelScale = interpSpriteScale / baseSpriteScale;
+            const spriteRelRotDeg =
+              (ovInterp.rotation ?? ov.clip.rotation ?? 0) - (ov.clip.rotation || 0);
+            const ovRotDeg =
+              ovAnim.rotDeg + (isLetterRendered ? ovInterp.rotation || 0 : spriteRelRotDeg);
             if (ovRotDeg !== 0) {
               expCtx.rotate((ovRotDeg * Math.PI) / 180);
             }
-            const ovAnimScaleX = ovAnim.scaleMult * ovAnim.scaleXMult;
-            const ovAnimScaleY = ovAnim.scaleMult * ovAnim.scaleYMult;
+            const ovAnimScaleX =
+              ovAnim.scaleMult * ovAnim.scaleXMult * (isLetterRendered ? 1 : spriteRelScale);
+            const ovAnimScaleY =
+              ovAnim.scaleMult * ovAnim.scaleYMult * (isLetterRendered ? 1 : spriteRelScale);
             if (ovAnimScaleX !== 1 || ovAnimScaleY !== 1) {
               expCtx.scale(ovAnimScaleX, ovAnimScaleY);
             }
@@ -6185,6 +6254,52 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
                   } catch {
                     // Ignore
                   }
+                }
+              } else {
+                if (gainNode && exportAudioCtx) {
+                  gainNode.gain.setValueAtTime(0, exportAudioCtx.currentTime);
+                }
+                if (!el.paused) {
+                  el.pause();
+                }
+              }
+            }
+
+            for (const pipClip of activePipClips) {
+              const pEntry = preloadedVideos.get(pipClip.id);
+              if (!pEntry || pEntry.img) continue;
+              const { el, gainNode } = pEntry;
+              const isPipActive =
+                elapsedSec >= pipClip.startTime - 0.02 &&
+                elapsedSec < pipClip.startTime + pipClip.duration + 0.02;
+              if (isPipActive) {
+                const pipOffset = Math.max(0, elapsedSec - pipClip.startTime);
+                const { targetMediaTime, instantaneousRate: spd } = sampleSourceTimeWithSpeedCurve(
+                  pipClip,
+                  pipOffset
+                );
+                if (gainNode && exportAudioCtx) {
+                  const baseGain =
+                    pipClip.muted || trackMuted[pipClip.trackIndex]
+                      ? 0
+                      : Math.max(0, Math.min(2, (pipClip.volume ?? 100) / 100));
+                  gainNode.gain.setValueAtTime(baseGain, exportAudioCtx.currentTime);
+                }
+                if (el.paused) {
+                  el.play().catch(() => {});
+                }
+                const timeDiff = el.currentTime - targetMediaTime;
+                if (Math.abs(timeDiff) > 0.35 && !el.seeking) {
+                  try {
+                    el.currentTime = targetMediaTime;
+                  } catch {
+                    // Ignore
+                  }
+                } else if (Math.abs(timeDiff) > 0.04) {
+                  const rateAdj = Math.max(-0.25, Math.min(0.25, -timeDiff * 0.6));
+                  el.playbackRate = Math.max(0.25, Math.min(4.0, spd * (1 + rateAdj)));
+                } else if (Math.abs(el.playbackRate - spd) > 0.01) {
+                  el.playbackRate = spd;
                 }
               } else {
                 if (gainNode && exportAudioCtx) {

@@ -66,6 +66,7 @@ import {
 } from '../utils/timelineEngine';
 import {
   getLocalCacheStats,
+  getAllProjects,
   getBrowserStorageEstimate,
   pruneOrphanedMediaBlobs,
   clearMediaBlobCache,
@@ -724,9 +725,15 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
   const [projectSyncErrors, setProjectSyncErrors] = useState<Record<string, string>>({});
   const [cloudNotice, setCloudNotice] = useState<{ ok: boolean; text: string } | null>(null);
   const lastAutoSyncKeyRef = useRef<string>('');
+  const telemetryReqIdRef = useRef(0);
+  const telemetryScopeRef = useRef({ navTab, isAuthenticated, isAdmin, authUserId });
+  telemetryScopeRef.current = { navTab, isAuthenticated, isAdmin, authUserId };
 
   const refreshStorageTelemetry = async (showBanner: boolean = false) => {
-    const wantsFullOverview = navTab === 'spaces' && isAuthenticated && isAdmin;
+    const reqId = ++telemetryReqIdRef.current;
+    const { navTab: startTab, isAuthenticated: startAuth, isAdmin: startAdmin, authUserId: startUid } =
+      telemetryScopeRef.current;
+    const wantsFullOverview = startTab === 'spaces' && startAuth && startAdmin;
     if (wantsFullOverview) setLoadingOverview(true);
     const bannerLabel = isEn
       ? 'Refreshing Neon DB stats & storage telemetry...'
@@ -740,6 +747,14 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
         getLocalCacheStats(),
         (wantsFullOverview ? getPostgresAdminOverview() : getPostgresDbStatus()).catch(() => null),
       ]);
+      if (telemetryReqIdRef.current !== reqId) return;
+      const curScope = telemetryScopeRef.current;
+      const stillValidOverview =
+        wantsFullOverview &&
+        curScope.navTab === 'spaces' &&
+        curScope.isAuthenticated &&
+        curScope.isAdmin &&
+        curScope.authUserId === startUid;
       setInternalStorageStats({
         usageMb: est.usageMb,
         quotaMb: est.quotaMb,
@@ -749,15 +764,17 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
       });
       if (pg) {
         setDbStatus(pg);
-        if (wantsFullOverview && pg.overview) {
+        if (stillValidOverview && pg.overview) {
           setDbOverview(pg.overview);
         } else {
           setDbOverview(null);
         }
       }
     } finally {
-      if (wantsFullOverview) setLoadingOverview(false);
-      setDbSyncBanner((cur) => (cur === bannerLabel ? null : cur));
+      if (telemetryReqIdRef.current === reqId) {
+        if (wantsFullOverview) setLoadingOverview(false);
+        setDbSyncBanner((cur) => (cur === bannerLabel ? null : cur));
+      }
     }
   };
 
@@ -1812,7 +1829,11 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                         await onPullProjectsFromCloud?.();
                         await refreshStorageTelemetry();
                         if (res.failed === 0 && (res.uploaded > 0 || res.skipped > 0)) {
-                          setCloudSyncedIds(activeProjectsList.map((p) => p.id));
+                          const freshProjects = await getAllProjects().catch(() => null);
+                          const syncedIds = (freshProjects || activeProjectsList)
+                            .filter((p) => !p.isDeletedInTrash)
+                            .map((p) => p.id);
+                          setCloudSyncedIds(syncedIds);
                         }
                         setPruneNotice(
                           res.failed > 0
@@ -1859,6 +1880,13 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                       try {
                         resetPostgresAvailability();
                         const count = await onPullProjectsFromCloud();
+                        const freshProjects = await getAllProjects().catch(() => null);
+                        if (freshProjects) {
+                          const pulledIds = freshProjects
+                            .filter((p) => !p.isDeletedInTrash)
+                            .map((p) => p.id);
+                          setCloudSyncedIds((prev) => Array.from(new Set([...prev, ...pulledIds])));
+                        }
                         await refreshStorageTelemetry();
                         setPruneNotice(
                           isEn
@@ -5198,16 +5226,21 @@ export const SystemSettingsModal: React.FC<SystemSettingsModalProps> = ({
     apiLatencyMs: null,
   });
   const [draftSavePath, setDraftSavePath] = useState(() => getProjectInstallDir());
+  const [defaultImgDurDraft, setDefaultImgDurDraft] = useState(() => String(defaultImageDuration));
   const [sysDbStatus, setSysDbStatus] = useState<DbStatusResponse | null>(null);
   const [checkingDb, setCheckingDb] = useState(false);
   const [localEngineCaps, setLocalEngineCaps] = useState<LocalDesktopCapabilities | null>(null);
   const [checkingLocalEngine, setCheckingLocalEngine] = useState(false);
+  const settingsOpenRef = useRef(isOpen);
+  settingsOpenRef.current = isOpen;
+  const envProbeReqIdRef = useRef(0);
 
   useEffect(() => {
     if (isOpen) {
       setDraftSavePath(getProjectInstallDir());
+      setDefaultImgDurDraft(String(defaultImageDuration));
     }
-  }, [isOpen]);
+  }, [isOpen, defaultImageDuration]);
 
   useEffect(() => {
     if (!isOpen || tab !== 'env') return;
@@ -5655,11 +5688,24 @@ export const SystemSettingsModal: React.FC<SystemSettingsModalProps> = ({
                   step={0.5}
                   min={0.5}
                   max={30}
-                  value={defaultImageDuration}
+                  value={defaultImgDurDraft}
                   onChange={(e) => {
-                    const parsed = Number(e.target.value);
-                    if (!Number.isFinite(parsed) || parsed <= 0) return;
-                    onChangeDefaultImageDuration(Math.max(0.5, Math.min(30, parsed)));
+                    const rawVal = e.target.value;
+                    setDefaultImgDurDraft(rawVal);
+                    if (rawVal.trim() === '') return;
+                    const parsed = Number(rawVal);
+                    if (Number.isFinite(parsed) && parsed >= 0.5 && parsed <= 30) {
+                      onChangeDefaultImageDuration(parsed);
+                    }
+                  }}
+                  onBlur={() => {
+                    const parsed = Number(defaultImgDurDraft);
+                    const clamped =
+                      Number.isFinite(parsed) && parsed > 0
+                        ? Math.max(0.5, Math.min(30, parsed))
+                        : defaultImageDuration;
+                    onChangeDefaultImageDuration(clamped);
+                    setDefaultImgDurDraft(String(clamped));
                   }}
                   className={`w-20 px-2 py-1 border rounded font-mono text-right ${
                     isLight
@@ -5863,6 +5909,7 @@ export const SystemSettingsModal: React.FC<SystemSettingsModalProps> = ({
                 type="button"
                 disabled={checkingLocalEngine}
                 onClick={async () => {
+                  const probeReqId = ++envProbeReqIdRef.current;
                   const testCvs = document.createElement('canvas');
                   const hasWebgl2 = Boolean(testCvs.getContext('webgl2'));
                   setEnvChecks({
@@ -5897,6 +5944,7 @@ export const SystemSettingsModal: React.FC<SystemSettingsModalProps> = ({
                     window.clearTimeout(timer);
                   }
                   const freshCaps = await probeLocalDesktopCapabilities(true).catch(() => null);
+                  if (!settingsOpenRef.current || envProbeReqIdRef.current !== probeReqId) return;
                   setLocalEngineCaps(freshCaps);
                   setCheckingLocalEngine(false);
                   setEnvChecks((prev) => ({

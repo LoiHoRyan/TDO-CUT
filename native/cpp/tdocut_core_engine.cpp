@@ -29,6 +29,9 @@ EngineState g_state;
 std::mutex g_state_mutex;
 
 inline uint8_t ClampByte(double value) {
+  if (!std::isfinite(value)) {
+    return 0;
+  }
   return static_cast<uint8_t>(std::clamp<long>(std::lround(value), 0L, 255L));
 }
 
@@ -442,7 +445,7 @@ TDOCUT_API int32_t CoreEngine_ApplyFullCubeLutRgba(
       if (trimmed.rfind("DOMAIN_MIN", 0) == 0) {
         std::istringstream ds(trimmed.substr(10));
         double r = 0.0, g = 0.0, b = 0.0;
-        if (ds >> r >> g >> b) {
+        if ((ds >> r >> g >> b) && std::isfinite(r) && std::isfinite(g) && std::isfinite(b)) {
           domain_min = {r, g, b};
         }
         continue;
@@ -450,7 +453,7 @@ TDOCUT_API int32_t CoreEngine_ApplyFullCubeLutRgba(
       if (trimmed.rfind("DOMAIN_MAX", 0) == 0) {
         std::istringstream ds(trimmed.substr(10));
         double r = 1.0, g = 1.0, b = 1.0;
-        if (ds >> r >> g >> b) {
+        if ((ds >> r >> g >> b) && std::isfinite(r) && std::isfinite(g) && std::isfinite(b)) {
           domain_max = {r, g, b};
         }
         continue;
@@ -462,7 +465,7 @@ TDOCUT_API int32_t CoreEngine_ApplyFullCubeLutRgba(
       float r = 0.0f;
       float g = 0.0f;
       float b = 0.0f;
-      if (ls >> r >> g >> b) {
+      if ((ls >> r >> g >> b) && std::isfinite(r) && std::isfinite(g) && std::isfinite(b)) {
         lut_rgb.push_back(r);
         lut_rgb.push_back(g);
         lut_rgb.push_back(b);
@@ -471,6 +474,12 @@ TDOCUT_API int32_t CoreEngine_ApplyFullCubeLutRgba(
 
     if (lut_size < 2) {
       return 0;
+    }
+    for (int c = 0; c < 3; ++c) {
+      if (!std::isfinite(domain_min[c]) || !std::isfinite(domain_max[c]) ||
+          domain_max[c] <= domain_min[c]) {
+        return 0;
+      }
     }
     const std::size_t expected =
         static_cast<std::size_t>(lut_size) * static_cast<std::size_t>(lut_size) *

@@ -551,6 +551,7 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
   const [loadedAudioUrl, setLoadedAudioUrl] = useState<string>('');
   const outgoingClipCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const outgoingClipIdRef = useRef<string>('');
+  const outgoingClipIsRawRef = useRef<boolean>(false);
   const currentClipIdRef = useRef<string>('');
   const [showRatioMenu, setShowRatioMenu] = useState(false);
   const [showQualityMenu, setShowQualityMenu] = useState(false);
@@ -965,12 +966,12 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
   useEffect(() => {
     const newId = activeVideoClip?.id || '';
     if (newId && currentClipIdRef.current && currentClipIdRef.current !== newId) {
-      const srcCanvas =
+      const hasRawFrame = Boolean(
         lastValidVideoFrameCanvasRef.current &&
-        lastValidVideoUrlRef.current &&
-        lastValidVideoFrameCanvasRef.current.width > 0
-          ? lastValidVideoFrameCanvasRef.current
-          : bgCacheCanvasRef.current;
+          lastValidVideoUrlRef.current &&
+          lastValidVideoFrameCanvasRef.current.width > 0
+      );
+      const srcCanvas = hasRawFrame ? lastValidVideoFrameCanvasRef.current : bgCacheCanvasRef.current;
       if (srcCanvas && srcCanvas.width > 0 && srcCanvas.height > 0) {
         if (!outgoingClipCanvasRef.current) {
           outgoingClipCanvasRef.current = document.createElement('canvas');
@@ -982,6 +983,7 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
         if (oCtx) {
           oCtx.drawImage(srcCanvas, 0, 0);
           outgoingClipIdRef.current = currentClipIdRef.current;
+          outgoingClipIsRawRef.current = hasRawFrame;
         }
       }
     }
@@ -1183,27 +1185,44 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
         ) ||
         activeVideoClip;
 
-      if (!vid || !candidateClip?.mediaUrl || isImageMediaClip(candidateClip)) return;
-      if (vid.readyState < 1) return;
+      if (!candidateClip?.mediaUrl || isImageMediaClip(candidateClip)) return;
+      const useMainVid =
+        Boolean(vid && candidateClip.mediaUrl === loadedUrl && vid.readyState >= 1);
+      const pipVid = pipVideoElRef.current;
+      const usePipVid =
+        !useMainVid &&
+        Boolean(pipVid && activeOverlayClip && candidateClip.id === activeOverlayClip.id && candidateClip.mediaUrl === loadedPipUrl && pipVid.readyState >= 1);
+      const targetEl = useMainVid ? vid : usePipVid ? pipVid : null;
+      if (!targetEl) return;
 
       const clipElapsed = Math.min(
         Math.max(0, targetPlayhead - candidateClip.startTime),
         Math.max(0, candidateClip.duration - 0.01)
       );
       const { targetMediaTime: rawOffset } = sampleSourceTimeWithSpeedCurve(candidateClip, clipElapsed);
-      const safeTarget = computeSafeVideoSeekTarget(rawOffset, vid.duration, 0.01);
+      const safeTarget = computeSafeVideoSeekTarget(rawOffset, targetEl.duration, 0.01);
       const nowMs = performance.now();
-      const decision = mainScrubControllerRef.current.requestSeek(
-        safeTarget,
-        vid.seeking,
-        nowMs,
-        vid.currentTime
-      );
-      if (decision.shouldSeekNow && decision.seekTargetSec !== null) {
-        try {
-          vid.currentTime = decision.seekTargetSec;
-        } catch {
-          // Ignore seek errors before metadata stabilizes
+      if (usePipVid) {
+        if (!targetEl.seeking && Math.abs(targetEl.currentTime - safeTarget) > 0.03) {
+          try {
+            targetEl.currentTime = safeTarget;
+          } catch {
+            // Ignore seek errors
+          }
+        }
+      } else {
+        const decision = mainScrubControllerRef.current.requestSeek(
+          safeTarget,
+          targetEl.seeking,
+          nowMs,
+          targetEl.currentTime
+        );
+        if (decision.shouldSeekNow && decision.seekTargetSec !== null) {
+          try {
+            targetEl.currentTime = decision.seekTargetSec;
+          } catch {
+            // Ignore seek errors before metadata stabilizes
+          }
         }
       }
       if (customEv.detail?.isScrubbing) {
@@ -1446,7 +1465,7 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
     const isDiscontinuousSeek = playheadJump > Math.max(0.35, 0.25 * effectiveRate);
 
     const isExportPlaying = vid.dataset.exportPlaying === 'true';
-    if ((isPlaying || isExportPlaying) && !isFrozen) {
+    if ((isPlaying || isExportPlaying) && !isFrozen && !activeVideoClip.reversed) {
       // During continuous RAF playback, tighten drift tolerance to prevent >350ms A/V lip-sync drift.
       const driftTolerance = isDiscontinuousSeek
         ? 0.1
@@ -1606,6 +1625,7 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
         Boolean(c.mediaUrl) &&
         c.id !== activeAudioClip?.id &&
         c.id !== activeVideoClip?.id &&
+        c.id !== activeOverlayClip?.id &&
         (isAudioTimelineClip(c) || (c.trackIndex >= 3 && !c.subtitleText && !c.stickerEmoji && !isImageMediaClip(c)))
     );
     const activeIds = new Set(secondaryClips.map((c) => c.id));
@@ -2153,23 +2173,25 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
           }
           return false;
         };
+        const outgoingNeedsClipTransforms =
+          !usedLiveOutgoingCanvas || outgoingClipIsRawRef.current;
         const glGeomCompatible =
           !hasUnsupportedGlTransGeom(activeVideoClip) &&
-          (usedLiveOutgoingCanvas || !hasUnsupportedGlTransGeom(prevVideoClip));
+          (!outgoingNeedsClipTransforms || !hasUnsupportedGlTransGeom(prevVideoClip));
         if (glTransShader && incomingRawSource && glGeomCompatible) {
           const prevGlInterp =
-            !usedLiveOutgoingCanvas && prevVideoClip
+            outgoingNeedsClipTransforms && prevVideoClip
               ? interpolateClipAtPlayhead(
                   prevVideoClip,
                   Math.max(prevVideoClip.startTime, prevVideoClip.startTime + prevVideoClip.duration - 0.001)
                 )
               : null;
           const fromFilterCss =
-            !usedLiveOutgoingCanvas && prevVideoClip
+            outgoingNeedsClipTransforms && prevVideoClip
               ? buildClipCanvasFilterString(prevVideoClip, globalAdjustments, track3AdjustClip)
               : '';
           const fromRot =
-            !usedLiveOutgoingCanvas && prevVideoClip
+            outgoingNeedsClipTransforms && prevVideoClip
               ? (prevGlInterp?.rotation ?? prevVideoClip.rotation ?? 0) + (prevVideoClip.cropRotateDeg || 0)
               : 0;
           const toRot = (interpolated.rotation ?? activeVideoClip.rotation ?? 0) + (activeVideoClip.cropRotateDeg || 0);
@@ -2188,7 +2210,7 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
               directionDeg: activeVideoClip.transitionDirectionDeg,
               fromRotationDeg: fromRot,
               toRotationDeg: toRot,
-              ...(!usedLiveOutgoingCanvas && prevVideoClip
+              ...(outgoingNeedsClipTransforms && prevVideoClip
                 ? {
                     fromScale: (prevGlInterp?.scale ?? prevVideoClip.scale ?? 100) / 100,
                     fromPosX: prevGlInterp?.posX ?? prevVideoClip.posX ?? 0,
@@ -2221,12 +2243,47 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
           // Draw Outgoing Clip underneath / alongside Incoming Clip before applying incoming filter
           if (outgoingSource) {
             ctx.save();
-            ctx.globalAlpha = tState.outAlpha;
-            ctx.translate(w / 2 + tState.outOffsetX, h / 2 + tState.outOffsetY);
-            if (tState.outRotDeg !== 0) {
-              ctx.rotate((tState.outRotDeg * Math.PI) / 180);
+            if (outgoingNeedsClipTransforms && prevVideoClip) {
+              const prevEndSec = Math.max(
+                prevVideoClip.startTime,
+                prevVideoClip.startTime + prevVideoClip.duration - 0.001
+              );
+              const prev2dInterp = interpolateClipAtPlayhead(prevVideoClip, prevEndSec);
+              const prevFilterCss = buildClipCanvasFilterString(
+                prevVideoClip,
+                globalAdjustments,
+                track3AdjustClip
+              );
+              if (prevFilterCss) ctx.filter = prevFilterCss;
+              ctx.globalAlpha =
+                Math.max(0, Math.min(1, (prev2dInterp.opacity ?? prevVideoClip.opacity ?? 100) / 100)) *
+                tState.outAlpha;
+              const pPosXOff = ((prev2dInterp.posX ?? prevVideoClip.posX ?? 0) / 1920) * w;
+              const pPosYOff = ((prev2dInterp.posY ?? prevVideoClip.posY ?? 0) / 1080) * h;
+              ctx.translate(w / 2 + pPosXOff + tState.outOffsetX, h / 2 + pPosYOff + tState.outOffsetY);
+              const pRot =
+                (prev2dInterp.rotation ?? prevVideoClip.rotation ?? 0) +
+                (prevVideoClip.cropRotateDeg || 0) +
+                tState.outRotDeg;
+              if (pRot !== 0) ctx.rotate((pRot * Math.PI) / 180);
+              const pBaseScale = prev2dInterp.scale ?? prevVideoClip.scale ?? 100;
+              const pScaleX =
+                ((prevVideoClip.uniformScale === false ? prevVideoClip.scaleX ?? pBaseScale : pBaseScale) / 100) *
+                tState.outScale *
+                (prevVideoClip.flipH ? -1 : 1);
+              const pScaleY =
+                ((prevVideoClip.uniformScale === false ? prevVideoClip.scaleY ?? pBaseScale : pBaseScale) / 100) *
+                tState.outScale *
+                (prevVideoClip.flipV ? -1 : 1);
+              ctx.scale(pScaleX, pScaleY);
+            } else {
+              ctx.globalAlpha = tState.outAlpha;
+              ctx.translate(w / 2 + tState.outOffsetX, h / 2 + tState.outOffsetY);
+              if (tState.outRotDeg !== 0) {
+                ctx.rotate((tState.outRotDeg * Math.PI) / 180);
+              }
+              ctx.scale(tState.outScale, tState.outScale);
             }
-            ctx.scale(tState.outScale, tState.outScale);
             const outNatW =
               outgoingSource instanceof HTMLCanvasElement
                 ? outgoingSource.width
@@ -2240,6 +2297,22 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
                 ? outgoingSource.naturalHeight || h
                 : h;
             const outRect = computeObjectFitContainRect(w, h, outNatW, outNatH);
+            if (outgoingNeedsClipTransforms && prevVideoClip) {
+              const pL = Math.max(0, Math.min(85, prevVideoClip.cropLeft || 0));
+              const pT = Math.max(0, Math.min(85, prevVideoClip.cropTop || 0));
+              const pR = Math.max(0, Math.min(85, prevVideoClip.cropRight || 0));
+              const pB = Math.max(0, Math.min(85, prevVideoClip.cropBottom || 0));
+              if (pL > 0 || pT > 0 || pR > 0 || pB > 0) {
+                ctx.beginPath();
+                ctx.rect(
+                  -outRect.width / 2 + (pL / 100) * outRect.width,
+                  -outRect.height / 2 + (pT / 100) * outRect.height,
+                  Math.max(16, outRect.width * (1 - (pL + pR) / 100)),
+                  Math.max(16, outRect.height * (1 - (pT + pB) / 100))
+                );
+                ctx.clip();
+              }
+            }
             ctx.drawImage(
               outgoingSource,
               -outRect.width / 2,
@@ -2786,7 +2859,13 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
         activeOverlayClip.cornerRadius !== undefined
           ? activeOverlayClip.cornerRadius * dpiScale
           : 6 * dpiScale;
-      applyPipRoundedCornerClip(ctx, cropX, cropY, cropW, cropH, pipCorner);
+      if (pipCorner > 0.5) {
+        applyPipRoundedCornerClip(ctx, cropX, cropY, cropW, cropH, pipCorner);
+      } else {
+        ctx.beginPath();
+        ctx.rect(cropX, cropY, cropW, cropH);
+        ctx.clip();
+      }
 
       const ovFilter = buildClipCanvasFilterString(activeOverlayClip, globalAdjustments);
       if (ovFilter) ctx.filter = ovFilter;
@@ -3977,8 +4056,9 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
       const scaleRatio = dist / Math.max(10, st.initialPinchDist);
       const newScale = Math.round(Math.max(15, Math.min(500, st.initialScale * scaleRatio)));
 
-      const dx = cx - st.initialCenterX;
-      const dy = cy - st.initialCenterY;
+      const zoomDiv = Math.max(0.25, viewScale);
+      const dx = (cx - st.initialCenterX) / zoomDiv;
+      const dy = (cy - st.initialCenterY) / zoomDiv;
       const scaleRatioX = 1920 / Math.max(120, fittedBoxW);
       const scaleRatioY = 1080 / Math.max(90, fittedBoxH);
       const nextX = Math.round(st.initialPosX + dx * scaleRatioX);
@@ -3988,8 +4068,9 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
       scheduleDragTransformUpdate(st.targetClipId, nextX, nextY, newScale, st.targetClipRotation);
     } else if (e.touches.length === 1 && !st.isPinch && st.targetClipId) {
       const t0 = e.touches[0];
-      const dx = t0.clientX - st.startX;
-      const dy = t0.clientY - st.startY;
+      const zoomDiv = Math.max(0.25, viewScale);
+      const dx = (t0.clientX - st.startX) / zoomDiv;
+      const dy = (t0.clientY - st.startY) / zoomDiv;
       if (Math.hypot(dx, dy) > 8) {
         if (e.cancelable) e.preventDefault();
         st.hasMoved = true;
@@ -4230,13 +4311,16 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
     }
 
     setShowCanvasBoundingBox(true);
-    const targetClip = getActiveSelectedCanvasClip();
+    const currentSelected = getActiveSelectedCanvasClip();
+    const isSelectedMainVideo = Boolean(currentSelected && activeVideoClip && currentSelected.id === activeVideoClip.id);
+    const targetClip = isSelectedMainVideo ? currentSelected : activeVideoClip || currentSelected;
     if (!targetClip) return;
     onCanvasDragStart?.();
     onSelectClipFromCanvas?.(targetClip.id);
-    const origPosX = targetClip.posX || 0;
-    const origPosY = targetClip.posY || 0;
-    const origScale = targetClip.scale ?? 100;
+    const isTargetPip = Boolean(activeOverlayClip && targetClip.id === activeOverlayClip.id);
+    const origPosX = targetClip.posX ?? (isTargetPip ? 380 : 0);
+    const origPosY = targetClip.posY ?? (isTargetPip ? -220 : 0);
+    const origScale = targetClip.scale ?? (isTargetPip ? 48 : 100);
     setLiveDragTransform({
       clipId: targetClip.id,
       posX: origPosX,
@@ -4267,9 +4351,16 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
     const targetClip = getActiveSelectedCanvasClip();
     if (!targetClip) return;
     onCanvasDragStart?.();
-    const origPosX = targetClip.posX || 0;
-    const origPosY = targetClip.posY || 0;
-    const origScale = targetClip.scale ?? 100;
+    const isTargetPip = Boolean(
+      (activeOverlayClip && targetClip.id === activeOverlayClip.id) ||
+        (targetClip.trackIndex >= 3 &&
+          targetClip.subtitleText === undefined &&
+          !targetClip.stickerEmoji &&
+          !isAudioTimelineClip(targetClip))
+    );
+    const origPosX = targetClip.posX ?? (isTargetPip ? 380 : 0);
+    const origPosY = targetClip.posY ?? (isTargetPip ? -220 : 0);
+    const origScale = targetClip.scale ?? (isTargetPip ? 48 : 100);
     setLiveDragTransform({
       clipId: targetClip.id,
       posX: origPosX,
@@ -4338,13 +4429,13 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
       );
       setIsSnappedToFrame(snapped.snappedScale);
       setShowCenterCrosshair({
-        x: snapped.snappedScale || snapped.snappedPosX,
-        y: snapped.snappedScale || snapped.snappedPosY,
+        x: snapped.snappedScale,
+        y: snapped.snappedScale,
       });
       scheduleDragTransformUpdate(
         draggingCanvasObj.clipId,
-        snapped.posX,
-        snapped.posY,
+        draggingCanvasObj.origPosX,
+        draggingCanvasObj.origPosY,
         snapped.scale,
         draggingCanvasObj.origRotation
       );

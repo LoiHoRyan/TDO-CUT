@@ -7,6 +7,7 @@ import { createAuthClient } from 'better-auth/react';
 import { emailOTPClient } from 'better-auth/client/plugins';
 import {
   isDesktopAppShell,
+  isLocalDesktopServerOrigin,
   sendDesktopHostCommand,
   shouldRouteCloudApisToVercel,
   TDOCUT_CLOUD_ORIGIN,
@@ -37,6 +38,9 @@ export function setStoredAuthBearerToken(token?: string | null): void {
       localStorage.removeItem(AUTH_BEARER_STORAGE_KEY);
       if (isDesktopAppShell()) {
         sendDesktopHostCommand('clear-auth-token');
+      }
+      if (typeof window !== 'undefined' && (isDesktopAppShell() || isLocalDesktopServerOrigin())) {
+        fetch('/api/desktop/auth-session', { method: 'DELETE' }).catch(() => {});
       }
     }
   } catch {
@@ -104,11 +108,12 @@ export function buildDesktopDeepLinkUrl(token: string): string {
 
 function resolveClientBaseUrl(): string {
   if (typeof window !== 'undefined') {
+    const routeCloud = shouldRouteCloudApisToVercel();
     const override = (window as unknown as { __TDOCUT_API_ORIGIN__?: string }).__TDOCUT_API_ORIGIN__;
-    if (typeof override === 'string' && override.trim()) {
+    if (routeCloud && typeof override === 'string' && override.trim()) {
       return override.trim().replace(/\/+$/, '');
     }
-    if (shouldRouteCloudApisToVercel()) {
+    if (routeCloud) {
       return TDOCUT_CLOUD_ORIGIN;
     }
     if (window.location?.origin) {

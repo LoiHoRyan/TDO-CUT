@@ -168,6 +168,8 @@ export function resetWorkspaceIdentityOnSignOut(): void {
   authScopeEpoch++;
   activeAuthUserId = null;
   inflightSyncLocalTask = null;
+  inflightCloudAssetUploads.clear();
+  inflightCloudAssetDownloads.clear();
   uploadedCloudAssetKeys.clear();
   safeRevokeBlobUrls(restoredBlobUrlCache.values());
   restoredBlobUrlCache.clear();
@@ -1926,7 +1928,9 @@ export async function uploadProjectAssetsToCloud(
   projectId: string,
   clips: TimelineClip[]
 ): Promise<{ uploaded: number; skipped: number; oversized: number; failed: number }> {
-  if (!activeAuthUserId || !projectId || typeof window === 'undefined' || !window.indexedDB) {
+  const epochAtStart = authScopeEpoch;
+  const targetUserId = activeAuthUserId;
+  if (!targetUserId || !projectId || typeof window === 'undefined' || !window.indexedDB) {
     return { uploaded: 0, skipped: 0, oversized: 0, failed: 0 };
   }
   const uniqueAssets = new Map<string, TimelineClip>();
@@ -1943,7 +1947,7 @@ export async function uploadProjectAssetsToCloud(
 
   const pendingKeys: string[] = [];
   for (const key of uniqueAssets.keys()) {
-    if (!uploadedCloudAssetKeys.has(`${projectId}::${key}`)) {
+    if (!uploadedCloudAssetKeys.has(`${targetUserId}::${projectId}::${key}`)) {
       pendingKeys.push(key);
     }
   }
@@ -1959,6 +1963,9 @@ export async function uploadProjectAssetsToCloud(
       6000,
       true
     );
+    if (authScopeEpoch !== epochAtStart || activeAuthUserId !== targetUserId) {
+      return { uploaded: 0, skipped: 0, oversized: 0, failed: 0 };
+    }
     if (!manifestRes || !manifestRes.ok) {
       return { uploaded: 0, skipped: pendingKeys.length, oversized: 0, failed: 1 };
     }
@@ -1967,7 +1974,7 @@ export async function uploadProjectAssetsToCloud(
       for (const item of manifestJson.data) {
         if (item?.complete && typeof item.storageKey === 'string') {
           remoteCompleteKeys.add(item.storageKey);
-          uploadedCloudAssetKeys.add(`${projectId}::${item.storageKey}`);
+          uploadedCloudAssetKeys.add(`${targetUserId}::${projectId}::${item.storageKey}`);
         }
       }
     }
@@ -1982,11 +1989,12 @@ export async function uploadProjectAssetsToCloud(
   let failed = 0;
 
   for (const key of pendingKeys) {
+    if (authScopeEpoch !== epochAtStart || activeAuthUserId !== targetUserId) break;
     if (remoteCompleteKeys.has(key)) {
       skipped++;
       continue;
     }
-    const cacheTag = `${projectId}::${key}`;
+    const cacheTag = `${targetUserId}::${projectId}::${key}`;
     const existingUpload = inflightCloudAssetUploads.get(cacheTag);
     if (existingUpload) {
       await existingUpload.catch(() => undefined);
@@ -2027,6 +2035,9 @@ export async function uploadProjectAssetsToCloud(
       const totalChunks = Math.max(1, Math.ceil(blob.size / CLOUD_ASSET_CHUNK_BYTES));
       const mimeType = blob.type || 'application/octet-stream';
       for (let chunkIndex = 0; chunkIndex < totalChunks; chunkIndex++) {
+        if (authScopeEpoch !== epochAtStart || activeAuthUserId !== targetUserId) {
+          throw new Error('Auth scope changed during asset upload');
+        }
         const start = chunkIndex * CLOUD_ASSET_CHUNK_BYTES;
         const end = Math.min(blob.size, start + CLOUD_ASSET_CHUNK_BYTES);
         const buf = await blob.slice(start, end).arrayBuffer();
@@ -2048,6 +2059,9 @@ export async function uploadProjectAssetsToCloud(
           20000,
           true
         );
+        if (authScopeEpoch !== epochAtStart || activeAuthUserId !== targetUserId) {
+          throw new Error('Auth scope changed during asset upload');
+        }
         if (!postRes || !postRes.ok) {
           throw new Error(`Chunk ${chunkIndex + 1}/${totalChunks} upload failed`);
         }
@@ -2071,8 +2085,10 @@ export async function uploadProjectAssetsToCloud(
 }
 
 async function downloadProjectAssetFromCloud(projectId: string, storageKey: string): Promise<Blob | null> {
-  if (!activeAuthUserId || !projectId || !storageKey) return null;
-  const cacheTag = `${projectId}::${storageKey}`;
+  const epochAtStart = authScopeEpoch;
+  const targetUserId = activeAuthUserId;
+  if (!targetUserId || !projectId || !storageKey) return null;
+  const cacheTag = `${targetUserId}::${projectId}::${storageKey}`;
   const existing = inflightCloudAssetDownloads.get(cacheTag);
   if (existing) return existing;
 
@@ -2084,6 +2100,7 @@ async function downloadProjectAssetFromCloud(projectId: string, storageKey: stri
         15000,
         true
       );
+      if (authScopeEpoch !== epochAtStart || activeAuthUserId !== targetUserId) return null;
       if (!firstRes || !firstRes.ok) return null;
       const firstJson = await firstRes.json().catch(() => null);
       const firstData = firstJson?.data;
@@ -2097,6 +2114,7 @@ async function downloadProjectAssetFromCloud(projectId: string, storageKey: stri
       if (totalChunks > 1) {
         const remaining = Array.from({ length: totalChunks - 1 }, (_, i) => i + 1);
         for (let i = 0; i < remaining.length; i += 3) {
+          if (authScopeEpoch !== epochAtStart || activeAuthUserId !== targetUserId) return null;
           const batch = remaining.slice(i, i + 3);
           const batchResults = await Promise.all(
             batch.map(async (chunkIdx) => {
@@ -2111,6 +2129,7 @@ async function downloadProjectAssetFromCloud(projectId: string, storageKey: stri
               return j?.ok && j.data?.chunkBase64 ? base64ToUint8Array(j.data.chunkBase64) : null;
             })
           );
+          if (authScopeEpoch !== epochAtStart || activeAuthUserId !== targetUserId) return null;
           for (let b = 0; b < batch.length; b++) {
             if (!batchResults[b]) return null;
             chunkParts[batch[b]] = batchResults[b];
@@ -2118,6 +2137,7 @@ async function downloadProjectAssetFromCloud(projectId: string, storageKey: stri
         }
       }
 
+      if (authScopeEpoch !== epochAtStart || activeAuthUserId !== targetUserId) return null;
       if (chunkParts.some((part) => !part)) return null;
       uploadedCloudAssetKeys.add(cacheTag);
       return new Blob(chunkParts as Uint8Array<ArrayBuffer>[], { type: mimeType });

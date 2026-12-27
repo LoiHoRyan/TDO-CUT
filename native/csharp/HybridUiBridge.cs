@@ -282,7 +282,7 @@ public sealed class TdoClipRecord
     public double Speed { get; set; } = 1.0;
 
     [JsonPropertyName("volume")]
-    public int Volume { get; set; } = 100;
+    public double Volume { get; set; } = 100.0;
 
     [JsonPropertyName("eqLowDb")]
     public double EqLowDb { get; set; } = 0.0;
@@ -1053,7 +1053,7 @@ public sealed record TdoClipDiagnostic(
     [property: JsonPropertyName("startTime")] double StartTime,
     [property: JsonPropertyName("duration")] double Duration,
     [property: JsonPropertyName("speed")] double Speed,
-    [property: JsonPropertyName("volume")] int Volume,
+    [property: JsonPropertyName("volume")] double Volume,
     [property: JsonPropertyName("stabilizeLevel")] string? StabilizeLevel,
     [property: JsonPropertyName("stabilizeZoomFactor")] double StabilizeZoomFactor,
     [property: JsonPropertyName("atempoStages")] IReadOnlyList<string> AtempoStages,

@@ -963,8 +963,12 @@ export function renderGlEffect(
   if (!current || !program) return false;
 
   const { canvas, gl } = current;
-  const w = Math.max(2, Math.round(options.w));
-  const h = Math.max(2, Math.round(options.h));
+  const rawW = Number.isFinite(options.w) ? options.w : 640;
+  const rawH = Number.isFinite(options.h) ? options.h : 360;
+  const w = Math.max(2, Math.round(rawW));
+  const h = Math.max(2, Math.round(rawH));
+  const safeTime = Number.isFinite(options.timeSec) ? options.timeSec : 0;
+  const safeIntensity = Number.isFinite(options.intensity) ? options.intensity! : 100;
   try {
     if (canvas.width !== w) canvas.width = w;
     if (canvas.height !== h) canvas.height = h;
@@ -973,14 +977,14 @@ export function renderGlEffect(
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
     gl.uniform1i(gl.getUniformLocation(program, 'src'), 0);
     gl.uniform2f(gl.getUniformLocation(program, 'res'), w, h);
-    gl.uniform1f(gl.getUniformLocation(program, 'time'), options.timeSec);
-    gl.uniform1f(gl.getUniformLocation(program, 'amt'), Math.max(0, Math.min(100, options.intensity ?? 100)) / 100);
+    gl.uniform1f(gl.getUniformLocation(program, 'time'), safeTime);
+    gl.uniform1f(gl.getUniformLocation(program, 'amt'), Math.max(0, Math.min(100, safeIntensity)) / 100);
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
     ctx.save();
     ctx.globalAlpha = 1;
     ctx.globalCompositeOperation = 'source-over';
     ctx.filter = 'none';
-    ctx.drawImage(canvas, 0, 0, options.w, options.h);
+    ctx.drawImage(canvas, 0, 0, rawW, rawH);
     ctx.restore();
     return true;
   } catch (error) {
@@ -1018,7 +1022,7 @@ export function getGlEffectThumbUrl(effectId: string): Promise<string | null> {
   if (cached) return cached;
   const task = thumbQueue.then(async () => {
     const image = await loadSampleImage();
-    if (!image) return null;
+    if (!image || image.naturalWidth <= 0 || image.naturalHeight <= 0) return null;
     await new Promise((resolve) => setTimeout(resolve, 0));
     const canvas = document.createElement('canvas');
     canvas.width = THUMB_W;

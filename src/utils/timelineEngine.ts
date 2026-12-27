@@ -1067,13 +1067,23 @@ export function trimClipLeftToPlayhead(
       playheadTime < clipEnd - 0.05;
     if (!isTarget) return clip;
     const cutDelta = playheadTime - clip.startTime;
+    const hasSpeedCurve =
+      (clip.speedCurvePreset || clip.speedCurve || 'none') !== 'none' ||
+      Boolean(clip.speedRampPoints && clip.speedRampPoints.length >= 2);
+    const nextDur = Number((clipEnd - playheadTime).toFixed(3));
+    const [curveFrom, curveTo] = readUnitRange(clip.speedCurveRange);
+    const curveCut = curveFrom + (curveTo - curveFrom) * (cutDelta / Math.max(0.001, clip.duration));
     const nextSourceIn = clip.reversed
       ? clip.sourceIn
-      : clip.speedCurvePreset && clip.speedCurvePreset !== 'none'
+      : hasSpeedCurve
       ? sampleSourceTimeWithSpeedCurve(clip, cutDelta).targetMediaTime
       : clip.sourceIn + cutDelta * clip.speed;
     const shiftedKeyframes = clip.keyframes
       ? clip.keyframes
+          .map((kf) => ({
+            ...kf,
+            timeOffset: kf.timeOffset ?? kf.offsetSec ?? 0,
+          }))
           .filter((kf) => kf.timeOffset >= cutDelta - 0.001)
           .map((kf) => ({
             ...kf,
@@ -1083,8 +1093,15 @@ export function trimClipLeftToPlayhead(
     return {
       ...clip,
       startTime: Number(playheadTime.toFixed(3)),
-      duration: Number((clipEnd - playheadTime).toFixed(3)),
+      duration: nextDur,
       sourceIn: Number(nextSourceIn.toFixed(3)),
+      ...(hasSpeedCurve
+        ? {
+            speedCurveRange: clip.reversed
+              ? ([curveFrom, curveFrom + (curveTo - curveFrom) * (nextDur / Math.max(0.001, clip.duration))] as [number, number])
+              : ([curveCut, curveTo] as [number, number]),
+          }
+        : {}),
       ...(shiftedKeyframes ? { keyframes: shiftedKeyframes } : {}),
     };
   });
@@ -1123,9 +1140,28 @@ export function trimClipRightToPlayhead(
       playheadTime > clip.startTime + 0.05 &&
       playheadTime < clipEnd - 0.05;
     if (!isTarget) return clip;
+    const nextDur = Number((playheadTime - clip.startTime).toFixed(3));
+    const hasSpeedCurve =
+      (clip.speedCurvePreset || clip.speedCurve || 'none') !== 'none' ||
+      Boolean(clip.speedRampPoints && clip.speedRampPoints.length >= 2);
+    const [curveFrom, curveTo] = readUnitRange(clip.speedCurveRange);
+    const fracKept = nextDur / Math.max(0.001, clip.duration);
+    const nextSourceIn = clip.reversed
+      ? hasSpeedCurve
+        ? sampleSourceTimeWithSpeedCurve(clip, nextDur).targetMediaTime
+        : clip.sourceIn + Math.max(0, clip.duration - nextDur) * clip.speed
+      : clip.sourceIn;
     return {
       ...clip,
-      duration: Number((playheadTime - clip.startTime).toFixed(3)),
+      duration: nextDur,
+      ...(clip.reversed ? { sourceIn: Number(nextSourceIn.toFixed(3)) } : {}),
+      ...(hasSpeedCurve
+        ? {
+            speedCurveRange: clip.reversed
+              ? ([curveTo - (curveTo - curveFrom) * fracKept, curveTo] as [number, number])
+              : ([curveFrom, curveFrom + (curveTo - curveFrom) * fracKept] as [number, number]),
+          }
+        : {}),
     };
   });
   return autoSnap ? packTrackClipsContiguously(updated, 0) : updated;
@@ -1475,8 +1511,14 @@ export function interpolateClipAtPlayhead(
     volume: clip.volume ?? 100,
   };
 
-  const kfs = clip.keyframes;
-  if (!kfs || kfs.length === 0) return base;
+  const rawKfs = clip.keyframes;
+  if (!rawKfs || rawKfs.length === 0) return base;
+  const kfs = rawKfs
+    .map((kf) => ({
+      ...kf,
+      timeOffset: Number.isFinite(kf.timeOffset ?? kf.offsetSec) ? (kf.timeOffset ?? kf.offsetSec ?? 0) : 0,
+    }))
+    .sort((a, b) => a.timeOffset - b.timeOffset);
   if (kfs.length === 1) {
     return {
       scale: kfs[0].scale,
@@ -3316,7 +3358,7 @@ export function generateCapCutDraftJson(
     const normalizedCurvePts =
       rawCurvePts && rawCurvePts.length >= 2
         ? rawCurvePts.map((pt) => ({
-            x: Number((clip.speedCurveReversed ? 1 - pt.progress : pt.progress).toFixed(4)),
+            x: Number(pt.progress.toFixed(4)),
             y: Number(pt.speed.toFixed(4)),
           })).sort((a, b) => a.x - b.x)
         : null;
@@ -3622,6 +3664,8 @@ export function collectSequentialExportVideoClips(clips: TimelineClip[]): Timeli
       (c) =>
         !c.disabled &&
         c.trackIndex >= 2 &&
+        !isAudioTimelineTrackIndex(c.trackIndex) &&
+        !isAudioTimelineClip(c) &&
         Boolean(c.mediaUrl) &&
         !c.subtitleText &&
         !c.stickerEmoji

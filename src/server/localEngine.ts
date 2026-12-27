@@ -214,9 +214,28 @@ export async function runPythonStudioBridge<T = any>(
     throw new Error('Missing python_src/studio_cli_bridge.py');
   }
 
+  const resolveMediaBinArg = (binName: 'ffmpeg' | 'ffprobe'): string | null => {
+    const envVal = (
+      binName === 'ffmpeg' ? process.env.TDOCUT_FFMPEG_PATH : process.env.TDOCUT_FFPROBE_PATH
+    )?.trim();
+    if (envVal && existsSync(envVal)) return envVal;
+    const exeName = process.platform === 'win32' ? `${binName}.exe` : binName;
+    const localBin = path.join(process.cwd(), 'bin', exeName);
+    return existsSync(localBin) ? localBin : null;
+  };
+  const extraMediaArgs: string[] = [];
+  if (!bridgeArgs.includes('--ffmpeg-bin')) {
+    const ffBin = resolveMediaBinArg('ffmpeg');
+    if (ffBin) extraMediaArgs.push('--ffmpeg-bin', ffBin);
+  }
+  if (!bridgeArgs.includes('--ffprobe-bin')) {
+    const fpBin = resolveMediaBinArg('ffprobe');
+    if (fpBin) extraMediaArgs.push('--ffprobe-bin', fpBin);
+  }
+
   const res = await runCommandAsync(
     runner.bin,
-    [...runner.prefixArgs, scriptPath, ...bridgeArgs],
+    [...runner.prefixArgs, scriptPath, ...extraMediaArgs, ...bridgeArgs],
     timeoutMs
   );
 
@@ -250,17 +269,18 @@ export async function runPythonStudioBridge<T = any>(
 
 export async function runCsharpHostCli(
   cliArgs: string[],
-  timeoutMs = 30_000
-): Promise<{ stdout: string; stderr: string; mode: 'exe' | 'dll' }> {
+  timeoutMs = 30_000,
+  acceptedExitCodes: number[] = [0]
+): Promise<{ stdout: string; stderr: string; mode: 'exe' | 'dll'; exitCode: number }> {
   const inv = resolveCsharpHostInvocation();
   if (!inv) {
     throw new Error('Compiled C# TdoCutHost binary not found (run: dotnet build native/csharp/TdoCutHost.csproj -c Release).');
   }
   const res = await runCommandAsync(inv.bin, [...inv.prefixArgs, ...cliArgs], timeoutMs);
-  if (res.code !== 0) {
+  if (!acceptedExitCodes.includes(res.code)) {
     throw new Error((res.stderr || res.stdout || `TdoCutHost exited with code ${res.code}`).trim());
   }
-  return { stdout: res.stdout, stderr: res.stderr, mode: inv.mode };
+  return { stdout: res.stdout, stderr: res.stderr, mode: inv.mode, exitCode: res.code };
 }
 
 const SAFE_TEMP_MEDIA_SUFFIXES = new Map<string, string>([
@@ -315,7 +335,7 @@ export async function probeLocalEngineCapabilities(
     return cachedCapabilities;
   }
 
-  const pyRunner = await resolvePythonRunner();
+  const pyRunner = await resolvePythonRunner(forceRefresh);
   const csharpInv = resolveCsharpHostInvocation();
   let csharpHostAvailable = false;
   if (csharpInv) {

@@ -89,13 +89,21 @@ export function computeBatchSubtitleEdits(
 ): BatchSubtitleEditResult {
   const maxChars = resolveSubtitleWrapMaxChars(aspectRatio);
   const updates: Array<{ id: string; patch: Partial<TimelineClip> }> = [];
+  const subtitleClips = clips.filter((c) => Boolean(c.subtitleText && c.subtitleText.trim()));
+  const unifiedKaraokeTarget: 'capcut_pill' | 'none' =
+    subtitleClips.length > 0 && subtitleClips.every((c) => c.karaokeStyle === 'capcut_pill')
+      ? 'none'
+      : 'capcut_pill';
   const nextClips = clips.map((clip) => {
     if (!clip.subtitleText || !clip.subtitleText.trim()) return clip;
     if (mode === 'vn_karaoke_pill') {
-      const targetStyle = clip.karaokeStyle === 'capcut_pill' ? 'none' : 'capcut_pill';
+      const targetColor = clip.karaokeColor || '#FACC15';
+      if (clip.karaokeStyle === unifiedKaraokeTarget && clip.karaokeColor === targetColor) {
+        return clip;
+      }
       const patch: Partial<TimelineClip> = {
-        karaokeStyle: targetStyle,
-        karaokeColor: clip.karaokeColor || '#FACC15',
+        karaokeStyle: unifiedKaraokeTarget,
+        karaokeColor: targetColor,
       };
       updates.push({ id: clip.id, patch });
       return { ...clip, ...patch };

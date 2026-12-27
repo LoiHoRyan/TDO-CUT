@@ -1201,7 +1201,18 @@ export function extractAudioFromVideoClip(
   clips: TimelineClip[],
   videoClipId: string
 ): TimelineClip[] {
-  const target = clips.find((c) => c.id === videoClipId && c.trackIndex === 0);
+  const target = clips.find(
+    (c) =>
+      c.id === videoClipId &&
+      !c.locked &&
+      !isAudioTimelineClip(c) &&
+      !isImageMediaClip(c) &&
+      !isTextLikeTimelineClip(c) &&
+      !isStickerTimelineClip(c) &&
+      !c.motifConfig &&
+      !c.vfx3dConfig &&
+      (c.trackIndex === 0 || isVideoTimelineTrackIndex(c.trackIndex))
+  );
   if (!target) return clips;
 
   const extractedAudio: TimelineClip = {
@@ -1209,6 +1220,7 @@ export function extractAudioFromVideoClip(
       id: `aud_ext_${target.id}_${Date.now()}`,
       name: `[Audio] ${target.name.replace(/\.[^.]+$/, '')}.wav`,
       trackIndex: 1,
+      mediaKind: 'audio',
       startTime: target.startTime,
       duration: target.duration,
     }),
@@ -3947,6 +3959,66 @@ export function stepTimelineZoomByWheelDelta(
     return clampTimelineZoom(Number((safe + (deltaY < 0 ? 0.25 : -0.25)).toFixed(2)));
   }
   return clampTimelineZoom(Number(next.toFixed(2)));
+}
+
+export interface TimelineZoomScrollParams {
+  playheadSec: number;
+  prevPps: number;
+  nextPps: number;
+  currentScrollLeft: number;
+  viewportWidth: number;
+  headerWidth: number;
+  /** Optional cursor X relative to the scroll container's left edge (only used when playhead is scrolled off-screen). */
+  focalLocalX?: number;
+}
+
+/**
+ * Computes the next horizontal `scrollLeft` when zooming the timeline (via touchpad pinch, Ctrl+Wheel, or +/- buttons).
+ *
+ * Matches CapCut PC behavior:
+ * - When the playhead is at 0:00 (`<= 0.05s`), keeps `scrollLeft = 0` so zooming expands rightward from `00:00`
+ *   instead of tucking the clip start underneath the sticky left track header.
+ * - When the playhead is visible inside the viewport, keeps the playhead pinned at the exact same screen pixel.
+ * - Only when the playhead is scrolled off-screen does it anchor around the cursor (or viewport center).
+ */
+export function computeTimelineZoomScrollLeft(params: TimelineZoomScrollParams): number {
+  const {
+    playheadSec,
+    prevPps,
+    nextPps,
+    currentScrollLeft,
+    viewportWidth,
+    headerWidth,
+    focalLocalX,
+  } = params;
+
+  const safePrev = clampTimelineZoom(prevPps);
+  const safeNext = clampTimelineZoom(nextPps);
+  const safeScroll = Math.max(0, Number.isFinite(currentScrollLeft) ? currentScrollLeft : 0);
+  const safePlayhead = Math.max(0, Number.isFinite(playheadSec) ? playheadSec : 0);
+
+  if (safePlayhead <= 0.05) {
+    // If user is at the beginning (or already close to 0), always keep 00:00 locked flush with the track header.
+    if (safeScroll <= headerWidth || focalLocalX === undefined) {
+      return 0;
+    }
+  }
+
+  const playheadViewportX = safePlayhead * safePrev + headerWidth - safeScroll;
+  const playheadIsVisible =
+    playheadViewportX >= headerWidth - 1 && playheadViewportX <= Math.max(headerWidth + 40, viewportWidth);
+
+  if (playheadIsVisible) {
+    const raw = Math.round(safePlayhead * safeNext + headerWidth - playheadViewportX);
+    return Math.max(0, raw);
+  }
+
+  const fallbackViewportX =
+    typeof focalLocalX === 'number' && focalLocalX >= headerWidth && focalLocalX <= viewportWidth
+      ? focalLocalX
+      : Math.max(headerWidth + 60, viewportWidth * 0.35);
+  const anchorTimeSec = Math.max(0, (fallbackViewportX + safeScroll - headerWidth) / safePrev);
+  return Math.max(0, Math.round(anchorTimeSec * safeNext + headerWidth - fallbackViewportX));
 }
 
 /**
@@ -8341,6 +8413,17 @@ export function nudgeClipsByFrames(
   const track0 = nudged
     .filter((c) => c.trackIndex === 0)
     .sort((a, b) => a.startTime - b.startTime);
+  const origTrack0 = clips
+    .filter((c) => c.trackIndex === 0)
+    .sort((a, b) => a.startTime - b.startTime);
+  const orderChanged = track0.some((c, i) => c.id !== origTrack0[i]?.id);
+
+  // Only re-pack magnetic Track 0 when a nudge actually reorders clips; for single-frame
+  // micro-nudges allow shifting the clip start offset (clamped >= 0) instead of snapping back to 0.
+  if (!orderChanged) {
+    return nudged;
+  }
+
   const packedStarts = new Map<string, number>();
   let cursor = 0;
   for (const c of track0) {

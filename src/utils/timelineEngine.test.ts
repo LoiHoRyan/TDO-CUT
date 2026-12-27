@@ -32,6 +32,7 @@ import {
   MAX_TIMELINE_ZOOM_PPS,
   clampTimelineZoom,
   stepTimelineZoom,
+  computeTimelineZoomScrollLeft,
   computeExtendedTimelineDuration,
   computeAdaptiveTimelineRuler,
   resolveZoneSelectAll,
@@ -3247,4 +3248,114 @@ test('Step 1 integration: resolveTimelineClipsForPlayback selects proxy in previ
 
   const exportMasterClips = resolveTimelineClipsForPlayback([clip4k], 'export_master');
   assert.equal(exportMasterClips[0].mediaUrl, 'blob:https://tdocut.local/master-4k');
+});
+
+test('computeTimelineZoomScrollLeft keeps 0:00 pinned at left edge on touchpad zoom and anchors visible playhead', () => {
+  // 1. Parked at 0:00, cursor hovering far right (x=650) during touchpad pinch-in => MUST stay at scrollLeft 0!
+  assert.equal(
+    computeTimelineZoomScrollLeft({
+      playheadSec: 0,
+      prevPps: 20,
+      nextPps: 60,
+      currentScrollLeft: 0,
+      viewportWidth: 1000,
+      headerWidth: 180,
+      focalLocalX: 650,
+    }),
+    0
+  );
+
+  // 2. Parked at 0:00 even after small accidental drift (scrollLeft=90 <= headerWidth) => snaps back cleanly to 0!
+  assert.equal(
+    computeTimelineZoomScrollLeft({
+      playheadSec: 0,
+      prevPps: 30,
+      nextPps: 50,
+      currentScrollLeft: 90,
+      viewportWidth: 1000,
+      headerWidth: 180,
+      focalLocalX: 500,
+    }),
+    0
+  );
+
+  // 3. Playhead at 10s visible at viewport x=380 => zooming 20 -> 60 keeps playhead pinned at x=380!
+  const nextAtPlayhead = computeTimelineZoomScrollLeft({
+    playheadSec: 10,
+    prevPps: 20,
+    nextPps: 60,
+    currentScrollLeft: 0,
+    viewportWidth: 1000,
+    headerWidth: 180,
+    focalLocalX: 700,
+  });
+  assert.equal(nextAtPlayhead, 400);
+  // Check resulting viewport position: 10 * 60 + 180 - 400 === 380!
+  assert.equal(10 * 60 + 180 - nextAtPlayhead, 380);
+
+  // 4. Playhead off-screen (at 0:00 while user scrolled far right to scrollLeft=800) => anchors at cursor!
+  const nextOffscreen = computeTimelineZoomScrollLeft({
+    playheadSec: 0,
+    prevPps: 40,
+    nextPps: 80,
+    currentScrollLeft: 800,
+    viewportWidth: 1000,
+    headerWidth: 180,
+    focalLocalX: 500,
+  });
+  assert.ok(nextOffscreen > 800);
+});
+
+test('extractAudioFromVideoClip supports unlocked overlay video tracks and skips non-video overlay items', () => {
+  const pipVideo = createDefaultClip({
+    id: 'pip-v1',
+    name: 'pip.mp4',
+    trackIndex: 3,
+    startTime: 2,
+    duration: 4,
+    mediaKind: 'video',
+    mediaUrl: 'blob:pip',
+  });
+  const pipImage = createDefaultClip({
+    id: 'pip-img',
+    name: 'logo.png',
+    trackIndex: 3,
+    startTime: 6,
+    duration: 3,
+    mediaKind: 'image',
+    mediaUrl: 'blob:img',
+  });
+
+  const extracted = extractAudioFromVideoClip([pipVideo, pipImage], 'pip-v1');
+  assert.equal(extracted.length, 3);
+  const audioClip = extracted.find((c) => c.trackIndex === 1);
+  assert.ok(audioClip);
+  assert.equal(audioClip.mediaKind, 'audio');
+  assert.equal(audioClip.startTime, 2);
+  assert.equal(audioClip.duration, 4);
+
+  // Image overlay should NOT extract audio
+  const noExtract = extractAudioFromVideoClip([pipVideo, pipImage], 'pip-img');
+  assert.equal(noExtract.length, 2);
+});
+
+test('nudgeClipsByFrames preserves single-frame nudge on Track 0 without re-packing back to zero', () => {
+  const c1 = createDefaultClip({
+    id: 't0-a',
+    name: 'a.mp4',
+    trackIndex: 0,
+    startTime: 0,
+    duration: 3,
+  });
+  const c2 = createDefaultClip({
+    id: 't0-b',
+    name: 'b.mp4',
+    trackIndex: 0,
+    startTime: 3,
+    duration: 3,
+  });
+
+  const nudged = nudgeClipsByFrames([c1, c2], ['t0-a'], 3, 30);
+  const aAfter = nudged.find((c) => c.id === 't0-a')!;
+  assert.ok(aAfter.startTime > 0.05, `Expected Track 0 clip nudge to stick instead of snapping back to 0, got ${aAfter.startTime}`);
 });

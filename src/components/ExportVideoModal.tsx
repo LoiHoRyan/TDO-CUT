@@ -1938,7 +1938,7 @@ interface ExportVideoModalProps {
   onLockExportDimensions?: (dims: { width: number; height: number } | null) => void;
   onDownloadCapCutDraft: () => void;
   onShuffleBeforeVariantExport?: () => void;
-  onAutoFixQcIssues?: () => void;
+  onAutoFixQcIssues?: (resolvedAspectRatio?: string) => void;
   language?: AppLanguage;
   isMobile?: boolean;
   trackHidden?: Record<number, boolean>;
@@ -6503,7 +6503,11 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
                     {qcReport.autoFixableCount > 0 && onAutoFixQcIssues && (
                       <button
                         type="button"
-                        onClick={onAutoFixQcIssues}
+                        onClick={() =>
+                          onAutoFixQcIssues(
+                            aspectRatio === 'original' ? effectiveAspectRatio : aspectRatio
+                          )
+                        }
                         className="px-2.5 py-1 rounded bg-[#00CAE0] hover:bg-[#19D9EE] text-[#071013] font-bold text-[10px] cursor-pointer shrink-0"
                       >
                         {isEn
@@ -7071,7 +7075,11 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
                     {qcReport.autoFixableCount > 0 && onAutoFixQcIssues && (
                       <button
                         type="button"
-                        onClick={onAutoFixQcIssues}
+                        onClick={() =>
+                          onAutoFixQcIssues(
+                            aspectRatio === 'original' ? effectiveAspectRatio : aspectRatio
+                          )
+                        }
                         className="px-2.5 py-1 rounded bg-[#00CAE0] hover:bg-[#19D9EE] text-[#071013] font-bold text-[10px] cursor-pointer shrink-0"
                       >
                         {isEn

@@ -181,6 +181,9 @@ export const AiDirectorPanel: React.FC<AiDirectorPanelProps> = ({
     setPromptInput('');
     setImagePrompt('');
     setImageError(null);
+    setContactSheetPreview(null);
+    setIsAnalyzingSheet(false);
+    setIsRemovingSilence(false);
     setTestResults({});
     if (typeof window !== 'undefined' && typeof localStorage !== 'undefined') {
       try {
@@ -369,6 +372,7 @@ function saveStoredAiImages(items: StoredGeneratedImage[]): void {
   const [imageError, setImageError] = useState<string | null>(null);
   const [generatedImages, setGeneratedImages] = useState<StoredGeneratedImage[]>(() => loadStoredAiImages());
   const [isAnalyzingSheet, setIsAnalyzingSheet] = useState(false);
+  const [isRemovingSilence, setIsRemovingSilence] = useState(false);
   const [contactSheetPreview, setContactSheetPreview] = useState<{
     dataUrl: string;
     engine: string;
@@ -730,15 +734,27 @@ function saveStoredAiImages(items: StoredGeneratedImage[]): void {
                 {onRemoveSilence && (
                   <button
                     type="button"
-                    disabled={isRunning || clips.length === 0}
-                    onClick={() => void onRemoveSilence()}
+                    disabled={isRunning || isRemovingSilence || clips.length === 0}
+                    onClick={async () => {
+                      if (isRemovingSilence) return;
+                      setIsRemovingSilence(true);
+                      try {
+                        await onRemoveSilence();
+                      } catch {
+                        // Errors are surfaced via studio toast in parent handler
+                      } finally {
+                        setIsRemovingSilence(false);
+                      }
+                    }}
                     className={`px-2 py-1 rounded border text-[10px] font-semibold cursor-pointer disabled:opacity-40 ${
                       isLight
                         ? 'bg-amber-50 border-amber-300 text-amber-800 hover:bg-amber-100'
                         : 'bg-amber-500/10 border-amber-500/35 text-amber-300 hover:bg-amber-500/20'
                     }`}
                   >
-                    {isEn ? '✂ Smart Silence Cut' : '✂ Cắt khoảng lặng'}
+                    {isRemovingSilence
+                      ? (isEn ? 'Cutting silence...' : 'Đang cắt...')
+                      : (isEn ? '✂ Smart Silence Cut' : '✂ Cắt khoảng lặng')}
                   </button>
                 )}
                 {onGenerateContactSheet && (
@@ -750,6 +766,8 @@ function saveStoredAiImages(items: StoredGeneratedImage[]): void {
                       try {
                         const res = await onGenerateContactSheet();
                         if (res) setContactSheetPreview(res);
+                      } catch {
+                        setContactSheetPreview(null);
                       } finally {
                         setIsAnalyzingSheet(false);
                       }

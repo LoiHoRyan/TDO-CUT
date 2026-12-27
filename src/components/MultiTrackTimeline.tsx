@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   Scissors,
   Trash2,
@@ -48,6 +48,7 @@ import {
   clampTimelineZoom,
   stepTimelineZoom,
   stepTimelineZoomByWheelDelta,
+  computeTimelineZoomScrollLeft,
   timelineZoomToSliderPercent,
   sliderPercentToTimelineZoom,
   computeFitTimelineZoomPps,
@@ -63,8 +64,10 @@ import {
   computeExtendedTimelineDuration,
   computeAdaptiveTimelineRuler,
   computeClipWaveformBars,
+  computeClipConsumedSourceSpanSec,
   getClipSlipWindowBounds,
   slipClipSourceWindow,
+  isImageMediaClip,
   getFlagGraphicDataUrl,
   extractFlagIsoCode,
   formatTimecode,
@@ -126,6 +129,7 @@ interface MultiTrackTimelineProps {
   onDragSessionStart?: () => void;
   onPreviewClipsDuringDrag?: (nextClips: TimelineClip[]) => void;
   onDragSessionEnd?: () => void;
+  onDragSessionCancel?: () => void;
   onResizeClipEdge?: (clipId: string, edge: 'left' | 'right', deltaSec: number) => void;
   onDropResourceOnTimeline?: (
     payload: TimelineDragPayload,
@@ -144,8 +148,8 @@ interface MultiTrackTimelineProps {
   onTrimEndToPlayhead: () => void;
   onFreezeFrame: () => void;
   onReverseSelected: () => void;
-  onQuickFlipSelected: () => void;
-  onQuickRotateSelected: () => void;
+  onQuickFlipSelected: (clipId?: string) => void;
+  onQuickRotateSelected: (clipId?: string) => void;
   onToggleSnap: () => void;
   onToggleAutoSnapEdge?: () => void;
   onToggleAudioLink: () => void;
@@ -156,7 +160,7 @@ interface MultiTrackTimelineProps {
   onAddQuickClip: () => void;
   onStartVoiceover?: () => void;
   isRecordingVoiceover?: boolean;
-  onAddMarker?: () => void;
+  onAddMarker?: (timeSec?: number) => void;
   onCycleMarkerColor?: (markerId: string) => void;
   onDeleteMarker?: (markerId: string) => void;
   onAutoBeats?: (mode?: 'beat1' | 'beat2' | 'clear') => void;
@@ -227,7 +231,7 @@ interface MultiTrackTimelineProps {
   themeMode?: 'light' | 'dark';
 }
 
-const TRACK_HEADER_WIDTH = 180;
+const TRACK_HEADER_WIDTH = 204;
 const RULER_HEIGHT_PX = 24;
 
 export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
@@ -271,6 +275,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
   onDragSessionStart,
   onPreviewClipsDuringDrag,
   onDragSessionEnd,
+  onDragSessionCancel,
   onResizeClipEdge,
   onDropResourceOnTimeline,
   onOpenTransitions,
@@ -451,6 +456,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
   const latestPpsRef = useRef<number>(clampTimelineZoom(pixelsPerSecond));
   latestPpsRef.current = clampTimelineZoom(pixelsPerSecond);
   const zoomScrollRafRef = useRef<number | null>(null);
+  const pendingZoomScrollLeftRef = useRef<number | null>(null);
 
   const toggleTrackCollapsed = (trackIdx: number) => {
     setCollapsedTracks((prev) => ({ ...prev, [trackIdx]: !prev[trackIdx] }));
@@ -538,8 +544,8 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
       ) {
         return;
       }
+      if (document.querySelector('[aria-modal="true"]')) return;
       if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'd') {
-        if (document.querySelector('[role="dialog"]')) return;
         const { selectedClipId: activeId, selectedClipIds: activeIds, onDuplicateClip: dupFn } =
           shortcutHandlersRef.current;
         const targetClipId = activeId || activeIds[0];
@@ -701,6 +707,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
       isToolDropdownOpen ||
       isSmartToolsOpen ||
       showMarkersPopover ||
+      showBeatGridPopover ||
       showEditPilotPopover ||
       Boolean(contextMenu) ||
       Boolean(emptyContextMenu) ||
@@ -714,6 +721,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
         setIsToolDropdownOpen(false);
         setIsSmartToolsOpen(false);
         setShowMarkersPopover(false);
+        setShowBeatGridPopover(false);
         setShowEditPilotPopover(false);
         setContextMenu(null);
         setEmptyContextMenu(null);
@@ -730,6 +738,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
     isToolDropdownOpen,
     isSmartToolsOpen,
     showMarkersPopover,
+    showBeatGridPopover,
     showEditPilotPopover,
     contextMenu,
     emptyContextMenu,
@@ -1739,7 +1748,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
 
     if (resizingState.edge === 'right') {
       const speed = targetClip.speed && targetClip.speed > 0 ? targetClip.speed : 1.0;
-      const isStillImage = targetClip.mediaKind === 'image';
+      const isStillImage = isImageMediaClip(targetClip);
       const effectiveSourceDur = isStillImage
         ? Infinity
         : targetClip.sourceDuration && targetClip.sourceDuration > 0
@@ -1749,9 +1758,10 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
         : Infinity;
       const maxAllowedDur = Math.max(0.4, (effectiveSourceDur - (targetClip.sourceIn || 0)) / speed);
       const maxAllowedEnd = resizingState.origStartTime + maxAllowedDur;
+      const minAllowedEnd = Math.min(maxAllowedEnd, resizingState.origStartTime + 0.4);
 
       let desiredEnd = Math.max(
-        resizingState.origStartTime + 0.1,
+        minAllowedEnd,
         Math.min(
           maxAllowedEnd,
           resizingState.origStartTime + resizingState.origDuration + rawTotalDeltaSec
@@ -1761,7 +1771,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
         const snapRes = findClosestTimelineSnapPoint([desiredEnd], snapTargets, snapThreshold);
         if (snapRes.snapped && snapRes.snapTimeSec !== null) {
           desiredEnd = Math.max(
-            resizingState.origStartTime + 0.1,
+            minAllowedEnd,
             Math.min(maxAllowedEnd, snapRes.snapTimeSec)
           );
           snappedAt = snapRes.snapTimeSec;
@@ -1776,20 +1786,21 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
       }
     } else {
       const speed = targetClip.speed && targetClip.speed > 0 ? targetClip.speed : 1.0;
-      const isStillImage = targetClip.mediaKind === 'image';
+      const isStillImage = isImageMediaClip(targetClip);
       const minAllowedStart =
         !isStillImage && targetClip.sourceDuration && targetClip.sourceDuration > 0
           ? Math.max(0, resizingState.origStartTime - (targetClip.sourceIn || 0) / speed)
           : 0;
       const origEnd = resizingState.origStartTime + resizingState.origDuration;
+      const maxAllowedStart = Math.max(minAllowedStart, origEnd - 0.4);
       let desiredStart = Math.max(
         minAllowedStart,
-        Math.min(origEnd - 0.1, resizingState.origStartTime + rawTotalDeltaSec)
+        Math.min(maxAllowedStart, resizingState.origStartTime + rawTotalDeltaSec)
       );
       if (snapActiveRef.current) {
         const snapRes = findClosestTimelineSnapPoint([desiredStart], snapTargets, snapThreshold);
         if (snapRes.snapped && snapRes.snapTimeSec !== null) {
-          desiredStart = Math.max(minAllowedStart, Math.min(origEnd - 0.1, snapRes.snapTimeSec));
+          desiredStart = Math.max(minAllowedStart, Math.min(maxAllowedStart, snapRes.snapTimeSec));
           snappedAt = snapRes.snapTimeSec;
         }
       }
@@ -1805,6 +1816,8 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
 
   const processClipDragRef = useRef(processClipDragAtClientCoords);
   processClipDragRef.current = processClipDragAtClientCoords;
+  const processSlipDragRef = useRef(processSlipDragAtClientCoords);
+  processSlipDragRef.current = processSlipDragAtClientCoords;
   const processResizeRef = useRef(processResizeAtClientX);
   processResizeRef.current = processResizeAtClientX;
   const scrubPlayheadRef = useRef(scrubPlayheadToClientX);
@@ -1814,13 +1827,14 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
   const handlePointerUpRef = useRef(handlePointerUpTimeline);
   handlePointerUpRef.current = handlePointerUpTimeline;
   const hasActiveMarquee = Boolean(marqueeBox);
+  const hasActiveSlip = Boolean(slipDragState);
 
-  // Global window tracking while dragging a clip or scrubbing the playhead/marquee/resize
-  // so releasing the mouse anywhere outside the timeline always clears draggingPlayhead
+  // Global window tracking while dragging a clip, slip editing, or scrubbing the playhead/marquee/resize
+  // so releasing the mouse anywhere outside the timeline always finishes cleanly
   useEffect(() => {
     const isClipDrag = Boolean(draggingClipId || isFloatingDragActive);
     const isOtherPointerCapture = Boolean(
-      draggingPlayhead || resizingState || hasActiveMarquee
+      draggingPlayhead || resizingState || hasActiveMarquee || hasActiveSlip
     );
     if (!isClipDrag && !isOtherPointerCapture) return;
 
@@ -1836,6 +1850,8 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
       }
       if (draggingPlayhead) {
         scrubPlayheadRef.current(ev.clientX, snapActiveRef.current);
+      } else if (slipDragRef.current) {
+        processSlipDragRef.current(ev.clientX, ev.clientY);
       } else if (resizingState) {
         processResizeRef.current(ev.clientX);
       } else if (marqueeBoxRef.current) {
@@ -1855,8 +1871,36 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
     };
     const onWinKeyDown = (ev: KeyboardEvent) => {
       if (ev.key === 'Escape') {
-        if (dragSessionRef.current && onPreviewClipsDuringDrag) {
-          onPreviewClipsDuringDrag(dragSessionRef.current.initialClips);
+        ev.preventDefault();
+        ev.stopPropagation();
+        if (slipDragRef.current) {
+          const hadMoved = slipDragRef.current.hasMoved;
+          if (onPreviewClipsDuringDrag) {
+            onPreviewClipsDuringDrag(slipDragRef.current.initialClips);
+          }
+          pendingTimelineDragClipsRef.current = null;
+          slipDragRef.current = null;
+          setSlipDragState(null);
+          setDragPreviewClips(null);
+          if (hadMoved) onDragSessionCancel?.();
+          return;
+        }
+        if (dragSessionRef.current) {
+          const hadMoved = dragSessionRef.current.hasMovedThreshold;
+          if (onPreviewClipsDuringDrag) {
+            onPreviewClipsDuringDrag(dragSessionRef.current.initialClips);
+          }
+          pendingTimelineDragClipsRef.current = null;
+          dragSessionRef.current = null;
+          setDragPreviewClips(null);
+          setDraggingClipId(null);
+          setIsFloatingDragActive(false);
+          setDragCursorPos(null);
+          setInsertionSlot(null);
+          setDragHoverTrackId(null);
+          setSnapGuideTimeSec(null);
+          if (hadMoved) onDragSessionCancel?.();
+          return;
         }
         pendingTimelineDragClipsRef.current = null;
         handlePointerUpRef.current();
@@ -1867,15 +1911,15 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
     window.addEventListener('mousemove', onWinMouseMove);
     window.addEventListener('mouseup', onWinMouseUp);
     window.addEventListener('blur', onWinBlur);
-    window.addEventListener('keydown', onWinKeyDown);
+    window.addEventListener('keydown', onWinKeyDown, true);
     return () => {
       stopMarqueeAutoScroll();
       window.removeEventListener('mousemove', onWinMouseMove);
       window.removeEventListener('mouseup', onWinMouseUp);
       window.removeEventListener('blur', onWinBlur);
-      window.removeEventListener('keydown', onWinKeyDown);
+      window.removeEventListener('keydown', onWinKeyDown, true);
     };
-  }, [draggingClipId, isFloatingDragActive, draggingPlayhead, resizingState, hasActiveMarquee]);
+  }, [draggingClipId, isFloatingDragActive, draggingPlayhead, resizingState, hasActiveMarquee, hasActiveSlip]);
 
   const startClipDragOrSelect = (
     e: React.MouseEvent,
@@ -2061,7 +2105,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
     pendingTimelineDragClipsRef.current = previewClips;
   };
 
-  // Touchpad 2-finger pinch (ctrlKey wheel) / Ctrl+wheel / slider zoom over timeline (smooth synchronous scaling)
+  // Touchpad 2-finger pinch (ctrlKey wheel) / Ctrl+wheel / slider zoom over timeline (CapCut-style playhead-anchored scaling)
   const applyTimelineZoomWithAnchor = (nextPps: number, focalClientX?: number) => {
     const clampedNext = clampTimelineZoom(nextPps);
     const prevPps = latestPpsRef.current;
@@ -2071,52 +2115,56 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
     const container = scrollContainerRef.current;
     if (container) {
       const rect = container.getBoundingClientRect();
-      // Anchor zoom around cursor X if over track area, otherwise around playhead or viewport center
-      let anchorTimeSec = playheadSec;
-      let anchorOffsetInViewportPx =
-        playheadSec * prevPps + TRACK_HEADER_WIDTH - container.scrollLeft;
+      // Use pending target scrollLeft when rapid 120Hz touchpad ticks fire within the same React frame
+      const effectiveScrollLeft =
+        pendingZoomScrollLeftRef.current !== null
+          ? pendingZoomScrollLeftRef.current
+          : container.scrollLeft;
+      const focalLocalX =
+        typeof focalClientX === 'number' ? focalClientX - rect.left : undefined;
 
-      if (
-        typeof focalClientX === 'number' &&
-        focalClientX >= rect.left + TRACK_HEADER_WIDTH &&
-        focalClientX <= rect.right
-      ) {
-        const localX = focalClientX - rect.left;
-        anchorTimeSec = Math.max(
-          0,
-          (localX + container.scrollLeft - TRACK_HEADER_WIDTH) / prevPps
-        );
-        anchorOffsetInViewportPx = localX;
-      } else if (
-        anchorOffsetInViewportPx < TRACK_HEADER_WIDTH ||
-        anchorOffsetInViewportPx > rect.width
-      ) {
-        anchorOffsetInViewportPx = Math.max(TRACK_HEADER_WIDTH + 60, rect.width * 0.35);
-        anchorTimeSec = Math.max(
-          0,
-          (anchorOffsetInViewportPx + container.scrollLeft - TRACK_HEADER_WIDTH) / prevPps
-        );
-      }
+      const nextScrollLeft = computeTimelineZoomScrollLeft({
+        playheadSec,
+        prevPps,
+        nextPps: clampedNext,
+        currentScrollLeft: effectiveScrollLeft,
+        viewportWidth: rect.width,
+        headerWidth: TRACK_HEADER_WIDTH,
+        focalLocalX,
+      });
 
-      const nextScrollLeft = Math.max(
-        0,
-        Math.round(anchorTimeSec * clampedNext + TRACK_HEADER_WIDTH - anchorOffsetInViewportPx)
-      );
+      pendingZoomScrollLeftRef.current = nextScrollLeft;
       onZoomChange(clampedNext);
+
+      // Apply scrollLeft immediately when zooming to 0 so the clip never flashes underneath the sticky track header
+      if (nextScrollLeft === 0 && container.scrollLeft !== 0) {
+        container.scrollLeft = 0;
+        setTimelineScrollLeft(0);
+      }
       if (zoomScrollRafRef.current !== null) {
         window.cancelAnimationFrame(zoomScrollRafRef.current);
       }
       zoomScrollRafRef.current = requestAnimationFrame(() => {
         zoomScrollRafRef.current = null;
-        if (scrollContainerRef.current) {
-          scrollContainerRef.current.scrollLeft = nextScrollLeft;
-          setTimelineScrollLeft(nextScrollLeft);
+        const targetScroll = pendingZoomScrollLeftRef.current;
+        pendingZoomScrollLeftRef.current = null;
+        if (scrollContainerRef.current && targetScroll !== null) {
+          scrollContainerRef.current.scrollLeft = targetScroll;
+          setTimelineScrollLeft(targetScroll);
         }
       });
     } else {
       onZoomChange(clampedNext);
     }
   };
+
+  useLayoutEffect(() => {
+    if (pendingZoomScrollLeftRef.current === null || !scrollContainerRef.current) return;
+    const targetScroll = pendingZoomScrollLeftRef.current;
+    scrollContainerRef.current.scrollLeft = targetScroll;
+    setTimelineScrollLeft(targetScroll);
+    pendingZoomScrollLeftRef.current = null;
+  }, [pixelsPerSecond]);
 
   useEffect(() => {
     return () => {
@@ -2313,6 +2361,21 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
   return (
     <section
       ref={timelineSectionRef}
+      data-timeline-popover-open={
+        isToolDropdownOpen ||
+        isSmartToolsOpen ||
+        showMarkersPopover ||
+        showBeatGridPopover ||
+        showEditPilotPopover ||
+        Boolean(contextMenu) ||
+        Boolean(emptyContextMenu) ||
+        Boolean(activeKeyframeMenu) ||
+        toolMode === 'razor' ||
+        Boolean(draggingClipId) ||
+        Boolean(slipDragState)
+          ? 'true'
+          : undefined
+      }
       aria-label={language === 'en' ? 'Multi-Track Timeline' : 'Dòng thời gian đa tầng'}
       onClick={() => {
         setContextMenu(null);
@@ -2321,9 +2384,11 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
         setIsToolDropdownOpen(false);
         setIsSmartToolsOpen(false);
         setShowMarkersPopover(false);
+        setShowBeatGridPopover(false);
         setShowEditPilotPopover(false);
       }}
       onMouseMove={handlePointerMoveTimeline}
+      onMouseUp={handlePointerUpTimeline}
       onWheel={handleWheelTimeline}
       className={`flex flex-col h-full select-none overflow-hidden relative border-t ${
         isLight
@@ -2385,6 +2450,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
                 setIsToolDropdownOpen(false);
                 setIsSmartToolsOpen(false);
                 setShowMarkersPopover(false);
+                setShowBeatGridPopover(false);
                 setShowEditPilotPopover(false);
               }}
               aria-pressed={toolMode === 'razor'}
@@ -2424,6 +2490,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
                 setIsToolDropdownOpen((v) => !v);
                 setIsSmartToolsOpen(false);
                 setShowMarkersPopover(false);
+                setShowBeatGridPopover(false);
                 setShowEditPilotPopover(false);
               }}
               aria-haspopup="menu"
@@ -2592,7 +2659,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
             </button>
             <button
               type="button"
-              onClick={onAddMarker}
+              onClick={() => onAddMarker?.()}
               aria-label={language === 'en' ? 'Add Marker (M)' : 'Cắm cờ đánh dấu nhịp (M)'}
               title={language === 'en' ? 'Add Marker (M)' : 'Cắm cờ đánh dấu nhịp (Phím M)'}
               className={`p-1.5 hover:text-amber-500 rounded transition-colors cursor-pointer shrink-0 ${tbSubBtnClass}`}
@@ -2858,7 +2925,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
           {/* 10. Mirror / Flip Horizontal */}
           <button
             type="button"
-            onClick={onQuickFlipSelected}
+            onClick={() => onQuickFlipSelected()}
             aria-label={language === 'en' ? 'Mirror / Horizontal Flip' : 'Lật gương ngang Clip'}
             title={language === 'en' ? 'Mirror / Horizontal Flip' : 'Lật gương ngang Clip'}
             className={`p-1.5 hover:text-[#00C7B7] rounded transition-colors cursor-pointer shrink-0 ${tbSubBtnClass}`}
@@ -2961,8 +3028,8 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
           <button
             type="button"
             onClick={() => onQuickAiAction?.('noise_reduction')}
-            aria-label={language === 'en' ? 'Video Noise Reduction' : 'Khử nhiễu video'}
-            title={language === 'en' ? 'Video Noise Reduction' : 'Khử nhiễu video'}
+            aria-label={language === 'en' ? 'Audio Noise Reduction & Voice Enhance' : 'Khử nhiễu & Làm rõ giọng nói'}
+            title={language === 'en' ? 'Audio Noise Reduction & Voice Enhance' : 'Khử nhiễu & Làm rõ giọng nói'}
             className={`p-1.5 hover:text-[#00C7B7] rounded transition-colors cursor-pointer shrink-0 ${tbSubBtnClass}`}
           >
             <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
@@ -2976,8 +3043,8 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
           <button
             type="button"
             onClick={() => (onRemoveDeadAirSilence ? onRemoveDeadAirSilence() : onQuickAiAction?.('voice_clean'))}
-            aria-label={language === 'en' ? 'Voice Noise Reduction & Strip Silence' : 'Lọc tạp âm và cắt khoảng lặng'}
-            title={language === 'en' ? 'Voice Noise Reduction & Strip Silence' : 'Lọc tạp âm & Cắt khoảng lặng'}
+            aria-label={language === 'en' ? 'Strip Silence / Dead Air' : 'Tự động cắt bỏ khoảng lặng'}
+            title={language === 'en' ? 'Strip Silence / Dead Air' : 'Tự động cắt bỏ khoảng lặng'}
             className={`p-1.5 hover:text-emerald-500 rounded transition-colors cursor-pointer shrink-0 ${tbSubBtnClass}`}
           >
             <Activity className="w-4 h-4" />
@@ -2991,6 +3058,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
                 setIsSmartToolsOpen((v) => !v);
                 setIsToolDropdownOpen(false);
                 setShowMarkersPopover(false);
+                setShowBeatGridPopover(false);
                 setShowEditPilotPopover(false);
               }}
               aria-haspopup="menu"
@@ -3323,8 +3391,8 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
             type="button"
             onClick={onToggleAudioLink}
             aria-pressed={audioLinked}
-            aria-label={audioLinked ? (language === 'en' ? 'Unlink Video and Audio (Ctrl+G)' : 'Tắt liên kết Video và Audio (Ctrl+G)') : (language === 'en' ? 'Link Video and Audio (Ctrl+G)' : 'Liên kết Video và Audio (Ctrl+G)')}
-            title={audioLinked ? (language === 'en' ? 'Linked Selection (Ctrl+G)' : 'Đang liên kết Video & Audio (Ctrl+G)') : (language === 'en' ? 'Unlinked Selection (Ctrl+G)' : 'Đã tháo liên kết (Ctrl+G)')}
+            aria-label={audioLinked ? (language === 'en' ? 'Unlink Video and Audio' : 'Tắt liên kết Video và Audio') : (language === 'en' ? 'Link Video and Audio' : 'Liên kết Video và Audio')}
+            title={audioLinked ? (language === 'en' ? 'Linked Selection' : 'Đang liên kết Video & Audio') : (language === 'en' ? 'Unlinked Selection' : 'Đã tháo liên kết')}
             className={`p-1.5 rounded border transition-all cursor-pointer ${
               audioLinked
                 ? 'text-[#00CAE0] bg-[#00CAE0]/15 border-[#00CAE0]/40'
@@ -3529,6 +3597,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
                   setIsToolDropdownOpen(false);
                   setIsSmartToolsOpen(false);
                   setShowMarkersPopover(false);
+                  setShowBeatGridPopover(false);
                 }}
                 aria-haspopup="dialog"
                 aria-expanded={showEditPilotPopover}
@@ -3591,7 +3660,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
         } ${toolMode === 'razor' ? 'cursor-crosshair' : ''}`}
       >
         <div
-          className="relative min-h-full pb-6"
+          className="relative min-h-full flex flex-col"
           style={{ width: `${timelineWidthPx}px` }}
         >
           {/* Sticky Top-Left Ruler Corner (z-[45] top-level stacking context: strictly ABOVE playhead z-30 and sticky track headers z-40) */}
@@ -3649,7 +3718,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
             }}
             data-track-ruler="true"
             style={{ marginTop: `-${RULER_HEIGHT_PX}px` }}
-            className={`sticky top-0 z-[25] flex items-center h-6 border-b cursor-ew-resize ${
+            className={`sticky top-0 z-[25] flex items-center h-6 shrink-0 border-b cursor-ew-resize ${
               isLight
                 ? 'bg-[#F1F5F9] border-[#CBD5E1] text-[#475569]'
                 : 'bg-[#16161A] border-[#232329] text-[#71717A]'
@@ -3819,6 +3888,10 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
                   <div
                     style={{ width: `${TRACK_HEADER_WIDTH}px` }}
                     onMouseDown={(e) => e.stopPropagation()}
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                    }}
                     onDoubleClick={(e) => {
                       e.stopPropagation();
                       toggleTrackCollapsed(tIdx);
@@ -3830,7 +3903,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
                         : 'bg-[#16161A] border-[#24242C] text-[#71717A]'
                     }`}
                   >
-                    <div className={`flex-1 flex items-center gap-0.5 min-w-0 ${isLight ? 'text-[#475569]' : 'text-[#71717A]'}`}>
+                    <div className={`flex-1 flex items-center gap-0.5 min-w-0 overflow-hidden ${isLight ? 'text-[#475569]' : 'text-[#71717A]'}`}>
                       {/* Track Type Badge (Click to toggle layer collapse/expand) */}
                       <button
                         type="button"
@@ -4769,10 +4842,10 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
                         const prevEndSec = prevClip.startTime + prevClip.duration;
                         const gapSec = clip.startTime - prevEndSec;
 
-                        // Case A: Gap between prevClip and clip -> Clickable Gap Closer Pill
-                        if (gapSec > 0.12) {
+                        // Case A: Gap between prevClip and clip -> Clickable Gap Closer Pill (only when wide enough not to cover clip handles)
+                        if (gapSec > 0.12 && gapSec * pixelsPerSecond >= 16) {
                           const gapLeftPx = prevEndSec * pixelsPerSecond;
-                          const gapWidthPx = Math.max(18, gapSec * pixelsPerSecond);
+                          const gapWidthPx = gapSec * pixelsPerSecond;
                           return (
                             <button
                               key={`gap-${prevClip.id}-${clip.id}`}
@@ -4918,6 +4991,18 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
             })}
           </div>
 
+          {/* Sticky Left Gutter Mask below tracks (includes pb-6 bottom padding so playhead/snap/razor lines never bleed into header column) */}
+          <div aria-hidden="true" className="relative flex-1 min-h-6 pb-6 flex pointer-events-none">
+            <div
+              style={{ width: `${TRACK_HEADER_WIDTH}px` }}
+              className={`sticky left-0 z-[38] h-full border-r shrink-0 ${
+                isLight
+                  ? 'bg-[#F8FAFC] border-[#CBD5E1]/70'
+                  : 'bg-[#131316] border-[#24242C]/80'
+              }`}
+            />
+          </div>
+
           {/* Real-time Thin Marquee Selection Rectangle (z-[35]: above playhead z-30, below sticky left track header z-40) */}
           {marqueeBox && (
             <div
@@ -4993,7 +5078,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
                 e.stopPropagation();
                 setDraggingPlayhead(true);
               }}
-              className={`sticky top-0 ${playheadSec <= 0.01 ? 'ml-0' : '-ml-1.5'} w-3.5 h-3.5 border rounded-t-xs shadow pointer-events-auto cursor-ew-resize ${
+              className={`sticky top-0 ${playheadSec * pixelsPerSecond < 6 ? 'ml-0' : '-ml-1.5'} w-3.5 h-3.5 border rounded-t-xs shadow pointer-events-auto cursor-ew-resize ${
                 isLight
                   ? 'bg-[#00CAE0] border-[#0F172A]/70'
                   : 'bg-white border-black/40'
@@ -5128,7 +5213,6 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
             className="w-full px-3 py-1.5 text-left hover:bg-[#2B2E3B] flex items-center justify-between cursor-pointer"
           >
             <span>{language === 'en' ? 'Close Gap' : 'Lấp đầy khoảng trống'}</span>
-            <span className="text-[10px] font-mono text-[#8E929F]">Del</span>
           </button>
 
           <button
@@ -5182,7 +5266,12 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
                 type="button"
                 onClick={() => {
                   const trackIds = clips
-                    .filter((c) => c.trackIndex === emptyContextMenu.trackIndex)
+                    .filter(
+                      (c) =>
+                        c.trackIndex === emptyContextMenu.trackIndex &&
+                        !trackLocks[c.trackIndex] &&
+                        !c.locked
+                    )
                     .map((c) => c.id);
                   onSelectMultipleClips?.(trackIds);
                   setEmptyContextMenu(null);
@@ -5197,7 +5286,12 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
                 type="button"
                 onClick={() => {
                   const rightIds = clips
-                    .filter((c) => c.startTime >= emptyContextMenu.timeSec)
+                    .filter(
+                      (c) =>
+                        c.startTime >= emptyContextMenu.timeSec &&
+                        !trackLocks[c.trackIndex] &&
+                        !c.locked
+                    )
                     .map((c) => c.id);
                   onSelectMultipleClips?.(rightIds);
                   setEmptyContextMenu(null);
@@ -5230,13 +5324,13 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
             type="button"
             onClick={() => {
               onPlayheadChange(emptyContextMenu.timeSec);
-              onAddMarker?.();
+              onAddMarker?.(emptyContextMenu.timeSec);
               setEmptyContextMenu(null);
             }}
             className="w-full px-3 py-1.5 text-left hover:bg-[#2B2E3B] flex items-center justify-between cursor-pointer"
           >
             <span>
-              {language === 'en' ? 'Add Marker / In-Out Point' : 'Khoảng (Đánh dấu mốc I/O)'}
+              {language === 'en' ? 'Add Marker' : 'Thêm dấu mốc (Marker)'}
             </span>
             <span className="text-[10px] text-[#8E929F]">M</span>
           </button>
@@ -5250,7 +5344,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
             className="w-full px-3 py-1.5 text-left hover:bg-[#2B2E3B] flex items-center justify-between cursor-pointer"
           >
             <span>
-              {language === 'en' ? 'Pre-render Timeline' : 'Kết xuất (Pre-render Timeline)'}
+              {language === 'en' ? 'Boost Preview Quality (HD)' : 'Tối ưu Preview (HD Full)'}
             </span>
             <span className="text-[10px] text-[#8E929F]">▸</span>
           </button>
@@ -5444,7 +5538,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
             type="button"
             onClick={() => {
               onSelectClip(contextMenu.clip.id);
-              onQuickFlipSelected();
+              onQuickFlipSelected(contextMenu.clip.id);
               setContextMenu(null);
             }}
             className={`w-full px-3 py-1.5 text-left ${isLight ? 'hover:bg-[#F1F5F9]' : 'hover:bg-[#2B2F3E]'} flex items-center justify-between cursor-pointer`}
@@ -5460,7 +5554,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
             type="button"
             onClick={() => {
               onSelectClip(contextMenu.clip.id);
-              onQuickRotateSelected();
+              onQuickRotateSelected(contextMenu.clip.id);
               setContextMenu(null);
             }}
             className={`w-full px-3 py-1.5 text-left ${isLight ? 'hover:bg-[#F1F5F9]' : 'hover:bg-[#2B2F3E]'} flex items-center justify-between cursor-pointer`}
@@ -5487,7 +5581,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
             }}
             className={`w-full px-3 py-1.5 text-left ${isLight ? 'hover:bg-[#F1F5F9]' : 'hover:bg-[#2B2F3E]'} flex items-center justify-between cursor-pointer`}
           >
-            <span>{language === 'en' ? 'AI Smart Edit' : 'Chỉnh sửa bằng AI'}</span>
+            <span>{language === 'en' ? 'Batch Matrix Variants' : 'Tạo biến thể hàng loạt (Matrix)'}</span>
           </button>
 
           <button
@@ -5510,8 +5604,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
             }}
             className={`w-full px-3 py-1.5 text-left ${isLight ? 'hover:bg-[#F1F5F9]' : 'hover:bg-[#2B2F3E]'} flex items-center justify-between cursor-pointer`}
           >
-            <span>{language === 'en' ? 'Scene Split' : 'Tách cảnh'}</span>
-            <span className="text-[10px] font-mono text-[#00CAE0]">Ctrl+Shift+B</span>
+            <span>{language === 'en' ? 'Scene Split' : 'Tách cảnh AI'}</span>
           </button>
 
           <button
@@ -5531,18 +5624,34 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
 
           <button
             type="button"
+            disabled={Boolean(contextMenu.clip.locked || trackLocks[contextMenu.clip.trackIndex])}
             onClick={() => {
               onVocalIsolation?.(contextMenu.clip.id, 'keep_vocal');
               setContextMenu(null);
             }}
-            className={`w-full px-3 py-1.5 text-left ${isLight ? 'hover:bg-[#F1F5F9]' : 'hover:bg-[#2B2F3E]'} flex items-center justify-between cursor-pointer`}
+            className={`w-full px-3 py-1.5 text-left ${isLight ? 'hover:bg-[#F1F5F9]' : 'hover:bg-[#2B2F3E]'} disabled:opacity-40 flex items-center justify-between cursor-pointer`}
           >
             <span>
               {language === 'en'
                 ? 'Vocal Isolation (Keep Vocals)'
-                : 'Tách giọng nói (Giữ giọng hát AI)'}
+                : 'Tách giọng nói (Chỉ giữ giọng hát)'}
             </span>
-            <span className="text-[10px] text-[#8E929F]">▸</span>
+          </button>
+
+          <button
+            type="button"
+            disabled={Boolean(contextMenu.clip.locked || trackLocks[contextMenu.clip.trackIndex])}
+            onClick={() => {
+              onVocalIsolation?.(contextMenu.clip.id, 'remove_vocal');
+              setContextMenu(null);
+            }}
+            className={`w-full px-3 py-1.5 text-left ${isLight ? 'hover:bg-[#F1F5F9]' : 'hover:bg-[#2B2F3E]'} disabled:opacity-40 flex items-center justify-between cursor-pointer`}
+          >
+            <span>
+              {language === 'en'
+                ? 'Vocal Isolation (Remove Vocals / Karaoke)'
+                : 'Tách nhạc nền (Lọc giọng / Karaoke)'}
+            </span>
           </button>
 
           <button
@@ -5600,8 +5709,8 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
           >
             <span>
               {language === 'en'
-                ? 'Create Multi-Cam Clip'
-                : 'Tạo clip quay bằng nhiều camera'}
+                ? 'Toggle 9:16 Blur Canvas'
+                : 'Bật/Tắt nền mờ 9:16 (Canvas)'}
             </span>
           </button>
 
@@ -5613,7 +5722,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
             }}
             className={`w-full px-3 py-1.5 text-left ${isLight ? 'hover:bg-[#F1F5F9]' : 'hover:bg-[#2B2F3E]'} flex items-center justify-between cursor-pointer`}
           >
-            <span>{language === 'en' ? 'Save as Preset' : 'Lưu kiểu cài sẵn'}</span>
+            <span>{language === 'en' ? 'Save as Sub-project' : 'Lưu thành Dự án con'}</span>
           </button>
 
           <button
@@ -5815,16 +5924,22 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
               </button>
               <button
                 type="button"
+                disabled={Boolean(contextMenu.clip.locked || trackLocks[contextMenu.clip.trackIndex])}
                 onClick={() => {
-                  const origLen = contextMenu.clip.duration * (contextMenu.clip.speed || 1);
+                  const consumedSpan = computeClipConsumedSourceSpanSec(contextMenu.clip);
+                  const maxLen =
+                    contextMenu.clip.sourceDuration && contextMenu.clip.sourceDuration > 0
+                      ? Math.max(0.4, contextMenu.clip.sourceDuration - (contextMenu.clip.sourceIn || 0))
+                      : consumedSpan;
+                  const origLen = Math.min(maxLen, consumedSpan);
                   onUpdateClipQuickFields(
                     contextMenu.clip.id,
-                    { speed: 1.0, speedCurve: 'none', speedCurvePreset: 'none', speedCurveRange: undefined, duration: Number(Math.max(0.4, origLen).toFixed(2)) },
+                    { speed: 1.0, speedCurve: 'none', speedCurvePreset: 'none', speedRampPoints: undefined, speedCurveReversed: false, speedCurveRange: undefined, duration: Number(Math.max(0.4, origLen).toFixed(2)) },
                     `clip:${contextMenu.clip.id}:reset-spd`
                   );
                   setContextMenu(null);
                 }}
-                className={`w-full px-3 py-1.5 text-left ${isLight ? 'hover:bg-[#F1F5F9]' : 'hover:bg-[#2B2F3E]'} flex items-center justify-between cursor-pointer`}
+                className={`w-full px-3 py-1.5 text-left ${isLight ? 'hover:bg-[#F1F5F9]' : 'hover:bg-[#2B2F3E]'} disabled:opacity-40 flex items-center justify-between cursor-pointer`}
               >
                 <span>{language === 'en' ? '⚡ Reset Speed (1.0x)' : '⚡ Khôi phục tốc độ gốc (1.0x)'}</span>
               </button>

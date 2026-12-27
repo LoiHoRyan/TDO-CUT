@@ -77,6 +77,9 @@ import {
   AppLanguage,
   formatTimecode,
   isAudioTimelineClip,
+  isAudioTimelineTrackIndex,
+  isTextLikeTimelineClip,
+  isStickerTimelineClip,
   packTrackClipsContiguously,
   WORLD_FLAG_STICKERS,
   FACE_ICON_STICKERS,
@@ -479,13 +482,24 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
 
   useEffect(() => {
     setActiveDrawer(null);
+    setTargetTransitionClipId(null);
     setAudioCategory('all');
     setEffectCategory('all');
+    setVfx3dCategory('featured');
+    setVfx3dLoadFilter('all');
     setVfx3dSearch('');
+    setFilterCategory('all');
+    setStickerCategory('all');
     setTransitionCategory('all');
     setTransitionSearch('');
     setTransitionVisibleLimit(64);
   }, [projectName]);
+
+  useEffect(() => {
+    if (activeDrawer !== 'transitions') {
+      setTargetTransitionClipId(null);
+    }
+  }, [activeDrawer]);
   const [audioSearch, setAudioSearch] = useState('');
   const [activePlayingAudioId, setActivePlayingAudioId] = useState<string | null>(null);
   const sfxPreviewTimerRef = useRef<number | null>(null);
@@ -726,11 +740,11 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
   // Target clip for adjustments (visual selected clip, active adjustment layer, video clip under playhead, or first video clip)
   const activeAdjustmentClip = useMemo(() => {
     const isVisualClip = (c: TimelineClip) =>
-      c.trackIndex !== 1 &&
-      c.trackIndex !== 2 &&
+      !isAudioTimelineClip(c) &&
+      !isAudioTimelineTrackIndex(c.trackIndex) &&
+      !isTextLikeTimelineClip(c) &&
+      !isStickerTimelineClip(c) &&
       !c.subtitleText &&
-      !c.stickerEmoji &&
-      !c.stickerType &&
       !c.vfx3dConfig &&
       !(c.trackIndex === 3 && !c.mediaUrl && !c.thumbnailUrl && !c.name?.startsWith('Adjustment'));
 
@@ -782,13 +796,15 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
     }
   }, []);
 
-  // Selected Transition Clip (falls back to currentClip when opened from bottom dock)
+  // Selected Transition Clip (falls back to currentClip / videoClips when opened from bottom dock or after clip deletion)
   const transitionClip = useMemo(
     () =>
-      targetTransitionClipId
-        ? clips.find((c) => c.id === targetTransitionClipId)
-        : currentClip || null,
-    [clips, targetTransitionClipId, currentClip]
+      (targetTransitionClipId ? clips.find((c) => c.id === targetTransitionClipId) : undefined) ||
+      currentClip ||
+      videoClips[1] ||
+      videoClips[0] ||
+      null,
+    [clips, targetTransitionClipId, currentClip, videoClips]
   );
 
   // Keep transition parameters in sync with target clip
@@ -3251,7 +3267,9 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                           return;
                         }
                         if (isSelected) {
-                          setActiveDrawer(isVfx3d ? 'vfx3d_edit' : 'pip_style');
+                          setActiveDrawer(
+                            clip.motifConfig ? 'motif_edit' : isVfx3d ? 'vfx3d_edit' : 'pip_style'
+                          );
                         } else {
                           onSelectClip(clip.id);
                         }
@@ -3273,8 +3291,16 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                     >
                       {isSelected && (
                         <div
-                          onTouchStart={(e) => handleTextTrimTouchStart(clip, true, e)}
-                          onMouseDown={(e) => handleTextTrimMouseDown(clip, true, e)}
+                          onTouchStart={(e) =>
+                            clip.mediaKind !== 'image' && !isVfx3d && !clip.motifConfig
+                              ? handleAudioTrimTouchStart(clip, true, e)
+                              : handleTextTrimTouchStart(clip, true, e)
+                          }
+                          onMouseDown={(e) =>
+                            clip.mediaKind !== 'image' && !isVfx3d && !clip.motifConfig
+                              ? handleAudioTrimMouseDown(clip, true, e)
+                              : handleTextTrimMouseDown(clip, true, e)
+                          }
                           onClick={(e) => e.stopPropagation()}
                           className="w-3 h-full shrink-0 -ml-1.5 bg-white text-black rounded-l-[3px] flex items-center justify-center cursor-ew-resize touch-none"
                         >
@@ -3291,8 +3317,16 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                       </span>
                       {isSelected && (
                         <div
-                          onTouchStart={(e) => handleTextTrimTouchStart(clip, false, e)}
-                          onMouseDown={(e) => handleTextTrimMouseDown(clip, false, e)}
+                          onTouchStart={(e) =>
+                            clip.mediaKind !== 'image' && !isVfx3d && !clip.motifConfig
+                              ? handleAudioTrimTouchStart(clip, false, e)
+                              : handleTextTrimTouchStart(clip, false, e)
+                          }
+                          onMouseDown={(e) =>
+                            clip.mediaKind !== 'image' && !isVfx3d && !clip.motifConfig
+                              ? handleAudioTrimMouseDown(clip, false, e)
+                              : handleTextTrimMouseDown(clip, false, e)
+                          }
                           onClick={(e) => e.stopPropagation()}
                           className="w-3 h-full shrink-0 -mr-1.5 bg-white text-black rounded-r-[3px] flex items-center justify-center cursor-ew-resize touch-none"
                         >
@@ -4757,16 +4791,17 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
             {/* Grid of Transition Cards */}
             {(() => {
               const filteredMobTrans = TRANSITION_CATALOG.filter((tr) => {
-                const matchCat =
+                if (transitionSearch.trim()) {
+                  const q = transitionSearch.trim().toLowerCase();
+                  return tr.label.toLowerCase().includes(q) || tr.id.toLowerCase().includes(q);
+                }
+                return (
                   transitionCategory === 'all' ||
                   tr.id === 'none' ||
                   (transitionCategory === 'featured'
                     ? Boolean(tr.featured)
-                    : tr.cat === transitionCategory);
-                if (!matchCat) return false;
-                if (!transitionSearch.trim()) return true;
-                const q = transitionSearch.trim().toLowerCase();
-                return tr.label.toLowerCase().includes(q) || tr.id.toLowerCase().includes(q);
+                    : tr.cat === transitionCategory)
+                );
               });
               const shownMobTrans = transitionSearch.trim()
                 ? filteredMobTrans
@@ -4836,7 +4871,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                   onChange={(e) => {
                     const val = Number(e.target.value);
                     setTransitionDuration(val);
-                    const targetId = targetTransitionClipId || currentClip?.id || videoClips[1]?.id || videoClips[0]?.id;
+                    const targetId = transitionClip?.id;
                     if (targetId) {
                       onUpdateClipProp('transitionDuration', val, targetId);
                     }
@@ -4863,7 +4898,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                       onChange={(e) => {
                         const val = Number(e.target.value);
                         setTransitionSoftness(val);
-                        const targetId = targetTransitionClipId || currentClip?.id || videoClips[1]?.id || videoClips[0]?.id;
+                        const targetId = transitionClip?.id;
                         if (targetId) {
                           onUpdateClipProp('transitionSoftness', val, targetId);
                         }
@@ -4887,7 +4922,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                       onChange={(e) => {
                         const val = Number(e.target.value);
                         setTransitionDirectionDeg(val);
-                        const targetId = targetTransitionClipId || currentClip?.id || videoClips[1]?.id || videoClips[0]?.id;
+                        const targetId = transitionClip?.id;
                         if (targetId) {
                           onUpdateClipProp('transitionDirectionDeg', val, targetId);
                         }
@@ -4907,8 +4942,36 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
               <button
                 type="button"
                 onClick={() => {
-                  const type = transitionClip?.transitionType || 'zoom_in';
-                  onApplyTransitionToAll(type, transitionDuration);
+                  const type = (transitionClip?.transitionType && transitionClip.transitionType !== 'none'
+                    ? transitionClip.transitionType
+                    : 'cross_dissolve') as TransitionType;
+                  if (onCommitBatchClips) {
+                    onCommitBatchClips((prev) => {
+                      const updated = prev.map((c) =>
+                        c.trackIndex === 0
+                          ? {
+                              ...c,
+                              transitionType: type,
+                              transitionDuration,
+                              transitionSoftness,
+                              transitionDirectionDeg,
+                            }
+                          : c
+                      );
+                      if (!mobileAutoTransitionSfx) return updated;
+                      const track0Ids = updated.filter((c) => c.trackIndex === 0).map((c) => c.id);
+                      return syncTransitionAutoSfxClips(
+                        updated,
+                        track0Ids,
+                        resolveMobileTransitionAutoSfxAsset
+                      ).clips;
+                    }, 'mobile:transition-all');
+                  } else {
+                    onApplyTransitionToAll(type, transitionDuration);
+                  }
+                  triggerMobileToast(
+                    isEn ? 'Applied transition to all cuts!' : 'Đã áp dụng chuyển cảnh cho tất cả điểm cắt!'
+                  );
                 }}
                 className="flex items-center gap-1 px-3 py-1.5 rounded-full text-xs font-semibold text-[#00CAE0] bg-[#00CAE0]/15 active:scale-95 cursor-pointer"
               >
@@ -5760,9 +5823,14 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                       key={tool.mode}
                       type="button"
                       onClick={() => {
+                        const hasSubtitles = clips.some((c) => Boolean(c.subtitleText?.trim()));
                         const res = computeBatchSubtitleEdits(clips, tool.mode, aspectRatio);
                         if (res.updatedCount === 0) {
-                          triggerMobileToast('Chưa có phụ đề nào trên Timeline để xử lý');
+                          triggerMobileToast(
+                            hasSubtitles
+                              ? 'Không có phụ đề nào cần thay đổi với tùy chọn này'
+                              : 'Chưa có phụ đề nào trên Timeline để xử lý'
+                          );
                           return;
                         }
                         if (onCommitBatchClips) {
@@ -5774,6 +5842,9 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                             }
                             if (u.patch.karaokeStyle !== undefined) {
                               onUpdateClipProp('karaokeStyle', u.patch.karaokeStyle, u.id);
+                            }
+                            if (u.patch.karaokeColor !== undefined) {
+                              onUpdateClipProp('karaokeColor', u.patch.karaokeColor, u.id);
                             }
                           }
                         }
@@ -6721,7 +6792,21 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                             type="button"
                             onClick={() => {
                               const nextRev = !currentClip.speedCurveReversed;
-                              onUpdateClipProp('speedCurveReversed', nextRev, currentClip.id);
+                              const activePreset = (currentClip.speedCurvePreset || currentClip.speedCurve || 'none') as SpeedCurvePreset;
+                              const nextDur = computeSpeedCurveClipDuration(currentClip, activePreset, {
+                                customPoints: currentClip.speedRampPoints,
+                                reversed: nextRev,
+                              });
+                              if (onBatchUpdateClipProps) {
+                                onBatchUpdateClipProps(
+                                  { speedCurveReversed: nextRev, duration: nextDur },
+                                  currentClip.id,
+                                  `clip:${currentClip.id}:speed-curve-reverse`
+                                );
+                              } else {
+                                onUpdateClipProp('speedCurveReversed', nextRev, currentClip.id);
+                                onUpdateClipProp('duration', nextDur, currentClip.id);
+                              }
                               triggerHapticFeedback(10);
                             }}
                             className={`px-2 py-0.5 rounded text-[10px] font-semibold border cursor-pointer ${
@@ -7153,6 +7238,35 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                   }`}
                 />
               </div>
+
+              {(() => {
+                const activeMotifMeta = MOTIF_PRESET_CATALOG.find(
+                  (p) => p.id === currentClip.motifConfig?.presetId
+                );
+                if (!activeMotifMeta || activeMotifMeta.defaultParamValue === undefined) return null;
+                return (
+                  <div>
+                    <span className="text-[#94A3B8] block mb-1">
+                      Giá trị nổi bật (Số liệu / Giá / Điểm)
+                    </span>
+                    <input
+                      type="number"
+                      step={activeMotifMeta.id === 'rating_stars' ? 0.5 : 1}
+                      value={currentClip.motifConfig?.paramValue ?? activeMotifMeta.defaultParamValue}
+                      onChange={(e) =>
+                        onUpdateClipProp(
+                          'motifConfig',
+                          { ...currentClip.motifConfig!, paramValue: Number(e.target.value) },
+                          currentClip.id
+                        )
+                      }
+                      className={`w-full p-2.5 rounded-xl border font-mono ${
+                        isLight ? 'bg-slate-50 border-slate-300 text-black' : 'bg-[#1C1E2A] border-[#2F3346] text-white'
+                      }`}
+                    />
+                  </div>
+                );
+              })()}
 
               <div className="grid grid-cols-3 gap-1.5">
                 {(
@@ -7637,21 +7751,29 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                     type="button"
                     onClick={() => {
                       const depth = currentClip.duckingDepthPercent ?? 72;
+                      let updatedCount = 0;
                       onCommitBatchClips(
                         (prev) =>
-                          prev.map((c) =>
-                            (c.trackIndex === 1 || c.trackIndex === 13 || c.trackIndex === 14) &&
-                            !(c.metadata as Record<string, unknown> | undefined)?.autoTransitionSfxForClipId
-                              ? { ...c, audioDucking: true, duckingDepthPercent: depth }
-                              : c
-                          ),
+                          prev.map((c) => {
+                            if (
+                              isAudioTimelineTrackIndex(c.trackIndex) &&
+                              c.trackIndex !== 7 &&
+                              !(c.metadata as Record<string, unknown> | undefined)?.autoTransitionSfxForClipId
+                            ) {
+                              updatedCount++;
+                              return { ...c, audioDucking: true, duckingDepthPercent: depth };
+                            }
+                            return c;
+                          }),
                         'mobile:batch-ducking'
                       );
                       triggerHapticFeedback(12);
                       triggerMobileToast(
-                        isEn
-                          ? `Enabled Auto Ducking (-${depth}%) on all BGM tracks!`
-                          : `🔉 Đã bật Auto Ducking (-${depth}%) cho toàn bộ rãnh nhạc nền!`
+                        updatedCount === 0
+                          ? (isEn ? 'No BGM clips found on audio tracks.' : 'Chưa có nhạc nền nào trên rãnh âm thanh.')
+                          : isEn
+                          ? `Enabled Auto Ducking (-${depth}%) on ${updatedCount} BGM clip(s)!`
+                          : `🔉 Đã bật Auto Ducking (-${depth}%) cho ${updatedCount} clip nhạc nền!`
                       );
                     }}
                     className="w-full py-1.5 px-2.5 rounded-lg border border-[#00CAE0]/40 bg-[#00CAE0]/10 text-[#00CAE0] text-[11px] font-semibold cursor-pointer text-center"
@@ -7781,7 +7903,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
             )}
             <div className="p-3 flex-1 min-h-0 overflow-y-auto grid grid-cols-4 gap-2">
               {effectCategory === 'vfx3d' ? (
-                filterVfx3dCatalog(vfx3dCategory, vfx3dSearch, vfx3dLoadFilter).map((fx3d) => (
+                filterVfx3dCatalog(vfx3dSearch.trim() ? 'all' : vfx3dCategory, vfx3dSearch, vfx3dLoadFilter).map((fx3d) => (
                   <button
                     key={fx3d.id}
                     type="button"

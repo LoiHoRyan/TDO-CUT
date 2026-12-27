@@ -214,3 +214,39 @@ test('formatCanvasFontDeclaration avoids nested quotes, distinguishes bold/norma
   assert.equal(resolveColorWithAlpha('#0F172A', 0), 'transparent');
   assert.equal(resolveColorWithAlpha('transparent', 80), 'transparent');
 });
+
+test('computeBatchSubtitleEdits vn_karaoke_pill unifies mixed ON/OFF captions instead of flipping independently', () => {
+  const mixed = [
+    createDefaultClip({
+      id: 'cap-on',
+      name: 'Cap 1',
+      trackIndex: 2,
+      startTime: 0,
+      duration: 2,
+      subtitleText: 'Phụ đề đã bật pill',
+      karaokeStyle: 'capcut_pill',
+      karaokeColor: '#FACC15',
+    }),
+    createDefaultClip({
+      id: 'cap-off',
+      name: 'Cap 2',
+      trackIndex: 2,
+      startTime: 2,
+      duration: 2,
+      subtitleText: 'Phụ đề chưa bật pill',
+      karaokeStyle: 'none',
+    }),
+  ];
+
+  // Mixed state -> turns ALL captions ON (capcut_pill)
+  const unifiedOn = computeBatchSubtitleEdits(mixed, 'vn_karaoke_pill', '9:16');
+  assert.equal(unifiedOn.updatedCount, 1);
+  assert.equal(unifiedOn.nextClips[0].karaokeStyle, 'capcut_pill');
+  assert.equal(unifiedOn.nextClips[1].karaokeStyle, 'capcut_pill');
+
+  // All ON -> turns ALL captions OFF (none)
+  const unifiedOff = computeBatchSubtitleEdits(unifiedOn.nextClips, 'vn_karaoke_pill', '9:16');
+  assert.equal(unifiedOff.updatedCount, 2);
+  assert.equal(unifiedOff.nextClips[0].karaokeStyle, 'none');
+  assert.equal(unifiedOff.nextClips[1].karaokeStyle, 'none');
+});

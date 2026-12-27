@@ -87,10 +87,16 @@ import {
   batchTrimClips,
   packTrackClipsContiguously,
   isAudioTimelineClip,
+  isAudioTimelineTrackIndex,
   isImageMediaClip,
   isTextTimelineTrackIndex,
   allocateNonOverlappingTextTrackIndex,
   allocateNonOverlappingOverlayTrackIndex,
+  resolveNextStackedVideoTrackIndex,
+  resolveNextStackedTextTrackIndex,
+  resolveNextStackedAudioTrackIndex,
+  resolveVisibleTimelineTracks,
+  resolveEffectiveClipAspectRatio,
   STACKED_VIDEO_TRACK_CANDIDATES,
   generateCapCutDraftJson,
   generateCapCutDraftBundle,
@@ -3419,14 +3425,17 @@ export default function App() {
   // Add a new Layer/Track to Timeline (Recorded in Undo History so Ctrl+Z undoes it)
   const handleAddTrackLayer = (kind: 'overlay' | 'text' | 'audio' = 'overlay') => {
     pushUndoSnapshot();
+    const occupied = new Set<number>([
+      ...timelineTracks.map((t) => t.index),
+      ...clipsRef.current.map((c) => c.trackIndex),
+    ]);
     const nextIndex =
-      timelineTracks.reduce((max, t) => Math.max(max, t.index), 3) + 1;
-    const labelStr =
       kind === 'text'
-        ? `Văn bản #${nextIndex}`
+        ? resolveNextStackedTextTrackIndex(occupied)
         : kind === 'audio'
-        ? `Âm thanh #${nextIndex}`
-        : `Lớp phủ / PIP #${nextIndex - 2}`;
+        ? resolveNextStackedAudioTrackIndex(occupied)
+        : resolveNextStackedVideoTrackIndex(occupied);
+    const labelStr = buildDynamicTrackDef(nextIndex, kind, timelineTracks).label;
     const newTrack: TimelineTrackDef = {
       id: nextIndex,
       index: nextIndex,
@@ -3434,7 +3443,7 @@ export default function App() {
       label: labelStr,
       type: kind,
       kind,
-      heightPx: 26,
+      heightPx: kind === 'text' ? 26 : kind === 'audio' ? 34 : 28,
       userCreated: true,
     };
     setTimelineTracks((prev) =>
@@ -3453,17 +3462,23 @@ export default function App() {
     showToast(`Đã xóa tầng Layer #${trackIndex} (Bấm Ctrl+Z để khôi phục)!`);
   };
 
-  // Move Track Order Up/Down (Recorded in Undo History)
+  // Move Track Order Up/Down across visible tracks (Recorded in Undo History)
   const handleMoveTrackOrder = (trackIndex: number, direction: 'up' | 'down') => {
-    pushUndoSnapshot();
     setTimelineTracks((prev) => {
+      const visible = resolveVisibleTimelineTracks(prev, clipsRef.current);
+      const visPos = visible.findIndex((t) => t.index === trackIndex);
+      if (visPos === -1) return prev;
+      const targetVisPos = direction === 'up' ? visPos - 1 : visPos + 1;
+      if (targetVisPos < 0 || targetVisPos >= visible.length) return prev;
+      const targetTrackIndex = visible[targetVisPos].index;
       const pos = prev.findIndex((t) => t.index === trackIndex);
-      if (pos === -1) return prev;
-      const targetPos = direction === 'up' ? pos - 1 : pos + 1;
-      if (targetPos < 0 || targetPos >= prev.length) return prev;
+      const targetPos = prev.findIndex((t) => t.index === targetTrackIndex);
+      if (pos === -1 || targetPos === -1) return prev;
+      pushUndoSnapshot();
       const copy = [...prev];
-      const [moved] = copy.splice(pos, 1);
-      copy.splice(targetPos, 0, moved);
+      const temp = copy[pos];
+      copy[pos] = copy[targetPos];
+      copy[targetPos] = temp;
       return copy;
     });
     showToast(
@@ -3504,7 +3519,12 @@ export default function App() {
           const newId = `drop-batch-media-${Date.now()}-${idx}`;
           const rawDur = item.duration ?? defaultImageDuration;
           const dur = resolveMediaClipDuration(rawDur, defaultImageDuration);
-          const trackToUse = item.mediaType === 'audio' ? 1 : targetTrackIndex;
+          const trackToUse =
+            item.mediaType === 'audio'
+              ? isAudioTimelineTrackIndex(targetTrackIndex)
+                ? targetTrackIndex
+                : 1
+              : targetTrackIndex;
           const itemStart = Number(nextTrackCursor(trackToUse).toFixed(2));
           const isImageBatch =
             item.mediaKind === 'image' ||
@@ -3544,6 +3564,12 @@ export default function App() {
             mediaHeight: item.mediaHeight,
             nativeAspectRatio: item.nativeAspectRatio,
             waveformPeaks: (item as TimelineDragPayload & { waveformPeaks?: number[] }).waveformPeaks,
+            ...(item.proxyUrl ? { proxyUrl: item.proxyUrl } : {}),
+            ...(item.proxyStatus ? { proxyStatus: item.proxyStatus } : {}),
+            ...(item.proxyTier ? { proxyTier: item.proxyTier } : {}),
+            ...(item.proxyWidth ? { proxyWidth: item.proxyWidth } : {}),
+            ...(item.proxyHeight ? { proxyHeight: item.proxyHeight } : {}),
+            ...(item.proxyCacheKey ? { proxyCacheKey: item.proxyCacheKey } : {}),
           } as TimelineClip);
           advanceTrackCursor(trackToUse, dur);
         } else if (item.kind === 'audio_sfx') {
@@ -3553,13 +3579,16 @@ export default function App() {
             (sfxItem ? webAudioEngine.generateSfxWavBlobUrl(sfxItem.id) : undefined);
           const newId = `drop-batch-sfx-${Date.now()}-${idx}`;
           const dur = item.duration || 2.0;
-          const trackToUse = targetTrackIndex === 0 ? 1 : targetTrackIndex;
+          const trackToUse = isAudioTimelineTrackIndex(targetTrackIndex)
+            ? targetTrackIndex
+            : 1;
           const itemStart = Number(nextTrackCursor(trackToUse).toFixed(2));
           batchIds.push(newId);
           batchClips.push({
             id: newId,
-            name: `SFX_${item.name}.wav`,
-            filePath: `audio/SFX_${item.name}.wav`,
+            name: sfxItem?.isRealAudio ? `${item.name}.mp3` : `SFX_${item.name}`,
+            filePath: wavUrl || `media://audio/${item.name}`,
+            mediaKind: 'audio',
             trackIndex: trackToUse,
             startTime: itemStart,
             duration: dur,
@@ -3663,7 +3692,9 @@ export default function App() {
       const dur = resolveMediaClipDuration(rawDur, defaultImageDuration);
       const trackToUse =
         payload.mediaType === 'audio'
-          ? 1
+          ? isAudioTimelineTrackIndex(targetTrackIndex)
+            ? targetTrackIndex
+            : 1
           : targetTrackIndex === 0 || targetTrackIndex === 3 || targetTrackIndex >= 4
           ? targetTrackIndex
           : 0;
@@ -3735,13 +3766,17 @@ export default function App() {
         (sfxItem ? webAudioEngine.generateSfxWavBlobUrl(sfxItem.id) : payload.mediaUrl);
       if (sfxItem) webAudioEngine.playSfx(sfxItem.id, 0.7);
       const newId = `drop-sfx-${Date.now()}`;
+      const audioTrackToUse = isAudioTimelineTrackIndex(targetTrackIndex)
+        ? targetTrackIndex
+        : 1;
       commitClips((prev) => [
         ...prev,
         {
           id: newId,
           name: sfxItem?.isRealAudio ? `${payload.name}.mp3` : `SFX_${payload.name}`,
           filePath: wavUrl || `media://audio/${payload.name}`,
-          trackIndex: targetTrackIndex === 0 ? 1 : targetTrackIndex,
+          mediaKind: 'audio',
+          trackIndex: audioTrackToUse,
           startTime: startSec,
           duration: payload.duration || 2.0,
           sourceIn: 0,
@@ -3806,18 +3841,25 @@ export default function App() {
 
     if (payload.kind === 'motif' && payload.motifConfig) {
       const newId = `drop-motif-${Date.now()}`;
-      commitClips((prev) => [
-        ...prev,
-        createDefaultClip({
-          id: newId,
-          name: payload.name || `Motif: ${payload.motifConfig!.title}`,
-          trackIndex: targetTrackIndex === 0 || targetTrackIndex === 1 ? 4 : targetTrackIndex,
-          startTime: startSec,
-          duration: payload.duration || 4.5,
-          colorHex: '#7C3AED',
-          motifConfig: payload.motifConfig,
-        }),
-      ]);
+      const motifClip = createDefaultClip({
+        id: newId,
+        name: payload.name || `Motif: ${payload.motifConfig!.title}`,
+        trackIndex:
+          targetTrackIndex >= 3 && STACKED_VIDEO_TRACK_CANDIDATES.includes(targetTrackIndex)
+            ? targetTrackIndex
+            : allocateNonOverlappingOverlayTrackIndex(
+                clipsRef.current,
+                startSec,
+                payload.duration || 4.5,
+                4
+              ),
+        startTime: startSec,
+        duration: payload.duration || 4.5,
+        colorHex: '#7C3AED',
+        motifConfig: payload.motifConfig,
+      });
+      ensureTracksForClips([motifClip]);
+      commitClips((prev) => [...prev, motifClip]);
       setSelectedClipId(newId);
       setSelectedClipIds([newId]);
       return;
@@ -3948,31 +3990,36 @@ export default function App() {
         videoClips[0];
       const chosenClipId = clipAtDrop?.id;
 
-      commitClips((prev) => {
-        const next = prev.map((c) =>
+      if (targetTrackIndex >= 3 && !targetClipId) {
+        const fxOverlayClip: TimelineClip = {
+          id: `drop-fx-${Date.now()}`,
+          name: `FX: ${payload.name}`,
+          filePath: '',
+          trackIndex: targetTrackIndex,
+          startTime: startSec,
+          duration: payload.duration || 3.0,
+          sourceIn: 0,
+          speed: 1.0,
+          volume: 100,
+          flipH: false,
+          cropRatio: 1.0,
+          visualEffect: payload.visualEffect,
+          colorHex: '#7C3AED',
+        };
+        ensureTracksForClips([fxOverlayClip]);
+        commitClips((prev) => [...prev, fxOverlayClip]);
+        setSelectedClipId(fxOverlayClip.id);
+        setSelectedClipIds([fxOverlayClip.id]);
+        return;
+      }
+
+      commitClips((prev) =>
+        prev.map((c) =>
           (chosenClipId && c.id === chosenClipId) || (!chosenClipId && c.trackIndex === 0)
             ? { ...c, visualEffect: payload.visualEffect }
             : c
-        );
-        if (targetTrackIndex >= 3) {
-          next.push({
-            id: `drop-fx-${Date.now()}`,
-            name: `FX: ${payload.name}`,
-            filePath: '',
-            trackIndex: targetTrackIndex,
-            startTime: startSec,
-            duration: payload.duration || 3.0,
-            sourceIn: 0,
-            speed: 1.0,
-            volume: 100,
-            flipH: false,
-            cropRatio: 1.0,
-            visualEffect: payload.visualEffect,
-            colorHex: '#7C3AED',
-          });
-        }
-        return next;
-      });
+        )
+      );
       if (clipAtDrop) {
         setSelectedClipId(clipAtDrop.id);
         setSelectedClipIds([clipAtDrop.id]);
@@ -4006,7 +4053,7 @@ export default function App() {
           ? [chosenClipId]
           : updated.filter((c) => c.trackIndex === 0).map((c) => c.id);
         if (payload.transitionType === 'none' || autoAttachTransitionSfx) {
-          return syncTransitionAutoSfxClips(updated, affectedIds, (trId) => {
+          const synced = syncTransitionAutoSfxClips(updated, affectedIds, (trId) => {
             if (!autoAttachTransitionSfx) return null;
             const spec = resolveTransitionAutoSfxSpec(trId);
             if (!spec) return null;
@@ -4021,6 +4068,8 @@ export default function App() {
               volume: spec.volume,
             };
           }).clips;
+          ensureTracksForClips(synced);
+          return synced;
         }
         return updated;
       });
@@ -4047,31 +4096,36 @@ export default function App() {
         videoClips[0];
       const chosenClipId = clipAtDrop?.id;
 
-      commitClips((prev) => {
-        const next = prev.map((c) =>
+      if (targetTrackIndex >= 3 && !targetClipId) {
+        const lutOverlayClip: TimelineClip = {
+          id: `drop-lut-${Date.now()}`,
+          name: `LUT: ${payload.name}`,
+          filePath: '',
+          trackIndex: targetTrackIndex,
+          startTime: startSec,
+          duration: payload.duration || 3.5,
+          sourceIn: 0,
+          speed: 1.0,
+          volume: 100,
+          flipH: false,
+          cropRatio: 1.0,
+          filterPreset: payload.filterPreset,
+          colorHex: '#0D9488',
+        };
+        ensureTracksForClips([lutOverlayClip]);
+        commitClips((prev) => [...prev, lutOverlayClip]);
+        setSelectedClipId(lutOverlayClip.id);
+        setSelectedClipIds([lutOverlayClip.id]);
+        return;
+      }
+
+      commitClips((prev) =>
+        prev.map((c) =>
           (chosenClipId && c.id === chosenClipId) || (!chosenClipId && c.trackIndex === 0)
             ? { ...c, filterPreset: payload.filterPreset }
             : c
-        );
-        if (targetTrackIndex >= 3) {
-          next.push({
-            id: `drop-lut-${Date.now()}`,
-            name: `LUT: ${payload.name}`,
-            filePath: '',
-            trackIndex: targetTrackIndex,
-            startTime: startSec,
-            duration: payload.duration || 3.5,
-            sourceIn: 0,
-            speed: 1.0,
-            volume: 100,
-            flipH: false,
-            cropRatio: 1.0,
-            filterPreset: payload.filterPreset,
-            colorHex: '#0D9488',
-          });
-        }
-        return next;
-      });
+        )
+      );
       if (clipAtDrop) {
         setSelectedClipId(clipAtDrop.id);
         setSelectedClipIds([clipAtDrop.id]);
@@ -4082,26 +4136,25 @@ export default function App() {
       return;
     }
 
-    if (payload.kind === 'adjust') {
+    if ((payload.kind as string) === 'adjust' || (payload.kind as string) === 'adjustment') {
       const newId = `drop-adj-${Date.now()}`;
-      const trackToUse = targetTrackIndex === 0 ? 3 : targetTrackIndex;
-      commitClips((prev) => [
-        ...prev,
-        {
-          id: newId,
-          name: `Adjustment: ${payload.name}`,
-          filePath: '',
-          trackIndex: trackToUse,
-          startTime: startSec,
-          duration: 5.0,
-          sourceIn: 0,
-          speed: 1.0,
-          volume: 100,
-          flipH: false,
-          cropRatio: 1.0,
-          colorHex: '#0E7490',
-        },
-      ]);
+      const trackToUse = targetTrackIndex >= 3 ? targetTrackIndex : 3;
+      const adjClip: TimelineClip = {
+        id: newId,
+        name: `Adjustment: ${payload.name}`,
+        filePath: '',
+        trackIndex: trackToUse,
+        startTime: startSec,
+        duration: 5.0,
+        sourceIn: 0,
+        speed: 1.0,
+        volume: 100,
+        flipH: false,
+        cropRatio: 1.0,
+        colorHex: '#0E7490',
+      };
+      ensureTracksForClips([adjClip]);
+      commitClips((prev) => [...prev, adjClip]);
       setSelectedClipId(newId);
       setSelectedClipIds([newId]);
     }
@@ -4987,6 +5040,9 @@ export default function App() {
         e.preventDefault();
         setToolMode((m) => (m === 'razor' ? 'select' : 'razor'));
       } else if (e.code === 'Escape') {
+        if (document.querySelector('[data-timeline-popover-open="true"]')) {
+          return;
+        }
         e.preventDefault();
         setSelectedClipId(null);
         setSelectedClipIds([]);
@@ -5545,9 +5601,12 @@ export default function App() {
     );
   };
 
-  const handleAutoFixTimelineQc = useCallback(() => {
+  const handleAutoFixTimelineQc = useCallback((overrideAspectRatio?: string) => {
+    const resolvedRatio =
+      overrideAspectRatio ||
+      resolveEffectiveClipAspectRatio(aspectRatio, activeVideoClip, clips);
     const res = autoFixTimelineQcIssues(clips, {
-      aspectRatio,
+      aspectRatio: resolvedRatio,
       trackMuted: effectiveTrackMuted,
       trackHidden,
     });
@@ -5565,7 +5624,7 @@ export default function App() {
         ? `Auto-fixed ${res.fixedCount} Timeline QC issue(s)!`
         : `⚡ Đã tự động sửa ${res.fixedCount} lỗi QC trên Timeline!`
     );
-  }, [clips, aspectRatio, effectiveTrackMuted, trackHidden, language]);
+  }, [clips, aspectRatio, activeVideoClip, effectiveTrackMuted, trackHidden, language]);
 
   const handleAttachAutoSfxToAllTransitions = useCallback(() => {
     const track0WithTransitions = clips.filter(
@@ -5594,6 +5653,7 @@ export default function App() {
         volume: spec.volume,
       };
     });
+    ensureTracksForClips(synced.clips);
     commitClips(() => synced.clips, 'timeline:auto-transition-sfx');
     showToast(
       language === 'en'
@@ -6705,37 +6765,41 @@ export default function App() {
     (preset: MotifPresetDef) => {
       const newId = `motif-${Date.now()}-${Math.floor(playheadSec * 100)}`;
       const dur = preset.defaultDurationSec || 4.5;
+      const targetTrack = allocateNonOverlappingOverlayTrackIndex(clipsRef.current, playheadSec, dur, 3);
+      const newClip: TimelineClip = {
+        id: newId,
+        name: `Đồ họa: ${preset.labelVi}`,
+        filePath: `motif://${preset.id}`,
+        trackIndex: targetTrack,
+        startTime: Number(playheadSec.toFixed(2)),
+        duration: dur,
+        sourceIn: 0,
+        speed: 1.0,
+        volume: 0,
+        flipH: false,
+        cropRatio: 1.0,
+        scale: 100,
+        posX: 0,
+        posY: 0,
+        opacity: 100,
+        colorHex: preset.defaultAccent,
+        motifConfig: {
+          presetId: preset.id,
+          title: preset.defaultTitle,
+          subtitle: preset.defaultSubtitle,
+          accentColor: preset.defaultAccent,
+          position: preset.defaultPosition,
+          ...(preset.defaultParamValue !== undefined
+            ? { paramValue: preset.defaultParamValue }
+            : {}),
+        },
+      };
+      ensureTracksForClips([newClip]);
       commitClips((prev) => {
-        const targetTrack = allocateNonOverlappingOverlayTrackIndex(prev, playheadSec, dur, 3);
-        const newClip: TimelineClip = {
-          id: newId,
-          name: `Đồ họa: ${preset.labelVi}`,
-          filePath: `motif://${preset.id}`,
-          trackIndex: targetTrack,
-          startTime: Number(playheadSec.toFixed(2)),
-          duration: dur,
-          sourceIn: 0,
-          speed: 1.0,
-          volume: 0,
-          flipH: false,
-          cropRatio: 1.0,
-          scale: 100,
-          posX: 0,
-          posY: 0,
-          opacity: 100,
-          colorHex: preset.defaultAccent,
-          motifConfig: {
-            presetId: preset.id,
-            title: preset.defaultTitle,
-            subtitle: preset.defaultSubtitle,
-            accentColor: preset.defaultAccent,
-            position: preset.defaultPosition,
-            ...(preset.defaultParamValue !== undefined
-              ? { paramValue: preset.defaultParamValue }
-              : {}),
-          },
-        };
-        return [...prev, newClip];
+        const finalTrack = allocateNonOverlappingOverlayTrackIndex(prev, playheadSec, dur, 3);
+        const placed = finalTrack === newClip.trackIndex ? newClip : { ...newClip, trackIndex: finalTrack };
+        ensureTracksForClips([placed]);
+        return [...prev, placed];
       }, `insert-motif:${preset.id}`);
       setSelectedClipId(newId);
       setSelectedClipIds([newId]);
@@ -8630,10 +8694,8 @@ export default function App() {
     const a2 = document.createElement('a');
     a2.href = metaUrl;
     a2.download = 'draft_meta_info.json';
-    window.setTimeout(() => {
-      a2.click();
-      window.setTimeout(() => URL.revokeObjectURL(metaUrl), 2500);
-    }, 260);
+    a2.click();
+    window.setTimeout(() => URL.revokeObjectURL(metaUrl), 2500);
 
     showToast(
       language === 'en'
@@ -9213,6 +9275,7 @@ export default function App() {
               id: `sub-import-${Date.now()}-${sIdx}-${cIdx}`,
             }))
           );
+          ensureTracksForClips(mergedClips);
           commitClips(mergedClips);
         }
         return;
@@ -9232,7 +9295,7 @@ export default function App() {
         dropStartTimeSec !== undefined
           ? dropStartTimeSec
           : clips
-              .filter((c) => c.trackIndex === 1)
+              .filter((c) => isAudioTimelineTrackIndex(c.trackIndex))
               .reduce((acc, c) => Math.max(acc, c.startTime + c.duration), playheadSec);
       const newIds: string[] = [];
       const newAudioClips: TimelineClip[] = matchedSfx.map((sfx, idx) => {
@@ -9242,10 +9305,10 @@ export default function App() {
         cursor += sfx.durationSec;
         return {
           id,
-          name: `SFX_${sfx.label}.wav`,
-          filePath: `audio/SFX_${sfx.label}.wav`,
+          name: sfx.isRealAudio ? `${sfx.label}.mp3` : `SFX_${sfx.label}`,
+          filePath: sfx.mediaUrl || `media://audio/${sfx.label}`,
           mediaKind: 'audio',
-          trackIndex: targetTrackIdx && targetTrackIdx !== 0 ? targetTrackIdx : 1,
+          trackIndex: targetTrackIdx !== undefined && isAudioTimelineTrackIndex(targetTrackIdx) ? targetTrackIdx : 1,
           startTime: start,
           duration: sfx.durationSec,
           sourceDuration: sfx.durationSec,
@@ -11307,7 +11370,11 @@ export default function App() {
                 );
               }
             } else if (tool === 'script_to_video') {
-              pendingSubCategoryFilterRef.current = 'bilingual';
+              if (topLeftCategory === 'captions') {
+                pendingSubCategoryFilterRef.current = null;
+              } else {
+                pendingSubCategoryFilterRef.current = 'bilingual';
+              }
               setTopLeftCategory('captions');
               setSubCategoryFilter('bilingual');
               setBilingualSubtitles(true);
@@ -12765,6 +12832,14 @@ export default function App() {
                             if (topLeftCategory === 'text' && item.id === 'srt') {
                               srtInputRef.current?.click();
                             } else if (topLeftCategory === 'adjust' && item.id === 'hsl') {
+                              if (!currentClip) {
+                                showToast(
+                                  language === 'en'
+                                    ? 'Select a video or image clip first to adjust HSL color.'
+                                    : 'Hãy chọn một clip video hoặc ảnh trên Timeline để chỉnh màu HSL!'
+                                );
+                                return;
+                              }
                               setInspectorMode('clip');
                               setInspectorTab('adjust');
                               setAdjustSubTab('hsl');
@@ -12846,7 +12921,7 @@ export default function App() {
                           (sidebarFolder === 'all' || sidebarFolder === 'timeline') && (
                             <button
                               type="button"
-                              onClick={() => handleDeleteMediaCardsAndClips(selectedResourceIds, true)}
+                              onClick={() => handleDeleteMediaCardsAndClips(selectedResourceIds, sidebarFolder === 'all')}
                               title="Xóa các tệp và clip đã chọn (Delete)"
                               className="px-1.5 py-0.5 text-[10px] font-semibold bg-[#EF4444]/20 hover:bg-[#EF4444] text-[#FCA5A5] hover:text-white border border-[#EF4444]/40 rounded cursor-pointer whitespace-nowrap"
                             >
@@ -13897,17 +13972,27 @@ export default function App() {
                           <div className="flex items-center justify-between">
                             <span className={`font-semibold ${themeMode === 'light' ? 'text-[#0F172A]' : 'text-white'}`}>
                               Âm thanh trên Timeline &amp; Đã trích xuất (
-                              {clips.filter((c) => c.trackIndex === 1).length})
+                              {clips.filter((c) => isAudioTimelineTrackIndex(c.trackIndex)).length})
                             </span>
                             <button
                               type="button"
                               onClick={() => {
                                 const firstVid = clips.find((c) => c.trackIndex === 0);
                                 if (!firstVid) return;
-                                commitClips((prev) => extractAudioFromVideoClip(prev, firstVid.id));
-                                showToast(
-                                  `Đã tách âm thanh từ "${firstVid.name}" xuống Track ♫!`
-                                );
+                                const beforeCount = clipsRef.current.length;
+                                const next = extractAudioFromVideoClip(clipsRef.current, firstVid.id);
+                                if (next.length > beforeCount) {
+                                  commitClips(() => next);
+                                  showToast(
+                                    `Đã tách âm thanh từ "${firstVid.name}" xuống Track ♫!`
+                                  );
+                                } else {
+                                  showToast(
+                                    language === 'en'
+                                      ? 'Could not extract audio from this clip (locked or no audio).'
+                                      : 'Không thể tách âm thanh (clip bị khóa hoặc không có âm thanh).'
+                                  );
+                                }
                               }}
                               className="text-[10px] text-[#00CAE0] hover:underline cursor-pointer"
                             >
@@ -13915,7 +14000,7 @@ export default function App() {
                             </button>
                           </div>
                           {clips
-                            .filter((c) => c.trackIndex === 1)
+                            .filter((c) => isAudioTimelineTrackIndex(c.trackIndex))
                             .map((aud) => (
                               <div
                                 key={aud.id}
@@ -15580,7 +15665,9 @@ export default function App() {
                     <div className="flex-1 overflow-y-auto p-3 space-y-2.5 text-xs">
                       <div className="flex items-center justify-between gap-2">
                         <span className="font-semibold text-white">
-                          {subCategoryFilter === 'gpu'
+                          {subCategoryFilter === 'featured'
+                            ? `⭐ Hiệu ứng Tinh túy (${FEATURED_VISUAL_EFFECT_IDS.length})`
+                            : subCategoryFilter === 'gpu'
                             ? 'Hiệu ứng GPU: Biến Dạng, Hội Họa & Ánh Sáng'
                             : subCategoryFilter === 'camera'
                             ? 'Hiệu ứng Máy Quay, Zoom & Chia Khung'
@@ -15818,10 +15905,13 @@ export default function App() {
                           type="button"
                           onClick={() => {
                             const chosen =
-                              currentClip?.transitionType && currentClip.transitionType !== 'none'
+                              selectedTransitionItem?.id && selectedTransitionItem.id !== 'none'
+                                ? selectedTransitionItem.id
+                                : currentClip?.transitionType && currentClip.transitionType !== 'none'
                                 ? currentClip.transitionType
                                 : 'cross_dissolve';
-                            const dur = currentClip?.transitionDuration || 0.6;
+                            const dur =
+                              selectedTransitionItem?.dur || currentClip?.transitionDuration || 0.6;
                             commitClips((prev) => {
                               const updated = prev.map((c) =>
                                 c.trackIndex === 0
@@ -15830,7 +15920,7 @@ export default function App() {
                               );
                               if (!autoAttachTransitionSfx) return updated;
                               const track0Ids = updated.filter((c) => c.trackIndex === 0).map((c) => c.id);
-                              return syncTransitionAutoSfxClips(updated, track0Ids, (trId) => {
+                              const synced = syncTransitionAutoSfxClips(updated, track0Ids, (trId) => {
                                 const spec = resolveTransitionAutoSfxSpec(trId);
                                 if (!spec) return null;
                                 const sfxMeta = HYDRATED_SFX_LIBRARY.find((s) => s.id === spec.presetId);
@@ -15844,6 +15934,8 @@ export default function App() {
                                   volume: spec.volume,
                                 };
                               }).clips;
+                              ensureTracksForClips(synced);
+                              return synced;
                             });
                             showToast(
                               `Đã áp dụng chuyển tiếp "${chosen}" (${dur}s) cho TẤT CẢ điểm cắt trên Timeline!`
@@ -17657,7 +17749,7 @@ export default function App() {
                             {timelineQcReport.autoFixableCount > 0 && (
                               <button
                                 type="button"
-                                onClick={handleAutoFixTimelineQc}
+                                onClick={() => handleAutoFixTimelineQc()}
                                 className="px-2 py-0.5 rounded bg-[#00CAE0] text-[#071013] font-bold text-[9.5px] cursor-pointer shrink-0"
                               >
                                 ⚡ Tự sửa ({timelineQcReport.autoFixableCount})
@@ -18316,10 +18408,15 @@ export default function App() {
                                 type="button"
                                 onClick={() => {
                                   const isOff = (currentClip.textStrokeWidth ?? 3) === 0;
-                                  updateSelectedClipProp('textStrokeWidth', isOff ? 3 : 0);
-                                  if (isOff && (!currentClip.textStrokeColor || currentClip.textStrokeColor === 'transparent')) {
-                                    updateSelectedClipProp('textStrokeColor', '#000000');
-                                  }
+                                  patchCurrentClip(
+                                    {
+                                      textStrokeWidth: isOff ? 3 : 0,
+                                      ...(isOff && (!currentClip.textStrokeColor || currentClip.textStrokeColor === 'transparent')
+                                        ? { textStrokeColor: '#000000' }
+                                        : {}),
+                                    },
+                                    `clip:${currentClip.id}:text-stroke-toggle`
+                                  );
                                 }}
                                 className={`px-1.5 py-0.5 rounded text-[9.5px] cursor-pointer ${
                                   (currentClip.textStrokeWidth ?? 3) === 0
@@ -18334,10 +18431,15 @@ export default function App() {
                                 aria-label="Màu viền chữ"
                                 value={/^#[0-9a-fA-F]{6}$/.test(currentClip.textStrokeColor || '') ? currentClip.textStrokeColor : '#000000'}
                                 onChange={(e) => {
-                                  updateSelectedClipProp('textStrokeColor', e.target.value.toUpperCase());
-                                  if ((currentClip.textStrokeWidth ?? 0) === 0) {
-                                    updateSelectedClipProp('textStrokeWidth', 3);
-                                  }
+                                  patchCurrentClip(
+                                    {
+                                      textStrokeColor: e.target.value.toUpperCase(),
+                                      ...((currentClip.textStrokeWidth ?? 0) === 0
+                                        ? { textStrokeWidth: 3 }
+                                        : {}),
+                                    },
+                                    `clip:${currentClip.id}:text-stroke-color`
+                                  );
                                 }}
                                 className="w-6 h-5 bg-transparent cursor-pointer"
                               />
@@ -18398,8 +18500,13 @@ export default function App() {
                                 aria-label="Màu đổ bóng chữ"
                                 value={/^#[0-9a-fA-F]{6}$/.test(currentClip.textShadowColor || '') ? currentClip.textShadowColor : '#000000'}
                                 onChange={(e) => {
-                                  updateSelectedClipProp('textShadow', true);
-                                  updateSelectedClipProp('textShadowColor', e.target.value.toUpperCase());
+                                  patchCurrentClip(
+                                    {
+                                      textShadow: true,
+                                      textShadowColor: e.target.value.toUpperCase(),
+                                    },
+                                    `clip:${currentClip.id}:text-shadow-color`
+                                  );
                                 }}
                                 className="w-6 h-5 bg-transparent cursor-pointer"
                                 title="Màu bóng (Shadow)"
@@ -18415,10 +18522,15 @@ export default function App() {
                               step={5}
                               value={currentClip.textBgOpacity ?? 85}
                               onChange={(e) => {
-                                updateSelectedClipProp('textBgOpacity', Number(e.target.value));
-                                if (!currentClip.textBgColor || currentClip.textBgColor === 'transparent') {
-                                  updateSelectedClipProp('textBgColor', '#0F172A');
-                                }
+                                patchCurrentClip(
+                                  {
+                                    textBgOpacity: Number(e.target.value),
+                                    ...(!currentClip.textBgColor || currentClip.textBgColor === 'transparent'
+                                      ? { textBgColor: '#0F172A' }
+                                      : {}),
+                                  },
+                                  `clip:${currentClip.id}:text-bg-opacity`
+                                );
                               }}
                               className="flex-1 min-w-0 accent-[#00CAE0] h-1"
                             />
@@ -20391,17 +20503,32 @@ export default function App() {
                           type="button"
                           onClick={() => {
                             const depth = currentClip.duckingDepthPercent ?? 72;
+                            const updatedCount = clipsRef.current.filter(
+                              (c) =>
+                                isAudioTimelineTrackIndex(c.trackIndex) &&
+                                c.trackIndex !== 7 &&
+                                !(c.metadata as Record<string, unknown> | undefined)?.autoTransitionSfxForClipId
+                            ).length;
+                            if (updatedCount === 0) {
+                              showToast(
+                                language === 'en'
+                                  ? 'No background music clips found on audio tracks.'
+                                  : 'Chưa có clip nhạc nền nào trên rãnh âm thanh để bật Auto Ducking.'
+                              );
+                              return;
+                            }
                             commitClips(
                               (prev) =>
                                 prev.map((c) =>
-                                  (c.trackIndex === 1 || c.trackIndex === 13 || c.trackIndex === 14) &&
+                                  isAudioTimelineTrackIndex(c.trackIndex) &&
+                                  c.trackIndex !== 7 &&
                                   !(c.metadata as Record<string, unknown> | undefined)?.autoTransitionSfxForClipId
                                     ? { ...c, audioDucking: true, duckingDepthPercent: depth }
                                     : c
                                 ),
                               'audio:batch-ducking'
                             );
-                            showToast(`🔉 Đã bật Auto Ducking (-${depth}%) cho toàn bộ rãnh nhạc nền khi có lời thoại/Voiceover!`);
+                            showToast(`🔉 Đã bật Auto Ducking (-${depth}%) cho ${updatedCount} clip nhạc nền!`);
                           }}
                           className="w-full py-1 px-2 rounded border border-[#00CAE0]/40 bg-[#00CAE0]/10 hover:bg-[#00CAE0]/20 text-[#00CAE0] text-[10px] font-semibold cursor-pointer text-center"
                         >
@@ -20589,7 +20716,7 @@ export default function App() {
                               <input
                                 type="range"
                                 aria-label="Bội số tốc độ"
-                                min={0.2}
+                                min={0.25}
                                 max={4.0}
                                 step={0.05}
                                 value={currentClip.speed}
@@ -20721,13 +20848,16 @@ export default function App() {
                                       customPoints: currentClip.speedRampPoints,
                                       reversed: nextRev,
                                     });
-                                    patchCurrentClip(
-                                      {
-                                        speedCurveReversed: nextRev,
-                                        duration: nextDur,
-                                      },
-                                      `clip:${currentClip.id}:speed-curve-reverse`
-                                    );
+                                    commitClips((prev) => {
+                                      const mapped = prev.map((c) =>
+                                        c.id === currentClip.id
+                                          ? { ...c, speedCurveReversed: nextRev, duration: nextDur }
+                                          : c
+                                      );
+                                      return currentClip.trackIndex === 0
+                                        ? packTrackClipsContiguously(mapped, 0)
+                                        : mapped;
+                                    }, `clip:${currentClip.id}:speed-curve-reverse`);
                                   }}
                                   className={`px-2 py-0.5 rounded border text-[10px] font-semibold cursor-pointer ${
                                     currentClip.speedCurveReversed
@@ -20774,16 +20904,23 @@ export default function App() {
                                         customPoints: seedPoints,
                                         reversed: currentClip.speedCurveReversed,
                                       });
-                                      patchCurrentClip(
-                                        {
-                                          speedCurve: 'custom',
-                                          speedCurvePreset: 'custom',
-                                          speedRampPoints: seedPoints,
-                                          speedCurveRange: undefined,
-                                          duration: nextDur,
-                                        },
-                                        `clip:${currentClip.id}:speed-curve-custom`
-                                      );
+                                      commitClips((prev) => {
+                                        const mapped = prev.map((c) =>
+                                          c.id === currentClip.id
+                                            ? {
+                                                ...c,
+                                                speedCurve: 'custom' as SpeedCurvePreset,
+                                                speedCurvePreset: 'custom' as SpeedCurvePreset,
+                                                speedRampPoints: seedPoints,
+                                                speedCurveRange: undefined,
+                                                duration: nextDur,
+                                              }
+                                            : c
+                                        );
+                                        return currentClip.trackIndex === 0
+                                          ? packTrackClipsContiguously(mapped, 0)
+                                          : mapped;
+                                      }, `clip:${currentClip.id}:speed-curve-custom`);
                                       return;
                                     }
                                     updateSelectedClipProp('speedCurve', preset.id);
@@ -20897,13 +21034,16 @@ export default function App() {
                                                   reversed: currentClip.speedCurveReversed,
                                                 }
                                               );
-                                              patchCurrentClip(
-                                                {
-                                                  speedRampPoints: nextPts,
-                                                  duration: nextDur,
-                                                },
-                                                `clip:${currentClip.id}:custom-ramp-pt:${pIdx}`
-                                              );
+                                              commitClips((prev) => {
+                                                const mapped = prev.map((c) =>
+                                                  c.id === currentClip.id
+                                                    ? { ...c, speedRampPoints: nextPts, duration: nextDur }
+                                                    : c
+                                                );
+                                                return currentClip.trackIndex === 0
+                                                  ? packTrackClipsContiguously(mapped, 0)
+                                                  : mapped;
+                                              }, `clip:${currentClip.id}:custom-ramp-pt:${pIdx}`);
                                             }}
                                             className="flex-1 min-w-0 accent-[#00CAE0] h-1"
                                           />
@@ -20933,6 +21073,7 @@ export default function App() {
                           onPatch={patchCurrentClip}
                         />
 
+                        {!(currentClip.mediaKind === 'audio' || currentClip.trackIndex === 1) && (
                         <div className="pt-2 border-t border-[#2B2B30] space-y-1.5">
                           <div className="flex items-center justify-between">
                             <span className="font-semibold text-white text-[11px]">
@@ -20994,6 +21135,7 @@ export default function App() {
                               : 'Ken Burns & Rung Máy Cầm Tay (1-Click)'
                           )}
                         </div>
+                        )}
                       </div>
                     )}
 
@@ -21778,6 +21920,16 @@ export default function App() {
                 setClips(nextClips);
                 ensureTracksForClips(nextClips);
               }}
+              onDragSessionCancel={() => {
+                const initialClips = dragSessionInitialClipsRef.current;
+                dragSessionInitialClipsRef.current = null;
+                if (initialClips) {
+                  clipsRef.current = initialClips;
+                  setClips(initialClips);
+                  ensureTracksForClips(initialClips);
+                }
+                setHistoryPast((h) => (h.length > 0 ? h.slice(0, -1) : h));
+              }}
               onDragSessionEnd={() => {
                 const initialClips = dragSessionInitialClipsRef.current;
                 dragSessionInitialClipsRef.current = null;
@@ -21990,13 +22142,29 @@ export default function App() {
                     : `Đã tắt phát ngược cho "${currentClip.name}"`
                 );
               }}
-              onQuickFlipSelected={() => {
-                if (!currentClip) return;
-                updateSelectedClipProp('flipH', !currentClip.flipH);
+              onQuickFlipSelected={(clipId) => {
+                const targetId = clipId || currentClip?.id;
+                if (!targetId) return;
+                commitClips(
+                  (prev) =>
+                    prev.map((c) =>
+                      c.id === targetId ? { ...c, flipH: !c.flipH } : c
+                    ),
+                  `clip:${targetId}:flipH`
+                );
               }}
-              onQuickRotateSelected={() => {
-                if (!currentClip) return;
-                updateSelectedClipProp('rotation', ((currentClip.rotation ?? 0) + 90) % 360);
+              onQuickRotateSelected={(clipId) => {
+                const targetId = clipId || currentClip?.id;
+                if (!targetId) return;
+                commitClips(
+                  (prev) =>
+                    prev.map((c) =>
+                      c.id === targetId
+                        ? { ...c, rotation: ((c.rotation ?? 0) + 90) % 360 }
+                        : c
+                    ),
+                  `clip:${targetId}:rotation`
+                );
               }}
               onToggleSnap={() => {
                 setSnapEnabled((s) => {
@@ -22062,8 +22230,8 @@ export default function App() {
                   target.mediaKind === 'video' ||
                   (target.trackIndex === 0 && !target.subtitleText && !target.stickerEmoji && target.mediaKind !== 'image');
 
-                if (isVideoClip && maxSource && target.sourceIn + target.duration * (target.speed || 1) + 0.05 >= maxSource) {
-                  // Video already reached source EOF: stretch speed cleanly (with smoothSlowMo) instead of freezing past EOF
+                if (isVideoClip && maxSource && target.sourceIn + nextDuration * (target.speed || 1) > maxSource + 0.05) {
+                  // Extending past source EOF: stretch speed cleanly (with smoothSlowMo) instead of freezing past EOF
                   const currentPlayedSpan = target.duration * (target.speed || 1);
                   const newSpeed = Math.max(0.25, Number((currentPlayedSpan / nextDuration).toFixed(2)));
                   commitClips((prev) =>
@@ -22091,8 +22259,9 @@ export default function App() {
               onSyncVideoAudio={(clipId) => {
                 const target = clips.find((c) => c.id === clipId);
                 if (!target) return;
+                let synced = false;
                 commitClips((prev) => {
-                  const audioTrackClips = prev.filter((c) => c.trackIndex === 1);
+                  const audioTrackClips = prev.filter((c) => isAudioTimelineTrackIndex(c.trackIndex));
                   const linked = audioTrackClips.find((c) => c.linkedClipId === target.id);
                   const overlapping =
                     linked ||
@@ -22103,10 +22272,18 @@ export default function App() {
                     );
                   const matchId = overlapping?.id;
                   if (!matchId) return prev;
+                  synced = true;
                   return prev.map((c) =>
                     c.id === matchId ? { ...c, startTime: target.startTime } : c
                   );
                 });
+                if (!synced) {
+                  showToast(
+                    language === 'en'
+                      ? 'No linked or overlapping audio clip found to align.'
+                      : 'Không tìm thấy clip âm thanh liên kết hoặc giao nhau để đồng bộ.'
+                  );
+                }
               }}
               onExportSelectedClip={(clipId) => {
                 setSelectedClipId(clipId);
@@ -22201,6 +22378,16 @@ export default function App() {
                 } else if (action === 'open_location') {
                   setTopLeftCategory('media');
                   setSidebarFolder('all');
+                  const targetClipObj = clipsRef.current.find((c) => c.id === targetId);
+                  if (targetClipObj?.mediaCardId) {
+                    setSelectedResourceIds([targetClipObj.mediaCardId]);
+                    window.requestAnimationFrame(() => {
+                      const el = document.querySelector(
+                        `[data-resource-id="${CSS.escape(targetClipObj.mediaCardId!)}"]`
+                      );
+                      el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                    });
+                  }
                 } else if (action === 'edit_effects') {
                   setTopLeftCategory('effects');
                 } else if (action === 'speed_ramp') {
@@ -22229,10 +22416,11 @@ export default function App() {
               }}
               isRecordingVoiceover={isRecordingVoiceover}
               onStartVoiceover={handleToggleVoiceoverRecording}
-              onAddMarker={() => {
+              onAddMarker={(timeSec) => {
+                const targetTime = timeSec !== undefined ? timeSec : playheadSec;
                 const newMarker: TimelineMarker = {
                   id: `mk-${Date.now()}`,
-                  timeSec: Number(playheadSec.toFixed(2)),
+                  timeSec: Number(targetTime.toFixed(2)),
                   label: `Dấu mốc ${markers.length + 1}`,
                   color: '#00CAE0',
                 };
@@ -22271,8 +22459,18 @@ export default function App() {
                   );
                   return;
                 }
-                commitClips((prev) => extractAudioFromVideoClip(prev, clipId));
-                showToast('Đã trích xuất âm thanh rời xuống Track Âm thanh (Ctrl+Shift+S)!');
+                const beforeCount = clipsRef.current.length;
+                const next = extractAudioFromVideoClip(clipsRef.current, clipId);
+                if (next.length > beforeCount) {
+                  commitClips(() => next);
+                  showToast('Đã trích xuất âm thanh rời xuống Track Âm thanh (Ctrl+Shift+S)!');
+                } else {
+                  showToast(
+                    language === 'en'
+                      ? 'Could not extract audio from this clip.'
+                      : 'Không thể tách âm thanh từ clip này (không có rãnh audio hoặc đã khóa).'
+                  );
+                }
               }}
               onCopyAttributes={(clipId) => {
                 const c = clips.find((item) => item.id === clipId);
@@ -22300,11 +22498,33 @@ export default function App() {
                 );
                 if (targetIds.size === 0) return;
                 commitClips((prev) =>
-                  prev.map((c) =>
-                    targetIds.has(c.id)
-                      ? { ...c, isCompoundClip: !c.isCompoundClip, colorHex: '#4F46E5' }
-                      : c
-                  )
+                  prev.map((c) => {
+                    if (!targetIds.has(c.id)) return c;
+                    const meta = (c.metadata as Record<string, unknown> | undefined) || {};
+                    if (c.isCompoundClip) {
+                      const prevColor =
+                        typeof meta.preCompoundColorHex === 'string'
+                          ? meta.preCompoundColorHex
+                          : c.trackIndex === 1
+                          ? '#164E63'
+                          : c.trackIndex === 2
+                          ? '#A45A49'
+                          : '#0D9488';
+                      const { preCompoundColorHex: _removed, ...restMeta } = meta;
+                      return {
+                        ...c,
+                        isCompoundClip: false,
+                        colorHex: prevColor,
+                        metadata: Object.keys(restMeta).length > 0 ? restMeta : undefined,
+                      };
+                    }
+                    return {
+                      ...c,
+                      isCompoundClip: true,
+                      colorHex: '#4F46E5',
+                      metadata: { ...meta, preCompoundColorHex: c.colorHex },
+                    };
+                  })
                 );
                 showToast(
                   `Đã đóng gói ${targetIds.size} clip thành Clip ghép (Compound Clip - Alt+G)!`

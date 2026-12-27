@@ -2535,15 +2535,6 @@ export default function App() {
     [trackMuted, soloTrackIdx, timelineTracks]
   );
   const sequenceDiagnostics = useMemo(() => computeSequenceDiagnostics(clips), [clips]);
-  const timelineQcReport = useMemo(
-    () =>
-      runTimelineQualityControl(clips, {
-        aspectRatio,
-        trackMuted: effectiveTrackMuted,
-        trackHidden,
-      }),
-    [clips, aspectRatio, effectiveTrackMuted, trackHidden]
-  );
   const [autoAttachTransitionSfx, setAutoAttachTransitionSfx] = useState<boolean>(false);
   const [coverDataUrl, setCoverDataUrl] = useState<string | null>(null);
 
@@ -5605,6 +5596,16 @@ export default function App() {
         : `Đã áp dụng ${mappedKfs.length} keyframe (${presetLabel})`
     );
   };
+
+  const timelineQcReport = useMemo(
+    () =>
+      runTimelineQualityControl(clips, {
+        aspectRatio: resolveEffectiveClipAspectRatio(aspectRatio, activeVideoClip, clips),
+        trackMuted: effectiveTrackMuted,
+        trackHidden,
+      }),
+    [clips, aspectRatio, activeVideoClip, effectiveTrackMuted, trackHidden]
+  );
 
   const handleAutoFixTimelineQc = useCallback((overrideAspectRatio?: string) => {
     const resolvedRatio =

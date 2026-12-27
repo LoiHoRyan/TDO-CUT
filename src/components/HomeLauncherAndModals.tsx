@@ -5379,12 +5379,12 @@ export const SystemSettingsModal: React.FC<SystemSettingsModalProps> = ({
             [
               {
                 id: 'project',
-                label: language === 'en' ? 'Project & Language' : 'Project & Edit',
+                label: language === 'en' ? 'Project & Language' : 'Dự án & Ngôn ngữ',
                 icon: HardDrive,
               },
               {
                 id: 'performance',
-                label: 'Performance & GPU',
+                label: language === 'en' ? 'Performance & GPU' : 'Hiệu năng & GPU',
                 icon: Cpu,
               },
               {
@@ -5394,7 +5394,7 @@ export const SystemSettingsModal: React.FC<SystemSettingsModalProps> = ({
               },
               {
                 id: 'env',
-                label: 'Environment Test',
+                label: language === 'en' ? 'Environment Test' : 'Kiểm tra môi trường',
                 icon: Activity,
               },
               {

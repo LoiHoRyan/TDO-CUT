@@ -326,7 +326,11 @@ public static class DesktopPersistenceBridge
             {
                 return (false, "Unable to start reg.exe.");
             }
-            proc.WaitForExit(5000);
+            if (!proc.WaitForExit(5000))
+            {
+                try { proc.Kill(entireProcessTree: true); } catch { /* ignore */ }
+                return (false, "reg.exe timed out after 5s.");
+            }
             if (proc.ExitCode != 0)
             {
                 var err = proc.StandardError.ReadToEnd();
@@ -399,9 +403,10 @@ public static class DesktopPersistenceBridge
             var proc = Process.Start(serverPsi);
 
             var localBaseUrl = $"http://127.0.0.1:{freePort}";
-            if (WaitForServerReady(localBaseUrl, TimeSpan.FromSeconds(25)))
+            var resolvedUrl = WaitForServerReady(localBaseUrl, TimeSpan.FromSeconds(25), paths.RuntimePortFile, proc);
+            if (!string.IsNullOrWhiteSpace(resolvedUrl))
             {
-                return new DesktopServerStartupResult(localBaseUrl, proc, true);
+                return new DesktopServerStartupResult(resolvedUrl, proc, true);
             }
             try
             {
@@ -552,15 +557,54 @@ public static class DesktopPersistenceBridge
         return port;
     }
 
-    private static bool WaitForServerReady(string baseUrl, TimeSpan timeout)
+    private static string? WaitForServerReady(
+        string baseUrl,
+        TimeSpan timeout,
+        string? runtimePortFile = null,
+        Process? serverProcess = null)
     {
         var deadline = DateTime.UtcNow + timeout;
         while (DateTime.UtcNow < deadline)
         {
-            if (IsHttpEndpointAlive(baseUrl)) return true;
+            if (IsHttpEndpointAlive(baseUrl)) return baseUrl;
+            if (!string.IsNullOrWhiteSpace(runtimePortFile) && serverProcess is not null)
+            {
+                var runtimeUrl = TryReadRuntimeUrlForPid(runtimePortFile, serverProcess.Id);
+                if (!string.IsNullOrWhiteSpace(runtimeUrl) &&
+                    !string.Equals(runtimeUrl, baseUrl, StringComparison.OrdinalIgnoreCase) &&
+                    IsHttpEndpointAlive(runtimeUrl))
+                {
+                    return runtimeUrl;
+                }
+            }
+            if (serverProcess is not null && serverProcess.HasExited)
+            {
+                return null;
+            }
             System.Threading.Thread.Sleep(200);
         }
-        return false;
+        return null;
+    }
+
+    private static string? TryReadRuntimeUrlForPid(string runtimePortFile, int expectedPid)
+    {
+        if (!File.Exists(runtimePortFile)) return null;
+        try
+        {
+            using var doc = JsonDocument.Parse(File.ReadAllText(runtimePortFile, Encoding.UTF8));
+            if (doc.RootElement.TryGetProperty("pid", out var pidProp) &&
+                pidProp.TryGetInt32(out var pid) &&
+                pid == expectedPid &&
+                doc.RootElement.TryGetProperty("url", out var urlProp))
+            {
+                return urlProp.GetString()?.Trim();
+            }
+        }
+        catch
+        {
+            // Ignore partial write
+        }
+        return null;
     }
 
     private static bool IsHttpEndpointAlive(string baseUrl)

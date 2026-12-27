@@ -190,7 +190,7 @@ export interface MobileWorkstationProps {
   onSetPreviewQuality: (q: PreviewQualityOption) => void;
   onToggleTheme: () => void;
   onExitToHome: () => void;
-  onOpenExport: (res?: '720p' | '1080p' | '2k' | '4k') => void;
+  onOpenExport: (res?: '480p' | '720p' | '1080p' | '2k' | '4k') => void;
   onAddMedia: (targetType?: 'video' | 'image' | 'audio' | 'all') => void;
   onAddOverlayMedia?: () => void;
   onDropResource: (
@@ -450,12 +450,12 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
   const [transitionVisibleLimit, setTransitionVisibleLimit] = useState<number>(64);
 
   // Resolution Menu Dropdown
-  const [exportRes, setExportRes] = useState<'720p' | '1080p' | '2k' | '4k'>(() =>
+  const [exportRes, setExportRes] = useState<'480p' | '720p' | '1080p' | '2k' | '4k'>(() =>
     isAuthenticated ? '1080p' : '720p'
   );
   useEffect(() => {
     if (!isAuthenticated) {
-      setExportRes('720p');
+      setExportRes((prev) => (prev === '480p' || prev === '720p' ? prev : '720p'));
     }
   }, [isAuthenticated]);
   const [isResolutionMenuOpen, setIsResolutionMenuOpen] = useState(false);
@@ -2533,13 +2533,14 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                   </div>
                   {(
                     [
+                      { id: '480p', label: '480P (SD)' },
                       { id: '720p', label: '720P (HD 720)' },
                       { id: '1080p', label: isEn ? '1080P (Full HD Recommended)' : '1080P (Full HD Khuyên dùng)' },
                       { id: '2k', label: '2K (QHD 1440)' },
                       { id: '4k', label: '4K (Ultra HD 2160)' },
                     ] as const
                   ).map((q) => {
-                    const locked = !isAuthenticated && q.id !== '720p';
+                    const locked = !isAuthenticated && q.id !== '720p' && q.id !== '480p';
                     return (
                     <button
                       key={q.id}
@@ -6684,7 +6685,9 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
           >
             <div className="w-9 h-1 rounded-full bg-current/20 mx-auto mb-2 shrink-0" />
             <div className="flex items-center justify-between pb-3 border-b border-inherit shrink-0">
-              <span className="font-bold text-sm">Chọn Tỷ lệ khung hình</span>
+              <span className="font-bold text-sm">
+                {isEn ? 'Select Aspect Ratio' : 'Chọn Tỷ lệ khung hình'}
+              </span>
               <button
                 type="button"
                 onClick={() => setActiveDrawer(null)}
@@ -6697,17 +6700,17 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
             <div className="grid grid-cols-4 gap-2 pt-3 flex-1 min-h-0 overflow-y-auto">
               {(
                 [
-                  { id: 'original', label: 'Gốc', sub: 'Tự động' },
+                  { id: 'original', label: isEn ? 'Orig' : 'Gốc', sub: isEn ? 'Auto' : 'Tự động' },
                   { id: '9:16', label: '9:16', sub: 'TikTok/Reels' },
                   { id: '16:9', label: '16:9', sub: 'YouTube' },
                   { id: '1:1', label: '1:1', sub: 'Instagram' },
-                  { id: '4:3', label: '4:3', sub: 'Cổ điển' },
-                  { id: '3:4', label: '3:4', sub: 'Chân dung' },
-                  { id: '21:9', label: '21:9', sub: 'Điện ảnh' },
+                  { id: '4:3', label: '4:3', sub: isEn ? 'Classic' : 'Cổ điển' },
+                  { id: '3:4', label: '3:4', sub: isEn ? 'Portrait' : 'Chân dung' },
+                  { id: '21:9', label: '21:9', sub: isEn ? 'Cinema' : 'Điện ảnh' },
                   { id: '2.35:1', label: '2.35:1', sub: 'Scope' },
-                  { id: '1.85:1', label: '1.85:1', sub: 'Phim rạp' },
+                  { id: '1.85:1', label: '1.85:1', sub: isEn ? 'Theatrical' : 'Phim rạp' },
                   { id: '2:1', label: '2:1', sub: 'Netflix' },
-                  { id: '5.8"', label: '5.8"', sub: 'Tràn viền' },
+                  { id: '5.8"', label: '5.8"', sub: isEn ? 'Full Screen' : 'Tràn viền' },
                 ] as const
               ).map((r) => (
                 <button
@@ -6756,7 +6759,9 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
           >
             <div className="w-9 h-1 rounded-full bg-current/20 mx-auto mb-2 shrink-0" />
             <div className="flex items-center justify-between pb-3 border-b border-inherit">
-              <span className="font-bold text-sm">Chỉnh Tốc độ Clip</span>
+              <span className="font-bold text-sm">
+                {isEn ? 'Clip Speed' : 'Chỉnh Tốc độ Clip'}
+              </span>
               <button
                 type="button"
                 onClick={() => setActiveDrawer(null)}
@@ -8175,7 +8180,9 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
             <div className="w-9 h-1 rounded-full bg-current/20 mx-auto mb-2 shrink-0" />
             <div className="flex items-center justify-between pb-3 border-b border-inherit shrink-0">
               <div className="flex items-center gap-2">
-                <span className="font-bold text-sm">Kho Bộ lọc màu (LUT)</span>
+                <span className="font-bold text-sm">
+                  {isEn ? 'Color Filters (LUT)' : 'Kho Bộ lọc màu (LUT)'}
+                </span>
                 {activeAdjustmentClip?.filterPreset && activeAdjustmentClip.filterPreset !== 'none' && (
                   <span className="px-2 py-0.5 rounded-full bg-[#00CAE0]/15 text-[#00CAE0] text-[10px] font-bold">
                     {FILTER_CATALOG.find((x) => x.id === activeAdjustmentClip.filterPreset)?.label || activeAdjustmentClip.filterPreset}
@@ -8301,7 +8308,9 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
           >
             <div className="w-9 h-1 rounded-full bg-current/20 mx-auto mb-2 shrink-0" />
             <div className="flex items-center justify-between pb-3 border-b border-inherit shrink-0">
-              <span className="font-bold text-sm">Điều chỉnh ánh sáng & Màu sắc</span>
+              <span className="font-bold text-sm">
+                {isEn ? 'Light & Color Adjustments' : 'Điều chỉnh ánh sáng & Màu sắc'}
+              </span>
               <div className="flex items-center gap-2">
                 <button
                   type="button"

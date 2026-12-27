@@ -886,6 +886,10 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
 
   useEffect(() => {
     return () => {
+      if (snapFlashTimerRef.current) {
+        window.clearTimeout(snapFlashTimerRef.current);
+        snapFlashTimerRef.current = null;
+      }
       disposeVfx3dInstancesForSurface('preview');
     };
   }, []);
@@ -2559,7 +2563,10 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
             ctx.save();
             ctx.globalCompositeOperation = 'overlay';
             ctx.globalAlpha = Math.min(0.22, totalSharpen / 260);
-            ctx.filter = 'contrast(145%) saturate(108%)';
+            ctx.filter =
+              combinedFilter && combinedFilter !== 'none'
+                ? `${combinedFilter} contrast(145%) saturate(108%)`
+                : 'contrast(145%) saturate(108%)';
             ctx.drawImage(crispSource, -drawW / 2, -drawH / 2, drawW, drawH);
             ctx.restore();
           }
@@ -2666,6 +2673,19 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
           ctx.rotate((totalRotDeg * Math.PI) / 180);
         }
         ctx.scale(scaleXFactor * flipX, scaleYFactor * flipY);
+        const beforeCLeft = Math.max(0, Math.min(85, activeVideoClip.cropLeft || 0));
+        const beforeCTop = Math.max(0, Math.min(85, activeVideoClip.cropTop || 0));
+        const beforeCRight = Math.max(0, Math.min(85, activeVideoClip.cropRight || 0));
+        const beforeCBottom = Math.max(0, Math.min(85, activeVideoClip.cropBottom || 0));
+        if (beforeCLeft > 0 || beforeCTop > 0 || beforeCRight > 0 || beforeCBottom > 0) {
+          const bCropX = -drawW / 2 + (beforeCLeft / 100) * drawW;
+          const bCropY = -drawH / 2 + (beforeCTop / 100) * drawH;
+          const bCropW = Math.max(16, drawW * (1 - (beforeCLeft + beforeCRight) / 100));
+          const bCropH = Math.max(16, drawH * (1 - (beforeCTop + beforeCBottom) / 100));
+          ctx.beginPath();
+          ctx.rect(bCropX, bCropY, bCropW, bCropH);
+          ctx.clip();
+        }
         ctx.drawImage(drawableMediaSource, -drawW / 2, -drawH / 2, drawW, drawH);
         ctx.restore();
       }
@@ -4766,7 +4786,7 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
           }`}
         >
           <span className={`text-[11px] font-medium truncate ${isLightMode ? 'text-[#334155]' : 'text-[#D4D4D8]'}`}>
-            Trình phát-Dòng thời gian 01
+            {language === 'en' ? 'Player · Timeline 01' : 'Trình phát · Dòng thời gian 01'}
           </span>
           <div className="flex items-center gap-2">
             {cropTargetClip && previewMode !== 'SOURCE' && (
@@ -6065,7 +6085,7 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
                   : 'text-[#CBD5E1] hover:bg-white/10'
               }`}
             >
-              {preset === 'free' ? 'Tự do' : preset}
+              {preset === 'free' ? (language === 'en' ? 'Free' : 'Tự do') : preset}
             </button>
           ))}
           <span className="w-px h-3.5 bg-white/20 mx-0.5" />
@@ -6082,18 +6102,18 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
                 cropAspectPreset: 'free',
               });
             }}
-            title="Đặt lại cắt khung"
+            title={language === 'en' ? 'Reset crop' : 'Đặt lại cắt khung'}
             className="flex items-center gap-1 px-2 py-0.5 rounded-full text-amber-300 hover:bg-amber-400/15 cursor-pointer"
           >
             <RotateCcw className="w-3 h-3" />
-            <span>Đặt lại</span>
+            <span>{language === 'en' ? 'Reset' : 'Đặt lại'}</span>
           </button>
           <button
             type="button"
             onClick={() => toggleCropMode(false)}
             className="px-2.5 py-0.5 rounded-full bg-[#00CAE0] hover:bg-[#00D8EE] text-[#071013] font-bold cursor-pointer"
           >
-            Xong
+            {language === 'en' ? 'Done' : 'Xong'}
           </button>
         </div>
       )}

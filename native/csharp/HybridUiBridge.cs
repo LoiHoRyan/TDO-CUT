@@ -536,7 +536,6 @@ public static class FfmpegBatchLauncher
             }
             var escapedPath = vidstabTransformPath
                 .Replace('\\', '/')
-                .Replace("\\", "\\\\")
                 .Replace(":", "\\:")
                 .Replace("'", "'\\''");
             return $"vidstabtransform=input='{escapedPath}':smoothing={smoothing}:zoom={zoomPct}:optzoom=1";

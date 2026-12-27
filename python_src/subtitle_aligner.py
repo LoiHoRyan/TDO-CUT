@@ -381,11 +381,12 @@ def correct_timecode_drift(
 
     if prevent_overlap and len(adjusted) > 1:
         resolved: List[SubtitleCue] = []
+        min_allowed_start = 0.0
         for i, cue in enumerate(adjusted):
-            start = cue.start
-            end = cue.end
+            start = max(cue.start, min_allowed_start)
+            end = max(start + min_duration, cue.end)
             if i + 1 < len(adjusted):
-                next_start = adjusted[i + 1].start
+                next_start = max(adjusted[i + 1].start, start + min_duration + min_gap)
                 max_end = next_start - min_gap
                 if end > max_end:
                     if max_end >= start + min_duration:
@@ -393,7 +394,8 @@ def correct_timecode_drift(
                     elif next_start > start:
                         end = min(end, max(start + 0.001, max_end))
                     else:
-                        end = max(start + 0.001, start)
+                        end = start + min_duration
+            min_allowed_start = end + min_gap
             resolved.append(replace(cue, start=round(start, 3), end=round(end, 3)))
         return resolved
 

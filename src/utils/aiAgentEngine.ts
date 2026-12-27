@@ -1236,9 +1236,16 @@ export function executeTimelineToolCall(
         if (c.trackIndex === args.trackIndex) ids.add(c.id);
       }
     }
+    const deletedTracks = new Set(clips.filter((c) => ids.has(c.id)).map((c) => c.trackIndex));
     const filtered = clips.filter((c) => !ids.has(c.id));
-    const trackToPack = typeof args.trackIndex === 'number' ? Number(args.trackIndex) : 0;
-    const packed = args.closeGaps !== false ? packTrackClipsContiguously(filtered, trackToPack as any) : filtered;
+    let packed = filtered;
+    if (args.closeGaps !== false) {
+      if (typeof args.trackIndex === 'number') {
+        packed = packTrackClipsContiguously(filtered, Number(args.trackIndex) as any);
+      } else if (deletedTracks.has(0)) {
+        packed = packTrackClipsContiguously(filtered, 0);
+      }
+    }
     return { clips: packed, tacks, log: `delete_clips (${ids.size} mục)` };
   }
 

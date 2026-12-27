@@ -12,11 +12,12 @@ import os
 import json
 import shutil
 import subprocess
+import time
 import uuid
 from pathlib import Path
 from typing import Optional, List
 
-from ffmpeg_engine import FFmpegRenderEngine
+from ffmpeg_engine import ASPECT_RATIO_SIZES, FFmpegRenderEngine
 
 from PyQt6.QtCore import Qt, QUrl, QTimer, QThread, pyqtSignal
 from PyQt6.QtGui import QAction, QFont, QIcon
@@ -120,13 +121,20 @@ class AsyncTaskWorker(QThread):
                 self.taskCompleted.emit(self.task_type, self.payload)
                 return
             rendered: List[str] = []
+            spoof_meta = bool(self.payload.get("spoof_iphone_meta", True))
+            inject_noise = bool(self.payload.get("inject_micro_noise", True))
             for v_idx in range(1, variants + 1):
+                if self.isInterruptionRequested():
+                    self.payload["cancelled"] = True
+                    break
                 out_mp4 = out_dir / f"TDO_CUT_Variant_{v_idx:02d}.mp4"
                 eng.render_timeline_to_mp4(
                     clips=clips,
                     output_mp4=out_mp4,
                     aspect_ratio=ratio,
                     gpu_encoder=gpu_codec,
+                    spoof_iphone_meta=spoof_meta,
+                    inject_micro_noise=inject_noise,
                     progress_callback=lambda p, msg, vi=v_idx: self.progressUpdated.emit(
                         int(((vi - 1) + p / 100.0) / variants * 100),
                         f"[Biến thể {vi}/{variants}] {msg}",
@@ -146,6 +154,8 @@ class AsyncTaskWorker(QThread):
                     stdout=subprocess.PIPE,
                     stderr=subprocess.PIPE,
                     text=True,
+                    encoding="utf-8",
+                    errors="replace",
                     check=False,
                     creationflags=win_flags,
                 )
@@ -167,8 +177,13 @@ class AsyncTaskWorker(QThread):
                     self.payload["segments"] = [
                         {"start": s.start, "end": s.end, "text": s.text.strip()} for s in segs
                     ]
-                except Exception:
+                except ImportError:
                     self.progressUpdated.emit(75, "[Faster-Whisper] Chưa cài faster-whisper — tạo mẫu phụ đề.")
+                except Exception as fw_exc:
+                    self.payload["error"] = str(fw_exc)
+                    self.progressUpdated.emit(100, f"[Faster-Whisper] Lỗi giải mã: {fw_exc}")
+                    self.taskCompleted.emit(self.task_type, self.payload)
+                    return
             self.progressUpdated.emit(100, "[Faster-Whisper] Hoàn tất nhận diện phụ đề.")
             self.taskCompleted.emit(self.task_type, self.payload)
             return
@@ -213,7 +228,8 @@ def export_to_capcut_draft(
     target_dir = draft_folder / project_name
     target_dir.mkdir(parents=True, exist_ok=True)
 
-    width, height = (1920, 1080) if aspect_ratio == "16:9" else (1080, 1920)
+    width, height = ASPECT_RATIO_SIZES.get(aspect_ratio, (1920, 1080) if aspect_ratio == "16:9" else (1080, 1920))
+    now_us = int(time.time() * 1_000_000)
     US = 1_000_000  # 1 giây = 1,000,000 microseconds trong CapCut
 
     materials_videos = []
@@ -323,8 +339,8 @@ def export_to_capcut_draft(
     draft_meta = {
         "draft_fold_path": str(target_dir),
         "draft_name": project_name,
-        "tm_draft_create": 1762120000000000,
-        "tm_draft_modified": 1762120000000000,
+        "tm_draft_create": now_us,
+        "tm_draft_modified": now_us,
     }
 
     (target_dir / "draft_content.json").write_text(
@@ -853,7 +869,10 @@ class TDOCutMainWindow(QMainWindow):
                     path,
                 ],
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 timeout=5,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
             dur = float(json.loads(out)["format"]["duration"])
             return round(max(0.4, dur), 2)

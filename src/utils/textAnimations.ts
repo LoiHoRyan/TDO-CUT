@@ -883,10 +883,13 @@ export function drawAnimatedText(
 
   if (clip.textUnderline && !isCurved) {
     placed.forEach((item, index) => {
+      const wordState = frame.words[index];
+      if (wordState.alpha < MIN_VISIBLE_ALPHA) return;
       ctx.save();
+      applyState(wordState, item.x + item.width / 2, item.y - middle);
       const charStates = frame.chars?.[index];
-      ctx.globalAlpha = baseAlpha * frame.words[index].alpha * (charStates ? Math.min(...charStates.map((s) => s.alpha)) : 1);
-      ctx.fillStyle = baseColor;
+      ctx.globalAlpha *= charStates ? Math.min(...charStates.map((s) => s.alpha)) : 1;
+      ctx.fillStyle = wordState.color || baseColor;
       ctx.fillRect(item.x, item.y + Math.max(2, fontSize * 0.12), item.width, Math.max(1.5, fontSize * 0.08));
       ctx.restore();
     });

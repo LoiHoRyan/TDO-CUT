@@ -645,7 +645,14 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
             return 'sent';
           }
           if (upstream.status === 404) saw404 = true;
-          if (upstream.status === 404 || upstream.status === 429 || upstream.status === 503) {
+          const isRetriableModelBadRequest =
+            upstream.status === 400 && /model|not found|not supported|invalid/i.test(errMsg);
+          if (
+            upstream.status === 404 ||
+            upstream.status === 429 ||
+            upstream.status === 503 ||
+            isRetriableModelBadRequest
+          ) {
             return 'continue';
           }
           sendJson(res, upstream.status, { ok: false, error: errMsg });

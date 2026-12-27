@@ -293,6 +293,43 @@ function resolveContainedDesktopExportPath(rawCustomPath: string, exportsDir: st
   return null;
 }
 
+async function resolveApprovedDesktopExportPath(
+  rawCustomPath: string,
+  desktopPaths: ReturnType<typeof resolveDesktopStoragePaths>
+): Promise<string | null> {
+  const contained = resolveContainedDesktopExportPath(rawCustomPath, desktopPaths.exportsDir);
+  if (contained && isAllowedDesktopPathWithinRoots(contained, desktopPaths.exportsDir)) {
+    return contained;
+  }
+  const trimmed = String(rawCustomPath || '').trim();
+  if (!trimmed || trimmed.includes('\0') || trimmed.startsWith('\\\\') || trimmed.startsWith('//')) {
+    return null;
+  }
+  const resolved = path.resolve(trimmed);
+  if (!path.isAbsolute(resolved)) return null;
+  const ext = path.extname(resolved).toLowerCase();
+  if (!ALLOWED_DESKTOP_EXPORT_EXTS.has(ext)) return null;
+  if (!desktopPaths.isDesktopPersistent) return null;
+  try {
+    const rawAllowlist = await fs.readFile(
+      path.join(desktopPaths.userDataDir, 'approved-export-paths.json'),
+      'utf8'
+    );
+    const list = JSON.parse(rawAllowlist);
+    if (!Array.isArray(list)) return null;
+    const matched = list.find((entry) => {
+      if (typeof entry !== 'string' || !entry.trim()) return false;
+      const candidate = path.resolve(entry.trim());
+      return process.platform === 'win32'
+        ? candidate.toLowerCase() === resolved.toLowerCase()
+        : candidate === resolved;
+    });
+    return typeof matched === 'string' ? path.resolve(matched.trim()) : null;
+  } catch {
+    return null;
+  }
+}
+
 const SAFE_TRANSCODE_INPUT_EXT_LITERALS = new Map<string, string>([
   ['mp4', '.mp4'],
   ['mov', '.mov'],
@@ -476,6 +513,21 @@ interface ExportJobState {
 
 const exportJobs = new Map<string, ExportJobState>();
 const EXPORT_IDLE_TIMEOUT_MS = 30 * 60 * 1000;
+const activeDesktopExportStreams = new Map<
+  string,
+  { fh: fs.FileHandle; targetPath: string; lastActivityAt: number }
+>();
+
+async function reapStaleDesktopExportStreams(): Promise<void> {
+  const cutoffMs = Date.now() - EXPORT_IDLE_TIMEOUT_MS;
+  for (const [sid, entry] of Array.from(activeDesktopExportStreams.entries())) {
+    if (entry.lastActivityAt < cutoffMs) {
+      activeDesktopExportStreams.delete(sid);
+      await entry.fh.close().catch(() => {});
+      await fs.unlink(entry.targetPath).catch(() => {});
+    }
+  }
+}
 
 function parseFfmpegTimeSec(stderrChunk: string): number | null {
   const matches = Array.from(stderrChunk.matchAll(/time=\s*(\d+):(\d+):(\d+(?:\.\d+)?)/g));
@@ -694,6 +746,7 @@ async function startServer() {
         exportJobs.delete(id);
       }
     }
+    reapStaleDesktopExportStreams().catch(() => {});
   }, 5 * 60 * 1000);
 
   // ========================================================================
@@ -898,13 +951,20 @@ async function startServer() {
 
   app.get('/api/app-info', async (req: express.Request, res: express.Response) => {
     const hasLocalDatabase = Boolean((process.env.DATABASE_URL || process.env.POSTGRES_URL || '').trim());
-    if (desktopPaths.isDesktopPersistent && pendingDesktopAuthToken) {
-      const sessionExists = await fs
-        .stat(path.join(desktopPaths.userDataDir, 'auth-session.json'))
-        .then(() => true)
-        .catch(() => false);
-      if (!sessionExists) {
-        pendingDesktopAuthToken = null;
+    if (desktopPaths.isDesktopPersistent) {
+      try {
+        const raw = await fs.readFile(
+          path.join(desktopPaths.userDataDir, 'auth-session.json'),
+          'utf8'
+        );
+        const parsed = JSON.parse(raw);
+        if (typeof parsed?.token === 'string' && parsed.token.trim()) {
+          pendingDesktopAuthToken = parsed.token.trim();
+        }
+      } catch (err: any) {
+        if (err?.code === 'ENOENT') {
+          pendingDesktopAuthToken = null;
+        }
       }
     }
     res.json({
@@ -1967,7 +2027,7 @@ async function startServer() {
               filterParts.push(
                 `[${inIdx}:a]aresample=48000:async=1:first_pts=0,asetpts=PTS-STARTPTS,volume=${vol.toFixed(
                   2
-                )}${eqSegment},adelay=${delayMs}|${delayMs},aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo${lbl}`
+                )}${eqSegment},adelay=${delayMs}:all=1,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo${lbl}`
               );
               mixInputs.push(lbl);
             });
@@ -2440,7 +2500,10 @@ async function startServer() {
           const readStream = createReadStream(outPath);
           readStream.on('error', reject);
           res.on('finish', resolve);
-          res.on('close', resolve);
+          res.on('close', () => {
+            readStream.destroy();
+            resolve();
+          });
           readStream.pipe(res);
         });
         await cleanupFiles(allTempFiles);
@@ -2478,11 +2541,6 @@ async function allocateUniqueDesktopPath(dir: string, fileName: string): Promise
   }
   return path.join(dir, `${parsed.name}_${Date.now()}${parsed.ext}`);
 }
-
-  const activeDesktopExportStreams = new Map<
-    string,
-    { fh: fs.FileHandle; targetPath: string; lastActivityAt: number }
-  >();
 
   const SAFE_PROXY_TIER_LITERALS = new Map<string, ProxyTargetTier>([
     ['540p', '540p'],
@@ -2626,7 +2684,6 @@ async function allocateUniqueDesktopPath(dir: string, fileName: string): Promise
             resolve({ codecName: '', pixFmt: '', width: 0, height: 0, hasAudio: false });
           }
         });
-        p.on('error', () => resolve({ codecName: '', pixFmt: '', width: 0, height: 0, hasAudio: false }));
       });
 
       if (probeJson.width <= 0 || probeJson.height <= 0) {
@@ -2737,7 +2794,10 @@ async function allocateUniqueDesktopPath(dir: string, fileName: string): Promise
         const rs = createReadStream(cachedOutPath);
         rs.on('error', reject);
         res.on('finish', resolve);
-        res.on('close', resolve);
+        res.on('close', () => {
+          rs.destroy();
+          resolve();
+        });
         rs.pipe(res);
       });
     } catch (err) {
@@ -2947,17 +3007,6 @@ async function allocateUniqueDesktopPath(dir: string, fileName: string): Promise
     }
   });
 
-  const reapStaleDesktopExportStreams = async () => {
-    const cutoffMs = Date.now() - EXPORT_IDLE_TIMEOUT_MS;
-    for (const [sid, entry] of Array.from(activeDesktopExportStreams.entries())) {
-      if (entry.lastActivityAt < cutoffMs) {
-        activeDesktopExportStreams.delete(sid);
-        await entry.fh.close().catch(() => {});
-        await fs.unlink(entry.targetPath).catch(() => {});
-      }
-    }
-  };
-
   // Native Desktop streaming file export (random-access writes directly to %UserProfile%\Videos\TDOCUT\Exports or user-picked path)
   app.post('/api/desktop/export-stream/open', async (req: express.Request, res: express.Response) => {
     try {
@@ -2968,20 +3017,14 @@ async function allocateUniqueDesktopPath(dir: string, fileName: string): Promise
       const customPathRaw = typeof req.body?.customPath === 'string' ? req.body.customPath.trim() : '';
       let targetPath = '';
       if (customPathRaw) {
-        const contained = resolveContainedDesktopExportPath(customPathRaw, desktopPaths.exportsDir);
-        if (!contained || !isAllowedDesktopPathWithinRoots(contained, desktopPaths.exportsDir)) {
+        const approved = await resolveApprovedDesktopExportPath(customPathRaw, desktopPaths);
+        if (!approved) {
           res.status(400).json({ ok: false, error: 'Unsupported or unsafe export file path.' });
           return;
         }
-        targetPath = contained;
+        targetPath = approved;
       } else {
         targetPath = await allocateUniqueDesktopPath(desktopPaths.exportsDir, suggestedName);
-      }
-      const allowedExportsPrefix = `${path.resolve(desktopPaths.exportsDir)}${path.sep}`;
-      const allowedHomePrefix = `${path.resolve(os.homedir())}${path.sep}`;
-      if (!targetPath.startsWith(allowedExportsPrefix) && !targetPath.startsWith(allowedHomePrefix)) {
-        res.status(400).json({ ok: false, error: 'Unsupported or unsafe export file path.' });
-        return;
       }
       await fs.mkdir(path.dirname(targetPath), { recursive: true });
       const fh = await fs.open(targetPath, 'w+');
@@ -3077,20 +3120,14 @@ async function allocateUniqueDesktopPath(dir: string, fileName: string): Promise
     try {
       let targetPath = '';
       if (customPathRaw) {
-        const contained = resolveContainedDesktopExportPath(customPathRaw, desktopPaths.exportsDir);
-        if (!contained || !isAllowedDesktopPathWithinRoots(contained, desktopPaths.exportsDir)) {
+        const approved = await resolveApprovedDesktopExportPath(customPathRaw, desktopPaths);
+        if (!approved) {
           res.status(400).json({ ok: false, error: 'Unsupported or unsafe export file path.' });
           return;
         }
-        targetPath = contained;
+        targetPath = approved;
       } else {
         targetPath = await allocateUniqueDesktopPath(desktopPaths.exportsDir, fileName);
-      }
-      const allowedExportsPrefix = `${path.resolve(desktopPaths.exportsDir)}${path.sep}`;
-      const allowedHomePrefix = `${path.resolve(os.homedir())}${path.sep}`;
-      if (!targetPath.startsWith(allowedExportsPrefix) && !targetPath.startsWith(allowedHomePrefix)) {
-        res.status(400).json({ ok: false, error: 'Unsupported or unsafe export file path.' });
-        return;
       }
       await fs.mkdir(path.dirname(targetPath), { recursive: true });
 

@@ -5474,7 +5474,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
               setShowEditPilotPopover(true);
               setContextMenu(null);
             }}
-            className="w-full px-3 py-1.5 text-left hover:bg-[#2B2F3E] flex items-center justify-between font-medium text-[#00CAE0] cursor-pointer"
+            className={`w-full px-3 py-1.5 text-left ${isLight ? 'hover:bg-[#F1F5F9]' : 'hover:bg-[#2B2F3E]'} flex items-center justify-between font-medium text-[#00CAE0] cursor-pointer`}
           >
             <span>{language === 'en' ? 'Functions' : 'Chức năng'}</span>
           </button>
@@ -5548,7 +5548,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
               onPasteAttributes?.(contextMenu.clip.id);
               setContextMenu(null);
             }}
-            className="w-full px-3 py-1.5 text-left hover:bg-[#2B2F3E] disabled:opacity-40 flex items-center justify-between cursor-pointer"
+            className={`w-full px-3 py-1.5 text-left ${isLight ? 'hover:bg-[#F1F5F9]' : 'hover:bg-[#2B2F3E]'} disabled:opacity-40 flex items-center justify-between cursor-pointer`}
           >
             <span>{language === 'en' ? 'Paste Attributes' : 'Dán thuộc tính'}</span>
             <span className={`text-[10px] font-mono px-1.5 py-0.5 rounded ${isLight ? 'bg-[#F1F5F9] text-[#475569]' : 'bg-[#2A2D3A] text-[#A1A1AA]'}`}>

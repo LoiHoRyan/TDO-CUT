@@ -71,7 +71,8 @@ function applyMaskToOffscreen(
   srcH: number,
   confidence: Float32Array,
   maskW: number,
-  maskH: number
+  maskH: number,
+  targetCanvas?: HTMLCanvasElement
 ): HTMLCanvasElement | null {
   if (typeof document === 'undefined' || srcW <= 0 || srcH <= 0) return null;
   if (!tempMaskCanvas) tempMaskCanvas = document.createElement('canvas');
@@ -100,10 +101,10 @@ function applyMaskToOffscreen(
   }
   mCtx.putImageData(imgData, 0, 0);
 
-  if (!tempSegCanvas) tempSegCanvas = document.createElement('canvas');
-  tempSegCanvas.width = srcW;
-  tempSegCanvas.height = srcH;
-  const sCtx = tempSegCanvas.getContext('2d');
+  const outCanvas = targetCanvas ?? (tempSegCanvas || (tempSegCanvas = document.createElement('canvas')));
+  outCanvas.width = srcW;
+  outCanvas.height = srcH;
+  const sCtx = outCanvas.getContext('2d');
   if (!sCtx) return null;
 
   sCtx.clearRect(0, 0, srcW, srcH);
@@ -117,7 +118,7 @@ function applyMaskToOffscreen(
   sCtx.filter = 'none';
   sCtx.globalCompositeOperation = 'source-over';
 
-  return tempSegCanvas;
+  return outCanvas;
 }
 
 /**
@@ -207,7 +208,8 @@ export function getCutoutFrameSync(
 export async function getCutoutFrameAsync(
   source: CanvasImageSource,
   srcW: number,
-  srcH: number
+  srcH: number,
+  targetCanvas?: HTMLCanvasElement
 ): Promise<HTMLCanvasElement | null> {
   if (!(Number.isFinite(srcW) && srcW > 0 && Number.isFinite(srcH) && srcH > 0)) return null;
   const segmenter = await getSegmenter();
@@ -224,7 +226,15 @@ export async function getCutoutFrameAsync(
     mask = res?.confidenceMasks?.[0];
     if (!mask) return null;
     const floatData = mask.getAsFloat32Array();
-    return applyMaskToOffscreen(source, srcW, srcH, floatData, mask.width, mask.height);
+    return applyMaskToOffscreen(
+      source,
+      srcW,
+      srcH,
+      floatData,
+      mask.width,
+      mask.height,
+      targetCanvas
+    );
   } catch {
     return null;
   } finally {

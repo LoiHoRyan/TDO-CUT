@@ -61,7 +61,7 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
         ? requestedWs
         : accountWsId;
       if (workspaceId && (isAdmin || workspaceId === accountWsId)) {
-        void upsertWorkspaceUserInDb({
+        await upsertWorkspaceUserInDb({
           id: workspaceId,
           displayName: authSession.user.name,
           email: authSession.user.email,

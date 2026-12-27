@@ -1600,7 +1600,24 @@ export const AuthScreenModal: React.FC<AuthScreenModalProps> = ({
               </p>
 
               <div>
-                <label className={labelClass}>{isEn ? 'Registered Email' : 'Email đã đăng ký'}</label>
+                <div className="flex items-center justify-between mb-1">
+                  <label className={`${labelClass} mb-0`}>{isEn ? 'Registered Email' : 'Email đã đăng ký'}</label>
+                  {forgotOtpSent && (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => {
+                        setForgotOtpSent(false);
+                        setOtpCode('');
+                        setErrorMsg(null);
+                        setSuccessMsg(null);
+                      }}
+                      className="text-[11px] font-semibold text-[#00CAE0] hover:underline cursor-pointer disabled:opacity-50"
+                    >
+                      {isEn ? 'Change email' : 'Đổi email'}
+                    </button>
+                  )}
+                </div>
                 <input
                   type="email"
                   required

@@ -1105,7 +1105,8 @@ export function trimClipLeftToPlayhead(
       ...(shiftedKeyframes ? { keyframes: shiftedKeyframes } : {}),
     };
   });
-  return autoSnap ? packTrackClipsContiguously(updated, 0) : updated;
+  const trimmedTrack0 = updated.some((c, idx) => c !== clips[idx] && c.trackIndex === 0);
+  return autoSnap && trimmedTrack0 ? packTrackClipsContiguously(updated, 0) : updated;
 }
 
 export const trimClipStartToPlayhead = trimClipLeftToPlayhead;
@@ -1151,6 +1152,17 @@ export function trimClipRightToPlayhead(
         ? sampleSourceTimeWithSpeedCurve(clip, nextDur).targetMediaTime
         : clip.sourceIn + Math.max(0, clip.duration - nextDur) * clip.speed
       : clip.sourceIn;
+    const clampedKeyframes = clip.keyframes
+      ? clip.keyframes
+          .map((kf) => ({
+            ...kf,
+            timeOffset: kf.timeOffset ?? kf.offsetSec ?? 0,
+          }))
+          .filter((kf) => kf.timeOffset <= nextDur + 0.001)
+      : undefined;
+    const clampedBeatMarkers = clip.beatMarkers
+      ? clip.beatMarkers.filter((bm) => bm <= nextDur + 0.001)
+      : undefined;
     return {
       ...clip,
       duration: nextDur,
@@ -1162,9 +1174,12 @@ export function trimClipRightToPlayhead(
               : ([curveFrom, curveFrom + (curveTo - curveFrom) * fracKept] as [number, number]),
           }
         : {}),
+      ...(clampedKeyframes ? { keyframes: clampedKeyframes } : {}),
+      ...(clampedBeatMarkers ? { beatMarkers: clampedBeatMarkers } : {}),
     };
   });
-  return autoSnap ? packTrackClipsContiguously(updated, 0) : updated;
+  const trimmedTrack0 = updated.some((c, idx) => c !== clips[idx] && c.trackIndex === 0);
+  return autoSnap && trimmedTrack0 ? packTrackClipsContiguously(updated, 0) : updated;
 }
 
 export const trimClipEndToPlayhead = trimClipRightToPlayhead;
@@ -2361,24 +2376,25 @@ export function isImageMediaClip(clip?: TimelineClip | null): boolean {
   return IMAGE_EXT_REGEX.test(clip.name || '') || IMAGE_EXT_REGEX.test(clip.filePath || '');
 }
 
-/** True when the clip is an audio clip (audio tracks, dub / TTS clips or .wav / .mp3 sources). */
+const AUDIO_EXT_REGEX = /\.(wav|mp3|m4a|aac|ogg|opus|flac)$/i;
+
+/** True when the clip is an audio clip (audio tracks, dub / TTS clips or audio file sources). */
 export function isAudioTimelineClip(clip: TimelineClip, trackKinds?: TimelineTrackKindMap): boolean {
   const kind = trackKinds?.[clip.trackIndex];
+  const lowerPath = (clip.filePath || '').toLowerCase();
   if (kind) {
     if (kind === 'audio') return true;
     return Boolean(
       clip.mediaKind === 'audio' ||
         clip.name?.startsWith('TTS:') ||
-        clip.filePath?.toLowerCase().endsWith('.wav') ||
-        clip.filePath?.toLowerCase().endsWith('.mp3')
+        AUDIO_EXT_REGEX.test(lowerPath)
     );
   }
   return Boolean(
     STACKED_AUDIO_TRACK_SET.has(clip.trackIndex) ||
       clip.mediaKind === 'audio' ||
       clip.name?.startsWith('TTS:') ||
-      clip.filePath?.toLowerCase().endsWith('.wav') ||
-      clip.filePath?.toLowerCase().endsWith('.mp3')
+      AUDIO_EXT_REGEX.test(lowerPath)
   );
 }
 

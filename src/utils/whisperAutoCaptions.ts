@@ -1,8 +1,10 @@
 import {
   TimelineClip,
   createDefaultClip,
+  isImageMediaClip,
   parseSrtToTextClips,
 } from './timelineEngine';
+import { toSafeMediaUrl } from './videoCompat';
 import {
   AI_PROVIDER_CATALOG,
   GEMINI_MODEL_CASCADE,
@@ -249,6 +251,10 @@ export async function extractTimelineAudio16kHzMono(
     (c) =>
       !c.disabled &&
       !c.muted &&
+      !c.isFrozenFrame &&
+      !c.motifConfig &&
+      !c.vfx3dConfig &&
+      !isImageMediaClip(c) &&
       (c.volume ?? 100) > 0 &&
       Boolean(c.mediaUrl) &&
       (c.trackIndex === 0 || c.trackIndex === 1 || c.trackIndex === 3 || c.trackIndex >= 4) &&
@@ -290,15 +296,23 @@ export async function extractTimelineAudio16kHzMono(
 
     let decoded = decodedCache.get(clip.mediaUrl);
     if (decoded === undefined) {
-      try {
-        const resp = await fetch(clip.mediaUrl, signal ? { signal } : undefined);
-        const ab = await resp.arrayBuffer();
-        decoded = await offlineCtx.decodeAudioData(ab);
-      } catch (err) {
-        if (signal?.aborted) {
-          throw new Error('CANCELLED_BY_USER');
-        }
+      const safeMediaUrl = toSafeMediaUrl(clip.mediaUrl);
+      if (!safeMediaUrl) {
         decoded = null;
+      } else {
+        try {
+          const resp = await fetch(safeMediaUrl, signal ? { signal } : undefined);
+          if (!resp.ok) {
+            throw new Error(`HTTP ${resp.status}`);
+          }
+          const ab = await resp.arrayBuffer();
+          decoded = await offlineCtx.decodeAudioData(ab);
+        } catch {
+          if (signal?.aborted) {
+            throw new Error('CANCELLED_BY_USER');
+          }
+          decoded = null;
+        }
       }
       decodedCache.set(clip.mediaUrl, decoded);
     }

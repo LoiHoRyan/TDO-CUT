@@ -232,8 +232,11 @@ class FFmpegRenderEngine:
                     stdout=subprocess.PIPE,
                     stderr=subprocess.PIPE,
                     text=True,
+                    encoding="utf-8",
+                    errors="replace",
                     timeout=5,
                     check=False,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                 )
                 combined = (res.stdout or "") + (res.stderr or "")
                 if "-fps_mode" in combined and res.returncode == 0:
@@ -312,8 +315,11 @@ class FFmpegRenderEngine:
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 timeout=6,
                 check=False,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
             return "audio" in (res.stdout or "")
         except Exception:
@@ -571,7 +577,13 @@ class FFmpegRenderEngine:
                         "192k",
                         str(gap_out),
                     ]
-                    subprocess.run(gap_cmd, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                    subprocess.run(
+                        gap_cmd,
+                        check=True,
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.PIPE,
+                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                    )
                     segment_files.append(gap_out)
                     timeline_cursor += gap_sec
                 timeline_cursor = max(timeline_cursor, float(clip.start_time) + float(clip.duration))
@@ -677,7 +689,13 @@ class FFmpegRenderEngine:
                         str(seg_out),
                     ]
                 )
-                subprocess.run(cmd, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                subprocess.run(
+                    cmd,
+                    check=True,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                )
                 segment_files.append(seg_out)
 
             # 2. Concatenate Track 0 video segments
@@ -708,6 +726,7 @@ class FFmpegRenderEngine:
                 check=True,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
 
             # 3. Prepare optional SRT subtitle file & external Track 1 audio inputs

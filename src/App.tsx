@@ -1371,6 +1371,14 @@ export default function App() {
   const ttsPreviewAudioRef = useRef<HTMLAudioElement | null>(null);
   const ttsPreviewBlobUrlRef = useRef<string | null>(null);
   const ttsSpeakSeqRef = useRef<number>(0);
+  const activeInspectorDragCleanupRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    return () => {
+      activeInspectorDragCleanupRef.current?.();
+      activeInspectorDragCleanupRef.current = null;
+    };
+  }, []);
 
   useEffect(() => {
     try {
@@ -1384,9 +1392,15 @@ export default function App() {
   }, [themeMode]);
 
   useEffect(() => {
+    let lastAppliedToken = '';
     const applyIncomingDesktopToken = (token: string) => {
       const clean = token.trim();
       if (!clean) return;
+      if (lastAppliedToken === clean) {
+        setAuthModalView(null);
+        return;
+      }
+      lastAppliedToken = clean;
       setStoredAuthBearerToken(clean);
       setAuthModalView(null);
       resetPostgresAvailability();
@@ -1425,6 +1439,7 @@ export default function App() {
     wv?.addEventListener?.('message', onWebViewMessage);
     (window as unknown as { __onTdocutDesktopAuthToken?: (t: string) => void }).__onTdocutDesktopAuthToken =
       applyIncomingDesktopToken;
+    sendDesktopHostCommand('request-pending-auth-token');
 
     return () => {
       window.removeEventListener('tdocut-desktop-auth-token', onCustomAuthEvent);
@@ -6420,7 +6435,22 @@ export default function App() {
 
       recorder.start(200);
       setIsRecordingMedia(true);
-    } catch {
+    } catch (err) {
+      setIsRecordingMedia(false);
+      const errName = (err as { name?: string })?.name;
+      if (errName === 'NotAllowedError' || errName === 'AbortError') {
+        showToast(
+          language === 'en'
+            ? 'Screen / camera recording was cancelled or permission was denied.'
+            : 'Đã hủy quay màn hình/camera hoặc chưa cấp quyền ghi hình.'
+        );
+      } else {
+        showToast(
+          language === 'en'
+            ? `Cannot start recording: ${err instanceof Error ? err.message : 'Device unavailable'}`
+            : `Không thể bắt đầu quay: ${err instanceof Error ? err.message : 'Thiết bị không khả dụng'}`
+        );
+      }
     }
   };
 
@@ -21640,9 +21670,16 @@ export default function App() {
                                           const onUp = () => {
                                             window.removeEventListener('pointermove', onMove);
                                             window.removeEventListener('pointerup', onUp);
+                                            window.removeEventListener('pointercancel', onUp);
+                                            if (activeInspectorDragCleanupRef.current === onUp) {
+                                              activeInspectorDragCleanupRef.current = null;
+                                            }
                                           };
+                                          activeInspectorDragCleanupRef.current?.();
+                                          activeInspectorDragCleanupRef.current = onUp;
                                           window.addEventListener('pointermove', onMove);
                                           window.addEventListener('pointerup', onUp);
+                                          window.addEventListener('pointercancel', onUp);
                                         }}
                                       />
                                     );
@@ -21727,9 +21764,16 @@ export default function App() {
                                           const onUp = () => {
                                             window.removeEventListener('pointermove', onMove);
                                             window.removeEventListener('pointerup', onUp);
+                                            window.removeEventListener('pointercancel', onUp);
+                                            if (activeInspectorDragCleanupRef.current === onUp) {
+                                              activeInspectorDragCleanupRef.current = null;
+                                            }
                                           };
+                                          activeInspectorDragCleanupRef.current?.();
+                                          activeInspectorDragCleanupRef.current = onUp;
                                           window.addEventListener('pointermove', onMove);
                                           window.addEventListener('pointerup', onUp);
+                                          window.addEventListener('pointercancel', onUp);
                                         }}
                                         onDoubleClick={() => updateWheel(wDef.key, [0, 0])}
                                         title="Kéo để chỉnh màu · Nhấp đúp để đặt lại 0"
@@ -22711,7 +22755,7 @@ export default function App() {
         blurredPadding916={blurredPadding916}
         initialResolution={mobileExportRes}
         onResolutionChange={(res) => {
-          setMobileExportRes(res === '2K' ? '2K' : res === '4K' ? '4K' : res === '720p' ? '720p' : '1080p');
+          setMobileExportRes(res);
         }}
         projectColorSpace={projectColorSpace}
         onChangeProjectColorSpace={setProjectColorSpace}

@@ -263,8 +263,12 @@ TDOCUT_API TdoCubeLutSummary CoreEngine_ParseCubeLut(const char* cube_text) {
     }
     const std::string trimmed = line.substr(first);
     if (trimmed.rfind("LUT_3D_SIZE", 0) == 0) {
+      if (out.lut_size != 0) {
+        return out;
+      }
       std::istringstream szs(trimmed.substr(11));
-      if (!(szs >> out.lut_size) || out.lut_size < 2 || out.lut_size > 128) {
+      if (!(szs >> out.lut_size) || out.lut_size < 2 || out.lut_size > 65) {
+        out.lut_size = 0;
         return out;
       }
       continue;
@@ -295,18 +299,13 @@ TDOCUT_API TdoCubeLutSummary CoreEngine_ParseCubeLut(const char* cube_text) {
     }
   }
 
-  if (out.entry_count <= 0) {
+  if (out.entry_count <= 0 || out.lut_size < 2 || out.lut_size > 65) {
     return out;
   }
-  if (out.lut_size > 0) {
-    if (out.lut_size < 2 || out.lut_size > 128) {
-      return out;
-    }
-    const int64_t expected_entries =
-        static_cast<int64_t>(out.lut_size) * out.lut_size * out.lut_size;
-    if (static_cast<int64_t>(out.entry_count) != expected_entries) {
-      return out;
-    }
+  const int64_t expected_entries =
+      static_cast<int64_t>(out.lut_size) * out.lut_size * out.lut_size;
+  if (static_cast<int64_t>(out.entry_count) != expected_entries) {
+    return out;
   }
   const double n = static_cast<double>(out.entry_count);
   const double avg_r = sum_r / n;
@@ -556,7 +555,8 @@ TDOCUT_API int32_t CoreEngine_ApplyBoxBlurRgba(
     int32_t width,
     int32_t height,
     int32_t radius) {
-  if (!rgba || width <= 0 || height <= 0 || radius < 0) {
+  if (!rgba || width <= 0 || height <= 0 || radius < 0 ||
+      static_cast<int64_t>(width) * static_cast<int64_t>(height) > 67108864LL) {
     return 0;
   }
   if (radius == 0) {
@@ -635,7 +635,8 @@ TDOCUT_API int32_t CoreEngine_ApplySharpenRgba(
     int32_t width,
     int32_t height,
     double amount) {
-  if (!rgba || width <= 0 || height <= 0 || !std::isfinite(amount) || amount < 0.0) {
+  if (!rgba || width <= 0 || height <= 0 || !std::isfinite(amount) || amount < 0.0 ||
+      static_cast<int64_t>(width) * static_cast<int64_t>(height) > 67108864LL) {
     return 0;
   }
   if (amount <= 1e-6) {
@@ -854,8 +855,12 @@ TDOCUT_API int32_t CoreEngine_ApplyDeterministicGrain(
     int32_t height,
     double amount_0_to_100,
     int32_t frame_seed) {
-  if (!rgba || width <= 0 || height <= 0 || !std::isfinite(amount_0_to_100) || amount_0_to_100 <= 0.1) {
+  if (!rgba || width <= 0 || height <= 0 || !std::isfinite(amount_0_to_100) || amount_0_to_100 < 0.0 ||
+      static_cast<int64_t>(width) * static_cast<int64_t>(height) > 67108864LL) {
     return 0;
+  }
+  if (amount_0_to_100 <= 0.1) {
+    return 1;
   }
   const double amp = std::clamp(amount_0_to_100, 0.0, 100.0) * 0.28;
   const std::size_t total = static_cast<std::size_t>(width) * static_cast<std::size_t>(height);

@@ -176,6 +176,7 @@ def _probe_duration_sec(media_path: Path, ffprobe_bin: str = "ffprobe") -> Optio
         encoding="utf-8",
         errors="replace",
         check=False,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
     if res.returncode != 0 or not res.stdout.strip():
         return None
@@ -668,9 +669,10 @@ def _detect_gpu_encoders(ffmpeg_bin: str) -> Dict[str, Any]:
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
-        encoding="utf-8",
-        errors="replace",
+            encoding="utf-8",
+            errors="replace",
             check=False,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
         out = (res.stdout or "") + "\n" + (res.stderr or "")
         for enc in known_hw:
@@ -685,10 +687,11 @@ def _detect_gpu_encoders(ffmpeg_bin: str) -> Dict[str, Any]:
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 text=True,
-        encoding="utf-8",
-        errors="replace",
+                encoding="utf-8",
+                errors="replace",
                 timeout=3,
                 check=False,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
             if smi.returncode == 0 and smi.stdout.strip():
                 nvidia_gpu_name = smi.stdout.strip().splitlines()[0].strip()
@@ -1291,7 +1294,7 @@ def _handle_render(args: argparse.Namespace) -> Tuple[Dict[str, Any], List[str]]
         raw_spec = args.spec_json
     elif args.spec:
         spec_path = _require_existing_file(args.spec)
-        raw_spec = spec_path.read_text(encoding="utf-8")
+        raw_spec = spec_path.read_text(encoding="utf-8-sig")
     else:
         raise BridgeCliError("INVALID_ARGUMENT", "render requires --spec <file.json> or --spec-json <json>.")
 
@@ -1347,9 +1350,10 @@ def _handle_render(args: argparse.Namespace) -> Tuple[Dict[str, Any], List[str]]
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
-        encoding="utf-8",
-        errors="replace",
+            encoding="utf-8",
+            errors="replace",
             check=False,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
         if v_res.returncode == 0 and v_res.stdout.strip():
             try:

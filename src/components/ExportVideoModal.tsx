@@ -691,7 +691,8 @@ async function mixProjectAudioOffline(
       const hasSpeedRamp = Boolean(
         !clip.reversed &&
           ((clip.speedCurve && clip.speedCurve !== 'none') ||
-            (clip.speedCurvePreset && clip.speedCurvePreset !== 'none'))
+            (clip.speedCurvePreset && clip.speedCurvePreset !== 'none') ||
+            (clip.speedRampPoints && clip.speedRampPoints.length >= 2))
       );
       let vol = Math.max(0, Math.min(2, (clip.volume ?? 100) / 100));
       if (clip.vocalIsolation === 'remove_vocal') {
@@ -2823,7 +2824,7 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
   };
 
   const pickSaveFileDestination = async (): Promise<'picked' | 'cancelled' | 'unavailable'> => {
-    if (!supportsFileSystemSavePicker) return 'unavailable';
+    if (!isNativeWpfHost && !supportsFileSystemSavePicker) return 'unavailable';
     const ext = !exportVideoChecked && exportAudioChecked
       ? resolvedAudioSpec.extension
       : format === 'gif'
@@ -3090,7 +3091,7 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
       handleExportSrtDirect();
     }
 
-    const v1ClipsForAudio = trackMuted[0] ? [] : activeV1Clips;
+    const v1ClipsForAudio = activeV1Clips.filter((c) => !trackMuted[c.trackIndex]);
     const v1AudioIdSet = new Set(activeV1Clips.map((c) => c.id));
     const extraAudioForMix = clips.filter(
       (c) =>
@@ -3781,7 +3782,8 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
         mp4Decoder?: Mp4DemuxVideoDecoder | null;
         activeFrame?: VideoFrame | null;
         activeBitmap?: ImageBitmap | null;
-      activeCutoutCanvas?: HTMLCanvasElement | null;
+        activeCutoutCanvas?: HTMLCanvasElement | null;
+        cutoutBufferCanvas?: HTMLCanvasElement | null;
       }
     >();
     const preloadedAudios = new Map<
@@ -4085,12 +4087,13 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
 
       let activeVariantClipsForDraw = clips;
       let activeVariantV1ForDraw = activeV1Clips;
-      const tkhdScratchCanvases: Record<'prev' | 'main', HTMLCanvasElement | null> = {
+      const tkhdScratchCanvases: Record<'prev' | 'main' | 'pip', HTMLCanvasElement | null> = {
         prev: null,
         main: null,
+        pip: null,
       };
       const orientRawVideoFrameToUpright = (
-        slot: 'prev' | 'main',
+        slot: 'prev' | 'main' | 'pip',
         src: CanvasImageSource,
         rotDeg: number
       ): { source: CanvasImageSource; remainingRotDeg: number } => {
@@ -4612,7 +4615,10 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
               expCtx.save();
               expCtx.globalCompositeOperation = 'overlay';
               expCtx.globalAlpha = Math.min(0.22, totalSharpen / 260);
-              expCtx.filter = 'contrast(145%) saturate(108%)';
+              expCtx.filter =
+                combinedFilter && combinedFilter !== 'none'
+                  ? `${combinedFilter} contrast(145%) saturate(108%)`
+                  : 'contrast(145%) saturate(108%)';
               expCtx.drawImage(crispSource, -drawRawW / 2, -drawRawH / 2, drawRawW, drawRawH);
               expCtx.restore();
             }
@@ -5239,20 +5245,34 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
             }
           }
           if (activePip.autoCutout && pipEntry) {
-            const pipCutSrc: CanvasImageSource | null =
+            const rawPipCutSrc: CanvasImageSource | null =
               pipEntry.activeFrame ||
               pipEntry.activeBitmap ||
               pipEntry.img ||
               (pipEntry.el.readyState >= 2 ? pipEntry.el : null);
-            if (pipCutSrc) {
-              const { w: cw, h: ch } = getDrawableDimensions(pipCutSrc);
-              if (cw > 0 && ch > 0) {
-                const targetW = Math.min(720, cw);
-                pipEntry.activeCutoutCanvas = await getCutoutFrameAsync(
-                  pipCutSrc,
-                  targetW,
-                  Math.max(2, Math.round((targetW / cw) * ch))
-                );
+            if (rawPipCutSrc) {
+              const pipOrigRot =
+                pipEntry.activeFrame && pipEntry.mp4Decoder?.rotationDeg
+                  ? pipEntry.mp4Decoder.rotationDeg
+                  : 0;
+              const pipCutSrc =
+                pipOrigRot !== 0
+                  ? orientRawVideoFrameToUpright('pip', rawPipCutSrc, pipOrigRot).source
+                  : rawPipCutSrc;
+              if (pipCutSrc) {
+                const { w: cw, h: ch } = getDrawableDimensions(pipCutSrc);
+                if (cw > 0 && ch > 0) {
+                  if (!pipEntry.cutoutBufferCanvas && typeof document !== 'undefined') {
+                    pipEntry.cutoutBufferCanvas = document.createElement('canvas');
+                  }
+                  const targetW = Math.min(720, cw);
+                  pipEntry.activeCutoutCanvas = await getCutoutFrameAsync(
+                    pipCutSrc,
+                    targetW,
+                    Math.max(2, Math.round((targetW / cw) * ch)),
+                    pipEntry.cutoutBufferCanvas || undefined
+                  );
+                }
               }
             }
           }
@@ -5302,16 +5322,29 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
         if (activeClip?.autoCutout) {
           const entry = preloadedVideos.get(activeClip.id);
           if (entry) {
-            const srcForCut: CanvasImageSource | null =
+            const rawSrcForCut: CanvasImageSource | null =
               entry.activeFrame || entry.activeBitmap || entry.img || (entry.el.readyState >= 2 ? entry.el : null);
-            if (srcForCut) {
-              const { w: cw, h: ch } = getDrawableDimensions(srcForCut);
-              if (cw > 0 && ch > 0) {
-                entry.activeCutoutCanvas = await getCutoutFrameAsync(
-                  srcForCut,
-                  Math.min(720, cw),
-                  Math.max(2, Math.round((Math.min(720, cw) / cw) * ch))
-                );
+            if (rawSrcForCut) {
+              const mainOrigRot =
+                entry.activeFrame && entry.mp4Decoder?.rotationDeg ? entry.mp4Decoder.rotationDeg : 0;
+              const srcForCut =
+                mainOrigRot !== 0
+                  ? orientRawVideoFrameToUpright('main', rawSrcForCut, mainOrigRot).source
+                  : rawSrcForCut;
+              if (srcForCut) {
+                const { w: cw, h: ch } = getDrawableDimensions(srcForCut);
+                if (cw > 0 && ch > 0) {
+                  if (!entry.cutoutBufferCanvas && typeof document !== 'undefined') {
+                    entry.cutoutBufferCanvas = document.createElement('canvas');
+                  }
+                  const targetW = Math.min(720, cw);
+                  entry.activeCutoutCanvas = await getCutoutFrameAsync(
+                    srcForCut,
+                    targetW,
+                    Math.max(2, Math.round((targetW / cw) * ch)),
+                    entry.cutoutBufferCanvas || undefined
+                  );
+                }
               }
             }
           }
@@ -5365,7 +5398,7 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
           setProgress(20);
 
           const allAudioClips = [
-            ...(trackMuted[0] ? [] : activeVariantV1ForDraw),
+            ...activeVariantV1ForDraw.filter((c) => !trackMuted[c.trackIndex]),
             ...activeAudioClips.filter((c) => !trackMuted[c.trackIndex]),
           ];
           const speechClipsForMix = filterAutoDuckingGuideClips(clips, trackMuted);
@@ -5716,6 +5749,14 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
           }
 
           if (abortExportRef.current) {
+            if (desktopStreamId) {
+              activeDesktopStreamIdRef.current = null;
+              await fetch('/api/desktop/export-stream/finish', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ streamId: desktopStreamId, abort: true }),
+              }).catch(() => {});
+            }
             if (diskWritableStream) {
               await diskWritableStream.abort().catch(() => {});
             }
@@ -6852,7 +6893,7 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
             {/* Frame Rate Segmented Control */}
             <div className="space-y-1.5">
               <span className="text-[11px] font-semibold text-[#D4D4D8]">
-                {isEn ? 'Frame Rate' : 'Tỷ lệ khung hình'}
+                {isEn ? 'Frame Rate' : 'Tốc độ khung hình'}
               </span>
               <div className="grid grid-cols-3 gap-1.5">
                 {(['24fps', '30fps', '60fps'] as const).map((f) => {
@@ -7513,6 +7554,7 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
                           return;
                         }
                         setResolution(val);
+                        onResolutionChange?.(val);
                       }}
                       className="col-span-2 px-2.5 py-1 bg-[#141418] border border-[#32323C] rounded text-white"
                     >
@@ -7545,7 +7587,9 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
                   )}
 
                   <div className="grid grid-cols-3 items-center gap-2">
-                    <span className="text-[#A1A1AA]">Bitrate &amp; Codec:</span>
+                    <span className="text-[#A1A1AA]">
+                      {isEn ? 'Bitrate & Codec:' : 'Bitrate & Bộ mã hóa:'}
+                    </span>
                     <div className="col-span-2 grid grid-cols-2 gap-2">
                       <select
                         aria-label={isEn ? 'Bitrate Mode' : 'Chế độ Bitrate'}
@@ -7666,16 +7710,18 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
                           onChange={(e) => setGifMaxEdge(Number(e.target.value) as 480 | 640 | 800)}
                           className="px-2 py-1 bg-[#141418] border border-[#32323C] rounded text-white text-[11px]"
                         >
-                          <option value={480}>480px Edge</option>
-                          <option value={640}>640px Edge</option>
-                          <option value={800}>800px Edge</option>
+                          <option value={480}>{isEn ? '480px Edge' : 'Cạnh 480px'}</option>
+                          <option value={640}>{isEn ? '640px Edge' : 'Cạnh 640px'}</option>
+                          <option value={800}>{isEn ? '800px Edge' : 'Cạnh 800px'}</option>
                         </select>
                       </div>
                     </div>
                   )}
 
                   <div className="grid grid-cols-3 items-center gap-2">
-                    <span className="text-[#A1A1AA]">Encoder GPU &amp; CRF:</span>
+                    <span className="text-[#A1A1AA]">
+                      {isEn ? 'GPU Encoder & CRF:' : 'Encoder GPU & CRF:'}
+                    </span>
                     <div className="col-span-2 grid grid-cols-2 gap-2">
                       <select
                         aria-label={isEn ? 'Hardware GPU Encoder' : 'Bộ mã hóa phần cứng Encoder'}

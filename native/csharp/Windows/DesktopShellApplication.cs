@@ -302,17 +302,34 @@ internal sealed class MainDesktopWindow : Window
 
     private void OnWindowClosing(object? sender, System.ComponentModel.CancelEventArgs e)
     {
-        _pipeCts.Cancel();
+        try
+        {
+            _pipeCts.Cancel();
+            _pipeCts.Dispose();
+        }
+        catch
+        {
+            // Ignore pipe cancellation cleanup errors
+        }
         try
         {
             if (_ownedServerProcess is not null && !_ownedServerProcess.HasExited)
             {
                 _ownedServerProcess.Kill(entireProcessTree: true);
+                _ownedServerProcess.WaitForExit(300);
             }
         }
         catch
         {
             // Ignore cleanup errors on exit
+        }
+        try
+        {
+            _webView.Dispose();
+        }
+        catch
+        {
+            // Ignore WebView disposal errors
         }
     }
 
@@ -417,9 +434,7 @@ window.addEventListener('keydown', function(e) {
 
         if (e.IsSuccess && !string.IsNullOrWhiteSpace(_pendingToken))
         {
-            var token = _pendingToken;
-            _pendingToken = null;
-            InjectAuthTokenIntoWebView(token);
+            InjectAuthTokenIntoWebView(_pendingToken);
         }
     }
 
@@ -608,7 +623,17 @@ window.addEventListener('keydown', function(e) {
                     break;
 
                 case "clear-auth-token":
+                    _pendingToken = null;
                     _ = DesktopPersistenceBridge.SaveAuthSessionTokenAsync(string.Empty, "signout", _paths);
+                    break;
+
+                case "request-pending-auth-token":
+                    if (!string.IsNullOrWhiteSpace(_pendingToken))
+                    {
+                        var tok = _pendingToken;
+                        _pendingToken = null;
+                        InjectAuthTokenIntoWebView(tok);
+                    }
                     break;
 
                 case "pick-export-save-path":
@@ -645,6 +670,10 @@ window.addEventListener('keydown', function(e) {
                         try
                         {
                             var confirmed = dlg.ShowDialog(this) == true;
+                            if (confirmed && !string.IsNullOrWhiteSpace(dlg.FileName))
+                            {
+                                RecordApprovedExportPath(dlg.FileName);
+                            }
                             _webView.CoreWebView2?.PostWebMessageAsJson(
                                 JsonSerializer.Serialize(new
                                 {
@@ -734,11 +763,34 @@ window.addEventListener('keydown', function(e) {
                             File.Exists(candidatePath)
                         )
                         {
-                            Process.Start(new ProcessStartInfo(candidatePath, "/SILENT /CLOSEAPPLICATIONS /RESTARTAPPLICATIONS")
+                            try
                             {
-                                UseShellExecute = true,
-                            });
-                            Dispatcher.BeginInvoke(() => Close());
+                                Process.Start(new ProcessStartInfo(candidatePath, "/SILENT /CLOSEAPPLICATIONS /RESTARTAPPLICATIONS")
+                                {
+                                    UseShellExecute = true,
+                                });
+                                Dispatcher.BeginInvoke(() => Close());
+                            }
+                            catch (Exception ex)
+                            {
+                                Dispatcher.BeginInvoke(() =>
+                                {
+                                    try
+                                    {
+                                        _webView.CoreWebView2?.PostWebMessageAsJson(
+                                            JsonSerializer.Serialize(new
+                                            {
+                                                type = "installer-update-error",
+                                                error = ex.Message,
+                                            })
+                                        );
+                                    }
+                                    catch
+                                    {
+                                        // Ignore closed WebView2
+                                    }
+                                });
+                            }
                         }
                     }
                     break;
@@ -766,6 +818,40 @@ window.addEventListener('keydown', function(e) {
         catch
         {
             // Ignore if WebView2 is not ready yet
+        }
+    }
+
+    private void RecordApprovedExportPath(string selectedFilePath)
+    {
+        try
+        {
+            var fullPath = Path.GetFullPath(selectedFilePath.Trim());
+            var allowlistPath = Path.Combine(_paths.UserDataFolder, "approved-export-paths.json");
+            Directory.CreateDirectory(_paths.UserDataFolder);
+            var list = new List<string>();
+            if (File.Exists(allowlistPath))
+            {
+                try
+                {
+                    var existing = JsonSerializer.Deserialize<List<string>>(File.ReadAllText(allowlistPath, Encoding.UTF8));
+                    if (existing is not null) list.AddRange(existing.Where(p => !string.IsNullOrWhiteSpace(p)));
+                }
+                catch
+                {
+                    // Ignore malformed allowlist and recreate
+                }
+            }
+            list.RemoveAll(p => string.Equals(p, fullPath, StringComparison.OrdinalIgnoreCase));
+            list.Add(fullPath);
+            if (list.Count > 32)
+            {
+                list.RemoveRange(0, list.Count - 32);
+            }
+            File.WriteAllText(allowlistPath, JsonSerializer.Serialize(list, new JsonSerializerOptions { WriteIndented = true }), Encoding.UTF8);
+        }
+        catch
+        {
+            // Best-effort allowlist persistence
         }
     }
 

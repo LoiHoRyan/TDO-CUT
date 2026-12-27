@@ -89,6 +89,7 @@ export type DesktopHostCommandType =
   | 'open-external-url'
   | 'save-auth-token'
   | 'clear-auth-token'
+  | 'request-pending-auth-token'
   | 'pick-export-save-path'
   | 'open-path-in-explorer'
   | 'open-media-file'

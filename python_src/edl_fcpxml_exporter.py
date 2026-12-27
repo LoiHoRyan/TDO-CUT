@@ -276,6 +276,8 @@ def _to_file_uri(raw_path: str, fallback_name: str) -> str:
     if candidate.startswith(("http://", "https://", "file://")):
         return candidate
     norm_posix = candidate.replace("\\", "/")
+    if norm_posix.startswith("//"):
+        return "file:" + quote(norm_posix, safe="/:")
     if not norm_posix.startswith("/"):
         norm_posix = "/" + norm_posix
     return "file://" + quote(norm_posix, safe="/:")

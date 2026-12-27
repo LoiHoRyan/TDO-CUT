@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { Suspense, lazy, useState, useEffect, useMemo, useRef } from 'react';
+import React, { Suspense, lazy, useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import {
   Plus,
   Film,
@@ -93,13 +93,29 @@ import {
   allocateNonOverlappingOverlayTrackIndex,
   STACKED_VIDEO_TRACK_CANDIDATES,
   generateCapCutDraftJson,
+  generateCapCutDraftBundle,
   buildFfmpegMatrixCommand,
   extractAudioFromVideoClip,
   copyClipAttributes,
   pasteClipAttributes,
   addOrToggleKeyframeAtTime,
   upsertKeyframePropertyAtTime,
+  KEYFRAME_EASING_OPTIONS,
+  buildKeyframeEasingSvgPath,
+  updateClipKeyframesEasing,
+  getClipSlipWindowBounds,
+  slipClipSourceWindow,
+  syncTransitionAutoSfxClips,
   computeSpeedCurveClipDuration,
+  resolveClipSpeedRampInput,
+  getSpeedCurveAverageMultiplier,
+  analyzeClipAudioBeatsFromPcm,
+  analyzeClipAudioBeatsFromPeaks,
+  collectTimelineBeatTimestampsSec,
+  snapVisualClipsToDetectedBeatGrid,
+  resolveTimelineClipsForPlayback,
+  evaluateProxyRequirement,
+  planProjectProxies,
   KeyframeableClipProperty,
   ClipKeyframe,
   generateAutoBeatsForAudioClip,
@@ -160,6 +176,7 @@ import {
   buildKeyframePresetSequence,
   computeSequenceDiagnostics,
   MotifConfig,
+  MotifPresetId,
 } from './utils/timelineEngine';
 import {
   copySelectedClipsToClipboard,
@@ -202,7 +219,21 @@ import {
   parseCubeLutToAdjustment,
   CINEMATIC_LUT_LOOKS,
   generateWaveformPeaksFromChannelData,
+  evaluateClipMaskSummary,
 } from './utils/canvasEffects';
+import { normalizeChromaKeyColorHex } from './utils/chromaKeyMath';
+import {
+  SPEED_RAMP_PRESETS,
+  evaluateSpeedMultiplierAtProgress,
+  type SpeedRampPoint,
+  type SpeedRampPresetId,
+} from './utils/speedRampCurves';
+import type {
+  ProxyMediaDescriptor,
+  ProxyPolicyMode,
+  ProxyStatus,
+  ProxyTargetTier,
+} from './utils/proxyMediaPlanner';
 import { isTrackedObjectUrl, registerObjectUrl, revokeDetachedBlobUrls } from './utils/objectUrlRegistry';
 import { warmUpBackgroundSegmenter } from './utils/backgroundCutout';
 import { MultiTrackTimeline } from './components/MultiTrackTimeline';
@@ -222,6 +253,8 @@ import {
   VISUAL_EFFECT_CATALOG,
   TRANSITION_CATALOG,
   FILTER_CATALOG,
+  FEATURED_VISUAL_EFFECT_IDS,
+  FEATURED_TRANSITION_IDS,
   getVisualEffectPreview,
   getTransitionPreview,
   getFilterPreview,
@@ -319,6 +352,9 @@ import {
   detectBeatsViaLocalPython,
   detectScenesViaLocalPython,
   detectSilenceViaLocalPython,
+  detectSilenceInBrowserFallback,
+  generateContactSheetWithFallback,
+  exportCapCutDraftToDesktopFolder,
 } from './utils/localDesktopEngine';
 import {
   probeBrowserVideoFile,
@@ -326,6 +362,7 @@ import {
   toSafeMediaUrl,
   toSafePlaybackUrl,
   transcodeVideoCompatOnLocalEngine,
+  generateProxyVideoForSourceUrl,
   type ProbedBrowserVideoMeta,
 } from './utils/videoCompat';
 
@@ -361,7 +398,12 @@ import {
 import {
   buildProceduralAudioCueUrl,
   hydrateSfxLibraryWithProceduralCues,
+  resolveTransitionAutoSfxSpec,
 } from './utils/soundCueEngine';
+import {
+  runTimelineQualityControl,
+  autoFixTimelineQcIssues,
+} from './utils/timelineQc';
 import {
   STUDIO_FONT_CATALOG,
   TEXT_COLOR_SWATCHES,
@@ -369,7 +411,17 @@ import {
   TEXT_BUBBLE_PRESETS,
   TEXT_TYPOGRAPHY_STYLES,
   ensureStudioFontsLoaded,
+  computeBatchSubtitleEdits,
+  resolveSubtitleWrapMaxChars,
+  type BatchSubtitleCleanupMode,
 } from './utils/textStylePresets';
+import { MOTIF_PRESET_CATALOG, type MotifPresetDef } from './utils/motifRenderer';
+import {
+  autoHighlightVietnameseKeywords,
+  hasInlineKeywordMarkup,
+  segmentVietnamesePhraseLines,
+  stripInlineKeywordMarkers,
+} from './utils/vietnameseCaptions';
 import {
   serializeSubtitlesToSrt,
   serializeBilingualAss,
@@ -416,6 +468,12 @@ interface MediaCardItem {
   fileSizeBytes?: number;
   waveformPeaks?: number[];
   isTranscoding?: boolean;
+  proxyUrl?: string;
+  proxyStatus?: ProxyStatus;
+  proxyTier?: ProxyTargetTier;
+  proxyWidth?: number;
+  proxyHeight?: number;
+  proxyCacheKey?: string;
 }
 
 const INITIAL_MEDIA_CARDS: MediaCardItem[] = [];
@@ -2044,6 +2102,8 @@ export default function App() {
 
   // Project Modify Settings (Proxy & Color Space)
   const [proxyEnabled, setProxyEnabled] = useState(false);
+  const [proxyPolicy, setProxyPolicy] = useState<ProxyPolicyMode>('auto');
+  const [isGeneratingProxies, setIsGeneratingProxies] = useState(false);
   const [defaultImageDuration, setDefaultImageDuration] = useState<number>(4.0);
   const [projectColorSpace, setProjectColorSpace] = useState<'Rec.709 SDR' | 'Rec.2020 HDR'>(
     'Rec.709 SDR'
@@ -2465,6 +2525,16 @@ export default function App() {
     [trackMuted, soloTrackIdx, timelineTracks]
   );
   const sequenceDiagnostics = useMemo(() => computeSequenceDiagnostics(clips), [clips]);
+  const timelineQcReport = useMemo(
+    () =>
+      runTimelineQualityControl(clips, {
+        aspectRatio,
+        trackMuted: effectiveTrackMuted,
+        trackHidden,
+      }),
+    [clips, aspectRatio, effectiveTrackMuted, trackHidden]
+  );
+  const [autoAttachTransitionSfx, setAutoAttachTransitionSfx] = useState<boolean>(false);
   const [coverDataUrl, setCoverDataUrl] = useState<string | null>(null);
 
   // Range X..Y & Target Duration Đích(s)
@@ -3135,6 +3205,58 @@ export default function App() {
 
   const effectiveTimelineClips = clips;
 
+  const effectiveProxyPolicy: ProxyPolicyMode =
+    proxyPolicy === 'disabled' ? 'disabled' : proxyEnabled && proxyPolicy === 'auto' ? 'always_540p' : proxyPolicy;
+
+  const previewPlaybackClips = useMemo(
+    () =>
+      resolveTimelineClipsForPlayback(
+        effectiveTimelineClips,
+        proxyEnabled ? 'prefer_proxy' : 'auto_scrub',
+        { proxyPolicy: effectiveProxyPolicy }
+      ),
+    [effectiveTimelineClips, proxyEnabled, effectiveProxyPolicy]
+  );
+
+  const previewClipById = useMemo(() => {
+    const map = new Map<string, TimelineClip>();
+    for (const c of previewPlaybackClips) {
+      map.set(c.id, c);
+    }
+    return map;
+  }, [previewPlaybackClips]);
+
+  const toPreviewClip = useCallback(
+    (clip: TimelineClip | null | undefined): TimelineClip | undefined =>
+      clip ? previewClipById.get(clip.id) ?? clip : undefined,
+    [previewClipById]
+  );
+
+  const projectProxyPlan = useMemo(() => {
+    const timelineCardIds = new Set(
+      effectiveTimelineClips.map((c) => c.mediaCardId).filter(Boolean) as string[]
+    );
+    const descriptors: ProxyMediaDescriptor[] = [];
+    const existingStatus: Record<string, ProxyStatus> = {};
+    for (const card of mediaCards) {
+      if (card.type !== 'video' || card.mediaKind === 'image' || card.mediaKind === 'audio') continue;
+      descriptors.push({
+        id: card.id,
+        name: card.name,
+        filePath: card.name,
+        width: card.mediaWidth || 1920,
+        height: card.mediaHeight || 1080,
+        durationSec: card.duration || 5,
+        fileSizeBytes: card.fileSizeBytes,
+        isOnTimeline: timelineCardIds.has(card.id) || card.added,
+      });
+      if (card.proxyCacheKey && card.proxyStatus) {
+        existingStatus[card.proxyCacheKey] = card.proxyStatus;
+      }
+    }
+    return planProjectProxies(descriptors, existingStatus, { policy: effectiveProxyPolicy });
+  }, [mediaCards, effectiveTimelineClips, effectiveProxyPolicy]);
+
   const cloneSnapshotData = <T,>(val: T): T => {
     try {
       if (typeof structuredClone === 'function') {
@@ -3583,6 +3705,12 @@ export default function App() {
         mediaHeight: payload.mediaHeight,
         nativeAspectRatio: payload.nativeAspectRatio,
         waveformPeaks: (payload as TimelineDragPayload & { waveformPeaks?: number[] }).waveformPeaks,
+        ...(payload.proxyUrl ? { proxyUrl: payload.proxyUrl } : {}),
+        ...(payload.proxyStatus ? { proxyStatus: payload.proxyStatus } : {}),
+        ...(payload.proxyTier ? { proxyTier: payload.proxyTier } : {}),
+        ...(payload.proxyWidth ? { proxyWidth: payload.proxyWidth } : {}),
+        ...(payload.proxyHeight ? { proxyHeight: payload.proxyHeight } : {}),
+        ...(payload.proxyCacheKey ? { proxyCacheKey: payload.proxyCacheKey } : {}),
       } as TimelineClip;
       commitClips((prev) => {
         const updated = [...prev, newClip];
@@ -3864,8 +3992,8 @@ export default function App() {
       const chosenClipId = targetClip?.id;
       const transDur = payload.duration || 0.6;
 
-      commitClips((prev) =>
-        prev.map((c) =>
+      commitClips((prev) => {
+        const updated = prev.map((c) =>
           (chosenClipId && c.id === chosenClipId) || (!chosenClipId && c.trackIndex === 0)
             ? {
                 ...c,
@@ -3873,8 +4001,29 @@ export default function App() {
                 transitionDuration: transDur,
               }
             : c
-        )
-      );
+        );
+        const affectedIds = chosenClipId
+          ? [chosenClipId]
+          : updated.filter((c) => c.trackIndex === 0).map((c) => c.id);
+        if (payload.transitionType === 'none' || autoAttachTransitionSfx) {
+          return syncTransitionAutoSfxClips(updated, affectedIds, (trId) => {
+            if (!autoAttachTransitionSfx) return null;
+            const spec = resolveTransitionAutoSfxSpec(trId);
+            if (!spec) return null;
+            const sfxMeta = HYDRATED_SFX_LIBRARY.find((s) => s.id === spec.presetId);
+            const mediaUrl = sfxMeta?.mediaUrl || buildProceduralAudioCueUrl(spec.presetId, spec.labelVi, 0.8);
+            return {
+              presetId: spec.presetId,
+              name: language === 'en' ? spec.labelEn : spec.labelVi,
+              mediaUrl,
+              durationSec: sfxMeta?.durationSec || 0.8,
+              peakOffsetSec: sfxMeta?.peakOffsetSec ?? 0.12,
+              volume: spec.volume,
+            };
+          }).clips;
+        }
+        return updated;
+      });
 
       if (targetClip) {
         setSelectedClipId(targetClip.id);
@@ -5396,6 +5545,125 @@ export default function App() {
     );
   };
 
+  const handleAutoFixTimelineQc = useCallback(() => {
+    const res = autoFixTimelineQcIssues(clips, {
+      aspectRatio,
+      trackMuted: effectiveTrackMuted,
+      trackHidden,
+    });
+    if (res.fixedCount === 0) {
+      showToast(
+        language === 'en'
+          ? 'Timeline already passes all auto-fixable QC checks!'
+          : 'Timeline đã đạt chuẩn QC — không có lỗi nào cần sửa tự động!'
+      );
+      return;
+    }
+    commitClips(() => res.clips, 'timeline:qc-autofix');
+    showToast(
+      language === 'en'
+        ? `Auto-fixed ${res.fixedCount} Timeline QC issue(s)!`
+        : `⚡ Đã tự động sửa ${res.fixedCount} lỗi QC trên Timeline!`
+    );
+  }, [clips, aspectRatio, effectiveTrackMuted, trackHidden, language]);
+
+  const handleAttachAutoSfxToAllTransitions = useCallback(() => {
+    const track0WithTransitions = clips.filter(
+      (c) => c.trackIndex === 0 && !c.disabled && c.transitionType && c.transitionType !== 'none'
+    );
+    if (track0WithTransitions.length === 0) {
+      showToast(
+        language === 'en'
+          ? 'Add transitions between Track 0 clips first before pairing Auto-SFX!'
+          : 'Hãy gắn ít nhất 1 chuyển cảnh trên rãnh chính trước khi đồng bộ SFX!'
+      );
+      return;
+    }
+    const targetIds = clips.filter((c) => c.trackIndex === 0).map((c) => c.id);
+    const synced = syncTransitionAutoSfxClips(clips, targetIds, (trId) => {
+      const spec = resolveTransitionAutoSfxSpec(trId);
+      if (!spec) return null;
+      const sfxMeta = HYDRATED_SFX_LIBRARY.find((s) => s.id === spec.presetId);
+      const mediaUrl = sfxMeta?.mediaUrl || buildProceduralAudioCueUrl(spec.presetId, spec.labelVi, 0.8);
+      return {
+        presetId: spec.presetId,
+        name: language === 'en' ? spec.labelEn : spec.labelVi,
+        mediaUrl,
+        durationSec: sfxMeta?.durationSec || 0.8,
+        peakOffsetSec: sfxMeta?.peakOffsetSec ?? 0.12,
+        volume: spec.volume,
+      };
+    });
+    commitClips(() => synced.clips, 'timeline:auto-transition-sfx');
+    showToast(
+      language === 'en'
+        ? `Paired ${synced.attachedCount} peak-aligned SFX cues to timeline transitions!`
+        : `🔊 Đã gắn ${synced.attachedCount} hiệu ứng âm thanh (SFX) khớp đỉnh chuyển cảnh!`
+    );
+  }, [clips, language]);
+
+  const renderKeyframeEasingCurvePicker = () => {
+    if (!currentClip || !currentClip.keyframes || currentClip.keyframes.length === 0) {
+      return null;
+    }
+    const activeEasing =
+      currentClip.keyframes[currentClip.keyframes.length - 1]?.easing || 'ease_out';
+    return (
+      <div className="p-2 rounded border border-[#2C2D38] bg-[#181920] space-y-1.5">
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-[10px] font-semibold text-[#A1A1AA]">
+            {language === 'en' ? 'Keyframe Easing Curve' : 'Đường cong nội suy Keyframe (Easing)'}
+          </span>
+          <svg
+            width={56}
+            height={20}
+            viewBox="0 0 56 20"
+            aria-label="Keyframe easing curve preview"
+            className="rounded bg-[#101116] border border-[#2A2B36] shrink-0"
+          >
+            <path
+              d={buildKeyframeEasingSvgPath(activeEasing, 56, 20, 20)}
+              fill="none"
+              stroke="#00CAE0"
+              strokeWidth={1.75}
+              strokeLinecap="round"
+            />
+          </svg>
+        </div>
+        <div className="grid grid-cols-5 gap-1">
+          {KEYFRAME_EASING_OPTIONS.map((opt) => {
+            const isSelected = activeEasing === opt.id;
+            return (
+              <button
+                key={opt.id}
+                type="button"
+                title={language === 'en' ? opt.labelEn : opt.labelVi}
+                onClick={() => {
+                  commitClips(
+                    (prev) =>
+                      prev.map((c) =>
+                        c.id === currentClip.id
+                          ? updateClipKeyframesEasing(c, opt.id, { playheadSec, targetAll: true })
+                          : c
+                      ),
+                    `clip:${currentClip.id}:kf-easing`
+                  );
+                }}
+                className={`py-1 px-1 rounded text-[9.5px] font-semibold border truncate cursor-pointer ${
+                  isSelected
+                    ? 'bg-[#00CAE0]/20 border-[#00CAE0] text-[#00CAE0]'
+                    : 'bg-[#22222A] border-[#32323E] text-[#A1A1AA] hover:text-white'
+                }`}
+              >
+                {opt.shortLabel}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+    );
+  };
+
   const renderWave4KeyframePresetsStrip = (compactHeading: string) => {
     if (!currentClip || currentClip.mediaKind === 'audio' || currentClip.trackIndex === 1) {
       return null;
@@ -5435,6 +5703,7 @@ export default function App() {
             </button>
           ))}
         </div>
+        {renderKeyframeEasingCurvePicker()}
       </div>
     );
   };
@@ -6156,6 +6425,12 @@ export default function App() {
           nativeAspectRatio: card.nativeAspectRatio,
           fileSizeBytes: card.fileSizeBytes,
           waveformPeaks: card.waveformPeaks,
+          ...(card.proxyUrl ? { proxyUrl: card.proxyUrl } : {}),
+          ...(card.proxyStatus ? { proxyStatus: card.proxyStatus } : {}),
+          ...(card.proxyTier ? { proxyTier: card.proxyTier } : {}),
+          ...(card.proxyWidth ? { proxyWidth: card.proxyWidth } : {}),
+          ...(card.proxyHeight ? { proxyHeight: card.proxyHeight } : {}),
+          ...(card.proxyCacheKey ? { proxyCacheKey: card.proxyCacheKey } : {}),
         } as TimelineClip,
       ];
       const vCount = next.filter((c) => c.trackIndex === 0).length;
@@ -6168,6 +6443,337 @@ export default function App() {
     setSelectedClipIds([newId]);
     setMediaCards((prev) => prev.map((m) => (m.id === card.id ? { ...m, added: true } : m)));
   };
+
+  const handleGenerateProxiesForProject = useCallback(
+    async (singleCardId?: string) => {
+      const candidateJobs = singleCardId
+        ? projectProxyPlan.jobs.filter((j) => j.mediaId === singleCardId)
+        : projectProxyPlan.jobs.filter((j) => j.status !== 'ready');
+
+      if (candidateJobs.length === 0) {
+        showToast(
+          language === 'en'
+            ? 'All heavy clips already have ready proxies (or no 2K/4K/high-bitrate media needs proxy).'
+            : 'Tất cả video nặng đã có sẵn Proxy (hoặc dự án chưa có video 2K/4K/bitrate cao cần Proxy).'
+        );
+        return;
+      }
+
+      setIsGeneratingProxies(true);
+      let successCount = 0;
+
+      for (const job of candidateJobs) {
+        const card = mediaCards.find((m) => m.id === job.mediaId);
+        if (!card?.mediaUrl || !job.decision.targetTier) continue;
+
+        setMediaCards((prev) =>
+          prev.map((m) =>
+            m.id === card.id
+              ? {
+                  ...m,
+                  proxyStatus: 'generating',
+                  proxyTier: job.decision.targetTier!,
+                  proxyCacheKey: job.cacheKey.cacheKey,
+                }
+              : m
+          )
+        );
+        setClips((prev) =>
+          prev.map((c) =>
+            c.mediaCardId === card.id
+              ? {
+                  ...c,
+                  proxyStatus: 'generating',
+                  proxyTier: job.decision.targetTier!,
+                  proxyCacheKey: job.cacheKey.cacheKey,
+                }
+              : c
+          )
+        );
+
+        const built = await generateProxyVideoForSourceUrl({
+          sourceUrl: card.mediaUrl,
+          fileName: card.name,
+          tier: job.decision.targetTier,
+          targetWidth: job.decision.targetWidth,
+          targetHeight: job.decision.targetHeight,
+          durationSec: card.duration,
+        });
+
+        if (built) {
+          const proxyObjectUrl = URL.createObjectURL(built.proxyBlob);
+          registerObjectUrl(proxyObjectUrl);
+          successCount += 1;
+          setMediaCards((prev) =>
+            prev.map((m) =>
+              m.id === card.id
+                ? {
+                    ...m,
+                    proxyUrl: proxyObjectUrl,
+                    proxyStatus: 'ready',
+                    proxyTier: job.decision.targetTier!,
+                    proxyWidth: built.proxyWidth,
+                    proxyHeight: built.proxyHeight,
+                    proxyCacheKey: job.cacheKey.cacheKey,
+                  }
+                : m
+            )
+          );
+          setClips((prev) =>
+            prev.map((c) =>
+              c.mediaCardId === card.id
+                ? {
+                    ...c,
+                    proxyUrl: proxyObjectUrl,
+                    proxyStatus: 'ready',
+                    proxyTier: job.decision.targetTier!,
+                    proxyWidth: built.proxyWidth,
+                    proxyHeight: built.proxyHeight,
+                    proxyCacheKey: job.cacheKey.cacheKey,
+                  }
+                : c
+            )
+          );
+        } else {
+          setMediaCards((prev) =>
+            prev.map((m) =>
+              m.id === card.id
+                ? { ...m, proxyStatus: 'failed', proxyCacheKey: job.cacheKey.cacheKey }
+                : m
+            )
+          );
+          setClips((prev) =>
+            prev.map((c) =>
+              c.mediaCardId === card.id
+                ? { ...c, proxyStatus: 'failed', proxyCacheKey: job.cacheKey.cacheKey }
+                : c
+            )
+          );
+        }
+      }
+
+      setIsGeneratingProxies(false);
+      if (successCount > 0) {
+        setProxyEnabled(true);
+        showToast(
+          language === 'en'
+            ? `Generated ${successCount} lightweight proxy clip(s) — Preview scrubs fast while Export stays 100% original master!`
+            : `Đã tạo ${successCount} bản Proxy mượt — Xem thử nhẹ RAM, khi Xuất video vẫn giữ 100% file gốc nét căng!`
+        );
+      } else {
+        showToast(
+          language === 'en'
+            ? 'Proxy transcoding requires TDOCUT Desktop FFmpeg for long clips; continuing on original media.'
+            : 'Video dài cần FFmpeg trên bản TDOCUT Desktop để nén Proxy nhanh; trình phát đang tự dùng bản gốc.'
+        );
+      }
+    },
+    [projectProxyPlan.jobs, mediaCards, language]
+  );
+
+  const handleRunAutoBeats = useCallback(
+    async (mode: 'beat1' | 'beat2' | 'clear' = 'beat1') => {
+      if (mode === 'clear') {
+        commitClips((prev) =>
+          prev.map((c) =>
+            c.trackIndex === 1 || c.mediaKind === 'audio' || c.beatMarkers?.length
+              ? { ...c, beatMarkers: [], detectedBpm: undefined, beatConfidence: undefined }
+              : c
+          )
+        );
+        setMarkers((prev) => prev.filter((m) => !m.id.startsWith('beat-')));
+        showToast(language === 'en' ? 'Cleared audio beat markers.' : 'Đã xóa dấu nhịp Beat trên Timeline.');
+        return;
+      }
+
+      const isAudClip = (c: TimelineClip) =>
+        c.trackIndex === 1 ||
+        c.mediaKind === 'audio' ||
+        timelineTracks.some((t) => t.index === c.trackIndex && t.kind === 'audio');
+      const aud =
+        clipsRef.current.find((c) => c.id === selectedClipId && isAudClip(c)) ||
+        clipsRef.current.find((c) => c.trackIndex === 1 && !c.disabled) ||
+        clipsRef.current.find((c) => isAudClip(c) && !c.disabled) ||
+        clipsRef.current.find((c) => c.trackIndex === 0 && !c.disabled && !c.muted);
+
+      if (!aud) {
+        showToast(
+          language === 'en'
+            ? 'Add an audio or unmuted video clip on the Timeline first to detect beats.'
+            : 'Chưa có clip âm thanh hoặc video có tiếng trên Timeline để bắt nhịp.'
+        );
+        return;
+      }
+
+      let analysis = null;
+      const safeAudioUrl = toSafePlaybackUrl(aud.mediaUrl);
+      const AudioCtx =
+        typeof window !== 'undefined'
+          ? window.AudioContext ||
+            (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
+          : undefined;
+
+      if (safeAudioUrl && AudioCtx) {
+        let ctx: AudioContext | null = null;
+        try {
+          const resp = await fetch(safeAudioUrl);
+          if (resp.ok) {
+            const buf = await resp.arrayBuffer();
+            if (buf.byteLength > 0 && buf.byteLength <= 120 * 1024 * 1024) {
+              ctx = new AudioCtx();
+              const decoded = await ctx.decodeAudioData(buf);
+              analysis = analyzeClipAudioBeatsFromPcm(
+                aud,
+                decoded.getChannelData(0),
+                decoded.sampleRate,
+                mode
+              );
+            }
+          }
+        } catch {
+          analysis = null;
+        } finally {
+          if (ctx && ctx.state !== 'closed') {
+            await ctx.close().catch(() => {});
+          }
+        }
+      }
+
+      if (!analysis) {
+        analysis = analyzeClipAudioBeatsFromPeaks(aud, mode);
+      }
+
+      const { clip: updatedAud, relativeBeatsSec, timelineMarkers: beatTimelineMarkers, bpm } = analysis;
+      commitClips((prev) => prev.map((c) => (c.id === aud.id ? { ...c, ...updatedAud } : c)));
+      setMarkers((prev) => [
+        ...prev.filter((m) => !m.id.startsWith('beat-')),
+        ...beatTimelineMarkers,
+      ]);
+
+      const bpmText = bpm > 0 ? ` (~${Math.round(bpm)} BPM)` : '';
+      showToast(
+        language === 'en'
+          ? `Detected ${relativeBeatsSec.length} audio beats${bpmText}!`
+          : `Đã phân tích sóng âm & gắn ${relativeBeatsSec.length} nhịp Beat${bpmText} lên Timeline!`
+      );
+    },
+    [selectedClipId, timelineTracks, language]
+  );
+
+  const handleSnapClipsToDetectedBeats = useCallback(
+    (subdivisions: number = 1) => {
+      const beatGrid = collectTimelineBeatTimestampsSec(clipsRef.current, markers);
+      if (beatGrid.length === 0) {
+        showToast(
+          language === 'en'
+            ? 'Run Beat Detection first before snapping clips to beats.'
+            : 'Hãy bấm "♪ Bắt nhịp chuẩn" trước để tạo lưới nhịp Beat!'
+        );
+        return;
+      }
+
+      const targetIds =
+        selectedClipIds.length > 1
+          ? new Set(selectedClipIds)
+          : undefined;
+      const res = snapVisualClipsToDetectedBeatGrid(clipsRef.current, beatGrid, {
+        subdivisions,
+        targetClipIds: targetIds,
+      });
+
+      if (res.snappedCount === 0) {
+        showToast(
+          language === 'en'
+            ? 'Clips are already aligned or no clip edges fell within beat snap range.'
+            : 'Các clip đã khớp sẵn hoặc chưa có điểm cắt nằm gần vạch nhịp Beat.'
+        );
+        return;
+      }
+
+      commitClips(() => res.clips, 'snap-clips-to-beat-grid');
+      const bpmLabel = res.estimatedBpm > 0 ? ` (${Math.round(res.estimatedBpm)} BPM)` : '';
+      showToast(
+        language === 'en'
+          ? `Snapped ${res.snappedCount} clip(s) to Beat Grid${bpmLabel}!`
+          : `Đã khớp tự động ${res.snappedCount} clip vào lưới nhịp Beat${bpmLabel}!`
+      );
+    },
+    [markers, selectedClipIds, language]
+  );
+
+  const handleInsertMotionGraphicPreset = useCallback(
+    (preset: MotifPresetDef) => {
+      const newId = `motif-${Date.now()}-${Math.floor(playheadSec * 100)}`;
+      const dur = preset.defaultDurationSec || 4.5;
+      commitClips((prev) => {
+        const targetTrack = allocateNonOverlappingOverlayTrackIndex(prev, playheadSec, dur, 3);
+        const newClip: TimelineClip = {
+          id: newId,
+          name: `Đồ họa: ${preset.labelVi}`,
+          filePath: `motif://${preset.id}`,
+          trackIndex: targetTrack,
+          startTime: Number(playheadSec.toFixed(2)),
+          duration: dur,
+          sourceIn: 0,
+          speed: 1.0,
+          volume: 0,
+          flipH: false,
+          cropRatio: 1.0,
+          scale: 100,
+          posX: 0,
+          posY: 0,
+          opacity: 100,
+          colorHex: preset.defaultAccent,
+          motifConfig: {
+            presetId: preset.id,
+            title: preset.defaultTitle,
+            subtitle: preset.defaultSubtitle,
+            accentColor: preset.defaultAccent,
+            position: preset.defaultPosition,
+            ...(preset.defaultParamValue !== undefined
+              ? { paramValue: preset.defaultParamValue }
+              : {}),
+          },
+        };
+        return [...prev, newClip];
+      }, `insert-motif:${preset.id}`);
+      setSelectedClipId(newId);
+      setSelectedClipIds([newId]);
+      showToast(
+        language === 'en'
+          ? `Added Motion Graphic "${preset.labelEn}" at playhead!`
+          : `Đã chèn thẻ đồ họa "${preset.labelVi}" tại đầu phát!`
+      );
+    },
+    [playheadSec, language]
+  );
+
+  const handleRunSmartVietnameseCaptionsBatch = useCallback(
+    (mode: BatchSubtitleCleanupMode) => {
+      const res = computeBatchSubtitleEdits(clipsRef.current, mode, aspectRatio);
+      if (res.updatedCount === 0) {
+        showToast(
+          language === 'en'
+            ? 'No captions needed changes (add subtitles or text clips first).'
+            : 'Chưa có phụ đề nào cần thay đổi (hoặc tất cả phụ đề đã chuẩn sẵn).'
+        );
+        return;
+      }
+      commitClips(() => res.nextClips, `batch-vn-captions:${mode}`);
+      const msgVi =
+        mode === 'vn_phrase_wrap'
+          ? `Đã ngắt dòng theo cụm nghĩa tiếng Việt cho ${res.updatedCount} phụ đề!`
+          : mode === 'vn_highlight_keywords'
+          ? `Đã tự phát hiện & tô nổi bật *từ khóa* cho ${res.updatedCount} phụ đề!`
+          : mode === 'vn_clear_keywords'
+          ? `Đã gỡ đánh dấu *từ khóa* trên ${res.updatedCount} phụ đề.`
+          : mode === 'vn_karaoke_pill'
+          ? `Đã chuyển đổi chế độ Karaoke Hộp Sáng từng từ cho ${res.updatedCount} phụ đề!`
+          : `Đã chuẩn hóa ${res.updatedCount} phụ đề!`;
+      showToast(msgVi);
+    },
+    [aspectRatio, language]
+  );
 
   // Add Web Audio / Real MP3 SFX to Audio Track (peak-aligned to cut/playhead)
   const handleAddSynthesizedSfx = (
@@ -7156,7 +7762,7 @@ export default function App() {
 
   // Text-to-Speech (TTS): Neural /api/tts first -> HTMLAudioElement -> Web Speech API fallback
   const handleSpeakSubtitleTts = async (textToSpeak: string, clipId?: string) => {
-    const cleanText = textToSpeak.trim();
+    const cleanText = stripInlineKeywordMarkers(textToSpeak).trim();
     const targetKey = clipId || '__inline_tts__';
     if (speakingNoteClipId === targetKey || loadingNoteClipId === targetKey) {
       stopSubtitleTtsPreview();
@@ -7519,11 +8125,17 @@ export default function App() {
 
     if (primaryMediaClip?.mediaUrl) {
       try {
-        const silRes = await detectSilenceViaLocalPython(primaryMediaClip.mediaUrl, {
-          noiseDb: -34,
-          minSilenceSec: 0.45,
-          minKeepSec: 0.25,
-        });
+        const silRes =
+          (await detectSilenceViaLocalPython(primaryMediaClip.mediaUrl, {
+            noiseDb: -34,
+            minSilenceSec: 0.45,
+            minKeepSec: 0.25,
+          })) ||
+          (await detectSilenceInBrowserFallback(primaryMediaClip.mediaUrl, {
+            noiseDb: -34,
+            minSilenceSec: 0.45,
+            minKeepSec: 0.25,
+          }));
         if (silRes) {
           const clipSrcStart = primaryMediaClip.sourceIn || 0;
           const clipSpd = Math.max(0.25, Math.min(4.0, primaryMediaClip.speed || 1));
@@ -7983,21 +8595,92 @@ export default function App() {
     [clips, antiDetect, ratioForDraft]
   );
 
-  const handleDownloadCapCutDraft = () => {
-    const blob = new Blob([JSON.stringify(capcutDraftJson, null, 2)], {
+  const handleDownloadCapCutDraft = async () => {
+    const bundle = generateCapCutDraftBundle(clips, ratioForDraft, projectName);
+    // Try direct 1-click write to CapCut Desktop projects folder when running locally on Windows/macOS
+    const desktopRes = await exportCapCutDraftToDesktopFolder({
+      folderSlug: bundle.folderSlug,
+      draftContent: bundle.draftContent,
+      draftMetaInfo: bundle.draftMetaInfo,
+    });
+    if (desktopRes.ok && desktopRes.draftDir) {
+      showToast(
+        language === 'en'
+          ? `Exported CapCut Draft (${bundle.videoCount} video, ${bundle.audioCount} audio, ${bundle.textCount} text) directly to CapCut Projects!`
+          : `✅ Đã đẩy dự án CapCut đa rãnh (${bundle.videoCount} video, ${bundle.audioCount} audio, ${bundle.textCount} chữ) thẳng vào thư mục CapCut!`
+      );
+      return;
+    }
+
+    // Standard portable download: draft_content.json + draft_meta_info.json
+    const contentBlob = new Blob([JSON.stringify(bundle.draftContent, null, 2)], {
       type: 'application/json;charset=utf-8',
     });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = 'tdo_project.json';
-    a.click();
-    URL.revokeObjectURL(url);
+    const contentUrl = URL.createObjectURL(contentBlob);
+    const a1 = document.createElement('a');
+    a1.href = contentUrl;
+    a1.download = 'draft_content.json';
+    a1.click();
+    window.setTimeout(() => URL.revokeObjectURL(contentUrl), 2500);
+
+    const metaBlob = new Blob([JSON.stringify(bundle.draftMetaInfo, null, 2)], {
+      type: 'application/json;charset=utf-8',
+    });
+    const metaUrl = URL.createObjectURL(metaBlob);
+    const a2 = document.createElement('a');
+    a2.href = metaUrl;
+    a2.download = 'draft_meta_info.json';
+    window.setTimeout(() => {
+      a2.click();
+      window.setTimeout(() => URL.revokeObjectURL(metaUrl), 2500);
+    }, 260);
+
     showToast(
       language === 'en'
-        ? 'Exported TDOCUT project file (tdo_project.json)!'
-        : 'Đã xuất file tdo_project.json chuẩn TDOCUT!'
+        ? `Downloaded CapCut draft_content.json & draft_meta_info.json (${bundle.videoCount}V · ${bundle.audioCount}A · ${bundle.textCount}T)!`
+        : `📦 Đã tải bộ dự án CapCut (draft_content.json + draft_meta_info.json — ${bundle.videoCount} video, ${bundle.audioCount} audio, ${bundle.textCount} chữ)!`
     );
+  };
+
+  const handleGenerateAiContactSheet = async () => {
+    const primaryVideo =
+      (currentClip && currentClip.trackIndex === 0 && currentClip.mediaKind !== 'image'
+        ? currentClip
+        : null) ||
+      clips.find(
+        (c) =>
+          c.trackIndex === 0 &&
+          !c.disabled &&
+          Boolean(c.mediaUrl) &&
+          c.mediaKind !== 'image'
+      );
+    if (!primaryVideo?.mediaUrl) {
+      showToast(
+        language === 'en'
+          ? 'Add a video clip to Track 0 first to generate a contact sheet.'
+          : 'Hãy thêm video vào rãnh chính trước khi tạo bảng khung hình.'
+      );
+      return null;
+    }
+    const res = await generateContactSheetWithFallback(primaryVideo.mediaUrl, {
+      cols: 4,
+      rows: 3,
+      tileWidth: 260,
+    });
+    if (!res) {
+      showToast(
+        language === 'en'
+          ? 'Could not extract frames from this video source.'
+          : 'Không trích xuất được khung hình từ video này.'
+      );
+      return null;
+    }
+    showToast(
+      language === 'en'
+        ? `Generated ${res.cols}x${res.rows} contact sheet (${res.engine})!`
+        : `🎞 Đã tạo bảng khung hình ${res.cols}×${res.rows} (${res.engine})!`
+    );
+    return res;
   };
 
   const filteredMediaCards = useMemo(() => {
@@ -8273,6 +8956,7 @@ export default function App() {
         label: string;
         cat: string;
         badge: string;
+        featured?: boolean;
       }>,
     []
   );
@@ -8286,6 +8970,7 @@ export default function App() {
         cat: string;
         dur: number;
         icon: string;
+        featured?: boolean;
       }>,
     []
   );
@@ -8453,6 +9138,12 @@ export default function App() {
         nativeAspectRatio: card.nativeAspectRatio,
         fileSizeBytes: card.fileSizeBytes,
         waveformPeaks: card.waveformPeaks,
+        ...(card.proxyUrl ? { proxyUrl: card.proxyUrl } : {}),
+        ...(card.proxyStatus ? { proxyStatus: card.proxyStatus } : {}),
+        ...(card.proxyTier ? { proxyTier: card.proxyTier } : {}),
+        ...(card.proxyWidth ? { proxyWidth: card.proxyWidth } : {}),
+        ...(card.proxyHeight ? { proxyHeight: card.proxyHeight } : {}),
+        ...(card.proxyCacheKey ? { proxyCacheKey: card.proxyCacheKey } : {}),
       } as TimelineClip);
     });
 
@@ -9101,6 +9792,14 @@ export default function App() {
         onRequireAuth={() => openAuthView('login')}
         projectKey={activeProjectId || projectName || 'blank'}
         sessionEpoch={authFormEpoch}
+        onRemoveSilence={handleRemoveDeadAirSilence}
+        onGenerateContactSheet={handleGenerateAiContactSheet}
+        onJumpToTime={(sec) => {
+          setPlayheadSec(sec);
+          showToast(
+            language === 'en' ? `Jumped to ${sec.toFixed(1)}s` : `Đã tua đến ${sec.toFixed(1)}s`
+          );
+        }}
       onChangeAspectRatio={(nextRatio) => {
         setAspectRatio(nextRatio as AspectRatioOption);
       }}
@@ -11504,6 +12203,10 @@ export default function App() {
           }}
           onRemoveMissingMedia={handleRemoveMissingProjectMedia}
           onDismissMissingMedia={() => setMissingMediaClips([])}
+          onAutoBeats={(mode = 'beat1') => {
+            void handleRunAutoBeats(mode);
+          }}
+          onSnapClipsToBeats={() => handleSnapClipsToDetectedBeats(1)}
           renderPlayer={(helpers) => (
             <VideoPreviewCanvas
               canvasRefExternal={previewCanvasRef}
@@ -11543,15 +12246,15 @@ export default function App() {
               previewQuality={previewQuality}
               proxyEnabled={proxyEnabled}
               selectedClipId={selectedClipId}
-              selectedClip={currentClip}
-              activeVideoClip={activeVideoClip}
-              prevVideoClip={prevVideoClip}
-              nextVideoClip={nextVideoClip}
-              activeOverlayClip={activeOverlayClip}
+              selectedClip={toPreviewClip(currentClip)}
+              activeVideoClip={toPreviewClip(activeVideoClip)}
+              prevVideoClip={toPreviewClip(prevVideoClip)}
+              nextVideoClip={toPreviewClip(nextVideoClip)}
+              activeOverlayClip={toPreviewClip(activeOverlayClip)}
               activeSubtitleClip={activeSubtitleClip}
               activeAudioClip={activeAudioClip}
-              activeClipsAtPlayhead={activeClipsAtPlayhead}
-              allClips={effectiveTimelineClips}
+              activeClipsAtPlayhead={activeClipsAtPlayhead.map((c) => toPreviewClip(c) ?? c)}
+              allClips={previewPlaybackClips}
               videoTrackHidden={trackHidden[0]}
               videoTrackMuted={effectiveTrackMuted[0]}
               overlayTrackHidden={trackHidden[3]}
@@ -12011,6 +12714,7 @@ export default function App() {
                           ]
                         : topLeftCategory === 'effects'
                         ? [
+                            { id: 'featured', label: `⭐ Tinh túy (${FEATURED_VISUAL_EFFECT_IDS.length})` },
                             { id: 'all', label: `Tất cả (${VISUAL_EFFECT_CATALOG_ITEMS.length})` },
                             { id: 'gpu', label: 'GPU: Biến dạng & Nghệ thuật' },
                             { id: 'camera', label: 'Máy quay & Zoom' },
@@ -12026,6 +12730,7 @@ export default function App() {
                           }))
                         : topLeftCategory === 'transitions'
                         ? [
+                            { id: 'featured', label: `⭐ Tinh túy (${FEATURED_TRANSITION_IDS.length})` },
                             { id: 'all', label: `Tất cả (${TRANSITION_CATALOG_ITEMS.length})` },
                             { id: 'basic', label: 'Cơ bản & Mờ dần' },
                             { id: 'camera', label: 'Máy ảnh & Zoom' },
@@ -12591,6 +13296,58 @@ export default function App() {
                             </span>
                           </div>
 
+                          {(projectProxyPlan.jobs.length > 0 || proxyPolicy !== 'auto') && (
+                            <div
+                              className={`mb-2 p-2 rounded border text-[10px] flex flex-wrap items-center justify-between gap-1.5 ${
+                                themeMode === 'light'
+                                  ? 'bg-cyan-50/70 border-cyan-200 text-[#0F172A]'
+                                  : 'bg-[#141923] border-[#263248] text-[#E4E4E7]'
+                              }`}
+                            >
+                              <div className="flex flex-col">
+                                <span className="font-semibold text-[#00CAE0]">
+                                  ⚡ Proxy Media ({projectProxyPlan.readyCount}/{projectProxyPlan.jobs.length} sẵn sàng)
+                                </span>
+                                {projectProxyPlan.totalFramePoolSavingsBytes > 0 && (
+                                  <span className="text-[9.5px] text-[#9CA3AF]">
+                                    Tiết kiệm ~{Math.max(1, Math.round(projectProxyPlan.totalFramePoolSavingsBytes / (1024 * 1024)))} MB bộ đệm khung hình · Xuất vẫn 100% file gốc
+                                  </span>
+                                )}
+                              </div>
+                              <div className="flex items-center gap-1">
+                                <select
+                                  aria-label={language === 'en' ? 'Proxy Policy' : 'Chế độ Proxy'}
+                                  value={proxyPolicy}
+                                  onChange={(e) => {
+                                    const nextPol = e.target.value as ProxyPolicyMode;
+                                    setProxyPolicy(nextPol);
+                                    if (nextPol === 'disabled') setProxyEnabled(false);
+                                  }}
+                                  className={`rounded border px-1.5 py-0.5 text-[9.5px] ${
+                                    themeMode === 'light'
+                                      ? 'bg-white border-[#CBD5E1] text-[#0F172A]'
+                                      : 'bg-[#1E2230] border-[#343B50] text-white'
+                                  }`}
+                                >
+                                  <option value="auto">Tự động (2K/4K)</option>
+                                  <option value="always_540p">Luôn 540p</option>
+                                  <option value="always_720p">Luôn 720p</option>
+                                  <option value="disabled">Tắt Proxy</option>
+                                </select>
+                                {projectProxyPlan.pendingCount > 0 && proxyPolicy !== 'disabled' && (
+                                  <button
+                                    type="button"
+                                    disabled={isGeneratingProxies}
+                                    onClick={() => void handleGenerateProxiesForProject()}
+                                    className="px-2 py-0.5 rounded bg-[#00CAE0] text-[#071013] font-bold text-[9.5px] disabled:opacity-50 cursor-pointer"
+                                  >
+                                    {isGeneratingProxies ? 'Đang tạo...' : `Tạo Proxy (${projectProxyPlan.pendingCount})`}
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                          )}
+
                           {filteredMediaCards.length === 0 ? (
                             <div
                               onClick={() => mediaInputRef.current?.click()}
@@ -12651,6 +13408,12 @@ export default function App() {
                                             mediaHeight: c.mediaHeight,
                                             nativeAspectRatio: c.nativeAspectRatio,
                                             waveformPeaks: c.waveformPeaks,
+                                            proxyUrl: c.proxyUrl,
+                                            proxyStatus: c.proxyStatus,
+                                            proxyTier: c.proxyTier,
+                                            proxyWidth: c.proxyWidth,
+                                            proxyHeight: c.proxyHeight,
+                                            proxyCacheKey: c.proxyCacheKey,
                                             colorHex: '#0D9488',
                                             mediaCardId: c.id,
                                           }) as TimelineDragPayload
@@ -12669,6 +13432,12 @@ export default function App() {
                                         mediaHeight: card.mediaHeight,
                                         nativeAspectRatio: card.nativeAspectRatio,
                                         waveformPeaks: card.waveformPeaks,
+                                        proxyUrl: card.proxyUrl,
+                                        proxyStatus: card.proxyStatus,
+                                        proxyTier: card.proxyTier,
+                                        proxyWidth: card.proxyWidth,
+                                        proxyHeight: card.proxyHeight,
+                                        proxyCacheKey: card.proxyCacheKey,
                                         mediaCardId: card.id,
                                         colorHex: '#0D9488',
                                         batchItems:
@@ -12857,6 +13626,42 @@ export default function App() {
                                             {card.timeLabel}
                                           </span>
                                         )}
+                                        {card.type === 'video' && card.mediaKind !== 'image' && (() => {
+                                          const cardProxyJob = projectProxyPlan.jobs.find((j) => j.mediaId === card.id);
+                                          if (card.proxyStatus === 'ready') {
+                                            return (
+                                              <span
+                                                title={`Proxy ${card.proxyTier || '540p'} sẵn sàng (${card.proxyWidth || ''}×${card.proxyHeight || ''})`}
+                                                className="absolute bottom-1 right-1 px-1 py-0.2 rounded bg-emerald-500/90 text-[#05120D] font-mono font-bold text-[8.5px] z-20"
+                                              >
+                                                PROXY {card.proxyTier || '540p'} ✓
+                                              </span>
+                                            );
+                                          }
+                                          if (card.proxyStatus === 'generating') {
+                                            return (
+                                              <span className="absolute bottom-1 right-1 px-1 py-0.2 rounded bg-amber-400 text-[#090D12] font-mono font-bold text-[8.5px] z-20">
+                                                PROXY...
+                                              </span>
+                                            );
+                                          }
+                                          if (cardProxyJob && proxyPolicy !== 'disabled') {
+                                            return (
+                                              <button
+                                                type="button"
+                                                onClick={(e) => {
+                                                  e.stopPropagation();
+                                                  void handleGenerateProxiesForProject(card.id);
+                                                }}
+                                                title="Nhấn để tạo bản Proxy nhẹ giúp tua mượt video độ phân giải cao"
+                                                className="absolute bottom-1 right-1 px-1 py-0.2 rounded bg-black/75 hover:bg-[#00CAE0] text-[#00CAE0] hover:text-[#071013] border border-[#00CAE0]/50 font-mono font-bold text-[8.5px] z-20 cursor-pointer"
+                                              >
+                                                ⚡ {cardProxyJob.decision.targetTier}
+                                              </button>
+                                            );
+                                          }
+                                          return null;
+                                        })()}
 
                                         <button
                                           type="button"
@@ -14026,6 +14831,123 @@ export default function App() {
                         );
                       })()}
 
+                      {/* Motion Graphic Text Templates (13 Studio Cards) */}
+                      <div
+                        data-no-marquee="true"
+                        className={`p-2.5 rounded border space-y-2 ${
+                          themeMode === 'light'
+                            ? 'bg-cyan-50/50 border-cyan-200'
+                            : 'bg-[#171923] border-[#2C3144]'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between">
+                          <span className="font-semibold text-[#00CAE0] text-[11px]">
+                            🎬 Thẻ Đồ Họa Động (Motion Graphic Templates — {MOTIF_PRESET_CATALOG.length})
+                          </span>
+                        </div>
+                        <div className="grid grid-cols-2 gap-1.5 max-h-56 overflow-y-auto pr-0.5">
+                          {MOTIF_PRESET_CATALOG.map((mg) => (
+                            <div
+                              key={mg.id}
+                              draggable={true}
+                              onDragStart={(e) => {
+                                const payload: TimelineDragPayload = {
+                                  kind: 'motif',
+                                  name: `Đồ họa: ${mg.labelVi}`,
+                                  duration: mg.defaultDurationSec,
+                                  colorHex: mg.defaultAccent,
+                                  motifConfig: {
+                                    presetId: mg.id,
+                                    title: mg.defaultTitle,
+                                    subtitle: mg.defaultSubtitle,
+                                    accentColor: mg.defaultAccent,
+                                    position: mg.defaultPosition,
+                                    ...(mg.defaultParamValue !== undefined
+                                      ? { paramValue: mg.defaultParamValue }
+                                      : {}),
+                                  },
+                                };
+                                writeTimelineDragPayload(e, payload);
+                              }}
+                              onDoubleClick={() => handleInsertMotionGraphicPreset(mg)}
+                              title={mg.descriptionVi}
+                              className="p-2 rounded border border-[#2D3244] hover:border-[#00CAE0] bg-[#12141C] flex flex-col justify-between gap-1 cursor-grab active:cursor-grabbing transition-colors"
+                            >
+                              <div className="flex items-center justify-between gap-1">
+                                <span
+                                  style={{ backgroundColor: `${mg.defaultAccent}26`, color: mg.defaultAccent }}
+                                  className="px-1.5 py-0.2 rounded text-[8.5px] font-mono font-bold truncate"
+                                >
+                                  {mg.badge}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    handleInsertMotionGraphicPreset(mg);
+                                  }}
+                                  className="px-1.5 py-0.2 rounded bg-[#00CAE0] text-[#071013] font-bold text-[8.5px] shrink-0 cursor-pointer"
+                                >
+                                  + Thêm
+                                </button>
+                              </div>
+                              <div className="text-[10.5px] font-bold text-white leading-tight line-clamp-1">
+                                {mg.labelVi}
+                              </div>
+                              <div className="text-[9px] text-[#94A3B8] truncate font-mono">
+                                {mg.defaultTitle}
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+
+                      {/* Smart Vietnamese Captions & Word-Level Karaoke Bar */}
+                      <div
+                        data-no-marquee="true"
+                        className={`p-2.5 rounded border space-y-1.5 ${
+                          themeMode === 'light'
+                            ? 'bg-amber-50/60 border-amber-200'
+                            : 'bg-[#191820] border-[#353046]'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between">
+                          <span className="font-semibold text-amber-400 text-[11px]">
+                            🇻🇳 Phụ đề Tiếng Việt Thông minh &amp; Karaoke (Toàn Timeline)
+                          </span>
+                        </div>
+                        <div className="grid grid-cols-2 gap-1.5 text-[10px]">
+                          <button
+                            type="button"
+                            onClick={() => handleRunSmartVietnameseCaptionsBatch('vn_phrase_wrap')}
+                            className="py-1.5 px-2 rounded border border-[#00CAE0]/50 bg-[#00CAE0]/10 hover:bg-[#00CAE0]/20 text-[#00CAE0] font-semibold text-left cursor-pointer"
+                          >
+                            ✂️ Ngắt dòng cụm nghĩa TV
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleRunSmartVietnameseCaptionsBatch('vn_highlight_keywords')}
+                            className="py-1.5 px-2 rounded border border-amber-400/60 bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 font-semibold text-left cursor-pointer"
+                          >
+                            ✨ Tự nhấn *Từ khóa*
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleRunSmartVietnameseCaptionsBatch('vn_karaoke_pill')}
+                            className="py-1.5 px-2 rounded border border-pink-400/50 bg-pink-500/15 hover:bg-pink-500/25 text-pink-300 font-semibold text-left cursor-pointer"
+                          >
+                            🎤 Karaoke Hộp Sáng
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleRunSmartVietnameseCaptionsBatch('vn_clear_keywords')}
+                            className="py-1.5 px-2 rounded border border-[#383B4E] bg-[#222430] hover:border-rose-400 text-[#D4D4D8] font-medium text-left cursor-pointer"
+                          >
+                            🧹 Gỡ dấu *từ khóa*
+                          </button>
+                        </div>
+                      </div>
+
                       <div className="flex items-center justify-between">
                         <span className="font-semibold text-white">
                           {subCategoryFilter === 'templates'
@@ -14717,7 +15639,9 @@ export default function App() {
                           const matchesCat =
                             subCategoryFilter === 'all' ||
                             fx.id === 'none' ||
-                            fx.cat === subCategoryFilter;
+                            (subCategoryFilter === 'featured'
+                              ? Boolean(fx.featured)
+                              : fx.cat === subCategoryFilter);
                           if (!matchesCat) return false;
                           if (!effectSearchQuery.trim()) return true;
                           const q = effectSearchQuery.trim().toLowerCase();
@@ -14778,6 +15702,11 @@ export default function App() {
 
 
                                 {/* Category Badge Tag */}
+                                {fx.featured && (
+                                  <div className="absolute top-1.5 left-1.5 px-1 py-0.2 rounded text-[8.5px] font-bold bg-amber-400/90 text-[#090D12] shadow-xs pointer-events-none">
+                                    ★ TOP
+                                  </div>
+                                )}
                                 <div className="absolute top-1.5 right-1.5 px-1 py-0.2 rounded text-[8.5px] font-bold uppercase tracking-tight bg-black/60 text-[#D1D5DB] backdrop-blur-xs">
                                   {fx.badge}
                                 </div>
@@ -14847,13 +15776,15 @@ export default function App() {
                     />
                   )}
 
-                  {/* TAB 6: TRANSITIONS (590+ GLSL & Studio Transitions across Basic, Camera, MG, Glitch) */}
+                  {/* TAB 6: TRANSITIONS (590+ GLSL & Studio Transitions across Featured, Basic, Camera, MG, Glitch) */}
                   {topLeftCategory === 'transitions' && (() => {
                     const filteredTransitions = TRANSITION_CATALOG_ITEMS.filter((tr) => {
                       const matchesCat =
                         subCategoryFilter === 'all' ||
                         tr.id === 'none' ||
-                        tr.cat === subCategoryFilter;
+                        (subCategoryFilter === 'featured'
+                          ? Boolean(tr.featured)
+                          : tr.cat === subCategoryFilter);
                       if (!matchesCat) return false;
                       if (!transitionSearchQuery.trim()) return true;
                       const q = transitionSearchQuery.trim().toLowerCase();
@@ -14871,7 +15802,9 @@ export default function App() {
                     <div className="flex-1 overflow-y-auto p-3 space-y-2.5 text-xs">
                       <div className="flex items-center justify-between gap-2">
                         <span className="font-semibold text-white">
-                          {subCategoryFilter === 'basic'
+                          {subCategoryFilter === 'featured'
+                            ? `⭐ Chuyển tiếp Tinh túy Điện ảnh (${filteredTransitions.length})`
+                            : subCategoryFilter === 'basic'
                             ? `Chuyển tiếp Cơ bản & Hòa tan (${filteredTransitions.length})`
                             : subCategoryFilter === 'camera'
                             ? `Chuyển tiếp Máy ảnh, Xoay & Zoom 3D (${filteredTransitions.length})`
@@ -14889,13 +15822,29 @@ export default function App() {
                                 ? currentClip.transitionType
                                 : 'cross_dissolve';
                             const dur = currentClip?.transitionDuration || 0.6;
-                            commitClips((prev) =>
-                              prev.map((c) =>
+                            commitClips((prev) => {
+                              const updated = prev.map((c) =>
                                 c.trackIndex === 0
                                   ? { ...c, transitionType: chosen, transitionDuration: dur }
                                   : c
-                              )
-                            );
+                              );
+                              if (!autoAttachTransitionSfx) return updated;
+                              const track0Ids = updated.filter((c) => c.trackIndex === 0).map((c) => c.id);
+                              return syncTransitionAutoSfxClips(updated, track0Ids, (trId) => {
+                                const spec = resolveTransitionAutoSfxSpec(trId);
+                                if (!spec) return null;
+                                const sfxMeta = HYDRATED_SFX_LIBRARY.find((s) => s.id === spec.presetId);
+                                const mediaUrl = sfxMeta?.mediaUrl || buildProceduralAudioCueUrl(spec.presetId, spec.labelVi, 0.8);
+                                return {
+                                  presetId: spec.presetId,
+                                  name: language === 'en' ? spec.labelEn : spec.labelVi,
+                                  mediaUrl,
+                                  durationSec: sfxMeta?.durationSec || 0.8,
+                                  peakOffsetSec: sfxMeta?.peakOffsetSec ?? 0.12,
+                                  volume: spec.volume,
+                                };
+                              }).clips;
+                            });
                             showToast(
                               `Đã áp dụng chuyển tiếp "${chosen}" (${dur}s) cho TẤT CẢ điểm cắt trên Timeline!`
                             );
@@ -14903,6 +15852,30 @@ export default function App() {
                           className="px-2 py-1 text-[10px] font-bold bg-[#00CAE0] text-black rounded cursor-pointer shrink-0"
                         >
                           Áp dụng tất cả
+                        </button>
+                      </div>
+
+                      <div className="flex items-center justify-between gap-2 px-2 py-1.5 rounded border border-[#2C2D38] bg-[#16171F]">
+                        <label className="flex items-center gap-1.5 text-[10.5px] text-[#D4D4D8] cursor-pointer select-none">
+                          <input
+                            type="checkbox"
+                            checked={autoAttachTransitionSfx}
+                            onChange={(e) => setAutoAttachTransitionSfx(e.target.checked)}
+                            className="accent-[#00CAE0]"
+                          />
+                          <span>
+                            {language === 'en'
+                              ? '🔊 Auto-pair SFX on transition'
+                              : '🔊 Tự gắn SFX khi chọn chuyển cảnh'}
+                          </span>
+                        </label>
+                        <button
+                          type="button"
+                          onClick={handleAttachAutoSfxToAllTransitions}
+                          title="Đồng bộ tự động SFX (Whoosh/Whip/Glitch/Flash) khớp đỉnh mọi chuyển cảnh trên rãnh chính"
+                          className="px-2 py-0.5 rounded bg-[#00CAE0]/15 hover:bg-[#00CAE0]/25 border border-[#00CAE0]/45 text-[#00CAE0] text-[10px] font-semibold cursor-pointer shrink-0"
+                        >
+                          {language === 'en' ? '🔊 Pair All SFX' : '🔊 Gắn SFX mọi chuyển cảnh'}
                         </button>
                       </div>
 
@@ -14988,8 +15961,9 @@ export default function App() {
                                 <div className="absolute inset-0 bg-gradient-to-t from-black/65 via-transparent to-black/15" />
 
                                 {/* Top-Left Micro Glyph Pill (clean, never blocks center preview) */}
-                                <div className="absolute top-1.5 left-1.5 px-1.5 py-0.2 rounded text-[9px] font-bold bg-black/65 text-[#00CAE0] backdrop-blur-xs pointer-events-none">
-                                  {tr.icon}
+                                <div className="absolute top-1.5 left-1.5 px-1.5 py-0.2 rounded text-[9px] font-bold bg-black/65 text-[#00CAE0] backdrop-blur-xs pointer-events-none flex items-center gap-0.5">
+                                  {tr.featured && <span className="text-amber-400">★</span>}
+                                  <span>{tr.icon}</span>
                                 </div>
 
                                 {/* Top-Right Duration Badge Tag */}
@@ -16248,15 +17222,15 @@ export default function App() {
                 previewQuality={previewQuality}
                 proxyEnabled={proxyEnabled}
                 selectedClipId={selectedClipId}
-                selectedClip={currentClip}
-                activeVideoClip={activeVideoClip}
-                prevVideoClip={prevVideoClip}
-                nextVideoClip={nextVideoClip}
-                activeOverlayClip={activeOverlayClip}
+                selectedClip={toPreviewClip(currentClip)}
+                activeVideoClip={toPreviewClip(activeVideoClip)}
+                prevVideoClip={toPreviewClip(prevVideoClip)}
+                nextVideoClip={toPreviewClip(nextVideoClip)}
+                activeOverlayClip={toPreviewClip(activeOverlayClip)}
                 activeSubtitleClip={activeSubtitleClip}
                 activeAudioClip={activeAudioClip}
-                activeClipsAtPlayhead={activeClipsAtPlayhead}
-                allClips={effectiveTimelineClips}
+                activeClipsAtPlayhead={activeClipsAtPlayhead.map((c) => toPreviewClip(c) ?? c)}
+                allClips={previewPlaybackClips}
                 videoTrackHidden={trackHidden[0]}
                 videoTrackMuted={effectiveTrackMuted[0]}
                 overlayTrackHidden={trackHidden[3]}
@@ -16590,11 +17564,29 @@ export default function App() {
                         <option value="Rec.2020 HDR">Rec.2020 HDR</option>
                       </select>
                     </div>
-                    <div className="grid grid-cols-3 gap-2">
+                    <div className="grid grid-cols-3 gap-2 items-center">
                       <span className={themeMode === 'light' ? 'text-[#64748B]' : 'text-[#71717A]'}>Proxy (Chống giật):</span>
-                      <span className="col-span-2 font-mono text-[#00CAE0]">
-                        {proxyEnabled ? 'Đã bật (540P H.264)' : 'Đã tắt'}
-                      </span>
+                      <div className="col-span-2 flex items-center justify-between gap-1.5">
+                        <span className="font-mono text-[#00CAE0]">
+                          {proxyPolicy === 'disabled'
+                            ? 'Đã tắt'
+                            : projectProxyPlan.readyCount > 0
+                            ? `Đang dùng (${projectProxyPlan.readyCount}/${projectProxyPlan.jobs.length})`
+                            : proxyEnabled
+                            ? 'Đã bật (540P H.264)'
+                            : `Tự động (${projectProxyPlan.jobs.length} clip nặng)`}
+                        </span>
+                        {projectProxyPlan.pendingCount > 0 && proxyPolicy !== 'disabled' && (
+                          <button
+                            type="button"
+                            disabled={isGeneratingProxies}
+                            onClick={() => void handleGenerateProxiesForProject()}
+                            className="px-1.5 py-0.5 rounded bg-[#00CAE0]/20 border border-[#00CAE0]/60 text-[#00CAE0] font-semibold text-[9.5px] cursor-pointer"
+                          >
+                            {isGeneratingProxies ? '...' : '⚡ Tạo Proxy'}
+                          </button>
+                        )}
+                      </div>
                     </div>
                     <div className="grid grid-cols-3 gap-2">
                       <span className={themeMode === 'light' ? 'text-[#64748B]' : 'text-[#71717A]'}>Số clip Timeline:</span>
@@ -16652,6 +17644,38 @@ export default function App() {
                           ))}
                         </ul>
                       )}
+                      {clips.length > 0 && (
+                        <div className="pt-1.5 border-t border-[#262630] space-y-1">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className={`text-[10px] font-semibold ${
+                              timelineQcReport.passed ? 'text-emerald-400' : 'text-amber-300'
+                            }`}>
+                              {timelineQcReport.passed
+                                ? '✓ QC Timeline: Chuẩn (Không hở đen / tràn chữ / vỡ tiếng)'
+                                : `QC Timeline: ${timelineQcReport.findings.length} mục cần lưu ý`}
+                            </span>
+                            {timelineQcReport.autoFixableCount > 0 && (
+                              <button
+                                type="button"
+                                onClick={handleAutoFixTimelineQc}
+                                className="px-2 py-0.5 rounded bg-[#00CAE0] text-[#071013] font-bold text-[9.5px] cursor-pointer shrink-0"
+                              >
+                                ⚡ Tự sửa ({timelineQcReport.autoFixableCount})
+                              </button>
+                            )}
+                          </div>
+                          {!timelineQcReport.passed && (
+                            <ul className="space-y-0.5 text-[9.5px] text-amber-300/90">
+                              {timelineQcReport.findings.slice(0, 3).map((f) => (
+                                <li key={f.id} className="flex items-start gap-1">
+                                  <span className="shrink-0">•</span>
+                                  <span>{language === 'en' ? f.messageEn : f.messageVi}</span>
+                                </li>
+                              ))}
+                            </ul>
+                          )}
+                        </div>
+                      )}
                     </div>
 
                     <div className={`pt-3 border-t space-y-2 ${themeMode === 'light' ? 'border-[#E2E8F0]' : 'border-[#2B2B30]'}`}>
@@ -16677,6 +17701,260 @@ export default function App() {
                         <Trash2 className="w-3.5 h-3.5" />
                         <span>Xóa sạch dữ liệu mẫu / Tạo dự án trắng</span>
                       </button>
+                    </div>
+                  </div>
+                </div>
+              ) : currentClip.motifConfig ? (
+                /* DEDICATED MOTION GRAPHIC TEMPLATE INSPECTOR */
+                <div className="flex flex-col h-full">
+                  <div className={`flex items-center justify-between px-3 h-8 border-b shrink-0 ${
+                    themeMode === 'light' ? 'bg-[#F8FAFC] border-[#E2E8F0]' : 'bg-[#141418] border-[#2B2B30]'
+                  }`}>
+                    <span className="font-semibold text-[#00CAE0]">🎬 Thẻ Đồ Họa (Motion Graphic)</span>
+                    <span className="text-[10px] font-mono text-[#9CA3AF] truncate max-w-28">
+                      {currentClip.motifConfig.presetId}
+                    </span>
+                  </div>
+                  <div className="flex-1 overflow-y-auto p-3 space-y-2.5 text-[11px]">
+                    <div className="space-y-1">
+                      <span className="text-[#A1A1AA] block">Kiểu thẻ đồ họa:</span>
+                      <select
+                        value={currentClip.motifConfig.presetId}
+                        onChange={(e) => {
+                          const nextId = e.target.value as MotifPresetId;
+                          const def = MOTIF_PRESET_CATALOG.find((p) => p.id === nextId);
+                          patchCurrentClip(
+                            {
+                              name: def ? `Đồ họa: ${def.labelVi}` : currentClip.name,
+                              motifConfig: {
+                                ...currentClip.motifConfig!,
+                                presetId: nextId,
+                                ...(def?.defaultParamValue !== undefined &&
+                                currentClip.motifConfig?.paramValue === undefined
+                                  ? { paramValue: def.defaultParamValue }
+                                  : {}),
+                              },
+                            },
+                            `clip:${currentClip.id}:motif-preset`
+                          );
+                        }}
+                        className="w-full bg-[#222228] border border-[#30303A] rounded px-2 py-1.5 text-white cursor-pointer"
+                      >
+                        {MOTIF_PRESET_CATALOG.map((p) => (
+                          <option key={p.id} value={p.id}>
+                            [{p.badge}] {p.labelVi}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div className="space-y-1">
+                      <span className="text-[#A1A1AA] block">Tiêu đề chính (Title):</span>
+                      <input
+                        type="text"
+                        value={currentClip.motifConfig.title || ''}
+                        onChange={(e) =>
+                          patchCurrentClip(
+                            {
+                              motifConfig: {
+                                ...currentClip.motifConfig!,
+                                title: e.target.value,
+                              },
+                            },
+                            `clip:${currentClip.id}:motif-title`
+                          )
+                        }
+                        className="w-full px-2.5 py-1.5 bg-[#121216] border border-[#343440] focus:border-[#00CAE0] rounded text-white"
+                      />
+                    </div>
+
+                    <div className="space-y-1">
+                      <span className="text-[#A1A1AA] block">
+                        {currentClip.motifConfig.presetId === 'pros_cons'
+                          ? 'Danh sách mục (Tách bằng dấu |, thêm + hoặc - ở đầu):'
+                          : 'Dòng phụ / Mô tả (Subtitle):'}
+                      </span>
+                      <textarea
+                        rows={currentClip.motifConfig.presetId === 'pros_cons' ? 3 : 2}
+                        value={currentClip.motifConfig.subtitle || ''}
+                        onChange={(e) =>
+                          patchCurrentClip(
+                            {
+                              motifConfig: {
+                                ...currentClip.motifConfig!,
+                                subtitle: e.target.value,
+                              },
+                            },
+                            `clip:${currentClip.id}:motif-subtitle`
+                          )
+                        }
+                        className="w-full px-2.5 py-1.5 bg-[#121216] border border-[#343440] focus:border-[#00CAE0] rounded text-white resize-none"
+                      />
+                    </div>
+
+                    {['kpi_card', 'price_tag', 'rating_stars', 'chapter_card'].includes(
+                      currentClip.motifConfig.presetId
+                    ) && (
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[#A1A1AA]">
+                          {currentClip.motifConfig.presetId === 'rating_stars'
+                            ? 'Điểm sao (1 - 5):'
+                            : currentClip.motifConfig.presetId === 'chapter_card'
+                            ? 'Số thứ tự chương:'
+                            : currentClip.motifConfig.presetId === 'price_tag'
+                            ? 'Mức giảm giá (%):'
+                            : 'Chỉ số KPI (%):'}
+                        </span>
+                        <input
+                          type="number"
+                          min={currentClip.motifConfig.presetId === 'rating_stars' ? 1 : 0}
+                          max={currentClip.motifConfig.presetId === 'rating_stars' ? 5 : 9999}
+                          step={currentClip.motifConfig.presetId === 'rating_stars' ? 0.1 : 1}
+                          value={
+                            currentClip.motifConfig.paramValue ??
+                            (currentClip.motifConfig.presetId === 'rating_stars'
+                              ? 5
+                              : currentClip.motifConfig.presetId === 'chapter_card'
+                              ? 1
+                              : 35)
+                          }
+                          onChange={(e) =>
+                            patchCurrentClip(
+                              {
+                                motifConfig: {
+                                  ...currentClip.motifConfig!,
+                                  paramValue: Number(e.target.value),
+                                },
+                              },
+                              `clip:${currentClip.id}:motif-param`
+                            )
+                          }
+                          className="w-24 px-2 py-1 bg-[#121216] border border-[#343440] rounded text-[#00CAE0] font-mono text-right"
+                        />
+                      </div>
+                    )}
+
+                    <div className="space-y-1">
+                      <span className="text-[#A1A1AA] block">Vị trí neo nhanh:</span>
+                      <div className="grid grid-cols-3 gap-1.5">
+                        {(
+                          [
+                            { id: 'top', label: 'Trên (Top)' },
+                            { id: 'center', label: 'Giữa (Center)' },
+                            { id: 'bottom', label: 'Dưới (Bottom)' },
+                          ] as const
+                        ).map((pos) => (
+                          <button
+                            key={pos.id}
+                            type="button"
+                            onClick={() =>
+                              patchCurrentClip(
+                                {
+                                  motifConfig: {
+                                    ...currentClip.motifConfig!,
+                                    position: pos.id,
+                                  },
+                                },
+                                `clip:${currentClip.id}:motif-pos`
+                              )
+                            }
+                            className={`py-1 rounded border text-[10.5px] font-medium cursor-pointer ${
+                              (currentClip.motifConfig?.position || 'bottom') === pos.id
+                                ? 'bg-[#00CAE0]/20 border-[#00CAE0] text-[#00CAE0]'
+                                : 'bg-[#222228] border-[#30303A] text-[#A1A1AA]'
+                            }`}
+                          >
+                            {pos.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2 p-2 rounded bg-[#181920] border border-[#2C2D38]">
+                      <div className="flex items-center justify-between">
+                        <span className="text-[#A1A1AA]">Màu nhấn:</span>
+                        <input
+                          type="color"
+                          aria-label="Màu nhấn thẻ đồ họa"
+                          value={
+                            /^#[0-9a-fA-F]{6}$/.test(currentClip.motifConfig.accentColor || '')
+                              ? currentClip.motifConfig.accentColor
+                              : '#00CAE0'
+                          }
+                          onChange={(e) =>
+                            patchCurrentClip(
+                              {
+                                colorHex: e.target.value.toUpperCase(),
+                                motifConfig: {
+                                  ...currentClip.motifConfig!,
+                                  accentColor: e.target.value.toUpperCase(),
+                                },
+                              },
+                              `clip:${currentClip.id}:motif-accent`
+                            )
+                          }
+                          className="w-7 h-6 bg-transparent cursor-pointer"
+                        />
+                      </div>
+                      <div className="flex items-center justify-between">
+                        <span className="text-[#A1A1AA]">Màu chữ:</span>
+                        <input
+                          type="color"
+                          aria-label="Màu chữ thẻ đồ họa"
+                          value={
+                            /^#[0-9a-fA-F]{6}$/.test(currentClip.motifConfig.textColor || '')
+                              ? currentClip.motifConfig.textColor
+                              : '#FFFFFF'
+                          }
+                          onChange={(e) =>
+                            patchCurrentClip(
+                              {
+                                motifConfig: {
+                                  ...currentClip.motifConfig!,
+                                  textColor: e.target.value.toUpperCase(),
+                                },
+                              },
+                              `clip:${currentClip.id}:motif-textcol`
+                            )
+                          }
+                          className="w-7 h-6 bg-transparent cursor-pointer"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="flex items-center justify-between gap-1.5">
+                      <span className="text-[#A1A1AA] w-20 shrink-0">Thu phóng</span>
+                      <input
+                        type="range"
+                        min={30}
+                        max={220}
+                        value={currentClip.scale ?? 100}
+                        onChange={(e) => updateSelectedClipProp('scale', Number(e.target.value))}
+                        className="flex-1 min-w-0 accent-[#00CAE0] h-1"
+                      />
+                      <span className="w-11 text-right font-mono text-[10px] text-[#00CAE0]">
+                        {currentClip.scale ?? 100}%
+                      </span>
+                    </div>
+
+                    <div className="flex items-center justify-between gap-1.5">
+                      <span className="text-[#A1A1AA] w-20 shrink-0">Dịch X / Y</span>
+                      <input
+                        type="range"
+                        min={-700}
+                        max={700}
+                        value={currentClip.posX ?? 0}
+                        onChange={(e) => updateSelectedClipProp('posX', Number(e.target.value))}
+                        className="flex-1 min-w-0 accent-[#00CAE0] h-1"
+                      />
+                      <input
+                        type="range"
+                        min={-500}
+                        max={500}
+                        value={currentClip.posY ?? 0}
+                        onChange={(e) => updateSelectedClipProp('posY', Number(e.target.value))}
+                        className="flex-1 min-w-0 accent-[#00CAE0] h-1"
+                      />
                     </div>
                   </div>
                 </div>
@@ -16731,7 +18009,9 @@ export default function App() {
                     {textSubTab === 'basic' && (
                       <>
                         <div className="space-y-1">
-                          <span className="text-[#A1A1AA]">Nội dung văn bản / Phụ đề:</span>
+                          <div className="flex items-center justify-between">
+                            <span className="text-[#A1A1AA]">Nội dung văn bản / Phụ đề (bọc *từ* để tô nhấn):</span>
+                          </div>
                           <textarea
                             rows={2}
                             value={currentClip.subtitleText ?? currentClip.name}
@@ -16740,7 +18020,7 @@ export default function App() {
                               commitClips((prev) =>
                                 prev.map((c) =>
                                   c.id === currentClip.id
-                                    ? { ...c, subtitleText: val, name: val || 'Phụ đề' }
+                                    ? { ...c, subtitleText: val, name: stripInlineKeywordMarkers(val) || 'Phụ đề' }
                                     : c
                                 ),
                                 `clip:${currentClip.id}:subtitleText`
@@ -16748,6 +18028,110 @@ export default function App() {
                             }}
                             className="w-full px-2.5 py-1.5 bg-[#121216] border border-[#343440] focus:border-[#00CAE0] rounded text-white resize-none"
                           />
+                          <div className="grid grid-cols-3 gap-1 pt-0.5">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const wrapped = segmentVietnamesePhraseLines(
+                                  currentClip.subtitleText || '',
+                                  { maxVisualUnitsPerLine: resolveSubtitleWrapMaxChars(aspectRatio) + 4, maxLines: 2 }
+                                );
+                                updateSelectedClipProp('subtitleText', wrapped);
+                              }}
+                              className="py-1 px-1.5 rounded bg-[#222430] hover:border-[#00CAE0] border border-[#323546] text-[9.5px] text-[#00CAE0] font-semibold cursor-pointer"
+                            >
+                              ✂️ Ngắt cụm TV
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const cur = currentClip.subtitleText || '';
+                                const next = hasInlineKeywordMarkup(cur)
+                                  ? stripInlineKeywordMarkers(cur)
+                                  : autoHighlightVietnameseKeywords(cur, { maxHighlightsPerCue: 2 });
+                                updateSelectedClipProp('subtitleText', next);
+                              }}
+                              className="py-1 px-1.5 rounded bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/50 text-[9.5px] text-amber-300 font-semibold cursor-pointer"
+                            >
+                              {hasInlineKeywordMarkup(currentClip.subtitleText) ? '🧹 Gỡ *từ khóa*' : '✨ Nhấn *từ khóa*'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const isPill = currentClip.karaokeStyle === 'capcut_pill';
+                                patchCurrentClip(
+                                  {
+                                    karaokeStyle: isPill ? 'none' : 'capcut_pill',
+                                    karaokeColor: currentClip.karaokeColor || '#FACC15',
+                                  },
+                                  `clip:${currentClip.id}:karaoke-pill`
+                                );
+                              }}
+                              className={`py-1 px-1.5 rounded border text-[9.5px] font-semibold cursor-pointer ${
+                                currentClip.karaokeStyle === 'capcut_pill'
+                                  ? 'bg-pink-500/25 border-pink-400 text-pink-200'
+                                  : 'bg-[#222430] border-[#323546] text-pink-300 hover:border-pink-400'
+                              }`}
+                            >
+                              🎤 Karaoke Pill
+                            </button>
+                          </div>
+                          {hasInlineKeywordMarkup(currentClip.subtitleText) && (
+                            <div className="flex items-center justify-between gap-2 p-1.5 rounded bg-[#181922] border border-amber-400/30">
+                              <span className="text-[10px] text-amber-300">Màu chữ &amp; Hộp *Từ khóa*:</span>
+                              <div className="flex items-center gap-1.5">
+                                <input
+                                  type="color"
+                                  aria-label="Màu chữ từ khóa"
+                                  title="Màu chữ từ khóa nổi bật"
+                                  value={
+                                    /^#[0-9a-fA-F]{6}$/.test(currentClip.keywordHighlightColor || '')
+                                      ? currentClip.keywordHighlightColor
+                                      : '#FACC15'
+                                  }
+                                  onChange={(e) =>
+                                    updateSelectedClipProp('keywordHighlightColor', e.target.value.toUpperCase())
+                                  }
+                                  className="w-6 h-5 bg-transparent cursor-pointer"
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    updateSelectedClipProp(
+                                      'keywordBgColor',
+                                      currentClip.keywordBgColor && currentClip.keywordBgColor !== 'transparent'
+                                        ? 'transparent'
+                                        : '#E11D48'
+                                    )
+                                  }
+                                  className={`px-1.5 py-0.5 rounded text-[9px] cursor-pointer ${
+                                    currentClip.keywordBgColor && currentClip.keywordBgColor !== 'transparent'
+                                      ? 'bg-rose-500/25 text-rose-200 border border-rose-400/50'
+                                      : 'bg-[#252834] text-[#94A3B8]'
+                                  }`}
+                                >
+                                  {currentClip.keywordBgColor && currentClip.keywordBgColor !== 'transparent'
+                                    ? 'Hộp nền: Bật'
+                                    : 'Hộp nền: Tắt'}
+                                </button>
+                                {currentClip.keywordBgColor && currentClip.keywordBgColor !== 'transparent' && (
+                                  <input
+                                    type="color"
+                                    aria-label="Màu hộp nền từ khóa"
+                                    value={
+                                      /^#[0-9a-fA-F]{6}$/.test(currentClip.keywordBgColor)
+                                        ? currentClip.keywordBgColor
+                                        : '#E11D48'
+                                    }
+                                    onChange={(e) =>
+                                      updateSelectedClipProp('keywordBgColor', e.target.value.toUpperCase())
+                                    }
+                                    className="w-6 h-5 bg-transparent cursor-pointer"
+                                  />
+                                )}
+                              </div>
+                            </div>
+                          )}
                         </div>
 
                         <div className="space-y-1">
@@ -17174,6 +18558,11 @@ export default function App() {
                                       textBgOpacity: currentClip.textBgOpacity,
                                       letterSpacing: currentClip.letterSpacing,
                                       lineHeight: currentClip.lineHeight,
+                                      keywordHighlightColor: currentClip.keywordHighlightColor,
+                                      keywordBgColor: currentClip.keywordBgColor,
+                                      keywordScale: currentClip.keywordScale,
+                                      karaokeStyle: currentClip.karaokeStyle,
+                                      karaokeColor: currentClip.karaokeColor,
                                     }
                                   : c
                               )
@@ -18402,21 +19791,104 @@ export default function App() {
                               />
                             </label>
                             {currentClip.removeBg && (
-                              <div className="flex items-center justify-between px-2">
-                                <span className="text-[#A1A1AA]">Màu phông nền:</span>
-                                <select
-                                  value={currentClip.chromaColor || 'green'}
-                                  onChange={(e) =>
-                                    updateSelectedClipProp(
-                                      'chromaColor',
-                                      e.target.value as 'green' | 'blue'
-                                    )
-                                  }
-                                  className="bg-[#222228] border border-[#30303A] rounded px-2 py-1 text-white"
-                                >
-                                  <option value="green">Phông Xanh lá (Green Screen)</option>
-                                  <option value="blue">Phông Xanh dương (Blue Screen)</option>
-                                </select>
+                              <div className="p-2 bg-[#1B1C22] border border-[#2C2E3A] rounded space-y-2">
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="text-[#A1A1AA]">Màu phông nền:</span>
+                                  <div className="flex items-center gap-1.5">
+                                    <select
+                                      value={
+                                        currentClip.chromaColor === 'blue'
+                                          ? 'blue'
+                                          : !currentClip.chromaColor || currentClip.chromaColor === 'green'
+                                          ? 'green'
+                                          : 'custom'
+                                      }
+                                      onChange={(e) => {
+                                        const v = e.target.value;
+                                        if (v === 'green' || v === 'blue') {
+                                          updateSelectedClipProp('chromaColor', v);
+                                        } else {
+                                          updateSelectedClipProp(
+                                            'chromaColor',
+                                            normalizeChromaKeyColorHex(currentClip.chromaColor)
+                                          );
+                                        }
+                                      }}
+                                      className="bg-[#222228] border border-[#30303A] rounded px-2 py-1 text-white"
+                                    >
+                                      <option value="green">Phông Xanh lá (Green)</option>
+                                      <option value="blue">Phông Xanh dương (Blue)</option>
+                                      <option value="custom">Màu tùy chọn (Hex)</option>
+                                    </select>
+                                    <input
+                                      type="color"
+                                      aria-label="Chọn màu Chroma Key tùy chỉnh"
+                                      title="Chấm chọn màu phông bất kỳ"
+                                      value={normalizeChromaKeyColorHex(currentClip.chromaColor)}
+                                      onChange={(e) =>
+                                        updateSelectedClipProp('chromaColor', e.target.value)
+                                      }
+                                      className="w-7 h-6 rounded border border-[#3A3D4D] bg-transparent cursor-pointer"
+                                    />
+                                  </div>
+                                </div>
+
+                                <div className="flex items-center justify-between gap-1.5">
+                                  <span className="text-[#A1A1AA] w-24 shrink-0 truncate" title="Độ tương đồng YCbCr/HSL">
+                                    Độ tương đồng
+                                  </span>
+                                  <input
+                                    type="range"
+                                    min={2}
+                                    max={95}
+                                    value={currentClip.chromaTolerance ?? 32}
+                                    onChange={(e) =>
+                                      updateSelectedClipProp('chromaTolerance', Number(e.target.value))
+                                    }
+                                    className="flex-1 min-w-0 accent-[#00CAE0] h-1"
+                                  />
+                                  <span className="w-9 text-right font-mono text-[10px] text-[#00CAE0]">
+                                    {currentClip.chromaTolerance ?? 32}%
+                                  </span>
+                                </div>
+
+                                <div className="flex items-center justify-between gap-1.5">
+                                  <span className="text-[#A1A1AA] w-24 shrink-0 truncate" title="Làm mịn chuyển tiếp alpha ở rìa chủ thể">
+                                    Độ mịn viền
+                                  </span>
+                                  <input
+                                    type="range"
+                                    min={0}
+                                    max={80}
+                                    value={currentClip.chromaSmoothness ?? 16}
+                                    onChange={(e) =>
+                                      updateSelectedClipProp('chromaSmoothness', Number(e.target.value))
+                                    }
+                                    className="flex-1 min-w-0 accent-[#00CAE0] h-1"
+                                  />
+                                  <span className="w-9 text-right font-mono text-[10px] text-[#00CAE0]">
+                                    {currentClip.chromaSmoothness ?? 16}%
+                                  </span>
+                                </div>
+
+                                <div className="flex items-center justify-between gap-1.5">
+                                  <span className="text-[#A1A1AA] w-24 shrink-0 truncate" title="Khử ánh xanh phản chiếu lên tóc/vai nhưng vẫn giữ nguyên độ sáng">
+                                    Khử ám màu
+                                  </span>
+                                  <input
+                                    type="range"
+                                    min={0}
+                                    max={100}
+                                    value={currentClip.chromaSpill ?? 85}
+                                    onChange={(e) =>
+                                      updateSelectedClipProp('chromaSpill', Number(e.target.value))
+                                    }
+                                    className="flex-1 min-w-0 accent-[#00CAE0] h-1"
+                                  />
+                                  <span className="w-9 text-right font-mono text-[10px] text-[#00CAE0]">
+                                    {currentClip.chromaSpill ?? 85}%
+                                  </span>
+                                </div>
                               </div>
                             )}
 
@@ -18453,8 +19925,11 @@ export default function App() {
                                 [
                                   { id: 'none', label: 'Không mặt nạ' },
                                   { id: 'circle', label: 'Hình tròn (Circle)' },
+                                  { id: 'ellipse', label: 'Hình Elip (Oval)' },
                                   { id: 'rectangle', label: 'Chữ nhật (Rect)' },
-                                  { id: 'split', label: 'Chia đôi (Linear)' },
+                                  { id: 'split', label: 'Chia dọc (Split)' },
+                                  { id: 'linear', label: 'Chia ngang (Linear)' },
+                                  { id: 'filmstrip', label: 'Dải phim (Cinema)' },
                                   { id: 'mirror', label: 'Đối xứng (Mirror)' },
                                   { id: 'heart', label: 'Trái tim (Heart)' },
                                   { id: 'star', label: 'Ngôi sao (Star)' },
@@ -18475,19 +19950,171 @@ export default function App() {
                               ))}
                             </div>
 
-                            {currentClip.maskType && currentClip.maskType !== 'none' && (
-                              <label className="flex items-center justify-between p-2 bg-[#222228] rounded cursor-pointer">
-                                <span>Đảo ngược vùng che (Invert Mask)</span>
-                                <input
-                                  type="checkbox"
-                                  checked={Boolean(currentClip.maskInvert)}
-                                  onChange={(e) =>
-                                    updateSelectedClipProp('maskInvert', e.target.checked)
-                                  }
-                                  className="accent-[#00CAE0]"
-                                />
-                              </label>
-                            )}
+                            {currentClip.maskType &&
+                              currentClip.maskType !== 'none' &&
+                              currentClip.maskType !== 'mirror' && (() => {
+                                const maskSummary = evaluateClipMaskSummary(currentClip);
+                                return (
+                                  <div className="p-2 bg-[#1B1C22] border border-[#2C2E3A] rounded space-y-2">
+                                    <div className="flex items-center justify-between text-[10px] font-mono text-[#9CA3AF]">
+                                      <span>
+                                        Hiển thị: <strong className="text-[#00CAE0]">{Math.round(maskSummary.coverageRatio * 100)}%</strong>
+                                      </span>
+                                      <span>Feather: {maskSummary.featherPx.toFixed(1)}px</span>
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          patchCurrentClip(
+                                            {
+                                              maskFeather: 0,
+                                              maskCenterX: 0.5,
+                                              maskCenterY: 0.5,
+                                              maskWidth: undefined,
+                                              maskHeight: undefined,
+                                              maskRotation: 0,
+                                              maskCornerRadius: undefined,
+                                              maskInvert: false,
+                                            },
+                                            `clip:${currentClip.id}:mask-reset`
+                                          )
+                                        }
+                                        className="text-amber-400 hover:underline cursor-pointer"
+                                      >
+                                        Đặt lại
+                                      </button>
+                                    </div>
+
+                                    <div className="flex items-center justify-between gap-1.5">
+                                      <span className="text-[#A1A1AA] w-24 shrink-0 truncate">Mềm viền (Feather)</span>
+                                      <input
+                                        type="range"
+                                        min={0}
+                                        max={100}
+                                        value={currentClip.maskFeather ?? 0}
+                                        onChange={(e) =>
+                                          updateSelectedClipProp('maskFeather', Number(e.target.value))
+                                        }
+                                        className="flex-1 min-w-0 accent-[#00CAE0] h-1"
+                                      />
+                                      <span className="w-9 text-right font-mono text-[10px] text-[#00CAE0]">
+                                        {currentClip.maskFeather ?? 0}
+                                      </span>
+                                    </div>
+
+                                    {currentClip.maskType !== 'split' && currentClip.maskType !== 'linear' && (
+                                      <>
+                                        <div className="flex items-center justify-between gap-1.5">
+                                          <span className="text-[#A1A1AA] w-24 shrink-0 truncate">Độ rộng (Width)</span>
+                                          <input
+                                            type="range"
+                                            min={10}
+                                            max={150}
+                                            value={Math.round((currentClip.maskWidth ?? 0.72) * 100)}
+                                            onChange={(e) =>
+                                              updateSelectedClipProp('maskWidth', Number(e.target.value) / 100)
+                                            }
+                                            className="flex-1 min-w-0 accent-[#00CAE0] h-1"
+                                          />
+                                          <span className="w-9 text-right font-mono text-[10px] text-[#00CAE0]">
+                                            {Math.round((currentClip.maskWidth ?? 0.72) * 100)}%
+                                          </span>
+                                        </div>
+
+                                        <div className="flex items-center justify-between gap-1.5">
+                                          <span className="text-[#A1A1AA] w-24 shrink-0 truncate">Độ cao (Height)</span>
+                                          <input
+                                            type="range"
+                                            min={10}
+                                            max={150}
+                                            value={Math.round((currentClip.maskHeight ?? 0.72) * 100)}
+                                            onChange={(e) =>
+                                              updateSelectedClipProp('maskHeight', Number(e.target.value) / 100)
+                                            }
+                                            className="flex-1 min-w-0 accent-[#00CAE0] h-1"
+                                          />
+                                          <span className="w-9 text-right font-mono text-[10px] text-[#00CAE0]">
+                                            {Math.round((currentClip.maskHeight ?? 0.72) * 100)}%
+                                          </span>
+                                        </div>
+                                      </>
+                                    )}
+
+                                    <div className="flex items-center justify-between gap-1.5">
+                                      <span className="text-[#A1A1AA] w-24 shrink-0 truncate">Tâm X / Y</span>
+                                      <input
+                                        type="range"
+                                        min={0}
+                                        max={100}
+                                        title="Tâm ngang X"
+                                        value={Math.round((currentClip.maskCenterX ?? 0.5) * 100)}
+                                        onChange={(e) =>
+                                          updateSelectedClipProp('maskCenterX', Number(e.target.value) / 100)
+                                        }
+                                        className="flex-1 min-w-0 accent-[#00CAE0] h-1"
+                                      />
+                                      <input
+                                        type="range"
+                                        min={0}
+                                        max={100}
+                                        title="Tâm dọc Y"
+                                        value={Math.round((currentClip.maskCenterY ?? 0.5) * 100)}
+                                        onChange={(e) =>
+                                          updateSelectedClipProp('maskCenterY', Number(e.target.value) / 100)
+                                        }
+                                        className="flex-1 min-w-0 accent-[#00CAE0] h-1"
+                                      />
+                                    </div>
+
+                                    <div className="flex items-center justify-between gap-1.5">
+                                      <span className="text-[#A1A1AA] w-24 shrink-0 truncate">Góc xoay</span>
+                                      <input
+                                        type="range"
+                                        min={-180}
+                                        max={180}
+                                        value={currentClip.maskRotation ?? 0}
+                                        onChange={(e) =>
+                                          updateSelectedClipProp('maskRotation', Number(e.target.value))
+                                        }
+                                        className="flex-1 min-w-0 accent-[#00CAE0] h-1"
+                                      />
+                                      <span className="w-9 text-right font-mono text-[10px] text-[#00CAE0]">
+                                        {currentClip.maskRotation ?? 0}°
+                                      </span>
+                                    </div>
+
+                                    {currentClip.maskType === 'rectangle' && (
+                                      <div className="flex items-center justify-between gap-1.5">
+                                        <span className="text-[#A1A1AA] w-24 shrink-0 truncate">Bo góc</span>
+                                        <input
+                                          type="range"
+                                          min={0}
+                                          max={50}
+                                          value={Math.round((currentClip.maskCornerRadius ?? 0.04) * 100)}
+                                          onChange={(e) =>
+                                            updateSelectedClipProp('maskCornerRadius', Number(e.target.value) / 100)
+                                          }
+                                          className="flex-1 min-w-0 accent-[#00CAE0] h-1"
+                                        />
+                                        <span className="w-9 text-right font-mono text-[10px] text-[#00CAE0]">
+                                          {Math.round((currentClip.maskCornerRadius ?? 0.04) * 100)}%
+                                        </span>
+                                      </div>
+                                    )}
+
+                                    <label className="flex items-center justify-between p-1.5 bg-[#222228] rounded cursor-pointer">
+                                      <span>Đảo ngược vùng che (Invert Mask)</span>
+                                      <input
+                                        type="checkbox"
+                                        checked={Boolean(currentClip.maskInvert)}
+                                        onChange={(e) =>
+                                          updateSelectedClipProp('maskInvert', e.target.checked)
+                                        }
+                                        className="accent-[#00CAE0]"
+                                      />
+                                    </label>
+                                  </div>
+                                );
+                              })()}
                           </div>
                         )}
 
@@ -18750,7 +20377,7 @@ export default function App() {
                             <span className="text-[10px] text-[#A1A1AA]">Độ nén nhạc ({currentClip.duckingDepthPercent ?? 72}%)</span>
                             <input
                               type="range"
-                              min={20}
+                              min={10}
                               max={90}
                               value={currentClip.duckingDepthPercent ?? 72}
                               onChange={(e) =>
@@ -18760,6 +20387,26 @@ export default function App() {
                             />
                           </div>
                         )}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const depth = currentClip.duckingDepthPercent ?? 72;
+                            commitClips(
+                              (prev) =>
+                                prev.map((c) =>
+                                  (c.trackIndex === 1 || c.trackIndex === 13 || c.trackIndex === 14) &&
+                                  !(c.metadata as Record<string, unknown> | undefined)?.autoTransitionSfxForClipId
+                                    ? { ...c, audioDucking: true, duckingDepthPercent: depth }
+                                    : c
+                                ),
+                              'audio:batch-ducking'
+                            );
+                            showToast(`🔉 Đã bật Auto Ducking (-${depth}%) cho toàn bộ rãnh nhạc nền khi có lời thoại/Voiceover!`);
+                          }}
+                          className="w-full py-1 px-2 rounded border border-[#00CAE0]/40 bg-[#00CAE0]/10 hover:bg-[#00CAE0]/20 text-[#00CAE0] text-[10px] font-semibold cursor-pointer text-center"
+                        >
+                          🔉 Bật Ducking tự động cho mọi nhạc nền
+                        </button>
 
                         <label className="flex items-center justify-between p-1.5 bg-[#222228] rounded cursor-pointer">
                           <span>Chuyển âm Equal-Power (Mượt chuyển cảnh)</span>
@@ -19015,32 +20662,134 @@ export default function App() {
                                 <option value="optical_flow">Luồng quang học AI (Optical Flow)</option>
                               </select>
                             </div>
+
+                            {(() => {
+                              const slipBounds = getClipSlipWindowBounds(currentClip);
+                              if (!slipBounds.canSlip) return null;
+                              return (
+                                <div className="p-2 rounded border border-[#2E2F3A] bg-[#191A22] space-y-1.5">
+                                  <div className="flex items-center justify-between text-[10.5px]">
+                                    <span className="font-semibold text-[#00CAE0]">
+                                      ⇄ Trượt nguồn (Slip Edit)
+                                    </span>
+                                    <span className="font-mono text-[10px] text-[#D4D4D8]">
+                                      {slipBounds.sourceIn.toFixed(2)}s → {slipBounds.sourceOut.toFixed(2)}s / {slipBounds.sourceDuration.toFixed(1)}s
+                                    </span>
+                                  </div>
+                                  <input
+                                    type="range"
+                                    aria-label="Slip Edit Source Window"
+                                    min={0}
+                                    max={slipBounds.maxSourceIn}
+                                    step={0.05}
+                                    value={Math.min(slipBounds.maxSourceIn, slipBounds.sourceIn)}
+                                    onChange={(e) => {
+                                      const desiredIn = Number(e.target.value);
+                                      const delta = desiredIn - (currentClip.sourceIn || 0);
+                                      commitClips(
+                                        (prev) =>
+                                          prev.map((c) =>
+                                            c.id === currentClip.id
+                                              ? slipClipSourceWindow(c, delta)
+                                              : c
+                                          ),
+                                        `clip:${currentClip.id}:slip`
+                                      );
+                                    }}
+                                    className="w-full accent-[#00CAE0] h-1 cursor-pointer"
+                                  />
+                                  <p className="text-[9.5px] text-[#8E929F]">
+                                    Giữ nguyên vị trí & độ dài trên Timeline (Mẹo: giữ <span className="text-[#00CAE0] font-mono">Alt + Kéo</span> trực tiếp trên clip).
+                                  </p>
+                                </div>
+                              );
+                            })()}
                           </>
                         ) : (
-                          <div className="space-y-2">
-                            <span className="block text-[#A1A1AA]">
-                              Mẫu đường cong tốc độ (Velocity Presets):
-                            </span>
+                          <div className="space-y-2.5">
+                            <div className="flex items-center justify-between">
+                              <span className="block text-[#A1A1AA]">
+                                Mẫu đường cong tốc độ (C1 Cosine Ramp):
+                              </span>
+                              {(currentClip.speedCurvePreset || currentClip.speedCurve || 'none') !== 'none' && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const nextRev = !currentClip.speedCurveReversed;
+                                    const activePreset = (currentClip.speedCurvePreset || currentClip.speedCurve || 'none') as SpeedCurvePreset;
+                                    const nextDur = computeSpeedCurveClipDuration(currentClip, activePreset, {
+                                      customPoints: currentClip.speedRampPoints,
+                                      reversed: nextRev,
+                                    });
+                                    patchCurrentClip(
+                                      {
+                                        speedCurveReversed: nextRev,
+                                        duration: nextDur,
+                                      },
+                                      `clip:${currentClip.id}:speed-curve-reverse`
+                                    );
+                                  }}
+                                  className={`px-2 py-0.5 rounded border text-[10px] font-semibold cursor-pointer ${
+                                    currentClip.speedCurveReversed
+                                      ? 'bg-[#00CAE0]/20 border-[#00CAE0] text-[#00CAE0]'
+                                      : 'bg-[#222228] border-[#30303A] text-[#A1A1AA] hover:text-white'
+                                  }`}
+                                >
+                                  ⇄ Đảo chiều
+                                </button>
+                              )}
+                            </div>
                             <div className="grid grid-cols-2 gap-1.5">
                               {(
                                 [
-                                  { id: 'none', label: 'Không dùng' },
+                                  { id: 'none', label: 'Không dùng (1.0x)' },
                                   { id: 'montage', label: 'Montage (Nhịp gắt)' },
                                   { id: 'hero', label: 'Anh hùng (Hero)' },
                                   { id: 'bullet', label: 'Viên đạn (Bullet)' },
                                   { id: 'jump_cut', label: 'Nhảy cảnh (Jump Cut)' },
                                   { id: 'flash_in', label: 'Lao vào (Flash In)' },
                                   { id: 'flash_out', label: 'Lao ra (Flash Out)' },
+                                  { id: 'custom', label: 'Tùy chỉnh (Custom)' },
                                 ] as Array<{ id: SpeedCurvePreset; label: string }>
                               ).map((preset) => (
                                 <button
                                   key={preset.id}
                                   type="button"
                                   onClick={() => {
+                                    if (preset.id === 'custom') {
+                                      const seedKey = (currentClip.speedCurvePreset || currentClip.speedCurve || 'montage') as string;
+                                      const seedPoints: SpeedRampPoint[] =
+                                        currentClip.speedRampPoints && currentClip.speedRampPoints.length >= 3
+                                          ? currentClip.speedRampPoints
+                                          : seedKey in SPEED_RAMP_PRESETS && seedKey !== 'none'
+                                          ? SPEED_RAMP_PRESETS[seedKey as SpeedRampPresetId].points.map((p) => ({ ...p }))
+                                          : [
+                                              { progress: 0, speed: 1.0 },
+                                              { progress: 0.25, speed: 2.2 },
+                                              { progress: 0.5, speed: 0.45 },
+                                              { progress: 0.75, speed: 2.2 },
+                                              { progress: 1, speed: 1.0 },
+                                            ];
+                                      const nextDur = computeSpeedCurveClipDuration(currentClip, 'custom', {
+                                        customPoints: seedPoints,
+                                        reversed: currentClip.speedCurveReversed,
+                                      });
+                                      patchCurrentClip(
+                                        {
+                                          speedCurve: 'custom',
+                                          speedCurvePreset: 'custom',
+                                          speedRampPoints: seedPoints,
+                                          speedCurveRange: undefined,
+                                          duration: nextDur,
+                                        },
+                                        `clip:${currentClip.id}:speed-curve-custom`
+                                      );
+                                      return;
+                                    }
                                     updateSelectedClipProp('speedCurve', preset.id);
                                   }}
                                   className={`p-2 rounded border text-left cursor-pointer ${
-                                    (currentClip.speedCurve || 'none') === preset.id
+                                    (currentClip.speedCurvePreset || currentClip.speedCurve || 'none') === preset.id
                                       ? 'bg-[#00CAE0]/15 border-[#00CAE0] text-[#00CAE0] font-semibold'
                                       : 'bg-[#222228] border-[#30303A] text-[#D4D4D8]'
                                   }`}
@@ -19049,6 +20798,125 @@ export default function App() {
                                 </button>
                               ))}
                             </div>
+
+                            {(() => {
+                              const activeCurveId = (currentClip.speedCurvePreset || currentClip.speedCurve || 'none') as SpeedCurvePreset;
+                              if (activeCurveId === 'none') return null;
+                              const rampInput = resolveClipSpeedRampInput(currentClip);
+                              const avgMult = getSpeedCurveAverageMultiplier(
+                                activeCurveId,
+                                currentClip.speedRampPoints,
+                                currentClip.speedCurveReversed
+                              );
+                              const svgW = 240;
+                              const svgH = 64;
+                              const samples = 48;
+                              const polyPts: string[] = [];
+                              for (let i = 0; i <= samples; i++) {
+                                const u = i / samples;
+                                const spd = evaluateSpeedMultiplierAtProgress(rampInput, u);
+                                const x = (u * svgW).toFixed(1);
+                                const y = (svgH - 6 - Math.min(svgH - 12, Math.max(2, (spd / 3.8) * (svgH - 14)))).toFixed(1);
+                                polyPts.push(`${x},${y}`);
+                              }
+                              const activeControlPts =
+                                activeCurveId === 'custom' && currentClip.speedRampPoints?.length
+                                  ? currentClip.speedRampPoints
+                                  : activeCurveId in SPEED_RAMP_PRESETS
+                                  ? SPEED_RAMP_PRESETS[activeCurveId as SpeedRampPresetId].points
+                                  : [];
+
+                              return (
+                                <div className="p-2 rounded bg-[#181920] border border-[#2C2F3D] space-y-2">
+                                  <div className="flex items-center justify-between text-[10px] font-mono text-[#9CA3AF]">
+                                    <span>TB: <strong className="text-[#00CAE0]">{avgMult.toFixed(2)}x</strong></span>
+                                    <span>Thời lượng: <strong className="text-white">{currentClip.duration.toFixed(2)}s</strong></span>
+                                  </div>
+                                  <svg viewBox={`0 0 ${svgW} ${svgH}`} className="w-full h-14 overflow-visible">
+                                    <line
+                                      x1={0}
+                                      y1={svgH - 6 - (1.0 / 3.8) * (svgH - 14)}
+                                      x2={svgW}
+                                      y2={svgH - 6 - (1.0 / 3.8) * (svgH - 14)}
+                                      stroke="#64748B"
+                                      strokeOpacity="0.4"
+                                      strokeDasharray="3 3"
+                                    />
+                                    <polyline
+                                      fill="none"
+                                      stroke="#00CAE0"
+                                      strokeWidth="2.2"
+                                      strokeLinecap="round"
+                                      strokeLinejoin="round"
+                                      points={polyPts.join(' ')}
+                                    />
+                                    {activeControlPts.map((pt, idx) => {
+                                      const effProg = currentClip.speedCurveReversed ? 1 - pt.progress : pt.progress;
+                                      const cx = effProg * svgW;
+                                      const cy = svgH - 6 - Math.min(svgH - 12, Math.max(2, (pt.speed / 3.8) * (svgH - 14)));
+                                      return (
+                                        <circle
+                                          key={idx}
+                                          cx={cx}
+                                          cy={cy}
+                                          r="3.2"
+                                          fill="#FACC15"
+                                          stroke="#090D12"
+                                          strokeWidth="1.2"
+                                        />
+                                      );
+                                    })}
+                                  </svg>
+
+                                  {activeCurveId === 'custom' && currentClip.speedRampPoints && (
+                                    <div className="space-y-1.5 pt-1 border-t border-[#2A2D3A]">
+                                      <span className="text-[10px] text-[#A1A1AA] block">
+                                        Điều chỉnh nút tốc độ ({currentClip.speedRampPoints.length} điểm):
+                                      </span>
+                                      {currentClip.speedRampPoints.map((pt, pIdx) => (
+                                        <div key={pIdx} className="flex items-center justify-between gap-1.5 text-[10px]">
+                                          <span className="font-mono text-[#9CA3AF] w-11 shrink-0">
+                                            {Math.round(pt.progress * 100)}%
+                                          </span>
+                                          <input
+                                            type="range"
+                                            min={0.25}
+                                            max={3.6}
+                                            step={0.05}
+                                            value={pt.speed}
+                                            onChange={(e) => {
+                                              const nextSpd = Number(e.target.value);
+                                              const nextPts = (currentClip.speedRampPoints || []).map((item, idx) =>
+                                                idx === pIdx ? { ...item, speed: nextSpd } : item
+                                              );
+                                              const nextDur = computeSpeedCurveClipDuration(
+                                                currentClip,
+                                                'custom',
+                                                {
+                                                  customPoints: nextPts,
+                                                  reversed: currentClip.speedCurveReversed,
+                                                }
+                                              );
+                                              patchCurrentClip(
+                                                {
+                                                  speedRampPoints: nextPts,
+                                                  duration: nextDur,
+                                                },
+                                                `clip:${currentClip.id}:custom-ramp-pt:${pIdx}`
+                                              );
+                                            }}
+                                            className="flex-1 min-w-0 accent-[#00CAE0] h-1"
+                                          />
+                                          <span className="font-mono text-[#00CAE0] w-10 text-right">
+                                            {pt.speed.toFixed(2)}x
+                                          </span>
+                                        </div>
+                                      ))}
+                                    </div>
+                                  )}
+                                </div>
+                              );
+                            })()}
                           </div>
                         )}
                       </div>
@@ -19119,6 +20987,7 @@ export default function App() {
                               </button>
                             ))}
                           </div>
+                          {renderKeyframeEasingCurvePicker()}
                           {renderWave4KeyframePresetsStrip(
                             language === 'en'
                               ? 'Ken Burns & Handheld Shake (1-Click)'
@@ -20387,50 +22256,10 @@ export default function App() {
                 );
               }}
               onAutoBeats={(mode = 'beat1') => {
-                if (mode === 'clear') {
-                  commitClips((prev) =>
-                    prev.map((c) =>
-                      c.trackIndex === 1 || c.mediaKind === 'audio' ? { ...c, beatMarkers: [] } : c
-                    )
-                  );
-                  setMarkers((prev) => prev.filter((m) => !m.id.startsWith('beat-')));
-                  return;
-                }
-                const isAudClip = (c: TimelineClip) =>
-                  c.trackIndex === 1 ||
-                  c.mediaKind === 'audio' ||
-                  timelineTracks.some((t) => t.index === c.trackIndex && t.kind === 'audio');
-                const aud =
-                  clips.find((c) => c.id === selectedClipId && isAudClip(c)) ||
-                  clips.find((c) => c.trackIndex === 1) ||
-                  clips.find(isAudClip) ||
-                  clips.find((c) => c.trackIndex === 0 && !c.disabled && !c.muted);
-                if (!aud) {
-                  showToast('Chưa có clip âm thanh hoặc video có tiếng trên Timeline để bắt nhịp.');
-                  return;
-                }
-                const updatedClip = generateAutoBeatsForAudioClip(aud, mode);
-                const relativeBeatSecs = updatedClip.beatMarkers || [];
-                const beatTimelineMarkers: TimelineMarker[] = relativeBeatSecs.map(
-                  (relSec, idx) => ({
-                    id: `beat-${aud.id}-${idx + 1}`,
-                    timeSec: Number((aud.startTime + relSec).toFixed(2)),
-                    label: `Beat ${idx + 1}`,
-                    color: '#F59E0B',
-                  })
-                );
-                commitClips((prev) =>
-                  prev.map((c) =>
-                    c.id === aud.id ? { ...c, beatMarkers: relativeBeatSecs } : c
-                  )
-                );
-                setMarkers((prev) => [
-                  ...prev.filter((m) => !m.id.startsWith('beat-')),
-                  ...beatTimelineMarkers,
-                ]);
-                showToast(
-                  `Đã bắt nhịp tự động (${mode.toUpperCase()}) và gắn ${relativeBeatSecs.length} hạt vàng trên thanh nhạc!`
-                );
+                void handleRunAutoBeats(mode);
+              }}
+              onSnapClipsToBeats={(subdivisions = 1) => {
+                handleSnapClipsToDetectedBeats(subdivisions);
               }}
               onExtractAudio={(clipId) => {
                 const targetClip = clipsRef.current.find((c) => c.id === clipId);
@@ -20586,6 +22415,7 @@ export default function App() {
         onScrubPlayheadForExport={setPlayheadSec}
         onLockExportDimensions={setExportDimensionsOverride}
         onDownloadCapCutDraft={handleDownloadCapCutDraft}
+        onAutoFixQcIssues={handleAutoFixTimelineQc}
         onShuffleBeforeVariantExport={() =>
           commitClips((prev) =>
             shuffleVideoClipsInRange(
@@ -20650,7 +22480,14 @@ export default function App() {
         proxyEnabled={proxyEnabled}
         onToggleProxy={(val) => {
           setProxyEnabled(val);
-          showToast(val ? 'Đã bật Chế độ Proxy 540P!' : 'Đã tắt Chế độ Proxy!');
+          if (val && proxyPolicy === 'disabled') {
+            setProxyPolicy('auto');
+          }
+          if (val && projectProxyPlan.pendingCount > 0) {
+            void handleGenerateProxiesForProject();
+          } else {
+            showToast(val ? 'Đã bật Chế độ Proxy 540P!' : 'Đã tắt Chế độ Proxy!');
+          }
         }}
         defaultImageDuration={defaultImageDuration}
         onChangeDefaultImageDuration={(sec) => {

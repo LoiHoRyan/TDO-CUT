@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import base64
 import importlib.util
 import json
 import math
@@ -23,6 +24,7 @@ import shutil
 import statistics
 import subprocess
 import sys
+import tempfile
 from array import array
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
@@ -784,16 +786,121 @@ def _handle_silence_detect(args: argparse.Namespace) -> Tuple[Dict[str, Any], Li
         total_duration_sec=total_dur,
         min_keep_sec=min_keep_sec,
     )
+    eff_total = float(parsed.get("total_duration_sec") or 0.0)
+    eff_silence = float(parsed.get("total_silence_sec") or 0.0)
+    speech_ratio = round(max(0.0, min(1.0, (eff_total - eff_silence) / eff_total)), 4) if eff_total > 0 else 1.0
+    keep_count = len(parsed.get("keep_segments") or [])
     return (
         {
             "engine": "ffmpeg-silencedetect",
             "path": str(media),
             "noise_db": noise_db,
             "min_silence_sec": min_silence_sec,
+            "speech_ratio": speech_ratio,
+            "suggested_cut_count": max(0, keep_count - 1),
             **parsed,
         },
         [],
     )
+
+
+def build_contact_sheet_timestamps(
+    total_duration_sec: float,
+    cols: int = 4,
+    rows: int = 3,
+) -> List[float]:
+    """Compute evenly spaced representative frame timestamps for a contact-sheet grid."""
+    total_frames = max(1, int(cols) * int(rows))
+    dur = max(0.0, float(total_duration_sec))
+    if dur <= 0.0:
+        return [0.0]
+    step = dur / float(total_frames)
+    return [round(min(max(0.0, dur - 0.05), (i + 0.5) * step), 3) for i in range(total_frames)]
+
+
+def _handle_contact_sheet(args: argparse.Namespace) -> Tuple[Dict[str, Any], List[str]]:
+    media = _require_existing_file(args.media_path)
+    if shutil.which(args.ffmpeg_bin) is None:
+        raise BridgeCliError("MISSING_FFMPEG", f"ffmpeg binary not found: {args.ffmpeg_bin}")
+
+    cols = max(1, min(8, int(args.cols)))
+    rows = max(1, min(8, int(args.rows)))
+    tile_width = max(120, min(640, int(args.tile_width)))
+    total_dur = _probe_duration_sec(media, ffprobe_bin=args.ffprobe_bin) or 10.0
+    frame_count = cols * rows
+    sample_fps = max(0.05, float(frame_count) / max(0.25, total_dur))
+    timestamps = build_contact_sheet_timestamps(total_dur, cols=cols, rows=rows)
+
+    tmp_cleanup: Optional[Path] = None
+    if args.output:
+        out_path = Path(args.output)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+    else:
+        tf = tempfile.NamedTemporaryFile(prefix="tdocut_sheet_", suffix=".jpg", delete=False)
+        tf.close()
+        out_path = Path(tf.name)
+        tmp_cleanup = out_path
+
+    try:
+        vf_expr = (
+            f"fps={sample_fps:.5f},"
+            f"scale={tile_width}:-2:force_original_aspect_ratio=decrease,"
+            f"pad={tile_width}:ceil(ih/2)*2:(ow-iw)/2:(oh-ih)/2:black,"
+            f"tile={cols}x{rows}:margin=4:padding=4:color=0x111318"
+        )
+        cmd = [
+            args.ffmpeg_bin,
+            "-y",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-i",
+            str(media),
+            "-vf",
+            vf_expr,
+            "-frames:v",
+            "1",
+            "-q:v",
+            "5",
+            str(out_path),
+        ]
+        res = subprocess.run(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            check=False,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        if res.returncode != 0 or not out_path.exists() or out_path.stat().st_size == 0:
+            raise BridgeCliError(
+                "FFMPEG_CONTACT_SHEET_FAILED",
+                f"ffmpeg contact-sheet failed ({res.returncode}): {(res.stderr or '').strip()[-400:]}",
+            )
+
+        payload: Dict[str, Any] = {
+            "engine": "ffmpeg-tile-contact-sheet",
+            "path": str(media),
+            "cols": cols,
+            "rows": rows,
+            "tile_width": tile_width,
+            "total_duration_sec": round(total_dur, 4),
+            "frame_timestamps_sec": timestamps,
+            "size_bytes": out_path.stat().st_size,
+        }
+        if args.embed_base64:
+            raw_bytes = out_path.read_bytes()
+            payload["data_url"] = "data:image/jpeg;base64," + base64.b64encode(raw_bytes).decode("ascii")
+        else:
+            payload["output_path"] = str(out_path.resolve())
+            tmp_cleanup = None
+        return payload, []
+    finally:
+        if tmp_cleanup is not None:
+            try:
+                tmp_cleanup.unlink(missing_ok=True)
+            except OSError:
+                pass
 
 
 def _handle_transcribe(args: argparse.Namespace) -> Tuple[Dict[str, Any], List[str]]:
@@ -1117,6 +1224,14 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p_silence.add_argument("--min-silence-sec", type=float, default=0.45, help="Minimum silence duration in seconds.")
     p_silence.add_argument("--min-keep-sec", type=float, default=0.25, help="Minimum speech keep segment duration in seconds.")
 
+    p_sheet = sub.add_parser("contact-sheet", help="Generate a tiled JPEG frame contact sheet via FFmpeg.")
+    p_sheet.add_argument("media_path", help="Path to video file.")
+    p_sheet.add_argument("--cols", type=int, default=4, help="Number of grid columns (1-8).")
+    p_sheet.add_argument("--rows", type=int, default=3, help="Number of grid rows (1-8).")
+    p_sheet.add_argument("--tile-width", type=int, default=320, help="Tile width in pixels (120-640).")
+    p_sheet.add_argument("--output", default="", help="Optional output JPEG path.")
+    p_sheet.add_argument("--embed-base64", action="store_true", help="Embed JPEG output as base64 data_url.")
+
     p_stt = sub.add_parser("transcribe", help="Optional faster-whisper transcription with capability check.")
     p_stt.add_argument("media_path", nargs="?", default="", help="Path to audio/video file.")
     p_stt.add_argument("--model", default="base", help="Whisper model size.")
@@ -1167,6 +1282,7 @@ def run_cli(argv: Optional[Sequence[str]] = None) -> Tuple[int, Optional[Dict[st
         "scene-cut": _handle_scene_cut,
         "beat-detect": _handle_beat_detect,
         "silence-detect": _handle_silence_detect,
+        "contact-sheet": _handle_contact_sheet,
         "transcribe": _handle_transcribe,
         "tts": _handle_tts,
         "render": _handle_render,

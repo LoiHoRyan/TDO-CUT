@@ -89,6 +89,9 @@ interface AiDirectorPanelProps {
       } | void>
     | void;
   onInsertGeneratedImage?: (dataUrl: string, name: string) => void;
+  onRemoveSilence?: () => Promise<void> | void;
+  onGenerateContactSheet?: () => Promise<{ dataUrl: string; engine: string; totalDurationSec: number; frameTimestampsSec: number[] } | null>;
+  onJumpToTime?: (sec: number) => void;
   projectAspectRatio?: string;
   language?: 'vi' | 'en';
   themeMode?: 'dark' | 'light';
@@ -115,6 +118,9 @@ export const AiDirectorPanel: React.FC<AiDirectorPanelProps> = ({
   onChangeAspectRatio,
   onRunAutoCaptions,
   onInsertGeneratedImage,
+  onRemoveSilence,
+  onGenerateContactSheet,
+  onJumpToTime,
   projectAspectRatio = '9:16',
   language = 'vi',
   themeMode = 'dark',
@@ -362,6 +368,13 @@ function saveStoredAiImages(items: StoredGeneratedImage[]): void {
   const [isGeneratingImage, setIsGeneratingImage] = useState(false);
   const [imageError, setImageError] = useState<string | null>(null);
   const [generatedImages, setGeneratedImages] = useState<StoredGeneratedImage[]>(() => loadStoredAiImages());
+  const [isAnalyzingSheet, setIsAnalyzingSheet] = useState(false);
+  const [contactSheetPreview, setContactSheetPreview] = useState<{
+    dataUrl: string;
+    engine: string;
+    totalDurationSec: number;
+    frameTimestampsSec: number[];
+  } | null>(null);
 
   const updateGeneratedImages = (updater: (prev: StoredGeneratedImage[]) => StoredGeneratedImage[]) => {
     setGeneratedImages((prev) => {
@@ -712,6 +725,85 @@ function saveStoredAiImages(items: StoredGeneratedImage[]): void {
                 </button>
               ))}
             </div>
+            {(onRemoveSilence || onGenerateContactSheet) && (
+              <div className="flex flex-wrap gap-1.5 pt-1 border-t border-white/10">
+                {onRemoveSilence && (
+                  <button
+                    type="button"
+                    disabled={isRunning || clips.length === 0}
+                    onClick={() => void onRemoveSilence()}
+                    className={`px-2 py-1 rounded border text-[10px] font-semibold cursor-pointer disabled:opacity-40 ${
+                      isLight
+                        ? 'bg-amber-50 border-amber-300 text-amber-800 hover:bg-amber-100'
+                        : 'bg-amber-500/10 border-amber-500/35 text-amber-300 hover:bg-amber-500/20'
+                    }`}
+                  >
+                    {isEn ? '✂ Smart Silence Cut' : '✂ Cắt khoảng lặng'}
+                  </button>
+                )}
+                {onGenerateContactSheet && (
+                  <button
+                    type="button"
+                    disabled={isAnalyzingSheet || clips.length === 0}
+                    onClick={async () => {
+                      setIsAnalyzingSheet(true);
+                      try {
+                        const res = await onGenerateContactSheet();
+                        if (res) setContactSheetPreview(res);
+                      } finally {
+                        setIsAnalyzingSheet(false);
+                      }
+                    }}
+                    className={`px-2 py-1 rounded border text-[10px] font-semibold cursor-pointer disabled:opacity-40 ${
+                      isLight
+                        ? 'bg-cyan-50 border-cyan-300 text-cyan-800 hover:bg-cyan-100'
+                        : 'bg-[#00CAE0]/10 border-[#00CAE0]/40 text-[#00CAE0] hover:bg-[#00CAE0]/20'
+                    }`}
+                  >
+                    {isAnalyzingSheet
+                      ? (isEn ? 'Scanning frames...' : 'Đang quét khung...')
+                      : (isEn ? '🎞 Contact Sheet' : '🎞 Bảng khung hình')}
+                  </button>
+                )}
+              </div>
+            )}
+            {contactSheetPreview && (
+              <div className={`p-2 rounded-lg border space-y-1.5 ${
+                isLight ? 'bg-white border-[#CBD5E1]' : 'bg-[#0F1118] border-[#2C2F3E]'
+              }`}>
+                <div className="flex items-center justify-between text-[9.5px]">
+                  <span className="font-semibold text-[#00CAE0] font-mono truncate">
+                    {contactSheetPreview.engine} · {contactSheetPreview.totalDurationSec.toFixed(1)}s
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setContactSheetPreview(null)}
+                    className="text-[#94A3B8] hover:text-white cursor-pointer"
+                  >
+                    ✕
+                  </button>
+                </div>
+                <img
+                  src={contactSheetPreview.dataUrl}
+                  alt="Video contact sheet"
+                  className="w-full rounded border border-white/10 object-contain"
+                />
+                {onJumpToTime && contactSheetPreview.frameTimestampsSec.length > 0 && (
+                  <div className="flex flex-wrap gap-1 max-h-16 overflow-y-auto">
+                    {contactSheetPreview.frameTimestampsSec.map((ts, idx) => (
+                      <button
+                        key={`${ts}-${idx}`}
+                        type="button"
+                        onClick={() => onJumpToTime(ts)}
+                        className="px-1.5 py-0.5 rounded bg-white/5 hover:bg-[#00CAE0]/20 border border-white/10 text-[9px] font-mono text-[#CBD5E1] hover:text-[#00CAE0] cursor-pointer"
+                      >
+                        {String(Math.floor(ts / 60)).padStart(2, '0')}:{(ts % 60).toFixed(1).padStart(4, '0')}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
           </div>
 
           <div className="flex-1 overflow-y-auto p-3 space-y-2.5">

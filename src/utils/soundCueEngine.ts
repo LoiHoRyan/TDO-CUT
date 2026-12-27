@@ -466,3 +466,105 @@ export function decodeWavBytesToSummary(input: Uint8Array | string): DecodedWavS
     rmsAmplitude: Number(Math.sqrt(sumSq / Math.max(1, totalSamples)).toFixed(4)),
   };
 }
+
+export interface TransitionAutoSfxSpec {
+  presetId: SfxPresetType;
+  labelVi: string;
+  labelEn: string;
+  volume: number;
+}
+
+/**
+ * Resolves the matching transient SFX preset & balanced volume for a transition ID.
+ * Returns `null` when `transitionType` is `'none'` or empty.
+ */
+export function resolveTransitionAutoSfxSpec(
+  transitionType?: string | null
+): TransitionAutoSfxSpec | null {
+  const key = (transitionType || '').trim().toLowerCase();
+  if (!key || key === 'none') return null;
+
+  if (key.includes('shatter') || key.includes('glass')) {
+    return { presetId: 'glass_shatter', labelVi: 'SFX: Vỡ kính chuyển cảnh', labelEn: 'SFX: Glass Shatter', volume: 65 };
+  }
+  if (key.includes('page_curl') || key.includes('paper') || key.includes('book')) {
+    return { presetId: 'paper_slide', labelVi: 'SFX: Lật trang giấy', labelEn: 'SFX: Paper Turn', volume: 72 };
+  }
+  if (key.includes('rewind') || key.includes('vhs') || key.includes('tape')) {
+    return { presetId: 'tape_rewind', labelVi: 'SFX: Tua băng VHS', labelEn: 'SFX: Tape Rewind', volume: 68 };
+  }
+  if (
+    key.includes('glitch') ||
+    key.includes('rgb') ||
+    key.includes('crt') ||
+    key.includes('pixel') ||
+    key.includes('scanline') ||
+    key.includes('corrupt') ||
+    key.includes('cyber') ||
+    key.includes('invert')
+  ) {
+    return { presetId: 'glitch_cyber', labelVi: 'SFX: Nhiễu sóng Glitch', labelEn: 'SFX: Cyber Glitch', volume: 66 };
+  }
+  if (key.includes('burn') || key.includes('fire')) {
+    return { presetId: 'fire_whoosh', labelVi: 'SFX: Cháy phim 35mm', labelEn: 'SFX: Film Burn Whoosh', volume: 58 };
+  }
+  if (key.includes('camera_flash') || key.includes('shutter')) {
+    return { presetId: 'camera_shutter', labelVi: 'SFX: Màn trập Flash', labelEn: 'SFX: Camera Shutter', volume: 72 };
+  }
+  if (
+    key.includes('flash') ||
+    key.includes('white') ||
+    key.includes('exposure') ||
+    key.includes('strobe') ||
+    key.includes('sunburst')
+  ) {
+    return { presetId: 'appear_burst', labelVi: 'SFX: Chớp sáng chuyển cảnh', labelEn: 'SFX: Flash Burst', volume: 66 };
+  }
+  if (
+    key.includes('leak') ||
+    key.includes('bokeh') ||
+    key.includes('flare') ||
+    key.includes('prism') ||
+    key.includes('anamorphic') ||
+    key.includes('spark') ||
+    key.includes('glow') ||
+    key.includes('dream')
+  ) {
+    return { presetId: 'shimmer_sparkle', labelVi: 'SFX: Ánh sáng lấp lánh', labelEn: 'SFX: Light Shimmer', volume: 58 };
+  }
+  if (
+    key.includes('whip') ||
+    key.includes('fast') ||
+    key.includes('swish') ||
+    key.includes('snap') ||
+    key.includes('punch') ||
+    key.includes('vortex') ||
+    key.includes('spin') ||
+    key.includes('radial') ||
+    key.includes('zoom_blur')
+  ) {
+    return { presetId: 'whip_whoosh', labelVi: 'SFX: Vút nhanh chuyển cảnh', labelEn: 'SFX: Whip Whoosh', volume: 72 };
+  }
+  if (key.includes('pull_out') || key.includes('zoom_out')) {
+    return { presetId: 'reverse_whoosh_short', labelVi: 'SFX: Hút ngược lùi xa', labelEn: 'SFX: Reverse Whoosh', volume: 68 };
+  }
+  if (
+    key.includes('slide') ||
+    key.includes('push') ||
+    key.includes('wipe') ||
+    key.includes('cover') ||
+    key.includes('curtain') ||
+    key.includes('cube') ||
+    key.includes('iris') ||
+    key.includes('card') ||
+    key.includes('carousel') ||
+    key.includes('directional') ||
+    key.includes('ripple') ||
+    key.includes('zoom')
+  ) {
+    return { presetId: 'whoosh_wipe', labelVi: 'SFX: Gió quét chuyển cảnh', labelEn: 'SFX: Whoosh Wipe', volume: 68 };
+  }
+
+  return { presetId: 'whoosh', labelVi: 'SFX: Whoosh gió mịn', labelEn: 'SFX: Crisp Whoosh', volume: 52 };
+}
+

@@ -253,3 +253,34 @@ test('interpolateMotifTemplate handles token whitespace, missing accent fallback
   assert.equal(rendered.includes('fill="#00CAE0"'), true);
   assert.equal(rendered.includes('1.25/4.00|0.3125|31%|3s|LAUNCH & GO|Q4 <Live>|{{unknown_token}}'), true);
 });
+
+test('renderMotifToCanvas2D renders all 13 Motion Graphic templates with balanced save/restore and user posX/scale transforms', () => {
+  assert.equal(MOTIF_PRESET_CATALOG.length, 13);
+  for (const preset of MOTIF_PRESET_CATALOG) {
+    for (const frac of [0.05, 0.5, 0.92]) {
+      const { ctx, log } = createMockCanvasContext();
+      const dur = preset.defaultDurationSec;
+      const motifClip = createDefaultClip({
+        id: `mg-${preset.id}`,
+        name: preset.labelVi,
+        trackIndex: 3,
+        startTime: 1,
+        duration: dur,
+        posX: 80,
+        posY: -40,
+        scale: 115,
+        motifConfig: {
+          presetId: preset.id,
+          title: preset.defaultTitle,
+          subtitle: preset.defaultSubtitle,
+          accentColor: preset.defaultAccent,
+          position: preset.defaultPosition,
+          paramValue: preset.defaultParamValue,
+        },
+      });
+      renderMotifToCanvas2D(ctx, 1080, 1920, motifClip, 1 + dur * frac);
+      assert.equal(log.saveCount, log.restoreCount, `Preset ${preset.id} at frac=${frac} balanced save/restore`);
+      assert.ok(log.fillTexts.length >= 1, `Preset ${preset.id} drew text elements`);
+    }
+  }
+});

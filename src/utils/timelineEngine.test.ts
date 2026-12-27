@@ -72,6 +72,12 @@ import {
   computeSpeedCurveClipDuration,
   sampleSourceTimeWithSpeedCurve,
   getSpeedCurveAverageMultiplier,
+  resolveClipSpeedRampInput,
+  analyzeClipAudioBeatsFromPcm,
+  analyzeClipAudioBeatsFromPeaks,
+  collectTimelineBeatTimestampsSec,
+  snapVisualClipsToDetectedBeatGrid,
+  resolveTimelineClipsForPlayback,
   upsertKeyframePropertyAtTime,
   computeLoudnessTargetGain,
   computeAutoDuckingGainAtTime,
@@ -3121,4 +3127,124 @@ test('sticker clips route exclusively to non-overlapping overlay tracks (V2, V3.
   assert.equal(thirdTrack, 5);
   // Non-overlapping time slot on V2 reuses V2 cleanly
   assert.equal(allocateNonOverlappingOverlayTrackIndex([stk1], 4.0, 3.5, 3), 3);
+});
+
+test('Step 1 integration: custom C1 cosine speedRampPoints, speedCurveReversed, and splitClipAtPlayhead remain seamless', () => {
+  const customPoints = [
+    { progress: 0, speed: 0.5 },
+    { progress: 0.4, speed: 2.8 },
+    { progress: 0.8, speed: 0.6 },
+    { progress: 1, speed: 2.0 },
+  ];
+  const baseClip = createDefaultClip({
+    id: 'custom-ramp-1',
+    name: 'Action4K.mp4',
+    trackIndex: 0,
+    startTime: 0,
+    duration: 8,
+    sourceIn: 2,
+    sourceDuration: 40,
+  });
+
+  const customDur = computeSpeedCurveClipDuration(baseClip, 'custom', {
+    customPoints,
+    reversed: true,
+  });
+  const rampedClip: TimelineClip = {
+    ...baseClip,
+    duration: customDur,
+    speedCurve: 'custom',
+    speedCurvePreset: 'custom',
+    speedRampPoints: customPoints,
+    speedCurveReversed: true,
+  };
+
+  const resolved = resolveClipSpeedRampInput(rampedClip);
+  assert.ok(!Array.isArray(resolved) && typeof resolved === 'object');
+
+  const splitPieces = splitClipAtPlayhead([rampedClip], customDur * 0.45);
+  assert.equal(splitPieces.length, 2);
+  for (let t = 0; t < customDur; t += 0.1) {
+    const piece = t < splitPieces[1].startTime ? splitPieces[0] : splitPieces[1];
+    const before = sampleSourceTimeWithSpeedCurve(rampedClip, t);
+    const after = sampleSourceTimeWithSpeedCurve(piece, t - piece.startTime);
+    assert.ok(Math.abs(before.targetMediaTime - after.targetMediaTime) < 0.004);
+    assert.ok(Math.abs(before.instantaneousRate - after.instantaneousRate) < 0.03);
+  }
+});
+
+test('Step 1 integration: PCM & peak beat detection estimate BPM and snapVisualClipsToDetectedBeatGrid aligns cuts cleanly', () => {
+  const sampleRate = 4000;
+  const durationSec = 4.0;
+  const pcm = new Float32Array(sampleRate * durationSec);
+  // Inject crisp 120 BPM drum transients every 0.5s
+  for (let beatSec = 0.5; beatSec < 3.8; beatSec += 0.5) {
+    const center = Math.floor(beatSec * sampleRate);
+    for (let k = 0; k < 120 && center + k < pcm.length; k++) {
+      pcm[center + k] = Math.sin(k * 0.4) * Math.exp(-k / 35) * 0.95;
+    }
+  }
+
+  const audClip = createDefaultClip({
+    id: 'music-1',
+    name: 'Beat120.wav',
+    mediaKind: 'audio',
+    trackIndex: 1,
+    startTime: 0,
+    duration: durationSec,
+  });
+
+  const beatRes = analyzeClipAudioBeatsFromPcm(audClip, pcm, sampleRate, 'beat1');
+  assert.equal(beatRes.source, 'pcm');
+  assert.ok(beatRes.relativeBeatsSec.length >= 5);
+  assert.ok(Math.abs(beatRes.bpm - 120) < 6, `Expected ~120 BPM, got ${beatRes.bpm}`);
+
+  // Waveform peaks fallback also detects transients when raw PCM is absent
+  const peakClip = createDefaultClip({
+    id: 'music-peaks',
+    name: 'Peaks.mp3',
+    mediaKind: 'audio',
+    trackIndex: 1,
+    startTime: 0,
+    duration: 4,
+    waveformPeaks: Array.from({ length: 80 }, (_, idx) => (idx % 10 === 0 ? 0.95 : 0.08)),
+  });
+  const peakRes = analyzeClipAudioBeatsFromPeaks(peakClip, 'beat1');
+  assert.ok(peakRes.relativeBeatsSec.length >= 3);
+
+  const v1 = createDefaultClip({ id: 'v1', name: 'Shot1.mp4', trackIndex: 0, startTime: 0, duration: 1.43, sourceDuration: 10 });
+  const v2 = createDefaultClip({ id: 'v2', name: 'Shot2.mp4', trackIndex: 0, startTime: 1.43, duration: 1.54, sourceDuration: 10 });
+  const beatTimes = collectTimelineBeatTimestampsSec([beatRes.clip]);
+  const snapped = snapVisualClipsToDetectedBeatGrid([v1, v2, beatRes.clip], beatTimes, { toleranceSec: 0.25 });
+  assert.ok(snapped.snappedCount >= 1);
+  const snappedV1 = snapped.clips.find((c) => c.id === 'v1')!;
+  const snappedV2 = snapped.clips.find((c) => c.id === 'v2')!;
+  assert.equal(snappedV2.startTime, Number((snappedV1.startTime + snappedV1.duration).toFixed(3)), 'Track 0 stays gap-free after beat snap');
+});
+
+test('Step 1 integration: resolveTimelineClipsForPlayback selects proxy in preview and preserves 4K master on export', () => {
+  const clip4k = createDefaultClip({
+    id: 'uhd-1',
+    name: 'Drone4K.mp4',
+    trackIndex: 0,
+    startTime: 0,
+    duration: 12,
+    mediaWidth: 3840,
+    mediaHeight: 2160,
+    mediaUrl: 'blob:https://tdocut.local/master-4k',
+    proxyUrl: 'blob:https://tdocut.local/proxy-540p',
+    proxyStatus: 'ready',
+    proxyTier: '540p',
+    proxyWidth: 960,
+    proxyHeight: 540,
+  });
+
+  const previewClips = resolveTimelineClipsForPlayback([clip4k], 'auto_scrub', { proxyPolicy: 'auto' });
+  assert.equal(previewClips[0].mediaUrl, 'blob:https://tdocut.local/proxy-540p');
+
+  const disabledProxyClips = resolveTimelineClipsForPlayback([clip4k], 'prefer_proxy', { proxyPolicy: 'disabled' });
+  assert.equal(disabledProxyClips[0].mediaUrl, 'blob:https://tdocut.local/master-4k');
+
+  const exportMasterClips = resolveTimelineClipsForPlayback([clip4k], 'export_master');
+  assert.equal(exportMasterClips[0].mediaUrl, 'blob:https://tdocut.local/master-4k');
 });

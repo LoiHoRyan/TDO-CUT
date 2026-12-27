@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { getCutoutFrameAsync } from '../utils/backgroundCutout';
 import { timeStretchChannelKeepPitch } from '../utils/audioMastering';
 import { toSafePlaybackUrl } from '../utils/videoCompat';
@@ -82,13 +82,16 @@ import {
   interpolateClipAtPlayhead,
   computeObjectFitContainRect,
   sampleSourceTimeWithSpeedCurve,
+  resolveTimelineClipsForPlayback,
   computeAutoDuckingGainAtTime,
+  filterAutoDuckingGuideClips,
   computeActiveTimelineDurationSec,
   isAudioTimelineClip,
   isImageMediaClip,
   shuffleVideoClipsInRange,
   AppLanguage,
 } from '../utils/timelineEngine';
+import { runTimelineQualityControl } from '../utils/timelineQc';
 import {
   webAudioEngine,
   connectAudioDspChain,
@@ -106,6 +109,7 @@ import {
   findActiveAdjustmentLayerClip,
   buildClipCanvasFilterString,
   applyMaskClipToContext,
+  applyFeatheredMaskToOffscreenCanvas,
   renderColorAndVignetteOverlays,
   computeAnimationTransform,
   computeVisualEffectCameraTransform,
@@ -1934,6 +1938,7 @@ interface ExportVideoModalProps {
   onLockExportDimensions?: (dims: { width: number; height: number } | null) => void;
   onDownloadCapCutDraft: () => void;
   onShuffleBeforeVariantExport?: () => void;
+  onAutoFixQcIssues?: () => void;
   language?: AppLanguage;
   isMobile?: boolean;
   trackHidden?: Record<number, boolean>;
@@ -1953,7 +1958,7 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
   onClose,
   projectName,
   aspectRatio,
-  clips,
+  clips: rawClips,
   markers = [],
   antiDetect,
   onUpdateAntiDetect,
@@ -1964,6 +1969,7 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
   onLockExportDimensions,
   onDownloadCapCutDraft,
   onShuffleBeforeVariantExport,
+  onAutoFixQcIssues,
   language = 'vi',
   isMobile: propIsMobile,
   trackHidden = {},
@@ -1978,6 +1984,10 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
   onRequireAuth,
 }) => {
   const isEn = language === 'en';
+  const clips = useMemo(
+    () => resolveTimelineClipsForPlayback(rawClips, 'export_master'),
+    [rawClips]
+  );
   const [isWindowMobile, setIsWindowMobile] = useState<boolean>(() => {
     if (typeof window !== 'undefined') {
       return window.innerWidth < 768;
@@ -3020,20 +3030,7 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
             !isImageMediaClip(c) &&
             !c.name.startsWith('Adjustment:')))
     );
-    const speechClipsForDucking = clips.filter(
-      (c) =>
-        !c.disabled &&
-        (Boolean(c.subtitleText) ||
-          c.trackIndex === 2 ||
-          c.trackIndex === 6 ||
-          (c.trackIndex >= 8 && c.trackIndex <= 12) ||
-          c.trackIndex === 7 ||
-          c.trackIndex === 13 ||
-          c.trackIndex === 14 ||
-          c.trackIndex === 17 ||
-          c.trackIndex === 18 ||
-          c.name?.startsWith('TTS:'))
-    );
+    const speechClipsForDucking = filterAutoDuckingGuideClips(clips, trackMuted);
 
     let exportedAudioFileName: string | null = null;
     let exportedAudioFallbackNote: string | undefined;
@@ -4268,14 +4265,17 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
               rawBlend === 'normal' ? 'source-over' : rawBlend
             ) as GlobalCompositeOperation;
 
-            applyMaskClipToContext(
-              expCtx,
-              activeClip.maskType,
-              w,
-              h,
-              dpiScale,
-              Boolean(activeClip.maskInvert)
-            );
+            if ((activeClip.maskFeather ?? 0) <= 0) {
+              applyMaskClipToContext(
+                expCtx,
+                activeClip.maskType,
+                w,
+                h,
+                dpiScale,
+                Boolean(activeClip.maskInvert),
+                activeClip
+              );
+            }
 
             const posXOffset = (((interp.posX ?? activeClip.posX) || 0) / 1920) * w + transOffsetX;
             const posYOffset = (((interp.posY ?? activeClip.posY) || 0) / 1080) * h + transOffsetY;
@@ -4328,7 +4328,10 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
                   drawRawW,
                   drawRawH,
                   activeClip.chromaColor || 'green',
-                  activeClip.chromaTolerance ?? 25
+                  activeClip.chromaTolerance ?? 32,
+                  activeClip.chromaSmoothness ?? 16,
+                  activeClip.chromaSpill ?? 85,
+                  'main'
                 )
               : null;
             const gradedSrc = applySelectiveColorGradingToOffscreenCanvas(
@@ -4344,11 +4347,26 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
               drawRawH,
               activeClip
             );
-            const crispSource = retouchedSrc || gradedSrc || chromaKeyed || rawSrc;
+            const preMaskSource = retouchedSrc || gradedSrc || chromaKeyed || rawSrc;
+            const mainFlipNegX =
+              (activeClip.flipH ? -1 : 1) * ((activeClip.maskType || 'none') === 'mirror' ? -1 : 1) < 0;
+            const featheredMainSrc =
+              preMaskSource && (activeClip.maskFeather ?? 0) > 0
+                ? applyFeatheredMaskToOffscreenCanvas(
+                    preMaskSource,
+                    drawRawW,
+                    drawRawH,
+                    activeClip,
+                    'main',
+                    { flipH: mainFlipNegX, flipV: Boolean(activeClip.flipV) }
+                  )
+                : null;
+            const crispSource = featheredMainSrc || preMaskSource;
             const slowMode = activeClip.smoothSlowMo || 'none';
+            const instSpeedRate = sampleSourceTimeWithSpeedCurve(activeClip, clipElapsed).instantaneousRate;
             const isSlowMoBlend =
               slowMode !== 'none' &&
-              (activeClip.speed || 1) < 0.95 &&
+              instSpeedRate < 0.95 &&
               activeClip.mediaKind !== 'image' &&
               crispSource;
             expCtx.drawImage(
@@ -4575,17 +4593,48 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
 
           const ovFilter = buildClipCanvasFilterString(curPip, globalAdjustments);
           if (ovFilter) expCtx.filter = ovFilter;
-          expCtx.scale(curPip.flipH ? -1 : 1, curPip.flipV ? -1 : 1);
+          const pipFlipX =
+            (curPip.flipH ? -1 : 1) * ((curPip.maskType || 'none') === 'mirror' ? -1 : 1);
+          const pipFlipY = curPip.flipV ? -1 : 1;
+          if ((curPip.maskFeather ?? 0) <= 0) {
+            applyMaskClipToContext(
+              expCtx,
+              curPip.maskType,
+              ovW,
+              ovH,
+              dpiScale,
+              Boolean(curPip.maskInvert),
+              curPip,
+              -ovW / 2,
+              -ovH / 2
+            );
+          }
+          expCtx.scale(pipFlipX, pipFlipY);
 
-          const finalPipSrc = curPip.removeBg
+          const chromaPipSrc = curPip.removeBg
             ? applyChromaKeyToOffscreenCanvas(
                 pSrc,
                 ovW,
                 ovH,
                 curPip.chromaColor || 'green',
-                curPip.chromaTolerance ?? 25
+                curPip.chromaTolerance ?? 32,
+                curPip.chromaSmoothness ?? 16,
+                curPip.chromaSpill ?? 85,
+                'pip'
               ) || pSrc
             : pSrc;
+          const featheredPipSrc =
+            (curPip.maskFeather ?? 0) > 0
+              ? applyFeatheredMaskToOffscreenCanvas(
+                  chromaPipSrc,
+                  ovW,
+                  ovH,
+                  curPip,
+                  'pip',
+                  { flipH: pipFlipX < 0, flipV: pipFlipY < 0 }
+                )
+              : null;
+          const finalPipSrc = featheredPipSrc || chromaPipSrc;
           expCtx.drawImage(finalPipSrc, -ovW / 2, -ovH / 2, ovW, ovH);
           expCtx.restore();
 
@@ -5117,20 +5166,7 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
             ...(trackMuted[0] ? [] : activeVariantV1ForDraw),
             ...activeAudioClips.filter((c) => !trackMuted[c.trackIndex]),
           ];
-          const speechClipsForMix = clips.filter(
-            (c) =>
-              !c.disabled &&
-              (Boolean(c.subtitleText) ||
-                c.trackIndex === 2 ||
-                c.trackIndex === 6 ||
-                (c.trackIndex >= 8 && c.trackIndex <= 12) ||
-                c.trackIndex === 7 ||
-                c.trackIndex === 13 ||
-                c.trackIndex === 14 ||
-                c.trackIndex === 17 ||
-                c.trackIndex === 18 ||
-                c.name?.startsWith('TTS:'))
-          );
+          const speechClipsForMix = filterAutoDuckingGuideClips(clips, trackMuted);
           const audioSampleRate = supportedAudioConfig?.sampleRate || 48000;
           let renderedAudioBuffer = hasTimelineAudio
             ? await mixProjectAudioOffline(
@@ -6430,6 +6466,63 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
                 </span>
               </div>
             )}
+            {clips.length > 0 && (() => {
+              const qcReport = runTimelineQualityControl(clips, {
+                aspectRatio: aspectRatio === 'original' ? effectiveAspectRatio : aspectRatio,
+                trackMuted,
+                trackHidden,
+              });
+              if (qcReport.passed) {
+                return (
+                  <div
+                    data-testid="export-qc-banner"
+                    className="px-3 py-2 rounded-lg bg-emerald-500/10 border border-emerald-500/30 flex items-center justify-between gap-2 text-[11px] text-emerald-300"
+                  >
+                    <span className="font-semibold">
+                      {isEn
+                        ? '✓ Timeline QC Passed — No black gaps, audio clipping, or safe-zone overflow.'
+                        : '✓ Đạt chuẩn QC Timeline — Không có khoảng hở đen, méo tiếng hay chữ tràn vùng an toàn.'}
+                    </span>
+                  </div>
+                );
+              }
+              return (
+                <div
+                  data-testid="export-qc-banner"
+                  className="p-2.5 rounded-lg bg-amber-500/10 border border-amber-500/35 space-y-1.5 text-[11px]"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 font-semibold text-amber-300">
+                      <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                      <span>
+                        {isEn
+                          ? `Timeline QC Check: ${qcReport.findings.length} issue(s) detected`
+                          : `Kiểm tra QC Timeline: Phát hiện ${qcReport.findings.length} điểm cần lưu ý`}
+                      </span>
+                    </div>
+                    {qcReport.autoFixableCount > 0 && onAutoFixQcIssues && (
+                      <button
+                        type="button"
+                        onClick={onAutoFixQcIssues}
+                        className="px-2.5 py-1 rounded bg-[#00CAE0] hover:bg-[#19D9EE] text-[#071013] font-bold text-[10px] cursor-pointer shrink-0"
+                      >
+                        {isEn
+                          ? `⚡ Auto-Fix (${qcReport.autoFixableCount})`
+                          : `⚡ Tự sửa nhanh (${qcReport.autoFixableCount})`}
+                      </button>
+                    )}
+                  </div>
+                  <ul className="space-y-0.5 text-[10.5px] text-amber-200/90 pl-1">
+                    {qcReport.findings.slice(0, 4).map((item) => (
+                      <li key={item.id} className="flex items-start gap-1.5">
+                        <span className="shrink-0">•</span>
+                        <span>{isEn ? item.messageEn : item.messageVi}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              );
+            })()}
 
             {/* Resolution Segmented Control */}
             <div className="space-y-1.5">
@@ -6617,6 +6710,15 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
                 <span>{isEn ? 'Subtitles (.srt)' : 'Kèm phụ đề (.srt)'}</span>
               </label>
             </div>
+            <button
+              type="button"
+              disabled={clips.length === 0}
+              onClick={onDownloadCapCutDraft}
+              className="w-full py-2 px-3 rounded-lg bg-[#1C1D26] border border-[#353746] hover:border-[#00CAE0] disabled:opacity-40 text-[11px] font-semibold text-[#D4D4D8] flex items-center justify-center gap-1.5 cursor-pointer"
+            >
+              <FolderOpen className="w-3.5 h-3.5 text-[#00CAE0]" />
+              <span>{isEn ? 'Export CapCut Draft (.json)' : 'Xuất Dự án CapCut đa rãnh (.json)'}</span>
+            </button>
 
             {/* Live Progress Bar when Rendering */}
             {isRendering && (
@@ -6932,6 +7034,63 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
                 </span>
               </div>
             )}
+            {clips.length > 0 && (() => {
+              const qcReport = runTimelineQualityControl(clips, {
+                aspectRatio: aspectRatio === 'original' ? effectiveAspectRatio : aspectRatio,
+                trackMuted,
+                trackHidden,
+              });
+              if (qcReport.passed) {
+                return (
+                  <div
+                    data-testid="export-qc-banner"
+                    className="px-3 py-2 rounded-lg bg-emerald-500/10 border border-emerald-500/30 flex items-center justify-between gap-2 text-[11px] text-emerald-300"
+                  >
+                    <span className="font-semibold">
+                      {isEn
+                        ? '✓ Timeline QC Passed — No black gaps, audio clipping, or safe-zone overflow.'
+                        : '✓ Đạt chuẩn QC Timeline — Không có khoảng hở đen, méo tiếng hay chữ tràn vùng an toàn.'}
+                    </span>
+                  </div>
+                );
+              }
+              return (
+                <div
+                  data-testid="export-qc-banner"
+                  className="p-2.5 rounded-lg bg-amber-500/10 border border-amber-500/35 space-y-1.5 text-[11px]"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 font-semibold text-amber-300">
+                      <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                      <span>
+                        {isEn
+                          ? `Timeline QC Check: ${qcReport.findings.length} issue(s) detected`
+                          : `Kiểm tra QC Timeline: Phát hiện ${qcReport.findings.length} điểm cần lưu ý`}
+                      </span>
+                    </div>
+                    {qcReport.autoFixableCount > 0 && onAutoFixQcIssues && (
+                      <button
+                        type="button"
+                        onClick={onAutoFixQcIssues}
+                        className="px-2.5 py-1 rounded bg-[#00CAE0] hover:bg-[#19D9EE] text-[#071013] font-bold text-[10px] cursor-pointer shrink-0"
+                      >
+                        {isEn
+                          ? `⚡ Auto-Fix (${qcReport.autoFixableCount})`
+                          : `⚡ Tự sửa nhanh (${qcReport.autoFixableCount})`}
+                      </button>
+                    )}
+                  </div>
+                  <ul className="space-y-0.5 text-[10.5px] text-amber-200/90 pl-1">
+                    {qcReport.findings.slice(0, 4).map((item) => (
+                      <li key={item.id} className="flex items-start gap-1.5">
+                        <span className="shrink-0">•</span>
+                        <span>{isEn ? item.messageEn : item.messageVi}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              );
+            })()}
             {/* Name & Export To */}
             <div className="space-y-2 pb-3 border-b border-[#2B2B34]">
               <div className="grid grid-cols-3 items-center gap-2">
@@ -7619,8 +7778,23 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
           </div>
         </div>
 
-        {/* Modal Footer with Clean Direct Video Export */}
-        <div className="flex items-center justify-end gap-2 px-5 py-3 bg-[#25252C] border-t border-[#32323C] shrink-0">
+        {/* Modal Footer with CapCut Draft Export & Clean Direct Video Export */}
+        <div className="flex items-center justify-between gap-2 px-5 py-3 bg-[#25252C] border-t border-[#32323C] shrink-0">
+          <button
+            type="button"
+            disabled={clips.length === 0}
+            onClick={onDownloadCapCutDraft}
+            title={
+              isEn
+                ? 'Export multi-track CapCut Desktop draft (draft_content.json + draft_meta_info.json)'
+                : 'Xuất dự án CapCut đa rãnh (draft_content.json + draft_meta_info.json)'
+            }
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded border border-[#3C3C4A] bg-[#1E1E26] hover:border-[#00CAE0] hover:text-[#00CAE0] disabled:opacity-40 text-[11px] font-semibold text-[#D4D4D8] transition-colors cursor-pointer whitespace-nowrap"
+          >
+            <FolderOpen className="w-3.5 h-3.5 text-[#00CAE0]" />
+            <span>{isEn ? 'Export CapCut Draft' : 'Xuất Dự án CapCut'}</span>
+          </button>
+
           {/* Primary Export & Cancel Export Buttons */}
           <div className="flex items-center gap-2">
             {isRendering && (

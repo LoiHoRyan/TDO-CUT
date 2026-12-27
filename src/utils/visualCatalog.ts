@@ -23,6 +23,8 @@ export interface VisualEffectCatalogEntry {
   splitGrid?: '2x2' | '1x2' | '1x2_h' | '3x1';
   /** Base runtime engine family so 150+ presets render identically in Preview & MP4 Export */
   runtimeFamily: string;
+  /** Curated top-tier studio presets surfaced first in "⭐ Tinh túy" & "Tất cả" */
+  featured?: boolean;
 }
 
 const RAW_EFFECTS: Array<Omit<VisualEffectCatalogEntry, 'uid'>> = [
@@ -245,10 +247,55 @@ const RAW_EFFECTS: Array<Omit<VisualEffectCatalogEntry, 'uid'>> = [
   { id: 'telephoto_compress', label: 'Tiêu Cự Xa Telephoto 85mm', cat: 'camera', badge: '85mm', transform: 'scale(1.18)', cssFilter: 'contrast(1.08)', runtimeFamily: 'zoom_pulse' },
 ];
 
+export const FEATURED_VISUAL_EFFECT_IDS: readonly string[] = [
+  'gpu_light_leak',
+  'gpu_light_leak_warm',
+  'gpu_halation_35mm',
+  'gpu_anamorphic_streak',
+  'gpu_soft_bloom_aura',
+  'gpu_bloom',
+  'gpu_prism_split',
+  'gpu_zoom_blur',
+  'gpu_zoom_trail',
+  'gpu_motion_blur',
+  'gpu_vortex_spin_blur',
+  'gpu_rgb',
+  'gpu_glitch',
+  'gpu_vhs_tracking',
+  'gpu_phosphor_crt',
+  'gpu_film_burn_edge',
+  'gpu_dust_scratches',
+  'gpu_golden_dust',
+  'gpu_god_rays',
+  'gpu_rain_glass',
+  'zoom_pulse',
+  'dolly_zoom',
+  'ken_burns',
+  'shake',
+  'handheld_micro',
+  'earthquake_hit',
+  'mist_diffuser',
+  'cinema_bars',
+];
+
+const FEATURED_VISUAL_EFFECT_ORDER = new Map<string, number>(
+  FEATURED_VISUAL_EFFECT_IDS.map((id, idx) => [id, idx])
+);
+
 export const VISUAL_EFFECT_CATALOG: VisualEffectCatalogEntry[] = RAW_EFFECTS.map((fx, idx) => ({
   ...fx,
   uid: fx.id === 'none' ? 'fx-none' : `fx-${idx}-${fx.id.replace(/_/g, '-')}`,
-}));
+  ...(FEATURED_VISUAL_EFFECT_ORDER.has(fx.id) ? { featured: true } : {}),
+})).sort((a, b) => {
+  if (a.id === 'none') return -1;
+  if (b.id === 'none') return 1;
+  const orderA = FEATURED_VISUAL_EFFECT_ORDER.get(a.id);
+  const orderB = FEATURED_VISUAL_EFFECT_ORDER.get(b.id);
+  if (orderA !== undefined && orderB !== undefined) return orderA - orderB;
+  if (orderA !== undefined) return -1;
+  if (orderB !== undefined) return 1;
+  return 0;
+});
 
 export interface TransitionCatalogEntry {
   id: TransitionType | string;
@@ -263,6 +310,8 @@ export interface TransitionCatalogEntry {
   glShaderName?: string;
   glPreview?: number;
   tags?: string[];
+  /** Curated top-tier cinematic presets surfaced first in "⭐ Tinh túy" & "Tất cả" */
+  featured?: boolean;
 }
 
 const RAW_TRANSITIONS: Array<Omit<TransitionCatalogEntry, 'uid'>> = [
@@ -455,11 +504,63 @@ const GL_SHADER_TRANSITIONS: TransitionCatalogEntry[] = GL_TRANSITION_MANIFEST.m
   };
 });
 
+export const FEATURED_TRANSITION_IDS: readonly string[] = [
+  'cross_dissolve',
+  'black_fade',
+  'white_flash',
+  'flash_cut',
+  'mix_blur',
+  'bokeh_fade',
+  'zoom_in_fast',
+  'zoom_blur',
+  'pull_out',
+  'whip_pan',
+  'whip_pan_right',
+  'whip_pan_up',
+  'spin',
+  'radial_blur',
+  'cube_3d',
+  'gl_custom_anamorphic_streak',
+  'gl_custom_prism_refraction',
+  'gl_custom_swish_stretch',
+  'gl_custom_film_gate_flash',
+  'film_burn',
+  'light_leak',
+  'flare_wipe',
+  'glitch_transition',
+  'rgb_split',
+  'camera_flash_cut',
+  'slide_left',
+  'push_up',
+  'wipe_split',
+  'iris_circle',
+  'page_curl',
+];
+
+const FEATURED_TRANSITION_ORDER = new Map<string, number>(
+  FEATURED_TRANSITION_IDS.map((id, idx) => [id, idx])
+);
+
 export const TRANSITION_CATALOG: TransitionCatalogEntry[] = [
   ...STUDIO_TRANSITIONS,
   ...CUSTOM_SHADER_TRANSITIONS,
   ...GL_SHADER_TRANSITIONS,
-];
+]
+  .map((tr) =>
+    FEATURED_TRANSITION_ORDER.has(tr.id)
+      ? { ...tr, featured: true }
+      : tr
+  )
+  .sort((a, b) => {
+    if (a.id === 'none') return -1;
+    if (b.id === 'none') return 1;
+    const orderA = FEATURED_TRANSITION_ORDER.get(a.id);
+    const orderB = FEATURED_TRANSITION_ORDER.get(b.id);
+    if (orderA !== undefined && orderB !== undefined) return orderA - orderB;
+    if (orderA !== undefined) return -1;
+    if (orderB !== undefined) return 1;
+    return 0;
+  });
 
 export interface FilterCatalogEntry {
   id: FilterPresetType | string;

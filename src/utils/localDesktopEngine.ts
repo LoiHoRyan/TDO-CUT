@@ -49,6 +49,7 @@ export interface LocalDesktopCapabilities {
     sceneCut: boolean;
     beatDetect: boolean;
     silenceDetect: boolean;
+    contactSheet: boolean;
     fasterWhisper: boolean;
     edgeTts: boolean;
     gpuExport: boolean;
@@ -189,6 +190,7 @@ export async function probeLocalDesktopCapabilities(
         sceneCut: Boolean(healthJson.ffmpegAvailable && healthJson.pythonAvailable),
         beatDetect: Boolean(healthJson.ffmpegAvailable && healthJson.pythonAvailable),
         silenceDetect: Boolean(healthJson.ffmpegAvailable && healthJson.pythonAvailable),
+        contactSheet: Boolean(healthJson.ffmpegAvailable && healthJson.pythonAvailable),
         fasterWhisper: Boolean(healthJson.packages?.faster_whisper),
         edgeTts: Boolean(healthJson.packages?.edge_tts),
         gpuExport: Boolean(healthJson.gpuEncoders?.length),
@@ -331,6 +333,296 @@ export async function detectSilenceViaLocalPython(
     keepSegments: Array.isArray(json.data.keep_segments) ? json.data.keep_segments : [],
     totalSilenceSec: Number(json.data.total_silence_sec || 0),
   };
+}
+
+export interface ContactSheetResult {
+  engine: string;
+  cols: number;
+  rows: number;
+  totalDurationSec: number;
+  frameTimestampsSec: number[];
+  dataUrl: string;
+}
+
+/**
+ * Generates a browser-side tiled JPEG contact sheet from a `<video>` element (100% Web/Mobile fallback).
+ */
+export async function generateContactSheetInBrowser(
+  mediaUrl: string,
+  options: { cols?: number; rows?: number; tileWidth?: number; signal?: AbortSignal } = {}
+): Promise<ContactSheetResult | null> {
+  if (typeof document === 'undefined' || !mediaUrl) return null;
+  const cols = Math.max(1, Math.min(6, Math.round(options.cols ?? 4)));
+  const rows = Math.max(1, Math.min(6, Math.round(options.rows ?? 3)));
+  const tileW = Math.max(120, Math.min(360, Math.round(options.tileWidth ?? 240)));
+
+  const video = document.createElement('video');
+  video.muted = true;
+  video.playsInline = true;
+  video.crossOrigin = 'anonymous';
+  video.preload = 'auto';
+  video.src = mediaUrl;
+
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const timer = globalThis.setTimeout(() => reject(new Error('video-metadata-timeout')), 6000);
+      video.onloadedmetadata = () => {
+        globalThis.clearTimeout(timer);
+        resolve();
+      };
+      video.onerror = () => {
+        globalThis.clearTimeout(timer);
+        reject(new Error('video-load-error'));
+      };
+    });
+    const dur = Math.max(0.5, Number.isFinite(video.duration) ? video.duration : 0.5);
+    const vW = video.videoWidth || 16;
+    const vH = video.videoHeight || 9;
+    const tileH = Math.max(68, Math.round((tileW * vH) / Math.max(1, vW)));
+    const pad = 4;
+    const canvas = document.createElement('canvas');
+    canvas.width = cols * tileW + (cols + 1) * pad;
+    canvas.height = rows * tileH + (rows + 1) * pad;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return null;
+    ctx.fillStyle = '#0D1016';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+    const total = cols * rows;
+    const step = dur / total;
+    const timestamps: number[] = [];
+    for (let i = 0; i < total; i++) {
+      if (options.signal?.aborted) return null;
+      const t = Number(Math.min(Math.max(0, dur - 0.05), (i + 0.5) * step).toFixed(2));
+      timestamps.push(t);
+      await new Promise<void>((resolve) => {
+        const timer = globalThis.setTimeout(resolve, 1200);
+        video.onseeked = () => {
+          globalThis.clearTimeout(timer);
+          resolve();
+        };
+        try {
+          video.currentTime = t;
+        } catch {
+          globalThis.clearTimeout(timer);
+          resolve();
+        }
+      });
+      const col = i % cols;
+      const row = Math.floor(i / cols);
+      const dx = pad + col * (tileW + pad);
+      const dy = pad + row * (tileH + pad);
+      ctx.drawImage(video, dx, dy, tileW, tileH);
+      // Stamp compact timestamp badge
+      ctx.fillStyle = 'rgba(0,0,0,0.72)';
+      ctx.fillRect(dx + 4, dy + tileH - 18, 46, 14);
+      ctx.fillStyle = '#00CAE0';
+      ctx.font = 'bold 10px monospace';
+      const mm = String(Math.floor(t / 60)).padStart(2, '0');
+      const ss = (t % 60).toFixed(1).padStart(4, '0');
+      ctx.fillText(`${mm}:${ss}`, dx + 7, dy + tileH - 7);
+    }
+    return {
+      engine: 'browser-canvas-contact-sheet',
+      cols,
+      rows,
+      totalDurationSec: Number(dur.toFixed(2)),
+      frameTimestampsSec: timestamps,
+      dataUrl: canvas.toDataURL('image/jpeg', 0.8),
+    };
+  } catch {
+    return null;
+  } finally {
+    video.removeAttribute('src');
+    video.load();
+  }
+}
+
+/**
+ * Generates a video contact sheet via local Python/FFmpeg bridge, falling back cleanly to browser `<canvas>`.
+ */
+export async function generateContactSheetWithFallback(
+  mediaUrl: string,
+  options: { cols?: number; rows?: number; tileWidth?: number; signal?: AbortSignal } = {}
+): Promise<ContactSheetResult | null> {
+  const caps = await probeLocalDesktopCapabilities();
+  if (caps?.selfHosted && caps.features.contactSheet) {
+    try {
+      const loaded = await fetchMediaBlobWithinLimit(mediaUrl, options.signal);
+      if (loaded) {
+        const params = new URLSearchParams({
+          ext: loaded.ext,
+          cols: String(options.cols ?? 4),
+          rows: String(options.rows ?? 3),
+          tileWidth: String(options.tileWidth ?? 280),
+        });
+        const resp = await fetch(`/api/local/contact-sheet?${params.toString()}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/octet-stream' },
+          body: loaded.blob,
+          signal: options.signal,
+        });
+        if (resp.ok) {
+          const json = (await resp.json()) as {
+            ok?: boolean;
+            data?: {
+              engine?: string;
+              cols?: number;
+              rows?: number;
+              total_duration_sec?: number;
+              frame_timestamps_sec?: number[];
+              data_url?: string;
+            };
+          };
+          if (json?.ok && json.data?.data_url) {
+            return {
+              engine: json.data.engine || 'ffmpeg-tile-contact-sheet',
+              cols: Number(json.data.cols || 4),
+              rows: Number(json.data.rows || 3),
+              totalDurationSec: Number(json.data.total_duration_sec || 0),
+              frameTimestampsSec: Array.isArray(json.data.frame_timestamps_sec)
+                ? json.data.frame_timestamps_sec
+                : [],
+              dataUrl: json.data.data_url,
+            };
+          }
+        }
+      }
+    } catch {
+      // Fall through cleanly to browser canvas contact sheet
+    }
+  }
+  return generateContactSheetInBrowser(mediaUrl, options);
+}
+
+/**
+ * Browser Web Audio RMS silence detector fallback for Web & Mobile when Python/FFmpeg isn't running.
+ */
+export async function detectSilenceInBrowserFallback(
+  mediaUrl: string,
+  options: { noiseDb?: number; minSilenceSec?: number; minKeepSec?: number } = {}
+): Promise<{
+  silenceSegments: Array<{ start_sec: number; end_sec: number; duration_sec: number }>;
+  keepSegments: Array<{ start_sec: number; end_sec: number; duration_sec: number }>;
+  totalSilenceSec: number;
+  engine: string;
+} | null> {
+  if (typeof window === 'undefined' || !mediaUrl) return null;
+  const AudioCtx =
+    window.AudioContext ||
+    (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+  if (!AudioCtx) return null;
+  let ctx: AudioContext | null = null;
+  try {
+    const resp = await fetch(mediaUrl);
+    if (!resp.ok) return null;
+    const arr = await resp.arrayBuffer();
+    if (arr.byteLength < 64 || arr.byteLength > 120 * 1024 * 1024) return null;
+    ctx = new AudioCtx();
+    const audioBuf = await ctx.decodeAudioData(arr);
+    const ch = audioBuf.getChannelData(0);
+    const sr = audioBuf.sampleRate;
+    const winSec = 0.05;
+    const winSize = Math.max(64, Math.floor(sr * winSec));
+    const noiseDb = options.noiseDb ?? -34;
+    const ampThreshold = Math.pow(10, noiseDb / 20);
+    const minSilSec = Math.max(0.2, options.minSilenceSec ?? 0.45);
+    const minKeepSec = Math.max(0.2, options.minKeepSec ?? 0.25);
+
+    const silences: Array<{ start_sec: number; end_sec: number; duration_sec: number }> = [];
+    let silStart: number | null = null;
+    for (let i = 0; i < ch.length; i += winSize) {
+      const end = Math.min(ch.length, i + winSize);
+      let sumSq = 0;
+      for (let j = i; j < end; j++) sumSq += ch[j] * ch[j];
+      const rms = Math.sqrt(sumSq / Math.max(1, end - i));
+      const t = i / sr;
+      if (rms < ampThreshold) {
+        if (silStart === null) silStart = t;
+      } else if (silStart !== null) {
+        const d = t - silStart;
+        if (d >= minSilSec) {
+          silences.push({
+            start_sec: Number(silStart.toFixed(3)),
+            end_sec: Number(t.toFixed(3)),
+            duration_sec: Number(d.toFixed(3)),
+          });
+        }
+        silStart = null;
+      }
+    }
+    const dur = audioBuf.duration;
+    if (silStart !== null && dur - silStart >= minSilSec) {
+      silences.push({
+        start_sec: Number(silStart.toFixed(3)),
+        end_sec: Number(dur.toFixed(3)),
+        duration_sec: Number((dur - silStart).toFixed(3)),
+      });
+    }
+
+    const keepSegments: Array<{ start_sec: number; end_sec: number; duration_sec: number }> = [];
+    let cursor = 0;
+    for (const s of silences) {
+      if (s.start_sec - cursor >= minKeepSec) {
+        keepSegments.push({
+          start_sec: Number(cursor.toFixed(3)),
+          end_sec: Number(s.start_sec.toFixed(3)),
+          duration_sec: Number((s.start_sec - cursor).toFixed(3)),
+        });
+      }
+      cursor = Math.max(cursor, s.end_sec);
+    }
+    if (dur - cursor >= minKeepSec) {
+      keepSegments.push({
+        start_sec: Number(cursor.toFixed(3)),
+        end_sec: Number(dur.toFixed(3)),
+        duration_sec: Number((dur - cursor).toFixed(3)),
+      });
+    }
+
+    return {
+      silenceSegments: silences,
+      keepSegments,
+      totalSilenceSec: Number(silences.reduce((a, s) => a + s.duration_sec, 0).toFixed(3)),
+      engine: 'browser-webaudio-rms',
+    };
+  } catch {
+    return null;
+  } finally {
+    if (ctx) {
+      void ctx.close().catch(() => {});
+    }
+  }
+}
+
+export async function exportCapCutDraftToDesktopFolder(bundle: {
+  folderSlug: string;
+  draftContent: Record<string, unknown>;
+  draftMetaInfo: Record<string, unknown>;
+}): Promise<{ ok: boolean; draftDir?: string; capcutNotInstalled?: boolean; error?: string }> {
+  try {
+    const resp = await fetch('/api/local/capcut-draft/export', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(bundle),
+    });
+    const json = (await resp.json().catch(() => null)) as {
+      ok?: boolean;
+      draftDir?: string;
+      capcutNotInstalled?: boolean;
+      error?: string;
+    } | null;
+    if (!resp.ok || !json?.ok) {
+      return {
+        ok: false,
+        capcutNotInstalled: Boolean(json?.capcutNotInstalled),
+        error: json?.error || `HTTP ${resp.status}`,
+      };
+    }
+    return { ok: true, draftDir: json.draftDir };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : 'Network error' };
+  }
 }
 
 export async function transcribeViaLocalPythonFasterWhisper(

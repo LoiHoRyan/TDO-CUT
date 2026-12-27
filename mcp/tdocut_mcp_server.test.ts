@@ -381,3 +381,51 @@ test('MCP tools/call executes timeline_audit, batch_rename_tracks, and preset_ca
   });
   assert.equal(catalogBadCat.error?.code, -32602);
 });
+
+test('MCP tools/call executes export_capcut_draft and analyze_silence_cuts with validation', () => {
+  const clips = [
+    createDefaultClip({ id: 'v1', name: 'Intro.mp4', trackIndex: 0, startTime: 0, duration: 4, scale: 115 }),
+    createDefaultClip({ id: 't1', name: 'Sub', trackIndex: 2, startTime: 1, duration: 2, subtitleText: 'Xin chào' }),
+  ];
+
+  const capcutRes = handleMcpJsonRpcRequest({
+    jsonrpc: '2.0',
+    id: 40,
+    method: 'tools/call',
+    params: {
+      name: 'export_capcut_draft',
+      arguments: { clips, aspectRatio: '9:16', projectName: 'MCP Export' },
+    },
+  });
+  const bundle = capcutRes.result?.structuredContent;
+  assert.equal(bundle?.width, 1080);
+  assert.equal(bundle?.height, 1920);
+  assert.equal(bundle?.videoCount, 1);
+  assert.equal(bundle?.textCount, 1);
+  assert.ok(bundle?.draftContent && bundle?.draftMetaInfo);
+
+  const silenceRes = handleMcpJsonRpcRequest({
+    jsonrpc: '2.0',
+    id: 41,
+    method: 'tools/call',
+    params: {
+      name: 'analyze_silence_cuts',
+      arguments: {
+        totalDurationSec: 10,
+        silenceSegments: [{ start_sec: 2, end_sec: 3.5 }, { start_sec: 7, end_sec: 8 }],
+      },
+    },
+  });
+  const sil = silenceRes.result?.structuredContent;
+  assert.equal(sil?.totalSilenceSec, 2.5);
+  assert.equal(sil?.keepSegments?.length, 3);
+  assert.equal(sil?.suggestedCutCount, 2);
+
+  const silenceBad = handleMcpJsonRpcRequest({
+    jsonrpc: '2.0',
+    id: 42,
+    method: 'tools/call',
+    params: { name: 'analyze_silence_cuts', arguments: { totalDurationSec: 0, silenceSegments: [] } },
+  });
+  assert.equal(silenceBad.error?.code, -32602);
+});

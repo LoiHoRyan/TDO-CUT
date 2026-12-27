@@ -14,6 +14,7 @@ import {
   exportSubtitlesToVtt,
   exportTimelineToEdl,
   generateAutoBeatsForAudioClip,
+  generateCapCutDraftBundle,
   splitClipAtPlayhead,
   validateTimelineIntegrity,
   type TimelineClip,
@@ -357,6 +358,32 @@ export const TDO_MCP_TOOLS: McpToolDefinition[] = [
         category: { type: 'string' },
         query: { type: 'string' },
       },
+    },
+  },
+  {
+    name: 'export_capcut_draft',
+    description: 'Export the active multi-track TDOCUT timeline into a CapCut Desktop draft bundle (draft_content.json + draft_meta_info.json).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        clips: { type: 'array' },
+        aspectRatio: { type: 'string' },
+        projectName: { type: 'string' },
+      },
+      required: ['clips'],
+    },
+  },
+  {
+    name: 'analyze_silence_cuts',
+    description: 'Invert detected silence intervals into clean speech keep ranges and compute total dead-air savings.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        totalDurationSec: { type: 'number' },
+        silenceSegments: { type: 'array' },
+        minKeepSec: { type: 'number' },
+      },
+      required: ['totalDurationSec', 'silenceSegments'],
     },
   },
 ];
@@ -1275,6 +1302,67 @@ export function handleMcpJsonRpcRequest(req: JsonRpcRequest): JsonRpcResponse {
         return { jsonrpc: '2.0', id, error: { code: -32602, message: catalogRes.error } };
       }
       payload = catalogRes.result;
+    } else if (toolName === 'export_capcut_draft') {
+      const aspectRatio =
+        typeof args.aspectRatio === 'string' && args.aspectRatio.trim() ? args.aspectRatio.trim() : '16:9';
+      const projectName =
+        typeof args.projectName === 'string' && args.projectName.trim() ? args.projectName.trim() : 'TDOCUT_Draft';
+      payload = generateCapCutDraftBundle(clips, aspectRatio, projectName);
+    } else if (toolName === 'analyze_silence_cuts') {
+      const totalDur = Number(args.totalDurationSec);
+      if (!Number.isFinite(totalDur) || totalDur <= 0) {
+        return {
+          jsonrpc: '2.0',
+          id,
+          error: { code: -32602, message: `Invalid totalDurationSec ${String(args.totalDurationSec)}; expected > 0.` },
+        };
+      }
+      if (!Array.isArray(args.silenceSegments)) {
+        return {
+          jsonrpc: '2.0',
+          id,
+          error: { code: -32602, message: 'silenceSegments must be an array of { start_sec, end_sec } objects.' },
+        };
+      }
+      const minKeepSec =
+        typeof args.minKeepSec === 'number' && Number.isFinite(args.minKeepSec)
+          ? Math.max(0.05, args.minKeepSec)
+          : 0.25;
+      const silences = args.silenceSegments
+        .map((seg: any) => ({
+          start_sec: Math.max(0, Number(seg?.start_sec ?? seg?.startSec ?? 0)),
+          end_sec: Math.min(totalDur, Number(seg?.end_sec ?? seg?.endSec ?? 0)),
+        }))
+        .filter((s) => Number.isFinite(s.start_sec) && Number.isFinite(s.end_sec) && s.end_sec > s.start_sec)
+        .sort((a, b) => a.start_sec - b.start_sec);
+      const keepSegments: Array<{ start_sec: number; end_sec: number; duration_sec: number }> = [];
+      let cursor = 0;
+      for (const s of silences) {
+        if (s.start_sec - cursor >= minKeepSec) {
+          keepSegments.push({
+            start_sec: Number(cursor.toFixed(3)),
+            end_sec: Number(s.start_sec.toFixed(3)),
+            duration_sec: Number((s.start_sec - cursor).toFixed(3)),
+          });
+        }
+        cursor = Math.max(cursor, s.end_sec);
+      }
+      if (totalDur - cursor >= minKeepSec) {
+        keepSegments.push({
+          start_sec: Number(cursor.toFixed(3)),
+          end_sec: Number(totalDur.toFixed(3)),
+          duration_sec: Number((totalDur - cursor).toFixed(3)),
+        });
+      }
+      const totalSilenceSec = Number(silences.reduce((acc, s) => acc + (s.end_sec - s.start_sec), 0).toFixed(3));
+      payload = {
+        totalDurationSec: Number(totalDur.toFixed(3)),
+        totalSilenceSec,
+        speechRatio: Number(Math.max(0, Math.min(1, (totalDur - totalSilenceSec) / totalDur)).toFixed(4)),
+        silenceCount: silences.length,
+        keepSegments,
+        suggestedCutCount: Math.max(0, keepSegments.length - 1),
+      };
     } else {
       const mutRes = executeTimelineToolCall(clips, tacks, {
         tool: toolName as TimelineToolName,

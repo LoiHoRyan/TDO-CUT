@@ -73,7 +73,12 @@ import {
   runCsharpHostCli,
   runPythonStudioBridge,
   withTempBinaryFile,
+  writeCapCutDraftBundleToDesktop,
 } from './src/server/localEngine';
+import {
+  computeProxyTargetDimensions,
+  type ProxyTargetTier,
+} from './src/utils/proxyMediaPlanner';
 import {
   compareSemver,
   DESKTOP_GITHUB_API_LATEST_URL,
@@ -921,6 +926,8 @@ async function startServer() {
         localSceneCut: '/api/local/scene-cut',
         localBeatDetect: '/api/local/beat-detect',
         localSilenceDetect: '/api/local/silence-detect',
+        localContactSheet: '/api/local/contact-sheet',
+        localCapCutDraftExport: '/api/local/capcut-draft/export',
         localTranscribe: '/api/local/transcribe',
         localCsharpAudit: '/api/local/csharp-audit',
       },
@@ -1050,6 +1057,85 @@ async function startServer() {
       }
     }
   );
+
+  app.post(
+    '/api/local/contact-sheet',
+    express.raw({ type: 'application/octet-stream', limit: '500mb' }),
+    async (req: express.Request, res: express.Response) => {
+      const rawBody: unknown = req.body;
+      if (typeof rawBody === 'string' || Array.isArray(rawBody) || !Buffer.isBuffer(rawBody) || rawBody.byteLength < 32) {
+        res.status(400).json({ ok: false, error: 'Binary video payload is required.' });
+        return;
+      }
+      const buf: Buffer = rawBody;
+      const ext = getQueryString(req.query?.ext, 'mp4').replace(/[^a-z0-9]/gi, '') || 'mp4';
+      const cols = Math.max(1, Math.min(8, Math.round(getQueryNumber(req.query?.cols, 4))));
+      const rows = Math.max(1, Math.min(8, Math.round(getQueryNumber(req.query?.rows, 3))));
+      const tileWidth = Math.max(120, Math.min(640, Math.round(getQueryNumber(req.query?.tileWidth, 280))));
+      try {
+        const data = await withTempBinaryFile(buf, ext, (tmpPath) =>
+          runPythonStudioBridge(
+            [
+              'contact-sheet',
+              tmpPath,
+              '--cols',
+              String(cols),
+              '--rows',
+              String(rows),
+              '--tile-width',
+              String(tileWidth),
+              '--embed-base64',
+            ],
+            120_000
+          )
+        );
+        res.json({ ok: true, data });
+      } catch (err) {
+        res.status(500).json({
+          ok: false,
+          error: err instanceof Error ? err.message : 'Local contact-sheet generation failed',
+        });
+      }
+    }
+  );
+
+  app.post('/api/local/capcut-draft/export', async (req: express.Request, res: express.Response) => {
+    const body = req.body as {
+      folderSlug?: unknown;
+      draftContent?: unknown;
+      draftMetaInfo?: unknown;
+    } | null;
+    if (
+      !body ||
+      typeof body !== 'object' ||
+      !body.draftContent ||
+      typeof body.draftContent !== 'object' ||
+      Array.isArray(body.draftContent) ||
+      !body.draftMetaInfo ||
+      typeof body.draftMetaInfo !== 'object' ||
+      Array.isArray(body.draftMetaInfo)
+    ) {
+      res.status(400).json({ ok: false, error: 'Missing draftContent or draftMetaInfo payload.' });
+      return;
+    }
+    try {
+      const result = await writeCapCutDraftBundleToDesktop({
+        folderSlug: String(body.folderSlug || 'TDOCUT_Draft'),
+        draftContent: body.draftContent as Record<string, unknown>,
+        draftMetaInfo: body.draftMetaInfo as Record<string, unknown>,
+      });
+      if (!result.ok) {
+        res.status(404).json(result);
+        return;
+      }
+      res.json(result);
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Failed to write CapCut draft folder.',
+      });
+    }
+  });
 
   app.post(
     '/api/local/transcribe',
@@ -2285,11 +2371,18 @@ async function allocateUniqueDesktopPath(dir: string, fileName: string): Promise
     { fh: fs.FileHandle; targetPath: string; lastActivityAt: number }
   >();
 
-  // Transcode HEVC / 10-bit / non-WebView2-playable clips into cached fast H.264 MP4
+  const SAFE_PROXY_TIER_LITERALS = new Map<string, ProxyTargetTier>([
+    ['540p', '540p'],
+    ['720p', '720p'],
+  ]);
+
+  // Transcode HEVC / 10-bit / non-WebView2-playable clips (or 540p/720p edit proxies) into cached fast H.264 MP4
   app.post('/api/local/transcode-compat', async (req: express.Request, res: express.Response) => {
     const extKey = getQueryString(req.query?.ext, 'mp4').trim().toLowerCase().replace(/^\.+/, '');
     const safeExtSuffix = SAFE_TRANSCODE_INPUT_EXT_LITERALS.get(extKey) ?? '.mp4';
     const forceTranscode = getQueryFlag(req.query?.force);
+    const rawTier = getQueryString(req.query?.proxyTier, '').trim().toLowerCase();
+    const safeProxyTier = SAFE_PROXY_TIER_LITERALS.get(rawTier) ?? null;
     const tmpId = `${Date.now()}_${crypto.randomBytes(5).toString('hex')}`;
     const tmpInPath = path.join(os.tmpdir(), `tdocut_compat_in_${tmpId}${safeExtSuffix}`);
     const cacheDir = path.join(desktopPaths.userDataDir, 'TranscodeCache');
@@ -2318,7 +2411,13 @@ async function allocateUniqueDesktopPath(dir: string, fileName: string): Promise
       }
 
       const fileDigest = hash.digest('hex').slice(0, 24);
-      const cachedOutPath = path.join(cacheDir, `${fileDigest}_h264.mp4`);
+      const cacheSuffix =
+        safeProxyTier === '540p'
+          ? '_proxy_540p.mp4'
+          : safeProxyTier === '720p'
+          ? '_proxy_720p.mp4'
+          : '_h264.mp4';
+      const cachedOutPath = path.join(cacheDir, `${fileDigest}${cacheSuffix}`);
 
       // Check cached H.264 file first for instant re-import
       try {
@@ -2394,10 +2493,20 @@ async function allocateUniqueDesktopPath(dir: string, fileName: string): Promise
       const alreadyBrowserSafe =
         browserSafeCodecs.has(probeJson.codecName) &&
         (browserSafePixFmts.has(probeJson.pixFmt) || !probeJson.pixFmt);
-      if (alreadyBrowserSafe && !forceTranscode) {
+      if (!safeProxyTier && alreadyBrowserSafe && !forceTranscode) {
         res.status(204).end();
         return;
       }
+
+      const proxyDims = safeProxyTier
+        ? computeProxyTargetDimensions(probeJson.width, probeJson.height, safeProxyTier)
+        : null;
+      const outEvenW = proxyDims
+        ? proxyDims.width
+        : Math.max(2, Math.floor(probeJson.width / 2) * 2);
+      const outEvenH = proxyDims
+        ? proxyDims.height
+        : Math.max(2, Math.floor(probeJson.height / 2) * 2);
 
       const ffmpegBin = resolveMediaBinary('ffmpeg');
       tmpOutPath = path.join(cacheDir, `${fileDigest}_tmp_${Date.now()}.mp4`);
@@ -2413,12 +2522,17 @@ async function allocateUniqueDesktopPath(dir: string, fileName: string): Promise
         '-preset',
         'superfast',
         '-crf',
-        '19',
+        safeProxyTier ? '24' : '19',
+        ...(safeProxyTier ? ['-g', '15'] : []),
         '-pix_fmt',
         'yuv420p',
         '-vf',
-        'scale=trunc(iw/2)*2:trunc(ih/2)*2',
-        ...(probeJson.hasAudio ? ['-c:a', 'aac', '-b:a', '192k'] : ['-an']),
+        proxyDims
+          ? `scale=${outEvenW}:${outEvenH}`
+          : 'scale=trunc(iw/2)*2:trunc(ih/2)*2',
+        ...(probeJson.hasAudio
+          ? ['-c:a', 'aac', '-b:a', safeProxyTier ? '128k' : '192k']
+          : ['-an']),
         '-movflags',
         '+faststart',
         tmpOutPath,
@@ -2444,13 +2558,11 @@ async function allocateUniqueDesktopPath(dir: string, fileName: string): Promise
       });
 
       const outStat = await fs.stat(cachedOutPath);
-      const evenW = Math.max(2, Math.floor(probeJson.width / 2) * 2);
-      const evenH = Math.max(2, Math.floor(probeJson.height / 2) * 2);
       res.setHeader('Content-Type', 'video/mp4');
       res.setHeader('Content-Length', String(outStat.size));
       res.setHeader('X-Transcoded-From', `${probeJson.codecName || 'unknown'}/${probeJson.pixFmt || 'unknown'}`);
-      res.setHeader('X-Video-Width', String(evenW));
-      res.setHeader('X-Video-Height', String(evenH));
+      res.setHeader('X-Video-Width', String(outEvenW));
+      res.setHeader('X-Video-Height', String(outEvenH));
       await new Promise<void>((resolve, reject) => {
         const rs = createReadStream(cachedOutPath);
         rs.on('error', reject);

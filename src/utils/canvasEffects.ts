@@ -12,6 +12,15 @@ import {
   VISUAL_EFFECT_CATALOG,
 } from './visualCatalog';
 import { canRenderGlEffect, renderGlEffect } from './glVisualEffects';
+import { applyChromaKeyRgba, normalizeChromaKeyColorHex } from './chromaKeyMath';
+import {
+  buildMaskPathPoints,
+  evaluateMaskBounds,
+  type CanvasPathCommand,
+  type MaskBoundsResult,
+  type MaskGeometryConfig,
+  type MaskShapeKind,
+} from './maskGeometry';
 
 const FILTER_CSS_MAP: Record<string, string> = Object.fromEntries(
   FILTER_CATALOG.map((f) => [f.id, f.cssFilter === 'none' ? '' : f.cssFilter])
@@ -293,64 +302,297 @@ export function buildClipCanvasFilterString(
     .join(' ');
 }
 
+export type ClipMaskConfigInput = Partial<
+  Pick<
+    TimelineClip,
+    | 'maskType'
+    | 'maskInvert'
+    | 'maskFeather'
+    | 'maskCenterX'
+    | 'maskCenterY'
+    | 'maskWidth'
+    | 'maskHeight'
+    | 'maskRotation'
+    | 'maskCornerRadius'
+  >
+>;
+
 /**
- * Draw true geometric clip mask path (circle, rectangle, split, filmstrip, star, heart).
+ * Translates a `TimelineClip`'s mask properties into a normalized `MaskGeometryConfig`
+ * compatible with `maskGeometry.ts` (`buildMaskPathPoints` & `evaluateMaskBounds`).
+ */
+export function buildClipMaskGeometryConfig(
+  maskTypeInput: MaskShapeType | string | undefined,
+  maskInvertInput: boolean = false,
+  clip?: ClipMaskConfigInput,
+  compensateFlip?: { flipH?: boolean; flipV?: boolean }
+): MaskGeometryConfig {
+  const rawType = (maskTypeInput || clip?.maskType || 'none').trim();
+  if (!rawType || rawType === 'none' || rawType === 'mirror') {
+    return { shape: 'none', invert: false, feather: 0 };
+  }
+
+  let shape: MaskShapeKind = 'none';
+  let defaultW = 0.72;
+  let defaultH = 0.72;
+  let defaultRot = 0;
+  let defaultCorner = 0;
+
+  switch (rawType) {
+    case 'circle':
+      shape = 'circle';
+      defaultW = 0.76;
+      defaultH = 0.76;
+      break;
+    case 'ellipse':
+      shape = 'ellipse';
+      defaultW = 0.8;
+      defaultH = 0.56;
+      break;
+    case 'rectangle':
+      shape = 'rectangle';
+      defaultW = 0.72;
+      defaultH = 0.72;
+      defaultCorner = 0.04;
+      break;
+    case 'split':
+      // Left-half divider by default (-90deg linear half-plane through center), rotatable 360deg
+      shape = 'linear';
+      defaultRot = -90;
+      break;
+    case 'linear':
+      // Top-half divider by default (0deg linear half-plane through center), rotatable 360deg
+      shape = 'linear';
+      defaultRot = 0;
+      break;
+    case 'filmstrip':
+      // Wide cinema band mask from maskGeometry 'split' shape
+      shape = 'split';
+      defaultW = 1.0;
+      defaultH = 0.64;
+      break;
+    case 'star':
+      shape = 'star';
+      defaultW = 0.84;
+      defaultH = 0.84;
+      break;
+    case 'heart':
+      shape = 'heart';
+      defaultW = 0.76;
+      defaultH = 0.76;
+      break;
+    default:
+      return { shape: 'none', invert: false, feather: 0 };
+  }
+
+  let centerX = Number.isFinite(clip?.maskCenterX) ? Number(clip!.maskCenterX) : 0.5;
+  let centerY = Number.isFinite(clip?.maskCenterY) ? Number(clip!.maskCenterY) : 0.5;
+  const width = Number.isFinite(clip?.maskWidth) ? Number(clip!.maskWidth) : defaultW;
+  const height = Number.isFinite(clip?.maskHeight) ? Number(clip!.maskHeight) : defaultH;
+  let rotationDeg = Number.isFinite(clip?.maskRotation)
+    ? defaultRot + Number(clip!.maskRotation)
+    : defaultRot;
+  const cornerRadius = Number.isFinite(clip?.maskCornerRadius)
+    ? Number(clip!.maskCornerRadius)
+    : defaultCorner;
+  const feather = Number.isFinite(clip?.maskFeather) ? Math.max(0, Number(clip!.maskFeather)) : 0;
+  const invert = Boolean(maskInvertInput ?? clip?.maskInvert);
+
+  if (compensateFlip?.flipH) {
+    centerX = 1 - centerX;
+    rotationDeg = -rotationDeg;
+  }
+  if (compensateFlip?.flipV) {
+    centerY = 1 - centerY;
+    rotationDeg = 180 - rotationDeg;
+  }
+
+  return {
+    shape,
+    centerX,
+    centerY,
+    width,
+    height,
+    rotationDeg,
+    cornerRadius,
+    feather,
+    invert,
+  };
+}
+
+export function evaluateClipMaskSummary(
+  clip: ClipMaskConfigInput,
+  canvasWidth = 1920,
+  canvasHeight = 1080
+): MaskBoundsResult {
+  const cfg = buildClipMaskGeometryConfig(clip.maskType, Boolean(clip.maskInvert), clip);
+  return evaluateMaskBounds(cfg, canvasWidth, canvasHeight);
+}
+
+function traceMaskCommandsToContext(
+  ctx: CanvasRenderingContext2D,
+  commands: readonly CanvasPathCommand[],
+  offsetX = 0,
+  offsetY = 0
+): void {
+  for (const cmd of commands) {
+    switch (cmd.type) {
+      case 'moveTo':
+        ctx.moveTo(cmd.x + offsetX, cmd.y + offsetY);
+        break;
+      case 'lineTo':
+        ctx.lineTo(cmd.x + offsetX, cmd.y + offsetY);
+        break;
+      case 'bezierCurveTo':
+        ctx.bezierCurveTo(
+          cmd.cp1x + offsetX,
+          cmd.cp1y + offsetY,
+          cmd.cp2x + offsetX,
+          cmd.cp2y + offsetY,
+          cmd.x + offsetX,
+          cmd.y + offsetY
+        );
+        break;
+      case 'closePath':
+        ctx.closePath();
+        break;
+    }
+  }
+}
+
+/**
+ * Draw true geometric clip mask path (circle, ellipse, rectangle, split, linear, filmstrip, star, heart)
+ * backed directly by `maskGeometry.ts` (`buildMaskPathPoints`).
  */
 export function applyMaskClipToContext(
   ctx: CanvasRenderingContext2D,
   maskType: MaskShapeType | string | undefined,
   w: number,
   h: number,
-  dpiScale: number = 1,
-  maskInvert: boolean = false
+  _dpiScale: number = 1,
+  maskInvert: boolean = false,
+  clipConfig?: ClipMaskConfigInput,
+  offsetX: number = 0,
+  offsetY: number = 0
 ): void {
   if (!maskType || maskType === 'none' || maskType === 'mirror') return;
+  if (w <= 0 || h <= 0) return;
+
+  const cfg = buildClipMaskGeometryConfig(maskType, maskInvert, clipConfig);
+  if (cfg.shape === 'none') return;
+
+  const pathRes = buildMaskPathPoints(cfg, w, h);
+  if (pathRes.commands.length === 0) return;
 
   ctx.beginPath();
-  if (maskInvert) {
-    ctx.rect(0, 0, w, h);
+  if (cfg.invert) {
+    ctx.rect(offsetX, offsetY, w, h);
+  }
+  traceMaskCommandsToContext(ctx, pathRes.commands, offsetX, offsetY);
+  ctx.clip(cfg.invert ? 'evenodd' : 'nonzero');
+}
+
+const featheredMaskContentCanvases: Record<'main' | 'pip', HTMLCanvasElement | null> = {
+  main: null,
+  pip: null,
+};
+const featheredMaskMatteCanvases: Record<'main' | 'pip', HTMLCanvasElement | null> = {
+  main: null,
+  pip: null,
+};
+
+/**
+ * Applies a soft Gaussian-feathered geometric mask (`maskFeather > 0`) on an isolated offscreen canvas
+ * using `buildMaskPathPoints` & `evaluateMaskBounds` from `maskGeometry.ts`.
+ * Returns `null` when no feathered mask is active so callers can use fast direct vector clipping.
+ */
+export function applyFeatheredMaskToOffscreenCanvas(
+  source: CanvasImageSource,
+  targetW: number,
+  targetH: number,
+  clip: ClipMaskConfigInput,
+  slot: 'main' | 'pip' = 'main',
+  compensateFlip?: { flipH?: boolean; flipV?: boolean }
+): HTMLCanvasElement | null {
+  if (typeof document === 'undefined' || targetW <= 0 || targetH <= 0) return null;
+  const maskType = clip.maskType;
+  if (!maskType || maskType === 'none' || maskType === 'mirror') return null;
+  const featherVal = Number(clip.maskFeather ?? 0);
+  if (!Number.isFinite(featherVal) || featherVal <= 0) return null;
+
+  const maxWorkW = 1280;
+  const scale = targetW > maxWorkW ? maxWorkW / targetW : 1;
+  const cw = Math.max(2, Math.round(targetW * scale));
+  const ch = Math.max(2, Math.round(targetH * scale));
+
+  const cfg = buildClipMaskGeometryConfig(maskType, Boolean(clip.maskInvert), clip, compensateFlip);
+  if (cfg.shape === 'none') return null;
+
+  const bounds = evaluateMaskBounds(cfg, cw, ch);
+  const pathRes = buildMaskPathPoints(cfg, cw, ch);
+  if (pathRes.commands.length === 0) return null;
+
+  let contentCanvas = featheredMaskContentCanvases[slot];
+  if (!contentCanvas) {
+    contentCanvas = document.createElement('canvas');
+    featheredMaskContentCanvases[slot] = contentCanvas;
+  }
+  if (contentCanvas.width !== cw || contentCanvas.height !== ch) {
+    contentCanvas.width = cw;
+    contentCanvas.height = ch;
   }
 
-  const cx = w / 2;
-  const cy = h / 2;
-  const minDim = Math.min(w, h);
+  let matteCanvas = featheredMaskMatteCanvases[slot];
+  if (!matteCanvas) {
+    matteCanvas = document.createElement('canvas');
+    featheredMaskMatteCanvases[slot] = matteCanvas;
+  }
+  if (matteCanvas.width !== cw || matteCanvas.height !== ch) {
+    matteCanvas.width = cw;
+    matteCanvas.height = ch;
+  }
 
-  if (maskType === 'circle') {
-    ctx.arc(cx, cy, minDim * 0.38, 0, Math.PI * 2);
-  } else if (maskType === 'rectangle') {
-    if (typeof ctx.roundRect === 'function') {
-      ctx.roundRect(w * 0.14, h * 0.14, w * 0.72, h * 0.72, 14 * dpiScale);
+  const contentCtx = contentCanvas.getContext('2d');
+  const matteCtx = matteCanvas.getContext('2d');
+  if (!contentCtx || !matteCtx) return null;
+
+  try {
+    const blurPx = Math.max(0.5, bounds.featherPx);
+    matteCtx.save();
+    matteCtx.globalCompositeOperation = 'source-over';
+    matteCtx.filter = 'none';
+    matteCtx.clearRect(0, 0, cw, ch);
+
+    if (cfg.invert) {
+      // Fill full frame opaque, then punch out the blurred shape so outer canvas edges have zero blur halo
+      matteCtx.fillStyle = '#FFFFFF';
+      matteCtx.fillRect(0, 0, cw, ch);
+      matteCtx.globalCompositeOperation = 'destination-out';
+      matteCtx.filter = `blur(${blurPx.toFixed(2)}px)`;
+      matteCtx.beginPath();
+      traceMaskCommandsToContext(matteCtx, pathRes.commands);
+      matteCtx.fill();
     } else {
-      ctx.rect(w * 0.14, h * 0.14, w * 0.72, h * 0.72);
+      matteCtx.fillStyle = '#FFFFFF';
+      matteCtx.filter = `blur(${blurPx.toFixed(2)}px)`;
+      matteCtx.beginPath();
+      traceMaskCommandsToContext(matteCtx, pathRes.commands);
+      matteCtx.fill();
     }
-  } else if (maskType === 'split') {
-    ctx.rect(0, 0, w * 0.5, h);
-  } else if (maskType === 'filmstrip') {
-    ctx.rect(0, h * 0.18, w, h * 0.64);
-  } else if (maskType === 'star') {
-    const outerR = minDim * 0.42;
-    const innerR = outerR * 0.42;
-    for (let i = 0; i < 10; i++) {
-      const r = i % 2 === 0 ? outerR : innerR;
-      const angle = -Math.PI / 2 + (i * Math.PI) / 5;
-      const x = cx + Math.cos(angle) * r;
-      const y = cy + Math.sin(angle) * r;
-      if (i === 0) ctx.moveTo(x, y);
-      else ctx.lineTo(x, y);
-    }
-    ctx.closePath();
-  } else if (maskType === 'heart') {
-    const s = minDim * 0.38;
-    const topY = cy - s * 0.35;
-    ctx.moveTo(cx, topY + s * 0.3);
-    ctx.bezierCurveTo(cx, topY - s * 0.15, cx - s * 0.95, topY - s * 0.15, cx - s * 0.95, topY + s * 0.45);
-    ctx.bezierCurveTo(cx - s * 0.95, topY + s * 0.95, cx - s * 0.35, topY + s * 1.25, cx, topY + s * 1.5);
-    ctx.bezierCurveTo(cx + s * 0.35, topY + s * 1.25, cx + s * 0.95, topY + s * 0.95, cx + s * 0.95, topY + s * 0.45);
-    ctx.bezierCurveTo(cx + s * 0.95, topY - s * 0.15, cx, topY - s * 0.15, cx, topY + s * 0.3);
-    ctx.closePath();
-  }
+    matteCtx.restore();
 
-  ctx.clip(maskInvert ? 'evenodd' : 'nonzero');
+    contentCtx.save();
+    contentCtx.globalCompositeOperation = 'source-over';
+    contentCtx.clearRect(0, 0, cw, ch);
+    contentCtx.drawImage(source, 0, 0, cw, ch);
+    contentCtx.globalCompositeOperation = 'destination-in';
+    contentCtx.drawImage(matteCanvas, 0, 0, cw, ch);
+    contentCtx.restore();
+
+    return contentCanvas;
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -1418,18 +1660,24 @@ export function renderVisualEffectOverlay(
   }
 }
 
-let chromaKeyScratchCanvas: HTMLCanvasElement | null = null;
+const chromaKeyScratchCanvases: Record<'main' | 'pip', HTMLCanvasElement | null> = {
+  main: null,
+  pip: null,
+};
 
 /**
- * Key out green or blue screen on an isolated offscreen clip canvas so transparent background
- * never punches through underlying blurred backdrop or already-composited layers.
+ * Key out green, blue, or custom hex screen on an isolated offscreen clip canvas using
+ * hybrid YCbCr/HSL `applyChromaKeyRgba` (`chromaKeyMath.ts`) + luminance-preserving spill suppression.
  */
 export function applyChromaKeyToOffscreenCanvas(
   source: CanvasImageSource,
   targetW: number,
   targetH: number,
   chromaColor: string = 'green',
-  tolerance: number = 25
+  tolerance: number = 32,
+  smoothness: number = 16,
+  spillStrengthPct: number = 85,
+  slot: 'main' | 'pip' = 'main'
 ): HTMLCanvasElement | null {
   if (typeof document === 'undefined' || targetW <= 0 || targetH <= 0) return null;
   const maxWorkW = 960;
@@ -1437,46 +1685,39 @@ export function applyChromaKeyToOffscreenCanvas(
   const cw = Math.max(2, Math.round(targetW * scale));
   const ch = Math.max(2, Math.round(targetH * scale));
 
-  if (!chromaKeyScratchCanvas) {
-    chromaKeyScratchCanvas = document.createElement('canvas');
+  let scratchCanvas = chromaKeyScratchCanvases[slot];
+  if (!scratchCanvas) {
+    scratchCanvas = document.createElement('canvas');
+    chromaKeyScratchCanvases[slot] = scratchCanvas;
   }
-  if (chromaKeyScratchCanvas.width !== cw || chromaKeyScratchCanvas.height !== ch) {
-    chromaKeyScratchCanvas.width = cw;
-    chromaKeyScratchCanvas.height = ch;
+  if (scratchCanvas.width !== cw || scratchCanvas.height !== ch) {
+    scratchCanvas.width = cw;
+    scratchCanvas.height = ch;
   }
 
-  const cCtx = chromaKeyScratchCanvas.getContext('2d', { willReadFrequently: true });
+  const cCtx = scratchCanvas.getContext('2d', { willReadFrequently: true });
   if (!cCtx) return null;
 
   try {
     cCtx.clearRect(0, 0, cw, ch);
     cCtx.drawImage(source, 0, 0, cw, ch);
     const imgData = cCtx.getImageData(0, 0, cw, ch);
-    const data = imgData.data;
-    const isBlue = chromaColor === 'blue';
-    const minPrimary = Math.max(55, 115 - tolerance * 0.9);
-    const ratioThreshold = Math.max(1.08, 1.38 - tolerance * 0.004);
+    const keyHex = normalizeChromaKeyColorHex(chromaColor);
+    const similarity = Math.max(0.02, Math.min(0.95, (Number.isFinite(tolerance) ? tolerance : 32) / 100));
+    const smoothNorm = Math.max(0, Math.min(0.8, (Number.isFinite(smoothness) ? smoothness : 16) / 100));
+    const spillNorm = Math.max(0, Math.min(1, (Number.isFinite(spillStrengthPct) ? spillStrengthPct : 85) / 100));
 
-    for (let i = 0; i < data.length; i += 4) {
-      const r = data[i];
-      const g = data[i + 1];
-      const b = data[i + 2];
-      const primary = isBlue ? b : g;
-      const otherMax = isBlue ? Math.max(r, g) : Math.max(r, b);
+    applyChromaKeyRgba(imgData.data, {
+      keyColor: keyHex,
+      similarity,
+      smoothness: smoothNorm,
+      suppressSpill: spillNorm > 0.005,
+      spillStrength: spillNorm,
+      inPlace: true,
+    });
 
-      if (primary > minPrimary && primary > otherMax * ratioThreshold) {
-        const dominance = primary - otherMax * ratioThreshold;
-        const alpha = dominance > 28 ? 0 : Math.max(0, Math.round((1 - dominance / 28) * 180));
-        data[i + 3] = Math.min(data[i + 3], alpha);
-        if (isBlue) {
-          data[i + 2] = Math.min(b, otherMax);
-        } else {
-          data[i + 1] = Math.min(g, otherMax);
-        }
-      }
-    }
     cCtx.putImageData(imgData, 0, 0);
-    return chromaKeyScratchCanvas;
+    return scratchCanvas;
   } catch {
     return null;
   }

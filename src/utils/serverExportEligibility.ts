@@ -11,6 +11,7 @@ import {
   type GlobalAdjustmentLayer,
   type TimelineClip,
 } from './timelineEngine';
+import { hasInlineKeywordMarkup } from './vietnameseCaptions';
 
 export type ServerExportBlockReason =
   | 'no_main_video'
@@ -59,22 +60,23 @@ const MAIN_CLIP_SAFE_KEYS = new Set<string>([
   'duration', 'sourceIn', 'sourceDuration', 'colorHex', 'thumbnailSeed', 'thumbnailDataUrl', 'thumbnailUrl',
   'videoObjectUrl', 'audioObjectUrl', 'mediaUrl', 'mediaWidth', 'mediaHeight', 'fileSizeBytes',
   'sourceFileSizeBytes', 'nativeAspectRatio', 'waveformPeaks', 'isSample', 'isCompoundClip', 'groupId',
-  'linkedClipId', 'locked', 'layerOrder', 'beatMarkers', 'metadata', 'cropRatio', 'cropAspectPreset',
+  'linkedClipId', 'locked', 'layerOrder', 'beatMarkers', 'detectedBpm', 'beatConfidence', 'metadata', 'cropRatio', 'cropAspectPreset',
+  'proxyUrl', 'proxyStatus', 'proxyTier', 'proxyWidth', 'proxyHeight', 'proxyCacheKey',
   // Reproduced by the server
   'scale', 'flipH', 'flipV', 'speed', 'volume', 'muted',
   // Checked separately
   'uniformScale', 'keepPitch',
   // Only meaningful together with a master switch that is itself checked
   'scaleX', 'scaleY', 'transitionDuration', 'transitionSoftness', 'transitionDirectionDeg', 'equalPowerCrossfade', 'duckingDepthPercent', 'loudnessTargetLufs',
-  'relightIntensity', 'hslColor', 'protectSkinTone', 'chromaColor', 'chromaTolerance', 'cutoutStrokeColor',
-  'maskFeather', 'maskInvert', 'trackingTargetX', 'trackingTargetY',
+  'relightIntensity', 'hslColor', 'protectSkinTone', 'chromaColor', 'chromaTolerance', 'chromaSmoothness', 'chromaSpill', 'cutoutStrokeColor',
+  'maskFeather', 'maskInvert', 'maskCenterX', 'maskCenterY', 'maskWidth', 'maskHeight', 'maskRotation', 'maskCornerRadius', 'trackingTargetX', 'trackingTargetY',
   'animationInDuration', 'animationOutDuration', 'visualEffectIntensity',
   // Only drawn for PIP or text clips
   'cornerRadius', 'borderWidth', 'borderColor', 'fontFamily', 'fontSize', 'textBold', 'textItalic',
   'textUnderline', 'textAlign', 'textColor', 'textStrokeColor', 'textStrokeWidth', 'textBgColor',
   'textBgOpacity', 'textShadow', 'textShadowColor', 'textShadowBlur', 'textCurveDeg', 'letterSpacing',
   'lineHeight', 'textAnimIn', 'textAnimOut', 'textAnimLoop', 'textAnimInDuration', 'textAnimOutDuration',
-  'karaokeStyle', 'karaokeColor',
+  'karaokeStyle', 'karaokeColor', 'keywordHighlightColor', 'keywordBgColor', 'keywordScale', 'wordTimings',
 ]);
 
 /** Layer effects that apply to the whole frame or need per-frame rendering. */
@@ -86,11 +88,12 @@ const OVERLAY_UNSUPPORTED_KEYS = [
   'keyframes', 'animIn', 'animationIn', 'animationOut', 'animationCombo', 'blendMode',
   'textAnimIn', 'textAnimOut', 'textAnimLoop', 'karaokeStyle', 'textCurveDeg',
   'motionTracking', 'motionTrackingActive', 'motionTrackingEnabled',
+  'removeBg', 'autoCutout', 'maskType', 'speedRampPoints', 'speedCurveReversed',
 ] as const;
 
 const AUDIO_UNSUPPORTED_KEYS = [
   ...LAYER_EFFECT_KEYS,
-  'keyframes', 'speedCurve', 'speedCurvePreset', 'reversed', 'isFrozenFrame', 'fadeIn', 'fadeOut',
+  'keyframes', 'speedCurve', 'speedCurvePreset', 'speedRampPoints', 'speedCurveReversed', 'reversed', 'isFrozenFrame', 'fadeIn', 'fadeOut',
   'noiseReduction', 'normalizeLoudness', 'loudnessNormalize', 'enhanceVoice', 'audioDucking',
   'eqLowDb', 'eqMidDb', 'eqHighDb', 'vocalIsolation', 'voiceChanger', 'voiceEffect', 'transitionType',
 ] as const;
@@ -189,7 +192,9 @@ export function checkServerExportEligibility(
     const isHidden = Boolean(trackHidden[clip.trackIndex]);
 
     if (isOverlay && !isHidden) {
-      const property = findNonNeutralKey(clip, OVERLAY_UNSUPPORTED_KEYS);
+      const property =
+        findNonNeutralKey(clip, OVERLAY_UNSUPPORTED_KEYS) ||
+        (hasInlineKeywordMarkup(clip.subtitleText) ? 'subtitleText' : undefined);
       if (property) return blocked('unsupported_overlay_property', clip, property);
       if (clip.subtitleText) subtitles.push(clip);
     }

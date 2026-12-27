@@ -7,6 +7,7 @@ import {
   estimateWordTimings,
   hasTextAnimation,
   layoutTextBlock,
+  needsLetterRendering,
   resolveTextAnimDurations,
   splitLineIntoWords,
   type TextUnitState,
@@ -172,4 +173,43 @@ test('drawAnimatedText balances save/restore and draws every visible letter for 
   }
   drawAnimatedText(ctx, clip({ subtitleText: ' ', name: '', textAnimIn: 'typewriter' }), { w: 1920, h: 1080, dpiScale: 1, elapsedSec: 0 });
   assert.equal(depth, 0);
+});
+
+test('inline *keyword* captions route through drawAnimatedText without drawing raw asterisks and block static server sprite export', () => {
+  const kwClip = clip({
+    subtitleText: 'Giảm ngay *50%* chỉ còn *299K* hôm nay',
+    keywordHighlightColor: '#FACC15',
+    keywordBgColor: '#E11D48',
+    keywordScale: 1.15,
+  });
+  assert.equal(needsLetterRendering(kwClip), true);
+
+  const drawnStrings: string[] = [];
+  let roundRectCalls = 0;
+  const ctx = new Proxy({ globalAlpha: 1, font: '', letterSpacing: '', filter: 'none' } as Record<string, unknown>, {
+    get(target, key: string) {
+      if (key in target) return target[key];
+      if (key === 'measureText') return (s: string) => ({ width: s.length * 10 });
+      if (key === 'createLinearGradient') return () => ({ addColorStop() {} });
+      if (key === 'fillText') return (txt: string) => { drawnStrings.push(String(txt)); };
+      if (key === 'roundRect') return () => { roundRectCalls++; };
+      return () => {};
+    },
+  }) as unknown as CanvasRenderingContext2D;
+
+  const layout = drawAnimatedText(ctx, kwClip, { w: 1080, h: 1920, dpiScale: 1, elapsedSec: 1.0 });
+  assert.ok(layout.lines.every((l) => !l.includes('*')), 'Layout lines strip raw asterisks');
+  assert.ok(drawnStrings.every((s) => !s.includes('*')), 'Canvas fillText never paints literal * delimiters');
+  assert.ok(drawnStrings.some((s) => s.includes('50%') || s === '5'), 'Highlighted keyword glyphs are painted');
+  assert.ok(roundRectCalls >= 2, 'Keyword background pills are drawn behind *50%* and *299K*');
+
+  const video: TimelineClip = {
+    ...createDefaultClip({ id: 'v', name: 'v.mp4', trackIndex: 0, startTime: 0, duration: 4 }),
+    mediaKind: 'video',
+    mediaUrl: '/v.mp4',
+    sourceDuration: 4,
+  };
+  const elig = checkServerExportEligibility([video, kwClip]);
+  assert.equal(elig.eligible, false);
+  assert.equal(elig.reason, 'unsupported_overlay_property');
 });

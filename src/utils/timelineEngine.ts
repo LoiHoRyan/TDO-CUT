@@ -1,5 +1,31 @@
 import type { Vfx3dConfig } from './vfx3dCatalog';
 import { createSecureClientRandomToken } from './storageSafety';
+import {
+  SPEED_RAMP_PRESETS,
+  evaluateSpeedMultiplierAtProgress,
+  integrateNormalizedSpeedCurve,
+  getSpeedCurveAverageMultiplier as getRampCurveAverageMultiplier,
+  reverseSpeedCurve,
+  type SpeedRampInput,
+  type SpeedRampPoint,
+  type SpeedRampPresetId,
+} from './speedRampCurves';
+import {
+  detectAudioBeatMarkers,
+  estimateBpmFromPeaks,
+  snapClipsToBeatGrid,
+  type BeatSnapOptions,
+} from './audioBeatGrid';
+import {
+  evaluateProxyRequirement,
+  planProjectProxies,
+  selectPlaybackMediaSource,
+  type PlaybackSelectionMode,
+  type ProxyMediaDescriptor,
+  type ProxyPolicyMode,
+  type ProxyStatus,
+  type ProxyTargetTier,
+} from './proxyMediaPlanner';
 
 export type TrackIndex = number; // 0: Main Video, 1: Audio, 2: Text/Subtitle, 3: Overlay/PIP, 4+: Custom Layers
 
@@ -62,6 +88,12 @@ export interface TimelineDragPayload {
   mediaCardId?: string;
   mediaStorageKey?: string;
   fileSizeBytes?: number;
+  proxyUrl?: string;
+  proxyStatus?: ProxyStatus;
+  proxyTier?: ProxyTargetTier;
+  proxyWidth?: number;
+  proxyHeight?: number;
+  proxyCacheKey?: string;
   batchItems?: TimelineDragPayload[];
 }
 
@@ -159,10 +191,13 @@ export type MaskShapeType =
   | 'split'
   | 'filmstrip'
   | 'circle'
+  | 'ellipse'
   | 'rectangle'
+  | 'linear'
   | 'star'
   | 'heart'
-  | 'mirror';
+  | 'mirror'
+  | 'bezier';
 
 export type MaskType = MaskShapeType;
 
@@ -322,6 +357,10 @@ export interface TimelineClip {
   smoothSlowMo?: boolean | 'none' | 'frame_blending' | 'optical_flow';
   speedCurvePreset?: SpeedCurvePresetType;
   speedCurve?: SpeedCurvePresetType;
+  /** Custom normalized speed control points (progress in [0..1], speed > 0) when speedCurve === 'custom'. */
+  speedRampPoints?: SpeedRampPoint[];
+  /** Whether the active speed curve is time-reversed in normalized progress (progress -> 1 - progress). */
+  speedCurveReversed?: boolean;
   /** Portion [from, to] of the speed curve this clip plays, set when a split cuts the ramp. */
   speedCurveRange?: [number, number];
   reversed?: boolean;     // Reverse playback
@@ -345,6 +384,8 @@ export interface TimelineClip {
   voiceChanger?: 'none' | 'chipmunk' | 'robot' | 'deep' | 'echo' | 'megaphone';
   voiceEffect?: 'none' | 'chipmunk' | 'robot' | 'deep' | 'echo' | 'megaphone';
   beatMarkers?: number[]; // relative seconds of detected beats
+  detectedBpm?: number;
+  beatConfidence?: number;
   sfxType?: 'whoosh' | 'beep' | 'bassdrop' | 'ding';
   // CapCut Color Adjustments (Điều chỉnh Basic + HSL: default 0, min -100, max 100)
   brightness?: number;    // -100 to 100
@@ -394,16 +435,28 @@ export interface TimelineClip {
   textAnimOutDuration?: number;
   karaokeStyle?: string;
   karaokeColor?: string;
+  keywordHighlightColor?: string;
+  keywordBgColor?: string;
+  keywordScale?: number;
+  wordTimings?: Array<{ word: string; start: number; end: number }>;
   // Cutout / Mask / Retouch (38-param Face & Body)
   removeBg?: boolean;     // Chroma key
   autoCutout?: boolean;   // AI Human cutout
   cutoutStrokeColor?: string;
   chromaColor?: string;
   chromaTolerance?: number;
+  chromaSmoothness?: number;
+  chromaSpill?: number;
   blurBg?: boolean;
   maskType?: MaskShapeType;
   maskInvert?: boolean;
-  maskFeather?: number;   // 0 to 50
+  maskFeather?: number;   // 0 to 100
+  maskCenterX?: number;   // 0 to 1
+  maskCenterY?: number;   // 0 to 1
+  maskWidth?: number;     // 0.05 to 2.0
+  maskHeight?: number;    // 0.05 to 2.0
+  maskRotation?: number;  // -180 to 180 deg
+  maskCornerRadius?: number; // 0 to 0.5
   smoothSkin?: number;    // 0 to 100
   retouchBrighten?: number;
   faceBrighten?: number;
@@ -455,6 +508,12 @@ export interface TimelineClip {
   videoObjectUrl?: string;
   audioObjectUrl?: string;
   mediaUrl?: string;
+  proxyUrl?: string;
+  proxyStatus?: ProxyStatus;
+  proxyTier?: ProxyTargetTier;
+  proxyWidth?: number;
+  proxyHeight?: number;
+  proxyCacheKey?: string;
   mediaWidth?: number;
   mediaHeight?: number;
   fileSizeBytes?: number;
@@ -481,6 +540,13 @@ export type MotifPresetId =
   | 'lower_third'
   | 'audio_visualizer'
   | 'kpi_card'
+  | 'price_tag'
+  | 'pros_cons'
+  | 'rec_hud'
+  | 'callout_box'
+  | 'rating_stars'
+  | 'social_cta'
+  | 'chapter_card'
   | 'custom_svg';
 
 export interface MotifConfig {
@@ -652,7 +718,9 @@ export function createDefaultClip(
     autoCutout: false,
     cutoutStrokeColor: '#00CAE0',
     chromaColor: 'green',
-    chromaTolerance: 30,
+    chromaTolerance: 32,
+    chromaSmoothness: 16,
+    chromaSpill: 85,
     blurBg: false,
     maskType: 'none',
     maskInvert: false,
@@ -897,7 +965,9 @@ export function splitClipAtPlayhead(
       ).targetMediaTime;
 
       // Each half keeps only its own part of the speed ramp (measured in source order when reversed)
-      const hasSpeedCurve = (clip.speedCurvePreset || clip.speedCurve || 'none') !== 'none';
+      const hasSpeedCurve =
+        (clip.speedCurvePreset || clip.speedCurve || 'none') !== 'none' ||
+        Boolean(clip.speedRampPoints && clip.speedRampPoints.length >= 2);
       const [curveFrom, curveTo] = readUnitRange(clip.speedCurveRange);
       const curveCut =
         curveFrom + (curveTo - curveFrom) * ((clip.reversed ? rightDuration : leftDuration) / clip.duration);
@@ -1285,11 +1355,92 @@ export function upsertKeyframePropertyAtTime(
   };
 }
 
+export const KEYFRAME_EASING_OPTIONS: ReadonlyArray<{
+  id: KeyframeEasingType;
+  labelVi: string;
+  labelEn: string;
+  shortLabel: string;
+}> = [
+  { id: 'linear', labelVi: 'Đều (Linear)', labelEn: 'Linear', shortLabel: 'Linear' },
+  { id: 'ease_out', labelVi: 'Mượt ra (Ease Out)', labelEn: 'Ease Out', shortLabel: 'Ease Out' },
+  { id: 'ease_in', labelVi: 'Mượt vào (Ease In)', labelEn: 'Ease In', shortLabel: 'Ease In' },
+  { id: 's_curve', labelVi: 'Cong chữ S (S-Curve)', labelEn: 'S-Curve', shortLabel: 'S-Curve' },
+  { id: 'bounce', labelVi: 'Nảy đàn hồi (Bounce)', labelEn: 'Bounce', shortLabel: 'Bounce' },
+];
+
+export function evaluateKeyframeEasingAt(t: number, easing: KeyframeEasingType): number {
+  const u = Math.max(0, Math.min(1, Number.isFinite(t) ? t : 0));
+  if (u <= 0) return 0;
+  if (u >= 1) return 1;
+  if (easing === 'ease_out') return 1 - Math.pow(1 - u, 2.2);
+  if (easing === 'ease_in') return Math.pow(u, 2.2);
+  if (easing === 's_curve') return u < 0.5 ? 2 * u * u : 1 - Math.pow(-2 * u + 2, 2) / 2;
+  if (easing === 'bounce') {
+    // Strictly-monotonic analytic damped 2-bounce deceleration curve (F(0)=0, F(1)=0.66, F'(u)>=0.16>0)
+    // so repeated clip splitting preserves exact keyframed motion across sub-ranges without division singularities.
+    const omega = 4 * Math.PI;
+    const base = 1.16 * u - 0.5 * u * u;
+    const osc =
+      0.92 *
+      (((1 - u) * Math.sin(omega * u)) / omega - (Math.cos(omega * u) - 1) / (omega * omega));
+    return Math.max(0, Math.min(1, (base + osc) / 0.66));
+  }
+  return u;
+}
+
 function easeKeyframeProgress(t: number, easing: KeyframeEasingType): number {
-  if (easing === 'ease_out') return 1 - Math.pow(1 - t, 2.2);
-  if (easing === 'ease_in') return Math.pow(t, 2.2);
-  if (easing === 's_curve') return t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
-  return t;
+  return evaluateKeyframeEasingAt(t, easing);
+}
+
+/**
+ * Builds an SVG path `d` string (`M ... L ...`) previewing a keyframe easing curve inside `[0..width] x [0..height]`.
+ */
+export function buildKeyframeEasingSvgPath(
+  easing: KeyframeEasingType,
+  width: number = 64,
+  height: number = 24,
+  sampleCount: number = 24
+): string {
+  const safeSamples = Math.max(4, Math.min(96, Math.round(sampleCount)));
+  const pad = 2;
+  const innerW = Math.max(4, width - pad * 2);
+  const innerH = Math.max(4, height - pad * 2);
+  const pts: string[] = [];
+  for (let i = 0; i <= safeSamples; i++) {
+    const u = i / safeSamples;
+    const yNorm = evaluateKeyframeEasingAt(u, easing);
+    const x = Number((pad + u * innerW).toFixed(2));
+    const y = Number((pad + (1 - yNorm) * innerH).toFixed(2));
+    pts.push(`${i === 0 ? 'M' : 'L'} ${x} ${y}`);
+  }
+  return pts.join(' ');
+}
+
+/**
+ * Updates easing curve on a clip's keyframes. When `targetAll` is false and `playheadSec` falls inside a segment,
+ * updates the active segment's incoming keyframe; otherwise updates all keyframes on the clip.
+ */
+export function updateClipKeyframesEasing(
+  clip: TimelineClip,
+  easing: KeyframeEasingType,
+  options: { playheadSec?: number; targetAll?: boolean } = {}
+): TimelineClip {
+  const kfs = clip.keyframes;
+  if (!kfs || kfs.length === 0) return clip;
+  const targetAll = options.targetAll ?? true;
+  if (targetAll || options.playheadSec === undefined || kfs.length <= 2) {
+    return {
+      ...clip,
+      keyframes: kfs.map((kf) => ({ ...kf, easing })),
+    };
+  }
+  const elapsed = Math.max(0, Math.min(clip.duration, options.playheadSec - clip.startTime));
+  let targetIdx = kfs.findIndex((kf) => kf.timeOffset >= elapsed - 0.05);
+  if (targetIdx <= 0) targetIdx = Math.min(1, kfs.length - 1);
+  return {
+    ...clip,
+    keyframes: kfs.map((kf, idx) => (idx === targetIdx ? { ...kf, easing } : kf)),
+  };
 }
 
 export function interpolateClipAtPlayhead(
@@ -1372,115 +1523,90 @@ export function interpolateClipAtPlayhead(
   return base;
 }
 
-const SPEED_CURVE_POINTS: Record<string, Array<[number, number]>> = {
-  none: [
-    [0, 1.0],
-    [1, 1.0],
-  ],
-  custom: [
-    [0, 1.0],
-    [1, 1.0],
-  ],
-  montage: [
-    [0, 0.55],
-    [0.25, 0.65],
-    [0.45, 2.8],
-    [0.65, 2.8],
-    [0.85, 0.65],
-    [1, 0.55],
-  ],
-  hero: [
-    [0, 2.2],
-    [0.35, 2.2],
-    [0.45, 0.35],
-    [0.68, 0.35],
-    [0.78, 2.2],
-    [1, 2.2],
-  ],
-  bullet: [
-    [0, 3.2],
-    [0.25, 2.8],
-    [0.4, 0.35],
-    [0.62, 0.35],
-    [0.76, 3.0],
-    [1, 3.2],
-  ],
-  jump_cut: [
-    [0, 0.7],
-    [0.35, 0.7],
-    [0.45, 3.2],
-    [0.55, 3.2],
-    [0.65, 0.7],
-    [1, 0.7],
-  ],
-  flash_in: [
-    [0, 3.0],
-    [0.25, 2.4],
-    [0.6, 0.8],
-    [1, 0.75],
-  ],
-  flash_out: [
-    [0, 0.75],
-    [0.4, 0.85],
-    [0.75, 2.4],
-    [1, 3.0],
-  ],
-};
-
-function sampleAndIntegratePiecewiseCurve(
-  points: Array<[number, number]>,
-  uTarget: number
-): { rate: number; integral: number } {
-  const u = Math.max(0, Math.min(1, uTarget));
-  if (points.length < 2) return { rate: 1, integral: u };
-  let integral = 0;
-  let rate = points[0][1];
-  for (let i = 0; i < points.length - 1; i++) {
-    const [u0, r0] = points[i];
-    const [u1, r1] = points[i + 1];
-    if (u <= u0) break;
-    const span = Math.max(1e-6, u1 - u0);
-    if (u >= u1) {
-      integral += 0.5 * (r0 + r1) * span;
-      rate = r1;
-    } else {
-      const frac = (u - u0) / span;
-      const ru = r0 + (r1 - r0) * frac;
-      integral += 0.5 * (r0 + ru) * (u - u0);
-      rate = ru;
-      break;
-    }
+export function resolveClipSpeedRampInput(
+  clip: Pick<
+    TimelineClip,
+    'speedCurve' | 'speedCurvePreset' | 'speedRampPoints' | 'speedCurveReversed'
+  >
+): SpeedRampInput {
+  const preset = clip.speedCurvePreset || clip.speedCurve || 'none';
+  let baseInput: SpeedRampInput;
+  if (preset === 'custom') {
+    baseInput =
+      clip.speedRampPoints && clip.speedRampPoints.length >= 2
+        ? clip.speedRampPoints
+        : SPEED_RAMP_PRESETS.none;
+  } else if (preset in SPEED_RAMP_PRESETS) {
+    baseInput = preset as SpeedRampPresetId;
+  } else if (clip.speedRampPoints && clip.speedRampPoints.length >= 2) {
+    baseInput = clip.speedRampPoints;
+  } else {
+    baseInput = 'none';
   }
-  return { rate, integral };
+  return clip.speedCurveReversed ? reverseSpeedCurve(baseInput) : baseInput;
 }
 
 /** Samples the part of the speed curve that `clip` plays; `u` runs from 0 to 1 over the clip. */
 function sampleClipSpeedCurve(
-  clip: Pick<TimelineClip, 'speedCurve' | 'speedCurvePreset' | 'speedCurveRange'>,
+  clip: Pick<
+    TimelineClip,
+    'speedCurve' | 'speedCurvePreset' | 'speedCurveRange' | 'speedRampPoints' | 'speedCurveReversed'
+  >,
   u: number
 ): { rate: number; integral: number } {
-  const preset = clip.speedCurvePreset || clip.speedCurve || 'none';
-  const pts = SPEED_CURVE_POINTS[preset] || SPEED_CURVE_POINTS.none;
+  const curveInput = resolveClipSpeedRampInput(clip);
   const [from, to] = readUnitRange(clip.speedCurveRange);
-  const { rate, integral } = sampleAndIntegratePiecewiseCurve(pts, from + (to - from) * u);
-  const skipped = sampleAndIntegratePiecewiseCurve(pts, from).integral;
+  const mappedU = Math.max(0, Math.min(1, from + (to - from) * Math.max(0, Math.min(1, u))));
+  const rate = evaluateSpeedMultiplierAtProgress(curveInput, mappedU);
+  const integral = integrateNormalizedSpeedCurve(curveInput, mappedU);
+  const skipped = integrateNormalizedSpeedCurve(curveInput, from);
   return { rate, integral: (integral - skipped) / (to - from) };
 }
 
-export function getSpeedCurveAverageMultiplier(preset?: SpeedCurvePresetType): number {
-  const pts = SPEED_CURVE_POINTS[preset || 'none'] || SPEED_CURVE_POINTS.none;
-  return sampleAndIntegratePiecewiseCurve(pts, 1.0).integral;
+export function getSpeedCurveAverageMultiplier(
+  preset?: SpeedCurvePresetType,
+  customPoints?: SpeedRampPoint[],
+  reversed?: boolean
+): number {
+  let input: SpeedRampInput = 'none';
+  if (preset === 'custom') {
+    input = customPoints && customPoints.length >= 2 ? customPoints : SPEED_RAMP_PRESETS.none;
+  } else if (preset && preset in SPEED_RAMP_PRESETS) {
+    input = preset as SpeedRampPresetId;
+  } else if (customPoints && customPoints.length >= 2) {
+    input = customPoints;
+  }
+  if (reversed) {
+    input = reverseSpeedCurve(input);
+  }
+  return getRampCurveAverageMultiplier(input);
 }
 
 export function computeSpeedCurveClipDuration(
   clip: Pick<
     TimelineClip,
-    'duration' | 'speed' | 'sourceIn' | 'sourceDuration' | 'speedCurve' | 'speedCurvePreset' | 'speedCurveRange'
+    | 'duration'
+    | 'speed'
+    | 'sourceIn'
+    | 'sourceDuration'
+    | 'speedCurve'
+    | 'speedCurvePreset'
+    | 'speedCurveRange'
+    | 'speedRampPoints'
+    | 'speedCurveReversed'
   >,
-  nextPreset: SpeedCurvePresetType
+  nextPreset: SpeedCurvePresetType,
+  nextOptions?: { customPoints?: SpeedRampPoint[]; reversed?: boolean }
 ): number {
   const curAvg = Math.max(0.2, sampleClipSpeedCurve(clip, 1).integral);
-  const nextAvg = Math.max(0.2, getSpeedCurveAverageMultiplier(nextPreset));
+  const nextAvg = Math.max(
+    0.2,
+    getSpeedCurveAverageMultiplier(
+      nextPreset,
+      nextOptions?.customPoints ?? clip.speedRampPoints,
+      nextOptions?.reversed ?? clip.speedCurveReversed
+    )
+  );
   const rawNewDur = clip.duration * (curAvg / nextAvg);
   let clamped = Math.max(0.4, rawNewDur);
   if (clip.sourceDuration && clip.sourceDuration > 0) {
@@ -1503,6 +1629,8 @@ export function sampleSourceTimeWithSpeedCurve(
     | 'speedCurve'
     | 'speedCurvePreset'
     | 'speedCurveRange'
+    | 'speedRampPoints'
+    | 'speedCurveReversed'
   >,
   timelineOffsetSec: number
 ): { targetMediaTime: number; instantaneousRate: number } {
@@ -1572,6 +1700,344 @@ export function generateAutoBeatsForAudioClip(
   }
   return { ...clip, beatMarkers: markers };
 }
+
+export interface ClipAudioBeatAnalysisResult {
+  clip: TimelineClip;
+  relativeBeatsSec: number[];
+  timelineMarkers: TimelineMarker[];
+  bpm: number;
+  confidence: number;
+  source: 'pcm' | 'waveform_peaks' | 'fallback_grid';
+}
+
+/**
+ * Analyzes real PCM audio samples for transient beats & BPM using `audioBeatGrid.ts`,
+ * mapping source media offsets accurately to clip-relative timeline seconds.
+ */
+export function analyzeClipAudioBeatsFromPcm(
+  clip: TimelineClip,
+  samples: Float32Array | ArrayLike<number>,
+  sampleRate: number,
+  mode: 'beat1' | 'beat2' = 'beat1'
+): ClipAudioBeatAnalysisResult {
+  const speed = Math.max(0.1, clip.speed || 1.0);
+  const sourceIn = Math.max(0, clip.sourceIn || 0);
+  const clipDur = Math.max(0.2, clip.duration || 1.0);
+  const sourceWindowSec = clipDur * speed;
+
+  const startSample = Math.max(0, Math.floor(sourceIn * sampleRate));
+  const endSample = Math.min(
+    samples.length,
+    Math.ceil((sourceIn + sourceWindowSec) * sampleRate)
+  );
+  const windowSamples =
+    samples instanceof Float32Array
+      ? samples.subarray(startSample, Math.max(startSample, endSample))
+      : Array.prototype.slice.call(samples, startSample, Math.max(startSample, endSample));
+
+  const rawMarkers =
+    windowSamples.length >= 64
+      ? detectAudioBeatMarkers(windowSamples, sampleRate, {
+          sensitivity: mode === 'beat1' ? 1.65 : 1.28,
+          minIntervalSec: (mode === 'beat1' ? 0.34 : 0.18) * speed,
+          minEnergy: 0.012,
+        })
+      : [];
+
+  const relativeBeatsSec = rawMarkers
+    .map((m) => Number((m.timestampSec / speed).toFixed(3)))
+    .filter((t) => t >= 0.04 && t <= clipDur - 0.04);
+
+  if (relativeBeatsSec.length >= 2) {
+    const bpmEst = estimateBpmFromPeaks(relativeBeatsSec);
+    const updatedClip: TimelineClip = {
+      ...clip,
+      beatMarkers: relativeBeatsSec,
+      detectedBpm: bpmEst.bpm > 0 ? bpmEst.bpm : undefined,
+      beatConfidence: bpmEst.confidence,
+    };
+    const timelineMarkers: TimelineMarker[] = relativeBeatsSec.map((relSec, idx) => ({
+      id: `beat-${clip.id}-${idx + 1}`,
+      timeSec: Number((clip.startTime + relSec).toFixed(3)),
+      label: bpmEst.bpm > 0 ? `Beat ${idx + 1} (${Math.round(bpmEst.bpm)} BPM)` : `Beat ${idx + 1}`,
+      color: '#F59E0B',
+    }));
+    return {
+      clip: updatedClip,
+      relativeBeatsSec,
+      timelineMarkers,
+      bpm: bpmEst.bpm,
+      confidence: bpmEst.confidence,
+      source: 'pcm',
+    };
+  }
+
+  return analyzeClipAudioBeatsFromPeaks(clip, mode);
+}
+
+/**
+ * Fallback beat analysis when decoded PCM samples are unavailable: runs `detectAudioBeatMarkers`
+ * over synthesized pulse frames derived from `clip.waveformPeaks`, or falls back to uniform grid.
+ */
+export function analyzeClipAudioBeatsFromPeaks(
+  clip: TimelineClip,
+  mode: 'beat1' | 'beat2' = 'beat1'
+): ClipAudioBeatAnalysisResult {
+  const clipDur = Math.max(0.2, clip.duration || 1.0);
+  const peaks = clip.waveformPeaks;
+  if (Array.isArray(peaks) && peaks.length >= 16) {
+    const synthRate = 200;
+    const totalSamples = Math.max(64, Math.round(clipDur * synthRate));
+    const synthPcm = new Float32Array(totalSamples);
+    for (let i = 0; i < totalSamples; i++) {
+      const pIdx = Math.min(peaks.length - 1, Math.floor((i / totalSamples) * peaks.length));
+      const amp = Math.max(0, Math.min(1, Number(peaks[pIdx]) || 0));
+      synthPcm[i] = (i % 2 === 0 ? 1 : -1) * amp;
+    }
+    const detected = detectAudioBeatMarkers(synthPcm, synthRate, {
+      windowSize: 8,
+      hopSize: 4,
+      sensitivity: mode === 'beat1' ? 1.45 : 1.18,
+      minIntervalSec: mode === 'beat1' ? 0.34 : 0.18,
+      minEnergy: 0.02,
+      adaptiveRadiusFrames: 10,
+    });
+    const relativeBeatsSec = detected
+      .map((m) => Number(m.timestampSec.toFixed(3)))
+      .filter((t) => t >= 0.04 && t <= clipDur - 0.04);
+
+    if (relativeBeatsSec.length >= 2) {
+      const bpmEst = estimateBpmFromPeaks(relativeBeatsSec);
+      const updatedClip: TimelineClip = {
+        ...clip,
+        beatMarkers: relativeBeatsSec,
+        detectedBpm: bpmEst.bpm > 0 ? bpmEst.bpm : undefined,
+        beatConfidence: bpmEst.confidence,
+      };
+      const timelineMarkers: TimelineMarker[] = relativeBeatsSec.map((relSec, idx) => ({
+        id: `beat-${clip.id}-${idx + 1}`,
+        timeSec: Number((clip.startTime + relSec).toFixed(3)),
+        label: bpmEst.bpm > 0 ? `Beat ${idx + 1} (${Math.round(bpmEst.bpm)} BPM)` : `Beat ${idx + 1}`,
+        color: '#F59E0B',
+      }));
+      return {
+        clip: updatedClip,
+        relativeBeatsSec,
+        timelineMarkers,
+        bpm: bpmEst.bpm,
+        confidence: bpmEst.confidence,
+        source: 'waveform_peaks',
+      };
+    }
+  }
+
+  const fallback = generateAutoBeatsForAudioClip(clip, mode);
+  const rel = fallback.beatMarkers || [];
+  const bpmEst = estimateBpmFromPeaks(rel);
+  const timelineMarkers: TimelineMarker[] = rel.map((relSec, idx) => ({
+    id: `beat-${clip.id}-${idx + 1}`,
+    timeSec: Number((clip.startTime + relSec).toFixed(3)),
+    label: `Beat ${idx + 1}`,
+    color: '#F59E0B',
+  }));
+  return {
+    clip: { ...fallback, detectedBpm: bpmEst.bpm || undefined, beatConfidence: bpmEst.confidence },
+    relativeBeatsSec: rel,
+    timelineMarkers,
+    bpm: bpmEst.bpm,
+    confidence: bpmEst.confidence,
+    source: 'fallback_grid',
+  };
+}
+
+/**
+ * Collects all absolute timeline beat timestamps (seconds) from audio clips' `beatMarkers`
+ * and explicit `beat-` timeline markers.
+ */
+export function collectTimelineBeatTimestampsSec(
+  clips: readonly TimelineClip[],
+  markers: readonly TimelineMarker[] = []
+): number[] {
+  const beatSet = new Set<number>();
+  for (const c of clips) {
+    if (c.disabled || !Array.isArray(c.beatMarkers) || c.beatMarkers.length === 0) continue;
+    for (const rel of c.beatMarkers) {
+      if (Number.isFinite(rel) && rel >= 0 && rel <= c.duration + 1e-4) {
+        beatSet.add(Number((c.startTime + rel).toFixed(4)));
+      }
+    }
+  }
+  for (const m of markers) {
+    if (m.id.startsWith('beat-') && Number.isFinite(m.timeSec) && m.timeSec >= 0) {
+      beatSet.add(Number(m.timeSec.toFixed(4)));
+    }
+  }
+  return Array.from(beatSet).sort((a, b) => a - b);
+}
+
+/**
+ * Snaps visual timeline clips (Main Track 0 and/or Overlay tracks) to detected audio beat grid
+ * via `snapClipsToBeatGrid` (`audioBeatGrid.ts`), keeping Track 0 gap-free when trimming ends.
+ */
+export function snapVisualClipsToDetectedBeatGrid(
+  clips: readonly TimelineClip[],
+  beatTimestampsSec: readonly number[],
+  options: BeatSnapOptions & { targetClipIds?: ReadonlySet<string> } = {}
+): { clips: TimelineClip[]; snappedCount: number; estimatedBpm: number } {
+  const beats = beatTimestampsSec.filter((t) => Number.isFinite(t) && t >= 0).slice().sort((a, b) => a - b);
+  if (clips.length === 0 || beats.length === 0) {
+    return { clips: clips.map((c) => ({ ...c })), snappedCount: 0, estimatedBpm: 0 };
+  }
+
+  const bpmInfo = estimateBpmFromPeaks(beats);
+  const targetIds = options.targetClipIds;
+  const isEligible = (c: TimelineClip) => {
+    if (c.disabled || c.locked) return false;
+    if (targetIds && targetIds.size > 0) return targetIds.has(c.id);
+    return c.trackIndex === 0 || c.trackIndex >= 3;
+  };
+
+  const track0Eligible = clips
+    .filter((c) => c.trackIndex === 0 && isEligible(c))
+    .sort((a, b) => a.startTime - b.startTime);
+  const upperEligible = clips.filter((c) => c.trackIndex !== 0 && isEligible(c));
+
+  const updatedById = new Map<string, TimelineClip>();
+  let totalSnapped = 0;
+
+  if (track0Eligible.length > 0) {
+    // Repack Track 0 contiguously while snapping each clip's cut end to the nearest beat timestamp
+    let cursor = track0Eligible[0].startTime;
+    const tol = options.toleranceSec ?? 0.35;
+    for (const c of track0Eligible) {
+      const shifted: TimelineClip = { ...c, startTime: cursor };
+      const snapRes = snapClipsToBeatGrid([shifted], beats, {
+        toleranceSec: tol,
+        subdivisions: options.subdivisions ?? 1,
+        mode: 'trim_end',
+        minDurationSec: Math.max(0.25, options.minDurationSec ?? 0.25),
+      });
+      let nextDur = snapRes.clips[0].duration;
+      if (c.sourceDuration && c.sourceDuration > 0) {
+        const maxDur = Math.max(0.25, (c.sourceDuration - (c.sourceIn || 0)) / Math.max(0.1, c.speed || 1));
+        nextDur = Math.min(nextDur, Number(maxDur.toFixed(4)));
+      }
+      if (snapRes.snappedCount > 0 || Math.abs(cursor - c.startTime) > 1e-4) {
+        if (snapRes.snappedCount > 0) totalSnapped += 1;
+      }
+      const finalized: TimelineClip = {
+        ...shifted,
+        duration: Number(Math.max(0.25, nextDur).toFixed(3)),
+      };
+      updatedById.set(c.id, finalized);
+      cursor = Number((finalized.startTime + finalized.duration).toFixed(3));
+    }
+  }
+
+  if (upperEligible.length > 0) {
+    const snapUpper = snapClipsToBeatGrid(upperEligible, beats, {
+      toleranceSec: options.toleranceSec ?? 0.25,
+      subdivisions: options.subdivisions ?? 1,
+      mode: options.mode ?? 'move',
+      minDurationSec: options.minDurationSec ?? 0.2,
+      preventOverlap: options.preventOverlap ?? true,
+    });
+    totalSnapped += snapUpper.snappedCount;
+    for (const sc of snapUpper.clips) {
+      updatedById.set(sc.id, sc);
+    }
+  }
+
+  return {
+    clips: clips.map((c) => updatedById.get(c.id) ?? c),
+    snappedCount: totalSnapped,
+    estimatedBpm: bpmInfo.bpm,
+  };
+}
+
+/**
+ * Builds a `ProxyMediaDescriptor` from a timeline clip or media card record.
+ */
+export function buildClipProxyDescriptor(
+  clip: Pick<
+    TimelineClip,
+    | 'id'
+    | 'name'
+    | 'filePath'
+    | 'mediaWidth'
+    | 'mediaHeight'
+    | 'duration'
+    | 'sourceDuration'
+    | 'fileSizeBytes'
+    | 'sourceFileSizeBytes'
+  > & { isOnTimeline?: boolean }
+): ProxyMediaDescriptor {
+  return {
+    id: clip.id,
+    name: clip.name,
+    filePath: clip.filePath || clip.name,
+    width: clip.mediaWidth && clip.mediaWidth > 0 ? clip.mediaWidth : 1920,
+    height: clip.mediaHeight && clip.mediaHeight > 0 ? clip.mediaHeight : 1080,
+    durationSec: clip.sourceDuration || clip.duration || 5,
+    fileSizeBytes: clip.sourceFileSizeBytes || clip.fileSizeBytes,
+    isOnTimeline: clip.isOnTimeline ?? true,
+  };
+}
+
+/**
+ * Resolves timeline clips' `mediaUrl` for either lightweight proxy preview/scrubbing or
+ * guaranteed full-resolution original master export via `selectPlaybackMediaSource`.
+ */
+export function resolveTimelineClipsForPlayback(
+  clips: readonly TimelineClip[],
+  mode: PlaybackSelectionMode,
+  options: { proxyPolicy?: ProxyPolicyMode; isScrubbing?: boolean } = {}
+): TimelineClip[] {
+  const effectiveMode: PlaybackSelectionMode =
+    mode === 'export_master'
+      ? 'export_master'
+      : options.proxyPolicy === 'disabled'
+      ? 'prefer_original'
+      : mode;
+
+  return clips.map((clip) => {
+    const isVisualVideo =
+      clip.mediaKind !== 'audio' &&
+      clip.mediaKind !== 'image' &&
+      !clip.subtitleText &&
+      !clip.stickerEmoji;
+    if (!isVisualVideo) return clip;
+
+    const origUrl = clip.mediaUrl || '';
+    const proxUrl = clip.proxyUrl || '';
+    if (!origUrl && !proxUrl) return clip;
+
+    try {
+      const decision = selectPlaybackMediaSource({
+        media: buildClipProxyDescriptor(clip),
+        originalUrl: origUrl,
+        proxyUrl: proxUrl || undefined,
+        proxyStatus: clip.proxyStatus || (proxUrl ? 'ready' : 'missing'),
+        proxyWidth: clip.proxyWidth,
+        proxyHeight: clip.proxyHeight,
+        mode: effectiveMode,
+        isScrubbing: options.isScrubbing,
+        allowProxyOnExportFallback: true,
+      });
+      if (decision.selectedUrl === clip.mediaUrl) {
+        return clip;
+      }
+      return {
+        ...clip,
+        mediaUrl: decision.selectedUrl,
+      };
+    } catch {
+      return clip;
+    }
+  });
+}
+
+export { evaluateProxyRequirement, planProjectProxies };
 
 /**
  * Marquee Rectangle Selection on Timeline:
@@ -2628,119 +3094,434 @@ ${clipItemsXml}
 </xmeml>`;
 }
 
+export interface CapCutDraftBundle {
+  folderSlug: string;
+  projectName: string;
+  aspectRatio: string;
+  width: number;
+  height: number;
+  durationUs: number;
+  videoCount: number;
+  audioCount: number;
+  textCount: number;
+  transitionCount: number;
+  draftContent: Record<string, unknown>;
+  draftMetaInfo: Record<string, unknown>;
+}
+
+function hexColorToRgb01Tuple(hex?: string): [number, number, number] {
+  const cleaned = String(hex || '#FFFFFF').trim().replace(/^#/, '');
+  if (!/^[0-9a-fA-F]{6}$/.test(cleaned)) return [1, 1, 1];
+  const r = parseInt(cleaned.slice(0, 2), 16) / 255;
+  const g = parseInt(cleaned.slice(2, 4), 16) / 255;
+  const b = parseInt(cleaned.slice(4, 6), 16) / 255;
+  return [Number(r.toFixed(4)), Number(g.toFixed(4)), Number(b.toFixed(4))];
+}
+
 export function generateCapCutDraftJson(
   clips: TimelineClip[],
   arg2: string = '16:9',
   arg3: string = 'TDO_Cut'
 ): Record<string, unknown> {
-  const isRatioSecond = ['16:9', '9:16', '1:1', '4:3'].includes(arg2);
+  const knownRatios = ['16:9', '9:16', '1:1', '4:5', '4:3', '21:9'];
+  const isRatioSecond = knownRatios.includes(arg2);
   const aspectRatio = isRatioSecond
     ? arg2
-    : ['16:9', '9:16', '1:1', '4:3'].includes(arg3)
+    : knownRatios.includes(arg3)
     ? arg3
     : '16:9';
-  const projectName = isRatioSecond ? arg3 : arg2;
+  const projectName = (isRatioSecond ? arg3 : arg2) || 'TDO_Cut';
 
   const US = 1_000_000;
   const dims: Record<string, [number, number]> = {
     '16:9': [1920, 1080],
     '9:16': [1080, 1920],
     '1:1': [1080, 1080],
+    '4:5': [1080, 1350],
     '4:3': [1440, 1080],
+    '21:9': [2520, 1080],
   };
   const [width, height] = dims[aspectRatio] || [1920, 1080];
 
   const videos: Record<string, unknown>[] = [];
   const audios: Record<string, unknown>[] = [];
   const texts: Record<string, unknown>[] = [];
+  const speeds: Record<string, unknown>[] = [];
+  const transitions: Record<string, unknown>[] = [];
+  const audioFades: Record<string, unknown>[] = [];
+  const canvases: Record<string, unknown>[] = [];
 
-  const videoSegments: Record<string, unknown>[] = [];
-  const audioSegments: Record<string, unknown>[] = [];
-  const textSegments: Record<string, unknown>[] = [];
+  const videoTrackSegments = new Map<number, Record<string, unknown>[]>();
+  const audioTrackSegments = new Map<number, Record<string, unknown>[]>();
+  const textTrackSegments = new Map<number, Record<string, unknown>[]>();
 
-  clips.forEach((clip, idx) => {
-    const matId = `MAT_${clip.id.toUpperCase()}_${idx}`;
-    const segId = `SEG_${clip.id.toUpperCase()}_${idx}`;
-    const startUs = Math.round(clip.startTime * US);
-    const durUs = Math.round(clip.duration * US);
-    const srcInUs = Math.round(clip.sourceIn * US);
-    const scaleFactor = Number(
-      ((clip.scale ?? (clip.cropRatio ? clip.cropRatio * 100 : 100)) / 100).toFixed(3)
+  const activeClips = clips
+    .filter((c) => !c.disabled)
+    .sort((a, b) => a.trackIndex - b.trackIndex || a.startTime - b.startTime);
+
+  activeClips.forEach((clip, idx) => {
+    const safeId = clip.id.replace(/[^A-Za-z0-9_]/g, '_').toUpperCase();
+    const matId = `MAT_${safeId}_${idx}`;
+    const segId = `SEG_${safeId}_${idx}`;
+    const spdId = `SPD_${safeId}_${idx}`;
+    const cvsId = `CVS_${safeId}_${idx}`;
+    const startUs = Math.max(0, Math.round((clip.startTime || 0) * US));
+    const durUs = Math.max(10_000, Math.round((clip.duration || 0.1) * US));
+    const srcInUs = Math.max(0, Math.round((clip.sourceIn || 0) * US));
+    const consumedSpanSec = computeClipConsumedSourceSpanSec(clip);
+    const srcSpanUs = Math.max(durUs, Math.round(consumedSpanSec * US));
+
+    const baseScale = clip.scale ?? (clip.cropRatio ? clip.cropRatio * 100 : 100);
+    const scaleXFactor = Number(
+      (((clip.uniformScale === false ? (clip.scaleX ?? baseScale) : baseScale)) / 100).toFixed(3)
     );
+    const scaleYFactor = Number(
+      (((clip.uniformScale === false ? (clip.scaleY ?? baseScale) : baseScale)) / 100).toFixed(3)
+    );
+    const normPosX =
+      (clip.posX ?? 0) === 0 ? 0 : Number(((clip.posX ?? 0) / Math.max(1, width / 2)).toFixed(4));
+    const normPosY =
+      (clip.posY ?? 0) === 0 ? 0 : Number((-(clip.posY ?? 0) / Math.max(1, height / 2)).toFixed(4));
 
-    if (clip.trackIndex === 0) {
-      videos.push({
-        id: matId,
-        type: 'video',
-        path: clip.filePath,
-        material_name: clip.name,
-        duration: Math.max(durUs, srcInUs + durUs),
-        width,
-        height,
+    const isText =
+      !isStickerTimelineClip(clip) &&
+      (Boolean(clip.subtitleText?.trim()) || isTextTimelineTrackIndex(clip.trackIndex));
+    const isAudio =
+      !isText &&
+      !isStickerTimelineClip(clip) &&
+      (isAudioTimelineTrackIndex(clip.trackIndex) ||
+        (clip.trackIndex !== 0 && isAudioTimelineClip(clip)));
+
+    if (isText) {
+      const cleanText = String(clip.subtitleText || clip.name || '')
+        .replace(/\*([^\s*][^*]*?)\*/g, '$1')
+        .trim();
+      const rgb = hexColorToRgb01Tuple(clip.textColor || '#FFFFFF');
+      const richContent = JSON.stringify({
+        text: cleanText,
+        styles: [
+          {
+            fill: { content: { solid: { color: rgb } } },
+            size: Number(((clip.fontSize ?? 44) / 3).toFixed(1)),
+            bold: Boolean(clip.textBold),
+            italic: Boolean(clip.textItalic),
+            range: [0, cleanText.length],
+          },
+        ],
       });
-      videoSegments.push({
-        id: segId,
-        material_id: matId,
-        target_timerange: { start: startUs, duration: durUs },
-        source_timerange: { start: srcInUs, duration: durUs },
-        speed: clip.speed,
-        reverse: clip.reversed ?? false,
-        volume: clip.muted ? 0 : Number((clip.volume / 100).toFixed(2)),
-        clip: {
-          alpha: Number(((clip.opacity ?? 100) / 100).toFixed(2)),
-          flip: { horizontal: clip.flipH, vertical: clip.flipV ?? false },
-          rotation: clip.rotation ?? 0,
-          scale: { x: scaleFactor, y: scaleFactor },
-          transform: { x: clip.posX ?? 0, y: clip.posY ?? 0 },
-        },
-      });
-    } else if (clip.trackIndex === 1) {
-      audios.push({
-        id: matId,
-        type: 'extract_music',
-        path: clip.filePath,
-        name: clip.name,
-        duration: durUs,
-      });
-      audioSegments.push({
-        id: segId,
-        material_id: matId,
-        target_timerange: { start: startUs, duration: durUs },
-        source_timerange: { start: srcInUs, duration: durUs },
-        volume: clip.muted ? 0 : Number((clip.volume / 100).toFixed(2)),
-      });
-    } else if (clip.trackIndex === 2) {
       texts.push({
         id: matId,
         type: 'subtitle',
-        content: clip.subtitleText || clip.name,
+        base_content: cleanText,
+        content: richContent,
         font_size: clip.fontSize ?? 15.0,
         text_color: clip.textColor ?? '#FFFFFF',
+        alignment: clip.textAlign === 'left' ? 0 : clip.textAlign === 'right' ? 2 : 1,
+        bold_width: clip.textBold ? 0.08 : 0,
+        italic_degree: clip.textItalic ? 10 : 0,
+        border_color: clip.textStrokeColor || '#000000',
+        border_width: Number(((clip.textStrokeWidth ?? 0) * 0.02).toFixed(3)),
       });
-      textSegments.push({
+      const list = textTrackSegments.get(clip.trackIndex) || [];
+      list.push({
         id: segId,
         material_id: matId,
         target_timerange: { start: startUs, duration: durUs },
+        render_index: 14000 + clip.trackIndex,
+        visible: true,
+        clip: {
+          alpha: Number(((clip.opacity ?? 100) / 100).toFixed(2)),
+          flip: { horizontal: false, vertical: false },
+          rotation: clip.rotation ?? 0,
+          scale: { x: scaleXFactor, y: scaleYFactor },
+          transform: { x: normPosX, y: normPosY },
+        },
       });
+      textTrackSegments.set(clip.trackIndex, list);
+      return;
     }
+
+    if (isAudio) {
+      const extraRefs: string[] = [spdId];
+      speeds.push({
+        id: spdId,
+        type: 'speed',
+        speed: Number((clip.speed || 1).toFixed(3)),
+        curve_speed: null,
+      });
+      if ((clip.fadeIn ?? 0) > 0 || (clip.fadeOut ?? 0) > 0) {
+        const fadeId = `AFADE_${safeId}_${idx}`;
+        audioFades.push({
+          id: fadeId,
+          type: 'audio_fade',
+          fade_in_duration: Math.round(Math.max(0, clip.fadeIn || 0) * US),
+          fade_out_duration: Math.round(Math.max(0, clip.fadeOut || 0) * US),
+        });
+        extraRefs.push(fadeId);
+      }
+      audios.push({
+        id: matId,
+        type: clip.trackIndex === 7 ? 'text_to_audio' : 'extract_music',
+        path: clip.filePath || '',
+        name: clip.name || `Audio_${idx + 1}`,
+        duration: Math.max(durUs, srcInUs + srcSpanUs),
+      });
+      const list = audioTrackSegments.get(clip.trackIndex) || [];
+      list.push({
+        id: segId,
+        material_id: matId,
+        extra_material_refs: extraRefs,
+        target_timerange: { start: startUs, duration: durUs },
+        source_timerange: { start: srcInUs, duration: srcSpanUs },
+        speed: clip.speed || 1,
+        keep_tone: clip.keepPitch !== false,
+        volume: clip.muted ? 0 : Number(((clip.volume ?? 100) / 100).toFixed(2)),
+      });
+      audioTrackSegments.set(clip.trackIndex, list);
+      return;
+    }
+
+    // Video / Photo / Overlay visual clip
+    const isPhoto = clip.mediaKind === 'image' || isImageMediaClip(clip);
+    const totalMatDurUs = Math.max(
+      clip.sourceDuration ? Math.round(clip.sourceDuration * US) : 0,
+      srcInUs + srcSpanUs,
+      durUs
+    );
+    const extraRefs: string[] = [spdId, cvsId];
+    const hasCurve =
+      (clip.speedCurvePreset || clip.speedCurve || 'none') !== 'none' ||
+      Boolean(clip.speedRampPoints && clip.speedRampPoints.length >= 2);
+    const curveInput = hasCurve ? resolveClipSpeedRampInput(clip) : null;
+    speeds.push({
+      id: spdId,
+      type: 'speed',
+      speed: Number((clip.speed || 1).toFixed(3)),
+      curve_speed: Array.isArray(curveInput)
+        ? curveInput.map((pt) => ({ x: pt.progress, y: pt.speed }))
+        : null,
+    });
+    canvases.push({
+      id: cvsId,
+      type: 'canvas_color',
+      color: '#000000',
+    });
+    if (clip.transitionType && clip.transitionType !== 'none') {
+      const trId = `TR_${safeId}_${idx}`;
+      const trDurUs = Math.max(100_000, Math.round((clip.transitionDuration || 0.5) * US));
+      transitions.push({
+        id: trId,
+        type: 'transition',
+        name: clip.transitionType,
+        effect_id: clip.transitionType,
+        duration: trDurUs,
+        is_overlap: true,
+      });
+      extraRefs.push(trId);
+    }
+    if ((clip.fadeIn ?? 0) > 0 || (clip.fadeOut ?? 0) > 0) {
+      const fadeId = `VFADE_${safeId}_${idx}`;
+      audioFades.push({
+        id: fadeId,
+        type: 'audio_fade',
+        fade_in_duration: Math.round(Math.max(0, clip.fadeIn || 0) * US),
+        fade_out_duration: Math.round(Math.max(0, clip.fadeOut || 0) * US),
+      });
+      extraRefs.push(fadeId);
+    }
+
+    videos.push({
+      id: matId,
+      type: isPhoto ? 'photo' : 'video',
+      path: clip.filePath || '',
+      material_name: clip.name || `Clip_${idx + 1}`,
+      duration: totalMatDurUs,
+      width: clip.mediaWidth || width,
+      height: clip.mediaHeight || height,
+      has_audio: !isPhoto && !clip.muted,
+    });
+
+    const list = videoTrackSegments.get(clip.trackIndex) || [];
+    list.push({
+      id: segId,
+      material_id: matId,
+      extra_material_refs: extraRefs,
+      target_timerange: { start: startUs, duration: durUs },
+      source_timerange: { start: isPhoto ? 0 : srcInUs, duration: isPhoto ? durUs : srcSpanUs },
+      speed: clip.speed || 1,
+      reverse: clip.reversed ?? false,
+      keep_tone: clip.keepPitch !== false,
+      volume: isPhoto || clip.muted ? 0 : Number(((clip.volume ?? 100) / 100).toFixed(2)),
+      render_index: clip.trackIndex === 0 ? 0 : 1000 + clip.trackIndex,
+      visible: true,
+      clip: {
+        alpha: Number(((clip.opacity ?? 100) / 100).toFixed(2)),
+        flip: { horizontal: Boolean(clip.flipH), vertical: Boolean(clip.flipV) },
+        rotation: clip.rotation ?? 0,
+        scale: { x: scaleXFactor, y: scaleYFactor },
+        transform: { x: normPosX, y: normPosY },
+      },
+    });
+    videoTrackSegments.set(clip.trackIndex, list);
   });
 
-  const maxEndUs = clips.reduce(
+  const maxEndUs = activeClips.reduce(
     (acc, c) => Math.max(acc, Math.round((c.startTime + c.duration) * US)),
     0
   );
 
+  // Ensure TRACK_VIDEO_01 is always index 0 for main video track compatibility
+  const tracksOut: Record<string, unknown>[] = [];
+  const mainVideoSegs = videoTrackSegments.get(0) || [];
+  tracksOut.push({
+    id: 'TRACK_VIDEO_01',
+    type: 'video',
+    attribute: 0,
+    flag: 0,
+    segments: mainVideoSegs,
+  });
+  let vLayerIdx = 2;
+  for (const [trIdx, segs] of Array.from(videoTrackSegments.entries()).sort((a, b) => a[0] - b[0])) {
+    if (trIdx === 0 || segs.length === 0) continue;
+    tracksOut.push({
+      id: `TRACK_VIDEO_0${vLayerIdx++}`,
+      type: 'video',
+      attribute: 0,
+      flag: 2,
+      segments: segs,
+    });
+  }
+
+  const sortedAudioEntries = Array.from(audioTrackSegments.entries()).sort((a, b) => a[0] - b[0]);
+  if (sortedAudioEntries.length === 0) {
+    tracksOut.push({ id: 'TRACK_AUDIO_01', type: 'audio', attribute: 0, flag: 0, segments: [] });
+  } else {
+    sortedAudioEntries.forEach(([, segs], i) => {
+      tracksOut.push({
+        id: `TRACK_AUDIO_0${i + 1}`,
+        type: 'audio',
+        attribute: 0,
+        flag: 0,
+        segments: segs,
+      });
+    });
+  }
+
+  const sortedTextEntries = Array.from(textTrackSegments.entries()).sort((a, b) => a[0] - b[0]);
+  if (sortedTextEntries.length === 0) {
+    tracksOut.push({ id: 'TRACK_TEXT_01', type: 'text', attribute: 0, flag: 0, segments: [] });
+  } else {
+    sortedTextEntries.forEach(([, segs], i) => {
+      tracksOut.push({
+        id: `TRACK_TEXT_0${i + 1}`,
+        type: 'text',
+        attribute: 0,
+        flag: 0,
+        segments: segs,
+      });
+    });
+  }
+
   return {
+    id: `TDOCUT_DRAFT_${projectName.replace(/[^A-Za-z0-9_]/g, '_').toUpperCase()}`,
+    version: 360000,
+    new_version: '110.0.0',
     project_name: projectName,
+    name: projectName,
+    platform: { os: 'windows', app_id: 359289, app_source: 'cc' },
     canvas_config: { width, height, ratio: aspectRatio },
     duration: maxEndUs,
     fps: 30.0,
-    materials: { videos, audios, texts },
-    tracks: [
-      { id: 'TRACK_VIDEO_01', type: 'video', segments: videoSegments },
-      { id: 'TRACK_AUDIO_01', type: 'audio', segments: audioSegments },
-      { id: 'TRACK_TEXT_01', type: 'text', segments: textSegments },
+    materials: {
+      videos,
+      audios,
+      texts,
+      speeds,
+      transitions,
+      audio_fades: audioFades,
+      canvases,
+      sound_channel_mappings: [],
+      vocal_separations: [],
+    },
+    tracks: tracksOut,
+  };
+}
+
+/**
+ * Builds a complete CapCut Desktop draft bundle (`draft_content.json` + `draft_meta_info.json`)
+ * ready for direct import into `%LocalAppData%\CapCut\User Data\Projects\com.lveditor.draft\` or file download.
+ */
+export function generateCapCutDraftBundle(
+  clips: TimelineClip[],
+  aspectRatio: string = '16:9',
+  projectName: string = 'TDO_Cut'
+): CapCutDraftBundle {
+  const cleanTitle = (projectName || 'TDO_Cut').trim() || 'TDO_Cut';
+  const folderSlug =
+    cleanTitle
+      .replace(/[^A-Za-z0-9_-]+/g, '_')
+      .replace(/^_+|_+$/g, '')
+      .slice(0, 48) || 'TDOCUT_Draft';
+  const draftContent = generateCapCutDraftJson(clips, aspectRatio, cleanTitle);
+  const canvasCfg = (draftContent.canvas_config || { width: 1920, height: 1080 }) as {
+    width: number;
+    height: number;
+  };
+  const mats = (draftContent.materials || {}) as {
+    videos?: Array<Record<string, unknown>>;
+    audios?: Array<Record<string, unknown>>;
+    texts?: Array<Record<string, unknown>>;
+    transitions?: Array<Record<string, unknown>>;
+  };
+  const durationUs = Number(draftContent.duration || 0);
+  const nowUs = Date.now() * 1000;
+
+  const draftMetaInfo: Record<string, unknown> = {
+    draft_id: draftContent.id,
+    draft_name: cleanTitle,
+    draft_fold_path: '',
+    draft_root_path: '',
+    tm_duration: durationUs,
+    tm_draft_create: nowUs,
+    tm_draft_modified: nowUs,
+    draft_removable_storage_device: '',
+    draft_materials: [
+      {
+        type: 0,
+        value: (mats.videos || []).map((v) => ({
+          id: v.id,
+          file_Path: v.path || '',
+          metetype: v.type || 'video',
+          duration: v.duration || 0,
+          width: v.width || canvasCfg.width,
+          height: v.height || canvasCfg.height,
+        })),
+      },
+      {
+        type: 1,
+        value: (mats.audios || []).map((a) => ({
+          id: a.id,
+          file_Path: a.path || '',
+          metetype: 'music',
+          duration: a.duration || 0,
+        })),
+      },
     ],
+  };
+
+  return {
+    folderSlug,
+    projectName: cleanTitle,
+    aspectRatio,
+    width: canvasCfg.width,
+    height: canvasCfg.height,
+    durationUs,
+    videoCount: (mats.videos || []).length,
+    audioCount: (mats.audios || []).length,
+    textCount: (mats.texts || []).length,
+    transitionCount: (mats.transitions || []).length,
+    draftContent,
+    draftMetaInfo,
   };
 }
 
@@ -7217,9 +7998,51 @@ export function resolveTransitionTargetClip(
   return bestSeam;
 }
 
+const AUTO_DUCKING_VOICE_TRACK_SET = new Set<number>([7, 13, 14, 17, 18]);
+
 /**
- * Computes smooth time-accurate audio ducking gain (0.1..1.0) for background music or video audio
- * with smooth attack/release ramps around any overlapping dialogue/TTS/subtitle clips.
+ * Recognizes dialogue, recorded Voiceover, TTS, enhanced voice, vocal-isolated speech, and active caption clips
+ * as ducking guides so background music ducks identically in live Preview and offline MP4/Audio Export.
+ */
+export function isAutoDuckingSpeechGuideClip(sp: TimelineClip): boolean {
+  if (!sp || sp.disabled || sp.muted) return false;
+  const meta = sp.metadata as Record<string, unknown> | undefined;
+  if (meta?.autoTransitionSfxForClipId) return false;
+  if (Boolean(sp.subtitleText?.trim()) && !sp.stickerEmoji) return true;
+  if (sp.trackIndex === 7) return true;
+  const lowerName = (sp.name || '').toLowerCase();
+  if (
+    lowerName.startsWith('tts:') ||
+    lowerName.includes('voiceover') ||
+    lowerName.includes('ghi âm') ||
+    lowerName.includes('thuyết minh') ||
+    lowerName.includes('lời thoại')
+  ) {
+    return true;
+  }
+  if (AUTO_DUCKING_VOICE_TRACK_SET.has(sp.trackIndex) && lowerName.includes('voice')) {
+    return true;
+  }
+  if (sp.enhanceVoice) return true;
+  if (sp.vocalIsolation === 'keep_vocal') return true;
+  return false;
+}
+
+/**
+ * Filters timeline clips down to active unmuted speech/dialogue/caption guides for Auto Ducking.
+ */
+export function filterAutoDuckingGuideClips(
+  clips: TimelineClip[],
+  trackMutedMap?: Record<number, boolean>
+): TimelineClip[] {
+  return clips.filter(
+    (c) => !c.disabled && !c.muted && !trackMutedMap?.[c.trackIndex] && isAutoDuckingSpeechGuideClip(c)
+  );
+}
+
+/**
+ * Computes smooth time-accurate audio ducking gain (0.08..1.0) for background music or video audio
+ * with smooth attack/release ramps around any overlapping dialogue/Voiceover/TTS/subtitle clips.
  */
 export function computeAutoDuckingGainAtTime(
   targetClip: TimelineClip,
@@ -7235,12 +8058,7 @@ export function computeAutoDuckingGainAtTime(
   let minGain = 1;
   for (const sp of speechOrGuideClips) {
     if (sp.id === targetClip.id) continue;
-    const isGuide =
-      Boolean(sp.subtitleText?.trim()) ||
-      sp.trackIndex === 7 ||
-      sp.name?.startsWith('TTS:') ||
-      sp.enhanceVoice;
-    if (!isGuide || sp.muted) continue;
+    if (!isAutoDuckingSpeechGuideClip(sp)) continue;
 
     const spStart = sp.startTime;
     const spEnd = sp.startTime + sp.duration;
@@ -8462,6 +9280,215 @@ export function generateUniqueProjectName(
   }
   return `${base} (${suffix})`;
 }
+
+/**
+ * Computes how many seconds of underlying source media a clip consumes across its timeline `duration`,
+ * accounting for constant speed and C1 Speed Ramp curves.
+ */
+export function computeClipConsumedSourceSpanSec(clip: TimelineClip): number {
+  const dur = Math.max(0.05, Number.isFinite(clip.duration) ? clip.duration : 0.05);
+  if (clip.isFrozenFrame || clip.mediaKind === 'image') {
+    return 0;
+  }
+  const probeClip: TimelineClip = {
+    ...clip,
+    sourceIn: 0,
+    sourceDuration: undefined,
+    reversed: false,
+  };
+  const startMedia = sampleSourceTimeWithSpeedCurve(probeClip, 0).targetMediaTime;
+  const endMedia = sampleSourceTimeWithSpeedCurve(probeClip, dur).targetMediaTime;
+  const span = Math.abs(endMedia - startMedia);
+  return Number(Math.max(0.05, Number.isFinite(span) && span > 0 ? span : dur * (clip.speed || 1)).toFixed(3));
+}
+
+export interface ClipSlipWindowBounds {
+  canSlip: boolean;
+  sourceIn: number;
+  sourceOut: number;
+  consumedSpan: number;
+  sourceDuration: number;
+  maxSourceIn: number;
+}
+
+/**
+ * Returns valid Slip Edit `[sourceIn .. sourceOut]` bounds for a video or audio clip.
+ */
+export function getClipSlipWindowBounds(clip?: TimelineClip | null): ClipSlipWindowBounds {
+  if (
+    !clip ||
+    clip.mediaKind === 'image' ||
+    clip.isFrozenFrame ||
+    Boolean(clip.subtitleText) ||
+    Boolean(clip.stickerEmoji) ||
+    Boolean(clip.motifConfig) ||
+    Boolean(clip.vfx3dConfig)
+  ) {
+    return {
+      canSlip: false,
+      sourceIn: 0,
+      sourceOut: 0,
+      consumedSpan: 0,
+      sourceDuration: 0,
+      maxSourceIn: 0,
+    };
+  }
+  const consumedSpan = computeClipConsumedSourceSpanSec(clip);
+  const curIn = Math.max(0, Number.isFinite(clip.sourceIn) ? clip.sourceIn : 0);
+  const rawSourceDur =
+    clip.sourceDuration && Number.isFinite(clip.sourceDuration) && clip.sourceDuration > 0
+      ? clip.sourceDuration
+      : curIn + consumedSpan;
+  const maxSourceIn = Number(Math.max(0, rawSourceDur - consumedSpan).toFixed(3));
+  const clampedIn = Number(Math.min(curIn, Math.max(curIn, maxSourceIn)).toFixed(3));
+  return {
+    canSlip: maxSourceIn > 0.04,
+    sourceIn: clampedIn,
+    sourceOut: Number((clampedIn + consumedSpan).toFixed(3)),
+    consumedSpan,
+    sourceDuration: Number(rawSourceDur.toFixed(3)),
+    maxSourceIn,
+  };
+}
+
+/**
+ * Slip Edit: slides `[sourceIn .. sourceOut]` within the underlying source media by `deltaSourceSec`
+ * WITHOUT changing the clip's timeline `startTime` or `duration`.
+ */
+export function slipClipSourceWindow(
+  clip: TimelineClip,
+  deltaSourceSec: number
+): TimelineClip {
+  if (!Number.isFinite(deltaSourceSec)) return clip;
+  if (
+    clip.mediaKind === 'image' ||
+    clip.isFrozenFrame ||
+    Boolean(clip.subtitleText) ||
+    Boolean(clip.stickerEmoji) ||
+    Boolean(clip.motifConfig) ||
+    Boolean(clip.vfx3dConfig)
+  ) {
+    return clip;
+  }
+  const consumedSpan = computeClipConsumedSourceSpanSec(clip);
+  const curIn = Math.max(0, Number.isFinite(clip.sourceIn) ? clip.sourceIn : 0);
+  const hasKnownCeiling =
+    typeof clip.sourceDuration === 'number' &&
+    Number.isFinite(clip.sourceDuration) &&
+    clip.sourceDuration > 0;
+  const maxSourceIn = hasKnownCeiling
+    ? Math.max(0, clip.sourceDuration! - consumedSpan)
+    : Infinity;
+  const nextSourceIn = Number(
+    Math.max(0, Math.min(maxSourceIn, curIn + deltaSourceSec)).toFixed(3)
+  );
+  if (Math.abs(nextSourceIn - curIn) < 0.0005) return clip;
+  return {
+    ...clip,
+    sourceIn: nextSourceIn,
+  };
+}
+
+export interface TransitionAutoSfxResolvedAsset {
+  presetId: string;
+  name: string;
+  mediaUrl: string;
+  durationSec: number;
+  peakOffsetSec: number;
+  volume: number;
+}
+
+const AUTO_SFX_CANDIDATE_TRACKS = [1, 13, 14, 17, 18] as const;
+
+/**
+ * Attaches, updates, or clears peak-aligned Auto-SFX audio clips for Track 0 transitions
+ * without colliding with existing BGM or stacking duplicate SFX on re-selection.
+ */
+export function syncTransitionAutoSfxClips(
+  clips: TimelineClip[],
+  targetVideoClipIds: readonly string[],
+  resolveAssetForTransition: (transitionType: string) => TransitionAutoSfxResolvedAsset | null
+): { clips: TimelineClip[]; attachedCount: number; removedCount: number } {
+  const targetSet = new Set(targetVideoClipIds);
+  if (targetSet.size === 0) {
+    return { clips, attachedCount: 0, removedCount: 0 };
+  }
+
+  let removedCount = 0;
+  const working: TimelineClip[] = clips.filter((c) => {
+    const ownerId = (c.metadata as Record<string, unknown> | undefined)?.autoTransitionSfxForClipId;
+    if (typeof ownerId === 'string' && targetSet.has(ownerId)) {
+      removedCount++;
+      return false;
+    }
+    return true;
+  });
+
+  const targetVideoClips = working
+    .filter((c) => c.trackIndex === 0 && !c.disabled && targetSet.has(c.id))
+    .sort((a, b) => a.startTime - b.startTime);
+
+  let attachedCount = 0;
+  for (const vidClip of targetVideoClips) {
+    if (!vidClip.transitionType || vidClip.transitionType === 'none') {
+      continue;
+    }
+    // Skip very first clip at 0.00s during batch-all if there is no preceding cut seam
+    if (targetSet.size > 1 && vidClip.startTime <= 0.03) {
+      continue;
+    }
+    const asset = resolveAssetForTransition(vidClip.transitionType);
+    if (!asset || !asset.mediaUrl) continue;
+
+    const sfxDur = Number(Math.max(0.18, Math.min(3.2, asset.durationSec || 0.75)).toFixed(3));
+    const peakOffset = Math.max(0, Math.min(sfxDur * 0.9, asset.peakOffsetSec || 0));
+    const sfxStart = Math.max(0, Number((vidClip.startTime - peakOffset).toFixed(3)));
+    const sfxEnd = sfxStart + sfxDur;
+
+    // Pick first audio track without overlap
+    let chosenTrack: number = AUTO_SFX_CANDIDATE_TRACKS[AUTO_SFX_CANDIDATE_TRACKS.length - 1];
+    for (const trackIdx of AUTO_SFX_CANDIDATE_TRACKS) {
+      const hasOverlap = working.some(
+        (existing) =>
+          existing.trackIndex === trackIdx &&
+          !existing.disabled &&
+          existing.startTime < sfxEnd - 0.02 &&
+          existing.startTime + existing.duration > sfxStart + 0.02
+      );
+      if (!hasOverlap) {
+        chosenTrack = trackIdx;
+        break;
+      }
+    }
+
+    const sfxClip = createDefaultClip({
+      id: `sfx-tr-${vidClip.id}-${createSecureClientRandomToken(3)}`,
+      name: asset.name,
+      mediaKind: 'audio',
+      trackIndex: chosenTrack,
+      startTime: sfxStart,
+      duration: sfxDur,
+      sourceIn: 0,
+      sourceDuration: sfxDur,
+      colorHex: '#10B981',
+      mediaUrl: asset.mediaUrl,
+      audioObjectUrl: asset.mediaUrl,
+      volume: Math.max(15, Math.min(120, Math.round(asset.volume))),
+      fadeIn: 0.03,
+      fadeOut: Math.min(0.18, Number((sfxDur * 0.25).toFixed(2))),
+      metadata: {
+        autoTransitionSfxForClipId: vidClip.id,
+        autoTransitionPresetId: asset.presetId,
+        autoTransitionType: vidClip.transitionType,
+      },
+    });
+    working.push(sfxClip);
+    attachedCount++;
+  }
+
+  return { clips: working, attachedCount, removedCount };
+}
+
 
 
 

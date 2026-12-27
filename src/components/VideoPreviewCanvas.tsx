@@ -66,6 +66,7 @@ import {
   sampleSourceTimeWithSpeedCurve,
   computeLoudnessTargetGain,
   computeAutoDuckingGainAtTime,
+  filterAutoDuckingGuideClips,
   computeCrossfadeGainsAtSeam,
   computeClipSoloEffectiveMutedTracks,
   isAudioTimelineClip,
@@ -77,6 +78,7 @@ import {
   findActiveAdjustmentLayerClip,
   buildClipCanvasFilterString,
   applyMaskClipToContext,
+  applyFeatheredMaskToOffscreenCanvas,
   renderColorAndVignetteOverlays,
   computeAnimationTransform,
   computeVisualEffectCameraTransform,
@@ -1322,11 +1324,15 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
     }
   }, [previewMode, sourcePreviewMedia?.id, sourcePreviewMedia?.triggerNonce, sourcePreviewMedia?.mediaUrl]);
 
-  // Continuous 60-FPS video / 3D VFX frame repaint while playing
-  const hasActiveVfx3dClip = activeClipsAtPlayhead.some((c) => !c.disabled && Boolean(c.vfx3dConfig));
+  // Continuous 60-FPS video / 3D VFX / Motion Graphics / Animated Karaoke text frame repaint while playing
+  const hasActiveAnimatedLayer = activeClipsAtPlayhead.some(
+    (c) =>
+      !c.disabled &&
+      (Boolean(c.vfx3dConfig) || Boolean(c.motifConfig) || (Boolean(c.subtitleText) && needsLetterRendering(c)))
+  );
   useEffect(() => {
     if (previewMode === 'SOURCE') return;
-    if ((!isPlaying && !exportDimensionsOverride) || (!activeVideoClip?.mediaUrl && !hasActiveVfx3dClip)) return;
+    if ((!isPlaying && !exportDimensionsOverride) || (!activeVideoClip?.mediaUrl && !hasActiveAnimatedLayer)) return;
     let rafId = 0;
     const loop = () => {
       setVideoFrameReadyTick((t) => (t + 1) % 1000000);
@@ -1334,7 +1340,7 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
     };
     rafId = window.requestAnimationFrame(loop);
     return () => window.cancelAnimationFrame(rafId);
-  }, [isPlaying, exportDimensionsOverride, activeVideoClip?.mediaUrl, hasActiveVfx3dClip, previewMode]);
+  }, [isPlaying, exportDimensionsOverride, activeVideoClip?.mediaUrl, hasActiveAnimatedLayer, previewMode]);
 
   // Sync hidden <video> time, speed, and audio volume
   useEffect(() => {
@@ -1368,7 +1374,15 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
 
     const interpolated = interpolateClipAtPlayhead(activeVideoClip, playheadSec);
     let vol = (interpolated.volume ?? 100) / 100;
-    vol *= computeAutoDuckingGainAtTime(activeVideoClip, playheadSec, activeClipsAtPlayhead);
+    const videoDuckGuides = filterAutoDuckingGuideClips(
+      allClips && allClips.length > 0
+        ? allClips
+        : activeSubtitleClip
+        ? [...activeClipsAtPlayhead, activeSubtitleClip]
+        : activeClipsAtPlayhead,
+      effectiveTrackMutedMap
+    );
+    vol *= computeAutoDuckingGainAtTime(activeVideoClip, playheadSec, videoDuckGuides);
     if (
       activeVideoClip.fadeIn &&
       activeVideoClip.fadeIn > 0 &&
@@ -1515,8 +1529,15 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
     if (activeAudioClip.fadeOut && activeAudioClip.fadeOut > 0 && rem < activeAudioClip.fadeOut) {
       vol *= Math.max(0, rem / activeAudioClip.fadeOut);
     }
-    // Smooth Audio Ducking around dialogue/TTS/subtitle clips
-    const duckGuides = activeSubtitleClip ? [...activeClipsAtPlayhead, activeSubtitleClip] : activeClipsAtPlayhead;
+    // Smooth Audio Ducking around dialogue/Voiceover/TTS/subtitle clips
+    const duckGuides = filterAutoDuckingGuideClips(
+      allClips && allClips.length > 0
+        ? allClips
+        : activeSubtitleClip
+        ? [...activeClipsAtPlayhead, activeSubtitleClip]
+        : activeClipsAtPlayhead,
+      effectiveTrackMutedMap
+    );
     vol *= computeAutoDuckingGainAtTime(activeAudioClip, playheadSec, duckGuides);
     aud.volume = Math.max(0, Math.min(1, vol));
     syncMediaElementDspChain(aud, activeAudioClip, isPlaying && !aud.muted);
@@ -1598,19 +1619,9 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
       }
     });
 
-    const speechClips = activeClipsAtPlayhead.filter(
-      (sp) =>
-        !sp.disabled &&
-        (Boolean(sp.subtitleText) ||
-          sp.trackIndex === 2 ||
-          sp.trackIndex === 6 ||
-          (sp.trackIndex >= 8 && sp.trackIndex <= 12) ||
-          sp.trackIndex === 7 ||
-          sp.trackIndex === 13 ||
-          sp.trackIndex === 14 ||
-          sp.trackIndex === 17 ||
-          sp.trackIndex === 18 ||
-          sp.name?.startsWith('TTS:'))
+    const speechClips = filterAutoDuckingGuideClips(
+      allClips && allClips.length > 0 ? allClips : activeClipsAtPlayhead,
+      effectiveTrackMutedMap
     );
 
     secondaryClips.forEach((clip) => {
@@ -1879,8 +1890,18 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
     }:${activeVideoClip?.saturation || 0}:${activeVideoClip?.opacity ?? 100}:${
       activeVideoClip?.blendMode || 'normal'
     }:${activeVideoClip?.maskType || 'none'}:${activeVideoClip?.maskInvert ? 1 : 0}:${
+      activeVideoClip?.maskFeather || 0
+    }:${activeVideoClip?.maskCenterX ?? 0.5}:${activeVideoClip?.maskCenterY ?? 0.5}:${
+      activeVideoClip?.maskWidth ?? -1
+    }:${activeVideoClip?.maskHeight ?? -1}:${activeVideoClip?.maskRotation || 0}:${
+      activeVideoClip?.maskCornerRadius ?? -1
+    }:${
       activeVideoClip?.blurBg ? 1 : 0
-    }:${activeVideoClip?.removeBg ? 1 : 0}:${activeVideoClip?.autoCutout ? 1 : 0}:${
+    }:${activeVideoClip?.removeBg ? 1 : 0}:${activeVideoClip?.chromaColor || 'green'}:${
+      activeVideoClip?.chromaTolerance ?? 32
+    }:${activeVideoClip?.chromaSmoothness ?? 16}:${activeVideoClip?.chromaSpill ?? 85}:${
+      activeVideoClip?.autoCutout ? 1 : 0
+    }:${
       activeVideoClip?.warmth || 0
     }:${activeVideoClip?.tint || 0}:${activeVideoClip?.hslHue || 0}:${
       activeVideoClip?.hslSat || 0
@@ -2248,15 +2269,18 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
         const fxOffsetY = transOffsetY + fxCam.offsetY;
         const fxScaleMult = transScale * fxCam.scaleMult;
 
-        // Apply Mask clipping (including Circle, Rectangle, Split, Filmstrip, Star, Heart + Invert)
-        applyMaskClipToContext(
-          ctx,
-          activeVideoClip.maskType,
-          w,
-          h,
-          dpiScale,
-          Boolean(activeVideoClip.maskInvert)
-        );
+        // Apply Mask clipping when feather === 0 (soft feathered masks > 0 are composited via offscreen matte)
+        if ((activeVideoClip.maskFeather ?? 0) <= 0) {
+          applyMaskClipToContext(
+            ctx,
+            activeVideoClip.maskType,
+            w,
+            h,
+            dpiScale,
+            Boolean(activeVideoClip.maskInvert),
+            activeVideoClip
+          );
+        }
 
         const vDrag =
           liveDragTransform && liveDragTransform.clipId === activeVideoClip.id
@@ -2349,7 +2373,10 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
                 drawW,
                 drawH,
                 activeVideoClip.chromaColor || 'green',
-                activeVideoClip.chromaTolerance ?? 25
+                activeVideoClip.chromaTolerance ?? 32,
+                activeVideoClip.chromaSmoothness ?? 16,
+                activeVideoClip.chromaSpill ?? 85,
+                'main'
               )
             : null;
         const baseGradeSource = chromaKeyedCanvas || activeCutoutCanvas || drawableMediaSource || fallbackThumbImg;
@@ -2366,8 +2393,28 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
         const retouchedCanvas = retouchInputSource
           ? applyBeautyRetouchToOffscreenCanvas(retouchInputSource, drawW, drawH, activeVideoClip)
           : null;
+        const preMaskMainSource =
+          retouchedCanvas ||
+          gradedCanvas ||
+          chromaKeyedCanvas ||
+          activeCutoutCanvas ||
+          drawableMediaSource ||
+          fallbackThumbImg;
+        const featheredMaskMainCanvas =
+          preMaskMainSource && (activeVideoClip.maskFeather ?? 0) > 0
+            ? applyFeatheredMaskToOffscreenCanvas(
+                preMaskMainSource,
+                drawW,
+                drawH,
+                activeVideoClip,
+                'main',
+                { flipH: flipX < 0, flipV: flipY < 0 }
+              )
+            : null;
 
-        if (retouchedCanvas) {
+        if (featheredMaskMainCanvas) {
+          ctx.drawImage(featheredMaskMainCanvas, -drawW / 2, -drawH / 2, drawW, drawH);
+        } else if (retouchedCanvas) {
           ctx.drawImage(retouchedCanvas, -drawW / 2, -drawH / 2, drawW, drawH);
         } else if (gradedCanvas) {
           ctx.drawImage(gradedCanvas, -drawW / 2, -drawH / 2, drawW, drawH);
@@ -2384,7 +2431,13 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
           }
         }
         if (drawableMediaSource || fallbackThumbImg) {
-          const crispSource = retouchedCanvas || gradedCanvas || chromaKeyedCanvas || drawableMediaSource || fallbackThumbImg;
+          const crispSource =
+            featheredMaskMainCanvas ||
+            retouchedCanvas ||
+            gradedCanvas ||
+            chromaKeyedCanvas ||
+            drawableMediaSource ||
+            fallbackThumbImg;
           if (totalSharpen > 10 && crispSource) {
             ctx.save();
             ctx.globalCompositeOperation = 'overlay';
@@ -2693,7 +2746,24 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
 
       const ovFilter = buildClipCanvasFilterString(activeOverlayClip, globalAdjustments);
       if (ovFilter) ctx.filter = ovFilter;
-      ctx.scale(activeOverlayClip.flipH ? -1 : 1, activeOverlayClip.flipV ? -1 : 1);
+      const pipFlipX =
+        (activeOverlayClip.flipH ? -1 : 1) *
+        ((activeOverlayClip.maskType || 'none') === 'mirror' ? -1 : 1);
+      const pipFlipY = activeOverlayClip.flipV ? -1 : 1;
+      if ((activeOverlayClip.maskFeather ?? 0) <= 0) {
+        applyMaskClipToContext(
+          ctx,
+          activeOverlayClip.maskType,
+          ovW,
+          ovH,
+          dpiScale,
+          Boolean(activeOverlayClip.maskInvert),
+          activeOverlayClip,
+          -ovW / 2,
+          -ovH / 2
+        );
+      }
+      ctx.scale(pipFlipX, pipFlipY);
 
       const pipRawSource = hasPipVideoFrame && pipVid ? pipVid : pipImg;
       let pipCutoutCanvas: HTMLCanvasElement | null = null;
@@ -2713,12 +2783,37 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
         );
       }
 
-      if (pipCutoutCanvas) {
-        ctx.drawImage(pipCutoutCanvas, -ovW / 2, -ovH / 2, ovW, ovH);
-      } else if (hasPipVideoFrame && pipVid) {
-        ctx.drawImage(pipVid, -ovW / 2, -ovH / 2, ovW, ovH);
-      } else if (pipImg) {
-        ctx.drawImage(pipImg, -ovW / 2, -ovH / 2, ovW, ovH);
+      const pipBaseSource: CanvasImageSource | null =
+        pipCutoutCanvas || (hasPipVideoFrame && pipVid ? pipVid : pipImg);
+      const pipChromaCanvas =
+        activeOverlayClip.removeBg && pipBaseSource
+          ? applyChromaKeyToOffscreenCanvas(
+              pipBaseSource,
+              ovW,
+              ovH,
+              activeOverlayClip.chromaColor || 'green',
+              activeOverlayClip.chromaTolerance ?? 32,
+              activeOverlayClip.chromaSmoothness ?? 16,
+              activeOverlayClip.chromaSpill ?? 85,
+              'pip'
+            )
+          : null;
+      const pipPostChromaSource = pipChromaCanvas || pipBaseSource;
+      const pipFeatheredCanvas =
+        pipPostChromaSource && (activeOverlayClip.maskFeather ?? 0) > 0
+          ? applyFeatheredMaskToOffscreenCanvas(
+              pipPostChromaSource,
+              ovW,
+              ovH,
+              activeOverlayClip,
+              'pip',
+              { flipH: pipFlipX < 0, flipV: pipFlipY < 0 }
+            )
+          : null;
+      const finalPipPreviewSource = pipFeatheredCanvas || pipPostChromaSource;
+
+      if (finalPipPreviewSource) {
+        ctx.drawImage(finalPipPreviewSource, -ovW / 2, -ovH / 2, ovW, ovH);
       } else {
         const ovGrad = ctx.createLinearGradient(-ovW / 2, -ovH / 2, ovW / 2, ovH / 2);
         ovGrad.addColorStop(0, '#0f172a');

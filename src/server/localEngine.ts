@@ -36,6 +36,7 @@ export interface LocalEngineCapabilities {
     sceneCut: boolean;
     beatDetect: boolean;
     silenceDetect: boolean;
+    contactSheet: boolean;
     fasterWhisper: boolean;
     edgeTts: boolean;
     gpuExport: boolean;
@@ -398,6 +399,7 @@ export async function probeLocalEngineCapabilities(
       sceneCut: ffmpegAvailable && Boolean(pyRunner),
       beatDetect: ffmpegAvailable && Boolean(pyRunner),
       silenceDetect: ffmpegAvailable && Boolean(pyRunner),
+      contactSheet: ffmpegAvailable && Boolean(pyRunner),
       fasterWhisper: Boolean(pyRunner) && packages.faster_whisper,
       edgeTts: Boolean(pyRunner) && packages.edge_tts,
       gpuExport,
@@ -409,4 +411,60 @@ export async function probeLocalEngineCapabilities(
   cachedCapabilities = result;
   cachedCapabilitiesAt = Date.now();
   return result;
+}
+
+export function sanitizeCapCutFolderSlug(rawSlug: unknown): string {
+  const cleaned = String(rawSlug || 'TDOCUT_Draft')
+    .trim()
+    .replace(/[^A-Za-z0-9_-]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 48);
+  return cleaned || 'TDOCUT_Draft';
+}
+
+export function resolveCapCutProjectsRoot(): string | null {
+  if (process.platform === 'win32') {
+    const localAppData = process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local');
+    const winRoot = path.join(localAppData, 'CapCut', 'User Data', 'Projects', 'com.lveditor.draft');
+    if (existsSync(winRoot)) return path.resolve(winRoot);
+    return null;
+  }
+  if (process.platform === 'darwin') {
+    const macRoot = path.join(os.homedir(), 'Movies', 'CapCut', 'User Data', 'Projects', 'com.lveditor.draft');
+    if (existsSync(macRoot)) return path.resolve(macRoot);
+    return null;
+  }
+  return null;
+}
+
+export async function writeCapCutDraftBundleToDesktop(payload: {
+  folderSlug: string;
+  draftContent: Record<string, unknown>;
+  draftMetaInfo: Record<string, unknown>;
+}): Promise<{ ok: true; draftDir: string; contentPath: string; metaPath: string } | { ok: false; capcutNotInstalled: true; error: string }> {
+  const capcutRoot = resolveCapCutProjectsRoot();
+  if (!capcutRoot) {
+    return {
+      ok: false,
+      capcutNotInstalled: true,
+      error: 'CapCut Desktop projects folder was not found on this machine.',
+    };
+  }
+  const safeSlug = sanitizeCapCutFolderSlug(payload.folderSlug);
+  const resolvedRoot = path.resolve(capcutRoot);
+  const draftDir = path.resolve(resolvedRoot, `${safeSlug}_${Date.now().toString(36)}`);
+  if (!draftDir.startsWith(resolvedRoot + path.sep)) {
+    throw new Error('Invalid CapCut destination directory.');
+  }
+  await fs.mkdir(draftDir, { recursive: true });
+  const metaCopy = {
+    ...payload.draftMetaInfo,
+    draft_fold_path: draftDir,
+    draft_root_path: resolvedRoot,
+  };
+  const contentPath = path.join(draftDir, 'draft_content.json');
+  const metaPath = path.join(draftDir, 'draft_meta_info.json');
+  await fs.writeFile(contentPath, JSON.stringify(payload.draftContent, null, 2), 'utf8');
+  await fs.writeFile(metaPath, JSON.stringify(metaCopy, null, 2), 'utf8');
+  return { ok: true, draftDir, contentPath, metaPath };
 }

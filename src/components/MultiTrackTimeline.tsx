@@ -63,6 +63,8 @@ import {
   computeExtendedTimelineDuration,
   computeAdaptiveTimelineRuler,
   computeClipWaveformBars,
+  getClipSlipWindowBounds,
+  slipClipSourceWindow,
   getFlagGraphicDataUrl,
   extractFlagIsoCode,
   formatTimecode,
@@ -158,6 +160,7 @@ interface MultiTrackTimelineProps {
   onCycleMarkerColor?: (markerId: string) => void;
   onDeleteMarker?: (markerId: string) => void;
   onAutoBeats?: (mode?: 'beat1' | 'beat2' | 'clear') => void;
+  onSnapClipsToBeats?: (subdivisions?: number) => void;
   onExtractAudio?: (clipId: string) => void;
   onCopyAttributes?: (clipId: string) => void;
   onPasteAttributes?: (clipId: string) => void;
@@ -297,6 +300,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
   onCycleMarkerColor,
   onDeleteMarker,
   onAutoBeats,
+  onSnapClipsToBeats,
   onExtractAudio,
   onCopyAttributes,
   onPasteAttributes,
@@ -409,7 +413,31 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
   };
   const [razorHoverSec, setRazorHoverSec] = useState<number | null>(null);
   const [showMarkersPopover, setShowMarkersPopover] = useState(false);
+  const [showBeatGridPopover, setShowBeatGridPopover] = useState(false);
+  const [showBeatGridLines, setShowBeatGridLines] = useState(true);
   const [chaptersCopied, setChaptersCopied] = useState(false);
+
+  const timelineBeatGrid = useMemo(() => {
+    const beatSet = new Set<number>();
+    let detectedBpm = 0;
+    for (const c of incomingClips) {
+      if (c.disabled) continue;
+      if (c.detectedBpm && c.detectedBpm > 0 && detectedBpm === 0) {
+        detectedBpm = c.detectedBpm;
+      }
+      if (Array.isArray(c.beatMarkers)) {
+        for (const rel of c.beatMarkers) {
+          if (Number.isFinite(rel) && rel >= 0 && rel <= c.duration + 1e-4) {
+            beatSet.add(Number((c.startTime + rel).toFixed(3)));
+          }
+        }
+      }
+    }
+    return {
+      timestamps: Array.from(beatSet).sort((a, b) => a - b),
+      detectedBpm,
+    };
+  }, [incomingClips]);
   const [timelineScrollLeft, setTimelineScrollLeft] = useState(0);
   const [timelineViewportWidth, setTimelineViewportWidth] = useState(1440);
   const [trackHeightScale, setTrackHeightScale] = useState<number>(DEFAULT_TRACK_HEIGHT_SCALE);
@@ -572,6 +600,25 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
   const onDragSessionEndRef = useRef(onDragSessionEnd);
   onDragSessionEndRef.current = onDragSessionEnd;
   const timelineDragRafRef = useRef<number | null>(null);
+  const slipDragRef = useRef<{
+    clipId: string;
+    clipName: string;
+    startClientX: number;
+    origClip: TimelineClip;
+    initialClips: TimelineClip[];
+    consumedSpan: number;
+    sourceDuration: number;
+    hasMoved: boolean;
+  } | null>(null);
+  const [slipDragState, setSlipDragState] = useState<{
+    clipId: string;
+    clipName: string;
+    clientX: number;
+    clientY: number;
+    sourceIn: number;
+    sourceOut: number;
+    sourceDuration: number;
+  } | null>(null);
   const clips = dragPreviewClips ?? incomingClips;
   const [dragHoverTrackId, setDragHoverTrackId] = useState<number | null>(null);
   // Stacked text / video / audio layers created on the fly while dragging (kept visible until drop)
@@ -1214,6 +1261,17 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
       targets.push({ timeSec: cStart, label: '' });
       targets.push({ timeSec: cEnd, label: '' });
 
+      if (Array.isArray(c.beatMarkers) && c.beatMarkers.length > 0 && !c.disabled) {
+        for (const relBeat of c.beatMarkers) {
+          if (Number.isFinite(relBeat) && relBeat >= 0 && relBeat <= c.duration + 1e-4) {
+            targets.push({
+              timeSec: Number((c.startTime + relBeat).toFixed(3)),
+              label: '♪ Beat',
+            });
+          }
+        }
+      }
+
       // Exclude Overlay / PIP layers from timeline end snapping
       if (overlayTrackSet.has(c.trackIndex) || c.trackIndex >= 3) continue;
 
@@ -1524,11 +1582,40 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
     }
   };
 
+  const processSlipDragAtClientCoords = (clientX: number, clientY: number) => {
+    const activeSlip = slipDragRef.current;
+    if (!activeSlip) return;
+    const dxPx = clientX - activeSlip.startClientX;
+    if (!activeSlip.hasMoved && Math.abs(dxPx) < 3) return;
+    if (!activeSlip.hasMoved) {
+      activeSlip.hasMoved = true;
+      onDragSessionStart?.();
+    }
+    const speed = activeSlip.origClip.speed && activeSlip.origClip.speed > 0 ? activeSlip.origClip.speed : 1;
+    // Dragging filmstrip left pulls later frames into view (+delta), dragging right pulls earlier frames (-delta)
+    const deltaSourceSec = (-dxPx / Math.max(4, pixelsPerSecond)) * speed;
+    const slippedClip = slipClipSourceWindow(activeSlip.origClip, deltaSourceSec);
+    const nextClips = activeSlip.initialClips.map((c) => (c.id === slippedClip.id ? slippedClip : c));
+    pendingTimelineDragClipsRef.current = nextClips;
+    setDragPreviewClips(nextClips);
+    onPreviewClipsDuringDrag?.(nextClips);
+    setSlipDragState({
+      clipId: slippedClip.id,
+      clipName: activeSlip.clipName,
+      clientX,
+      clientY,
+      sourceIn: slippedClip.sourceIn || 0,
+      sourceOut: Number(((slippedClip.sourceIn || 0) + activeSlip.consumedSpan).toFixed(2)),
+      sourceDuration: activeSlip.sourceDuration,
+    });
+  };
+
   const handlePointerMoveTimeline = (e: React.MouseEvent) => {
     if (
       (draggingPlayhead ||
         Boolean(marqueeBoxRef.current) ||
         Boolean(resizingState) ||
+        Boolean(slipDragRef.current) ||
         Boolean(dragSessionRef.current) ||
         Boolean(draggingClipId)) &&
       shouldReleaseTimelinePointerCapture(
@@ -1544,6 +1631,8 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
       scrubPlayheadToClientX(e.clientX, autoSnapEdge || snapEnabled);
     } else if (marqueeBoxRef.current) {
       updateMarqueeAtClientCoords(e.clientX, e.clientY);
+    } else if (slipDragRef.current) {
+      processSlipDragAtClientCoords(e.clientX, e.clientY);
     } else if (resizingState && onResizeClipEdge) {
       processResizeAtClientX(e.clientX);
     } else if (dragSessionRef.current || draggingClipId) {
@@ -1584,8 +1673,9 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
     const activeSession = dragSessionRef.current;
     const activeMarquee = marqueeBoxRef.current;
     const hadClipDrag = Boolean(activeSession?.hasMovedThreshold);
+    const hadSlipDrag = Boolean(slipDragRef.current?.hasMoved);
     const hadResize = Boolean(resizingState);
-    const hadActualDrag = hadClipDrag || hadResize;
+    const hadActualDrag = hadClipDrag || hadSlipDrag || hadResize;
     if (timelineDragRafRef.current !== null) {
       window.cancelAnimationFrame(timelineDragRafRef.current);
       timelineDragRafRef.current = null;
@@ -1619,6 +1709,8 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
     }
     stopMarqueeAutoScroll();
     dragSessionRef.current = null;
+    slipDragRef.current = null;
+    setSlipDragState(null);
     marqueeBoxRef.current = null;
     setDraggingPlayhead(false);
     setDraggingClipId(null);
@@ -1843,6 +1935,34 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
     }
 
     if (isLocked || clip.locked) return;
+
+    // Alt + Drag on a video/audio clip performs a CapCut/Premiere Slip Edit (slides [sourceIn..sourceOut] without moving clip on timeline)
+    if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
+      const slipBounds = getClipSlipWindowBounds(clip);
+      if (slipBounds.canSlip) {
+        slipDragRef.current = {
+          clipId: clip.id,
+          clipName: clip.name || clip.id,
+          startClientX: e.clientX,
+          origClip: { ...clip },
+          initialClips: incomingClips.map((c) => ({ ...c })),
+          consumedSpan: slipBounds.consumedSpan,
+          sourceDuration: slipBounds.sourceDuration,
+          hasMoved: false,
+        };
+        setSlipDragState({
+          clipId: clip.id,
+          clipName: clip.name || clip.id,
+          clientX: e.clientX,
+          clientY: e.clientY,
+          sourceIn: slipBounds.sourceIn,
+          sourceOut: slipBounds.sourceOut,
+          sourceDuration: slipBounds.sourceDuration,
+        });
+        return;
+      }
+    }
+
     const targetEl = e.currentTarget as HTMLElement;
     const clipRect = targetEl.getBoundingClientRect();
     const grabOffsetSec = Math.max(
@@ -2594,6 +2714,134 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
                 </div>
               )}
             </div>
+
+            {/* Audio Beat Grid & Beat Snap Popover */}
+            {onAutoBeats && (
+              <div className="relative" onClick={(e) => e.stopPropagation()}>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowBeatGridPopover((p) => !p);
+                    setShowMarkersPopover(false);
+                    setIsToolDropdownOpen(false);
+                    setIsSmartToolsOpen(false);
+                    setShowEditPilotPopover(false);
+                  }}
+                  aria-haspopup="dialog"
+                  aria-expanded={showBeatGridPopover}
+                  aria-label={language === 'en' ? 'Audio Beat Grid & Snap' : 'Bắt nhịp Beat âm thanh & Khớp clip'}
+                  title={language === 'en' ? 'Audio Beat Grid & Auto Snap' : 'Lưới nhịp Beat âm thanh & Khớp clip theo nhạc'}
+                  className={`px-1.5 py-0.5 rounded text-[9.5px] font-mono font-semibold border flex items-center gap-1 cursor-pointer ${
+                    showBeatGridPopover || timelineBeatGrid.timestamps.length > 0
+                      ? isLight
+                        ? 'bg-amber-50 border-amber-500 text-amber-800'
+                        : 'bg-amber-400/15 border-amber-400/80 text-amber-300'
+                      : isLight
+                      ? 'border-[#CBD5E1] text-[#475569] hover:text-[#0F172A]'
+                      : 'border-[#2E303A] text-[#9CA3AF] hover:text-white'
+                  }`}
+                >
+                  <Music2 className="w-3 h-3" />
+                  <span>
+                    {timelineBeatGrid.detectedBpm > 0
+                      ? `${Math.round(timelineBeatGrid.detectedBpm)} BPM`
+                      : timelineBeatGrid.timestamps.length > 0
+                      ? `Beat(${timelineBeatGrid.timestamps.length})`
+                      : 'Beat'}
+                  </span>
+                </button>
+                {showBeatGridPopover && (
+                  <div
+                    role="dialog"
+                    aria-label={language === 'en' ? 'Audio Beat Grid' : 'Lưới nhịp Beat âm thanh'}
+                    onMouseDown={(e) => e.stopPropagation()}
+                    className={`absolute top-7 left-0 z-50 w-64 p-2.5 border rounded-md shadow-2xl text-[11px] space-y-2 ${
+                      isLight
+                        ? 'bg-white border-[#CBD5E1] text-[#0F172A]'
+                        : 'bg-[#1C1E26] border-[#343846] text-[#E4E4E7]'
+                    }`}
+                  >
+                    <div className={`flex items-center justify-between border-b pb-1.5 ${
+                      isLight ? 'border-[#E2E8F0]' : 'border-[#2B2F3C]'
+                    }`}>
+                      <span className={`font-bold ${isLight ? 'text-amber-700' : 'text-amber-300'}`}>
+                        {language === 'en' ? 'Audio Beat Grid (PCM)' : 'Lưới Nhịp Beat Âm Thanh'}
+                      </span>
+                      {timelineBeatGrid.detectedBpm > 0 && (
+                        <span className="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-400 font-mono font-bold text-[9.5px]">
+                          {Math.round(timelineBeatGrid.detectedBpm)} BPM
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onAutoBeats('beat1');
+                        }}
+                        className="px-2 py-1.5 rounded bg-[#00CAE0]/15 border border-[#00CAE0]/60 text-[#00CAE0] font-semibold text-[10px] hover:bg-[#00CAE0]/25 cursor-pointer"
+                      >
+                        {language === 'en' ? '♪ Detect Beats' : '♪ Bắt nhịp chuẩn'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onAutoBeats('beat2');
+                        }}
+                        className={`px-2 py-1.5 rounded border font-semibold text-[10px] cursor-pointer ${
+                          isLight
+                            ? 'bg-slate-50 border-slate-300 text-slate-800 hover:bg-slate-100'
+                            : 'bg-[#252834] border-[#3A3F52] text-[#E4E4E7] hover:border-[#00CAE0]'
+                        }`}
+                      >
+                        {language === 'en' ? '♪♪ Dense (1/2)' : '♪♪ Nhịp dày (1/2)'}
+                      </button>
+                    </div>
+
+                    {onSnapClipsToBeats && (
+                      <button
+                        type="button"
+                        disabled={timelineBeatGrid.timestamps.length === 0}
+                        onClick={() => {
+                          onSnapClipsToBeats(1);
+                          setShowBeatGridPopover(false);
+                        }}
+                        className="w-full py-1.5 px-2 rounded bg-amber-400 text-[#0A0E12] font-bold text-[10.5px] disabled:opacity-40 cursor-pointer"
+                      >
+                        {language === 'en'
+                          ? `⚡ Snap Clips to Beat Grid (${timelineBeatGrid.timestamps.length})`
+                          : `⚡ Khớp các Clip vào Lưới Nhịp (${timelineBeatGrid.timestamps.length})`}
+                      </button>
+                    )}
+
+                    <div className="flex items-center justify-between pt-1">
+                      <label className="flex items-center gap-1.5 text-[10px] cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={showBeatGridLines}
+                          onChange={(e) => setShowBeatGridLines(e.target.checked)}
+                          className="accent-amber-400"
+                        />
+                        <span>{language === 'en' ? 'Show Beat Grid Lines' : 'Hiện vạch nhịp trên rãnh'}</span>
+                      </label>
+                      {timelineBeatGrid.timestamps.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onAutoBeats('clear');
+                            setShowBeatGridPopover(false);
+                          }}
+                          className="text-[10px] text-rose-400 hover:underline cursor-pointer"
+                        >
+                          {language === 'en' ? 'Clear' : 'Xóa nhịp'}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
           </div>
 
           {/* 9. Crop & Zoom */}
@@ -3841,6 +4089,20 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
 
                   {/* Track Lane Body */}
                   <div className={`relative flex-1 h-full ${isSoloDimmed ? 'opacity-40' : ''}`}>
+                    {/* Subtle Vertical Audio Beat Grid Lines across tracks */}
+                    {showBeatGridLines && timelineBeatGrid.timestamps.length > 0 && (
+                      <div className="absolute inset-0 pointer-events-none overflow-hidden z-[1]">
+                        {timelineBeatGrid.timestamps.map((bTime, bIdx) => (
+                          <div
+                            key={`bg-${bIdx}`}
+                            style={{ left: `${bTime * pixelsPerSecond}px` }}
+                            className={`absolute top-0 bottom-0 w-px ${
+                              isLight ? 'bg-amber-500/25' : 'bg-amber-400/20'
+                            }`}
+                          />
+                        ))}
+                      </div>
+                    )}
                     {/* Show diagonal hatch when track is Locked, Hidden, or when dragging a clip over the Overlay drop zone */}
                     {(isLocked || isHidden || (isOverlayTrack && isFloatingDragActive)) && (
                       <div
@@ -4826,6 +5088,24 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
           );
         })()}
 
+      {/* Live Floating Slip Edit HUD Pill (Alt + Drag on video/audio clip) */}
+      {slipDragState && (
+        <div
+          data-testid="timeline-slip-edit-hud"
+          style={{
+            left: `${Math.max(16, slipDragState.clientX - 96)}px`,
+            top: `${Math.max(12, slipDragState.clientY - 46)}px`,
+          }}
+          className="fixed z-50 pointer-events-none px-2.5 py-1 rounded-md bg-[#090D16]/95 border border-[#00CAE0] shadow-xl text-[10.5px] font-mono text-white flex items-center gap-1.5"
+        >
+          <span className="text-[#00CAE0] font-bold">⇄ Slip</span>
+          <span>
+            In {slipDragState.sourceIn.toFixed(2)}s → Out {slipDragState.sourceOut.toFixed(2)}s
+          </span>
+          <span className="text-[#94A3B8]">/ {slipDragState.sourceDuration.toFixed(1)}s</span>
+        </div>
+      )}
+
       {/* Right-Click Context Menu on Empty Timeline / Track Gap */}
       {emptyContextMenu && (
         <div
@@ -5486,6 +5766,35 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
                 : 'Hiển thị hiệu ứng động tốc độ thay đổi'}
             </span>
           </button>
+
+          {onAutoBeats &&
+            (contextMenu.clip.trackIndex === 1 || contextMenu.clip.mediaKind === 'audio') && (
+              <>
+                <div className={`my-1 border-t ${isLight ? 'border-[#E2E8F0]' : 'border-[#2D303E]'}`} />
+                <button
+                  type="button"
+                  onClick={() => {
+                    onAutoBeats('beat1');
+                    setContextMenu(null);
+                  }}
+                  className={`w-full px-3 py-1.5 text-left ${isLight ? 'hover:bg-[#F1F5F9]' : 'hover:bg-[#2B2F3E]'} flex items-center justify-between text-amber-400 cursor-pointer`}
+                >
+                  <span>{language === 'en' ? '♪ Detect Audio Beats (PCM)' : '♪ Bắt nhịp Beat tự động (PCM)'}</span>
+                </button>
+                {onSnapClipsToBeats && timelineBeatGrid.timestamps.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onSnapClipsToBeats(1);
+                      setContextMenu(null);
+                    }}
+                    className={`w-full px-3 py-1.5 text-left ${isLight ? 'hover:bg-[#F1F5F9]' : 'hover:bg-[#2B2F3E]'} flex items-center justify-between cursor-pointer`}
+                  >
+                    <span>{language === 'en' ? '⚡ Snap Video Clips to Beats' : '⚡ Khớp các Clip Video vào Nhịp'}</span>
+                  </button>
+                )}
+              </>
+            )}
 
           {onUpdateClipQuickFields && (
             <>

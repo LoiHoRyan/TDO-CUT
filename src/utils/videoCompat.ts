@@ -1,4 +1,5 @@
 import { isDesktopAppShell, isLocalDesktopServerOrigin } from '../lib/apiBase';
+import type { ProxyTargetTier } from './proxyMediaPlanner';
 
 const SAFE_DATA_BASE64_PREFIXES = new Map<string, string>([
   ['data:image/png;base64,', 'data:image/png;base64,'],
@@ -401,4 +402,193 @@ export async function resolvePlayableVideoImport(params: {
     transcoded: false,
     codecWarning: true,
   };
+}
+
+export interface GeneratedProxyResult {
+  proxyBlob: Blob;
+  proxyWidth: number;
+  proxyHeight: number;
+  method: 'local_ffmpeg' | 'browser_recorder';
+}
+
+/**
+ * Generates a scrub-optimized 540p or 720p proxy video from a source media URL.
+ * Prefers local/desktop FFmpeg (`/api/local/transcode-compat?...&proxyTier=...`) and falls back
+ * to an offscreen `<canvas>` + `MediaRecorder` downscaler for short browser clips.
+ */
+export async function generateProxyVideoForSourceUrl(params: {
+  sourceUrl: string;
+  fileName: string;
+  tier: ProxyTargetTier;
+  targetWidth: number;
+  targetHeight: number;
+  durationSec?: number;
+}): Promise<GeneratedProxyResult | null> {
+  const safeUrl = toSafePlaybackUrl(params.sourceUrl);
+  if (!safeUrl) return null;
+
+  const targetW = Math.max(2, Math.round(params.targetWidth / 2) * 2);
+  const targetH = Math.max(2, Math.round(params.targetHeight / 2) * 2);
+  const extMatch = params.fileName.match(/\.([a-zA-Z0-9]{2,5})$/);
+  const ext = extMatch ? extMatch[1].toLowerCase() : 'mp4';
+
+  let srcBlob: Blob | null = null;
+  try {
+    const srcResp = await fetch(safeUrl);
+    if (srcResp.ok) {
+      srcBlob = await srcResp.blob();
+    }
+  } catch {
+    srcBlob = null;
+  }
+
+  // 1. Fast FFmpeg hardware/CPU proxy transcode when local/desktop backend is active
+  if (srcBlob && srcBlob.size > 256) {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 240_000);
+    try {
+      const res = await fetch(
+        `/api/local/transcode-compat?ext=${encodeURIComponent(ext)}&force=1&proxyTier=${encodeURIComponent(params.tier)}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/octet-stream' },
+          body: srcBlob,
+          signal: ctrl.signal,
+        }
+      );
+      if (res.ok && res.status === 200) {
+        const proxyBlob = await res.blob();
+        if (proxyBlob && proxyBlob.size > 256) {
+          const hdrW = Number(res.headers.get('X-Video-Width') || 0);
+          const hdrH = Number(res.headers.get('X-Video-Height') || 0);
+          return {
+            proxyBlob,
+            proxyWidth: hdrW > 0 ? hdrW : targetW,
+            proxyHeight: hdrH > 0 ? hdrH : targetH,
+            method: 'local_ffmpeg',
+          };
+        }
+      }
+    } catch {
+      // Fall through to browser MediaRecorder downscaler if local server is unreachable
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  // 2. Pure-browser downscaled canvas + MediaRecorder fallback (capped to clips <= 90s)
+  if (
+    typeof document === 'undefined' ||
+    typeof MediaRecorder === 'undefined' ||
+    (params.durationSec ?? 0) > 90
+  ) {
+    return null;
+  }
+
+  const mimeCandidates = [
+    'video/webm;codecs=vp8,opus',
+    'video/webm;codecs=vp8',
+    'video/webm',
+    'video/mp4',
+  ];
+  const chosenMime = mimeCandidates.find((m) => MediaRecorder.isTypeSupported(m));
+  if (!chosenMime) return null;
+
+  return new Promise<GeneratedProxyResult | null>((resolve) => {
+    const vid = document.createElement('video');
+    vid.muted = true;
+    vid.playsInline = true;
+    vid.preload = 'auto';
+    vid.src = safeUrl;
+
+    let settled = false;
+    let rafId = 0;
+    const finish = (val: GeneratedProxyResult | null) => {
+      if (settled) return;
+      settled = true;
+      if (rafId) cancelAnimationFrame(rafId);
+      clearTimeout(guardTimer);
+      try {
+        vid.pause();
+        vid.removeAttribute('src');
+        vid.load();
+      } catch {
+        // ignore cleanup error
+      }
+      resolve(val);
+    };
+
+    const guardTimer = setTimeout(() => finish(null), 95_000);
+
+    vid.onerror = () => finish(null);
+    vid.onloadedmetadata = () => {
+      const cvs = document.createElement('canvas');
+      cvs.width = targetW;
+      cvs.height = targetH;
+      const ctx = cvs.getContext('2d');
+      if (!ctx || typeof cvs.captureStream !== 'function') {
+        finish(null);
+        return;
+      }
+
+      const stream = cvs.captureStream(30);
+      const chunks: BlobPart[] = [];
+      let recorder: MediaRecorder;
+      try {
+        recorder = new MediaRecorder(stream, {
+          mimeType: chosenMime,
+          videoBitsPerSecond: params.tier === '540p' ? 2_200_000 : 3_800_000,
+        });
+      } catch {
+        finish(null);
+        return;
+      }
+
+      recorder.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) chunks.push(ev.data);
+      };
+      recorder.onerror = () => finish(null);
+      recorder.onstop = () => {
+        const blob = new Blob(chunks, { type: chosenMime });
+        finish(
+          blob.size > 256
+            ? {
+                proxyBlob: blob,
+                proxyWidth: targetW,
+                proxyHeight: targetH,
+                method: 'browser_recorder',
+              }
+            : null
+        );
+      };
+
+      const pumpFrame = () => {
+        if (settled) return;
+        if (vid.readyState >= 2) {
+          ctx.drawImage(vid, 0, 0, targetW, targetH);
+        }
+        if (!vid.ended) {
+          rafId = requestAnimationFrame(pumpFrame);
+        }
+      };
+
+      vid.onended = () => {
+        if (recorder.state !== 'inactive') {
+          try {
+            recorder.stop();
+          } catch {
+            finish(null);
+          }
+        }
+      };
+
+      try {
+        recorder.start(250);
+        rafId = requestAnimationFrame(pumpFrame);
+        void vid.play().catch(() => finish(null));
+      } catch {
+        finish(null);
+      }
+    };
+  });
 }

@@ -3712,7 +3712,7 @@ export async function synthesizeCaptionToAudioClip(
     throw new DOMException('TTS generation cancelled', 'AbortError');
   }
   const preset = TTS_VOICE_PRESETS.find((p) => p.id === presetId) || TTS_VOICE_PRESETS[0];
-  const clean = text.trim();
+  const clean = text.replace(/\*([^\s*][^*]*?)\*/g, '$1').trim();
   const tl = langCode === 'auto' ? 'vi' : langCode.split('-')[0].toLowerCase();
   const cacheKey = `${tl}|${preset.id}|${clean}`;
 

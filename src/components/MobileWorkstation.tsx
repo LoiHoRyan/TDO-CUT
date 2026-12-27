@@ -90,9 +90,28 @@ import {
   extractFlagIsoCode,
   resolveDefaultTextFontSizeByAspectRatio,
   computeClipWaveformBars,
+  KeyframeMotionPresetId,
   buildKeyframePresetSequence,
+  KEYFRAME_EASING_OPTIONS,
+  buildKeyframeEasingSvgPath,
+  updateClipKeyframesEasing,
+  getClipSlipWindowBounds,
+  slipClipSourceWindow,
+  syncTransitionAutoSfxClips,
   computeSpeedCurveClipDuration,
+  resolveClipSpeedRampInput,
+  MotifPresetId,
 } from '../utils/timelineEngine';
+import { evaluateSpeedMultiplierAtProgress } from '../utils/speedRampCurves';
+import { normalizeChromaKeyColorHex } from '../utils/chromaKeyMath';
+import { evaluateClipMaskSummary } from '../utils/canvasEffects';
+import { MOTIF_PRESET_CATALOG } from '../utils/motifRenderer';
+import {
+  autoHighlightVietnameseKeywords,
+  hasInlineKeywordMarkup,
+  segmentVietnamesePhraseLines,
+  stripInlineKeywordMarkers,
+} from '../utils/vietnameseCaptions';
 import {
   SFX_LIBRARY,
   AUDIO_EQ_PRESETS,
@@ -101,6 +120,7 @@ import {
 import {
   computeNextMobileStickerScalePercent,
   computeBatchSubtitleEdits,
+  resolveSubtitleWrapMaxChars,
   MOBILE_STICKER_SCALE_STEP_PCT,
   TEXT_QUICK_STYLE_PRESETS,
 } from '../utils/textStylePresets';
@@ -115,10 +135,16 @@ import {
   VISUAL_EFFECT_CATALOG,
   TRANSITION_CATALOG,
   FILTER_CATALOG,
+  FEATURED_VISUAL_EFFECT_IDS,
+  FEATURED_TRANSITION_IDS,
   getVisualEffectPreview,
   getTransitionPreview,
   getFilterPreview,
 } from '../utils/visualCatalog';
+import {
+  buildProceduralAudioCueUrl,
+  resolveTransitionAutoSfxSpec,
+} from '../utils/soundCueEngine';
 
 export interface MobileWorkstationProps {
   clips: TimelineClip[];
@@ -224,6 +250,8 @@ export interface MobileWorkstationProps {
   onRelinkMediaFiles?: (files: FileList) => void;
   onRemoveMissingMedia?: () => void;
   onDismissMissingMedia?: () => void;
+  onAutoBeats?: (mode?: 'beat1' | 'beat2' | 'clear') => void;
+  onSnapClipsToBeats?: () => void;
 }
 
 export type MobileDrawerType =
@@ -238,6 +266,8 @@ export type MobileDrawerType =
   | 'ratio'
   | 'filters'
   | 'mask'
+  | 'chroma'
+  | 'motif_edit'
   | 'animation'
   | 'pip_style'
   | 'adjust'
@@ -354,6 +384,8 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
   onRelinkMediaFiles,
   onRemoveMissingMedia,
   onDismissMissingMedia,
+  onAutoBeats,
+  onSnapClipsToBeats,
 }) => {
   const isEn = language === 'en';
   const isLight = themeMode === 'light';
@@ -400,7 +432,8 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
 
   // Transition Target Clip ID (the clip that receives the transition at its start seam)
   const [targetTransitionClipId, setTargetTransitionClipId] = useState<string | null>(null);
-  const [transitionCategory, setTransitionCategory] = useState<'all' | 'basic' | 'camera' | 'mg' | 'glitch'>('all');
+  const [transitionCategory, setTransitionCategory] = useState<'featured' | 'all' | 'basic' | 'camera' | 'mg' | 'glitch'>('all');
+  const [mobileAutoTransitionSfx, setMobileAutoTransitionSfx] = useState<boolean>(false);
   const [filterCategory, setFilterCategory] = useState<'all' | 'cinema' | 'film' | 'life' | 'retro'>('all');
   const [effectCategory, setEffectCategory] = useState<string>('all');
   const [vfx3dCategory, setVfx3dCategory] = useState<Vfx3dCategoryId>('featured');
@@ -2086,37 +2119,33 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
     setActiveDrawer('transitions');
   };
 
+  const resolveMobileTransitionAutoSfxAsset = useCallback(
+    (trId: string) => {
+      const spec = resolveTransitionAutoSfxSpec(trId);
+      if (!spec) return null;
+      const sfxMeta = SFX_LIBRARY.find((s) => s.id === spec.presetId);
+      const mediaUrl =
+        sfxMeta?.assetUrl || buildProceduralAudioCueUrl(spec.presetId, spec.labelVi, 0.8);
+      return {
+        presetId: spec.presetId,
+        name: isEn ? spec.labelEn : spec.labelVi,
+        mediaUrl,
+        durationSec: sfxMeta?.durationSec || 0.8,
+        peakOffsetSec: sfxMeta?.peakOffsetSec ?? 0.12,
+        volume: spec.volume,
+      };
+    },
+    [isEn]
+  );
+
   // Apply Transition to Current Target Clip
   const handleSelectTransition = (type: TransitionPresetType) => {
-    if (!targetTransitionClipId) {
-      // Default to the first clip or current clip
-      const target = currentClip || videoClips[1] || videoClips[0];
-      if (!target) {
-        triggerMobileToast(
-          isEn
-            ? 'Add video clips to Track 0 first to add transitions'
-            : 'Hãy thêm video vào rãnh chính trước khi chèn chuyển tiếp'
-        );
-        return;
-      }
-      setTargetTransitionClipId(target.id);
-      onSelectClip(target.id);
-      if (onBatchUpdateClipProps) {
-        onBatchUpdateClipProps(
-          { transitionType: type, transitionDuration, transitionSoftness, transitionDirectionDeg },
-          target.id,
-          `clip:${target.id}:transition`
-        );
-      } else {
-        onUpdateClipProp('transitionType', type, target.id);
-        onUpdateClipProp('transitionDuration', transitionDuration, target.id);
-        onUpdateClipProp('transitionSoftness', transitionSoftness, target.id);
-        onUpdateClipProp('transitionDirectionDeg', transitionDirectionDeg, target.id);
-      }
-      return;
-    }
-    const target = clips.find((c) => c.id === targetTransitionClipId);
-    if (!target) {
+    const resolvedTarget =
+      (targetTransitionClipId ? clips.find((c) => c.id === targetTransitionClipId) : undefined) ||
+      currentClip ||
+      videoClips[1] ||
+      videoClips[0];
+    if (!resolvedTarget) {
       triggerMobileToast(
         isEn
           ? 'Add video clips to Track 0 first to add transitions'
@@ -2124,18 +2153,40 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
       );
       return;
     }
-    onSelectClip(target.id);
+    setTargetTransitionClipId(resolvedTarget.id);
+    onSelectClip(resolvedTarget.id);
+
+    if (onCommitBatchClips && (mobileAutoTransitionSfx || type === 'none')) {
+      onCommitBatchClips((prev) => {
+        const updated = prev.map((c) =>
+          c.id === resolvedTarget.id
+            ? {
+                ...c,
+                transitionType: type,
+                transitionDuration,
+                transitionSoftness,
+                transitionDirectionDeg,
+              }
+            : c
+        );
+        return syncTransitionAutoSfxClips(updated, [resolvedTarget.id], (trId) =>
+          mobileAutoTransitionSfx ? resolveMobileTransitionAutoSfxAsset(trId) : null
+        ).clips;
+      }, `clip:${resolvedTarget.id}:transition`);
+      return;
+    }
+
     if (onBatchUpdateClipProps) {
       onBatchUpdateClipProps(
         { transitionType: type, transitionDuration, transitionSoftness, transitionDirectionDeg },
-        target.id,
-        `clip:${target.id}:transition`
+        resolvedTarget.id,
+        `clip:${resolvedTarget.id}:transition`
       );
     } else {
-      onUpdateClipProp('transitionType', type, target.id);
-      onUpdateClipProp('transitionDuration', transitionDuration, target.id);
-      onUpdateClipProp('transitionSoftness', transitionSoftness, target.id);
-      onUpdateClipProp('transitionDirectionDeg', transitionDirectionDeg, target.id);
+      onUpdateClipProp('transitionType', type, resolvedTarget.id);
+      onUpdateClipProp('transitionDuration', transitionDuration, resolvedTarget.id);
+      onUpdateClipProp('transitionSoftness', transitionSoftness, resolvedTarget.id);
+      onUpdateClipProp('transitionDirectionDeg', transitionDirectionDeg, resolvedTarget.id);
     }
   };
 
@@ -4121,6 +4172,21 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                 </button>
                 <div className={`w-px h-7 mx-1 shrink-0 ${isLight ? 'bg-slate-200' : 'bg-white/10'}`} />
 
+                {/* Edit Motion Graphic Card when selected clip has motifConfig */}
+                {currentClip.motifConfig && (
+                  <button
+                    type="button"
+                    onClick={() => setActiveDrawer('motif_edit')}
+                    aria-label={isEn ? 'Edit Motion Graphic' : 'Chỉnh sửa thẻ đồ họa'}
+                    className={renderDockBtnCls(activeDrawer === 'motif_edit')}
+                  >
+                    <Type className="w-[18px] h-[18px] text-[#00CAE0]" />
+                    <span className="text-[10px] leading-tight whitespace-nowrap text-[#00CAE0] font-semibold">
+                      Sửa Đồ họa
+                    </span>
+                  </button>
+                )}
+
                 {/* Split (Tách) */}
                 <button
                   type="button"
@@ -4210,6 +4276,17 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                 >
                   <Wand2 className="w-[18px] h-[18px]" />
                   <span className="text-[10px] leading-tight whitespace-nowrap">Xóa nền</span>
+                </button>
+
+                {/* Chroma Key (Phông xanh) */}
+                <button
+                  type="button"
+                  onClick={() => setActiveDrawer('chroma')}
+                  aria-label={isEn ? 'Chroma Key Green Screen' : 'Tách phông xanh Chroma Key'}
+                  className={renderDockBtnCls(Boolean(currentClip.removeBg))}
+                >
+                  <Sparkles className="w-[18px] h-[18px]" />
+                  <span className="text-[10px] leading-tight whitespace-nowrap">Phông xanh</span>
                 </button>
 
                 {/* Switch between Main Track <-> Overlay (Lớp phủ) */}
@@ -4597,9 +4674,59 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                 )}
               </div>
             </div>
+            <div className="flex items-center justify-between gap-2 px-4 pt-1 pb-1.5 shrink-0">
+              <label className="flex items-center gap-1.5 text-[11px] font-medium cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={mobileAutoTransitionSfx}
+                  onChange={(e) => setMobileAutoTransitionSfx(e.target.checked)}
+                  className="accent-[#00CAE0]"
+                />
+                <span>{isEn ? '🔊 Auto-pair SFX' : '🔊 Tự gắn SFX'}</span>
+              </label>
+              {onCommitBatchClips && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const track0WithTr = clips.filter(
+                      (c) =>
+                        c.trackIndex === 0 &&
+                        !c.disabled &&
+                        c.transitionType &&
+                        c.transitionType !== 'none'
+                    );
+                    if (track0WithTr.length === 0) {
+                      triggerMobileToast(
+                        isEn
+                          ? 'Add at least 1 transition first'
+                          : 'Hãy chọn chuyển cảnh cho clip trước khi gắn SFX'
+                      );
+                      return;
+                    }
+                    const track0Ids = clips.filter((c) => c.trackIndex === 0).map((c) => c.id);
+                    const synced = syncTransitionAutoSfxClips(
+                      clips,
+                      track0Ids,
+                      resolveMobileTransitionAutoSfxAsset
+                    );
+                    onCommitBatchClips(() => synced.clips, 'mobile:auto-transition-sfx');
+                    triggerHapticFeedback(14);
+                    triggerMobileToast(
+                      isEn
+                        ? `Paired ${synced.attachedCount} transition SFX!`
+                        : `🔊 Đã gắn ${synced.attachedCount} SFX khớp chuyển cảnh!`
+                    );
+                  }}
+                  className="px-2.5 py-1 rounded-full bg-[#00CAE0]/15 border border-[#00CAE0]/40 text-[#00CAE0] text-[10.5px] font-semibold cursor-pointer"
+                >
+                  {isEn ? '🔊 Pair All SFX' : '🔊 Gắn SFX mọi chuyển cảnh'}
+                </button>
+              )}
+            </div>
             <div className="flex items-center gap-2 overflow-x-auto no-scrollbar px-4 py-1.5 border-b border-inherit shrink-0">
               {(
                 [
+                  { id: 'featured', label: `⭐ Tinh túy (${FEATURED_TRANSITION_IDS.length})` },
                   { id: 'all', label: `Tất cả (${TRANSITION_CATALOG.length})` },
                   { id: 'basic', label: 'Cơ bản & Mờ dần' },
                   { id: 'camera', label: 'Máy ảnh & Zoom' },
@@ -4631,7 +4758,11 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
             {(() => {
               const filteredMobTrans = TRANSITION_CATALOG.filter((tr) => {
                 const matchCat =
-                  transitionCategory === 'all' || tr.cat === transitionCategory || tr.id === 'none';
+                  transitionCategory === 'all' ||
+                  tr.id === 'none' ||
+                  (transitionCategory === 'featured'
+                    ? Boolean(tr.featured)
+                    : tr.cat === transitionCategory);
                 if (!matchCat) return false;
                 if (!transitionSearch.trim()) return true;
                 const q = transitionSearch.trim().toLowerCase();
@@ -4661,8 +4792,9 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                       }`}
                     >
                       <NyPreviewThumb spec={getTransitionPreview(tr.id)} />
-                      <span className="absolute top-1 left-1 px-1 py-0.2 rounded bg-black/70 text-[8.5px] font-bold text-[#00CAE0]">
-                        {tr.icon}
+                      <span className="absolute top-1 left-1 px-1 py-0.2 rounded bg-black/70 text-[8.5px] font-bold text-[#00CAE0] flex items-center gap-0.5">
+                        {tr.featured && <span className="text-amber-400">★</span>}
+                        <span>{tr.icon}</span>
                       </span>
                       <span className="absolute bottom-1 right-1 px-1 py-0.2 rounded bg-black/70 text-[8.5px] font-mono text-white">
                         {tr.dur}s
@@ -5004,7 +5136,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
             </div>
 
             {/* Direct Device / Google Drive Audio Picker Button */}
-            <div className="p-3 pb-1 shrink-0">
+            <div className="p-3 pb-1 shrink-0 space-y-2">
               <button
                 type="button"
                 onClick={() => {
@@ -5016,6 +5148,40 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                 <FolderOpen className="w-4 h-4" />
                 <span>{isEn ? 'Pick Audio from Device / Google Drive' : 'Chọn tệp âm thanh từ thiết bị / Google Drive'}</span>
               </button>
+              {onAutoBeats && (
+                <div className="grid grid-cols-3 gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onAutoBeats('beat1');
+                      closeAudioDrawer();
+                    }}
+                    className="py-1.5 px-2 rounded-lg bg-amber-500/15 border border-amber-400/60 text-amber-400 font-semibold text-[11px] cursor-pointer"
+                  >
+                    ♪ Bắt nhịp Beat
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onSnapClipsToBeats?.();
+                      closeAudioDrawer();
+                    }}
+                    className="py-1.5 px-2 rounded-lg bg-[#00CAE0]/15 border border-[#00CAE0]/60 text-[#00CAE0] font-semibold text-[11px] cursor-pointer"
+                  >
+                    ⚡ Khớp nhịp
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onAutoBeats('clear');
+                      closeAudioDrawer();
+                    }}
+                    className="py-1.5 px-2 rounded-lg bg-rose-500/10 border border-rose-500/40 text-rose-400 font-semibold text-[11px] cursor-pointer"
+                  >
+                    Xóa nhịp
+                  </button>
+                </div>
+              )}
             </div>
 
             {/* Search Bar */}
@@ -5576,6 +5742,107 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                 </div>
               )}
 
+              {/* Smart Vietnamese Captions & Word Karaoke 1-Tap Tools */}
+              <div className={`p-3 rounded-xl border space-y-2 ${isLight ? 'bg-amber-50/70 border-amber-200' : 'bg-[#1B1A24] border-[#343048]'}`}>
+                <div className="text-[11px] font-bold text-amber-400">
+                  🇻🇳 Phụ đề Tiếng Việt &amp; Karaoke 1-Chạm
+                </div>
+                <div className="grid grid-cols-2 gap-1.5">
+                  {(
+                    [
+                      { mode: 'vn_phrase_wrap' as const, label: '✂️ Ngắt cụm nghĩa TV' },
+                      { mode: 'vn_highlight_keywords' as const, label: '✨ Nhấn *Từ khóa*' },
+                      { mode: 'vn_karaoke_pill' as const, label: '🎤 Karaoke Hộp Sáng' },
+                      { mode: 'vn_clear_keywords' as const, label: '🧹 Gỡ dấu *' },
+                    ]
+                  ).map((tool) => (
+                    <button
+                      key={tool.mode}
+                      type="button"
+                      onClick={() => {
+                        const res = computeBatchSubtitleEdits(clips, tool.mode, aspectRatio);
+                        if (res.updatedCount === 0) {
+                          triggerMobileToast('Chưa có phụ đề nào trên Timeline để xử lý');
+                          return;
+                        }
+                        if (onCommitBatchClips) {
+                          onCommitBatchClips((prev) => computeBatchSubtitleEdits(prev, tool.mode, aspectRatio).nextClips);
+                        } else {
+                          for (const u of res.updates) {
+                            if (u.patch.subtitleText !== undefined) {
+                              onUpdateClipProp('subtitleText', u.patch.subtitleText, u.id);
+                            }
+                            if (u.patch.karaokeStyle !== undefined) {
+                              onUpdateClipProp('karaokeStyle', u.patch.karaokeStyle, u.id);
+                            }
+                          }
+                        }
+                        triggerMobileToast(`Đã áp dụng cho ${res.updatedCount} phụ đề!`);
+                        setActiveDrawer(null);
+                      }}
+                      className={`py-2 px-2.5 rounded-lg border text-[11px] font-semibold text-left cursor-pointer ${
+                        isLight
+                          ? 'bg-white border-amber-300 text-slate-800'
+                          : 'bg-white/5 border-white/10 text-[#E4E4E7]'
+                      }`}
+                    >
+                      {tool.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Motion Graphic Templates Grid (13 Studio Presets) */}
+              <div className="pt-1">
+                <div className="text-xs font-bold text-[#00CAE0] mb-2 uppercase">
+                  🎬 Thẻ Đồ Họa Động (Motion Graphics)
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  {MOTIF_PRESET_CATALOG.map((mg) => (
+                    <button
+                      key={mg.id}
+                      type="button"
+                      onClick={() => {
+                        onDropResource(
+                          {
+                            kind: 'motif',
+                            name: `Đồ họa: ${mg.labelVi}`,
+                            duration: mg.defaultDurationSec,
+                            colorHex: mg.defaultAccent,
+                            motifConfig: {
+                              presetId: mg.id,
+                              title: mg.defaultTitle,
+                              subtitle: mg.defaultSubtitle,
+                              accentColor: mg.defaultAccent,
+                              position: mg.defaultPosition,
+                              ...(mg.defaultParamValue !== undefined ? { paramValue: mg.defaultParamValue } : {}),
+                            },
+                          },
+                          3,
+                          playheadSec
+                        );
+                        setActiveDrawer(null);
+                      }}
+                      className={`p-2.5 rounded-xl border text-left active:scale-95 transition-transform cursor-pointer ${
+                        isLight ? 'bg-slate-50 border-slate-200' : 'bg-[#1C1E2A] border-[#2F3346]'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-1 mb-1">
+                        <span
+                          style={{ backgroundColor: `${mg.defaultAccent}26`, color: mg.defaultAccent }}
+                          className="px-1.5 py-0.5 rounded text-[9.5px] font-mono font-bold"
+                        >
+                          {mg.badge}
+                        </span>
+                        <span className="text-[9.5px] font-mono text-[#94A3B8]">{mg.defaultDurationSec}s</span>
+                      </div>
+                      <div className="text-[11.5px] font-bold leading-snug line-clamp-1">{mg.labelVi}</div>
+                      <div className="text-[10px] text-[#94A3B8] truncate font-mono mt-0.5">{mg.defaultTitle}</div>
+                    </button>
+                  ))}
+                </div>
+              </div>
+
               {/* Text Templates Grid */}
               <div className="pt-2">
                 <div className="text-xs font-bold text-[#94A3B8] mb-2 uppercase">
@@ -5760,11 +6027,55 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                       value={currentSubtitle}
                       onChange={(e) => onUpdateClipProp('subtitleText', e.target.value, targetTextClip.id)}
                       onFocus={(e) => e.currentTarget.scrollIntoView({ block: 'nearest' })}
-                      placeholder="Nhập chữ của bạn tại đây..."
+                      placeholder="Nhập chữ của bạn tại đây (bọc *từ* để tô nổi bật)..."
                       className={`w-full p-3 rounded-xl border text-sm font-semibold focus:outline-none focus:border-[#00CAE0] transition-colors resize-none ${
                         isLight ? 'bg-gray-50 border-gray-300 text-black' : 'bg-[#1C1E2A] border-[#2E3140] text-white'
                       }`}
                     />
+                    <div className="grid grid-cols-3 gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const wrapped = segmentVietnamesePhraseLines(currentSubtitle, {
+                            maxVisualUnitsPerLine: resolveSubtitleWrapMaxChars(aspectRatio) + 4,
+                            maxLines: 2,
+                          });
+                          onUpdateClipProp('subtitleText', wrapped, targetTextClip.id);
+                          triggerHapticFeedback(10);
+                        }}
+                        className="py-1.5 px-2 rounded-lg bg-[#00CAE0]/15 border border-[#00CAE0]/50 text-[#00CAE0] text-[10.5px] font-bold cursor-pointer"
+                      >
+                        ✂️ Ngắt cụm TV
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const next = hasInlineKeywordMarkup(currentSubtitle)
+                            ? stripInlineKeywordMarkers(currentSubtitle)
+                            : autoHighlightVietnameseKeywords(currentSubtitle, { maxHighlightsPerCue: 2 });
+                          onUpdateClipProp('subtitleText', next, targetTextClip.id);
+                          triggerHapticFeedback(10);
+                        }}
+                        className="py-1.5 px-2 rounded-lg bg-amber-500/15 border border-amber-400/50 text-amber-400 text-[10.5px] font-bold cursor-pointer"
+                      >
+                        {hasInlineKeywordMarkup(currentSubtitle) ? '🧹 Gỡ *từ*' : '✨ Nhấn *từ*'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const isPill = targetTextClip.karaokeStyle === 'capcut_pill';
+                          onUpdateClipProp('karaokeStyle', isPill ? 'none' : 'capcut_pill', targetTextClip.id);
+                          triggerHapticFeedback(10);
+                        }}
+                        className={`py-1.5 px-2 rounded-lg border text-[10.5px] font-bold cursor-pointer ${
+                          targetTextClip.karaokeStyle === 'capcut_pill'
+                            ? 'bg-pink-500/25 border-pink-400 text-pink-300'
+                            : 'bg-pink-500/10 border-pink-400/40 text-pink-400'
+                        }`}
+                      >
+                        🎤 Karaoke Pill
+                      </button>
+                    </div>
                     <div className="text-xs font-bold text-[#94A3B8] pt-1">Mẫu chữ nhanh (Màu &amp; Viền sẵn Aa)</div>
                     <div className="grid grid-cols-4 gap-1.5 pb-1">
                       {TEXT_QUICK_STYLE_PRESETS.map((st) => {
@@ -6401,9 +6712,28 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                     </div>
 
                     <div className={`pt-2 border-t space-y-2 ${isLight ? 'border-slate-200' : 'border-white/10'}`}>
-                      <span className="text-xs font-bold text-[#94A3B8] block">
-                        Đường cong Tốc độ (Velocity Ramp)
-                      </span>
+                      <div className="flex items-center justify-between">
+                        <span className="text-xs font-bold text-[#94A3B8] block">
+                          Đường cong Tốc độ (Velocity Ramp)
+                        </span>
+                        {(currentClip.speedCurvePreset || currentClip.speedCurve || 'none') !== 'none' && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const nextRev = !currentClip.speedCurveReversed;
+                              onUpdateClipProp('speedCurveReversed', nextRev, currentClip.id);
+                              triggerHapticFeedback(10);
+                            }}
+                            className={`px-2 py-0.5 rounded text-[10px] font-semibold border cursor-pointer ${
+                              currentClip.speedCurveReversed
+                                ? 'bg-[#00CAE0]/20 border-[#00CAE0] text-[#00CAE0]'
+                                : 'border-white/15 text-[#94A3B8]'
+                            }`}
+                          >
+                            ⇄ {isEn ? 'Reverse Curve' : 'Đảo chiều'}
+                          </button>
+                        )}
+                      </div>
                       <div className="grid grid-cols-3 gap-1.5">
                         {(
                           [
@@ -6413,6 +6743,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                             { id: 'bullet', label: 'Bullet' },
                             { id: 'jump_cut', label: 'Jump Cut' },
                             { id: 'flash_in', label: 'Flash In' },
+                            { id: 'flash_out', label: 'Flash Out' },
                           ] as Array<{ id: SpeedCurvePreset; label: string }>
                         ).map((preset) => (
                           <button
@@ -6450,7 +6781,68 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                           </button>
                         ))}
                       </div>
+                      {(currentClip.speedCurvePreset || currentClip.speedCurve || 'none') !== 'none' && (() => {
+                        const curveInput = resolveClipSpeedRampInput(currentClip);
+                        const sampleCount = 32;
+                        const pts: string[] = [];
+                        for (let i = 0; i <= sampleCount; i++) {
+                          const u = i / sampleCount;
+                          const s = evaluateSpeedMultiplierAtProgress(curveInput, u);
+                          const x = (u * 220).toFixed(1);
+                          const y = (46 - Math.min(42, Math.max(4, (s / 3.6) * 40))).toFixed(1);
+                          pts.push(`${x},${y}`);
+                        }
+                        return (
+                          <div className={`p-2 rounded-xl border ${isLight ? 'bg-slate-50 border-slate-200' : 'bg-black/30 border-white/10'}`}>
+                            <svg viewBox="0 0 220 50" className="w-full h-11 overflow-visible">
+                              <line x1="0" y1="35" x2="220" y2="35" stroke="#64748B" strokeOpacity="0.35" strokeDasharray="3 3" />
+                              <polyline
+                                fill="none"
+                                stroke="#00CAE0"
+                                strokeWidth="2.2"
+                                strokeLinecap="round"
+                                strokeLinejoin="round"
+                                points={pts.join(' ')}
+                              />
+                            </svg>
+                          </div>
+                        );
+                      })()}
                     </div>
+
+                    {(() => {
+                      const slipBounds = getClipSlipWindowBounds(currentClip);
+                      if (!slipBounds.canSlip) return null;
+                      return (
+                        <div className={`pt-2.5 border-t space-y-2 ${isLight ? 'border-slate-200' : 'border-white/10'}`}>
+                          <div className="flex items-center justify-between text-xs">
+                            <span className="font-bold text-[#00CAE0]">
+                              {isEn ? '⇄ Slip Source Window' : '⇄ Trượt nguồn (Slip Edit)'}
+                            </span>
+                            <span className="font-mono text-[11px] text-[#94A3B8]">
+                              {slipBounds.sourceIn.toFixed(2)}s → {slipBounds.sourceOut.toFixed(2)}s / {slipBounds.sourceDuration.toFixed(1)}s
+                            </span>
+                          </div>
+                          <input
+                            type="range"
+                            aria-label="Mobile Slip Edit Source Window"
+                            min={0}
+                            max={slipBounds.maxSourceIn}
+                            step={0.05}
+                            value={Math.min(slipBounds.maxSourceIn, slipBounds.sourceIn)}
+                            onChange={(e) => {
+                              const desiredIn = Number(e.target.value);
+                              const slipped = slipClipSourceWindow(
+                                currentClip,
+                                desiredIn - (currentClip.sourceIn || 0)
+                              );
+                              onUpdateClipProp('sourceIn', slipped.sourceIn, currentClip.id);
+                            }}
+                            className="w-full accent-[#00CAE0] h-2 cursor-pointer"
+                          />
+                        </div>
+                      );
+                    })()}
                   </>
                 );
               })()}
@@ -6554,7 +6946,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                 {isEn ? 'Done' : 'Xong'}
               </button>
             </div>
-            <div className="flex-1 overflow-y-auto p-4">
+            <div className="flex-1 overflow-y-auto p-4 space-y-4">
               <AnimationPicker
                 clip={currentClip}
                 supportsText={false}
@@ -6564,7 +6956,364 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                   onBatchUpdateClipProps?.(patch, currentClip.id, commitKey || `clip-animation:${currentClip.id}`)
                 }
               />
+
+              <div className={`pt-3 border-t space-y-2.5 ${isLight ? 'border-slate-200' : 'border-white/10'}`}>
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-bold">
+                    {isEn ? 'Keyframe Motion Presets' : 'Preset Keyframe Chuyển Động'}
+                  </span>
+                  {(currentClip.keyframes?.length ?? 0) > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onUpdateClipProp('keyframes', [], currentClip.id);
+                        triggerHapticFeedback(10);
+                      }}
+                      className="text-[11px] font-semibold text-rose-400 cursor-pointer"
+                    >
+                      {isEn
+                        ? `Clear (${currentClip.keyframes?.length})`
+                        : `Xóa (${currentClip.keyframes?.length} KF)`}
+                    </button>
+                  )}
+                </div>
+                <div className="grid grid-cols-2 gap-1.5">
+                  {(
+                    [
+                      { id: 'ken_burns_in', label: 'Ken Burns Zoom Vào' },
+                      { id: 'ken_burns_out', label: 'Ken Burns Zoom Ra' },
+                      { id: 'punch_zoom', label: 'Punch Zoom Nhanh' },
+                      { id: 'pan_left_right', label: 'Pan Trái → Phải' },
+                      { id: 'bounce_pop', label: 'Nảy Bật (Bounce)' },
+                    ] as Array<{ id: KeyframeMotionPresetId; label: string }>
+                  ).map((preset) => (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      onClick={() => {
+                        const nextKfs = buildKeyframePresetSequence(
+                          preset.id,
+                          currentClip.duration,
+                          currentClip.scale ?? 100,
+                          currentClip.volume ?? 100
+                        );
+                        onUpdateClipProp('keyframes', nextKfs, currentClip.id);
+                        triggerHapticFeedback(10);
+                      }}
+                      className={`py-1.5 px-2.5 rounded-lg text-[11px] font-semibold border text-left cursor-pointer ${
+                        isLight
+                          ? 'bg-slate-50 border-slate-200 text-slate-800'
+                          : 'bg-white/5 border-white/10 text-[#E2E8F0]'
+                      }`}
+                    >
+                      ◆ {preset.label}
+                    </button>
+                  ))}
+                </div>
+
+                {(currentClip.keyframes?.length ?? 0) > 0 && (() => {
+                  const activeEasing =
+                    currentClip.keyframes?.[currentClip.keyframes.length - 1]?.easing || 'ease_out';
+                  return (
+                    <div className={`p-2.5 rounded-xl border space-y-2 ${
+                      isLight ? 'bg-slate-50 border-slate-200' : 'bg-black/30 border-white/10'
+                    }`}>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11px] font-semibold text-[#94A3B8]">
+                          {isEn ? 'Keyframe Easing Curve' : 'Đường cong nội suy (Easing)'}
+                        </span>
+                        <svg width={56} height={20} viewBox="0 0 56 20" className="rounded bg-black/50 border border-white/10">
+                          <path
+                            d={buildKeyframeEasingSvgPath(activeEasing, 56, 20, 20)}
+                            fill="none"
+                            stroke="#00CAE0"
+                            strokeWidth={1.75}
+                            strokeLinecap="round"
+                          />
+                        </svg>
+                      </div>
+                      <div className="grid grid-cols-5 gap-1">
+                        {KEYFRAME_EASING_OPTIONS.map((opt) => {
+                          const isSelected = activeEasing === opt.id;
+                          return (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              onClick={() => {
+                                const updated = updateClipKeyframesEasing(currentClip, opt.id, {
+                                  playheadSec,
+                                  targetAll: true,
+                                });
+                                onUpdateClipProp('keyframes', updated.keyframes, currentClip.id);
+                                triggerHapticFeedback(8);
+                              }}
+                              className={`py-1 px-1 rounded-md text-[10px] font-semibold border truncate cursor-pointer ${
+                                isSelected
+                                  ? 'bg-[#00CAE0]/20 border-[#00CAE0] text-[#00CAE0]'
+                                  : isLight
+                                  ? 'bg-white border-slate-200 text-slate-600'
+                                  : 'bg-white/5 border-white/10 text-[#94A3B8]'
+                              }`}
+                            >
+                              {opt.shortLabel}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  );
+                })()}
+              </div>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* DRAWER: MOTION GRAPHIC TEMPLATE EDITOR */}
+      {activeDrawer === 'motif_edit' && currentClip?.motifConfig && (
+        <div className="fixed inset-0 z-50 flex flex-col justify-end">
+          <div className="absolute inset-0 bg-transparent" onClick={() => setActiveDrawer(null)} />
+          <div
+            className={`relative z-10 w-full max-h-[72dvh] overflow-y-auto px-4 pt-2 pb-[max(1rem,env(safe-area-inset-bottom))] rounded-t-2xl border-t shadow-2xl flex flex-col gap-3 animate-in slide-in-from-bottom duration-200 ${
+              isLight ? 'bg-white border-[#CBD5E1] text-[#0F172A]' : 'bg-[#14151C] border-[#262936] text-white'
+            }`}
+          >
+            <div className="w-9 h-1 rounded-full bg-current/20 mx-auto shrink-0" />
+            <div className="flex items-center justify-between pb-2 border-b border-inherit">
+              <span className="font-bold text-sm">🎬 Chỉnh sửa Thẻ Đồ Họa</span>
+              <button
+                type="button"
+                onClick={() => setActiveDrawer(null)}
+                className="px-3 py-1 rounded-full bg-[#00CAE0] text-black font-bold text-xs cursor-pointer"
+              >
+                Xong
+              </button>
+            </div>
+
+            <div className="space-y-2.5 text-xs">
+              <div>
+                <span className="text-[#94A3B8] block mb-1">Kiểu mẫu đồ họa</span>
+                <select
+                  value={currentClip.motifConfig.presetId}
+                  onChange={(e) =>
+                    onUpdateClipProp(
+                      'motifConfig',
+                      { ...currentClip.motifConfig!, presetId: e.target.value as MotifPresetId },
+                      currentClip.id
+                    )
+                  }
+                  className={`w-full p-2.5 rounded-xl border ${
+                    isLight ? 'bg-slate-50 border-slate-300 text-black' : 'bg-[#1C1E2A] border-[#2F3346] text-white'
+                  }`}
+                >
+                  {MOTIF_PRESET_CATALOG.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      [{p.badge}] {p.labelVi}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <span className="text-[#94A3B8] block mb-1">Tiêu đề chính</span>
+                <input
+                  type="text"
+                  value={currentClip.motifConfig.title || ''}
+                  onChange={(e) =>
+                    onUpdateClipProp(
+                      'motifConfig',
+                      { ...currentClip.motifConfig!, title: e.target.value },
+                      currentClip.id
+                    )
+                  }
+                  className={`w-full p-2.5 rounded-xl border ${
+                    isLight ? 'bg-slate-50 border-slate-300 text-black' : 'bg-[#1C1E2A] border-[#2F3346] text-white'
+                  }`}
+                />
+              </div>
+
+              <div>
+                <span className="text-[#94A3B8] block mb-1">
+                  {currentClip.motifConfig.presetId === 'pros_cons'
+                    ? 'Danh sách mục (dùng dấu | tách dòng, + ưu / - nhược)'
+                    : 'Dòng phụ / Mô tả'}
+                </span>
+                <textarea
+                  rows={2}
+                  value={currentClip.motifConfig.subtitle || ''}
+                  onChange={(e) =>
+                    onUpdateClipProp(
+                      'motifConfig',
+                      { ...currentClip.motifConfig!, subtitle: e.target.value },
+                      currentClip.id
+                    )
+                  }
+                  className={`w-full p-2.5 rounded-xl border resize-none ${
+                    isLight ? 'bg-slate-50 border-slate-300 text-black' : 'bg-[#1C1E2A] border-[#2F3346] text-white'
+                  }`}
+                />
+              </div>
+
+              <div className="grid grid-cols-3 gap-1.5">
+                {(
+                  [
+                    { id: 'top', label: 'Trên' },
+                    { id: 'center', label: 'Giữa' },
+                    { id: 'bottom', label: 'Dưới' },
+                  ] as const
+                ).map((pos) => (
+                  <button
+                    key={pos.id}
+                    type="button"
+                    onClick={() =>
+                      onUpdateClipProp(
+                        'motifConfig',
+                        { ...currentClip.motifConfig!, position: pos.id },
+                        currentClip.id
+                      )
+                    }
+                    className={`py-2 rounded-xl border font-semibold cursor-pointer ${
+                      (currentClip.motifConfig?.position || 'bottom') === pos.id
+                        ? 'bg-[#00CAE0]/20 border-[#00CAE0] text-[#00CAE0]'
+                        : 'border-white/10 text-[#94A3B8]'
+                    }`}
+                  >
+                    {pos.label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="flex items-center justify-between pt-1">
+                <span className="text-[#94A3B8]">Màu nhấn thương hiệu</span>
+                <input
+                  type="color"
+                  value={
+                    /^#[0-9a-fA-F]{6}$/.test(currentClip.motifConfig.accentColor || '')
+                      ? currentClip.motifConfig.accentColor
+                      : '#00CAE0'
+                  }
+                  onChange={(e) =>
+                    onUpdateClipProp(
+                      'motifConfig',
+                      { ...currentClip.motifConfig!, accentColor: e.target.value.toUpperCase() },
+                      currentClip.id
+                    )
+                  }
+                  className="w-9 h-8 rounded border border-white/20 bg-transparent cursor-pointer"
+                />
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* DRAWER: CHROMA KEY (PHÔNG XANH) */}
+      {activeDrawer === 'chroma' && currentClip && (
+        <div className="fixed inset-0 z-50 flex flex-col justify-end">
+          <div className="absolute inset-0 bg-transparent" onClick={() => setActiveDrawer(null)} />
+          <div
+            className={`relative z-10 w-full px-4 pt-2 pb-[max(1rem,env(safe-area-inset-bottom))] rounded-t-2xl border-t shadow-2xl flex flex-col gap-3 animate-in slide-in-from-bottom duration-200 ${
+              isLight ? 'bg-white border-[#CBD5E1] text-[#0F172A]' : 'bg-[#14151C] border-[#262936] text-white'
+            }`}
+          >
+            <div className="w-9 h-1 rounded-full bg-current/20 mx-auto shrink-0" />
+            <div className="flex items-center justify-between pb-2 border-b border-inherit">
+              <span className="font-bold text-sm">{isEn ? 'Chroma Key (Green/Blue Screen)' : 'Tách phông nền (Chroma Key)'}</span>
+              <button
+                type="button"
+                onClick={() => setActiveDrawer(null)}
+                aria-label={isEn ? 'Close chroma key drawer' : 'Đóng tách phông xanh'}
+                className="p-1 rounded-full cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <label className={`flex items-center justify-between p-2.5 rounded-xl border cursor-pointer ${drawerCardSurfaceCls}`}>
+              <span className="text-xs font-semibold">{isEn ? 'Enable Chroma Key' : 'Bật tách phông màu'}</span>
+              <input
+                type="checkbox"
+                checked={Boolean(currentClip.removeBg)}
+                onChange={(e) => onUpdateClipProp('removeBg', e.target.checked, currentClip.id)}
+                className="accent-[#00CAE0]"
+              />
+            </label>
+            {currentClip.removeBg && (
+              <div className="space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5">
+                    {(
+                      [
+                        { id: 'green', label: 'Xanh lá', swatch: '#00FF00' },
+                        { id: 'blue', label: 'Xanh dương', swatch: '#0055FF' },
+                      ] as const
+                    ).map((preset) => (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        onClick={() => onUpdateClipProp('chromaColor', preset.id, currentClip.id)}
+                        className={`px-2.5 py-1 rounded-lg border text-xs font-semibold flex items-center gap-1.5 cursor-pointer ${
+                          (currentClip.chromaColor || 'green') === preset.id
+                            ? 'border-[#00CAE0] bg-[#00CAE0]/15 text-[#00CAE0]'
+                            : 'border-white/10 text-[#CBD5E1]'
+                        }`}
+                      >
+                        <span style={{ backgroundColor: preset.swatch }} className="w-2.5 h-2.5 rounded-full" />
+                        <span>{preset.label}</span>
+                      </button>
+                    ))}
+                  </div>
+                  <input
+                    type="color"
+                    aria-label={isEn ? 'Custom key color' : 'Màu phông tùy chọn'}
+                    value={normalizeChromaKeyColorHex(currentClip.chromaColor)}
+                    onChange={(e) => onUpdateClipProp('chromaColor', e.target.value, currentClip.id)}
+                    className="w-8 h-7 rounded border border-white/20 bg-transparent cursor-pointer"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="text-[#94A3B8]">Độ tương đồng (Similarity)</span>
+                    <span className="font-mono font-bold text-[#00CAE0]">{currentClip.chromaTolerance ?? 32}%</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={2}
+                    max={95}
+                    value={currentClip.chromaTolerance ?? 32}
+                    onChange={(e) => onUpdateClipProp('chromaTolerance', Number(e.target.value), currentClip.id)}
+                    className="w-full accent-[#00CAE0] h-1.5"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="text-[#94A3B8]">Độ mịn viền (Smoothness)</span>
+                    <span className="font-mono font-bold text-[#00CAE0]">{currentClip.chromaSmoothness ?? 16}%</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={80}
+                    value={currentClip.chromaSmoothness ?? 16}
+                    onChange={(e) => onUpdateClipProp('chromaSmoothness', Number(e.target.value), currentClip.id)}
+                    className="w-full accent-[#00CAE0] h-1.5"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="text-[#94A3B8]">Khử ám xanh viền (Spill)</span>
+                    <span className="font-mono font-bold text-[#00CAE0]">{currentClip.chromaSpill ?? 85}%</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={100}
+                    value={currentClip.chromaSpill ?? 85}
+                    onChange={(e) => onUpdateClipProp('chromaSpill', Number(e.target.value), currentClip.id)}
+                    className="w-full accent-[#00CAE0] h-1.5"
+                  />
+                </div>
+              </div>
+            )}
           </div>
         </div>
       )}
@@ -6577,7 +7326,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
             onClick={() => setActiveDrawer(null)}
           />
           <div
-            className={`relative z-10 w-full px-4 pt-2 pb-[max(1rem,env(safe-area-inset-bottom))] rounded-t-2xl border-t shadow-2xl flex flex-col gap-3 animate-in slide-in-from-bottom duration-200 ${
+            className={`relative z-10 w-full max-h-[68dvh] overflow-y-auto px-4 pt-2 pb-[max(1rem,env(safe-area-inset-bottom))] rounded-t-2xl border-t shadow-2xl flex flex-col gap-3 animate-in slide-in-from-bottom duration-200 ${
               isLight ? 'bg-white border-[#CBD5E1] text-[#0F172A]' : 'bg-[#14151C] border-[#262936] text-white'
             }`}
           >
@@ -6593,13 +7342,16 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <div className="grid grid-cols-4 gap-2">
+            <div className="grid grid-cols-5 gap-1.5">
               {(
                 [
                   { id: 'none', label: 'Tắt' },
                   { id: 'circle', label: 'Tròn' },
+                  { id: 'ellipse', label: 'Elip' },
                   { id: 'rectangle', label: 'Chữ nhật' },
-                  { id: 'split', label: 'Chia đôi' },
+                  { id: 'split', label: 'Chia dọc' },
+                  { id: 'linear', label: 'Chia ngang' },
+                  { id: 'filmstrip', label: 'Dải phim' },
                   { id: 'mirror', label: 'Đối xứng' },
                   { id: 'star', label: 'Ngôi sao' },
                   { id: 'heart', label: 'Trái tim' },
@@ -6609,7 +7361,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                   key={m.id}
                   type="button"
                   onClick={() => onUpdateClipProp('maskType', m.id, currentClip.id)}
-                  className={`py-2 px-1 rounded-xl border text-xs font-semibold cursor-pointer ${
+                  className={`py-2 px-1 rounded-xl border text-[11px] font-semibold cursor-pointer ${
                     (currentClip.maskType || 'none') === m.id
                       ? 'bg-[#00CAE0]/20 border-[#00CAE0] text-[#00CAE0]'
                       : isLight
@@ -6621,17 +7373,70 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                 </button>
               ))}
             </div>
-            {currentClip.maskType && currentClip.maskType !== 'none' && (
-              <label className={`flex items-center justify-between p-2.5 rounded-xl border cursor-pointer ${drawerCardSurfaceCls}`}>
-                <span className="text-xs font-medium">Đảo ngược vùng che (Invert)</span>
-                <input
-                  type="checkbox"
-                  checked={Boolean(currentClip.maskInvert)}
-                  onChange={(e) => onUpdateClipProp('maskInvert', e.target.checked, currentClip.id)}
-                  className="accent-[#00CAE0]"
-                />
-              </label>
-            )}
+            {currentClip.maskType && currentClip.maskType !== 'none' && currentClip.maskType !== 'mirror' && (() => {
+              const maskSummary = evaluateClipMaskSummary(currentClip);
+              return (
+                <div className="space-y-2.5">
+                  <div className="flex items-center justify-between text-[11px] font-mono text-[#94A3B8]">
+                    <span>Vùng che: {Math.round(maskSummary.coverageRatio * 100)}%</span>
+                    <span>Feather: {maskSummary.featherPx.toFixed(1)}px</span>
+                  </div>
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="text-[#94A3B8]">Độ mềm viền (Feather)</span>
+                      <span className="font-mono font-bold text-[#00CAE0]">{currentClip.maskFeather ?? 0}</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={100}
+                      value={currentClip.maskFeather ?? 0}
+                      onChange={(e) => onUpdateClipProp('maskFeather', Number(e.target.value), currentClip.id)}
+                      className="w-full accent-[#00CAE0] h-1.5"
+                    />
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between text-[11px]">
+                        <span className="text-[#94A3B8]">Rộng (Width)</span>
+                        <span className="font-mono text-[#00CAE0]">{Math.round((currentClip.maskWidth ?? 0.72) * 100)}%</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={10}
+                        max={150}
+                        value={Math.round((currentClip.maskWidth ?? 0.72) * 100)}
+                        onChange={(e) => onUpdateClipProp('maskWidth', Number(e.target.value) / 100, currentClip.id)}
+                        className="w-full accent-[#00CAE0] h-1.5"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between text-[11px]">
+                        <span className="text-[#94A3B8]">Xoay (Rotate)</span>
+                        <span className="font-mono text-[#00CAE0]">{currentClip.maskRotation ?? 0}°</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={-180}
+                        max={180}
+                        value={currentClip.maskRotation ?? 0}
+                        onChange={(e) => onUpdateClipProp('maskRotation', Number(e.target.value), currentClip.id)}
+                        className="w-full accent-[#00CAE0] h-1.5"
+                      />
+                    </div>
+                  </div>
+                  <label className={`flex items-center justify-between p-2.5 rounded-xl border cursor-pointer ${drawerCardSurfaceCls}`}>
+                    <span className="text-xs font-medium">Đảo ngược vùng che (Invert)</span>
+                    <input
+                      type="checkbox"
+                      checked={Boolean(currentClip.maskInvert)}
+                      onChange={(e) => onUpdateClipProp('maskInvert', e.target.checked, currentClip.id)}
+                      className="accent-[#00CAE0]"
+                    />
+                  </label>
+                </div>
+              );
+            })()}
           </div>
         </div>
       )}
@@ -6813,19 +7618,46 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                     <span className="text-[10.5px] text-[#94A3B8] w-20 shrink-0">Mức giảm nền</span>
                     <input
                       type="range"
-                      min={15}
-                      max={85}
+                      min={10}
+                      max={90}
                       step={5}
-                      value={currentClip.duckingDepthPercent ?? 60}
+                      value={currentClip.duckingDepthPercent ?? 72}
                       onChange={(e) =>
                         onUpdateClipProp('duckingDepthPercent', Number(e.target.value), currentClip.id)
                       }
                       className="flex-1 accent-[#00CAE0] h-1.5"
                     />
                     <span className="text-[10px] font-mono w-9 text-right">
-                      -{currentClip.duckingDepthPercent ?? 60}%
+                      -{currentClip.duckingDepthPercent ?? 72}%
                     </span>
                   </div>
+                )}
+                {onCommitBatchClips && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const depth = currentClip.duckingDepthPercent ?? 72;
+                      onCommitBatchClips(
+                        (prev) =>
+                          prev.map((c) =>
+                            (c.trackIndex === 1 || c.trackIndex === 13 || c.trackIndex === 14) &&
+                            !(c.metadata as Record<string, unknown> | undefined)?.autoTransitionSfxForClipId
+                              ? { ...c, audioDucking: true, duckingDepthPercent: depth }
+                              : c
+                          ),
+                        'mobile:batch-ducking'
+                      );
+                      triggerHapticFeedback(12);
+                      triggerMobileToast(
+                        isEn
+                          ? `Enabled Auto Ducking (-${depth}%) on all BGM tracks!`
+                          : `🔉 Đã bật Auto Ducking (-${depth}%) cho toàn bộ rãnh nhạc nền!`
+                      );
+                    }}
+                    className="w-full py-1.5 px-2.5 rounded-lg border border-[#00CAE0]/40 bg-[#00CAE0]/10 text-[#00CAE0] text-[11px] font-semibold cursor-pointer text-center"
+                  >
+                    {isEn ? '🔉 Auto-Duck All BGM Tracks' : '🔉 Bật Ducking cho toàn bộ nhạc nền'}
+                  </button>
                 )}
               </div>
             </div>
@@ -6859,6 +7691,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
             </div>
             <div className="flex items-center gap-1.5 px-4 py-2 overflow-x-auto no-scrollbar border-b border-inherit shrink-0">
               {[
+                { id: 'featured', label: `⭐ Tinh túy (${FEATURED_VISUAL_EFFECT_IDS.length})` },
                 { id: 'all', label: `Tất cả (${VISUAL_EFFECT_CATALOG.length})` },
                 { id: 'gpu', label: 'GPU: Nghệ thuật' },
                 { id: 'vfx3d', label: 'VFX 3D (100)' },
@@ -7005,7 +7838,9 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                 (fx) =>
                   effectCategory === 'all' ||
                   fx.id === 'none' ||
-                  fx.cat === effectCategory
+                  (effectCategory === 'featured'
+                    ? Boolean(fx.featured)
+                    : fx.cat === effectCategory)
               ).map((fx) => {
                 const targetClip = activeAdjustmentClip || videoClips[0];
                 const isSelectedFx = (targetClip?.visualEffect || 'none') === fx.id;
@@ -7036,6 +7871,11 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                       }`}
                     >
                       <NyPreviewThumb spec={getVisualEffectPreview(fx.id)} />
+                      {fx.featured && (
+                        <span className="absolute top-1 left-1 px-1 py-0.2 rounded bg-amber-400 text-[#090D12] text-[7.5px] font-bold">
+                          ★ TOP
+                        </span>
+                      )}
                       <span className="absolute bottom-1 left-1 px-1 py-0.2 rounded bg-black/70 text-[8px] font-semibold text-white">
                         {fx.badge}
                       </span>

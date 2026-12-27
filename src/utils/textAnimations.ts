@@ -4,6 +4,12 @@ import {
   needsCanvasFauxItalic,
   resolveColorWithAlpha,
 } from './textStylePresets';
+import {
+  hasInlineKeywordMarkup,
+  isWordInKeywordRanges,
+  parseInlineKeywordSegments,
+  stripInlineKeywordMarkers,
+} from './vietnameseCaptions';
 
 /**
  * Per-letter and per-word text animation, plus karaoke captions.
@@ -226,9 +232,10 @@ const LOOPS: Record<string, LoopDefinition> = {
   },
 };
 
-export type KaraokeStyle = 'color' | 'sweep' | 'pop' | 'box' | 'underline' | 'reveal';
+export type KaraokeStyle = 'color' | 'sweep' | 'pop' | 'box' | 'capcut_pill' | 'underline' | 'reveal';
 
 const KARAOKE_PRESETS: Array<TextAnimPreset & { id: KaraokeStyle }> = [
+  { id: 'capcut_pill', label: 'Hộp sáng từng từ (CapCut Pill)', labelEn: 'CapCut word pill' },
   { id: 'sweep', label: 'Quét màu karaoke', labelEn: 'Karaoke sweep' },
   { id: 'color', label: 'Đổi màu từng từ', labelEn: 'Word color' },
   { id: 'pop', label: 'Phóng to từ đang nói', labelEn: 'Word pop' },
@@ -271,9 +278,13 @@ export function hasTextAnimation(clip: TimelineClip): boolean {
 /** Below this bend, text is drawn as a straight line. */
 const MIN_CURVE_DEG = 3;
 
-/** True when a caption must be drawn letter by letter with `drawAnimatedText`. */
+/** True when a caption must be drawn letter by letter / word by word with `drawAnimatedText`. */
 export function needsLetterRendering(clip: TimelineClip): boolean {
-  return hasTextAnimation(clip) || Math.abs(clip.textCurveDeg || 0) >= MIN_CURVE_DEG;
+  return (
+    hasTextAnimation(clip) ||
+    Math.abs(clip.textCurveDeg || 0) >= MIN_CURVE_DEG ||
+    hasInlineKeywordMarkup(clip.subtitleText)
+  );
 }
 
 /** Entrance and exit lengths, shortened so they never overlap inside a short clip. */
@@ -328,10 +339,15 @@ export interface TextWord {
   chars: string[];
   /** Position of the first character within the line, in UTF-16 units */
   offset: number;
+  /** True when the word was wrapped in `*keyword*` inline emphasis markup */
+  isKeyword?: boolean;
 }
 
 /** Splits a line into animatable words. Chinese and Japanese characters each count as one word. */
-export function splitLineIntoWords(line: string): TextWord[] {
+export function splitLineIntoWords(
+  line: string,
+  keywordRanges?: ReadonlyArray<readonly [number, number]>
+): TextWord[] {
   const words: TextWord[] = [];
   let current: TextWord | null = null;
   let offset = 0;
@@ -339,7 +355,8 @@ export function splitLineIntoWords(line: string): TextWord[] {
     if (!char.trim()) {
       current = null;
     } else if (CJK_CHAR.test(char)) {
-      words.push({ text: char, chars: [char], offset });
+      const isKw = keywordRanges ? isWordInKeywordRanges(offset, offset + char.length, keywordRanges) : false;
+      words.push({ text: char, chars: [char], offset, ...(isKw ? { isKeyword: true } : {}) });
       current = null;
     } else {
       if (!current) {
@@ -348,6 +365,9 @@ export function splitLineIntoWords(line: string): TextWord[] {
       }
       current.text += char;
       current.chars.push(char);
+      if (keywordRanges && isWordInKeywordRanges(current.offset, offset + char.length, keywordRanges)) {
+        current.isKeyword = true;
+      }
     }
     offset += char.length;
   }
@@ -390,6 +410,21 @@ function karaokeWordState(
       return active ? { color, scaleX: 1 + attack * 0.2, scaleY: 1 + attack * 0.2 } : {};
     case 'box':
       return active ? { box: attack, boxColor: color } : {};
+    case 'capcut_pill': {
+      const pillTextContrast =
+        /^#(facc15|fde047|fef08a|00cae0|22d3ee|38bdf8|4ade80|34d399|a3e635|ffffff)$/i.test(color.trim())
+          ? '#090D12'
+          : '#FFFFFF';
+      return active
+        ? {
+            box: Math.max(0.85, attack),
+            boxColor: color,
+            color: pillTextContrast,
+            scaleX: 1 + attack * 0.14,
+            scaleY: 1 + attack * 0.14,
+          }
+        : {};
+    }
     case 'underline':
       return started ? { underline: progress, color: active ? color : undefined, boxColor: color, alpha: 1 } : {};
     case 'reveal': {
@@ -430,9 +465,28 @@ export function computeTextAnimationFrame(clip: TimelineClip, words: TextWord[],
     }
   };
 
-  const timings = karaoke ? estimateWordTimings(words.map((w) => w.text), clip.duration) : null;
-  const wordStates = words.map((_, index) => {
+  const timings = karaoke
+    ? clip.wordTimings && clip.wordTimings.length === words.length
+      ? clip.wordTimings.map((wt) => ({ start: wt.start, end: wt.end }))
+      : estimateWordTimings(words.map((w) => w.text), clip.duration)
+    : null;
+  const baseTextColUpper = (clip.textColor || '#FFFFFF').trim().toUpperCase();
+  const defaultKwColor = baseTextColUpper === '#FACC15' ? '#00CAE0' : '#FACC15';
+  const resolvedKwColor = clip.keywordHighlightColor || defaultKwColor;
+  const resolvedKwScale = Number.isFinite(clip.keywordScale) ? Math.max(0.9, Math.min(1.5, clip.keywordScale!)) : 1.08;
+  const hasKwBg = Boolean(clip.keywordBgColor && clip.keywordBgColor !== 'transparent');
+
+  const wordStates = words.map((word, index) => {
     const state: TextUnitState = { ...REST_STATE };
+    if (word.isKeyword) {
+      state.color = resolvedKwColor;
+      state.scaleX *= resolvedKwScale;
+      state.scaleY *= resolvedKwScale;
+      if (hasKwBg) {
+        state.box = 0.92;
+        state.boxColor = clip.keywordBgColor;
+      }
+    }
     // A whole joined-script word cannot be scrambled into a single glyph
     applyTimed(state, 'word', index, words.length, '');
     if (karaoke && timings) {
@@ -468,6 +522,8 @@ export function computeTextAnimationFrame(clip: TimelineClip, words: TextWord[],
 
 export interface TextBlockLayout {
   lines: string[];
+  /** Raw lines prior to stripping `*keyword*` delimiters so `drawAnimatedText` preserves keyword spans */
+  rawMarkupLines?: string[];
   fontSize: number;
   lineHeight: number;
   maxLineW: number;
@@ -508,8 +564,8 @@ export function layoutTextBlock(
   setLetterSpacing(dpiScale * toLayout);
 
   const maxW = Math.max(120, w * toLayout * 0.82);
-  const widthOf = (value: string) => ctx.measureText(value).width;
-  const lines: string[] = [];
+  const widthOf = (value: string) => ctx.measureText(stripInlineKeywordMarkers(value)).width;
+  const rawMarkupLines: string[] = [];
   const wrap = (parts: string[], joiner: string) => {
     let current = parts[0];
     for (const part of parts.slice(1)) {
@@ -517,19 +573,21 @@ export function layoutTextBlock(
       if (widthOf(candidate) <= maxW) {
         current = candidate;
       } else {
-        lines.push(current);
+        rawMarkupLines.push(current);
         current = part;
       }
     }
-    lines.push(current);
+    rawMarkupLines.push(current);
   };
   for (const paragraph of text.split('\n')) {
-    const parts = paragraph.split(/\s+/).filter(Boolean);
+    // Keep `*multi word*` spans glued as one wrapping token so asterisks never orphan across lines
+    const parts = paragraph.match(/\*[^\s*][^*]*?\*|\S+/g) || [];
     if (parts.length > 1) wrap(parts, ' ');
     else if (/[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]/.test(paragraph) && widthOf(paragraph) > maxW) {
-      wrap(Array.from(paragraph), '');
-    } else lines.push(paragraph);
+      wrap(Array.from(stripInlineKeywordMarkers(paragraph)), '');
+    } else rawMarkupLines.push(paragraph);
   }
+  const lines = rawMarkupLines.map((raw) => stripInlineKeywordMarkers(raw));
 
   const measureMax = () => Math.max(0, ...lines.map(widthOf));
   const layoutLineW = measureMax();
@@ -546,6 +604,7 @@ export function layoutTextBlock(
   const boxH = lines.length * lineHeight + padY * 2;
   return {
     lines,
+    rawMarkupLines,
     fontSize,
     lineHeight,
     maxLineW,
@@ -602,7 +661,16 @@ export function drawAnimatedText(
   ctx.save();
   const layout = layoutTextBlock(ctx, clip, w, h, dpiScale);
   const { fontSize, maxLineW, boxW, boxH } = layout;
-  const lines = layout.lines.map((line) => ({ line, words: splitLineIntoWords(line) }));
+  const sourceMarkupLines = layout.rawMarkupLines && layout.rawMarkupLines.length === layout.lines.length
+    ? layout.rawMarkupLines
+    : layout.lines;
+  const lines = sourceMarkupLines.map((rawLine) => {
+    const parsed = parseInlineKeywordSegments(rawLine);
+    return {
+      line: parsed.cleanLine,
+      words: splitLineIntoWords(parsed.cleanLine, parsed.keywordRanges),
+    };
+  });
   const allWords = lines.flatMap(({ words }) => words);
   const frame = computeTextAnimationFrame(clip, allWords, elapsedSec);
   const baseAlpha = ctx.globalAlpha;

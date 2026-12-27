@@ -88,6 +88,15 @@ function smoothstep(edge0: number, edge1: number, x: number): number {
   return t * t * (3 - 2 * t);
 }
 
+export function normalizeChromaKeyColorHex(chromaColor?: string | null): string {
+  const raw = String(chromaColor || '').trim().toLowerCase();
+  if (!raw || raw === 'green') return '#00FF00';
+  if (raw === 'blue') return '#0055FF';
+  const parsed = parseKeyColor(raw);
+  const toHex = (v: number) => v.toString(16).padStart(2, '0').toUpperCase();
+  return `#${toHex(parsed.r)}${toHex(parsed.g)}${toHex(parsed.b)}`;
+}
+
 export function parseKeyColor(keyColor: string | RgbColor | undefined): RgbColor {
   if (!keyColor) return { r: 0, g: 255, b: 0 };
   if (typeof keyColor !== 'string') {
@@ -315,14 +324,86 @@ export function applyChromaKeyRgba(
       ? rgba
       : new Uint8ClampedArray(rgba);
 
+  if (len === 0) return out;
+
   const key = parseKeyColor(options.keyColor);
+  const similarity = clamp(Number.isFinite(options.similarity) ? options.similarity! : 0.32, 0.01, 0.95);
+  const smoothness = clamp(Number.isFinite(options.smoothness) ? options.smoothness! : 0.16, 0, 0.8);
+  const minSaturation = clamp(Number.isFinite(options.minSaturation) ? options.minSaturation! : 0.18, 0, 0.95);
+  const shadowTolerance = clamp(Number.isFinite(options.shadowTolerance) ? options.shadowTolerance! : 0.65, 0, 1);
+
   const keyHsl = rgbToHsl(key.r, key.g, key.b);
+  const keyYcc = rgbToYCbCr(key.r, key.g, key.b);
+  const keyCb = keyYcc.cb - 128;
+  const keyCr = keyYcc.cr - 128;
+  const keyMag = Math.hypot(keyCb, keyCr);
+  const chromaWeight = 1 - shadowTolerance * 0.65;
+  const smoothEdge1 = Math.min(1, similarity + smoothness);
+  const halfMinSat = minSaturation * 0.5;
+  const satDenom = Math.max(0.05, minSaturation);
   const keyChannel: 'green' | 'blue' = keyHsl.h >= 195 && keyHsl.h <= 270 ? 'blue' : 'green';
 
   for (let i = 0; i < len; i += 4) {
-    if (out[i + 3] === 0) continue;
-    const res = computeChromaAlphaPixel(out[i], out[i + 1], out[i + 2], options);
-    out[i + 3] = clampByte((out[i + 3] * res.alpha) / 255);
+    const origA = out[i + 3];
+    if (origA === 0) continue;
+
+    const rr = out[i];
+    const gg = out[i + 1];
+    const bb = out[i + 2];
+
+    const rn = rr / 255;
+    const gn = gg / 255;
+    const bn = bb / 255;
+    const max = rn > gn ? (rn > bn ? rn : bn) : gn > bn ? gn : bn;
+    const min = rn < gn ? (rn < bn ? rn : bn) : gn < bn ? gn : bn;
+    const l = (max + min) * 0.5;
+    const d = max - min;
+
+    if (d < 1e-6 || l < 0.03 || l > 0.97) {
+      continue;
+    }
+
+    const s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
+    if (s < halfMinSat) {
+      continue;
+    }
+
+    const pxCb = -0.168736 * rr - 0.331264 * gg + 0.5 * bb;
+    const pxCr = 0.5 * rr - 0.418688 * gg - 0.081312 * bb;
+    const pxMag = Math.hypot(pxCb, pxCr);
+    if (pxMag < 6) {
+      continue;
+    }
+
+    let h = 0;
+    if (max === rn) {
+      h = (gn - bn) / d + (gn < bn ? 6 : 0);
+    } else if (max === gn) {
+      h = (bn - rn) / d + 2;
+    } else {
+      h = (rn - gn) / d + 4;
+    }
+    h = (h * 60 + 360) % 360;
+
+    const rawHueDiff = Math.abs(h - keyHsl.h);
+    const hueDeltaDeg = rawHueDiff > 180 ? 360 - rawHueDiff : rawHueDiff;
+
+    const dot = pxCb * keyCb + pxCr * keyCr;
+    const cosAngle = pxMag > 1e-6 && keyMag > 1e-6 ? clamp(dot / (pxMag * keyMag), -1, 1) : -1;
+    const angularDist = (1 - cosAngle) * 0.5;
+    const euclidChroma = Math.hypot(pxCb - keyCb, pxCr - keyCr) / 181.0;
+    const hueNorm = hueDeltaDeg / 180;
+    const satPenalty = s < minSaturation ? ((minSaturation - s) / satDenom) * 0.65 : 0;
+
+    const chromaDistance = clamp(
+      angularDist * 0.45 + hueNorm * 0.35 + euclidChroma * 0.45 * chromaWeight + satPenalty,
+      0,
+      1
+    );
+
+    const alphaNormalized = smoothstep(similarity, smoothEdge1, chromaDistance);
+    const alpha = clampByte(alphaNormalized * 255);
+    out[i + 3] = clampByte((origA * alpha) / 255);
   }
 
   if (options.suppressSpill ?? true) {

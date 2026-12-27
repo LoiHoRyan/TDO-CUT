@@ -8,6 +8,11 @@ import {
   cleanupSubtitlePunctuation,
   wrapSubtitleLinesByMaxChars,
 } from './whisperAutoCaptions';
+import {
+  autoHighlightVietnameseKeywords,
+  segmentVietnamesePhraseLines,
+  stripInlineKeywordMarkers,
+} from './vietnameseCaptions';
 
 export const MOBILE_STICKER_SCALE_MIN_PCT = 25;
 export const MOBILE_STICKER_SCALE_MAX_PCT = 400;
@@ -45,7 +50,13 @@ export function computeNextMobileStickerScalePercent(
   );
 }
 
-export type BatchSubtitleCleanupMode = 'punctuation' | 'wrap';
+export type BatchSubtitleCleanupMode =
+  | 'punctuation'
+  | 'wrap'
+  | 'vn_phrase_wrap'
+  | 'vn_highlight_keywords'
+  | 'vn_clear_keywords'
+  | 'vn_karaoke_pill';
 
 /**
  * Resolves the target maximum characters per subtitle line for a given canvas aspect ratio.
@@ -80,10 +91,30 @@ export function computeBatchSubtitleEdits(
   const updates: Array<{ id: string; patch: Partial<TimelineClip> }> = [];
   const nextClips = clips.map((clip) => {
     if (!clip.subtitleText || !clip.subtitleText.trim()) return clip;
-    const nextText =
-      mode === 'punctuation'
-        ? cleanupSubtitlePunctuation(clip.subtitleText)
-        : wrapSubtitleLinesByMaxChars(clip.subtitleText, maxChars);
+    if (mode === 'vn_karaoke_pill') {
+      const targetStyle = clip.karaokeStyle === 'capcut_pill' ? 'none' : 'capcut_pill';
+      const patch: Partial<TimelineClip> = {
+        karaokeStyle: targetStyle,
+        karaokeColor: clip.karaokeColor || '#FACC15',
+      };
+      updates.push({ id: clip.id, patch });
+      return { ...clip, ...patch };
+    }
+    let nextText = clip.subtitleText;
+    if (mode === 'punctuation') {
+      nextText = cleanupSubtitlePunctuation(clip.subtitleText);
+    } else if (mode === 'wrap') {
+      nextText = wrapSubtitleLinesByMaxChars(clip.subtitleText, maxChars);
+    } else if (mode === 'vn_phrase_wrap') {
+      nextText = segmentVietnamesePhraseLines(clip.subtitleText, {
+        maxVisualUnitsPerLine: maxChars + 4,
+        maxLines: 2,
+      });
+    } else if (mode === 'vn_highlight_keywords') {
+      nextText = autoHighlightVietnameseKeywords(clip.subtitleText, { maxHighlightsPerCue: 2 });
+    } else if (mode === 'vn_clear_keywords') {
+      nextText = stripInlineKeywordMarkers(clip.subtitleText);
+    }
     if (nextText === clip.subtitleText) return clip;
     updates.push({ id: clip.id, patch: { subtitleText: nextText } });
     return { ...clip, subtitleText: nextText };

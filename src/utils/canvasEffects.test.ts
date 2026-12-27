@@ -24,7 +24,11 @@ import {
   validateTransitionPreset,
   validateVisualEffectPreset,
   resolveColorGradeSummary,
+  buildClipMaskGeometryConfig,
+  evaluateClipMaskSummary,
+  applyMaskClipToContext,
 } from './canvasEffects.ts';
+import { normalizeChromaKeyColorHex, applyChromaKeyRgba, computeChromaAlphaPixel } from './chromaKeyMath.ts';
 import type { GlobalAdjustmentLayer, TimelineClip } from './timelineEngine.ts';
 import { FILTER_CATALOG, TRANSITION_CATALOG, VISUAL_EFFECT_CATALOG } from './visualCatalog.ts';
 
@@ -454,4 +458,71 @@ test('resolveColorGradeSummary detects CSS, pixel LUT/HSL, and vignette/tint gra
   assert.equal(gradedSummary.hasVignetteOrTint, true);
   assert.equal(gradedSummary.normalizedFilterId, 'bw');
   assert.match(gradedSummary.cssFilter, /grayscale/);
+});
+
+test('buildClipMaskGeometryConfig, evaluateClipMaskSummary, and applyMaskClipToContext bridge clip mask shapes and flip compensation to maskGeometry', () => {
+  const circleClip = makeClip({
+    maskType: 'circle',
+    maskFeather: 24,
+    maskWidth: 0.6,
+    maskHeight: 0.6,
+    maskCenterX: 0.3,
+    maskCenterY: 0.4,
+    maskRotation: 25,
+  });
+
+  const cfgNormal = buildClipMaskGeometryConfig('circle', false, circleClip);
+  assert.equal(cfgNormal.shape, 'circle');
+  assert.equal(cfgNormal.centerX, 0.3);
+  assert.equal(cfgNormal.feather, 24);
+
+  const cfgFlipped = buildClipMaskGeometryConfig('split', false, makeClip({ maskType: 'split' }), {
+    flipH: true,
+  });
+  assert.equal(cfgFlipped.shape, 'linear');
+  assert.equal(cfgFlipped.rotationDeg, 90, 'flipH mirrors -90deg left-split into +90deg pre-flip space');
+
+  const summary = evaluateClipMaskSummary(circleClip, 1920, 1080);
+  assert.ok(summary.featherPx > 0);
+  assert.ok(summary.coverageRatio > 0.1 && summary.coverageRatio < 0.5);
+
+  const drawnOps: string[] = [];
+  const mockMaskCtx = {
+    beginPath: () => drawnOps.push('beginPath'),
+    rect: (x: number, y: number, w: number, h: number) => drawnOps.push(`rect:${x},${y},${w},${h}`),
+    moveTo: () => drawnOps.push('moveTo'),
+    lineTo: () => drawnOps.push('lineTo'),
+    bezierCurveTo: () => drawnOps.push('bezier'),
+    closePath: () => drawnOps.push('closePath'),
+    clip: (rule?: string) => drawnOps.push(`clip:${rule}`),
+  } as unknown as CanvasRenderingContext2D;
+
+  applyMaskClipToContext(mockMaskCtx, 'heart', 800, 600, 1, true, makeClip({ maskType: 'heart', maskInvert: true }), -400, -300);
+  assert.equal(drawnOps[0], 'beginPath');
+  assert.equal(drawnOps[1], 'rect:-400,-300,800,600');
+  assert.equal(drawnOps[drawnOps.length - 1], 'clip:evenodd');
+});
+
+test('normalizeChromaKeyColorHex and optimized applyChromaKeyRgba match per-pixel computeChromaAlphaPixel exactly', () => {
+  assert.equal(normalizeChromaKeyColorHex('green'), '#00FF00');
+  assert.equal(normalizeChromaKeyColorHex('blue'), '#0055FF');
+  assert.equal(normalizeChromaKeyColorHex('#12abef'), '#12ABEF');
+
+  const samplePixels = [
+    [10, 240, 15, 255],   // green screen
+    [55, 130, 50, 255],   // dark shadowed green
+    [220, 170, 145, 255], // warm skin tone
+    [245, 245, 245, 255], // neutral white shirt
+    [20, 45, 235, 200],   // blue foreground with partial alpha
+  ];
+  const flat = new Uint8ClampedArray(samplePixels.flat());
+  const opts = { keyColor: '#00FF00', similarity: 0.34, smoothness: 0.18, suppressSpill: false };
+  const keyed = applyChromaKeyRgba(flat, opts);
+
+  for (let idx = 0; idx < samplePixels.length; idx++) {
+    const [r, g, b, origA] = samplePixels[idx];
+    const single = computeChromaAlphaPixel(r, g, b, opts);
+    const expectedAlpha = Math.round((origA * single.alpha) / 255);
+    assert.equal(keyed[idx * 4 + 3], expectedAlpha, `Pixel ${idx} alpha parity`);
+  }
 });

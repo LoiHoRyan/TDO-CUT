@@ -238,6 +238,7 @@ internal sealed class MainDesktopWindow : Window
     private readonly WebView2 _webView;
     private readonly CancellationTokenSource _pipeCts = new();
     private Process? _ownedServerProcess;
+    private string? _localSessionToken;
     private string? _pendingToken;
     private bool _splashDismissed;
 
@@ -341,6 +342,7 @@ internal sealed class MainDesktopWindow : Window
                 DesktopPersistenceBridge.EnsureDesktopBackendRunning(_explicitUrl, _paths)
             ).ConfigureAwait(false);
             _ownedServerProcess = startup.OwnedServerProcess;
+            _localSessionToken = startup.SessionToken;
 
             await Dispatcher.InvokeAsync(async () =>
             {
@@ -350,6 +352,7 @@ internal sealed class MainDesktopWindow : Window
                 // Safety fallback: reveal window even if WebView2 navigation takes >5s
                 _ = Task.Delay(5000).ContinueWith(_ => Dispatcher.InvokeAsync(DismissSplashAndShowMain));
 
+                Environment.SetEnvironmentVariable("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", null);
                 var envOptions = new CoreWebView2EnvironmentOptions(
                     "--enable-features=SharedArrayBuffer,WebCodecs --ignore-gpu-blocklist --enable-gpu-rasterization --enable-zero-copy --autoplay-policy=no-user-gesture-required"
                 );
@@ -400,6 +403,23 @@ window.addEventListener('keydown', function(e) {
                 core.NavigationCompleted += OnNavigationCompleted;
 
                 StartDeepLinkNamedPipeListener();
+
+                if (startup.IsLocalBundledServer && !string.IsNullOrWhiteSpace(_localSessionToken))
+                {
+                    var localRootFilter = $"{startup.Url.TrimEnd('/')}/*";
+                    core.AddWebResourceRequestedFilter(localRootFilter, CoreWebView2WebResourceContext.All);
+                    core.WebResourceRequested += (_, args) =>
+                    {
+                        try
+                        {
+                            args.Request.Headers.SetHeader("X-Tdocut-Session", _localSessionToken);
+                        }
+                        catch
+                        {
+                            // Ignore immutable header errors
+                        }
+                    };
+                }
 
                 _webView.Source = new Uri(startup.Url, UriKind.Absolute);
                 _ = DesktopPersistenceBridge.EnsureEnginePackBackgroundAsync(

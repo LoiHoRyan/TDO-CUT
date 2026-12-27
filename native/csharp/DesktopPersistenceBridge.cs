@@ -18,7 +18,8 @@ namespace TdoCut.DesktopHost;
 public sealed record DesktopServerStartupResult(
     string Url,
     Process? OwnedServerProcess,
-    bool IsLocalBundledServer
+    bool IsLocalBundledServer,
+    string? SessionToken = null
 );
 
 public sealed record DesktopStoragePaths(
@@ -346,6 +347,7 @@ public static class DesktopPersistenceBridge
         DesktopStoragePaths? customPaths = null)
     {
         var paths = EnsurePersistentDirectories(customPaths);
+        Environment.SetEnvironmentVariable("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", null);
         Environment.SetEnvironmentVariable("WEBVIEW2_USER_DATA_FOLDER", paths.WebView2UserDataFolder);
         Environment.SetEnvironmentVariable("TDOCUT_DESKTOP_MODE", "1");
         Environment.SetEnvironmentVariable("TDOCUT_USER_DATA_DIR", paths.UserDataFolder);
@@ -381,20 +383,24 @@ public static class DesktopPersistenceBridge
             return new DesktopServerStartupResult(existingLocalUrl, null, true);
         }
 
+        var bundledSeaEngine = Path.Combine(bundledRuntimeDir, OperatingSystem.IsWindows() ? "tdocut-engine.exe" : "tdocut-engine");
         var bundledNodeExe = Path.Combine(bundledRuntimeDir, OperatingSystem.IsWindows() ? "node.exe" : "node");
         var bundledServerMjs = Path.Combine(appDir, "server.mjs");
-        if (File.Exists(bundledNodeExe) && File.Exists(bundledServerMjs))
+        var useSeaEngine = File.Exists(bundledSeaEngine);
+        if (useSeaEngine || (File.Exists(bundledNodeExe) && File.Exists(bundledServerMjs)))
         {
             var freePort = AllocateLoopbackPort();
-            var serverPsi = new ProcessStartInfo(bundledNodeExe, $"\"{bundledServerMjs}\"")
-            {
-                WorkingDirectory = appDir,
-                UseShellExecute = false,
-                CreateNoWindow = true,
-            };
+            var sessionToken = Convert.ToHexString(RandomNumberGenerator.GetBytes(32)).ToLowerInvariant();
+            var serverPsi = useSeaEngine
+                ? new ProcessStartInfo(bundledSeaEngine)
+                : new ProcessStartInfo(bundledNodeExe, $"\"{bundledServerMjs}\"");
+            serverPsi.WorkingDirectory = appDir;
+            serverPsi.UseShellExecute = false;
+            serverPsi.CreateNoWindow = true;
             serverPsi.Environment["NODE_ENV"] = "production";
             serverPsi.Environment["PORT"] = freePort.ToString();
             serverPsi.Environment["TDOCUT_DESKTOP_MODE"] = "1";
+            serverPsi.Environment["TDOCUT_DESKTOP_SESSION_KEY"] = sessionToken;
             serverPsi.Environment["TDOCUT_USER_DATA_DIR"] = paths.UserDataFolder;
             serverPsi.Environment["WEBVIEW2_USER_DATA_FOLDER"] = paths.WebView2UserDataFolder;
             serverPsi.Environment["TDOCUT_PROJECTS_DIR"] = paths.ProjectsDir;
@@ -403,10 +409,10 @@ public static class DesktopPersistenceBridge
             var proc = Process.Start(serverPsi);
 
             var localBaseUrl = $"http://127.0.0.1:{freePort}";
-            var resolvedUrl = WaitForServerReady(localBaseUrl, TimeSpan.FromSeconds(25), paths.RuntimePortFile, proc);
+            var resolvedUrl = WaitForServerReady(localBaseUrl, TimeSpan.FromSeconds(25), paths.RuntimePortFile, proc, sessionToken);
             if (!string.IsNullOrWhiteSpace(resolvedUrl))
             {
-                return new DesktopServerStartupResult(resolvedUrl, proc, true);
+                return new DesktopServerStartupResult(resolvedUrl, proc, true, sessionToken);
             }
             try
             {
@@ -474,9 +480,17 @@ public static class DesktopPersistenceBridge
             var oldPid = doc.RootElement.TryGetProperty("pid", out var pidProp) && pidProp.TryGetInt32(out var parsedPid)
                 ? parsedPid
                 : 0;
-            if (!string.IsNullOrWhiteSpace(candidate) && IsDesktopServerCurrent(candidate))
+            if (!string.IsNullOrWhiteSpace(candidate))
             {
-                return candidate;
+                var probe = ProbeDesktopServerStatus(candidate);
+                if (probe == DesktopServerProbeStatus.Current)
+                {
+                    return candidate;
+                }
+                if (probe == DesktopServerProbeStatus.SessionLocked)
+                {
+                    return null;
+                }
             }
             // Terminate stale background server from an older build so the bundled server.mjs binds cleanly
             if (oldPid > 0 && oldPid != Environment.ProcessId)
@@ -490,7 +504,8 @@ public static class DesktopPersistenceBridge
                     var isBundledNode = !string.IsNullOrWhiteSpace(exePath) &&
                         exePath.StartsWith(baseDir, StringComparison.OrdinalIgnoreCase);
                     if (!oldProc.HasExited &&
-                        oldProc.ProcessName.Contains("node", StringComparison.OrdinalIgnoreCase) &&
+                        (oldProc.ProcessName.Contains("node", StringComparison.OrdinalIgnoreCase) ||
+                         oldProc.ProcessName.Contains("tdocut-engine", StringComparison.OrdinalIgnoreCase)) &&
                         isBundledNode)
                     {
                         oldProc.Kill(entireProcessTree: true);
@@ -510,25 +525,36 @@ public static class DesktopPersistenceBridge
         return null;
     }
 
-    private static bool IsDesktopServerCurrent(string baseUrl)
+    private enum DesktopServerProbeStatus
+    {
+        Unavailable,
+        Outdated,
+        SessionLocked,
+        Current,
+    }
+
+    private static DesktopServerProbeStatus ProbeDesktopServerStatus(string baseUrl)
     {
         try
         {
             using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(1200));
             using var res = SharedHttpClient.GetAsync($"{baseUrl.TrimEnd('/')}/api/app-info", cts.Token).GetAwaiter().GetResult();
-            if (!res.IsSuccessStatusCode) return false;
+            if (res.StatusCode == HttpStatusCode.Forbidden) return DesktopServerProbeStatus.SessionLocked;
+            if (!res.IsSuccessStatusCode) return DesktopServerProbeStatus.Unavailable;
             var json = res.Content.ReadAsStringAsync().GetAwaiter().GetResult();
             using var doc = JsonDocument.Parse(json);
             if (doc.RootElement.TryGetProperty("desktopBridgeVersion", out var verProp) &&
                 verProp.TryGetInt32(out var ver))
             {
-                return ver >= MinimumDesktopBridgeVersion;
+                return ver >= MinimumDesktopBridgeVersion
+                    ? DesktopServerProbeStatus.Current
+                    : DesktopServerProbeStatus.Outdated;
             }
-            return false;
+            return DesktopServerProbeStatus.Outdated;
         }
         catch
         {
-            return false;
+            return DesktopServerProbeStatus.Unavailable;
         }
     }
 
@@ -561,18 +587,19 @@ public static class DesktopPersistenceBridge
         string baseUrl,
         TimeSpan timeout,
         string? runtimePortFile = null,
-        Process? serverProcess = null)
+        Process? serverProcess = null,
+        string? sessionToken = null)
     {
         var deadline = DateTime.UtcNow + timeout;
         while (DateTime.UtcNow < deadline)
         {
-            if (IsHttpEndpointAlive(baseUrl)) return baseUrl;
+            if (IsHttpEndpointAlive(baseUrl, sessionToken)) return baseUrl;
             if (!string.IsNullOrWhiteSpace(runtimePortFile) && serverProcess is not null)
             {
                 var runtimeUrl = TryReadRuntimeUrlForPid(runtimePortFile, serverProcess.Id);
                 if (!string.IsNullOrWhiteSpace(runtimeUrl) &&
                     !string.Equals(runtimeUrl, baseUrl, StringComparison.OrdinalIgnoreCase) &&
-                    IsHttpEndpointAlive(runtimeUrl))
+                    IsHttpEndpointAlive(runtimeUrl, sessionToken))
                 {
                     return runtimeUrl;
                 }
@@ -607,12 +634,17 @@ public static class DesktopPersistenceBridge
         return null;
     }
 
-    private static bool IsHttpEndpointAlive(string baseUrl)
+    private static bool IsHttpEndpointAlive(string baseUrl, string? sessionToken = null)
     {
         try
         {
             using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(800));
-            using var res = SharedHttpClient.GetAsync($"{baseUrl.TrimEnd('/')}/api/app-info", cts.Token).GetAwaiter().GetResult();
+            using var req = new HttpRequestMessage(HttpMethod.Get, $"{baseUrl.TrimEnd('/')}/api/app-info");
+            if (!string.IsNullOrWhiteSpace(sessionToken))
+            {
+                req.Headers.TryAddWithoutValidation("X-Tdocut-Session", sessionToken);
+            }
+            using var res = SharedHttpClient.SendAsync(req, cts.Token).GetAwaiter().GetResult();
             return res.IsSuccessStatusCode;
         }
         catch

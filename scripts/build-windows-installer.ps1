@@ -91,20 +91,68 @@ if ($CmakeCmd -and ($GxxCmd -or $ClCmd)) {
   Write-Host '[2/6] Skipping C++20 DLL build (cmake or C++ compiler missing).' -ForegroundColor DarkYellow
 }
 
-# 3. Publish Self-Contained Native C# Host Bridge (win-x64, zero .NET install needed for user)
-Write-Host '[3/6] Publishing Self-Contained Native C# Host Bridge (win-x64)...' -ForegroundColor Yellow
+# 3. Build, Obfuscate IL (Obfuscar), and Publish Single-File Self-Contained Native C# Host Bridge
+Write-Host '[3/6] Building, obfuscating IL, and publishing Single-File Native C# Host Bridge (win-x64)...' -ForegroundColor Yellow
 if (Test-Path $StageDir) {
   Remove-Item -Path $StageDir -Recurse -Force
 }
 New-Item -ItemType Directory -Path $StageDir -Force | Out-Null
 
-dotnet publish 'native\csharp\TdoCutHost.csproj' -c Release -r win-x64 --self-contained true -o $StageDir
-if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed with exit code $LASTEXITCODE" }
+$PackToolsDir = Join-Path $RepoRoot '.packaging\tools'
+$ObfuscarExe = Join-Path $PackToolsDir 'obfuscar.console.exe'
+if (-not (Test-Path $ObfuscarExe)) {
+  New-Item -ItemType Directory -Path $PackToolsDir -Force | Out-Null
+  dotnet tool install Obfuscar.GlobalTool --tool-path $PackToolsDir --version 3.0.6 | Out-Null
+}
 
-# 4. Stage Frontend, Native C++ DLL, Bundled Node Runtime + Production Server, FFmpeg, Python, and Legal Files
-Write-Host '[4/6] Staging standalone runtime assets (dist, server.mjs + deps, node.exe, ffmpeg, python, C++ DLL)...' -ForegroundColor Yellow
-Copy-Item -Path (Join-Path $RepoRoot 'dist') -Destination (Join-Path $StageDir 'dist') -Recurse -Force
-Copy-Item -Path (Join-Path $RepoRoot 'python_src') -Destination (Join-Path $StageDir 'python_src') -Recurse -Force
+dotnet build 'native\csharp\TdoCutHost.csproj' -c Release -r win-x64 --self-contained true
+if ($LASTEXITCODE -ne 0) { throw "dotnet build failed with exit code $LASTEXITCODE" }
+
+if (Test-Path $ObfuscarExe) {
+  $ObfWorkTemp = Join-Path $env:TEMP 'tdocut-obf-stage'
+  if (Test-Path $ObfWorkTemp) { Remove-Item -Path $ObfWorkTemp -Recurse -Force }
+  $ObfRefDir = Join-Path $ObfWorkTemp 'ref'
+  $ObfOutDir = Join-Path $ObfWorkTemp 'out'
+  New-Item -ItemType Directory -Path $ObfRefDir -Force | Out-Null
+  New-Item -ItemType Directory -Path $ObfOutDir -Force | Out-Null
+  dotnet publish 'native\csharp\TdoCutHost.csproj' -c Release -r win-x64 --self-contained true --no-build -o $ObfRefDir | Out-Null
+
+  $ObfXml = Join-Path $ObfWorkTemp 'obfuscar.xml'
+  $ObfConfig = @"
+<?xml version='1.0'?>
+<Obfuscator>
+  <Var name="InPath" value="$ObfRefDir" />
+  <Var name="OutPath" value="$ObfOutDir" />
+  <Var name="KeepPublicApi" value="true" />
+  <Var name="HidePrivateApi" value="true" />
+  <Var name="RenameProperties" value="false" />
+  <Var name="RenameEvents" value="false" />
+  <Var name="RenameFields" value="true" />
+  <Var name="HideStrings" value="false" />
+  <Var name="OptimizeMethods" value="true" />
+  <Var name="SuppressIldasm" value="true" />
+  <Module file="$ObfRefDir\TdoCutHost.dll" />
+</Obfuscator>
+"@
+  Set-Content -Path $ObfXml -Value $ObfConfig -Encoding UTF8
+  & $ObfuscarExe $ObfXml
+  if ($LASTEXITCODE -ne 0) { throw "Obfuscar failed with exit code $LASTEXITCODE" }
+
+  $ObfDll = Join-Path $ObfOutDir 'TdoCutHost.dll'
+  $BinHostDir = Join-Path $RepoRoot 'native\csharp\bin\Release\net11.0-windows\win-x64'
+  $ObjHostDir = Join-Path $RepoRoot 'native\csharp\obj\Release\net11.0-windows\win-x64'
+  Copy-Item -Path $ObfDll -Destination (Join-Path $BinHostDir 'TdoCutHost.dll') -Force
+  Copy-Item -Path $ObfDll -Destination (Join-Path $ObjHostDir 'TdoCutHost.dll') -Force
+  Remove-Item -Path $ObfWorkTemp -Recurse -Force -ErrorAction SilentlyContinue
+}
+
+dotnet publish 'native\csharp\TdoCutHost.csproj' -c Release -r win-x64 --self-contained true --no-build -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:DebugType=none -p:DebugSymbols=false -o $StageDir
+if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed with exit code $LASTEXITCODE" }
+Get-ChildItem -Path $StageDir -Filter '*.xml' -File -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
+Get-ChildItem -Path $StageDir -Filter '*.pdb' -File -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
+
+# 4. Seal Frontend (AES-256-GCM app.pak), Bundled Backend + V8 Bytecode (tdocut-engine.exe), Encrypted -OO Python (.pyz), and C++ DLL
+Write-Host '[4/6] Sealing runtime assets (Single SEA binary + AES-256-GCM app.pak + -OO Python .pyz + stripped C++ DLL)...' -ForegroundColor Yellow
 foreach ($relFile in @('EULA.txt', 'THIRD_PARTY_LICENSES.txt', 'public\favicon.ico', 'native\csharp\app.ico')) {
   Copy-Item -Path (Join-Path $RepoRoot $relFile) -Destination $StageDir -Force
 }
@@ -118,42 +166,49 @@ if ($CppDllCandidates) {
   Copy-Item -Path ($CppDllCandidates | Select-Object -First 1) -Destination (Join-Path $StageDir 'tdocut_core_engine.dll') -Force
 }
 
-# Bundle standalone Node.js runtime + production server.mjs
+# Build sealed runtime\tdocut-engine.exe (V8 code cache + bundled express/better-auth/express-rate-limit/pg + embedded app.pak)
 $RuntimeDir = Join-Path $StageDir 'runtime'
 New-Item -ItemType Directory -Path $RuntimeDir -Force | Out-Null
-$NodeExe = (Get-Command node).Source
-Copy-Item -Path $NodeExe -Destination (Join-Path $RuntimeDir 'node.exe') -Force
 
-$BundleOut = Join-Path $StageDir 'server.mjs'
-npx esbuild server.ts --bundle --platform=node --format=esm --packages=external --outfile="$BundleOut"
+$SeaBuildTemp = Join-Path $env:TEMP 'tdocut-sea-stage'
+if (Test-Path $SeaBuildTemp) { Remove-Item -Path $SeaBuildTemp -Recurse -Force }
+New-Item -ItemType Directory -Path $SeaBuildTemp -Force | Out-Null
+
+$BundleCjs = Join-Path $SeaBuildTemp 'server.cjs'
+npx esbuild server.ts --bundle --minify --platform=node --format=cjs --external:vite --external:@vitejs/* --external:esbuild --external:lightningcss --define:process.env.NODE_ENV='"\"production\""' --outfile="$BundleCjs"
 if ($LASTEXITCODE -ne 0) { throw "esbuild desktop server bundle failed with exit code $LASTEXITCODE" }
 
-$RuntimeDepNames = @('better-auth', 'dotenv', 'express', 'express-rate-limit', 'msedge-tts', 'nodemailer', 'pg')
-$RuntimeDeps = [ordered]@{}
-foreach ($depName in $RuntimeDepNames) {
-  $depVer = $PkgJson.dependencies.$depName
-  if ($depVer) { $RuntimeDeps[$depName] = [string]$depVer }
-}
-$RuntimePkg = @{
-  name = 'tdocut-desktop-server'
-  private = $true
-  version = $AppVersion
-  type = 'module'
-  dependencies = $RuntimeDeps
-} | ConvertTo-Json -Depth 4
-Set-Content -Path (Join-Path $StageDir 'package.json') -Value $RuntimePkg -Encoding UTF8
+$AppPakOut = Join-Path $SeaBuildTemp 'app.pak'
+node (Join-Path $RepoRoot 'scripts\pack-desktop-assets.mjs') (Join-Path $RepoRoot 'dist') $AppPakOut
+if ($LASTEXITCODE -ne 0) { throw "pack-desktop-assets failed with exit code $LASTEXITCODE" }
 
-Push-Location $StageDir
-try {
-  npm install --omit=dev --no-audit --no-fund --prefer-offline
-  if ($LASTEXITCODE -ne 0) { throw "Production runtime npm install failed with exit code $LASTEXITCODE" }
-} finally {
-  Pop-Location
+$SeaExeOut = Join-Path $RuntimeDir 'tdocut-engine.exe'
+$SeaConfigPath = Join-Path $SeaBuildTemp 'sea-config.json'
+$SeaConfigJson = @{
+  main = $BundleCjs
+  output = $SeaExeOut
+  disableExperimentalSEAWarning = $true
+  useCodeCache = $true
+  assets = @{
+    'app.pak' = $AppPakOut
+  }
+} | ConvertTo-Json -Depth 4
+Set-Content -Path $SeaConfigPath -Value $SeaConfigJson -Encoding UTF8
+node --build-sea $SeaConfigPath
+if ($LASTEXITCODE -ne 0) { throw "node --build-sea failed with exit code $LASTEXITCODE" }
+Remove-Item -Path $SeaBuildTemp -Recurse -Force -ErrorAction SilentlyContinue
+
+# Pack Python bridge modules into -OO bytecode + encrypted bridge.dat inside engine_bridge.pyz
+$PythonCmd = Get-Command python -ErrorAction SilentlyContinue
+if ($PythonCmd) {
+  $PyBridgeOut = Join-Path $RuntimeDir 'engine_bridge.pyz'
+  & $PythonCmd.Source (Join-Path $RepoRoot 'scripts\pack-python-bridge.py') (Join-Path $RepoRoot 'python_src') $PyBridgeOut
+  if ($LASTEXITCODE -ne 0) { throw "pack-python-bridge.py failed with exit code $LASTEXITCODE" }
 }
 
 # Bundle FFmpeg & FFprobe executables + standalone Python stdlib runtime
 # In Slim mode (default, CapCut-style), heavy FFmpeg + Python go into release/TDOCUT-Engine-Pack-win-x64.zip
-# so TDOCUT_Setup.exe stays lightweight (~65-75 MB) while auto-fetching tools in background on first launch.
+# so TDOCUT_Setup.exe stays lightweight while auto-fetching tools in background on first launch.
 $EngineStageDir = Join-Path $RepoRoot 'dist-engine-pack'
 if (Test-Path $EngineStageDir) {
   Remove-Item -Path $EngineStageDir -Recurse -Force
@@ -167,7 +222,6 @@ if ($FfmpegCmd) { Copy-Item -Path $FfmpegCmd.Source -Destination (Join-Path $Pac
 $FfprobeCmd = Get-Command ffprobe -ErrorAction SilentlyContinue
 if ($FfprobeCmd) { Copy-Item -Path $FfprobeCmd.Source -Destination (Join-Path $PackBinDir 'ffprobe.exe') -Force }
 
-$PythonCmd = Get-Command python -ErrorAction SilentlyContinue
 if ($PythonCmd) {
   $PyRoot = Split-Path $PythonCmd.Source -Parent
   $PackPyDir = Join-Path $EngineStageDir 'python'
@@ -200,26 +254,10 @@ if ($FullOffline) {
   if (Test-Path (Join-Path $EngineStageDir 'python')) {
     Copy-Item -Path (Join-Path $EngineStageDir 'python') -Destination (Join-Path $StageDir 'python') -Recurse -Force
   }
-} else {
-  # Strip unused .NET localization satellite folders (keep English fallback & Vietnamese if present)
-  foreach ($unusedCulture in @('cs','de','es','fr','it','ja','ko','pl','pt-BR','ru','tr','zh-Hans','zh-Hant')) {
-    $cultureDir = Join-Path $StageDir $unusedCulture
-    if (Test-Path $cultureDir) { Remove-Item -Path $cultureDir -Recurse -Force }
-  }
 }
 if (Test-Path $EngineStageDir) {
   Remove-Item -Path $EngineStageDir -Recurse -Force
 }
-
-$LauncherBat = @'
-@echo off
-setlocal
-set "TDOCUT_APP_DIR=%~dp0"
-set "TDOCUT_DESKTOP_MODE=1"
-"%TDOCUT_APP_DIR%TdoCutHost.exe" --desktop-paths >nul 2>nul
-"%TDOCUT_APP_DIR%TdoCutHost.exe" --launch %*
-'@
-Set-Content -Path (Join-Path $StageDir 'TDOCUT.cmd') -Value $LauncherBat -Encoding ASCII
 
 # 5. Locate Inno Setup 6 (ISCC.exe)
 New-Item -ItemType Directory -Path $ReleaseDir -Force | Out-Null

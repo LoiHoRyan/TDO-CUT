@@ -8,6 +8,7 @@ import fsSync, { createReadStream, createWriteStream } from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
+import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 
 function resolveDesktopStoragePaths() {
@@ -203,6 +204,11 @@ function resolveMediaBinary(binName: 'ffmpeg' | 'ffprobe'): string {
   const envVal = (process.env[envKey] || '').trim();
   if (envVal && fsSync.existsSync(envVal)) return envVal;
   const ext = process.platform === 'win32' ? '.exe' : '';
+  const engineDir = (process.env.TDOCUT_ENGINE_DIR || '').trim();
+  if (engineDir) {
+    const engineBin = path.join(engineDir, 'bin', `${binName}${ext}`);
+    if (fsSync.existsSync(engineBin)) return engineBin;
+  }
   const bundled = path.join(process.cwd(), 'bin', `${binName}${ext}`);
   if (fsSync.existsSync(bundled)) return bundled;
   return binName;
@@ -677,6 +683,91 @@ function startListening(
   });
 }
 
+interface PackedAssetEntry {
+  mime: string;
+  body: Buffer;
+  etag: string;
+}
+
+const PACKED_ASSET_MIME_MAP: Record<string, string> = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.mjs': 'application/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.ico': 'image/x-icon',
+  '.woff': 'font/woff',
+  '.woff2': 'font/woff2',
+  '.ttf': 'font/ttf',
+  '.wasm': 'application/wasm',
+  '.txt': 'text/plain; charset=utf-8',
+};
+
+function derivePakAesKey(): Buffer {
+  const p1 = Buffer.from([0x54, 0x44, 0x4f, 0x43, 0x55, 0x54, 0x5f, 0x32]);
+  const p2 = Buffer.from([0x30, 0x32, 0x36, 0x5f, 0x41, 0x45, 0x53, 0x5f]);
+  const p3 = Buffer.from([0x47, 0x43, 0x4d, 0x5f, 0x50, 0x41, 0x4b, 0x5f]);
+  const p4 = Buffer.from([0x56, 0x32, 0x5f, 0x4b, 0x45, 0x59, 0x21, 0x23]);
+  return crypto.createHash('sha256').update(Buffer.concat([p1, p3, p2, p4])).digest();
+}
+
+function loadPackedSeaAssets(): Map<string, PackedAssetEntry> | null {
+  try {
+    const getBuiltin = (process as unknown as { getBuiltinModule?: (id: string) => any }).getBuiltinModule;
+    const sea = getBuiltin ? getBuiltin('node:sea') : null;
+    if (!sea || typeof sea.isSea !== 'function' || !sea.isSea()) return null;
+    const rawView = sea.getAsset('app.pak');
+    if (!rawView) return null;
+    const rawBuf = Buffer.from(rawView);
+    const magic = rawBuf.length >= 8 ? rawBuf.subarray(0, 8).toString('ascii') : '';
+    let compressed: Buffer;
+    if (magic === 'TDPK2\0\0\0') {
+      if (rawBuf.length < 38) return null;
+      const iv = rawBuf.subarray(8, 20);
+      const authTag = rawBuf.subarray(20, 36);
+      const ciphertext = rawBuf.subarray(36);
+      const decipher = crypto.createDecipheriv('aes-256-gcm', derivePakAesKey(), iv);
+      decipher.setAuthTag(authTag);
+      compressed = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
+    } else if (magic === 'TDPK1\0\0\0') {
+      const payload = Buffer.from(rawBuf.subarray(8));
+      const key = Buffer.from('TDOCUT_PAK_V1_SEALED');
+      for (let i = 0; i < payload.length; i++) {
+        payload[i] ^= key[i % key.length];
+      }
+      compressed = payload;
+    } else {
+      return null;
+    }
+    const raw = zlib.inflateSync(compressed);
+    let offset = 0;
+    const count = raw.readUInt32LE(offset);
+    offset += 4;
+    const map = new Map<string, PackedAssetEntry>();
+    for (let i = 0; i < count; i++) {
+      const nameLen = raw.readUInt16LE(offset);
+      const dataLen = raw.readUInt32LE(offset + 2);
+      offset += 6;
+      const rel = raw.subarray(offset, offset + nameLen).toString('utf8');
+      offset += nameLen;
+      const body = Buffer.from(raw.subarray(offset, offset + dataLen));
+      offset += dataLen;
+      const ext = path.extname(rel).toLowerCase();
+      const mime = PACKED_ASSET_MIME_MAP[ext] || 'application/octet-stream';
+      const etag = `"${crypto.createHash('sha1').update(body).digest('hex').slice(0, 16)}"`;
+      map.set(rel, { mime, body, etag });
+    }
+    return map;
+  } catch {
+    return null;
+  }
+}
+
 async function startServer() {
   const app = express();
   const PORT = Number(process.env.PORT) || 3000;
@@ -690,6 +781,24 @@ async function startServer() {
     res.setHeader('Permissions-Policy', 'camera=(), microphone=(self), geolocation=()');
     next();
   });
+
+  // When launched by TDOCUT Desktop host, require per-session cryptographic token injected by WebView2
+  const desktopSessionKey = (process.env.TDOCUT_DESKTOP_SESSION_KEY || '').trim();
+  if (desktopSessionKey) {
+    const expectedKeyBuf = Buffer.from(desktopSessionKey, 'utf8');
+    app.use((req: express.Request, res: express.Response, next: express.NextFunction) => {
+      const provided = (req.get('x-tdocut-session') || '').trim();
+      const providedBuf = Buffer.from(provided, 'utf8');
+      if (
+        providedBuf.length !== expectedKeyBuf.length ||
+        !crypto.timingSafeEqual(providedBuf, expectedKeyBuf)
+      ) {
+        res.status(403).type('text/plain').send('Forbidden');
+        return;
+      }
+      next();
+    });
+  }
 
   const apiLimiter = rateLimit({
     windowMs: 60_000,
@@ -3646,13 +3755,44 @@ async function allocateUniqueDesktopPath(dir: string, fileName: string): Promise
     });
     app.use(vite.middlewares);
   } else {
-    const cwdDist = path.join(process.cwd(), 'dist');
-    const localDist = path.resolve(path.dirname(fileURLToPath(import.meta.url)), 'dist');
-    const distPath = fsSync.existsSync(cwdDist) ? cwdDist : localDist;
-    app.use(express.static(distPath));
-    app.get('*', spaLimiter, (_req, res) => {
-      res.sendFile(path.join(distPath, 'index.html'));
-    });
+    const packedAssets = loadPackedSeaAssets();
+    if (packedAssets) {
+      app.get('*', spaLimiter, (req: express.Request, res: express.Response) => {
+        const cleanPath = decodeURIComponent(req.path || '/');
+        const asset =
+          packedAssets.get(cleanPath) ||
+          (cleanPath === '/' ? packedAssets.get('/index.html') : undefined) ||
+          (!path.extname(cleanPath) ? packedAssets.get('/index.html') : undefined);
+        if (!asset) {
+          res.status(404).end();
+          return;
+        }
+        res.setHeader('Content-Type', asset.mime);
+        res.setHeader('ETag', asset.etag);
+        if (cleanPath.startsWith('/assets/')) {
+          res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+        } else {
+          res.setHeader('Cache-Control', 'no-cache');
+        }
+        if (req.headers['if-none-match'] === asset.etag) {
+          res.status(304).end();
+          return;
+        }
+        res.status(200).send(asset.body);
+      });
+    } else {
+      const cwdDist = path.join(process.cwd(), 'dist');
+      const moduleDir =
+        typeof import.meta?.url === 'string' && import.meta.url
+          ? path.dirname(fileURLToPath(import.meta.url))
+          : process.cwd();
+      const localDist = path.resolve(moduleDir, 'dist');
+      const distPath = fsSync.existsSync(cwdDist) ? cwdDist : localDist;
+      app.use(express.static(distPath));
+      app.get('*', spaLimiter, (_req, res) => {
+        res.sendFile(path.join(distPath, 'index.html'));
+      });
+    }
   }
 
   const closeOpenExportStreams = async () => {

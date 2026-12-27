@@ -54,8 +54,8 @@ endif()
 
 if (WIN32 AND MINGW)
   set_target_properties(tdocut_core_engine PROPERTIES PREFIX "" IMPORT_PREFIX "")
-  target_link_options(tdocut_core_engine PRIVATE -static -static-libgcc -static-libstdc++)
-  target_link_options(tdocut_cpp_selftest PRIVATE -static -static-libgcc -static-libstdc++)
+  target_link_options(tdocut_core_engine PRIVATE -static -static-libgcc -static-libstdc++ $<$<CONFIG:Release>:-s>)
+  target_link_options(tdocut_cpp_selftest PRIVATE -static -static-libgcc -static-libstdc++ $<$<CONFIG:Release>:-s>)
 endif()
 
 enable_testing()

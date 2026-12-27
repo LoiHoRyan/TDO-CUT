@@ -140,6 +140,11 @@ export async function resolvePythonRunner(forceRefresh = false): Promise<{ bin: 
   if (process.env.TDOCUT_PYTHON_BIN) {
     candidates.push({ bin: process.env.TDOCUT_PYTHON_BIN, prefixArgs: [] });
   }
+  const engineDir = (process.env.TDOCUT_ENGINE_DIR || '').trim();
+  if (engineDir) {
+    const enginePy = path.join(engineDir, 'python', 'python.exe');
+    if (existsSync(enginePy)) candidates.push({ bin: enginePy, prefixArgs: [] });
+  }
   const bundledWinPy = path.join(root, 'python', 'python.exe');
   if (existsSync(bundledWinPy)) candidates.push({ bin: bundledWinPy, prefixArgs: [] });
   const venvWin = path.join(root, '.venv', 'Scripts', 'python.exe');
@@ -209,9 +214,18 @@ export async function runPythonStudioBridge<T = any>(
   if (!runner) {
     throw new Error('Python 3 runtime not found on this machine.');
   }
-  const scriptPath = path.join(process.cwd(), 'python_src', 'studio_cli_bridge.py');
+  const pyzCandidates = [
+    path.join(process.cwd(), 'runtime', 'engine_bridge.pyz'),
+    path.join(process.cwd(), 'engine_bridge.pyz'),
+    path.join(path.dirname(process.execPath), 'engine_bridge.pyz'),
+    ...(process.env.TDOCUT_ENGINE_DIR
+      ? [path.join(process.env.TDOCUT_ENGINE_DIR, 'engine_bridge.pyz')]
+      : []),
+  ];
+  const pyzPath = pyzCandidates.find((p) => existsSync(p));
+  const scriptPath = pyzPath || path.join(process.cwd(), 'python_src', 'studio_cli_bridge.py');
   if (!existsSync(scriptPath)) {
-    throw new Error('Missing python_src/studio_cli_bridge.py');
+    throw new Error('Missing Python studio bridge runtime');
   }
 
   const resolveMediaBinArg = (binName: 'ffmpeg' | 'ffprobe'): string | null => {
@@ -220,6 +234,11 @@ export async function runPythonStudioBridge<T = any>(
     )?.trim();
     if (envVal && existsSync(envVal)) return envVal;
     const exeName = process.platform === 'win32' ? `${binName}.exe` : binName;
+    const engineDir = (process.env.TDOCUT_ENGINE_DIR || '').trim();
+    if (engineDir) {
+      const engBin = path.join(engineDir, 'bin', exeName);
+      if (existsSync(engBin)) return engBin;
+    }
     const localBin = path.join(process.cwd(), 'bin', exeName);
     return existsSync(localBin) ? localBin : null;
   };

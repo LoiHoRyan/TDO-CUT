@@ -67,6 +67,23 @@ Name: "{localappdata}\TDOCUT\UserData\engine"
 [UninstallDelete]
 Type: filesandordirs; Name: "{localappdata}\TDOCUT\UserData\engine"
 
+[InstallDelete]
+; Clean up legacy unpacked source folders & loose DLLs from older builds on upgrade
+Type: filesandordirs; Name: "{app}\dist"
+Type: filesandordirs; Name: "{app}\node_modules"
+Type: filesandordirs; Name: "{app}\python_src"
+Type: filesandordirs; Name: "{app}\runtimes"
+Type: files; Name: "{app}\server.mjs"
+Type: files; Name: "{app}\package.json"
+Type: files; Name: "{app}\package-lock.json"
+Type: files; Name: "{app}\TDOCUT.cmd"
+Type: files; Name: "{app}\runtime\node.exe"
+Type: files; Name: "{app}\*.xml"
+Type: files; Name: "{app}\*.pdb"
+Type: files; Name: "{app}\*.deps.json"
+Type: files; Name: "{app}\*.runtimeconfig.json"
+Type: files; Name: "{app}\TdoCutHost.dll"
+
 [Files]
 Source: "..\..\dist-desktop\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "..\..\EULA.txt"; DestDir: "{app}"; Flags: ignoreversion

@@ -82,6 +82,8 @@ Type: files; Name: "{app}\*.xml"
 Type: files; Name: "{app}\*.pdb"
 Type: files; Name: "{app}\*.deps.json"
 Type: files; Name: "{app}\*.runtimeconfig.json"
+Type: files; Name: "{app}\*.dll"
+Type: files; Name: "{app}\createdump.exe"
 Type: files; Name: "{app}\TdoCutHost.dll"
 
 [Files]

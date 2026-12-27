@@ -89,10 +89,11 @@ internal static class DesktopShellApplication
     {
         try
         {
-            var iconPath = Path.Combine(AppContext.BaseDirectory, "favicon.ico");
+            var appDir = DesktopPersistenceBridge.ResolveHostAppDirectory();
+            var iconPath = Path.Combine(appDir, "favicon.ico");
             if (!File.Exists(iconPath))
             {
-                iconPath = Path.Combine(AppContext.BaseDirectory, "app.ico");
+                iconPath = Path.Combine(appDir, "app.ico");
             }
             if (File.Exists(iconPath))
             {

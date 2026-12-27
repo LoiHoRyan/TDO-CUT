@@ -146,7 +146,7 @@ if (Test-Path $ObfuscarExe) {
   Remove-Item -Path $ObfWorkTemp -Recurse -Force -ErrorAction SilentlyContinue
 }
 
-dotnet publish 'native\csharp\TdoCutHost.csproj' -c Release -r win-x64 --self-contained true --no-build -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:DebugType=none -p:DebugSymbols=false -o $StageDir
+dotnet publish 'native\csharp\TdoCutHost.csproj' -c Release -r win-x64 --self-contained true --no-build -p:PublishSingleFile=true -p:IncludeAllContentForSelfExtract=true -p:DebugType=none -p:DebugSymbols=false -o $StageDir
 if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed with exit code $LASTEXITCODE" }
 Get-ChildItem -Path $StageDir -Filter '*.xml' -File -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
 Get-ChildItem -Path $StageDir -Filter '*.pdb' -File -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue

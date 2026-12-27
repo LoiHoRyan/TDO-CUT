@@ -342,6 +342,24 @@ public static class DesktopPersistenceBridge
         return (true, $"Registered tdocut:// handler for {resolvedExe}");
     }
 
+    public static string ResolveHostAppDirectory()
+    {
+        var procPath = Environment.ProcessPath;
+        if (!string.IsNullOrWhiteSpace(procPath))
+        {
+            var procName = Path.GetFileNameWithoutExtension(procPath);
+            if (!string.Equals(procName, "dotnet", StringComparison.OrdinalIgnoreCase))
+            {
+                var procDir = Path.GetDirectoryName(procPath);
+                if (!string.IsNullOrWhiteSpace(procDir))
+                {
+                    return procDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                }
+            }
+        }
+        return AppContext.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+    }
+
     public static DesktopServerStartupResult EnsureDesktopBackendRunning(
         string? preferredUrl = null,
         DesktopStoragePaths? customPaths = null)
@@ -354,7 +372,7 @@ public static class DesktopPersistenceBridge
         Environment.SetEnvironmentVariable("TDOCUT_PROJECTS_DIR", paths.ProjectsDir);
         Environment.SetEnvironmentVariable("TDOCUT_EXPORTS_DIR", paths.ExportsDir);
 
-        var appDir = AppContext.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        var appDir = ResolveHostAppDirectory();
         var bundledBinDir = Path.Combine(appDir, "bin");
         var bundledRuntimeDir = Path.Combine(appDir, "runtime");
         var bundledPythonDir = Path.Combine(appDir, "python");
@@ -498,8 +516,7 @@ public static class DesktopPersistenceBridge
                 try
                 {
                     using var oldProc = Process.GetProcessById(oldPid);
-                    var baseDir = AppContext.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
-                        + Path.DirectorySeparatorChar;
+                    var baseDir = ResolveHostAppDirectory() + Path.DirectorySeparatorChar;
                     var exePath = oldProc.MainModule?.FileName ?? string.Empty;
                     var isBundledNode = !string.IsNullOrWhiteSpace(exePath) &&
                         exePath.StartsWith(baseDir, StringComparison.OrdinalIgnoreCase);
@@ -725,7 +742,7 @@ public static class DesktopPersistenceBridge
 
     private static bool HasExecutableInPaths(string exeName, DesktopStoragePaths paths)
     {
-        var appDir = AppContext.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        var appDir = ResolveHostAppDirectory();
         var (_, engineBinDir, enginePythonDir) = ResolveEngineDirectories(paths);
         string[] probeDirs =
         {

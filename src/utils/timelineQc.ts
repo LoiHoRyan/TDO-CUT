@@ -140,7 +140,7 @@ export function runTimelineQualityControl(
           severity: 'warning',
           timeSec: Number(prevEnd.toFixed(2)),
           clipId: cur.id,
-          messageVi: `Khoảng hở đen ${cleanGap}s giữa "${prev.name}" và "${cur.name}" tại ${formatQcTime(prevEnd)}.`,
+          messageVi: `Khoảng trống khung hình đen ${cleanGap}s giữa "${prev.name}" và "${cur.name}" tại ${formatQcTime(prevEnd)}.`,
           messageEn: `Black gap of ${cleanGap}s between "${prev.name}" and "${cur.name}" at ${formatQcTime(prevEnd)}.`,
           canAutoFix: true,
         });

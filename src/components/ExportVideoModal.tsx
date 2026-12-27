@@ -6729,7 +6729,7 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
                     <span className="font-semibold">
                       {isEn
                         ? '✓ Timeline QC Passed — No black gaps, audio clipping, or safe-zone overflow.'
-                        : '✓ Đạt chuẩn QC Timeline — Không có khoảng hở đen, méo tiếng hay chữ tràn vùng an toàn.'}
+                        : '✓ Đạt chuẩn QC Timeline — Không có khung hình đen, méo tiếng hay chữ tràn vùng an toàn.'}
                     </span>
                   </div>
                 );
@@ -7301,7 +7301,7 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
                     <span className="font-semibold">
                       {isEn
                         ? '✓ Timeline QC Passed — No black gaps, audio clipping, or safe-zone overflow.'
-                        : '✓ Đạt chuẩn QC Timeline — Không có khoảng hở đen, méo tiếng hay chữ tràn vùng an toàn.'}
+                        : '✓ Đạt chuẩn QC Timeline — Không có khung hình đen, méo tiếng hay chữ tràn vùng an toàn.'}
                     </span>
                   </div>
                 );

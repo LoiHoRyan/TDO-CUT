@@ -17763,7 +17763,7 @@ export default function App() {
                       </span>
                     </div>
                     <div className="grid grid-cols-3 gap-2">
-                      <span className={themeMode === 'light' ? 'text-[#64748B]' : 'text-[#71717A]'}>Tỷ lệ khung hình:</span>
+                      <span className={themeMode === 'light' ? 'text-[#64748B]' : 'text-[#71717A]'}>Tỉ lệ khung hình:</span>
                       <span className={`col-span-2 font-mono ${themeMode === 'light' ? 'text-[#0F172A]' : 'text-white'}`}>
                         {aspectRatio === 'original' ? 'Tỉ lệ gốc' : aspectRatio} · 30.00 FPS
                       </span>
@@ -17818,7 +17818,7 @@ export default function App() {
                               timelineQcReport.passed ? 'text-emerald-400' : 'text-amber-300'
                             }`}>
                               {timelineQcReport.passed
-                                ? '✓ QC Timeline: Chuẩn (Không hở đen / tràn chữ / vỡ tiếng)'
+                                ? '✓ QC Timeline: Đạt chuẩn (Không khung hình đen / tràn chữ / vỡ tiếng)'
                                 : `QC Timeline: ${timelineQcReport.findings.length} mục cần lưu ý`}
                             </span>
                             {timelineQcReport.autoFixableCount > 0 && (

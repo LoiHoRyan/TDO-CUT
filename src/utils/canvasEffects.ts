@@ -2020,8 +2020,11 @@ export function applyBeautyRetouchToOffscreenCanvas(
   height: number,
   clip: TimelineClip
 ): HTMLCanvasElement | null {
-  const { smoothSkin, brighten, whiteTeeth, faceSlim, bodySlim } = resolveNormalizedRetouchParams(clip);
-  if (smoothSkin <= 0 && brighten <= 0 && whiteTeeth <= 0 && faceSlim <= 0 && bodySlim <= 0) {
+  const { smoothSkin, brighten, whiteTeeth, faceSlim, bodySlim } =
+    resolveNormalizedRetouchParams(clip);
+  const protectSkinTone = Boolean(clip.protectSkinTone);
+  const effSmooth = protectSkinTone ? Math.max(smoothSkin, 22) : smoothSkin;
+  if (effSmooth <= 0 && brighten <= 0 && whiteTeeth <= 0 && faceSlim <= 0 && bodySlim <= 0 && !protectSkinTone) {
     return null;
   }
   if (typeof document === 'undefined' || width < 4 || height < 4) return null;
@@ -2060,8 +2063,8 @@ export function applyBeautyRetouchToOffscreenCanvas(
     }
     mCtx.restore();
 
-    if (smoothSkin > 0) {
-      const blurPx = (1.5 + (smoothSkin / 100) * 5.0).toFixed(1);
+    if (effSmooth > 0) {
+      const blurPx = (1.5 + (effSmooth / 100) * 5.0).toFixed(1);
       bCtx.clearRect(0, 0, cw, ch);
       bCtx.save();
       bCtx.filter = `blur(${blurPx}px) brightness(${100 + Math.round(brighten * 0.08)}%)`;
@@ -2069,15 +2072,15 @@ export function applyBeautyRetouchToOffscreenCanvas(
       bCtx.restore();
 
       mCtx.save();
-      mCtx.globalAlpha = Math.min(0.58, (smoothSkin / 100) * 0.52);
+      mCtx.globalAlpha = Math.min(0.58, (effSmooth / 100) * 0.52);
       mCtx.drawImage(beautyBlurCanvas, 0, 0, cw, ch);
       mCtx.globalCompositeOperation = 'soft-light';
-      mCtx.globalAlpha = Math.min(0.24, (smoothSkin / 100) * 0.2);
+      mCtx.globalAlpha = Math.min(0.24, (effSmooth / 100) * 0.2);
       mCtx.drawImage(beautyBlurCanvas, 0, 0, cw, ch);
       mCtx.restore();
     }
 
-    if (whiteTeeth > 0 || brighten > 0) {
+    if (whiteTeeth > 0 || brighten > 0 || protectSkinTone) {
       const imgData = mCtx.getImageData(0, 0, cw, ch);
       const px = imgData.data;
       const whiteStrength = whiteTeeth / 100;
@@ -2087,6 +2090,11 @@ export function applyBeautyRetouchToOffscreenCanvas(
         let r = px[i] * brightGain;
         let g = px[i + 1] * brightGain;
         let b = px[i + 2] * brightGain;
+        if (protectSkinTone && r > g && g > b * 0.85) {
+          r += (245 - r) * 0.04;
+          g += (220 - g) * 0.025;
+          b *= 0.96;
+        }
         if (whiteStrength > 0.02) {
           const luma = 0.299 * r + 0.587 * g + 0.114 * b;
           if (luma > 165) {

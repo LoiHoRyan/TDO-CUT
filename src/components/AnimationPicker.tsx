@@ -112,7 +112,7 @@ const AnimationDemo: React.FC<{ clip: TimelineClip; isText: boolean; slot: Picke
         duration: DEMO_SEC,
         subtitleText: words,
         fontSize: DEMO_FONT_SIZE,
-        textCurveDeg: 0,
+        textCurveDeg: latestClip.textCurveDeg || 0,
       };
       const { width: w, height: h } = canvas;
       const elapsedSec = ((now - startedAt) / 1000) % DEMO_SEC;

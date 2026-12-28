@@ -2355,9 +2355,6 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
   const [exportCaptionChecked, setExportCaptionChecked] = useState(false);
   const [captionFormat, setCaptionFormat] = useState<'srt' | 'vtt' | 'txt'>('srt');
 
-  const [copyrightCheck, setCopyrightCheck] = useState(true);
-  const [copyrightPassed, setCopyrightPassed] = useState(true);
-
   const [batchVariantCount, setBatchVariantCount] = useState<number>(1);
   const [crfValue, setCrfValue] = useState<number>(antiDetect.crf ?? 18);
   const [fastCopyMode, setFastCopyMode] = useState<boolean>(false);
@@ -2795,34 +2792,6 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
     }, 'image/png');
   };
 
-  const waitForPlayerVideoFrameAtTime = async (targetTimelineSec: number): Promise<void> => {
-    onScrubPlayheadForExport(targetTimelineSec);
-    await new Promise<void>((r) => requestAnimationFrame(() => r()));
-    const playerVid = document.querySelector<HTMLVideoElement>('video[data-player-video="true"]');
-    if (playerVid && playerVid.getAttribute('src')) {
-      if (playerVid.seeking || playerVid.readyState < 2) {
-        await new Promise<void>((resolve) => {
-          let settled = false;
-          const finish = () => {
-            if (settled) return;
-            settled = true;
-            playerVid.removeEventListener('seeked', finish);
-            playerVid.removeEventListener('canplay', finish);
-            playerVid.removeEventListener('loadeddata', finish);
-            resolve();
-          };
-          playerVid.addEventListener('seeked', finish, { once: true });
-          playerVid.addEventListener('canplay', finish, { once: true });
-          playerVid.addEventListener('loadeddata', finish, { once: true });
-          window.setTimeout(finish, 260);
-        });
-      }
-      await new Promise<void>((r) => requestAnimationFrame(() => r()));
-    } else {
-      await new Promise<void>((r) => requestAnimationFrame(() => r()));
-    }
-  };
-
   const pickSaveFileDestination = async (): Promise<'picked' | 'cancelled' | 'unavailable'> => {
     if (!isNativeWpfHost && !supportsFileSystemSavePicker) return 'unavailable';
     const ext = !exportVideoChecked && exportAudioChecked
@@ -3064,6 +3033,14 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
   const handleStartRealVideoExport = async () => {
     const canvas = canvasRef.current;
     if (!canvas || isRendering) return;
+    if (!exportVideoChecked && !exportAudioChecked && !exportCaptionChecked) {
+      setCancelNotice(
+        isEn
+          ? 'Please select at least one export target (Video, Audio, or Captions).'
+          : 'Vui lòng chọn ít nhất một mục để xuất (Video, Âm thanh rời hoặc Phụ đề).'
+      );
+      return;
+    }
 
     abortExportRef.current = false;
     setCancelNotice(null);
@@ -3158,9 +3135,17 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
       }
     }
 
-    if (!exportVideoChecked && !isMobile) {
+    if (!exportVideoChecked) {
       if (audioExportFailedMsg) {
         setCancelNotice(audioExportFailedMsg);
+        return;
+      }
+      if (!exportedAudioFileName && !exportCaptionChecked) {
+        setCancelNotice(
+          isEn
+            ? 'Nothing was exported. Select Video, Audio, or Captions.'
+            : 'Chưa có tệp nào được xuất. Hãy bật Video, Âm thanh hoặc Phụ đề.'
+        );
         return;
       }
       setProgress(100);
@@ -4686,38 +4671,15 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
             expCtx.drawImage(canvasRef.current, 0, 0, w, h);
           }
 
-          // Motion Tracking Yellow Target Box (Preview parity with VideoPreviewCanvas)
-          const motionTrackLayout = computeMotionTrackingTargetLayout(
-            activeClip,
-            w,
-            h,
-            dpiScale
-          );
-          if (motionTrackLayout) {
-            expCtx.save();
-            expCtx.strokeStyle = '#FACC15';
-            expCtx.lineWidth = motionTrackLayout.lineWidth;
-            expCtx.strokeRect(
-              motionTrackLayout.centerX - motionTrackLayout.boxHalf,
-              motionTrackLayout.centerY - motionTrackLayout.boxHalf,
-              motionTrackLayout.boxHalf * 2,
-              motionTrackLayout.boxHalf * 2
-            );
-            expCtx.beginPath();
-            expCtx.arc(
-              motionTrackLayout.centerX,
-              motionTrackLayout.centerY,
-              motionTrackLayout.dotRadius,
-              0,
-              Math.PI * 2
-            );
-            expCtx.fillStyle = '#FACC15';
-            expCtx.fill();
-            expCtx.restore();
-          }
+          // Motion Tracking overlay is an interactive Preview-only guide and must NOT be burned into exported video
         }
 
         // Composite all active Track 3+ PIP media overlays (ascending track order)
+        const track3AdjustForPip = findActiveAdjustmentLayerClip(
+          activeVariantClipsForDraw,
+          timelineSec,
+          trackHidden
+        );
         for (const curPip of activePipClips) {
           if (timelineSec < curPip.startTime || timelineSec > curPip.startTime + curPip.duration) {
             continue;
@@ -4748,6 +4710,10 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
             0,
             Math.min(1, ((ovInterp.opacity ?? curPip.opacity ?? 100) / 100) * ovAnim.alphaMult)
           );
+          const rawPipBlend = curPip.blendMode || 'normal';
+          expCtx.globalCompositeOperation = (
+            rawPipBlend === 'normal' ? 'source-over' : rawPipBlend
+          ) as GlobalCompositeOperation;
           const activeVideoClipForMotion = resolveExportActiveClipAtTime(
             activeVariantV1ForDraw,
             timelineSec
@@ -4765,8 +4731,17 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
           if (ovRot !== 0) {
             expCtx.rotate((ovRot * Math.PI) / 180);
           }
-          const ovAnimScaleX = ovAnim.scaleMult * ovAnim.scaleXMult;
-          const ovAnimScaleY = ovAnim.scaleMult * ovAnim.scaleYMult;
+          const pipStabScale = computeStabilizeCropScale(curPip.stabilizeLevel);
+          const pipNonUniformX =
+            curPip.uniformScale === false && (curPip.scale ?? 100) > 0
+              ? (curPip.scaleX ?? (curPip.scale ?? 100)) / (curPip.scale ?? 100)
+              : 1;
+          const pipNonUniformY =
+            curPip.uniformScale === false && (curPip.scale ?? 100) > 0
+              ? (curPip.scaleY ?? (curPip.scale ?? 100)) / (curPip.scale ?? 100)
+              : 1;
+          const ovAnimScaleX = ovAnim.scaleMult * ovAnim.scaleXMult * pipNonUniformX * pipStabScale;
+          const ovAnimScaleY = ovAnim.scaleMult * ovAnim.scaleYMult * pipNonUniformY * pipStabScale;
           if (ovAnimScaleX !== 1 || ovAnimScaleY !== 1) {
             expCtx.scale(ovAnimScaleX, ovAnimScaleY);
           }
@@ -4790,7 +4765,7 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
             expCtx.clip();
           }
 
-          const ovFilter = buildClipCanvasFilterString(curPip, globalAdjustments);
+          const ovFilter = buildClipCanvasFilterString(curPip, globalAdjustments, track3AdjustForPip);
           if (ovFilter) expCtx.filter = ovFilter;
           const pipFlipX =
             (curPip.flipH ? -1 : 1) * ((curPip.maskType || 'none') === 'mirror' ? -1 : 1);
@@ -4822,10 +4797,23 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
                 'pip'
               ) || pSrc
             : pSrc;
+          const gradedPipSrc = applySelectiveColorGradingToOffscreenCanvas(
+            chromaPipSrc,
+            ovW,
+            ovH,
+            curPip,
+            track3AdjustForPip
+          ) || chromaPipSrc;
+          const retouchedPipSrc = applyBeautyRetouchToOffscreenCanvas(
+            gradedPipSrc,
+            ovW,
+            ovH,
+            curPip
+          ) || gradedPipSrc;
           const featheredPipSrc =
             (curPip.maskFeather ?? 0) > 0
               ? applyFeatheredMaskToOffscreenCanvas(
-                  chromaPipSrc,
+                  retouchedPipSrc,
                   ovW,
                   ovH,
                   curPip,
@@ -4833,8 +4821,13 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
                   { flipH: pipFlipX < 0, flipV: pipFlipY < 0 }
                 )
               : null;
-          const finalPipSrc = featheredPipSrc || chromaPipSrc;
+          const finalPipSrc = featheredPipSrc || retouchedPipSrc;
           expCtx.drawImage(finalPipSrc, -ovW / 2, -ovH / 2, ovW, ovH);
+          expCtx.save();
+          expCtx.translate(-ovW / 2, -ovH / 2);
+          renderColorAndVignetteOverlays(expCtx, curPip, globalAdjustments, track3AdjustForPip, ovW, ovH);
+          drawFilmGrainOverlay(expCtx, ovW, ovH, curPip.filmGrain || 0, curPip.halation || 0, timelineSec);
+          expCtx.restore();
           expCtx.restore();
 
           if ((curPip.borderWidth ?? 0) > 0) {
@@ -7102,7 +7095,7 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
             ) : (
               <button
                 type="button"
-                disabled={isRendering || clips.length === 0}
+                disabled={isRendering || clips.length === 0 || (!exportVideoChecked && !exportAudioChecked && !exportCaptionChecked)}
                 onClick={handleStartRealVideoExport}
                 aria-label={isEn ? 'Start exporting video' : 'Bắt đầu xuất video ngay'}
                 title={isEn ? 'Export Video Now' : 'Xuất video ngay'}
@@ -7794,6 +7787,40 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
                       </span>
                     </div>
                   </div>
+
+                  {/* Stream Copy & FFmpeg CLI Script */}
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                    <label className="flex items-center gap-2 text-[11px] text-[#D4D4D8] cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={fastCopyMode}
+                        onChange={(e) => setFastCopyMode(e.target.checked)}
+                        className="accent-[#00CAE0]"
+                      />
+                      <span>
+                        {isEn ? 'Fast Stream Copy when eligible (no re-encode)' : 'Sao chép luồng gốc (Fast Stream Copy) nếu đủ điều kiện'}
+                      </span>
+                    </label>
+                    <div className="flex items-center gap-1.5">
+                      <select
+                        aria-label={isEn ? 'Script OS' : 'Hệ điều hành script'}
+                        value={scriptOs}
+                        onChange={(e) => setScriptOs(e.target.value as 'bat' | 'sh')}
+                        className="px-1.5 py-0.5 bg-[#141418] border border-[#32323C] rounded text-[10px] text-[#D4D4D8]"
+                      >
+                        <option value="bat">.BAT (Win)</option>
+                        <option value="sh">.SH (Mac/Linux)</option>
+                      </select>
+                      <button
+                        type="button"
+                        disabled={clips.length === 0}
+                        onClick={handleDownloadFfmpegScript}
+                        className="px-2 py-0.5 rounded border border-[#32323C] bg-[#1E1E26] hover:border-[#00CAE0] text-[10px] font-semibold text-[#00CAE0] disabled:opacity-40 cursor-pointer"
+                      >
+                        {isEn ? 'Download FFmpeg Script' : 'Tải script FFmpeg'}
+                      </button>
+                    </div>
+                  </div>
                 </div>
               )}
             </div>
@@ -8113,7 +8140,7 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
             )}
             <button
               type="button"
-              disabled={isRendering || clips.length === 0}
+              disabled={isRendering || clips.length === 0 || (!exportVideoChecked && !exportAudioChecked && !exportCaptionChecked)}
               onClick={handleStartRealVideoExport}
               aria-label={isRendering ? (isEn ? 'Exporting video in progress' : 'Đang xuất video') : (isEn ? 'Start exporting video' : 'Bắt đầu xuất video')}
               title={isEn ? 'Export Video (Enter)' : 'Xuất Video (Enter)'}

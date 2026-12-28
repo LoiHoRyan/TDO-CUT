@@ -990,6 +990,35 @@ async function startServer() {
   app.use('/api/local', guardLocalRoute());
   app.use('/api/export-video', guardLocalRoute({ allowRemoteEnv: true }));
 
+  const writeAuthSessionAtomic = async (token: string) => {
+    await fs.mkdir(desktopPaths.userDataDir, { recursive: true }).catch(() => {});
+    const targetPath = path.join(desktopPaths.userDataDir, 'auth-session.json');
+    const tempPath = `${targetPath}.${process.pid}.${Date.now()}.tmp`;
+    await fs.writeFile(
+      tempPath,
+      JSON.stringify({ token, receivedAtUtc: new Date().toISOString() }, null, 2),
+      'utf8'
+    );
+    await fs.rename(tempPath, targetPath);
+  };
+
+  const readAuthSessionFromDisk = async () => {
+    if (!desktopPaths.isDesktopPersistent) return;
+    try {
+      const raw = await fs.readFile(
+        path.join(desktopPaths.userDataDir, 'auth-session.json'),
+        'utf8'
+      );
+      const parsed = JSON.parse(raw);
+      pendingDesktopAuthToken =
+        typeof parsed?.token === 'string' && parsed.token.trim() ? parsed.token.trim() : null;
+    } catch (err: any) {
+      if (err?.code === 'ENOENT') {
+        pendingDesktopAuthToken = null;
+      }
+    }
+  };
+
   let ffmpegAvailableCache: boolean | null = null;
   app.post('/api/desktop/auth-callback', async (req: express.Request, res: express.Response) => {
     if (!isLoopbackRemote(req)) {
@@ -1008,14 +1037,7 @@ async function startServer() {
     }
     pendingDesktopAuthToken = token;
     if (desktopPaths.isDesktopPersistent) {
-      await fs.mkdir(desktopPaths.userDataDir, { recursive: true }).catch(() => {});
-      await fs
-        .writeFile(
-          path.join(desktopPaths.userDataDir, 'auth-session.json'),
-          JSON.stringify({ token, receivedAtUtc: new Date().toISOString() }, null, 2),
-          'utf8'
-        )
-        .catch(() => {});
+      await writeAuthSessionAtomic(token).catch(() => {});
     }
     res.json({ ok: true });
   });
@@ -1025,22 +1047,7 @@ async function startServer() {
       res.status(403).json({ ok: false, error: 'Loopback only' });
       return;
     }
-    if (desktopPaths.isDesktopPersistent) {
-      try {
-        const raw = await fs.readFile(
-          path.join(desktopPaths.userDataDir, 'auth-session.json'),
-          'utf8'
-        );
-        const parsed = JSON.parse(raw);
-        if (typeof parsed?.token === 'string' && parsed.token.trim()) {
-          pendingDesktopAuthToken = parsed.token.trim();
-        }
-      } catch (err: any) {
-        if (err?.code === 'ENOENT') {
-          pendingDesktopAuthToken = null;
-        }
-      }
-    }
+    await readAuthSessionFromDisk();
     res.json({ ok: true, token: pendingDesktopAuthToken });
   });
 
@@ -1060,22 +1067,7 @@ async function startServer() {
 
   app.get('/api/app-info', async (req: express.Request, res: express.Response) => {
     const hasLocalDatabase = Boolean((process.env.DATABASE_URL || process.env.POSTGRES_URL || '').trim());
-    if (desktopPaths.isDesktopPersistent) {
-      try {
-        const raw = await fs.readFile(
-          path.join(desktopPaths.userDataDir, 'auth-session.json'),
-          'utf8'
-        );
-        const parsed = JSON.parse(raw);
-        if (typeof parsed?.token === 'string' && parsed.token.trim()) {
-          pendingDesktopAuthToken = parsed.token.trim();
-        }
-      } catch (err: any) {
-        if (err?.code === 'ENOENT') {
-          pendingDesktopAuthToken = null;
-        }
-      }
-    }
+    await readAuthSessionFromDisk();
     res.json({
       appName: 'TDOCUT',
       version: installedAppVersion,
@@ -1511,12 +1503,21 @@ async function startServer() {
     if (job) {
       job.aborted = true;
       job.status = 'cancelled';
-      if (job.activeProc && !job.activeProc.killed) {
-        try {
-          job.activeProc.kill('SIGKILL');
-        } catch {
-          // Ignore
-        }
+      const proc = job.activeProc;
+      if (proc && proc.exitCode === null && proc.signalCode === null) {
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(resolve, 1500);
+          proc.once('close', () => {
+            clearTimeout(timer);
+            resolve();
+          });
+          try {
+            if (!proc.killed) proc.kill('SIGKILL');
+          } catch {
+            clearTimeout(timer);
+            resolve();
+          }
+        });
       }
       await cleanupFiles(job.allTempFiles);
       exportJobs.delete(jobId);
@@ -3758,7 +3759,13 @@ async function allocateUniqueDesktopPath(dir: string, fileName: string): Promise
     const packedAssets = loadPackedSeaAssets();
     if (packedAssets) {
       app.get('*', spaLimiter, (req: express.Request, res: express.Response) => {
-        const cleanPath = decodeURIComponent(req.path || '/');
+        let cleanPath = '/';
+        try {
+          cleanPath = decodeURIComponent(req.path || '/');
+        } catch {
+          res.status(400).type('text/plain').send('Bad Request');
+          return;
+        }
         const asset =
           packedAssets.get(cleanPath) ||
           (cleanPath === '/' ? packedAssets.get('/index.html') : undefined) ||

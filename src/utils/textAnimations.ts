@@ -706,19 +706,20 @@ export function drawAnimatedText(
   ctx.strokeStyle = clip.textStrokeColor || 'rgba(0,0,0,0.95)';
   const baseColor = clip.textColor || '#FFFFFF';
 
-  // Curved text wraps the baseline around a circle, so letters keep their spacing along the arc
+  // Curved text wraps each line's baseline around a circular arc centered on its vertical line row
   const curveRad = ((clip.textCurveDeg || 0) * Math.PI) / 180;
-  const isCurved = Math.abs(clip.textCurveDeg || 0) >= MIN_CURVE_DEG && lines.length === 1 && maxLineW > 0;
+  const isCurved = Math.abs(clip.textCurveDeg || 0) >= MIN_CURVE_DEG && maxLineW > 0;
   const arcRadius = isCurved ? maxLineW / curveRad : 0; // negative when the text bends the other way
-  const arcBaselineY = isCurved
-    ? layout.firstBaselineY - (arcRadius * (1 - Math.cos(Math.min(Math.PI, Math.abs(curveRad) / 2)))) / 2
+  const arcBaselineOffset = isCurved
+    ? (arcRadius * (1 - Math.cos(Math.min(Math.PI, Math.abs(curveRad) / 2)))) / 2
     : 0;
 
-  const placed: PlacedWord[] = [];
+  const placed: Array<PlacedWord & { arcBaseY?: number }> = [];
   lines.forEach(({ line, words }, lineIndex) => {
     const lineW = ctx.measureText(line).width;
     const lineX = align === 'left' ? -maxLineW / 2 : align === 'right' ? maxLineW / 2 - lineW : -lineW / 2;
     const y = layout.firstBaselineY + lineIndex * layout.lineHeight;
+    const lineArcBaseY = y - arcBaselineOffset;
     for (const word of words) {
       const xAt = (offset: number) => (offset > 0 ? ctx.measureText(line.slice(0, offset)).width : 0);
       const start = xAt(word.offset);
@@ -738,7 +739,7 @@ export function drawAnimatedText(
       }
       placed.push({
         word, x: lineX + start, y, width: xAt(word.offset + word.text.length) - start, charX, charW,
-        ...(isCurved ? { arcRad } : {}),
+        ...(isCurved ? { arcRad, arcBaseY: lineArcBaseY } : {}),
       });
     }
   });
@@ -833,7 +834,7 @@ export function drawAnimatedText(
           let y = item.y;
           const fillX = x;
           if (isCurved && item.arcRad) {
-            ctx.translate(0, arcBaselineY + arcRadius);
+            ctx.translate(0, (item.arcBaseY ?? item.y) + arcRadius);
             ctx.rotate(item.arcRad[charIndex]);
             ctx.translate(0, -arcRadius);
             x = -width / 2;

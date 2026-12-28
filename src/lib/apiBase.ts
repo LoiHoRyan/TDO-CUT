@@ -81,6 +81,31 @@ export function resolveCloudApiUrl(inputPath: string): string {
   return normalized;
 }
 
+const CLOUD_AUTH_BEARER_KEY = 'tdocut_auth_bearer_token_v1';
+
+export function fetchCloudApi(inputPath: string, init?: RequestInit): Promise<Response> {
+  const targetUrl = resolveCloudApiUrl(inputPath);
+  const routeCloud = shouldRouteCloudApisToVercel();
+  const headers = new Headers(init?.headers);
+  if (inputPath.startsWith('/') && !headers.has('authorization')) {
+    try {
+      if (typeof localStorage !== 'undefined') {
+        const bearerToken = (localStorage.getItem(CLOUD_AUTH_BEARER_KEY) || '').trim();
+        if (bearerToken) {
+          headers.set('Authorization', `Bearer ${bearerToken}`);
+        }
+      }
+    } catch {
+      // Ignore storage access errors
+    }
+  }
+  return fetch(targetUrl, {
+    ...init,
+    credentials: init?.credentials ?? (routeCloud ? 'omit' : 'include'),
+    headers,
+  });
+}
+
 export type DesktopHostCommandType =
   | 'window-minimize'
   | 'window-maximize'

@@ -516,6 +516,8 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
   const videoElRef = useRef<HTMLVideoElement | null>(null);
   const nextVideoElRef = useRef<HTMLVideoElement | null>(null);
   const pipVideoElRef = useRef<HTMLVideoElement | null>(null);
+  const extraPipVideoMapRef = useRef<Map<string, { el: HTMLVideoElement; url: string }>>(new Map());
+  const slowMoPreviewTrailRef = useRef<{ clipId: string; canvas: HTMLCanvasElement } | null>(null);
   const audioElRef = useRef<HTMLAudioElement | null>(null);
   const [canvasContextMenu, setCanvasContextMenu] = useState<{ x: number; y: number } | null>(null);
   const [flagTick, setFlagTick] = useState(0);
@@ -1123,6 +1125,105 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
     }
   }, [playheadSec, isPlaying, activeOverlayClip, overlayTrackHidden, trackHiddenMap, trackMutedMap, videoTrackMuted, loadedPipUrl, monitorSpeed]);
 
+  // Sync extra offscreen <video> elements when multiple Track 3+ PIP overlays are active simultaneously
+  useEffect(() => {
+    const isRealPipItem = (c: TimelineClip) =>
+      c.trackIndex >= 3 &&
+      !c.disabled &&
+      !(trackHiddenMap ? trackHiddenMap[c.trackIndex] : overlayTrackHidden) &&
+      c.id !== activeVideoClip?.id &&
+      c.id !== activeOverlayClip?.id &&
+      !c.motifConfig &&
+      !c.vfx3dConfig &&
+      !isAudioTimelineClip(c) &&
+      !isAudioTimelineTrackIndex(c.trackIndex) &&
+      !c.id.startsWith('tts-aud-') &&
+      !c.subtitleText &&
+      !c.stickerEmoji &&
+      !isImageMediaClip(c) &&
+      Boolean(c.mediaUrl) &&
+      !/\.(mp3|wav|m4a|aac|ogg|opus)$/i.test(c.filePath || c.name || '');
+
+    const extraPipClips = activeClipsAtPlayhead.filter(isRealPipItem);
+    const activeIds = new Set(extraPipClips.map((c) => c.id));
+    const map = extraPipVideoMapRef.current;
+
+    for (const [id, entry] of Array.from(map.entries())) {
+      if (!activeIds.has(id)) {
+        try {
+          entry.el.pause();
+          entry.el.removeAttribute('src');
+          entry.el.load();
+        } catch {
+          // Ignore cleanup errors
+        }
+        map.delete(id);
+      }
+    }
+
+    for (const clip of extraPipClips) {
+      const safeUrl = toSafeMediaUrl(clip.mediaUrl || '');
+      if (!safeUrl) continue;
+      let entry = map.get(clip.id);
+      if (!entry) {
+        const el = document.createElement('video');
+        el.playsInline = true;
+        el.preload = 'auto';
+        el.onloadeddata = () => setVideoFrameReadyTick((t) => (t + 1) % 1000000);
+        entry = { el, url: '' };
+        map.set(clip.id, entry);
+      }
+      if (entry.url !== safeUrl) {
+        entry.url = safeUrl;
+        if (safeUrl.startsWith('blob:') || safeUrl.startsWith('data:')) {
+          entry.el.removeAttribute('crossorigin');
+        } else {
+          entry.el.crossOrigin = 'anonymous';
+        }
+        entry.el.src = safeUrl;
+        entry.el.load();
+      }
+      const elapsed = Math.min(
+        Math.max(0, playheadSec - clip.startTime),
+        Math.max(0, clip.duration - 0.016)
+      );
+      const { targetMediaTime, instantaneousRate } = sampleSourceTimeWithSpeedCurve(clip, elapsed);
+      applySafeMediaPlaybackRate(entry.el, (instantaneousRate || 1) * monitorSpeed, clip.keepPitch !== false);
+      const vol = Math.max(0, Math.min(1, (clip.volume ?? 100) / 100));
+      const trMuted = trackMutedMap ? Boolean(trackMutedMap[clip.trackIndex]) : Boolean(videoTrackMuted);
+      entry.el.muted = Boolean(trMuted || clip.muted || vol <= 0.001);
+      entry.el.volume = vol;
+      const tol = isPlaying ? Math.max(0.45, 0.35 * monitorSpeed) : 0.08;
+      if (!entry.el.seeking && Math.abs(entry.el.currentTime - targetMediaTime) > tol) {
+        try {
+          entry.el.currentTime = targetMediaTime;
+        } catch {
+          // Ignore seek errors
+        }
+      }
+      if (isPlaying && entry.el.paused && previewMode !== 'SOURCE') {
+        entry.el.play().catch(() => {});
+      } else if ((!isPlaying || previewMode === 'SOURCE') && !entry.el.paused) {
+        entry.el.pause();
+      }
+    }
+  }, [activeClipsAtPlayhead, activeVideoClip?.id, activeOverlayClip?.id, playheadSec, isPlaying, overlayTrackHidden, trackHiddenMap, trackMutedMap, videoTrackMuted, monitorSpeed, previewMode]);
+
+  useEffect(() => {
+    return () => {
+      for (const [, entry] of extraPipVideoMapRef.current.entries()) {
+        try {
+          entry.el.pause();
+          entry.el.removeAttribute('src');
+          entry.el.load();
+        } catch {
+          // Ignore cleanup errors
+        }
+      }
+      extraPipVideoMapRef.current.clear();
+    };
+  }, []);
+
   // Preload and cache active clip thumbnail or image mediaUrl immediately and report image dimensions
   useEffect(() => {
     if (activeVideoClip?.thumbnailUrl) {
@@ -1286,6 +1387,9 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
       videoElRef.current?.pause();
       audioElRef.current?.pause();
       pipVideoElRef.current?.pause();
+      for (const [, entry] of extraPipVideoMapRef.current.entries()) {
+        entry.el.pause();
+      }
     } catch {
       // Ignore
     }
@@ -1831,6 +1935,7 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
       if (e.code === 'Space') {
         isSpacePanHeldRef.current = true;
         if (viewportPresetRef.current !== 'fit') {
+          e.preventDefault();
           setIsSpacePanHeld(true);
         }
       } else if ((e.key === 'Escape' || e.key === 'Enter') && effectiveCropMode) {
@@ -1906,6 +2011,15 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
         ? activeVideoClip.filterPreset
         : 'none');
 
+    const track3AdjustClip = findActiveAdjustmentLayerClip(
+      allClips || activeClipsAtPlayhead,
+      playheadSec,
+      trackHiddenMap || { 3: overlayTrackHidden }
+    );
+    const track3Key = track3AdjustClip
+      ? `${track3AdjustClip.id}_${track3AdjustClip.brightness || 0}_${track3AdjustClip.contrast || 0}_${track3AdjustClip.saturation || 0}_${track3AdjustClip.warmth || 0}_${track3AdjustClip.tint || 0}_${track3AdjustClip.sharpen || 0}_${track3AdjustClip.vignette || 0}`
+      : '0';
+
     const currentBgKey = `${w}x${h}:${playheadSec.toFixed(3)}:${activeVideoClip?.id || 'none'}:${
       activeVideoClip?.mediaUrl || ''
     }:${activeVideoClip?.posX || 0
@@ -1951,7 +2065,15 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
       activeVideoClip?.transitionType || 'none'
     }:${videoTrackHidden ? 1 : 0}:${activeVideoClip?.filmGrain || 0}:${activeVideoClip?.halation || 0}:${
       activeVideoClip?.stabilizeLevel || 'none'
-    }:${
+    }:${activeVideoClip?.relightEnabled ? 1 : 0}:${activeVideoClip?.relightMode || 'none'}:${
+      activeVideoClip?.aiUpscale ? 1 : 0
+    }:${activeVideoClip?.motionBlur ? 1 : 0}:${activeVideoClip?.removeFlicker ? 1 : 0}:${
+      activeVideoClip?.highlight || 0
+    }:${activeVideoClip?.shadow || 0}:${activeVideoClip?.sharpen || 0}:${
+      activeVideoClip?.uniformScale === false ? 0 : 1
+    }:${activeVideoClip?.scaleX ?? ''}:${activeVideoClip?.scaleY ?? ''}:${
+      activeVideoClip?.motionTracking || activeVideoClip?.motionTrackingActive || activeVideoClip?.motionTrackingEnabled ? 1 : 0
+    }:${track3Key}:${
       showBeforeAfterSplit ? Math.round(splitComparePercent) : -1
     }`;
 
@@ -1977,11 +2099,6 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
         Math.max(0, activeVideoClip.duration - 0.016)
       );
       const interpolated = interpolateClipAtPlayhead(activeVideoClip, playheadSec);
-      const track3AdjustClip = findActiveAdjustmentLayerClip(
-        allClips || activeClipsAtPlayhead,
-        playheadSec,
-        trackHiddenMap || { 3: overlayTrackHidden }
-      );
 
       const gSharpen =
         (globalAdjustments?.enabled ? globalAdjustments.sharpen : 0) +
@@ -2551,14 +2668,54 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
             ctx.drawImage(drawableMediaSource, -drawW / 2, -drawH / 2, drawW, drawH);
           }
         }
+        const slowMoMode = activeVideoClip.smoothSlowMo || 'none';
+        const instSlowRate = sampleSourceTimeWithSpeedCurve(activeVideoClip, clipElapsed).instantaneousRate;
+        const crispSource =
+          featheredMaskMainCanvas ||
+          retouchedCanvas ||
+          gradedCanvas ||
+          chromaKeyedCanvas ||
+          drawableMediaSource ||
+          fallbackThumbImg;
+        if (
+          slowMoMode !== 'none' &&
+          instSlowRate < 0.95 &&
+          !isImageMediaClip(activeVideoClip) &&
+          crispSource &&
+          typeof document !== 'undefined'
+        ) {
+          const targetTw = Math.max(2, Math.round(drawW));
+          const targetTh = Math.max(2, Math.round(drawH));
+          const prevTrail = slowMoPreviewTrailRef.current;
+          if (!prevTrail || prevTrail.clipId !== activeVideoClip.id) {
+            const tCanvas = document.createElement('canvas');
+            tCanvas.width = targetTw;
+            tCanvas.height = targetTh;
+            const tCtx = tCanvas.getContext('2d');
+            if (tCtx) {
+              tCtx.drawImage(crispSource, 0, 0, targetTw, targetTh);
+              slowMoPreviewTrailRef.current = { clipId: activeVideoClip.id, canvas: tCanvas };
+            }
+          } else {
+            if (prevTrail.canvas.width !== targetTw || prevTrail.canvas.height !== targetTh) {
+              prevTrail.canvas.width = targetTw;
+              prevTrail.canvas.height = targetTh;
+            }
+            ctx.save();
+            ctx.globalAlpha = slowMoMode === 'optical_flow' ? 0.42 : 0.32;
+            if (slowMoMode === 'optical_flow') {
+              ctx.filter = 'blur(0.6px)';
+            }
+            ctx.drawImage(prevTrail.canvas, -drawW / 2, -drawH / 2, drawW, drawH);
+            ctx.restore();
+            const tCtx = prevTrail.canvas.getContext('2d');
+            if (tCtx) {
+              tCtx.clearRect(0, 0, targetTw, targetTh);
+              tCtx.drawImage(crispSource, 0, 0, targetTw, targetTh);
+            }
+          }
+        }
         if (drawableMediaSource || fallbackThumbImg) {
-          const crispSource =
-            featheredMaskMainCanvas ||
-            retouchedCanvas ||
-            gradedCanvas ||
-            chromaKeyedCanvas ||
-            drawableMediaSource ||
-            fallbackThumbImg;
           if (totalSharpen > 10 && crispSource) {
             ctx.save();
             ctx.globalCompositeOperation = 'overlay';
@@ -2755,54 +2912,71 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
     }
     ctx.restore();
 
-    // Render PIP Overlay Clip (Track 3+) if present (skip pure Effect/Filter/Adjustment layers)
+    // Render ALL active PIP Overlay Clips (Track 3+, sorted ascending) for Preview/Export parity
     overlayBoundsRef.current = null;
-    const isPipHidden = Boolean(
-      activeOverlayClip &&
-        (trackHiddenMap ? trackHiddenMap[activeOverlayClip.trackIndex] : overlayTrackHidden)
-    );
-    const isRealPipOverlay =
-      activeOverlayClip &&
-      !activeOverlayClip.motifConfig &&
-      !activeOverlayClip.vfx3dConfig &&
-      !isAudioTimelineClip(activeOverlayClip) &&
-      !isAudioTimelineTrackIndex(activeOverlayClip.trackIndex) &&
-      !activeOverlayClip.id.startsWith('tts-aud-') &&
-      !/\.(mp3|wav|m4a|aac|ogg|opus)$/i.test(activeOverlayClip.filePath || activeOverlayClip.name || '') &&
-      !isPipHidden &&
-      !activeOverlayClip.disabled &&
-      activeOverlayClip.id !== activeVideoClip?.id &&
-      !activeOverlayClip.stickerEmoji &&
-      !activeOverlayClip.subtitleText &&
-      (Boolean(activeOverlayClip.mediaUrl) ||
-        Boolean(activeOverlayClip.mediaStorageKey) ||
-        Boolean(activeOverlayClip.mediaWidth)) &&
-      !(
-        !activeOverlayClip.mediaUrl &&
-        ((activeOverlayClip.visualEffect && activeOverlayClip.visualEffect !== 'none') ||
-          (activeOverlayClip.filterPreset && activeOverlayClip.filterPreset !== 'none') ||
-          activeOverlayClip.name.startsWith('Adjustment:'))
+    const isRealPipClip = (c: TimelineClip | undefined): c is TimelineClip => {
+      if (!c) return false;
+      const isHidden = Boolean(
+        trackHiddenMap ? trackHiddenMap[c.trackIndex] : overlayTrackHidden
       );
+      return Boolean(
+        c.trackIndex >= 3 &&
+          !isHidden &&
+          !c.disabled &&
+          c.id !== activeVideoClip?.id &&
+          !c.motifConfig &&
+          !c.vfx3dConfig &&
+          !isAudioTimelineClip(c) &&
+          !isAudioTimelineTrackIndex(c.trackIndex) &&
+          !c.id.startsWith('tts-aud-') &&
+          !/\.(mp3|wav|m4a|aac|ogg|opus)$/i.test(c.filePath || c.name || '') &&
+          !c.stickerEmoji &&
+          !c.subtitleText &&
+          (Boolean(c.mediaUrl) || Boolean(c.mediaStorageKey) || Boolean(c.mediaWidth)) &&
+          !(
+            !c.mediaUrl &&
+            ((c.visualEffect && c.visualEffect !== 'none') ||
+              (c.filterPreset && c.filterPreset !== 'none') ||
+              c.name.startsWith('Adjustment:'))
+          )
+      );
+    };
 
-    if (isRealPipOverlay && activeOverlayClip) {
+    const pipCandidates = new Map<string, TimelineClip>();
+    for (const c of activeClipsAtPlayhead) {
+      if (isRealPipClip(c)) pipCandidates.set(c.id, c);
+    }
+    if (isRealPipClip(activeOverlayClip)) {
+      pipCandidates.set(activeOverlayClip.id, activeOverlayClip);
+    }
+    const orderedPipClips = Array.from(pipCandidates.values()).sort(
+      (a, b) => a.trackIndex - b.trackIndex || a.startTime - b.startTime
+    );
+
+    for (const curPipClip of orderedPipClips) {
       ctx.save();
-      const pipVid = pipVideoElRef.current;
+      const extraVidEntry = extraPipVideoMapRef.current.get(curPipClip.id);
+      const pipVid =
+        curPipClip.id === activeOverlayClip?.id
+          ? pipVideoElRef.current
+          : extraVidEntry?.el || null;
       const hasPipVideoFrame = Boolean(
         pipVid &&
-          loadedPipUrl &&
-          loadedPipUrl === activeOverlayClip.mediaUrl &&
+          (curPipClip.id === activeOverlayClip?.id
+            ? loadedPipUrl && loadedPipUrl === curPipClip.mediaUrl
+            : Boolean(extraVidEntry?.url)) &&
           pipVid.readyState >= 2 &&
           pipVid.videoWidth > 0
       );
-      const isOverlayImageClip = isImageMediaClip(activeOverlayClip);
+      const isOverlayImageClip = isImageMediaClip(curPipClip);
       const pipImg = !hasPipVideoFrame
-        ? (isOverlayImageClip ? getOrLoadMediaImage(activeOverlayClip.mediaUrl) : null) ||
+        ? (isOverlayImageClip ? getOrLoadMediaImage(curPipClip.mediaUrl) : null) ||
           getOrLoadMediaImage(
-            activeOverlayClip.thumbnailUrl ||
-              activeOverlayClip.thumbnailDataUrl ||
-              (isImageMediaUrl(activeOverlayClip.mediaUrl) ||
-              activeOverlayClip.mediaUrl?.startsWith('blob:')
-                ? activeOverlayClip.mediaUrl
+            curPipClip.thumbnailUrl ||
+              curPipClip.thumbnailDataUrl ||
+              (isImageMediaUrl(curPipClip.mediaUrl) ||
+              curPipClip.mediaUrl?.startsWith('blob:')
+                ? curPipClip.mediaUrl
                 : undefined)
           )
         : null;
@@ -2811,16 +2985,16 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
         ? pipVid.videoWidth || w
         : pipImg
         ? pipImg.naturalWidth || w
-        : activeOverlayClip.mediaWidth || w;
+        : curPipClip.mediaWidth || w;
       const pipSrcH = hasPipVideoFrame && pipVid
         ? pipVid.videoHeight || h
         : pipImg
         ? pipImg.naturalHeight || h
-        : activeOverlayClip.mediaHeight || h;
+        : curPipClip.mediaHeight || h;
 
-      const ovInterp = interpolateClipAtPlayhead(activeOverlayClip, playheadSec);
+      const ovInterp = interpolateClipAtPlayhead(curPipClip, playheadSec);
       const ovDrag =
-        liveDragTransform && liveDragTransform.clipId === activeOverlayClip.id
+        liveDragTransform && liveDragTransform.clipId === curPipClip.id
           ? liveDragTransform
           : null;
       const ovScale = ((ovDrag ? ovDrag.scale : ovInterp.scale) ?? 48) / 100;
@@ -2831,53 +3005,68 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
       const ovW = pipContained.width;
       const ovH = pipContained.height;
 
-      const ovElapsed = Math.max(0, playheadSec - activeOverlayClip.startTime);
-      const ovAnim = computeAnimationTransform(activeOverlayClip, playheadSec, ovElapsed, ovW, ovH);
+      const ovElapsed = Math.max(0, playheadSec - curPipClip.startTime);
+      const ovAnim = computeAnimationTransform(curPipClip, playheadSec, ovElapsed, ovW, ovH);
       const pipMotionOffset = computeMotionTrackingOverlayOffset(
-        activeOverlayClip,
+        curPipClip,
         activeVideoClip,
         dpiScale
       );
-      const ovPosX = ovDrag ? ovDrag.posX : ovInterp.posX ?? activeOverlayClip.posX ?? 380;
-      const ovPosY = ovDrag ? ovDrag.posY : ovInterp.posY ?? activeOverlayClip.posY ?? -220;
+      const ovPosX = ovDrag ? ovDrag.posX : ovInterp.posX ?? curPipClip.posX ?? 380;
+      const ovPosY = ovDrag ? ovDrag.posY : ovInterp.posY ?? curPipClip.posY ?? -220;
       const ovCenterX = w / 2 + (ovPosX / 1920) * w + ovAnim.offsetX + pipMotionOffset.offsetX;
       const ovCenterY = h / 2 + (ovPosY / 1080) * h + ovAnim.offsetY + pipMotionOffset.offsetY;
 
-      overlayBoundsRef.current = {
-        clipId: activeOverlayClip.id,
-        x: (ovCenterX - ovW / 2) / w,
-        y: (ovCenterY - ovH / 2) / h,
-        w: ovW / w,
-        h: ovH / h,
-      };
+      if (!overlayBoundsRef.current || curPipClip.id === selectedClipId) {
+        overlayBoundsRef.current = {
+          clipId: curPipClip.id,
+          x: (ovCenterX - ovW / 2) / w,
+          y: (ovCenterY - ovH / 2) / h,
+          w: ovW / w,
+          h: ovH / h,
+        };
+      }
 
       ctx.globalAlpha = Math.max(
         0,
-        Math.min(1, ((ovInterp.opacity ?? activeOverlayClip.opacity ?? 100) / 100) * ovAnim.alphaMult)
+        Math.min(1, ((ovInterp.opacity ?? curPipClip.opacity ?? 100) / 100) * ovAnim.alphaMult)
       );
+      const rawPipBlend = curPipClip.blendMode || 'normal';
+      ctx.globalCompositeOperation = (
+        rawPipBlend === 'normal' ? 'source-over' : rawPipBlend
+      ) as GlobalCompositeOperation;
       ctx.translate(ovCenterX, ovCenterY);
-      const ovRotDeg = (ovInterp.rotation ?? activeOverlayClip.rotation ?? 0) + ovAnim.rotDeg;
+      const ovRotDeg = (ovInterp.rotation ?? curPipClip.rotation ?? 0) + ovAnim.rotDeg;
       if (ovRotDeg !== 0) {
         ctx.rotate((ovRotDeg * Math.PI) / 180);
       }
-      const ovAnimScaleX = ovAnim.scaleMult * ovAnim.scaleXMult;
-      const ovAnimScaleY = ovAnim.scaleMult * ovAnim.scaleYMult;
+      const pipStabScale = computeStabilizeCropScale(curPipClip.stabilizeLevel);
+      const pipNonUniformX =
+        curPipClip.uniformScale === false && (curPipClip.scale ?? 100) > 0
+          ? (curPipClip.scaleX ?? (curPipClip.scale ?? 100)) / (curPipClip.scale ?? 100)
+          : 1;
+      const pipNonUniformY =
+        curPipClip.uniformScale === false && (curPipClip.scale ?? 100) > 0
+          ? (curPipClip.scaleY ?? (curPipClip.scale ?? 100)) / (curPipClip.scale ?? 100)
+          : 1;
+      const ovAnimScaleX = ovAnim.scaleMult * ovAnim.scaleXMult * pipNonUniformX * pipStabScale;
+      const ovAnimScaleY = ovAnim.scaleMult * ovAnim.scaleYMult * pipNonUniformY * pipStabScale;
       if (ovAnimScaleX !== 1 || ovAnimScaleY !== 1) {
         ctx.scale(ovAnimScaleX, ovAnimScaleY);
       }
 
       // Spatial crop + user Corner Radius Mask clip on PIP overlay
-      const oL = activeOverlayClip.cropLeft || 0;
-      const oT = activeOverlayClip.cropTop || 0;
-      const oR = activeOverlayClip.cropRight || 0;
-      const oB = activeOverlayClip.cropBottom || 0;
+      const oL = curPipClip.cropLeft || 0;
+      const oT = curPipClip.cropTop || 0;
+      const oR = curPipClip.cropRight || 0;
+      const oB = curPipClip.cropBottom || 0;
       const cropX = -ovW / 2 + (oL / 100) * ovW;
       const cropY = -ovH / 2 + (oT / 100) * ovH;
       const cropW = Math.max(12, ovW * (1 - (oL + oR) / 100));
       const cropH = Math.max(12, ovH * (1 - (oT + oB) / 100));
       const pipCorner =
-        activeOverlayClip.cornerRadius !== undefined
-          ? activeOverlayClip.cornerRadius * dpiScale
+        curPipClip.cornerRadius !== undefined
+          ? curPipClip.cornerRadius * dpiScale
           : 6 * dpiScale;
       if (pipCorner > 0.5) {
         applyPipRoundedCornerClip(ctx, cropX, cropY, cropW, cropH, pipCorner);
@@ -2887,21 +3076,21 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
         ctx.clip();
       }
 
-      const ovFilter = buildClipCanvasFilterString(activeOverlayClip, globalAdjustments);
+      const ovFilter = buildClipCanvasFilterString(curPipClip, globalAdjustments, track3AdjustClip);
       if (ovFilter) ctx.filter = ovFilter;
       const pipFlipX =
-        (activeOverlayClip.flipH ? -1 : 1) *
-        ((activeOverlayClip.maskType || 'none') === 'mirror' ? -1 : 1);
-      const pipFlipY = activeOverlayClip.flipV ? -1 : 1;
-      if ((activeOverlayClip.maskFeather ?? 0) <= 0) {
+        (curPipClip.flipH ? -1 : 1) *
+        ((curPipClip.maskType || 'none') === 'mirror' ? -1 : 1);
+      const pipFlipY = curPipClip.flipV ? -1 : 1;
+      if ((curPipClip.maskFeather ?? 0) <= 0) {
         applyMaskClipToContext(
           ctx,
-          activeOverlayClip.maskType,
+          curPipClip.maskType,
           ovW,
           ovH,
           dpiScale,
-          Boolean(activeOverlayClip.maskInvert),
-          activeOverlayClip,
+          Boolean(curPipClip.maskInvert),
+          curPipClip,
           -ovW / 2,
           -ovH / 2
         );
@@ -2911,14 +3100,14 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
       const pipRawSource = hasPipVideoFrame && pipVid ? pipVid : pipImg;
       let pipCutoutCanvas: HTMLCanvasElement | null = null;
       if (
-        activeOverlayClip.autoCutout &&
+        curPipClip.autoCutout &&
         pipRawSource &&
         !(pipRawSource instanceof HTMLCanvasElement)
       ) {
         const cutW = Math.min(512, Math.max(2, Math.round(ovW)));
         const cutH = Math.max(2, Math.round((cutW / Math.max(1, ovW)) * ovH));
         pipCutoutCanvas = getCutoutFrameSync(
-          activeOverlayClip.id,
+          curPipClip.id,
           Math.round(playheadSec * 20),
           pipRawSource as HTMLVideoElement | HTMLImageElement | ImageBitmap,
           cutW,
@@ -2929,38 +3118,71 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
       const pipBaseSource: CanvasImageSource | null =
         pipCutoutCanvas || (hasPipVideoFrame && pipVid ? pipVid : pipImg);
       const pipChromaCanvas =
-        activeOverlayClip.removeBg && pipBaseSource
+        curPipClip.removeBg && pipBaseSource
           ? applyChromaKeyToOffscreenCanvas(
               pipBaseSource,
               ovW,
               ovH,
-              activeOverlayClip.chromaColor || 'green',
-              activeOverlayClip.chromaTolerance ?? 32,
-              activeOverlayClip.chromaSmoothness ?? 16,
-              activeOverlayClip.chromaSpill ?? 85,
+              curPipClip.chromaColor || 'green',
+              curPipClip.chromaTolerance ?? 32,
+              curPipClip.chromaSmoothness ?? 16,
+              curPipClip.chromaSpill ?? 85,
               'pip'
             )
           : null;
       const pipPostChromaSource = pipChromaCanvas || pipBaseSource;
+      const pipGradedCanvas = pipPostChromaSource
+        ? applySelectiveColorGradingToOffscreenCanvas(
+            pipPostChromaSource,
+            ovW,
+            ovH,
+            curPipClip,
+            track3AdjustClip
+          )
+        : null;
+      const pipRetouchInput = pipGradedCanvas || pipPostChromaSource;
+      const pipRetouchedCanvas = pipRetouchInput
+        ? applyBeautyRetouchToOffscreenCanvas(pipRetouchInput, ovW, ovH, curPipClip)
+        : null;
+      const pipColorSource = pipRetouchedCanvas || pipGradedCanvas || pipPostChromaSource;
       const pipFeatheredCanvas =
-        pipPostChromaSource && (activeOverlayClip.maskFeather ?? 0) > 0
+        pipColorSource && (curPipClip.maskFeather ?? 0) > 0
           ? applyFeatheredMaskToOffscreenCanvas(
-              pipPostChromaSource,
+              pipColorSource,
               ovW,
               ovH,
-              activeOverlayClip,
+              curPipClip,
               'pip',
               { flipH: pipFlipX < 0, flipV: pipFlipY < 0 }
             )
           : null;
-      const finalPipPreviewSource = pipFeatheredCanvas || pipPostChromaSource;
+      const finalPipPreviewSource = pipFeatheredCanvas || pipColorSource;
 
       if (finalPipPreviewSource) {
         ctx.drawImage(finalPipPreviewSource, -ovW / 2, -ovH / 2, ovW, ovH);
+        ctx.save();
+        ctx.translate(-ovW / 2, -ovH / 2);
+        renderColorAndVignetteOverlays(
+          ctx,
+          curPipClip,
+          globalAdjustments,
+          track3AdjustClip,
+          ovW,
+          ovH
+        );
+        drawFilmGrainOverlay(
+          ctx,
+          ovW,
+          ovH,
+          curPipClip.filmGrain || 0,
+          curPipClip.halation || 0,
+          playheadSec
+        );
+        ctx.restore();
       } else {
         const ovGrad = ctx.createLinearGradient(-ovW / 2, -ovH / 2, ovW / 2, ovH / 2);
         ovGrad.addColorStop(0, '#0f172a');
-        ovGrad.addColorStop(0.55, activeOverlayClip.colorHex || '#EC4899');
+        ovGrad.addColorStop(0.55, curPipClip.colorHex || '#EC4899');
         ovGrad.addColorStop(1, '#311042');
         ctx.fillStyle = ovGrad;
         ctx.fillRect(-ovW / 2, -ovH / 2, ovW, ovH);
@@ -2968,10 +3190,10 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
         ctx.fillStyle = 'rgba(255,255,255,0.95)';
         ctx.font = `700 ${Math.max(10, Math.round(ovH * 0.13))}px "Plus Jakarta Sans", sans-serif`;
         ctx.textAlign = 'center';
-        ctx.fillText(`▣ PIP: ${activeOverlayClip.name}`, 0, 4 * dpiScale);
+        ctx.fillText(`▣ PIP: ${curPipClip.name}`, 0, 4 * dpiScale);
       }
 
-      if ((activeOverlayClip.borderWidth || 0) > 0) {
+      if ((curPipClip.borderWidth || 0) > 0) {
         drawPipBorderOutline(
           ctx,
           cropX,
@@ -2979,8 +3201,8 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
           cropW,
           cropH,
           pipCorner,
-          (activeOverlayClip.borderWidth || 0) * dpiScale,
-          activeOverlayClip.borderColor || '#FFFFFF'
+          (curPipClip.borderWidth || 0) * dpiScale,
+          curPipClip.borderColor || '#FFFFFF'
         );
       }
 
@@ -4734,6 +4956,8 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
   return (
     <section
       ref={previewContainerRef}
+      data-preview-fullscreen-root="true"
+      data-preview-crop-active={effectiveCropMode ? 'true' : undefined}
       aria-label="Màn hình Xem Trước (Player)"
       onMouseMove={() => {
         if (isPreviewFullscreen && isPlaying) {

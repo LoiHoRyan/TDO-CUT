@@ -1948,7 +1948,7 @@ export const AuthScreenModal: React.FC<AuthScreenModalProps> = ({
                   <span>{isEn ? 'Checking account security settings...' : 'Đang kiểm tra trạng thái mật khẩu tài khoản...'}</span>
                 </div>
               ) : hasCredentialPassword === null ? (
-                <div className="p-3 rounded-lg border border-amber-500/40 bg-amber-500/10 text-xs text-amber-400">
+                <div className={`p-3 rounded-lg border border-amber-500/40 bg-amber-500/10 text-xs ${isLight ? 'text-amber-800' : 'text-amber-400'}`}>
                   {isEn
                     ? 'Could not verify whether this account uses a password or Google Sign-In. Please check your connection and reopen Profile.'
                     : 'Không kiểm tra được tài khoản này đăng nhập bằng mật khẩu hay Google. Vui lòng kiểm tra mạng và mở lại mục Hồ sơ.'}

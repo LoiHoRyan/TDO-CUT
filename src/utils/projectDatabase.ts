@@ -2561,7 +2561,7 @@ export async function relinkProjectMediaFiles(
 export async function saveProject(
   project: StoredProject,
   options?: { manualSync?: boolean }
-): Promise<{ cloudSynced: boolean; error?: string }> {
+): Promise<{ cloudSynced: boolean; error?: string; resolvedName?: string }> {
   project.updatedAt = new Date().toISOString();
   const wsId = getWorkspaceSyncId();
   const persistedClips = await persistProjectMediaBlobs(project.clips);
@@ -2608,6 +2608,7 @@ export async function saveProject(
   if (!activeAuthUserId || (isDesktopManualCloudOnlyMode() && !options?.manualSync)) {
     return {
       cloudSynced: false,
+      resolvedName: uniqueResolvedName,
       error: !activeAuthUserId ? 'Sign in required for Cloud sync.' : undefined,
     };
   }
@@ -2632,11 +2633,12 @@ export async function saveProject(
       }
       await markProjectKnownOnCloud(projectToSave.id);
       void uploadProjectAssetsToCloud(projectToSave.id, persistedClips).catch(() => undefined);
-      return { cloudSynced: true };
+      return { cloudSynced: true, resolvedName: uniqueResolvedName };
     }
     const errJson = saveRes ? await saveRes.json().catch(() => null) : null;
     return {
       cloudSynced: false,
+      resolvedName: uniqueResolvedName,
       error:
         (typeof errJson?.error === 'string' && errJson.error.trim()) ||
         (saveRes ? `HTTP ${saveRes.status}` : 'Cloud database unreachable.'),
@@ -2645,6 +2647,7 @@ export async function saveProject(
     console.warn('[PostgreSQL Save Warning]: Could not persist to PostgreSQL directly:', err);
     return {
       cloudSynced: false,
+      resolvedName: uniqueResolvedName,
       error: err instanceof Error ? err.message : 'Network error during Cloud sync.',
     };
   }
@@ -2753,9 +2756,12 @@ export async function deleteProjectsBulkPermanently(ids: string[]): Promise<void
 /**
  * Soft delete (move to Trash) or restore from Trash in PostgreSQL
  */
-export async function setProjectTrashStatus(id: string, isDeletedInTrash: boolean): Promise<void> {
+export async function setProjectTrashStatus(
+  id: string,
+  isDeletedInTrash: boolean
+): Promise<{ ok: boolean; cloudSynced: boolean; error?: string }> {
   const project = await getProjectById(id);
-  if (!project) return;
+  if (!project) return { ok: false, cloudSynced: false, error: 'Project not found' };
   project.isDeletedInTrash = isDeletedInTrash;
   project.updatedAt = new Date().toISOString();
 
@@ -2774,16 +2780,30 @@ export async function setProjectTrashStatus(id: string, isDeletedInTrash: boolea
     }
   }
 
-  if (!activeAuthUserId || isDesktopManualCloudOnlyMode()) return;
+  if (!activeAuthUserId || isDesktopManualCloudOnlyMode()) {
+    return { ok: true, cloudSynced: false };
+  }
 
   try {
-    await fetchApiWithTimeout(`/api/projects/${encodeURIComponent(id)}/trash`, {
+    const res = await fetchApiWithTimeout(`/api/projects/${encodeURIComponent(id)}/trash`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ isDeletedInTrash }),
     });
-  } catch {
-    // IndexedDB already updated
+    if (!res || !res.ok) {
+      return {
+        ok: true,
+        cloudSynced: false,
+        error: res ? `HTTP ${res.status}` : 'Cloud unreachable',
+      };
+    }
+    return { ok: true, cloudSynced: true };
+  } catch (err) {
+    return {
+      ok: true,
+      cloudSynced: false,
+      error: err instanceof Error ? err.message : 'Cloud sync failed',
+    };
   }
 }
 

@@ -425,7 +425,8 @@ window.addEventListener('keydown', function(e) {
                 _webView.Source = new Uri(startup.Url, UriKind.Absolute);
                 _ = DesktopPersistenceBridge.EnsureEnginePackBackgroundAsync(
                     _paths,
-                    startup.IsLocalBundledServer ? startup.Url : null
+                    startup.IsLocalBundledServer ? startup.Url : null,
+                    _localSessionToken
                 );
             }).Task.Unwrap();
         }

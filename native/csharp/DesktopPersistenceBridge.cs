@@ -362,7 +362,8 @@ public static class DesktopPersistenceBridge
 
     public static DesktopServerStartupResult EnsureDesktopBackendRunning(
         string? preferredUrl = null,
-        DesktopStoragePaths? customPaths = null)
+        DesktopStoragePaths? customPaths = null,
+        bool requireSessionHeader = true)
     {
         var paths = EnsurePersistentDirectories(customPaths);
         Environment.SetEnvironmentVariable("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", null);
@@ -396,7 +397,7 @@ public static class DesktopPersistenceBridge
         }
 
         var existingLocalUrl = TryFindAliveRuntimeUrl(paths.RuntimePortFile);
-        if (!string.IsNullOrWhiteSpace(existingLocalUrl))
+        if (!string.IsNullOrWhiteSpace(existingLocalUrl) && !requireSessionHeader)
         {
             return new DesktopServerStartupResult(existingLocalUrl, null, true);
         }
@@ -408,7 +409,13 @@ public static class DesktopPersistenceBridge
         if (useSeaEngine || (File.Exists(bundledNodeExe) && File.Exists(bundledServerMjs)))
         {
             var freePort = AllocateLoopbackPort();
-            var sessionToken = Convert.ToHexString(RandomNumberGenerator.GetBytes(32)).ToLowerInvariant();
+            var sessionToken = requireSessionHeader
+                ? Convert.ToHexString(RandomNumberGenerator.GetBytes(32)).ToLowerInvariant()
+                : null;
+            var asmVer = typeof(DesktopPersistenceBridge).Assembly.GetName().Version;
+            var hostAppVersion = asmVer is not null && asmVer.Major > 0
+                ? $"{asmVer.Major}.{Math.Max(0, asmVer.Minor)}.{Math.Max(0, asmVer.Build)}"
+                : "1.0.0";
             var serverPsi = useSeaEngine
                 ? new ProcessStartInfo(bundledSeaEngine)
                 : new ProcessStartInfo(bundledNodeExe, $"\"{bundledServerMjs}\"");
@@ -418,7 +425,11 @@ public static class DesktopPersistenceBridge
             serverPsi.Environment["NODE_ENV"] = "production";
             serverPsi.Environment["PORT"] = freePort.ToString();
             serverPsi.Environment["TDOCUT_DESKTOP_MODE"] = "1";
-            serverPsi.Environment["TDOCUT_DESKTOP_SESSION_KEY"] = sessionToken;
+            serverPsi.Environment["TDOCUT_APP_VERSION"] = hostAppVersion;
+            if (!string.IsNullOrWhiteSpace(sessionToken))
+            {
+                serverPsi.Environment["TDOCUT_DESKTOP_SESSION_KEY"] = sessionToken;
+            }
             serverPsi.Environment["TDOCUT_USER_DATA_DIR"] = paths.UserDataFolder;
             serverPsi.Environment["WEBVIEW2_USER_DATA_FOLDER"] = paths.WebView2UserDataFolder;
             serverPsi.Environment["TDOCUT_PROJECTS_DIR"] = paths.ProjectsDir;
@@ -453,7 +464,8 @@ public static class DesktopPersistenceBridge
             string.Equals(targetUrl, "https://tdocut.vercel.app/?desktop=1", StringComparison.OrdinalIgnoreCase)
                 ? null
                 : targetUrl,
-            paths
+            paths,
+            requireSessionHeader: false
         );
         targetUrl = startup.Url;
 
@@ -507,10 +519,33 @@ public static class DesktopPersistenceBridge
                 }
                 if (probe == DesktopServerProbeStatus.SessionLocked)
                 {
-                    return null;
+                    var hasOtherHostWindow = false;
+                    try
+                    {
+                        var curName = Process.GetCurrentProcess().ProcessName;
+                        foreach (var sibling in Process.GetProcessesByName(curName))
+                        {
+                            using (sibling)
+                            {
+                                if (sibling.Id != Environment.ProcessId && !sibling.HasExited)
+                                {
+                                    hasOtherHostWindow = true;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    catch
+                    {
+                        hasOtherHostWindow = true;
+                    }
+                    if (hasOtherHostWindow)
+                    {
+                        return null;
+                    }
                 }
             }
-            // Terminate stale background server from an older build so the bundled server.mjs binds cleanly
+            // Terminate stale or orphaned background server so port 47920 stays reusable without origin drift
             if (oldPid > 0 && oldPid != Environment.ProcessId)
             {
                 try
@@ -772,7 +807,8 @@ public static class DesktopPersistenceBridge
 
     public static async Task EnsureEnginePackBackgroundAsync(
         DesktopStoragePaths paths,
-        string? localServerBaseUrl = null)
+        string? localServerBaseUrl = null,
+        string? localSessionToken = null)
     {
         if (Interlocked.CompareExchange(ref _enginePackSyncStarted, 1, 0) != 0)
         {
@@ -930,8 +966,16 @@ public static class DesktopPersistenceBridge
                     try
                     {
                         using var refreshCts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-                        await SharedHttpClient.GetAsync(
-                            $"{localServerBaseUrl.TrimEnd('/')}/api/health?refresh=1",
+                        using var refreshReq = new HttpRequestMessage(
+                            HttpMethod.Get,
+                            $"{localServerBaseUrl.TrimEnd('/')}/api/health?refresh=1"
+                        );
+                        if (!string.IsNullOrWhiteSpace(localSessionToken))
+                        {
+                            refreshReq.Headers.TryAddWithoutValidation("X-Tdocut-Session", localSessionToken);
+                        }
+                        using var _ = await SharedHttpClient.SendAsync(
+                            refreshReq,
                             refreshCts.Token
                         ).ConfigureAwait(false);
                     }

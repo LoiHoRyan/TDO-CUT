@@ -472,7 +472,11 @@ export const AdminTeamPermissionsPanel: React.FC<AdminTeamPermissionsPanelProps>
           <span
             className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold ${
               access.isPrimaryAdmin
-                ? 'bg-[#00CAE0]/15 text-[#00CAE0] border border-[#00CAE0]/30'
+                ? isLight
+                  ? 'bg-[#ECFEFF] text-[#0E7490] border border-[#00CAE0]/40'
+                  : 'bg-[#00CAE0]/15 text-[#00CAE0] border border-[#00CAE0]/30'
+                : isLight
+                ? 'bg-amber-50 text-amber-800 border border-amber-300'
                 : 'bg-amber-500/15 text-amber-400 border border-amber-500/30'
             }`}
           >
@@ -499,12 +503,16 @@ export const AdminTeamPermissionsPanel: React.FC<AdminTeamPermissionsPanelProps>
                       <div className="flex items-center gap-1.5 flex-wrap">
                         <span className="text-xs font-bold truncate">{roleItem.name}</span>
                         {isPrimary ? (
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-[#00CAE0]/15 text-[#00CAE0] border border-[#00CAE0]/30">
+                          <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold border border-[#00CAE0]/30 ${
+                            isLight ? 'bg-[#ECFEFF] text-[#0E7490]' : 'bg-[#00CAE0]/15 text-[#00CAE0]'
+                          }`}>
                             <Crown className="w-3 h-3" />
                             {isEn ? 'Primary Owner' : 'Admin chính'}
                           </span>
                         ) : (
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">
+                          <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-500/15 border border-emerald-500/30 ${
+                            isLight ? 'text-emerald-700' : 'text-emerald-400'
+                          }`}>
                             Co-Admin
                           </span>
                         )}
@@ -519,7 +527,9 @@ export const AdminTeamPermissionsPanel: React.FC<AdminTeamPermissionsPanelProps>
                     {isPrimary && (
                       <span
                         title={isEn ? 'Protected Primary Account' : 'Tài khoản gốc được bảo vệ — không thể xóa bởi bất kỳ Co-Admin nào'}
-                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[10px] font-medium bg-emerald-500/10 text-emerald-400 shrink-0"
+                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[10px] font-medium bg-emerald-500/10 shrink-0 ${
+                          isLight ? 'text-emerald-700' : 'text-emerald-400'
+                        }`}
                       >
                         <Lock className="w-3 h-3" />
                         {isEn ? 'Locked' : 'Bảo vệ'}
@@ -578,7 +588,9 @@ export const AdminTeamPermissionsPanel: React.FC<AdminTeamPermissionsPanelProps>
                           type="button"
                           disabled={revokeBusyId === roleItem.userId}
                           onClick={() => handleRevokeRole(roleItem)}
-                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-rose-500/15 hover:bg-rose-500/25 text-rose-400 border border-rose-500/30 cursor-pointer disabled:opacity-50"
+                          className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/30 cursor-pointer disabled:opacity-50 ${
+                            isLight ? 'text-rose-700' : 'text-rose-400'
+                          }`}
                         >
                           {revokeBusyId === roleItem.userId ? (
                             <Loader2 className="w-3 h-3 animate-spin" />
@@ -772,7 +784,7 @@ export const AdminTeamPermissionsPanel: React.FC<AdminTeamPermissionsPanelProps>
                   <div className="min-w-0 space-y-1">
                     <div className="text-xs font-bold truncate">
                       {inv.targetName ? `${inv.targetName} · ` : ''}
-                      <span className="text-[#00CAE0]">{inv.targetEmail}</span>
+                      <span className={isLight ? 'text-[#0E7490]' : 'text-[#00CAE0]'}>{inv.targetEmail}</span>
                     </div>
                     <div className="flex flex-wrap gap-1">
                       {inv.permissions.map((perm) => (
@@ -813,7 +825,9 @@ export const AdminTeamPermissionsPanel: React.FC<AdminTeamPermissionsPanelProps>
                       type="button"
                       disabled={cancelBusyId === inv.id}
                       onClick={() => handleCancelPending(inv.id)}
-                      className="px-2.5 py-1.5 rounded-lg text-xs font-semibold text-rose-400 hover:bg-rose-500/10 cursor-pointer disabled:opacity-50"
+                      className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold hover:bg-rose-500/10 cursor-pointer disabled:opacity-50 ${
+                        isLight ? 'text-rose-700' : 'text-rose-400'
+                      }`}
                     >
                       {cancelBusyId === inv.id ? '...' : isEn ? 'Cancel' : 'Hủy'}
                     </button>
@@ -884,7 +898,9 @@ export const AdminTeamPermissionsPanel: React.FC<AdminTeamPermissionsPanelProps>
                   type="button"
                   disabled={cancelBusyId === pendingTransfer.id}
                   onClick={() => handleCancelPending(pendingTransfer.id)}
-                  className="px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-rose-500/15 hover:bg-rose-500/25 text-rose-400 cursor-pointer disabled:opacity-50"
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-rose-500/15 hover:bg-rose-500/25 cursor-pointer disabled:opacity-50 ${
+                    isLight ? 'text-rose-700' : 'text-rose-400'
+                  }`}
                 >
                   {cancelBusyId === pendingTransfer.id ? '...' : isEn ? 'Cancel Transfer' : 'Hủy giao dịch chuyển quyền'}
                 </button>
@@ -900,7 +916,11 @@ export const AdminTeamPermissionsPanel: React.FC<AdminTeamPermissionsPanelProps>
                     <span
                       className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
                         pendingTransfer.sourceConfirmed
-                          ? 'bg-emerald-500/15 text-emerald-400'
+                          ? isLight
+                            ? 'bg-emerald-100 text-emerald-700'
+                            : 'bg-emerald-500/15 text-emerald-400'
+                          : isLight
+                          ? 'bg-amber-100 text-amber-800'
                           : 'bg-amber-500/15 text-amber-400'
                       }`}
                     >
@@ -947,7 +967,11 @@ export const AdminTeamPermissionsPanel: React.FC<AdminTeamPermissionsPanelProps>
                     <span
                       className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
                         pendingTransfer.targetConfirmed
-                          ? 'bg-emerald-500/15 text-emerald-400'
+                          ? isLight
+                            ? 'bg-emerald-100 text-emerald-700'
+                            : 'bg-emerald-500/15 text-emerald-400'
+                          : isLight
+                          ? 'bg-amber-100 text-amber-800'
                           : 'bg-amber-500/15 text-amber-400'
                       }`}
                     >

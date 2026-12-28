@@ -8,6 +8,7 @@ import {
   GRAPHIC_BADGE_STICKERS,
   TREND_EMOJI_STICKERS,
   WORLD_FLAG_STICKERS,
+  allocateNonOverlappingAudioTrackIndex,
   allocateNonOverlappingTextTrackIndex,
   createDefaultClip,
   packTrackClipsContiguously,
@@ -31,7 +32,7 @@ import {
   runGeminiLiveWithCascade,
   discoverLiveBidiModels,
 } from './geminiLiveClient';
-import { resolveCloudApiUrl } from '../lib/apiBase';
+import { fetchCloudApi } from '../lib/apiBase';
 
 export { GEMINI_LIVE_MODELS, isGeminiLiveModel, runGeminiLiveWithCascade, discoverLiveBidiModels };
 
@@ -1107,6 +1108,12 @@ export function executeTimelineToolCall(
         }
       }
       const startTime = anchorTimes[i] ?? 0;
+      const targetAudioTrack = allocateNonOverlappingAudioTrackIndex(
+        [...clips, ...createdAudioClips],
+        startTime,
+        duration,
+        1
+      );
       if (chosenLabels.length < 4) chosenLabels.push(sfx.label);
       createdAudioClips.push(
         createDefaultClip({
@@ -1114,7 +1121,7 @@ export function executeTimelineToolCall(
           name: sfx.isRealAudio ? `${sfx.label}.mp3` : `SFX_${sfx.label}`,
           filePath: mediaUrl || sfx.assetUrl || '',
           mediaKind: 'audio',
-          trackIndex: 1,
+          trackIndex: targetAudioTrack as any,
           startTime,
           duration,
           sourceDuration: Number((sfx.durationSec || duration).toFixed(2)),
@@ -1287,22 +1294,24 @@ export function executeTimelineToolCall(
   }
 
   if (call.tool === 'move_clip') {
-    const clipId = String(args.clipId || '');
-    const nextStart = Math.max(0, finiteNum(args.startTime, 0));
+    const target = resolveTargetClip(clips, args.clipId, args.clipIndex, args.trackIndex);
+    if (!target) return { clips, tacks, log: 'move_clip skipped (no clip)' };
+    const nextStart = Math.max(0, finiteNum(args.startTime, target.startTime));
     const nextTrack =
       typeof args.trackIndex === 'number' && Number.isFinite(args.trackIndex)
-        ? Math.max(0, Math.min(12, Math.round(args.trackIndex)))
-        : undefined;
+        ? Math.max(0, Math.min(18, Math.round(args.trackIndex)))
+        : target.trackIndex;
     const next = clips.map((c) =>
-      c.id === clipId
+      c.id === target.id
         ? {
             ...c,
             startTime: Number(nextStart.toFixed(2)),
-            trackIndex: (nextTrack ?? c.trackIndex) as any,
+            trackIndex: nextTrack as any,
           }
         : c
     );
-    return { clips: next, tacks, log: `move_clip ${clipId} -> ${nextStart.toFixed(2)}s` };
+    const packed = nextTrack === 0 || target.trackIndex === 0 ? packTrackClipsContiguously(next, 0) : next;
+    return { clips: packed, tacks, log: `move_clip ${target.id} -> ${nextStart.toFixed(2)}s` };
   }
 
   if (call.tool === 'duplicate_clip') {
@@ -1345,10 +1354,14 @@ export function executeTimelineToolCall(
     const text = String(args.text || 'Tiêu đề AI').trim();
     const startTime = Math.max(0, finiteNum(args.startTime, 0));
     const duration = Math.max(0.5, finiteNum(args.duration, 3.5));
+    const targetTextTrack =
+      typeof args.trackIndex === 'number' && Number.isFinite(args.trackIndex)
+        ? Math.max(2, Math.min(16, Math.floor(args.trackIndex)))
+        : allocateNonOverlappingTextTrackIndex(clips, startTime, duration, 2);
     const newClip = createDefaultClip({
       id: `ai-txt-${Date.now()}_${createSecureClientRandomToken(2)}`,
       name: text.slice(0, 28),
-      trackIndex: 2,
+      trackIndex: targetTextTrack as any,
       startTime,
       duration,
       subtitleText: text,
@@ -1374,7 +1387,9 @@ export function executeTimelineToolCall(
   }
 
   if (call.tool === 'update_text') {
-    const textClips = clips.filter((c) => c.subtitleText !== undefined || c.trackIndex === 2);
+    const textClips = clips.filter(
+      (c) => !c.stickerEmoji && (c.subtitleText !== undefined || c.trackIndex === 2)
+    );
     if (textClips.length === 0) return { clips, tacks, log: 'update_text skipped (no text clips)' };
     const scope = String(args.targetScope || '').toLowerCase();
     const matchText = typeof args.matchText === 'string' ? args.matchText.trim().toLowerCase() : '';
@@ -1474,7 +1489,16 @@ export function executeTimelineToolCall(
       const oldSpeed = c.speed > 0 ? c.speed : 1.0;
       const ratio = oldSpeed / nextSpeed;
       const nextDuration = Number(Math.max(0.3, c.duration * ratio).toFixed(2));
-      return { ...c, speed: Number(nextSpeed.toFixed(2)), duration: nextDuration };
+      return {
+        ...c,
+        speed: Number(nextSpeed.toFixed(2)),
+        duration: nextDuration,
+        speedCurvePreset: 'none' as const,
+        speedCurve: 'none' as const,
+        speedCurveRange: undefined,
+        speedRampPoints: undefined,
+        speedCurveReversed: false,
+      };
     });
     const packed = touchesMain ? packTrackClipsContiguously(next, 0) : next;
     return { clips: packed, tacks, log: `set_speed ${nextSpeed.toFixed(2)}x (${targetIds.size} clip)` };
@@ -1633,12 +1657,13 @@ export function executeTimelineToolCall(
         mediaUrl = '';
       }
     }
+    const targetAudioTrack = allocateNonOverlappingAudioTrackIndex(clips, startTime, duration, 1);
     const audioClip = createDefaultClip({
       id: `sfx-ai-${Date.now()}_${createSecureClientRandomToken(2)}`,
       name: sfx.isRealAudio ? `${sfx.label}.mp3` : `SFX_${sfx.label}`,
       filePath: mediaUrl || sfx.assetUrl || '',
       mediaKind: 'audio',
-      trackIndex: 1,
+      trackIndex: targetAudioTrack as any,
       startTime: Number(startTime.toFixed(2)),
       duration: Number(duration.toFixed(2)),
       sourceDuration: Number((sfx.durationSec || duration).toFixed(2)),
@@ -3377,7 +3402,7 @@ export async function testAiProviderConnection(
     // 3. Server-side proxy rescue when browser direct connection to Google stalls/times out
     if (typeof window !== 'undefined') {
       try {
-        const proxyResp = await fetch(resolveCloudApiUrl('/api/ai-proxy'), {
+        const proxyResp = await fetchCloudApi('/api/ai-proxy', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -3433,7 +3458,7 @@ export async function testAiProviderConnection(
 
   if (shouldUseProxy) {
     try {
-      const proxyResp = await fetch(resolveCloudApiUrl('/api/ai-proxy'), {
+      const proxyResp = await fetchCloudApi('/api/ai-proxy', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -4049,7 +4074,7 @@ Exact tool schemas:
       // 5. Server-side edge proxy rescue when browser direct call stalls or times out
       if (typeof window !== 'undefined') {
         try {
-          const proxyResp = await fetch(resolveCloudApiUrl('/api/ai-proxy'), {
+          const proxyResp = await fetchCloudApi('/api/ai-proxy', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
@@ -4102,7 +4127,7 @@ Exact tool schemas:
       let proxyResp: Response | null = null;
       let pj: any = null;
       try {
-        proxyResp = await fetch(resolveCloudApiUrl('/api/ai-proxy'), {
+        proxyResp = await fetchCloudApi('/api/ai-proxy', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -4291,7 +4316,7 @@ async function translateViaConnectedLlm(
         /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\]|0\.0\.0\.0)/i.test((baseForProxy || '').trim());
       if (!isLocalLoopback) {
         try {
-          const proxyResp = await fetch(resolveCloudApiUrl('/api/ai-proxy'), {
+          const proxyResp = await fetchCloudApi('/api/ai-proxy', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
@@ -4656,7 +4681,7 @@ export async function generateAiImage(options: {
 
     if (typeof window !== 'undefined') {
       try {
-        const resp = await fetch(resolveCloudApiUrl('/api/ai-proxy'), {
+        const resp = await fetchCloudApi('/api/ai-proxy', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({

@@ -263,7 +263,6 @@ export type MobileDrawerType =
   | 'text'
   | 'text_edit'
   | 'stickers'
-  | 'overlay'
   | 'effects'
   | 'vfx3d_edit'
   | 'transitions'
@@ -1063,7 +1062,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
       if (Math.abs(dx) > 3) hasMoved = true;
       const deltaSec = dx / pxPerSec;
       const maxDelta = origDuration - 0.3;
-      const minDelta = -sourceIn / speed;
+      const minDelta = Math.max(-origStartTime, -sourceIn / speed);
       const clampedDelta = Math.max(minDelta, Math.min(maxDelta, deltaSec));
       lastNewStart = Number((origStartTime + clampedDelta).toFixed(2));
       lastNewDur = Number(Math.max(0.3, origDuration - clampedDelta).toFixed(2));
@@ -1129,7 +1128,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
       if (Math.abs(dx) > 3) hasMoved = true;
       const deltaSec = dx / pxPerSec;
       const maxDelta = origDuration - 0.3;
-      const minDelta = -sourceIn / speed;
+      const minDelta = Math.max(-origStartTime, -sourceIn / speed);
       const clampedDelta = Math.max(minDelta, Math.min(maxDelta, deltaSec));
       lastNewStart = Number((origStartTime + clampedDelta).toFixed(2));
       lastNewDur = Number(Math.max(0.3, origDuration - clampedDelta).toFixed(2));
@@ -1210,6 +1209,8 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
     };
     longPressTimerRef.current = setTimeout(() => {
       preReorderMouseUpCleanupRef.current?.();
+      isDraggingTimeline.current = false;
+      hasDragged.current = false;
       triggerHapticFeedback(30);
       isReorderingRef.current = true;
       setIsReordering(true);
@@ -1476,6 +1477,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
 
     timer = window.setTimeout(() => {
       isUnlocked = true;
+      suppressTextClickRef.current = true;
       setActiveLongPressClipId(clip.id);
       isDraggingTimeline.current = false;
       triggerHapticFeedback(40);
@@ -1815,6 +1817,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
 
     timer = window.setTimeout(() => {
       isUnlocked = true;
+      suppressTextClickRef.current = true;
       setActiveLongPressClipId(clip.id);
       isDraggingTimeline.current = false;
       triggerHapticFeedback(40);
@@ -3271,7 +3274,11 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                   style={{ width: `${halfWidth}px` }}
                   className="absolute left-0 top-0 bottom-0 flex items-center justify-end pr-2 z-20 pointer-events-none"
                 >
-                  <span className="px-1.5 py-0.5 rounded border border-[#00CAE0]/35 bg-[#00CAE0]/10 text-[#00CAE0] text-[8.5px] font-bold">
+                  <span className={`px-1.5 py-0.5 rounded border text-[8.5px] font-bold ${
+                    isLight
+                      ? 'border-[#0891B2]/45 bg-[#0891B2]/10 text-[#0E7490]'
+                      : 'border-[#00CAE0]/35 bg-[#00CAE0]/10 text-[#00CAE0]'
+                  }`}>
                     3D / PIP
                   </span>
                 </div>
@@ -3758,7 +3765,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                     <div className={`w-7 h-7 rounded-full ${subDockBackCircleCls} flex items-center justify-center`}>
                       <ChevronLeft className={`w-4 h-4 ${accentLabelCls}`} />
                     </div>
-                    <span className={`text-[9.5px] font-semibold ${accentLabelCls} whitespace-nowrap`}>Quay lại</span>
+                    <span className={`text-[9.5px] font-semibold ${accentLabelCls} whitespace-nowrap`}>{isEn ? 'Back' : 'Quay lại'}</span>
                   </button>
                   <div className={`w-px h-7 mx-1 shrink-0 ${isLight ? 'bg-slate-200' : 'bg-white/10'}`} />
 
@@ -3806,7 +3813,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                     className={renderDockBtnCls()}
                   >
                     <ZoomOut className="w-[18px] h-[18px]" />
-                    <span className="text-[10px] leading-tight whitespace-nowrap">Thu nhỏ</span>
+                    <span className="text-[10px] leading-tight whitespace-nowrap">{isEn ? 'Smaller' : 'Thu nhỏ'}</span>
                   </button>
 
                   <button
@@ -3821,7 +3828,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                     className={renderDockBtnCls()}
                   >
                     <ZoomIn className="w-[18px] h-[18px]" />
-                    <span className="text-[10px] leading-tight whitespace-nowrap">Phóng to</span>
+                    <span className="text-[10px] leading-tight whitespace-nowrap">{isEn ? 'Larger' : 'Phóng to'}</span>
                   </button>
 
                   <button
@@ -3831,7 +3838,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                     className={renderDockBtnCls()}
                   >
                     <RotateCw className="w-[18px] h-[18px]" />
-                    <span className="text-[10px] leading-tight whitespace-nowrap">Xoay 45°</span>
+                    <span className="text-[10px] leading-tight whitespace-nowrap">{isEn ? 'Rotate 45°' : 'Xoay 45°'}</span>
                   </button>
 
                   <button
@@ -3841,7 +3848,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                     className={renderDockBtnCls(Boolean(currentClip.flipH))}
                   >
                     <FlipHorizontal2 className="w-[18px] h-[18px]" />
-                    <span className="text-[10px] leading-tight whitespace-nowrap">Lật ngang</span>
+                    <span className="text-[10px] leading-tight whitespace-nowrap">{isEn ? 'Flip H' : 'Lật ngang'}</span>
                   </button>
 
                   <button
@@ -3851,7 +3858,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                     className={renderDockBtnCls()}
                   >
                     <Split className="w-[18px] h-[18px]" />
-                    <span className="text-[10px] leading-tight whitespace-nowrap">Tách</span>
+                    <span className="text-[10px] leading-tight whitespace-nowrap">{isEn ? 'Split' : 'Tách'}</span>
                   </button>
 
                   <button
@@ -3861,7 +3868,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                     className={renderDockBtnCls()}
                   >
                     <Copy className="w-[18px] h-[18px]" />
-                    <span className="text-[10px] leading-tight whitespace-nowrap">Nhân bản</span>
+                    <span className="text-[10px] leading-tight whitespace-nowrap">{isEn ? 'Duplicate' : 'Nhân bản'}</span>
                   </button>
 
                   <button
@@ -3871,7 +3878,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                     className={renderDockBtnCls(false, true)}
                   >
                     <Trash2 className="w-[18px] h-[18px]" />
-                    <span className="text-[10px] leading-tight whitespace-nowrap">Xóa</span>
+                    <span className="text-[10px] leading-tight whitespace-nowrap">{isEn ? 'Delete' : 'Xóa'}</span>
                   </button>
                 </div>
               );
@@ -3890,7 +3897,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                     <div className={`w-7 h-7 rounded-full ${subDockBackCircleCls} flex items-center justify-center`}>
                       <ChevronLeft className={`w-4 h-4 ${accentLabelCls}`} />
                     </div>
-                    <span className={`text-[9.5px] font-semibold ${accentLabelCls} whitespace-nowrap`}>Quay lại</span>
+                    <span className={`text-[9.5px] font-semibold ${accentLabelCls} whitespace-nowrap`}>{isEn ? 'Back' : 'Quay lại'}</span>
                   </button>
                   <div className={`w-px h-7 mx-1 shrink-0 ${isLight ? 'bg-slate-200' : 'bg-white/10'}`} />
 
@@ -3904,7 +3911,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                     className={renderDockBtnCls(true)}
                   >
                     <Type className="w-[18px] h-[18px]" />
-                    <span className="text-[10px] leading-tight whitespace-nowrap">Sửa chữ</span>
+                    <span className="text-[10px] leading-tight whitespace-nowrap">{isEn ? 'Edit text' : 'Sửa chữ'}</span>
                   </button>
 
                   <button
@@ -3930,7 +3937,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                     className={renderDockBtnCls()}
                   >
                     <span className="w-[18px] h-[18px] flex items-center justify-center font-serif font-black text-sm leading-none">F</span>
-                    <span className="text-[10px] leading-tight whitespace-nowrap">Phông chữ</span>
+                    <span className="text-[10px] leading-tight whitespace-nowrap">{isEn ? 'Font' : 'Phông chữ'}</span>
                   </button>
 
                   <button
@@ -3943,7 +3950,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                     className={renderDockBtnCls()}
                   >
                     <Sliders className="w-[18px] h-[18px]" />
-                    <span className="text-[10px] leading-tight whitespace-nowrap">Cỡ &amp; Màu</span>
+                    <span className="text-[10px] leading-tight whitespace-nowrap">{isEn ? 'Size & Color' : 'Cỡ & Màu'}</span>
                   </button>
 
                   <button
@@ -3956,7 +3963,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                     className={renderDockBtnCls()}
                   >
                     <Square className="w-[18px] h-[18px]" />
-                    <span className="text-[10px] leading-tight whitespace-nowrap">Viền chữ</span>
+                    <span className="text-[10px] leading-tight whitespace-nowrap">{isEn ? 'Stroke' : 'Viền chữ'}</span>
                   </button>
 
                   <button
@@ -3969,7 +3976,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                     className={renderDockBtnCls()}
                   >
                     <Bold className="w-[18px] h-[18px]" />
-                    <span className="text-[10px] leading-tight whitespace-nowrap">Kiểu dáng</span>
+                    <span className="text-[10px] leading-tight whitespace-nowrap">{isEn ? 'Style' : 'Kiểu dáng'}</span>
                   </button>
 
                   <button
@@ -3979,7 +3986,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                     className={renderDockBtnCls()}
                   >
                     <Split className="w-[18px] h-[18px]" />
-                    <span className="text-[10px] leading-tight whitespace-nowrap">Tách</span>
+                    <span className="text-[10px] leading-tight whitespace-nowrap">{isEn ? 'Split' : 'Tách'}</span>
                   </button>
 
                   <button
@@ -3989,7 +3996,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                     className={renderDockBtnCls()}
                   >
                     <Copy className="w-[18px] h-[18px]" />
-                    <span className="text-[10px] leading-tight whitespace-nowrap">Nhân bản</span>
+                    <span className="text-[10px] leading-tight whitespace-nowrap">{isEn ? 'Duplicate' : 'Nhân bản'}</span>
                   </button>
 
                   <button
@@ -3999,7 +4006,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                     className={renderDockBtnCls(false, true)}
                   >
                     <Trash2 className="w-[18px] h-[18px]" />
-                    <span className="text-[10px] leading-tight whitespace-nowrap">Xóa</span>
+                    <span className="text-[10px] leading-tight whitespace-nowrap">{isEn ? 'Delete' : 'Xóa'}</span>
                   </button>
                 </div>
               );
@@ -4018,7 +4025,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                     <div className={`w-7 h-7 rounded-full ${subDockBackCircleCls} flex items-center justify-center`}>
                       <ChevronLeft className={`w-4 h-4 ${accentLabelCls}`} />
                     </div>
-                    <span className={`text-[9.5px] font-semibold ${accentLabelCls} whitespace-nowrap`}>Quay lại</span>
+                    <span className={`text-[9.5px] font-semibold ${accentLabelCls} whitespace-nowrap`}>{isEn ? 'Back' : 'Quay lại'}</span>
                   </button>
                   <div className={`w-px h-7 mx-1 shrink-0 ${isLight ? 'bg-slate-200' : 'bg-white/10'}`} />
 
@@ -4029,7 +4036,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                     className={renderDockBtnCls()}
                   >
                     <Split className="w-[18px] h-[18px]" />
-                    <span className="text-[10px] leading-tight whitespace-nowrap">Tách</span>
+                    <span className="text-[10px] leading-tight whitespace-nowrap">{isEn ? 'Split' : 'Tách'}</span>
                   </button>
 
                   <button
@@ -4039,7 +4046,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                     className={renderDockBtnCls()}
                   >
                     {renderTrimLeftSvg()}
-                    <span className="text-[10px] leading-tight whitespace-nowrap">Xóa trái</span>
+                    <span className="text-[10px] leading-tight whitespace-nowrap">{isEn ? 'Trim Left' : 'Xóa trái'}</span>
                   </button>
 
                   <button
@@ -4049,7 +4056,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                     className={renderDockBtnCls()}
                   >
                     {renderTrimRightSvg()}
-                    <span className="text-[10px] leading-tight whitespace-nowrap">Xóa phải</span>
+                    <span className="text-[10px] leading-tight whitespace-nowrap">{isEn ? 'Trim Right' : 'Xóa phải'}</span>
                   </button>
 
                   <button
@@ -4059,7 +4066,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                     className={renderDockBtnCls(activeDrawer === 'volume')}
                   >
                     <Volume2 className="w-[18px] h-[18px]" />
-                    <span className="text-[10px] leading-tight whitespace-nowrap">Âm lượng</span>
+                    <span className="text-[10px] leading-tight whitespace-nowrap">{isEn ? 'Volume' : 'Âm lượng'}</span>
                   </button>
 
                   <button
@@ -4069,7 +4076,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                     className={renderDockBtnCls(activeDrawer === 'speed')}
                   >
                     <Gauge className="w-[18px] h-[18px]" />
-                    <span className="text-[10px] leading-tight whitespace-nowrap">Tốc độ</span>
+                    <span className="text-[10px] leading-tight whitespace-nowrap">{isEn ? 'Speed' : 'Tốc độ'}</span>
                   </button>
 
                   <button
@@ -4079,7 +4086,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                     className={renderDockBtnCls()}
                   >
                     <Copy className="w-[18px] h-[18px]" />
-                    <span className="text-[10px] leading-tight whitespace-nowrap">Nhân bản</span>
+                    <span className="text-[10px] leading-tight whitespace-nowrap">{isEn ? 'Duplicate' : 'Nhân bản'}</span>
                   </button>
 
                   <button
@@ -4089,7 +4096,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                     className={renderDockBtnCls(false, true)}
                   >
                     <Trash2 className="w-[18px] h-[18px]" />
-                    <span className="text-[10px] leading-tight whitespace-nowrap">Xóa</span>
+                    <span className="text-[10px] leading-tight whitespace-nowrap">{isEn ? 'Delete' : 'Xóa'}</span>
                   </button>
                 </div>
               );
@@ -4110,7 +4117,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                     <div className={`w-7 h-7 rounded-full ${subDockBackCircleCls} flex items-center justify-center`}>
                       <ChevronLeft className={`w-4 h-4 ${accentLabelCls}`} />
                     </div>
-                    <span className={`text-[9.5px] font-semibold ${accentLabelCls} whitespace-nowrap`}>Quay lại</span>
+                    <span className={`text-[9.5px] font-semibold ${accentLabelCls} whitespace-nowrap`}>{isEn ? 'Back' : 'Quay lại'}</span>
                   </button>
                   <div className={`w-px h-7 mx-1 shrink-0 ${isLight ? 'bg-slate-200' : 'bg-white/10'}`} />
 
@@ -4121,7 +4128,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                     className={renderDockBtnCls(activeDrawer === 'stickers')}
                   >
                     <Smile className="w-[18px] h-[18px]" />
-                    <span className="text-[10px] leading-tight whitespace-nowrap">Thêm nhãn</span>
+                    <span className="text-[10px] leading-tight whitespace-nowrap">{isEn ? 'Stickers' : 'Thêm nhãn'}</span>
                   </button>
 
                   <button
@@ -4140,7 +4147,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                     className={renderDockBtnCls()}
                   >
                     <ZoomOut className="w-[18px] h-[18px]" />
-                    <span className="text-[10px] leading-tight whitespace-nowrap">Thu nhỏ</span>
+                    <span className="text-[10px] leading-tight whitespace-nowrap">{isEn ? 'Smaller' : 'Thu nhỏ'}</span>
                   </button>
 
                   <button
@@ -4159,7 +4166,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                     className={renderDockBtnCls()}
                   >
                     <ZoomIn className="w-[18px] h-[18px]" />
-                    <span className="text-[10px] leading-tight whitespace-nowrap">Phóng to</span>
+                    <span className="text-[10px] leading-tight whitespace-nowrap">{isEn ? 'Larger' : 'Phóng to'}</span>
                   </button>
 
                   <button
@@ -4169,7 +4176,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                     className={renderDockBtnCls()}
                   >
                     <RotateCw className="w-[18px] h-[18px]" />
-                    <span className="text-[10px] leading-tight whitespace-nowrap">Xoay 45°</span>
+                    <span className="text-[10px] leading-tight whitespace-nowrap">{isEn ? 'Rotate 45°' : 'Xoay 45°'}</span>
                   </button>
 
                   <button
@@ -4179,7 +4186,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                     className={renderDockBtnCls(Boolean(currentClip.flipH))}
                   >
                     <FlipHorizontal2 className="w-[18px] h-[18px]" />
-                    <span className="text-[10px] leading-tight whitespace-nowrap">Lật ngang</span>
+                    <span className="text-[10px] leading-tight whitespace-nowrap">{isEn ? 'Flip H' : 'Lật ngang'}</span>
                   </button>
 
                   <button
@@ -4189,7 +4196,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                     className={renderDockBtnCls(Boolean(currentClip.flipV))}
                   >
                     <FlipVertical2 className="w-[18px] h-[18px]" />
-                    <span className="text-[10px] leading-tight whitespace-nowrap">Lật dọc</span>
+                    <span className="text-[10px] leading-tight whitespace-nowrap">{isEn ? 'Flip V' : 'Lật dọc'}</span>
                   </button>
 
                   <button
@@ -4199,7 +4206,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                     className={renderDockBtnCls()}
                   >
                     <Split className="w-[18px] h-[18px]" />
-                    <span className="text-[10px] leading-tight whitespace-nowrap">Tách</span>
+                    <span className="text-[10px] leading-tight whitespace-nowrap">{isEn ? 'Split' : 'Tách'}</span>
                   </button>
 
                   <button
@@ -4209,7 +4216,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                     className={renderDockBtnCls()}
                   >
                     <Copy className="w-[18px] h-[18px]" />
-                    <span className="text-[10px] leading-tight whitespace-nowrap">Nhân bản</span>
+                    <span className="text-[10px] leading-tight whitespace-nowrap">{isEn ? 'Duplicate' : 'Nhân bản'}</span>
                   </button>
 
                   <button
@@ -4219,7 +4226,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                     className={renderDockBtnCls(false, true)}
                   >
                     <Trash2 className="w-[18px] h-[18px]" />
-                    <span className="text-[10px] leading-tight whitespace-nowrap">Xóa</span>
+                    <span className="text-[10px] leading-tight whitespace-nowrap">{isEn ? 'Delete' : 'Xóa'}</span>
                   </button>
                 </div>
               );
@@ -4250,8 +4257,8 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                     className={renderDockBtnCls(activeDrawer === 'motif_edit')}
                   >
                     <Type className="w-[18px] h-[18px] text-[#00CAE0]" />
-                    <span className="text-[10px] leading-tight whitespace-nowrap text-[#00CAE0] font-semibold">
-                      Sửa Đồ họa
+                    <span className={`text-[10px] leading-tight whitespace-nowrap font-semibold ${isLight ? 'text-[#0E7490]' : 'text-[#00CAE0]'}`}>
+                      {isEn ? 'Edit Graphic' : 'Sửa Đồ họa'}
                     </span>
                   </button>
                 )}
@@ -4275,7 +4282,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                   className={renderDockBtnCls()}
                 >
                   {renderTrimLeftSvg()}
-                  <span className="text-[10px] leading-tight whitespace-nowrap">Xóa trái</span>
+                  <span className="text-[10px] leading-tight whitespace-nowrap">{isEn ? 'Trim Left' : 'Xóa trái'}</span>
                 </button>
 
                 {/* Ripple Trim Right (Xóa phải) */}
@@ -4286,7 +4293,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                   className={renderDockBtnCls()}
                 >
                   {renderTrimRightSvg()}
-                  <span className="text-[10px] leading-tight whitespace-nowrap">Xóa phải</span>
+                  <span className="text-[10px] leading-tight whitespace-nowrap">{isEn ? 'Trim Right' : 'Xóa phải'}</span>
                 </button>
 
                 {/* Speed (Tốc độ) */}
@@ -4297,7 +4304,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                   className={renderDockBtnCls(activeDrawer === 'speed')}
                 >
                   <Gauge className="w-[18px] h-[18px]" />
-                  <span className="text-[10px] leading-tight whitespace-nowrap">Tốc độ</span>
+                  <span className="text-[10px] leading-tight whitespace-nowrap">{isEn ? 'Speed' : 'Tốc độ'}</span>
                 </button>
 
                 {/* Volume (Âm lượng) */}
@@ -4308,7 +4315,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                   className={renderDockBtnCls(activeDrawer === 'volume')}
                 >
                   <Volume2 className="w-[18px] h-[18px]" />
-                  <span className="text-[10px] leading-tight whitespace-nowrap">Âm lượng</span>
+                  <span className="text-[10px] leading-tight whitespace-nowrap">{isEn ? 'Volume' : 'Âm lượng'}</span>
                 </button>
 
                 {/* Clip animation (Hoạt ảnh) */}
@@ -4330,7 +4337,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                   className={renderDockBtnCls(activeDrawer === 'filters')}
                 >
                   <Filter className="w-[18px] h-[18px]" />
-                  <span className="text-[10px] leading-tight whitespace-nowrap">Bộ lọc</span>
+                  <span className="text-[10px] leading-tight whitespace-nowrap">{isEn ? 'Filters' : 'Bộ lọc'}</span>
                 </button>
 
                 {/* Auto Cutout (Xóa nền) */}
@@ -4344,7 +4351,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                   className={renderDockBtnCls(Boolean(currentClip.autoCutout))}
                 >
                   <Wand2 className="w-[18px] h-[18px]" />
-                  <span className="text-[10px] leading-tight whitespace-nowrap">Xóa nền</span>
+                  <span className="text-[10px] leading-tight whitespace-nowrap">{isEn ? 'Cutout' : 'Xóa nền'}</span>
                 </button>
 
                 {/* Chroma Key (Phông xanh) */}
@@ -4355,7 +4362,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                   className={renderDockBtnCls(Boolean(currentClip.removeBg))}
                 >
                   <Sparkles className="w-[18px] h-[18px]" />
-                  <span className="text-[10px] leading-tight whitespace-nowrap">Phông xanh</span>
+                  <span className="text-[10px] leading-tight whitespace-nowrap">{isEn ? 'Chroma' : 'Phông xanh'}</span>
                 </button>
 
                 {/* Switch between Main Track <-> Overlay (Lớp phủ) */}
@@ -4363,12 +4370,18 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                   <button
                     type="button"
                     onClick={() => onToggleClipOverlay(currentClip.id)}
-                    aria-label={currentClip.trackIndex === 0 ? 'Chuyển thành lớp phủ' : 'Chuyển về rãnh chính'}
+                    aria-label={
+                      currentClip.trackIndex === 0
+                        ? isEn ? 'Move to overlay track' : 'Chuyển thành lớp phủ'
+                        : isEn ? 'Move to main track' : 'Chuyển về rãnh chính'
+                    }
                     className={renderDockBtnCls(currentClip.trackIndex !== 0)}
                   >
                     <Layers className="w-[18px] h-[18px]" />
                     <span className="text-[10px] leading-tight whitespace-nowrap">
-                      {currentClip.trackIndex === 0 ? 'Lớp phủ' : 'Rãnh chính'}
+                      {currentClip.trackIndex === 0
+                        ? isEn ? 'Overlay' : 'Lớp phủ'
+                        : isEn ? 'Main Track' : 'Rãnh chính'}
                     </span>
                   </button>
                 )}
@@ -4388,7 +4401,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                   className={renderDockBtnCls()}
                 >
                   <Crop className="w-[18px] h-[18px]" />
-                  <span className="text-[10px] leading-tight whitespace-nowrap">Cắt cúp</span>
+                  <span className="text-[10px] leading-tight whitespace-nowrap">{isEn ? 'Crop' : 'Cắt cúp'}</span>
                 </button>
 
                 {/* Flip Horizontal (Lật) */}
@@ -4399,7 +4412,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                   className={renderDockBtnCls(Boolean(currentClip.flipH))}
                 >
                   <FlipHorizontal2 className="w-[18px] h-[18px]" />
-                  <span className="text-[10px] leading-tight whitespace-nowrap">Lật</span>
+                  <span className="text-[10px] leading-tight whitespace-nowrap">{isEn ? 'Flip' : 'Lật'}</span>
                 </button>
 
                 {/* Mask (Mặt nạ hình học) */}
@@ -4410,7 +4423,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                   className={renderDockBtnCls(Boolean(currentClip.maskType && currentClip.maskType !== 'none'))}
                 >
                   <Square className="w-[18px] h-[18px]" />
-                  <span className="text-[10px] leading-tight whitespace-nowrap">Mặt nạ</span>
+                  <span className="text-[10px] leading-tight whitespace-nowrap">{isEn ? 'Mask' : 'Mặt nạ'}</span>
                 </button>
 
                 {/* PIP Style: Corner Radius & Opacity */}
@@ -4421,7 +4434,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                   className={renderDockBtnCls((currentClip.cornerRadius ?? 0) > 0 || (currentClip.opacity ?? 100) < 100)}
                 >
                   <Sliders className="w-[18px] h-[18px]" />
-                  <span className="text-[10px] leading-tight whitespace-nowrap">Mờ &amp; Bo góc</span>
+                  <span className="text-[10px] leading-tight whitespace-nowrap">{isEn ? 'Opacity & Radius' : 'Mờ & Bo góc'}</span>
                 </button>
 
                 {/* Duplicate Video Clip */}
@@ -4550,7 +4563,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
 
       {/* 6. MODAL: MEDIA PICKER ACTION SHEET (Phone / Google Photos Library) */}
       {showAddMediaModal && (
-        <div className="fixed inset-0 z-50 flex flex-col justify-end">
+        <div data-mobile-drawer-open="true" role="dialog" aria-modal="true" className="fixed inset-0 z-50 flex flex-col justify-end">
           <div
             className="absolute inset-0 bg-black/30 animate-in fade-in"
             onClick={() => setShowAddMediaModal(false)}
@@ -4685,7 +4698,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
 
       {/* DRAWER 1: TRANSITION BOTTOM DRAWER */}
       {activeDrawer === 'transitions' && (
-        <div className="fixed inset-0 z-50 flex flex-col justify-end">
+        <div data-mobile-drawer-open="true" role="dialog" aria-modal="true" className="fixed inset-0 z-50 flex flex-col justify-end">
           <div
             className="absolute inset-0 bg-transparent"
             onClick={() => {
@@ -4795,12 +4808,12 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
             <div className="flex items-center gap-2 overflow-x-auto no-scrollbar px-4 py-1.5 border-b border-inherit shrink-0">
               {(
                 [
-                  { id: 'featured', label: `⭐ Nổi bật (${FEATURED_TRANSITION_IDS.length})` },
-                  { id: 'all', label: `Tất cả (${TRANSITION_CATALOG.length})` },
-                  { id: 'basic', label: 'Cơ bản & Mờ dần' },
-                  { id: 'camera', label: 'Máy ảnh & Zoom' },
-                  { id: 'mg', label: 'Trượt & Hình học' },
-                  { id: 'glitch', label: 'Glitch & Ánh sáng' },
+                  { id: 'featured', label: isEn ? `⭐ Featured (${FEATURED_TRANSITION_IDS.length})` : `⭐ Nổi bật (${FEATURED_TRANSITION_IDS.length})` },
+                  { id: 'all', label: isEn ? `All (${TRANSITION_CATALOG.length})` : `Tất cả (${TRANSITION_CATALOG.length})` },
+                  { id: 'basic', label: isEn ? 'Basic & Dissolve' : 'Cơ bản & Mờ dần' },
+                  { id: 'camera', label: isEn ? 'Camera & Zoom' : 'Máy ảnh & Zoom' },
+                  { id: 'mg', label: isEn ? 'Slide & Wipe' : 'Trượt & Hình học' },
+                  { id: 'glitch', label: isEn ? 'Glitch & Light' : 'Glitch & Ánh sáng' },
                 ] as const
               ).map((cat) => (
                 <button
@@ -4842,7 +4855,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                 ? filteredMobTrans
                 : filteredMobTrans.slice(0, transitionVisibleLimit);
               return (
-            <div className="flex-1 overflow-y-auto p-4 grid grid-cols-4 gap-2.5 content-start">
+            <div className="flex-1 overflow-y-auto touch-pan-y p-4 grid grid-cols-4 gap-2.5 content-start">
               {shownMobTrans.map((tr) => {
                 const isSelected = (transitionClip?.transitionType || 'none') === tr.id;
                 return (
@@ -5032,7 +5045,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
 
       {/* DRAWER 2: STICKER BOTTOM SHEET (CapCut Mobile style - Image 6) */}
       {activeDrawer === 'stickers' && (
-        <div className="fixed inset-0 z-50 flex flex-col justify-end">
+        <div data-mobile-drawer-open="true" role="dialog" aria-modal="true" className="fixed inset-0 z-50 flex flex-col justify-end">
           <div
             className="absolute inset-0 bg-black/20"
             onClick={() => {
@@ -5112,7 +5125,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
             </div>
 
             {/* 4-Column Rounded Square Sticker Cards (Image 6) */}
-            <div key={`mob-stk-grid-${stickerCategory}`} className="flex-1 overflow-y-auto p-3 grid grid-cols-4 gap-2">
+            <div key={`mob-stk-grid-${stickerCategory}`} className="flex-1 overflow-y-auto touch-pan-y p-3 grid grid-cols-4 gap-2">
               {filteredStickers.map((stk) => {
                 const flagCode = stk.cat === 'flags' ? (stk.isoCode || extractFlagIsoCode(stk.icon)) : null;
                 const flagUrl = flagCode ? (stk.flagAssetUrl || getFlagAssetUrl(flagCode)) : null;
@@ -5199,7 +5212,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
 
       {/* DRAWER 3: AUDIO & SOUND EFFECTS BOTTOM SHEET */}
       {activeDrawer === 'audio' && (
-        <div className="fixed inset-0 z-50 flex flex-col justify-end">
+        <div data-mobile-drawer-open="true" role="dialog" aria-modal="true" className="fixed inset-0 z-50 flex flex-col justify-end">
           <div
             className="absolute inset-0 bg-black/20"
             onClick={() => {
@@ -5340,7 +5353,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
             </div>
 
             {/* Audio Items List (Image 1 right) */}
-            <div className="flex-1 overflow-y-auto p-3 space-y-2">
+            <div className="flex-1 overflow-y-auto touch-pan-y p-3 space-y-2">
               {SFX_LIBRARY.filter((s) => {
                 const catMatch =
                   audioCategory === 'synth'
@@ -5399,11 +5412,15 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                         <div className="text-xs font-bold truncate flex items-center gap-1.5">
                           <span className="truncate">{sfx.label}</span>
                           {sfx.isRealAudio ? (
-                            <span className="px-1 py-0.2 rounded bg-emerald-500/20 text-emerald-400 text-[9px] font-mono shrink-0">
+                            <span className={`px-1 py-0.2 rounded text-[9px] font-mono shrink-0 ${
+                              isLight ? 'bg-emerald-100 text-emerald-700 font-semibold' : 'bg-emerald-500/20 text-emerald-400'
+                            }`}>
                               MP3
                             </span>
                           ) : (
-                            <span className="px-1 py-0.2 rounded bg-amber-500/20 text-amber-400 text-[9px] font-mono shrink-0">
+                            <span className={`px-1 py-0.2 rounded text-[9px] font-mono shrink-0 ${
+                              isLight ? 'bg-amber-100 text-amber-800 font-semibold' : 'bg-amber-500/20 text-amber-400'
+                            }`}>
                               Synth
                             </span>
                           )}
@@ -5446,7 +5463,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
 
       {/* DRAWER 4: TEXT & SUBTITLES BOTTOM SHEET (Image 5) */}
       {activeDrawer === 'text' && (
-        <div className="fixed inset-0 z-50 flex flex-col justify-end">
+        <div data-mobile-drawer-open="true" role="dialog" aria-modal="true" className="fixed inset-0 z-50 flex flex-col justify-end">
           <div
             className="absolute inset-0 bg-black/20"
             onClick={() => {
@@ -5488,7 +5505,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
               </button>
             </div>
 
-            <div className="flex-1 overflow-y-auto p-4 space-y-3">
+            <div className="flex-1 overflow-y-auto touch-pan-y p-4 space-y-3">
               {/* Add Standard Text Box */}
               <button
                 type="button"
@@ -5854,7 +5871,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
 
               {/* Smart Vietnamese Captions & Word Karaoke 1-Tap Tools */}
               <div className={`p-3 rounded-xl border space-y-2 ${isLight ? 'bg-amber-50/70 border-amber-200' : 'bg-[#1B1A24] border-[#343048]'}`}>
-                <div className="text-[11px] font-bold text-amber-400">
+                <div className={`text-[11px] font-bold ${isLight ? 'text-amber-700' : 'text-amber-400'}`}>
                   🇻🇳 Phụ đề Tiếng Việt &amp; Karaoke 1-Chạm
                 </div>
                 <div className="grid grid-cols-2 gap-1.5">
@@ -6032,7 +6049,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
         const currentCurve = targetTextClip.textCurveDeg || 0;
 
         return (
-          <div className="fixed inset-0 z-50 flex flex-col justify-end">
+          <div data-mobile-drawer-open="true" role="dialog" aria-modal="true" className="fixed inset-0 z-50 flex flex-col justify-end">
             <div
               className="absolute inset-0 bg-transparent"
               onClick={() => setActiveDrawer(null)}
@@ -6086,7 +6103,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
               </div>
 
               {/* Tab Contents */}
-              <div className="flex-1 overflow-y-auto p-4 space-y-4">
+              <div className="flex-1 overflow-y-auto touch-pan-y p-4 space-y-4">
                 {textEditTab === 'animation' && (
                   <AnimationPicker
                     clip={targetTextClip}
@@ -6187,7 +6204,11 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                         }}
                         className={`py-1.5 px-2 rounded-lg border text-[10.5px] font-bold cursor-pointer ${
                           targetTextClip.karaokeStyle === 'capcut_pill'
-                            ? 'bg-pink-500/25 border-pink-400 text-pink-300'
+                            ? isLight
+                              ? 'bg-pink-100 border-pink-400 text-pink-800'
+                              : 'bg-pink-500/25 border-pink-400 text-pink-300'
+                            : isLight
+                            ? 'bg-pink-50 border-pink-300 text-pink-700'
                             : 'bg-pink-500/10 border-pink-400/40 text-pink-400'
                         }`}
                       >
@@ -6269,7 +6290,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                 {textEditTab === 'font' && (
                   <div className="space-y-2">
                     <label className="text-xs font-bold text-[#94A3B8] block">Chọn phông chữ</label>
-                    <div className="grid grid-cols-2 gap-2 max-h-56 overflow-y-auto pr-1">
+                    <div className="grid grid-cols-2 gap-2 max-h-56 overflow-y-auto touch-pan-y pr-1">
                       {[
                         { id: 'Plus Jakarta Sans', label: 'Plus Jakarta Sans' },
                         { id: 'Be Vietnam Pro', label: 'Be Vietnam Pro' },
@@ -6626,7 +6647,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
 
                     <div>
                       <div className="flex items-center justify-between text-xs font-bold mb-2">
-                        <span className="text-[#94A3B8]">Giãn chữ (Letter Spacing)</span>
+                        <span className="text-[#94A3B8]">{isEn ? 'Letter Spacing' : 'Giãn chữ (Letter Spacing)'}</span>
                         <span className="font-mono text-[#00CAE0]">{targetTextClip.letterSpacing ?? 0}px</span>
                       </div>
                       <input
@@ -6642,7 +6663,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
 
                     <div>
                       <div className="flex items-center justify-between text-xs font-bold mb-2">
-                        <span className="text-[#94A3B8]">Giãn dòng (Line Height)</span>
+                        <span className="text-[#94A3B8]">{isEn ? 'Line Height' : 'Giãn dòng (Line Height)'}</span>
                         <span className="font-mono text-[#00CAE0]">{(targetTextClip.lineHeight ?? 1.25).toFixed(2)}x</span>
                       </div>
                       <input
@@ -6665,7 +6686,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
 
       {/* DRAWER 5: ASPECT RATIO DRAWER */}
       {activeDrawer === 'ratio' && (
-        <div className="fixed inset-0 z-50 flex flex-col justify-end">
+        <div data-mobile-drawer-open="true" role="dialog" aria-modal="true" className="fixed inset-0 z-50 flex flex-col justify-end">
           <div
             className="absolute inset-0 bg-transparent"
             onClick={() => {
@@ -6697,7 +6718,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <div className="grid grid-cols-4 gap-2 pt-3 flex-1 min-h-0 overflow-y-auto">
+            <div className="grid grid-cols-4 gap-2 pt-3 flex-1 min-h-0 overflow-y-auto touch-pan-y">
               {(
                 [
                   { id: 'original', label: isEn ? 'Orig' : 'Gốc', sub: isEn ? 'Auto' : 'Tự động' },
@@ -6739,7 +6760,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
 
       {/* DRAWER 6: SPEED ADJUSTMENT DRAWER */}
       {activeDrawer === 'speed' && currentClip && (
-        <div className="fixed inset-0 z-50 flex flex-col justify-end">
+        <div data-mobile-drawer-open="true" role="dialog" aria-modal="true" className="fixed inset-0 z-50 flex flex-col justify-end">
           <div
             className="absolute inset-0 bg-transparent"
             onClick={() => {
@@ -6753,7 +6774,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
             }}
           />
           <div
-            className={`relative z-10 w-full max-h-[56dvh] overflow-y-auto px-4 pt-2 pb-[max(1rem,env(safe-area-inset-bottom))] rounded-t-2xl border-t shadow-2xl flex flex-col animate-in slide-in-from-bottom duration-200 ${
+            className={`relative z-10 w-full max-h-[56dvh] overflow-y-auto touch-pan-y px-4 pt-2 pb-[max(1rem,env(safe-area-inset-bottom))] rounded-t-2xl border-t shadow-2xl flex flex-col animate-in slide-in-from-bottom duration-200 ${
               isLight ? 'bg-white border-[#CBD5E1] text-[#0F172A]' : 'bg-[#14151C] border-[#262936] text-white'
             }`}
           >
@@ -6862,7 +6883,11 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                             }}
                             className={`px-2 py-0.5 rounded text-[10px] font-semibold border cursor-pointer ${
                               currentClip.speedCurveReversed
-                                ? 'bg-[#00CAE0]/20 border-[#00CAE0] text-[#00CAE0]'
+                                ? isLight
+                                  ? 'bg-[#ECFEFF] border-[#00CAE0] text-[#0E7490]'
+                                  : 'bg-[#00CAE0]/20 border-[#00CAE0] text-[#00CAE0]'
+                                : isLight
+                                ? 'border-slate-300 text-slate-600'
                                 : 'border-white/15 text-[#94A3B8]'
                             }`}
                           >
@@ -6989,13 +7014,13 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
 
       {/* DRAWER: PIP OPACITY & CORNER RADIUS */}
       {activeDrawer === 'pip_style' && currentClip && (
-        <div className="fixed inset-0 z-50 flex flex-col justify-end">
+        <div data-mobile-drawer-open="true" role="dialog" aria-modal="true" className="fixed inset-0 z-50 flex flex-col justify-end">
           <div
             className="absolute inset-0 bg-transparent"
             onClick={() => setActiveDrawer(null)}
           />
           <div
-            className={`relative z-10 w-full px-4 pt-2 pb-[max(1rem,env(safe-area-inset-bottom))] rounded-t-2xl border-t shadow-2xl flex flex-col gap-3 animate-in slide-in-from-bottom duration-200 ${
+            className={`relative z-10 w-full max-h-[72dvh] overflow-y-auto touch-pan-y px-4 pt-2 pb-[max(1rem,env(safe-area-inset-bottom))] rounded-t-2xl border-t shadow-2xl flex flex-col gap-3 animate-in slide-in-from-bottom duration-200 ${
               isLight ? 'bg-white border-[#CBD5E1] text-[#0F172A]' : 'bg-[#14151C] border-[#262936] text-white'
             }`}
           >
@@ -7092,7 +7117,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
 
       {/* DRAWER: CLIP ANIMATION */}
       {activeDrawer === 'animation' && currentClip && (
-        <div className="fixed inset-0 z-50 flex flex-col justify-end">
+        <div data-mobile-drawer-open="true" role="dialog" aria-modal="true" className="fixed inset-0 z-50 flex flex-col justify-end">
           <div className="absolute inset-0 bg-transparent" onClick={() => setActiveDrawer(null)} />
           <div
             className={`relative z-10 w-full max-h-[62dvh] pb-[env(safe-area-inset-bottom)] rounded-t-2xl border-t shadow-2xl flex flex-col overflow-hidden animate-in slide-in-from-bottom duration-200 ${
@@ -7110,7 +7135,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                 {isEn ? 'Done' : 'Xong'}
               </button>
             </div>
-            <div className="flex-1 overflow-y-auto p-4 space-y-4">
+            <div className="flex-1 overflow-y-auto touch-pan-y p-4 space-y-4">
               <AnimationPicker
                 clip={currentClip}
                 supportsText={false}
@@ -7235,10 +7260,10 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
 
       {/* DRAWER: MOTION GRAPHIC TEMPLATE EDITOR */}
       {activeDrawer === 'motif_edit' && currentClip?.motifConfig && (
-        <div className="fixed inset-0 z-50 flex flex-col justify-end">
+        <div data-mobile-drawer-open="true" role="dialog" aria-modal="true" className="fixed inset-0 z-50 flex flex-col justify-end">
           <div className="absolute inset-0 bg-transparent" onClick={() => setActiveDrawer(null)} />
           <div
-            className={`relative z-10 w-full max-h-[72dvh] overflow-y-auto px-4 pt-2 pb-[max(1rem,env(safe-area-inset-bottom))] rounded-t-2xl border-t shadow-2xl flex flex-col gap-3 animate-in slide-in-from-bottom duration-200 ${
+            className={`relative z-10 w-full max-h-[72dvh] overflow-y-auto touch-pan-y px-4 pt-2 pb-[max(1rem,env(safe-area-inset-bottom))] rounded-t-2xl border-t shadow-2xl flex flex-col gap-3 animate-in slide-in-from-bottom duration-200 ${
               isLight ? 'bg-white border-[#CBD5E1] text-[#0F172A]' : 'bg-[#14151C] border-[#262936] text-white'
             }`}
           >
@@ -7367,7 +7392,11 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                     }
                     className={`py-2 rounded-xl border font-semibold cursor-pointer ${
                       (currentClip.motifConfig?.position || 'bottom') === pos.id
-                        ? 'bg-[#00CAE0]/20 border-[#00CAE0] text-[#00CAE0]'
+                        ? isLight
+                          ? 'bg-[#ECFEFF] border-[#00CAE0] text-[#0E7490]'
+                          : 'bg-[#00CAE0]/20 border-[#00CAE0] text-[#00CAE0]'
+                        : isLight
+                        ? 'border-slate-300 text-slate-600'
                         : 'border-white/10 text-[#94A3B8]'
                     }`}
                   >
@@ -7392,7 +7421,9 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                       currentClip.id
                     )
                   }
-                  className="w-9 h-8 rounded border border-white/20 bg-transparent cursor-pointer"
+                  className={`w-9 h-8 rounded border bg-transparent cursor-pointer ${
+                    isLight ? 'border-slate-300' : 'border-white/20'
+                  }`}
                 />
               </div>
             </div>
@@ -7402,10 +7433,10 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
 
       {/* DRAWER: CHROMA KEY (PHÔNG XANH) */}
       {activeDrawer === 'chroma' && currentClip && (
-        <div className="fixed inset-0 z-50 flex flex-col justify-end">
+        <div data-mobile-drawer-open="true" role="dialog" aria-modal="true" className="fixed inset-0 z-50 flex flex-col justify-end">
           <div className="absolute inset-0 bg-transparent" onClick={() => setActiveDrawer(null)} />
           <div
-            className={`relative z-10 w-full px-4 pt-2 pb-[max(1rem,env(safe-area-inset-bottom))] rounded-t-2xl border-t shadow-2xl flex flex-col gap-3 animate-in slide-in-from-bottom duration-200 ${
+            className={`relative z-10 w-full max-h-[72dvh] overflow-y-auto touch-pan-y px-4 pt-2 pb-[max(1rem,env(safe-area-inset-bottom))] rounded-t-2xl border-t shadow-2xl flex flex-col gap-3 animate-in slide-in-from-bottom duration-200 ${
               isLight ? 'bg-white border-[#CBD5E1] text-[#0F172A]' : 'bg-[#14151C] border-[#262936] text-white'
             }`}
           >
@@ -7446,7 +7477,11 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                         onClick={() => onUpdateClipProp('chromaColor', preset.id, currentClip.id)}
                         className={`px-2.5 py-1 rounded-lg border text-xs font-semibold flex items-center gap-1.5 cursor-pointer ${
                           (currentClip.chromaColor || 'green') === preset.id
-                            ? 'border-[#00CAE0] bg-[#00CAE0]/15 text-[#00CAE0]'
+                            ? isLight
+                              ? 'border-[#00CAE0] bg-[#ECFEFF] text-[#0E7490]'
+                              : 'border-[#00CAE0] bg-[#00CAE0]/15 text-[#00CAE0]'
+                            : isLight
+                            ? 'border-slate-300 text-slate-700'
                             : 'border-white/10 text-[#CBD5E1]'
                         }`}
                       >
@@ -7460,7 +7495,9 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                     aria-label={isEn ? 'Custom key color' : 'Màu phông tùy chọn'}
                     value={normalizeChromaKeyColorHex(currentClip.chromaColor)}
                     onChange={(e) => onUpdateClipProp('chromaColor', e.target.value, currentClip.id)}
-                    className="w-8 h-7 rounded border border-white/20 bg-transparent cursor-pointer"
+                    className={`w-8 h-7 rounded border bg-transparent cursor-pointer ${
+                      isLight ? 'border-slate-300' : 'border-white/20'
+                    }`}
                   />
                 </div>
                 <div className="space-y-1">
@@ -7513,13 +7550,13 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
 
       {/* DRAWER: MASK SHAPE DRAWER */}
       {activeDrawer === 'mask' && currentClip && (
-        <div className="fixed inset-0 z-50 flex flex-col justify-end">
+        <div data-mobile-drawer-open="true" role="dialog" aria-modal="true" className="fixed inset-0 z-50 flex flex-col justify-end">
           <div
             className="absolute inset-0 bg-transparent"
             onClick={() => setActiveDrawer(null)}
           />
           <div
-            className={`relative z-10 w-full max-h-[68dvh] overflow-y-auto px-4 pt-2 pb-[max(1rem,env(safe-area-inset-bottom))] rounded-t-2xl border-t shadow-2xl flex flex-col gap-3 animate-in slide-in-from-bottom duration-200 ${
+            className={`relative z-10 w-full max-h-[68dvh] overflow-y-auto touch-pan-y px-4 pt-2 pb-[max(1rem,env(safe-area-inset-bottom))] rounded-t-2xl border-t shadow-2xl flex flex-col gap-3 animate-in slide-in-from-bottom duration-200 ${
               isLight ? 'bg-white border-[#CBD5E1] text-[#0F172A]' : 'bg-[#14151C] border-[#262936] text-white'
             }`}
           >
@@ -7636,7 +7673,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
 
       {/* DRAWER 7: VOLUME ADJUSTMENT DRAWER */}
       {activeDrawer === 'volume' && currentClip && (
-        <div className="fixed inset-0 z-50 flex flex-col justify-end">
+        <div data-mobile-drawer-open="true" role="dialog" aria-modal="true" className="fixed inset-0 z-50 flex flex-col justify-end">
           <div
             className="absolute inset-0 bg-transparent"
             onClick={() => {
@@ -7650,7 +7687,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
             }}
           />
           <div
-            className={`relative z-10 w-full px-4 pt-2 pb-[max(1rem,env(safe-area-inset-bottom))] rounded-t-2xl border-t shadow-2xl flex flex-col overflow-hidden animate-in slide-in-from-bottom duration-200 ${
+            className={`relative z-10 w-full max-h-[72dvh] overflow-y-auto touch-pan-y px-4 pt-2 pb-[max(1rem,env(safe-area-inset-bottom))] rounded-t-2xl border-t shadow-2xl flex flex-col animate-in slide-in-from-bottom duration-200 ${
               isLight ? 'bg-white border-[#CBD5E1] text-[#0F172A]' : 'bg-[#14151C] border-[#262936] text-white'
             }`}
           >
@@ -7808,7 +7845,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                 </label>
                 {currentClip.audioDucking && (
                   <div className="flex items-center gap-2">
-                    <span className="text-[10.5px] text-[#94A3B8] w-20 shrink-0">Mức giảm nền</span>
+                    <span className="text-[10.5px] text-[#94A3B8] w-20 shrink-0">{isEn ? 'Duck Depth' : 'Mức giảm nền'}</span>
                     <input
                       type="range"
                       min={10}
@@ -7869,7 +7906,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
       {/* DRAWER 8: FILTERS DRAWER */}
       {/* DRAWER: EFFECTS (Hiệu ứng hình ảnh) */}
       {activeDrawer === 'effects' && (
-        <div className="fixed inset-0 z-50 flex flex-col justify-end">
+        <div data-mobile-drawer-open="true" role="dialog" aria-modal="true" className="fixed inset-0 z-50 flex flex-col justify-end">
           <div
             className="absolute inset-0 bg-transparent"
             onClick={() => setActiveDrawer(null)}
@@ -7980,7 +8017,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                 </div>
               </div>
             )}
-            <div className="p-3 flex-1 min-h-0 overflow-y-auto grid grid-cols-4 gap-2">
+            <div className="p-3 flex-1 min-h-0 overflow-y-auto touch-pan-y grid grid-cols-4 gap-2">
               {effectCategory === 'vfx3d' ? (
                 filterVfx3dCatalog(vfx3dSearch.trim() ? 'all' : vfx3dCategory, vfx3dSearch, vfx3dLoadFilter).map((fx3d) => (
                   <button
@@ -8094,7 +8131,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
 
       {/* DRAWER: 3D VFX INSPECTOR */}
       {activeDrawer === 'vfx3d_edit' && currentClip?.vfx3dConfig && (
-        <div className="fixed inset-0 z-50 flex flex-col justify-end">
+        <div data-mobile-drawer-open="true" role="dialog" aria-modal="true" className="fixed inset-0 z-50 flex flex-col justify-end">
           <div
             className="absolute inset-0 bg-transparent"
             onClick={() => setActiveDrawer(null)}
@@ -8118,7 +8155,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                 {isEn ? 'Done' : 'Xong'}
               </button>
             </div>
-            <div className="pt-3 space-y-3 flex-1 min-h-0 overflow-y-auto pr-0.5">
+            <div className="pt-3 space-y-3 flex-1 min-h-0 overflow-y-auto touch-pan-y pr-0.5">
               <Vfx3dInspectorSection
                 clip={currentClip}
                 themeMode={themeMode}
@@ -8159,7 +8196,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
       )}
 
       {activeDrawer === 'filters' && (
-        <div className="fixed inset-0 z-50 flex flex-col justify-end">
+        <div data-mobile-drawer-open="true" role="dialog" aria-modal="true" className="fixed inset-0 z-50 flex flex-col justify-end">
           <div
             className="absolute inset-0 bg-transparent"
             onClick={() => {
@@ -8235,7 +8272,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                 </button>
               ))}
             </div>
-            <div className="grid grid-cols-4 gap-2.5 pt-2 flex-1 min-h-0 overflow-y-auto">
+            <div className="grid grid-cols-4 gap-2.5 pt-2 flex-1 min-h-0 overflow-y-auto touch-pan-y">
               {FILTER_CATALOG.filter(
                 (f) => filterCategory === 'all' || f.id === 'none' || f.cat === filterCategory
               ).map((f) => {
@@ -8288,7 +8325,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
 
       {/* DRAWER 9: ADJUSTMENTS DRAWER */}
       {activeDrawer === 'adjust' && (activeAdjustmentClip || videoClips.length > 0) && (
-        <div className="fixed inset-0 z-50 flex flex-col justify-end">
+        <div data-mobile-drawer-open="true" role="dialog" aria-modal="true" className="fixed inset-0 z-50 flex flex-col justify-end">
           <div
             className="absolute inset-0 bg-transparent"
             onClick={() => {
@@ -8357,7 +8394,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                 </button>
               </div>
             </div>
-            <div className="py-3 space-y-3.5 flex-1 min-h-0 overflow-y-auto pr-1">
+            <div className="py-3 space-y-3.5 flex-1 min-h-0 overflow-y-auto touch-pan-y pr-1">
               {activeAdjustmentClip && (
                 <div className={`p-2.5 rounded-xl border flex items-center justify-between gap-2 ${
                   isLight ? 'bg-slate-50 border-slate-200' : 'bg-white/5 border-white/10'

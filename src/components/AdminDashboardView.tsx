@@ -71,6 +71,40 @@ function formatBytesHuman(bytes: number | undefined): string {
   return `${(b / (1024 * 1024 * 1024)).toFixed(2)} GB`;
 }
 
+function formatAuditLogDetails(details: unknown, isEn: boolean): string {
+  if (!details || typeof details !== 'object') {
+    return typeof details === 'string' && details.trim() ? details.trim() : '—';
+  }
+  const entries = Object.entries(details as Record<string, unknown>).filter(
+    ([, val]) => val !== undefined && val !== null && val !== ''
+  );
+  if (entries.length === 0) return '—';
+  return entries
+    .slice(0, 6)
+    .map(([key, val]) => {
+      const label = key
+        .replace(/([a-z])([A-Z])/g, '$1 $2')
+        .replace(/[_-]+/g, ' ')
+        .trim();
+      const renderedVal =
+        typeof val === 'boolean'
+          ? val
+            ? isEn
+              ? 'Yes'
+              : 'Có'
+            : isEn
+            ? 'No'
+            : 'Không'
+          : Array.isArray(val)
+          ? val.join(', ')
+          : typeof val === 'object'
+          ? Object.values(val as Record<string, unknown>).join(', ')
+          : String(val);
+      return `${label}: ${renderedVal}`;
+    })
+    .join(' · ');
+}
+
 export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   currentUser,
   themeMode,
@@ -553,9 +587,15 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                 <span
                   className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] font-bold ${
                     !resolvedAccess && loading
-                      ? 'bg-[#00CAE0]/10 text-[#00CAE0] border border-[#00CAE0]/30'
+                      ? isLight
+                        ? 'bg-[#ECFEFF] text-[#0E7490] border border-[#00CAE0]/40'
+                        : 'bg-[#00CAE0]/10 text-[#00CAE0] border border-[#00CAE0]/30'
                       : access.isPrimaryAdmin
-                      ? 'bg-[#00CAE0]/15 text-[#00CAE0] border border-[#00CAE0]/35'
+                      ? isLight
+                        ? 'bg-[#ECFEFF] text-[#0E7490] border border-[#00CAE0]/40'
+                        : 'bg-[#00CAE0]/15 text-[#00CAE0] border border-[#00CAE0]/35'
+                      : isLight
+                      ? 'bg-emerald-50 text-emerald-700 border border-emerald-300'
                       : 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/35'
                   }`}
                 >
@@ -974,12 +1014,16 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                               <div className="flex items-center gap-1.5 flex-wrap">
                                 <span className="font-bold truncate">{u.name}</span>
                                 {isPrimaryTarget ? (
-                                  <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full text-[9.5px] font-bold bg-[#00CAE0]/15 text-[#00CAE0]">
+                                  <span className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full text-[9.5px] font-bold ${
+                                    isLight ? 'bg-[#ECFEFF] text-[#0E7490]' : 'bg-[#00CAE0]/15 text-[#00CAE0]'
+                                  }`}>
                                     <Crown className="w-2.5 h-2.5" />
                                     {isEn ? 'Owner' : 'Admin chính'}
                                   </span>
                                 ) : u.adminRole === 'co_admin' ? (
-                                  <span className="px-1.5 py-0.5 rounded-full text-[9.5px] font-bold bg-emerald-500/15 text-emerald-400">
+                                  <span className={`px-1.5 py-0.5 rounded-full text-[9.5px] font-bold bg-emerald-500/15 ${
+                                    isLight ? 'text-emerald-700' : 'text-emerald-400'
+                                  }`}>
                                     Co-Admin
                                   </span>
                                 ) : null}
@@ -1030,7 +1074,9 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                         </div>
 
                         {isProtectedFromActor ? (
-                          <div className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[10.5px] font-semibold bg-emerald-500/10 text-emerald-400 border border-emerald-500/25">
+                          <div className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[10.5px] font-semibold bg-emerald-500/10 border border-emerald-500/25 ${
+                            isLight ? 'text-emerald-700' : 'text-emerald-400'
+                          }`}>
                             <Lock className="w-3 h-3" />
                             {isEn ? 'Primary Account Protected' : 'Admin chính — Khóa bảo vệ'}
                           </div>
@@ -1141,12 +1187,16 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                                 <div className="flex items-center gap-1.5">
                                   <span className="font-semibold truncate max-w-[140px]">{u.name}</span>
                                   {isPrimaryTarget ? (
-                                    <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full text-[9.5px] font-bold bg-[#00CAE0]/15 text-[#00CAE0]">
+                                    <span className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full text-[9.5px] font-bold ${
+                                      isLight ? 'bg-[#ECFEFF] text-[#0E7490]' : 'bg-[#00CAE0]/15 text-[#00CAE0]'
+                                    }`}>
                                       <Crown className="w-2.5 h-2.5" />
                                       {isEn ? 'Owner' : 'Chính'}
                                     </span>
                                   ) : u.adminRole === 'co_admin' ? (
-                                    <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full text-[9.5px] font-bold bg-emerald-500/15 text-emerald-400">
+                                    <span className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full text-[9.5px] font-bold bg-emerald-500/15 ${
+                                      isLight ? 'text-emerald-700' : 'text-emerald-400'
+                                    }`}>
                                       Co-Admin
                                     </span>
                                   ) : null}
@@ -1249,7 +1299,9 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                           <td className="py-3 px-4">
                             {isProtectedFromActor ? (
                               <div className="flex justify-end">
-                                <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[10.5px] font-semibold bg-emerald-500/10 text-emerald-400 border border-emerald-500/25">
+                                <span className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[10.5px] font-semibold bg-emerald-500/10 border border-emerald-500/25 ${
+                                  isLight ? 'text-emerald-700' : 'text-emerald-400'
+                                }`}>
                                   <Lock className="w-3 h-3" />
                                   {isEn ? 'Protected' : 'Đã khóa bảo vệ'}
                                 </span>
@@ -1377,7 +1429,9 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                   <button
                     type="button"
                     onClick={() => setProjectOwnerFilterId(null)}
-                    className="px-2.5 py-1 rounded-full text-[11px] font-semibold bg-amber-500/20 text-amber-400 border border-amber-500/40 flex items-center gap-1 cursor-pointer"
+                    className={`px-2.5 py-1 rounded-full text-[11px] font-semibold bg-amber-500/20 border border-amber-500/40 flex items-center gap-1 cursor-pointer ${
+                      isLight ? 'text-amber-800' : 'text-amber-400'
+                    }`}
                   >
                     <span>
                       {isEn ? 'Filtered by user' : 'Đang lọc 1 user'}
@@ -1674,13 +1728,15 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                             {new Date(log.createdAt).toLocaleString('vi-VN')}
                           </td>
                           <td className="py-2.5 px-4">
-                            <span className="px-2 py-0.5 rounded bg-[#00CAE0]/15 text-[#00CAE0] font-mono text-[10.5px] font-bold">
+                            <span className={`px-2 py-0.5 rounded font-mono text-[10.5px] font-bold ${
+                              isLight ? 'bg-[#ECFEFF] text-[#0E7490]' : 'bg-[#00CAE0]/15 text-[#00CAE0]'
+                            }`}>
                               {log.action}
                             </span>
                           </td>
                           <td className="py-2.5 px-4 font-mono text-[11px]">{log.projectId}</td>
-                          <td className={`py-2.5 px-4 font-mono text-[10.5px] truncate max-w-[320px] ${subText}`}>
-                            {JSON.stringify(log.details || {})}
+                          <td className={`py-2.5 px-4 text-[11px] truncate max-w-[340px] ${subText}`} title={formatAuditLogDetails(log.details, isEn)}>
+                            {formatAuditLogDetails(log.details, isEn)}
                           </td>
                         </tr>
                       ))}

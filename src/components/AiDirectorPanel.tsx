@@ -25,6 +25,7 @@ import {
   GEMINI_4_MODELS,
   GEMINI_LIVE_MODELS,
   GEMINI_MODEL_CATALOG_INFO,
+  executeAgentToolPlan,
   generateAiImage,
   loadAiVaultConfig,
   maskApiKey,
@@ -75,7 +76,10 @@ interface AiDirectorPanelProps {
   onClose: () => void;
   clips: TimelineClip[];
   playheadSec: number;
-  onCommitTimelineClips: (nextClips: TimelineClip[], label?: string) => void;
+  onCommitTimelineClips: (
+    nextClipsOrUpdater: TimelineClip[] | ((prev: TimelineClip[]) => TimelineClip[]),
+    label?: string
+  ) => void;
   onChangeAspectRatio?: (ratio: '16:9' | '9:16' | '1:1' | '4:3' | 'original') => void;
   onRunAutoCaptions?: (
     options?: AiCaptionRequestOptions
@@ -391,6 +395,7 @@ function saveStoredAiImages(storageKey: string, items: StoredGeneratedImage[]): 
   );
   const [isAnalyzingSheet, setIsAnalyzingSheet] = useState(false);
   const [isRemovingSilence, setIsRemovingSilence] = useState(false);
+  const [contactSheetError, setContactSheetError] = useState<string | null>(null);
   const [contactSheetPreview, setContactSheetPreview] = useState<{
     dataUrl: string;
     engine: string;
@@ -472,6 +477,7 @@ function saveStoredAiImages(storageKey: string, items: StoredGeneratedImage[]): 
     const capturedEpoch = requestEpochRef.current;
     const capturedGeminiKey = (vaultRef.current.keys?.gemini || '').trim();
 
+    const capturedClips = clips;
     setPromptInput('');
     setChatHistory((prev) => [...prev, { id: `u_${Date.now()}`, role: 'user', text: q }]);
     setIsRunning(true);
@@ -479,7 +485,7 @@ function saveStoredAiImages(storageKey: string, items: StoredGeneratedImage[]): 
     try {
       const result = await runAiDirectorAgent(
         q,
-        clips,
+        capturedClips,
         [],
         vault,
         playheadSec,
@@ -509,7 +515,12 @@ function saveStoredAiImages(storageKey: string, items: StoredGeneratedImage[]): 
         onChangeAspectRatio?.(result.projectAction.aspectRatio);
       }
       if (result.diff.hasChanges || result.toolCalls.some((tc) => tc.tool !== 'project_action')) {
-        onCommitTimelineClips(result.proposedClips, `tdocut-ai:${Date.now()}`);
+        onCommitTimelineClips((latestClips) => {
+          if (latestClips === capturedClips || result.toolCalls.length === 0) {
+            return result.proposedClips;
+          }
+          return executeAgentToolPlan(latestClips, [], result.toolCalls, '', '').proposedClips;
+        }, `tdocut-ai:${Date.now()}`);
       }
 
       let finalAssistantText = result.replyText;
@@ -760,7 +771,7 @@ function saveStoredAiImages(storageKey: string, items: StoredGeneratedImage[]): 
               ))}
             </div>
             {(onRemoveSilence || onGenerateContactSheet) && (
-              <div className="flex flex-wrap gap-1.5 pt-1 border-t border-white/10">
+              <div className={`flex flex-wrap gap-1.5 pt-1 border-t ${isLight ? 'border-[#E2E8F0]' : 'border-white/10'}`}>
                 {onRemoveSilence && (
                   <button
                     type="button"
@@ -797,14 +808,30 @@ function saveStoredAiImages(storageKey: string, items: StoredGeneratedImage[]): 
                     onClick={async () => {
                       const epochAtStart = requestEpochRef.current;
                       setIsAnalyzingSheet(true);
+                      setContactSheetError(null);
                       try {
                         const res = await onGenerateContactSheet();
-                        if (requestEpochRef.current === epochAtStart && res) {
-                          setContactSheetPreview(res);
+                        if (requestEpochRef.current === epochAtStart) {
+                          if (res) {
+                            setContactSheetPreview(res);
+                          } else {
+                            setContactSheetError(
+                              isEn
+                                ? 'Could not generate contact sheet for current clips.'
+                                : 'Không tạo được bảng khung hình cho clip hiện tại.'
+                            );
+                          }
                         }
-                      } catch {
+                      } catch (sheetErr) {
                         if (requestEpochRef.current === epochAtStart) {
                           setContactSheetPreview(null);
+                          setContactSheetError(
+                            sheetErr instanceof Error
+                              ? sheetErr.message
+                              : isEn
+                              ? 'Contact sheet analysis failed.'
+                              : 'Lỗi quét bảng khung hình.'
+                          );
                         }
                       } finally {
                         if (requestEpochRef.current === epochAtStart) {
@@ -825,18 +852,38 @@ function saveStoredAiImages(storageKey: string, items: StoredGeneratedImage[]): 
                 )}
               </div>
             )}
+            {contactSheetError && (
+              <div
+                className={`p-2 rounded-lg border text-[10.5px] flex items-center justify-between gap-2 ${
+                  isLight
+                    ? 'bg-rose-50 border-rose-300 text-rose-700'
+                    : 'bg-rose-500/10 border-rose-500/35 text-rose-300'
+                }`}
+              >
+                <span>{contactSheetError}</span>
+                <button
+                  type="button"
+                  onClick={() => setContactSheetError(null)}
+                  className="shrink-0 opacity-75 hover:opacity-100 cursor-pointer"
+                >
+                  ✕
+                </button>
+              </div>
+            )}
             {contactSheetPreview && (
               <div className={`p-2 rounded-lg border space-y-1.5 ${
                 isLight ? 'bg-white border-[#CBD5E1]' : 'bg-[#0F1118] border-[#2C2F3E]'
               }`}>
                 <div className="flex items-center justify-between text-[9.5px]">
-                  <span className="font-semibold text-[#00CAE0] font-mono truncate">
+                  <span className={`font-semibold font-mono truncate ${isLight ? 'text-[#0E7490]' : 'text-[#00CAE0]'}`}>
                     {contactSheetPreview.engine} · {contactSheetPreview.totalDurationSec.toFixed(1)}s
                   </span>
                   <button
                     type="button"
                     onClick={() => setContactSheetPreview(null)}
-                    className="text-[#94A3B8] hover:text-white cursor-pointer"
+                    className={`cursor-pointer ${
+                      isLight ? 'text-[#64748B] hover:text-[#0F172A]' : 'text-[#94A3B8] hover:text-white'
+                    }`}
                   >
                     ✕
                   </button>
@@ -844,7 +891,7 @@ function saveStoredAiImages(storageKey: string, items: StoredGeneratedImage[]): 
                 <img
                   src={contactSheetPreview.dataUrl}
                   alt="Video contact sheet"
-                  className="w-full rounded border border-white/10 object-contain"
+                  className={`w-full rounded border object-contain ${isLight ? 'border-[#E2E8F0]' : 'border-white/10'}`}
                 />
                 {onJumpToTime && contactSheetPreview.frameTimestampsSec.length > 0 && (
                   <div className="flex flex-wrap gap-1 max-h-16 overflow-y-auto">
@@ -853,7 +900,11 @@ function saveStoredAiImages(storageKey: string, items: StoredGeneratedImage[]): 
                         key={`${ts}-${idx}`}
                         type="button"
                         onClick={() => onJumpToTime(ts)}
-                        className="px-1.5 py-0.5 rounded bg-white/5 hover:bg-[#00CAE0]/20 border border-white/10 text-[9px] font-mono text-[#CBD5E1] hover:text-[#00CAE0] cursor-pointer"
+                        className={`px-1.5 py-0.5 rounded border text-[9px] font-mono cursor-pointer ${
+                          isLight
+                            ? 'bg-slate-50 hover:bg-[#ECFEFF] border-slate-200 text-slate-700 hover:text-[#0E7490]'
+                            : 'bg-white/5 hover:bg-[#00CAE0]/20 border-white/10 text-[#CBD5E1] hover:text-[#00CAE0]'
+                        }`}
                       >
                         {String(Math.floor(ts / 60)).padStart(2, '0')}:{(ts % 60).toFixed(1).padStart(4, '0')}
                       </button>

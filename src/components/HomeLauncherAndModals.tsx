@@ -476,7 +476,7 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
   const [adminHubConfirmDeleteId, setAdminHubConfirmDeleteId] = useState<string | null>(null);
   const [homePendingOtps, setHomePendingOtps] = useState<Record<string, string>>({});
   const [homePendingBusyId, setHomePendingBusyId] = useState<string | null>(null);
-  const [homePendingFeedback, setHomePendingFeedback] = useState<string | null>(null);
+  const [homePendingFeedback, setHomePendingFeedback] = useState<{ text: string; isError: boolean } | null>(null);
   const [adminPurgeBusy, setAdminPurgeBusy] = useState(false);
   const [searchText, setSearchText] = useState('');
   const [favoritesOnly, setFavoritesOnly] = useState(false);
@@ -1683,7 +1683,7 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
               {STUDIO_TEMPLATES.filter((tpl) => {
                 if (templateCat === 'all') return true;
                 const haystack = `${tpl.categoryEn} ${tpl.titleEn}`.toLowerCase();
-                if (templateCat === 'tiktok') return haystack.includes('tiktok') || haystack.includes('reels') || haystack.includes('shorts');
+                if (templateCat === 'tiktok') return haystack.includes('tiktok') || haystack.includes('reels') || haystack.includes('shorts') || haystack.includes('podcast');
                 if (templateCat === 'youtube') return haystack.includes('youtube');
                 if (templateCat === 'vlog') return haystack.includes('vlog') || haystack.includes('cinematic');
                 return haystack.includes('promo') || haystack.includes('ads') || haystack.includes('music');
@@ -2109,8 +2109,8 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                                   v{p.version}
                                 </span>
                                 {p.isDeletedInTrash && (
-                                  <span className="text-[9.5px] px-1 rounded bg-rose-500/20 text-rose-400">
-                                    Thùng rác
+                                  <span className={`text-[9.5px] px-1 rounded ${themeMode === 'light' ? 'bg-rose-100 text-rose-700 font-semibold' : 'bg-rose-500/20 text-rose-400'}`}>
+                                    {isEn ? 'Trash' : 'Thùng rác'}
                                   </span>
                                 )}
                               </div>
@@ -2140,7 +2140,7 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                               }`}
                             >
                               {deletingDbProjectId === p.id && <Loader2 className="w-3 h-3 animate-spin" />}
-                              <span>{deletingDbProjectId === p.id ? (isEn ? 'Deleting...' : 'Đang xóa...') : 'Xóa DB'}</span>
+                              <span>{deletingDbProjectId === p.id ? (isEn ? 'Deleting...' : 'Đang xóa...') : (isEn ? 'Delete DB' : 'Xóa DB')}</span>
                             </button>
                           </div>
                         ))}
@@ -2202,6 +2202,7 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                           const { clearedCaches } = await clearBrowserOriginCacheStorage();
                           await refreshStorageTelemetry();
                           setHasPrunedTelemetryOverride(true);
+                          onCacheCleared?.();
                           setPruneNotice(
                             clearedCaches > 0
                               ? isEn
@@ -2243,6 +2244,7 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                         const res = await pruneOrphanedMediaBlobs();
                         await refreshStorageTelemetry();
                         setHasPrunedTelemetryOverride(true);
+                        onCacheCleared?.();
                         setPruneNotice(
                           res.removedCount > 0
                             ? isEn
@@ -2686,20 +2688,25 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                 {onSetCurrentProjectCover && (
                   <button
                     type="button"
+                    disabled={!livePosterUrl || !activeProjectName}
                     onClick={() => {
-                      if (livePosterUrl) {
+                      if (livePosterUrl && activeProjectName) {
                         onSetCurrentProjectCover(livePosterUrl);
                       }
                     }}
-                    className={`w-full py-1.5 rounded-md border text-xs font-semibold cursor-pointer transition-colors ${
+                    className={`w-full py-1.5 rounded-md border text-xs font-semibold cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed transition-colors ${
                       themeMode === 'light'
                         ? 'bg-[#F8FAFC] hover:bg-[#E0FBF8] border-[#CBD5E1] hover:border-[#00CAE0] text-[#0F172A]'
                         : 'bg-[#1D202A] hover:bg-[#00CAE0]/15 border-[#323646] hover:border-[#00CAE0] text-[#E4E4E7]'
                     }`}
                   >
-                    {isEn
-                      ? `Set as Cover for Current Project ("${activeProjectName}")`
-                      : `Gắn làm Ảnh bìa cho dự án đang mở ("${activeProjectName}")`}
+                    {activeProjectName
+                      ? isEn
+                        ? `Set as Cover for Current Project ("${activeProjectName}")`
+                        : `Gắn làm Ảnh bìa cho dự án đang mở ("${activeProjectName}")`
+                      : isEn
+                      ? 'Open a project first to set Cover'
+                      : 'Mở một dự án trước để gắn Ảnh bìa'}
                   </button>
                 )}
               </div>
@@ -3246,7 +3253,12 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                         </div>
                       </div>
                       <div className="divide-y divide-current/10 max-h-[420px] overflow-y-auto">
-                        {hubProjects.length === 0 ? (
+                        {adminHubLoading && hubProjects.length === 0 ? (
+                          <div className="p-6 text-center text-xs text-[#9CA3AF] flex items-center justify-center gap-2">
+                            <Loader2 className="w-4 h-4 animate-spin text-[#00CAE0]" />
+                            <span>{isEn ? 'Loading projects from Neon DB...' : 'Đang tải danh sách dự án từ Neon DB...'}</span>
+                          </div>
+                        ) : hubProjects.length === 0 ? (
                           <div className="p-6 text-center text-xs text-[#9CA3AF]">
                             {isEn ? 'No matching projects in Neon DB.' : 'Không có dự án nào trên Neon DB.'}
                           </div>
@@ -3398,7 +3410,7 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                                   <span className="font-mono truncate">{lg.projectId}</span>
                                 </div>
                                 <span className="font-mono text-[10px] text-[#9CA3AF]">
-                                  {new Date(lg.createdAt).toLocaleString('vi-VN')}
+                                  {new Date(lg.createdAt).toLocaleString(isEn ? 'en-US' : 'vi-VN')}
                                 </span>
                               </div>
                             ))
@@ -3487,7 +3499,13 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                   </div>
                 </div>
                 {homePendingFeedback && (
-                  <div className="text-xs font-medium text-[#00CAE0]">{homePendingFeedback}</div>
+                  <div
+                    className={`text-xs font-medium ${
+                      homePendingFeedback.isError ? 'text-rose-500' : 'text-[#00CAE0]'
+                    }`}
+                  >
+                    {homePendingFeedback.text}
+                  </div>
                 )}
                 {pendingAdminActionsForMe.map((act) => {
                   const isInvite = act.actionType === 'co_admin_invite';
@@ -3547,7 +3565,7 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                                 [act.id]: e.target.value.replace(/\D/g, '').slice(0, 6),
                               }))
                             }
-                            placeholder="OTP 6 số"
+                            placeholder={isEn ? '6-digit OTP' : 'OTP 6 số'}
                             className={`w-28 px-2.5 py-1.5 rounded-lg border text-center font-mono text-xs tracking-widest outline-none ${
                               themeMode === 'light'
                                 ? 'bg-white border-[#CBD5E1] text-[#0F172A]'
@@ -3560,7 +3578,10 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                             onClick={async () => {
                               const code = (homePendingOtps[act.id] || '').replace(/\D/g, '').slice(0, 6);
                               if (code.length !== 6) {
-                                setHomePendingFeedback(isEn ? 'Please enter the exact 6-digit OTP.' : 'Vui lòng nhập đủ 6 chữ số OTP.');
+                                setHomePendingFeedback({
+                                  text: isEn ? 'Please enter the exact 6-digit OTP.' : 'Vui lòng nhập đủ 6 chữ số OTP.',
+                                  isError: true,
+                                });
                                 return;
                               }
                               setHomePendingBusyId(act.id);
@@ -3570,21 +3591,28 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                                   ? await verifyCoAdminOtp({ actionId: act.id, otp: code })
                                   : await confirmPrimaryTransferOtp({ actionId: act.id, side, otp: code });
                                 if (!res.ok) {
-                                  setHomePendingFeedback(res.error || (isEn ? 'Invalid OTP code.' : 'OTP không chính xác.'));
+                                  setHomePendingFeedback({
+                                    text: res.error || (isEn ? 'Invalid OTP code.' : 'OTP không chính xác.'),
+                                    isError: true,
+                                  });
                                   return;
                                 }
-                                setHomePendingFeedback(
-                                  isInvite
+                                setHomePendingFeedback({
+                                  text: isInvite
                                     ? isEn
                                       ? 'Verification succeeded! Your Admin role is now active.'
                                       : 'Xác thực thành công! Bạn đã được kích hoạt quyền Admin.'
                                     : isEn
                                     ? 'Confirmation succeeded!'
-                                    : 'Xác nhận thành công!'
-                                );
+                                    : 'Xác nhận thành công!',
+                                  isError: false,
+                                });
                                 await onRefreshAdminAccess?.();
                               } catch (err) {
-                                setHomePendingFeedback(err instanceof Error ? err.message : (isEn ? 'Verification failed.' : 'Xác thực OTP thất bại.'));
+                                setHomePendingFeedback({
+                                  text: err instanceof Error ? err.message : (isEn ? 'Verification failed.' : 'Xác thực OTP thất bại.'),
+                                  isError: true,
+                                });
                               } finally {
                                 setHomePendingBusyId(null);
                               }
@@ -3602,12 +3630,18 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                               try {
                                 const res = await cancelPendingAdminAction(act.id);
                                 if (res && res.ok === false) {
-                                  setHomePendingFeedback(res.error || 'Không thể từ chối yêu cầu này.');
+                                  setHomePendingFeedback({
+                                    text: res.error || 'Không thể từ chối yêu cầu này.',
+                                    isError: true,
+                                  });
                                 } else {
                                   await onRefreshAdminAccess?.();
                                 }
                               } catch (err: any) {
-                                setHomePendingFeedback(err?.message || 'Lỗi từ chối yêu cầu.');
+                                setHomePendingFeedback({
+                                  text: err?.message || 'Lỗi từ chối yêu cầu.',
+                                  isError: true,
+                                });
                               } finally {
                                 setHomePendingBusyId(null);
                               }
@@ -3627,12 +3661,12 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
             <div className="grid grid-cols-2 md:grid-cols-12 gap-3 md:gap-4">
               {/* Mobile Native Hero Card (<768px) */}
               <div className="col-span-2 md:hidden space-y-2.5">
-                <button
-                  type="button"
-                  onClick={onCreateNewProject}
-                  className="w-full h-20 rounded-2xl bg-gradient-to-r from-[#00CAE0] via-[#06B6D4] to-[#0EA5E9] p-4 flex items-center justify-between text-left text-[#071013] shadow-lg shadow-[#00CAE0]/20 active:scale-[0.99] transition-transform cursor-pointer"
-                >
-                  <div className="flex items-center gap-3 min-w-0">
+                <div className="relative w-full h-20 rounded-2xl bg-gradient-to-r from-[#00CAE0] via-[#06B6D4] to-[#0EA5E9] shadow-lg shadow-[#00CAE0]/20 flex items-center justify-between text-[#071013]">
+                  <button
+                    type="button"
+                    onClick={onCreateNewProject}
+                    className="flex-1 h-full p-4 flex items-center gap-3 min-w-0 text-left active:scale-[0.99] transition-transform cursor-pointer rounded-2xl"
+                  >
                     <div className="w-11 h-11 rounded-2xl bg-[#071013]/15 flex items-center justify-center shrink-0">
                       <Plus className="w-6 h-6 stroke-[2.6]" />
                     </div>
@@ -3644,19 +3678,17 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                         {isEn ? 'Multi-track timeline editor' : 'Dựng video đa tầng chuẩn studio'}
                       </div>
                     </div>
-                  </div>
+                  </button>
                   {activeProjectsList.length > 0 && (
-                    <span
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onBackToEditor();
-                      }}
-                      className="px-2.5 py-1 rounded-full bg-[#071013]/15 text-[10.5px] font-bold shrink-0"
+                    <button
+                      type="button"
+                      onClick={onBackToEditor}
+                      className="mr-4 px-2.5 py-1 rounded-full bg-[#071013]/15 hover:bg-[#071013]/25 text-[10.5px] font-bold shrink-0 cursor-pointer"
                     >
                       {isEn ? 'Resume' : 'Tiếp tục'}
-                    </span>
+                    </button>
                   )}
-                </button>
+                </div>
 
                 <div className="grid grid-cols-4 gap-2">
                   {[
@@ -4351,7 +4383,7 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                             {proj.name}
                           </div>
                         )}
-                        <div className={`text-[10px] ${themeMode === 'light' ? 'text-[#64748B]' : 'text-[#8E929F]'}`}>{formatCardDate(proj.createdAt)}</div>
+                        <div className={`text-[10px] ${themeMode === 'light' ? 'text-[#64748B]' : 'text-[#8E929F]'}`}>{formatCardDate(proj.updatedAt || proj.createdAt)}</div>
                       </div>
 
                       {proj.isDeletedInTrash ? (
@@ -4574,7 +4606,7 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                     onOpenLegalPage('terms');
                   }
                 }}
-                className="hover:text-[#F4F4F5] transition-colors font-medium"
+                className={`${themeMode === 'light' ? 'hover:text-[#0F172A]' : 'hover:text-[#F4F4F5]'} transition-colors font-medium`}
               >
                 {isEn ? 'Terms of Service' : 'Điều khoản dịch vụ'}
               </a>
@@ -4587,7 +4619,7 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                     onOpenLegalPage('privacy');
                   }
                 }}
-                className="hover:text-[#F4F4F5] transition-colors font-medium"
+                className={`${themeMode === 'light' ? 'hover:text-[#0F172A]' : 'hover:text-[#F4F4F5]'} transition-colors font-medium`}
               >
                 {isEn ? 'Privacy Policy' : 'Chính sách bảo mật'}
               </a>
@@ -4786,9 +4818,14 @@ export const ShortcutsWindowModal: React.FC<ShortcutsWindowModalProps> = ({
         desc: isEn ? 'Separate audio from video onto audio track' : 'Tách riêng âm thanh khỏi video thành 1 tầng dưới',
       },
       {
-        name: isEn ? 'TDOCUT AI Assistant' : 'Trợ lý TDOCUT AI',
-        keys: 'Header: TDOCUT AI',
-        desc: isEn ? 'Command direct video cuts, speed, color, audio & AI images on Timeline' : 'Ra lệnh cắt ghép, đổi tốc độ, chỉnh màu, âm thanh & tạo ảnh trực tiếp lên Timeline',
+        name: isEn ? 'Duplicate Clip' : 'Nhân bản nhanh Clip',
+        keys: 'Ctrl + D',
+        desc: isEn ? 'Duplicate active selected clip onto the same track' : 'Nhân đôi clip đang chọn nối tiếp trên cùng rãnh',
+      },
+      {
+        name: isEn ? 'Zoom In / Out Timeline' : 'Phóng to / Thu nhỏ Timeline',
+        keys: 'Ctrl + = / -',
+        desc: isEn ? 'Zoom timeline view in or out without touching clips' : 'Phóng to hoặc thu nhỏ thước đo thời gian Timeline',
       },
     ],
     player: [
@@ -4810,17 +4847,7 @@ export const ShortcutsWindowModal: React.FC<ShortcutsWindowModalProps> = ({
       {
         name: isEn ? 'Jump to Start / End' : 'Về đầu / Cuối Timeline',
         keys: 'Home / End',
-        desc: isEn ? 'Jump playhead to timeline start or end' : 'Nhảy đầu phát về mốc 0:00 hoặc cuối video',
-      },
-      {
-        name: isEn ? 'Duplicate Clip' : 'Nhân bản nhanh clip',
-        keys: 'Ctrl + D',
-        desc: isEn ? 'Duplicate selected clip(s) immediately after' : 'Nhân đôi clip đang chọn ngay phía sau',
-      },
-      {
-        name: isEn ? 'Zoom Timeline to Fit' : 'Thu phóng vừa khung Timeline',
-        keys: 'Shift + Z',
-        desc: isEn ? 'Fit all timeline clips into view width' : 'Tự động thu phóng vừa khít toàn bộ clip trên Timeline',
+        desc: isEn ? 'Jump playhead directly to 00:00 or sequence tail' : 'Đưa vạch Playhead về đầu (00:00) hoặc cuối chuỗi clip',
       },
       {
         name: 'Mark In / Mark Out',
@@ -4907,16 +4934,6 @@ export const ShortcutsWindowModal: React.FC<ShortcutsWindowModalProps> = ({
         name: isEn ? 'Zoom to Fit Timeline' : 'Thu phóng vừa khung Timeline',
         keys: 'Shift + Z',
         desc: isEn ? 'Fit the entire sequence inside viewport width' : 'Tự co giãn vừa toàn bộ độ dài Timeline',
-      },
-      {
-        name: isEn ? 'Jump Start / End' : 'Nhảy Đầu / Cuối dự án',
-        keys: 'Home / End',
-        desc: isEn ? 'Move playhead directly to 00:00 or sequence tail' : 'Đưa vạch Playhead về đầu (00:00) hoặc cuối chuỗi clip',
-      },
-      {
-        name: isEn ? 'Duplicate Clip' : 'Nhân bản Clip (Duplicate)',
-        keys: 'Ctrl + D',
-        desc: isEn ? 'Duplicate the active timeline clip onto the same track' : 'Tạo bản sao clip đang chọn nối tiếp trên cùng rãnh',
       },
       {
         name: isEn ? 'Toggle Shortcuts Help' : 'Mở / Đóng Bảng Phím Tắt',
@@ -5640,34 +5657,46 @@ export const SystemSettingsModal: React.FC<SystemSettingsModalProps> = ({
                         : 'bg-[#141418] border-[#2B2B34] text-[#D4D4D8]'
                     }`}
                   />
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      const picker = (window as any)?.showDirectoryPicker;
-                      if (typeof picker === 'function') {
+                  {typeof (window as any)?.showDirectoryPicker === 'function' && (
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const picker = (window as any)?.showDirectoryPicker;
+                        if (typeof picker !== 'function') return;
                         try {
                           const dirHandle = await picker();
                           if (dirHandle?.name) {
                             const nextPath = `~/Local/${dirHandle.name}/projects`;
                             setDraftSavePath(nextPath);
                             setProjectInstallDir(nextPath);
-                            return;
                           }
                         } catch {
-                          // User cancelled folder picker
+                          // User cancelled folder picker — keep current path unchanged
                         }
-                      }
+                      }}
+                      className={`px-2.5 py-1.5 rounded text-[11px] font-semibold cursor-pointer shrink-0 border ${
+                        isLight
+                          ? 'bg-[#F1F5F9] hover:bg-[#E2E8F0] border-[#CBD5E1] text-[#0F766E]'
+                          : 'bg-[#252832] hover:bg-[#303442] border-transparent text-[#00CAE0]'
+                      }`}
+                    >
+                      {language === 'en' ? 'Choose' : 'Chọn'}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
                       const fallback = getDefaultWorkspaceProjectsDir();
                       setDraftSavePath(fallback);
                       setProjectInstallDir(fallback);
                     }}
                     className={`px-2.5 py-1.5 rounded text-[11px] font-semibold cursor-pointer shrink-0 border ${
                       isLight
-                        ? 'bg-[#F1F5F9] hover:bg-[#E2E8F0] border-[#CBD5E1] text-[#0F766E]'
-                        : 'bg-[#252832] hover:bg-[#303442] border-transparent text-[#00CAE0]'
+                        ? 'bg-[#F8FAFC] hover:bg-[#E2E8F0] border-[#CBD5E1] text-[#475569]'
+                        : 'bg-[#1D202A] hover:bg-[#2B3040] border-transparent text-[#A1A1AA]'
                     }`}
                   >
-                    {language === 'en' ? 'Choose / Reset' : 'Chọn / Mặc định'}
+                    {language === 'en' ? 'Reset' : 'Mặc định'}
                   </button>
                 </div>
                 <p className={`text-[10px] mt-1 ${isLight ? 'text-[#64748B]' : 'text-[#71717A]'}`}>
@@ -6213,7 +6242,7 @@ export const SystemSettingsModal: React.FC<SystemSettingsModalProps> = ({
                           )}
 
                           {desktopUpdateJobState?.status === 'error' && desktopUpdateJobState.error && (
-                            <div className="text-[10.5px] text-rose-400">
+                            <div className={`text-[10.5px] ${themeMode === 'light' ? 'text-rose-700' : 'text-rose-400'}`}>
                               {desktopUpdateJobState.error}
                             </div>
                           )}

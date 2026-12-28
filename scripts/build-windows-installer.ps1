@@ -105,7 +105,7 @@ if (-not (Test-Path $ObfuscarExe)) {
   dotnet tool install Obfuscar.GlobalTool --tool-path $PackToolsDir --version 3.0.6 | Out-Null
 }
 
-dotnet build 'native\csharp\TdoCutHost.csproj' -c Release -r win-x64 --self-contained true
+dotnet build 'native\csharp\TdoCutHost.csproj' -c Release -r win-x64 --self-contained true -p:Version=$AppVersion
 if ($LASTEXITCODE -ne 0) { throw "dotnet build failed with exit code $LASTEXITCODE" }
 
 if (Test-Path $ObfuscarExe) {

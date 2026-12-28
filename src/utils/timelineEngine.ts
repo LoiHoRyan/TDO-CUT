@@ -1216,16 +1216,40 @@ export function freezeFrameAtPlayhead(
     transitionType: 'none',
     animationIn: 'none',
     animationOut: 'none',
+    speedCurvePreset: 'none',
+    speedCurve: 'none',
+    speedCurveRange: undefined,
+    speedRampPoints: undefined,
+    beatMarkers: undefined,
     keyframes: [],
     colorHex: '#0284C7',
   };
 
   if (offsetTimeline > 0.08 && activeV1.duration - offsetTimeline > 0.08) {
+    const leftKfs = (activeV1.keyframes || [])
+      .filter((k) => (k.timeOffset ?? 0) <= offsetTimeline + 0.001)
+      .map((k) => ({ ...k }));
+    const rightKfs = (activeV1.keyframes || [])
+      .filter((k) => (k.timeOffset ?? 0) > offsetTimeline + 0.001)
+      .map((k) => ({
+        ...k,
+        id: `${k.id}-r`,
+        timeOffset: Number(Math.max(0, (k.timeOffset ?? 0) - offsetTimeline).toFixed(3)),
+        offsetSec: Number(Math.max(0, (k.offsetSec ?? k.timeOffset ?? 0) - offsetTimeline).toFixed(3)),
+      }));
+    const leftBeats = (activeV1.beatMarkers || []).filter((b) => b < offsetTimeline);
+    const rightBeats = (activeV1.beatMarkers || [])
+      .filter((b) => b >= offsetTimeline)
+      .map((b) => Number((b - offsetTimeline).toFixed(3)));
+
     const leftHalf: TimelineClip = {
       ...activeV1,
       duration: Number(offsetTimeline.toFixed(3)),
       sourceIn: activeV1.reversed ? freezeSourceTime : activeV1.sourceIn,
       animationOut: 'none',
+      speedCurveRange: undefined,
+      keyframes: leftKfs,
+      ...(activeV1.beatMarkers ? { beatMarkers: leftBeats } : {}),
     };
     const rightHalf: TimelineClip = {
       ...activeV1,
@@ -1235,6 +1259,9 @@ export function freezeFrameAtPlayhead(
       sourceIn: activeV1.reversed ? activeV1.sourceIn : freezeSourceTime,
       transitionType: 'none',
       animationIn: 'none',
+      speedCurveRange: undefined,
+      keyframes: rightKfs,
+      ...(activeV1.beatMarkers ? { beatMarkers: rightBeats } : {}),
     };
     const replaced = clips.flatMap((c) =>
       c.id === activeV1.id ? [leftHalf, frozenClip, rightHalf] : [c]
@@ -1266,18 +1293,43 @@ export function extractAudioFromVideoClip(
   );
   if (!target) return clips;
 
+  const targetTrack = allocateNonOverlappingAudioTrackIndex(
+    clips,
+    target.startTime,
+    target.duration,
+    1
+  );
+
   const extractedAudio: TimelineClip = {
     ...createDefaultClip({
       id: `aud_ext_${target.id}_${Date.now()}`,
       name: `[Audio] ${target.name.replace(/\.[^.]+$/, '')}.wav`,
-      trackIndex: 1,
+      trackIndex: targetTrack as any,
       mediaKind: 'audio',
       startTime: target.startTime,
       duration: target.duration,
     }),
     sourceDuration: target.sourceDuration ?? target.duration + (target.sourceIn || 0),
     sourceIn: target.sourceIn,
+    speed: target.speed,
+    keepPitch: target.keepPitch,
     volume: target.volume,
+    fadeIn: target.fadeIn,
+    fadeOut: target.fadeOut,
+    normalizeLoudness: target.normalizeLoudness,
+    loudnessNormalize: target.loudnessNormalize,
+    loudnessTargetLufs: target.loudnessTargetLufs,
+    noiseReduction: target.noiseReduction,
+    enhanceVoice: target.enhanceVoice,
+    audioDucking: target.audioDucking,
+    duckingDepthPercent: target.duckingDepthPercent,
+    equalPowerCrossfade: target.equalPowerCrossfade,
+    eqLowDb: target.eqLowDb,
+    eqMidDb: target.eqMidDb,
+    eqHighDb: target.eqHighDb,
+    vocalIsolation: target.vocalIsolation,
+    voiceChanger: target.voiceChanger,
+    voiceEffect: target.voiceEffect,
     mediaUrl: target.mediaUrl,
     colorHex: '#0284C7',
   };
@@ -1294,26 +1346,101 @@ export function extractAudioFromVideoClip(
 export function copyClipAttributes(clip: TimelineClip): Partial<TimelineClip> {
   return {
     scale: clip.scale,
+    uniformScale: clip.uniformScale,
+    scaleX: clip.scaleX,
+    scaleY: clip.scaleY,
     posX: clip.posX,
     posY: clip.posY,
     rotation: clip.rotation,
     flipH: clip.flipH,
     flipV: clip.flipV,
     opacity: clip.opacity,
+    cornerRadius: clip.cornerRadius,
+    borderWidth: clip.borderWidth,
+    borderColor: clip.borderColor,
     blendMode: clip.blendMode,
     brightness: clip.brightness,
     contrast: clip.contrast,
     saturation: clip.saturation,
     warmth: clip.warmth,
     tint: clip.tint,
+    highlight: clip.highlight,
+    shadow: clip.shadow,
     sharpen: clip.sharpen,
     vignette: clip.vignette,
     filterPreset: clip.filterPreset,
+    lutLookId: clip.lutLookId,
+    filmGrain: clip.filmGrain,
+    halation: clip.halation,
+    hslColor: clip.hslColor,
+    hslHue: clip.hslHue,
+    hslSat: clip.hslSat,
+    hslBri: clip.hslBri,
+    hslChannels: clip.hslChannels,
+    colorWheels: clip.colorWheels,
+    lumaCurvePoints: clip.lumaCurvePoints,
     visualEffect: clip.visualEffect,
     visualEffectIntensity: clip.visualEffectIntensity,
+    relightEnabled: clip.relightEnabled,
     relightMode: clip.relightMode,
+    relightIntensity: clip.relightIntensity,
+    motionBlur: clip.motionBlur,
+    motionBlurAmount: clip.motionBlurAmount,
+    removeFlicker: clip.removeFlicker,
+    aiUpscale: clip.aiUpscale,
+    smoothSlowMo: clip.smoothSlowMo,
+    stabilizeLevel: clip.stabilizeLevel,
     maskType: clip.maskType,
+    maskFeather: clip.maskFeather,
+    maskInvert: clip.maskInvert,
+    maskCenterX: clip.maskCenterX,
+    maskCenterY: clip.maskCenterY,
+    maskWidth: clip.maskWidth,
+    maskHeight: clip.maskHeight,
+    maskRotation: clip.maskRotation,
+    maskCornerRadius: clip.maskCornerRadius,
+    protectSkinTone: clip.protectSkinTone,
     smoothSkin: clip.smoothSkin,
+    faceBrighten: clip.faceBrighten,
+    retouchBrighten: clip.retouchBrighten,
+    whiteTeeth: clip.whiteTeeth,
+    retouchWhiteTeeth: clip.retouchWhiteTeeth,
+    faceSlim: clip.faceSlim,
+    retouchVLine: clip.retouchVLine,
+    retouchBigEyes: clip.retouchBigEyes,
+    bodySlim: clip.bodySlim,
+    retouchSlimBody: clip.retouchSlimBody,
+    cropLeft: clip.cropLeft,
+    cropTop: clip.cropTop,
+    cropRight: clip.cropRight,
+    cropBottom: clip.cropBottom,
+    cropRotateDeg: clip.cropRotateDeg,
+    cropAspectPreset: clip.cropAspectPreset,
+    animationIn: clip.animationIn,
+    animIn: clip.animIn,
+    animationOut: clip.animationOut,
+    animationCombo: clip.animationCombo,
+    animationInDuration: clip.animationInDuration,
+    animationOutDuration: clip.animationOutDuration,
+    volume: clip.volume,
+    muted: clip.muted,
+    fadeIn: clip.fadeIn,
+    fadeOut: clip.fadeOut,
+    keepPitch: clip.keepPitch,
+    noiseReduction: clip.noiseReduction,
+    enhanceVoice: clip.enhanceVoice,
+    audioDucking: clip.audioDucking,
+    duckingDepthPercent: clip.duckingDepthPercent,
+    equalPowerCrossfade: clip.equalPowerCrossfade,
+    eqLowDb: clip.eqLowDb,
+    eqMidDb: clip.eqMidDb,
+    eqHighDb: clip.eqHighDb,
+    vocalIsolation: clip.vocalIsolation,
+    voiceChanger: clip.voiceChanger,
+    voiceEffect: clip.voiceEffect,
+    normalizeLoudness: clip.normalizeLoudness,
+    loudnessNormalize: clip.loudnessNormalize,
+    loudnessTargetLufs: clip.loudnessTargetLufs,
   };
 }
 
@@ -2292,6 +2419,44 @@ export function allocateNonOverlappingTextTrackIndex(
 }
 
 /**
+ * Finds the first audio timeline track (`1, 13, 14, 17, 18, 7...`) without overlap
+ * against `[startTime, startTime + duration]`, preventing multiple extracted/AI audio clips from piling on track 1.
+ */
+export function allocateNonOverlappingAudioTrackIndex(
+  existingClips: readonly TimelineClip[],
+  startTime: number,
+  duration: number,
+  preferredTrackIndex: number = 1
+): number {
+  const safeStart = Math.max(0, Number.isFinite(startTime) ? startTime : 0);
+  const safeEnd = safeStart + Math.max(0.1, Number.isFinite(duration) ? duration : 0.1);
+  const eps = 0.02;
+
+  const hasOverlapOnTrack = (tIdx: number) =>
+    existingClips.some((c) => {
+      if (c.trackIndex !== tIdx || c.disabled) return false;
+      const cStart = c.startTime;
+      const cEnd = c.startTime + Math.max(0.1, c.duration);
+      return cStart < safeEnd - eps && cEnd > safeStart + eps;
+    });
+
+  const nonTtsAudio = STACKED_AUDIO_TRACK_CANDIDATES.filter((idx) => idx !== 7);
+  const candidates = Array.from(new Set([preferredTrackIndex, 1, ...nonTtsAudio, 7]));
+  for (const cand of candidates) {
+    if (!hasOverlapOnTrack(cand)) return cand;
+  }
+  let next = STACKED_AUDIO_TRACK_CANDIDATES[STACKED_AUDIO_TRACK_CANDIDATES.length - 1] + 1;
+  while (
+    STACKED_VIDEO_TRACK_SET.has(next) ||
+    STACKED_TEXT_TRACK_SET.has(next) ||
+    hasOverlapOnTrack(next)
+  ) {
+    next += 1;
+  }
+  return next;
+}
+
+/**
  * Picks the next free stacked video / overlay layer index (`3, 4, 5, 15, 16`, then counting up).
  */
 export function resolveNextStackedVideoTrackIndex(occupiedTrackIndices: Iterable<number>): number {
@@ -3216,6 +3381,7 @@ export function generateCapCutDraftJson(
   const videos: Record<string, unknown>[] = [];
   const audios: Record<string, unknown>[] = [];
   const texts: Record<string, unknown>[] = [];
+  const stickers: Record<string, unknown>[] = [];
   const speeds: Record<string, unknown>[] = [];
   const transitions: Record<string, unknown>[] = [];
   const audioFades: Record<string, unknown>[] = [];
@@ -3224,6 +3390,7 @@ export function generateCapCutDraftJson(
   const videoTrackSegments = new Map<number, Record<string, unknown>[]>();
   const audioTrackSegments = new Map<number, Record<string, unknown>[]>();
   const textTrackSegments = new Map<number, Record<string, unknown>[]>();
+  const stickerTrackSegments = new Map<number, Record<string, unknown>[]>();
 
   const activeClips = clips
     .filter((c) => !c.disabled)
@@ -3252,6 +3419,35 @@ export function generateCapCutDraftJson(
       (clip.posX ?? 0) === 0 ? 0 : Number(((clip.posX ?? 0) / Math.max(1, width / 2)).toFixed(4));
     const normPosY =
       (clip.posY ?? 0) === 0 ? 0 : Number((-(clip.posY ?? 0) / Math.max(1, height / 2)).toFixed(4));
+
+    if (isStickerTimelineClip(clip)) {
+      const stickerLabel = String(clip.stickerText || clip.stickerEmoji || clip.name || 'Sticker').trim();
+      stickers.push({
+        id: matId,
+        type: 'sticker',
+        name: stickerLabel,
+        sticker_id: clip.stickerType || matId,
+        unicode: clip.stickerEmoji || '',
+        path: clip.filePath || '',
+      });
+      const list = stickerTrackSegments.get(clip.trackIndex) || [];
+      list.push({
+        id: segId,
+        material_id: matId,
+        target_timerange: { start: startUs, duration: durUs },
+        render_index: 12000 + clip.trackIndex,
+        visible: true,
+        clip: {
+          alpha: Number(((clip.opacity ?? 100) / 100).toFixed(2)),
+          flip: { horizontal: Boolean(clip.flipH), vertical: Boolean(clip.flipV) },
+          rotation: clip.rotation ?? 0,
+          scale: { x: scaleXFactor, y: scaleYFactor },
+          transform: { x: normPosX, y: normPosY },
+        },
+      });
+      stickerTrackSegments.set(clip.trackIndex, list);
+      return;
+    }
 
     const isText =
       !isStickerTimelineClip(clip) &&
@@ -3505,6 +3701,17 @@ export function generateCapCutDraftJson(
     });
   }
 
+  const sortedStickerEntries = Array.from(stickerTrackSegments.entries()).sort((a, b) => a[0] - b[0]);
+  sortedStickerEntries.forEach(([, segs], i) => {
+    tracksOut.push({
+      id: `TRACK_STICKER_0${i + 1}`,
+      type: 'sticker',
+      attribute: 0,
+      flag: 0,
+      segments: segs,
+    });
+  });
+
   return {
     id: `TDOCUT_DRAFT_${projectName.replace(/[^A-Za-z0-9_]/g, '_').toUpperCase()}`,
     version: 360000,
@@ -3519,6 +3726,7 @@ export function generateCapCutDraftJson(
       videos,
       audios,
       texts,
+      stickers,
       speeds,
       transitions,
       audio_fades: audioFades,

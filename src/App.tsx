@@ -2599,19 +2599,35 @@ export default function App() {
     const rect = mainEl.getBoundingClientRect();
     if (rect.height <= 0) return;
 
-    const updateFromClientY = (clientY: number) => {
-      const rawPct = ((clientY - rect.top) / rect.height) * 100;
-      const clamped = Math.round(Math.max(40, Math.min(76, rawPct)) * 10) / 10;
-      setWorkspaceTopPct(clamped);
+    let latestPct = workspaceTopPct;
+    let rafId: number | null = null;
+    const applySplitCss = (pct: number) => {
+      mainEl.style.setProperty('--tdocut-top-pct', String(pct));
+      mainEl.style.setProperty('--tdocut-bottom-pct', String(Number((100 - pct).toFixed(1))));
+    };
+
+    const onMove = (ev: MouseEvent) => {
+      const rawPct = ((ev.clientY - rect.top) / rect.height) * 100;
+      latestPct = Math.round(Math.max(40, Math.min(76, rawPct)) * 10) / 10;
+      if (rafId === null) {
+        rafId = window.requestAnimationFrame(() => {
+          rafId = null;
+          applySplitCss(latestPct);
+        });
+      }
+    };
+    const onUp = () => {
+      if (rafId !== null) {
+        window.cancelAnimationFrame(rafId);
+        rafId = null;
+      }
+      applySplitCss(latestPct);
+      setWorkspaceTopPct(latestPct);
       try {
-        window.localStorage?.setItem('tdocut_workspace_top_pct', String(clamped));
+        window.localStorage?.setItem('tdocut_workspace_top_pct', String(latestPct));
       } catch {
         // Ignore storage error
       }
-    };
-
-    const onMove = (ev: MouseEvent) => updateFromClientY(ev.clientY);
-    const onUp = () => {
       window.removeEventListener('mousemove', onMove);
       window.removeEventListener('mouseup', onUp);
       window.removeEventListener('blur', onUp);
@@ -2630,31 +2646,43 @@ export default function App() {
     const rect = rowEl.getBoundingClientRect();
     if (rect.width <= 0) return;
 
-    const updateFromClientX = (clientX: number) => {
-      const pctFromLeft = ((clientX - rect.left) / rect.width) * 100;
-      setWorkspaceCols((prev) => {
-        let nextLeft = prev.leftPct;
-        let nextRight = prev.rightPct;
-        if (side === 'left') {
-          const maxLeft = Math.min(48, 100 - prev.rightPct - 26);
-          nextLeft = Math.round(Math.max(20, Math.min(maxLeft, pctFromLeft)) * 10) / 10;
-        } else {
-          const pctFromRight = 100 - pctFromLeft;
-          const maxRight = Math.min(40, 100 - prev.leftPct - 26);
-          nextRight = Math.round(Math.max(18, Math.min(maxRight, pctFromRight)) * 10) / 10;
-        }
-        const next = { leftPct: nextLeft, rightPct: nextRight };
-        try {
-          window.localStorage?.setItem('tdocut_workspace_cols', JSON.stringify(next));
-        } catch {
-          // Ignore storage error
-        }
-        return next;
-      });
+    let latestCols = { ...workspaceCols };
+    let rafId: number | null = null;
+    const applyColCss = (cols: { leftPct: number; rightPct: number }) => {
+      rowEl.style.setProperty('--tdocut-left-pct', String(cols.leftPct));
+      rowEl.style.setProperty('--tdocut-right-pct', String(cols.rightPct));
     };
 
-    const onMove = (ev: MouseEvent) => updateFromClientX(ev.clientX);
+    const onMove = (ev: MouseEvent) => {
+      const pctFromLeft = ((ev.clientX - rect.left) / rect.width) * 100;
+      if (side === 'left') {
+        const maxLeft = Math.min(48, 100 - latestCols.rightPct - 26);
+        latestCols = {
+          leftPct: Math.round(Math.max(20, Math.min(maxLeft, pctFromLeft)) * 10) / 10,
+          rightPct: latestCols.rightPct,
+        };
+      } else {
+        const pctFromRight = 100 - pctFromLeft;
+        const maxRight = Math.min(40, 100 - latestCols.leftPct - 26);
+        latestCols = {
+          leftPct: latestCols.leftPct,
+          rightPct: Math.round(Math.max(18, Math.min(maxRight, pctFromRight)) * 10) / 10,
+        };
+      }
+      if (rafId === null) {
+        rafId = window.requestAnimationFrame(() => {
+          rafId = null;
+          applyColCss(latestCols);
+        });
+      }
+    };
     const onUp = () => {
+      if (rafId !== null) {
+        window.cancelAnimationFrame(rafId);
+        rafId = null;
+      }
+      applyColCss(latestCols);
+      saveWorkspaceCols(latestCols);
       window.removeEventListener('mousemove', onMove);
       window.removeEventListener('mouseup', onUp);
       window.removeEventListener('blur', onUp);
@@ -22611,8 +22639,8 @@ export default function App() {
           <div
             data-zone-focus={activeZoneFocus === 'timeline' ? 'active' : 'inactive'}
             onMouseDownCapture={() => {
-              setActiveZoneFocus('timeline');
-              setSelectedResourceIds([]);
+              if (activeZoneFocus !== 'timeline') setActiveZoneFocus('timeline');
+              if (selectedResourceIds.length > 0) setSelectedResourceIds([]);
               if (previewMode === 'SOURCE') {
                 exitSourcePreview();
               }
@@ -22688,7 +22716,7 @@ export default function App() {
                 setMarkOutSec(null);
               }}
               onPlayheadChange={(sec) => {
-                setActiveZoneFocus('timeline');
+                if (activeZoneFocus !== 'timeline') setActiveZoneFocus('timeline');
                 setPlayheadSec(sec);
               }}
               onZoomChange={setPixelsPerSecond}

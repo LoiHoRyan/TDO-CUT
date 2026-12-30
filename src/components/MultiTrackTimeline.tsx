@@ -234,6 +234,91 @@ interface MultiTrackTimelineProps {
 const TRACK_HEADER_WIDTH = 204;
 const RULER_HEIGHT_PX = 24;
 
+interface MemoizedClipWaveformBarsProps {
+  clip: TimelineClip;
+  totalBars: number;
+  isMuted: boolean;
+  startIndex: number;
+  endIndex: number;
+  minHeightPct: number;
+  activeBarClassName: string;
+  mutedBarClassName: string;
+}
+
+const MemoizedClipWaveformBars = React.memo<MemoizedClipWaveformBarsProps>(
+  ({
+    clip,
+    totalBars,
+    isMuted,
+    startIndex,
+    endIndex,
+    minHeightPct,
+    activeBarClassName,
+    mutedBarClassName,
+  }) => {
+    const bars = useMemo(
+      () => computeClipWaveformBars(clip, totalBars, isMuted, startIndex, endIndex),
+      [
+        clip.id,
+        clip.waveformPeaks,
+        clip.volume,
+        clip.muted,
+        clip.fadeIn,
+        clip.fadeOut,
+        clip.speed,
+        clip.reversed,
+        clip.sourceIn,
+        clip.sourceDuration,
+        clip.duration,
+        clip.speedCurve,
+        clip.beatMarkers,
+        clip.colorHex,
+        totalBars,
+        isMuted,
+        startIndex,
+        endIndex,
+      ]
+    );
+    const barClass =
+      clip.muted || isMuted || (clip.volume ?? 100) === 0
+        ? mutedBarClassName
+        : activeBarClassName;
+    return (
+      <>
+        {bars.map((amp, bIdx) => (
+          <span
+            key={startIndex + bIdx}
+            data-waveform-bar="true"
+            style={{ height: `${Math.max(minHeightPct, Math.round(amp * 100))}%` }}
+            className={`w-[1.5px] shrink-0 rounded-t-[0.5px] ${barClass}`}
+          />
+        ))}
+      </>
+    );
+  },
+  (prev, next) =>
+    prev.totalBars === next.totalBars &&
+    prev.isMuted === next.isMuted &&
+    prev.startIndex === next.startIndex &&
+    prev.endIndex === next.endIndex &&
+    prev.minHeightPct === next.minHeightPct &&
+    prev.activeBarClassName === next.activeBarClassName &&
+    prev.mutedBarClassName === next.mutedBarClassName &&
+    prev.clip.id === next.clip.id &&
+    prev.clip.waveformPeaks === next.clip.waveformPeaks &&
+    prev.clip.volume === next.clip.volume &&
+    prev.clip.muted === next.clip.muted &&
+    prev.clip.fadeIn === next.clip.fadeIn &&
+    prev.clip.fadeOut === next.clip.fadeOut &&
+    prev.clip.speed === next.clip.speed &&
+    prev.clip.reversed === next.clip.reversed &&
+    prev.clip.sourceIn === next.clip.sourceIn &&
+    prev.clip.sourceDuration === next.clip.sourceDuration &&
+    prev.clip.duration === next.clip.duration &&
+    prev.clip.speedCurve === next.clip.speedCurve &&
+    prev.clip.beatMarkers === next.clip.beatMarkers
+);
+
 export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
   clips: incomingClips,
   tracks = DEFAULT_TIMELINE_TRACKS,
@@ -386,7 +471,9 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
   const timelineSectionRef = useRef<HTMLElement | null>(null);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const playheadLineElRef = useRef<HTMLDivElement | null>(null);
+  const playheadCapElRef = useRef<HTMLDivElement | null>(null);
   const lastReactScrubSyncMsRef = useRef<number>(0);
+  const playheadDragGrabOffsetPxRef = useRef<number>(0);
   const trackRowRefs = useRef<Record<number, HTMLDivElement | null>>({});
   const lastClipClickRef = useRef<{ clipId: string; ts: number }>({
     clipId: '',
@@ -409,6 +496,8 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
   } | null>(null);
 
   const [draggingPlayhead, setDraggingPlayhead] = useState(false);
+  const draggingPlayheadRef = useRef(false);
+  const liveDragPlayheadSecRef = useRef<number | null>(null);
   const [localSoloTrackIdx, setLocalSoloTrackIdx] = useState<number | null>(null);
   const soloTrackIdx =
     controlledSoloTrackIdx !== undefined ? controlledSoloTrackIdx : localSoloTrackIdx;
@@ -600,9 +689,13 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
     clientX: number;
     clientY: number;
   } | null>(null);
+  const dragCursorPosRef = useRef<{ clientX: number; clientY: number } | null>(null);
+  const floatingGhostElRef = useRef<HTMLDivElement | null>(null);
   const [insertionSlot, setInsertionSlot] = useState<TimelineInsertionSlot | null>(null);
   const [dragPreviewClips, setDragPreviewClips] = useState<TimelineClip[] | null>(null);
   const pendingTimelineDragClipsRef = useRef<TimelineClip[] | null>(null);
+  const pendingClipDragCoordsRef = useRef<{ clientX: number; clientY: number } | null>(null);
+  const lastDragPreviewKeyRef = useRef<string>('');
   const pendingDragSessionEndRef = useRef(false);
   const onDragSessionEndRef = useRef(onDragSessionEnd);
   onDragSessionEndRef.current = onDragSessionEnd;
@@ -611,6 +704,10 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
   const onDragSessionCancelRef = useRef(onDragSessionCancel);
   onDragSessionCancelRef.current = onDragSessionCancel;
   const timelineDragRafRef = useRef<number | null>(null);
+  const resizeDragRafRef = useRef<number | null>(null);
+  const pendingResizeClientXRef = useRef<number | null>(null);
+  const scrollRafRef = useRef<number | null>(null);
+  const windowTrackingCleanupRef = useRef<(() => void) | null>(null);
   const slipDragRef = useRef<{
     clipId: string;
     clipName: string;
@@ -669,6 +766,13 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
   } | null>(null);
 
   const [resizingState, setResizingState] = useState<{
+    clipId: string;
+    edge: 'left' | 'right';
+    initialX: number;
+    origStartTime: number;
+    origDuration: number;
+  } | null>(null);
+  const resizingStateRef = useRef<{
     clipId: string;
     edge: 'left' | 'right';
     initialX: number;
@@ -890,49 +994,56 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
   const pendingScrubRef = useRef<{ clientX: number; enableSnap: boolean } | null>(null);
 
   // Decoupled playhead scrub mapping:
-  // 1) Moves UI playhead DOM line directly with zero React latency
-  // 2) Emits 'tdocut:scrub-playhead' for instant VideoPreviewCanvas frame decoding
-  // 3) Throttles full App.tsx React state commits to ~30fps while dragging, flushing immediately on release
-  const applyScrubPlayheadNow = (clientX: number, enableSnap: boolean, flushReact: boolean = false) => {
+  // 1) Moves UI playhead DOM line directly with zero React/rAF latency
+  // 2) Coalesces 'tdocut:scrub-playhead' per display frame for instant VideoPreviewCanvas frame decoding
+  // 3) Throttles full App.tsx React state commits (~90ms) while dragging, flushing immediately on release
+  const computeTargetPlayheadSec = (clientX: number, enableSnap: boolean) => {
     const container = scrollContainerRef.current;
+    const adjustedClientX = clientX - playheadDragGrabOffsetPxRef.current;
     if (!container) {
-      const targetSec = clientXToSeconds(clientX);
-      if (typeof window !== 'undefined') {
-        window.dispatchEvent(
-          new CustomEvent('tdocut:scrub-playhead', {
-            detail: { timeSec: targetSec, isScrubbing: !flushReact },
-          })
-        );
-      }
-      onPlayheadChange(targetSec);
-      return;
+      return clientXToSeconds(adjustedClientX);
     }
     const rect = container.getBoundingClientRect();
     const minScreenX = rect.left + TRACK_HEADER_WIDTH;
-    if (clientX < minScreenX && container.scrollLeft > 0) {
+    if (adjustedClientX < minScreenX && container.scrollLeft > 0) {
       container.scrollLeft = Math.max(
         0,
-        container.scrollLeft - Math.min(36, Math.round(minScreenX - clientX))
+        container.scrollLeft - Math.min(36, Math.round(minScreenX - adjustedClientX))
       );
-    } else if (clientX > rect.right - 8) {
-      container.scrollLeft += Math.min(36, Math.round(clientX - (rect.right - 8)));
+    } else if (adjustedClientX > rect.right - 8) {
+      container.scrollLeft += Math.min(36, Math.round(adjustedClientX - (rect.right - 8)));
     }
-    const clampedClientX = Math.max(minScreenX, clientX);
+    const clampedClientX = Math.max(minScreenX, adjustedClientX);
     let targetSec = clientXToSeconds(clampedClientX);
     if (enableSnap) {
-      const snapThreshold = Math.min(0.45, Math.max(0.2, 14 / pixelsPerSecond));
+      const snapThreshold = Math.min(0.18, Math.max(0.06, 7 / pixelsPerSecond));
       const snapTargets = buildTimelineSnapTargets(clips, new Set(), false);
       const snapRes = findClosestTimelineSnapPoint([targetSec], snapTargets, snapThreshold);
       if (snapRes.snapped && snapRes.snapTimeSec !== null) {
         targetSec = snapRes.snapTimeSec;
-        setSnapGuideTimeSec(snapRes.snapTimeSec);
+        setSnapGuideTimeSec((prev) => (prev === snapRes.snapTimeSec ? prev : snapRes.snapTimeSec));
       } else {
-        setSnapGuideTimeSec(null);
+        setSnapGuideTimeSec((prev) => (prev === null ? prev : null));
       }
+    } else {
+      setSnapGuideTimeSec((prev) => (prev === null ? prev : null));
     }
-    if (playheadLineElRef.current) {
-      playheadLineElRef.current.style.left = `${TRACK_HEADER_WIDTH + targetSec * pixelsPerSecond}px`;
+    return targetSec;
+  };
+
+  const positionPlayheadDom = (targetSec: number) => {
+    if (!playheadLineElRef.current) return;
+    const xPx = Math.max(0, targetSec * pixelsPerSecond);
+    playheadLineElRef.current.style.transform = `translate3d(${xPx}px, 0, 0)`;
+    if (playheadCapElRef.current) {
+      playheadCapElRef.current.style.marginLeft = xPx < 6 ? '0px' : '-6px';
     }
+  };
+
+  const applyScrubPlayheadNow = (clientX: number, enableSnap: boolean, flushReact: boolean = false) => {
+    const targetSec = computeTargetPlayheadSec(clientX, enableSnap);
+    liveDragPlayheadSecRef.current = targetSec;
+    positionPlayheadDom(targetSec);
     if (typeof window !== 'undefined') {
       window.dispatchEvent(
         new CustomEvent('tdocut:scrub-playhead', {
@@ -941,9 +1052,14 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
       );
     }
     const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
-    if (flushReact || nowMs - lastReactScrubSyncMsRef.current >= 32) {
+    if (flushReact) {
       lastReactScrubSyncMsRef.current = nowMs;
       onPlayheadChange(targetSec);
+    } else if (nowMs - lastReactScrubSyncMsRef.current >= 160) {
+      lastReactScrubSyncMsRef.current = nowMs;
+      React.startTransition(() => {
+        onPlayheadChange(targetSec);
+      });
     }
   };
 
@@ -957,6 +1073,12 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
       applyScrubPlayheadNow(clientX, enableSnap, immediate);
       return;
     }
+
+    // Move visual needle synchronously via GPU translate3d on every mousemove so cursor & needle stay locked 1:1
+    const instantTargetSec = computeTargetPlayheadSec(clientX, enableSnap);
+    liveDragPlayheadSecRef.current = instantTargetSec;
+    positionPlayheadDom(instantTargetSec);
+
     pendingScrubRef.current = { clientX, enableSnap };
     if (scrubRafRef.current !== null) return;
     scrubRafRef.current = window.requestAnimationFrame(() => {
@@ -979,6 +1101,16 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
         window.cancelAnimationFrame(timelineDragRafRef.current);
         timelineDragRafRef.current = null;
       }
+      if (resizeDragRafRef.current !== null && typeof window !== 'undefined') {
+        window.cancelAnimationFrame(resizeDragRafRef.current);
+        resizeDragRafRef.current = null;
+      }
+      if (scrollRafRef.current !== null && typeof window !== 'undefined') {
+        window.cancelAnimationFrame(scrollRafRef.current);
+        scrollRafRef.current = null;
+      }
+      windowTrackingCleanupRef.current?.();
+      windowTrackingCleanupRef.current = null;
     };
   }, []);
 
@@ -1326,6 +1458,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
 
   const handlePointerDownRuler = (e: React.MouseEvent) => {
     if (e.button !== 0) return;
+    e.preventDefault();
     e.stopPropagation();
     const container = scrollContainerRef.current;
     if (container && e.clientX - container.getBoundingClientRect().left < TRACK_HEADER_WIDTH) {
@@ -1337,8 +1470,13 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
       handlePointerUpTimeline();
       return;
     }
+    playheadDragGrabOffsetPxRef.current = 0;
+    draggingPlayheadRef.current = true;
+    liveDragPlayheadSecRef.current = clientXToSeconds(e.clientX);
+    lastReactScrubSyncMsRef.current = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    ensureWindowPointerTracking();
     setDraggingPlayhead(true);
-    scrubPlayheadToClientX(e.clientX, autoSnapEdge || snapEnabled);
+    scrubPlayheadToClientX(e.clientX, e.shiftKey);
   };
 
   // Start Marquee Selection Box when clicking and dragging on empty timeline space
@@ -1367,28 +1505,16 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
       isDoubleTapMode: false,
     };
     marqueeBoxRef.current = nextBox;
+    ensureWindowPointerTracking();
     setMarqueeBox(nextBox);
-    onSelectMultipleClips?.([]);
+    if (effectiveSelectedIds.length > 0) {
+      onSelectMultipleClips?.([]);
+    }
   };
 
-  const processClipDragAtClientCoords = (clientX: number, clientY: number) => {
+  const applyClipDragPreviewNow = (clientX: number, clientY: number) => {
     const session = dragSessionRef.current;
     if (!session) return;
-
-    const moveDistPx = Math.hypot(
-      clientX - session.startClientX,
-      clientY - session.startClientY
-    );
-    if (!session.hasMovedThreshold && moveDistPx < 3) {
-      return;
-    }
-    if (!session.hasMovedThreshold) {
-      session.hasMovedThreshold = true;
-      onDragSessionStart?.();
-      setIsFloatingDragActive(true);
-    }
-
-    setDragCursorPos({ clientX, clientY });
 
     const rawHoveredTrackId = getTrackIdAtClientY(clientY) ?? session.anchorInitialTrack;
     const anchorOrig = session.initialClips.find((c) => c.id === session.anchorClipId);
@@ -1476,21 +1602,25 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
     }
 
     if (onPreviewClipsDuringDrag) {
-      const { previewClips, slot } = computeCapCutDragInsertionPreview(
-        session.initialClips,
-        session.activeSelectedIds,
-        hoveredTrackId,
-        tentativeStartSec,
-        snapEnabled,
-        trackLocks,
-        effectiveTrackKindMap
-      );
-      setInsertionSlot(slot);
-      setSnapGuideTimeSec(
-        slot && hoveredTrackId === 0 ? slot.startTime : snappedAt ?? tentativeStartSec
-      );
-      pendingTimelineDragClipsRef.current = previewClips;
-      setDragPreviewClips(previewClips);
+      const previewKey = `${hoveredTrackId}:${tentativeStartSec.toFixed(3)}:${snappedAt ?? ''}`;
+      if (previewKey !== lastDragPreviewKeyRef.current) {
+        lastDragPreviewKeyRef.current = previewKey;
+        const { previewClips, slot } = computeCapCutDragInsertionPreview(
+          session.initialClips,
+          session.activeSelectedIds,
+          hoveredTrackId,
+          tentativeStartSec,
+          snapEnabled,
+          trackLocks,
+          effectiveTrackKindMap
+        );
+        setInsertionSlot(slot);
+        setSnapGuideTimeSec(
+          slot && hoveredTrackId === 0 ? slot.startTime : snappedAt ?? tentativeStartSec
+        );
+        pendingTimelineDragClipsRef.current = previewClips;
+        setDragPreviewClips(previewClips);
+      }
     } else {
       if (hoveredTrackId !== undefined && !trackLocks[hoveredTrackId]) {
         onMoveClipStart(session.anchorClipId, tentativeStartSec, hoveredTrackId);
@@ -1498,6 +1628,53 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
         onMoveClipStart(session.anchorClipId, tentativeStartSec);
       }
     }
+  };
+
+  const processClipDragAtClientCoords = (clientX: number, clientY: number) => {
+    const session = dragSessionRef.current;
+    if (!session) return;
+
+    const moveDistPx = Math.hypot(
+      clientX - session.startClientX,
+      clientY - session.startClientY
+    );
+    if (!session.hasMovedThreshold && moveDistPx < 3) {
+      return;
+    }
+
+    dragCursorPosRef.current = { clientX, clientY };
+    // Position floating ghost directly in DOM for 0ms visual lag without React re-renders
+    if (floatingGhostElRef.current) {
+      const rawW = Math.max(48, Number(floatingGhostElRef.current.dataset.ghostWidthPx || 120));
+      const grabX = Math.min(rawW - 12, session.grabOffsetPxX);
+      const ghostH = Number(floatingGhostElRef.current.dataset.ghostHeightPx || 56);
+      const grabY = Math.min(ghostH - 8, session.grabOffsetPxY);
+      floatingGhostElRef.current.style.left = `${clientX - grabX}px`;
+      floatingGhostElRef.current.style.top = `${clientY - grabY}px`;
+    }
+
+    if (!session.hasMovedThreshold) {
+      session.hasMovedThreshold = true;
+      lastDragPreviewKeyRef.current = '';
+      onDragSessionStart?.();
+      setDragCursorPos({ clientX, clientY });
+      setIsFloatingDragActive(true);
+      applyClipDragPreviewNow(clientX, clientY);
+      return;
+    }
+
+    pendingClipDragCoordsRef.current = { clientX, clientY };
+    if (timelineDragRafRef.current !== null || typeof window === 'undefined' || typeof window.requestAnimationFrame !== 'function') {
+      return;
+    }
+    timelineDragRafRef.current = window.requestAnimationFrame(() => {
+      timelineDragRafRef.current = null;
+      const latest = pendingClipDragCoordsRef.current;
+      pendingClipDragCoordsRef.current = null;
+      if (latest && dragSessionRef.current) {
+        applyClipDragPreviewNow(latest.clientX, latest.clientY);
+      }
+    });
   };
 
   const marqueeAutoScrollRafRef = useRef<number | null>(null);
@@ -1639,13 +1816,15 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
   };
 
   const handlePointerMoveTimeline = (e: React.MouseEvent) => {
+    const hasResize = Boolean(resizingStateRef.current || resizingState);
+    const hasClipDrag = Boolean(dragSessionRef.current || draggingClipId);
+    const isPlayheadScrub = draggingPlayheadRef.current || draggingPlayhead;
     if (
-      (draggingPlayhead ||
+      (isPlayheadScrub ||
         Boolean(marqueeBoxRef.current) ||
-        Boolean(resizingState) ||
+        hasResize ||
         Boolean(slipDragRef.current) ||
-        Boolean(dragSessionRef.current) ||
-        Boolean(draggingClipId)) &&
+        hasClipDrag) &&
       shouldReleaseTimelinePointerCapture(
         e.buttons,
         Boolean(dragSessionRef.current?.isDoubleClickPickup)
@@ -1655,15 +1834,15 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
       return;
     }
 
-    if (draggingPlayhead) {
-      scrubPlayheadToClientX(e.clientX, autoSnapEdge || snapEnabled);
+    if (isPlayheadScrub) {
+      scrubPlayheadToClientX(e.clientX, e.shiftKey);
     } else if (marqueeBoxRef.current) {
       updateMarqueeAtClientCoords(e.clientX, e.clientY);
     } else if (slipDragRef.current) {
       processSlipDragAtClientCoords(e.clientX, e.clientY);
-    } else if (resizingState && onResizeClipEdge) {
-      processResizeAtClientX(e.clientX);
-    } else if (dragSessionRef.current || draggingClipId) {
+    } else if (hasResize && onResizeClipEdge) {
+      scheduleResizeAtClientX(e.clientX);
+    } else if (hasClipDrag) {
       processClipDragAtClientCoords(e.clientX, e.clientY);
     }
   };
@@ -1676,38 +1855,55 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
   }, [incomingClips, isFloatingDragActive, dragPreviewClips]);
 
   const handlePointerUpTimeline = () => {
+    windowTrackingCleanupRef.current?.();
+    windowTrackingCleanupRef.current = null;
     if (scrubRafRef.current !== null) {
       window.cancelAnimationFrame(scrubRafRef.current);
       scrubRafRef.current = null;
     }
+    if (resizeDragRafRef.current !== null) {
+      window.cancelAnimationFrame(resizeDragRafRef.current);
+      resizeDragRafRef.current = null;
+    }
+    if (pendingResizeClientXRef.current !== null) {
+      const latestResizeX = pendingResizeClientXRef.current;
+      pendingResizeClientXRef.current = null;
+      processResizeAtClientX(latestResizeX);
+    }
+    const wasScrubbingPlayhead = draggingPlayheadRef.current || draggingPlayhead;
     if (pendingScrubRef.current) {
       const latestScrub = pendingScrubRef.current;
       pendingScrubRef.current = null;
       applyScrubPlayheadNow(latestScrub.clientX, latestScrub.enableSnap, true);
-    } else if (draggingPlayhead && playheadLineElRef.current) {
-      const curPx = parseFloat(playheadLineElRef.current.style.left || '');
-      if (Number.isFinite(curPx)) {
-        const finalSec = Math.max(0, Number(((curPx - TRACK_HEADER_WIDTH) / pixelsPerSecond).toFixed(3)));
-        if (typeof window !== 'undefined') {
-          window.dispatchEvent(
-            new CustomEvent('tdocut:scrub-playhead', {
-              detail: { timeSec: finalSec, isScrubbing: false },
-            })
-          );
-        }
-        onPlayheadChange(finalSec);
+    } else if (wasScrubbingPlayhead && liveDragPlayheadSecRef.current !== null) {
+      const finalSec = liveDragPlayheadSecRef.current;
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(
+          new CustomEvent('tdocut:scrub-playhead', {
+            detail: { timeSec: finalSec, isScrubbing: false },
+          })
+        );
       }
+      onPlayheadChange(finalSec);
     }
+    playheadDragGrabOffsetPxRef.current = 0;
     const activeSession = dragSessionRef.current;
     const activeMarquee = marqueeBoxRef.current;
     const hadClipDrag = Boolean(activeSession?.hasMovedThreshold);
     const hadSlipDrag = Boolean(slipDragRef.current?.hasMoved);
-    const hadResize = Boolean(resizingState);
+    const hadResize = Boolean(resizingStateRef.current || resizingState);
     const hadActualDrag = hadClipDrag || hadSlipDrag || hadResize;
     if (timelineDragRafRef.current !== null) {
       window.cancelAnimationFrame(timelineDragRafRef.current);
       timelineDragRafRef.current = null;
     }
+    if (pendingClipDragCoordsRef.current && activeSession?.hasMovedThreshold) {
+      const latestCoords = pendingClipDragCoordsRef.current;
+      pendingClipDragCoordsRef.current = null;
+      applyClipDragPreviewNow(latestCoords.clientX, latestCoords.clientY);
+    }
+    pendingClipDragCoordsRef.current = null;
+    lastDragPreviewKeyRef.current = '';
     let committedViaPreview = false;
     if (hadActualDrag && pendingTimelineDragClipsRef.current && onPreviewClipsDuringDrag) {
       onPreviewClipsDuringDrag(pendingTimelineDragClipsRef.current);
@@ -1736,10 +1932,14 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
       }
     }
     stopMarqueeAutoScroll();
+    draggingPlayheadRef.current = false;
+    liveDragPlayheadSecRef.current = null;
     dragSessionRef.current = null;
+    dragCursorPosRef.current = null;
     slipDragRef.current = null;
     setSlipDragState(null);
     marqueeBoxRef.current = null;
+    resizingStateRef.current = null;
     setDraggingPlayhead(false);
     setDraggingClipId(null);
     setIsFloatingDragActive(false);
@@ -1758,15 +1958,16 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
   };
 
   const processResizeAtClientX = (clientX: number) => {
-    if (!resizingState || !onResizeClipEdge) return;
-    const targetClip = clips.find((c) => c.id === resizingState.clipId);
+    const activeResize = resizingStateRef.current || resizingState;
+    if (!activeResize || !onResizeClipEdge) return;
+    const targetClip = clips.find((c) => c.id === activeResize.clipId);
     if (!targetClip) return;
-    const rawTotalDeltaSec = (clientX - resizingState.initialX) / pixelsPerSecond;
+    const rawTotalDeltaSec = (clientX - activeResize.initialX) / pixelsPerSecond;
     const snapThreshold = Math.min(0.55, Math.max(0.25, 14 / pixelsPerSecond));
     const snapTargets = buildTimelineSnapTargets(clips, new Set([targetClip.id]), true);
     let snappedAt: number | null = null;
 
-    if (resizingState.edge === 'right') {
+    if (activeResize.edge === 'right') {
       const speed = targetClip.speed && targetClip.speed > 0 ? targetClip.speed : 1.0;
       const isStillImage = isImageMediaClip(targetClip);
       const effectiveSourceDur = isStillImage
@@ -1774,17 +1975,17 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
         : targetClip.sourceDuration && targetClip.sourceDuration > 0
         ? targetClip.sourceDuration
         : targetClip.trackIndex === 0
-        ? resizingState.origDuration
+        ? activeResize.origDuration
         : Infinity;
       const maxAllowedDur = Math.max(0.4, (effectiveSourceDur - (targetClip.sourceIn || 0)) / speed);
-      const maxAllowedEnd = resizingState.origStartTime + maxAllowedDur;
-      const minAllowedEnd = Math.min(maxAllowedEnd, resizingState.origStartTime + 0.4);
+      const maxAllowedEnd = activeResize.origStartTime + maxAllowedDur;
+      const minAllowedEnd = Math.min(maxAllowedEnd, activeResize.origStartTime + 0.4);
 
       let desiredEnd = Math.max(
         minAllowedEnd,
         Math.min(
           maxAllowedEnd,
-          resizingState.origStartTime + resizingState.origDuration + rawTotalDeltaSec
+          activeResize.origStartTime + activeResize.origDuration + rawTotalDeltaSec
         )
       );
       if (snapActiveRef.current) {
@@ -1797,25 +1998,25 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
           snappedAt = snapRes.snapTimeSec;
         }
       }
-      const prevTrackedEnd = resizeLastEndRef.current ?? (resizingState.origStartTime + resizingState.origDuration);
+      const prevTrackedEnd = resizeLastEndRef.current ?? (activeResize.origStartTime + activeResize.origDuration);
       const stepDeltaSec = Number((desiredEnd - prevTrackedEnd).toFixed(3));
-      setSnapGuideTimeSec(snappedAt);
+      setSnapGuideTimeSec((prev) => (prev === snappedAt ? prev : snappedAt));
       if (Math.abs(stepDeltaSec) >= 0.005) {
         resizeLastEndRef.current = Number((prevTrackedEnd + stepDeltaSec).toFixed(3));
-        onResizeClipEdge(resizingState.clipId, 'right', stepDeltaSec);
+        onResizeClipEdge(activeResize.clipId, 'right', stepDeltaSec);
       }
     } else {
       const speed = targetClip.speed && targetClip.speed > 0 ? targetClip.speed : 1.0;
       const isStillImage = isImageMediaClip(targetClip);
       const minAllowedStart =
         !isStillImage && targetClip.sourceDuration && targetClip.sourceDuration > 0
-          ? Math.max(0, resizingState.origStartTime - (targetClip.sourceIn || 0) / speed)
+          ? Math.max(0, activeResize.origStartTime - (targetClip.sourceIn || 0) / speed)
           : 0;
-      const origEnd = resizingState.origStartTime + resizingState.origDuration;
+      const origEnd = activeResize.origStartTime + activeResize.origDuration;
       const maxAllowedStart = Math.max(minAllowedStart, origEnd - 0.4);
       let desiredStart = Math.max(
         minAllowedStart,
-        Math.min(maxAllowedStart, resizingState.origStartTime + rawTotalDeltaSec)
+        Math.min(maxAllowedStart, activeResize.origStartTime + rawTotalDeltaSec)
       );
       if (snapActiveRef.current) {
         const snapRes = findClosestTimelineSnapPoint([desiredStart], snapTargets, snapThreshold);
@@ -1824,40 +2025,50 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
           snappedAt = snapRes.snapTimeSec;
         }
       }
-      const prevTrackedStart = resizeLastStartRef.current ?? resizingState.origStartTime;
+      const prevTrackedStart = resizeLastStartRef.current ?? activeResize.origStartTime;
       const stepDeltaSec = Number((desiredStart - prevTrackedStart).toFixed(3));
-      setSnapGuideTimeSec(snappedAt);
+      setSnapGuideTimeSec((prev) => (prev === snappedAt ? prev : snappedAt));
       if (Math.abs(stepDeltaSec) >= 0.005) {
         resizeLastStartRef.current = Number((prevTrackedStart + stepDeltaSec).toFixed(3));
-        onResizeClipEdge(resizingState.clipId, 'left', stepDeltaSec);
+        onResizeClipEdge(activeResize.clipId, 'left', stepDeltaSec);
       }
     }
+  };
+
+  const scheduleResizeAtClientX = (clientX: number) => {
+    pendingResizeClientXRef.current = clientX;
+    if (resizeDragRafRef.current !== null || typeof window === 'undefined' || typeof window.requestAnimationFrame !== 'function') {
+      if (typeof window === 'undefined' || typeof window.requestAnimationFrame !== 'function') {
+        processResizeAtClientX(clientX);
+      }
+      return;
+    }
+    resizeDragRafRef.current = window.requestAnimationFrame(() => {
+      resizeDragRafRef.current = null;
+      const x = pendingResizeClientXRef.current;
+      pendingResizeClientXRef.current = null;
+      if (x !== null && resizingStateRef.current) {
+        processResizeAtClientX(x);
+      }
+    });
   };
 
   const processClipDragRef = useRef(processClipDragAtClientCoords);
   processClipDragRef.current = processClipDragAtClientCoords;
   const processSlipDragRef = useRef(processSlipDragAtClientCoords);
   processSlipDragRef.current = processSlipDragAtClientCoords;
-  const processResizeRef = useRef(processResizeAtClientX);
-  processResizeRef.current = processResizeAtClientX;
+  const scheduleResizeRef = useRef(scheduleResizeAtClientX);
+  scheduleResizeRef.current = scheduleResizeAtClientX;
   const scrubPlayheadRef = useRef(scrubPlayheadToClientX);
   scrubPlayheadRef.current = scrubPlayheadToClientX;
   const updateMarqueeRef = useRef(updateMarqueeAtClientCoords);
   updateMarqueeRef.current = updateMarqueeAtClientCoords;
   const handlePointerUpRef = useRef(handlePointerUpTimeline);
   handlePointerUpRef.current = handlePointerUpTimeline;
-  const hasActiveMarquee = Boolean(marqueeBox);
-  const hasActiveSlip = Boolean(slipDragState);
 
-  // Global window tracking while dragging a clip, slip editing, or scrubbing the playhead/marquee/resize
-  // so releasing the mouse anywhere outside the timeline always finishes cleanly
-  useEffect(() => {
-    const isClipDrag = Boolean(draggingClipId || isFloatingDragActive);
-    const isOtherPointerCapture = Boolean(
-      draggingPlayhead || resizingState || hasActiveMarquee || hasActiveSlip
-    );
-    if (!isClipDrag && !isOtherPointerCapture) return;
-
+  // Synchronous window tracking attached immediately on mousedown (zero React render/useEffect startup delay)
+  const ensureWindowPointerTracking = () => {
+    if (typeof window === 'undefined' || windowTrackingCleanupRef.current) return;
     const onWinMouseMove = (ev: MouseEvent) => {
       if (
         shouldReleaseTimelinePointerCapture(
@@ -1868,21 +2079,19 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
         handlePointerUpRef.current();
         return;
       }
-      if (draggingPlayhead) {
-        scrubPlayheadRef.current(ev.clientX, snapActiveRef.current);
+      if (draggingPlayheadRef.current) {
+        scrubPlayheadRef.current(ev.clientX, ev.shiftKey);
       } else if (slipDragRef.current) {
         processSlipDragRef.current(ev.clientX, ev.clientY);
-      } else if (resizingState) {
-        processResizeRef.current(ev.clientX);
+      } else if (resizingStateRef.current) {
+        scheduleResizeRef.current(ev.clientX);
       } else if (marqueeBoxRef.current) {
         updateMarqueeRef.current(ev.clientX, ev.clientY);
-      } else if (isClipDrag) {
+      } else if (dragSessionRef.current) {
         processClipDragRef.current(ev.clientX, ev.clientY);
       }
     };
     const onWinMouseUp = () => {
-      // In double-click pickup mode, initial double-click mouseup should not end the pickup session;
-      // the next mousedown commits it.
       if (dragSessionRef.current?.isDoubleClickPickup) return;
       handlePointerUpRef.current();
     };
@@ -1903,6 +2112,8 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
           setSlipDragState(null);
           setDragPreviewClips(null);
           if (hadMoved) onDragSessionCancelRef.current?.();
+          windowTrackingCleanupRef.current?.();
+          windowTrackingCleanupRef.current = null;
           return;
         }
         if (dragSessionRef.current) {
@@ -1911,7 +2122,9 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
             onPreviewClipsDuringDragRef.current(dragSessionRef.current.initialClips);
           }
           pendingTimelineDragClipsRef.current = null;
+          pendingClipDragCoordsRef.current = null;
           dragSessionRef.current = null;
+          dragCursorPosRef.current = null;
           setDragPreviewClips(null);
           setDraggingClipId(null);
           setIsFloatingDragActive(false);
@@ -1923,18 +2136,23 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
           setDragStackedAudioTrackIds([]);
           setSnapGuideTimeSec(null);
           if (hadMoved) onDragSessionCancelRef.current?.();
+          windowTrackingCleanupRef.current?.();
+          windowTrackingCleanupRef.current = null;
           return;
         }
-        if (resizingState) {
+        if (resizingStateRef.current) {
           if (resizeInitialClipsRef.current && onPreviewClipsDuringDragRef.current) {
             onPreviewClipsDuringDragRef.current(resizeInitialClipsRef.current);
           }
           resizeInitialClipsRef.current = null;
           resizeLastEndRef.current = null;
           resizeLastStartRef.current = null;
+          resizingStateRef.current = null;
           setSnapGuideTimeSec(null);
           setResizingState(null);
           onDragSessionCancelRef.current?.();
+          windowTrackingCleanupRef.current?.();
+          windowTrackingCleanupRef.current = null;
           return;
         }
         pendingTimelineDragClipsRef.current = null;
@@ -1947,14 +2165,14 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
     window.addEventListener('mouseup', onWinMouseUp);
     window.addEventListener('blur', onWinBlur);
     window.addEventListener('keydown', onWinKeyDown, true);
-    return () => {
+    windowTrackingCleanupRef.current = () => {
       stopMarqueeAutoScroll();
       window.removeEventListener('mousemove', onWinMouseMove);
       window.removeEventListener('mouseup', onWinMouseUp);
       window.removeEventListener('blur', onWinBlur);
       window.removeEventListener('keydown', onWinKeyDown, true);
     };
-  }, [draggingClipId, isFloatingDragActive, draggingPlayhead, resizingState, hasActiveMarquee, hasActiveSlip]);
+  };
 
   const startClipDragOrSelect = (
     e: React.MouseEvent,
@@ -2029,6 +2247,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
           sourceDuration: slipBounds.sourceDuration,
           hasMoved: false,
         };
+        ensureWindowPointerTracking();
         setSlipDragState({
           clipId: clip.id,
           clipName: clip.name || clip.id,
@@ -2065,6 +2284,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
       isDoubleClickPickup: false,
       hasMovedThreshold: false,
     };
+    ensureWindowPointerTracking();
     setDraggingClipId(clip.id);
   };
 
@@ -2121,6 +2341,8 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
       hasMovedThreshold: true,
       pickupStartedAtMs: Date.now(),
     };
+    dragCursorPosRef.current = { clientX: e.clientX, clientY: e.clientY };
+    ensureWindowPointerTracking();
     setDraggingClipId(clip.id);
     setIsFloatingDragActive(true);
     setDragCursorPos({ clientX: e.clientX, clientY: e.clientY });
@@ -3660,7 +3882,21 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
       <div
         ref={scrollContainerRef}
         data-timeline-scroll="true"
-        onScroll={(e) => setTimelineScrollLeft(e.currentTarget.scrollLeft)}
+        onScroll={(e) => {
+          const nextLeft = e.currentTarget.scrollLeft;
+          if (scrollRafRef.current !== null || typeof window === 'undefined' || typeof window.requestAnimationFrame !== 'function') {
+            if (typeof window === 'undefined' || typeof window.requestAnimationFrame !== 'function') {
+              setTimelineScrollLeft(nextLeft);
+            }
+            return;
+          }
+          scrollRafRef.current = window.requestAnimationFrame(() => {
+            scrollRafRef.current = null;
+            if (scrollContainerRef.current) {
+              setTimelineScrollLeft(scrollContainerRef.current.scrollLeft);
+            }
+          });
+        }}
         onMouseDown={handleMouseDownEmptyTrackArea}
         onDragEnter={(e) => {
           e.preventDefault();
@@ -3727,12 +3963,16 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
               rulerTouchCleanupRef.current?.();
               setContextMenu(null);
               setEmptyContextMenu(null);
+              playheadDragGrabOffsetPxRef.current = 0;
+              draggingPlayheadRef.current = true;
+              liveDragPlayheadSecRef.current = clientXToSeconds(startTouch.clientX);
+              lastReactScrubSyncMsRef.current = typeof performance !== 'undefined' ? performance.now() : Date.now();
               setDraggingPlayhead(true);
-              scrubPlayheadRef.current(startTouch.clientX, snapActiveRef.current);
+              scrubPlayheadRef.current(startTouch.clientX, false);
               const onTouchMove = (ev: TouchEvent) => {
                 if (ev.touches.length === 1) {
                   if (ev.cancelable) ev.preventDefault();
-                  scrubPlayheadRef.current(ev.touches[0].clientX, snapActiveRef.current);
+                  scrubPlayheadRef.current(ev.touches[0].clientX, false);
                 }
               };
               const cleanup = () => {
@@ -4256,7 +4496,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
                             left: `${insertionSlot.startTime * pixelsPerSecond}px`,
                             width: `${Math.max(12, insertionSlot.duration * pixelsPerSecond)}px`,
                           }}
-                          className={`absolute top-0.5 bottom-0.5 rounded-xs border shadow-inner pointer-events-none z-20 transition-[left,width] duration-150 ease-out ${
+                          className={`absolute top-0.5 bottom-0.5 rounded-xs border shadow-inner pointer-events-none z-20 ${
                             isLight
                               ? 'bg-[#E2E8F0]/90 border-[#94A3B8]'
                               : 'bg-[#2B2C35]/90 border-[#525568]'
@@ -4427,24 +4667,16 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
                                 }
                                 className="absolute inset-x-1 bottom-0.5 top-3.5 flex items-end justify-start gap-[1.5px] pointer-events-none overflow-hidden z-[5]"
                               >
-                                {computeClipWaveformBars(
-                                  clip,
-                                  totalWaveformBars,
-                                  isMuted,
-                                  wfStartIdx,
-                                  wfEndIdx
-                                ).map((amp, bIdx) => (
-                                  <span
-                                    key={wfStartIdx + bIdx}
-                                    data-waveform-bar="true"
-                                    style={{ height: `${Math.max(6, Math.round(amp * 100))}%` }}
-                                    className={`w-[1.5px] shrink-0 rounded-t-[0.5px] ${
-                                      clip.muted || isMuted || (clip.volume ?? 100) === 0
-                                        ? 'bg-[#64748B]/45'
-                                        : 'bg-[#00CAE0]/90'
-                                    }`}
-                                  />
-                                ))}
+                                <MemoizedClipWaveformBars
+                                  clip={clip}
+                                  totalBars={totalWaveformBars}
+                                  isMuted={isMuted}
+                                  startIndex={wfStartIdx}
+                                  endIndex={wfEndIdx}
+                                  minHeightPct={6}
+                                  activeBarClassName="bg-[#00CAE0]/90"
+                                  mutedBarClassName="bg-[#64748B]/45"
+                                />
                                 </div>
                               </>
                             )}
@@ -4461,20 +4693,16 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
                                 }
                                 className="absolute inset-x-0 bottom-0 h-2.5 bg-[#062328]/85 border-t border-[#00CAE0]/30 px-1 flex items-end justify-start gap-[1.5px] pointer-events-none overflow-hidden z-[5]"
                               >
-                                {computeClipWaveformBars(
-                                  clip,
-                                  totalWaveformBars,
-                                  isMuted,
-                                  wfStartIdx,
-                                  wfEndIdx
-                                ).map((amp, bIdx) => (
-                                  <span
-                                    key={wfStartIdx + bIdx}
-                                    data-waveform-bar="true"
-                                    style={{ height: `${Math.max(8, Math.round(amp * 100))}%` }}
-                                    className="w-[1.5px] shrink-0 rounded-t-[0.5px] bg-[#00CAE0]/85"
-                                  />
-                                ))}
+                                <MemoizedClipWaveformBars
+                                  clip={clip}
+                                  totalBars={totalWaveformBars}
+                                  isMuted={isMuted}
+                                  startIndex={wfStartIdx}
+                                  endIndex={wfEndIdx}
+                                  minHeightPct={8}
+                                  activeBarClassName="bg-[#00CAE0]/85"
+                                  mutedBarClassName="bg-[#00CAE0]/85"
+                                />
                               </div>
                             )}
 
@@ -4575,13 +4803,16 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
                                     e.stopPropagation();
                                     onDragSessionStart?.();
                                     resizeInitialClipsRef.current = clips;
-                                    setResizingState({
+                                    const nextResize = {
                                       clipId: clip.id,
-                                      edge: 'left',
+                                      edge: 'left' as const,
                                       initialX: e.clientX,
                                       origStartTime: clip.startTime,
                                       origDuration: clip.duration,
-                                    });
+                                    };
+                                    resizingStateRef.current = nextResize;
+                                    ensureWindowPointerTracking();
+                                    setResizingState(nextResize);
                                   }}
                                   className={`absolute left-0 top-0 bottom-0 cursor-ew-resize z-20 flex items-center justify-center ${
                                     isSelected
@@ -4598,13 +4829,16 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
                                     e.stopPropagation();
                                     onDragSessionStart?.();
                                     resizeInitialClipsRef.current = clips;
-                                    setResizingState({
+                                    const nextResize = {
                                       clipId: clip.id,
-                                      edge: 'right',
+                                      edge: 'right' as const,
                                       initialX: e.clientX,
                                       origStartTime: clip.startTime,
                                       origDuration: clip.duration,
-                                    });
+                                    };
+                                    resizingStateRef.current = nextResize;
+                                    ensureWindowPointerTracking();
+                                    setResizingState(nextResize);
                                   }}
                                   className={`absolute right-0 top-0 bottom-0 cursor-ew-resize z-20 flex items-center justify-center ${
                                     isSelected
@@ -4809,24 +5043,16 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
                             }
                             className={`relative ${mainWaveformHeightClass} bg-[#072B30] border-t border-[#188088]/55 flex items-end justify-start gap-[1.5px] px-1 pt-0.5 pb-[1px] overflow-hidden shrink-0 pointer-events-none`}
                           >
-                            {computeClipWaveformBars(
-                              clip,
-                              totalWaveformBars,
-                              isMuted,
-                              wfStartIdx,
-                              wfEndIdx
-                            ).map((amp, bIdx) => (
-                              <span
-                                key={wfStartIdx + bIdx}
-                                data-waveform-bar="true"
-                                style={{ height: `${Math.max(6, Math.round(amp * 100))}%` }}
-                                className={`w-[1.5px] shrink-0 rounded-t-[0.5px] ${
-                                  clip.muted || isMuted || (clip.volume ?? 100) === 0
-                                    ? 'bg-[#64748B]/45'
-                                    : 'bg-[#00CAE0]/90'
-                                }`}
-                              />
-                            ))}
+                            <MemoizedClipWaveformBars
+                              clip={clip}
+                              totalBars={totalWaveformBars}
+                              isMuted={isMuted}
+                              startIndex={wfStartIdx}
+                              endIndex={wfEndIdx}
+                              minHeightPct={6}
+                              activeBarClassName="bg-[#00CAE0]/90"
+                              mutedBarClassName="bg-[#64748B]/45"
+                            />
                             {orderIdx === 0 && (
                               <span
                                 title="Audio Linked (∞)"
@@ -4846,13 +5072,16 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
                                   e.stopPropagation();
                                   onDragSessionStart?.();
                                   resizeInitialClipsRef.current = clips;
-                                  setResizingState({
+                                  const nextResize = {
                                     clipId: clip.id,
-                                    edge: 'left',
+                                    edge: 'left' as const,
                                     initialX: e.clientX,
                                     origStartTime: clip.startTime,
                                     origDuration: clip.duration,
-                                  });
+                                  };
+                                  resizingStateRef.current = nextResize;
+                                  ensureWindowPointerTracking();
+                                  setResizingState(nextResize);
                                 }}
                                 className={`absolute left-0 top-0 bottom-0 cursor-ew-resize z-20 flex items-center justify-center ${
                                   isSelected
@@ -4867,13 +5096,16 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
                                   e.stopPropagation();
                                   onDragSessionStart?.();
                                   resizeInitialClipsRef.current = clips;
-                                  setResizingState({
+                                  const nextResize = {
                                     clipId: clip.id,
-                                    edge: 'right',
+                                    edge: 'right' as const,
                                     initialX: e.clientX,
                                     origStartTime: clip.startTime,
                                     origDuration: clip.duration,
-                                  });
+                                  };
+                                  resizingStateRef.current = nextResize;
+                                  ensureWindowPointerTracking();
+                                  setResizingState(nextResize);
                                 }}
                                 className={`absolute right-0 top-0 bottom-0 cursor-ew-resize z-20 flex items-center justify-center ${
                                   isSelected
@@ -5117,13 +5349,16 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
             ref={playheadLineElRef}
             data-playhead-line="true"
             style={{
-              left: `${TRACK_HEADER_WIDTH + playheadSec * pixelsPerSecond}px`,
+              left: `${TRACK_HEADER_WIDTH}px`,
+              transform: `translate3d(${Math.max(0, (draggingPlayheadRef.current && liveDragPlayheadSecRef.current !== null ? liveDragPlayheadSecRef.current : playheadSec) * pixelsPerSecond)}px, 0, 0)`,
+              willChange: 'transform',
             }}
             className={`absolute top-0 bottom-0 z-30 w-0.5 pointer-events-none ${
               isLight ? 'bg-[#0F172A]' : 'bg-white'
             }`}
           >
             <div
+              ref={playheadCapElRef}
               data-playhead-cap="true"
               role="slider"
               aria-label={language === 'en' ? 'Timeline Playhead' : 'Đầu đọc thời gian (Playhead)'}
@@ -5132,10 +5367,19 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
               aria-valuenow={Number(playheadSec.toFixed(2))}
               onMouseDown={(e) => {
                 if (e.button !== 0) return;
+                e.preventDefault();
                 e.stopPropagation();
+                const lineRect = playheadLineElRef.current?.getBoundingClientRect();
+                playheadDragGrabOffsetPxRef.current = lineRect
+                  ? Math.max(-7, Math.min(7, e.clientX - (lineRect.left + 1)))
+                  : 0;
+                draggingPlayheadRef.current = true;
+                liveDragPlayheadSecRef.current = playheadSec;
+                lastReactScrubSyncMsRef.current = typeof performance !== 'undefined' ? performance.now() : Date.now();
+                ensureWindowPointerTracking();
                 setDraggingPlayhead(true);
               }}
-              className={`sticky top-0 ${playheadSec * pixelsPerSecond < 6 ? 'ml-0' : '-ml-1.5'} w-3.5 h-3.5 border rounded-t-xs shadow pointer-events-auto cursor-ew-resize ${
+              className={`sticky top-0 ${(draggingPlayheadRef.current && liveDragPlayheadSecRef.current !== null ? liveDragPlayheadSecRef.current : playheadSec) * pixelsPerSecond < 6 ? 'ml-0' : '-ml-1.5'} w-3.5 h-3.5 border rounded-t-xs shadow pointer-events-auto cursor-ew-resize ${
                 isLight
                   ? 'bg-[#00CAE0] border-[#0F172A]/70'
                   : 'bg-white border-black/40'
@@ -5148,10 +5392,11 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
       {/* CapCut PC Floating 2D Dragged Clip Ghost (Follows cursor freely in X & Y across all tracks) */}
       {isFloatingDragActive &&
         draggingClipId &&
-        dragCursorPos &&
+        (dragCursorPosRef.current || dragCursorPos) &&
         (() => {
           const floatedClip = clips.find((c) => c.id === draggingClipId);
           if (!floatedClip) return null;
+          const activeCursorPos = dragCursorPosRef.current || dragCursorPos!;
           const rawWidthPx = Math.max(48, floatedClip.duration * pixelsPerSecond);
           const ghostWidthPx = Math.min(340, rawWidthPx);
           const isVideoStyle =
@@ -5174,11 +5419,14 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
 
           return (
             <div
+              ref={floatingGhostElRef}
               data-testid="floating-dragged-clip-ghost"
               data-dragged-clip-id={floatedClip.id}
+              data-ghost-width-px={ghostWidthPx}
+              data-ghost-height-px={ghostHeightPx}
               style={{
-                left: `${dragCursorPos.clientX - grabX}px`,
-                top: `${dragCursorPos.clientY - grabY}px`,
+                left: `${activeCursorPos.clientX - grabX}px`,
+                top: `${activeCursorPos.clientY - grabY}px`,
                 width: `${ghostWidthPx}px`,
                 height: `${ghostHeightPx}px`,
               }}

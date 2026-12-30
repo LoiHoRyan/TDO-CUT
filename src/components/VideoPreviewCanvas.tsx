@@ -599,6 +599,7 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
   const activeScrubUntilMsRef = useRef<number>(0);
   const scrubPumpRafRef = useRef<number | null>(null);
   const latestScrubSecRef = useRef<number>(playheadSec);
+  const scrubTimecodeElRef = useRef<HTMLSpanElement | null>(null);
   const sourceVideoElRef = useRef<HTMLVideoElement | null>(null);
   const sourceAudioElRef = useRef<HTMLAudioElement | null>(null);
   const [sourceCurrentSec, setSourceCurrentSec] = useState(0);
@@ -1252,15 +1253,20 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
     if (typeof window === 'undefined') return;
     const isSourceActive = previewMode === 'SOURCE' && Boolean(sourcePreviewMedia);
 
+    let lastPumpBumpMs = 0;
     const startScrubPump = () => {
-      activeScrubUntilMsRef.current = performance.now() + 260;
+      activeScrubUntilMsRef.current = performance.now() + 220;
       if (scrubPumpRafRef.current !== null) return;
       const stepPump = () => {
-        if (performance.now() > activeScrubUntilMsRef.current) {
+        const now = performance.now();
+        if (now > activeScrubUntilMsRef.current) {
           scrubPumpRafRef.current = null;
           return;
         }
-        setVideoFrameReadyTick((t) => (t + 1) % 1000000);
+        if (now - lastPumpBumpMs >= 42) {
+          lastPumpBumpMs = now;
+          setVideoFrameReadyTick((t) => (t + 1) % 1000000);
+        }
         scrubPumpRafRef.current = window.requestAnimationFrame(stepPump);
       };
       scrubPumpRafRef.current = window.requestAnimationFrame(stepPump);
@@ -1272,6 +1278,9 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
       const targetPlayhead = customEv.detail?.timeSec;
       if (typeof targetPlayhead !== 'number' || !Number.isFinite(targetPlayhead)) return;
       latestScrubSecRef.current = targetPlayhead;
+      if (scrubTimecodeElRef.current) {
+        scrubTimecodeElRef.current.textContent = formatTimecode(targetPlayhead, fps);
+      }
 
       const vid = videoElRef.current;
       const candidateClip =
@@ -6444,6 +6453,7 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
             />
           ) : (
             <span
+              ref={scrubTimecodeElRef}
               tabIndex={0}
               role="button"
               aria-label={

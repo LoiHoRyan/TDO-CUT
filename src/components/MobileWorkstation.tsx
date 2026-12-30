@@ -52,6 +52,7 @@ import {
   Sun,
   Moon,
   ChevronDown,
+  ChevronRight,
   Gauge,
   Layers,
   FolderOpen,
@@ -106,7 +107,8 @@ import {
   resolveClipSpeedRampInput,
   MotifPresetId,
 } from '../utils/timelineEngine';
-import { evaluateSpeedMultiplierAtProgress } from '../utils/speedRampCurves';
+import { evaluateSpeedMultiplierAtProgress, SPEED_RAMP_PRESETS } from '../utils/speedRampCurves';
+import { collectTimelineSnapPoints, snapRangeToTargets } from '../utils/snapGuides';
 import { normalizeChromaKeyColorHex } from '../utils/chromaKeyMath';
 import { evaluateClipMaskSummary } from '../utils/canvasEffects';
 import { MOTIF_PRESET_CATALOG } from '../utils/motifRenderer';
@@ -526,6 +528,14 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
 
   // 500ms Long-press Active State for Audio & Text Timeline Clips
   const [activeLongPressClipId, setActiveLongPressClipId] = useState<string | null>(null);
+  const [mobileSnapGuideTimeSec, setMobileSnapGuideTimeSec] = useState<number | null>(null);
+  const lastMobileSnapRef = useRef<number | null>(null);
+  const [foldedLaneGroups, setFoldedLaneGroups] = useState<{
+    overlay: boolean;
+    audio: boolean;
+    text: boolean;
+    sticker: boolean;
+  }>({ overlay: false, audio: false, text: false, sticker: false });
 
   // Touch Timeline Drag Ref
   const timelineScrollRef = useRef<HTMLDivElement>(null);
@@ -1447,6 +1457,29 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
     }
   };
 
+  const resolveSnappedMobileStart = (
+    clip: TimelineClip,
+    rawStartSec: number,
+    snapTargets: ReturnType<typeof collectTimelineSnapPoints>,
+    withHaptic: boolean
+  ): number => {
+    const res = snapRangeToTargets(rawStartSec, clip.duration, snapTargets, {
+      pixelsPerSecond: pxPerSec,
+      snapTolerancePx: 14,
+      minStartSec: 0,
+      snapEdges: 'both',
+    });
+    const nextGuide = res.snapped ? res.guideLineTimeSec : null;
+    if (nextGuide !== lastMobileSnapRef.current) {
+      lastMobileSnapRef.current = nextGuide;
+      setMobileSnapGuideTimeSec(nextGuide);
+      if (withHaptic && nextGuide !== null) {
+        triggerHapticFeedback(12);
+      }
+    }
+    return Number(res.snappedStartSec.toFixed(2));
+  };
+
   // Audio Timeline Drag & Trim Handlers (with 500ms long-press guard, magnetic snapping & source duration clamp)
   const handleAudioDragTouchStart = (clip: TimelineClip, e: React.TouchEvent) => {
     // Note: Do not call e.stopPropagation() here so swipe gestures can scroll the timeline naturally!
@@ -1455,11 +1488,12 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
     let accumulatedScrollDeltaPx = 0;
     let curFingerDx = 0;
     const origStartTime = clip.startTime;
-    const snapThreshold = 14 / pxPerSec;
-    const snapPoints = [
-      playheadSec,
-      ...clips.filter((c) => c.id !== clip.id).flatMap((c) => [c.startTime, c.startTime + c.duration]),
-    ];
+    const snapTargets = collectTimelineSnapPoints({
+      clips: clipsRef.current,
+      excludeClipIds: [clip.id],
+      playheadTimeSec: playheadSec,
+      markers,
+    });
 
     let isUnlocked = false;
     let timer: number | null = null;
@@ -1504,44 +1538,27 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
       curFingerDx = curX - startX;
       const totalDx = curFingerDx + accumulatedScrollDeltaPx;
       const deltaSec = totalDx / pxPerSec;
-      let newStart = Math.max(0, origStartTime + deltaSec);
+      const newStart = resolveSnappedMobileStart(clip, Math.max(0, origStartTime + deltaSec), snapTargets, true);
 
-      // Magnetic snap
-      for (const sp of snapPoints) {
-        if (Math.abs(newStart - sp) <= snapThreshold) {
-          newStart = sp;
-          triggerHapticFeedback(12);
-          break;
-        }
-        if (Math.abs(newStart + clip.duration - sp) <= snapThreshold) {
-          newStart = Math.max(0, sp - clip.duration);
-          triggerHapticFeedback(12);
-          break;
-        }
-      }
-
-      onUpdateClipProp('startTime', Number(newStart.toFixed(2)), clip.id);
+      onUpdateClipProp('startTime', newStart, clip.id);
 
       checkAndUpdateEdgeAutoScroll(curX, clip.id, (deltaPx) => {
         accumulatedScrollDeltaPx += deltaPx;
         const scrollTotalDx = curFingerDx + accumulatedScrollDeltaPx;
-        let scrollStart = Math.max(0, origStartTime + scrollTotalDx / pxPerSec);
-        for (const sp of snapPoints) {
-          if (Math.abs(scrollStart - sp) <= snapThreshold) {
-            scrollStart = sp;
-            break;
-          }
-          if (Math.abs(scrollStart + clip.duration - sp) <= snapThreshold) {
-            scrollStart = Math.max(0, sp - clip.duration);
-            break;
-          }
-        }
-        onUpdateClipProp('startTime', Number(scrollStart.toFixed(2)), clip.id);
+        const scrollStart = resolveSnappedMobileStart(
+          clip,
+          Math.max(0, origStartTime + scrollTotalDx / pxPerSec),
+          snapTargets,
+          false
+        );
+        onUpdateClipProp('startTime', scrollStart, clip.id);
       });
     };
 
     const onTouchEnd = () => {
       cleanup();
+      lastMobileSnapRef.current = null;
+      setMobileSnapGuideTimeSec(null);
       if (isUnlocked) {
         setActiveLongPressClipId(null);
       }
@@ -1560,11 +1577,12 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
     let accumulatedScrollDeltaPx = 0;
     let curMouseDx = 0;
     const origStartTime = clip.startTime;
-    const snapThreshold = 14 / pxPerSec;
-    const snapPoints = [
-      playheadSec,
-      ...clips.filter((c) => c.id !== clip.id).flatMap((c) => [c.startTime, c.startTime + c.duration]),
-    ];
+    const snapTargets = collectTimelineSnapPoints({
+      clips: clipsRef.current,
+      excludeClipIds: [clip.id],
+      playheadTimeSec: playheadSec,
+      markers,
+    });
 
     const onMouseMove = (ev: MouseEvent) => {
       curMouseDx = ev.clientX - startX;
@@ -1573,41 +1591,27 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
       }
       const totalDx = curMouseDx + accumulatedScrollDeltaPx;
       const deltaSec = totalDx / pxPerSec;
-      let newStart = Math.max(0, origStartTime + deltaSec);
+      const newStart = resolveSnappedMobileStart(clip, Math.max(0, origStartTime + deltaSec), snapTargets, false);
 
-      for (const sp of snapPoints) {
-        if (Math.abs(newStart - sp) <= snapThreshold) {
-          newStart = sp;
-          break;
-        }
-        if (Math.abs(newStart + clip.duration - sp) <= snapThreshold) {
-          newStart = Math.max(0, sp - clip.duration);
-          break;
-        }
-      }
-
-      onUpdateClipProp('startTime', Number(newStart.toFixed(2)), clip.id);
+      onUpdateClipProp('startTime', newStart, clip.id);
 
       checkAndUpdateEdgeAutoScroll(ev.clientX, clip.id, (deltaPx) => {
         accumulatedScrollDeltaPx += deltaPx;
         const scrollTotalDx = curMouseDx + accumulatedScrollDeltaPx;
-        let scrollStart = Math.max(0, origStartTime + scrollTotalDx / pxPerSec);
-        for (const sp of snapPoints) {
-          if (Math.abs(scrollStart - sp) <= snapThreshold) {
-            scrollStart = sp;
-            break;
-          }
-          if (Math.abs(scrollStart + clip.duration - sp) <= snapThreshold) {
-            scrollStart = Math.max(0, sp - clip.duration);
-            break;
-          }
-        }
-        onUpdateClipProp('startTime', Number(scrollStart.toFixed(2)), clip.id);
+        const scrollStart = resolveSnappedMobileStart(
+          clip,
+          Math.max(0, origStartTime + scrollTotalDx / pxPerSec),
+          snapTargets,
+          false
+        );
+        onUpdateClipProp('startTime', scrollStart, clip.id);
       });
     };
 
     const onMouseUp = () => {
       stopEdgeAutoScroll();
+      lastMobileSnapRef.current = null;
+      setMobileSnapGuideTimeSec(null);
       setActiveLongPressClipId(null);
       window.removeEventListener('mousemove', onMouseMove);
       window.removeEventListener('mouseup', onMouseUp);
@@ -1795,11 +1799,12 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
     let accumulatedScrollDeltaPx = 0;
     let curFingerDx = 0;
     const origStartTime = clip.startTime;
-    const snapThreshold = 14 / pxPerSec;
-    const snapPoints = [
-      playheadSec,
-      ...clips.filter((c) => c.id !== clip.id).flatMap((c) => [c.startTime, c.startTime + c.duration]),
-    ];
+    const snapTargets = collectTimelineSnapPoints({
+      clips: clipsRef.current,
+      excludeClipIds: [clip.id],
+      playheadTimeSec: playheadSec,
+      markers,
+    });
 
     let isUnlocked = false;
     let timer: number | null = null;
@@ -1844,43 +1849,27 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
       curFingerDx = curX - startX;
       const totalDx = curFingerDx + accumulatedScrollDeltaPx;
       const deltaSec = totalDx / pxPerSec;
-      let newStart = Math.max(0, origStartTime + deltaSec);
+      const newStart = resolveSnappedMobileStart(clip, Math.max(0, origStartTime + deltaSec), snapTargets, true);
 
-      for (const sp of snapPoints) {
-        if (Math.abs(newStart - sp) <= snapThreshold) {
-          newStart = sp;
-          triggerHapticFeedback(12);
-          break;
-        }
-        if (Math.abs(newStart + clip.duration - sp) <= snapThreshold) {
-          newStart = Math.max(0, sp - clip.duration);
-          triggerHapticFeedback(12);
-          break;
-        }
-      }
-
-      onUpdateClipProp('startTime', Number(newStart.toFixed(2)), clip.id);
+      onUpdateClipProp('startTime', newStart, clip.id);
 
       checkAndUpdateEdgeAutoScroll(curX, clip.id, (deltaPx) => {
         accumulatedScrollDeltaPx += deltaPx;
         const scrollTotalDx = curFingerDx + accumulatedScrollDeltaPx;
-        let scrollStart = Math.max(0, origStartTime + scrollTotalDx / pxPerSec);
-        for (const sp of snapPoints) {
-          if (Math.abs(scrollStart - sp) <= snapThreshold) {
-            scrollStart = sp;
-            break;
-          }
-          if (Math.abs(scrollStart + clip.duration - sp) <= snapThreshold) {
-            scrollStart = Math.max(0, sp - clip.duration);
-            break;
-          }
-        }
-        onUpdateClipProp('startTime', Number(scrollStart.toFixed(2)), clip.id);
+        const scrollStart = resolveSnappedMobileStart(
+          clip,
+          Math.max(0, origStartTime + scrollTotalDx / pxPerSec),
+          snapTargets,
+          false
+        );
+        onUpdateClipProp('startTime', scrollStart, clip.id);
       });
     };
 
     const onTouchEnd = () => {
       cleanup();
+      lastMobileSnapRef.current = null;
+      setMobileSnapGuideTimeSec(null);
       if (isUnlocked) {
         setActiveLongPressClipId(null);
       }
@@ -1899,11 +1888,12 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
     let accumulatedScrollDeltaPx = 0;
     let curMouseDx = 0;
     const origStartTime = clip.startTime;
-    const snapThreshold = 14 / pxPerSec;
-    const snapPoints = [
-      playheadSec,
-      ...clips.filter((c) => c.id !== clip.id).flatMap((c) => [c.startTime, c.startTime + c.duration]),
-    ];
+    const snapTargets = collectTimelineSnapPoints({
+      clips: clipsRef.current,
+      excludeClipIds: [clip.id],
+      playheadTimeSec: playheadSec,
+      markers,
+    });
 
     const onMouseMove = (ev: MouseEvent) => {
       curMouseDx = ev.clientX - startX;
@@ -1912,41 +1902,27 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
       }
       const totalDx = curMouseDx + accumulatedScrollDeltaPx;
       const deltaSec = totalDx / pxPerSec;
-      let newStart = Math.max(0, origStartTime + deltaSec);
+      const newStart = resolveSnappedMobileStart(clip, Math.max(0, origStartTime + deltaSec), snapTargets, false);
 
-      for (const sp of snapPoints) {
-        if (Math.abs(newStart - sp) <= snapThreshold) {
-          newStart = sp;
-          break;
-        }
-        if (Math.abs(newStart + clip.duration - sp) <= snapThreshold) {
-          newStart = Math.max(0, sp - clip.duration);
-          break;
-        }
-      }
-
-      onUpdateClipProp('startTime', Number(newStart.toFixed(2)), clip.id);
+      onUpdateClipProp('startTime', newStart, clip.id);
 
       checkAndUpdateEdgeAutoScroll(ev.clientX, clip.id, (deltaPx) => {
         accumulatedScrollDeltaPx += deltaPx;
         const scrollTotalDx = curMouseDx + accumulatedScrollDeltaPx;
-        let scrollStart = Math.max(0, origStartTime + scrollTotalDx / pxPerSec);
-        for (const sp of snapPoints) {
-          if (Math.abs(scrollStart - sp) <= snapThreshold) {
-            scrollStart = sp;
-            break;
-          }
-          if (Math.abs(scrollStart + clip.duration - sp) <= snapThreshold) {
-            scrollStart = Math.max(0, sp - clip.duration);
-            break;
-          }
-        }
-        onUpdateClipProp('startTime', Number(scrollStart.toFixed(2)), clip.id);
+        const scrollStart = resolveSnappedMobileStart(
+          clip,
+          Math.max(0, origStartTime + scrollTotalDx / pxPerSec),
+          snapTargets,
+          false
+        );
+        onUpdateClipProp('startTime', scrollStart, clip.id);
       });
     };
 
     const onMouseUp = () => {
       stopEdgeAutoScroll();
+      lastMobileSnapRef.current = null;
+      setMobileSnapGuideTimeSec(null);
       setActiveLongPressClipId(null);
       window.removeEventListener('mousemove', onMouseMove);
       window.removeEventListener('mouseup', onMouseUp);
@@ -2950,6 +2926,14 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
             onClick={() => onSelectClip(null)}
             className="relative space-y-1.5 select-none flex flex-col"
           >
+            {/* Live Magnetic Snap Guide Line during clip drag */}
+            {mobileSnapGuideTimeSec !== null && (
+              <div
+                aria-hidden="true"
+                style={{ left: `${halfWidth + mobileSnapGuideTimeSec * pxPerSec}px` }}
+                className="pointer-events-none absolute top-0 bottom-0 w-px border-l border-dashed border-[#00CAE0] shadow-[0_0_6px_rgba(0,202,224,0.8)] z-40"
+              />
+            )}
             {/* ROW 0: TIMELINE RULER STRIP (00:00 starts at halfWidth) */}
             <div
               data-track-ruler="true"
@@ -3269,20 +3253,51 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
 
             {/* OPTIONAL OVERLAY / PIP / MOTIF / VFX 3D LANE (Tracks 3, 4, 5, 15, 16) */}
             {overlayMediaClips.length > 0 && (
-              <div className="h-8 relative flex items-center">
+              <div className={`${foldedLaneGroups.overlay ? 'h-5' : 'h-8'} relative flex items-center`}>
                 <div
                   style={{ width: `${halfWidth}px` }}
-                  className="absolute left-0 top-0 bottom-0 flex items-center justify-end pr-2 z-20 pointer-events-none"
+                  className="absolute left-0 top-0 bottom-0 flex items-center justify-end pr-2 z-20 pointer-events-auto"
                 >
-                  <span className={`px-1.5 py-0.5 rounded border text-[8.5px] font-bold ${
-                    isLight
-                      ? 'border-[#0891B2]/45 bg-[#0891B2]/10 text-[#0E7490]'
-                      : 'border-[#00CAE0]/35 bg-[#00CAE0]/10 text-[#00CAE0]'
-                  }`}>
-                    3D / PIP
-                  </span>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setFoldedLaneGroups((prev) => ({ ...prev, overlay: !prev.overlay }));
+                    }}
+                    title={isEn ? 'Collapse / expand PIP & 3D row' : 'Thu gọn / mở rộng hàng 3D & PIP'}
+                    className={`px-1.5 py-0.5 rounded border text-[8.5px] font-bold flex items-center gap-0.5 cursor-pointer ${
+                      isLight
+                        ? 'border-[#0891B2]/45 bg-[#0891B2]/10 text-[#0E7490]'
+                        : 'border-[#00CAE0]/35 bg-[#00CAE0]/10 text-[#00CAE0]'
+                    }`}
+                  >
+                    {foldedLaneGroups.overlay ? <ChevronRight className="w-2.5 h-2.5" /> : <ChevronDown className="w-2.5 h-2.5" />}
+                    <span>3D / PIP ({overlayMediaClips.length})</span>
+                  </button>
                 </div>
-                {overlayMediaClips.map((clip) => {
+                {foldedLaneGroups.overlay ? (
+                  <div
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setFoldedLaneGroups((prev) => ({ ...prev, overlay: false }));
+                    }}
+                    style={{ left: `${halfWidth}px`, width: `${Math.max(120, totalTimelineDuration * pxPerSec)}px` }}
+                    className={`absolute h-3.5 rounded-full border flex items-center px-2 cursor-pointer ${
+                      isLight ? 'bg-cyan-50 border-cyan-300' : 'bg-[#0B2A35]/70 border-[#00CAE0]/40'
+                    }`}
+                  >
+                    {overlayMediaClips.map((c) => (
+                      <span
+                        key={c.id}
+                        style={{
+                          left: `${c.startTime * pxPerSec}px`,
+                          width: `${Math.max(10, c.duration * pxPerSec)}px`,
+                        }}
+                        className="absolute h-1.5 rounded-full bg-[#00CAE0]"
+                      />
+                    ))}
+                  </div>
+                ) : overlayMediaClips.map((clip) => {
                   const clipLeft = halfWidth + clip.startTime * pxPerSec;
                   const clipWidth = Math.max(38, clip.duration * pxPerSec);
                   const isSelected = selectedClipId === clip.id;
@@ -3373,16 +3388,40 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
               </div>
             )}
 
-            {/* ROW 2: TRACK 1 (AUDIO TRACK - Multi-lane stacking & drag reposition & trim handles) */}
+            {/* ROW 2: TRACK 1 (AUDIO TRACK - Multi-lane stacking & fold toggle) */}
             <div
-              style={{ height: `${Math.max(34, audioLanes.length * 30 + 4)}px` }}
+              style={{
+                height: `${
+                  foldedLaneGroups.audio && audioLanes.length > 0
+                    ? 24
+                    : Math.max(34, audioLanes.length * 30 + 4)
+                }px`,
+              }}
               className="relative flex items-center"
             >
-              {/* Left runway before 00:00: Audio Icon button */}
+              {/* Left runway before 00:00: Audio Icon + Fold toggle */}
               <div
                 style={{ width: `${halfWidth}px` }}
-                className="absolute left-0 top-0 bottom-0 flex items-center justify-end pr-2 z-20 pointer-events-auto"
+                className="absolute left-0 top-0 bottom-0 flex items-center justify-end pr-2 gap-1 z-20 pointer-events-auto"
               >
+                {audioClips.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setFoldedLaneGroups((prev) => ({ ...prev, audio: !prev.audio }));
+                    }}
+                    title={isEn ? 'Collapse / expand audio lanes' : 'Thu gọn / mở rộng các rãnh âm thanh'}
+                    className={`px-1 py-0.5 rounded border text-[8px] font-bold flex items-center gap-0.5 cursor-pointer ${
+                      isLight
+                        ? 'border-sky-300 bg-sky-50 text-[#0369A1]'
+                        : 'border-[#0284C7]/40 bg-[#0284C7]/15 text-[#38BDF8]'
+                    }`}
+                  >
+                    {foldedLaneGroups.audio ? <ChevronRight className="w-2.5 h-2.5" /> : <ChevronDown className="w-2.5 h-2.5" />}
+                    <span>{audioClips.length}</span>
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={(e) => {
@@ -3397,7 +3436,29 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
               </div>
 
               {/* Audio Track Content starting at halfWidth (00:00) */}
-              {audioLanes.length > 0 ? (
+              {foldedLaneGroups.audio && audioClips.length > 0 ? (
+                <div
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setFoldedLaneGroups((prev) => ({ ...prev, audio: false }));
+                  }}
+                  style={{ left: `${halfWidth}px`, width: `${Math.max(120, totalTimelineDuration * pxPerSec)}px` }}
+                  className={`absolute h-3.5 rounded-full border flex items-center cursor-pointer ${
+                    isLight ? 'bg-sky-50 border-sky-300' : 'bg-[#0284C7]/15 border-[#0284C7]/40'
+                  }`}
+                >
+                  {audioClips.map((c) => (
+                    <span
+                      key={c.id}
+                      style={{
+                        left: `${c.startTime * pxPerSec}px`,
+                        width: `${Math.max(10, c.duration * pxPerSec)}px`,
+                      }}
+                      className="absolute h-1.5 rounded-full bg-[#38BDF8]"
+                    />
+                  ))}
+                </div>
+              ) : audioLanes.length > 0 ? (
                 audioLanes.flatMap((lane, laneIdx) =>
                   lane.map((clip) => {
                     const clipLeft = halfWidth + clip.startTime * pxPerSec;
@@ -3513,16 +3574,40 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
               )}
             </div>
 
-            {/* ROW 3: TRACK 2 (TEXT TRACK - Multi-lane stacking & drag reposition & trim handles) */}
+            {/* ROW 3: TRACK 2 (TEXT TRACK - Multi-lane stacking & fold toggle) */}
             <div
-              style={{ height: `${Math.max(34, textLanes.length * 30 + 4)}px` }}
+              style={{
+                height: `${
+                  foldedLaneGroups.text && textLanes.length > 0
+                    ? 24
+                    : Math.max(34, textLanes.length * 30 + 4)
+                }px`,
+              }}
               className="relative flex items-center"
             >
-              {/* Left runway before 00:00: Text Icon button */}
+              {/* Left runway before 00:00: Text Icon + Fold toggle */}
               <div
                 style={{ width: `${halfWidth}px` }}
-                className="absolute left-0 top-0 bottom-0 flex items-center justify-end pr-2 z-20 pointer-events-auto"
+                className="absolute left-0 top-0 bottom-0 flex items-center justify-end pr-2 gap-1 z-20 pointer-events-auto"
               >
+                {textClips.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setFoldedLaneGroups((prev) => ({ ...prev, text: !prev.text }));
+                    }}
+                    title={isEn ? 'Collapse / expand text lanes' : 'Thu gọn / mở rộng các rãnh chữ'}
+                    className={`px-1 py-0.5 rounded border text-[8px] font-bold flex items-center gap-0.5 cursor-pointer ${
+                      isLight
+                        ? 'border-cyan-400/60 bg-cyan-50 text-[#0E7490]'
+                        : 'border-[#00CAE0]/40 bg-[#00CAE0]/12 text-[#00CAE0]'
+                    }`}
+                  >
+                    {foldedLaneGroups.text ? <ChevronRight className="w-2.5 h-2.5" /> : <ChevronDown className="w-2.5 h-2.5" />}
+                    <span>{textClips.length}</span>
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={(e) => {
@@ -3537,7 +3622,29 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
               </div>
 
               {/* Text Track Content starting at halfWidth (00:00) */}
-              {textLanes.length > 0 ? (
+              {foldedLaneGroups.text && textClips.length > 0 ? (
+                <div
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setFoldedLaneGroups((prev) => ({ ...prev, text: false }));
+                  }}
+                  style={{ left: `${halfWidth}px`, width: `${Math.max(120, totalTimelineDuration * pxPerSec)}px` }}
+                  className={`absolute h-3.5 rounded-full border flex items-center cursor-pointer ${
+                    isLight ? 'bg-cyan-50 border-cyan-300' : 'bg-[#00CAE0]/15 border-[#00CAE0]/40'
+                  }`}
+                >
+                  {textClips.map((c) => (
+                    <span
+                      key={c.id}
+                      style={{
+                        left: `${c.startTime * pxPerSec}px`,
+                        width: `${Math.max(10, c.duration * pxPerSec)}px`,
+                      }}
+                      className="absolute h-1.5 rounded-full bg-[#00CAE0]"
+                    />
+                  ))}
+                </div>
+              ) : textLanes.length > 0 ? (
                 textLanes.flatMap((lane, laneIdx) =>
                   lane.map((clip) => {
                     const clipLeft = halfWidth + clip.startTime * pxPerSec;
@@ -6954,7 +7061,15 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                           pts.push(`${x},${y}`);
                         }
                         return (
-                          <div className={`p-2 rounded-xl border ${isLight ? 'bg-slate-50 border-slate-200' : 'bg-black/30 border-white/10'}`}>
+                          <div className={`p-2 rounded-xl border space-y-1.5 ${isLight ? 'bg-slate-50 border-slate-200' : 'bg-black/30 border-white/10'}`}>
+                            <div className="flex items-center justify-between text-[10px]">
+                              <span className="text-[#94A3B8] truncate pr-2">
+                                {(SPEED_RAMP_PRESETS[(currentClip.speedCurvePreset || currentClip.speedCurve || 'none') as keyof typeof SPEED_RAMP_PRESETS]?.description) || ''}
+                              </span>
+                              <span className="font-mono font-bold text-[#00CAE0] shrink-0">
+                                → {currentClip.duration.toFixed(2)}s
+                              </span>
+                            </div>
                             <svg viewBox="0 0 220 50" className="w-full h-11 overflow-visible">
                               <line x1="0" y1="35" x2="220" y2="35" stroke="#64748B" strokeOpacity="0.35" strokeDasharray="3 3" />
                               <polyline

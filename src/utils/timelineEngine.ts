@@ -347,6 +347,11 @@ export interface TimelineClip {
   relightMode?: 'none' | 'warm' | 'cool' | 'neon_dual';
   relightEnabled?: boolean;
   relightIntensity?: number;
+  relightAngleDeg?: number;
+  relightKeyColor?: string;
+  relightFillColor?: string;
+  relightSoftness?: number;
+  relightSpot?: number;
   motionBlur?: number;    // 0 to 100
   motionBlurAmount?: number;
   removeFlicker?: boolean;
@@ -395,6 +400,8 @@ export interface TimelineClip {
   tint?: number;          // -100 to 100
   highlight?: number;     // -100 to 100
   shadow?: number;        // -100 to 100
+  brilliance?: number;    // -100 to 100
+  clarity?: number;       // -100 to 100
   sharpen?: number;       // -100 to 100
   vignette?: number;      // -100 to 100
   protectSkinTone?: boolean;
@@ -415,6 +422,7 @@ export interface TimelineClip {
   halation?: number;      // 0 to 100
   visualEffect?: VisualEffectType;
   visualEffectIntensity?: number; // 0 to 100 (default 100), GPU effects only
+  visualEffectParams?: Record<string, number | string>;
   locked?: boolean;
   // Transitions & Animations
   transitionType?: TransitionPresetType;
@@ -1331,6 +1339,7 @@ export function extractAudioFromVideoClip(
     voiceChanger: target.voiceChanger,
     voiceEffect: target.voiceEffect,
     mediaUrl: target.mediaUrl,
+    waveformPeaks: target.waveformPeaks ? [...target.waveformPeaks] : undefined,
     colorHex: '#0284C7',
   };
 
@@ -1366,6 +1375,8 @@ export function copyClipAttributes(clip: TimelineClip): Partial<TimelineClip> {
     tint: clip.tint,
     highlight: clip.highlight,
     shadow: clip.shadow,
+    brilliance: clip.brilliance,
+    clarity: clip.clarity,
     sharpen: clip.sharpen,
     vignette: clip.vignette,
     filterPreset: clip.filterPreset,
@@ -1381,9 +1392,15 @@ export function copyClipAttributes(clip: TimelineClip): Partial<TimelineClip> {
     lumaCurvePoints: clip.lumaCurvePoints,
     visualEffect: clip.visualEffect,
     visualEffectIntensity: clip.visualEffectIntensity,
+    visualEffectParams: clip.visualEffectParams,
     relightEnabled: clip.relightEnabled,
     relightMode: clip.relightMode,
     relightIntensity: clip.relightIntensity,
+    relightAngleDeg: clip.relightAngleDeg,
+    relightKeyColor: clip.relightKeyColor,
+    relightFillColor: clip.relightFillColor,
+    relightSoftness: clip.relightSoftness,
+    relightSpot: clip.relightSpot,
     motionBlur: clip.motionBlur,
     motionBlurAmount: clip.motionBlurAmount,
     removeFlicker: clip.removeFlicker,
@@ -2267,7 +2284,23 @@ export function getClipsInMarqueeBox(
 export function computeClipWaveformBars(
   clip: Pick<
     TimelineClip,
-    'id' | 'name' | 'duration' | 'sourceIn' | 'speed' | 'volume' | 'muted' | 'waveformPeaks'
+    | 'id'
+    | 'name'
+    | 'duration'
+    | 'sourceDuration'
+    | 'sourceIn'
+    | 'speed'
+    | 'reversed'
+    | 'fadeIn'
+    | 'fadeOut'
+    | 'speedCurve'
+    | 'speedCurvePreset'
+    | 'speedCurveRange'
+    | 'speedRampPoints'
+    | 'speedCurveReversed'
+    | 'volume'
+    | 'muted'
+    | 'waveformPeaks'
   >,
   barCount: number = 48,
   trackMuted: boolean = false,
@@ -2296,15 +2329,56 @@ export function computeClipWaveformBars(
 
   const peaks = clip.waveformPeaks;
   if (peaks && peaks.length >= 4) {
+    const dur = Math.max(0.01, clip.duration || 0.01);
+    const fadeIn = Math.max(0, clip.fadeIn || 0);
+    const fadeOut = Math.max(0, clip.fadeOut || 0);
+    const hasSrcDur = Boolean(clip.sourceDuration && clip.sourceDuration > 0);
+    const hasSpeedCurve =
+      (clip.speedCurvePreset || clip.speedCurve || 'none') !== 'none' ||
+      Boolean(clip.speedRampPoints && clip.speedRampPoints.length >= 2);
+    const useExactTimeMap = hasSrcDur || hasSpeedCurve;
+
     const out: number[] = [];
     for (let i = startIdx; i < endIdx; i++) {
       const ratio = i / Math.max(1, safeCount - 1);
-      const exactIdx = ratio * (peaks.length - 1);
+      const tClip = ratio * dur;
+      let uSource = clip.reversed ? 1 - ratio : ratio;
+      if (useExactTimeMap && clip.sourceDuration && clip.sourceDuration > 0) {
+        const mediaTime = sampleSourceTimeWithSpeedCurve(
+          {
+            duration: dur,
+            sourceIn: clip.sourceIn || 0,
+            sourceDuration: clip.sourceDuration,
+            speed: clip.speed || 1,
+            reversed: clip.reversed,
+            isFrozenFrame: false,
+            speedCurve: clip.speedCurve,
+            speedCurvePreset: clip.speedCurvePreset,
+            speedCurveRange: clip.speedCurveRange,
+            speedRampPoints: clip.speedRampPoints,
+            speedCurveReversed: clip.speedCurveReversed,
+          },
+          tClip
+        ).targetMediaTime;
+        uSource = Math.max(0, Math.min(1, mediaTime / clip.sourceDuration));
+      }
+
+      const exactIdx = uSource * (peaks.length - 1);
       const i0 = Math.floor(exactIdx);
       const i1 = Math.min(peaks.length - 1, i0 + 1);
       const frac = exactIdx - i0;
       const sample = peaks[i0] * (1 - frac) + peaks[i1] * frac;
-      const scaled = Math.max(0.08, Math.min(1.0, sample * volScale));
+
+      let fadeMult = 1;
+      if (fadeIn > 0.01 && tClip < fadeIn) {
+        fadeMult *= Math.max(0, tClip / fadeIn);
+      }
+      if (fadeOut > 0.01 && tClip > dur - fadeOut) {
+        fadeMult *= Math.max(0, (dur - tClip) / fadeOut);
+      }
+
+      const floorMin = sample <= 0.04 ? 0.03 : 0.05;
+      const scaled = Math.max(floorMin, Math.min(1.0, sample * volScale * fadeMult));
       out.push(Number(scaled.toFixed(3)));
     }
     return out;
@@ -9851,6 +9925,139 @@ export function syncTransitionAutoSfxClips(
   }
 
   return { clips: working, attachedCount, removedCount };
+}
+
+/**
+ * Holds frame 0 cleanly during the opening pre-roll of a transition when an incoming
+ * main-track video clip starts at `sourceIn <= 0.02s` (no spare frames before in-point),
+ * then catches back up smoothly to exact 1:1 lip-sync at `clipOffset >= transDur`.
+ */
+export function computeTransitionPreRollSampleOffset(
+  clip: Pick<
+    TimelineClip,
+    'trackIndex' | 'transitionType' | 'transitionDuration' | 'sourceIn' | 'duration' | 'reversed' | 'isFrozenFrame' | 'mediaKind'
+  >,
+  timelineOffsetSec: number
+): number {
+  const safeOffset = Math.max(0, Math.min(clip.duration || 0, timelineOffsetSec));
+  if (
+    clip.trackIndex !== 0 ||
+    clip.reversed ||
+    clip.isFrozenFrame ||
+    clip.mediaKind === 'image' ||
+    !clip.transitionType ||
+    clip.transitionType === 'none' ||
+    (clip.sourceIn || 0) > 0.02
+  ) {
+    return safeOffset;
+  }
+  const transDur = Math.max(0.15, clip.transitionDuration || 0.6);
+  const clipDur = Math.max(0.1, clip.duration || 0.1);
+  const effectiveTransDur = Math.min(transDur, clipDur);
+  const holdDur = Math.min(effectiveTransDur * 0.3, clipDur * 0.2);
+  if (holdDur <= 0.01 || effectiveTransDur - holdDur <= 0.01 || safeOffset >= effectiveTransDur) {
+    return safeOffset;
+  }
+  if (safeOffset <= holdDur) {
+    return 0;
+  }
+  const catchupSpan = effectiveTransDur - holdDur;
+  return Number((((safeOffset - holdDur) / catchupSpan) * effectiveTransDur).toFixed(4));
+}
+
+/**
+ * Resolves a single collision-free time shift nearest `desiredDeltaSec` for moving one or
+ * more clips while preserving exact relative group spacing on all destination tracks.
+ */
+export function resolveNonOverlappingGroupMove(
+  clips: TimelineClip[],
+  selectedIds: readonly string[],
+  desiredDeltaSec: number,
+  deltaTrackIndex: number = 0,
+  validTrackIndices: readonly number[] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18],
+  lockedTracks: Record<number, boolean> = {}
+): { deltaTimeSec: number; clips: TimelineClip[] } {
+  const TOUCH_EPS = 1e-6;
+  const baseIdSet = new Set(selectedIds);
+  const groupIds = new Set(
+    clips.filter((c) => baseIdSet.has(c.id) && c.groupId).map((c) => c.groupId as string)
+  );
+  const movingSet = new Set(selectedIds);
+  if (groupIds.size > 0) {
+    for (const c of clips) {
+      if (c.groupId && groupIds.has(c.groupId)) movingSet.add(c.id);
+    }
+  }
+
+  const validTrackSet = new Set(validTrackIndices);
+  const moving = clips.filter((c) => movingSet.has(c.id) && !c.locked && !lockedTracks[c.trackIndex]);
+  if (moving.length === 0) {
+    return { deltaTimeSec: 0, clips };
+  }
+
+  const targetTrackFor = (c: TimelineClip): number => {
+    if (deltaTrackIndex === 0 || !baseIdSet.has(c.id)) return c.trackIndex;
+    const cand = c.trackIndex + deltaTrackIndex;
+    if ((validTrackSet.size === 0 || validTrackSet.has(cand)) && !lockedTracks[cand]) {
+      return cand;
+    }
+    return c.trackIndex;
+  };
+
+  const staying = clips.filter((c) => !movingSet.has(c.id));
+  const minStart = Math.min(...moving.map((c) => c.startTime));
+  const baseShift = Math.max(-minStart, desiredDeltaSec);
+
+  const isFreeAtShift = (shift: number): boolean => {
+    if (minStart + shift < -TOUCH_EPS) return false;
+    for (const m of moving) {
+      const mTrack = targetTrackFor(m);
+      const mStart = m.startTime + shift;
+      const mEnd = mStart + m.duration;
+      for (const s of staying) {
+        if (s.trackIndex !== mTrack) continue;
+        const sEnd = s.startTime + s.duration;
+        if (mStart < sEnd - TOUCH_EPS && s.startTime < mEnd - TOUCH_EPS) {
+          return false;
+        }
+      }
+    }
+    return true;
+  };
+
+  const candidates = new Set<number>([baseShift, -minStart]);
+  for (const m of moving) {
+    const mTrack = targetTrackFor(m);
+    for (const s of staying) {
+      if (s.trackIndex !== mTrack) continue;
+      // Place moving clip `m` immediately after `s` or immediately before `s`
+      candidates.add(s.startTime + s.duration - m.startTime);
+      candidates.add(s.startTime - m.duration - m.startTime);
+    }
+  }
+
+  let bestShift = baseShift;
+  let bestDist = Infinity;
+  for (const cand of candidates) {
+    const clampedCand = Math.max(-minStart, cand);
+    if (!isFreeAtShift(clampedCand)) continue;
+    const dist = Math.abs(clampedCand - baseShift);
+    if (dist < bestDist - 1e-9 || (Math.abs(dist - bestDist) <= 1e-9 && clampedCand > bestShift)) {
+      bestDist = dist;
+      bestShift = clampedCand;
+    }
+  }
+
+  const finalShift = Number(Math.max(-minStart, bestShift).toFixed(4));
+  const updated = clips.map((c) => {
+    if (!movingSet.has(c.id) || c.locked || lockedTracks[c.trackIndex]) return c;
+    return {
+      ...c,
+      startTime: Number(Math.max(0, c.startTime + finalShift).toFixed(3)),
+      trackIndex: targetTrackFor(c),
+    };
+  });
+  return { deltaTimeSec: finalShift, clips: updated };
 }
 
 

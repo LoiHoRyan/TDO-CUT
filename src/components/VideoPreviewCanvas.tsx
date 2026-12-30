@@ -64,6 +64,7 @@ import {
   detectAspectRatioFromDimensions,
   resolveEffectiveClipAspectRatio,
   sampleSourceTimeWithSpeedCurve,
+  computeTransitionPreRollSampleOffset,
   computeLoudnessTargetGain,
   computeAutoDuckingGainAtTime,
   filterAutoDuckingGuideClips,
@@ -1187,7 +1188,11 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
         Math.max(0, playheadSec - clip.startTime),
         Math.max(0, clip.duration - 0.016)
       );
-      const { targetMediaTime, instantaneousRate } = sampleSourceTimeWithSpeedCurve(clip, elapsed);
+      const videoSampleElapsed = computeTransitionPreRollSampleOffset(clip, elapsed);
+      const { targetMediaTime, instantaneousRate } = sampleSourceTimeWithSpeedCurve(
+        clip,
+        videoSampleElapsed
+      );
       applySafeMediaPlaybackRate(entry.el, (instantaneousRate || 1) * monitorSpeed, clip.keepPitch !== false);
       const vol = Math.max(0, Math.min(1, (clip.volume ?? 100) / 100));
       const trMuted = trackMutedMap ? Boolean(trackMutedMap[clip.trackIndex]) : Boolean(videoTrackMuted);
@@ -1492,8 +1497,16 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
       Math.max(0, activeVideoClip.duration - 0.01)
     );
     const isFrozen = Boolean(activeVideoClip.isFrozenFrame);
-    const { targetMediaTime: rawOffset, instantaneousRate: curvedBaseSpeed } =
-      sampleSourceTimeWithSpeedCurve(activeVideoClip, clipElapsed);
+    const audioSampleElapsed = clipElapsed;
+    const videoSampleElapsed = computeTransitionPreRollSampleOffset(activeVideoClip, clipElapsed);
+    const { targetMediaTime: rawOffset } = sampleSourceTimeWithSpeedCurve(
+      activeVideoClip,
+      videoSampleElapsed
+    );
+    const { instantaneousRate: curvedBaseSpeed } = sampleSourceTimeWithSpeedCurve(
+      activeVideoClip,
+      audioSampleElapsed
+    );
 
     const voiceFx = activeVideoClip.voiceEffect || activeVideoClip.voiceChanger || 'none';
     const voicePitchMult = voiceFx === 'chipmunk' ? 1.32 : voiceFx === 'deep' ? 0.82 : 1.0;
@@ -2796,7 +2809,11 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
         w,
         h,
         dpiScale,
-        (overlayEffectClip || activeVideoClip).visualEffectIntensity
+        (overlayEffectClip || activeVideoClip).visualEffectIntensity,
+        {
+          clipDurationSec: (overlayEffectClip || activeVideoClip).duration,
+          params: (overlayEffectClip || activeVideoClip).visualEffectParams,
+        }
       );
 
       renderColorAndVignetteOverlays(
@@ -5449,9 +5466,13 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
                     Math.max(0, playheadSec - activeVideoClip.startTime),
                     Math.max(0, activeVideoClip.duration - 0.016)
                   );
-                  const { targetMediaTime: rawOffset } = sampleSourceTimeWithSpeedCurve(
+                  const videoSampleElapsed = computeTransitionPreRollSampleOffset(
                     activeVideoClip,
                     clipElapsed
+                  );
+                  const { targetMediaTime: rawOffset } = sampleSourceTimeWithSpeedCurve(
+                    activeVideoClip,
+                    videoSampleElapsed
                   );
                   const targetOffset =
                     Number.isFinite(vid.duration) && vid.duration > 0

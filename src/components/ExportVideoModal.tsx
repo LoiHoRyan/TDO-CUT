@@ -82,6 +82,7 @@ import {
   interpolateClipAtPlayhead,
   computeObjectFitContainRect,
   sampleSourceTimeWithSpeedCurve,
+  computeTransitionPreRollSampleOffset,
   resolveTimelineClipsForPlayback,
   computeAutoDuckingGainAtTime,
   filterAutoDuckingGuideClips,
@@ -4621,7 +4622,11 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
               w,
               h,
               dpiScale,
-              (overlayEffectClip || activeClip).visualEffectIntensity
+              (overlayEffectClip || activeClip).visualEffectIntensity,
+              {
+                clipDurationSec: (overlayEffectClip || activeClip).duration,
+                params: (overlayEffectClip || activeClip).visualEffectParams,
+              }
             );
             renderColorAndVignetteOverlays(
               expCtx,
@@ -4649,7 +4654,11 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
               w,
               h,
               dpiScale,
-              (overlayEffectClip || activeClip).visualEffectIntensity
+              (overlayEffectClip || activeClip).visualEffectIntensity,
+              {
+                clipDurationSec: (overlayEffectClip || activeClip).duration,
+                params: (overlayEffectClip || activeClip).visualEffectParams,
+              }
             );
             renderColorAndVignetteOverlays(
               expCtx,
@@ -5175,7 +5184,11 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
           const entry = preloadedVideos.get(activeClip.id);
           if (entry && !entry.img) {
             const clipOffset = Math.max(0, t - activeClip.startTime);
-            const { targetMediaTime } = sampleSourceTimeWithSpeedCurve(activeClip, clipOffset);
+            const videoSampleOffset = computeTransitionPreRollSampleOffset(activeClip, clipOffset);
+            const { targetMediaTime } = sampleSourceTimeWithSpeedCurve(
+              activeClip,
+              videoSampleOffset
+            );
             const clampedMediaTime =
               entry.el.duration && !isNaN(entry.el.duration) && entry.el.duration > 0
                 ? Math.min(entry.el.duration, targetMediaTime)
@@ -6243,10 +6256,12 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
 
               if (isClipActive) {
                 const clipOffset = Math.max(0, elapsedSec - vClip.startTime);
-                const { targetMediaTime, instantaneousRate: spd } = sampleSourceTimeWithSpeedCurve(
+                const videoSampleOffset = computeTransitionPreRollSampleOffset(vClip, clipOffset);
+                const { targetMediaTime } = sampleSourceTimeWithSpeedCurve(
                   vClip,
-                  clipOffset
+                  videoSampleOffset
                 );
+                const { instantaneousRate: spd } = sampleSourceTimeWithSpeedCurve(vClip, clipOffset);
                 if (gainNode && exportAudioCtx) {
                   const baseGain = vClip.muted
                     ? 0

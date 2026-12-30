@@ -21,6 +21,8 @@ import {
   generateCapCutDraftJson,
   getClipsInMarqueeBox,
   moveSelectedClipsByDelta,
+  resolveNonOverlappingGroupMove,
+  computeTransitionPreRollSampleOffset,
   closeGapAtTimeOnTrack,
   closeAllGapsOnTrack,
   computeObjectFitContainRect,
@@ -1175,6 +1177,30 @@ test('computeClipWaveformBars generates fixed dense amplitude bars that scale pr
   const barsSlice = computeClipWaveformBars(baseClip, 500, false, 100, 160);
   assert.equal(barsSlice.length, 60);
   assert.deepEqual(barsSlice, barsFull500.slice(100, 160));
+
+  // Real extracted waveformPeaks must slice strictly by [sourceIn .. sourceIn + duration*speed] / sourceDuration (e.g. after Split)
+  const twoHalfPeaks = [
+    ...Array.from({ length: 40 }, () => 0.12),
+    ...Array.from({ length: 40 }, () => 0.92),
+  ];
+  const fullMediaClip = createDefaultClip({
+    id: 'w-full',
+    name: 'SplitWave.mp4',
+    trackIndex: 0,
+    startTime: 0,
+    duration: 20,
+    sourceDuration: 20,
+    sourceIn: 0,
+    volume: 100,
+    waveformPeaks: twoHalfPeaks,
+  });
+  const [firstHalf, secondHalf] = splitClipAtPlayhead([fullMediaClip], 10);
+  const firstBars = computeClipWaveformBars(firstHalf, 20, false);
+  const secondBars = computeClipWaveformBars(secondHalf, 20, false);
+  const avgFirst = firstBars.reduce((a, b) => a + b, 0) / firstBars.length;
+  const avgSecond = secondBars.reduce((a, b) => a + b, 0) / secondBars.length;
+  assert.ok(avgFirst < 0.2, `First half (quiet) avg expected < 0.2, got ${avgFirst}`);
+  assert.ok(avgSecond > 0.8, `Second half (loud) avg expected > 0.8, got ${avgSecond}`);
 });
 
 test('computeCapCutDragInsertionPreview opens exact insertion slot, slides subsequent clips right, and closes Track 0 gaps when lifting to Overlay track', async () => {
@@ -3358,4 +3384,56 @@ test('nudgeClipsByFrames preserves single-frame nudge on Track 0 without re-pack
   const nudged = nudgeClipsByFrames([c1, c2], ['t0-a'], 3, 30);
   const aAfter = nudged.find((c) => c.id === 't0-a')!;
   assert.ok(aAfter.startTime > 0.05, `Expected Track 0 clip nudge to stick instead of snapping back to 0, got ${aAfter.startTime}`);
+});
+
+test('resolveNonOverlappingGroupMove keeps relative group spacing and avoids static clip overlaps', () => {
+  const staticClip = createDefaultClip({
+    id: 'static-t2',
+    name: 'Title',
+    trackIndex: 2,
+    startTime: 4,
+    duration: 3,
+  });
+  const groupA = createDefaultClip({
+    id: 'grp-a',
+    name: 'Sub A',
+    trackIndex: 2,
+    startTime: 0,
+    duration: 2,
+    groupId: 'grp-1',
+  });
+  const groupB = createDefaultClip({
+    id: 'grp-b',
+    name: 'Sub B',
+    trackIndex: 1,
+    startTime: 1,
+    duration: 2,
+    groupId: 'grp-1',
+  });
+
+  const res = resolveNonOverlappingGroupMove([staticClip, groupA, groupB], ['grp-a'], 4.5);
+  const movedA = res.clips.find((c) => c.id === 'grp-a')!;
+  const movedB = res.clips.find((c) => c.id === 'grp-b')!;
+  assert.ok(
+    movedA.startTime + movedA.duration <= staticClip.startTime + 1e-5 ||
+      movedA.startTime >= staticClip.startTime + staticClip.duration - 1e-5
+  );
+  assert.ok(Math.abs((movedB.startTime - movedA.startTime) - 1.0) < 1e-3);
+});
+
+test('computeTransitionPreRollSampleOffset holds opening frame at sourceIn=0 and catches up to sync at transDur', () => {
+  const c = createDefaultClip({
+    id: 'in-clip',
+    name: 'in.mp4',
+    trackIndex: 0,
+    startTime: 5,
+    duration: 4,
+    sourceIn: 0,
+    transitionType: 'cross_dissolve',
+    transitionDuration: 1.0,
+  });
+  assert.equal(computeTransitionPreRollSampleOffset(c, 0), 0);
+  assert.equal(computeTransitionPreRollSampleOffset(c, 0.2), 0);
+  assert.ok(Math.abs(computeTransitionPreRollSampleOffset(c, 1.0) - 1.0) < 1e-4);
+  assert.equal(computeTransitionPreRollSampleOffset(c, 2.5), 2.5);
 });

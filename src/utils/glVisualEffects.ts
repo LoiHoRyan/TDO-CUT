@@ -8,11 +8,26 @@
 /** Must stay a plain string: visualCatalog imports this module and also runs outside the browser. */
 const SAMPLE_IMAGE_URL = '/assets/filter-preview.jpg';
 
+export interface GlEffectParamSchema {
+  key: 'speed' | 'range' | 'angle';
+  labelVi: string;
+  labelEn: string;
+  min: number;
+  max: number;
+  defaultValue: number;
+  step?: number;
+  unit?: string;
+}
+
 export interface GlEffectDefinition {
   id: string;
   label: string;
   labelEn: string;
   badge: string;
+  /** Runs a 1/4-res separable Gaussian downsample blur pass bound to `bloomTex` before the main pass. */
+  multiPassBloom?: boolean;
+  /** Optional extra parameter knobs surfaced in PC/Mobile Effect inspector. */
+  params?: GlEffectParamSchema[];
   /** Body of `vec4 effect(vec2 uv)`; see PRELUDE for the available helpers */
   glsl: string;
 }
@@ -31,9 +46,15 @@ precision highp float;
 in vec2 vUv;
 out vec4 outColor;
 uniform sampler2D src;
+uniform sampler2D bloomTex;
 uniform vec2 res;
 uniform float time;
+uniform float clipTime;
+uniform float clipDuration;
 uniform float amt;
+uniform float uSpeed;
+uniform float uRange;
+uniform float uAngle;
 const float PI = 3.14159265;
 #define ASPECT (res.x / res.y)
 /** Length unit that looks the same at every resolution: 1/1080 of the short side */
@@ -606,12 +627,17 @@ vec4 effect(vec2 uv) {
   // ---- Light Leak, Anamorphic & Sunburst ----
   {
     id: 'gpu_light_leak_warm', label: 'Vệt sáng Hổ Phách', labelEn: 'Amber Light Leak', badge: 'Leak',
+    params: [
+      { key: 'speed', labelVi: 'Tốc độ', labelEn: 'Speed', min: 25, max: 300, defaultValue: 100, step: 5, unit: '%' },
+      { key: 'angle', labelVi: 'Góc quét', labelEn: 'Angle', min: -180, max: 180, defaultValue: 0, step: 5, unit: '°' },
+    ],
     glsl: `
 vec4 effect(vec2 uv) {
-  vec2 p = centered(uv);
-  float wave = sin(p.x * 2.2 + time * 1.1) * 0.5 + 0.5;
-  float diag = smoothstep(-0.35, 0.85, p.x * 0.75 - p.y * 0.6 + sin(time * 0.7) * 0.2);
-  float n = noise(vec2(p.x * 2.4 + time * 0.45, p.y * 1.8));
+  vec2 p = rot(uAngle) * centered(uv);
+  float t = time * uSpeed;
+  float wave = sin(p.x * 2.2 + t * 1.1) * 0.5 + 0.5;
+  float diag = smoothstep(-0.35, 0.85, p.x * 0.75 - p.y * 0.6 + sin(t * 0.7) * 0.2);
+  float n = noise(vec2(p.x * 2.4 + t * 0.45, p.y * 1.8));
   vec3 warm = mix(vec3(1.0, 0.28, 0.05), vec3(1.0, 0.82, 0.32), wave * n);
   vec3 glow = warm * diag * (0.45 + 0.7 * n) * amt;
   return vec4(1.0 - (1.0 - tex(uv)) * (1.0 - clamp(glow, 0.0, 1.0)), 1.0);
@@ -619,12 +645,16 @@ vec4 effect(vec2 uv) {
   },
   {
     id: 'gpu_anamorphic_streak', label: 'Tia sáng Anamorphic', labelEn: 'Anamorphic Flare', badge: 'Streak',
+    params: [
+      { key: 'range', labelVi: 'Độ dài tia', labelEn: 'Range', min: 10, max: 100, defaultValue: 50, step: 2, unit: '%' },
+    ],
     glsl: `
 vec4 effect(vec2 uv) {
   vec3 base = tex(uv);
   vec3 streak = vec3(0.0);
+  float span = mix(4.0, 18.0, uRange) * amt;
   for (int i = -6; i <= 6; i++) {
-    vec2 su = vec2(clamp(uv.x + float(i) * (10.0 * amt) / res.x, 0.0, 1.0), uv.y);
+    vec2 su = vec2(clamp(uv.x + float(i) * span / res.x, 0.0, 1.0), uv.y);
     vec3 s = tex(su);
     float hi = smoothstep(0.68, 0.98, max(s.r, max(s.g, s.b)));
     streak += s * hi * (1.0 - abs(float(i)) / 7.0);
@@ -635,13 +665,17 @@ vec4 effect(vec2 uv) {
   },
   {
     id: 'gpu_sunburst_rays', label: 'Tia nắng Mặt Trời', labelEn: 'Sunburst Rays', badge: 'Sun',
+    params: [
+      { key: 'speed', labelVi: 'Tốc độ', labelEn: 'Speed', min: 25, max: 300, defaultValue: 100, step: 5, unit: '%' },
+    ],
     glsl: `
 vec4 effect(vec2 uv) {
-  vec2 origin = vec2(0.22 + 0.08 * sin(time * 0.5), 0.18);
+  float t = time * uSpeed;
+  vec2 origin = vec2(0.22 + 0.08 * sin(t * 0.5), 0.18);
   vec2 d = uv - origin;
   float ang = atan(d.y, d.x);
   float dist = length(centered(uv) - centered(origin));
-  float rays = pow(max(0.0001, 0.5 + 0.5 * sin(ang * 14.0 + time * 0.6)), 2.5);
+  float rays = pow(max(0.0001, 0.5 + 0.5 * sin(ang * 14.0 + t * 0.6)), 2.5);
   float att = exp(-dist * 1.45);
   vec3 sun = vec3(1.0, 0.84, 0.45) * rays * att * (0.9 * amt);
   return vec4(1.0 - (1.0 - tex(uv)) * (1.0 - clamp(sun, 0.0, 1.0)), 1.0);
@@ -651,12 +685,16 @@ vec4 effect(vec2 uv) {
   // ---- 35mm Film Halation, Burn & Dust ----
   {
     id: 'gpu_halation_35mm', label: 'Quầng đỏ Phim 35mm', labelEn: '35mm Halation', badge: 'Halate',
+    multiPassBloom: true,
+    params: [
+      { key: 'range', labelVi: 'Độ lan quầng', labelEn: 'Range', min: 10, max: 100, defaultValue: 55, step: 2, unit: '%' },
+    ],
     glsl: `
 vec4 effect(vec2 uv) {
   vec3 base = tex(uv);
-  vec3 blur = blurDisc(uv, mix(2.0, 18.0, amt) * PX);
-  float hi = smoothstep(0.62, 0.96, luma(blur));
-  vec3 halo = vec3(1.0, 0.24, 0.08) * hi * 0.85 * amt;
+  vec3 blur = texture(bloomTex, clamp(uv, 0.0, 1.0)).rgb;
+  float hi = smoothstep(0.55 - 0.12 * uRange, 0.96, luma(blur));
+  vec3 halo = vec3(1.0, 0.24, 0.08) * hi * (0.65 + 0.55 * uRange) * amt;
   return vec4(1.0 - (1.0 - base) * (1.0 - clamp(halo, 0.0, 1.0)), 1.0);
 }`,
   },
@@ -703,11 +741,15 @@ vec4 effect(vec2 uv) {
   },
   {
     id: 'gpu_kaleido_8', label: 'Kính vạn hoa 8 Cánh', labelEn: 'Kaleidoscope 8x', badge: 'Kaleid',
+    params: [
+      { key: 'speed', labelVi: 'Tốc độ xoay', labelEn: 'Spin speed', min: 0, max: 300, defaultValue: 100, step: 5, unit: '%' },
+      { key: 'angle', labelVi: 'Góc khởi đầu', labelEn: 'Offset', min: -180, max: 180, defaultValue: 0, step: 5, unit: '°' },
+    ],
     glsl: `
 vec4 effect(vec2 uv) {
   vec2 p = centered(uv);
   float r = length(p);
-  float a = atan(p.y, p.x) + time * 0.25 * amt;
+  float a = atan(p.y, p.x) + uAngle + time * 0.25 * uSpeed * amt;
   float sector = 2.0 * PI / 8.0;
   float ka = abs(mod(a, sector) - sector * 0.5);
   vec2 kuv = uncentered(vec2(cos(ka), sin(ka)) * r);
@@ -774,11 +816,14 @@ vec4 effect(vec2 uv) {
   // ---- Spin Motion, Zoom Trail, Soft Bloom & Golden Dust ----
   {
     id: 'gpu_vortex_spin_blur', label: 'Mờ xoay Ly Tâm', labelEn: 'Centrifugal Spin Blur', badge: 'Vortex',
+    params: [
+      { key: 'range', labelVi: 'Độ xoay', labelEn: 'Spread', min: 10, max: 100, defaultValue: 50, step: 2, unit: '%' },
+    ],
     glsl: `
 vec4 effect(vec2 uv) {
   vec2 p = centered(uv);
   float r = length(p);
-  float maxA = 0.24 * r * amt;
+  float maxA = 0.24 * (0.4 + 1.2 * uRange) * r * amt;
   vec3 sum = vec3(0.0);
   for (int i = -4; i <= 4; i++) {
     float a = (float(i) / 4.0) * maxA;
@@ -789,13 +834,17 @@ vec4 effect(vec2 uv) {
   },
   {
     id: 'gpu_zoom_trail', label: 'Vệt tốc độ Zoom Trail', labelEn: 'Speed Zoom Trail', badge: 'Trail',
+    params: [
+      { key: 'range', labelVi: 'Độ kéo vệt', labelEn: 'Trail length', min: 10, max: 100, defaultValue: 50, step: 2, unit: '%' },
+    ],
     glsl: `
 vec4 effect(vec2 uv) {
   vec2 d = uv - 0.5;
   vec3 sum = vec3(0.0);
+  float pull = mix(0.06, 0.28, uRange) * amt;
   for (int i = 0; i < 8; i++) {
     float k = float(i) / 7.0;
-    vec2 su = 0.5 + d * (1.0 - k * 0.18 * amt);
+    vec2 su = 0.5 + d * (1.0 - k * pull);
     sum += tex(su);
   }
   return vec4(sum * 0.125, 1.0);
@@ -803,12 +852,16 @@ vec4 effect(vec2 uv) {
   },
   {
     id: 'gpu_soft_bloom_aura', label: 'Hào quang Sáng Mơ Màng', labelEn: 'Soft Bloom Aura', badge: 'Aura',
+    multiPassBloom: true,
+    params: [
+      { key: 'range', labelVi: 'Độ tỏa sáng', labelEn: 'Glow radius', min: 10, max: 100, defaultValue: 55, step: 2, unit: '%' },
+    ],
     glsl: `
 vec4 effect(vec2 uv) {
   vec3 base = tex(uv);
-  vec3 glow = blurDisc(uv, mix(2.0, 20.0, amt) * PX);
-  float mask = smoothstep(0.45, 0.92, luma(glow));
-  vec3 outCol = mix(base, 1.0 - (1.0 - base) * (1.0 - glow * mask * 0.85), amt);
+  vec3 glow = texture(bloomTex, clamp(uv, 0.0, 1.0)).rgb;
+  float mask = smoothstep(0.42 - 0.1 * uRange, 0.92, luma(glow));
+  vec3 outCol = mix(base, 1.0 - (1.0 - base) * (1.0 - glow * mask * (0.65 + 0.55 * uRange)), amt);
   return vec4(clamp(outCol, 0.0, 1.0), 1.0);
 }`,
   },
@@ -854,11 +907,41 @@ export function resolveGlEffectId(effectId: string | undefined): string | null {
   return Object.prototype.hasOwnProperty.call(UPGRADED_EFFECTS, effectId) ? UPGRADED_EFFECTS[effectId] : null;
 }
 
+/** Returns adjustable extra parameter descriptors (Speed, Range, Angle) for multi-param GPU shaders. */
+export function getGlEffectParamSchemas(effectId: string | undefined): GlEffectParamSchema[] {
+  const glId = resolveGlEffectId(effectId);
+  const def = glId ? EFFECTS_BY_ID.get(glId) : undefined;
+  return def?.params ? def.params : [];
+}
+
+const BLOOM_BLUR_SHADER = `#version 300 es
+precision highp float;
+in vec2 vUv;
+out vec4 outColor;
+uniform sampler2D uTex;
+uniform vec2 uDir;
+void main() {
+  vec3 sum = texture(uTex, clamp(vUv, 0.0, 1.0)).rgb * 0.227027;
+  sum += texture(uTex, clamp(vUv + uDir * 1.384615, 0.0, 1.0)).rgb * 0.316216;
+  sum += texture(uTex, clamp(vUv - uDir * 1.384615, 0.0, 1.0)).rgb * 0.316216;
+  sum += texture(uTex, clamp(vUv + uDir * 3.230769, 0.0, 1.0)).rgb * 0.070270;
+  sum += texture(uTex, clamp(vUv - uDir * 3.230769, 0.0, 1.0)).rgb * 0.070270;
+  outColor = vec4(sum, 1.0);
+}`;
+
 interface GlState {
   canvas: HTMLCanvasElement;
   gl: WebGL2RenderingContext;
   vertexShader: WebGLShader;
   programs: Map<string, WebGLProgram | null>;
+  srcTex: WebGLTexture;
+  bloomTexA: WebGLTexture | null;
+  bloomTexB: WebGLTexture | null;
+  bloomFboA: WebGLFramebuffer | null;
+  bloomFboB: WebGLFramebuffer | null;
+  bloomW: number;
+  bloomH: number;
+  bloomBlurProgram: WebGLProgram | null;
 }
 
 let state: GlState | null = null;
@@ -885,16 +968,53 @@ function createState(): GlState | null {
   gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
   gl.enableVertexAttribArray(0);
   gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
-  gl.bindTexture(gl.TEXTURE_2D, gl.createTexture());
-  for (const [name, value] of [
-    [gl.TEXTURE_MIN_FILTER, gl.LINEAR],
-    [gl.TEXTURE_MAG_FILTER, gl.LINEAR],
-    [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE],
-    [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE],
-  ]) {
-    gl.texParameteri(gl.TEXTURE_2D, name, value);
+
+  const makeTex = () => {
+    const t = gl.createTexture()!;
+    gl.bindTexture(gl.TEXTURE_2D, t);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    return t;
+  };
+  const srcTex = makeTex();
+
+  let bloomBlurProgram: WebGLProgram | null = null;
+  const bfs = gl.createShader(gl.FRAGMENT_SHADER);
+  if (bfs) {
+    gl.shaderSource(bfs, BLOOM_BLUR_SHADER);
+    gl.compileShader(bfs);
+    if (gl.getShaderParameter(bfs, gl.COMPILE_STATUS)) {
+      const bp = gl.createProgram();
+      if (bp) {
+        gl.attachShader(bp, vertexShader);
+        gl.attachShader(bp, bfs);
+        gl.linkProgram(bp);
+        if (gl.getProgramParameter(bp, gl.LINK_STATUS)) {
+          bloomBlurProgram = bp;
+        } else {
+          gl.deleteProgram(bp);
+        }
+      }
+    }
+    gl.deleteShader(bfs);
   }
-  return { canvas, gl, vertexShader, programs: new Map() };
+
+  return {
+    canvas,
+    gl,
+    vertexShader,
+    programs: new Map(),
+    srcTex,
+    bloomTexA: null,
+    bloomTexB: null,
+    bloomFboA: null,
+    bloomFboB: null,
+    bloomW: 0,
+    bloomH: 0,
+    bloomBlurProgram,
+  };
 }
 
 function getState(): GlState | null {
@@ -949,12 +1069,57 @@ export function canRenderGlEffect(effectId: string | undefined): boolean {
   return Boolean(effect && current && getProgram(current, effect));
 }
 
+function ensureBloomPassTargets(st: GlState, bw: number, bh: number): boolean {
+  const { gl } = st;
+  if (!st.bloomBlurProgram) return false;
+  if (!st.bloomTexA) {
+    const mkTarget = () => {
+      const tex = gl.createTexture()!;
+      gl.bindTexture(gl.TEXTURE_2D, tex);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      const fbo = gl.createFramebuffer()!;
+      return { tex, fbo };
+    };
+    const a = mkTarget();
+    const b = mkTarget();
+    st.bloomTexA = a.tex;
+    st.bloomFboA = a.fbo;
+    st.bloomTexB = b.tex;
+    st.bloomFboB = b.fbo;
+  }
+  if (st.bloomW !== bw || st.bloomH !== bh) {
+    for (const [tex, fbo] of [
+      [st.bloomTexA!, st.bloomFboA!],
+      [st.bloomTexB!, st.bloomFboB!],
+    ] as const) {
+      gl.bindTexture(gl.TEXTURE_2D, tex);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, bw, bh, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+    }
+    st.bloomW = bw;
+    st.bloomH = bh;
+  }
+  return true;
+}
+
 /** Runs the shader over `source` and replaces the w×h area of `ctx`. Returns false if nothing was drawn. */
 export function renderGlEffect(
   ctx: CanvasRenderingContext2D,
   source: TexImageSource,
   effectId: string,
-  options: { timeSec: number; intensity?: number; w: number; h: number }
+  options: {
+    timeSec: number;
+    clipTimeSec?: number;
+    clipDurationSec?: number;
+    intensity?: number;
+    params?: Record<string, number | string>;
+    w: number;
+    h: number;
+  }
 ): boolean {
   const glId = resolveGlEffectId(effectId);
   const effect = glId ? EFFECTS_BY_ID.get(glId) : undefined;
@@ -968,17 +1133,59 @@ export function renderGlEffect(
   const w = Math.max(2, Math.round(rawW));
   const h = Math.max(2, Math.round(rawH));
   const safeTime = Number.isFinite(options.timeSec) ? options.timeSec : 0;
+  const safeClipTime = Number.isFinite(options.clipTimeSec) ? options.clipTimeSec! : safeTime;
+  const safeClipDuration = Number.isFinite(options.clipDurationSec) ? Math.max(0, options.clipDurationSec!) : 0;
   const safeIntensity = Number.isFinite(options.intensity) ? options.intensity! : 100;
+  const speedNorm = Math.max(0, Math.min(4, Number(options.params?.speed ?? 100) / 100));
+  const rangeNorm = Math.max(0, Math.min(1, Number(options.params?.range ?? 50) / 100));
+  const angleRad = (Number(options.params?.angle ?? 0) * Math.PI) / 180;
   try {
     if (canvas.width !== w) canvas.width = w;
     if (canvas.height !== h) canvas.height = h;
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, current.srcTex);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
+
+    let activeBloomTex: WebGLTexture = current.srcTex;
+    if (effect?.multiPassBloom && current.bloomBlurProgram) {
+      const bw = Math.max(16, Math.round(w / 4));
+      const bh = Math.max(16, Math.round(h / 4));
+      if (ensureBloomPassTargets(current, bw, bh)) {
+        const radiusScale = 0.6 + rangeNorm * 1.8;
+        gl.viewport(0, 0, bw, bh);
+        gl.useProgram(current.bloomBlurProgram);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, current.bloomFboA);
+        gl.activeTexture(gl.TEXTURE0);
+        gl.bindTexture(gl.TEXTURE_2D, current.srcTex);
+        gl.uniform1i(gl.getUniformLocation(current.bloomBlurProgram, 'uTex'), 0);
+        gl.uniform2f(gl.getUniformLocation(current.bloomBlurProgram, 'uDir'), radiusScale / bw, 0);
+        gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, current.bloomFboB);
+        gl.activeTexture(gl.TEXTURE0);
+        gl.bindTexture(gl.TEXTURE_2D, current.bloomTexA);
+        gl.uniform2f(gl.getUniformLocation(current.bloomBlurProgram, 'uDir'), 0, radiusScale / bh);
+        gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+        activeBloomTex = current.bloomTexB!;
+      }
+    }
+
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     gl.viewport(0, 0, w, h);
     gl.useProgram(program);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, current.srcTex);
     gl.uniform1i(gl.getUniformLocation(program, 'src'), 0);
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_2D, activeBloomTex);
+    gl.uniform1i(gl.getUniformLocation(program, 'bloomTex'), 1);
     gl.uniform2f(gl.getUniformLocation(program, 'res'), w, h);
     gl.uniform1f(gl.getUniformLocation(program, 'time'), safeTime);
+    gl.uniform1f(gl.getUniformLocation(program, 'clipTime'), safeClipTime);
+    gl.uniform1f(gl.getUniformLocation(program, 'clipDuration'), safeClipDuration);
     gl.uniform1f(gl.getUniformLocation(program, 'amt'), Math.max(0, Math.min(100, safeIntensity)) / 100);
+    gl.uniform1f(gl.getUniformLocation(program, 'uSpeed'), speedNorm);
+    gl.uniform1f(gl.getUniformLocation(program, 'uRange'), rangeNorm);
+    gl.uniform1f(gl.getUniformLocation(program, 'uAngle'), angleRad);
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
     ctx.save();
     ctx.globalAlpha = 1;

@@ -224,9 +224,13 @@ import {
 import {
   parseCubeLutToAdjustment,
   CINEMATIC_LUT_LOOKS,
-  generateWaveformPeaksFromChannelData,
   evaluateClipMaskSummary,
 } from './utils/canvasEffects';
+import {
+  extractWaveformPeaksFromAudioBuffer,
+  extractWaveformPeaksFromMediaUrl,
+  getCachedWaveformPeaks,
+} from './utils/audioWaveformExtractor';
 import { normalizeChromaKeyColorHex } from './utils/chromaKeyMath';
 import {
   SPEED_RAMP_PRESETS,
@@ -2318,6 +2322,98 @@ export default function App() {
       isMounted = false;
     };
   }, []);
+
+  // Background Real Audio Waveform Hydrator:
+  // Ensures Video (>20MB), Audio Library MP3/WAV, Voiceover, Overlay Video, and reopened project clips
+  // all display exact decoded audio amplitude waves synced 1:1 to sourceIn/speed/split instead of fallback waves.
+  const waveformAttemptedUrlsRef = useRef<Set<string>>(new Set());
+  const waveformHydratingUrlRef = useRef<string | null>(null);
+  useEffect(() => {
+    const candidate = clips.find((c) => {
+      if (!c.mediaUrl) return false;
+      if (c.waveformPeaks && c.waveformPeaks.length >= 4) return false;
+      if (waveformAttemptedUrlsRef.current.has(c.mediaUrl)) return false;
+      if (
+        isImageMediaClip(c) ||
+        Boolean(c.subtitleText) ||
+        Boolean(c.stickerEmoji) ||
+        Boolean(c.vfx3dConfig) ||
+        Boolean(c.motifConfig) ||
+        c.name.startsWith('Adjustment:')
+      ) {
+        return false;
+      }
+      return (
+        c.trackIndex === 0 ||
+        isAudioTimelineClip(c) ||
+        isAudioTimelineTrackIndex(c.trackIndex) ||
+        c.mediaKind === 'video' ||
+        !c.mediaKind
+      );
+    });
+    if (!candidate?.mediaUrl) return;
+    const targetUrl = candidate.mediaUrl;
+    const cached = getCachedWaveformPeaks(targetUrl);
+    if (cached) {
+      waveformAttemptedUrlsRef.current.add(targetUrl);
+      const applyPeaks = (list: TimelineClip[]) =>
+        list.map((c) =>
+          c.mediaUrl === targetUrl && (!c.waveformPeaks || c.waveformPeaks.length < 4)
+            ? { ...c, waveformPeaks: [...cached] }
+            : c
+        );
+      clipsRef.current = applyPeaks(clipsRef.current);
+      setClips(clipsRef.current);
+      setMediaCards((prev) =>
+        prev.map((m) =>
+          m.mediaUrl === targetUrl && (!m.waveformPeaks || m.waveformPeaks.length < 4)
+            ? { ...m, waveformPeaks: [...cached] }
+            : m
+        )
+      );
+      return;
+    }
+
+    if (waveformHydratingUrlRef.current === targetUrl) return;
+    waveformHydratingUrlRef.current = targetUrl;
+    let cancelled = false;
+    void extractWaveformPeaksFromMediaUrl(
+      targetUrl,
+      candidate.sourceDuration || candidate.duration
+    ).then((peaks) => {
+      if (waveformHydratingUrlRef.current === targetUrl) {
+        waveformHydratingUrlRef.current = null;
+      }
+      waveformAttemptedUrlsRef.current.add(targetUrl);
+      if (cancelled || !peaks || peaks.length < 4) return;
+      const patchList = (list: TimelineClip[]) => {
+        let changed = false;
+        const next = list.map((c) => {
+          if (c.mediaUrl === targetUrl && (!c.waveformPeaks || c.waveformPeaks.length < 4)) {
+            changed = true;
+            return { ...c, waveformPeaks: [...peaks] };
+          }
+          return c;
+        });
+        return changed ? next : list;
+      };
+      const patched = patchList(clipsRef.current);
+      if (patched !== clipsRef.current) {
+        clipsRef.current = patched;
+        setClips(patched);
+      }
+      setMediaCards((prev) =>
+        prev.map((m) =>
+          m.mediaUrl === targetUrl && (!m.waveformPeaks || m.waveformPeaks.length < 4)
+            ? { ...m, waveformPeaks: [...peaks] }
+            : m
+        )
+      );
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [clips]);
 
   const [timelineTracks, setTimelineTracks] = useState<TimelineTrackDef[]>(DEFAULT_TIMELINE_TRACKS);
   const [selectedClipId, setSelectedClipId] = useState<string | null>(null);
@@ -6120,20 +6216,19 @@ export default function App() {
         }
       }
 
-      // Extract real audio amplitude peaks inline only for lightweight audio/video (<= 8 MB)
-      // so importing large desktop videos adds immediately to the Media Pool without freezing.
+      // Extract real high-resolution audio amplitude peaks inline up to 20 MB (larger videos hydrate in background)
       let extractedPeaks: number[] | undefined;
       try {
-        if (AudioCtx && file.size > 0 && (isAudio ? file.size <= 120 * 1024 * 1024 : file.size <= 8 * 1024 * 1024)) {
+        if (AudioCtx && file.size > 0 && (isAudio ? file.size <= 120 * 1024 * 1024 : file.size <= 20 * 1024 * 1024)) {
           if (!sharedAudioCtx || sharedAudioCtx.state === 'closed') {
             sharedAudioCtx = new AudioCtx();
           }
           const arrBuf = await file.arrayBuffer();
           const audioBuf = await sharedAudioCtx.decodeAudioData(arrBuf);
-          extractedPeaks = generateWaveformPeaksFromChannelData(audioBuf.getChannelData(0), 120);
+          extractedPeaks = extractWaveformPeaksFromAudioBuffer(audioBuf, meta.duration);
         }
       } catch {
-        // Fallback to deterministic multi-harmonic waveform if media has no audio stream
+        // Fallback to background FFmpeg/AudioContext hydrator if inline decode fails
       }
 
       const durRounded = Number(Math.max(1.0, meta.duration).toFixed(2));
@@ -16233,6 +16328,23 @@ export default function App() {
                         clip={currentClip}
                         isEn={language === 'en'}
                         onChange={(value) => updateSelectedClipProp('visualEffectIntensity', value)}
+                        onUpdateParam={(key, value, targetClipId) =>
+                          commitClips(
+                            (prev) =>
+                              prev.map((c) =>
+                                c.id === targetClipId
+                                  ? {
+                                      ...c,
+                                      visualEffectParams: {
+                                        ...(c.visualEffectParams || {}),
+                                        [key]: value,
+                                      },
+                                    }
+                                  : c
+                              ),
+                            `clip:${targetClipId}:fxparam:${key}`
+                          )
+                        }
                       />
                       {/* Visual Effects 4-Column Square Thumbnail Cards Grid */}
                       <div className="grid grid-cols-4 gap-2.5 pb-14">
@@ -20269,40 +20381,119 @@ export default function App() {
                                       {(currentClip.relightEnabled ||
                                         (currentClip.relightMode &&
                                           currentClip.relightMode !== 'none')) && (
-                                        <div className="flex items-center justify-between pl-2">
-                                          <span className="text-[10px] text-[#9CA3AF]">
-                                            Chế độ ánh sáng 3D:
-                                          </span>
-                                          <select
-                                            value={
-                                              currentClip.relightMode &&
-                                              currentClip.relightMode !== 'none'
-                                                ? currentClip.relightMode
-                                                : 'warm'
-                                            }
-                                            onChange={(e) => {
-                                              const mode = e.target.value as
-                                                | 'warm'
-                                                | 'cool'
-                                                | 'neon_dual';
-                                              commitClips((prev) =>
-                                                prev.map((c) =>
-                                                  c.id === currentClip.id
-                                                    ? {
-                                                        ...c,
-                                                        relightEnabled: true,
-                                                        relightMode: mode,
-                                                      }
-                                                    : c
-                                                )
-                                              );
-                                            }}
-                                            className="bg-[#222228] border border-[#30303A] rounded px-2 py-0.5 text-[10px] text-white"
-                                          >
-                                            <option value="warm">Nắng ấm (Warm Sunset)</option>
-                                            <option value="cool">Trăng lạnh (Cool Studio)</option>
-                                            <option value="neon_dual">Neon 2 Hướng (Dual Neon)</option>
-                                          </select>
+                                        <div className="space-y-1.5 pl-2 pt-1">
+                                          <div className="flex items-center justify-between">
+                                            <span className="text-[10px] text-[#9CA3AF]">
+                                              Chế độ ánh sáng 3D:
+                                            </span>
+                                            <select
+                                              value={
+                                                currentClip.relightMode &&
+                                                currentClip.relightMode !== 'none'
+                                                  ? currentClip.relightMode
+                                                  : 'warm'
+                                              }
+                                              onChange={(e) => {
+                                                const mode = e.target.value as
+                                                  | 'warm'
+                                                  | 'cool'
+                                                  | 'neon_dual';
+                                                commitClips((prev) =>
+                                                  prev.map((c) =>
+                                                    c.id === currentClip.id
+                                                      ? {
+                                                          ...c,
+                                                          relightEnabled: true,
+                                                          relightMode: mode,
+                                                        }
+                                                      : c
+                                                  )
+                                                );
+                                              }}
+                                              className="bg-[#222228] border border-[#30303A] rounded px-2 py-0.5 text-[10px] text-white"
+                                            >
+                                              <option value="warm">Nắng ấm (Warm Sunset)</option>
+                                              <option value="cool">Trăng lạnh (Cool Studio)</option>
+                                              <option value="neon_dual">Neon 2 Hướng (Dual Neon)</option>
+                                            </select>
+                                          </div>
+                                          <div className="flex items-center justify-between gap-2">
+                                            <span className="text-[10px] text-[#9CA3AF] w-20 shrink-0">Cường độ đèn</span>
+                                            <input
+                                              type="range"
+                                              min={0}
+                                              max={100}
+                                              value={currentClip.relightIntensity ?? 60}
+                                              onChange={(e) => updateSelectedClipProp('relightIntensity', Number(e.target.value))}
+                                              className="flex-1 min-w-0 accent-[#00CAE0] h-1"
+                                            />
+                                            <span className="w-8 text-right font-mono text-[10px] text-[#00CAE0]">
+                                              {currentClip.relightIntensity ?? 60}%
+                                            </span>
+                                          </div>
+                                          <div className="flex items-center justify-between gap-2">
+                                            <span className="text-[10px] text-[#9CA3AF] w-20 shrink-0">Góc chiếu</span>
+                                            <input
+                                              type="range"
+                                              min={-180}
+                                              max={180}
+                                              step={5}
+                                              value={currentClip.relightAngleDeg ?? -45}
+                                              onChange={(e) => updateSelectedClipProp('relightAngleDeg', Number(e.target.value))}
+                                              className="flex-1 min-w-0 accent-[#00CAE0] h-1"
+                                            />
+                                            <span className="w-8 text-right font-mono text-[10px] text-[#00CAE0]">
+                                              {currentClip.relightAngleDeg ?? -45}°
+                                            </span>
+                                          </div>
+                                          <div className="flex items-center justify-between gap-2">
+                                            <span className="text-[10px] text-[#9CA3AF] w-20 shrink-0">Độ mềm sáng</span>
+                                            <input
+                                              type="range"
+                                              min={10}
+                                              max={100}
+                                              value={currentClip.relightSoftness ?? 55}
+                                              onChange={(e) => updateSelectedClipProp('relightSoftness', Number(e.target.value))}
+                                              className="flex-1 min-w-0 accent-[#00CAE0] h-1"
+                                            />
+                                            <span className="w-8 text-right font-mono text-[10px] text-[#00CAE0]">
+                                              {currentClip.relightSoftness ?? 55}%
+                                            </span>
+                                          </div>
+                                          <div className="flex items-center justify-between gap-2">
+                                            <span className="text-[10px] text-[#9CA3AF] w-20 shrink-0">Tâm Spotlight</span>
+                                            <input
+                                              type="range"
+                                              min={0}
+                                              max={100}
+                                              value={currentClip.relightSpot ?? 0}
+                                              onChange={(e) => updateSelectedClipProp('relightSpot', Number(e.target.value))}
+                                              className="flex-1 min-w-0 accent-[#00CAE0] h-1"
+                                            />
+                                            <span className="w-8 text-right font-mono text-[10px] text-[#00CAE0]">
+                                              {currentClip.relightSpot ?? 0}%
+                                            </span>
+                                          </div>
+                                          <div className="flex items-center justify-between gap-3 pt-0.5">
+                                            <label className="flex items-center gap-1.5 text-[10px] text-[#9CA3AF] cursor-pointer">
+                                              <span>Key</span>
+                                              <input
+                                                type="color"
+                                                value={currentClip.relightKeyColor || (currentClip.relightMode === 'cool' ? '#38BDF8' : currentClip.relightMode === 'neon_dual' ? '#00CAE0' : '#F97316')}
+                                                onChange={(e) => updateSelectedClipProp('relightKeyColor', e.target.value)}
+                                                className="w-6 h-4 bg-transparent cursor-pointer"
+                                              />
+                                            </label>
+                                            <label className="flex items-center gap-1.5 text-[10px] text-[#9CA3AF] cursor-pointer">
+                                              <span>Fill</span>
+                                              <input
+                                                type="color"
+                                                value={currentClip.relightFillColor || (currentClip.relightMode === 'neon_dual' ? '#EC4899' : '#1E293B')}
+                                                onChange={(e) => updateSelectedClipProp('relightFillColor', e.target.value)}
+                                                className="w-6 h-4 bg-transparent cursor-pointer"
+                                              />
+                                            </label>
+                                          </div>
                                         </div>
                                       )}
                                     </div>
@@ -21891,6 +22082,8 @@ export default function App() {
                                 { key: 'tint', label: 'Sắc thái', min: -100, max: 100 },
                                 { key: 'highlight', label: 'Vùng sáng', min: -100, max: 100 },
                                 { key: 'shadow', label: 'Vùng tối', min: -100, max: 100 },
+                                { key: 'brilliance', label: 'Độ rực (Brilliance)', min: -100, max: 100 },
+                                { key: 'clarity', label: 'Độ trong (Clarity)', min: -100, max: 100 },
                                 { key: 'sharpen', label: 'Độ sắc nét', min: -100, max: 100 },
                                 { key: 'vignette', label: 'Viền tối', min: -100, max: 100 },
                                 { key: 'filmGrain', label: 'Hạt phim (Grain)', min: 0, max: 100 },

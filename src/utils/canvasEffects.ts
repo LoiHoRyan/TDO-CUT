@@ -12,6 +12,7 @@ import {
   VISUAL_EFFECT_CATALOG,
 } from './visualCatalog';
 import { canRenderGlEffect, renderGlEffect } from './glVisualEffects';
+import { computeBrillianceDelta, parseHexColorNormalized, renderGlColorPipelineToCanvas } from './glColorPipeline';
 import { applyChromaKeyRgba, normalizeChromaKeyColorHex } from './chromaKeyMath';
 import {
   buildMaskPathPoints,
@@ -620,21 +621,38 @@ export function renderColorAndVignetteOverlays(
 
   if (clip.relightEnabled && clip.relightMode && clip.relightMode !== 'none') {
     ctx.save();
-    const amt = Math.max(0.15, Math.min(0.75, (clip.relightIntensity ?? 60) / 110));
-    const grad = ctx.createLinearGradient(0, 0, w, h);
-    if (clip.relightMode === 'warm') {
-      grad.addColorStop(0, `rgba(249, 115, 22, ${amt.toFixed(2)})`);
-      grad.addColorStop(1, 'rgba(0,0,0,0)');
-    } else if (clip.relightMode === 'cool') {
-      grad.addColorStop(0, `rgba(56, 189, 248, ${amt.toFixed(2)})`);
-      grad.addColorStop(1, 'rgba(0,0,0,0)');
+    const amt = Math.max(0.15, Math.min(0.85, (clip.relightIntensity ?? 60) / 100));
+    const angleRad = ((clip.relightAngleDeg ?? -45) * Math.PI) / 180;
+    const dx = Math.cos(angleRad) * (w * 0.5);
+    const dy = Math.sin(angleRad) * (h * 0.5);
+    const grad = ctx.createLinearGradient(w * 0.5 - dx, h * 0.5 - dy, w * 0.5 + dx, h * 0.5 + dy);
+    const defaultKeyRgb: [number, number, number] =
+      clip.relightMode === 'cool'
+        ? [0.22, 0.74, 0.97]
+        : clip.relightMode === 'neon_dual'
+        ? [0.0, 0.79, 0.88]
+        : [0.98, 0.45, 0.09];
+    const [kr, kg, kb] = parseHexColorNormalized(clip.relightKeyColor, defaultKeyRgb);
+    const kStr = `${Math.round(kr * 255)}, ${Math.round(kg * 255)}, ${Math.round(kb * 255)}`;
+    grad.addColorStop(0, `rgba(${kStr}, ${amt.toFixed(2)})`);
+    if (clip.relightFillColor || clip.relightMode === 'neon_dual') {
+      const [fr, fg, fb] = parseHexColorNormalized(clip.relightFillColor, [0.93, 0.28, 0.6]);
+      const fStr = `${Math.round(fr * 255)}, ${Math.round(fg * 255)}, ${Math.round(fb * 255)}`;
+      grad.addColorStop(1, `rgba(${fStr}, ${(amt * 0.75).toFixed(2)})`);
     } else {
-      grad.addColorStop(0, `rgba(0, 202, 224, ${amt.toFixed(2)})`);
-      grad.addColorStop(1, `rgba(236, 72, 153, ${amt.toFixed(2)})`);
+      grad.addColorStop(1, 'rgba(0,0,0,0)');
     }
     ctx.globalCompositeOperation = 'screen';
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, w, h);
+    if ((clip.relightSpot ?? 0) > 2) {
+      const spotAlpha = Math.min(0.65, amt * ((clip.relightSpot ?? 0) / 100));
+      const spotGrad = ctx.createRadialGradient(w * 0.5, h * 0.48, Math.min(w, h) * 0.05, w * 0.5, h * 0.48, Math.max(w, h) * 0.45);
+      spotGrad.addColorStop(0, `rgba(${kStr}, ${spotAlpha.toFixed(2)})`);
+      spotGrad.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.fillStyle = spotGrad;
+      ctx.fillRect(0, 0, w, h);
+    }
     ctx.restore();
   }
 
@@ -1025,13 +1043,17 @@ export function renderVisualEffectOverlay(
   w: number,
   h: number,
   dpiScale: number = 1,
-  intensity: number = 100
+  intensity: number = 100,
+  options?: { clipDurationSec?: number; params?: Record<string, number | string> }
 ): void {
   if (!rawVisualEffect || rawVisualEffect === 'none') return;
   if (canRenderGlEffect(rawVisualEffect)) {
     const renderedGl = renderGlEffect(ctx, sourceCanvas, rawVisualEffect, {
       timeSec: playheadSec,
+      clipTimeSec: clipElapsed,
+      clipDurationSec: options?.clipDurationSec,
       intensity,
+      params: options?.params,
       w,
       h,
     });
@@ -1748,6 +1770,8 @@ export function hasClipPixelColorGrading(
   clip: TimelineClip,
   track3AdjustClip?: TimelineClip | null
 ): boolean {
+  if (Math.abs((clip.brilliance || 0) + (track3AdjustClip?.brilliance || 0)) > 0.5) return true;
+  if (Math.abs((clip.clarity || 0) + (track3AdjustClip?.clarity || 0)) > 0.5) return true;
   const checkClip = (c: TimelineClip | null | undefined): boolean => {
     if (!c) return false;
     if (c.hslChannels) {
@@ -1890,11 +1914,25 @@ export function applyColorGradingToRgbaBuffer(
   }
   const hasHsl = mergedHsl.length > 0;
 
+  const brillianceNorm = Math.max(
+    -1,
+    Math.min(1, ((clip.brilliance || 0) + (track3AdjustClip?.brilliance || 0)) / 100)
+  );
+  const hasBrilliance = Math.abs(brillianceNorm) > 0.005;
+
   for (let i = 0; i < data.length; i += 4) {
     if (data[i + 3] === 0) continue;
     let r = lutR[data[i]];
     let g = lutG[data[i + 1]];
     let b = lutB[data[i + 2]];
+
+    if (hasBrilliance) {
+      const luma01 = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+      const delta255 = computeBrillianceDelta(luma01, brillianceNorm) * 255;
+      r += delta255;
+      g += delta255;
+      b += delta255;
+    }
 
     if (hasHsl) {
       const rf = r / 255;
@@ -1967,6 +2005,8 @@ export function applySelectiveColorGradingToOffscreenCanvas(
 ): HTMLCanvasElement | null {
   if (!hasClipPixelColorGrading(clip, track3AdjustClip)) return null;
   if (typeof document === 'undefined' || width < 4 || height < 4) return null;
+  const gpuCanvas = renderGlColorPipelineToCanvas(source, width, height, clip, track3AdjustClip);
+  if (gpuCanvas) return gpuCanvas;
   const maxDim = 960;
   const scale = Math.min(1, maxDim / Math.max(width, height));
   const cw = Math.max(8, Math.round(width * scale));
@@ -2307,41 +2347,64 @@ export function drawPipBorderOutline(
 }
 
 /**
- * Downsamples raw Float32 PCM channel samples into normalized RMS waveform peaks [0.08 .. 1.0].
+ * Downsamples raw Float32 PCM channel samples into normalized hybrid Peak+RMS waveform peaks [0.03 .. 1.0].
+ * Supports mixing extra channels (stereo/surround) and gates true silence to a flat low baseline.
  */
 export function generateWaveformPeaksFromChannelData(
   samples: ArrayLike<number>,
-  targetBars: number = 96
+  targetBars: number = 96,
+  extraChannels?: ReadonlyArray<ArrayLike<number>>
 ): number[] {
   const len = samples.length;
-  const bars = Math.max(4, Math.min(2000, Math.round(targetBars)));
+  const bars = Math.max(4, Math.min(4000, Math.round(targetBars)));
   if (len === 0) {
-    return Array.from({ length: bars }, () => 0.15);
+    return Array.from({ length: bars }, () => 0.03);
   }
 
-  const rawRms = new Float64Array(bars);
+  const rawEnv = new Float64Array(bars);
   const step = len / bars;
-  let peakMax = 1e-6;
+  let peakMax = 0;
 
   for (let b = 0; b < bars; b++) {
     const start = Math.floor(b * step);
     const end = Math.max(start + 1, Math.min(len, Math.floor((b + 1) * step)));
     const stride = Math.max(1, Math.floor((end - start) / 64));
     let sumSq = 0;
+    let localPeak = 0;
     let count = 0;
     for (let i = start; i < end; i += stride) {
-      const s = Number(samples[i]) || 0;
+      let s = Number(samples[i]) || 0;
+      if (extraChannels && extraChannels.length > 0) {
+        let sum = s;
+        let chTotal = 1;
+        for (let chIdx = 0; chIdx < extraChannels.length; chIdx++) {
+          const chArr = extraChannels[chIdx];
+          if (i < chArr.length) {
+            sum += Number(chArr[i]) || 0;
+            chTotal++;
+          }
+        }
+        s = sum / chTotal;
+      }
+      const absS = Math.abs(s);
+      if (absS > localPeak) localPeak = absS;
       sumSq += s * s;
       count++;
     }
     const rms = count > 0 ? Math.sqrt(sumSq / count) : 0;
-    rawRms[b] = rms;
-    if (rms > peakMax) peakMax = rms;
+    const env = localPeak * 0.55 + rms * 0.45;
+    rawEnv[b] = env;
+    if (env > peakMax) peakMax = env;
+  }
+
+  if (peakMax <= 0.0015) {
+    return Array.from({ length: bars }, () => 0.03);
   }
 
   const out: number[] = new Array(bars);
   for (let b = 0; b < bars; b++) {
-    out[b] = Number(Math.max(0.08, Math.min(1, rawRms[b] / peakMax)).toFixed(3));
+    const norm = rawEnv[b] / peakMax;
+    out[b] = norm < 0.012 ? 0.03 : Number(Math.max(0.04, Math.min(1, norm)).toFixed(3));
   }
   return out;
 }

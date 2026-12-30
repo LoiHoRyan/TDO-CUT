@@ -7,6 +7,9 @@ import {
   getSpeedCurveAverageMultiplier,
   integrateSourceTimeAtTimelineSec,
   reverseSpeedCurve,
+  sliceSpeedCurveRange,
+  splitSpeedCurveAtProgress,
+  computeMonotoneHermiteSlopes,
   type SpeedRampPresetId,
 } from './speedRampCurves.ts';
 
@@ -120,4 +123,32 @@ test('reverseSpeedCurve mirrors speed profile and preserves exact average multip
   assert.ok(Math.abs(evaluateSpeedMultiplierAtProgress(customRev, 0) - 1.0) < 1e-9);
   assert.ok(Math.abs(evaluateSpeedMultiplierAtProgress(customRev, 0.8) - 4.0) < 1e-6);
   assert.ok(Math.abs(evaluateSpeedMultiplierAtProgress(customRev, 1.0) - 0.5) < 1e-9);
+});
+
+test('splitSpeedCurveAtProgress, sliceSpeedCurveRange, and computeMonotoneHermiteSlopes preserve ramp integrals and monotonicity', () => {
+  const split = splitSpeedCurveAtProgress('hero', 0.42);
+  assert.ok(split.left.length >= 2 && split.right.length >= 2);
+  assert.equal(split.left[0].progress, 0);
+  assert.equal(split.left[split.left.length - 1].progress, 1);
+  assert.equal(split.right[0].progress, 0);
+  assert.equal(split.right[split.right.length - 1].progress, 1);
+  assert.ok(Math.abs(split.leftIntegral + split.rightIntegral - split.totalIntegral) < 1e-9);
+  assert.ok(
+    Math.abs(
+      split.left[split.left.length - 1].speed - evaluateSpeedMultiplierAtProgress('hero', 0.42)
+    ) < 1e-9
+  );
+  assert.ok(
+    Math.abs(split.right[0].speed - evaluateSpeedMultiplierAtProgress('hero', 0.42)) < 1e-9
+  );
+
+  const slopes = computeMonotoneHermiteSlopes([
+    { progress: 0, speed: 0.4 },
+    { progress: 0.35, speed: 3.5 },
+    { progress: 0.65, speed: 3.5 },
+    { progress: 1, speed: 0.4 },
+  ]);
+  assert.equal(slopes.length, 4);
+  assert.equal(slopes[1], 0);
+  assert.equal(slopes[2], 0);
 });

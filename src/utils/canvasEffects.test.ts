@@ -312,6 +312,18 @@ test('clampPipCornerRadius & generateWaveformPeaksFromChannelData normalize boun
   assert.equal(peaks.length, 8);
   assert.ok(peaks[6] > peaks[1], 'Higher energy tail produces larger peak bar');
   assert.equal(peaks[7], 1, 'Peak bin normalizes cleanly to 1.0');
+
+  // Multi-channel mixing: silent ch0 + active ch1 tail should capture ch1 energy
+  const ch0 = new Float32Array(400);
+  const ch1 = new Float32Array(400);
+  for (let i = 200; i < 400; i++) ch1[i] = 0.75;
+  const stereoPeaks = generateWaveformPeaksFromChannelData(ch0, 8, [ch1]);
+  assert.ok(stereoPeaks[6] > 0.7 && stereoPeaks[1] <= 0.05, 'Extra channels contribute accurately to waveform peaks');
+
+  // Pure silence buffer gates to low baseline (0.03)
+  const silence = new Float32Array(400);
+  const silencePeaks = generateWaveformPeaksFromChannelData(silence, 8);
+  assert.ok(silencePeaks.every((v) => v <= 0.04), 'Pure silence remains flat at baseline');
 });
 
 test('applyPipRoundedCornerClip and drawPipBorderOutline clamp border width and radius cleanly', () => {

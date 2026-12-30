@@ -1306,6 +1306,89 @@ async function startServer() {
   );
 
   app.post(
+    '/api/local/waveform-peaks',
+    express.raw({ type: 'application/octet-stream', limit: '500mb' }),
+    async (req: express.Request, res: express.Response) => {
+      const rawBody: unknown = req.body;
+      if (typeof rawBody === 'string' || Array.isArray(rawBody) || !Buffer.isBuffer(rawBody) || rawBody.byteLength < 32) {
+        res.status(400).json({ ok: false, error: 'Binary audio/video payload is required.' });
+        return;
+      }
+      const buf: Buffer = rawBody;
+      const ext = getQueryString(req.query?.ext, 'mp4').replace(/[^a-z0-9]/gi, '') || 'mp4';
+      const targetBars = Math.max(24, Math.min(2400, Math.round(getQueryNumber(req.query?.bars, 360))));
+      try {
+        const peaks = await withTempBinaryFile(buf, ext, (tmpPath) =>
+          new Promise<number[]>((resolve) => {
+            const chunks: Buffer[] = [];
+            const proc = spawn(
+              resolveMediaBinary('ffmpeg'),
+              ['-v', 'error', '-i', tmpPath, '-vn', '-ac', '1', '-ar', '8000', '-f', 'f32le', 'pipe:1'],
+              { windowsHide: true }
+            );
+            const timer = setTimeout(() => {
+              try { proc.kill(); } catch {}
+              resolve([]);
+            }, 35_000);
+            proc.stdout?.on('data', (chunk: Buffer) => chunks.push(chunk));
+            proc.on('close', () => {
+              clearTimeout(timer);
+              const pcmBytes = Buffer.concat(chunks);
+              const sampleCount = Math.floor(pcmBytes.byteLength / 4);
+              if (sampleCount <= 0) {
+                resolve([0.03, 0.03, 0.03, 0.03]);
+                return;
+              }
+              const rawEnv = new Float64Array(targetBars);
+              const step = sampleCount / targetBars;
+              let maxEnv = 0;
+              for (let b = 0; b < targetBars; b++) {
+                const start = Math.floor(b * step);
+                const end = Math.max(start + 1, Math.min(sampleCount, Math.floor((b + 1) * step)));
+                const stride = Math.max(1, Math.floor((end - start) / 48));
+                let sumSq = 0;
+                let peak = 0;
+                let count = 0;
+                for (let i = start; i < end; i += stride) {
+                  const s = pcmBytes.readFloatLE(i * 4);
+                  const a = Math.abs(s);
+                  if (a > peak) peak = a;
+                  sumSq += s * s;
+                  count++;
+                }
+                const rms = count > 0 ? Math.sqrt(sumSq / count) : 0;
+                const env = peak * 0.55 + rms * 0.45;
+                rawEnv[b] = env;
+                if (env > maxEnv) maxEnv = env;
+              }
+              if (maxEnv <= 0.0015) {
+                resolve(Array.from({ length: targetBars }, () => 0.03));
+                return;
+              }
+              const out: number[] = new Array(targetBars);
+              for (let b = 0; b < targetBars; b++) {
+                const norm = rawEnv[b] / maxEnv;
+                out[b] = norm < 0.012 ? 0.03 : Number(Math.max(0.04, Math.min(1, norm)).toFixed(3));
+              }
+              resolve(out);
+            });
+            proc.on('error', () => {
+              clearTimeout(timer);
+              resolve([]);
+            });
+          })
+        );
+        res.json({ ok: true, peaks });
+      } catch (err) {
+        res.status(500).json({
+          ok: false,
+          error: err instanceof Error ? err.message : 'Waveform extraction failed',
+        });
+      }
+    }
+  );
+
+  app.post(
     '/api/local/contact-sheet',
     express.raw({ type: 'application/octet-stream', limit: '500mb' }),
     async (req: express.Request, res: express.Response) => {

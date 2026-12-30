@@ -340,3 +340,124 @@ export function reverseSpeedCurve(curveOrPreset: SpeedRampInput): SpeedRampPrese
     points: reversedPoints,
   };
 }
+
+/**
+ * Computes Fritsch–Carlson monotone cubic Hermite slopes for a sorted list of
+ * speed-ramp control points so smooth splines never overshoot or dip below MIN_SPEED_MULTIPLIER.
+ */
+export function computeMonotoneHermiteSlopes(curveOrPreset: SpeedRampInput): number[] {
+  const pts = resolveNormalizedPoints(curveOrPreset);
+  const n = pts.length;
+  if (n === 0) return [];
+  if (n === 1) return [0];
+
+  const dx: number[] = [];
+  const dy: number[] = [];
+  const m: number[] = [];
+  for (let i = 0; i < n - 1; i++) {
+    const h = Math.max(1e-7, pts[i + 1].progress - pts[i].progress);
+    const diff = pts[i + 1].speed - pts[i].speed;
+    dx.push(h);
+    dy.push(diff);
+    m.push(diff / h);
+  }
+
+  const slopes = new Array<number>(n).fill(0);
+  slopes[0] = m[0];
+  slopes[n - 1] = m[n - 2];
+
+  for (let i = 1; i < n - 1; i++) {
+    if (m[i - 1] * m[i] <= 0) {
+      slopes[i] = 0;
+    } else {
+      const w1 = 2 * dx[i] + dx[i - 1];
+      const w2 = dx[i] + 2 * dx[i - 1];
+      slopes[i] = (w1 + w2) / (w1 / m[i - 1] + w2 / m[i]);
+    }
+  }
+
+  // Enforce strict overshoot guard (alpha^2 + beta^2 <= 9)
+  for (let i = 0; i < n - 1; i++) {
+    if (Math.abs(m[i]) < 1e-9) {
+      slopes[i] = 0;
+      slopes[i + 1] = 0;
+      continue;
+    }
+    const alpha = slopes[i] / m[i];
+    const beta = slopes[i + 1] / m[i];
+    const magSq = alpha * alpha + beta * beta;
+    if (magSq > 9) {
+      const tau = 3 / Math.sqrt(magSq);
+      slopes[i] = tau * alpha * m[i];
+      slopes[i + 1] = tau * beta * m[i];
+    }
+  }
+  return slopes;
+}
+
+/**
+ * Slices `[fromProgress, toProgress]` from an existing speed-ramp curve and remaps
+ * control points into a standalone `[0, 1]` curve preserving speeds at the cut boundaries.
+ */
+export function sliceSpeedCurveRange(
+  curveOrPreset: SpeedRampInput,
+  fromProgress: number,
+  toProgress: number
+): SpeedRampPoint[] {
+  const from = clamp01(fromProgress);
+  const to = clamp01(toProgress);
+  if (to - from <= 1e-7) {
+    const s = evaluateSpeedMultiplierAtProgress(curveOrPreset, from);
+    return [
+      { progress: 0, speed: s },
+      { progress: 1, speed: s },
+    ];
+  }
+  const pts = resolveNormalizedPoints(curveOrPreset);
+  const span = to - from;
+  const sliced: SpeedRampPoint[] = [
+    { progress: 0, speed: evaluateSpeedMultiplierAtProgress(pts, from) },
+  ];
+  for (const pt of pts) {
+    if (pt.progress > from + 1e-6 && pt.progress < to - 1e-6) {
+      sliced.push({
+        progress: clamp01((pt.progress - from) / span),
+        speed: pt.speed,
+      });
+    }
+  }
+  sliced.push({ progress: 1, speed: evaluateSpeedMultiplierAtProgress(pts, to) });
+  return sliced;
+}
+
+/**
+ * Splits a speed-ramp curve cleanly at `splitProgress` into two standalone `[0..1]` curves
+ * (`left` and `right`) while conserving total integrated source span:
+ * `u * avg(left) + (1 - u) * avg(right) ≈ avg(curve)`.
+ */
+export function splitSpeedCurveAtProgress(
+  curveOrPreset: SpeedRampInput,
+  splitProgress: number
+): {
+  left: SpeedRampPoint[];
+  right: SpeedRampPoint[];
+  leftIntegral: number;
+  rightIntegral: number;
+  totalIntegral: number;
+} {
+  const u = Math.max(1e-4, Math.min(1 - 1e-4, clamp01(splitProgress)));
+  const totalIntegral = integrateNormalizedSpeedCurve(curveOrPreset, 1.0);
+  const leftIntegral = integrateNormalizedSpeedCurve(curveOrPreset, u);
+  const rightIntegral = Math.max(0, totalIntegral - leftIntegral);
+
+  const left = sliceSpeedCurveRange(curveOrPreset, 0, u);
+  const right = sliceSpeedCurveRange(curveOrPreset, u, 1);
+
+  return {
+    left,
+    right,
+    leftIntegral,
+    rightIntegral,
+    totalIntegral,
+  };
+}

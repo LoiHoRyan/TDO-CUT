@@ -472,9 +472,12 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const playheadLineElRef = useRef<HTMLDivElement | null>(null);
   const playheadCapElRef = useRef<HTMLDivElement | null>(null);
+  const playheadSnapGuideElRef = useRef<HTMLDivElement | null>(null);
   const lastReactScrubSyncMsRef = useRef<number>(0);
   const playheadDragGrabOffsetPxRef = useRef<number>(0);
   const playheadDragContainerRectRef = useRef<DOMRect | null>(null);
+  const playheadDragSnapTargetsRef = useRef<TimelineSnapTarget[]>([]);
+  const playheadDragSkipZeroSnapRef = useRef<boolean>(false);
   const lastScrubBoundarySigRef = useRef<string>('');
   const trackRowRefs = useRef<Record<number, HTMLDivElement | null>>({});
   const lastClipClickRef = useRef<{ clipId: string; ts: number }>({
@@ -1012,8 +1015,19 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
     return activeAlt ? activeAlt.id : '';
   };
 
+  const updatePlayheadSnapGuideDom = (snapSec: number | null) => {
+    const el = playheadSnapGuideElRef.current;
+    if (!el) return;
+    if (snapSec === null) {
+      el.style.opacity = '0';
+      return;
+    }
+    el.style.opacity = '1';
+    el.style.transform = `translate3d(${Math.max(0, snapSec * pixelsPerSecond)}px, 0, 0)`;
+  };
+
   // Decoupled playhead scrub mapping:
-  // 1) Moves UI playhead DOM line directly via GPU translate3d with cached container rect (0 layout thrash)
+  // 1) Moves UI playhead DOM line + magnetic cyan snap guide directly via GPU translate3d (0 React re-renders)
   // 2) Coalesces 'tdocut:scrub-playhead' per display frame for frame-dropping VideoPreviewCanvas rendering
   // 3) Avoids App.tsx React renders while dragging within the same clip, syncing on boundary cross or mouseup
   const computeTargetPlayheadSec = (clientX: number, enableSnap: boolean) => {
@@ -1036,18 +1050,27 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
     const clampedClientX = Math.max(minScreenX, adjustedClientX);
     const xInTrack = clampedClientX - rect.left + container.scrollLeft - TRACK_HEADER_WIDTH;
     let targetSec = Math.max(0, Number((xInTrack / pixelsPerSecond).toFixed(3)));
+    if (playheadDragSkipZeroSnapRef.current && targetSec > 0.5) {
+      playheadDragSkipZeroSnapRef.current = false;
+    }
     if (enableSnap) {
-      const snapThreshold = Math.min(0.18, Math.max(0.06, 7 / pixelsPerSecond));
-      const snapTargets = buildTimelineSnapTargets(clips, new Set(), false);
+      const snapThreshold = Math.min(0.45, Math.max(0.18, 15 / pixelsPerSecond));
+      const baseTargets =
+        playheadDragSnapTargetsRef.current.length > 0
+          ? playheadDragSnapTargetsRef.current
+          : buildTimelineSnapTargets(clips, new Set(), false);
+      const snapTargets = playheadDragSkipZeroSnapRef.current
+        ? baseTargets.filter((t) => t.timeSec > 0.01)
+        : baseTargets;
       const snapRes = findClosestTimelineSnapPoint([targetSec], snapTargets, snapThreshold);
       if (snapRes.snapped && snapRes.snapTimeSec !== null) {
         targetSec = snapRes.snapTimeSec;
-        setSnapGuideTimeSec((prev) => (prev === snapRes.snapTimeSec ? prev : snapRes.snapTimeSec));
+        updatePlayheadSnapGuideDom(snapRes.snapTimeSec);
       } else {
-        setSnapGuideTimeSec((prev) => (prev === null ? prev : null));
+        updatePlayheadSnapGuideDom(null);
       }
     } else {
-      setSnapGuideTimeSec((prev) => (prev === null ? prev : null));
+      updatePlayheadSnapGuideDom(null);
     }
     return targetSec;
   };
@@ -1498,13 +1521,15 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
     }
     playheadDragGrabOffsetPxRef.current = 0;
     playheadDragContainerRectRef.current = container ? container.getBoundingClientRect() : null;
+    playheadDragSnapTargetsRef.current = buildTimelineSnapTargets(clips, new Set(), false);
     const startSec = clientXToSeconds(e.clientX);
+    playheadDragSkipZeroSnapRef.current = startSec <= 0.04;
     lastScrubBoundarySigRef.current = resolveScrubClipSignature(startSec);
     draggingPlayheadRef.current = true;
     liveDragPlayheadSecRef.current = startSec;
     lastReactScrubSyncMsRef.current = typeof performance !== 'undefined' ? performance.now() : Date.now();
     ensureWindowPointerTracking();
-    scrubPlayheadToClientX(e.clientX, e.shiftKey);
+    scrubPlayheadToClientX(e.clientX, Boolean((autoSnapEdge || snapEnabled) && !e.altKey));
   };
 
   // Start Marquee Selection Box when clicking and dragging on empty timeline space
@@ -1606,7 +1631,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
     let tentativeStartSec = Math.max(0, clientXToSeconds(clientX) - session.grabOffsetSec);
     let snappedAt: number | null = null;
 
-    if ((autoSnapEdge || snapEnabled) && anchorOrig && hoveredTrackId !== 0) {
+    if ((autoSnapEdge || snapEnabled) && anchorOrig && (hoveredTrackId !== 0 || !snapEnabled)) {
       const snapThreshold = Math.min(0.55, Math.max(0.25, 14 / pixelsPerSecond));
       const selectedSet = new Set(session.activeSelectedIds);
       const candidateEdges = [
@@ -1863,7 +1888,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
     }
 
     if (isPlayheadScrub) {
-      scrubPlayheadToClientX(e.clientX, e.shiftKey);
+      scrubPlayheadToClientX(e.clientX, Boolean((autoSnapEdge || snapEnabled) && !e.altKey));
     } else if (marqueeBoxRef.current) {
       updateMarqueeAtClientCoords(e.clientX, e.clientY);
     } else if (slipDragRef.current) {
@@ -1916,6 +1941,9 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
     }
     playheadDragGrabOffsetPxRef.current = 0;
     playheadDragContainerRectRef.current = null;
+    playheadDragSnapTargetsRef.current = [];
+    playheadDragSkipZeroSnapRef.current = false;
+    updatePlayheadSnapGuideDom(null);
     const activeSession = dragSessionRef.current;
     const activeMarquee = marqueeBoxRef.current;
     const hadClipDrag = Boolean(activeSession?.hasMovedThreshold);
@@ -2108,7 +2136,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
         return;
       }
       if (draggingPlayheadRef.current) {
-        scrubPlayheadRef.current(ev.clientX, ev.shiftKey);
+        scrubPlayheadRef.current(ev.clientX, Boolean(snapActiveRef.current && !ev.altKey));
       } else if (slipDragRef.current) {
         processSlipDragRef.current(ev.clientX, ev.clientY);
       } else if (resizingStateRef.current) {
@@ -3993,16 +4021,18 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
               setEmptyContextMenu(null);
               playheadDragGrabOffsetPxRef.current = 0;
               playheadDragContainerRectRef.current = container ? container.getBoundingClientRect() : null;
+              playheadDragSnapTargetsRef.current = buildTimelineSnapTargets(clips, new Set(), false);
               const startSec = clientXToSeconds(startTouch.clientX);
+              playheadDragSkipZeroSnapRef.current = startSec <= 0.04;
               lastScrubBoundarySigRef.current = resolveScrubClipSignature(startSec);
               draggingPlayheadRef.current = true;
               liveDragPlayheadSecRef.current = startSec;
               lastReactScrubSyncMsRef.current = typeof performance !== 'undefined' ? performance.now() : Date.now();
-              scrubPlayheadRef.current(startTouch.clientX, false);
+              scrubPlayheadRef.current(startTouch.clientX, snapActiveRef.current);
               const onTouchMove = (ev: TouchEvent) => {
                 if (ev.touches.length === 1) {
                   if (ev.cancelable) ev.preventDefault();
-                  scrubPlayheadRef.current(ev.touches[0].clientX, false);
+                  scrubPlayheadRef.current(ev.touches[0].clientX, snapActiveRef.current);
                 }
               };
               const cleanup = () => {
@@ -5335,6 +5365,17 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
             />
           )}
 
+          {/* DOM-only Cyan Magnetic Snap Line for zero-render Playhead scrubbing */}
+          <div
+            ref={playheadSnapGuideElRef}
+            style={{
+              left: `${TRACK_HEADER_WIDTH}px`,
+              opacity: 0,
+              willChange: 'transform, opacity',
+            }}
+            className="absolute top-0 bottom-0 z-[35] w-[1.5px] bg-[#00CAE0] shadow-[0_0_6px_rgba(0,202,224,0.8)] pointer-events-none"
+          />
+
           {/* Clean Vertical Cyan Magnetic Snap Line (z-[35]: below sticky left track header z-40) */}
           {snapGuideTimeSec !== null && (
             <div
@@ -5405,6 +5446,8 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
                   : 0;
                 const container = scrollContainerRef.current;
                 playheadDragContainerRectRef.current = container ? container.getBoundingClientRect() : null;
+                playheadDragSnapTargetsRef.current = buildTimelineSnapTargets(clips, new Set(), false);
+                playheadDragSkipZeroSnapRef.current = playheadSec <= 0.04;
                 lastScrubBoundarySigRef.current = resolveScrubClipSignature(playheadSec);
                 draggingPlayheadRef.current = true;
                 liveDragPlayheadSecRef.current = playheadSec;

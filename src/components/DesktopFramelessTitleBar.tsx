@@ -446,7 +446,7 @@ export const DesktopFramelessTitleBar: React.FC<DesktopFramelessTitleBarProps> =
                 >
                   <span className="flex items-center gap-2">
                     <Scale className="w-3.5 h-3.5" />
-                    <span>{isEn ? 'EULA & Licenses' : 'EULA & Giấy phép'}</span>
+                    <span>{isEn ? 'MIT & Licenses' : 'Giấy phép MIT'}</span>
                   </span>
                 </button>
                 <button

@@ -153,7 +153,7 @@ Get-ChildItem -Path $StageDir -Filter '*.pdb' -File -ErrorAction SilentlyContinu
 
 # 4. Seal Frontend (AES-256-GCM app.pak), Bundled Backend + V8 Bytecode (tdocut-engine.exe), Encrypted -OO Python (.pyz), and C++ DLL
 Write-Host '[4/6] Sealing runtime assets (Single SEA binary + AES-256-GCM app.pak + -OO Python .pyz + stripped C++ DLL)...' -ForegroundColor Yellow
-foreach ($relFile in @('LICENSE', 'EULA.txt', 'THIRD_PARTY_LICENSES.txt', 'public\favicon.ico', 'native\csharp\app.ico')) {
+foreach ($relFile in @('LICENSE', 'THIRD_PARTY_LICENSES.txt', 'public\favicon.ico', 'native\csharp\app.ico')) {
   Copy-Item -Path (Join-Path $RepoRoot $relFile) -Destination $StageDir -Force
 }
 

@@ -29,7 +29,7 @@ DefaultGroupName={#MyAppName}
 DisableDirPage=no
 DisableProgramGroupPage=yes
 AllowNoIcons=yes
-LicenseFile=..\..\EULA.txt
+LicenseFile=..\..\LICENSE
 InfoAfterFile=..\..\THIRD_PARTY_LICENSES.txt
 OutputDir=..\..\release
 OutputBaseFilename=TDOCUT_Setup
@@ -85,11 +85,11 @@ Type: files; Name: "{app}\*.runtimeconfig.json"
 Type: files; Name: "{app}\*.dll"
 Type: files; Name: "{app}\createdump.exe"
 Type: files; Name: "{app}\TdoCutHost.dll"
+Type: files; Name: "{app}\EULA.txt"
 
 [Files]
 Source: "..\..\dist-desktop\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "..\..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..\..\EULA.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\THIRD_PARTY_LICENSES.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\public\favicon.ico"; DestDir: "{app}"; Flags: ignoreversion
 #ifdef MyEnginePackSha

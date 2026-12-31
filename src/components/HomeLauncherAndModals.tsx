@@ -6353,7 +6353,7 @@ export const SystemSettingsModal: React.FC<SystemSettingsModalProps> = ({
                 >
                   <Scale className="w-3.5 h-3.5 shrink-0" />
                   <span className="font-semibold text-[11px]">
-                    {language === 'en' ? 'EULA & Licenses' : 'EULA & Giấy phép'}
+                    {language === 'en' ? 'MIT & Licenses' : 'Giấy phép MIT'}
                   </span>
                 </button>
               </div>

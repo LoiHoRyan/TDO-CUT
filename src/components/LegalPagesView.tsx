@@ -128,7 +128,7 @@ export const LegalPagesView: React.FC<LegalPagesViewProps> = ({
               },
               {
                 id: 'licenses' as const,
-                label: isEn ? 'EULA & Open-Source Licenses' : 'EULA & Giấy phép Mã nguồn mở',
+                label: isEn ? 'MIT & Open-Source Licenses' : 'Giấy phép MIT & Nguồn mở',
                 icon: Scale,
               },
             ] as const
@@ -181,8 +181,8 @@ export const LegalPagesView: React.FC<LegalPagesViewProps> = ({
                   <h2 className={`text-base font-bold ${headingCls}`}>1. Acceptance of Terms</h2>
                   <p className={bodyCls}>
                     By accessing or using TDOCUT Studio via web (tdocut.vercel.app) or the Windows
-                    Desktop application, you agree to comply with these Terms of Service and our
-                    End User License Agreement (EULA.txt).
+                    Desktop application, you agree to comply with these Terms of Service and the
+                    MIT Open-Source License (LICENSE).
                   </p>
                 </section>
 
@@ -253,8 +253,8 @@ export const LegalPagesView: React.FC<LegalPagesViewProps> = ({
                   <h2 className={`text-base font-bold ${headingCls}`}>1. Chấp nhận điều khoản</h2>
                   <p className={bodyCls}>
                     Khi truy cập hoặc sử dụng TDOCUT Studio trên web (tdocut.vercel.app) hoặc ứng
-                    dụng Windows Desktop, bạn đồng ý tuân thủ các Điều khoản dịch vụ này và Thỏa
-                    thuận cấp phép người dùng cuối (EULA.txt).
+                    dụng Windows Desktop, bạn đồng ý tuân thủ các Điều khoản dịch vụ này và Giấy
+                    phép nguồn mở MIT (LICENSE).
                   </p>
                 </section>
 
@@ -429,11 +429,11 @@ export const LegalPagesView: React.FC<LegalPagesViewProps> = ({
                   {isEn ? 'Software License & Open-Source Attribution' : 'Thỏa thuận bản quyền & Giấy phép nguồn mở'}
                 </p>
                 <h1 className={`text-2xl sm:text-3xl font-extrabold tracking-tight ${headingCls}`}>
-                  {isEn ? 'EULA & Third-Party Licenses' : 'Thỏa thuận người dùng (EULA) & Giấy phép bên thứ ba'}
+                  {isEn ? 'MIT License & Third-Party Licenses' : 'Giấy phép MIT & Bên thứ ba'}
                 </h1>
                 <p className={`text-xs ${mutedCls}`}>
                   {isEn ? 'TDOCUT Studio 1.0.0 · Full texts shipped in ' : 'TDOCUT Studio 1.0.0 · Toàn văn đính kèm tại '}
-                  <code className={codeCls}>EULA.txt</code> &amp;{' '}
+                  <code className={codeCls}>LICENSE</code> &amp;{' '}
                   <code className={codeCls}>THIRD_PARTY_LICENSES.txt</code>
                 </p>
               </div>
@@ -444,8 +444,8 @@ export const LegalPagesView: React.FC<LegalPagesViewProps> = ({
                 </h2>
                 <p className={bodyCls}>
                   {isEn
-                    ? 'TDOCUT Studio is open-source software licensed under the MIT License (see LICENSE and EULA.txt). You are free to use, copy, modify, and distribute the software for personal or commercial video production and development, and you retain 100% ownership of all exported media and project files.'
-                    : 'TDOCUT Studio là phần mềm mã nguồn mở phát hành theo giấy phép MIT (LICENSE và EULA.txt). Bạn được tự do sử dụng, sửa đổi và chia sẻ cho mục đích cá nhân hoặc thương mại, đồng thời giữ toàn quyền sở hữu đối với mọi video xuất ra và tệp dự án của mình.'}
+                    ? 'TDOCUT Studio is open-source software licensed under the MIT License (see LICENSE). You are free to use, copy, modify, and distribute the software for personal or commercial video production and development, and you retain 100% ownership of all exported media and project files.'
+                    : 'TDOCUT Studio là phần mềm mã nguồn mở phát hành theo giấy phép MIT (LICENSE). Bạn được tự do sử dụng, sửa đổi và chia sẻ cho mục đích cá nhân hoặc thương mại, đồng thời giữ toàn quyền sở hữu đối với mọi video xuất ra và tệp dự án của mình.'}
                 </p>
               </section>
 

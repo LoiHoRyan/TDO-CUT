@@ -25,7 +25,7 @@ TDOCUT separates application binaries (`%LocalAppData%\Programs\TDOCUT`) from us
 ## Deployment & Packaging Modes
 
 ### 1. Standalone Windows Installer (`release/TDOCUT_Setup.exe`)
-Builds Vite frontend (`dist/`), C++20 shared engine (`tdocut_core_engine.dll`), self-contained `.NET 11` WPF/WebView2 host (`TdoCutHost.exe`), bundled Node server (`server.mjs`), `EULA.txt`, and `THIRD_PARTY_LICENSES.txt` into a lightweight bilingual (English / Vietnamese) Inno Setup 6 installer (~89.6 MB) plus a SHA-256 verified companion engine pack (`TDOCUT-Engine-Pack-win-x64.zip`) downloaded automatically during setup (or use `-FullOffline` to bundle everything into one offline `.exe`):
+Builds Vite frontend (`dist/`), C++20 shared engine (`tdocut_core_engine.dll`), self-contained `.NET 11` WPF/WebView2 host (`TdoCutHost.exe`), bundled Node server (`server.mjs`), `LICENSE` (MIT), and `THIRD_PARTY_LICENSES.txt` into a lightweight bilingual (English / Vietnamese) Inno Setup 6 installer (~89.6 MB) plus a SHA-256 verified companion engine pack (`TDOCUT-Engine-Pack-win-x64.zip`) downloaded automatically during setup (or use `-FullOffline` to bundle everything into one offline `.exe`):
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts/build-windows-installer.ps1 -RequireInstallerCompiler
 ```
@@ -68,7 +68,7 @@ npm run dev
 
 TDOCUT Studio is open-source software licensed under the **[MIT License](LICENSE)**.
 
-- [MIT License](LICENSE) | [End User License Notice (EULA)](EULA.txt) | [Third-Party Software Licenses](THIRD_PARTY_LICENSES.txt)
+- [MIT License](LICENSE) | [Third-Party Software Licenses](THIRD_PARTY_LICENSES.txt)
 - [Architecture Overview](docs/ARCHITECTURE.md)
 - [Vercel & Neon Deployment Guide](docs/VERCEL_NEON_DEPLOY.md)
 - [Database Schema & Migrations](db/README.md)

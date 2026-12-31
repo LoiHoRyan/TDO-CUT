@@ -500,6 +500,7 @@ async function handleAdminSubRequest(
         defaultOwnerEmail: ADMIN_OWNER_EMAIL,
         actorIsPrimary: access.isPrimaryAdmin,
         actorPermissions: access.permissions,
+        preserveSessionToken: userId === session.user.id ? session.session.token : undefined,
       });
       if (!result.updated) {
         sendJson(res, 404, { ok: false, error: 'User not found' });

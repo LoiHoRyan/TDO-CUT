@@ -38,14 +38,25 @@ import { sanitizeSvgMarkup } from './motifRenderer';
 
 const ROOT = process.cwd();
 
-test('root EULA.txt and THIRD_PARTY_LICENSES.txt exist with required licenses', () => {
+test('root LICENSE (MIT), EULA.txt, package.json and THIRD_PARTY_LICENSES.txt exist with required licenses', () => {
+  const mitPath = path.join(ROOT, 'LICENSE');
+  const pkgPath = path.join(ROOT, 'package.json');
   const eulaPath = path.join(ROOT, 'EULA.txt');
   const licensesPath = path.join(ROOT, 'THIRD_PARTY_LICENSES.txt');
+  assert.equal(fs.existsSync(mitPath), true, 'Missing LICENSE at repository root');
   assert.equal(fs.existsSync(eulaPath), true, 'Missing EULA.txt at repository root');
   assert.equal(fs.existsSync(licensesPath), true, 'Missing THIRD_PARTY_LICENSES.txt at repository root');
 
+  const mitText = fs.readFileSync(mitPath, 'utf8');
+  assert.match(mitText, /MIT License/);
+  assert.match(mitText, /Permission is hereby granted, free of charge/);
+
+  const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8')) as { license?: string };
+  assert.equal(pkg.license, 'MIT');
+
   const eula = fs.readFileSync(eulaPath, 'utf8');
   assert.match(eula, /END USER LICENSE AGREEMENT/i);
+  assert.match(eula, /MIT License/i);
   assert.match(eula, /%LocalAppData%\\TDOCUT\\UserData/i);
   assert.match(eula, /%UserProfile%\\Videos\\TDOCUT/i);
 

@@ -1,6 +1,6 @@
 /**
  * @license
- * SPDX-License-Identifier: Apache-2.0
+ * SPDX-License-Identifier: MIT
  */
 
 import { createHash, createHmac, randomBytes, randomInt, timingSafeEqual } from 'node:crypto';
@@ -2406,6 +2406,7 @@ export async function adminResetUserPasswordInDb(
     defaultOwnerEmail?: string;
     actorIsPrimary?: boolean;
     actorPermissions?: AdminPermissionKey[];
+    preserveSessionToken?: string;
   }
 ): Promise<{ updated: boolean }> {
   const p = await ensureDbReady();
@@ -2446,7 +2447,12 @@ export async function adminResetUserPasswordInDb(
     );
   }
 
-  await p.query(`DELETE FROM "session" WHERE "userId" = $1`, [cleanUid]);
+  const keepToken = String(options?.preserveSessionToken || '').trim();
+  if (keepToken) {
+    await p.query(`DELETE FROM "session" WHERE "userId" = $1 AND token <> $2`, [cleanUid, keepToken]);
+  } else {
+    await p.query(`DELETE FROM "session" WHERE "userId" = $1`, [cleanUid]);
+  }
   return { updated: true };
 }
 

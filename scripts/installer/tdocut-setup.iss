@@ -88,6 +88,7 @@ Type: files; Name: "{app}\TdoCutHost.dll"
 
 [Files]
 Source: "..\..\dist-desktop\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "..\..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\EULA.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\THIRD_PARTY_LICENSES.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\public\favicon.ico"; DestDir: "{app}"; Flags: ignoreversion

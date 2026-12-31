@@ -1196,7 +1196,11 @@ export const AuthScreenModal: React.FC<AuthScreenModalProps> = ({
           ? 'Login password created! You can now sign in with either Google or Email & Password.'
           : 'Đã tạo mật khẩu đăng nhập! Bạn có thể dùng cả Google hoặc Email & Mật khẩu để đăng nhập.'
       );
-      await onAuthSuccess();
+      try {
+        await onAuthSuccess();
+      } catch {
+        // Non-fatal: password already saved on Neon DB
+      }
     } catch (err) {
       setErrorMsg(formatAuthErrorMessage(err, isEn));
     } finally {
@@ -1239,7 +1243,11 @@ export const AuthScreenModal: React.FC<AuthScreenModalProps> = ({
           ? 'Password changed successfully! A confirmation email has been sent.'
           : 'Đổi mật khẩu thành công! Email thông báo bảo mật đã được gửi.'
       );
-      await onAuthSuccess();
+      try {
+        await onAuthSuccess();
+      } catch {
+        // Non-fatal: password already updated on Neon DB
+      }
     } catch (err) {
       setErrorMsg(formatAuthErrorMessage(err, isEn));
     } finally {

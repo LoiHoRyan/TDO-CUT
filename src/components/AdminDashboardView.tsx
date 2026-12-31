@@ -364,7 +364,9 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
       setResetTarget(null);
       setResetPasswordInput('');
       setResetModalError(null);
-      await loadDashboard();
+      setDbActionStatusText(null);
+      // Background refresh: keep success state intact even if dashboard reload hits a transient timeout
+      void loadDashboard().catch(() => {});
     } catch (err) {
       setDbActionStatusText(null);
       setResetModalError(err instanceof Error ? err.message : (isEn ? 'Failed to reset password.' : 'Đặt lại mật khẩu thất bại.'));

@@ -64,9 +64,11 @@ npm run dev
 | `npm run mcp` | Launch stdio MCP timeline server (`tsx mcp/tdocut_mcp_server.ts`) |
 | `node scripts/verify-deploy.mjs` | Run Vercel function count, secret/path, and DB schema guards |
 
-## Legal & Documentation
+## License & Documentation
 
-- [End User License Agreement (EULA)](EULA.txt) | [Third-Party Software Licenses](THIRD_PARTY_LICENSES.txt)
+TDOCUT Studio is open-source software licensed under the **[MIT License](LICENSE)**.
+
+- [MIT License](LICENSE) | [End User License Notice (EULA)](EULA.txt) | [Third-Party Software Licenses](THIRD_PARTY_LICENSES.txt)
 - [Architecture Overview](docs/ARCHITECTURE.md)
 - [Vercel & Neon Deployment Guide](docs/VERCEL_NEON_DEPLOY.md)
 - [Database Schema & Migrations](db/README.md)

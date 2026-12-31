@@ -1,6 +1,6 @@
 /**
  * @license
- * SPDX-License-Identifier: Apache-2.0
+ * SPDX-License-Identifier: MIT
  */
 
 /**
@@ -3111,7 +3111,7 @@ export async function adminResetUserPassword(
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ userId, newPassword }),
     },
-    7000,
+    15000,
     true
   );
   if (!res) return { ok: false, error: 'Mất kết nối máy chủ.' };

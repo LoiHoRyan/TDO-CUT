@@ -206,10 +206,11 @@ export const LegalPagesView: React.FC<LegalPagesViewProps> = ({
                 </section>
 
                 <section className="space-y-2 text-sm leading-relaxed">
-                  <h2 className={`text-base font-bold ${headingCls}`}>4. Acceptable Use</h2>
+                  <h2 className={`text-base font-bold ${headingCls}`}>4. Acceptable Use &amp; Open-Source License</h2>
                   <p className={bodyCls}>
-                    You agree not to misuse authentication endpoints, automate abusive requests,
-                    reverse-engineer protected server components, or distribute unlawful content.
+                    TDOCUT Studio source code is licensed under the permissive MIT License (LICENSE).
+                    You are free to use, modify, and share the software, while agreeing not to misuse
+                    hosted authentication/cloud endpoints or distribute unlawful content.
                   </p>
                 </section>
 
@@ -439,12 +440,12 @@ export const LegalPagesView: React.FC<LegalPagesViewProps> = ({
 
               <section className="space-y-2 text-sm leading-relaxed">
                 <h2 className={`text-base font-bold ${headingCls}`}>
-                  {isEn ? 'End User License Agreement (EULA Summary)' : 'Thỏa thuận Cấp phép Người dùng Cuối (EULA)'}
+                  {isEn ? 'MIT License & Notice Summary' : 'Giấy phép Nguồn mở MIT (MIT License)'}
                 </h2>
                 <p className={bodyCls}>
                   {isEn
-                    ? 'TDOCUT Studio grants you a non-exclusive, revocable license to install and operate the software on Windows for personal or commercial video production. You retain full ownership of all exported media and project files.'
-                    : 'TDOCUT Studio cấp cho bạn quyền sử dụng phần mềm trên Windows cho mục đích dựng phim cá nhân hoặc thương mại. Bạn giữ toàn quyền sở hữu đối với mọi video xuất ra và tệp dự án của mình.'}
+                    ? 'TDOCUT Studio is open-source software licensed under the MIT License (see LICENSE and EULA.txt). You are free to use, copy, modify, and distribute the software for personal or commercial video production and development, and you retain 100% ownership of all exported media and project files.'
+                    : 'TDOCUT Studio là phần mềm mã nguồn mở phát hành theo giấy phép MIT (LICENSE và EULA.txt). Bạn được tự do sử dụng, sửa đổi và chia sẻ cho mục đích cá nhân hoặc thương mại, đồng thời giữ toàn quyền sở hữu đối với mọi video xuất ra và tệp dự án của mình.'}
                 </p>
               </section>
 

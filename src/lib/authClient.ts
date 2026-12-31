@@ -1,6 +1,6 @@
 /**
  * @license
- * SPDX-License-Identifier: Apache-2.0
+ * SPDX-License-Identifier: MIT
  */
 
 import { createAuthClient } from 'better-auth/react';
@@ -182,7 +182,12 @@ export function formatAuthErrorMessage(err: any, isEn: boolean): string {
   const msg = String(err?.message || err?.statusText || '').trim();
   const lower = msg.toLowerCase();
 
-  if (code === 'DB_NOT_CONFIGURED' || lower.includes('not configured')) {
+  if (
+    code === 'DB_NOT_CONFIGURED' ||
+    /database.*not configured|postgresql.*not configured|neon.*not configured|postgres_url|database_url/i.test(
+      msg
+    )
+  ) {
     return isEn
       ? 'PostgreSQL / Neon database is not connected on this server yet.'
       : 'Cơ sở dữ liệu PostgreSQL / Neon chưa được kết nối trên máy chủ.';

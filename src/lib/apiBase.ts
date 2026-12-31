@@ -1,6 +1,6 @@
 /**
  * @license
- * SPDX-License-Identifier: Apache-2.0
+ * SPDX-License-Identifier: MIT
  */
 
 export const TDOCUT_CLOUD_ORIGIN = 'https://tdocut.vercel.app';

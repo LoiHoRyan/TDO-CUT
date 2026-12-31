@@ -865,4 +865,20 @@ test('Admin RBAC permissions, 6-digit OTP HMAC helpers, and dual-confirmation en
     if (savedPass === undefined) delete process.env.GMAIL_APP_PASSWORD;
     else process.env.GMAIL_APP_PASSWORD = savedPass;
   }
+
+  const { formatAuthErrorMessage } = await import('../lib/authClient');
+  assert.match(
+    formatAuthErrorMessage({ code: 'DB_NOT_CONFIGURED', message: 'not configured' }, true),
+    /PostgreSQL \/ Neon database/i
+  );
+  assert.match(
+    formatAuthErrorMessage({ message: 'PostgreSQL database is not configured (set POSTGRES_URL)' }, false),
+    /Neon/i
+  );
+  assert.doesNotMatch(
+    formatAuthErrorMessage({ message: 'Gmail SMTP is not configured' }, false),
+    /Neon|PostgreSQL/i
+  );
+  const apiStatusSrc = fs.readFileSync(path.join(ROOT, 'api/db/status.ts'), 'utf8');
+  assert.match(apiStatusSrc, /preserveSessionToken/);
 });

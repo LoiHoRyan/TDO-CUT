@@ -1,6 +1,6 @@
 /**
  * @license
- * SPDX-License-Identifier: Apache-2.0
+ * SPDX-License-Identifier: MIT
  */
 
 export type MediaKind = 'video' | 'audio' | 'image' | 'subtitle' | 'unknown';

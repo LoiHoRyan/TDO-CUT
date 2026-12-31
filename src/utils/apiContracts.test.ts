@@ -879,6 +879,13 @@ test('Admin RBAC permissions, 6-digit OTP HMAC helpers, and dual-confirmation en
     formatAuthErrorMessage({ message: 'Gmail SMTP is not configured' }, false),
     /Neon|PostgreSQL/i
   );
+  assert.match(
+    formatAuthErrorMessage({ status: 429, message: 'Too many requests. Please try again later.' }, false),
+    /quá nhiều yêu cầu|chờ vài giây/i
+  );
+  const authServerSrc = fs.readFileSync(path.join(ROOT, 'src/server/auth.ts'), 'utf8');
+  assert.match(authServerSrc, /x-vercel-forwarded-for/);
+  assert.match(authServerSrc, /ipAddressHeaders/);
   const apiStatusSrc = fs.readFileSync(path.join(ROOT, 'api/db/status.ts'), 'utf8');
   assert.match(apiStatusSrc, /preserveSessionToken/);
 });

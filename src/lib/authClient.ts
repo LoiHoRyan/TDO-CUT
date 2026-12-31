@@ -212,10 +212,22 @@ export function formatAuthErrorMessage(err: any, isEn: boolean): string {
       ? 'Verification code has expired. Please request a new code.'
       : 'Mã xác thực đã hết hạn. Vui lòng gửi lại mã mới.';
   }
-  if (code === 'TOO_MANY_ATTEMPTS' || lower.includes('too many attempts')) {
+  if (
+    code === 'TOO_MANY_ATTEMPTS' ||
+    lower.includes('too many attempts')
+  ) {
     return isEn
       ? 'Too many incorrect code attempts. Please request a new code.'
       : 'Nhập sai mã quá nhiều lần. Vui lòng yêu cầu gửi lại mã mới.';
+  }
+  if (
+    err?.status === 429 ||
+    code === 'TOO_MANY_REQUESTS' ||
+    lower.includes('too many requests')
+  ) {
+    return isEn
+      ? 'Too many authentication requests in a short time. Please wait a few seconds and try again.'
+      : 'Hệ thống vừa nhận quá nhiều yêu cầu đăng nhập liên tiếp. Vui lòng chờ vài giây rồi thử lại.';
   }
   if (
     code === 'PROVIDER_NOT_FOUND' ||

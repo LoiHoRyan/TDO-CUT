@@ -139,6 +139,29 @@ function createAuthOptions(requestOrigin?: string) {
     baseURL,
     secret: resolveBetterAuthSecret(),
     database: pool,
+    advanced: {
+      ipAddress: {
+        ipAddressHeaders: [
+          'x-vercel-forwarded-for',
+          'cf-connecting-ip',
+          'x-real-ip',
+          'x-forwarded-for',
+        ],
+      },
+    },
+    rateLimit: {
+      enabled: process.env.TDOCUT_DESKTOP_MODE !== '1',
+      window: 60,
+      max: 120,
+      customRules: {
+        '/get-session': false as const,
+        '/sign-in/*': { window: 60, max: 20 },
+        '/sign-up/*': { window: 60, max: 12 },
+        '/email-otp/*': { window: 60, max: 10 },
+        '/forget-password/*': { window: 60, max: 10 },
+        '/request-password-reset': { window: 60, max: 10 },
+      },
+    },
     trustedOrigins: async (request?: Request) => {
       const origin = request?.headers?.get?.('origin') || requestOrigin;
       return resolveTrustedOrigins(origin);

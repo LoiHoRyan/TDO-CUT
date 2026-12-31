@@ -865,6 +865,7 @@ export const AuthScreenModal: React.FC<AuthScreenModalProps> = ({
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (busy) return;
     setErrorMsg(null);
     setSuccessMsg(null);
     setShowPasswordRecoveryHint(false);

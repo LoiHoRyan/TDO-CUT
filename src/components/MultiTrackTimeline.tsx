@@ -59,6 +59,11 @@ import {
   stepTrackHeightScale,
   computeTimelineTrackRowHeight,
   parseTimelineDragPayloadFromTransfer,
+  getActiveTimelineDragPayload,
+  setActiveTimelineDragPayload,
+  resolveExternalDropCategory,
+  resolveExternalTimelineDropTargetTrack,
+  type ExternalDragCategory,
   resolveVisibleTimelineTracks,
   computeSynchronizedClipLayout,
   computeExtendedTimelineDuration,
@@ -136,6 +141,11 @@ interface MultiTrackTimelineProps {
     targetTrackIndex: number,
     dropTimeSec: number,
     targetClipId?: string
+  ) => void;
+  onDropFilesOnTimeline?: (
+    files: FileList | File[],
+    targetTrackIndex: number,
+    dropTimeSec: number
   ) => void;
   onOpenTransitions?: (targetClipId: string) => void;
   activeSelectedTransition?: { id: TimelineDragPayload['transitionType']; label: string; dur?: number } | null;
@@ -363,6 +373,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
   onDragSessionCancel,
   onResizeClipEdge,
   onDropResourceOnTimeline,
+  onDropFilesOnTimeline,
   onOpenTransitions,
   activeSelectedTransition,
   onAddTrackLayer,
@@ -751,7 +762,10 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
   const [externalDropIndicator, setExternalDropIndicator] = useState<{
     trackId: number;
     timeSec: number;
+    category?: ExternalDragCategory;
+    isNewLayer?: boolean;
   } | null>(null);
+  const [externalDragStagedCategory, setExternalDragStagedCategory] = useState<ExternalDragCategory | null>(null);
 
   // Marquee Selection Box state (Single click-drag OR double-click hold-drag on timeline)
   const [marqueeBox, setMarqueeBox] = useState<{
@@ -947,7 +961,32 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
 
   const isClipSelected = (id: string) => effectiveSelectedIds.includes(id);
 
-  // Always keep Main Video Track (index === 0), custom tracks (index >= 4), and any track with clips
+  const externalStagedTracks = useMemo(() => {
+    if (!externalDragStagedCategory) {
+      return { text: [] as number[], video: [] as number[], audio: [] as number[] };
+    }
+    const occupied = Array.from(
+      new Set([
+        ...tracks.map((t) => t.index),
+        ...clips.map((c) => c.trackIndex),
+      ])
+    );
+    if (externalDragStagedCategory === 'video' || externalDragStagedCategory === 'overlay_only') {
+      const nextV = resolveNextStackedVideoTrackIndex(occupied);
+      return { text: [], video: [nextV], audio: [] };
+    }
+    if (externalDragStagedCategory === 'text') {
+      const nextT = occupied.includes(2) ? resolveNextStackedTextTrackIndex(occupied) : 2;
+      return { text: [nextT], video: [], audio: [] };
+    }
+    if (externalDragStagedCategory === 'audio') {
+      const nextA = occupied.includes(1) ? resolveNextStackedAudioTrackIndex(occupied) : 1;
+      return { text: [], video: [], audio: [nextA] };
+    }
+    return { text: [], video: [], audio: [] };
+  }, [externalDragStagedCategory, tracks, clips]);
+
+  // Always keep Main Video Track (index === 0), custom tracks >= 4, and any track with clips
   // (including Track 2 primary subtitles & Track 6 bilingual subtitles, auto-synthesizing missing TrackDefs!)
   const visibleTracks = useMemo(
     () =>
@@ -955,9 +994,9 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
         isFloatingDragActive,
         dragHoverTrackId,
         externalDropTrackId: externalDropIndicator?.trackId ?? null,
-        ensureTextTrackIds: dragStackedTextTrackIds,
-        ensureVideoTrackIds: dragStackedVideoTrackIds,
-        ensureAudioTrackIds: dragStackedAudioTrackIds,
+        ensureTextTrackIds: Array.from(new Set([...dragStackedTextTrackIds, ...externalStagedTracks.text])),
+        ensureVideoTrackIds: Array.from(new Set([...dragStackedVideoTrackIds, ...externalStagedTracks.video])),
+        ensureAudioTrackIds: Array.from(new Set([...dragStackedAudioTrackIds, ...externalStagedTracks.audio])),
       }),
     [
       tracks,
@@ -968,6 +1007,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
       dragStackedTextTrackIds,
       dragStackedVideoTrackIds,
       dragStackedAudioTrackIds,
+      externalStagedTracks,
     ]
   );
 
@@ -1248,9 +1288,10 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
       const topHasOtherClips = sourceClips.some(
         (c) => c.trackIndex === topText.index && !draggedIds.has(c.id)
       );
-      // Reuse the top row while it only holds the dragged clip, otherwise stack the next text layer
-      if (!topHasOtherClips) return { trackId: topText.index, isNewLayer: false };
-      return { trackId: resolveNextStackedTextTrackIndex(occupied), isNewLayer: true };
+      if (topHasOtherClips || clientY < topText.rect.top - 8) {
+        return { trackId: resolveNextStackedTextTrackIndex(occupied), isNewLayer: true };
+      }
+      return { trackId: topText.index, isNewLayer: false };
     }
 
     const inside = textRows.find((r) => clientY >= r.rect.top && clientY <= r.rect.bottom);
@@ -1293,12 +1334,17 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
     ];
 
     if (mainRow) {
-      const stayedNearMain =
-        clientY >= mainRow.rect.top - 4 &&
-        clientY <= mainRow.rect.bottom + 8 &&
-        (anchorInitialTrack !== 0 || startClientY - clientY <= 28);
-      if (stayedNearMain) {
-        return { trackId: 0, isNewLayer: false };
+      const isInsideOrNearMain =
+        clientY >= mainRow.rect.top - 2 &&
+        clientY <= mainRow.rect.bottom + 8;
+      if (isInsideOrNearMain) {
+        if (anchorInitialTrack !== 0 || startClientY - clientY <= 28 || clientY >= mainRow.rect.top) {
+          return { trackId: 0, isNewLayer: false };
+        }
+      }
+      const maxBottomRow = rows.reduce((best, r) => (r.rect.bottom > best.rect.bottom ? r : best), mainRow);
+      if (clientY > maxBottomRow.rect.bottom + 18) {
+        return { trackId: resolveNextStackedVideoTrackIndex(occupied), isNewLayer: true };
       }
       if (clientY > mainRow.rect.bottom + 8) {
         return { trackId: 0, isNewLayer: false };
@@ -1399,7 +1445,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
       // Allow moving even a solo A1 clip down into A2 (7), without spawning infinite empty layers beyond it
       if (
         bottomAudio.index === 1 &&
-        clientY > bottomAudio.rect.bottom + 14 &&
+        clientY > bottomAudio.rect.bottom + 4 &&
         dragStackedAudioTrackIds.length === 0
       ) {
         return { trackId: resolveNextStackedAudioTrackIndex(occupied), isNewLayer: true };
@@ -2526,11 +2572,12 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
     return () => el.removeEventListener('wheel', onNativeWheel);
   }, []);
 
-  // Ensure external drag highlight is always cleaned up if drag ends/cancels outside the timeline
+  // Ensure external drag highlight & staged pending tracks are always cleaned up if drag ends/cancels outside the timeline
   useEffect(() => {
-    if (!externalDropIndicator && !dragOverSeamKey) return;
+    if (!externalDropIndicator && !dragOverSeamKey && !externalDragStagedCategory) return;
     const clearDragVisuals = () => {
       setExternalDropIndicator(null);
+      setExternalDragStagedCategory(null);
       setDragOverSeamKey(null);
     };
     window.addEventListener('dragend', clearDragVisuals);
@@ -2539,7 +2586,49 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
       window.removeEventListener('dragend', clearDragVisuals);
       window.removeEventListener('drop', clearDragVisuals);
     };
-  }, [externalDropIndicator, dragOverSeamKey]);
+  }, [externalDropIndicator, dragOverSeamKey, externalDragStagedCategory]);
+
+  // Listen for custom non-HTML5 pointer drag previews dispatched from Zone 1
+  useEffect(() => {
+    const onExternalPointerDrag = (ev: Event) => {
+      const detail = (ev as CustomEvent<{
+        active: boolean;
+        clientX?: number;
+        clientY?: number;
+        payload?: TimelineDragPayload | null;
+      }>).detail;
+      if (!detail || !detail.active) {
+        setExternalDropIndicator(null);
+        setExternalDragStagedCategory(null);
+        return;
+      }
+      const container = scrollContainerRef.current;
+      if (!container || typeof detail.clientX !== 'number' || typeof detail.clientY !== 'number') return;
+      const rect = container.getBoundingClientRect();
+      const overTl =
+        detail.clientX >= rect.left &&
+        detail.clientX <= rect.right &&
+        detail.clientY >= rect.top &&
+        detail.clientY <= rect.bottom;
+      if (!overTl) {
+        setExternalDropIndicator(null);
+        setExternalDragStagedCategory(null);
+        return;
+      }
+      const activePayload = detail.payload ?? getActiveTimelineDragPayload();
+      const category = resolveExternalDropCategory(activePayload);
+      setExternalDragStagedCategory(category);
+      const targetTrackId = resolveExternalDropTrackId(detail.clientY, activePayload);
+      const sec = clientXToSeconds(detail.clientX);
+      const occupiedSet = new Set(clips.map((c) => c.trackIndex));
+      const isNewLayer = targetTrackId !== 0 && !occupiedSet.has(targetTrackId);
+      setExternalDropIndicator({ trackId: targetTrackId, timeSec: sec, category, isNewLayer });
+    };
+    window.addEventListener('tdocut-external-drag', onExternalPointerDrag as EventListener);
+    return () => {
+      window.removeEventListener('tdocut-external-drag', onExternalPointerDrag as EventListener);
+    };
+  }, [clips, tracks, visibleTracks, pixelsPerSecond]);
 
   const applySafeDropEffect = (e: React.DragEvent) => {
     try {
@@ -2550,27 +2639,76 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
     }
   };
 
-  const resolveExternalDropTrackId = (clientY: number): number => {
-    for (const tr of visibleTracks) {
-      const el = trackRowRefs.current[tr.index];
-      if (!el) continue;
-      const r = el.getBoundingClientRect();
-      if (clientY >= r.top - 2 && clientY <= r.bottom + 2) {
-        return tr.index;
+  const inspectTransferFileHint = (e: React.DragEvent): { allAudio?: boolean; anyVisual?: boolean } | undefined => {
+    try {
+      if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+        const list = Array.from(e.dataTransfer.files);
+        const allAudio = list.every(
+          (f) => f.type.startsWith('audio/') || /\.(mp3|wav|m4a|aac|flac|ogg|opus|wma|amr)$/i.test(f.name)
+        );
+        return { allAudio, anyVisual: !allAudio };
       }
+      if (e.dataTransfer.items && e.dataTransfer.items.length > 0) {
+        const fileItems = Array.from(e.dataTransfer.items).filter((it) => it.kind === 'file');
+        if (fileItems.length > 0) {
+          const allAudio = fileItems.every((it) => it.type.startsWith('audio/'));
+          return { allAudio, anyVisual: !allAudio };
+        }
+      }
+    } catch {
+      // Ignore restricted DataTransfer inspection
     }
-    return 0;
+    return undefined;
   };
 
-  // HTML5 Drag-and-Drop from Zone 1 Resource Pool onto Timeline Tracks or Empty Canvas
+  const resolveExternalDropTrackId = (
+    clientY: number,
+    payloadOverride?: TimelineDragPayload | null,
+    fileHint?: { allAudio?: boolean; anyVisual?: boolean }
+  ): number => {
+    const activePayload = payloadOverride ?? getActiveTimelineDragPayload();
+    const rowBounds = visibleTracks
+      .map((tr) => {
+        const el = trackRowRefs.current[tr.index];
+        if (!el) return null;
+        const r = el.getBoundingClientRect();
+        return {
+          index: tr.index,
+          kind: tr.kind || tr.type,
+          top: r.top,
+          bottom: r.bottom,
+        };
+      })
+      .filter((x): x is NonNullable<typeof x> => x !== null);
+    const occupiedTrackIds = Array.from(
+      new Set([...tracks.map((t) => t.index), ...clips.map((c) => c.trackIndex)])
+    );
+    return resolveExternalTimelineDropTargetTrack({
+      clientY,
+      rowBounds,
+      occupiedTrackIds,
+      payload: activePayload,
+      fileHint,
+    });
+  };
+
+  // HTML5 Drag-and-Drop from Zone 1 Resource Pool (or OS File Explorer) onto Timeline Tracks or Empty Canvas
   const handleDragOverTrack = (e: React.DragEvent, trackId: number) => {
     e.preventDefault();
     applySafeDropEffect(e);
+    const activePayload = getActiveTimelineDragPayload();
+    const fileHint = !activePayload ? inspectTransferFileHint(e) : undefined;
+    const category = resolveExternalDropCategory(activePayload, fileHint);
+    if (externalDragStagedCategory !== category) {
+      setExternalDragStagedCategory(category);
+    }
     const sec = clientXToSeconds(e.clientX);
+    const occupiedSet = new Set(clips.map((c) => c.trackIndex));
+    const isNewLayer = trackId !== 0 && !occupiedSet.has(trackId);
     setExternalDropIndicator((prev) =>
-      prev && prev.trackId === trackId && Math.abs(prev.timeSec - sec) < 0.01
+      prev && prev.trackId === trackId && prev.category === category && Math.abs(prev.timeSec - sec) < 0.01
         ? prev
-        : { trackId, timeSec: sec }
+        : { trackId, timeSec: sec, category, isNewLayer }
     );
 
     if (trackId === 0 && videoClipsSorted.length > 1) {
@@ -2596,12 +2734,30 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
   const handleDropOnTrack = (e: React.DragEvent, trackId: number, targetClipId?: string) => {
     e.preventDefault();
     e.stopPropagation();
+    const fallbackPayload = getActiveTimelineDragPayload();
     setExternalDropIndicator(null);
+    setExternalDragStagedCategory(null);
     setDragOverSeamKey(null);
-    if (!onDropResourceOnTimeline) return;
+    setActiveTimelineDragPayload(null);
 
-    const payload = parseTimelineDragPayloadFromTransfer((mime) => e.dataTransfer.getData(mime));
-    if (!payload) return;
+    const parsedPayload = parseTimelineDragPayloadFromTransfer((mime) => e.dataTransfer.getData(mime));
+    const payload = parsedPayload ?? fallbackPayload;
+    const dropTimeSec = clientXToSeconds(e.clientX);
+
+    if (!payload) {
+      if (onDropFilesOnTimeline && e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+        const fileHint = inspectTransferFileHint(e);
+        const resolvedForFiles = resolveExternalDropTrackId(e.clientY, null, fileHint);
+        const effectiveTrack =
+          trackId === 0 && resolvedForFiles !== 0 ? resolvedForFiles : trackId;
+        if (!trackLocks[effectiveTrack]) {
+          onDropFilesOnTimeline(e.dataTransfer.files, effectiveTrack, dropTimeSec);
+        }
+      }
+      return;
+    }
+
+    if (!onDropResourceOnTimeline) return;
 
     // Only block if the effective destination track is locked;
     // drops onto empty Track 0 that auto-route to Track 1/2/3/4 (audio/text/sticker/motif) still succeed.
@@ -2616,7 +2772,6 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
         (payload.kind === 'media' && payload.mediaType === 'audio'));
     if (trackLocks[trackId] && !autoRoutesAwayFromTrack0) return;
 
-    const dropTimeSec = clientXToSeconds(e.clientX);
     onDropResourceOnTimeline(payload, trackId, dropTimeSec, targetClipId);
   };
 
@@ -3957,19 +4112,27 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
         onDragEnter={(e) => {
           e.preventDefault();
           applySafeDropEffect(e);
+          const activePayload = getActiveTimelineDragPayload();
+          const fileHint = !activePayload ? inspectTransferFileHint(e) : undefined;
+          setExternalDragStagedCategory(resolveExternalDropCategory(activePayload, fileHint));
         }}
         onDragOver={(e) => {
-          const resolvedTrackId = resolveExternalDropTrackId(e.clientY);
+          const fileHint = !getActiveTimelineDragPayload() ? inspectTransferFileHint(e) : undefined;
+          const resolvedTrackId = resolveExternalDropTrackId(e.clientY, null, fileHint);
           handleDragOverTrack(e, resolvedTrackId);
         }}
         onDragLeave={(e) => {
           if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
             setExternalDropIndicator(null);
+            setExternalDragStagedCategory(null);
             setDragOverSeamKey(null);
           }
         }}
         onDrop={(e) => {
-          const resolvedTrackId = resolveExternalDropTrackId(e.clientY);
+          const parsedPayload = parseTimelineDragPayloadFromTransfer((mime) => e.dataTransfer.getData(mime));
+          const activePayload = parsedPayload ?? getActiveTimelineDragPayload();
+          const fileHint = !activePayload ? inspectTransferFileHint(e) : undefined;
+          const resolvedTrackId = resolveExternalDropTrackId(e.clientY, activePayload, fileHint);
           handleDropOnTrack(e, resolvedTrackId);
         }}
         onMouseMove={(e) => {
@@ -4149,7 +4312,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
           </div>
 
           {/* Dynamic Multi-Layer Tracks (Track 0, custom tracks >= 4, and all non-empty tracks including Track 2 & Track 6 subtitles) */}
-          <div className="pt-2 space-y-1">
+          <div className="pt-3 pb-8 space-y-1">
             {visibleTracks.map((track, rowPosition) => {
               const tIdx = track.index;
               const isMainVideo = tIdx === 0;
@@ -5396,7 +5559,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
               className="absolute top-0 bottom-0 z-[35] w-[2px] bg-emerald-400 shadow-[0_0_8px_rgba(16,185,129,0.75)] pointer-events-none"
             >
               <span className="absolute top-1 left-1 px-1.5 py-0.5 rounded bg-emerald-600/95 text-[8.5px] font-mono font-bold text-white whitespace-nowrap shadow">
-                + {visibleTracks.find((tr) => tr.index === externalDropIndicator.trackId)?.label || `Track ${externalDropIndicator.trackId}`} · {formatTimecode(externalDropIndicator.timeSec, 30)}
+                + {visibleTracks.find((tr) => tr.index === externalDropIndicator.trackId)?.label || `Tầng #${externalDropIndicator.trackId}`}{externalDropIndicator.isNewLayer ? ' (Tầng mới)' : ''} · {formatTimecode(externalDropIndicator.timeSec, 30)}
               </span>
             </div>
           )}

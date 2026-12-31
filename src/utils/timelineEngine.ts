@@ -9175,6 +9175,207 @@ export function parseTimelineDragPayloadFromTransfer(
   return null;
 }
 
+let activeTimelineDragPayloadRef: TimelineDragPayload | null = null;
+
+export function setActiveTimelineDragPayload(payload: TimelineDragPayload | null): void {
+  activeTimelineDragPayloadRef = payload;
+  if (typeof window !== 'undefined') {
+    (window as unknown as { __TDOCUT_ACTIVE_DRAG_PAYLOAD__?: TimelineDragPayload | null }).__TDOCUT_ACTIVE_DRAG_PAYLOAD__ =
+      payload;
+  }
+}
+
+export function getActiveTimelineDragPayload(): TimelineDragPayload | null {
+  if (activeTimelineDragPayloadRef) return activeTimelineDragPayloadRef;
+  if (typeof window !== 'undefined') {
+    return (
+      (window as unknown as { __TDOCUT_ACTIVE_DRAG_PAYLOAD__?: TimelineDragPayload | null })
+        .__TDOCUT_ACTIVE_DRAG_PAYLOAD__ ?? null
+    );
+  }
+  return null;
+}
+
+export type ExternalDragCategory = 'video' | 'overlay_only' | 'audio' | 'text' | 'attribute';
+
+export function resolveExternalDropCategory(
+  payload?: TimelineDragPayload | null,
+  fileHint?: { allAudio?: boolean; anyVisual?: boolean }
+): ExternalDragCategory {
+  if (payload) {
+    const firstBatch = payload.batchItems?.[0];
+    const kind = firstBatch?.kind || payload.kind;
+    const mediaType = firstBatch?.mediaType || payload.mediaType;
+    if (kind === 'effect' || kind === 'filter' || kind === 'transition') return 'attribute';
+    if (kind === 'audio' || kind === 'audio_sfx' || (kind === 'media' && mediaType === 'audio')) {
+      return 'audio';
+    }
+    if (kind === 'text') return 'text';
+    if (kind === 'sticker' || kind === 'motif' || kind === 'vfx3d' || kind === 'adjust' || kind === 'adjustment') {
+      return 'overlay_only';
+    }
+    return 'video';
+  }
+  if (fileHint?.allAudio) return 'audio';
+  return 'video';
+}
+
+export interface TimelineTrackRowBounds {
+  index: number;
+  kind?: string;
+  top: number;
+  bottom: number;
+}
+
+/**
+ * Resolves the destination track index when dragging resources/files from Zone 1 or OS onto the timeline.
+ * Allows dropping directly onto stacked Overlay/Video (V2/V3+), Text (T1/T2+), or Audio (A1/A2+)
+ * rows or into open space above/below existing tracks without detouring through Main Track 0 first.
+ */
+export function resolveExternalTimelineDropTargetTrack(opts: {
+  clientY: number;
+  rowBounds: readonly TimelineTrackRowBounds[];
+  occupiedTrackIds: readonly number[];
+  payload?: TimelineDragPayload | null;
+  fileHint?: { allAudio?: boolean; anyVisual?: boolean };
+}): number {
+  const { clientY, rowBounds, occupiedTrackIds, payload, fileHint } = opts;
+  const category = resolveExternalDropCategory(payload, fileHint);
+
+  const nextAudioTrack = () =>
+    occupiedTrackIds.includes(1) ? resolveNextStackedAudioTrackIndex(occupiedTrackIds) : 1;
+  const nextTextTrack = () =>
+    occupiedTrackIds.includes(2) ? resolveNextStackedTextTrackIndex(occupiedTrackIds) : 2;
+  const nextVideoOverlayTrack = () => resolveNextStackedVideoTrackIndex(occupiedTrackIds);
+
+  if (rowBounds.length === 0) {
+    if (category === 'audio') return 1;
+    if (category === 'text') return 2;
+    if (category === 'overlay_only') return 3;
+    return 0;
+  }
+
+  const isRowAudio = (r: TimelineTrackRowBounds) => r.kind === 'audio' || isAudioTimelineTrackIndex(r.index);
+  const isRowText = (r: TimelineTrackRowBounds) => r.kind === 'text' || isTextTimelineTrackIndex(r.index);
+  const isRowVideo = (r: TimelineTrackRowBounds) =>
+    r.index === 0 || r.kind === 'video' || r.kind === 'overlay' || isVideoTimelineTrackIndex(r.index);
+
+  const hit = rowBounds.find((r) => clientY >= r.top - 2 && clientY <= r.bottom + 2);
+  if (hit) {
+    if (category === 'attribute') return hit.index;
+    if (category === 'audio') {
+      if (isRowAudio(hit)) return hit.index;
+      if (hit.index === 0) return 0;
+      return nextAudioTrack();
+    }
+    if (category === 'text') {
+      if (isRowText(hit)) return hit.index;
+      if (hit.index === 0) return nextTextTrack();
+      return nextTextTrack();
+    }
+    if (category === 'overlay_only') {
+      if (hit.index >= 3 && isRowVideo(hit)) return hit.index;
+      if (hit.index === 0) return 0;
+      return nextVideoOverlayTrack();
+    }
+    // category === 'video'
+    if (isRowVideo(hit)) return hit.index;
+    return 0;
+  }
+
+  const sortedByY = [...rowBounds].sort((a, b) => a.top - b.top);
+  const topRow = sortedByY[0];
+  const bottomRow = sortedByY[sortedByY.length - 1];
+  const isAboveTop = clientY < topRow.top - 2;
+  const isBelowBottom = clientY > bottomRow.bottom + 14;
+
+  if (category === 'attribute') {
+    const main = rowBounds.find((r) => r.index === 0);
+    if (main && clientY >= main.top - 10 && clientY <= main.bottom + 14) return 0;
+    let nearest = sortedByY[0];
+    let bestDist = Infinity;
+    for (const r of sortedByY) {
+      const dist = clientY < r.top ? r.top - clientY : clientY - r.bottom;
+      if (dist < bestDist) {
+        bestDist = dist;
+        nearest = r;
+      }
+    }
+    return isRowVideo(nearest) ? nearest.index : 0;
+  }
+
+  if (category === 'audio') {
+    if (isAboveTop || isBelowBottom || clientY > bottomRow.bottom + 2) {
+      return nextAudioTrack();
+    }
+    const audioRows = sortedByY.filter(isRowAudio);
+    if (audioRows.length > 0) {
+      let nearest = audioRows[0];
+      let bestDist = Infinity;
+      for (const r of audioRows) {
+        const dist = clientY < r.top ? r.top - clientY : clientY - r.bottom;
+        if (dist < bestDist) {
+          bestDist = dist;
+          nearest = r;
+        }
+      }
+      return nearest.index;
+    }
+    return nextAudioTrack();
+  }
+
+  if (category === 'text') {
+    if (isAboveTop || isBelowBottom) {
+      return nextTextTrack();
+    }
+    const textRows = sortedByY.filter(isRowText);
+    if (textRows.length > 0) {
+      const topText = textRows[0];
+      if (clientY < topText.top - 2) return nextTextTrack();
+      let nearest = textRows[0];
+      let bestDist = Infinity;
+      for (const r of textRows) {
+        const dist = clientY < r.top ? r.top - clientY : clientY - r.bottom;
+        if (dist < bestDist) {
+          bestDist = dist;
+          nearest = r;
+        }
+      }
+      return nearest.index;
+    }
+    return nextTextTrack();
+  }
+
+  if (category === 'overlay_only') {
+    return nextVideoOverlayTrack();
+  }
+
+  // category === 'video'
+  if (isAboveTop || isBelowBottom) {
+    return nextVideoOverlayTrack();
+  }
+
+  const videoRows = sortedByY.filter(isRowVideo);
+  if (videoRows.length > 0) {
+    let nearest = videoRows[0];
+    let bestDist = Infinity;
+    for (const r of videoRows) {
+      const dist = clientY < r.top ? r.top - clientY : clientY - r.bottom;
+      if (dist < bestDist) {
+        bestDist = dist;
+        nearest = r;
+      }
+    }
+    if (nearest.index === 0 && clientY < nearest.top - 2) {
+      return nextVideoOverlayTrack();
+    }
+    if (bestDist <= 14) {
+      return nearest.index;
+    }
+  }
+  return nextVideoOverlayTrack();
+}
+
 function createCanonicalTrackDef(
   trackIndex: number,
   trackClips: TimelineClip[],

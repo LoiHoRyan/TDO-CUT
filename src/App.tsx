@@ -90,6 +90,9 @@ import {
   isAudioTimelineTrackIndex,
   isImageMediaClip,
   isTextTimelineTrackIndex,
+  isVideoTimelineTrackIndex,
+  setActiveTimelineDragPayload,
+  resolveExternalTimelineDropTargetTrack,
   allocateNonOverlappingTextTrackIndex,
   allocateNonOverlappingOverlayTrackIndex,
   resolveNextStackedVideoTrackIndex,
@@ -2906,6 +2909,7 @@ export default function App() {
     resourceDragSessionRef.current = null;
     setResourceMarqueeBox(null);
     setResourceTimelineDragGhost(null);
+    setActiveTimelineDragPayload(payload);
     const serialized = JSON.stringify(payload);
     e.dataTransfer.setData('application/x-tdocut-drag', serialized);
     e.dataTransfer.setData('application/json', serialized);
@@ -3757,7 +3761,9 @@ export default function App() {
               ? isAudioTimelineTrackIndex(targetTrackIndex)
                 ? targetTrackIndex
                 : 1
-              : targetTrackIndex;
+              : isVideoTimelineTrackIndex(targetTrackIndex) || targetTrackIndex >= 3
+              ? targetTrackIndex
+              : 0;
           const itemStart = Number(nextTrackCursor(trackToUse).toFixed(2));
           const isImageBatch =
             item.mediaKind === 'image' ||
@@ -3935,7 +3941,10 @@ export default function App() {
           ? isAudioTimelineTrackIndex(targetTrackIndex)
             ? targetTrackIndex
             : 1
-          : targetTrackIndex === 0 || targetTrackIndex === 3 || targetTrackIndex >= 4
+          : isVideoTimelineTrackIndex(targetTrackIndex) ||
+            (targetTrackIndex >= 3 &&
+              !isAudioTimelineTrackIndex(targetTrackIndex) &&
+              !isTextTimelineTrackIndex(targetTrackIndex))
           ? targetTrackIndex
           : 0;
       const isImageDrop =
@@ -3983,6 +3992,7 @@ export default function App() {
         ...(payload.proxyHeight ? { proxyHeight: payload.proxyHeight } : {}),
         ...(payload.proxyCacheKey ? { proxyCacheKey: payload.proxyCacheKey } : {}),
       } as TimelineClip;
+      ensureTracksForClips([newClip]);
       commitClips((prev) => {
         const updated = [...prev, newClip];
         return snapEnabled && trackToUse === 0
@@ -4009,26 +4019,25 @@ export default function App() {
       const audioTrackToUse = isAudioTimelineTrackIndex(targetTrackIndex)
         ? targetTrackIndex
         : 1;
-      commitClips((prev) => [
-        ...prev,
-        {
-          id: newId,
-          name: sfxItem?.isRealAudio ? `${payload.name}.mp3` : `SFX_${payload.name}`,
-          filePath: wavUrl || `media://audio/${payload.name}`,
-          mediaKind: 'audio',
-          trackIndex: audioTrackToUse,
-          startTime: startSec,
-          duration: payload.duration || 2.0,
-          sourceIn: 0,
-          sourceDuration: payload.duration || 2.0,
-          speed: 1.0,
-          volume: 110,
-          flipH: false,
-          cropRatio: 1.0,
-          colorHex: '#0284C7',
-          mediaUrl: wavUrl,
-        },
-      ]);
+      const newAudioClip: TimelineClip = {
+        id: newId,
+        name: sfxItem?.isRealAudio ? `${payload.name}.mp3` : `SFX_${payload.name}`,
+        filePath: wavUrl || `media://audio/${payload.name}`,
+        mediaKind: 'audio',
+        trackIndex: audioTrackToUse,
+        startTime: startSec,
+        duration: payload.duration || 2.0,
+        sourceIn: 0,
+        sourceDuration: payload.duration || 2.0,
+        speed: 1.0,
+        volume: 110,
+        flipH: false,
+        cropRatio: 1.0,
+        colorHex: '#0284C7',
+        mediaUrl: wavUrl,
+      };
+      ensureTracksForClips([newAudioClip]);
+      commitClips((prev) => [...prev, newAudioClip]);
       setSelectedClipId(newId);
       setSelectedClipIds([newId]);
       return;
@@ -6064,27 +6073,46 @@ export default function App() {
     );
   };
 
-  // Real File Upload Handler with Natural Sort & Real Video Metadata + Thumbnail Extraction
-  const handleImportRealFiles = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const fileList = e.target.files;
-    if (!fileList || fileList.length === 0) return;
-
-    const autoAppendToTimeline = pendingQuickTimelineImportRef.current;
-    pendingQuickTimelineImportRef.current = false;
-
-    const rawFiles = Array.from(fileList);
+  // Shared File Import Pipeline (used by both File Explorer inputs & direct drag-and-drop onto Timeline layers)
+  const importRealFilesToWorkspace = async (
+    rawFiles: File[],
+    options?: {
+      isAudioInput?: boolean;
+      autoAppendToTimeline?: boolean;
+      targetTrackIndex?: number;
+      dropTimeSec?: number;
+    }
+  ) => {
+    if (rawFiles.length === 0) return;
+    const autoAppendToTimeline = options?.autoAppendToTimeline ?? false;
     const sortedFiles = naturalSortByName(rawFiles);
 
     const newMediaItems: MediaCardItem[] = [];
     const newTimelineClips: TimelineClip[] = [];
 
+    const dropTrackIdx = options?.targetTrackIndex;
+    const targetVideoTrack =
+      dropTrackIdx !== undefined && isVideoTimelineTrackIndex(dropTrackIdx)
+        ? dropTrackIdx
+        : 0;
+    const targetAudioTrack =
+      dropTrackIdx !== undefined && isAudioTimelineTrackIndex(dropTrackIdx)
+        ? dropTrackIdx
+        : 1;
+
     const existingClips = clipsRef.current;
-    let currentVideoEnd = existingClips
-      .filter((c) => c.trackIndex === 0)
-      .reduce((acc, c) => Math.max(acc, c.startTime + c.duration), 0);
-    let currentAudioEnd = existingClips
-      .filter((c) => c.trackIndex === 1)
-      .reduce((acc, c) => Math.max(acc, c.startTime + c.duration), 0);
+    let currentVideoEnd =
+      options?.dropTimeSec !== undefined
+        ? Math.max(0, options.dropTimeSec)
+        : existingClips
+            .filter((c) => c.trackIndex === targetVideoTrack)
+            .reduce((acc, c) => Math.max(acc, c.startTime + c.duration), 0);
+    let currentAudioEnd =
+      options?.dropTimeSec !== undefined
+        ? Math.max(0, options.dropTimeSec)
+        : existingClips
+            .filter((c) => c.trackIndex === targetAudioTrack)
+            .reduce((acc, c) => Math.max(acc, c.startTime + c.duration), 0);
 
     const AudioCtx =
       typeof window !== 'undefined'
@@ -6106,7 +6134,7 @@ export default function App() {
       let file = sortedFiles[i];
       let objectUrl = URL.createObjectURL(file);
       registerObjectUrl(objectUrl);
-      const isAudioInput = e.target === audioInputRef.current;
+      const isAudioInput = Boolean(options?.isAudioInput);
       const isAudio =
         isAudioInput ||
         file.type.startsWith('audio/') ||
@@ -6260,7 +6288,7 @@ export default function App() {
           mediaCardId: cardId,
           mediaStorageKey: cardStorageKey,
           mediaKind: 'audio',
-          trackIndex: 1,
+          trackIndex: targetAudioTrack,
           startTime: Number(currentAudioEnd.toFixed(2)),
           duration: durRounded,
           sourceDuration: durRounded,
@@ -6283,7 +6311,7 @@ export default function App() {
           mediaCardId: cardId,
           mediaStorageKey: cardStorageKey,
           mediaKind: isImage ? 'image' : undefined,
-          trackIndex: 0,
+          trackIndex: targetVideoTrack,
           startTime: Number(currentVideoEnd.toFixed(2)),
           duration: durRounded,
           sourceDuration: isImage ? undefined : durRounded,
@@ -6424,7 +6452,6 @@ export default function App() {
       setSelectedClipId(replaceClipId);
       setSelectedClipIds([replaceClipId]);
       showToast(`Đã thay thế nội dung clip bằng "${replacement.name}"!`);
-      e.target.value = '';
       return;
     }
     if (isMobile) {
@@ -6464,20 +6491,33 @@ export default function App() {
         setPlayheadSec(newTimelineClips[0].startTime);
       }
     } else if (autoAppendToTimeline && newTimelineClips.length > 0) {
+      const touchesMainTrack = newTimelineClips.some((c) => c.trackIndex === 0);
       commitClips((prev) => {
         const merged = [...prev, ...newTimelineClips];
         const vCount = merged.filter((c) => c.trackIndex === 0).length;
         setRangeEndIndex(Math.max(1, vCount));
-        return snapEnabled ? packTrackClipsContiguously(merged, 0) : merged;
+        return snapEnabled && touchesMainTrack ? packTrackClipsContiguously(merged, 0) : merged;
       });
       ensureTracksForClips(newTimelineClips);
+      setSelectedClipId(newTimelineClips[0].id);
+      setSelectedClipIds(newTimelineClips.map((c) => c.id));
     }
     showToast(
       firstVideoItem?.nativeAspectRatio
         ? `Đã nhập ${sortedFiles.length} tệp (Giữ nguyên Tỉ lệ gốc độc lập ${firstVideoItem.nativeAspectRatio})!`
         : `Đã nhập & sắp xếp tự nhiên ${sortedFiles.length} tệp vào Timeline!`
     );
+  };
+
+  const handleImportRealFiles = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const fileList = e.target.files;
+    if (!fileList || fileList.length === 0) return;
+    const autoAppendToTimeline = pendingQuickTimelineImportRef.current;
+    pendingQuickTimelineImportRef.current = false;
+    const isAudioInput = e.target === audioInputRef.current;
+    const rawFiles = Array.from(fileList);
     e.target.value = '';
+    await importRealFilesToWorkspace(rawFiles, { isAudioInput, autoAppendToTimeline });
   };
 
   // Native File Explorer Handler for "Thêm Lớp Phủ" (Inserts user-selected video/image onto Overlay Track 3)
@@ -9569,9 +9609,13 @@ export default function App() {
     if (cardsToPush.length === 0) return;
 
     const normalizedVideoTrack =
-      targetTrackIdx !== undefined && (targetTrackIdx === 0 || targetTrackIdx >= 4)
+      targetTrackIdx !== undefined && isVideoTimelineTrackIndex(targetTrackIdx)
         ? targetTrackIdx
         : 0;
+    const normalizedAudioTrack =
+      targetTrackIdx !== undefined && isAudioTimelineTrackIndex(targetTrackIdx)
+        ? targetTrackIdx
+        : 1;
 
     const insertAtPlayhead =
       targetTrackIdx === undefined && dropStartTimeSec === undefined && normalizedVideoTrack === 0;
@@ -9588,7 +9632,7 @@ export default function App() {
       dropStartTimeSec !== undefined
         ? dropStartTimeSec
         : clipsRef.current
-            .filter((c) => c.trackIndex === 1)
+            .filter((c) => c.trackIndex === normalizedAudioTrack)
             .reduce((acc, c) => Math.max(acc, c.startTime + c.duration), 0);
 
     const newClips: TimelineClip[] = [];
@@ -9597,7 +9641,7 @@ export default function App() {
 
     cardsToPush.forEach((card, idx) => {
       const isAudio = card.type === 'audio';
-      const trackToUse = isAudio ? 1 : normalizedVideoTrack;
+      const trackToUse = isAudio ? normalizedAudioTrack : normalizedVideoTrack;
       const clipDur = resolveMediaClipDuration(card.duration, defaultImageDuration);
       const newId = `clip-batch-${Date.now()}-${idx}`;
       newIds.push(newId);
@@ -9653,11 +9697,13 @@ export default function App() {
     if (!hadTrack0Before && firstPushedVisual && !aspectRatio) {
       setAspectRatio('original');
     }
+    ensureTracksForClips(newClips);
     commitClips((prev) => {
       const next = [...prev, ...newClips];
       const vCount = next.filter((c) => c.trackIndex === 0).length;
       setRangeEndIndex(Math.max(1, vCount));
-      return snapEnabled && (targetTrackIdx === undefined || targetTrackIdx === 0)
+      const touchesTrack0 = newClips.some((c) => c.trackIndex === 0);
+      return snapEnabled && touchesTrack0 && (targetTrackIdx === undefined || targetTrackIdx === 0)
         ? packTrackClipsContiguously(next, 0)
         : next;
     });
@@ -10235,6 +10281,43 @@ export default function App() {
 
   // Global mousemove / mouseup / dragend listeners for Zone 1 Marquee Selection & Batch Timeline Drop
   useEffect(() => {
+    const resolveRepresentativeDragPayload = (anchorId: string | null): TimelineDragPayload | null => {
+      if (topLeftCategory === 'audio') {
+        return { kind: 'audio_sfx', name: 'Audio' };
+      }
+      if (topLeftCategory === 'text') {
+        return { kind: 'text', name: 'Text' };
+      }
+      if (topLeftCategory === 'stickers' || (anchorId && anchorId.startsWith('stk-'))) {
+        return { kind: 'sticker', name: 'Sticker' };
+      }
+      if (topLeftCategory === 'vfx3d') {
+        return { kind: 'vfx3d', name: 'VFX 3D' };
+      }
+      if (topLeftCategory === 'effects') {
+        return { kind: 'effect', name: 'Effect' };
+      }
+      if (topLeftCategory === 'transitions') {
+        return { kind: 'transition', name: 'Transition' };
+      }
+      if (topLeftCategory === 'filters') {
+        return { kind: 'filter', name: 'Filter' };
+      }
+      if (topLeftCategory === 'adjust') {
+        return { kind: 'adjust', name: 'Adjustment Layer' };
+      }
+      const anchorCard = anchorId
+        ? [...filteredMediaCards, ...STOCK_LIBRARY_ITEMS.map((s) => ({ id: s.id, type: s.name.endsWith('.wav') ? 'audio' : 'video' }))].find(
+            (m) => m.id === anchorId
+          )
+        : undefined;
+      return {
+        kind: 'media',
+        name: 'Media',
+        mediaType: anchorCard?.type === 'audio' ? 'audio' : 'video',
+      };
+    };
+
     const onWindowMouseMove = (e: MouseEvent) => {
       const session = resourceDragSessionRef.current;
       if (!session) return;
@@ -10261,6 +10344,15 @@ export default function App() {
           session.mode === 'timeline_drag'
             ? Math.max(1, session.initialSelectedIds.length)
             : Math.max(1, selectedResourceIds.length);
+        const repPayload = resolveRepresentativeDragPayload(
+          session.anchorId || session.initialSelectedIds[0] || selectedResourceIds[0] || null
+        );
+        setActiveTimelineDragPayload(repPayload);
+        window.dispatchEvent(
+          new CustomEvent('tdocut-external-drag', {
+            detail: { active: true, clientX: e.clientX, clientY: e.clientY, payload: repPayload },
+          })
+        );
         setResourceMarqueeBox(null);
         setResourceTimelineDragGhost({
           x: e.clientX,
@@ -10272,6 +10364,7 @@ export default function App() {
       }
 
       setResourceTimelineDragGhost(null);
+      window.dispatchEvent(new CustomEvent('tdocut-external-drag', { detail: { active: false } }));
       const currLocalX = Math.max(0, Math.min(paneRect.width, e.clientX - paneRect.left));
       const currLocalY = Math.max(0, Math.min(paneRect.height, e.clientY - paneRect.top));
       const nextBox: MarqueeRect2D = {
@@ -10343,15 +10436,37 @@ export default function App() {
                 : [];
 
             if (idsToDrop.length > 0) {
-              let targetTrackIdx: number | undefined = undefined;
-              const trackEls =
-                timelineScrollEl.querySelectorAll<HTMLElement>('[data-track-index]');
-              trackEls.forEach((trEl) => {
-                const r = trEl.getBoundingClientRect();
-                if (e.clientY >= r.top && e.clientY <= r.bottom) {
+              const repPayload = resolveRepresentativeDragPayload(idsToDrop[0] || session.anchorId);
+              const trackEls = Array.from(
+                timelineScrollEl.querySelectorAll<HTMLElement>('[data-track-index]')
+              );
+              const rowBounds = trackEls
+                .map((trEl) => {
                   const parsed = Number(trEl.getAttribute('data-track-index'));
-                  if (!Number.isNaN(parsed)) targetTrackIdx = parsed;
-                }
+                  if (Number.isNaN(parsed)) return null;
+                  const r = trEl.getBoundingClientRect();
+                  const kind =
+                    parsed === 0
+                      ? 'video'
+                      : isAudioTimelineTrackIndex(parsed)
+                      ? 'audio'
+                      : isTextTimelineTrackIndex(parsed)
+                      ? 'text'
+                      : 'overlay';
+                  return { index: parsed, kind, top: r.top, bottom: r.bottom };
+                })
+                .filter((x): x is NonNullable<typeof x> => x !== null);
+              const occupiedIds = Array.from(
+                new Set([
+                  ...timelineTracks.map((t) => t.index),
+                  ...clipsRef.current.map((c) => c.trackIndex),
+                ])
+              );
+              const targetTrackIdx = resolveExternalTimelineDropTargetTrack({
+                clientY: e.clientY,
+                rowBounds,
+                occupiedTrackIds: occupiedIds,
+                payload: repPayload,
               });
 
               const xInTrack = e.clientX - tlRect.left + timelineScrollEl.scrollLeft - 204;
@@ -10367,12 +10482,16 @@ export default function App() {
           setSelectedResourceIds([]);
         }
       }
+      setActiveTimelineDragPayload(null);
+      window.dispatchEvent(new CustomEvent('tdocut-external-drag', { detail: { active: false } }));
     };
 
     const onWindowDragEndOrDrop = () => {
       resourceDragSessionRef.current = null;
       setResourceMarqueeBox(null);
       setResourceTimelineDragGhost(null);
+      setActiveTimelineDragPayload(null);
+      window.dispatchEvent(new CustomEvent('tdocut-external-drag', { detail: { active: false } }));
     };
 
     window.addEventListener('mousemove', onWindowMouseMove);
@@ -10385,7 +10504,7 @@ export default function App() {
       window.removeEventListener('dragend', onWindowDragEndOrDrop);
       window.removeEventListener('drop', onWindowDragEndOrDrop);
     };
-  }, [selectedResourceIds, topLeftCategory, sidebarFolder, pixelsPerSecond]);
+  }, [selectedResourceIds, topLeftCategory, sidebarFolder, pixelsPerSecond, timelineTracks, filteredMediaCards]);
 
   const renderAiDirectorPanel = () => (
     <Suspense fallback={null}>
@@ -22976,6 +23095,13 @@ export default function App() {
                 });
               }}
               onDropResourceOnTimeline={handleDropResourceOnTimeline}
+              onDropFilesOnTimeline={(files, targetTrackIdx, dropTimeSec) => {
+                void importRealFilesToWorkspace(Array.from(files), {
+                  autoAppendToTimeline: true,
+                  targetTrackIndex: targetTrackIdx,
+                  dropTimeSec,
+                });
+              }}
               onOpenTransitions={(clipId) => {
                 setTopLeftCategory('transitions');
                 setSelectedClipId(clipId);

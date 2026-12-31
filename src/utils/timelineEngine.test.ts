@@ -99,6 +99,7 @@ import {
   computeClipSoloEffectiveMutedTracks,
   DEFAULT_TIMELINE_TRACKS,
   parseTimelineDragPayloadFromTransfer,
+  resolveExternalTimelineDropTargetTrack,
   resolveVisibleTimelineTracks,
   computeCapCutDragInsertionPreview,
   isTimelineDragTrackCompatible,
@@ -3436,4 +3437,93 @@ test('computeTransitionPreRollSampleOffset holds opening frame at sourceIn=0 and
   assert.equal(computeTransitionPreRollSampleOffset(c, 0.2), 0);
   assert.ok(Math.abs(computeTransitionPreRollSampleOffset(c, 1.0) - 1.0) < 1e-4);
   assert.equal(computeTransitionPreRollSampleOffset(c, 2.5), 2.5);
+});
+
+test('resolveExternalTimelineDropTargetTrack lets external video/overlay, text, and audio drop straight onto new layers', () => {
+  const onlyMainRow = [{ index: 0, kind: 'video', top: 200, bottom: 262 }];
+
+  // Dropping media video directly onto Main V1 stays on 0
+  assert.equal(
+    resolveExternalTimelineDropTargetTrack({
+      clientY: 230,
+      rowBounds: onlyMainRow,
+      occupiedTrackIds: [0],
+      payload: { kind: 'media', name: 'clip2.mp4', mediaType: 'video' },
+    }),
+    0
+  );
+
+  // Dragging video above Main V1 or well below it creates Overlay V2 (3) directly without routing through V1 first
+  assert.equal(
+    resolveExternalTimelineDropTargetTrack({
+      clientY: 160,
+      rowBounds: onlyMainRow,
+      occupiedTrackIds: [0],
+      payload: { kind: 'media', name: 'ov.mp4', mediaType: 'video' },
+    }),
+    3
+  );
+  assert.equal(
+    resolveExternalTimelineDropTargetTrack({
+      clientY: 310,
+      rowBounds: onlyMainRow,
+      occupiedTrackIds: [0],
+      payload: { kind: 'media', name: 'ov2.mp4', mediaType: 'video' },
+    }),
+    3
+  );
+
+  // When V2 (3) already exists, dropping above V2 targets V3 (4) directly
+  const mainAndV2Rows = [
+    { index: 3, kind: 'overlay', top: 158, bottom: 194 },
+    { index: 0, kind: 'video', top: 200, bottom: 262 },
+  ];
+  assert.equal(
+    resolveExternalTimelineDropTargetTrack({
+      clientY: 175,
+      rowBounds: mainAndV2Rows,
+      occupiedTrackIds: [0, 3],
+      payload: { kind: 'media', name: 'ov2.mp4', mediaType: 'video' },
+    }),
+    3
+  );
+  assert.equal(
+    resolveExternalTimelineDropTargetTrack({
+      clientY: 120,
+      rowBounds: mainAndV2Rows,
+      occupiedTrackIds: [0, 3],
+      payload: { kind: 'media', name: 'ov3.mp4', mediaType: 'video' },
+    }),
+    4
+  );
+
+  // Text drops onto open space above T1 (2) create T2 (6) directly
+  const withTextRow = [
+    { index: 2, kind: 'text', top: 165, bottom: 193 },
+    { index: 0, kind: 'video', top: 200, bottom: 262 },
+  ];
+  assert.equal(
+    resolveExternalTimelineDropTargetTrack({
+      clientY: 130,
+      rowBounds: withTextRow,
+      occupiedTrackIds: [0, 2],
+      payload: { kind: 'text', name: 'Heading 2' },
+    }),
+    6
+  );
+
+  // Audio drops below A1 (1) create A2 (7) directly
+  const withAudioRow = [
+    { index: 0, kind: 'video', top: 200, bottom: 262 },
+    { index: 1, kind: 'audio', top: 266, bottom: 302 },
+  ];
+  assert.equal(
+    resolveExternalTimelineDropTargetTrack({
+      clientY: 325,
+      rowBounds: withAudioRow,
+      occupiedTrackIds: [0, 1],
+      payload: { kind: 'audio_sfx', name: 'Boom' },
+    }),
+    7
+  );
 });

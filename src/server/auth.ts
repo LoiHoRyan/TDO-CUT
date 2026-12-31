@@ -95,7 +95,7 @@ export function resolveTrustedOrigins(requestOrigin?: string): string[] {
 
   const dynamicCandidates = [
     process.env.BETTER_AUTH_URL,
-    process.env.ALLOWED_ORIGIN,
+    ...(process.env.ALLOWED_ORIGIN || '').split(','),
     process.env.VERCEL_PROJECT_PRODUCTION_URL,
     process.env.VERCEL_BRANCH_URL,
     process.env.VERCEL_URL,

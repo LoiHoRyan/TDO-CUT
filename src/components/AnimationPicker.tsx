@@ -160,9 +160,28 @@ export const AnimationPicker: React.FC<AnimationPickerProps> = ({
   onPatch,
   onApplyToAllText,
 }) => {
-  const [perLetter, setPerLetter] = useState(true);
+  const hasAnyTextAnim =
+    (Boolean(clip.textAnimIn) && clip.textAnimIn !== 'none') ||
+    (Boolean(clip.textAnimOut) && clip.textAnimOut !== 'none') ||
+    (Boolean(clip.textAnimLoop) && clip.textAnimLoop !== 'none');
+  const hasAnyClipBlockAnim =
+    (Boolean(clip.animationIn) && clip.animationIn !== 'none') ||
+    (Boolean(clip.animationOut) && clip.animationOut !== 'none') ||
+    (Boolean(clip.animationCombo) && clip.animationCombo !== 'none');
+  const [perLetter, setPerLetter] = useState(() =>
+    supportsText ? (hasAnyTextAnim || !hasAnyClipBlockAnim) : false
+  );
   const [rawSlot, setSlot] = useState<PickerSlot>('in');
   const [hoveredId, setHoveredId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!supportsText) return;
+    if (!hasAnyTextAnim && hasAnyClipBlockAnim) {
+      setPerLetter(false);
+    } else if (hasAnyTextAnim && !hasAnyClipBlockAnim) {
+      setPerLetter(true);
+    }
+  }, [clip.id, supportsText, hasAnyTextAnim, hasAnyClipBlockAnim]);
 
   const isText = supportsText && perLetter;
   const slots: PickerSlot[] = isText ? TEXT_SLOTS : CLIP_SLOTS;
@@ -224,7 +243,11 @@ export const AnimationPicker: React.FC<AnimationPickerProps> = ({
             {isEn ? 'Clip animation' : 'Hoạt ảnh clip'}
           </span>
         )}
-        <button type="button" onClick={() => onPatch(isText ? CLEAR_TEXT : CLEAR_CLIP)} className={linkCls}>
+        <button
+          type="button"
+          onClick={() => onPatch(supportsText ? { ...CLEAR_TEXT, ...CLEAR_CLIP } : CLEAR_CLIP)}
+          className={linkCls}
+        >
           {isEn ? 'Turn all off' : 'Tắt tất cả'}
         </button>
       </div>

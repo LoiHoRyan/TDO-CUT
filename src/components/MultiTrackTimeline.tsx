@@ -5557,6 +5557,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
       {slipDragState && (
         <div
           data-testid="timeline-slip-edit-hud"
+          data-keep-dark="true"
           style={{
             left: `${Math.max(16, slipDragState.clientX - 96)}px`,
             top: `${Math.max(12, slipDragState.clientY - 46)}px`,

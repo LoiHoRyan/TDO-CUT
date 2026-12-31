@@ -52,6 +52,15 @@ internal static class Program
         {
             AttachConsole(-1);
         }
+        try
+        {
+            Console.OutputEncoding = new UTF8Encoding(false);
+            Console.InputEncoding = new UTF8Encoding(false);
+        }
+        catch
+        {
+            // Ignore when host process has no standard console handles
+        }
 
         return RunCliCommandAsync(args).GetAwaiter().GetResult();
     }

@@ -192,13 +192,14 @@ public static class DesktopPersistenceBridge
             await SaveAuthSessionTokenAsync(payload.Token, payload.Action, paths);
 
             // Forward token over Windows Named Pipe to any running TDOCUT Desktop instance
+            var pipeDelivered = false;
             if (notifyRunningInstance)
             {
-                await TryNotifyRunningDesktopInstanceAsync(payload.Token);
+                pipeDelivered = await TryNotifyRunningDesktopInstanceAsync(payload.Token);
             }
 
-            // Forward token directly to an active local TDOCUT server if running
-            if (File.Exists(paths.RuntimePortFile))
+            // Forward token directly to an active unlocked local TDOCUT server if pipe did not handle it
+            if (!pipeDelivered && File.Exists(paths.RuntimePortFile))
             {
                 try
                 {
@@ -208,13 +209,17 @@ public static class DesktopPersistenceBridge
                         portProp.TryGetInt32(out var port) &&
                         port > 0 && port <= 65535)
                     {
-                        using var content = new StringContent(
-                            JsonSerializer.Serialize(new { token = payload.Token }),
-                            Encoding.UTF8,
-                            "application/json"
-                        );
-                        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(3));
-                        await SharedHttpClient.PostAsync($"http://127.0.0.1:{port}/api/desktop/auth-callback", content, cts.Token);
+                        var runtimeUrl = $"http://127.0.0.1:{port}";
+                        if (ProbeDesktopServerStatus(runtimeUrl) != DesktopServerProbeStatus.SessionLocked)
+                        {
+                            using var content = new StringContent(
+                                JsonSerializer.Serialize(new { token = payload.Token }),
+                                Encoding.UTF8,
+                                "application/json"
+                            );
+                            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+                            await SharedHttpClient.PostAsync($"{runtimeUrl}/api/desktop/auth-callback", content, cts.Token);
+                        }
                     }
                 }
                 catch
@@ -262,6 +267,24 @@ public static class DesktopPersistenceBridge
         finally
         {
             AuthSessionFileLock.Release();
+        }
+    }
+
+    public static async Task<bool> TryActivateRunningDesktopInstanceAsync()
+    {
+        if (!OperatingSystem.IsWindows()) return false;
+        try
+        {
+            using var pipe = new NamedPipeClientStream(".", DesktopIpcPipeName, PipeDirection.Out);
+            await pipe.ConnectAsync(900);
+            var payload = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new { type = "focus" }));
+            await pipe.WriteAsync(payload);
+            await pipe.FlushAsync();
+            return true;
+        }
+        catch
+        {
+            return false;
         }
     }
 
@@ -458,6 +481,11 @@ public static class DesktopPersistenceBridge
 
     public static bool LaunchDesktopWebViewShell(string targetUrl, DesktopStoragePaths? customPaths = null)
     {
+        if (TryActivateRunningDesktopInstanceAsync().GetAwaiter().GetResult())
+        {
+            return true;
+        }
+
         var paths = EnsurePersistentDirectories(customPaths);
         var startup = EnsureDesktopBackendRunning(
             string.Equals(targetUrl, "https://tdocut.vercel.app/?desktop_auth=1", StringComparison.OrdinalIgnoreCase) ||

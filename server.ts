@@ -64,7 +64,7 @@ import projectByIdHandler from './api/projects/[id]';
 import projectTrashHandler from './api/projects/[id]/trash';
 import projectDuplicateHandler from './api/projects/[id]/duplicate';
 import settingsHandler from './api/settings';
-import { initPostgresDatabase } from './src/server/db';
+import { initPostgresDatabase, resolveDatabaseConnectionInfo } from './src/server/db';
 import ttsHandler from './api/tts';
 import aiProxyHandler from './api/ai-proxy';
 import transcribeHandler from './api/transcribe';
@@ -247,6 +247,8 @@ const ALLOWED_DESKTOP_EXPORT_EXTS = new Set([
   '.gif',
   '.mp3',
   '.wav',
+  '.m4a',
+  '.aac',
   '.png',
   '.jpg',
   '.jpeg',
@@ -1067,7 +1069,7 @@ async function startServer() {
   const installedAppVersion = readInstalledAppVersion();
 
   app.get('/api/app-info', async (req: express.Request, res: express.Response) => {
-    const hasLocalDatabase = Boolean((process.env.DATABASE_URL || process.env.POSTGRES_URL || '').trim());
+    const hasLocalDatabase = resolveDatabaseConnectionInfo().configured;
     await readAuthSessionFromDisk();
     res.json({
       appName: 'TDOCUT',

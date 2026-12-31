@@ -720,6 +720,7 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
   const [pruningMediaCache, setPruningMediaCache] = useState(false);
   const [clearingAiCache, setClearingAiCache] = useState(false);
   const [deletingDbProjectId, setDeletingDbProjectId] = useState<string | null>(null);
+  const [confirmDeleteDbId, setConfirmDeleteDbId] = useState<string | null>(null);
   const [dbSyncBanner, setDbSyncBanner] = useState<string | null>(null);
   const [syncingProjectId, setSyncingProjectId] = useState<string | null>(null);
   const [projectSyncErrors, setProjectSyncErrors] = useState<Record<string, string>>({});
@@ -2118,30 +2119,54 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                                 {p.clipCount} clip · {formatHumanDuration(p.durationSec, language)} · {p.aspectRatio}
                               </div>
                             </div>
-                            <button
-                              type="button"
-                              disabled={deletingDbProjectId === p.id}
-                              onClick={async () => {
-                                const msg = isEn
-                                  ? `Deleting "${p.name}" from Neon PostgreSQL...`
-                                  : `Đang xóa dự án "${p.name}" khỏi Neon PostgreSQL...`;
-                                setDeletingDbProjectId(p.id);
-                                setDbSyncBanner(msg);
-                                try {
-                                  await deleteProjectPermanently(p.id);
-                                  await refreshStorageTelemetry(true);
-                                } finally {
-                                  setDeletingDbProjectId(null);
-                                  setDbSyncBanner((cur) => (cur === msg ? null : cur));
-                                }
-                              }}
-                              className={`px-2 py-1 rounded bg-rose-500/15 hover:bg-rose-500/25 text-[10px] font-semibold cursor-pointer shrink-0 flex items-center gap-1 disabled:opacity-60 ${
-                                themeMode === 'light' ? 'text-rose-700' : 'text-rose-400'
-                              }`}
-                            >
-                              {deletingDbProjectId === p.id && <Loader2 className="w-3 h-3 animate-spin" />}
-                              <span>{deletingDbProjectId === p.id ? (isEn ? 'Deleting...' : 'Đang xóa...') : (isEn ? 'Delete DB' : 'Xóa DB')}</span>
-                            </button>
+                            {confirmDeleteDbId === p.id ? (
+                              <div className="flex items-center gap-1 shrink-0">
+                                <button
+                                  type="button"
+                                  disabled={deletingDbProjectId === p.id}
+                                  onClick={async () => {
+                                    const msg = isEn
+                                      ? `Deleting "${p.name}" from Neon PostgreSQL...`
+                                      : `Đang xóa dự án "${p.name}" khỏi Neon PostgreSQL...`;
+                                    setConfirmDeleteDbId(null);
+                                    setDeletingDbProjectId(p.id);
+                                    setDbSyncBanner(msg);
+                                    try {
+                                      await deleteProjectPermanently(p.id);
+                                      await refreshStorageTelemetry(true);
+                                    } finally {
+                                      setDeletingDbProjectId(null);
+                                      setDbSyncBanner((cur) => (cur === msg ? null : cur));
+                                    }
+                                  }}
+                                  className="px-2 py-1 rounded bg-rose-600 hover:bg-rose-700 text-white text-[10px] font-bold cursor-pointer flex items-center gap-1 disabled:opacity-60"
+                                >
+                                  {deletingDbProjectId === p.id && <Loader2 className="w-3 h-3 animate-spin" />}
+                                  <span>{isEn ? 'Confirm' : 'Xác nhận'}</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeleteDbId(null)}
+                                  className={`px-1.5 py-1 rounded border text-[10px] cursor-pointer ${
+                                    themeMode === 'light' ? 'border-[#CBD5E1] text-[#475569]' : 'border-[#323648] text-[#9CA3AF]'
+                                  }`}
+                                >
+                                  {isEn ? 'No' : 'Hủy'}
+                                </button>
+                              </div>
+                            ) : (
+                              <button
+                                type="button"
+                                disabled={deletingDbProjectId === p.id}
+                                onClick={() => setConfirmDeleteDbId(p.id)}
+                                className={`px-2 py-1 rounded bg-rose-500/15 hover:bg-rose-500/25 text-[10px] font-semibold cursor-pointer shrink-0 flex items-center gap-1 disabled:opacity-60 ${
+                                  themeMode === 'light' ? 'text-rose-700' : 'text-rose-400'
+                                }`}
+                              >
+                                {deletingDbProjectId === p.id && <Loader2 className="w-3 h-3 animate-spin" />}
+                                <span>{deletingDbProjectId === p.id ? (isEn ? 'Deleting...' : 'Đang xóa...') : (isEn ? 'Delete DB' : 'Xóa DB')}</span>
+                              </button>
+                            )}
                           </div>
                         ))}
                       </div>
@@ -4963,7 +4988,7 @@ export const ShortcutsWindowModal: React.FC<ShortcutsWindowModalProps> = ({
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4"
+      className="fixed inset-0 z-[140] flex items-center justify-center bg-black/75 p-4"
     >
       <div
         className={`w-full max-w-[640px] max-h-[90vh] flex flex-col border rounded-lg shadow-2xl overflow-hidden text-xs ${
@@ -5192,6 +5217,7 @@ export const SystemSettingsModal: React.FC<SystemSettingsModalProps> = ({
     }
   }, [isOpen, initialTab]);
   const [clearingCache, setClearingCache] = useState(false);
+  const [confirmClearCache, setConfirmClearCache] = useState(false);
   const [hwEncode, setHwEncode] = useState<boolean>(() => {
     try {
       const saved = localStorage.getItem('tdo_cut_perf_settings_v1');
@@ -5325,7 +5351,7 @@ export const SystemSettingsModal: React.FC<SystemSettingsModalProps> = ({
         e.preventDefault();
         onClose();
       }}
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 overflow-y-auto"
+      className="fixed inset-0 z-[140] flex items-center justify-center bg-black/75 p-4 overflow-y-auto"
     >
       <div
         className={`w-full max-w-[580px] max-h-[92dvh] border rounded-lg shadow-2xl overflow-hidden flex flex-col text-xs my-auto ${
@@ -5828,43 +5854,67 @@ export const SystemSettingsModal: React.FC<SystemSettingsModalProps> = ({
                   {cacheStats.estimatedMb.toFixed(2)} MB
                 </span>
               </div>
-              <button
-                type="button"
-                disabled={clearingCache}
-                onClick={async () => {
-                  setClearingCache(true);
-                  try {
-                    await clearMediaBlobCache();
-                    const next = await getLocalCacheStats();
-                    setCacheStats(next);
-                    onCacheCleared?.();
-                  } catch {
-                    // Cache clear failure leaves previous stats intact
-                  } finally {
-                    setClearingCache(false);
-                  }
-                }}
-                className={`px-3 py-1.5 border font-semibold rounded cursor-pointer disabled:opacity-60 inline-flex items-center gap-1.5 ${
-                  isLight
-                    ? 'bg-rose-50 hover:bg-rose-100 text-rose-700 border-rose-200'
-                    : 'bg-[#2E1D22] hover:bg-[#3F232B] text-[#F87171] border-[#F87171]/40'
-                }`}
-              >
-                {clearingCache && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                <span>
-                  {clearingCache
-                    ? language === 'en'
-                      ? 'Clearing Cache...'
-                      : 'Đang xóa bộ nhớ đệm...'
-                    : cacheStats.estimatedMb === 0
-                    ? language === 'en'
-                      ? 'Media Cache Empty (0 MB)'
-                      : 'Bộ nhớ đệm trống (0 MB)'
-                    : language === 'en'
-                    ? 'Clear Media Blob Cache'
-                    : 'Xóa bộ nhớ đệm Media'}
-                </span>
-              </button>
+              {confirmClearCache ? (
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={clearingCache}
+                    onClick={async () => {
+                      setConfirmClearCache(false);
+                      setClearingCache(true);
+                      try {
+                        await clearMediaBlobCache();
+                        const next = await getLocalCacheStats();
+                        setCacheStats(next);
+                        onCacheCleared?.();
+                      } catch {
+                        // Cache clear failure leaves previous stats intact
+                      } finally {
+                        setClearingCache(false);
+                      }
+                    }}
+                    className="px-3 py-1.5 rounded bg-rose-600 hover:bg-rose-700 text-white font-bold cursor-pointer disabled:opacity-60 inline-flex items-center gap-1.5"
+                  >
+                    {clearingCache && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                    <span>{language === 'en' ? 'Confirm Clear Cache' : 'Xác nhận xóa bộ nhớ đệm'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmClearCache(false)}
+                    className={`px-3 py-1.5 rounded border font-semibold cursor-pointer ${
+                      isLight ? 'border-[#CBD5E1] text-[#475569] hover:bg-slate-100' : 'border-[#323648] text-[#9CA3AF] hover:bg-white/5'
+                    }`}
+                  >
+                    {language === 'en' ? 'Cancel' : 'Hủy'}
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  disabled={clearingCache || cacheStats.estimatedMb === 0}
+                  onClick={() => setConfirmClearCache(true)}
+                  className={`px-3 py-1.5 border font-semibold rounded cursor-pointer disabled:opacity-60 inline-flex items-center gap-1.5 ${
+                    isLight
+                      ? 'bg-rose-50 hover:bg-rose-100 text-rose-700 border-rose-200'
+                      : 'bg-[#2E1D22] hover:bg-[#3F232B] text-[#F87171] border-[#F87171]/40'
+                  }`}
+                >
+                  {clearingCache && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                  <span>
+                    {clearingCache
+                      ? language === 'en'
+                        ? 'Clearing Cache...'
+                        : 'Đang xóa bộ nhớ đệm...'
+                      : cacheStats.estimatedMb === 0
+                      ? language === 'en'
+                        ? 'Media Cache Empty (0 MB)'
+                        : 'Bộ nhớ đệm trống (0 MB)'
+                      : language === 'en'
+                      ? 'Clear Media Blob Cache'
+                      : 'Xóa bộ nhớ đệm Media'}
+                  </span>
+                </button>
+              )}
             </div>
           )}
 
@@ -6197,7 +6247,7 @@ export const SystemSettingsModal: React.FC<SystemSettingsModalProps> = ({
                       {desktopUpdateInfo.hasUpdate ? (
                         <>
                           <div className="flex items-center justify-between gap-2">
-                            <span className="font-bold text-emerald-400">
+                            <span className={`font-bold ${isLight ? 'text-emerald-700' : 'text-emerald-400'}`}>
                               {language === 'en'
                                 ? `New version available: v${desktopUpdateInfo.latestVersion}`
                                 : `Đã có phiên bản mới: v${desktopUpdateInfo.latestVersion}`}
@@ -6278,7 +6328,11 @@ export const SystemSettingsModal: React.FC<SystemSettingsModalProps> = ({
                                     window.open(url, '_blank', 'noopener,noreferrer');
                                   }
                                 }}
-                                className="px-2.5 py-1 rounded border border-white/15 hover:bg-white/10 text-[10.5px] cursor-pointer"
+                                className={`px-2.5 py-1 rounded border text-[10.5px] cursor-pointer ${
+                                  isLight
+                                    ? 'border-[#CBD5E1] hover:bg-slate-100 text-[#0F172A]'
+                                    : 'border-white/15 hover:bg-white/10'
+                                }`}
                               >
                                 {language === 'en' ? 'View Release Notes' : 'Mở trang GitHub Release'}
                               </button>
@@ -6287,7 +6341,7 @@ export const SystemSettingsModal: React.FC<SystemSettingsModalProps> = ({
                         </>
                       ) : (
                         <div className="flex items-center gap-1.5">
-                          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                          <CheckCircle2 className={`w-3.5 h-3.5 shrink-0 ${isLight ? 'text-emerald-700' : 'text-emerald-400'}`} />
                           <span>
                             {desktopUpdateInfo.error
                               ? language === 'en'

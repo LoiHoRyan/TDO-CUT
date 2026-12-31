@@ -208,3 +208,14 @@ test('timeStretchChannelKeepPitch scales duration without altering amplitude sta
   assert.equal(slower.length, Math.round(tone.length / 0.85));
   assert.ok(measureRmsDb(slower, 1000, slower.length - 1000) > -15);
 });
+
+test('timeStretchChannelKeepPitch preserves start and tail non-zero samples cleanly', () => {
+  const sr = 24000;
+  const dc = new Float32Array(sr).fill(0.5);
+  const stretched = timeStretchChannelKeepPitch(dc, sr, 0.8);
+  assert.ok(Math.abs(stretched[0] - 0.5) < 0.05, `Sample 0 drifted: ${stretched[0]}`);
+  assert.ok(
+    Math.abs(stretched[stretched.length - 1] - 0.5) < 0.05,
+    `Tail sample drifted: ${stretched[stretched.length - 1]}`
+  );
+});

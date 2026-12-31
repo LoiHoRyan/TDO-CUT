@@ -373,6 +373,18 @@ vec3 sampleCubeLut2D(vec3 rgb, float N) {
   return mix(c0, c1, f);
 }
 
+vec3 applyCurveAndWheels(vec3 rgb) {
+  float rC = texture(uLumaCurve, vec2(rgb.r, 0.5)).r;
+  float gC = texture(uLumaCurve, vec2(rgb.g, 0.5)).g;
+  float bC = texture(uLumaCurve, vec2(rgb.b, 0.5)).b;
+  vec3 curved = vec3(rC, gC, bC);
+
+  vec3 wLift = (1.0 - curved) * (1.0 - curved);
+  vec3 wGamma = 4.0 * curved * (1.0 - curved) * 0.55;
+  vec3 wGain = curved * curved;
+  return clamp(curved + uLiftShift * wLift + uGammaShift * wGamma + uGainShift * wGain, 0.0, 1.0);
+}
+
 void main() {
   vec4 raw = texture(uSrc, vUv);
   if (raw.a <= 0.001) {
@@ -380,27 +392,17 @@ void main() {
     return;
   }
 
-  vec3 c = raw.rgb;
-
   // 1. Luma Curve 1D LUT + 3-way Color Wheels (Lift / Gamma / Gain)
-  float rC = texture(uLumaCurve, vec2(c.r, 0.5)).r;
-  float gC = texture(uLumaCurve, vec2(c.g, 0.5)).g;
-  float bC = texture(uLumaCurve, vec2(c.b, 0.5)).b;
-  vec3 curved = vec3(rC, gC, bC);
-
-  vec3 wLift = (1.0 - curved) * (1.0 - curved);
-  vec3 wGamma = 4.0 * curved * (1.0 - curved) * 0.55;
-  vec3 wGain = curved * curved;
-  c = clamp(curved + uLiftShift * wLift + uGammaShift * wGamma + uGainShift * wGain, 0.0, 1.0);
+  vec3 c = applyCurveAndWheels(raw.rgb);
 
   // 2. Clarity (Midtone local micro-contrast) + Brilliance in Linear Light
   vec3 lin = srgbToLinear(c);
   if (abs(uClarity) > 0.002) {
     vec2 stepPx = vec2(1.75) / max(uRes, vec2(2.0));
-    vec3 blurSum = srgbToLinear(texture(uSrc, clamp(vUv + vec2(stepPx.x, 0.0), 0.0, 1.0)).rgb)
-                 + srgbToLinear(texture(uSrc, clamp(vUv - vec2(stepPx.x, 0.0), 0.0, 1.0)).rgb)
-                 + srgbToLinear(texture(uSrc, clamp(vUv + vec2(0.0, stepPx.y), 0.0, 1.0)).rgb)
-                 + srgbToLinear(texture(uSrc, clamp(vUv - vec2(0.0, stepPx.y), 0.0, 1.0)).rgb);
+    vec3 blurSum = srgbToLinear(applyCurveAndWheels(texture(uSrc, clamp(vUv + vec2(stepPx.x, 0.0), 0.0, 1.0)).rgb))
+                 + srgbToLinear(applyCurveAndWheels(texture(uSrc, clamp(vUv - vec2(stepPx.x, 0.0), 0.0, 1.0)).rgb))
+                 + srgbToLinear(applyCurveAndWheels(texture(uSrc, clamp(vUv + vec2(0.0, stepPx.y), 0.0, 1.0)).rgb))
+                 + srgbToLinear(applyCurveAndWheels(texture(uSrc, clamp(vUv - vec2(0.0, stepPx.y), 0.0, 1.0)).rgb));
     vec3 localMean = blurSum * 0.25;
     float lumaLin = dot(lin, vec3(0.2126, 0.7152, 0.0722));
     float midMask = 4.0 * clamp(lumaLin, 0.0, 1.0) * (1.0 - clamp(lumaLin, 0.0, 1.0));
@@ -500,11 +502,12 @@ void main() {
 }`;
 
 let state: ColorGlState | null = null;
-let initTried = false;
 
 function initColorGl(): ColorGlState | null {
-  if (initTried) return state;
-  initTried = true;
+  if (state && !state.gl.isContextLost()) return state;
+  if (state?.gl.isContextLost()) {
+    state = null;
+  }
   if (typeof document === 'undefined') return null;
   try {
     const canvas = document.createElement('canvas');
@@ -605,7 +608,7 @@ export function renderGlColorPipelineToCanvas(
   if (!st || st.gl.isContextLost()) return null;
 
   const { gl, canvas, program } = st;
-  const maxDim = 1920;
+  const maxDim = 3840;
   const scale = Math.min(1, maxDim / Math.max(2, width, height));
   const cw = Math.max(4, Math.round(width * scale));
   const ch = Math.max(4, Math.round(height * scale));

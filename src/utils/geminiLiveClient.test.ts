@@ -10,6 +10,7 @@ import {
   buildBidiClientContentMessage,
   parseBidiServerMessage,
   runGeminiLiveTurn,
+  runGeminiLiveWithCascade,
   type LiveWebSocketLike,
 } from './geminiLiveClient';
 
@@ -227,4 +228,92 @@ test('runGeminiLiveTurn ignores premature empty VAD turnComplete & preserves inp
   assert.equal(res.ok, true);
   assert.equal(res.inputTranscription, 'Mẹ mua gì thế ạ');
   assert.match(res.outputTranscription || '', /Mẹ mua gì thế ạ/);
+});
+
+test('runGeminiLiveTurn drains queued Blob messages before close & cascade never reuses single-use token', async () => {
+  const seenUrls: string[] = [];
+  let attempt = 0;
+  let tokenIssueCount = 0;
+  const origFetch = globalThis.fetch;
+  const hadWindow = 'window' in globalThis;
+  const origWindow = (globalThis as any).window;
+  if (!hadWindow) {
+    (globalThis as any).window = { location: { origin: 'http://localhost:3000', protocol: 'http:' } };
+  }
+  globalThis.fetch = (async () => {
+    tokenIssueCount++;
+    return new Response(
+      JSON.stringify({ ok: true, token: `auth_tokens/single_use_${tokenIssueCount}` }),
+      {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      }
+    );
+  }) as typeof fetch;
+
+  const fakeFactory = (url: string): LiveWebSocketLike => {
+    seenUrls.push(url);
+    attempt++;
+    const currentAttempt = attempt;
+    const sock: LiveWebSocketLike = {
+      readyState: 1,
+      onopen: null,
+      onmessage: null,
+      onerror: null,
+      onclose: null,
+      send(raw: string) {
+        const msg = JSON.parse(raw);
+        if (msg.setup) {
+          if (currentAttempt === 1) {
+            queueMicrotask(() => {
+              sock.onclose?.({ code: 1007, reason: 'invalid argument' });
+            });
+          } else {
+            queueMicrotask(() => sock.onmessage?.({ data: JSON.stringify({ setupComplete: {} }) }));
+          }
+        } else if (msg.clientContent?.turnComplete) {
+          const blob = new Blob([
+            JSON.stringify({
+              serverContent: {
+                outputTranscription: { text: 'Blob OK' },
+                turnComplete: true,
+              },
+            }),
+          ]);
+          queueMicrotask(() => {
+            sock.onmessage?.({ data: blob });
+            sock.onclose?.({ code: 1000, reason: '' });
+          });
+        }
+      },
+      close() {
+        sock.readyState = 3;
+      },
+    };
+    queueMicrotask(() => sock.onopen?.({}));
+    return sock;
+  };
+
+  try {
+    const res = await runGeminiLiveWithCascade({
+      userPrompt: 'Ping Blob',
+      primaryModel: 'gemini-3-flash-live',
+      webSocketFactory: fakeFactory,
+    });
+    assert.equal(res.ok, true);
+    assert.equal(res.outputTranscription, 'Blob OK');
+    assert.equal(seenUrls.length >= 2, true);
+    assert.match(seenUrls[0], /single_use_1/);
+    assert.match(seenUrls[1], /single_use_2/);
+    for (let i = 1; i < seenUrls.length; i++) {
+      assert.doesNotMatch(seenUrls[i], /single_use_1(?:[^0-9]|$)/);
+    }
+  } finally {
+    globalThis.fetch = origFetch;
+    if (!hadWindow) {
+      delete (globalThis as any).window;
+    } else {
+      (globalThis as any).window = origWindow;
+    }
+  }
 });

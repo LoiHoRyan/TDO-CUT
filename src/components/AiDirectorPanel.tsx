@@ -150,7 +150,13 @@ export const AiDirectorPanel: React.FC<AiDirectorPanelProps> = ({
     provider: 'TDOCUT AI',
   });
   const effectiveUserScope = isAuthenticated ? (userScopeKey || 'signed') : 'guest';
-  const chatStorageKey = `tdocut_ai_chat_v1:${effectiveUserScope}:${projectKey || 'default'}`;
+  // Keep chat history alive across 'blank' -> saved activeProjectId transitions in the same session
+  const sessionProjectKeyRef = useRef<string>(projectKey || 'default');
+  if (projectKey && projectKey !== 'blank') {
+    sessionProjectKeyRef.current = projectKey;
+  }
+  const chatStorageKey = `tdocut_ai_chat_v1:${effectiveUserScope}:${sessionProjectKeyRef.current}`;
+  const prevStorageKeyRef = useRef<string>(chatStorageKey);
   const imageHistoryStorageKey = `tdocut_ai_image_history_v1:${effectiveUserScope}`;
   const [chatHistory, setChatHistory] = useState<ChatLogItem[]>(() => {
     if (!isAuthenticated) return [makeInitialWelcomeItem(isEn)];
@@ -184,8 +190,24 @@ export const AiDirectorPanel: React.FC<AiDirectorPanelProps> = ({
     }
   }, [chatHistory, chatStorageKey, isAuthenticated]);
 
-  // Abort inflight AI requests and reset transient UI when project or auth user changes
+  // Abort inflight AI requests and reset transient UI only when switching to a genuinely different project/user
   useEffect(() => {
+    const prevKey = prevStorageKeyRef.current;
+    prevStorageKeyRef.current = chatStorageKey;
+    const isBlankPromotion =
+      prevKey.startsWith(`tdocut_ai_chat_v1:${effectiveUserScope}:blank`) &&
+      !chatStorageKey.endsWith(':blank');
+    if (isBlankPromotion) {
+      loadedStorageKeyRef.current = chatStorageKey;
+      try {
+        if (isAuthenticated && typeof localStorage !== 'undefined') {
+          localStorage.setItem(chatStorageKey, JSON.stringify(chatHistory.slice(-30)));
+        }
+      } catch {
+        // Ignore storage errors
+      }
+      return;
+    }
     agentAbortRef.current?.abort();
     agentAbortRef.current = null;
     requestEpochRef.current += 1;
@@ -1019,7 +1041,11 @@ function saveStoredAiImages(storageKey: string, items: StoredGeneratedImage[]): 
                 <span>{isEn ? 'AI Image Generator' : 'Tạo ảnh AI đưa vào Timeline'}</span>
               </span>
               <span className={`text-[9.5px] font-mono ${isLight ? 'text-[#64748B]' : 'text-[#9CA3AF]'}`}>
-                {vault.keys[vault.activeProvider] ? vault.activeProvider.toUpperCase() : 'Free / Offline'}
+                {vault.keys.gemini
+                  ? 'GEMINI'
+                  : vault.keys.openai
+                  ? 'OPENAI'
+                  : 'Pollinations Free / Offline'}
               </span>
             </div>
 

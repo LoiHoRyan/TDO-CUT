@@ -485,7 +485,8 @@ export function timeStretchChannelKeepPitch(
   const hs = Math.floor(winLen / 2);
   const hann = new Float32Array(winLen);
   for (let i = 0; i < winLen; i++) {
-    hann[i] = 0.5 * (1 - Math.cos((2 * Math.PI * i) / winLen));
+    // Centered periodic Hann avoids zero weight at hann[0] while summing to 1.0 under 50% overlap-add
+    hann[i] = 0.5 * (1 - Math.cos((2 * Math.PI * (i + 0.5)) / winLen));
   }
 
   const norm = new Float32Array(outLen);
@@ -519,9 +520,9 @@ export function timeStretchChannelKeepPitch(
       const dstIdx = outPos + j;
       if (dstIdx >= outLen) break;
       const srcIdx = bestPos + j;
-      const val = srcIdx < samples.length ? samples[srcIdx] : 0;
+      if (srcIdx >= samples.length) break;
       const w = hann[j];
-      out[dstIdx] += val * w;
+      out[dstIdx] += samples[srcIdx] * w;
       norm[dstIdx] += w;
     }
     prevNaturalPos = bestPos + hs;

@@ -107,6 +107,7 @@ import { webAudioEngine, connectAudioDspChain } from '../utils/webAudioSynthesiz
 interface MediaElementDspEntry {
   ctx: AudioContext;
   source: MediaElementAudioSourceNode;
+  gainNode: GainNode;
   lastKey: string;
   cleanup?: () => void;
 }
@@ -116,7 +117,7 @@ let sharedPreviewAudioCtx: AudioContext | null = null;
 
 function getSharedPreviewAudioCtx(): AudioContext | null {
   if (typeof window === 'undefined') return null;
-  if (!sharedPreviewAudioCtx) {
+  if (!sharedPreviewAudioCtx || sharedPreviewAudioCtx.state === 'closed') {
     const Ctor = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
     if (!Ctor) return null;
     try {
@@ -138,7 +139,8 @@ function isSameOriginOrLocalMediaUrl(url: string): boolean {
 function syncMediaElementDspChain(
   el: HTMLMediaElement,
   clip: TimelineClip | null | undefined,
-  isPlayingNow: boolean
+  isPlayingNow: boolean,
+  targetGain: number = 1
 ): void {
   const eqLow = clip?.eqLowDb ?? 0;
   const eqMid = clip?.eqMidDb ?? 0;
@@ -147,7 +149,9 @@ function syncMediaElementDspChain(
   const enhanceVoice = Boolean(clip?.enhanceVoice);
   const vocalIsolation = clip?.vocalIsolation || 'off';
   const voiceEffect = clip?.voiceEffect || clip?.voiceChanger || 'none';
+  const needsOverdriveGain = targetGain > 1.02;
   const hasDsp =
+    needsOverdriveGain ||
     Math.abs(eqLow) >= 0.25 ||
     Math.abs(eqMid) >= 0.25 ||
     Math.abs(eqHigh) >= 0.25 ||
@@ -164,12 +168,25 @@ function syncMediaElementDspChain(
     if (!ctx) return;
     try {
       const source = ctx.createMediaElementSource(el);
-      source.connect(ctx.destination);
-      entry = { ctx, source, lastKey: 'bypass' };
+      const gainNode = ctx.createGain();
+      gainNode.gain.value = Math.max(0, Math.min(2, targetGain));
+      source.connect(gainNode);
+      gainNode.connect(ctx.destination);
+      entry = { ctx, source, gainNode, lastKey: 'bypass' };
       mediaElementDspNodes.set(el, entry);
     } catch {
       return;
     }
+  }
+
+  if (entry.ctx.state === 'closed') {
+    mediaElementDspNodes.delete(el);
+    return;
+  }
+
+  entry.gainNode.gain.value = Math.max(0, Math.min(2, targetGain));
+  if (targetGain > 1.0) {
+    el.volume = 1;
   }
 
   if (isPlayingNow && entry.ctx.state === 'suspended') {
@@ -183,7 +200,7 @@ function syncMediaElementDspChain(
     entry.cleanup?.();
     entry.source.disconnect();
     if (hasDsp) {
-      const res = connectAudioDspChain(entry.ctx, entry.source, entry.ctx.destination, {
+      const res = connectAudioDspChain(entry.ctx, entry.source, entry.gainNode, {
         eqLowDb: eqLow,
         eqMidDb: eqMid,
         eqHighDb: eqHigh,
@@ -194,14 +211,14 @@ function syncMediaElementDspChain(
       });
       entry.cleanup = res.cleanup;
     } else {
-      entry.source.connect(entry.ctx.destination);
+      entry.source.connect(entry.gainNode);
       entry.cleanup = undefined;
     }
     entry.lastKey = nextKey;
   } catch {
     try {
       entry.source.disconnect();
-      entry.source.connect(entry.ctx.destination);
+      entry.source.connect(entry.gainNode);
     } catch {
       // Ignore fallback disconnect errors
     }
@@ -210,15 +227,20 @@ function syncMediaElementDspChain(
   }
 }
 
-const flagCanvasImageCache: Record<string, HTMLImageElement> = {};
+const MAX_PREVIEW_IMAGE_CACHE = 160;
+const flagCanvasImageCache = new Map<string, HTMLImageElement>();
 function getOrCreateFlagCanvasImage(
   isoOrEmoji: string,
   onLoadCallback?: () => void
 ): HTMLImageElement | null {
   if (typeof Image === 'undefined') return null;
   const iso = (extractFlagIsoCode(isoOrEmoji) || isoOrEmoji || 'VN').toUpperCase().slice(0, 2);
-  if (flagCanvasImageCache[iso]) {
-    return flagCanvasImageCache[iso];
+  const existing = flagCanvasImageCache.get(iso);
+  if (existing) {
+    if (onLoadCallback && !existing.complete) {
+      existing.addEventListener('load', onLoadCallback, { once: true });
+    }
+    return existing;
   }
   const img = new Image();
   img.crossOrigin = 'anonymous';
@@ -229,14 +251,18 @@ function getOrCreateFlagCanvasImage(
     }
   };
   if (onLoadCallback) {
-    img.onload = onLoadCallback;
+    img.addEventListener('load', onLoadCallback, { once: true });
   }
   img.src = getFlagAssetUrl(iso);
-  flagCanvasImageCache[iso] = img;
+  if (flagCanvasImageCache.size >= MAX_PREVIEW_IMAGE_CACHE) {
+    const oldest = flagCanvasImageCache.keys().next().value;
+    if (oldest) flagCanvasImageCache.delete(oldest);
+  }
+  flagCanvasImageCache.set(iso, img);
   return img;
 }
 
-const emojiCanvasImageCache: Record<string, HTMLImageElement> = {};
+const emojiCanvasImageCache = new Map<string, HTMLImageElement>();
 function getOrCreateEmojiCanvasImage(
   emoji: string,
   onLoadCallback?: () => void
@@ -244,16 +270,24 @@ function getOrCreateEmojiCanvasImage(
   if (typeof Image === 'undefined') return null;
   const assetUrl = getEmojiAssetUrl(emoji);
   if (!assetUrl) return null;
-  if (emojiCanvasImageCache[assetUrl]) {
-    return emojiCanvasImageCache[assetUrl];
+  const existing = emojiCanvasImageCache.get(assetUrl);
+  if (existing) {
+    if (onLoadCallback && !existing.complete) {
+      existing.addEventListener('load', onLoadCallback, { once: true });
+    }
+    return existing;
   }
   const img = new Image();
   img.crossOrigin = 'anonymous';
   if (onLoadCallback) {
-    img.onload = onLoadCallback;
+    img.addEventListener('load', onLoadCallback, { once: true });
   }
   img.src = assetUrl;
-  emojiCanvasImageCache[assetUrl] = img;
+  if (emojiCanvasImageCache.size >= MAX_PREVIEW_IMAGE_CACHE) {
+    const oldest = emojiCanvasImageCache.keys().next().value;
+    if (oldest) emojiCanvasImageCache.delete(oldest);
+  }
+  emojiCanvasImageCache.set(assetUrl, img);
   return img;
 }
 
@@ -546,12 +580,30 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
     w: number;
     h: number;
   } | null>(null);
+  const overlayBoundsListRef = useRef<
+    Array<{
+      clipId: string;
+      x: number;
+      y: number;
+      w: number;
+      h: number;
+      origPosX: number;
+      origPosY: number;
+      origScale: number;
+    }>
+  >([]);
 
   const [stageSize, setStageSize] = useState<{ w: number; h: number }>({ w: 640, h: 360 });
   const [loadedUrl, setLoadedUrl] = useState<string>('');
   const [loadedNextUrl, setLoadedNextUrl] = useState<string>('');
   const [loadedPipUrl, setLoadedPipUrl] = useState<string>('');
   const [loadedAudioUrl, setLoadedAudioUrl] = useState<string>('');
+  const loadedUrlRef = useRef<string>('');
+  const loadedPipUrlRef = useRef<string>('');
+  const activeOverlayClipRef = useRef<TimelineClip | undefined>(activeOverlayClip);
+  loadedUrlRef.current = loadedUrl;
+  loadedPipUrlRef.current = loadedPipUrl;
+  activeOverlayClipRef.current = activeOverlayClip;
   const outgoingClipCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const outgoingClipIdRef = useRef<string>('');
   const outgoingClipIsRawRef = useRef<boolean>(false);
@@ -870,6 +922,10 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
       }
     };
     img.src = url;
+    const cacheKeys = Object.keys(mediaThumbImageCacheRef.current);
+    if (cacheKeys.length >= MAX_PREVIEW_IMAGE_CACHE) {
+      delete mediaThumbImageCacheRef.current[cacheKeys[0]];
+    }
     mediaThumbImageCacheRef.current[url] = img;
     if (img.complete && img.naturalWidth > 0) {
       onLoadedDims?.(img.naturalWidth, img.naturalHeight);
@@ -1290,12 +1346,25 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
 
       if (candidateClip?.mediaUrl && !isImageMediaClip(candidateClip)) {
         const useMainVid =
-          Boolean(vid && candidateClip.mediaUrl === loadedUrl && vid.readyState >= 1);
+          Boolean(vid && candidateClip.mediaUrl === loadedUrlRef.current && vid.readyState >= 1);
         const pipVid = pipVideoElRef.current;
+        const curOverlayClip = activeOverlayClipRef.current;
         const usePipVid =
           !useMainVid &&
-          Boolean(pipVid && activeOverlayClip && candidateClip.id === activeOverlayClip.id && candidateClip.mediaUrl === loadedPipUrl && pipVid.readyState >= 1);
-        const targetEl = useMainVid ? vid : usePipVid ? pipVid : null;
+          Boolean(
+            pipVid &&
+              curOverlayClip &&
+              candidateClip.id === curOverlayClip.id &&
+              candidateClip.mediaUrl === loadedPipUrlRef.current &&
+              pipVid.readyState >= 1
+          );
+        const extraEntry = !useMainVid && !usePipVid ? extraPipVideoMapRef.current.get(candidateClip.id) : undefined;
+        const useExtraPipVid = Boolean(
+          extraEntry &&
+            extraEntry.url === candidateClip.mediaUrl &&
+            extraEntry.el.readyState >= 1
+        );
+        const targetEl = useMainVid ? vid : usePipVid ? pipVid : useExtraPipVid ? extraEntry?.el || null : null;
         if (targetEl) {
           const clipElapsed = Math.min(
             Math.max(0, targetPlayhead - candidateClip.startTime),
@@ -1304,7 +1373,7 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
           const { targetMediaTime: rawOffset } = sampleSourceTimeWithSpeedCurve(candidateClip, clipElapsed);
           const safeTarget = computeSafeVideoSeekTarget(rawOffset, targetEl.duration, 0.01);
           const nowMs = performance.now();
-          if (usePipVid) {
+          if (usePipVid || useExtraPipVid) {
             if (!targetEl.seeking && Math.abs(targetEl.currentTime - safeTarget) > 0.03) {
               try {
                 targetEl.currentTime = safeTarget;
@@ -1470,12 +1539,17 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
     }
   }, [previewMode, sourcePreviewMedia?.id, sourcePreviewMedia?.triggerNonce, sourcePreviewMedia?.mediaUrl]);
 
-  // Continuous 60-FPS video / 3D VFX / Motion Graphics / Animated Karaoke text frame repaint while playing
-  const hasActiveAnimatedLayer = activeClipsAtPlayhead.some(
-    (c) =>
-      !c.disabled &&
-      (Boolean(c.vfx3dConfig) || Boolean(c.motifConfig) || (Boolean(c.subtitleText) && needsLetterRendering(c)))
-  );
+  // Continuous 60-FPS video / PIP / 3D VFX / Motion Graphics / Animated Karaoke text frame repaint while playing
+  const hasActiveAnimatedLayer =
+    Boolean(activeOverlayClip?.mediaUrl && !isImageMediaClip(activeOverlayClip)) ||
+    activeClipsAtPlayhead.some(
+      (c) =>
+        !c.disabled &&
+        (Boolean(c.vfx3dConfig) ||
+          Boolean(c.motifConfig) ||
+          (Boolean(c.subtitleText) && needsLetterRendering(c)) ||
+          (c.trackIndex >= 3 && Boolean(c.mediaUrl) && !isImageMediaClip(c)))
+    );
   useEffect(() => {
     if (previewMode === 'SOURCE') return;
     if ((!isPlaying && !exportDimensionsOverride) || (!activeVideoClip?.mediaUrl && !hasActiveAnimatedLayer)) return;
@@ -1581,7 +1655,7 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
     const isTrack0Muted = Boolean(effectiveTrackMutedMap[activeVideoClip.trackIndex] ?? videoTrackMuted);
     vid.muted = Boolean(isTrack0Muted || activeVideoClip.muted || vol <= 0.001 || isFrozen);
     vid.volume = Math.max(0, Math.min(1, vol));
-    syncMediaElementDspChain(vid, activeVideoClip, isPlaying && !vid.muted);
+    syncMediaElementDspChain(vid, activeVideoClip, isPlaying && !vid.muted, vol);
     if (isPlaying && !vid.muted) {
       const envPulse = 0.65 + 0.35 * Math.abs(Math.sin(playheadSec * 9.5));
       webAudioEngine.reportExternalAudioLevel(Math.round(Math.min(100, vol * 78 * envPulse)));
@@ -1666,22 +1740,30 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
       return;
     }
     const elapsed = Math.max(0, playheadSec - activeAudioClip.startTime);
+    const { targetMediaTime: targetTime, instantaneousRate: curvedAudioRate } =
+      sampleSourceTimeWithSpeedCurve(activeAudioClip, elapsed);
     const audioVoiceFx = activeAudioClip.voiceEffect || activeAudioClip.voiceChanger || 'none';
     const audioPitchMult = audioVoiceFx === 'chipmunk' ? 1.32 : audioVoiceFx === 'deep' ? 0.82 : 1.0;
-    const rate = (activeAudioClip.speed || 1) * audioPitchMult * monitorSpeed;
+    const rate = (curvedAudioRate || activeAudioClip.speed || 1) * audioPitchMult * monitorSpeed;
     applySafeMediaPlaybackRate(aud, rate, activeAudioClip.keepPitch !== false && audioVoiceFx === 'none');
-    const targetTime = activeAudioClip.sourceIn + elapsed * (activeAudioClip.speed || 1);
     const isPrimaryAudioTrackMuted = Boolean(
       effectiveTrackMutedMap[activeAudioClip.trackIndex] ?? audioTrackMuted
     );
     aud.muted = Boolean(isPrimaryAudioTrackMuted || activeAudioClip.muted);
-    let vol = (activeAudioClip.volume ?? 100) / 100;
+    const audInterp = interpolateClipAtPlayhead(activeAudioClip, playheadSec);
+    let vol = (audInterp.volume ?? activeAudioClip.volume ?? 100) / 100;
     if (activeAudioClip.fadeIn && activeAudioClip.fadeIn > 0 && elapsed < activeAudioClip.fadeIn) {
       vol *= elapsed / activeAudioClip.fadeIn;
     }
     const rem = activeAudioClip.duration - elapsed;
     if (activeAudioClip.fadeOut && activeAudioClip.fadeOut > 0 && rem < activeAudioClip.fadeOut) {
       vol *= Math.max(0, rem / activeAudioClip.fadeOut);
+    }
+    if (activeAudioClip.vocalIsolation === 'remove_vocal') {
+      vol *= 0.45;
+    }
+    if (activeAudioClip.loudnessNormalize || activeAudioClip.normalizeLoudness) {
+      vol = Math.min(2, vol * computeLoudnessTargetGain(true, activeAudioClip.loudnessTargetLufs));
     }
     // Smooth Audio Ducking around dialogue/Voiceover/TTS/subtitle clips
     const duckGuides = filterAutoDuckingGuideClips(
@@ -1694,21 +1776,21 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
     );
     vol *= computeAutoDuckingGainAtTime(activeAudioClip, playheadSec, duckGuides);
     aud.volume = Math.max(0, Math.min(1, vol));
-    syncMediaElementDspChain(aud, activeAudioClip, isPlaying && !aud.muted);
+    syncMediaElementDspChain(aud, activeAudioClip, isPlaying && !aud.muted, vol);
     if (isPlaying && !aud.muted && vol > 0.01) {
       const envPulse = 0.65 + 0.35 * Math.abs(Math.cos(playheadSec * 11.2));
-      webAudioEngine.reportExternalAudioLevel(Math.round(vol * 82 * envPulse));
+      webAudioEngine.reportExternalAudioLevel(Math.round(Math.min(100, vol * 82 * envPulse)));
     }
-    if (!aud.seeking && aud.readyState >= 1 && Math.abs(aud.currentTime - targetTime) > 0.13) {
+    if (!aud.seeking && aud.readyState >= 1 && !activeAudioClip.reversed && Math.abs(aud.currentTime - targetTime) > 0.13) {
       try {
         aud.currentTime = targetTime;
       } catch {
         // Ignore seek error
       }
     }
-    if (isPlaying && aud.paused) {
+    if (isPlaying && !activeAudioClip.reversed && aud.paused) {
       aud.play().catch(() => {});
-    } else if (!isPlaying && !aud.paused) {
+    } else if ((!isPlaying || activeAudioClip.reversed) && !aud.paused) {
       aud.pause();
     }
   }, [playheadSec, isPlaying, activeAudioClip, activeSubtitleClip, activeClipsAtPlayhead, audioTrackMuted, loadedAudioUrl, monitorSpeed, trackMutedMap, soloTrackIdx]);
@@ -1797,8 +1879,9 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
       }
       if (!el) return;
       const elapsed = Math.max(0, playheadSec - clip.startTime);
-      const speed = clip.speed || 1;
-      const targetTime = (clip.sourceIn || 0) + elapsed * speed;
+      const { targetMediaTime: targetTime, instantaneousRate: curvedRate } =
+        sampleSourceTimeWithSpeedCurve(clip, elapsed);
+      const speed = curvedRate || clip.speed || 1;
       const vFx = clip.voiceEffect || clip.voiceChanger || 'none';
       const voicePitchMult = vFx === 'chipmunk' ? 1.32 : vFx === 'deep' ? 0.82 : 1.0;
 
@@ -1829,8 +1912,8 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
         speed * voicePitchMult * monitorSpeed,
         clip.keepPitch !== false && vFx === 'none'
       );
-      syncMediaElementDspChain(el, clip, isPlaying && !el.muted);
-      if (!el.seeking && el.readyState >= 1 && Math.abs(el.currentTime - targetTime) > 0.13) {
+      syncMediaElementDspChain(el, clip, isPlaying && !el.muted, clipVol);
+      if (!el.seeking && el.readyState >= 1 && !clip.reversed && Math.abs(el.currentTime - targetTime) > 0.13) {
         try {
           el.currentTime = targetTime;
         } catch {
@@ -1841,9 +1924,9 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
         const envPulse = 0.6 + 0.4 * Math.abs(Math.sin(playheadSec * 8.2));
         webAudioEngine.reportExternalAudioLevel(Math.round(Math.min(100, clipVol * 72 * envPulse)));
       }
-      if (isPlaying && el.paused) {
+      if (isPlaying && !clip.reversed && el.paused) {
         el.play().catch(() => {});
-      } else if (!isPlaying && !el.paused) {
+      } else if ((!isPlaying || clip.reversed) && !el.paused) {
         el.pause();
       }
     });
@@ -2351,6 +2434,83 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
                   Math.max(prevVideoClip.startTime, prevVideoClip.startTime + prevVideoClip.duration - 0.001)
                 )
               : null;
+          const prepareTransitionClipSource = (
+            rawSrc: CanvasImageSource,
+            clipForFx: TimelineClip,
+            slotKey: 'main' | 'pip'
+          ): CanvasImageSource => {
+            const natW =
+              rawSrc instanceof HTMLVideoElement
+                ? rawSrc.videoWidth || w
+                : rawSrc instanceof HTMLImageElement
+                ? rawSrc.naturalWidth || w
+                : 'width' in rawSrc && typeof rawSrc.width === 'number'
+                ? rawSrc.width
+                : w;
+            const natH =
+              rawSrc instanceof HTMLVideoElement
+                ? rawSrc.videoHeight || h
+                : rawSrc instanceof HTMLImageElement
+                ? rawSrc.naturalHeight || h
+                : 'height' in rawSrc && typeof rawSrc.height === 'number'
+                ? rawSrc.height
+                : h;
+            let cur: CanvasImageSource = rawSrc;
+            if (clipForFx.autoCutout && !(cur instanceof HTMLCanvasElement)) {
+              const cutW = Math.min(640, Math.max(2, Math.round(natW)));
+              const cutH = Math.max(2, Math.round((cutW / Math.max(1, natW)) * natH));
+              const cut = getCutoutFrameSync(
+                clipForFx.id,
+                Math.round(drawSec * 20),
+                cur as HTMLVideoElement | HTMLImageElement | ImageBitmap,
+                cutW,
+                cutH
+              );
+              if (cut) cur = cut;
+            }
+            if (clipForFx.removeBg) {
+              const ch = applyChromaKeyToOffscreenCanvas(
+                cur,
+                natW,
+                natH,
+                clipForFx.chromaColor || 'green',
+                clipForFx.chromaTolerance ?? 32,
+                clipForFx.chromaSmoothness ?? 16,
+                clipForFx.chromaSpill ?? 85,
+                slotKey
+              );
+              if (ch) cur = ch;
+            }
+            const graded = applySelectiveColorGradingToOffscreenCanvas(
+              cur,
+              natW,
+              natH,
+              clipForFx,
+              track3AdjustClip
+            );
+            if (graded) cur = graded;
+            const retouched = applyBeautyRetouchToOffscreenCanvas(cur, natW, natH, clipForFx);
+            return retouched || cur;
+          };
+          const glFromSource =
+            outgoingSource && outgoingNeedsClipTransforms && prevVideoClip
+              ? prepareTransitionClipSource(outgoingSource, prevVideoClip, 'pip')
+              : outgoingSource;
+          const glToSource = prepareTransitionClipSource(incomingRawSource, activeVideoClip, 'main');
+          const toAnimTf = computeAnimationTransform(activeVideoClip, drawSec, clipElapsed, w, h);
+          const toFxCam = computeVisualEffectCameraTransform(
+            effectiveVisualEffect,
+            drawSec,
+            clipElapsed,
+            activeVideoClip.duration,
+            w,
+            h
+          );
+          const toStabScale = computeStabilizeCropScale(activeVideoClip.stabilizeLevel);
+          const fromStabScale =
+            outgoingNeedsClipTransforms && prevVideoClip
+              ? computeStabilizeCropScale(prevVideoClip.stabilizeLevel)
+              : 1;
           const fromFilterCss =
             outgoingNeedsClipTransforms && prevVideoClip
               ? buildClipCanvasFilterString(prevVideoClip, globalAdjustments, track3AdjustClip)
@@ -2359,12 +2519,15 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
             outgoingNeedsClipTransforms && prevVideoClip
               ? (prevGlInterp?.rotation ?? prevVideoClip.rotation ?? 0) + (prevVideoClip.cropRotateDeg || 0)
               : 0;
-          const toRot = (interpolated.rotation ?? activeVideoClip.rotation ?? 0) + (activeVideoClip.cropRotateDeg || 0);
+          const toRot =
+            (interpolated.rotation ?? activeVideoClip.rotation ?? 0) +
+            (activeVideoClip.cropRotateDeg || 0) +
+            toAnimTf.rotDeg;
           usedGlShaderTransition = renderGlTransitionTo2dCanvas(
             ctx,
             glTransShader,
-            outgoingSource,
-            incomingRawSource,
+            glFromSource,
+            glToSource,
             p,
             w,
             h,
@@ -2377,7 +2540,7 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
               toRotationDeg: toRot,
               ...(outgoingNeedsClipTransforms && prevVideoClip
                 ? {
-                    fromScale: (prevGlInterp?.scale ?? prevVideoClip.scale ?? 100) / 100,
+                    fromScale: ((prevGlInterp?.scale ?? prevVideoClip.scale ?? 100) / 100) * fromStabScale,
                     fromPosX: prevGlInterp?.posX ?? prevVideoClip.posX ?? 0,
                     fromPosY: prevGlInterp?.posY ?? prevVideoClip.posY ?? 0,
                     fromFlipH: Boolean(prevVideoClip.flipH),
@@ -2385,12 +2548,12 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
                     fromOpacity: (prevGlInterp?.opacity ?? prevVideoClip.opacity ?? 100) / 100,
                   }
                 : {}),
-              toScale: (interpolated.scale ?? activeVideoClip.scale ?? 100) / 100,
-              toPosX: interpolated.posX ?? activeVideoClip.posX ?? 0,
-              toPosY: interpolated.posY ?? activeVideoClip.posY ?? 0,
+              toScale: ((interpolated.scale ?? activeVideoClip.scale ?? 100) / 100) * toAnimTf.scaleMult * toStabScale,
+              toPosX: (interpolated.posX ?? activeVideoClip.posX ?? 0) + ((toAnimTf.offsetX + toFxCam.offsetX) / Math.max(1, w)) * 1920,
+              toPosY: (interpolated.posY ?? activeVideoClip.posY ?? 0) + ((toAnimTf.offsetY + toFxCam.offsetY) / Math.max(1, h)) * 1080,
               toFlipH: Boolean(activeVideoClip.flipH),
               toFlipV: Boolean(activeVideoClip.flipV),
-              toOpacity: (interpolated.opacity ?? activeVideoClip.opacity ?? 100) / 100,
+              toOpacity: ((interpolated.opacity ?? activeVideoClip.opacity ?? 100) / 100) * toAnimTf.alphaMult,
             }
           );
         }
@@ -2551,19 +2714,6 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
         const fxOffsetY = transOffsetY + fxCam.offsetY;
         const fxScaleMult = transScale * fxCam.scaleMult;
 
-        // Apply Mask clipping when feather === 0 (soft feathered masks > 0 are composited via offscreen matte)
-        if ((activeVideoClip.maskFeather ?? 0) <= 0) {
-          applyMaskClipToContext(
-            ctx,
-            activeVideoClip.maskType,
-            w,
-            h,
-            dpiScale,
-            Boolean(activeVideoClip.maskInvert),
-            activeVideoClip
-          );
-        }
-
         const vDrag =
           liveDragTransform && liveDragTransform.clipId === activeVideoClip.id
             ? liveDragTransform
@@ -2603,7 +2753,7 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
           (activeVideoClip.flipH ? -1 : 1) *
           ((activeVideoClip.maskType || 'none') === 'mirror' ? -1 : 1);
         flipY = activeVideoClip.flipV ? -1 : 1;
-        ctx.scale(scaleXFactor * flipX, scaleYFactor * flipY);
+        ctx.scale(scaleXFactor, scaleYFactor);
 
         // Apply Real CapCut PC Spatial Cropping (cropLeft, cropTop, cropRight, cropBottom in %)
         // relative to the actual drawn video frame bounds (drawW × drawH)
@@ -2628,6 +2778,22 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
           ctx.rect(cropX, cropY, cropW, cropH);
           ctx.clip();
         }
+
+        // Apply clip-local Mask clipping when feather === 0 so coordinates match applyFeatheredMaskToOffscreenCanvas
+        if ((activeVideoClip.maskFeather ?? 0) <= 0) {
+          applyMaskClipToContext(
+            ctx,
+            activeVideoClip.maskType,
+            drawW,
+            drawH,
+            dpiScale,
+            Boolean(activeVideoClip.maskInvert),
+            activeVideoClip,
+            -drawW / 2,
+            -drawH / 2
+          );
+        }
+        ctx.scale(flipX, flipY);
 
         const cutSourceToCheck = drawableMediaSource || fallbackThumbImg;
         let activeCutoutCanvas: HTMLCanvasElement | null = null;
@@ -2831,6 +2997,20 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
         renderTransitionOverlayAccent(ctx, activeTransType, transProgress, w, h, dpiScale);
       }
 
+      const scopeEffectToMainClip = Boolean(!overlayEffectClip && !usedGlShaderTransition && drawableMediaSource && drawW > 0 && drawH > 0);
+      if (scopeEffectToMainClip) {
+        ctx.save();
+        ctx.translate(w / 2 + posXOffset, h / 2 + posYOffset);
+        if (totalRotDeg !== 0) {
+          ctx.rotate((totalRotDeg * Math.PI) / 180);
+        }
+        ctx.scale(scaleXFactor, scaleYFactor);
+        ctx.beginPath();
+        ctx.rect(-drawW / 2, -drawH / 2, drawW, drawH);
+        ctx.restore();
+        ctx.save();
+        ctx.clip();
+      }
       renderVisualEffectOverlay(
         ctx,
         canvas,
@@ -2846,6 +3026,9 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
           params: (overlayEffectClip || activeVideoClip).visualEffectParams,
         }
       );
+      if (scopeEffectToMainClip) {
+        ctx.restore();
+      }
 
       renderColorAndVignetteOverlays(
         ctx,
@@ -2962,6 +3145,7 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
 
     // Render ALL active PIP Overlay Clips (Track 3+, sorted ascending) for Preview/Export parity
     overlayBoundsRef.current = null;
+    overlayBoundsListRef.current = [];
     const isRealPipClip = (c: TimelineClip | undefined): c is TimelineClip => {
       if (!c) return false;
       const isHidden = Boolean(
@@ -3065,13 +3249,24 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
       const ovCenterX = w / 2 + (ovPosX / 1920) * w + ovAnim.offsetX + pipMotionOffset.offsetX;
       const ovCenterY = h / 2 + (ovPosY / 1080) * h + ovAnim.offsetY + pipMotionOffset.offsetY;
 
+      const pipBoundEntry = {
+        clipId: curPipClip.id,
+        x: (ovCenterX - ovW / 2) / w,
+        y: (ovCenterY - ovH / 2) / h,
+        w: ovW / w,
+        h: ovH / h,
+        origPosX: ovPosX,
+        origPosY: ovPosY,
+        origScale: ovDrag ? ovDrag.scale : ovInterp.scale ?? curPipClip.scale ?? 48,
+      };
+      overlayBoundsListRef.current.push(pipBoundEntry);
       if (!overlayBoundsRef.current || curPipClip.id === selectedClipId) {
         overlayBoundsRef.current = {
-          clipId: curPipClip.id,
-          x: (ovCenterX - ovW / 2) / w,
-          y: (ovCenterY - ovH / 2) / h,
-          w: ovW / w,
-          h: ovH / h,
+          clipId: pipBoundEntry.clipId,
+          x: pipBoundEntry.x,
+          y: pipBoundEntry.y,
+          w: pipBoundEntry.w,
+          h: pipBoundEntry.h,
         };
       }
 
@@ -3271,8 +3466,16 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
         renderMotifToCanvas2D(ctx, w, h, mc, drawSec);
       }
       if (mc.vfx3dConfig) {
+        const vfxInterp = interpolateClipAtPlayhead(mc, drawSec);
         const vfxDragOverride =
-          liveDragTransform && liveDragTransform.clipId === mc.id ? liveDragTransform : null;
+          liveDragTransform && liveDragTransform.clipId === mc.id
+            ? liveDragTransform
+            : {
+                posX: vfxInterp.posX ?? mc.posX,
+                posY: vfxInterp.posY ?? mc.posY,
+                scale: vfxInterp.scale ?? mc.scale,
+                rotation: vfxInterp.rotation ?? mc.rotation,
+              };
         const vfxLayout = computeVfx3dCanvasLayout(w, h, mc, mc.vfx3dConfig, vfxDragOverride);
         canvasItemsBoundsRef.current.push({
           clipId: mc.id,
@@ -3280,9 +3483,9 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
           y: vfxLayout.yNorm,
           w: vfxLayout.wNorm,
           h: vfxLayout.hNorm,
-          origPosX: mc.posX || 0,
-          origPosY: mc.posY || 0,
-          origScale: mc.scale ?? 100,
+          origPosX: vfxInterp.posX ?? mc.posX ?? 0,
+          origPosY: vfxInterp.posY ?? mc.posY ?? 0,
+          origScale: vfxInterp.scale ?? mc.scale ?? 100,
         });
         renderVfx3dClipToCanvas2D(
           ctx,
@@ -4331,11 +4534,44 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
         }
       }
 
-      if (!matchedItem) {
-        if (selectedClipId) {
-          onSelectClipFromCanvas?.('');
-          setShowCanvasBoundingBox(false);
+      if (!matchedItem && canvas) {
+        const rect = canvas.getBoundingClientRect();
+        const nx = (t0.clientX - rect.left) / Math.max(1, rect.width);
+        const ny = (t0.clientY - rect.top) / Math.max(1, rect.height);
+        for (let i = overlayBoundsListRef.current.length - 1; i >= 0; i--) {
+          const ovBox = overlayBoundsListRef.current[i];
+          if (
+            nx >= ovBox.x - 0.02 &&
+            nx <= ovBox.x + ovBox.w + 0.02 &&
+            ny >= ovBox.y - 0.02 &&
+            ny <= ovBox.y + ovBox.h + 0.02
+          ) {
+            const pipClip = activeClipsAtPlayhead.find((c) => c.id === ovBox.clipId);
+            onCanvasDragStart?.();
+            onSelectClipFromCanvas?.(ovBox.clipId);
+            setShowCanvasBoundingBox(true);
+            canvasTouchStateRef.current = {
+              isPinch: false,
+              initialPinchDist: 0,
+              initialScale: ovBox.origScale,
+              initialPosX: ovBox.origPosX,
+              initialPosY: ovBox.origPosY,
+              initialCenterX: t0.clientX,
+              initialCenterY: t0.clientY,
+              targetClipId: ovBox.clipId,
+              targetClipRotation: pipClip?.rotation ?? 0,
+              startX: t0.clientX,
+              startY: t0.clientY,
+              startTime: Date.now(),
+              hasMoved: false,
+            };
+            matchedItem = true;
+            break;
+          }
         }
+      }
+
+      if (!matchedItem) {
         canvasTouchStateRef.current = {
           isPinch: false,
           initialPinchDist: 0,
@@ -4351,6 +4587,10 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
           startTime: Date.now(),
           hasMoved: false,
         };
+        if (!target && selectedClipId) {
+          onSelectClipFromCanvas?.('');
+          setShowCanvasBoundingBox(false);
+        }
       }
     }
   };
@@ -4578,40 +4818,38 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
         }
       }
 
-      // 2. Check if user clicked on a visible PIP Overlay clip on canvas
-      const ovBox = overlayBoundsRef.current;
-      if (
-        ovBox &&
-        activeOverlayClip &&
-        nx >= ovBox.x - 0.02 &&
-        nx <= ovBox.x + ovBox.w + 0.02 &&
-        ny >= ovBox.y - 0.02 &&
-        ny <= ovBox.y + ovBox.h + 0.02
-      ) {
-        onCanvasDragStart?.();
-        onSelectClipFromCanvas?.(activeOverlayClip.id);
-        setShowCanvasBoundingBox(true);
-        const origPosX = activeOverlayClip.posX ?? 380;
-        const origPosY = activeOverlayClip.posY ?? -220;
-        const origScale = activeOverlayClip.scale ?? 48;
-        setLiveDragTransform({
-          clipId: activeOverlayClip.id,
-          posX: origPosX,
-          posY: origPosY,
-          scale: origScale,
-          rotation: activeOverlayClip.rotation,
-        });
-        setDraggingCanvasObj({
-          clipId: activeOverlayClip.id,
-          mode: 'move',
-          startX: e.clientX,
-          startY: e.clientY,
-          origPosX,
-          origPosY,
-          origScale,
-          origRotation: activeOverlayClip.rotation,
-        });
-        return;
+      // 2. Check if user clicked on any visible PIP Overlay clip on canvas (top-most first)
+      for (let i = overlayBoundsListRef.current.length - 1; i >= 0; i--) {
+        const ovBox = overlayBoundsListRef.current[i];
+        if (
+          nx >= ovBox.x - 0.02 &&
+          nx <= ovBox.x + ovBox.w + 0.02 &&
+          ny >= ovBox.y - 0.02 &&
+          ny <= ovBox.y + ovBox.h + 0.02
+        ) {
+          const matchedPip = activeClipsAtPlayhead.find((c) => c.id === ovBox.clipId) || activeOverlayClip;
+          onCanvasDragStart?.();
+          onSelectClipFromCanvas?.(ovBox.clipId);
+          setShowCanvasBoundingBox(true);
+          setLiveDragTransform({
+            clipId: ovBox.clipId,
+            posX: ovBox.origPosX,
+            posY: ovBox.origPosY,
+            scale: ovBox.origScale,
+            rotation: matchedPip?.rotation,
+          });
+          setDraggingCanvasObj({
+            clipId: ovBox.clipId,
+            mode: 'move',
+            startX: e.clientX,
+            startY: e.clientY,
+            origPosX: ovBox.origPosX,
+            origPosY: ovBox.origPosY,
+            origScale: ovBox.origScale,
+            origRotation: matchedPip?.rotation,
+          });
+          return;
+        }
       }
     }
 
@@ -5507,7 +5745,10 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
               }}
               playsInline={true}
               preload="auto"
-              muted={Boolean(videoTrackMuted || activeVideoClip?.muted)}
+              muted={Boolean(
+                (effectiveTrackMutedMap[activeVideoClip?.trackIndex ?? 0] ?? videoTrackMuted) ||
+                  activeVideoClip?.muted
+              )}
               onLoadedMetadata={(e) => {
                 const vid = e.currentTarget;
                 applySafeMediaPlaybackRate(

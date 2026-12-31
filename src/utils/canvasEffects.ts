@@ -12,7 +12,14 @@ import {
   VISUAL_EFFECT_CATALOG,
 } from './visualCatalog';
 import { canRenderGlEffect, renderGlEffect } from './glVisualEffects';
-import { computeBrillianceDelta, parseHexColorNormalized, renderGlColorPipelineToCanvas } from './glColorPipeline';
+import {
+  canRenderGlColorPipeline,
+  computeBrillianceDelta,
+  hasGlColorPipelineWork,
+  parseHexColorNormalized,
+  renderGlColorPipelineToCanvas,
+} from './glColorPipeline';
+import type { Cube3dLut } from './lutPresets';
 import { applyChromaKeyRgba, normalizeChromaKeyColorHex } from './chromaKeyMath';
 import {
   buildMaskPathPoints,
@@ -605,7 +612,8 @@ export function renderColorAndVignetteOverlays(
   globalAdjustments: GlobalAdjustmentLayer | null | undefined,
   track3AdjustClip: TimelineClip | null | undefined,
   w: number,
-  h: number
+  h: number,
+  skipGpuRelight: boolean = canRenderGlColorPipeline() && hasGlColorPipelineWork(clip, track3AdjustClip)
 ): void {
   const tint = (clip.tint || 0) + (track3AdjustClip?.tint || 0);
   if (Math.abs(tint) >= 2) {
@@ -619,7 +627,7 @@ export function renderColorAndVignetteOverlays(
     ctx.restore();
   }
 
-  if (clip.relightEnabled && clip.relightMode && clip.relightMode !== 'none') {
+  if (!skipGpuRelight && clip.relightEnabled && clip.relightMode && clip.relightMode !== 'none') {
     ctx.save();
     const amt = Math.max(0.15, Math.min(0.85, (clip.relightIntensity ?? 60) / 100));
     const angleRad = ((clip.relightAngleDeg ?? -45) * Math.PI) / 180;
@@ -1768,8 +1776,10 @@ function circularHueDistDeg(h1: number, h2: number): number {
 
 export function hasClipPixelColorGrading(
   clip: TimelineClip,
-  track3AdjustClip?: TimelineClip | null
+  track3AdjustClip?: TimelineClip | null,
+  customCubeLut?: Cube3dLut | null
 ): boolean {
+  if (customCubeLut) return true;
   if (Math.abs((clip.brilliance || 0) + (track3AdjustClip?.brilliance || 0)) > 0.5) return true;
   if (Math.abs((clip.clarity || 0) + (track3AdjustClip?.clarity || 0)) > 0.5) return true;
   const checkClip = (c: TimelineClip | null | undefined): boolean => {
@@ -2001,11 +2011,21 @@ export function applySelectiveColorGradingToOffscreenCanvas(
   width: number,
   height: number,
   clip: TimelineClip,
-  track3AdjustClip?: TimelineClip | null
+  track3AdjustClip?: TimelineClip | null,
+  customCubeLut?: Cube3dLut | null,
+  lutIntensity: number = 1
 ): HTMLCanvasElement | null {
-  if (!hasClipPixelColorGrading(clip, track3AdjustClip)) return null;
+  if (!hasClipPixelColorGrading(clip, track3AdjustClip, customCubeLut)) return null;
   if (typeof document === 'undefined' || width < 4 || height < 4) return null;
-  const gpuCanvas = renderGlColorPipelineToCanvas(source, width, height, clip, track3AdjustClip);
+  const gpuCanvas = renderGlColorPipelineToCanvas(
+    source,
+    width,
+    height,
+    clip,
+    track3AdjustClip,
+    customCubeLut,
+    lutIntensity
+  );
   if (gpuCanvas) return gpuCanvas;
   const maxDim = 960;
   const scale = Math.min(1, maxDim / Math.max(width, height));

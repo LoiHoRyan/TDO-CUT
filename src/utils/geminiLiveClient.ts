@@ -4,6 +4,8 @@
  * with optional backend Ephemeral Token minting or BYOK WebSocket keys.
  */
 
+import { fetchCloudApi } from '../lib/apiBase';
+
 export const GEMINI_LIVE_MODELS: string[] = [
   'gemini-4-live',
   'gemini-3.8-live',
@@ -261,7 +263,7 @@ export async function discoverLiveBidiModels(apiKey: string): Promise<string[]> 
 export async function fetchLiveEphemeralToken(apiKey?: string): Promise<string | null> {
   if (typeof window === 'undefined') return null;
   try {
-    const resp = await fetch('/api/ai-proxy', {
+    const resp = await fetchCloudApi('/api/ai-proxy', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -584,7 +586,12 @@ export async function runGeminiLiveTurn(opts: {
       });
     };
 
-    ws.onclose = (ev) => {
+    ws.onclose = async (ev) => {
+      try {
+        await messageQueue;
+      } catch {
+        // Ignore queued decode error after close
+      }
       const accumulated = collectBestText();
       if (accumulated) {
         finish({ ok: true, text: accumulated, model: opts.model });
@@ -616,13 +623,24 @@ export async function runGeminiLiveWithCascade(opts: {
     return { ok: false, text: '', model: opts.primaryModel || GEMINI_LIVE_MODELS[0], error: 'CANCELLED_BY_USER' };
   }
   const cleanKey = String(opts.apiKey || '').trim();
-  const ephemeralToken = await fetchLiveEphemeralToken(cleanKey || undefined);
+  let ephemeralToken = await fetchLiveEphemeralToken(cleanKey || undefined);
   if (opts.signal?.aborted) {
     return { ok: false, text: '', model: opts.primaryModel || GEMINI_LIVE_MODELS[0], error: 'CANCELLED_BY_USER' };
   }
   if (!cleanKey && !ephemeralToken) {
     return { ok: false, text: '', model: opts.primaryModel || GEMINI_LIVE_MODELS[0], error: 'Chưa có Gemini API Key hoặc Ephemeral Token.' };
   }
+
+  const acquireAttemptToken = async (isFirstAttempt: boolean): Promise<string | undefined> => {
+    if (isFirstAttempt && ephemeralToken) {
+      const first = ephemeralToken;
+      ephemeralToken = null;
+      return first;
+    }
+    if (cleanKey) return undefined;
+    const fresh = await fetchLiveEphemeralToken(undefined);
+    return fresh || undefined;
+  };
 
   const discovered = cleanKey ? await discoverLiveBidiModels(cleanKey) : [];
   const rawPrimary = String(opts.primaryModel || '').trim().replace(/^models\//i, '');
@@ -635,15 +653,19 @@ export async function runGeminiLiveWithCascade(opts: {
   );
 
   let lastError = 'Không thể kết nối Gemini Live WebSocket.';
+  let socketAttemptIndex = 0;
   for (const candidate of candidates) {
     if (opts.signal?.aborted) {
       return { ok: false, text: '', model: candidate, error: 'CANCELLED_BY_USER' };
     }
     const prefersAudio = requiresAudioLiveModality(candidate);
     const primaryModality: Array<'TEXT' | 'AUDIO'> = prefersAudio ? ['AUDIO'] : ['TEXT'];
+    const attemptToken = await acquireAttemptToken(socketAttemptIndex === 0);
+    socketAttemptIndex += 1;
+    if (!cleanKey && !attemptToken) continue;
     const attempt = await runGeminiLiveTurn({
       apiKey: cleanKey,
-      accessToken: ephemeralToken || undefined,
+      accessToken: attemptToken,
       model: candidate,
       systemInstruction: opts.systemInstruction,
       userPrompt: opts.userPrompt,
@@ -666,9 +688,11 @@ export async function runGeminiLiveWithCascade(opts: {
     let latestErr = attempt.error;
     if (!isHardOrTimeout) {
       const altModality: Array<'TEXT' | 'AUDIO'> = prefersAudio ? ['TEXT'] : ['AUDIO'];
-      const altAttempt = await runGeminiLiveTurn({
-        apiKey: cleanKey,
-        accessToken: ephemeralToken || undefined,
+      const altToken = await acquireAttemptToken(false);
+      if (cleanKey || altToken) {
+        const altAttempt = await runGeminiLiveTurn({
+          apiKey: cleanKey,
+          accessToken: altToken,
         model: candidate,
         systemInstruction: opts.systemInstruction,
         userPrompt: opts.userPrompt,
@@ -682,6 +706,7 @@ export async function runGeminiLiveWithCascade(opts: {
         return altAttempt;
       }
       if (altAttempt.error) latestErr = altAttempt.error;
+      }
     }
     if (latestErr) lastError = `${candidate}: ${latestErr}`;
   }

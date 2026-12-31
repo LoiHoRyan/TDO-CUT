@@ -283,10 +283,13 @@ export const AdminTeamPermissionsPanel: React.FC<AdminTeamPermissionsPanelProps>
     if (!editingRole) return;
     setEditBusy(true);
     setPanelError(null);
+    const scopedPerms = access.isPrimaryAdmin
+      ? editingPerms
+      : editingPerms.filter((p) => access.permissions.includes(p));
     try {
       const res = await adminUpdateCoAdminPermissions({
         targetUserId: editingRole.userId,
-        permissions: editingPerms,
+        permissions: scopedPerms,
       });
       if (!res.ok) {
         setPanelError(res.error || (isEn ? 'Could not update permissions.' : 'Không thể cập nhật quyền Co-Admin.'));
@@ -302,9 +305,12 @@ export const AdminTeamPermissionsPanel: React.FC<AdminTeamPermissionsPanelProps>
     }
   };
 
+  const [confirmRevokeId, setConfirmRevokeId] = useState<string | null>(null);
+
   const handleRevokeRole = async (roleItem: AdminRoleItem) => {
     if (roleItem.role === 'primary') return;
     setRevokeBusyId(roleItem.userId);
+    setConfirmRevokeId(null);
     setPanelError(null);
     try {
       const res = await adminRevokeCoAdmin(roleItem.userId);
@@ -574,7 +580,11 @@ export const AdminTeamPermissionsPanel: React.FC<AdminTeamPermissionsPanelProps>
                           type="button"
                           onClick={() => {
                             setEditingRole(roleItem);
-                            setEditingPerms([...roleItem.permissions]);
+                            setEditingPerms(
+                              access.isPrimaryAdmin
+                                ? [...roleItem.permissions]
+                                : roleItem.permissions.filter((p) => access.permissions.includes(p))
+                            );
                           }}
                           className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border cursor-pointer transition-colors ${
                             isLight
@@ -584,21 +594,44 @@ export const AdminTeamPermissionsPanel: React.FC<AdminTeamPermissionsPanelProps>
                         >
                           {isEn ? 'Edit Perms' : 'Sửa quyền'}
                         </button>
-                        <button
-                          type="button"
-                          disabled={revokeBusyId === roleItem.userId}
-                          onClick={() => handleRevokeRole(roleItem)}
-                          className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/30 cursor-pointer disabled:opacity-50 ${
-                            isLight ? 'text-rose-700' : 'text-rose-400'
-                          }`}
-                        >
-                          {revokeBusyId === roleItem.userId ? (
-                            <Loader2 className="w-3 h-3 animate-spin" />
-                          ) : (
+                        {confirmRevokeId === roleItem.userId ? (
+                          <div className="inline-flex items-center gap-1">
+                            <button
+                              type="button"
+                              disabled={revokeBusyId === roleItem.userId}
+                              onClick={() => handleRevokeRole(roleItem)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold bg-rose-600 hover:bg-rose-700 text-white cursor-pointer disabled:opacity-50"
+                            >
+                              {revokeBusyId === roleItem.userId ? (
+                                <Loader2 className="w-3 h-3 animate-spin" />
+                              ) : (
+                                <Trash2 className="w-3 h-3" />
+                              )}
+                              {isEn ? 'Confirm Revoke' : 'Xác nhận gỡ'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmRevokeId(null)}
+                              className={`px-2 py-1 rounded-lg text-[11px] font-semibold border cursor-pointer ${
+                                isLight ? 'border-[#CBD5E1] text-[#475569]' : 'border-[#2D3244] text-[#9CA3AF]'
+                              }`}
+                            >
+                              {isEn ? 'Cancel' : 'Hủy'}
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={revokeBusyId === roleItem.userId}
+                            onClick={() => setConfirmRevokeId(roleItem.userId)}
+                            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/30 cursor-pointer disabled:opacity-50 ${
+                              isLight ? 'text-rose-700' : 'text-rose-400'
+                            }`}
+                          >
                             <Trash2 className="w-3 h-3" />
-                          )}
-                          {isEn ? 'Revoke' : 'Gỡ quyền'}
-                        </button>
+                            {isEn ? 'Revoke' : 'Gỡ quyền'}
+                          </button>
+                        )}
                       </div>
                     )}
                   </div>

@@ -945,7 +945,6 @@ interface GlState {
 }
 
 let state: GlState | null = null;
-let isUnavailable = false;
 
 function createState(): GlState | null {
   const canvas = document.createElement('canvas');
@@ -953,7 +952,6 @@ function createState(): GlState | null {
     alpha: false, antialias: false, depth: false, preserveDrawingBuffer: true, powerPreference: 'high-performance',
   });
   if (!gl) {
-    isUnavailable = true;
     return null;
   }
   const vertexShader = gl.createShader(gl.VERTEX_SHADER);
@@ -1019,8 +1017,8 @@ function createState(): GlState | null {
 
 function getState(): GlState | null {
   if (state && !state.gl.isContextLost()) return state;
-  if (isUnavailable || typeof document === 'undefined') return null;
-  // A lost context (driver reset, sleep) is replaced; only a failed WebGL2 context creation is final
+  if (typeof document === 'undefined') return null;
+  // A lost or transiently busy WebGL2 context is replaced on demand rather than locking out GL effects
   state = createState();
   return state;
 }

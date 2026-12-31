@@ -1199,7 +1199,7 @@ export function executeTimelineToolCall(
 
   if (call.tool === 'trim_clip') {
     const targetClip = resolveTargetClip(clips, args.clipId, args.clipIndex, args.trackIndex);
-    if (!targetClip) return { clips, tacks, log: 'trim_clip skipped (no clip)' };
+    if (!targetClip) return { clips, tacks, ok: false, log: 'trim_clip skipped (no clip)' };
     const clipId = targetClip.id;
     const next = clips.map((c) => {
       if (c.id !== clipId) return c;
@@ -1243,7 +1243,11 @@ export function executeTimelineToolCall(
         if (c.trackIndex === args.trackIndex) ids.add(c.id);
       }
     }
-    const deletedTracks = new Set(clips.filter((c) => ids.has(c.id)).map((c) => c.trackIndex));
+    const matchedClips = clips.filter((c) => ids.has(c.id));
+    if (matchedClips.length === 0) {
+      return { clips, tacks, ok: false, log: 'delete_clips skipped (no matching clip)' };
+    }
+    const deletedTracks = new Set(matchedClips.map((c) => c.trackIndex));
     const filtered = clips.filter((c) => !ids.has(c.id));
     let packed = filtered;
     if (args.closeGaps !== false) {
@@ -1253,7 +1257,7 @@ export function executeTimelineToolCall(
         packed = packTrackClipsContiguously(filtered, 0);
       }
     }
-    return { clips: packed, tacks, log: `delete_clips (${ids.size} mục)` };
+    return { clips: packed, tacks, log: `delete_clips (${matchedClips.length} mục)` };
   }
 
   if (call.tool === 'delete_time_range') {
@@ -1261,7 +1265,7 @@ export function executeTimelineToolCall(
     const endSec = Math.max(0, Number(args.endSec ?? args.toSec ?? 0));
     const targetTrack = typeof args.trackIndex === 'number' ? args.trackIndex : 0;
     if (!Number.isFinite(startSec) || !Number.isFinite(endSec) || endSec <= startSec + 0.05) {
-      return { clips, tacks, log: `delete_time_range skipped (invalid range ${startSec}..${endSec})` };
+      return { clips, tacks, ok: false, log: `delete_time_range skipped (invalid range ${startSec}..${endSec})` };
     }
     let working = clips.map((c) => ({ ...c }));
     const cutStartIds = working
@@ -1295,7 +1299,7 @@ export function executeTimelineToolCall(
 
   if (call.tool === 'move_clip') {
     const target = resolveTargetClip(clips, args.clipId, args.clipIndex, args.trackIndex);
-    if (!target) return { clips, tacks, log: 'move_clip skipped (no clip)' };
+    if (!target) return { clips, tacks, ok: false, log: 'move_clip skipped (no clip)' };
     const nextStart = Math.max(0, finiteNum(args.startTime, target.startTime));
     const nextTrack =
       typeof args.trackIndex === 'number' && Number.isFinite(args.trackIndex)
@@ -1316,7 +1320,7 @@ export function executeTimelineToolCall(
 
   if (call.tool === 'duplicate_clip') {
     const src = resolveTargetClip(clips, args.clipId, args.clipIndex, args.trackIndex);
-    if (!src) return { clips, tacks, log: 'duplicate_clip skipped (no clip)' };
+    if (!src) return { clips, tacks, ok: false, log: 'duplicate_clip skipped (no clip)' };
     const count = Math.floor(finiteClamp(args.count, 1, 1, 5));
     const nextTrack =
       typeof args.trackIndex === 'number' && Number.isFinite(args.trackIndex)
@@ -1390,7 +1394,7 @@ export function executeTimelineToolCall(
     const textClips = clips.filter(
       (c) => !c.stickerEmoji && (c.subtitleText !== undefined || c.trackIndex === 2)
     );
-    if (textClips.length === 0) return { clips, tacks, log: 'update_text skipped (no text clips)' };
+    if (textClips.length === 0) return { clips, tacks, ok: false, log: 'update_text skipped (no text clips)' };
     const scope = String(args.targetScope || '').toLowerCase();
     const matchText = typeof args.matchText === 'string' ? args.matchText.trim().toLowerCase() : '';
     const targetIds = new Set<string>();
@@ -1410,7 +1414,7 @@ export function executeTimelineToolCall(
     } else {
       targetIds.add(textClips[0].id);
     }
-    if (targetIds.size === 0) return { clips, tacks, log: 'update_text skipped (no matching text)' };
+    if (targetIds.size === 0) return { clips, tacks, ok: false, log: 'update_text skipped (no matching text)' };
     const next = clips.map((c) => {
       if (!targetIds.has(c.id)) return c;
       const nextText = typeof args.text === 'string' && args.text.trim() ? args.text.trim() : c.subtitleText;
@@ -1468,7 +1472,7 @@ export function executeTimelineToolCall(
 
   if (call.tool === 'add_keyframe') {
     const targetIds = resolveTargetClipIds(clips, args);
-    if (targetIds.size === 0) return { clips, tacks, log: 'add_keyframe skipped (no clip)' };
+    if (targetIds.size === 0) return { clips, tacks, ok: false, log: 'add_keyframe skipped (no clip)' };
     const relTimeSec = Math.max(0, finiteNum(args.relTimeSec, 0));
     const property = String(args.property || 'scale') as any;
     const value = finiteNum(args.value, 100);
@@ -1480,7 +1484,7 @@ export function executeTimelineToolCall(
 
   if (call.tool === 'set_speed') {
     const targetIds = resolveTargetClipIds(clips, args);
-    if (targetIds.size === 0) return { clips, tacks, log: 'set_speed skipped (no clip)' };
+    if (targetIds.size === 0) return { clips, tacks, ok: false, log: 'set_speed skipped (no clip)' };
     const nextSpeed = finiteClamp(args.speed, 1.0, 0.25, 4.0);
     let touchesMain = false;
     const next = clips.map((c) => {
@@ -1506,7 +1510,7 @@ export function executeTimelineToolCall(
 
   if (call.tool === 'set_transform') {
     const targetIds = resolveTargetClipIds(clips, args);
-    if (targetIds.size === 0) return { clips, tacks, log: 'set_transform skipped (no clip)' };
+    if (targetIds.size === 0) return { clips, tacks, ok: false, log: 'set_transform skipped (no clip)' };
     const next = clips.map((c) => {
       if (!targetIds.has(c.id)) return c;
       const hasScale = typeof args.scale === 'number' && Number.isFinite(args.scale);
@@ -1529,7 +1533,7 @@ export function executeTimelineToolCall(
 
   if (call.tool === 'set_crop') {
     const targetIds = resolveTargetClipIds(clips, args);
-    if (targetIds.size === 0) return { clips, tacks, log: 'set_crop skipped (no clip)' };
+    if (targetIds.size === 0) return { clips, tacks, ok: false, log: 'set_crop skipped (no clip)' };
     const clampCrop = (v: unknown) => finiteClamp(v, 0, 0, 45);
     const next = clips.map((c) => {
       if (!targetIds.has(c.id)) return c;
@@ -1550,7 +1554,7 @@ export function executeTimelineToolCall(
 
   if (call.tool === 'set_playback') {
     const targetIds = resolveTargetClipIds(clips, args);
-    if (targetIds.size === 0) return { clips, tacks, log: 'set_playback skipped (no clip)' };
+    if (targetIds.size === 0) return { clips, tacks, ok: false, log: 'set_playback skipped (no clip)' };
     const next = clips.map((c) => {
       if (!targetIds.has(c.id)) return c;
       return {
@@ -1567,7 +1571,7 @@ export function executeTimelineToolCall(
 
   if (call.tool === 'set_adjustments') {
     const targetIds = resolveTargetClipIds(clips, args);
-    if (targetIds.size === 0) return { clips, tacks, log: 'set_adjustments skipped (no clip)' };
+    if (targetIds.size === 0) return { clips, tacks, ok: false, log: 'set_adjustments skipped (no clip)' };
     const clampAdj = (v: unknown, min = -100, max = 100) => finiteClamp(v, 0, min, max);
     const next = clips.map((c) => {
       if (!targetIds.has(c.id)) return c;
@@ -1587,7 +1591,7 @@ export function executeTimelineToolCall(
 
   if (call.tool === 'set_background_removal') {
     const targetIds = resolveTargetClipIds(clips, args);
-    if (targetIds.size === 0) return { clips, tacks, log: 'set_background_removal skipped (no clip)' };
+    if (targetIds.size === 0) return { clips, tacks, ok: false, log: 'set_background_removal skipped (no clip)' };
     const enabled = args.enabled !== false;
     const isGreenScreen = args.mode === 'green_screen';
     const next = clips.map((c) =>
@@ -1724,7 +1728,7 @@ export function executeTimelineToolCall(
 
   if (call.tool === 'set_audio') {
     const targetIds = resolveTargetClipIds(clips, args, true);
-    if (targetIds.size === 0) return { clips, tacks, log: 'set_audio skipped (no clip)' };
+    if (targetIds.size === 0) return { clips, tacks, ok: false, log: 'set_audio skipped (no clip)' };
     const next = clips.map((c) => {
       if (!targetIds.has(c.id)) return c;
       return {
@@ -1764,7 +1768,7 @@ export function executeTimelineToolCall(
     };
   }
 
-  return { clips, tacks, log: `Unknown tool: ${String(call.tool)}` };
+  return { clips, tacks, ok: false, log: `Unknown tool: ${String(call.tool)}` };
 }
 
 export function executeAgentToolPlan(
@@ -2245,10 +2249,10 @@ export function planTimelineEditsOffline(
     }
   } else if (
     (lower.includes('xóa chữ') || lower.includes('xóa phụ đề')) &&
-    clips.some((c) => Boolean(c.subtitleText) || c.trackIndex === 2)
+    clips.some((c) => !c.stickerEmoji && (Boolean(c.subtitleText) || c.trackIndex === 2))
   ) {
     const txtIds = clips
-      .filter((c) => Boolean(c.subtitleText) || c.trackIndex === 2)
+      .filter((c) => !c.stickerEmoji && (Boolean(c.subtitleText) || c.trackIndex === 2))
       .map((c) => c.id);
     if (txtIds.length > 0) {
       toolCalls.push({ tool: 'delete_clips', args: { clipIds: txtIds, closeGaps: false } });
@@ -2522,9 +2526,21 @@ export function planTimelineEditsOffline(
             },
           });
         } else {
+          const vfx =
+            lower.includes('glitch') || lower.includes('nhiễu')
+              ? 'glitch'
+              : lower.includes('mờ') || lower.includes('blur')
+              ? 'blur'
+              : lower.includes('sáng') || lower.includes('glow') || lower.includes('bloom')
+              ? 'glow'
+              : lower.includes('rung') || lower.includes('shake')
+              ? 'shake'
+              : lower.includes('retro') || lower.includes('vhs')
+              ? 'retro'
+              : 'glitch';
           toolCalls.push({
             tool: 'add_effect',
-            args: { ...targetClipArgs, transitionType: 'cross_dissolve' },
+            args: { ...targetClipArgs, visualEffect: vfx },
           });
         }
       } else if (wantsVideoColor) {
@@ -3465,7 +3481,7 @@ export async function testAiProviderConnection(
           provider,
           apiKey: cleanKey,
           model: requestedModel,
-          baseUrl,
+          ...(provider === 'custom' ? { baseUrl } : {}),
           systemPrompt: 'Reply OK only.',
           userPrompt: 'Ping',
         }),
@@ -3696,7 +3712,16 @@ Exact tool schemas:
       if (needsMultiCutRescue || needsFollowUpCutRescue) {
         const localPlan = planTimelineEditsOffline(prompt, clips, playheadSec);
         if (localPlan.toolCalls.length > 0) {
-          finalCalls = localPlan.toolCalls;
+          const preservedNonCutCalls = finalCalls.filter(
+            (tc) => tc.tool !== 'split_clip' && tc.tool !== 'split_equal_parts'
+          );
+          const rescuedCutCalls = localPlan.toolCalls.filter(
+            (tc) => tc.tool === 'split_clip' || tc.tool === 'split_equal_parts'
+          );
+          finalCalls =
+            rescuedCutCalls.length > 0
+              ? [...rescuedCutCalls, ...preservedNonCutCalls]
+              : localPlan.toolCalls;
           finalReply = parsed.replyText || localPlan.replyText;
         }
       }
@@ -4134,7 +4159,7 @@ Exact tool schemas:
             provider,
             apiKey,
             model,
-            baseUrl: provider === 'custom' ? vault.customBaseUrl : providerMeta.defaultBaseUrl,
+            ...(provider === 'custom' ? { baseUrl: vault.customBaseUrl } : {}),
             systemPrompt: systemInstruction,
             userPrompt: prompt,
           }),

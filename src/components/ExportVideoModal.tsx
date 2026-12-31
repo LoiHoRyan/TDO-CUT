@@ -563,9 +563,20 @@ async function selectSupportedVideoEncoderConfig(
 
   const extraCodecPrefixes: string[] =
     preferredCodec === 'hevc'
-      ? ['hvc1.1.6.L120.90', 'hev1.1.6.L120.90', 'hvc1.1.6.L93.90']
+      ? [
+          ...(maxDim >= 3840 || fps > 30
+            ? ['hvc1.1.6.L153.90', 'hvc1.1.6.L150.90', 'hev1.1.6.L150.90']
+            : []),
+          'hvc1.1.6.L120.90',
+          'hev1.1.6.L120.90',
+          'hvc1.1.6.L93.90',
+        ]
       : preferredCodec === 'av1'
-      ? ['av01.0.08M.08', 'av01.0.04M.08']
+      ? [
+          ...(maxDim >= 3840 || fps > 30 ? ['av01.0.12M.08', 'av01.0.09M.08'] : []),
+          'av01.0.08M.08',
+          'av01.0.04M.08',
+        ]
       : [];
   const fullCodecCandidates = [...extraCodecPrefixes, ...candidateCodecs];
 
@@ -690,10 +701,17 @@ async function mixProjectAudioOffline(
     try {
       const spd = Math.max(0.25, Math.min(4.0, clip.speed || 1.0));
       const hasSpeedRamp = Boolean(
-        !clip.reversed &&
-          ((clip.speedCurve && clip.speedCurve !== 'none') ||
-            (clip.speedCurvePreset && clip.speedCurvePreset !== 'none') ||
-            (clip.speedRampPoints && clip.speedRampPoints.length >= 2))
+        (clip.speedCurve && clip.speedCurve !== 'none') ||
+          (clip.speedCurvePreset && clip.speedCurvePreset !== 'none') ||
+          (clip.speedRampPoints && clip.speedRampPoints.length >= 2)
+      );
+      const hasVolumeKeyframes = Boolean(
+        clip.keyframes &&
+          clip.keyframes.some(
+            (kf) =>
+              typeof kf.volume === 'number' &&
+              Math.abs(kf.volume - (clip.volume ?? 100)) > 0.01
+          )
       );
       let vol = Math.max(0, Math.min(2, (clip.volume ?? 100) / 100));
       if (clip.vocalIsolation === 'remove_vocal') {
@@ -702,7 +720,10 @@ async function mixProjectAudioOffline(
       const sourceIn = Math.max(0, clip.sourceIn || 0);
       const clipStart = Math.max(0, clip.startTime);
       const speedCurveSpan = hasSpeedRamp
-        ? Math.max(0.02, sampleSourceTimeWithSpeedCurve(clip, clip.duration).targetMediaTime - sourceIn)
+        ? Math.max(
+            0.02,
+            Math.abs(sampleSourceTimeWithSpeedCurve(clip, clip.duration).targetMediaTime - sourceIn)
+          )
         : clip.duration * spd;
       const sourcePlayDur = Math.min(
         Math.max(0, buf.duration - sourceIn),
@@ -801,14 +822,21 @@ async function mixProjectAudioOffline(
       );
       const needsEnvelopeSampling =
         actualPlayDur > 0 &&
-        ((clip.audioDucking && speechActiveClips.length > 0) || hasInCrossfade || hasOutCrossfade);
+        (hasVolumeKeyframes ||
+          (clip.audioDucking && speechActiveClips.length > 0) ||
+          hasInCrossfade ||
+          hasOutCrossfade);
 
       if (needsEnvelopeSampling) {
-        const stepSec = hasInCrossfade || hasOutCrossfade ? 0.04 : 0.1;
+        const stepSec = hasInCrossfade || hasOutCrossfade || hasVolumeKeyframes ? 0.04 : 0.1;
         const sampleCount = Math.max(2, Math.ceil(actualPlayDur / stepSec));
         for (let sIdx = 0; sIdx <= sampleCount; sIdx++) {
           const relT = Math.min(actualPlayDur, sIdx * stepSec);
           const absT = clipStart + relT;
+          const interpVolRatio = hasVolumeKeyframes
+            ? Math.max(0, Math.min(2, (interpolateClipAtPlayhead(clip, absT).volume ?? clip.volume ?? 100) / 100)) *
+              (clip.vocalIsolation === 'remove_vocal' ? 0.45 : 1)
+            : vol;
           const fadeAndCrossfadeMult = computeClipAudioFadeAndCrossfadeGain(
             { ...clip, duration: actualPlayDur },
             nextSameTrackClip,
@@ -818,7 +846,7 @@ async function mixProjectAudioOffline(
             clip.audioDucking && speechActiveClips.length > 0
               ? computeAutoDuckingGainAtTime(clip, absT, speechActiveClips)
               : 1;
-          const gVal = Math.max(0, vol * fadeAndCrossfadeMult * duckGain);
+          const gVal = Math.max(0, interpVolRatio * fadeAndCrossfadeMult * duckGain);
           if (sIdx === 0) {
             gainNode.gain.setValueAtTime(gVal, absT);
           } else {
@@ -1799,9 +1827,12 @@ async function renderOverlayClipToSpriteData(
 
   if (itemClip.textShadow !== false) {
     ctx.shadowColor = itemClip.textShadowColor || 'rgba(0, 0, 0, 0.85)';
-    ctx.shadowBlur = Math.max(2, itemClip.textShadowBlur !== undefined ? itemClip.textShadowBlur * dpiScale : effectiveFontSize * 0.22);
-    ctx.shadowOffsetX = Math.max(1, effectiveFontSize * 0.05);
-    ctx.shadowOffsetY = Math.max(2, effectiveFontSize * 0.08);
+    ctx.shadowBlur = Math.max(
+      2,
+      itemClip.textShadowBlur !== undefined ? itemClip.textShadowBlur * dpiScale : 7 * dpiScale
+    );
+    ctx.shadowOffsetX = 0;
+    ctx.shadowOffsetY = Math.max(1.5, 2 * dpiScale);
   }
 
   if (itemClip.textItalic && needsCanvasFauxItalic(itemClip.fontFamily)) {
@@ -2294,14 +2325,21 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
       return;
     }
     const checkPreFlight = async () => {
-      const testCodecStr = codec === 'hevc' ? 'hvc1.1.6.L120.90' : 'av01.0.08M.08';
+      const testCodecStr =
+        codec === 'hevc'
+          ? Math.max(exportSpec.width, exportSpec.height) >= 3840 || exportSpec.fps > 30
+            ? 'hvc1.1.6.L153.90'
+            : 'hvc1.1.6.L120.90'
+          : Math.max(exportSpec.width, exportSpec.height) >= 3840 || exportSpec.fps > 30
+          ? 'av01.0.12M.08'
+          : 'av01.0.08M.08';
       try {
         const res = await VideoEncoder.isConfigSupported({
           codec: testCodecStr,
-          width: 1920,
-          height: 1080,
-          bitrate: 8_000_000,
-          framerate: 30,
+          width: Math.max(2, Math.round(exportSpec.width / 2) * 2),
+          height: Math.max(2, Math.round(exportSpec.height / 2) * 2),
+          bitrate: Math.max(4_000_000, exportSpec.videoBitsPerSecond || 12_000_000),
+          framerate: Math.max(24, exportSpec.fps || 30),
         });
         if (!cancelled) {
           setCodecSupportNote(
@@ -2467,7 +2505,20 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
     onLockExportDimensions?.(null);
   };
 
+  const exportRunIdRef = useRef<number>(0);
+
   const handleCancelExport = () => {
+    if (
+      isRendering &&
+      typeof window !== 'undefined' &&
+      !window.confirm(
+        isEn
+          ? 'Cancel the ongoing video export?'
+          : 'Bạn có chắc chắn muốn hủy quá trình xuất video đang chạy?'
+      )
+    ) {
+      return;
+    }
     cleanupActiveExportResources();
     setIsRendering(false);
     setProgress(0);
@@ -2481,7 +2532,20 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
 
   const handleModalClose = () => {
     if (isRendering) {
-      handleCancelExport();
+      if (
+        typeof window !== 'undefined' &&
+        !window.confirm(
+          isEn
+            ? 'Closing will cancel the ongoing export. Continue?'
+            : 'Đóng cửa sổ sẽ hủy quá trình xuất video đang chạy. Bạn muốn tiếp tục?'
+        )
+      ) {
+        return;
+      }
+      cleanupActiveExportResources();
+      setIsRendering(false);
+      setProgress(0);
+      setRenderStats(null);
     } else {
       cleanupActiveExportResources();
     }
@@ -3064,6 +3128,11 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
       // If pickStatus === 'unavailable', proceed seamlessly with ArrayBufferTarget fallback.
     }
 
+    const myRunId = ++exportRunIdRef.current;
+    setIsRendering(true);
+    setProgress(2);
+    setRenderStats(null);
+    setExportedFiles([]);
     exportStartedAtRef.current = Date.now();
     if (exportCaptionChecked) {
       handleExportSrtDirect();
@@ -3139,6 +3208,7 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
     if (!exportVideoChecked) {
       if (audioExportFailedMsg) {
         setCancelNotice(audioExportFailedMsg);
+        if (exportRunIdRef.current === myRunId) setIsRendering(false);
         return;
       }
       if (!exportedAudioFileName && !exportCaptionChecked) {
@@ -3147,6 +3217,7 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
             ? 'Nothing was exported. Select Video, Audio, or Captions.'
             : 'Chưa có tệp nào được xuất. Hãy bật Video, Âm thanh hoặc Phụ đề.'
         );
+        if (exportRunIdRef.current === myRunId) setIsRendering(false);
         return;
       }
       setProgress(100);
@@ -3160,13 +3231,11 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
       setCancelNotice(
         exportedAudioFallbackNote ? `${baseMsg} ${exportedAudioFallbackNote}` : baseMsg
       );
+      if (exportRunIdRef.current === myRunId) setIsRendering(false);
       return;
     }
 
-    setIsRendering(true);
     setProgress(4);
-    setRenderStats(null);
-    setExportedFiles([]);
 
     const totalVariants = Math.max(1, Math.min(50, batchVariantCount));
     const generatedList: Array<{ name: string; url: string; localPath?: string; qualitySummary?: string }> = [];
@@ -3824,6 +3893,13 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
       if (exportAudioCtx && exportAudioCtx.state !== 'closed') {
         exportAudioCtx.close().catch(() => {});
       }
+      if (exportAudioDest) {
+        try {
+          exportAudioDest.stream.getTracks().forEach((t) => t.stop());
+        } catch {
+          // Ignore
+        }
+      }
       if (exportCanvas.parentNode) {
         exportCanvas.parentNode.removeChild(exportCanvas);
       }
@@ -3833,7 +3909,7 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
       setProgress(10);
 
       const v1PreloadIdSet = new Set(activeV1Clips.map((c) => c.id));
-      const activePipClips = clips
+      let activePipClips = clips
         .filter(
           (c) =>
             !c.disabled &&
@@ -3937,7 +4013,18 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
               vClip.muted || trackMuted[vClip.trackIndex]
                 ? 0
                 : Math.max(0, Math.min(2, (vClip.volume ?? 100) / 100));
-            srcNode.connect(gainNode);
+            connectAudioDspChain(exportAudioCtx, srcNode, gainNode, {
+              noiseReduction: vClip.noiseReduction,
+              enhanceVoice: vClip.enhanceVoice,
+              loudnessNormalize: vClip.loudnessNormalize || vClip.normalizeLoudness,
+              loudnessTargetLufs: vClip.loudnessTargetLufs,
+              eqLowDb: vClip.eqLowDb,
+              eqMidDb: vClip.eqMidDb,
+              eqHighDb: vClip.eqHighDb,
+              vocalIsolation: vClip.vocalIsolation,
+              voiceEffect: vClip.voiceEffect,
+              voiceChanger: vClip.voiceChanger,
+            });
             gainNode.connect(exportAudioDest);
           } catch {
             gainNode = null;
@@ -3947,7 +4034,7 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
       }
 
       const v1IdSet = new Set(activeV1Clips.map((c) => c.id));
-      const activeAudioClips = clips.filter(
+      let activeAudioClips = clips.filter(
         (c) =>
           !c.disabled &&
           !trackMuted[c.trackIndex] &&
@@ -3992,7 +4079,18 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
             const srcNode = exportAudioCtx.createMediaElementSource(aud);
             gainNode = exportAudioCtx.createGain();
             gainNode.gain.value = aClip.muted ? 0 : Math.max(0, Math.min(2, (aClip.volume ?? 100) / 100));
-            srcNode.connect(gainNode);
+            connectAudioDspChain(exportAudioCtx, srcNode, gainNode, {
+              noiseReduction: aClip.noiseReduction,
+              enhanceVoice: aClip.enhanceVoice,
+              loudnessNormalize: aClip.loudnessNormalize || aClip.normalizeLoudness,
+              loudnessTargetLufs: aClip.loudnessTargetLufs,
+              eqLowDb: aClip.eqLowDb,
+              eqMidDb: aClip.eqMidDb,
+              eqHighDb: aClip.eqHighDb,
+              vocalIsolation: aClip.vocalIsolation,
+              voiceEffect: aClip.voiceEffect,
+              voiceChanger: aClip.voiceChanger,
+            });
             gainNode.connect(exportAudioDest);
           } catch {
             gainNode = null;
@@ -4246,6 +4344,56 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
                   Math.max(prevClip.startTime, prevClip.startTime + prevClip.duration - 0.001)
                 )
               : null;
+            const prepareExportGlSource = (
+              rawSrc: CanvasImageSource,
+              clipForFx: TimelineClip,
+              clipEntry: typeof entry,
+              slotKey: 'main' | 'pip'
+            ): CanvasImageSource => {
+              const d = getDrawableDimensions(rawSrc, 0);
+              let cur: CanvasImageSource =
+                clipForFx.autoCutout && clipEntry?.activeCutoutCanvas
+                  ? clipEntry.activeCutoutCanvas
+                  : rawSrc;
+              if (clipForFx.removeBg) {
+                const ck = applyChromaKeyToOffscreenCanvas(
+                  cur,
+                  d.w,
+                  d.h,
+                  clipForFx.chromaColor || 'green',
+                  clipForFx.chromaTolerance ?? 32,
+                  clipForFx.chromaSmoothness ?? 16,
+                  clipForFx.chromaSpill ?? 85,
+                  slotKey
+                );
+                if (ck) cur = ck;
+              }
+              const graded = applySelectiveColorGradingToOffscreenCanvas(
+                cur,
+                d.w,
+                d.h,
+                clipForFx,
+                track3AdjustClip
+              );
+              if (graded) cur = graded;
+              const retouched = applyBeautyRetouchToOffscreenCanvas(cur, d.w, d.h, clipForFx);
+              return retouched || cur;
+            };
+            const glPrevDrawable = prevDrawable && prevClip
+              ? prepareExportGlSource(prevDrawable, prevClip, prevEntry, 'pip')
+              : prevDrawable;
+            const glCurDrawable = prepareExportGlSource(drawable, activeClip, entry, 'main');
+            const toAnimTf = computeAnimationTransform(activeClip, timelineSec, clipElapsed, w, h);
+            const toFxCam = computeVisualEffectCameraTransform(
+              effectiveVisualEffect,
+              timelineSec,
+              clipElapsed,
+              activeClip.duration,
+              w,
+              h
+            );
+            const toStabScale = computeStabilizeCropScale(activeClip.stabilizeLevel);
+            const fromStabScale = prevClip ? computeStabilizeCropScale(prevClip.stabilizeLevel) : 1;
             const combinedExpFilter = buildClipCanvasFilterString(
               activeClip,
               globalAdjustments,
@@ -4260,12 +4408,15 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
               ? (prevGlInterp?.rotation ?? prevClip.rotation ?? 0) + (prevClip.cropRotateDeg || 0) + pExtraRot
               : 0;
             const toRot =
-              (glTransInterp.rotation ?? activeClip.rotation ?? 0) + (activeClip.cropRotateDeg || 0) + extraRot;
+              (glTransInterp.rotation ?? activeClip.rotation ?? 0) +
+              (activeClip.cropRotateDeg || 0) +
+              extraRot +
+              toAnimTf.rotDeg;
             usedGlExportTrans = renderGlTransitionTo2dCanvas(
               expCtx,
               glExpShader,
-              prevDrawable,
-              drawable,
+              glPrevDrawable,
+              glCurDrawable,
               transProgress,
               w,
               h,
@@ -4278,7 +4429,7 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
                 toRotationDeg: toRot,
                 ...(prevClip
                   ? {
-                      fromScale: (prevGlInterp?.scale ?? prevClip.scale ?? 100) / 100,
+                      fromScale: ((prevGlInterp?.scale ?? prevClip.scale ?? 100) / 100) * fromStabScale,
                       fromPosX: prevGlInterp?.posX ?? prevClip.posX ?? 0,
                       fromPosY: prevGlInterp?.posY ?? prevClip.posY ?? 0,
                       fromFlipH: Boolean(prevClip.flipH),
@@ -4286,12 +4437,12 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
                       fromOpacity: (prevGlInterp?.opacity ?? prevClip.opacity ?? 100) / 100,
                     }
                   : {}),
-                toScale: (glTransInterp.scale ?? activeClip.scale ?? 100) / 100,
-                toPosX: glTransInterp.posX ?? activeClip.posX ?? 0,
-                toPosY: glTransInterp.posY ?? activeClip.posY ?? 0,
+                toScale: ((glTransInterp.scale ?? activeClip.scale ?? 100) / 100) * toAnimTf.scaleMult * toStabScale,
+                toPosX: (glTransInterp.posX ?? activeClip.posX ?? 0) + ((toAnimTf.offsetX + toFxCam.offsetX) / Math.max(1, w)) * 1920,
+                toPosY: (glTransInterp.posY ?? activeClip.posY ?? 0) + ((toAnimTf.offsetY + toFxCam.offsetY) / Math.max(1, h)) * 1080,
                 toFlipH: Boolean(activeClip.flipH),
                 toFlipV: Boolean(activeClip.flipV),
-                toOpacity: (glTransInterp.opacity ?? activeClip.opacity ?? 100) / 100,
+                toOpacity: ((glTransInterp.opacity ?? activeClip.opacity ?? 100) / 100) * toAnimTf.alphaMult,
               }
             );
           }
@@ -4447,18 +4598,6 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
               rawBlend === 'normal' ? 'source-over' : rawBlend
             ) as GlobalCompositeOperation;
 
-            if ((activeClip.maskFeather ?? 0) <= 0) {
-              applyMaskClipToContext(
-                expCtx,
-                activeClip.maskType,
-                w,
-                h,
-                dpiScale,
-                Boolean(activeClip.maskInvert),
-                activeClip
-              );
-            }
-
             const posXOffset = (((interp.posX ?? activeClip.posX) || 0) / 1920) * w + transOffsetX;
             const posYOffset = (((interp.posY ?? activeClip.posY) || 0) / 1080) * h + transOffsetY;
             expCtx.translate(w / 2 + posXOffset, h / 2 + posYOffset);
@@ -4473,15 +4612,15 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
 
             const baseScale = interp.scale ?? activeClip.scale ?? 100;
             const motionScale = transScale * computeStabilizeCropScale(activeClip.stabilizeLevel);
+            const flipScaleX =
+              (activeClip.flipH ? -1 : 1) * ((activeClip.maskType || 'none') === 'mirror' ? -1 : 1);
+            const flipScaleY = activeClip.flipV ? -1 : 1;
             const scaleXFactor =
               ((activeClip.uniformScale === false ? activeClip.scaleX ?? baseScale : baseScale) / 100) *
-              motionScale *
-              (activeClip.flipH ? -1 : 1) *
-              ((activeClip.maskType || 'none') === 'mirror' ? -1 : 1);
+              motionScale;
             const scaleYFactor =
               ((activeClip.uniformScale === false ? activeClip.scaleY ?? baseScale : baseScale) / 100) *
-              motionScale *
-              (activeClip.flipV ? -1 : 1);
+              motionScale;
             expCtx.scale(scaleXFactor * animTf.scaleXMult, scaleYFactor * animTf.scaleYMult);
 
             // Apply spatial crop in displayed orientation before tkhd matrix rotation so 90/270deg phone footage crops on exact visible edges
@@ -4502,6 +4641,22 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
             if (extraRot !== 0) {
               expCtx.rotate((extraRot * Math.PI) / 180);
             }
+
+            // Apply clip-local Mask clipping when feather === 0 to match feathered mask coordinates
+            if ((activeClip.maskFeather ?? 0) <= 0) {
+              applyMaskClipToContext(
+                expCtx,
+                activeClip.maskType,
+                drawRawW,
+                drawRawH,
+                dpiScale,
+                Boolean(activeClip.maskInvert),
+                activeClip,
+                -drawRawW / 2,
+                -drawRawH / 2
+              );
+            }
+            expCtx.scale(flipScaleX, flipScaleY);
 
             const rawSrc = (activeClip.autoCutout && entry?.activeCutoutCanvas) ? entry.activeCutoutCanvas : drawable;
             const chromaKeyed = activeClip.removeBg
@@ -4613,6 +4768,19 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
             if (isTransActive && !usedGlExportTrans) {
               renderTransitionOverlayAccent(expCtx, tType, transProgress, w, h, dpiScale);
             }
+            const scopeExpFxToClip = Boolean(!overlayEffectClip && drawRawW > 0 && drawRawH > 0);
+            if (scopeExpFxToClip) {
+              expCtx.save();
+              expCtx.translate(w / 2 + posXOffset, h / 2 + posYOffset);
+              if (userRotDeg !== 0) expCtx.rotate((userRotDeg * Math.PI) / 180);
+              expCtx.scale(scaleXFactor * animTf.scaleXMult, scaleYFactor * animTf.scaleYMult);
+              if (extraRot !== 0) expCtx.rotate((extraRot * Math.PI) / 180);
+              expCtx.beginPath();
+              expCtx.rect(-drawRawW / 2, -drawRawH / 2, drawRawW, drawRawH);
+              expCtx.restore();
+              expCtx.save();
+              expCtx.clip();
+            }
             renderVisualEffectOverlay(
               expCtx,
               exportCanvas,
@@ -4628,6 +4796,9 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
                 params: (overlayEffectClip || activeClip).visualEffectParams,
               }
             );
+            if (scopeExpFxToClip) {
+              expCtx.restore();
+            }
             renderColorAndVignetteOverlays(
               expCtx,
               activeClip,
@@ -4694,13 +4865,19 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
             continue;
           }
           const pEntry = preloadedVideos.get(curPip.id);
-          const pSrc: CanvasImageSource | null =
+          const rawPipSrc: CanvasImageSource | null =
             pEntry?.activeCutoutCanvas ||
             pEntry?.activeFrame ||
             pEntry?.activeBitmap ||
             (pEntry?.el && pEntry.el.readyState >= 2 && pEntry.el.videoWidth > 0 ? pEntry.el : null) ||
             (pEntry?.img && pEntry.img.naturalWidth > 0 ? pEntry.img : null);
-          if (!pSrc) continue;
+          if (!rawPipSrc) continue;
+          const pSrc =
+            !pEntry?.activeCutoutCanvas &&
+            pEntry?.activeFrame &&
+            pEntry?.mp4Decoder?.rotationDeg
+              ? orientRawVideoFrameToUpright('pip', rawPipSrc, pEntry.mp4Decoder.rotationDeg).source
+              : rawPipSrc;
 
           expCtx.save();
           const pDims = getDrawableDimensions(pSrc, 0);
@@ -4870,7 +5047,13 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
             renderMotifToCanvas2D(expCtx, w, h, mc, timelineSec);
           }
           if (mc.vfx3dConfig) {
-            renderVfx3dClipToCanvas2D(expCtx, w, h, mc, timelineSec, undefined, 'export');
+            const vfxInterp = interpolateClipAtPlayhead(mc, timelineSec);
+            renderVfx3dClipToCanvas2D(expCtx, w, h, mc, timelineSec, undefined, 'export', {
+              posX: vfxInterp.posX ?? mc.posX,
+              posY: vfxInterp.posY ?? mc.posY,
+              scale: vfxInterp.scale ?? mc.scale,
+              rotation: vfxInterp.rotation ?? mc.rotation,
+            });
           }
         }
 
@@ -4900,13 +5083,11 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
               continue;
             }
             const dy = (((ovInterp.posY ?? ov.clip.posY) || 0) - (ov.clip.posY || 0)) * (h / 1080);
-            if (Math.abs(dy) < 1) {
-              subLaneBoxes.push({
-                id: ov.clip.id,
-                desiredCenterY: ov.y + dy + ov.frameHeight / 2,
-                halfH: ov.frameHeight / 2,
-              });
-            }
+            subLaneBoxes.push({
+              id: ov.clip.id,
+              desiredCenterY: ov.y + dy + ov.frameHeight / 2,
+              halfH: ov.frameHeight / 2,
+            });
           }
           const solvedExpCenterY = resolveVerticalSubtitleLanes(subLaneBoxes, h, {
             minGap: Math.max(12, Math.round(h * 0.024)),
@@ -5391,6 +5572,35 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
             Math.random
           );
           activeVariantV1ForDraw = collectSequentialExportVideoClips(activeVariantClipsForDraw);
+          activePipClips = activeVariantClipsForDraw
+            .filter(
+              (c) =>
+                !c.disabled &&
+                !v1PreloadIdSet.has(c.id) &&
+                !trackHidden[c.trackIndex] &&
+                c.trackIndex >= 3 &&
+                Boolean(c.mediaUrl) &&
+                !c.subtitleText &&
+                !c.stickerEmoji &&
+                !c.name.startsWith('Adjustment:') &&
+                !isAudioTimelineClip(c) &&
+                !/\.(mp3|wav|m4a|aac|ogg|opus)$/i.test(c.filePath || c.name || '')
+            )
+            .sort((a, b) => a.trackIndex - b.trackIndex);
+          activeAudioClips = activeVariantClipsForDraw.filter(
+            (c) =>
+              !c.disabled &&
+              !trackMuted[c.trackIndex] &&
+              Boolean(c.mediaUrl) &&
+              !v1IdSet.has(c.id) &&
+              (c.trackIndex === 1 ||
+                isAudioTimelineClip(c) ||
+                (c.trackIndex >= 3 &&
+                  !c.subtitleText &&
+                  !c.stickerEmoji &&
+                  !isImageMediaClip(c) &&
+                  !c.name.startsWith('Adjustment:')))
+          );
           onShuffleBeforeVariantExport?.();
         }
 
@@ -5874,7 +6084,7 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
             const writtenBytes = Number(finJson?.fileSize || 0);
             const finalDiskPath =
               typeof finJson?.targetPath === 'string' ? finJson.targetPath : desktopTargetPath || outName;
-            if (writtenBytes > 0 && writtenBytes < 1024) {
+            if (writtenBytes < 1024) {
               rewindPreloadedVideos();
               continue;
             }
@@ -5901,7 +6111,7 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
             await diskWritableStream.close();
             const writtenFile = await saveFileHandleRef.current?.getFile?.().catch(() => null);
             const writtenBytes = Number(writtenFile?.size || 0);
-            if (writtenBytes > 0 && writtenBytes < 1024) {
+            if (writtenBytes < 1024) {
               rewindPreloadedVideos();
               continue;
             }
@@ -5931,7 +6141,9 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
             webCodecsVariantDone = true;
             rewindPreloadedVideos();
           } else {
-            const mp4Blob = new Blob([arrayTarget!.buffer], { type: 'video/mp4' });
+            const mp4Blob = new Blob([arrayTarget!.buffer], {
+              type: format === 'mov' ? 'video/quicktime' : 'video/mp4',
+            });
             if (mp4Blob.size < 1024) {
               rewindPreloadedVideos();
               continue;
@@ -6263,16 +6475,21 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
                 );
                 const { instantaneousRate: spd } = sampleSourceTimeWithSpeedCurve(vClip, clipOffset);
                 if (gainNode && exportAudioCtx) {
-                  const baseGain = vClip.muted
+                  const vInterp = interpolateClipAtPlayhead(vClip, elapsedSec);
+                  const baseGain = vClip.muted || trackMuted[vClip.trackIndex]
                     ? 0
-                    : Math.max(0, Math.min(2, (vClip.volume ?? 100) / 100));
+                    : Math.max(0, Math.min(2, (vInterp.volume ?? vClip.volume ?? 100) / 100));
                   const seamMult = computeClipAudioFadeAndCrossfadeGain(
                     vClip,
                     nextVClip,
                     clipOffset
                   );
+                  const duckMult =
+                    vClip.audioDucking
+                      ? computeAutoDuckingGainAtTime(vClip, elapsedSec, filterAutoDuckingGuideClips(activeVariantClipsForDraw, trackMuted))
+                      : 1;
                   gainNode.gain.setValueAtTime(
-                    baseGain * seamMult,
+                    baseGain * seamMult * duckMult,
                     exportAudioCtx.currentTime
                   );
                 }
@@ -6381,10 +6598,18 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
                   }
                 }
                 if (gainNode && exportAudioCtx) {
+                  const aInterp = interpolateClipAtPlayhead(aClip, elapsedSec);
                   let targetGain =
                     aClip.muted || trackMuted[aClip.trackIndex]
                       ? 0
-                      : Math.max(0, Math.min(2, (aClip.volume ?? 100) / 100));
+                      : Math.max(0, Math.min(2, (aInterp.volume ?? aClip.volume ?? 100) / 100));
+                  if (aClip.audioDucking) {
+                    targetGain *= computeAutoDuckingGainAtTime(
+                      aClip,
+                      elapsedSec,
+                      filterAutoDuckingGuideClips(activeVariantClipsForDraw, trackMuted)
+                    );
+                  }
                   if (aClip.fadeIn && aClip.fadeIn > 0 && clipOffset < aClip.fadeIn) {
                     targetGain *= clipOffset / aClip.fadeIn;
                   }
@@ -6465,13 +6690,6 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
           } catch {
             // Ignore
           }
-          if (exportAudioDest) {
-            try {
-              exportAudioDest.stream.getTracks().forEach((t) => t.stop());
-            } catch {
-              // Ignore
-            }
-          }
 
           preloadedVideos.forEach((entry) => {
             try {
@@ -6506,6 +6724,10 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
           activeObjectUrlsRef.current.add(url);
           const suffix = totalVariants > 1 ? `_Var${String(vIdx).padStart(2, '0')}` : '';
           const isActualWebm = (recorder.mimeType || mimeType).toLowerCase().includes('webm');
+          if (isActualWebm && saveFileHandleRef.current) {
+            // Prevent writing WebM bytes into a user-selected .mp4/.mov FileSystemFileHandle
+            saveFileHandleRef.current = null;
+          }
           const ext = isActualWebm ? 'webm' : (format === 'gif' ? 'webm' : format);
           const outName = `${safeFileBaseTitle}${suffix}_${resolution}_${exportSpec.fps}fps.${ext}`;
           const actualMb = Math.max(0.05, videoBlob.size / (1024 * 1024)).toFixed(2);
@@ -6553,21 +6775,23 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
         setProgress(0);
       }
     } finally {
-      disposeVfx3dInstancesForSurface('export');
-      cleanupPreloadedMedia();
-      try {
-        exportCanvas.width = 1;
-        exportCanvas.height = 1;
-      } catch {
-        // Ignore
+      if (exportRunIdRef.current === myRunId) {
+        disposeVfx3dInstancesForSurface('export');
+        cleanupPreloadedMedia();
+        try {
+          exportCanvas.width = 1;
+          exportCanvas.height = 1;
+        } catch {
+          // Ignore
+        }
+        stopAudioKeepAlive();
+        stopAudioKeepAliveRef.current = null;
+        activeRecorderRef.current = null;
+        activeVideoEncoderRef.current = null;
+        activeAudioEncoderRef.current = null;
+        onLockExportDimensions?.(null);
+        setIsRendering(false);
       }
-      stopAudioKeepAlive();
-      stopAudioKeepAliveRef.current = null;
-      activeRecorderRef.current = null;
-      activeVideoEncoderRef.current = null;
-      activeAudioEncoderRef.current = null;
-      onLockExportDimensions?.(null);
-      setIsRendering(false);
     }
   };
 
@@ -7068,28 +7292,52 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
                 <div className="flex items-center justify-between gap-2 text-xs font-bold text-[#00CAE0]">
                   <div className="flex items-center gap-2">
                     <CheckCircle2 className="w-4 h-4 shrink-0" />
-                    <span>{isEn ? 'Video exported successfully!' : 'Đã xuất video thành công!'}</span>
+                    <span>
+                      {exportedFiles.length > 1
+                        ? isEn
+                          ? `Exported ${exportedFiles.length} videos successfully!`
+                          : `Đã xuất ${exportedFiles.length} video thành công!`
+                        : isEn
+                        ? 'Video exported successfully!'
+                        : 'Đã xuất video thành công!'}
+                    </span>
                   </div>
                 </div>
-                {exportedFiles[0].qualitySummary && (
-                  <div className="text-[10px] font-mono text-[#A1A1AA]">
-                    {exportedFiles[0].qualitySummary}
+                {exportedFiles.map((f, fIdx) => (
+                  <div key={`${f.name}-${fIdx}`} className="space-y-2 pt-1 border-t border-white/10 first:border-t-0 first:pt-0">
+                    {f.qualitySummary && (
+                      <div className="text-[10px] font-mono text-[#A1A1AA]">
+                        {f.name} · {f.qualitySummary}
+                      </div>
+                    )}
+                    {f.url && fIdx === 0 && (
+                      <video
+                        src={toSafePlaybackUrl(f.url) || undefined}
+                        controls
+                        playsInline
+                        className="w-full max-h-48 rounded-lg bg-black object-contain"
+                      />
+                    )}
+                    {f.url && (
+                      <a
+                        href={toSafePlaybackUrl(f.url) || undefined}
+                        download={f.name}
+                        className="w-full py-2.5 bg-[#00CAE0] hover:bg-[#00c4ae] active:scale-[0.98] text-black font-extrabold text-xs rounded-lg flex items-center justify-center gap-1.5 transition"
+                      >
+                        <Download className="w-4 h-4" />
+                        <span>
+                          {exportedFiles.length > 1
+                            ? isEn
+                              ? `Download ${f.name}`
+                              : `Tải xuống ${f.name}`
+                            : isEn
+                            ? 'Download Video to Phone'
+                            : 'Lưu video vào điện thoại'}
+                        </span>
+                      </a>
+                    )}
                   </div>
-                )}
-                <video
-                  src={toSafePlaybackUrl(exportedFiles[0].url) || undefined}
-                  controls
-                  playsInline
-                  className="w-full max-h-48 rounded-lg bg-black object-contain"
-                />
-                <a
-                  href={toSafePlaybackUrl(exportedFiles[0].url) || undefined}
-                  download={exportedFiles[0].name}
-                  className="w-full py-2.5 bg-[#00CAE0] hover:bg-[#00c4ae] active:scale-[0.98] text-black font-extrabold text-xs rounded-lg flex items-center justify-center gap-1.5 transition"
-                >
-                  <Download className="w-4 h-4" />
-                  <span>{isEn ? 'Download Video to Phone' : 'Lưu video vào điện thoại'}</span>
-                </a>
+                ))}
               </div>
             )}
           </div>

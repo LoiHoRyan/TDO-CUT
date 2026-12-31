@@ -590,10 +590,9 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
     [clips]
   );
 
-  // Audio sub-track lanes to cleanly stack overlapping audio clips
-  const audioLanes = useMemo(() => {
+  const packClipsIntoLanes = (items: TimelineClip[]): TimelineClip[][] => {
     const lanes: TimelineClip[][] = [];
-    audioClips.forEach((clip) => {
+    items.forEach((clip) => {
       let placed = false;
       for (const lane of lanes) {
         const lastClip = lane[lane.length - 1];
@@ -608,42 +607,30 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
       }
     });
     return lanes;
-  }, [audioClips]);
+  };
 
-  // Text clips (Tracks 2, 6, 8..12)
+  // Audio sub-track lanes to cleanly stack overlapping audio clips
+  const audioLanes = useMemo(() => packClipsIntoLanes(audioClips), [audioClips]);
+
+  // Text clips (Tracks 2, 6, 8..12), excluding pure stickers
   const textClips = useMemo(
     () =>
       clips
         .filter(
           (c) =>
-            c.trackIndex === 2 ||
-            c.trackIndex === 6 ||
-            (c.trackIndex >= 8 && c.trackIndex <= 12) ||
-            Boolean(c.subtitleText)
+            !c.stickerEmoji &&
+            (!c.stickerType || c.stickerType === 'none') &&
+            (c.trackIndex === 2 ||
+              c.trackIndex === 6 ||
+              (c.trackIndex >= 8 && c.trackIndex <= 12) ||
+              Boolean(c.subtitleText))
         )
         .sort((a, b) => a.startTime - b.startTime),
     [clips]
   );
 
   // Text sub-track lanes to cleanly stack overlapping text clips
-  const textLanes = useMemo(() => {
-    const lanes: TimelineClip[][] = [];
-    textClips.forEach((clip) => {
-      let placed = false;
-      for (const lane of lanes) {
-        const lastClip = lane[lane.length - 1];
-        if (lastClip.startTime + lastClip.duration <= clip.startTime + 0.05) {
-          lane.push(clip);
-          placed = true;
-          break;
-        }
-      }
-      if (!placed) {
-        lanes.push([clip]);
-      }
-    });
-    return lanes;
-  }, [textClips]);
+  const textLanes = useMemo(() => packClipsIntoLanes(textClips), [textClips]);
 
   // Sticker clips (pure sticker items, excluding PIP overlays, FX & Adjustment layers)
   const stickerClips = useMemo(
@@ -652,6 +639,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
         .filter(
           (c) =>
             Boolean(c.stickerEmoji) ||
+            Boolean(c.stickerType && c.stickerType !== 'none') ||
             (c.trackIndex === 3 &&
               !c.mediaUrl &&
               !c.thumbnailUrl &&
@@ -665,6 +653,8 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
         .sort((a, b) => a.startTime - b.startTime),
     [clips]
   );
+
+  const stickerLanes = useMemo(() => packClipsIntoLanes(stickerClips), [stickerClips]);
 
   const suppressTextClickRef = useRef(false);
   const formatMobileClock = (sec: number): string => {
@@ -2414,7 +2404,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
 
       {/* 1. TOP MOBILE HEADER BAR (Pro CapCut Mobile Studio Top Bar) */}
       <header
-        className={`flex items-center justify-between gap-2 px-2.5 sm:px-3.5 pt-[env(safe-area-inset-top)] h-12 shrink-0 border-b z-40 min-w-0 ${
+        className={`flex items-center justify-between gap-2 px-2.5 sm:px-3.5 pt-[env(safe-area-inset-top)] min-h-12 h-auto py-1.5 shrink-0 border-b z-40 min-w-0 ${
           isLight ? 'bg-white/95 border-[#E2E8F0]' : 'bg-[#0F1015]/95 border-[#1E2028]'
         }`}
       >
@@ -3156,7 +3146,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                                 e.stopPropagation();
                               }}
                               title="Kéo đầu clip để cắt ngắn video (khi thả tay sẽ nhảy về 00:00:00)"
-                              className="absolute left-0 inset-y-0 w-4 bg-white text-black flex items-center justify-center cursor-ew-resize z-20 shadow-md rounded-l-md touch-none select-none active:bg-[#00CAE0]"
+                              className="absolute left-0 inset-y-0 w-6 bg-white text-black flex items-center justify-center cursor-ew-resize z-30 shadow-md rounded-l-md touch-none select-none active:bg-[#00CAE0]"
                             >
                               <div className="flex gap-0.5 pointer-events-none">
                                 <div className="w-[1px] h-3 bg-black/80" />
@@ -3193,7 +3183,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                                 e.stopPropagation();
                               }}
                               title="Chạm ngón tay kéo mép phải để thu ngắn video cắt bỏ đoạn thừa"
-                              className="absolute right-0 inset-y-0 w-4 bg-white text-black flex items-center justify-center cursor-ew-resize z-20 shadow-md rounded-r-md touch-none select-none active:bg-[#00CAE0]"
+                              className="absolute right-0 inset-y-0 w-6 bg-white text-black flex items-center justify-center cursor-ew-resize z-30 shadow-md rounded-r-md touch-none select-none active:bg-[#00CAE0]"
                             >
                               <div className="flex gap-0.5 pointer-events-none">
                                 <div className="w-[1px] h-3 bg-black/80" />
@@ -3214,7 +3204,11 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                               handleOpenTransitionSeam(nextClip.id, clip.startTime + clip.duration);
                             }}
                             title="Thêm hiệu ứng chuyển tiếp tại điểm cắt này"
-                            className="absolute z-20 top-1/2 -translate-y-1/2 w-5 h-5 rounded bg-white text-black shadow-md border border-gray-300 flex items-center justify-center cursor-pointer active:scale-90 hover:bg-[#00CAE0] hover:text-black transition-all"
+                            className={`absolute top-1/2 -translate-y-1/2 w-5 h-5 rounded bg-white text-black shadow-md border border-gray-300 flex items-center justify-center cursor-pointer active:scale-90 hover:bg-[#00CAE0] hover:text-black transition-all ${
+                              isSelected || selectedClipId === nextClip.id
+                                ? 'z-10 pointer-events-none opacity-25'
+                                : 'z-20'
+                            }`}
                           >
                             {nextClip.transitionType && nextClip.transitionType !== 'none' ? (
                               <ArrowRightLeft className="w-3 h-3 text-[#00B8CE]" />
@@ -3351,7 +3345,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                               : handleTextTrimMouseDown(clip, true, e)
                           }
                           onClick={(e) => e.stopPropagation()}
-                          className="w-3 h-full shrink-0 -ml-1.5 bg-white text-black rounded-l-[3px] flex items-center justify-center cursor-ew-resize touch-none"
+                          className="w-4 h-full shrink-0 -ml-1.5 bg-white text-black rounded-l-[3px] flex items-center justify-center cursor-ew-resize touch-none z-20"
                         >
                           <div className="w-[1px] h-2.5 bg-black/80 pointer-events-none" />
                         </div>
@@ -3377,7 +3371,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                               : handleTextTrimMouseDown(clip, false, e)
                           }
                           onClick={(e) => e.stopPropagation()}
-                          className="w-3 h-full shrink-0 -mr-1.5 bg-white text-black rounded-r-[3px] flex items-center justify-center cursor-ew-resize touch-none"
+                          className="w-4 h-full shrink-0 -mr-1.5 bg-white text-black rounded-r-[3px] flex items-center justify-center cursor-ew-resize touch-none z-20"
                         >
                           <div className="w-[1px] h-2.5 bg-black/80 pointer-events-none" />
                         </div>
@@ -3522,7 +3516,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                             onMouseDown={(e) => handleAudioTrimMouseDown(clip, true, e)}
                             onClick={(e) => e.stopPropagation()}
                             title="Kéo mép trái để cắt đầu âm thanh"
-                            className="absolute left-0 inset-y-0 w-3 bg-white text-black flex items-center justify-center cursor-ew-resize z-20 shadow-md rounded-l-[3px] touch-none select-none active:bg-[#38BDF8]"
+                            className="absolute left-0 inset-y-0 w-5 bg-white text-black flex items-center justify-center cursor-ew-resize z-20 shadow-md rounded-l-[3px] touch-none select-none active:bg-[#38BDF8]"
                           >
                             <div className="w-[1px] h-2.5 bg-black/80 pointer-events-none" />
                           </div>
@@ -3542,7 +3536,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                             onMouseDown={(e) => handleAudioTrimMouseDown(clip, false, e)}
                             onClick={(e) => e.stopPropagation()}
                             title="Kéo mép phải để thu ngắn / kéo dài âm thanh"
-                            className="absolute right-0 inset-y-0 w-3 bg-white text-black flex items-center justify-center cursor-ew-resize z-20 shadow-md rounded-r-[3px] touch-none select-none active:bg-[#38BDF8]"
+                            className="absolute right-0 inset-y-0 w-5 bg-white text-black flex items-center justify-center cursor-ew-resize z-20 shadow-md rounded-r-[3px] touch-none select-none active:bg-[#38BDF8]"
                           >
                             <div className="w-[1px] h-2.5 bg-black/80 pointer-events-none" />
                           </div>
@@ -3698,7 +3692,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                             onMouseDown={(e) => handleTextTrimMouseDown(clip, true, e)}
                             onClick={(e) => e.stopPropagation()}
                             title="Kéo mép trái để chỉnh điểm bắt đầu văn bản"
-                            className="absolute left-0 inset-y-0 w-3 bg-white text-black flex items-center justify-center cursor-ew-resize z-20 shadow-md rounded-l-[3px] touch-none select-none active:bg-[#00CAE0]"
+                            className="absolute left-0 inset-y-0 w-5 bg-white text-black flex items-center justify-center cursor-ew-resize z-20 shadow-md rounded-l-[3px] touch-none select-none active:bg-[#00CAE0]"
                           >
                             <div className="w-[1px] h-2.5 bg-black/80 pointer-events-none" />
                           </div>
@@ -3714,7 +3708,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                             onMouseDown={(e) => handleTextTrimMouseDown(clip, false, e)}
                             onClick={(e) => e.stopPropagation()}
                             title="Kéo mép phải để kéo dài hoặc thu ngắn thời lượng văn bản"
-                            className="absolute right-0 inset-y-0 w-3 bg-white text-black flex items-center justify-center cursor-ew-resize z-20 shadow-md rounded-r-[3px] touch-none select-none active:bg-[#00CAE0]"
+                            className="absolute right-0 inset-y-0 w-5 bg-white text-black flex items-center justify-center cursor-ew-resize z-20 shadow-md rounded-r-[3px] touch-none select-none active:bg-[#00CAE0]"
                           >
                             <div className="w-[1px] h-2.5 bg-black/80 pointer-events-none" />
                           </div>
@@ -3746,67 +3740,143 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
               )}
             </div>
 
-            {/* ROW 4: TRACK 3 (STICKER TRACK - if any exist) */}
+            {/* ROW 4: TRACK 3 (STICKER TRACK - multi-lane stacking + fold toggle) */}
             {stickerClips.length > 0 && (
-              <div className="h-7 relative flex items-center">
-                {stickerClips.map((clip) => {
-                  const clipLeft = halfWidth + clip.startTime * pxPerSec;
-                  const clipWidth = Math.max(36, clip.duration * pxPerSec);
-                  const isSelected = selectedClipId === clip.id;
-                  const isLongPressed = activeLongPressClipId === clip.id;
-                  return (
-                    <div
-                      key={clip.id}
-                      style={{
-                        left: `${clipLeft}px`,
-                        width: `${clipWidth}px`,
-                        transform: isLongPressed ? 'scale(1.03)' : undefined,
-                      }}
-                      onTouchStart={(e) => handleTextDragTouchStart(clip, e)}
-                      onMouseDown={(e) => handleTextDragMouseDown(clip, e)}
+              <div
+                style={{
+                  height: `${
+                    foldedLaneGroups.sticker && stickerLanes.length > 0
+                      ? 24
+                      : Math.max(32, stickerLanes.length * 30 + 2)
+                  }px`,
+                }}
+                className="relative flex items-center"
+              >
+                <div
+                  style={{ width: `${halfWidth}px` }}
+                  className="absolute left-0 top-0 bottom-0 flex items-center justify-end pr-2 gap-1 z-20 pointer-events-auto"
+                >
+                  {stickerClips.length > 1 && (
+                    <button
+                      type="button"
                       onClick={(e) => {
                         e.stopPropagation();
-                        if (suppressTextClickRef.current) {
-                          suppressTextClickRef.current = false;
-                          return;
-                        }
-                        onSelectClip(clip.id);
+                        setFoldedLaneGroups((prev) => ({ ...prev, sticker: !prev.sticker }));
                       }}
-                      className={`absolute h-7 rounded-[3px] border flex items-center gap-1 text-[9px] font-bold cursor-grab active:cursor-grabbing select-none touch-pan-x ${
-                        isLongPressed
-                          ? 'bg-[#00CAE0] text-[#071013] border-white ring-2 ring-[#00CAE0]/80 shadow-[0_0_16px_rgba(0,202,224,0.65)] z-30'
-                          : isSelected
-                          ? 'bg-[#00CAE0] text-[#071013] border-white ring-2 ring-[#00CAE0]/60 z-20'
-                          : 'bg-[#00CAE0]/20 text-[#00CAE0] border-[#00CAE0]/70 hover:bg-[#00CAE0]/30'
+                      title={isEn ? 'Collapse / expand sticker lanes' : 'Thu gọn / mở rộng các rãnh nhãn dán'}
+                      className={`px-1 py-0.5 rounded border text-[8px] font-bold flex items-center gap-0.5 cursor-pointer ${
+                        isLight
+                          ? 'border-cyan-400/60 bg-cyan-50 text-[#0E7490]'
+                          : 'border-[#00CAE0]/40 bg-[#00CAE0]/12 text-[#00CAE0]'
                       }`}
                     >
-                      {isSelected && (
-                        <div
-                          onClick={(e) => e.stopPropagation()}
-                          onTouchStart={(e) => handleTextTrimTouchStart(clip, true, e)}
-                          onMouseDown={(e) => handleTextTrimMouseDown(clip, true, e)}
-                          className="w-3.5 h-full shrink-0 bg-white text-black rounded-l-[2px] flex items-center justify-center cursor-ew-resize"
-                        >
-                          <div className="w-[1.5px] h-3 bg-black/80 rounded-full" />
-                        </div>
+                      {foldedLaneGroups.sticker ? (
+                        <ChevronRight className="w-2.5 h-2.5" />
+                      ) : (
+                        <ChevronDown className="w-2.5 h-2.5" />
                       )}
-                      <div className="flex-1 min-w-0 px-1.5 flex items-center gap-1 truncate">
-                        <Smile className="w-3 h-3 shrink-0" />
-                        <span className="truncate">{clip.stickerEmoji || clip.name}</span>
-                      </div>
-                      {isSelected && (
+                      <span>{stickerClips.length}</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setActiveDrawer('stickers');
+                    }}
+                    title={isEn ? 'Open stickers drawer' : 'Mở thư viện nhãn dán'}
+                    className="w-7 h-7 rounded-lg border border-[#00CAE0]/40 bg-[#00CAE0]/12 flex items-center justify-center text-[#00CAE0] hover:bg-[#00CAE0]/25 cursor-pointer active:scale-95 transition-all shadow-xs"
+                  >
+                    <Smile className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+
+                {foldedLaneGroups.sticker ? (
+                  <div
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setFoldedLaneGroups((prev) => ({ ...prev, sticker: false }));
+                    }}
+                    style={{ left: `${halfWidth}px`, width: `${Math.max(120, totalTimelineDuration * pxPerSec)}px` }}
+                    className={`absolute h-3.5 rounded-full border flex items-center cursor-pointer ${
+                      isLight ? 'bg-cyan-50 border-cyan-300' : 'bg-[#00CAE0]/15 border-[#00CAE0]/40'
+                    }`}
+                  >
+                    {stickerClips.map((c) => (
+                      <span
+                        key={c.id}
+                        style={{
+                          left: `${c.startTime * pxPerSec}px`,
+                          width: `${Math.max(10, c.duration * pxPerSec)}px`,
+                        }}
+                        className="absolute h-1.5 rounded-full bg-[#00CAE0]"
+                      />
+                    ))}
+                  </div>
+                ) : (
+                  stickerLanes.flatMap((lane, laneIdx) =>
+                    lane.map((clip) => {
+                      const clipLeft = halfWidth + clip.startTime * pxPerSec;
+                      const clipWidth = Math.max(36, clip.duration * pxPerSec);
+                      const isSelected = selectedClipId === clip.id;
+                      const isLongPressed = activeLongPressClipId === clip.id;
+                      const topPos = laneIdx * 30 + 2;
+                      return (
                         <div
-                          onClick={(e) => e.stopPropagation()}
-                          onTouchStart={(e) => handleTextTrimTouchStart(clip, false, e)}
-                          onMouseDown={(e) => handleTextTrimMouseDown(clip, false, e)}
-                          className="w-3.5 h-full shrink-0 bg-white text-black rounded-r-[2px] flex items-center justify-center cursor-ew-resize"
+                          key={clip.id}
+                          style={{
+                            left: `${clipLeft}px`,
+                            width: `${clipWidth}px`,
+                            top: `${topPos}px`,
+                            transform: isLongPressed ? 'scale(1.03)' : undefined,
+                          }}
+                          onTouchStart={(e) => handleTextDragTouchStart(clip, e)}
+                          onMouseDown={(e) => handleTextDragMouseDown(clip, e)}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            if (suppressTextClickRef.current) {
+                              suppressTextClickRef.current = false;
+                              return;
+                            }
+                            onSelectClip(clip.id);
+                          }}
+                          className={`absolute h-7 rounded-[3px] border flex items-center gap-1 text-[9px] font-bold cursor-grab active:cursor-grabbing select-none touch-pan-x ${
+                            isLongPressed
+                              ? 'bg-[#00CAE0] text-[#071013] border-white ring-2 ring-[#00CAE0]/80 shadow-[0_0_16px_rgba(0,202,224,0.65)] z-30'
+                              : isSelected
+                              ? 'bg-[#00CAE0] text-[#071013] border-white ring-2 ring-[#00CAE0]/60 z-20'
+                              : 'bg-[#00CAE0]/20 text-[#00CAE0] border-[#00CAE0]/70 hover:bg-[#00CAE0]/30'
+                          }`}
                         >
-                          <div className="w-[1.5px] h-3 bg-black/80 rounded-full" />
+                          {isSelected && (
+                            <div
+                              onClick={(e) => e.stopPropagation()}
+                              onTouchStart={(e) => handleTextTrimTouchStart(clip, true, e)}
+                              onMouseDown={(e) => handleTextTrimMouseDown(clip, true, e)}
+                              className="w-5 h-full shrink-0 bg-white text-black rounded-l-[2px] flex items-center justify-center cursor-ew-resize z-20 touch-none"
+                            >
+                              <div className="w-[1.5px] h-3 bg-black/80 rounded-full" />
+                            </div>
+                          )}
+                          <div className="flex-1 min-w-0 px-1.5 flex items-center gap-1 truncate">
+                            <Smile className="w-3 h-3 shrink-0" />
+                            <span className="truncate">{clip.stickerEmoji || clip.name}</span>
+                          </div>
+                          {isSelected && (
+                            <div
+                              onClick={(e) => e.stopPropagation()}
+                              onTouchStart={(e) => handleTextTrimTouchStart(clip, false, e)}
+                              onMouseDown={(e) => handleTextTrimMouseDown(clip, false, e)}
+                              className="w-5 h-full shrink-0 bg-white text-black rounded-r-[2px] flex items-center justify-center cursor-ew-resize z-20 touch-none"
+                            >
+                              <div className="w-[1.5px] h-3 bg-black/80 rounded-full" />
+                            </div>
+                          )}
                         </div>
-                      )}
-                    </div>
-                  );
-                })}
+                      );
+                    })
+                  )
+                )}
               </div>
             )}
           </div>
@@ -3835,21 +3905,22 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
       >
         {selectedClipId && currentClip ? (
           (() => {
+            const isStickerSelected = Boolean(
+              !currentClip.vfx3dConfig &&
+                (currentClip.stickerEmoji ||
+                  (currentClip.stickerType && currentClip.stickerType !== 'none'))
+            );
             const isTextSelected = Boolean(
-              currentClip.trackIndex === 2 ||
-                currentClip.trackIndex === 6 ||
-                (currentClip.trackIndex >= 8 && currentClip.trackIndex <= 12) ||
-                currentClip.subtitleText
+              !isStickerSelected &&
+                (currentClip.trackIndex === 2 ||
+                  currentClip.trackIndex === 6 ||
+                  (currentClip.trackIndex >= 8 && currentClip.trackIndex <= 12) ||
+                  currentClip.subtitleText)
             );
             const isAudioSelected = Boolean(
               currentClip.trackIndex === 1 ||
                 currentClip.trackIndex === 7 ||
                 isAudioTimelineClip(currentClip)
-            );
-            const isStickerSelected = Boolean(
-              !currentClip.vfx3dConfig &&
-                (currentClip.stickerEmoji ||
-                  (currentClip.stickerType && currentClip.stickerType !== 'none'))
             );
             const isVfx3dSelected = Boolean(currentClip.vfx3dConfig);
 
@@ -4819,7 +4890,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
             }}
           />
           <div
-            className={`relative z-10 w-full h-[46dvh] max-h-[54dvh] pb-[env(safe-area-inset-bottom)] rounded-t-2xl border-t shadow-2xl flex flex-col overflow-hidden animate-in slide-in-from-bottom duration-200 ${
+            className={`relative z-10 w-full max-h-[82dvh] min-h-[240px] pb-[env(safe-area-inset-bottom)] rounded-t-2xl border-t shadow-2xl flex flex-col overflow-hidden animate-in slide-in-from-bottom duration-200 ${
               isLight ? 'bg-white border-[#CBD5E1] text-[#0F172A]' : 'bg-[#14151C] border-[#262936] text-white'
             }`}
           >
@@ -5166,7 +5237,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
             }}
           />
           <div
-            className={`relative z-10 w-full h-[50dvh] max-h-[76dvh] pb-[env(safe-area-inset-bottom)] rounded-t-2xl border-t shadow-2xl flex flex-col overflow-hidden animate-in slide-in-from-bottom duration-200 ${
+            className={`relative z-10 w-full max-h-[82dvh] min-h-[240px] pb-[env(safe-area-inset-bottom)] rounded-t-2xl border-t shadow-2xl flex flex-col overflow-hidden animate-in slide-in-from-bottom duration-200 ${
               isLight ? 'bg-white border-[#CBD5E1] text-[#0F172A]' : 'bg-[#14151C] border-[#262936] text-white'
             }`}
           >
@@ -5333,7 +5404,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
             }}
           />
           <div
-            className={`relative z-10 w-full h-[50dvh] max-h-[76dvh] pb-[env(safe-area-inset-bottom)] rounded-t-2xl border-t shadow-2xl flex flex-col overflow-hidden animate-in slide-in-from-bottom duration-200 ${
+            className={`relative z-10 w-full max-h-[82dvh] min-h-[240px] pb-[env(safe-area-inset-bottom)] rounded-t-2xl border-t shadow-2xl flex flex-col overflow-hidden animate-in slide-in-from-bottom duration-200 ${
               isLight ? 'bg-white border-[#CBD5E1] text-[#0F172A]' : 'bg-[#14151C] border-[#262936] text-white'
             }`}
           >
@@ -5584,7 +5655,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
             }}
           />
           <div
-            className={`relative z-10 w-full h-[50dvh] max-h-[60dvh] pb-[env(safe-area-inset-bottom)] rounded-t-2xl border-t shadow-2xl flex flex-col overflow-hidden animate-in slide-in-from-bottom duration-200 ${
+            className={`relative z-10 w-full max-h-[82dvh] min-h-[240px] pb-[env(safe-area-inset-bottom)] rounded-t-2xl border-t shadow-2xl flex flex-col overflow-hidden animate-in slide-in-from-bottom duration-200 ${
               isLight ? 'bg-white border-[#CBD5E1] text-[#0F172A]' : 'bg-[#14151C] border-[#262936] text-white'
             }`}
           >
@@ -6136,10 +6207,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
 
       {/* DRAWER 4.5: TEXT EDIT DRAWER */}
       {activeDrawer === 'text_edit' && (() => {
-        const targetTextClip =
-          currentClip && (currentClip.trackIndex === 2 || Boolean(currentClip.subtitleText))
-            ? currentClip
-            : textClips.find((c) => c.id === selectedClipId) || textClips[0];
+        const targetTextClip = textClips.find((c) => c.id === selectedClipId) || textClips[0];
 
         if (!targetTextClip) return null;
 
@@ -6922,13 +6990,26 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                   }
                   if (onBatchUpdateClipProps) {
                     onBatchUpdateClipProps(
-                      { speed: clampedSpeed, duration: nextDur },
+                      {
+                        speed: clampedSpeed,
+                        duration: nextDur,
+                        speedCurvePreset: 'none',
+                        speedCurve: 'none',
+                        speedCurveRange: undefined,
+                        speedRampPoints: undefined,
+                        speedCurveReversed: false,
+                      },
                       currentClip.id,
                       `clip:${currentClip.id}:speed`
                     );
                   } else {
                     onUpdateClipProp('speed', clampedSpeed, currentClip.id);
                     onUpdateClipProp('duration', nextDur, currentClip.id);
+                    onUpdateClipProp('speedCurvePreset', 'none', currentClip.id);
+                    onUpdateClipProp('speedCurve', 'none', currentClip.id);
+                    onUpdateClipProp('speedCurveRange', undefined, currentClip.id);
+                    onUpdateClipProp('speedRampPoints', undefined, currentClip.id);
+                    onUpdateClipProp('speedCurveReversed', false, currentClip.id);
                   }
                 };
                 return (

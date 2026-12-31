@@ -2475,7 +2475,15 @@ export async function transcribeAudioSmart(
   startTimeOffset: number,
   options: WhisperTranscribeOptions = {}
 ): Promise<{ segments: TranscribedSubtitleSegment[]; engineUsed: string; cloudError?: string }> {
-  const { language = 'auto', engineMode = 'auto', bilingual = false, translateToLang, signal, onProgress } = options;
+  const { language = 'auto', engineMode = 'auto', bilingual = false, translateToLang, signal, onProgress: rawOnProgress } = options;
+  let highWaterPct = 0;
+  const onProgress = rawOnProgress
+    ? (pct: number, label: string) => {
+        const clamped = Math.max(highWaterPct, Math.min(100, Math.round(pct)));
+        highWaterPct = clamped;
+        rawOnProgress(clamped, label);
+      }
+    : undefined;
   if (signal?.aborted) throw new Error('CANCELLED_BY_USER');
   const rawAllCreds = engineMode !== 'local' ? pickAllCloudSttCredentials() : [];
   const allCreds =
@@ -2833,10 +2841,11 @@ export async function transcribeAudioSmart(
         if ((engineMode === 'cloud' || engineMode === 'live' || strictLiveModel) && creds) {
           throw new Error(cloudError);
         }
-        onProgress?.(25, `Cloud lỗi (${cloudError}) — chuyển Whisper trình duyệt...`);
+        onProgress?.(highWaterPct, `Cloud lỗi (${cloudError}) — chuyển Whisper trình duyệt...`);
       }
     } else if (engineMode === 'cloud' || engineMode === 'live') {
-      onProgress?.(25, 'Chưa có API Key → dùng Whisper Offline...');
+      cloudError = 'Chưa có API Key cho chế độ Cloud/Live — hệ thống đã tự chuyển sang Whisper Offline.';
+      onProgress?.(Math.max(25, highWaterPct), cloudError);
     }
   }
 
@@ -3635,7 +3644,8 @@ export async function translateSubtitlesBatch(
             const raw = (extractGeminiResponseText(gj) || '[]')
               .replace(/```json|```/gi, '')
               .trim();
-            const parsed = JSON.parse(raw);
+            const arrMatch = raw.match(/\[[\s\S]*\]/);
+            const parsed = JSON.parse(arrMatch ? arrMatch[0] : raw);
             if (Array.isArray(parsed) && parsed.length === slice.length) {
               translatedArr = parsed.map((x: any) => String(x || '').trim());
               activeGeminiModel = gm;
@@ -3662,7 +3672,8 @@ export async function translateSubtitlesBatch(
             const pj: any = await pResp.json().catch(() => null);
             if (pResp.ok && pj?.ok !== false) {
               const raw = String(pj?.text || '[]').replace(/```json|```/gi, '').trim();
-              const parsed = JSON.parse(raw);
+              const arrMatch = raw.match(/\[[\s\S]*\]/);
+              const parsed = JSON.parse(arrMatch ? arrMatch[0] : raw);
               if (Array.isArray(parsed) && parsed.length === slice.length) {
                 translatedArr = parsed.map((x: any) => String(x || '').trim());
               }

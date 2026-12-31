@@ -83,24 +83,19 @@ const LiveVfx3dMiniStage: React.FC<{ item: Vfx3dCatalogItem }> = ({ item }) => {
       if (drew && !markedLive) {
         markedLive = true;
         setHasLiveFrame(true);
-      } else if (!drew && !markedLive && !markedFailed && now - startedAt > 3000) {
+        setRenderFailed(false);
+      } else if (!drew && !markedLive && !markedFailed && now - startedAt > 8000) {
         markedFailed = true;
         setRenderFailed(true);
-        return;
       }
       rafId = window.requestAnimationFrame(tick);
     };
     rafId = window.requestAnimationFrame(tick);
     return () => {
       window.cancelAnimationFrame(rafId);
-    };
-  }, [item]);
-
-  useEffect(() => {
-    return () => {
       disposeVfx3dInstancesForSurface('thumb');
     };
-  }, []);
+  }, [item]);
 
   return (
     <div className="relative w-16 h-16 rounded-lg overflow-hidden bg-[#090B10] border border-[#2C2F3A] shrink-0">

@@ -741,13 +741,16 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
     }
 
     let customBase = 'https://api.openai.com/v1';
-    if (provider !== 'groq' && provider !== 'openrouter' && typeof body?.baseUrl === 'string' && body.baseUrl.trim()) {
+    const rawBaseUrl = typeof body?.baseUrl === 'string' ? body.baseUrl.trim() : '';
+    const isDefaultOpenAiBase =
+      provider === 'openai' && rawBaseUrl.replace(/\/+$/, '').toLowerCase() === 'https://api.openai.com/v1';
+    if (provider !== 'groq' && provider !== 'openrouter' && rawBaseUrl && !isDefaultOpenAiBase) {
       const authSession = await resolveAuthSessionFromRequest(req).catch(() => null);
       if (!authSession?.user?.id) {
         sendJson(res, 401, { ok: false, error: 'Unauthorized: Sign in required for custom endpoints' });
         return;
       }
-      customBase = await resolveAllowlistedAiChatBase(body.baseUrl);
+      customBase = await resolveAllowlistedAiChatBase(rawBaseUrl);
     }
     const base =
       provider === 'groq'

@@ -3537,7 +3537,9 @@ export function generateCapCutDraftJson(
         .replace(/\*([^\s*][^*]*?)\*/g, '$1')
         .trim();
       const rgb = hexColorToRgb01Tuple(clip.textColor || '#FFFFFF');
-      const effectiveFontSize = clip.fontSize ?? 15.0;
+      const effectiveFontSize = Number(
+        Math.max(4, Math.min(48, (clip.fontSize ?? 32) / 4.2)).toFixed(2)
+      );
       const richContent = JSON.stringify({
         text: cleanText,
         styles: [

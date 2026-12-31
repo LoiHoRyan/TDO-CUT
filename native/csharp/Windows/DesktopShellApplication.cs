@@ -620,6 +620,20 @@ window.addEventListener('keydown', function(e) {
                     {
                         try
                         {
+                            if (WindowState == WindowState.Maximized)
+                            {
+                                var relPos = Mouse.GetPosition(this);
+                                var widthBefore = Math.Max(1.0, ActualWidth);
+                                var ratioX = Math.Clamp(relPos.X / widthBefore, 0.1, 0.9);
+                                var cursorPoint = PointToScreen(relPos);
+                                var source = PresentationSource.FromVisual(this);
+                                var scaleX = source?.CompositionTarget?.TransformFromDevice.M11 ?? 1.0;
+                                var scaleY = source?.CompositionTarget?.TransformFromDevice.M22 ?? 1.0;
+                                WindowState = WindowState.Normal;
+                                Left = cursorPoint.X * scaleX - RestoreBounds.Width * ratioX;
+                                Top = Math.Max(0, cursorPoint.Y * scaleY - Math.Min(relPos.Y, 24));
+                                NotifyWindowStateToWeb();
+                            }
                             DragMove();
                         }
                         catch
@@ -760,7 +774,7 @@ window.addEventListener('keydown', function(e) {
                     if (!string.IsNullOrWhiteSpace(mediaPath) && File.Exists(mediaPath))
                     {
                         var ext = Path.GetExtension(mediaPath).ToLowerInvariant();
-                        var allowed = ext is ".mp4" or ".mov" or ".webm" or ".mkv" or ".gif" or ".mp3" or ".wav" or ".png" or ".jpg" or ".jpeg" or ".srt";
+                        var allowed = ext is ".mp4" or ".mov" or ".webm" or ".mkv" or ".gif" or ".mp3" or ".wav" or ".m4a" or ".aac" or ".png" or ".jpg" or ".jpeg" or ".srt";
                         if (allowed)
                         {
                             Process.Start(new ProcessStartInfo(mediaPath) { UseShellExecute = true });
@@ -939,6 +953,23 @@ window.addEventListener('keydown', function(e) {
                     if (exceeded || ms.Length == 0) continue;
                     var raw = Encoding.UTF8.GetString(ms.ToArray());
                     using var doc = JsonDocument.Parse(raw);
+                    var msgType = doc.RootElement.TryGetProperty("type", out var ipcTypeProp)
+                        ? ipcTypeProp.GetString()
+                        : null;
+                    if (string.Equals(msgType, "focus", StringComparison.OrdinalIgnoreCase))
+                    {
+                        _ = Dispatcher.BeginInvoke(() =>
+                        {
+                            if (WindowState == WindowState.Minimized)
+                            {
+                                WindowState = WindowState.Normal;
+                            }
+                            Activate();
+                            Topmost = true;
+                            Topmost = false;
+                            Focus();
+                        });
+                    }
                     if (doc.RootElement.TryGetProperty("token", out var tokProp))
                     {
                         var tok = tokProp.GetString();

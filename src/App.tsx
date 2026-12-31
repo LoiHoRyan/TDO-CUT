@@ -5119,57 +5119,7 @@ export default function App() {
 
       if ((e.ctrlKey || e.metaKey) && !e.altKey && e.code === 'KeyN') {
         e.preventDefault();
-        if (!currentAuthUser && subProjects.filter((p) => !p.isDeletedInTrash).length >= GUEST_MAX_LOCAL_PROJECTS) {
-          openAuthView('login');
-          showToast(
-            language === 'en'
-              ? `Guest mode allows up to ${GUEST_MAX_LOCAL_PROJECTS} projects. Sign in free for unlimited cloud projects!`
-              : `Chế độ khách tạo tối đa ${GUEST_MAX_LOCAL_PROJECTS} dự án. Đăng nhập miễn phí để mở không giới hạn!`
-          );
-          return;
-        }
-        exitSourcePreview();
-        const newId = `project_${Date.now()}`;
-        const newName = generateUniqueProjectName(
-          subProjects.map((p) => p.name),
-          undefined,
-          language
-        );
-        const newProj: StoredProject = {
-          id: newId,
-          name: newName,
-          createdAt: new Date().toISOString(),
-          updatedAt: new Date().toISOString(),
-          aspectRatio: 'original',
-          durationSec: 0,
-          clips: [],
-          version: 1,
-        };
-        saveProject(newProj).then(() => refreshStorageStats()).catch(() => {});
-        activeProjectIdRef.current = newId;
-        setActiveProjectId(newId);
-        setProjectName(newName);
-        setAspectRatio('original');
-        clipsRef.current = [];
-        setClips([]);
-        setCoverDataUrl(null);
-        setMediaCards([]);
-        setMarkers([]);
-        setHistoryPast([]);
-        setHistoryFuture([]);
-        setSelectedClipId(null);
-        setSelectedClipIds([]);
-        setSelectedResourceIds([]);
-        setPlayheadSec(0);
-        setTimelineTracks(DEFAULT_TIMELINE_TRACKS);
-        resetAiDirectorSession();
-        setSubProjects((prev) => [newProj, ...prev.filter((p) => p.id !== newProj.id)]);
-        setActiveView('workstation');
-        showToast(
-          language === 'en'
-            ? `Created new project "${newName}"!`
-            : `Đã tạo dự án mới "${newName}"!`
-        );
+        createAndOpenNewBlankProject({ enforceGuestCap: true });
       } else if ((e.ctrlKey || e.metaKey) && !e.altKey && e.code === 'KeyF') {
         e.preventDefault();
         if (document.fullscreenElement) {
@@ -6746,10 +6696,120 @@ export default function App() {
     }
   };
 
+  const resetWorkspaceProjectSettings = () => {
+    setCoverDataUrl(null);
+    setTrackLocks({ 0: false, 1: false, 2: false, 3: false });
+    setTrackHidden({ 0: false, 1: false, 2: false, 3: false });
+    setTrackMuted({ 0: false, 1: false, 2: false, 3: false });
+    setSoloTrackIdx(null);
+    setMarkInSec(null);
+    setMarkOutSec(null);
+    setLoopRangeEnabled(false);
+    setBlurredPadding916(false);
+    setProjectColorSpace('Rec.709 SDR');
+    setGlobalAdjustments({
+      enabled: true,
+      brightness: 0,
+      contrast: 0,
+      saturation: 0,
+      sharpen: 0,
+      warmth: 0,
+      vignette: 0,
+      lutName: 'None',
+    });
+    setAntiDetect({
+      spoofIphoneMeta: true,
+      injectMicroNoise: true,
+      audioPitchShift: true,
+      variantCount: 10,
+      gpuEncoder: 'hevc_nvenc',
+      crf: 18,
+      preset: 'slow',
+    });
+  };
+
+  const createAndOpenNewBlankProject = (opts?: { enforceGuestCap?: boolean; resetFilters?: boolean }) => {
+    const activeLocalCount = subProjects.filter((p) => !p.isDeletedInTrash).length;
+    if (opts?.enforceGuestCap !== false && !currentAuthUser && activeLocalCount >= GUEST_MAX_LOCAL_PROJECTS) {
+      showToast(
+        language === 'en'
+          ? `Guest mode allows up to ${GUEST_MAX_LOCAL_PROJECTS} local projects. Sign in free for unlimited projects & Neon sync!`
+          : `Chế độ khách chỉ tạo tối đa ${GUEST_MAX_LOCAL_PROJECTS} dự án tạm dưới máy. Đăng nhập miễn phí để mở không giới hạn!`
+      );
+      openAuthView('login');
+      return false;
+    }
+    exitSourcePreview();
+    const newId = `project_${Date.now()}`;
+    const newName = generateUniqueProjectName(
+      subProjects.map((p) => p.name),
+      undefined,
+      language
+    );
+    const newProj: StoredProject = {
+      id: newId,
+      name: newName,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+      aspectRatio: 'original',
+      durationSec: 0,
+      clips: [],
+      version: 1,
+    };
+    void trackProjectSave(saveProject(newProj).then(() => refreshStorageStats())).catch(() => {});
+    activeProjectIdRef.current = newId;
+    setActiveProjectId(newId);
+    setProjectName(newName);
+    setAspectRatio('original');
+    clipsRef.current = [];
+    setClips([]);
+    setMediaCards([]);
+    setMarkers([]);
+    setHistoryPast([]);
+    setHistoryFuture([]);
+    setSelectedClipId(null);
+    setSelectedClipIds([]);
+    setSelectedResourceIds([]);
+    if (opts?.resetFilters) {
+      setTopLeftCategory('media');
+      setSidebarFolder('all');
+      setSubCategoryFilter('all');
+      setSearchQuery('');
+      setInspectorMode('project_details');
+      setInspectorTab('video');
+      setTextSubTab('basic');
+    }
+    setPlayheadSec(0);
+    setTimelineTracks(DEFAULT_TIMELINE_TRACKS);
+    resetWorkspaceProjectSettings();
+    resetAiDirectorSession();
+    setSubProjects((prev) => [newProj, ...prev.filter((p) => p.id !== newProj.id)]);
+    setLegalPage(null);
+    setActiveView('workstation');
+    showToast(
+      language === 'en'
+        ? `Created new project "${newName}"!`
+        : `Đã khởi tạo dự án mới "${newName}"!`
+    );
+    return true;
+  };
+
   // Clear all sample data / Create blank project
   const handleClearAllSampleData = () => {
+    if (
+      (clips.length > 0 || mediaCards.length > 0) &&
+      typeof window !== 'undefined' &&
+      !window.confirm(
+        language === 'en'
+          ? 'Clear all timeline clips, media pool, and undo history to start a blank workspace?'
+          : 'Bạn có chắc chắn muốn xóa sạch toàn bộ clip, tệp phương tiện và lịch sử hoàn tác để tạo dự án trắng?'
+      )
+    ) {
+      return;
+    }
     exitSourcePreview();
     resetAiDirectorSession();
+    activeProjectIdRef.current = '';
     setActiveProjectId('');
     setHistoryPast([]);
     setHistoryFuture([]);
@@ -6758,6 +6818,7 @@ export default function App() {
     setTimelineTracks(DEFAULT_TIMELINE_TRACKS);
     setMediaCards([]);
     setProjectName('');
+    setAspectRatio('original');
     setSelectedClipId(null);
     setSelectedClipIds([]);
     setSelectedResourceIds([]);
@@ -6765,6 +6826,7 @@ export default function App() {
     setPlayheadSec(0);
     setRangeStartIndex(1);
     setRangeEndIndex(1);
+    resetWorkspaceProjectSettings();
     try {
       localStorage.removeItem(STORAGE_KEY_PROJECT);
     } catch {
@@ -7443,7 +7505,9 @@ export default function App() {
       const rawCleanedEntries = segments
         .map((seg) => {
           const stripped = useFillerFilter
-            ? seg.text.replace(/\b(ờ|à|ừm|uh|um)\b/gi, '').replace(/\s{2,}/g, ' ')
+            ? seg.text
+                .replace(/(?<![\p{L}\p{N}_])(ờ|à|ừm|uh|um)(?![\p{L}\p{N}_])/giu, '')
+                .replace(/\s{2,}/g, ' ')
             : seg.text;
           return {
             seg: { ...seg },
@@ -9018,15 +9082,18 @@ export default function App() {
   };
 
   // CapCut Draft JSON & FFmpeg Command previews
-  const ratioForDraft: '16:9' | '9:16' = aspectRatio === '9:16' ? '9:16' : '16:9';
+  const ratioForDraft = (
+    ['16:9', '9:16', '1:1', '4:5', '4:3', '21:9'].includes(aspectRatio) ? aspectRatio : '16:9'
+  ) as '16:9' | '9:16' | '1:1' | '4:5' | '4:3' | '21:9';
+  const ratioForFfmpeg: '16:9' | '9:16' = aspectRatio === '9:16' ? '9:16' : '16:9';
   const capcutDraftJson = useMemo(
     () => generateCapCutDraftJson(clips, projectName, ratioForDraft),
     [clips, projectName, ratioForDraft]
   );
 
   const ffmpegCommandPreview = useMemo(
-    () => buildFfmpegMatrixCommand(clips, antiDetect, ratioForDraft, false),
-    [clips, antiDetect, ratioForDraft]
+    () => buildFfmpegMatrixCommand(clips, antiDetect, ratioForFfmpeg, false),
+    [clips, antiDetect, ratioForFfmpeg]
   );
 
   const handleDownloadCapCutDraft = async () => {
@@ -9046,7 +9113,7 @@ export default function App() {
       return;
     }
 
-    // Standard portable download: draft_content.json + draft_meta_info.json
+    // Standard portable download: stagger draft_content.json and draft_meta_info.json so browsers do not suppress the 2nd download
     const contentBlob = new Blob([JSON.stringify(bundle.draftContent, null, 2)], {
       type: 'application/json;charset=utf-8',
     });
@@ -9061,11 +9128,13 @@ export default function App() {
       type: 'application/json;charset=utf-8',
     });
     const metaUrl = URL.createObjectURL(metaBlob);
-    const a2 = document.createElement('a');
-    a2.href = metaUrl;
-    a2.download = 'draft_meta_info.json';
-    a2.click();
-    window.setTimeout(() => URL.revokeObjectURL(metaUrl), 2500);
+    window.setTimeout(() => {
+      const a2 = document.createElement('a');
+      a2.href = metaUrl;
+      a2.download = 'draft_meta_info.json';
+      a2.click();
+      window.setTimeout(() => URL.revokeObjectURL(metaUrl), 2500);
+    }, 260);
 
     showToast(
       language === 'en'
@@ -10588,41 +10657,7 @@ export default function App() {
             setActiveView('workstation');
           }}
           onNewProject={async () => {
-            exitSourcePreview();
-            const newId = `project_${Date.now()}`;
-            const newName = generateUniqueProjectName(
-              subProjects.map((p) => p.name),
-              undefined,
-              language
-            );
-            const newProj: StoredProject = {
-              id: newId,
-              name: newName,
-              createdAt: new Date().toISOString(),
-              updatedAt: new Date().toISOString(),
-              aspectRatio: 'original',
-              durationSec: 0,
-              clips: [],
-              version: 1,
-            };
-            void trackProjectSave(saveProject(newProj).then(() => refreshStorageStats())).catch(() => {});
-            setActiveProjectId(newId);
-            setProjectName(newName);
-            setAspectRatio('original');
-            setClips([]);
-            setMediaCards([]);
-            setMarkers([]);
-            setHistoryPast([]);
-            setHistoryFuture([]);
-            setSelectedClipId(null);
-            setSelectedClipIds([]);
-            setSelectedResourceIds([]);
-            setPlayheadSec(0);
-            setTimelineTracks(DEFAULT_TIMELINE_TRACKS);
-            resetAiDirectorSession();
-            setSubProjects((prev) => [newProj, ...prev.filter((p) => p.id !== newProj.id)]);
-            setLegalPage(null);
-            setActiveView('workstation');
+            createAndOpenNewBlankProject({ enforceGuestCap: true });
           }}
           onImportMedia={() => {
             setLegalPage(null);
@@ -10875,46 +10910,8 @@ export default function App() {
                 <button
                   type="button"
                   onClick={async () => {
-                    exitSourcePreview();
-                    const newId = `project_${Date.now()}`;
-                    const newName = generateUniqueProjectName(
-                      subProjects.map((p) => p.name),
-                      undefined,
-                      language
-                    );
-                    const newProj: StoredProject = {
-                      id: newId,
-                      name: newName,
-                      createdAt: new Date().toISOString(),
-                      updatedAt: new Date().toISOString(),
-                      aspectRatio: 'original',
-                      durationSec: 0,
-                      clips: [],
-                      version: 1,
-                    };
-                    void trackProjectSave(saveProject(newProj).then(() => refreshStorageStats())).catch(() => {});
-                    setActiveProjectId(newId);
-                    setProjectName(newName);
-                    setAspectRatio('original');
-                    setClips([]);
-                    setMediaCards([]);
-                    setMarkers([]);
-                    setHistoryPast([]);
-                    setHistoryFuture([]);
-                    setSelectedClipId(null);
-                    setSelectedClipIds([]);
-                    setSelectedResourceIds([]);
-                    setPlayheadSec(0);
-                    setTimelineTracks(DEFAULT_TIMELINE_TRACKS);
-                    resetAiDirectorSession();
-                    setSubProjects((prev) => [newProj, ...prev.filter((p) => p.id !== newProj.id)]);
-                    setActiveView('workstation');
+                    createAndOpenNewBlankProject({ enforceGuestCap: true });
                     setIsTopMenuOpen(false);
-                    showToast(
-                      language === 'en'
-                        ? `Created new project "${newName}"!`
-                        : `Đã khởi tạo dự án mới "${newName}"!`
-                    );
                   }}
                   className="w-full px-3 py-1.5 text-left hover:bg-[#00CAE0]/15 hover:text-[#00CAE0] flex items-center justify-between cursor-pointer"
                 >
@@ -11556,62 +11553,7 @@ export default function App() {
             />
           }
           onCreateNewProject={async () => {
-            const activeLocalCount = subProjects.filter((p) => !p.isDeletedInTrash).length;
-            if (!currentAuthUser && activeLocalCount >= GUEST_MAX_LOCAL_PROJECTS) {
-              showToast(
-                language === 'en'
-                  ? `Guest mode allows up to ${GUEST_MAX_LOCAL_PROJECTS} local projects. Sign in free for unlimited projects & Neon sync!`
-                  : `Chế độ khách chỉ tạo tối đa ${GUEST_MAX_LOCAL_PROJECTS} dự án tạm dưới máy. Đăng nhập để lưu đám mây!`
-              );
-              openAuthView('login');
-              return;
-            }
-            exitSourcePreview();
-            const newId = `project_${Date.now()}`;
-            const newName = generateUniqueProjectName(
-              subProjects.map((p) => p.name),
-              undefined,
-              language
-            );
-            const newProj: StoredProject = {
-              id: newId,
-              name: newName,
-              createdAt: new Date().toISOString(),
-              updatedAt: new Date().toISOString(),
-              aspectRatio: 'original',
-              durationSec: 0,
-              clips: [],
-              version: 1,
-            };
-            void trackProjectSave(saveProject(newProj).then(() => refreshStorageStats())).catch(() => {});
-            setActiveProjectId(newId);
-            setProjectName(newName);
-            setAspectRatio('original');
-            setClips([]);
-            setMediaCards([]);
-            setMarkers([]);
-            setHistoryPast([]);
-            setHistoryFuture([]);
-            setSelectedClipId(null);
-            setSelectedClipIds([]);
-            setSelectedResourceIds([]);
-            setTopLeftCategory('media');
-            setSidebarFolder('all');
-            setSubCategoryFilter('all');
-            setSearchQuery('');
-            setInspectorMode('project_details');
-            setInspectorTab('video');
-            setTextSubTab('basic');
-            setPlayheadSec(0);
-            setTimelineTracks(DEFAULT_TIMELINE_TRACKS);
-            resetAiDirectorSession();
-            setSubProjects((prev) => [newProj, ...prev.filter((p) => p.id !== newProj.id)]);
-            setActiveView('workstation');
-            showToast(
-              language === 'en'
-                ? `Created new project "${newName}"!`
-                : `Đã khởi tạo dự án mới "${newName}"!`
-            );
+            createAndOpenNewBlankProject({ enforceGuestCap: true, resetFilters: true });
           }}
           onOpenProject={async (sub) => {
             exitSourcePreview();
@@ -12928,8 +12870,8 @@ export default function App() {
               onAspectRatioChange={setAspectRatio}
               onOpenTextEditor={helpers?.openTextEditor}
               onDetectedClipDimensions={(clipId, width, height, detectedRatio) => {
-                setClips((prev) =>
-                  prev.map((c) =>
+                setClips((prev) => {
+                  const next = prev.map((c) =>
                     c.id === clipId && (!c.mediaWidth || !c.mediaHeight || !c.nativeAspectRatio)
                       ? {
                           ...c,
@@ -12938,8 +12880,10 @@ export default function App() {
                           nativeAspectRatio: c.nativeAspectRatio || detectedRatio,
                         }
                       : c
-                  )
-                );
+                  );
+                  clipsRef.current = next;
+                  return next;
+                });
               }}
               onStepFrame={(delta) =>
                 setPlayheadSec((s) => Math.max(0, s + delta / 30))
@@ -13279,8 +13223,8 @@ export default function App() {
                               : 'bg-[#2A2B32] hover:bg-[#34353E] text-[#E4E4E7]'
                           }`}
                         >
-                          <span>Tạo</span>
-                          <span className="text-[9px] text-[#9CA3AF]">▾</span>
+                          <span className="truncate">{language === 'en' ? 'Batch Generate' : 'Tạo hàng loạt'}</span>
+                          <Plus className="w-3 h-3 text-[#00CAE0] shrink-0" />
                         </button>
 
                         <button
@@ -13705,25 +13649,60 @@ export default function App() {
                                     );
                                     if (subLoadRequestIdRef.current !== reqId) return;
                                     resetAiDirectorSession();
+                                    resetWorkspaceProjectSettings();
+                                    const openMeta = (sub.metadata || {}) as Record<string, any>;
+                                    if (Array.isArray(openMeta.timelineTracks) && openMeta.timelineTracks.length > 0) {
+                                      setTimelineTracks(openMeta.timelineTracks as TimelineTrackDef[]);
+                                    } else {
+                                      setTimelineTracks(DEFAULT_TIMELINE_TRACKS);
+                                    }
+                                    if (openMeta.trackLocks && typeof openMeta.trackLocks === 'object') {
+                                      setTrackLocks(openMeta.trackLocks as Record<number, boolean>);
+                                    }
+                                    if (openMeta.trackHidden && typeof openMeta.trackHidden === 'object') {
+                                      setTrackHidden(openMeta.trackHidden as Record<number, boolean>);
+                                    }
+                                    if (openMeta.trackMuted && typeof openMeta.trackMuted === 'object') {
+                                      setTrackMuted(openMeta.trackMuted as Record<number, boolean>);
+                                    }
+                                    if (openMeta.globalAdjustments && typeof openMeta.globalAdjustments === 'object') {
+                                      setGlobalAdjustments(openMeta.globalAdjustments as GlobalAdjustmentLayer);
+                                    }
+                                    if (openMeta.antiDetect && typeof openMeta.antiDetect === 'object') {
+                                      setAntiDetect((prev) => ({
+                                        ...prev,
+                                        ...(openMeta.antiDetect as Partial<AntiDetectConfig>),
+                                      }));
+                                    }
+                                    setBlurredPadding916(Boolean(openMeta.blurredPadding916));
+                                    if (
+                                      openMeta.projectColorSpace === 'Rec.709 SDR' ||
+                                      openMeta.projectColorSpace === 'Rec.2020 HDR'
+                                    ) {
+                                      setProjectColorSpace(openMeta.projectColorSpace);
+                                    }
                                     ensureTracksForClips(repaired.clips);
                                     clipsRef.current = repaired.clips;
                                     setClips(repaired.clips);
                                     setHistoryPast([]);
                                     setHistoryFuture([]);
+                                    activeProjectIdRef.current = sub.id;
                                     setActiveProjectId(sub.id);
                                     setProjectName(sub.name);
-                                    if (sub.aspectRatio) {
-                                      setAspectRatio(sub.aspectRatio as AspectRatioOption);
-                                    }
-                                    if (sub.thumbnailUrl) {
-                                      setCoverDataUrl(sub.thumbnailUrl);
-                                    }
-                                    if (restoredCards.length > 0) setMediaCards(restoredCards);
-                                    if (Array.isArray(sub.metadata?.markers)) {
-                                      setMarkers(sub.metadata!.markers);
-                                    }
+                                    setAspectRatio((sub.aspectRatio as AspectRatioOption) || 'original');
+                                    setCoverDataUrl(
+                                      sub.thumbnailUrl ||
+                                        (typeof openMeta.coverDataUrl === 'string' ? openMeta.coverDataUrl : null) ||
+                                        null
+                                    );
+                                    setMediaCards(restoredCards);
+                                    setMarkers(Array.isArray(openMeta.markers) ? openMeta.markers : []);
                                     setMissingMediaClips(inspectMissingProjectMedia(repaired.clips));
-                                    showToast(`Đã nạp dự án "${sub.name}"!`);
+                                    showToast(
+                                      language === 'en'
+                                        ? `Loaded project "${sub.name}"!`
+                                        : `Đã nạp dự án "${sub.name}"!`
+                                    );
                                   }}
                                   className="px-2.5 py-1 text-[10px] font-semibold bg-[#00CAE0] text-black rounded shrink-0 cursor-pointer"
                                 >
@@ -14412,12 +14391,12 @@ export default function App() {
                         <div className="flex items-center gap-1.5 min-w-0">
                           <Scissors className="w-3.5 h-3.5 text-[#00CAE0] shrink-0" />
                           <span className="text-[11px] font-semibold text-[#00CAE0] truncate">
-                            Công cụ cắt clip tự động
+                            {language === 'en' ? 'Auto Scene Cut' : 'Công cụ cắt clip tự động'}
                           </span>
                           <span className={`text-[10px] truncate hidden xl:inline ${
                             themeMode === 'light' ? 'text-[#64748B]' : 'text-[#9CA3AF]'
                           }`}>
-                            Chọn tệp phương tiệ...
+                            {language === 'en' ? 'Select media file to split scenes' : 'Chọn tệp phương tiện để tách cảnh'}
                           </span>
                         </div>
                         <div className="shrink-0">
@@ -14426,7 +14405,7 @@ export default function App() {
                             onClick={() => setIsSceneCutModalOpen(true)}
                             className="px-2.5 py-1 text-[11px] font-bold bg-[#00CAE0] hover:bg-[#00D8EE] text-[#0A0E12] rounded whitespace-nowrap cursor-pointer"
                           >
-                            Bắt đầu cắt clip
+                            {language === 'en' ? 'Start Scene Cut' : 'Bắt đầu cắt clip'}
                           </button>
                         </div>
                       </div>
@@ -15564,7 +15543,7 @@ export default function App() {
                       >
                         <div className="flex items-center justify-between">
                           <span className="font-semibold text-[#00CAE0] text-[11px]">
-                            🎬 Thẻ Đồ Họa Động (Motion Graphic Templates — {MOTIF_PRESET_CATALOG.length})
+                            🎬 {language === 'en' ? 'Motion Graphic Templates' : 'Thẻ Đồ Họa Động (Motion Graphic Templates)'} ({MOTIF_PRESET_CATALOG.length})
                           </span>
                         </div>
                         <div className="grid grid-cols-2 gap-1.5 max-h-56 overflow-y-auto pr-0.5">
@@ -15575,7 +15554,7 @@ export default function App() {
                               onDragStart={(e) => {
                                 const payload: TimelineDragPayload = {
                                   kind: 'motif',
-                                  name: `Đồ họa: ${mg.labelVi}`,
+                                  name: `${language === 'en' ? 'Graphic' : 'Đồ họa'}: ${mg.labelVi}`,
                                   duration: mg.defaultDurationSec,
                                   colorHex: mg.defaultAccent,
                                   motifConfig: {
@@ -15593,7 +15572,11 @@ export default function App() {
                               }}
                               onDoubleClick={() => handleInsertMotionGraphicPreset(mg)}
                               title={mg.descriptionVi}
-                              className="p-2 rounded border border-[#2D3244] hover:border-[#00CAE0] bg-[#12141C] flex flex-col justify-between gap-1 cursor-grab active:cursor-grabbing transition-colors"
+                              className={`p-2 rounded border hover:border-[#00CAE0] flex flex-col justify-between gap-1 cursor-grab active:cursor-grabbing transition-colors ${
+                                themeMode === 'light'
+                                  ? 'border-[#CBD5E1] bg-white shadow-xs'
+                                  : 'border-[#2D3244] bg-[#12141C]'
+                              }`}
                             >
                               <div className="flex items-center justify-between gap-1">
                                 <span
@@ -15610,13 +15593,21 @@ export default function App() {
                                   }}
                                   className="px-1.5 py-0.2 rounded bg-[#00CAE0] text-[#071013] font-bold text-[8.5px] shrink-0 cursor-pointer"
                                 >
-                                  + Thêm
+                                  {language === 'en' ? '+ Add' : '+ Thêm'}
                                 </button>
                               </div>
-                              <div className="text-[10.5px] font-bold text-white leading-tight line-clamp-1">
+                              <div
+                                className={`text-[10.5px] font-bold leading-tight line-clamp-1 ${
+                                  themeMode === 'light' ? 'text-[#0F172A]' : 'text-white'
+                                }`}
+                              >
                                 {mg.labelVi}
                               </div>
-                              <div className="text-[9px] text-[#94A3B8] truncate font-mono">
+                              <div
+                                className={`text-[9px] truncate font-mono ${
+                                  themeMode === 'light' ? 'text-[#64748B]' : 'text-[#94A3B8]'
+                                }`}
+                              >
                                 {mg.defaultTitle}
                               </div>
                             </div>
@@ -16597,12 +16588,18 @@ export default function App() {
                           }}
                           className="px-2 py-1 text-[10px] font-bold bg-[#00CAE0] text-black rounded cursor-pointer shrink-0"
                         >
-                          Áp dụng tất cả
+                          {language === 'en' ? 'Apply to all' : 'Áp dụng tất cả'}
                         </button>
                       </div>
 
-                      <div className="flex items-center justify-between gap-2 px-2 py-1.5 rounded border border-[#2C2D38] bg-[#16171F]">
-                        <label className="flex items-center gap-1.5 text-[10.5px] text-[#D4D4D8] cursor-pointer select-none">
+                      <div
+                        className={`flex items-center justify-between gap-2 px-2 py-1.5 rounded border ${
+                          themeMode === 'light'
+                            ? 'border-[#CBD5E1] bg-white text-[#334155]'
+                            : 'border-[#2C2D38] bg-[#16171F] text-[#D4D4D8]'
+                        }`}
+                      >
+                        <label className="flex items-center gap-1.5 text-[10.5px] cursor-pointer select-none">
                           <input
                             type="checkbox"
                             checked={autoAttachTransitionSfx}
@@ -16759,16 +16756,24 @@ export default function App() {
                           <button
                             type="button"
                             onClick={() => setTransitionVisibleLimit((n) => n + 72)}
-                            className="px-3 py-1.5 rounded-lg bg-[#222430] hover:bg-[#2C2F40] border border-[#34384B] text-[#00CAE0] font-semibold text-[11px] cursor-pointer"
+                            className={`px-3 py-1.5 rounded-lg border font-semibold text-[11px] cursor-pointer ${
+                              themeMode === 'light'
+                                ? 'bg-white hover:bg-[#F1F5F9] border-[#CBD5E1] text-[#0E7490]'
+                                : 'bg-[#222430] hover:bg-[#2C2F40] border-[#34384B] text-[#00CAE0]'
+                            }`}
                           >
-                            Tải thêm ({visibleTransitions.length} / {filteredTransitions.length})
+                            {language === 'en' ? 'Load more' : 'Tải thêm'} ({visibleTransitions.length} / {filteredTransitions.length})
                           </button>
                           <button
                             type="button"
                             onClick={() => setTransitionVisibleLimit(filteredTransitions.length)}
-                            className="px-3 py-1.5 rounded-lg bg-[#1A1C24] hover:bg-[#252834] border border-[#2C2E3C] text-[#D1D5DB] text-[11px] cursor-pointer"
+                            className={`px-3 py-1.5 rounded-lg border text-[11px] cursor-pointer ${
+                              themeMode === 'light'
+                                ? 'bg-[#F8FAFC] hover:bg-[#E2E8F0] border-[#CBD5E1] text-[#334155]'
+                                : 'bg-[#1A1C24] hover:bg-[#252834] border-[#2C2E3C] text-[#D1D5DB]'
+                            }`}
                           >
-                            Xem tất cả
+                            {language === 'en' ? 'View all' : 'Xem tất cả'}
                           </button>
                         </div>
                       )}
@@ -18049,8 +18054,8 @@ export default function App() {
                   setAspectRatio(nextRatio);
                 }}
                 onDetectedClipDimensions={(clipId, width, height, detectedRatio) => {
-                  setClips((prev) =>
-                    prev.map((c) =>
+                  setClips((prev) => {
+                    const next = prev.map((c) =>
                       c.id === clipId && (!c.mediaWidth || !c.mediaHeight || !c.nativeAspectRatio)
                         ? {
                             ...c,
@@ -18059,8 +18064,10 @@ export default function App() {
                             nativeAspectRatio: c.nativeAspectRatio || detectedRatio,
                           }
                         : c
-                    )
-                  );
+                    );
+                    clipsRef.current = next;
+                    return next;
+                  });
                 }}
                 onPreviewQualityChange={setPreviewQuality}
                 onJumpToTimecode={(sec) => {
@@ -18471,7 +18478,11 @@ export default function App() {
                         className="w-full py-2 px-3 bg-[#2E1D22] hover:bg-[#3F232B] text-[#F87171] border border-[#F87171]/40 font-semibold rounded flex items-center justify-center gap-1.5 cursor-pointer"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
-                        <span>Xóa sạch dữ liệu mẫu / Tạo dự án trắng</span>
+                        <span>
+                          {language === 'en'
+                            ? 'Clear Sample Data / Blank Project'
+                            : 'Xóa sạch dữ liệu mẫu / Tạo dự án trắng'}
+                        </span>
                       </button>
                     </div>
                   </div>
@@ -21596,12 +21607,22 @@ export default function App() {
                               const slipBounds = getClipSlipWindowBounds(currentClip);
                               if (!slipBounds.canSlip) return null;
                               return (
-                                <div className="p-2 rounded border border-[#2E2F3A] bg-[#191A22] space-y-1.5">
+                                <div
+                                  className={`p-2 rounded border space-y-1.5 ${
+                                    themeMode === 'light'
+                                      ? 'border-[#CBD5E1] bg-white'
+                                      : 'border-[#2E2F3A] bg-[#191A22]'
+                                  }`}
+                                >
                                   <div className="flex items-center justify-between text-[10.5px]">
                                     <span className="font-semibold text-[#00CAE0]">
-                                      ⇄ Trượt nguồn (Slip Edit)
+                                      {language === 'en' ? '⇄ Slip Source Window' : '⇄ Trượt nguồn (Slip Edit)'}
                                     </span>
-                                    <span className="font-mono text-[10px] text-[#D4D4D8]">
+                                    <span
+                                      className={`font-mono text-[10px] ${
+                                        themeMode === 'light' ? 'text-[#334155]' : 'text-[#D4D4D8]'
+                                      }`}
+                                    >
                                       {slipBounds.sourceIn.toFixed(2)}s → {slipBounds.sourceOut.toFixed(2)}s / {slipBounds.sourceDuration.toFixed(1)}s
                                     </span>
                                   </div>
@@ -21627,8 +21648,16 @@ export default function App() {
                                     }}
                                     className="w-full accent-[#00CAE0] h-1 cursor-pointer"
                                   />
-                                  <p className="text-[9.5px] text-[#8E929F]">
-                                    Giữ nguyên vị trí & độ dài trên Timeline (Mẹo: giữ <span className="text-[#00CAE0] font-mono">Alt + Kéo</span> trực tiếp trên clip).
+                                  <p
+                                    className={`text-[9.5px] ${
+                                      themeMode === 'light' ? 'text-[#64748B]' : 'text-[#8E929F]'
+                                    }`}
+                                  >
+                                    {language === 'en'
+                                      ? 'Keeps timeline position & duration fixed (Tip: hold '
+                                      : 'Giữ nguyên vị trí & độ dài trên Timeline (Mẹo: giữ '}
+                                    <span className="text-[#00CAE0] font-mono">Alt + Drag</span>
+                                    {language === 'en' ? ' directly on a clip).' : ' trực tiếp trên clip).'}
                                   </p>
                                 </div>
                               );

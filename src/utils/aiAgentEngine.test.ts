@@ -11,6 +11,7 @@ import {
   GEMINI_MODEL_CASCADE,
   discoverLiveGeminiModels,
   executeAgentToolPlan,
+  executeTimelineToolCall,
   extractCaptionOptionsFromPrompt,
   extractGeminiNonThoughtText,
   generateAiImage,
@@ -1318,4 +1319,44 @@ test('runAiDirectorAgent MCP loop rejects unsolicited set_adjustments(vivid) and
   } finally {
     globalThis.fetch = origFetch;
   }
+});
+
+test('executeTimelineToolCall returns ok:false on missing clip and "xóa chữ" preserves Track 2 stickers', () => {
+  const base = [
+    createDefaultClip({ id: 'v1', name: 'Main.mp4', trackIndex: 0, startTime: 0, duration: 8 }),
+    createDefaultClip({
+      id: 'txt1',
+      name: 'Title',
+      trackIndex: 2,
+      startTime: 0,
+      duration: 3,
+      subtitleText: 'Xin chào',
+    }),
+    createDefaultClip({
+      id: 'stk1',
+      name: 'Fire Sticker',
+      trackIndex: 2,
+      startTime: 3,
+      duration: 2,
+      stickerEmoji: '🔥',
+      stickerType: 'custom_emoji',
+    }),
+  ];
+
+  const missingTrim = executeTimelineToolCall([], [], {
+    tool: 'trim_clip',
+    args: { clipId: 'non_existent', startTime: 1, duration: 2 },
+  });
+  assert.equal(missingTrim.ok, false);
+
+  const missingDel = executeTimelineToolCall(base, [], {
+    tool: 'delete_clips',
+    args: { clipIds: ['non_existent'] },
+  });
+  assert.equal(missingDel.ok, false);
+
+  const plan = planTimelineEditsOffline('xóa chữ trên timeline', base, 0);
+  const res = executeAgentToolPlan(base, [], plan.toolCalls, plan.replyText, 'Local');
+  assert.equal(res.proposedClips.some((c) => c.id === 'txt1'), false, 'Text clip should be deleted');
+  assert.equal(res.proposedClips.some((c) => c.id === 'stk1'), true, 'Sticker on Track 2 must remain');
 });

@@ -184,7 +184,13 @@ export function syncAuthUrlPath(view: AuthViewMode | null, focusPassword: boolea
 
   if (!view) {
     if (isCurrentlyAuthPath) {
-      window.history.pushState({}, '', '/');
+      const searchParams = new URLSearchParams(window.location.search || '');
+      const preservedDesktop = new URLSearchParams();
+      if (searchParams.get('desktop') === '1') preservedDesktop.set('desktop', '1');
+      if (searchParams.get('desktop_auth') === '1') preservedDesktop.set('desktop_auth', '1');
+      if (searchParams.get('desktop_auth_callback') === '1') preservedDesktop.set('desktop_auth_callback', '1');
+      const qs = preservedDesktop.toString();
+      window.history.pushState({}, '', qs ? `/?${qs}` : '/');
     }
     return;
   }
@@ -867,6 +873,9 @@ export const AuthScreenModal: React.FC<AuthScreenModalProps> = ({
       return;
     }
     setBusy(true);
+    if (isDesktopAuthFlowRequested()) {
+      markDesktopAuthFlowPending(true);
+    }
     try {
       const { error } = await authClient.signIn.email({
         email: email.trim(),
@@ -943,7 +952,11 @@ export const AuthScreenModal: React.FC<AuthScreenModalProps> = ({
     setSuccessMsg(null);
     const targetEmail = (otpEmail || user?.email || email).trim();
     const cleanOtp = otpCode.replace(/\D/g, '').slice(0, 6);
-    if (!targetEmail || cleanOtp.length < 6) {
+    if (!targetEmail) {
+      setErrorMsg(isEn ? 'Please enter your email address.' : 'Vui lòng nhập địa chỉ email cần xác thực.');
+      return;
+    }
+    if (cleanOtp.length < 6) {
       setErrorMsg(
         isEn
           ? 'Please enter the full 6-digit verification code.'
@@ -1387,7 +1400,11 @@ export const AuthScreenModal: React.FC<AuthScreenModalProps> = ({
           )}
 
           {successMsg && (
-            <div className="flex items-start gap-2 p-3 rounded-xl border border-emerald-500/40 bg-emerald-500/10 text-emerald-500 text-xs leading-relaxed">
+            <div
+              className={`flex items-start gap-2 p-3 rounded-xl border border-emerald-500/40 bg-emerald-500/10 text-xs leading-relaxed ${
+                isLight ? 'text-emerald-700' : 'text-emerald-400'
+              }`}
+            >
               <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
               <span>{successMsg}</span>
             </div>
@@ -1544,10 +1561,28 @@ export const AuthScreenModal: React.FC<AuthScreenModalProps> = ({
           {activeMode === 'verify-otp' && (
             <form onSubmit={handleVerifyEmailOtp} className="space-y-3.5">
               <p className={`text-xs leading-relaxed ${isLight ? 'text-[#475569]' : 'text-[#9CA3AF]'}`}>
-                {isEn
-                  ? `Enter the 6-digit verification code sent to ${otpEmail || user?.email || email}:`
-                  : `Nhập mã xác thực 6 chữ số vừa gửi tới email ${otpEmail || user?.email || email}:`}
+                {otpEmail || user?.email
+                  ? isEn
+                    ? `Enter the 6-digit verification code sent to ${otpEmail || user?.email}:`
+                    : `Nhập mã xác thực 6 chữ số vừa gửi tới email ${otpEmail || user?.email}:`
+                  : isEn
+                  ? 'Enter your email and the 6-digit verification code sent to you:'
+                  : 'Nhập email đăng ký và mã xác thực 6 chữ số:'}
               </p>
+
+              {!otpEmail && !user?.email && (
+                <div>
+                  <label className={labelClass}>{isEn ? 'Account Email' : 'Email tài khoản'}</label>
+                  <input
+                    type="email"
+                    required
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    placeholder="name@example.com"
+                    className={inputClass}
+                  />
+                </div>
+              )}
 
               <div>
                 <label className={labelClass}>{isEn ? '6-Digit Verification Code' : 'Mã xác thực (6 chữ số)'}</label>
@@ -1585,10 +1620,17 @@ export const AuthScreenModal: React.FC<AuthScreenModalProps> = ({
                 </button>
                 <button
                   type="button"
+                  onClick={() => onChangeView('login')}
+                  className="font-semibold text-[#00CAE0] hover:underline cursor-pointer"
+                >
+                  {isEn ? 'Back to Sign In' : 'Về trang Đăng nhập'}
+                </button>
+                <button
+                  type="button"
                   onClick={onClose}
                   className={`font-medium hover:underline cursor-pointer ${isLight ? 'text-[#64748B]' : 'text-[#9CA3AF]'}`}
                 >
-                  {isEn ? 'Verify later' : 'Xác thực sau, vào Studio'}
+                  {isEn ? 'Verify later' : 'Xác thực sau'}
                 </button>
               </div>
             </form>
@@ -1826,6 +1868,7 @@ export const AuthScreenModal: React.FC<AuthScreenModalProps> = ({
                   type="button"
                   onClick={() => {
                     setProfileTab('info');
+                    onChangeView('profile', false);
                     setErrorMsg(null);
                     setSuccessMsg(null);
                   }}

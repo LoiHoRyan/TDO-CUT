@@ -182,16 +182,23 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
         const acc = res.access;
         if (acc) {
           const hasPerm = (p: AdminPermissionKey) => acc.isPrimaryAdmin || acc.permissions.includes(p);
+          const hasPendingTransferAccess =
+            Boolean(initialUrlAction?.confirmTransfer) ||
+            (res.pendingActions || []).some(
+              (act) =>
+                act.actionType === 'primary_transfer' &&
+                act.targetEmail.toLowerCase() === currentUser.email.toLowerCase()
+            );
           setActiveTab((prevTab) => {
             if (
               (prevTab === 'users' && !hasPerm('view_users')) ||
               (prevTab === 'projects' && !hasPerm('manage_projects')) ||
               (prevTab === 'system' && !hasPerm('view_system')) ||
-              (prevTab === 'team' && !acc.isPrimaryAdmin && !hasPerm('appoint_admins'))
+              (prevTab === 'team' && !acc.isPrimaryAdmin && !hasPerm('appoint_admins') && !hasPendingTransferAccess)
             ) {
               if (hasPerm('view_users')) return 'users';
               if (hasPerm('manage_projects')) return 'projects';
-              if (acc.isPrimaryAdmin || hasPerm('appoint_admins')) return 'team';
+              if (acc.isPrimaryAdmin || hasPerm('appoint_admins') || hasPendingTransferAccess) return 'team';
               if (hasPerm('view_system')) return 'system';
             }
             return prevTab;
@@ -244,7 +251,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   }, [resetTarget, deleteTarget, deleteProjectTarget, resetBusy, deleteBusy, deleteProjectBusy]);
 
   const resolvedAccess = data?.access || initialAccess;
-  const isPendingOwnerHint = !resolvedAccess && isAdminAccountEmail(currentUser.email);
+  const isPendingOwnerHint = !resolvedAccess && !data && isAdminAccountEmail(currentUser.email);
   const access: AdminAccessInfo = resolvedAccess || {
     isAdmin: isPendingOwnerHint,
     isPrimaryAdmin: isPendingOwnerHint,
@@ -262,7 +269,17 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   const canDeleteUsers = hasPerm('delete_users');
   const canManageProjects = hasPerm('manage_projects');
   const canViewSystem = hasPerm('view_system');
+  const hasIncomingTransferForMe =
+    Boolean(initialUrlAction?.confirmTransfer) ||
+    Boolean(
+      data?.pendingActions?.some(
+        (act) =>
+          act.actionType === 'primary_transfer' &&
+          act.targetEmail.toLowerCase() === currentUser.email.toLowerCase()
+      )
+    );
   const canAppointAdmins = access.isPrimaryAdmin || hasPerm('appoint_admins');
+  const canOpenTeamTab = canAppointAdmins || hasIncomingTransferForMe;
 
   const usersList = data?.users || [];
   const filteredUsers = useMemo(() => {
@@ -838,7 +855,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                     },
                   ]
                 : []),
-              ...(canAppointAdmins
+              ...(canOpenTeamTab
                 ? [
                     {
                       id: 'team' as const,
@@ -1381,7 +1398,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
         )}
 
         {/* TAB 2: ADMIN ROLES & OWNERSHIP TRANSFER */}
-        {activeTab === 'team' && canAppointAdmins && (
+        {activeTab === 'team' && canOpenTeamTab && (
           <AdminTeamPermissionsPanel
             themeMode={themeMode}
             language={language}
@@ -1436,7 +1453,17 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                     }`}
                   >
                     <span>
-                      {isEn ? 'Filtered by user' : 'Đang lọc 1 user'}
+                      {(() => {
+                        const filteredOwner = usersList.find((u) => u.id === projectOwnerFilterId);
+                        const label = filteredOwner?.email || filteredOwner?.name;
+                        return label
+                          ? isEn
+                            ? `Owner: ${label}`
+                            : `Lọc: ${label}`
+                          : isEn
+                          ? 'Filtered by user'
+                          : 'Đang lọc 1 user';
+                      })()}
                     </span>
                     <X className="w-3 h-3" />
                   </button>

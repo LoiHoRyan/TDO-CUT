@@ -132,6 +132,10 @@ test('Windows Inno Setup script and build script match TDOCUT installer requirem
   assert.equal(toSafeMediaUrl('javascript:alert(1)'), '');
   assert.equal(toSafeMediaUrl('data:text/html,<script>alert(1)</script>'), '');
   assert.equal(toSafeMediaUrl('//evil.example.com/a.mp4'), '');
+  assert.equal(
+    toSafePlaybackUrl("https://tdocut.vercel.app/v.mp4?q='<test>\""),
+    'https://tdocut.vercel.app/v.mp4?q=%27%3Ctest%3E%22'
+  );
 
   const sanitizedSvg = sanitizeSvgMarkup('<svg onclick="alert(1)"><scr<script>x</script>ipt><rect /></svg>');
   assert.equal(sanitizedSvg.toLowerCase().includes('<script'), false);

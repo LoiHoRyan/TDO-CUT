@@ -18,35 +18,45 @@ const SAFE_DATA_BASE64_PREFIXES = new Map<string, string>([
 ]);
 
 /**
+ * Escapes HTML meta-characters (`<`, `>`, `"`, `'`) in validated URLs so DOM sinks
+ * cannot reinterpret URL text as HTML markup.
+ */
+function escapeUrlMetaChars(safeUrl: string): string {
+  return safeUrl.replace(/[<>"']/g, (ch) =>
+    ch === '<' ? '%3C' : ch === '>' ? '%3E' : ch === '"' ? '%22' : '%27'
+  );
+}
+
+/**
  * Validates and reconstructs a safe playback/download URL restricted strictly to
  * `blob:`, `https:`, `http:`, or app-relative `/path` routes (no `data:` or script schemes).
  */
 export function toSafePlaybackUrl(rawUrl?: string | null): string {
   const trimmed = String(rawUrl || '').trim();
   if (!trimmed || trimmed.startsWith('//')) return '';
+  let normalized = '';
   if (trimmed.startsWith('/')) {
     try {
       const relParsed = new URL(trimmed, 'https://tdocut.invalid');
       if (relParsed.origin === 'https://tdocut.invalid' && relParsed.pathname.startsWith('/')) {
-        return `${relParsed.pathname}${relParsed.search}${relParsed.hash}`;
+        normalized = `${relParsed.pathname}${relParsed.search}${relParsed.hash}`;
       }
     } catch {
       return '';
     }
-    return '';
-  }
-  try {
-    const parsed = new URL(trimmed);
-    if (parsed.protocol === 'blob:') {
-      return trimmed.includes('%') ? parsed.href : encodeURI(parsed.href);
+  } else {
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.protocol === 'blob:') {
+        normalized = trimmed.includes('%') ? parsed.href : encodeURI(parsed.href);
+      } else if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+        normalized = parsed.href;
+      }
+    } catch {
+      return '';
     }
-    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
-      return parsed.href;
-    }
-  } catch {
-    return '';
   }
-  return '';
+  return normalized ? escapeUrlMetaChars(normalized) : '';
 }
 
 const SAFE_MEDIA_URL_SCHEME_RE = /^(?:blob:|data:(?:image|video|audio)\/|https?:\/\/|\/(?!\/))/i;
@@ -88,20 +98,24 @@ export function toSafeMediaUrl(rawUrl?: string | null): string {
     const safeBase64Header = SAFE_DATA_BASE64_PREFIXES.get(headerLower);
     if (safeBase64Header) {
       const cleanB64 = payload.replace(/[^A-Za-z0-9+/=_-]/g, '');
-      return cleanB64 ? `${safeBase64Header}${cleanB64}` : '';
+      return cleanB64 ? escapeUrlMetaChars(`${safeBase64Header}${cleanB64}`) : '';
     }
     if (headerLower === 'data:image/svg+xml;charset=utf-8,') {
       try {
-        return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(decodeURIComponent(payload))}`;
+        return escapeUrlMetaChars(
+          `data:image/svg+xml;charset=utf-8,${encodeURIComponent(decodeURIComponent(payload))}`
+        );
       } catch {
-        return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(payload)}`;
+        return escapeUrlMetaChars(`data:image/svg+xml;charset=utf-8,${encodeURIComponent(payload)}`);
       }
     }
     if (headerLower === 'data:image/svg+xml;utf8,') {
       try {
-        return `data:image/svg+xml;utf8,${encodeURIComponent(decodeURIComponent(payload))}`;
+        return escapeUrlMetaChars(
+          `data:image/svg+xml;utf8,${encodeURIComponent(decodeURIComponent(payload))}`
+        );
       } catch {
-        return `data:image/svg+xml;utf8,${encodeURIComponent(payload)}`;
+        return escapeUrlMetaChars(`data:image/svg+xml;utf8,${encodeURIComponent(payload)}`);
       }
     }
     return '';
@@ -186,7 +200,8 @@ export async function probeBrowserVideoFile(
       });
     }, timeoutMs);
 
-    if (!isSafePlaybackUrl(objectUrl)) {
+    const safeVideoSrc = toSafePlaybackUrl(objectUrl);
+    if (!safeVideoSrc) {
       safeResolve({
         duration: detectedDuration,
         width: 0,
@@ -202,7 +217,7 @@ export async function probeBrowserVideoFile(
     activeVid.preload = 'auto';
     activeVid.muted = true;
     activeVid.playsInline = true;
-    activeVid.src = objectUrl;
+    activeVid.src = safeVideoSrc;
 
     activeVid.onloadedmetadata = () => {
       if (settled) return;

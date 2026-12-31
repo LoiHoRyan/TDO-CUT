@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { getCutoutFrameSync } from '../utils/backgroundCutout';
 import { analyzeFrameColorScopes } from '../utils/colorScopes';
-import { isSafeMediaUrl } from '../utils/videoCompat';
+import { toSafeMediaUrl } from '../utils/videoCompat';
 import { renderMotifToCanvas2D } from '../utils/motifRenderer';
 import { computeVfx3dCanvasLayout, disposeVfx3dInstancesForSurface, renderVfx3dClipToCanvas2D } from '../utils/vfx3dEngine';
 import {
@@ -1011,14 +1011,15 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
     const url = isImageClip ? '' : activeVideoClip?.mediaUrl || '';
     if (url !== loadedUrl) {
       setLoadedUrl(url);
-      if (isSafeMediaUrl(url)) {
-        if (url.startsWith('blob:') || url.startsWith('data:')) {
+      const safeVidUrl = toSafeMediaUrl(url);
+      if (safeVidUrl) {
+        if (safeVidUrl.startsWith('blob:') || safeVidUrl.startsWith('data:')) {
           vid.removeAttribute('crossorigin');
         } else {
           vid.crossOrigin = 'anonymous';
         }
         vid.preload = 'auto';
-        vid.src = url;
+        vid.src = safeVidUrl;
         vid.load();
       } else {
         vid.pause();
@@ -1036,15 +1037,16 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
     const nextUrl = isImageClip ? '' : nextVideoClip?.mediaUrl || '';
     if (nextUrl !== loadedNextUrl) {
       setLoadedNextUrl(nextUrl);
-      if (isSafeMediaUrl(nextUrl)) {
-        if (nextUrl.startsWith('blob:') || nextUrl.startsWith('data:')) {
+      const safeNextUrl = toSafeMediaUrl(nextUrl);
+      if (safeNextUrl) {
+        if (safeNextUrl.startsWith('blob:') || safeNextUrl.startsWith('data:')) {
           nextVid.removeAttribute('crossorigin');
         } else {
           nextVid.crossOrigin = 'anonymous';
         }
         nextVid.preload = 'auto';
         nextVid.muted = true;
-        nextVid.src = nextUrl;
+        nextVid.src = safeNextUrl;
         nextVid.load();
       } else {
         nextVid.pause();
@@ -1072,14 +1074,15 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
     const pipUrl = isImageOverlay ? '' : activeOverlayClip?.mediaUrl || '';
     if (pipUrl !== loadedPipUrl) {
       setLoadedPipUrl(pipUrl);
-      if (isSafeMediaUrl(pipUrl)) {
-        if (pipUrl.startsWith('blob:') || pipUrl.startsWith('data:')) {
+      const safePipUrl = toSafeMediaUrl(pipUrl);
+      if (safePipUrl) {
+        if (safePipUrl.startsWith('blob:') || safePipUrl.startsWith('data:')) {
           pipVid.removeAttribute('crossorigin');
         } else {
           pipVid.crossOrigin = 'anonymous';
         }
         pipVid.preload = 'auto';
-        pipVid.src = pipUrl;
+        pipVid.src = safePipUrl;
         pipVid.load();
       } else {
         pipVid.pause();
@@ -1164,8 +1167,8 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
     }
 
     for (const clip of extraPipClips) {
-      const clipUrl = clip.mediaUrl || '';
-      if (!isSafeMediaUrl(clipUrl)) continue;
+      const safeUrl = toSafeMediaUrl(clip.mediaUrl || '');
+      if (!safeUrl) continue;
       let entry = map.get(clip.id);
       if (!entry) {
         const el = document.createElement('video');
@@ -1175,14 +1178,14 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
         entry = { el, url: '' };
         map.set(clip.id, entry);
       }
-      if (entry.url !== clipUrl) {
-        entry.url = clipUrl;
-        if (clipUrl.startsWith('blob:') || clipUrl.startsWith('data:')) {
+      if (entry.url !== safeUrl) {
+        entry.url = safeUrl;
+        if (safeUrl.startsWith('blob:') || safeUrl.startsWith('data:')) {
           entry.el.removeAttribute('crossorigin');
         } else {
           entry.el.crossOrigin = 'anonymous';
         }
-        entry.el.src = clipUrl;
+        entry.el.src = safeUrl;
         entry.el.load();
       }
       const elapsed = Math.min(
@@ -1650,8 +1653,9 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
     const url = activeAudioClip?.mediaUrl || '';
     if (url !== loadedAudioUrl) {
       setLoadedAudioUrl(url);
-      if (isSafeMediaUrl(url)) {
-        aud.src = url;
+      const safeAudioSrc = toSafeMediaUrl(url);
+      if (safeAudioSrc) {
+        aud.src = safeAudioSrc;
         aud.load();
       } else {
         aud.removeAttribute('src');

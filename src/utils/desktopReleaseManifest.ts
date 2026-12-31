@@ -117,28 +117,74 @@ export function compareSemver(aRaw: string, bRaw: string): number {
   return 0;
 }
 
-export function isAllowedDesktopUpdateUrl(rawUrl?: string | null): boolean {
+export function resolveTrustedDesktopUpdateUrl(rawUrl?: string | null): string | null {
   const trimmed = String(rawUrl || '').trim();
-  if (!trimmed) return false;
+  if (!trimmed) return null;
   let parsed: URL;
   try {
     parsed = new URL(trimmed);
   } catch {
-    return false;
+    return null;
   }
-  if (parsed.protocol !== 'https:') return false;
-  if (parsed.username || parsed.password) return false;
+  if (parsed.protocol !== 'https:' || parsed.username || parsed.password || parsed.port) {
+    return null;
+  }
   const hostLower = parsed.hostname.toLowerCase();
-  if (!ALLOWED_DESKTOP_UPDATE_HOSTS.has(hostLower)) return false;
+  if (!ALLOWED_DESKTOP_UPDATE_HOSTS.has(hostLower)) return null;
+
+  const pathname = parsed.pathname;
+  if (!pathname.startsWith('/') || pathname.includes('..') || pathname.includes('\\') || pathname.includes('@')) {
+    return null;
+  }
+
   const repoPathLower = `/${DESKTOP_RELEASE_REPO.toLowerCase()}/`;
-  const pathLower = parsed.pathname.toLowerCase();
-  if (hostLower === 'github.com' || hostLower === 'raw.githubusercontent.com') {
-    return pathLower.startsWith(repoPathLower);
+  const pathLower = pathname.toLowerCase();
+  let safeOrigin: string | null = null;
+
+  switch (hostLower) {
+    case 'github.com':
+      if (pathLower.startsWith(repoPathLower)) {
+        safeOrigin = 'https://github.com';
+      }
+      break;
+    case 'raw.githubusercontent.com':
+      if (pathLower.startsWith(repoPathLower)) {
+        safeOrigin = 'https://raw.githubusercontent.com';
+      }
+      break;
+    case 'api.github.com':
+      if (pathLower.startsWith(`/repos${repoPathLower}`)) {
+        safeOrigin = 'https://api.github.com';
+      }
+      break;
+    case 'objects.githubusercontent.com':
+      safeOrigin = 'https://objects.githubusercontent.com';
+      break;
+    case 'release-assets.githubusercontent.com':
+      safeOrigin = 'https://release-assets.githubusercontent.com';
+      break;
+    case 'tdocut.vercel.app':
+      safeOrigin = 'https://tdocut.vercel.app';
+      break;
+    case 'tdo-cut.vercel.app':
+      safeOrigin = 'https://tdo-cut.vercel.app';
+      break;
+    default:
+      safeOrigin = null;
+      break;
   }
-  if (hostLower === 'api.github.com') {
-    return pathLower.startsWith(`/repos${repoPathLower}`);
+
+  if (!safeOrigin) return null;
+  try {
+    const safeUrl = new URL(`${pathname}${parsed.search}`, safeOrigin);
+    return safeUrl.origin === safeOrigin ? safeUrl.href : null;
+  } catch {
+    return null;
   }
-  return true;
+}
+
+export function isAllowedDesktopUpdateUrl(rawUrl?: string | null): boolean {
+  return Boolean(resolveTrustedDesktopUpdateUrl(rawUrl));
 }
 
 export function sanitizeSafeInstallerFilename(version: string): string {

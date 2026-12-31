@@ -7,26 +7,8 @@ export type VercelRequest = IncomingMessage & {
   body?: any;
 };
 
-function resolveNonCredentialCorsOrigin(req: IncomingMessage): string | null {
-  const reqOrigin = typeof req.headers.origin === 'string' ? req.headers.origin.trim() : '';
-  if (!reqOrigin) return null;
-
-  let reqOriginUrl: URL;
-  try {
-    reqOriginUrl = new URL(reqOrigin);
-  } catch {
-    return null;
-  }
-
-  const hostLower = reqOriginUrl.hostname.toLowerCase();
-  const protoLower = reqOriginUrl.protocol.toLowerCase();
-  if ((protoLower === 'http:' || protoLower === 'https:') && (hostLower === 'localhost' || hostLower === '127.0.0.1')) {
-    // Native Desktop WebView2 runs on an ephemeral loopback port and authenticates via Authorization: Bearer
-    // (credentials: 'omit'), so wildcard ACAO without Allow-Credentials keeps Desktop requests open safely.
-    return '*';
-  }
-
-  const configuredOriginMap = new Map<string, string>();
+function getConfiguredNonCredentialOrigins(): string[] {
+  const configured: string[] = [];
   const dynamicEnvCandidates = [
     ...(process.env.ALLOWED_ORIGIN || '').split(','),
     process.env.BETTER_AUTH_URL || '',
@@ -40,13 +22,30 @@ function resolveNonCredentialCorsOrigin(req: IncomingMessage): string | null {
     if (!clean) continue;
     try {
       const normalized = /^https?:\/\//i.test(clean) ? new URL(clean).origin : new URL(`https://${clean}`).origin;
-      configuredOriginMap.set(normalized.toLowerCase(), normalized);
+      configured.push(normalized);
     } catch {
       // Ignore malformed env candidate
     }
   }
+  return configured;
+}
 
-  return configuredOriginMap.get(reqOriginUrl.origin.toLowerCase()) ?? null;
+function applyPublicNonCredentialCors(originKey: string, res: ServerResponse): void {
+  if (!originKey) return;
+
+  // Native Desktop WebView2 runs on an ephemeral loopback port and authenticates via Authorization: Bearer
+  // (credentials: 'omit'), so wildcard ACAO without Allow-Credentials keeps Desktop requests open safely.
+  if (/^https?:\/\/(?:localhost|127\.0\.0\.1)(?::\d{1,5})?$/.test(originKey)) {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    return;
+  }
+
+  for (const configuredOrigin of getConfiguredNonCredentialOrigins()) {
+    if (configuredOrigin.toLowerCase() === originKey) {
+      res.setHeader('Access-Control-Allow-Origin', configuredOrigin);
+      return;
+    }
+  }
 }
 
 export function applyApiCors(
@@ -99,10 +98,7 @@ export function applyApiCors(
       res.setHeader('Access-Control-Allow-Credentials', 'true');
       break;
     default: {
-      const publicOrigin = resolveNonCredentialCorsOrigin(req);
-      if (publicOrigin) {
-        res.setHeader('Access-Control-Allow-Origin', publicOrigin);
-      }
+      applyPublicNonCredentialCors(originKey, res);
       break;
     }
   }

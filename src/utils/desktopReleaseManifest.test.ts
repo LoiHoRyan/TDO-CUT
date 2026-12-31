@@ -9,6 +9,7 @@ import {
   normalizeSemver,
   parseDesktopReleaseManifest,
   parseVerifiedAssetManifest,
+  resolveTrustedDesktopUpdateUrl,
   sanitizeSafeInstallerFilename,
 } from './desktopReleaseManifest';
 
@@ -39,6 +40,15 @@ test('isAllowedDesktopUpdateUrl restricts downloads to HTTPS on trusted hosts', 
   assert.equal(isAllowedDesktopUpdateUrl('https://evil.example.com/TDOCUT_Setup.exe'), false);
   assert.equal(isAllowedDesktopUpdateUrl('https://user:pass@github.com/foo.exe'), false);
   assert.equal(isAllowedDesktopUpdateUrl('javascript:alert(1)'), false);
+  assert.equal(
+    resolveTrustedDesktopUpdateUrl('https://github.com/LoiHoRyan/TDO-CUT/releases/latest/download/latest.json'),
+    'https://github.com/LoiHoRyan/TDO-CUT/releases/latest/download/latest.json'
+  );
+  assert.equal(
+    resolveTrustedDesktopUpdateUrl('https://github.com/LoiHoRyan/TDO-CUT/../../evil/path'),
+    null
+  );
+  assert.equal(resolveTrustedDesktopUpdateUrl('https://evil.example.com/latest.json'), null);
 });
 
 test('createDesktopReleaseManifest and parseDesktopReleaseManifest validate SHA-256 and installer filename', () => {

@@ -3,11 +3,11 @@
  * SPDX-License-Identifier: MIT
  */
 
-import { createHash } from 'node:crypto';
 import nodemailer, { type Transporter } from 'nodemailer';
 
 let cachedTransporter: Transporter | null = null;
-let cachedTransportKey = '';
+let cachedTransportUser = '';
+let cachedTransportPass = '';
 
 function escapeHtml(value: string): string {
   return String(value || '')
@@ -36,9 +36,7 @@ function getGmailTransporter(): { transporter: Transporter; fromAddress: string 
   const { user, pass, configured } = resolveGmailSmtpConfig();
   if (!configured) return null;
 
-  const keyDigest = createHash('sha256').update(`tdocut-smtp-cache-v1:${pass}`).digest('hex');
-  const key = `${user}:${pass.length}:${keyDigest}`;
-  if (!cachedTransporter || cachedTransportKey !== key) {
+  if (!cachedTransporter || cachedTransportUser !== user || cachedTransportPass !== pass) {
     cachedTransporter = nodemailer.createTransport({
       service: 'gmail',
       connectionTimeout: 8000,
@@ -49,7 +47,8 @@ function getGmailTransporter(): { transporter: Transporter; fromAddress: string 
         pass,
       },
     });
-    cachedTransportKey = key;
+    cachedTransportUser = user;
+    cachedTransportPass = pass;
   }
 
   return {

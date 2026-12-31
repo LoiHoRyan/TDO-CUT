@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { getCutoutFrameAsync } from '../utils/backgroundCutout';
 import { timeStretchChannelKeepPitch } from '../utils/audioMastering';
-import { toSafePlaybackUrl } from '../utils/videoCompat';
+import { isSafePlaybackUrl } from '../utils/videoCompat';
 import { createSecureClientRandomToken } from '../utils/storageSafety';
 import { renderMotifToCanvas2D } from '../utils/motifRenderer';
 import {
@@ -7077,13 +7077,13 @@ export const ExportVideoModal: React.FC<ExportVideoModalProps> = ({
                   </div>
                 )}
                 <video
-                  src={toSafePlaybackUrl(exportedFiles[0].url) || undefined}
+                  src={isSafePlaybackUrl(exportedFiles[0].url) ? exportedFiles[0].url : undefined}
                   controls
                   playsInline
                   className="w-full max-h-48 rounded-lg bg-black object-contain"
                 />
                 <a
-                  href={toSafePlaybackUrl(exportedFiles[0].url) || undefined}
+                  href={isSafePlaybackUrl(exportedFiles[0].url) ? exportedFiles[0].url : undefined}
                   download={exportedFiles[0].name}
                   className="w-full py-2.5 bg-[#00CAE0] hover:bg-[#00c4ae] active:scale-[0.98] text-black font-extrabold text-xs rounded-lg flex items-center justify-center gap-1.5 transition"
                 >

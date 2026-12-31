@@ -89,6 +89,7 @@ import {
   isAllowedDesktopUpdateUrl,
   normalizeSemver,
   parseDesktopReleaseManifest,
+  resolveTrustedDesktopUpdateUrl,
   sanitizeSafeInstallerFilename,
   type DesktopReleaseManifest,
   type DesktopUpdateCheckResult,
@@ -3396,13 +3397,14 @@ async function allocateUniqueDesktopPath(dir: string, fileName: string): Promise
   async function fetchTrustedUpdateResponse(startUrl: string, timeoutMs = 10_000): Promise<globalThis.Response> {
     let currentUrl = startUrl;
     for (let hop = 0; hop < 6; hop += 1) {
-      if (!isAllowedDesktopUpdateUrl(currentUrl)) {
+      const safeFetchUrl = resolveTrustedDesktopUpdateUrl(currentUrl);
+      if (!safeFetchUrl) {
         throw new Error('Blocked untrusted update URL host.');
       }
       const ctrl = new AbortController();
       const timer = setTimeout(() => ctrl.abort(), timeoutMs);
       try {
-        const resp = await fetch(currentUrl, {
+        const resp = await fetch(safeFetchUrl, {
           method: 'GET',
           redirect: 'manual',
           headers: {
@@ -3419,7 +3421,11 @@ async function allocateUniqueDesktopPath(dir: string, fileName: string): Promise
             // Ignore cancel error
           }
           if (!location) throw new Error('Update redirect missing Location header.');
-          currentUrl = new URL(location, currentUrl).toString();
+          const redirectedUrl = resolveTrustedDesktopUpdateUrl(new URL(location, safeFetchUrl).toString());
+          if (!redirectedUrl) {
+            throw new Error('Blocked untrusted redirect host during update fetch.');
+          }
+          currentUrl = redirectedUrl;
           continue;
         }
         return resp;
@@ -3572,7 +3578,7 @@ async function allocateUniqueDesktopPath(dir: string, fileName: string): Promise
       return;
     }
 
-    const safeFileName = sanitizeSafeInstallerFilename(manifest.version);
+    const safeFileName = sanitizeSafeInstallerFilename(trustedManifest.version);
     const targetPath = resolveContainedFilePath(desktopUpdatesDir, safeFileName);
     if (!targetPath) {
       res.status(400).json({ ok: false, error: 'Invalid installer filename.' });
@@ -3582,12 +3588,12 @@ async function allocateUniqueDesktopPath(dir: string, fileName: string): Promise
     desktopUpdateDownloadLocked = true;
     desktopUpdateJob = {
       status: 'downloading',
-      version: manifest.version,
+      version: trustedManifest.version,
       progressPct: 1,
       downloadedBytes: 0,
-      totalBytes: manifest.sizeBytes || 0,
+      totalBytes: trustedManifest.sizeBytes || 0,
       installerPath: null,
-      expectedSha256: manifest.sha256,
+      expectedSha256: trustedManifest.sha256,
       error: null,
     };
 
@@ -3598,15 +3604,15 @@ async function allocateUniqueDesktopPath(dir: string, fileName: string): Promise
         const existingStat = await fs.stat(targetPath);
         if (existingStat.size > 1024 && existingStat.size <= MAX_DESKTOP_UPDATE_BYTES) {
           const existingHash = await computeFileSha256Hex(targetPath);
-          if (existingHash === manifest.sha256) {
+          if (existingHash === trustedManifest.sha256) {
             desktopUpdateJob = {
               status: 'ready',
-              version: manifest.version,
+              version: trustedManifest.version,
               progressPct: 100,
               downloadedBytes: existingStat.size,
               totalBytes: existingStat.size,
               installerPath: targetPath,
-              expectedSha256: manifest.sha256,
+              expectedSha256: trustedManifest.sha256,
               error: null,
             };
             desktopUpdateDownloadLocked = false;
@@ -3634,7 +3640,11 @@ async function allocateUniqueDesktopPath(dir: string, fileName: string): Promise
       const tempPart = resolveContainedFilePath(desktopUpdatesDir, `${safeFileName}.part`);
       try {
         if (!tempPart) throw new Error('Invalid temporary update path');
-        const resp = await fetchTrustedUpdateResponse(manifest.downloadUrl, 30_000);
+        const trustedDownloadUrl = resolveTrustedDesktopUpdateUrl(trustedManifest.downloadUrl);
+        if (!trustedDownloadUrl) {
+          throw new Error('Blocked untrusted update download URL host.');
+        }
+        const resp = await fetchTrustedUpdateResponse(trustedDownloadUrl, 30_000);
         if (!resp.ok || !resp.body) {
           throw new Error(`HTTP ${resp.status} while downloading update installer`);
         }
@@ -3643,7 +3653,7 @@ async function allocateUniqueDesktopPath(dir: string, fileName: string): Promise
           try { await resp.body.cancel(); } catch { /* ignore */ }
           throw new Error('Update installer exceeds maximum allowed size (500 MB).');
         }
-        const totalBytes = headerBytes > 0 ? headerBytes : manifest.sizeBytes || 0;
+        const totalBytes = headerBytes > 0 ? headerBytes : trustedManifest.sizeBytes || 0;
         const hash = crypto.createHash('sha256');
         const ws = createWriteStream(tempPart);
         let downloadedBytes = 0;
@@ -3719,7 +3729,7 @@ async function allocateUniqueDesktopPath(dir: string, fileName: string): Promise
         desktopUpdateJob.status = 'verifying';
         desktopUpdateJob.progressPct = 97;
         const digestHex = hash.digest('hex').toLowerCase();
-        if (digestHex !== manifest.sha256) {
+        if (digestHex !== trustedManifest.sha256) {
           await fs.unlink(tempPart).catch(() => {});
           throw new Error('SHA-256 verification failed for downloaded installer.');
         }
@@ -3731,7 +3741,7 @@ async function allocateUniqueDesktopPath(dir: string, fileName: string): Promise
 
         desktopUpdateJob = {
           status: 'ready',
-          version: manifest.version,
+          version: trustedManifest.version,
           progressPct: 100,
           downloadedBytes,
           totalBytes: totalBytes || downloadedBytes,

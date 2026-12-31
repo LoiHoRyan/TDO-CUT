@@ -49,13 +49,27 @@ export function toSafePlaybackUrl(rawUrl?: string | null): string {
   return '';
 }
 
+const SAFE_MEDIA_URL_SCHEME_RE = /^(?:blob:|data:(?:image|video|audio)\/|https?:\/\/|\/(?!\/))/i;
+const SAFE_PLAYBACK_URL_SCHEME_RE = /^(?:blob:|https?:\/\/|\/(?!\/))/i;
+
+/**
+ * Checks whether a playback or download URL uses a safe non-data scheme
+ * (`blob:`, `http(s):`, or local `/path`), blocking `data:`, `javascript:`,
+ * `vbscript:`, and protocol-relative strings.
+ */
+export function isSafePlaybackUrl(rawUrl?: string | null): boolean {
+  const trimmed = String(rawUrl || '').trim();
+  return Boolean(trimmed) && SAFE_PLAYBACK_URL_SCHEME_RE.test(trimmed);
+}
+
 /**
  * Checks whether a media or navigation URL uses a safe media/navigation scheme
  * (`blob:`, `data:image|video|audio`, `http(s):`, or local `/path`), blocking
  * `javascript:`, `vbscript:`, `data:text/html`, or protocol-relative strings.
  */
 export function isSafeMediaUrl(rawUrl?: string | null): boolean {
-  return Boolean(toSafeMediaUrl(rawUrl));
+  const trimmed = String(rawUrl || '').trim();
+  return Boolean(trimmed) && SAFE_MEDIA_URL_SCHEME_RE.test(trimmed);
 }
 
 /**
@@ -172,8 +186,7 @@ export async function probeBrowserVideoFile(
       });
     }, timeoutMs);
 
-    const safeVideoSrc = toSafePlaybackUrl(objectUrl);
-    if (!safeVideoSrc) {
+    if (!isSafePlaybackUrl(objectUrl)) {
       safeResolve({
         duration: detectedDuration,
         width: 0,
@@ -189,7 +202,7 @@ export async function probeBrowserVideoFile(
     activeVid.preload = 'auto';
     activeVid.muted = true;
     activeVid.playsInline = true;
-    activeVid.src = safeVideoSrc;
+    activeVid.src = objectUrl;
 
     activeVid.onloadedmetadata = () => {
       if (settled) return;

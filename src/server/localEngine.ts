@@ -495,11 +495,14 @@ export async function probeLocalEngineCapabilities(
 }
 
 export function sanitizeCapCutFolderSlug(rawSlug: unknown): string {
-  const cleaned = String(rawSlug || 'TDOCUT_Draft')
+  const mapped = String(rawSlug || 'TDOCUT_Draft')
     .trim()
-    .replace(/[^A-Za-z0-9_-]+/g, '_')
-    .replace(/^_+|_+$/g, '')
-    .slice(0, 48);
+    .replace(/[^A-Za-z0-9_-]+/g, '_');
+  let start = 0;
+  let end = mapped.length;
+  while (start < end && mapped[start] === '_') start += 1;
+  while (end > start && mapped[end - 1] === '_') end -= 1;
+  const cleaned = mapped.slice(start, end).slice(0, 48);
   return cleaned || 'TDOCUT_Draft';
 }
 

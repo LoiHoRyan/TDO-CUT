@@ -369,9 +369,10 @@ import {
   exportCapCutDraftToDesktopFolder,
 } from './utils/localDesktopEngine';
 import {
+  isSafeMediaUrl,
+  isSafePlaybackUrl,
   probeBrowserVideoFile,
   resolvePlayableVideoImport,
-  toSafeMediaUrl,
   toSafePlaybackUrl,
   transcodeVideoCompatOnLocalEngine,
   generateProxyVideoForSourceUrl,
@@ -981,8 +982,8 @@ function CapCutCropModal({ clip, themeMode = 'dark', onClose, onConfirm }: CapCu
                 <video
                   ref={cropVideoRef}
                   data-testid="crop-modal-video"
-                  src={toSafePlaybackUrl(clip.mediaUrl) || undefined}
-                  poster={toSafeMediaUrl(fallbackPosterUrl) || undefined}
+                  src={isSafePlaybackUrl(clip.mediaUrl) ? clip.mediaUrl : undefined}
+                  poster={isSafeMediaUrl(fallbackPosterUrl) ? fallbackPosterUrl : undefined}
                   playsInline
                   preload="auto"
                   onLoadedMetadata={(e) => {
@@ -1020,7 +1021,7 @@ function CapCutCropModal({ clip, themeMode = 'dark', onClose, onConfirm }: CapCu
                 />
               ) : fallbackPosterUrl ? (
                 <img
-                  src={toSafeMediaUrl(fallbackPosterUrl) || undefined}
+                  src={isSafeMediaUrl(fallbackPosterUrl) ? fallbackPosterUrl : undefined}
                   alt={clip.name}
                   onLoad={(e) => {
                     const img = e.currentTarget;
@@ -6180,30 +6181,30 @@ export default function App() {
             () => safeResolve(isImage ? { duration: defaultImageDuration || 5.0, thumb: objectUrl, width: 1920, height: 1080 } : { duration: 12.0 }),
             3200
           );
-          const safeObjectUrl = toSafePlaybackUrl(objectUrl);
+          const isSafeObjectUrl = isSafePlaybackUrl(objectUrl);
           if (isImage) {
             const img = new Image();
             img.onload = () =>
               safeResolve({
                 duration: defaultImageDuration || 5.0,
-                thumb: safeObjectUrl || undefined,
+                thumb: isSafeObjectUrl ? objectUrl : undefined,
                 width: img.naturalWidth || 1920,
                 height: img.naturalHeight || 1080,
               });
             img.onerror = () =>
               safeResolve({
                 duration: defaultImageDuration || 5.0,
-                thumb: safeObjectUrl || undefined,
+                thumb: isSafeObjectUrl ? objectUrl : undefined,
                 width: 1920,
                 height: 1080,
               });
-            if (safeObjectUrl) img.src = safeObjectUrl;
+            if (isSafeObjectUrl) img.src = objectUrl;
             else safeResolve({ duration: defaultImageDuration || 5.0, width: 1920, height: 1080 });
           } else {
             const aud = document.createElement('audio');
             aud.preload = 'metadata';
-            if (safeObjectUrl) {
-              aud.src = safeObjectUrl;
+            if (isSafeObjectUrl) {
+              aud.src = objectUrl;
             } else {
               safeResolve({ duration: 12.0 });
             }

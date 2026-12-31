@@ -1688,7 +1688,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                     detail: systemStatus?.googleOAuthConfigured ? 'Enabled' : 'Not configured',
                   },
                   {
-                    label: 'Gmail SMTP (6-digit OTP)',
+                    label: 'Gmail (6-digit OTP)',
                     ok: Boolean(systemStatus?.gmailSmtpConfigured),
                     detail: systemStatus?.gmailSmtpConfigured ? 'Ready' : 'Not configured',
                   },

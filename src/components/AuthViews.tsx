@@ -1034,8 +1034,8 @@ export const AuthScreenModal: React.FC<AuthScreenModalProps> = ({
         setOtpCode('');
         setSuccessMsg(
           isEn
-            ? `A 6-digit password reset code has been sent to ${trimmedEmail}.`
-            : `Mã xác thực đặt lại mật khẩu 6 chữ số đã gửi tới ${trimmedEmail} qua Gmail SMTP.`
+            ? `A 6-digit password reset code has been sent to ${trimmedEmail} via Gmail.`
+            : `Mã xác thực đặt lại mật khẩu 6 chữ số đã gửi tới ${trimmedEmail} qua Gmail.`
         );
       } else {
         const cleanOtp = otpCode.replace(/\D/g, '').slice(0, 6);
@@ -1643,8 +1643,8 @@ export const AuthScreenModal: React.FC<AuthScreenModalProps> = ({
               <p className={`text-xs leading-relaxed ${isLight ? 'text-[#475569]' : 'text-[#9CA3AF]'}`}>
                 {!forgotOtpSent
                   ? isEn
-                    ? 'Enter your account email. We will send a 6-digit verification code via Gmail SMTP.'
-                    : 'Nhập email tài khoản của bạn. Hệ thống sẽ gửi mã xác thực 6 chữ số qua Gmail SMTP.'
+                    ? 'Enter your account email. We will send a 6-digit verification code via Gmail.'
+                    : 'Nhập email tài khoản của bạn. Hệ thống sẽ gửi mã xác thực 6 chữ số qua Gmail.'
                   : isEn
                   ? 'Enter the 6-digit code from Gmail and choose your new password.'
                   : 'Nhập mã 6 chữ số nhận được trong Gmail và thiết lập mật khẩu mới.'}

@@ -383,7 +383,10 @@ begin
 #endif
   WebsiteLinkLabel := TNewStaticText.Create(WizardForm);
   WebsiteLinkLabel.Parent := WizardForm.FinishedPage;
-  WebsiteLinkLabel.Caption := 'Website chính thức / Official Website: {#MyAppURL}';
+  if ActiveLanguage = 'vietnamese' then
+    WebsiteLinkLabel.Caption := 'Website chính thức: {#MyAppURL}'
+  else
+    WebsiteLinkLabel.Caption := 'Official Website: {#MyAppURL}';
   WebsiteLinkLabel.Font.Color := clBlue;
   WebsiteLinkLabel.Font.Style := [fsUnderline];
   WebsiteLinkLabel.Cursor := crHand;

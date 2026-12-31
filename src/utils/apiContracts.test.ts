@@ -886,6 +886,15 @@ test('Admin RBAC permissions, 6-digit OTP HMAC helpers, and dual-confirmation en
   const authServerSrc = fs.readFileSync(path.join(ROOT, 'src/server/auth.ts'), 'utf8');
   assert.match(authServerSrc, /x-vercel-forwarded-for/);
   assert.match(authServerSrc, /ipAddressHeaders/);
+  const { resolveTrustedOrigins } = await import('../server/auth');
+  assert.ok(
+    resolveTrustedOrigins('http://127.0.0.1:47921').includes('http://127.0.0.1:47921'),
+    'Desktop WebView2 loopback origin must be trusted for Vercel login'
+  );
+  assert.ok(
+    resolveTrustedOrigins('http://localhost:54321').includes('http://localhost:54321'),
+    'Desktop localhost ephemeral origin must be trusted'
+  );
   const apiStatusSrc = fs.readFileSync(path.join(ROOT, 'api/db/status.ts'), 'utf8');
   assert.match(apiStatusSrc, /preserveSessionToken/);
 });

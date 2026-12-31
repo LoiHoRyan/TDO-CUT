@@ -229,6 +229,11 @@ export function formatAuthErrorMessage(err: any, isEn: boolean): string {
       ? 'Too many authentication requests in a short time. Please wait a few seconds and try again.'
       : 'Hệ thống vừa nhận quá nhiều yêu cầu đăng nhập liên tiếp. Vui lòng chờ vài giây rồi thử lại.';
   }
+  if (code === 'INVALID_ORIGIN' || lower.includes('invalid origin')) {
+    return isEn
+      ? 'Request origin is not trusted by the server. Please update the app or refresh the page.'
+      : 'Nguồn gửi đăng nhập chưa được máy chủ chấp nhận. Vui lòng cập nhật ứng dụng hoặc tải lại trang.';
+  }
   if (
     code === 'PROVIDER_NOT_FOUND' ||
     lower.includes('provider not found') ||

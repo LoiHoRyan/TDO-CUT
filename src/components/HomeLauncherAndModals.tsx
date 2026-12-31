@@ -3388,7 +3388,7 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
                           { label: 'PostgreSQL / Neon DB', ok: Boolean(hubSys?.databaseConfigured), detail: hubSys?.databaseProvider || '—' },
                           { label: 'Better Auth Secret', ok: Boolean(hubSys?.betterAuthSecretConfigured), detail: hubSys?.betterAuthSecretConfigured ? 'Configured' : 'Missing' },
                           { label: 'Google OAuth', ok: Boolean(hubSys?.googleOAuthConfigured), detail: hubSys?.googleOAuthConfigured ? 'Enabled' : 'Off' },
-                          { label: 'Gmail SMTP (OTP)', ok: Boolean(hubSys?.gmailSmtpConfigured), detail: hubSys?.gmailSmtpConfigured ? 'Ready' : 'Off' },
+                          { label: 'Gmail OTP', ok: Boolean(hubSys?.gmailSmtpConfigured), detail: hubSys?.gmailSmtpConfigured ? 'Ready' : 'Off' },
                           { label: 'Server Gemini Key', ok: Boolean(hubSys?.geminiServerKeyConfigured), detail: hubSys?.geminiServerKeyConfigured ? 'Set' : 'BYOK only' },
                           { label: 'Runtime', ok: true, detail: String(hubSys?.runtimeEnv || 'unknown') },
                         ].map((row) => (

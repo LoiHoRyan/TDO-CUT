@@ -70,26 +70,26 @@ export function resolveTrustedOrigins(requestOrigin?: string): string[] {
     'http://localhost:5173',
     'http://127.0.0.1:3000',
     'http://127.0.0.1:5173',
+    'http://localhost:47921',
+    'http://127.0.0.1:47921',
+    'http://localhost:*',
+    'http://127.0.0.1:*',
     'https://tdocut.vercel.app',
     'https://tdo-cut.vercel.app',
     'tdocut://auth',
   ]);
 
   if (requestOrigin) {
-    const isLocalLoopbackAllowed =
-      process.env.TDOCUT_DESKTOP_MODE === '1' ||
-      (process.env.VERCEL_ENV !== 'production' && process.env.NODE_ENV !== 'production');
-    if (isLocalLoopbackAllowed) {
-      try {
-        const parsed = new URL(requestOrigin);
-        const host = parsed.hostname.toLowerCase();
-        const isHttpProto = parsed.protocol === 'http:' || parsed.protocol === 'https:';
-        if (isHttpProto && (host === '127.0.0.1' || host === 'localhost')) {
-          set.add(parsed.origin);
-        }
-      } catch {
-        // Ignore malformed origin
+    try {
+      const parsed = new URL(requestOrigin);
+      const host = parsed.hostname.toLowerCase();
+      const isHttpProto = parsed.protocol === 'http:' || parsed.protocol === 'https:';
+      if (isHttpProto && (host === '127.0.0.1' || host === 'localhost')) {
+        const cleanPort = parsed.port && /^\d{1,5}$/.test(parsed.port) ? `:${parsed.port}` : '';
+        set.add(`${parsed.protocol}//${host}${cleanPort}`);
       }
+    } catch {
+      // Ignore malformed origin
     }
   }
 

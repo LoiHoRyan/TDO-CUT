@@ -599,6 +599,9 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
   const activeScrubUntilMsRef = useRef<number>(0);
   const scrubPumpRafRef = useRef<number | null>(null);
   const latestScrubSecRef = useRef<number>(playheadSec);
+  const liveScrubSecRef = useRef<number | null>(null);
+  const scrubRenderBusyRef = useRef<boolean>(false);
+  const scrubCatchupRafRef = useRef<number | null>(null);
   const scrubTimecodeElRef = useRef<HTMLSpanElement | null>(null);
   const sourceVideoElRef = useRef<HTMLVideoElement | null>(null);
   const sourceAudioElRef = useRef<HTMLAudioElement | null>(null);
@@ -1248,29 +1251,10 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
   }, [activeVideoClip, onDetectedClipDimensions]);
 
   // Direct decoupled scrubbing listener: dispatches latest video seek immediately on pointermove
-  // without waiting for full App.tsx React state commits, cancelling stale queued timestamps.
+  // with true frame-dropping when the previous WebGL2/2D frame is still rendering, zero blocking.
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const isSourceActive = previewMode === 'SOURCE' && Boolean(sourcePreviewMedia);
-
-    let lastPumpBumpMs = 0;
-    const startScrubPump = () => {
-      activeScrubUntilMsRef.current = performance.now() + 220;
-      if (scrubPumpRafRef.current !== null) return;
-      const stepPump = () => {
-        const now = performance.now();
-        if (now > activeScrubUntilMsRef.current) {
-          scrubPumpRafRef.current = null;
-          return;
-        }
-        if (now - lastPumpBumpMs >= 42) {
-          lastPumpBumpMs = now;
-          setVideoFrameReadyTick((t) => (t + 1) % 1000000);
-        }
-        scrubPumpRafRef.current = window.requestAnimationFrame(stepPump);
-      };
-      scrubPumpRafRef.current = window.requestAnimationFrame(stepPump);
-    };
 
     const handleScrubEvent = (ev: Event) => {
       if (isPlaying || isSourceActive) return;
@@ -1304,49 +1288,60 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
         ) ||
         activeVideoClip;
 
-      if (!candidateClip?.mediaUrl || isImageMediaClip(candidateClip)) return;
-      const useMainVid =
-        Boolean(vid && candidateClip.mediaUrl === loadedUrl && vid.readyState >= 1);
-      const pipVid = pipVideoElRef.current;
-      const usePipVid =
-        !useMainVid &&
-        Boolean(pipVid && activeOverlayClip && candidateClip.id === activeOverlayClip.id && candidateClip.mediaUrl === loadedPipUrl && pipVid.readyState >= 1);
-      const targetEl = useMainVid ? vid : usePipVid ? pipVid : null;
-      if (!targetEl) return;
-
-      const clipElapsed = Math.min(
-        Math.max(0, targetPlayhead - candidateClip.startTime),
-        Math.max(0, candidateClip.duration - 0.01)
-      );
-      const { targetMediaTime: rawOffset } = sampleSourceTimeWithSpeedCurve(candidateClip, clipElapsed);
-      const safeTarget = computeSafeVideoSeekTarget(rawOffset, targetEl.duration, 0.01);
-      const nowMs = performance.now();
-      if (usePipVid) {
-        if (!targetEl.seeking && Math.abs(targetEl.currentTime - safeTarget) > 0.03) {
-          try {
-            targetEl.currentTime = safeTarget;
-          } catch {
-            // Ignore seek errors
-          }
-        }
-      } else {
-        const decision = mainScrubControllerRef.current.requestSeek(
-          safeTarget,
-          targetEl.seeking,
-          nowMs,
-          targetEl.currentTime
-        );
-        if (decision.shouldSeekNow && decision.seekTargetSec !== null) {
-          try {
-            targetEl.currentTime = decision.seekTargetSec;
-          } catch {
-            // Ignore seek errors before metadata stabilizes
+      if (candidateClip?.mediaUrl && !isImageMediaClip(candidateClip)) {
+        const useMainVid =
+          Boolean(vid && candidateClip.mediaUrl === loadedUrl && vid.readyState >= 1);
+        const pipVid = pipVideoElRef.current;
+        const usePipVid =
+          !useMainVid &&
+          Boolean(pipVid && activeOverlayClip && candidateClip.id === activeOverlayClip.id && candidateClip.mediaUrl === loadedPipUrl && pipVid.readyState >= 1);
+        const targetEl = useMainVid ? vid : usePipVid ? pipVid : null;
+        if (targetEl) {
+          const clipElapsed = Math.min(
+            Math.max(0, targetPlayhead - candidateClip.startTime),
+            Math.max(0, candidateClip.duration - 0.01)
+          );
+          const { targetMediaTime: rawOffset } = sampleSourceTimeWithSpeedCurve(candidateClip, clipElapsed);
+          const safeTarget = computeSafeVideoSeekTarget(rawOffset, targetEl.duration, 0.01);
+          const nowMs = performance.now();
+          if (usePipVid) {
+            if (!targetEl.seeking && Math.abs(targetEl.currentTime - safeTarget) > 0.03) {
+              try {
+                targetEl.currentTime = safeTarget;
+              } catch {
+                // Ignore seek errors
+              }
+            }
+          } else {
+            const decision = mainScrubControllerRef.current.requestSeek(
+              safeTarget,
+              targetEl.seeking,
+              nowMs,
+              targetEl.currentTime
+            );
+            if (decision.shouldSeekNow && decision.seekTargetSec !== null) {
+              try {
+                targetEl.currentTime = decision.seekTargetSec;
+              } catch {
+                // Ignore seek errors before metadata stabilizes
+              }
+            }
           }
         }
       }
+
       if (customEv.detail?.isScrubbing) {
-        startScrubPump();
+        liveScrubSecRef.current = targetPlayhead;
+        // Frame-dropping: if previous canvas/WebGL2 draw hasn't settled, skip intermediate tick
+        if (!scrubRenderBusyRef.current) {
+          scrubRenderBusyRef.current = true;
+          React.startTransition(() => {
+            setVideoFrameReadyTick((t) => (t + 1) % 1000000);
+          });
+        }
       } else {
+        liveScrubSecRef.current = null;
+        scrubRenderBusyRef.current = false;
         setVideoFrameReadyTick((t) => (t + 1) % 1000000);
       }
     };
@@ -1358,8 +1353,12 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
         window.cancelAnimationFrame(scrubPumpRafRef.current);
         scrubPumpRafRef.current = null;
       }
+      if (scrubCatchupRafRef.current !== null) {
+        window.cancelAnimationFrame(scrubCatchupRafRef.current);
+        scrubCatchupRafRef.current = null;
+      }
     };
-  }, [isPlaying, previewMode, sourcePreviewMedia, allClips, activeVideoClip]);
+  }, [isPlaying, previewMode, sourcePreviewMedia, allClips, activeVideoClip, fps]);
 
   // Manage SOURCE Preview playback session (resets currentTime = 0 & autoplays on every selection nonce)
   useEffect(() => {
@@ -1997,6 +1996,29 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
     const dpiScale = Math.max(0.5, Math.max(w, h) / 1920);
     const isHighResExport = Boolean(exportDimensionsOverride);
 
+    const activeScrubSec = liveScrubSecRef.current;
+    const drawSec = activeScrubSec !== null ? activeScrubSec : playheadSec;
+    const drawActiveClips =
+      activeScrubSec !== null && allClips
+        ? allClips.filter(
+            (c) =>
+              !c.disabled &&
+              drawSec >= c.startTime &&
+              drawSec < c.startTime + c.duration
+          )
+        : activeClipsAtPlayhead;
+    const drawSubtitleClip =
+      activeScrubSec !== null
+        ? drawActiveClips.find(
+            (c) =>
+              !c.disabled &&
+              (c.trackIndex === 2 ||
+                c.trackIndex === 6 ||
+                (c.trackIndex >= 8 && c.trackIndex <= 12) ||
+                Boolean(c.subtitleText))
+          ) ?? null
+        : activeSubtitleClip;
+
     const isDraggingOverlayOrText = Boolean(
       liveDragTransform &&
         activeVideoClip &&
@@ -2005,7 +2027,7 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
     // Discover any Effect or Filter clips on overlay tracks (Track 3+) active at playhead
     const isTrackVisibleForClip = (c: TimelineClip) =>
       !(trackHiddenMap ? trackHiddenMap[c.trackIndex] : overlayTrackHidden);
-    const overlayEffectClip = activeClipsAtPlayhead.find(
+    const overlayEffectClip = drawActiveClips.find(
       (c) =>
         c.trackIndex >= 3 &&
         isTrackVisibleForClip(c) &&
@@ -2013,7 +2035,7 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
         c.visualEffect &&
         c.visualEffect !== 'none'
     );
-    const overlayFilterClip = activeClipsAtPlayhead.find(
+    const overlayFilterClip = drawActiveClips.find(
       (c) =>
         c.trackIndex >= 3 &&
         isTrackVisibleForClip(c) &&
@@ -2034,15 +2056,15 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
         : 'none');
 
     const track3AdjustClip = findActiveAdjustmentLayerClip(
-      allClips || activeClipsAtPlayhead,
-      playheadSec,
+      allClips || drawActiveClips,
+      drawSec,
       trackHiddenMap || { 3: overlayTrackHidden }
     );
     const track3Key = track3AdjustClip
       ? `${track3AdjustClip.id}_${track3AdjustClip.brightness || 0}_${track3AdjustClip.contrast || 0}_${track3AdjustClip.saturation || 0}_${track3AdjustClip.warmth || 0}_${track3AdjustClip.tint || 0}_${track3AdjustClip.sharpen || 0}_${track3AdjustClip.vignette || 0}`
       : '0';
 
-    const currentBgKey = `${w}x${h}:${playheadSec.toFixed(3)}:${activeVideoClip?.id || 'none'}:${
+    const currentBgKey = `${w}x${h}:${drawSec.toFixed(3)}:${activeVideoClip?.id || 'none'}:` + `${
       activeVideoClip?.mediaUrl || ''
     }:${activeVideoClip?.posX || 0
     }:${activeVideoClip?.posY || 0}:${activeVideoClip?.scale ?? 100}:${
@@ -2117,10 +2139,10 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
 
       if (activeVideoClip && !videoTrackHidden && !activeVideoClip.disabled) {
       const clipElapsed = Math.min(
-        Math.max(0, playheadSec - activeVideoClip.startTime),
+        Math.max(0, drawSec - activeVideoClip.startTime),
         Math.max(0, activeVideoClip.duration - 0.016)
       );
-      const interpolated = interpolateClipAtPlayhead(activeVideoClip, playheadSec);
+      const interpolated = interpolateClipAtPlayhead(activeVideoClip, drawSec);
 
       const gSharpen =
         (globalAdjustments?.enabled ? globalAdjustments.sharpen : 0) +
@@ -2379,7 +2401,7 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
             p,
             w,
             h,
-            playheadSec,
+            drawSec,
             Boolean(outgoingSource)
           );
 
@@ -2499,7 +2521,7 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
       if (!usedGlShaderTransition) {
         const animTf = computeAnimationTransform(
           activeVideoClip,
-          playheadSec,
+          drawSec,
           clipElapsed,
           w,
           h
@@ -2519,7 +2541,7 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
 
         const fxCam = computeVisualEffectCameraTransform(
           effectiveVisualEffect,
-          playheadSec,
+          drawSec,
           clipElapsed,
           activeVideoClip.duration,
           w,
@@ -2618,7 +2640,7 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
           const cutH = Math.max(2, Math.round((cutW / Math.max(1, drawW)) * drawH));
           activeCutoutCanvas = getCutoutFrameSync(
             activeVideoClip.id,
-            Math.round(playheadSec * 20),
+            Math.round(drawSec * 20),
             cutSourceToCheck as HTMLVideoElement | HTMLImageElement | ImageBitmap,
             cutW,
             cutH
@@ -2786,7 +2808,7 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
             ctx.fillStyle = '#00CAE0';
             ctx.font = `600 ${metaFontPx}px "JetBrains Mono", monospace`;
             ctx.fillText(
-              `${w}×${h} · ${formatTimecode(playheadSec, fps)}`,
+              `${w}×${h} · ${formatTimecode(drawSec, fps)}`,
               0,
               sceneH * 0.04
             );
@@ -2813,7 +2835,7 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
         ctx,
         canvas,
         effectiveVisualEffect,
-        playheadSec,
+        drawSec,
         clipElapsed,
         w,
         h,
@@ -2840,7 +2862,7 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
         h,
         activeVideoClip.filmGrain || 0,
         activeVideoClip.halation || 0,
-        playheadSec
+        drawSec
       );
 
       // Interactive Before/After Color Grading wipe (Left = original ungraded, Right = graded)
@@ -2969,7 +2991,7 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
     };
 
     const pipCandidates = new Map<string, TimelineClip>();
-    for (const c of activeClipsAtPlayhead) {
+    for (const c of drawActiveClips) {
       if (isRealPipClip(c)) pipCandidates.set(c.id, c);
     }
     if (isRealPipClip(activeOverlayClip)) {
@@ -3018,7 +3040,7 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
         ? pipImg.naturalHeight || h
         : curPipClip.mediaHeight || h;
 
-      const ovInterp = interpolateClipAtPlayhead(curPipClip, playheadSec);
+      const ovInterp = interpolateClipAtPlayhead(curPipClip, drawSec);
       const ovDrag =
         liveDragTransform && liveDragTransform.clipId === curPipClip.id
           ? liveDragTransform
@@ -3031,8 +3053,8 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
       const ovW = pipContained.width;
       const ovH = pipContained.height;
 
-      const ovElapsed = Math.max(0, playheadSec - curPipClip.startTime);
-      const ovAnim = computeAnimationTransform(curPipClip, playheadSec, ovElapsed, ovW, ovH);
+      const ovElapsed = Math.max(0, drawSec - curPipClip.startTime);
+      const ovAnim = computeAnimationTransform(curPipClip, drawSec, ovElapsed, ovW, ovH);
       const pipMotionOffset = computeMotionTrackingOverlayOffset(
         curPipClip,
         activeVideoClip,
@@ -3134,7 +3156,7 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
         const cutH = Math.max(2, Math.round((cutW / Math.max(1, ovW)) * ovH));
         pipCutoutCanvas = getCutoutFrameSync(
           curPipClip.id,
-          Math.round(playheadSec * 20),
+          Math.round(drawSec * 20),
           pipRawSource as HTMLVideoElement | HTMLImageElement | ImageBitmap,
           cutW,
           cutH
@@ -3202,7 +3224,7 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
           ovH,
           curPipClip.filmGrain || 0,
           curPipClip.halation || 0,
-          playheadSec
+          drawSec
         );
         ctx.restore();
       } else {
@@ -3242,11 +3264,11 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
     const seenIds = new Set<string>();
 
     // 0. Render Motif & 3D Procedural VFX (honoring per-track hidden state)
-    activeClipsAtPlayhead.forEach((mc) => {
+    drawActiveClips.forEach((mc) => {
       if (mc.disabled) return;
       if (trackHiddenMap?.[mc.trackIndex]) return;
       if (mc.motifConfig) {
-        renderMotifToCanvas2D(ctx, w, h, mc, playheadSec);
+        renderMotifToCanvas2D(ctx, w, h, mc, drawSec);
       }
       if (mc.vfx3dConfig) {
         const vfxDragOverride =
@@ -3267,7 +3289,7 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
           w,
           h,
           mc,
-          playheadSec,
+          drawSec,
           () => setVfx3dLoadTick((t) => (t + 1) % 1000000),
           'preview',
           vfxDragOverride
@@ -3275,8 +3297,8 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
       }
     });
 
-    // 1. All active text/sticker clips from activeClipsAtPlayhead (respecting per-track hidden state)
-    activeClipsAtPlayhead.forEach((c) => {
+    // 1. All active text/sticker clips from drawActiveClips (respecting per-track hidden state)
+    drawActiveClips.forEach((c) => {
       if (c.disabled) return;
       const isTextOrSticker =
         c.trackIndex === 2 ||
@@ -3293,20 +3315,20 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
       textAndStickerClipsToDraw.push(c);
     });
 
-    if (textAndStickerClipsToDraw.length > 0 || (activeSubtitleClip && !textTrackHidden) || activeVideoClip?.stickerEmoji) {
+    if (textAndStickerClipsToDraw.length > 0 || (drawSubtitleClip && !textTrackHidden) || activeVideoClip?.stickerEmoji) {
 
-      // 2. Fallback if activeSubtitleClip was passed separately
-      const fallbackHiddenForTrack = activeSubtitleClip
-        ? (trackHiddenMap?.[activeSubtitleClip.trackIndex] ?? (activeSubtitleClip.trackIndex === 2 && textTrackHidden))
+      // 2. Fallback if drawSubtitleClip was passed separately
+      const fallbackHiddenForTrack = drawSubtitleClip
+        ? (trackHiddenMap?.[drawSubtitleClip.trackIndex] ?? (drawSubtitleClip.trackIndex === 2 && textTrackHidden))
         : false;
       if (
-        activeSubtitleClip &&
-        !activeSubtitleClip.disabled &&
+        drawSubtitleClip &&
+        !drawSubtitleClip.disabled &&
         !fallbackHiddenForTrack &&
-        !seenIds.has(activeSubtitleClip.id)
+        !seenIds.has(drawSubtitleClip.id)
       ) {
-        seenIds.add(activeSubtitleClip.id);
-        textAndStickerClipsToDraw.push(activeSubtitleClip);
+        seenIds.add(drawSubtitleClip.id);
+        textAndStickerClipsToDraw.push(drawSubtitleClip);
       }
 
       // 3. Also if activeVideoClip has a stickerEmoji attached directly to it (and stickerType !== 'none')
@@ -3334,7 +3356,7 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
       for (const itemClip of textAndStickerClipsToDraw) {
         const isStickerOnly = Boolean(itemClip.stickerEmoji && !itemClip.subtitleText);
         if (isStickerOnly) continue;
-        const interpolatedItem = interpolateClipAtPlayhead(itemClip, playheadSec);
+        const interpolatedItem = interpolateClipAtPlayhead(itemClip, drawSec);
         const itemDrag =
           liveDragTransform && liveDragTransform.clipId === itemClip.id ? liveDragTransform : null;
         const itemPosY = itemDrag
@@ -3425,7 +3447,7 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
 
       textAndStickerClipsToDraw.forEach((itemClip) => {
         ctx.save();
-        const interpolatedItem = interpolateClipAtPlayhead(itemClip, playheadSec);
+        const interpolatedItem = interpolateClipAtPlayhead(itemClip, drawSec);
         const itemDrag =
           liveDragTransform && liveDragTransform.clipId === itemClip.id
             ? liveDragTransform
@@ -3480,8 +3502,8 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
             : rawScalePct) /
             100) *
           (itemClip.flipV ? -1 : 1);
-        const itemElapsed = Math.max(0, playheadSec - itemClip.startTime);
-        const itemAnim = computeAnimationTransform(itemClip, playheadSec, itemElapsed, w, h);
+        const itemElapsed = Math.max(0, drawSec - itemClip.startTime);
+        const itemAnim = computeAnimationTransform(itemClip, drawSec, itemElapsed, w, h);
         const rotDeg =
           (itemDrag && itemDrag.rotation !== undefined
             ? itemDrag.rotation
@@ -3971,6 +3993,29 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
         }
       } catch {
         // Ignore cross-origin canvas read errors
+      }
+    }
+
+    // Release frame-drop scrub gate and catch up once if cursor moved while this frame was drawing
+    if (scrubRenderBusyRef.current) {
+      scrubRenderBusyRef.current = false;
+      const latestPending = liveScrubSecRef.current;
+      if (
+        latestPending !== null &&
+        Math.abs(latestPending - drawSec) > 0.004 &&
+        scrubCatchupRafRef.current === null &&
+        typeof window !== 'undefined' &&
+        typeof window.requestAnimationFrame === 'function'
+      ) {
+        scrubCatchupRafRef.current = window.requestAnimationFrame(() => {
+          scrubCatchupRafRef.current = null;
+          if (liveScrubSecRef.current !== null && !scrubRenderBusyRef.current) {
+            scrubRenderBusyRef.current = true;
+            React.startTransition(() => {
+              setVideoFrameReadyTick((t) => (t + 1) % 1000000);
+            });
+          }
+        });
       }
     }
   }, [
@@ -5558,7 +5603,16 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
                   }
                 }
                 const nextDecision = mainScrubControllerRef.current.onSeekSettled(vidEl.currentTime);
-                setVideoFrameReadyTick((t) => (t + 1) % 1000000);
+                if (liveScrubSecRef.current !== null) {
+                  if (!scrubRenderBusyRef.current) {
+                    scrubRenderBusyRef.current = true;
+                    React.startTransition(() => {
+                      setVideoFrameReadyTick((t) => (t + 1) % 1000000);
+                    });
+                  }
+                } else {
+                  setVideoFrameReadyTick((t) => (t + 1) % 1000000);
+                }
                 if (nextDecision.shouldSeekNow && nextDecision.seekTargetSec !== null && !isPlaying) {
                   try {
                     vidEl.currentTime = nextDecision.seekTargetSec;

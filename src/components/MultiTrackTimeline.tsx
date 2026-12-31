@@ -474,6 +474,8 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
   const playheadCapElRef = useRef<HTMLDivElement | null>(null);
   const lastReactScrubSyncMsRef = useRef<number>(0);
   const playheadDragGrabOffsetPxRef = useRef<number>(0);
+  const playheadDragContainerRectRef = useRef<DOMRect | null>(null);
+  const lastScrubBoundarySigRef = useRef<string>('');
   const trackRowRefs = useRef<Record<number, HTMLDivElement | null>>({});
   const lastClipClickRef = useRef<{ clipId: string; ts: number }>({
     clipId: '',
@@ -495,7 +497,6 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
     pickupStartedAtMs?: number;
   } | null>(null);
 
-  const [draggingPlayhead, setDraggingPlayhead] = useState(false);
   const draggingPlayheadRef = useRef(false);
   const liveDragPlayheadSecRef = useRef<number | null>(null);
   const [localSoloTrackIdx, setLocalSoloTrackIdx] = useState<number | null>(null);
@@ -993,17 +994,36 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
   const scrubRafRef = useRef<number | null>(null);
   const pendingScrubRef = useRef<{ clientX: number; enableSnap: boolean } | null>(null);
 
+  const resolveScrubClipSignature = (sec: number): string => {
+    const activeT0 = incomingClips.find(
+      (c) => !c.disabled && c.trackIndex === 0 && sec >= c.startTime && sec < c.startTime + c.duration
+    );
+    if (activeT0) return activeT0.id;
+    const activeAlt = incomingClips.find(
+      (c) =>
+        !c.disabled &&
+        c.trackIndex !== 1 &&
+        Boolean(c.mediaUrl) &&
+        !c.subtitleText &&
+        !c.stickerEmoji &&
+        sec >= c.startTime &&
+        sec < c.startTime + c.duration
+    );
+    return activeAlt ? activeAlt.id : '';
+  };
+
   // Decoupled playhead scrub mapping:
-  // 1) Moves UI playhead DOM line directly with zero React/rAF latency
-  // 2) Coalesces 'tdocut:scrub-playhead' per display frame for instant VideoPreviewCanvas frame decoding
-  // 3) Throttles full App.tsx React state commits (~90ms) while dragging, flushing immediately on release
+  // 1) Moves UI playhead DOM line directly via GPU translate3d with cached container rect (0 layout thrash)
+  // 2) Coalesces 'tdocut:scrub-playhead' per display frame for frame-dropping VideoPreviewCanvas rendering
+  // 3) Avoids App.tsx React renders while dragging within the same clip, syncing on boundary cross or mouseup
   const computeTargetPlayheadSec = (clientX: number, enableSnap: boolean) => {
     const container = scrollContainerRef.current;
     const adjustedClientX = clientX - playheadDragGrabOffsetPxRef.current;
     if (!container) {
       return clientXToSeconds(adjustedClientX);
     }
-    const rect = container.getBoundingClientRect();
+    const rect = playheadDragContainerRectRef.current ?? container.getBoundingClientRect();
+    playheadDragContainerRectRef.current = rect;
     const minScreenX = rect.left + TRACK_HEADER_WIDTH;
     if (adjustedClientX < minScreenX && container.scrollLeft > 0) {
       container.scrollLeft = Math.max(
@@ -1014,7 +1034,8 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
       container.scrollLeft += Math.min(36, Math.round(adjustedClientX - (rect.right - 8)));
     }
     const clampedClientX = Math.max(minScreenX, adjustedClientX);
-    let targetSec = clientXToSeconds(clampedClientX);
+    const xInTrack = clampedClientX - rect.left + container.scrollLeft - TRACK_HEADER_WIDTH;
+    let targetSec = Math.max(0, Number((xInTrack / pixelsPerSecond).toFixed(3)));
     if (enableSnap) {
       const snapThreshold = Math.min(0.18, Math.max(0.06, 7 / pixelsPerSecond));
       const snapTargets = buildTimelineSnapTargets(clips, new Set(), false);
@@ -1054,12 +1075,17 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
     const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
     if (flushReact) {
       lastReactScrubSyncMsRef.current = nowMs;
+      lastScrubBoundarySigRef.current = resolveScrubClipSignature(targetSec);
       onPlayheadChange(targetSec);
-    } else if (nowMs - lastReactScrubSyncMsRef.current >= 160) {
-      lastReactScrubSyncMsRef.current = nowMs;
-      React.startTransition(() => {
-        onPlayheadChange(targetSec);
-      });
+    } else {
+      const nextSig = resolveScrubClipSignature(targetSec);
+      if (nextSig !== lastScrubBoundarySigRef.current && nowMs - lastReactScrubSyncMsRef.current >= 90) {
+        lastScrubBoundarySigRef.current = nextSig;
+        lastReactScrubSyncMsRef.current = nowMs;
+        React.startTransition(() => {
+          onPlayheadChange(targetSec);
+        });
+      }
     }
   };
 
@@ -1471,11 +1497,13 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
       return;
     }
     playheadDragGrabOffsetPxRef.current = 0;
+    playheadDragContainerRectRef.current = container ? container.getBoundingClientRect() : null;
+    const startSec = clientXToSeconds(e.clientX);
+    lastScrubBoundarySigRef.current = resolveScrubClipSignature(startSec);
     draggingPlayheadRef.current = true;
-    liveDragPlayheadSecRef.current = clientXToSeconds(e.clientX);
+    liveDragPlayheadSecRef.current = startSec;
     lastReactScrubSyncMsRef.current = typeof performance !== 'undefined' ? performance.now() : Date.now();
     ensureWindowPointerTracking();
-    setDraggingPlayhead(true);
     scrubPlayheadToClientX(e.clientX, e.shiftKey);
   };
 
@@ -1818,7 +1846,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
   const handlePointerMoveTimeline = (e: React.MouseEvent) => {
     const hasResize = Boolean(resizingStateRef.current || resizingState);
     const hasClipDrag = Boolean(dragSessionRef.current || draggingClipId);
-    const isPlayheadScrub = draggingPlayheadRef.current || draggingPlayhead;
+    const isPlayheadScrub = draggingPlayheadRef.current;
     if (
       (isPlayheadScrub ||
         Boolean(marqueeBoxRef.current) ||
@@ -1870,7 +1898,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
       pendingResizeClientXRef.current = null;
       processResizeAtClientX(latestResizeX);
     }
-    const wasScrubbingPlayhead = draggingPlayheadRef.current || draggingPlayhead;
+    const wasScrubbingPlayhead = draggingPlayheadRef.current;
     if (pendingScrubRef.current) {
       const latestScrub = pendingScrubRef.current;
       pendingScrubRef.current = null;
@@ -1887,6 +1915,7 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
       onPlayheadChange(finalSec);
     }
     playheadDragGrabOffsetPxRef.current = 0;
+    playheadDragContainerRectRef.current = null;
     const activeSession = dragSessionRef.current;
     const activeMarquee = marqueeBoxRef.current;
     const hadClipDrag = Boolean(activeSession?.hasMovedThreshold);
@@ -1940,7 +1969,6 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
     setSlipDragState(null);
     marqueeBoxRef.current = null;
     resizingStateRef.current = null;
-    setDraggingPlayhead(false);
     setDraggingClipId(null);
     setIsFloatingDragActive(false);
     setDragCursorPos(null);
@@ -3964,10 +3992,12 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
               setContextMenu(null);
               setEmptyContextMenu(null);
               playheadDragGrabOffsetPxRef.current = 0;
+              playheadDragContainerRectRef.current = container ? container.getBoundingClientRect() : null;
+              const startSec = clientXToSeconds(startTouch.clientX);
+              lastScrubBoundarySigRef.current = resolveScrubClipSignature(startSec);
               draggingPlayheadRef.current = true;
-              liveDragPlayheadSecRef.current = clientXToSeconds(startTouch.clientX);
+              liveDragPlayheadSecRef.current = startSec;
               lastReactScrubSyncMsRef.current = typeof performance !== 'undefined' ? performance.now() : Date.now();
-              setDraggingPlayhead(true);
               scrubPlayheadRef.current(startTouch.clientX, false);
               const onTouchMove = (ev: TouchEvent) => {
                 if (ev.touches.length === 1) {
@@ -5373,11 +5403,13 @@ export const MultiTrackTimeline: React.FC<MultiTrackTimelineProps> = ({
                 playheadDragGrabOffsetPxRef.current = lineRect
                   ? Math.max(-7, Math.min(7, e.clientX - (lineRect.left + 1)))
                   : 0;
+                const container = scrollContainerRef.current;
+                playheadDragContainerRectRef.current = container ? container.getBoundingClientRect() : null;
+                lastScrubBoundarySigRef.current = resolveScrubClipSignature(playheadSec);
                 draggingPlayheadRef.current = true;
                 liveDragPlayheadSecRef.current = playheadSec;
                 lastReactScrubSyncMsRef.current = typeof performance !== 'undefined' ? performance.now() : Date.now();
                 ensureWindowPointerTracking();
-                setDraggingPlayhead(true);
               }}
               className={`sticky top-0 ${(draggingPlayheadRef.current && liveDragPlayheadSecRef.current !== null ? liveDragPlayheadSecRef.current : playheadSec) * pixelsPerSecond < 6 ? 'ml-0' : '-ml-1.5'} w-3.5 h-3.5 border rounded-t-xs shadow pointer-events-auto cursor-ew-resize ${
                 isLight

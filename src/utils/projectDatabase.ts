@@ -100,6 +100,8 @@ const WORKSPACE_SYNC_KEY = 'tdo_cut_workspace_sync_id';
 const WORKSPACE_PROFILE_KEY = 'tdo_cut_user_profile_v1';
 const KNOWN_CLOUD_IDS_KEY = 'tdo_cut_known_cloud_ids_v1';
 const AUTH_BEARER_STORAGE_KEY = 'tdocut_auth_bearer_token_v1';
+const MEDIA_FINGERPRINT_INDEX_KEY = 'tdocut_media_fingerprints_v1';
+const OPFS_MEDIA_DIR_NAME = 'tdocut-media';
 export const GUEST_MAX_LOCAL_PROJECTS = 2;
 const MAX_PORTABLE_ASSET_BYTES = 1.5 * 1024 * 1024; // 1.5 MB inline cross-device sync threshold
 const MAX_CLOUD_CHUNKED_ASSET_BYTES = 25 * 1024 * 1024; // 25 MB chunked cloud sync cap per asset
@@ -551,6 +553,7 @@ export async function pruneOrphanedMediaBlobs(activeProjects?: StoredProject[]):
     for (const item of orphaned) {
       restoredBlobUrlCache.delete(item.key);
       savedMediaUrlKeys.delete(item.key);
+      void deleteBlobFromOpfs(item.key);
     }
     safeRevokeBlobUrls(urlsToRevoke);
 
@@ -564,6 +567,14 @@ export async function pruneOrphanedMediaBlobs(activeProjects?: StoredProject[]):
 }
 
 export async function clearMediaBlobCache(): Promise<void> {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.removeItem(MEDIA_FINGERPRINT_INDEX_KEY);
+    }
+  } catch {
+    // Ignore storage error
+  }
+  await clearOpfsMediaDir().catch(() => {});
   if (typeof window === 'undefined' || !window.indexedDB) return;
   try {
     const db = await getDB();
@@ -1673,34 +1684,265 @@ export function isUsableMediaUrl(
   return false;
 }
 
-export async function persistSingleMediaBlob(
-  storageKey: string,
-  blob: Blob,
-  blobUrl?: string
-): Promise<boolean> {
-  if (!storageKey || !blob || typeof window === 'undefined' || !window.indexedDB) return false;
+interface StoredMediaFingerprint {
+  key: string;
+  name: string;
+  stem: string;
+  size: number;
+  mimeType: string;
+  kind: 'video' | 'audio' | 'image';
+  updatedAt: number;
+}
+
+let persistentStorageRequested = false;
+
+export async function requestPersistentBrowserStorage(): Promise<boolean> {
+  if (persistentStorageRequested) return true;
+  persistentStorageRequested = true;
   try {
-    const db = await getDB();
-    const ok = await runIdbTransactionSafely<IDBValidKey>({
-      db,
-      storeName: MEDIA_STORE_NAME,
-      mode: 'readwrite',
-      timeoutMs: 60000,
-      onInvalidState: resetDbOnInvalidState,
-      execute: (store) => store.put({ key: storageKey, blob }),
-    })
-      .then(() => true)
-      .catch(() => false);
-    if (ok && blobUrl && blobUrl.startsWith('blob:')) {
-      registerObjectUrl(blobUrl);
-      savedMediaUrlKeys.set(storageKey, blobUrl);
-      restoredBlobUrlCache.set(storageKey, blobUrl);
+    if (typeof navigator !== 'undefined' && navigator.storage?.persist) {
+      return await navigator.storage.persist();
     }
-    void mirrorMediaBlobToDesktopDisk(storageKey, blob, (blob as File).name);
-    return ok;
+  } catch {
+    // Ignore unsupported storage.persist
+  }
+  return false;
+}
+
+function sanitizeOpfsFileName(storageKey: string): string {
+  const safe = String(storageKey || '')
+    .trim()
+    .replace(/[^a-zA-Z0-9._-]/g, '_')
+    .slice(0, 120);
+  return safe || `blob_${Date.now()}`;
+}
+
+async function getOpfsMediaDir(create: boolean): Promise<FileSystemDirectoryHandle | null> {
+  try {
+    const storageAny =
+      typeof navigator !== 'undefined'
+        ? (navigator.storage as StorageManager & {
+            getDirectory?: () => Promise<FileSystemDirectoryHandle>;
+          })
+        : undefined;
+    if (!storageAny?.getDirectory) return null;
+    const root = await storageAny.getDirectory();
+    return await root.getDirectoryHandle(OPFS_MEDIA_DIR_NAME, { create });
+  } catch {
+    return null;
+  }
+}
+
+async function writeBlobToOpfs(storageKey: string, blob: Blob): Promise<boolean> {
+  if (!storageKey || !blob || blob.size <= 0) return false;
+  try {
+    const dir = await getOpfsMediaDir(true);
+    if (!dir) return false;
+    const handle = await dir.getFileHandle(sanitizeOpfsFileName(storageKey), { create: true });
+    if (typeof handle.createWritable !== 'function') return false;
+    const writable = await handle.createWritable({ keepExistingData: false });
+    try {
+      await writable.write(blob);
+      await writable.close();
+      return true;
+    } catch (err) {
+      await writable.abort().catch(() => {});
+      throw err;
+    }
   } catch {
     return false;
   }
+}
+
+async function readBlobFromOpfs(storageKey: string): Promise<File | null> {
+  if (!storageKey) return null;
+  try {
+    const dir = await getOpfsMediaDir(false);
+    if (!dir) return null;
+    const handle = await dir.getFileHandle(sanitizeOpfsFileName(storageKey), { create: false });
+    const file = await handle.getFile();
+    return file && file.size > 0 ? file : null;
+  } catch {
+    return null;
+  }
+}
+
+async function deleteBlobFromOpfs(storageKey: string): Promise<void> {
+  if (!storageKey) return;
+  try {
+    const dir = await getOpfsMediaDir(false);
+    if (!dir) return;
+    await dir.removeEntry(sanitizeOpfsFileName(storageKey)).catch(() => {});
+  } catch {
+    // Ignore OPFS delete error
+  }
+}
+
+async function clearOpfsMediaDir(): Promise<void> {
+  try {
+    const storageAny =
+      typeof navigator !== 'undefined'
+        ? (navigator.storage as StorageManager & {
+            getDirectory?: () => Promise<FileSystemDirectoryHandle>;
+          })
+        : undefined;
+    if (!storageAny?.getDirectory) return;
+    const root = await storageAny.getDirectory();
+    await root.removeEntry(OPFS_MEDIA_DIR_NAME, { recursive: true }).catch(() => {});
+  } catch {
+    // Ignore OPFS clear error
+  }
+}
+
+function inferFingerprintCategory(name?: string, mimeType?: string): 'video' | 'audio' | 'image' {
+  const m = String(mimeType || '').toLowerCase();
+  const n = String(name || '').toLowerCase();
+  if (m.startsWith('audio/') || /\.(mp3|wav|aac|m4a|ogg|flac|opus|wma|amr)$/i.test(n)) return 'audio';
+  if (m.startsWith('image/') || /\.(png|jpe?g|webp|gif|bmp|svg|avif|heic|heif)$/i.test(n)) return 'image';
+  return 'video';
+}
+
+function readMediaFingerprintIndex(): StoredMediaFingerprint[] {
+  try {
+    if (typeof localStorage === 'undefined') return [];
+    const raw = localStorage.getItem(MEDIA_FINGERPRINT_INDEX_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as StoredMediaFingerprint[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function recordMediaFingerprint(
+  storageKey: string,
+  blob: Blob,
+  explicitName?: string
+): void {
+  if (!storageKey || !blob || blob.size <= 0) return;
+  try {
+    if (typeof localStorage === 'undefined') return;
+    const fileName = String(explicitName || (blob as File).name || '')
+      .toLowerCase()
+      .trim();
+    const stem = fileName.replace(/\.[^/.]+$/, '').trim();
+    const entry: StoredMediaFingerprint = {
+      key: storageKey,
+      name: fileName,
+      stem,
+      size: blob.size,
+      mimeType: blob.type || 'application/octet-stream',
+      kind: inferFingerprintCategory(fileName, blob.type),
+      updatedAt: Date.now(),
+    };
+    const prev = readMediaFingerprintIndex().filter((x) => x && x.key !== storageKey);
+    const next = [entry, ...prev].slice(0, 400);
+    localStorage.setItem(MEDIA_FINGERPRINT_INDEX_KEY, JSON.stringify(next));
+  } catch {
+    // Ignore localStorage quota error
+  }
+}
+
+function findMatchingLocalFingerprintKeys(clip: TimelineClip): string[] {
+  const anyClip = clip as TimelineClip & { metadata?: Record<string, any> };
+  const cleanName = String(clip.name || '').toLowerCase().trim();
+  const clipStem = cleanName.replace(/\.[^/.]+$/, '').trim();
+  const fileBase = String(clip.filePath || '')
+    .split(/[\\/]/)
+    .pop()
+    ?.toLowerCase()
+    .trim();
+  const expectedSize = Number(anyClip.metadata?.byteSize || clip.fileSizeBytes || 0);
+  const clipKind = getClipMediaCategory(clip);
+
+  const index = readMediaFingerprintIndex();
+  if (index.length === 0) return [];
+
+  const exactMatches: string[] = [];
+  const sizeAndKindMatches: string[] = [];
+  const nameMatches: string[] = [];
+
+  for (const item of index) {
+    if (!item?.key || item.kind !== clipKind) continue;
+    const nameMatch = Boolean(
+      (cleanName && item.name === cleanName) ||
+        (fileBase && item.name === fileBase) ||
+        (clipStem.length >= 3 && item.stem && (item.stem === clipStem || item.name.includes(clipStem)))
+    );
+    const sizeMatch = expectedSize > 0 && item.size === expectedSize;
+    if (nameMatch && sizeMatch) {
+      exactMatches.push(item.key);
+    } else if (sizeMatch) {
+      sizeAndKindMatches.push(item.key);
+    } else if (nameMatch) {
+      nameMatches.push(item.key);
+    }
+  }
+
+  return Array.from(new Set([...exactMatches, ...sizeAndKindMatches, ...nameMatches]));
+}
+
+/**
+ * Copies input Blob/File bytes safely for WebKit/Android so later file-handle revocation
+ * after closing or switching tabs does not corrupt persisted IndexedDB/OPFS data.
+ */
+async function materializePersistableBlob(blob: Blob): Promise<Blob> {
+  if (!blob || blob.size <= 0) return blob;
+  // On mobile WebKit/Chromium, File objects originating from <input type="file"> can lose backing permission across reloads;
+  // reading small/medium files into memory Blob preserves ownership cleanly while large files go straight to OPFS streams.
+  if (blob.size <= 80 * 1024 * 1024) {
+    try {
+      const buf = await blob.arrayBuffer();
+      return new Blob([buf], { type: blob.type || 'application/octet-stream' });
+    } catch {
+      return blob;
+    }
+  }
+  return blob;
+}
+
+export async function persistSingleMediaBlob(
+  storageKey: string,
+  blob: Blob,
+  blobUrl?: string,
+  explicitName?: string
+): Promise<boolean> {
+  if (!storageKey || !blob) return false;
+  void requestPersistentBrowserStorage();
+  const displayName = explicitName || (blob as File).name;
+  recordMediaFingerprint(storageKey, blob, displayName);
+
+  // Write to OPFS in parallel for large/mobile Safari resilience even if IndexedDB rejects large blobs
+  const opfsPromise = writeBlobToOpfs(storageKey, blob);
+
+  let idbOk = false;
+  if (typeof window !== 'undefined' && window.indexedDB) {
+    try {
+      const db = await getDB();
+      const safeBlob = await materializePersistableBlob(blob);
+      idbOk = await runIdbTransactionSafely<IDBValidKey>({
+        db,
+        storeName: MEDIA_STORE_NAME,
+        mode: 'readwrite',
+        timeoutMs: 60000,
+        onInvalidState: resetDbOnInvalidState,
+        execute: (store) => store.put({ key: storageKey, blob: safeBlob }),
+      })
+        .then(() => true)
+        .catch(() => false);
+    } catch {
+      idbOk = false;
+    }
+  }
+  const opfsOk = await opfsPromise;
+  const ok = idbOk || opfsOk;
+  if (ok && blobUrl && blobUrl.startsWith('blob:')) {
+    registerObjectUrl(blobUrl);
+    savedMediaUrlKeys.set(storageKey, blobUrl);
+    restoredBlobUrlCache.set(storageKey, blobUrl);
+  }
+  void mirrorMediaBlobToDesktopDisk(storageKey, blob, displayName);
+  return ok;
 }
 
 export async function restoreMediaBlobUrlByKeys(
@@ -1716,32 +1958,70 @@ export async function restoreMediaBlobUrlByKeys(
       return { storageKey: k, mediaUrl: cached, byteSize: 0, mimeType: '' };
     }
   }
-  if (typeof window === 'undefined' || !window.indexedDB) return null;
+  let db: IDBDatabase | null = null;
   try {
-    const db = await getDB();
-    for (const k of uniqueKeys) {
-      const record = await runIdbTransactionSafely<{ key: string; blob: Blob } | undefined>({
-        db,
-        storeName: MEDIA_STORE_NAME,
-        mode: 'readonly',
-        timeoutMs: 60000,
-        onInvalidState: resetDbOnInvalidState,
-        execute: (store) => store.get(k),
-      }).catch(() => undefined);
-      if (record?.blob) {
-        const freshUrl = URL.createObjectURL(record.blob);
-        registerObjectUrl(freshUrl);
-        restoredBlobUrlCache.set(k, freshUrl);
-        savedMediaUrlKeys.set(k, freshUrl);
-        return {
-          storageKey: k,
-          mediaUrl: freshUrl,
-          byteSize: record.blob.size,
-          mimeType: record.blob.type || 'application/octet-stream',
-        };
+    if (typeof window !== 'undefined' && window.indexedDB) {
+      db = await getDB();
+    }
+  } catch {
+    db = null;
+  }
+
+  for (const k of uniqueKeys) {
+    if (db) {
+      try {
+        const record = await runIdbTransactionSafely<{ key: string; blob: Blob } | undefined>({
+          db,
+          storeName: MEDIA_STORE_NAME,
+          mode: 'readonly',
+          timeoutMs: 60000,
+          onInvalidState: resetDbOnInvalidState,
+          execute: (store) => store.get(k),
+        }).catch(() => undefined);
+        if (record?.blob) {
+          const freshUrl = URL.createObjectURL(record.blob);
+          registerObjectUrl(freshUrl);
+          restoredBlobUrlCache.set(k, freshUrl);
+          savedMediaUrlKeys.set(k, freshUrl);
+          return {
+            storageKey: k,
+            mediaUrl: freshUrl,
+            byteSize: record.blob.size,
+            mimeType: record.blob.type || 'application/octet-stream',
+          };
+        }
+      } catch {
+        // Continue to OPFS / Desktop fallback
       }
-      const diskBlob = await restoreMediaBlobFromDesktopDisk(k);
-      if (diskBlob) {
+    }
+
+    const opfsBlob = await readBlobFromOpfs(k);
+    if (opfsBlob) {
+      if (db && opfsBlob.size <= 150 * 1024 * 1024) {
+        await runIdbTransactionSafely<IDBValidKey>({
+          db,
+          storeName: MEDIA_STORE_NAME,
+          mode: 'readwrite',
+          timeoutMs: 60000,
+          onInvalidState: resetDbOnInvalidState,
+          execute: (store) => store.put({ key: k, blob: opfsBlob }),
+        }).catch(() => undefined);
+      }
+      const freshUrl = URL.createObjectURL(opfsBlob);
+      registerObjectUrl(freshUrl);
+      restoredBlobUrlCache.set(k, freshUrl);
+      savedMediaUrlKeys.set(k, freshUrl);
+      return {
+        storageKey: k,
+        mediaUrl: freshUrl,
+        byteSize: opfsBlob.size,
+        mimeType: opfsBlob.type || 'application/octet-stream',
+      };
+    }
+
+    const diskBlob = await restoreMediaBlobFromDesktopDisk(k);
+    if (diskBlob) {
+      if (db) {
         await runIdbTransactionSafely<IDBValidKey>({
           db,
           storeName: MEDIA_STORE_NAME,
@@ -1750,20 +2030,18 @@ export async function restoreMediaBlobUrlByKeys(
           onInvalidState: resetDbOnInvalidState,
           execute: (store) => store.put({ key: k, blob: diskBlob }),
         }).catch(() => undefined);
-        const freshUrl = URL.createObjectURL(diskBlob);
-        registerObjectUrl(freshUrl);
-        restoredBlobUrlCache.set(k, freshUrl);
-        savedMediaUrlKeys.set(k, freshUrl);
-        return {
-          storageKey: k,
-          mediaUrl: freshUrl,
-          byteSize: diskBlob.size,
-          mimeType: diskBlob.type || 'application/octet-stream',
-        };
       }
+      const freshUrl = URL.createObjectURL(diskBlob);
+      registerObjectUrl(freshUrl);
+      restoredBlobUrlCache.set(k, freshUrl);
+      savedMediaUrlKeys.set(k, freshUrl);
+      return {
+        storageKey: k,
+        mediaUrl: freshUrl,
+        byteSize: diskBlob.size,
+        mimeType: diskBlob.type || 'application/octet-stream',
+      };
     }
-  } catch {
-    // Ignore IDB lookup failure
   }
   return null;
 }
@@ -1797,23 +2075,25 @@ export async function persistProjectMediaBlobs(clips: TimelineClip[]): Promise<T
             const resp = await fetch(c.mediaUrl);
             fetchedBlob = await resp.blob();
             if (!storedSuccessfully) {
-              storedSuccessfully = await runIdbTransactionSafely<IDBValidKey>({
+              recordMediaFingerprint(key, fetchedBlob, c.name);
+              const safeBlob = await materializePersistableBlob(fetchedBlob);
+              const idbSaved = await runIdbTransactionSafely<IDBValidKey>({
                 db,
                 storeName: MEDIA_STORE_NAME,
                 mode: 'readwrite',
                 timeoutMs: 60000,
                 onInvalidState: resetDbOnInvalidState,
-                execute: (store) => store.put({ key, blob: fetchedBlob }),
+                execute: (store) => store.put({ key, blob: safeBlob }),
               })
                 .then(() => true)
                 .catch(() => false);
+              const opfsSaved = await writeBlobToOpfs(key, fetchedBlob);
+              storedSuccessfully = idbSaved || opfsSaved;
               if (storedSuccessfully) {
                 registerObjectUrl(c.mediaUrl);
                 savedMediaUrlKeys.set(key, c.mediaUrl);
                 restoredBlobUrlCache.set(key, c.mediaUrl);
-                if (fetchedBlob) {
-                  await mirrorMediaBlobToDesktopDisk(key, fetchedBlob, c.name);
-                }
+                await mirrorMediaBlobToDesktopDisk(key, fetchedBlob, c.name);
               }
             }
           } catch {
@@ -2158,9 +2438,15 @@ export async function restoreProjectMediaBlobs(
   clips: TimelineClip[],
   projectId?: string
 ): Promise<TimelineClip[]> {
-  if (typeof window === 'undefined' || !window.indexedDB) return clips;
+  let db: IDBDatabase | null = null;
   try {
-    const db = await getDB();
+    if (typeof window !== 'undefined' && window.indexedDB) {
+      db = await getDB();
+    }
+  } catch {
+    db = null;
+  }
+  try {
     const restored: TimelineClip[] = [];
     for (const c of clips) {
       const anyClip = c as TimelineClip & {
@@ -2192,7 +2478,7 @@ export async function restoreProjectMediaBlobs(
         }
       }
 
-      if (!freshUrl) {
+      if (!freshUrl && db) {
         for (const ck of candidateKeys) {
           try {
             const record = await runIdbTransactionSafely<{ key: string; blob: Blob } | undefined>({
@@ -2217,26 +2503,11 @@ export async function restoreProjectMediaBlobs(
         }
       }
 
-      // Desktop Windows filesystem recovery (%UserProfile%\Videos\TDOCUT\Media\) across sign-outs & restarts
-      if (!freshUrl && (isDesktopAppShell() || isLocalDesktopServerOrigin())) {
-        for (const ck of candidateKeys) {
-          const diskBlob = await restoreMediaBlobFromDesktopDisk(ck);
-          if (diskBlob) {
-            await runIdbTransactionSafely<IDBValidKey>({
-              db,
-              storeName: MEDIA_STORE_NAME,
-              mode: 'readwrite',
-              timeoutMs: 60000,
-              onInvalidState: resetDbOnInvalidState,
-              execute: (store) => store.put({ key: ck, blob: diskBlob }),
-            }).catch(() => undefined);
-            freshUrl = URL.createObjectURL(diskBlob);
-            registerObjectUrl(freshUrl);
-            storageKey = ck;
-            restoredBlobUrlCache.set(ck, freshUrl);
-            savedMediaUrlKeys.set(ck, freshUrl);
-            break;
-          }
+      if (!freshUrl) {
+        const localOpfs = await restoreMediaBlobUrlByKeys(candidateKeys);
+        if (localOpfs) {
+          freshUrl = localOpfs.mediaUrl;
+          storageKey = localOpfs.storageKey;
         }
       }
 
@@ -2245,14 +2516,7 @@ export async function restoreProjectMediaBlobs(
         try {
           const resp = await fetch(anyClip.metadata.portableDataUrl);
           const blob = await resp.blob();
-          await runIdbTransactionSafely<IDBValidKey>({
-            db,
-            storeName: MEDIA_STORE_NAME,
-            mode: 'readwrite',
-            timeoutMs: 60000,
-            onInvalidState: resetDbOnInvalidState,
-            execute: (store) => store.put({ key: storageKey, blob }),
-          }).catch(() => undefined);
+          await persistSingleMediaBlob(storageKey, blob, undefined, c.name);
           freshUrl = URL.createObjectURL(blob);
           registerObjectUrl(freshUrl);
           restoredBlobUrlCache.set(storageKey, freshUrl);
@@ -2271,20 +2535,28 @@ export async function restoreProjectMediaBlobs(
         anyClip.mediaStorageKey &&
         (knownByteSize <= 0 || knownByteSize <= MAX_CLOUD_CHUNKED_ASSET_BYTES)
       ) {
-        const cloudBlob = await downloadProjectAssetFromCloud(projectId, anyClip.mediaStorageKey);
+        let cloudBlob = await downloadProjectAssetFromCloud(projectId, anyClip.mediaStorageKey);
+        if (!cloudBlob) {
+          cloudBlob = await downloadProjectAssetFromCloud(projectId, anyClip.mediaStorageKey);
+        }
         if (cloudBlob && cloudBlob.size > 0) {
-          await runIdbTransactionSafely<IDBValidKey>({
-            db,
-            storeName: MEDIA_STORE_NAME,
-            mode: 'readwrite',
-            timeoutMs: 60000,
-            onInvalidState: resetDbOnInvalidState,
-            execute: (store) => store.put({ key: storageKey, blob: cloudBlob }),
-          }).catch(() => undefined);
+          await persistSingleMediaBlob(storageKey, cloudBlob, undefined, c.name);
           freshUrl = URL.createObjectURL(cloudBlob);
           registerObjectUrl(freshUrl);
           restoredBlobUrlCache.set(storageKey, freshUrl);
           savedMediaUrlKeys.set(storageKey, freshUrl);
+        }
+      }
+
+      // Local cross-project fingerprint recovery: auto-match if the same video/audio already exists locally in IDB/OPFS
+      if (!freshUrl && c.subtitleText === undefined && !c.motifConfig && !c.vfx3dConfig && !c.stickerEmoji) {
+        const matchedFpKeys = findMatchingLocalFingerprintKeys(c);
+        if (matchedFpKeys.length > 0) {
+          const fpRestored = await restoreMediaBlobUrlByKeys(matchedFpKeys);
+          if (fpRestored) {
+            freshUrl = fpRestored.mediaUrl;
+            storageKey = fpRestored.storageKey;
+          }
         }
       }
 
@@ -2365,13 +2637,68 @@ function getClipMediaCategory(clip: TimelineClip): 'video' | 'audio' | 'image' {
 function isFileCompatibleWithCategory(file: File, category: 'video' | 'audio' | 'image'): boolean {
   const mime = String(file.type || '').toLowerCase();
   const name = String(file.name || '').toLowerCase();
+  const hasKnownExt = /\.[a-z0-9]{2,5}$/i.test(name);
+  // Mobile browsers & content:// pickers often omit both extension and MIME type; allow non-empty generic binary files
+  if ((!mime || mime === 'application/octet-stream') && !hasKnownExt && file.size > 0) {
+    return true;
+  }
   if (category === 'audio') {
-    return mime.startsWith('audio/') || /\.(mp3|wav|aac|m4a|ogg|flac|opus|webm)$/i.test(name);
+    return (
+      mime.startsWith('audio/') ||
+      /\.(mp3|wav|aac|m4a|ogg|flac|opus|webm|3gp)$/i.test(name) ||
+      ((!mime || mime === 'application/octet-stream') && /\.(mp4|mov|m4v)$/i.test(name))
+    );
   }
   if (category === 'image') {
-    return mime.startsWith('image/') || /\.(png|jpe?g|webp|gif|bmp|svg|avif)$/i.test(name);
+    return mime.startsWith('image/') || /\.(png|jpe?g|webp|gif|bmp|svg|avif|heic|heif)$/i.test(name);
   }
-  return mime.startsWith('video/') || mime.startsWith('image/') || /\.(mp4|mov|m4v|webm|mkv|avi)$/i.test(name);
+  return (
+    mime.startsWith('video/') ||
+    mime.startsWith('image/') ||
+    ((!mime || mime === 'application/octet-stream') && !/\.(txt|json|pdf|zip|srt|vtt|doc|docx)$/i.test(name)) ||
+    /\.(mp4|mov|m4v|webm|mkv|avi|3gp|ts|mts|heic|heif)$/i.test(name)
+  );
+}
+
+/**
+ * Recursively collects user-selected media files from a FileSystemDirectoryHandle (Chrome/Edge Desktop & Android).
+ */
+export async function collectMediaFilesFromDirectoryHandle(
+  dirHandle: FileSystemDirectoryHandle,
+  maxFiles: number = 400,
+  maxDepth: number = 3
+): Promise<File[]> {
+  const collected: File[] = [];
+  const walk = async (dir: FileSystemDirectoryHandle, depth: number): Promise<void> => {
+    if (depth > maxDepth || collected.length >= maxFiles) return;
+    const iterDir = dir as FileSystemDirectoryHandle & {
+      values?: () => AsyncIterableIterator<FileSystemHandle>;
+    };
+    if (typeof iterDir.values !== 'function') return;
+    for await (const entry of iterDir.values()) {
+      if (collected.length >= maxFiles) break;
+      if (entry.kind === 'file') {
+        try {
+          const f = await (entry as FileSystemFileHandle).getFile();
+          const mime = String(f.type || '').toLowerCase();
+          if (
+            mime.startsWith('video/') ||
+            mime.startsWith('audio/') ||
+            mime.startsWith('image/') ||
+            /\.(mp4|mov|m4v|webm|mkv|avi|3gp|mp3|wav|aac|m4a|ogg|flac|png|jpe?g|webp|gif|heic)$/i.test(f.name)
+          ) {
+            collected.push(f);
+          }
+        } catch {
+          // Skip unreadable file handle
+        }
+      } else if (entry.kind === 'directory' && depth < maxDepth) {
+        await walk(entry as FileSystemDirectoryHandle, depth + 1);
+      }
+    }
+  };
+  await walk(dirHandle, 0);
+  return collected;
 }
 
 /**
@@ -2471,9 +2798,16 @@ export async function relinkProjectMediaFiles(
     const usedFiles = new Set<File>(directMatches.values());
     const remainingFiles = fileArr.filter((f) => !usedFiles.has(f));
     const pool = remainingFiles.length > 0 ? remainingFiles : fileArr;
+    // Allow matching when all missing items share the same basename/stem across renamed splits, or user picks a single replacement per type
+    const distinctCategoryGroups = new Map<string, number>();
+    for (const g of missingSourceGroups.values()) {
+      distinctCategoryGroups.set(g.category, (distinctCategoryGroups.get(g.category) || 0) + 1);
+    }
     for (const [groupKey, group] of missingSourceGroups.entries()) {
-      const compat = pool.find((f) => !usedFiles.has(f) && isFileCompatibleWithCategory(f, group.category)) ||
-        (missingSourceGroups.size === 1 || hasExplicitTarget
+      const onlyOneForCategory = (distinctCategoryGroups.get(group.category) || 0) === 1;
+      const compat =
+        pool.find((f) => !usedFiles.has(f) && isFileCompatibleWithCategory(f, group.category)) ||
+        (missingSourceGroups.size === 1 || hasExplicitTarget || (onlyOneForCategory && fileArr.length === 1)
           ? pool.find((f) => isFileCompatibleWithCategory(f, group.category))
           : undefined);
       if (compat) {
@@ -2517,16 +2851,20 @@ export async function relinkProjectMediaFiles(
             ? `card_${anyClip.mediaCardId}_${relinkStamp}`
             : `media_${c.id}_${relinkStamp}`;
         fileStorageKeyMap.set(matchedFile, storageKey);
+        recordMediaFingerprint(storageKey, matchedFile, matchedFile.name || c.name);
+        const opfsWrite = writeBlobToOpfs(storageKey, matchedFile);
         if (db) {
+          const safeBlob = await materializePersistableBlob(matchedFile);
           await runIdbTransactionSafely<IDBValidKey>({
             db,
             storeName: MEDIA_STORE_NAME,
             mode: 'readwrite',
             timeoutMs: 60000,
             onInvalidState: resetDbOnInvalidState,
-            execute: (store) => store.put({ key: storageKey, blob: matchedFile }),
+            execute: (store) => store.put({ key: storageKey, blob: safeBlob }),
           }).catch(() => undefined);
         }
+        await opfsWrite;
         restoredBlobUrlCache.set(storageKey, blobUrl);
         savedMediaUrlKeys.set(storageKey, blobUrl);
         void mirrorMediaBlobToDesktopDisk(storageKey, matchedFile, matchedFile.name || c.name);
@@ -2688,6 +3026,7 @@ async function cleanupMediaBlobsForDeletedProjects(deletedProjects: StoredProjec
     for (const k of keysToDelete) {
       restoredBlobUrlCache.delete(k);
       savedMediaUrlKeys.delete(k);
+      void deleteBlobFromOpfs(k);
     }
     safeRevokeBlobUrls(urlsToRevoke);
   } catch {

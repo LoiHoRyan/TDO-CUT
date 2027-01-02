@@ -302,6 +302,7 @@ import {
   isUsableMediaUrl,
   inspectMissingProjectMedia,
   relinkProjectMediaFiles,
+  collectMediaFilesFromDirectoryHandle,
   type MissingProjectMediaInfo,
   type RelinkMediaOptions,
   getLocalCacheStats,
@@ -2019,7 +2020,7 @@ export default function App() {
         const currentOpenId = activeProjectIdRef.current;
         if (currentOpenId) {
           const syncedCurrent = list.find((p) => p.id === currentOpenId);
-          if (syncedCurrent?.clips?.length) {
+          if (syncedCurrent && (syncedCurrent.clips?.length || Array.isArray(syncedCurrent.metadata?.mediaCards))) {
             const syncedCards = Array.isArray(syncedCurrent.metadata?.mediaCards)
               ? (syncedCurrent.metadata.mediaCards as MediaCardItem[])
               : [];
@@ -2029,6 +2030,12 @@ export default function App() {
             ).then((hydrated) => {
               if (!cancelled) applyHydratedCloudClips(syncedCurrent.id, hydrated, syncedCards);
             });
+          }
+        } else {
+          const firstValid = list.find((p) => !p.isDeletedInTrash);
+          if (firstValid && clipsRef.current.length === 0) {
+            activeProjectIdRef.current = firstValid.id;
+            setActiveProjectId(firstValid.id);
           }
         }
       })
@@ -3051,7 +3058,7 @@ export default function App() {
     if (!targetProjectId || activeProjectIdRef.current !== targetProjectId) return;
     const urlByClipId = new Map<string, { mediaUrl?: string; mediaStorageKey?: string }>();
     for (const hc of hydratedClips) {
-      if (hc.mediaUrl) {
+      if (hc.mediaUrl && isUsableMediaUrl(hc.mediaUrl, hc.mediaStorageKey)) {
         urlByClipId.set(hc.id, { mediaUrl: hc.mediaUrl, mediaStorageKey: hc.mediaStorageKey });
       }
     }
@@ -3079,6 +3086,7 @@ export default function App() {
         return changed ? next : prev;
       });
     }
+    setMissingMediaClips(inspectMissingProjectMedia(nextMergedClips));
     void buildRestoredMediaCards(nextMergedClips, savedMetaCards).then((rebuiltCards) => {
       if (activeProjectIdRef.current !== targetProjectId) return;
       if (rebuiltCards.length > 0) {
@@ -3088,7 +3096,7 @@ export default function App() {
   };
 
   const handleRelinkProjectMediaFiles = async (
-    files: FileList | null,
+    files: FileList | File[] | null,
     explicitTarget?: RelinkMediaOptions | null
   ) => {
     const activeTarget = explicitTarget ?? pendingRelinkTargetRef.current ?? undefined;
@@ -3148,6 +3156,7 @@ export default function App() {
           (isTargetCard || mediaCards.filter((m) => m.type !== 'folder' && !isUsableMediaUrl(m.mediaUrl, m.mediaStorageKey)).length === 1
             ? fileArr.find((f) => {
                 const mime = String(f.type || '').toLowerCase();
+                if (!mime || mime === 'application/octet-stream') return true;
                 if (card.type === 'audio') return mime.startsWith('audio/');
                 if (card.mediaKind === 'image') return mime.startsWith('image/');
                 return mime.startsWith('video/') || mime.startsWith('image/');
@@ -3158,7 +3167,7 @@ export default function App() {
           const freshUrl = URL.createObjectURL(matchedFile);
           registerObjectUrl(freshUrl);
           const nextKey = card.mediaStorageKey || `card_${card.id}_${Date.now().toString(36)}`;
-          await persistSingleMediaBlob(nextKey, matchedFile, freshUrl);
+          await persistSingleMediaBlob(nextKey, matchedFile, freshUrl, matchedFile.name);
           cardOnlyRelinkedCount++;
           updatedCardNames.push(card.name);
           nextMediaCards.push({
@@ -3176,6 +3185,7 @@ export default function App() {
 
     const totalRelinked = relinkedCount + cardOnlyRelinkedCount;
     if (totalRelinked > 0) {
+      waveformAttemptedUrlsRef.current.clear();
       clipsRef.current = relinkedClips;
       setClips(relinkedClips);
       setMediaCards(nextMediaCards);
@@ -3214,7 +3224,12 @@ export default function App() {
               : p
           )
         );
-        void trackProjectSave(saveProject(savedPayload).then(() => refreshStorageStats())).catch(() => {});
+        await trackProjectSave(
+          saveProject(savedPayload).then(() => {
+            void syncLocalProjectsToPostgres();
+            return refreshStorageStats();
+          })
+        ).catch(() => {});
       }
 
       showToast(
@@ -3227,6 +3242,42 @@ export default function App() {
         language === 'en'
           ? 'Could not match selected file with missing media type.'
           : 'Không khớp định dạng tệp media đang thiếu. Hãy chọn đúng tệp video/âm thanh/ảnh gốc.'
+      );
+    }
+  };
+
+  const handleScanFolderForRelink = async (target?: RelinkMediaOptions | null) => {
+    const picker = (
+      window as unknown as {
+        showDirectoryPicker?: (opts?: { mode?: 'read' | 'readwrite' }) => Promise<FileSystemDirectoryHandle>;
+      }
+    ).showDirectoryPicker;
+    if (typeof picker !== 'function') {
+      showToast(
+        language === 'en'
+          ? 'Folder scan is not supported in this browser. Please select files directly.'
+          : 'Trình duyệt này chưa hỗ trợ quét thư mục. Hãy bấm "Chọn lại tệp gốc" để chọn trực tiếp.'
+      );
+      return;
+    }
+    try {
+      const dirHandle = await picker({ mode: 'read' });
+      const scannedFiles = await collectMediaFilesFromDirectoryHandle(dirHandle, 400, 3);
+      if (scannedFiles.length === 0) {
+        showToast(
+          language === 'en'
+            ? 'No video/audio/image files found in that folder.'
+            : 'Không tìm thấy tệp video/âm thanh/ảnh nào trong thư mục đã chọn.'
+        );
+        return;
+      }
+      await handleRelinkProjectMediaFiles(scannedFiles, target);
+    } catch (err) {
+      if ((err as { name?: string })?.name === 'AbortError') return;
+      showToast(
+        language === 'en'
+          ? 'Could not scan selected folder.'
+          : 'Không thể đọc thư mục vừa chọn.'
       );
     }
   };
@@ -3329,10 +3380,14 @@ export default function App() {
     }
   }, [activeProjectId, clips.length]);
 
-  // Persist project changes to IndexedDB permanently
+  // Persist project changes to IndexedDB + OPFS permanently (flush immediately when leaving mobile/web tab)
   useEffect(() => {
     if (!activeProjectId || !projectName.trim()) return;
-    const timer = setTimeout(() => {
+    let flushed = false;
+    const flushProjectNow = () => {
+      if (flushed) return;
+      flushed = true;
+      clearTimeout(timer);
       const dur = computeActiveTimelineDurationSec(clips);
       const existingProj = subProjectsRef.current.find((p) => p.id === activeProjectId);
       const createdAtIso = existingProj?.createdAt || new Date().toISOString();
@@ -3400,8 +3455,21 @@ export default function App() {
           void refreshStorageStats();
         })
       ).catch(() => {});
-    }, 600);
-    return () => clearTimeout(timer);
+    };
+    const timer = setTimeout(flushProjectNow, 600);
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') flushProjectNow();
+    };
+    const onPageHide = () => {
+      flushProjectNow();
+    };
+    window.addEventListener('pagehide', onPageHide);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener('pagehide', onPageHide);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
   }, [
     activeProjectId,
     projectName,
@@ -6249,7 +6317,7 @@ export default function App() {
 
       const cardId = `media-${Date.now()}-${i}`;
       const cardStorageKey = `card_${cardId}`;
-      void persistSingleMediaBlob(cardStorageKey, file, objectUrl);
+      await persistSingleMediaBlob(cardStorageKey, file, objectUrl, file.name);
       if (queuedDesktopTranscode) {
         pendingDesktopTranscodes.push({
           cardId,
@@ -6526,6 +6594,7 @@ export default function App() {
     if (!fileList || fileList.length === 0) return;
 
     const rawFiles = Array.from(fileList);
+    e.target.value = '';
     const sortedFiles = naturalSortByName(rawFiles);
     const newMediaItems: MediaCardItem[] = [];
     const newOverlayClips: TimelineClip[] = [];
@@ -6563,7 +6632,7 @@ export default function App() {
 
       const ovCardId = `media-ov-${Date.now()}-${i}`;
       const ovStorageKey = `card_${ovCardId}`;
-      void persistSingleMediaBlob(ovStorageKey, file, objectUrl);
+      await persistSingleMediaBlob(ovStorageKey, file, objectUrl, file.name);
       newMediaItems.push({
         id: ovCardId,
         name: file.name,
@@ -6630,7 +6699,6 @@ export default function App() {
         setSelectedClipIds([]);
       }
     }
-    e.target.value = '';
   };
 
   // Screen / Webcam Recording ("Ghi" button)
@@ -10607,7 +10675,7 @@ export default function App() {
         multiple
         accept="video/*,audio/*,image/*"
         onChange={handleImportRealFiles}
-        className="hidden"
+        className="sr-only"
       />
       <input
         ref={videoInputRef}
@@ -10615,7 +10683,7 @@ export default function App() {
         multiple
         accept="video/*,video/mp4,video/quicktime,video/webm,video/3gpp,video/x-matroska,.mp4,.mov,.webm,.m4v,.3gp,.mkv"
         onChange={handleImportRealFiles}
-        className="hidden"
+        className="sr-only"
       />
       <input
         ref={imageInputRef}
@@ -10623,7 +10691,7 @@ export default function App() {
         multiple
         accept="image/*,image/jpeg,image/png,image/webp,image/gif,.jpg,.jpeg,.png,.webp"
         onChange={handleImportRealFiles}
-        className="hidden"
+        className="sr-only"
       />
       <input
         ref={audioInputRef}
@@ -10631,7 +10699,7 @@ export default function App() {
         multiple
         accept="audio/*,audio/mpeg,audio/wav,audio/aac,audio/mp4,audio/ogg,.mp3,.wav,.m4a,.aac,.ogg"
         onChange={handleImportRealFiles}
-        className="hidden"
+        className="sr-only"
       />
       <input
         ref={audioFolderInputRef}
@@ -10692,7 +10760,7 @@ export default function App() {
         multiple
         accept="video/*,image/*"
         onChange={handleImportOverlayFiles}
-        className="hidden"
+        className="sr-only"
       />
       <input
         ref={tdoCutProjectInputRef}
@@ -12903,10 +12971,22 @@ export default function App() {
           requestedDrawer={requestedMobileDrawer}
           onClearRequestedDrawer={() => setRequestedMobileDrawer(null)}
           missingMediaClips={missingMediaClips}
-          onRelinkMediaFiles={(files) => {
-            pendingRelinkTargetRef.current = null;
-            void handleRelinkProjectMediaFiles(files);
+          onRelinkMediaFiles={(files, target) => {
+            pendingRelinkTargetRef.current = target
+              ? {
+                  ...(target.clipId ? { targetClipIds: [target.clipId] } : {}),
+                  ...(target.mediaCardId ? { targetCardId: target.mediaCardId } : {}),
+                  ...(target.mediaStorageKey ? { targetStorageKey: target.mediaStorageKey } : {}),
+                }
+              : null;
+            void handleRelinkProjectMediaFiles(files, pendingRelinkTargetRef.current);
           }}
+          onScanDirectoryForRelink={
+            typeof window !== 'undefined' &&
+            typeof (window as unknown as { showDirectoryPicker?: unknown }).showDirectoryPicker === 'function'
+              ? () => void handleScanFolderForRelink(null)
+              : undefined
+          }
           onRemoveMissingMedia={handleRemoveMissingProjectMedia}
           onDismissMissingMedia={() => setMissingMediaClips([])}
           onAutoBeats={(mode = 'beat1') => {
@@ -12980,10 +13060,22 @@ export default function App() {
                 handleTogglePlay();
               }}
               onMediaLoadError={(clipId, clipName) => {
+                const targetClip = clipsRef.current.find((c) => c.id === clipId) as
+                  | (TimelineClip & { mediaCardId?: string; mediaStorageKey?: string })
+                  | undefined;
                 setMissingMediaClips((prev) =>
                   prev.some((m) => m.clipId === clipId)
                     ? prev
-                    : [...prev, { clipId, name: clipName }]
+                    : [
+                        ...prev,
+                        {
+                          clipId,
+                          name: clipName,
+                          mediaKind: targetClip?.mediaKind,
+                          mediaStorageKey: targetClip?.mediaStorageKey,
+                          mediaCardId: targetClip?.mediaCardId,
+                        },
+                      ]
                 );
               }}
               onAspectRatioChange={setAspectRatio}
@@ -18041,10 +18133,10 @@ export default function App() {
                       ref={relinkMediaInputRef}
                       type="file"
                       multiple
-                      accept="video/*,audio/*,image/*"
-                      className="hidden"
+                      accept="video/*,audio/*,image/*,.mp4,.mov,.webm,.m4v,.mkv,.mp3,.wav,.m4a,.aac,.jpg,.jpeg,.png,.webp"
+                      className="sr-only"
                       onChange={async (e) => {
-                        const files = e.target.files;
+                        const files = e.target.files ? Array.from(e.target.files) : [];
                         e.target.value = '';
                         await handleRelinkProjectMediaFiles(files);
                       }}
@@ -18059,6 +18151,17 @@ export default function App() {
                     >
                       {language === 'en' ? 'Relink File' : 'Chọn lại tệp gốc'}
                     </button>
+                    {typeof window !== 'undefined' &&
+                      typeof (window as unknown as { showDirectoryPicker?: unknown }).showDirectoryPicker ===
+                        'function' && (
+                        <button
+                          type="button"
+                          onClick={() => void handleScanFolderForRelink(null)}
+                          className="px-2.5 py-1 rounded-lg border border-current/30 text-[11px] font-semibold hover:bg-white/10 cursor-pointer"
+                        >
+                          {language === 'en' ? 'Scan Folder' : 'Quét thư mục'}
+                        </button>
+                      )}
                     <button
                       type="button"
                       onClick={handleRemoveMissingProjectMedia}
@@ -18143,10 +18246,22 @@ export default function App() {
                   handleTogglePlay();
                 }}
                 onMediaLoadError={(clipId, clipName) => {
+                  const targetClip = clipsRef.current.find((c) => c.id === clipId) as
+                    | (TimelineClip & { mediaCardId?: string; mediaStorageKey?: string })
+                    | undefined;
                   setMissingMediaClips((prev) =>
                     prev.some((m) => m.clipId === clipId)
                       ? prev
-                      : [...prev, { clipId, name: clipName }]
+                      : [
+                          ...prev,
+                          {
+                            clipId,
+                            name: clipName,
+                            mediaKind: targetClip?.mediaKind,
+                            mediaStorageKey: targetClip?.mediaStorageKey,
+                            mediaCardId: targetClip?.mediaCardId,
+                          },
+                        ]
                   );
                 }}
                 onOpenTextEditor={(clipId) => {

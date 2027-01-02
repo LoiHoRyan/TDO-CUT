@@ -26,6 +26,8 @@ import {
   saveProject,
   resetPostgresAvailability,
   setProjectDbAuthUser,
+  persistSingleMediaBlob,
+  restoreProjectMediaBlobs,
   type StoredProject,
 } from './projectDatabase.ts';
 
@@ -718,6 +720,179 @@ test('Desktop mode saves locally without auto-syncing Neon DB until manual sync 
       delete (globalThis as any).window;
     } else {
       (globalThis as any).window = prevWin;
+    }
+  }
+});
+
+test('relinkProjectMediaFiles accepts empty-MIME mobile Content-URI files without extension', async () => {
+  const origLocalStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  const origCreateUrl = URL.createObjectURL;
+  const store = new Map<string, string>();
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    value: {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        store.set(k, v);
+      },
+      removeItem: (k: string) => store.delete(k),
+    },
+  });
+  let counter = 0;
+  URL.createObjectURL = () => `blob:https://tdocut.local/mobile-relink-${++counter}`;
+
+  try {
+    const missingClip = createDefaultClip({
+      id: 'clip_mobile_1',
+      name: 'clip_mobile_camera.mp4',
+      trackIndex: 0,
+      startTime: 0,
+      duration: 5,
+      mediaUrl: 'blob:https://tdocut.local/dead-old-url',
+      mediaStorageKey: 'card_mobile_1',
+      filePath: 'imports/clip_mobile_camera.mp4',
+    });
+
+    const androidContentUriFile = new File(
+      [new Uint8Array([0x00, 0x00, 0x00, 0x20, 0x66, 0x74, 0x79, 0x70])],
+      '1000088123',
+      { type: '' }
+    );
+
+    const { clips: updated, relinkedCount } = await relinkProjectMediaFiles(
+      [missingClip],
+      [androidContentUriFile],
+      { targetClipIds: ['clip_mobile_1'], allowCompatibleFallback: true }
+    );
+
+    assert.equal(relinkedCount, 1);
+    assert.ok(updated[0].mediaUrl?.startsWith('blob:https://tdocut.local/mobile-relink-'));
+    assert.equal(isUsableMediaUrl(updated[0].mediaUrl, updated[0].mediaStorageKey), true);
+  } finally {
+    URL.createObjectURL = origCreateUrl;
+    if (origLocalStorage) {
+      Object.defineProperty(globalThis, 'localStorage', origLocalStorage);
+    } else {
+      delete (globalThis as Record<string, unknown>).localStorage;
+    }
+  }
+});
+
+test('restoreProjectMediaBlobs recovers cloud-synced project clip via local cross-project fingerprint index', async () => {
+  const origLocalStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  const origNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  const origCreateUrl = URL.createObjectURL;
+  const origFetch = globalThis.fetch;
+  const store = new Map<string, string>();
+  const opfsFiles = new Map<string, Uint8Array>();
+
+  const mockOpfsDir = {
+    async getDirectoryHandle() {
+      return mockOpfsDir;
+    },
+    async getFileHandle(name: string, opts?: { create?: boolean }) {
+      if (!opts?.create && !opfsFiles.has(name)) {
+        throw new Error('NotFoundError');
+      }
+      return {
+        async createWritable() {
+          const chunks: Uint8Array[] = [];
+          return {
+            async write(chunk: Uint8Array | Blob | ArrayBuffer) {
+              if (chunk instanceof Uint8Array) {
+                chunks.push(chunk);
+              } else if (chunk instanceof ArrayBuffer) {
+                chunks.push(new Uint8Array(chunk));
+              } else if (chunk && typeof (chunk as Blob).arrayBuffer === 'function') {
+                chunks.push(new Uint8Array(await (chunk as Blob).arrayBuffer()));
+              }
+            },
+            async close() {
+              const total = chunks.reduce((acc, c) => acc + c.byteLength, 0);
+              const merged = new Uint8Array(total);
+              let off = 0;
+              for (const c of chunks) {
+                merged.set(c, off);
+                off += c.byteLength;
+              }
+              opfsFiles.set(name, merged);
+            },
+          };
+        },
+        async getFile() {
+          const data = opfsFiles.get(name);
+          if (!data) throw new Error('NotFoundError');
+          return new File([data.slice()], name, { type: 'video/mp4' });
+        },
+      };
+    },
+    async removeEntry(name: string) {
+      opfsFiles.delete(name);
+    },
+  };
+
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    value: {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        store.set(k, v);
+      },
+      removeItem: (k: string) => store.delete(k),
+    },
+  });
+  Object.defineProperty(globalThis, 'navigator', {
+    configurable: true,
+    value: {
+      storage: {
+        persist: async () => true,
+        getDirectory: async () => mockOpfsDir,
+      },
+    },
+  });
+  let seq = 0;
+  URL.createObjectURL = () => `blob:https://tdocut.local/fingerprint-${++seq}`;
+  globalThis.fetch = (async () =>
+    new Response(JSON.stringify({ error: 'Not found' }), {
+      status: 404,
+      headers: { 'content-type': 'application/json' },
+    })) as typeof fetch;
+
+  try {
+    const sampleBytes = new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8, 9]);
+    const localFile = new File([sampleBytes], 'vacation_clip.mp4', { type: 'video/mp4' });
+    const cachedUrl = URL.createObjectURL(localFile);
+    registerObjectUrl(cachedUrl);
+    const persisted = await persistSingleMediaBlob('local_orig_key_111', localFile, cachedUrl, 'vacation_clip.mp4');
+    assert.equal(persisted, true);
+
+    const syncedClip = createDefaultClip({
+      id: 'clip_cloud_sync_1',
+      name: 'vacation_clip.mp4',
+      trackIndex: 0,
+      startTime: 0,
+      duration: 6,
+      mediaUrl: 'blob:https://other-device.local/stale-blob',
+      mediaStorageKey: 'cloud_remote_key_999',
+      fileSizeBytes: localFile.size,
+    });
+
+    const restored = await restoreProjectMediaBlobs([syncedClip], 'proj_cloud_synced_2');
+    assert.equal(restored.length, 1);
+    assert.equal(restored[0].mediaUrl, cachedUrl);
+    assert.equal(isUsableMediaUrl(restored[0].mediaUrl, restored[0].mediaStorageKey), true);
+  } finally {
+    globalThis.fetch = origFetch;
+    URL.createObjectURL = origCreateUrl;
+    if (origNavigator) {
+      Object.defineProperty(globalThis, 'navigator', origNavigator);
+    } else {
+      delete (globalThis as Record<string, unknown>).navigator;
+    }
+    if (origLocalStorage) {
+      Object.defineProperty(globalThis, 'localStorage', origLocalStorage);
+    } else {
+      delete (globalThis as Record<string, unknown>).localStorage;
     }
   }
 });

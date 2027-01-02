@@ -252,8 +252,19 @@ export interface MobileWorkstationProps {
   onClearRequestedDrawer?: () => void;
   isAuthenticated?: boolean;
   onRequireAuth?: () => void;
-  missingMediaClips?: Array<{ clipId: string; name: string; byteSize?: number; mediaKind?: string }>;
-  onRelinkMediaFiles?: (files: FileList) => void;
+  missingMediaClips?: Array<{
+    clipId: string;
+    name: string;
+    byteSize?: number;
+    mediaKind?: string;
+    mediaStorageKey?: string;
+    mediaCardId?: string;
+  }>;
+  onRelinkMediaFiles?: (
+    files: FileList | File[],
+    target?: { clipId?: string; mediaCardId?: string; mediaStorageKey?: string }
+  ) => void;
+  onScanDirectoryForRelink?: () => void;
   onRemoveMissingMedia?: () => void;
   onDismissMissingMedia?: () => void;
   onAutoBeats?: (mode?: 'beat1' | 'beat2' | 'clear') => void;
@@ -387,6 +398,7 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
   onRequireAuth,
   missingMediaClips = [],
   onRelinkMediaFiles,
+  onScanDirectoryForRelink,
   onRemoveMissingMedia,
   onDismissMissingMedia,
   onAutoBeats,
@@ -397,6 +409,11 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
   const [mobileToastMsg, setMobileToastMsg] = useState<string | null>(null);
   const [showMobileSafeZone, setShowMobileSafeZone] = useState(false);
   const mobileRelinkInputRef = useRef<HTMLInputElement | null>(null);
+  const pendingMobileRelinkTargetRef = useRef<{
+    clipId?: string;
+    mediaCardId?: string;
+    mediaStorageKey?: string;
+  } | null>(null);
   const mobileToastTimerRef = useRef<number | null>(null);
   const triggerMobileToast = useCallback((msg: string) => {
     setMobileToastMsg(msg);
@@ -2602,14 +2619,16 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                     ref={mobileRelinkInputRef}
                     type="file"
                     multiple
-                    accept="video/*,audio/*,image/*"
-                    className="hidden"
+                    accept="video/*,audio/*,image/*,.mp4,.mov,.m4v,.webm,.mkv,.3gp,.mp3,.wav,.m4a,.aac,.jpg,.jpeg,.png,.webp"
+                    className="sr-only"
                     onChange={(e) => {
-                      const files = e.target.files;
-                      if (files && files.length > 0 && onRelinkMediaFiles) {
-                        onRelinkMediaFiles(files);
-                      }
+                      const picked = e.target.files ? Array.from(e.target.files) : [];
+                      const target = pendingMobileRelinkTargetRef.current ?? undefined;
+                      pendingMobileRelinkTargetRef.current = null;
                       e.target.value = '';
+                      if (picked.length > 0 && onRelinkMediaFiles) {
+                        onRelinkMediaFiles(picked, target);
+                      }
                     }}
                   />
                   <div className="flex items-center gap-1.5 min-w-0 flex-1">
@@ -2622,19 +2641,52 @@ export const MobileWorkstation: React.FC<MobileWorkstationProps> = ({
                       </div>
                       <div className="text-[9.5px] opacity-85 truncate">
                         {isEn
-                          ? 'Cloud metadata synced — relink original file if >25 MB'
-                          : 'Đã đồng bộ dự án — chọn lại tệp gốc từ máy để phát video'}
+                          ? 'Tap Relink to choose original file(s) on this device'
+                          : 'Chạm Chọn lại để chọn tệp gốc từ bộ nhớ máy'}
                       </div>
+                      {missingMediaClips.length > 1 && onRelinkMediaFiles && (
+                        <div className="flex items-center gap-1 mt-1 overflow-x-auto no-scrollbar">
+                          {missingMediaClips.slice(0, 4).map((m) => (
+                            <button
+                              key={m.clipId}
+                              type="button"
+                              onClick={() => {
+                                pendingMobileRelinkTargetRef.current = {
+                                  clipId: m.clipId,
+                                  mediaCardId: m.mediaCardId,
+                                  mediaStorageKey: m.mediaStorageKey,
+                                };
+                                mobileRelinkInputRef.current?.click();
+                              }}
+                              className="px-1.5 py-0.5 rounded border border-amber-400/50 bg-amber-500/15 text-[9px] font-semibold truncate max-w-[110px] shrink-0 cursor-pointer"
+                            >
+                              {isEn ? `Pick: ${m.name}` : `Chọn: ${m.name}`}
+                            </button>
+                          ))}
+                        </div>
+                      )}
                     </div>
                   </div>
                   <div className="flex items-center gap-1 shrink-0">
                     {onRelinkMediaFiles && (
                       <button
                         type="button"
-                        onClick={() => mobileRelinkInputRef.current?.click()}
+                        onClick={() => {
+                          pendingMobileRelinkTargetRef.current = null;
+                          mobileRelinkInputRef.current?.click();
+                        }}
                         className="px-2 py-1 rounded-lg bg-[#00CAE0] text-[#071013] font-bold text-[10px] active:scale-95 cursor-pointer whitespace-nowrap"
                       >
                         {isEn ? 'Relink' : 'Chọn lại'}
+                      </button>
+                    )}
+                    {onScanDirectoryForRelink && (
+                      <button
+                        type="button"
+                        onClick={onScanDirectoryForRelink}
+                        className="px-2 py-1 rounded-lg border border-[#00CAE0]/50 text-[#00CAE0] font-semibold text-[10px] active:scale-95 cursor-pointer whitespace-nowrap"
+                      >
+                        {isEn ? 'Scan Folder' : 'Quét thư mục'}
                       </button>
                     )}
                     {onRemoveMissingMedia && (
